@@ -1,6 +1,9 @@
 //! Encode closed queries only. Checks carry their path condition so an untaken
 //! branch cannot invalidate a law or hide a counterexample.
-use super::{E, Mode, Query, SmtArithOp, SmtBoolOp, SmtCmpOp, SmtOption, W};
+use super::{
+    E, FW, Mode, Query, SmtArithOp, SmtBoolOp, SmtCmpOp, SmtFloatBinOp, SmtFloatUnaryOp, SmtOption,
+    SmtSort, W,
+};
 use std::fmt::Write as _;
 const U256_MAX_DEC: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
@@ -86,7 +89,102 @@ struct Encoder {
 pub(crate) const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
 
 /// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys.
-pub(crate) const Z3_ENC_VERSION: u32 = 2;
+pub(crate) const Z3_ENC_VERSION: u32 = 3;
+
+fn fmt_float_lit(w: FW, bits: u64) -> String {
+    match w {
+        FW::F32 => {
+            let b = bits & 0xFFFF_FFFF;
+            if ((b >> 23) & 0xFF) == 0xFF && (b & 0x7F_FFFF) != 0 {
+                return "(_ NaN 8 24)".to_owned();
+            }
+            let sign = (b >> 31) & 1;
+            let exp = (b >> 23) & 0xFF;
+            let frac = b & 0x7F_FFFF;
+            format!("(fp #b{sign:01b} #b{exp:08b} #b{frac:023b})")
+        }
+        FW::F64 => {
+            if ((bits >> 52) & 0x7FF) == 0x7FF && (bits & 0x000F_FFFF_FFFF_FFFF) != 0 {
+                return "(_ NaN 11 53)".to_owned();
+            }
+            let sign = (bits >> 63) & 1;
+            let exp = (bits >> 52) & 0x7FF;
+            let frac = bits & 0x000F_FFFF_FFFF_FFFF;
+            format!("(fp #b{sign:01b} #b{exp:011b} #b{frac:052b})")
+        }
+    }
+}
+
+fn expr_uses_floats(e: &E) -> bool {
+    match e {
+        E::Var(_, SmtSort::Float(_))
+        | E::FloatLit(..)
+        | E::FloatUnary(..)
+        | E::FloatBin(..)
+        | E::Apply(_, SmtSort::Float(_), _) => true,
+        E::Var(..) | E::IntLit(..) | E::BoolLit(_) | E::Optional(SmtOption::None(_)) => false,
+        E::Outcome(xs) | E::Apply(_, _, xs) => xs.iter().any(expr_uses_floats),
+        E::Exists(vars, body) => {
+            vars.iter().any(|(_, s)| matches!(s, SmtSort::Float(_))) || expr_uses_floats(body)
+        }
+        E::Not(a)
+        | E::Optional(SmtOption::Some(a) | SmtOption::Payload(a))
+        | E::Coerce(_, _, a) => expr_uses_floats(a),
+        E::Bits(_, _, a, b)
+        | E::BoolBin(_, a, b)
+        | E::Cmp(_, a, b)
+        | E::Arith(_, _, _, a, b) => expr_uses_floats(a) || expr_uses_floats(b),
+        E::Ite(c, a, b) => expr_uses_floats(c) || expr_uses_floats(a) || expr_uses_floats(b),
+        E::Let(_, s, a, b) => {
+            matches!(s, SmtSort::Float(_)) || expr_uses_floats(a) || expr_uses_floats(b)
+        }
+    }
+}
+
+fn query_uses_floats(q: &Query) -> bool {
+    q.inputs.iter().any(|(_, s)| matches!(s, SmtSort::Float(_)))
+        || q.functions.iter().any(|(_, ps, r)| {
+            matches!(r, SmtSort::Float(_))
+                || ps.iter().any(|p| matches!(p, SmtSort::Float(_)))
+        })
+        || q.guards.iter().any(expr_uses_floats)
+        || q.updates.iter().any(|(t, v)| {
+            t.as_ref().is_some_and(expr_uses_floats) || expr_uses_floats(v)
+        })
+        || q.goal.as_ref().is_some_and(expr_uses_floats)
+}
+
+const SMT_FLOAT_HELPERS: &str = "\
+(define-fun kayo_f32_to_bv ((x Float32)) (_ BitVec 32) (ite (fp.isNaN x) #x7fc00000 (fp.to_ieee_bv x)))
+(define-fun kayo_f64_to_bv ((x Float64)) (_ BitVec 64) (ite (fp.isNaN x) #x7ff8000000000000 (fp.to_ieee_bv x)))
+(define-fun kayo_f32_key ((x Float32)) (_ BitVec 32) (let ((b (kayo_f32_to_bv x))) (ite (= ((_ extract 31 31) b) #b1) (bvnot b) (bvxor b #x80000000))))
+(define-fun kayo_f64_key ((x Float64)) (_ BitVec 64) (let ((b (kayo_f64_to_bv x))) (ite (= ((_ extract 63 63) b) #b1) (bvnot b) (bvxor b #x8000000000000000))))
+";
+
+fn smt_sort_name(s: SmtSort) -> &'static str {
+    match s {
+        SmtSort::Bool => "Bool",
+        SmtSort::Int(_) => "Int",
+        SmtSort::Float(FW::F32) => "Float32",
+        SmtSort::Float(FW::F64) => "Float64",
+    }
+}
+
+fn smt_input_sort(s: SmtSort) -> &'static str {
+    match s {
+        SmtSort::Bool | SmtSort::Int(_) => "Int",
+        SmtSort::Float(FW::F32) => "Float32",
+        SmtSort::Float(FW::F64) => "Float64",
+    }
+}
+
+fn smt_input_bounds(s: SmtSort, x: &str) -> String {
+    match s {
+        SmtSort::Bool => format!("(<= 0 {x} 1)"),
+        SmtSort::Int(w) => range(w, x),
+        SmtSort::Float(_) => "true".to_owned(),
+    }
+}
 
 impl Encoder {
     fn new(q: &Query) -> Self {
@@ -96,10 +194,21 @@ impl Encoder {
             ),
             checks: vec![],
         };
-        let sort = |w: &Option<W>| if w.is_some() { "Int" } else { "Bool" };
+        if query_uses_floats(q) {
+            enc.text.push_str(SMT_FLOAT_HELPERS);
+        }
         for (id, (_, args, ret)) in q.functions.iter().enumerate() {
-            let params = args.iter().map(sort).collect::<Vec<_>>().join(" ");
-            let _ = writeln!(enc.text, "(declare-fun uf{id} ({params}) {})", sort(ret));
+            let params = args
+                .iter()
+                .copied()
+                .map(smt_sort_name)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = writeln!(
+                enc.text,
+                "(declare-fun uf{id} ({params}) {})",
+                smt_sort_name(*ret)
+            );
         }
         let strings = q
             .functions
@@ -111,10 +220,10 @@ impl Encoder {
         if strings.len() > 1 {
             let _ = writeln!(enc.text, "(assert (distinct {}))", strings.join(" "));
         }
-        for (id, width) in &q.inputs {
+        for (id, sort) in &q.inputs {
             let x = format!("v{}", id.0);
-            let bounds = width.map_or_else(|| format!("(<= 0 {x} 1)"), |w| range(w, &x));
-            let _ = writeln!(enc.text, "(declare-const {x} Int)");
+            let bounds = smt_input_bounds(*sort, &x);
+            let _ = writeln!(enc.text, "(declare-const {x} {})", smt_input_sort(*sort));
             if bounds != "true" {
                 let _ = writeln!(enc.text, "(assert {bounds})");
             }
@@ -151,10 +260,10 @@ impl Encoder {
             E::Exists(vars, e) => {
                 let mut names = String::new();
                 let mut guards = String::new();
-                for (id, width) in vars {
+                for (id, sort) in vars {
                     let x = format!("v{}", id.0);
-                    let bounds = width.map_or_else(|| format!("(<= 0 {x} 1)"), |w| range(w, &x));
-                    let _ = write!(names, "({x} Int)");
+                    let bounds = smt_input_bounds(*sort, &x);
+                    let _ = write!(names, "({x} {})", smt_input_sort(*sort));
                     let _ = write!(guards, "{bounds} ");
                 }
                 format!("(exists ({names}) (and {guards}{}))", self.expr(e, path))
@@ -178,6 +287,7 @@ impl Encoder {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "exhaustive SMT-LIB2 expression emitter")]
     fn expr(&mut self, e: &E, path: &str) -> String {
         match e {
             E::Apply(id, _, args) => {
@@ -196,7 +306,44 @@ impl Encoder {
             E::IntLit(n, _) => n
                 .strip_prefix('-')
                 .map_or_else(|| n.clone(), |m| format!("(- {m})")),
+            E::FloatLit(fw, bits) => fmt_float_lit(*fw, *bits),
             E::BoolLit(b) => b.to_string(),
+            E::FloatUnary(op, fw, a) => {
+                let x = self.expr(a, path);
+                match op {
+                    SmtFloatUnaryOp::FromBits => match fw {
+                        FW::F32 => format!("((_ to_fp 8 24) ((_ int2bv 32) {x}))"),
+                        FW::F64 => format!("((_ to_fp 11 53) ((_ int2bv 64) {x}))"),
+                    },
+                    SmtFloatUnaryOp::ToBits => match fw {
+                        FW::F32 => format!("(bv2int (kayo_f32_to_bv {x}))"),
+                        FW::F64 => format!("(bv2int (kayo_f64_to_bv {x}))"),
+                    },
+                    SmtFloatUnaryOp::IsNaN => format!("(fp.isNaN {x})"),
+                    SmtFloatUnaryOp::IsInfinite => format!("(fp.isInfinite {x})"),
+                    SmtFloatUnaryOp::Neg => format!("(fp.neg {x})"),
+                    SmtFloatUnaryOp::Abs => format!("(fp.abs {x})"),
+                    SmtFloatUnaryOp::Sqrt => format!("(fp.sqrt RNE {x})"),
+                    SmtFloatUnaryOp::ToF64 => format!("((_ to_fp 11 53) RNE {x})"),
+                    SmtFloatUnaryOp::ToF32 => format!("((_ to_fp 8 24) RNE {x})"),
+                }
+            }
+            E::FloatBin(op, _, a, b) => {
+                let lhs = self.expr(a, path);
+                let rhs = self.expr(b, path);
+                match op {
+                    SmtFloatBinOp::Add => format!("(fp.add RNE {lhs} {rhs})"),
+                    SmtFloatBinOp::Sub => format!("(fp.sub RNE {lhs} {rhs})"),
+                    SmtFloatBinOp::Mul => format!("(fp.mul RNE {lhs} {rhs})"),
+                    SmtFloatBinOp::Div => format!("(fp.div RNE {lhs} {rhs})"),
+                    SmtFloatBinOp::Rem => format!("(fp.rem {lhs} {rhs})"),
+                    SmtFloatBinOp::IeeeEq => format!("(fp.eq {lhs} {rhs})"),
+                    SmtFloatBinOp::IeeeLt => format!("(fp.lt {lhs} {rhs})"),
+                    SmtFloatBinOp::IeeeLe => format!("(fp.leq {lhs} {rhs})"),
+                    SmtFloatBinOp::IeeeGt => format!("(fp.gt {lhs} {rhs})"),
+                    SmtFloatBinOp::IeeeGe => format!("(fp.geq {lhs} {rhs})"),
+                }
+            }
             E::Not(a) => format!("(not {})", self.expr(a, path)),
             E::BoolBin(op, a, b) => {
                 let lhs = self.expr(a, path);
@@ -209,6 +356,22 @@ impl Encoder {
                 format!("({op} {lhs} {rhs})")
             }
             E::Cmp(op, a, b) => {
+                if let Some(fw) = a.sort().float_width() {
+                    let lhs = self.expr(a, path);
+                    let rhs = self.expr(b, path);
+                    let key = match fw {
+                        FW::F32 => "kayo_f32_key",
+                        FW::F64 => "kayo_f64_key",
+                    };
+                    return match op {
+                        SmtCmpOp::Eq => format!("(= {lhs} {rhs})"),
+                        SmtCmpOp::Ne => format!("(distinct {lhs} {rhs})"),
+                        SmtCmpOp::Lt => format!("(bvult ({key} {lhs}) ({key} {rhs}))"),
+                        SmtCmpOp::Le => format!("(bvule ({key} {lhs}) ({key} {rhs}))"),
+                        SmtCmpOp::Gt => format!("(bvugt ({key} {lhs}) ({key} {rhs}))"),
+                        SmtCmpOp::Ge => format!("(bvuge ({key} {lhs}) ({key} {rhs}))"),
+                    };
+                }
                 let op = match op {
                     SmtCmpOp::Eq => "=",
                     SmtCmpOp::Ne => "distinct",

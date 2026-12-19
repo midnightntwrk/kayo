@@ -45,6 +45,8 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
             Val::Z(_) => 2,
             Val::Int(_, _) => 3,
             Val::U256(_) => 4,
+            Val::F32(_) => 19,
+            Val::F64(_) => 20,
             Val::Bytes(_) => 5,
             Val::Str(_) => 6,
             Val::Some(_) => 7,
@@ -139,6 +141,8 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
         (Val::Z(x), Val::Z(y)) => x.cmp(y),
         (Val::Int(w1, x), Val::Int(w2, y)) => w1.cmp(w2).then_with(|| x.cmp(y)),
         (Val::U256(x), Val::U256(y)) => x.cmp(y),
+        (Val::F32(x), Val::F32(y)) => x.cmp(y),
+        (Val::F64(x), Val::F64(y)) => x.cmp(y),
         (Val::Bytes(x), Val::Bytes(y)) => x.cmp(y),
         (Val::Str(x), Val::Str(y)) => x.cmp(y),
         (Val::Some(x), Val::Some(y)) | (Val::Ok(x), Val::Ok(y)) | (Val::Err(x), Val::Err(y)) => {
@@ -249,6 +253,10 @@ pub enum Val {
     Int(IntWidth, i128),
     /// Exact unsigned 256-bit integer (`U256`).
     U256(KayoU256),
+    /// Deterministic IEEE-754 binary32 (`F32`).
+    F32(kayo_native_rt::KayoF32),
+    /// Deterministic IEEE-754 binary64 (`F64`).
+    F64(kayo_native_rt::KayoF64),
     /// Byte vector (`Bytes`), copy-on-write via `Arc` for O(1) tape snapshots.
     Bytes(Arc<Vec<u8>>),
     /// `Str`

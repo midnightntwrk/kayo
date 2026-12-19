@@ -1,6 +1,9 @@
-//! Exact integers shared by the evaluator and emitted native programs.
+//! Exact integers and deterministic IEEE-754 floats shared by the evaluator and emitted native programs.
 #![no_std]
 extern crate alloc;
+
+pub mod float;
+pub use float::{KayoF32, KayoF64};
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{
@@ -386,6 +389,16 @@ pub trait KayoMeasure {
 impl KayoMeasure for KayoInt {
     fn kayo_measure(&self) -> Self {
         self.clone()
+    }
+}
+impl KayoMeasure for KayoF32 {
+    fn kayo_measure(&self) -> KayoInt {
+        KayoInt::Small(i128::from(self.total_order_key()))
+    }
+}
+impl KayoMeasure for KayoF64 {
+    fn kayo_measure(&self) -> KayoInt {
+        KayoInt::Small(i128::from(self.total_order_key()))
     }
 }
 impl<T> KayoMeasure for Vec<T> {

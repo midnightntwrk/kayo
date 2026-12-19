@@ -33,6 +33,19 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
             &expr.ty().repr().unwrap_or(TypeExpr::Int),
             Val::Z(n.parse().expect("validated numeral")),
         )),
+        Expr::Float(w, bits, _) => EvalFlow::Ok(match w {
+            crate::lang::core_ir::FloatWidth::F32 => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "F32 bit patterns occupy the low 32 bits"
+                )]
+                let b = *bits as u32;
+                Val::F32(kayo_native_rt::KayoF32::from_bits(b))
+            }
+            crate::lang::core_ir::FloatWidth::F64 => {
+                Val::F64(kayo_native_rt::KayoF64::from_bits(*bits))
+            }
+        }),
         Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
         Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
         Expr::Const(n, _) => w
@@ -163,6 +176,8 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
             (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
             (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
             (UnOp::Neg, EvalFlow::Ok(Val::Z(n))) => EvalFlow::Ok(Val::Z(-n)),
+            (UnOp::Neg, EvalFlow::Ok(Val::F32(x))) => EvalFlow::Ok(Val::F32(x.ieee_neg())),
+            (UnOp::Neg, EvalFlow::Ok(Val::F64(x))) => EvalFlow::Ok(Val::F64(x.ieee_neg())),
             (UnOp::Neg, EvalFlow::Ok(Val::Int(width, n))) => n.checked_neg().map_or_else(
                 || EvalFlow::Refused("int-overflow".to_owned()),
                 |v| checked_int(width, v),

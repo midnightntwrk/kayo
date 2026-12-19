@@ -372,6 +372,8 @@ fn wit_type(ty: &TypeExpr) -> String {
         TypeExpr::U64 => "u64".to_owned(),
         TypeExpr::I64 => "s64".to_owned(),
         TypeExpr::U256 => "u256".to_owned(),
+        TypeExpr::F32 => "f32".to_owned(),
+        TypeExpr::F64 => "f64".to_owned(),
         TypeExpr::Int | TypeExpr::Str => "string".to_owned(),
         TypeExpr::Bytes => "list<u8>".to_owned(),
         TypeExpr::Option(t) => format!("option<{}>", wit_type(t)),

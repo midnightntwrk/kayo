@@ -147,6 +147,30 @@ fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
 }
 
 fn numeric_signature(ns: &str, op: &str) -> Option<Ty> {
+    if let Some(fw) = super::core_ir::FloatWidth::from_namespace(ns) {
+        let f = Ty::Float(fw);
+        let bits = match fw {
+            super::core_ir::FloatWidth::F32 => Ty::Int(W::U32),
+            super::core_ir::FloatWidth::F64 => Ty::Int(W::U64),
+        };
+        return Some(match (fw, op) {
+            (_, "from_bits") => fun(vec![bits], f),
+            (_, "to_bits") => fun(vec![f], bits),
+            (_, "is_nan" | "is_infinite") => fun(vec![f], Ty::Bool),
+            (_, "neg" | "abs" | "sqrt") => fun(vec![f.clone()], f),
+            (_, "add" | "sub" | "mul" | "div" | "rem") => fun(vec![f.clone(), f.clone()], f),
+            (_, "ieee_eq" | "ieee_lt" | "ieee_le" | "ieee_gt" | "ieee_ge") => {
+                fun(vec![f.clone(), f], Ty::Bool)
+            }
+            (super::core_ir::FloatWidth::F32, "to_f64") => {
+                fun(vec![f], Ty::Float(super::core_ir::FloatWidth::F64))
+            }
+            (super::core_ir::FloatWidth::F64, "to_f32") => {
+                fun(vec![f], Ty::Float(super::core_ir::FloatWidth::F32))
+            }
+            _ => return None,
+        });
+    }
     if let Some((src, dst)) = W::conversion(ns, op) {
         return Some(fun(
             vec![Ty::Int(W::from_type(&src))],
@@ -170,6 +194,8 @@ fn numeric_signature(ns: &str, op: &str) -> Option<Ty> {
 struct Unifier {
     vars: Vec<Option<Ty>>,
     numbers: std::collections::BTreeSet<usize>,
+    floats: std::collections::BTreeSet<usize>,
+    scalars: std::collections::BTreeSet<usize>,
     initializers: Vec<(usize, String)>,
     bases: BTreeMap<String, String>,
 }
@@ -177,6 +203,14 @@ struct Unifier {
 impl Unifier {
     fn literal(&mut self) -> Ty {
         self.numbers.insert(self.vars.len());
+        self.fresh()
+    }
+    fn float_literal(&mut self) -> Ty {
+        self.floats.insert(self.vars.len());
+        self.fresh()
+    }
+    fn scalar(&mut self) -> Ty {
+        self.scalars.insert(self.vars.len());
         self.fresh()
     }
     fn initial(&mut self, m: &str) -> Ty {
@@ -246,8 +280,28 @@ impl Unifier {
             (Ty::Var(i), v) | (v, Ty::Var(i)) => {
                 if self.numbers.contains(i) {
                     if let Ty::Var(j) = v {
+                        if self.floats.contains(j) {
+                            return Err(mismatch());
+                        }
                         self.numbers.insert(*j);
                     } else if !matches!(v, Ty::Int(_)) {
+                        return Err(mismatch());
+                    }
+                }
+                if self.floats.contains(i) {
+                    if let Ty::Var(j) = v {
+                        if self.numbers.contains(j) {
+                            return Err(mismatch());
+                        }
+                        self.floats.insert(*j);
+                    } else if !matches!(v, Ty::Float(_)) {
+                        return Err(mismatch());
+                    }
+                }
+                if self.scalars.contains(i) {
+                    if let Ty::Var(j) = v {
+                        self.scalars.insert(*j);
+                    } else if !matches!(v, Ty::Int(_) | Ty::Float(_)) {
                         return Err(mismatch());
                     }
                 }
@@ -387,6 +441,16 @@ pub(super) fn check_with_grammars<'a>(
         ..
     } = cx;
     for i in std::mem::take(&mut u.numbers) {
+        if u.vars[i].is_none() {
+            u.vars[i] = Some(Ty::Int(W::Int));
+        }
+    }
+    for i in std::mem::take(&mut u.floats) {
+        if u.vars[i].is_none() {
+            u.vars[i] = Some(Ty::Float(super::core_ir::FloatWidth::F64));
+        }
+    }
+    for i in std::mem::take(&mut u.scalars) {
         if u.vars[i].is_none() {
             u.vars[i] = Some(Ty::Int(W::Int));
         }
@@ -550,6 +614,8 @@ impl<'a> TypeChecker<'a, '_> {
             T::U8 | T::U16 | T::U32 | T::U64 | T::I64 | T::Int | T::U256 => {
                 Ty::Int(W::from_type(t))
             }
+            T::F32 => Ty::Float(super::core_ir::FloatWidth::F32),
+            T::F64 => Ty::Float(super::core_ir::FloatWidth::F64),
             T::List(a) => list(sub(a)),
             T::Set(a) => set(sub(a)),
             T::Option(a) => opt(sub(a)),
@@ -632,7 +698,9 @@ impl<'a> TypeChecker<'a, '_> {
             | T::U64
             | T::I64
             | T::Int
-            | T::U256 => Ok(()),
+            | T::U256
+            | T::F32
+            | T::F64 => Ok(()),
             T::List(a) | T::Set(a) | T::Option(a) => self.validate_type_expr(a, sp),
             T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
                 self.validate_type_expr(a, sp)?;
@@ -1247,6 +1315,11 @@ impl<'a> TypeChecker<'a, '_> {
                     self.name(out, &n, ty, *span)?;
                 }
             }
+            Pat::Float(raw, sp) => {
+                let want = super::core_ir::FloatWidth::from_literal_suffix(raw)
+                    .map_or_else(|| self.u.float_literal(), Ty::Float);
+                self.u.unify(t, want, *sp, code)?;
+            }
             Pat::Int(_, sp) | Pat::BigInt(_, sp) | Pat::Bits(_, sp) => {
                 let numeric = self.u.literal();
                 let ty = self.u.unify(t, numeric, *sp, code)?;
@@ -1559,7 +1632,7 @@ impl<'a> TypeChecker<'a, '_> {
         if self.d.params.contains_key(n) {
             return Err(mismatch(sp, format!("unknown variant {n}::{op}")));
         }
-        if width(n).is_some() {
+        if width(n).is_some() || super::core_ir::FloatWidth::from_namespace(n).is_some() {
             return Err(LangError::refusal(
                 "unknown-width-op",
                 sp,
@@ -1634,12 +1707,8 @@ impl<'a> TypeChecker<'a, '_> {
             | B::Sub
             | B::Mul
             | B::Div
-            | B::Rem
-            | B::BitAnd
-            | B::BitOr
-            | B::BitXor
-            | B::Shl
-            | B::Shr => Some(self.u.literal()),
+            | B::Rem => Some(self.u.scalar()),
+            B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr => Some(self.u.literal()),
         };
         let x = self.expr(a, scope, want.clone())?;
         let y = self.expr(b, scope, want)?;
@@ -1681,6 +1750,8 @@ impl<'a> TypeChecker<'a, '_> {
             Expr::Unit(_) => Ty::Unit,
             Expr::Bool(..) => Ty::Bool,
             Expr::Int(..) | Expr::BigInt(..) => self.u.literal(),
+            Expr::Float(raw, _) => super::core_ir::FloatWidth::from_literal_suffix(raw)
+                .map_or_else(|| self.u.float_literal(), Ty::Float),
             Expr::Str(..) => Ty::Str,
             Expr::Var(n, _) => self.lookup(n, scope, sp)?,
             Expr::Pipe { lhs, rhs, .. } => {
@@ -1998,15 +2069,11 @@ impl<'a> TypeChecker<'a, '_> {
                 Ty::Unit
             }
             Expr::Unary { expr, op, .. } => {
-                let numeric = self.u.literal();
-                self.expr(
-                    expr,
-                    scope,
-                    Some(match op {
-                        UnOp::Not => Ty::Bool,
-                        UnOp::Neg => numeric,
-                    }),
-                )?
+                let want = match op {
+                    UnOp::Not => Ty::Bool,
+                    UnOp::Neg => self.u.scalar(),
+                };
+                self.expr(expr, scope, Some(want))?
             }
             Expr::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs, scope, sp)?,
             Expr::Exists {

@@ -266,6 +266,7 @@ fn walk_core_purity(
         Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
+        | Expr::Float(..)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::Var(..)
@@ -307,24 +308,37 @@ fn walk_core_purity(
         }
         Expr::Unary { op, expr: inner, .. } => {
             if *op == UnOp::Neg {
-                let ty = pick_arith_type_core(types, inner, inner, expected)
-                    .or(Some(TypeExpr::Int));
-                if !(types.mathematical && matches!(ty, Some(TypeExpr::Int))) {
-                    *needs_res = true;
+                if matches!(inner.ty(), crate::lang::core_ir::CoreTy::Float(_)) {
+                    let ty = inner.ty().repr();
+                    walk_core_purity(types, inner, ty.as_ref(), needs_res, needs_coercion);
+                } else {
+                    let ty = pick_arith_type_core(types, inner, inner, expected)
+                        .or(Some(TypeExpr::Int));
+                    if !(types.mathematical && matches!(ty, Some(TypeExpr::Int))) {
+                        *needs_res = true;
+                    }
+                    walk_core_purity(types, inner, ty.as_ref(), needs_res, needs_coercion);
                 }
-                walk_core_purity(types, inner, ty.as_ref(), needs_res, needs_coercion);
             } else {
                 walk_core_purity(types, inner, Some(&TypeExpr::Bool), needs_res, needs_coercion);
             }
         }
-        Expr::Binary { op, lhs, rhs, .. } => match op {
+        Expr::Binary {
+            op, mode, lhs, rhs, ..
+        } => match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                let ty = pick_arith_type_core(types, lhs, rhs, expected);
-                if !(types.mathematical && ty == Some(TypeExpr::Int)) {
-                    *needs_res = true;
+                if let crate::lang::core_ir::BinaryMode::Float(fw) = mode {
+                    let ty = fw.to_type_expr();
+                    walk_core_purity(types, lhs, Some(&ty), needs_res, needs_coercion);
+                    walk_core_purity(types, rhs, Some(&ty), needs_res, needs_coercion);
+                } else {
+                    let ty = pick_arith_type_core(types, lhs, rhs, expected);
+                    if !(types.mathematical && ty == Some(TypeExpr::Int)) {
+                        *needs_res = true;
+                    }
+                    walk_core_purity(types, lhs, ty.as_ref(), needs_res, needs_coercion);
+                    walk_core_purity(types, rhs, ty.as_ref(), needs_res, needs_coercion);
                 }
-                walk_core_purity(types, lhs, ty.as_ref(), needs_res, needs_coercion);
-                walk_core_purity(types, rhs, ty.as_ref(), needs_res, needs_coercion);
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let (lt, rt) =

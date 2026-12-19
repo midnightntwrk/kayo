@@ -14,6 +14,8 @@ pub enum TokenKind {
     Int(i128),
     /// Canonical decimal digits of a literal exceeding `i128::MAX`.
     BigInt(String),
+    /// Floating-point literal (`1.5`, `1.5f32`, `1.0e-3f64`).
+    Float(String),
     /// String literal (unescaped contents).
     Str(String),
     /// `true` / `false`.
@@ -555,6 +557,7 @@ impl<'a> Lexer<'a> {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "hex, decimal, and IEEE float lexing")]
     fn lex_number(&mut self) -> Result<Token, LangError> {
         let start = self.i;
         let start_line = self.line;
@@ -598,6 +601,52 @@ impl<'a> Lexer<'a> {
         while self.i < len && (self.bytes[self.i].is_ascii_digit() || self.bytes[self.i] == b'_') {
             self.i += 1;
             self.col += 1;
+        }
+        if self.i + 1 < len
+            && self.bytes[self.i] == b'.'
+            && self.bytes[self.i + 1].is_ascii_digit()
+        {
+            self.i += 1;
+            self.col += 1;
+            while self.i < len
+                && (self.bytes[self.i].is_ascii_digit() || self.bytes[self.i] == b'_')
+            {
+                self.i += 1;
+                self.col += 1;
+            }
+            if self.i < len && (self.bytes[self.i] == b'e' || self.bytes[self.i] == b'E') {
+                let mut look = self.i + 1;
+                if look < len && (self.bytes[look] == b'+' || self.bytes[look] == b'-') {
+                    look += 1;
+                }
+                if look < len && self.bytes[look].is_ascii_digit() {
+                    let advance = look - self.i;
+                    self.i = look;
+                    self.col += u32::try_from(advance).unwrap_or(0);
+                    while self.i < len
+                        && (self.bytes[self.i].is_ascii_digit() || self.bytes[self.i] == b'_')
+                    {
+                        self.i += 1;
+                        self.col += 1;
+                    }
+                }
+            }
+            if self.i + 3 <= len
+                && (&self.bytes[self.i..self.i + 3] == b"f32"
+                    || &self.bytes[self.i..self.i + 3] == b"f64")
+                && (self.i + 3 == len
+                    || !(self.bytes[self.i + 3].is_ascii_alphanumeric()
+                        || self.bytes[self.i + 3] == b'_'))
+            {
+                self.i += 3;
+                self.col += 3;
+            }
+            let raw = self.src[start..self.i].to_owned();
+            let span = Span::new(start, self.i, start_line, start_col);
+            return Ok(Token {
+                kind: TokenKind::Float(raw),
+                span,
+            });
         }
         let raw: String = self.src[start..self.i]
             .chars()

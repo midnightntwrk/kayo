@@ -421,6 +421,8 @@ pub fn rust_type(ty: &TypeExpr) -> String {
         TypeExpr::U64 => "u64".to_owned(),
         TypeExpr::I64 => "i64".to_owned(),
         TypeExpr::U256 => "KayoU256".to_owned(),
+        TypeExpr::F32 => "KayoF32".to_owned(),
+        TypeExpr::F64 => "KayoF64".to_owned(),
         TypeExpr::Int => "KayoInt".to_owned(),
         TypeExpr::Str => "String".to_owned(),
         TypeExpr::Bytes => "KayoBytes".to_owned(),

@@ -124,6 +124,8 @@ pub(super) fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr])
         | TypeExpr::U32
         | TypeExpr::U64
         | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
         | TypeExpr::I64
         | TypeExpr::Int
         | TypeExpr::Unit
@@ -983,6 +985,8 @@ impl NameResolver<'_, '_> {
             | TypeExpr::U32
             | TypeExpr::U64
             | TypeExpr::U256
+            | TypeExpr::F32
+            | TypeExpr::F64
             | TypeExpr::I64
             | TypeExpr::Int
             | TypeExpr::Unit
@@ -1059,6 +1063,7 @@ impl NameResolver<'_, '_> {
             | Pat::Bool(..)
             | Pat::Int(..)
             | Pat::BigInt(..)
+            | Pat::Float(..)
             | Pat::Neg(..)
             | Pat::TupleList(..)
             | Pat::Str(..)
@@ -1415,6 +1420,7 @@ impl NameResolver<'_, '_> {
             Expr::Unit(_)
             | Expr::Int(_, _)
             | Expr::BigInt(_, _)
+            | Expr::Float(_, _)
             | Expr::Bool(_, _)
             | Expr::Str(_, _)
             | Expr::None(_) => Ok(()),
@@ -1471,6 +1477,7 @@ fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
         Pat::Wild(_)
         | Pat::Int(..)
         | Pat::BigInt(..)
+        | Pat::Float(..)
         | Pat::Bool(..)
         | Pat::Str(..)
         | Pat::None(_)

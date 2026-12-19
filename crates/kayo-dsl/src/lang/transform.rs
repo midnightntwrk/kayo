@@ -372,6 +372,7 @@ fn collect_pat_edits(
         Pat::Wild(_)
         | Pat::Int(..)
         | Pat::BigInt(..)
+        | Pat::Float(..)
         | Pat::Bool(..)
         | Pat::Str(..)
         | Pat::None(_)
@@ -505,6 +506,7 @@ fn collect_expr_edits(
         | Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
+        | Expr::Float(..)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_) => {}

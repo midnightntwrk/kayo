@@ -290,6 +290,8 @@ pub partial fn vals_eq(a: KVal, b: KVal) -> Bool {
         (KVal::U256Val(x), KVal::U256Val(y)) => x == y,
         (KVal::U256Val(x), KVal::Int(_, y)) => y >= 0 && U256::to_int(x) == y,
         (KVal::Int(_, x), KVal::U256Val(y)) => x >= 0 && x == U256::to_int(y),
+        (KVal::F32Val(x), KVal::F32Val(y)) => x == y,
+        (KVal::F64Val(x), KVal::F64Val(y)) => x == y,
         (KVal::Str(x), KVal::Str(y)) => x == y,
         (KVal::Bytes(x), KVal::Bytes(y)) => x == y,
         (KVal::NoneVal, KVal::NoneVal) => true,
@@ -381,6 +383,19 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
             Option::Some(env)
         } else {
             Option::None
+        },
+        KPat::FloatLit(s) => match val {
+            KVal::F32Val(x) => if x == F32::from_bits(U64::to_u32(Int::to_u64(parse_float_lit_bits(s, true)))) {
+                Option::Some(env)
+            } else {
+                Option::None
+            },
+            KVal::F64Val(x) => if x == F64::from_bits(Int::to_u64(parse_float_lit_bits(s, false))) {
+                Option::Some(env)
+            } else {
+                Option::None
+            },
+            _ => Option::None,
         },
         KPat::StrLit(s) => match val {
             KVal::Str(vs) => if vs == Str::unescape_lit(s) {

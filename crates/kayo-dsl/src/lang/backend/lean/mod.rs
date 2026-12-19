@@ -995,6 +995,8 @@ pub(super) fn lean_type(ty: &TypeExpr) -> String {
         TypeExpr::I64 => "Int64".to_owned(),
         TypeExpr::Int => "Int".to_owned(),
         TypeExpr::U256 => "KayoU256".to_owned(),
+        TypeExpr::F32 => "KayoF32".to_owned(),
+        TypeExpr::F64 => "KayoF64".to_owned(),
         TypeExpr::Str => "String".to_owned(),
         TypeExpr::Bytes => "KayoBytes".to_owned(),
         TypeExpr::Option(t) => format!("(Option {})", lean_type(t)),

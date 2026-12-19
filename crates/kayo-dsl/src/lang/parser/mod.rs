@@ -309,6 +309,8 @@ impl Parser {
             "U64" => Ok(TypeExpr::U64),
             "I64" => Ok(TypeExpr::I64),
             "U256" => Ok(TypeExpr::U256),
+            "F32" => Ok(TypeExpr::F32),
+            "F64" => Ok(TypeExpr::F64),
             "Int" => Ok(TypeExpr::Int),
             "Str" => Ok(TypeExpr::Str),
             "Bytes" => Ok(TypeExpr::Bytes),

@@ -164,6 +164,73 @@ fn bit_op(op: Str, w: Str, a: Int, b: Int) -> Result<CoreVal, Exit> {
     }
 }
 
+fn float_total_order_key(w: Str, bits: Int) -> Int {
+    if w == "F32" {
+        if bits >= 2147483648 {
+            4294967295 - bits
+        } else {
+            bits + 2147483648
+        }
+    } else if bits >= 9223372036854775808 {
+        18446744073709551615 - bits
+    } else {
+        bits + 9223372036854775808
+    }
+}
+
+fn float_f32(bits: Int) -> F32 {
+    F32::from_bits(U64::to_u32(Int::to_u64(bits)))
+}
+
+fn float_f64(bits: Int) -> F64 {
+    F64::from_bits(Int::to_u64(bits))
+}
+
+fn f32_val(x: F32) -> CoreVal {
+    CoreVal::Float("F32", U32::to_int(F32::to_bits(x)))
+}
+
+fn f64_val(x: F64) -> CoreVal {
+    CoreVal::Float("F64", U64::to_int(F64::to_bits(x)))
+}
+
+fn canon_float_val(w: Str, bits: Int) -> CoreVal {
+    if w == "F32" {
+        f32_val(float_f32(bits))
+    } else {
+        f64_val(float_f64(bits))
+    }
+}
+
+fn hex_digit_lower(d: Int) -> Str {
+    match d {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+partial fn hex_fixed(n: Int, digits: Int) -> Str {
+    if digits <= 0 {
+        ""
+    } else {
+        hex_fixed(n / 16, digits - 1) ++ hex_digit_lower(n % 16)
+    }
+}
+
 fn binary(op: Str, mode: Str, x: CoreVal, y: CoreVal) -> Result<CoreVal, Exit> {
     match (op, x, y) {
         ("Eq", _, _) => Result::Ok(CoreVal::Bool(x == y)),
@@ -171,6 +238,18 @@ fn binary(op: Str, mode: Str, x: CoreVal, y: CoreVal) -> Result<CoreVal, Exit> {
         ("Concat", CoreVal::Seq(a), CoreVal::Seq(b)) => Result::Ok(CoreVal::Seq(a ++ b)),
         ("Concat", CoreVal::Raw(a), CoreVal::Raw(b)) => Result::Ok(CoreVal::Raw(a ++ b)),
         ("Concat", CoreVal::Text(a), CoreVal::Text(b)) => Result::Ok(CoreVal::Text(a ++ b)),
+        (_, CoreVal::Float(w, a), CoreVal::Float(_, b)) => match op {
+            "Add" => Result::Ok(if w == "F32" { f32_val(F32::add(float_f32(a), float_f32(b))) } else { f64_val(F64::add(float_f64(a), float_f64(b))) }),
+            "Sub" => Result::Ok(if w == "F32" { f32_val(F32::sub(float_f32(a), float_f32(b))) } else { f64_val(F64::sub(float_f64(a), float_f64(b))) }),
+            "Mul" => Result::Ok(if w == "F32" { f32_val(F32::mul(float_f32(a), float_f32(b))) } else { f64_val(F64::mul(float_f64(a), float_f64(b))) }),
+            "Div" => Result::Ok(if w == "F32" { f32_val(F32::div(float_f32(a), float_f32(b))) } else { f64_val(F64::div(float_f64(a), float_f64(b))) }),
+            "Rem" => Result::Ok(if w == "F32" { f32_val(F32::rem(float_f32(a), float_f32(b))) } else { f64_val(F64::rem(float_f64(a), float_f64(b))) }),
+            "Lt" => Result::Ok(CoreVal::Bool(float_total_order_key(w, a) < float_total_order_key(w, b))),
+            "Le" => Result::Ok(CoreVal::Bool(float_total_order_key(w, a) <= float_total_order_key(w, b))),
+            "Gt" => Result::Ok(CoreVal::Bool(float_total_order_key(w, a) > float_total_order_key(w, b))),
+            "Ge" => Result::Ok(CoreVal::Bool(float_total_order_key(w, a) >= float_total_order_key(w, b))),
+            _ => Result::Err(Exit::Fault("type-mismatch-binop")),
+        },
         (_, CoreVal::Num(_, a), CoreVal::Num(_, b)) => match op {
             "Add" => checked(mode, a + b),
             "Sub" => checked(mode, a - b),
@@ -262,6 +341,7 @@ partial fn lex_before(xs: List<CoreVal>, ys: List<CoreVal>) -> Bool {
 partial fn before(a: CoreVal, b: CoreVal) -> Bool {
     match (a, b) {
         (CoreVal::Num(_, x), CoreVal::Num(_, y)) => x < y,
+        (CoreVal::Float(w, x), CoreVal::Float(_, y)) => float_total_order_key(w, x) < float_total_order_key(w, y),
         (CoreVal::Bool(x), CoreVal::Bool(y)) => !x && y,
         (CoreVal::Text(x), CoreVal::Text(y)) => text_before(x, y, 0),
         (CoreVal::Raw(x), CoreVal::Raw(y)) => bytes_before(x, y, 0),
@@ -363,6 +443,25 @@ fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
         }),
         (BuiltinOp::IntToStr(_), [CoreVal::Num(_, n)]) => Result::Ok(CoreVal::Text(Int::to_str(n))),
         (BuiltinOp::IntCast(a, b), [x]) => convert(a, b, x),
+        (BuiltinOp::FloatFromBits(w), [CoreVal::Num(_, b)]) => Result::Ok(canon_float_val(w, b)),
+        (BuiltinOp::FloatToBits(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Num(if w == "F32" { "U32" } else { "U64" }, b)),
+        (BuiltinOp::FloatIsNaN(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::is_nan(float_f32(b)) } else { F64::is_nan(float_f64(b)) })),
+        (BuiltinOp::FloatIsInfinite(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::is_infinite(float_f32(b)) } else { F64::is_infinite(float_f64(b)) })),
+        (BuiltinOp::FloatNeg(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::neg(float_f32(b))) } else { f64_val(F64::neg(float_f64(b))) }),
+        (BuiltinOp::FloatAbs(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::abs(float_f32(b))) } else { f64_val(F64::abs(float_f64(b))) }),
+        (BuiltinOp::FloatSqrt(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::sqrt(float_f32(b))) } else { f64_val(F64::sqrt(float_f64(b))) }),
+        (BuiltinOp::FloatAdd(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::add(float_f32(a), float_f32(b))) } else { f64_val(F64::add(float_f64(a), float_f64(b))) }),
+        (BuiltinOp::FloatSub(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::sub(float_f32(a), float_f32(b))) } else { f64_val(F64::sub(float_f64(a), float_f64(b))) }),
+        (BuiltinOp::FloatMul(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::mul(float_f32(a), float_f32(b))) } else { f64_val(F64::mul(float_f64(a), float_f64(b))) }),
+        (BuiltinOp::FloatDiv(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::div(float_f32(a), float_f32(b))) } else { f64_val(F64::div(float_f64(a), float_f64(b))) }),
+        (BuiltinOp::FloatRem(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::rem(float_f32(a), float_f32(b))) } else { f64_val(F64::rem(float_f64(a), float_f64(b))) }),
+        (BuiltinOp::FloatIeeeEq(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_eq(float_f32(a), float_f32(b)) } else { F64::ieee_eq(float_f64(a), float_f64(b)) })),
+        (BuiltinOp::FloatIeeeLt(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_lt(float_f32(a), float_f32(b)) } else { F64::ieee_lt(float_f64(a), float_f64(b)) })),
+        (BuiltinOp::FloatIeeeLe(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_le(float_f32(a), float_f32(b)) } else { F64::ieee_le(float_f64(a), float_f64(b)) })),
+        (BuiltinOp::FloatIeeeGt(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_gt(float_f32(a), float_f32(b)) } else { F64::ieee_gt(float_f64(a), float_f64(b)) })),
+        (BuiltinOp::FloatIeeeGe(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_ge(float_f32(a), float_f32(b)) } else { F64::ieee_ge(float_f64(a), float_f64(b)) })),
+        (BuiltinOp::FloatCast("F32", "F64"), [CoreVal::Float(_, a)]) => Result::Ok(f64_val(F32::to_f64(float_f32(a)))),
+        (BuiltinOp::FloatCast("F64", "F32"), [CoreVal::Float(_, a)]) => Result::Ok(f32_val(F64::to_f32(float_f64(a)))),
         (_, [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => match op {
             BuiltinOp::IntWrappingAdd(w) => Result::Ok(cast(w, a + b)),
             BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a - b)),
@@ -457,6 +556,11 @@ partial fn accepts(p: CorePat, x: CoreVal, env: Env) -> Option<Env> {
             bit_patterns(List::reverse(parts), n, env)
         },
         (CorePat::Num(n), CoreVal::Num(_, i)) => if number(n) == i {
+            yes
+        } else {
+            Option::None
+        },
+        (CorePat::Float(w, b), CoreVal::Float(vw, vb)) => if w == vw && canon_float_val(w, b) == CoreVal::Float(vw, vb) {
             yes
         } else {
             Option::None
@@ -609,6 +713,7 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
         Node::False => Result::Ok(CoreVal::Bool(false)),
         Node::Text(s) => Result::Ok(CoreVal::Text(Str::unescape_lit(s))),
         Node::Num(n) => Result::Ok(annotate(t, CoreVal::Num("Int", number(n)))),
+        Node::Float(w, b) => Result::Ok(canon_float_val(w, b)),
         Node::Var(v) => need(lookup(e, v), "unbound-var"),
         Node::Const(n) => need(Map::get(w.constants, n), "unbound-var"),
         Node::Coerce(src, a) => convert(src, width(t), eval(a, e, w)?),
@@ -677,6 +782,8 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
             ("Not", CoreVal::Bool(b)) => Result::Ok(CoreVal::Bool(!b)),
             ("Neg", CoreVal::Num("U256", _)) => Result::Err(Exit::Fault("neg-non-int")),
             ("Neg", CoreVal::Num(k, i)) => checked(k, 0 - i),
+            ("Neg", CoreVal::Float("F32", b)) => Result::Ok(f32_val(F32::neg(float_f32(b)))),
+            ("Neg", CoreVal::Float("F64", b)) => Result::Ok(f64_val(F64::neg(float_f64(b)))),
             _ => Result::Err(Exit::Fault("invalid-unary")),
         },
         Node::Binary(op, mode, a, b) => {
@@ -761,6 +868,8 @@ partial fn render(v: CoreVal) -> Str {
             "bool(false)"
         },
         CoreVal::Num(_, n) => "int(" ++ Int::to_str(n) ++ ")",
+        CoreVal::Float("F32", b) => "f32(0x" ++ hex_fixed(b, 8) ++ ")",
+        CoreVal::Float(_, b) => "f64(0x" ++ hex_fixed(b, 16) ++ ")",
         CoreVal::Text(s) => "str(\"" ++ escape(s, 0, 0) ++ "\")",
         CoreVal::Raw(bs) => "bytes([" ++ render_bytes(bs, 0) ++ "])",
         CoreVal::Pair(a, b) => "tuple(" ++ render(a) ++ ", " ++ render(b) ++ ")",

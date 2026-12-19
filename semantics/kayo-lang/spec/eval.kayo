@@ -409,6 +409,8 @@ fn eval_bin_arith(op: Str, av: KVal, bv: KVal) -> EvalFlow {
         (op2, KVal::U256Val(a), KVal::U256Val(b)) => eval_u256_binop(op2, a, b),
         (op2, KVal::U256Val(a), KVal::Int(_, b)) => eval_u256_binop(op2, a, U256::from_int(b)),
         (op2, KVal::Int(_, a), KVal::U256Val(b)) => eval_u256_binop(op2, U256::from_int(a), b),
+        (op2, KVal::F32Val(a), KVal::F32Val(b)) => eval_f32_binop(op2, a, b),
+        (op2, KVal::F64Val(a), KVal::F64Val(b)) => eval_f64_binop(op2, a, b),
         (op2, KVal::Int(wa, a), KVal::Int(wb, b)) => {
             let w = merge_widths(wa, wb);
             if op2 == "+" {
@@ -520,6 +522,54 @@ fn eval_u256_binop(op: Str, a: U256, b: U256) -> EvalFlow {
     }
 }
 
+fn eval_f32_binop(op: Str, a: F32, b: F32) -> EvalFlow {
+    if op == "+" {
+        EvalFlow::Ok(KVal::F32Val(F32::add(a, b)))
+    } else if op == "-" {
+        EvalFlow::Ok(KVal::F32Val(F32::sub(a, b)))
+    } else if op == "*" {
+        EvalFlow::Ok(KVal::F32Val(F32::mul(a, b)))
+    } else if op == "/" {
+        EvalFlow::Ok(KVal::F32Val(F32::div(a, b)))
+    } else if op == "%" {
+        EvalFlow::Ok(KVal::F32Val(F32::rem(a, b)))
+    } else if op == "<" {
+        EvalFlow::Ok(KVal::Bool(a < b))
+    } else if op == "<=" {
+        EvalFlow::Ok(KVal::Bool(a <= b))
+    } else if op == ">" {
+        EvalFlow::Ok(KVal::Bool(a > b))
+    } else if op == ">=" {
+        EvalFlow::Ok(KVal::Bool(a >= b))
+    } else {
+        EvalFlow::Refused("type-mismatch-binop")
+    }
+}
+
+fn eval_f64_binop(op: Str, a: F64, b: F64) -> EvalFlow {
+    if op == "+" {
+        EvalFlow::Ok(KVal::F64Val(F64::add(a, b)))
+    } else if op == "-" {
+        EvalFlow::Ok(KVal::F64Val(F64::sub(a, b)))
+    } else if op == "*" {
+        EvalFlow::Ok(KVal::F64Val(F64::mul(a, b)))
+    } else if op == "/" {
+        EvalFlow::Ok(KVal::F64Val(F64::div(a, b)))
+    } else if op == "%" {
+        EvalFlow::Ok(KVal::F64Val(F64::rem(a, b)))
+    } else if op == "<" {
+        EvalFlow::Ok(KVal::Bool(a < b))
+    } else if op == "<=" {
+        EvalFlow::Ok(KVal::Bool(a <= b))
+    } else if op == ">" {
+        EvalFlow::Ok(KVal::Bool(a > b))
+    } else if op == ">=" {
+        EvalFlow::Ok(KVal::Bool(a >= b))
+    } else {
+        EvalFlow::Refused("type-mismatch-binop")
+    }
+}
+
 fn u256_opt_val(o: Option<U256>) -> KVal {
     match o {
         Option::Some(u) => KVal::SomeVal(KVal::U256Val(u)),
@@ -535,7 +585,57 @@ fn wrap_res_flow(r: Result<KVal, Str>) -> EvalFlow {
 }
 
 fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
-    if ns == "U256" {
+    if ns == "F32" {
+        match (op, args) {
+            ("from_bits", [v]) => match val_to_int(v) {
+                Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::from_bits(U64::to_u32(Int::to_u64(n)))))),
+                Option::None => Option::None,
+            },
+            ("to_bits", [KVal::F32Val(x)]) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U32, U32::to_int(F32::to_bits(x))))),
+            ("is_nan", [KVal::F32Val(x)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F32::is_nan(x)))),
+            ("is_infinite", [KVal::F32Val(x)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F32::is_infinite(x)))),
+            ("neg", [KVal::F32Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::neg(x)))),
+            ("abs", [KVal::F32Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::abs(x)))),
+            ("sqrt", [KVal::F32Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::sqrt(x)))),
+            ("add", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::add(a, b)))),
+            ("sub", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::sub(a, b)))),
+            ("mul", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::mul(a, b)))),
+            ("div", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::div(a, b)))),
+            ("rem", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F32::rem(a, b)))),
+            ("ieee_eq", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F32::ieee_eq(a, b)))),
+            ("ieee_lt", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F32::ieee_lt(a, b)))),
+            ("ieee_le", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F32::ieee_le(a, b)))),
+            ("ieee_gt", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F32::ieee_gt(a, b)))),
+            ("ieee_ge", [KVal::F32Val(a), KVal::F32Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F32::ieee_ge(a, b)))),
+            ("to_f64", [KVal::F32Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F32::to_f64(x)))),
+            _ => Option::None,
+        }
+    } else if ns == "F64" {
+        match (op, args) {
+            ("from_bits", [v]) => match val_to_int(v) {
+                Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::from_bits(Int::to_u64(n))))),
+                Option::None => Option::None,
+            },
+            ("to_bits", [KVal::F64Val(x)]) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U64, U64::to_int(F64::to_bits(x))))),
+            ("is_nan", [KVal::F64Val(x)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F64::is_nan(x)))),
+            ("is_infinite", [KVal::F64Val(x)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F64::is_infinite(x)))),
+            ("neg", [KVal::F64Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::neg(x)))),
+            ("abs", [KVal::F64Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::abs(x)))),
+            ("sqrt", [KVal::F64Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::sqrt(x)))),
+            ("add", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::add(a, b)))),
+            ("sub", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::sub(a, b)))),
+            ("mul", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::mul(a, b)))),
+            ("div", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::div(a, b)))),
+            ("rem", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::F64Val(F64::rem(a, b)))),
+            ("ieee_eq", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F64::ieee_eq(a, b)))),
+            ("ieee_lt", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F64::ieee_lt(a, b)))),
+            ("ieee_le", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F64::ieee_le(a, b)))),
+            ("ieee_gt", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F64::ieee_gt(a, b)))),
+            ("ieee_ge", [KVal::F64Val(a), KVal::F64Val(b)]) => Option::Some(EvalFlow::Ok(KVal::Bool(F64::ieee_ge(a, b)))),
+            ("to_f32", [KVal::F64Val(x)]) => Option::Some(EvalFlow::Ok(KVal::F32Val(F64::to_f32(x)))),
+            _ => Option::None,
+        }
+    } else if ns == "U256" {
         match (op, args) {
             ("from_u64", [v]) => match cast_source(KWidth::U64, v) {
                 Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::from_int(n)))),
@@ -1476,6 +1576,7 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
         KExpr::IntLit(n) => (EvalFlow::Ok(decimal_value(n, KWidth::Int)), effs),
         KExpr::FixedLit(t, n) => (wrap_res_flow(checked_int(width_from_type(t), n)), effs),
         KExpr::HexLit(h) => (EvalFlow::Ok(decimal_value(hex_integer(h), KWidth::Int)), effs),
+        KExpr::FloatLit(s) => (EvalFlow::Ok(parse_float_lit_val(s)), effs),
         KExpr::BoolTrue => (EvalFlow::Ok(KVal::Bool(true)), effs),
         KExpr::BoolFalse => (EvalFlow::Ok(KVal::Bool(false)), effs),
         KExpr::StrLit(s) => (EvalFlow::Ok(KVal::Str(Str::unescape_lit(s))), effs),
@@ -1635,6 +1736,8 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
             let (r0, effs1) = eval_expr_eff(a, w, env, effs);
             match r0 {
                 EvalFlow::Ok(KVal::Int(wd, n)) => (wrap_res_flow(checked_int(wd, 0 - n)), effs1),
+                EvalFlow::Ok(KVal::F32Val(x)) => (EvalFlow::Ok(KVal::F32Val(F32::neg(x))), effs1),
+                EvalFlow::Ok(KVal::F64Val(x)) => (EvalFlow::Ok(KVal::F64Val(F64::neg(x))), effs1),
                 EvalFlow::Ok(_) => (EvalFlow::Refused("neg-non-int"), effs1),
                 other => (other, effs1),
             }

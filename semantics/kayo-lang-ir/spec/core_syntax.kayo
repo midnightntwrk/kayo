@@ -74,6 +74,7 @@ grammar CoreDump: CoreLex <-> CoreProgram {
         "unconstrained" <-> Node::Unconstrained;
         "unit" <-> Node::Unit;
         "num" n:Signed <-> Node::Num(n);
+        "float" Name(w) Nat(b) <-> Node::Float(w, b);
         "true" <-> Node::True;
         "false" <-> Node::False;
         "str" Quoted(s) <-> Node::Text(s);
@@ -116,6 +117,7 @@ grammar CoreDump: CoreLex <-> CoreProgram {
     CorePat {
         "(" "wild" ")" <-> CorePat::Wild;
         "(" "num" n:Signed ")" <-> CorePat::Num(n);
+        "(" "float" Name(w) Nat(b) ")" <-> CorePat::Float(w, b);
         "(" "true" ")" <-> CorePat::True;
         "(" "false" ")" <-> CorePat::False;
         "(" "str" Quoted(s) ")" <-> CorePat::Text(s);
@@ -204,5 +206,23 @@ grammar CoreDump: CoreLex <-> CoreProgram {
         "IntSaturatingMul" Name(w) <-> BuiltinOp::IntSaturatingMul(w);
         "IntToStr" Name(w) <-> BuiltinOp::IntToStr(w);
         "IntCast" Name(a) Name(b) <-> BuiltinOp::IntCast(a, b);
+        "FloatFromBits" Name(w) <-> BuiltinOp::FloatFromBits(w);
+        "FloatToBits" Name(w) <-> BuiltinOp::FloatToBits(w);
+        "FloatIsNaN" Name(w) <-> BuiltinOp::FloatIsNaN(w);
+        "FloatIsInfinite" Name(w) <-> BuiltinOp::FloatIsInfinite(w);
+        "FloatNeg" Name(w) <-> BuiltinOp::FloatNeg(w);
+        "FloatAbs" Name(w) <-> BuiltinOp::FloatAbs(w);
+        "FloatAdd" Name(w) <-> BuiltinOp::FloatAdd(w);
+        "FloatSub" Name(w) <-> BuiltinOp::FloatSub(w);
+        "FloatMul" Name(w) <-> BuiltinOp::FloatMul(w);
+        "FloatDiv" Name(w) <-> BuiltinOp::FloatDiv(w);
+        "FloatRem" Name(w) <-> BuiltinOp::FloatRem(w);
+        "FloatSqrt" Name(w) <-> BuiltinOp::FloatSqrt(w);
+        "FloatIeeeEq" Name(w) <-> BuiltinOp::FloatIeeeEq(w);
+        "FloatIeeeLt" Name(w) <-> BuiltinOp::FloatIeeeLt(w);
+        "FloatIeeeLe" Name(w) <-> BuiltinOp::FloatIeeeLe(w);
+        "FloatIeeeGt" Name(w) <-> BuiltinOp::FloatIeeeGt(w);
+        "FloatIeeeGe" Name(w) <-> BuiltinOp::FloatIeeeGe(w);
+        "FloatCast" Name(a) Name(b) <-> BuiltinOp::FloatCast(a, b);
     }
 }

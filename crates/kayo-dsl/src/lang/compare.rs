@@ -364,6 +364,8 @@ pub fn canonicalize_val_for(val: &Val, program: Option<&CoreProgram>) -> String 
         Val::Z(n) => format!("int({n})"),
         Val::Int(_, n) => format!("int({n})"),
         Val::U256(u) => format!("int({})", u.to_dec_string()),
+        Val::F32(f) => format!("f32(0x{:08x})", f.to_bits()),
+        Val::F64(f) => format!("f64(0x{:016x})", f.to_bits()),
         Val::Bytes(bs) => {
             let parts: Vec<String> = bs.iter().map(u8::to_string).collect();
             format!("bytes([{}])", parts.join(", "))
@@ -477,6 +479,8 @@ pub fn canonicalize_val_typed(val: &Val) -> String {
             format!("{tag}({n})")
         }
         Val::U256(u) => format!("u256({})", u.to_dec_string()),
+        Val::F32(f) => format!("f32(0x{:08x})", f.to_bits()),
+        Val::F64(f) => format!("f64(0x{:016x})", f.to_bits()),
         Val::Bytes(bs) => {
             let parts: Vec<String> = bs.iter().map(u8::to_string).collect();
             format!("bytes([{}])", parts.join(", "))
@@ -581,6 +585,12 @@ pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
         CoreTy::Bytes => matches!(val, Val::Bytes(_))
             .then_some(())
             .ok_or_else(|| format!("expected Bytes, got {}", canonicalize_val_typed(val))),
+        CoreTy::Float(crate::lang::core_ir::FloatWidth::F32) => matches!(val, Val::F32(_))
+            .then_some(())
+            .ok_or_else(|| format!("expected F32, got {}", canonicalize_val_typed(val))),
+        CoreTy::Float(crate::lang::core_ir::FloatWidth::F64) => matches!(val, Val::F64(_))
+            .then_some(())
+            .ok_or_else(|| format!("expected F64, got {}", canonicalize_val_typed(val))),
         CoreTy::Int(expected_w) => match (expected_w, val) {
             (IntWidth::Int, Val::Z(_) | Val::Int(IntWidth::Int, _))
             | (IntWidth::U256, Val::U256(_)) => Ok(()),
@@ -737,6 +747,8 @@ enum CanonVal {
     Struct(String),
     Ctor(String),
     Step(String),
+    F32,
+    F64,
 }
 
 struct CanonParser<'a> {
@@ -850,6 +862,30 @@ impl<'a> CanonParser<'a> {
                     .to_owned();
                 self.expect_lit(")")?;
                 Ok(CanonVal::Int(raw))
+            }
+            "f32" => {
+                self.expect_lit("(0x")?;
+                let start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_hexdigit() {
+                    self.pos += 1;
+                }
+                if self.pos - start != 8 {
+                    return Err(format!("invalid f32 payload near `{}`", self.preview()));
+                }
+                self.expect_lit(")")?;
+                Ok(CanonVal::F32)
+            }
+            "f64" => {
+                self.expect_lit("(0x")?;
+                let start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_hexdigit() {
+                    self.pos += 1;
+                }
+                if self.pos - start != 16 {
+                    return Err(format!("invalid f64 payload near `{}`", self.preview()));
+                }
+                self.expect_lit(")")?;
+                Ok(CanonVal::F64)
             }
             "str" => {
                 self.expect_lit("(")?;
@@ -1056,6 +1092,7 @@ fn check_int_range(raw: &str, w: IntWidth) -> Result<(), String> {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "exhaustive CanonVal vs CoreTy check")]
 fn check_canon_val_against_ty(val: &CanonVal, ty: &CoreTy) -> Result<(), String> {
     match ty {
         CoreTy::TypeParam(_) => Ok(()),
@@ -1075,6 +1112,12 @@ fn check_canon_val_against_ty(val: &CanonVal, ty: &CoreTy) -> Result<(), String>
             CanonVal::Int(raw) => check_int_range(raw, *w),
             _ => Err(format!("expected {w:?}, got {val:?}")),
         },
+        CoreTy::Float(crate::lang::core_ir::FloatWidth::F32) => matches!(val, CanonVal::F32)
+            .then_some(())
+            .ok_or_else(|| format!("expected F32, got {val:?}")),
+        CoreTy::Float(crate::lang::core_ir::FloatWidth::F64) => matches!(val, CanonVal::F64)
+            .then_some(())
+            .ok_or_else(|| format!("expected F64, got {val:?}")),
         CoreTy::Pair(a, b) => match val {
             CanonVal::Tuple(va, vb) => {
                 check_canon_val_against_ty(va, a)?;
@@ -1918,6 +1961,11 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
             let output = build.path().join("libkayo_native_rt.rlib");
             fs::write(&input, include_str!("../../../kayo-native-rt/src/lib.rs"))
                 .map_err(|e| e.to_string())?;
+            fs::write(
+                build.path().join("float.rs"),
+                include_str!("../../../kayo-native-rt/src/float.rs"),
+            )
+            .map_err(|e| e.to_string())?;
             let result = kayo_process::ProcessSpec::new("rustc")
                 .args([
                     "--edition=2024",

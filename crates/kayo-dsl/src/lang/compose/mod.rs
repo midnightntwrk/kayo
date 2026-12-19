@@ -116,6 +116,7 @@ pub(super) fn pat_vars_linear(p: &Pat, seen: &mut BTreeSet<String>) -> bool {
         Pat::Wild(_)
         | Pat::Int(..)
         | Pat::BigInt(..)
+        | Pat::Float(..)
         | Pat::Bool(..)
         | Pat::Str(..)
         | Pat::None(_)

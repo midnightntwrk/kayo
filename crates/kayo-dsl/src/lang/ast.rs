@@ -160,6 +160,10 @@ pub enum TypeExpr {
     I64,
     /// `U256`
     U256,
+    /// `F32` (IEEE-754 binary32)
+    F32,
+    /// `F64` (IEEE-754 binary64)
+    F64,
     /// `Int`
     Int,
     /// `Str`
@@ -994,6 +998,8 @@ pub enum Pat {
     Int(i128, Span),
     /// Canonical decimal integer outside the inline `i128` range.
     BigInt(String, Span),
+    /// Floating-point literal (`1.5`, `1.5f32`, `1.0e-3f64`).
+    Float(String, Span),
     /// Boolean literal.
     Bool(bool, Span),
     /// String literal.
@@ -1164,6 +1170,8 @@ pub enum Expr {
     Int(i128, Span),
     /// Canonical decimal integer outside the inline `i128` range.
     BigInt(String, Span),
+    /// Floating-point literal (`1.5`, `1.5f32`, `1.0e-3f64`).
+    Float(String, Span),
     /// Boolean literal.
     Bool(bool, Span),
     /// String literal.
@@ -1449,6 +1457,7 @@ impl Expr {
             | Self::Unconstrained(_, s)
             | Self::Int(_, s)
             | Self::BigInt(_, s)
+            | Self::Float(_, s)
             | Self::Bool(_, s)
             | Self::Str(_, s)
             | Self::Var(_, s)

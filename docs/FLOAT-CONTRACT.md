@@ -1,6 +1,8 @@
-# Kayo `FLOAT.*` Host Evaluator Contract
+# Kayo Floating-Point Contract (`kayo-hooks` KORE `FLOAT.*` & `kayo-lang` `F32`/`F64`)
 
-This document states the exact behavioral contract guaranteed by `kayo-symbolic`'s native `FLOAT.*` pure hook evaluator ([`float_exact.rs`](../crates/kayo-symbolic/src/native/float_exact.rs), dispatched from [`hooks_eval.rs`](../crates/kayo-symbolic/src/native/hooks_eval.rs)).
+This document states the exact behavioral contract guaranteed by:
+1. The shared arbitrary-precision `FLOAT.*` pure engine in [`kayo-hooks::float_exact`](../crates/kayo-hooks/src/float_exact.rs) (dispatched from `kayo-symbolic`'s thin KORE `ReadingPolicy` adapter in [`hooks_eval.rs`](../crates/kayo-symbolic/src/native/hooks_eval.rs)).
+2. The deterministic IEEE-754 `F32` / `F64` language primitives in `kayo-lang` ([`semantics/kayo-lang/spec/`](../semantics/kayo-lang/spec/), [`semantics/kayo-lang-ir/spec/`](../semantics/kayo-lang-ir/spec/), [`kayo-native-rt::float`](../crates/kayo-native-rt/src/float.rs), [`KayoPrelude/Float.lean`](../lean/kayo-prelude/KayoPrelude/Float.lean), KORE symbolic runtime, and Z3 `FloatingPoint` SMT-LIB2 encoder).
 
 Semantics definitions (such as `semantics/kore/kore-float.k`) may rely on host `FLOAT.*` evaluation **only** within the format box, rounding guarantees, and special-value rules specified below.
 
@@ -13,13 +15,14 @@ Semantics definitions (such as `semantics/kore/kore-float.k`) may rely on host `
 - **Provably Correct Transcendentals**: transcendental hooks (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `pow`) and high-degree irrational roots use rigorous closed fixed-point interval arithmetic `[lo / 2^W, hi / 2^W]` with **Ziv's adaptive precision refinement** (starting at `precision + 44` bits and doubling guard bits up to `precision + 4096` bits). A datum is returned **only** after both interval endpoints round to the **identical** IEEE 754 datum in the target format (and agree on sign), providing a constructive proof of correct nearest-even rounding.
 - **Canonical KORE Output Spelling**:
   - Special values: `NaNp<P>x<E>`, `Infinityp<P>x<E>`, `-Infinityp<P>x<E>`, `0.0p<P>x<E>`, `-0.0p<P>x<E>`.
-  - Finite values with canonical odd representation `(-1)^s * m * 2^e`: exact non-scientific decimal when `|e| <= 24000`, and round-trip-exact scientific notation (`floor(P * log10(2)) + 6` significant digits) when `|e| > 24000`.
+  - Finite values with canonical odd representation `(-1)^s * m * 2^e`: exact non-scientific decimal within the spelling box (`fSpellBox`: magnitude up to `M <= 20` / `|e| <= 24000`), and round-trip-exact scientific notation (`1.0e+1000000001p53x11` for extreme overflow magnitudes) outside it.
+  - `STRING.floatFormat` uses arbitrary-precision `ExactFloat::format_mpfr` directly with zero `f64` truncation and explicit `HostRefused` refusal on extreme width/precision requests outside the host box.
 
 ---
 
 ## 2. Host Format Boxes & Refusal Policy
 
-IEEE-like formats `(P, E)` require `P >= 2` (significand bits including the implicit leading bit) and `2 <= E <= 62` (exponent field bits, giving `emax = 2^(E-1) - 1`, `emin = 1 - emax`, `min_subnormal_exp = emin - P + 1`).
+IEEE-like formats `(P, E)` support general `P >= 2, E >= 2` as well as thin formats (`P >= 1, E >= 1`) in exact decimal parsing and canonicalization (`UnruledP1Tie` left symbolic when `P = 1` tie-breaking is unspecified by KORE). Standard host boxes (`emax = 2^(E-1) - 1`, `emin = 1 - emax`, `min_subnormal_exp = emin - P + 1`):
 
 | Box | Precision `P` | Exponent Bits `E` | Applies To |
 |---|---|---|---|
@@ -144,3 +147,17 @@ Every hook above has dedicated unit tests in [`float_exact.rs`](../crates/kayo-s
 - **Extended Formats (`F9-*`, `p64x15`, `p113x15`, `p16384x17`)** and **`j-pow-*`** probes.
 - **Signed-zero integral rounding (`FLOAT.floor`, `FLOAT.ceil`, `FLOAT.trunc`)**: exact value and sign-bit preservation at `+0.5`, `-0.5`, `+minValue`, `-minValue`, `+0.0`, and `-0.0` across `p53x11`, `p24x8`, `p52x11`, and `p64x15`.
 - **Host box refusal (`HostRefused`)** and **all 39 `FLOAT.*` hooks** through `eval_pure_hook`.
+
+
+---
+
+## 4. `kayo-lang` `F32` / `F64` Language Primitive Contract
+
+`kayo-lang` exposes deterministic IEEE-754 `F32` (binary32) and `F64` (binary64) types across all five legs (`CoreEval`, `Native`, `Symbolic KORE`, `Lean 4`, and `Z3` SMT-LIB2 `FloatingPoint`):
+
+- **Canonical Quiet NaN**: every `NaN` value is canonicalized to `0x7fc0_0000` (`F32`) or `0x7ff8_0000_0000_0000` (`F64`) on construction (`from_bits`) and after every operation.
+- **Canonical Value Spelling (`kayo-val/1`)**: injective bit-pattern formatting `f32(0x{:08x})` and `f64(0x{:016x})`, identical across `CoreEval`, `Native`, `Symbolic`, `Lean`, and `kayo-lang-ir`.
+- **Structural Equality & Ordering**: `==`, `!=`, `<`, `<=`, `>`, `>=`, pattern matching, `Map<F32/F64, V>`, and `Set<F32/F64>` use bitwise equality on canonicalized bits and IEEE-754 `totalOrder` (`-Inf < -finite < -0.0 < +0.0 < +finite < +Inf < NaN`). Thus `NaN == NaN` is `true`, `-0.0 == +0.0` is `false`, and `-0.0 < +0.0` is `true`.
+- **IEEE-754 Operations & Comparisons**: `F32::*` and `F64::*` provide `from_bits`, `to_bits`, `is_nan`, `is_infinite`, `neg`, `abs`, `sqrt`, `add`, `sub`, `mul`, `div`, `rem` (IEEE-754 `remainder`), `ieee_eq`, `ieee_lt`, `ieee_le`, `ieee_gt`, `ieee_ge`, and `F32::to_f64` / `F64::to_f32`. Arithmetic operators (`+`, `-`, `*`, `/`, `%`, unary `-`) lower directly to these deterministic `roundNearestTiesToEven` operations.
+- **Bitwise Operators Disallowed**: `&`, `|`, `^`, `<<`, `>>` are rejected on `F32`/`F64` by the typechecker; callers convert explicitly via `to_bits`/`from_bits`.
+- **Zero Host `libm` Dependence**: `CoreEval` and `Native` execute pure `#![no_std]` software IEEE-754 (`kayo-native-rt::float`), `Lean` executes pure `BitVec`/`Nat` software IEEE-754 (`KayoPrelude.Float`), `Symbolic` executes pure `INT.*` KORE equations (`VF32`/`VF64`, matching `KayoBridge/Encode.lean`), and `Z3` encodes directly into SMT-LIB2 `Float32`/`Float64` (`RNE`, `fp.rem`, canonical quiet NaN `kayo_f{32,64}_to_bv`, and `totalOrder` bit-key `kayo_f{32,64}_key`, `Z3_ENC_VERSION = 3`).

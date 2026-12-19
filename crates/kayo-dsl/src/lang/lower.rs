@@ -8,7 +8,8 @@ use super::{
     core_ir::{
         BinOp, BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreConst, CoreGrammar,
         CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
-        CoreTape, CoreTy, CtorOwner, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, FnOrigin,
+        CoreTape, CoreTy, CtorOwner, EnumDecl, Expr, FieldDecl, FieldPat, FloatWidth, FnDecl,
+        FnOrigin,
         GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
         LawDecl, MappingArm, MappingDecl, MappingDir, OverlapSummary, Param, Pat, QualTarget,
         QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl,
@@ -27,6 +28,7 @@ impl CoreTy {
         let bx = |t: &Ty| Box::new(Self::from_ty(t));
         match t {
             Ty::Int(w) => Self::Int(*w),
+            Ty::Float(w) => Self::Float(*w),
             Ty::Unit
             | Ty::Var(_)
             | Ty::Discarded
@@ -74,6 +76,7 @@ impl CoreTy {
             T::Str => R::Str,
             T::Bytes => R::Bytes,
             T::Int(w) => Ty::Int(*w).surface(),
+            T::Float(w) => w.to_type_expr(),
             T::Pair(a, b) => R::pair(bx(a)?, bx(b)?),
             T::List(a) => R::List(bx(a)?),
             T::Option(a) => R::Option(bx(a)?),
@@ -285,6 +288,7 @@ impl<'a> Lower<'a> {
             })
             .collect()
     }
+    #[expect(clippy::too_many_lines, reason = "exhaustive pattern lowering")]
     fn pat(&mut self, p: &P, s: &mut Scope) -> Pat {
         match p {
             P::Neg(inner, _) => {
@@ -302,6 +306,22 @@ impl<'a> Lower<'a> {
             P::Wild(_) => Pat::Wild,
             P::Int(n, _) => Pat::Int(*n),
             P::BigInt(n, _) => Pat::BigInt(n.clone()),
+            P::Float(raw, sp) => {
+                let fw = match self.types.pat(p) {
+                    Some(Ty::Float(w)) => *w,
+                    _ => FloatWidth::from_literal_suffix(raw).unwrap_or(FloatWidth::F64),
+                };
+                let bits = match fw.parse_decimal_bits(raw) {
+                    Ok(b) => b,
+                    Err(msg) => {
+                        self.error.get_or_insert_with(|| {
+                            LangError::refusal("invalid-float-literal", *sp, msg)
+                        });
+                        0
+                    }
+                };
+                Pat::Float(fw, bits)
+            }
             P::Bool(b, _) => Pat::Bool(*b),
             P::Str(n, _) => Pat::Str(n.clone()),
             P::Var(n, _) => {
@@ -480,6 +500,22 @@ impl<'a> Lower<'a> {
             X::Unit(_) => Expr::Unit(result_ty),
             X::Int(n, _) => Expr::Int(*n, result_ty),
             X::BigInt(n, _) => Expr::BigInt(n.clone(), result_ty),
+            X::Float(raw, sp) => {
+                let fw = match result_ty {
+                    T::Float(w) => w,
+                    _ => FloatWidth::from_literal_suffix(raw).unwrap_or(FloatWidth::F64),
+                };
+                let bits = match fw.parse_decimal_bits(raw) {
+                    Ok(b) => b,
+                    Err(msg) => {
+                        self.error.get_or_insert_with(|| {
+                            LangError::refusal("invalid-float-literal", *sp, msg)
+                        });
+                        0
+                    }
+                };
+                Expr::Float(fw, bits, T::Float(fw))
+            }
             X::Bool(b, _) => Expr::Bool(*b, result_ty),
             X::Str(n, _) => Expr::Str(n.clone(), result_ty),
             X::Var(n, sp) => match s.get(n) {
@@ -617,11 +653,11 @@ impl<'a> Lower<'a> {
                         BinaryMode::Comparison
                     }
                     BinOp::Concat => BinaryMode::Concat,
-                    _ => BinaryMode::Numeric(if let T::Int(w) = result_ty {
-                        w
-                    } else {
-                        IntWidth::Int
-                    }),
+                    _ => match result_ty {
+                        T::Float(fw) => BinaryMode::Float(fw),
+                        T::Int(w) => BinaryMode::Numeric(w),
+                        _ => BinaryMode::Numeric(IntWidth::Int),
+                    },
                 },
                 lhs: self.expr(lhs, s).into(),
                 rhs: self.expr(rhs, s).into(),
@@ -1891,7 +1927,14 @@ fn verify_field_pats(fs: &[FieldPat], scope: &mut BTreeSet<u32>) -> Result<(), L
 
 fn verify_pat(p: &Pat, scope: &mut BTreeSet<u32>) -> Result<(), LangError> {
     match p {
-        Pat::Wild | Pat::Int(_) | Pat::BigInt(_) | Pat::Bool(_) | Pat::Str(_) | Pat::None | Pat::ListEmpty => Ok(()),
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigInt(_)
+        | Pat::Float(_, _)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::ListEmpty => Ok(()),
         Pat::Bind(v) => {
             scope.insert(v.id);
             Ok(())
@@ -1962,6 +2005,7 @@ fn verify_type(ty: &T, params: &[String]) -> Result<(), LangError> {
         | T::Str
         | T::Bytes
         | T::Int(_)
+        | T::Float(_)
         | T::MachineState(_)
         | T::Trace(_)
         | T::Step(_)
@@ -1993,6 +2037,15 @@ fn verify_expr(
             };
             if !int_fits_width(*v, *w) {
                 return Err(invalid(&format!("integer literal {v} out of range for {w:?}")));
+            }
+            return Ok(());
+        }
+        Expr::Float(w, bits, t) => {
+            if *t != T::Float(*w) {
+                return Err(invalid("float literal width mismatch"));
+            }
+            if w.canonicalize_bits(*bits) != *bits {
+                return Err(invalid("non-canonical float literal bits"));
             }
             return Ok(());
         }

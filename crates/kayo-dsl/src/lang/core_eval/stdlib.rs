@@ -22,6 +22,7 @@ pub(super) fn eval_qual_call(
             let op = *op;
             if let Some(flow) = eval_collection_qual(op, &args, w)
                 .or_else(|| eval_bytes_qual(op, &args))
+                .or_else(|| eval_float_qual(op, &args))
                 .or_else(|| eval_cast_qual(op, &args))
             {
                 return flow;
@@ -261,6 +262,71 @@ pub(super) fn eval_str_and_num_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
                     .map_or(Val::None, |u| Val::Some(Box::new(Val::U256(u)))),
             )
         }
+        _ => return None,
+    };
+    Some(flow)
+}
+
+fn val_to_u32(v: &Val) -> Option<u32> {
+    match v {
+        Val::Int(_, n) => u32::try_from(*n).ok(),
+        Val::Z(n) => u32::try_from(n.clone()).ok(),
+        _ => None,
+    }
+}
+
+fn val_to_u64(v: &Val) -> Option<u64> {
+    match v {
+        Val::Int(_, n) => u64::try_from(*n).ok(),
+        Val::Z(n) => u64::try_from(n.clone()).ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn eval_float_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
+    use crate::lang::core_ir::FloatWidth as FW;
+    use kayo_native_rt::{KayoF32, KayoF64};
+    let flow = match (op, args) {
+        (B::FloatFromBits(FW::F32), [v]) => EvalFlow::Ok(Val::F32(KayoF32::from_bits(val_to_u32(v)?))),
+        (B::FloatFromBits(FW::F64), [v]) => EvalFlow::Ok(Val::F64(KayoF64::from_bits(val_to_u64(v)?))),
+        (B::FloatToBits(FW::F32), [Val::F32(x)]) => {
+            EvalFlow::Ok(Val::Int(IntWidth::U32, i128::from(x.to_bits())))
+        }
+        (B::FloatToBits(FW::F64), [Val::F64(x)]) => {
+            EvalFlow::Ok(Val::Int(IntWidth::U64, i128::from(x.to_bits())))
+        }
+        (B::FloatIsNaN(FW::F32), [Val::F32(x)]) => EvalFlow::Ok(Val::Bool(x.is_nan())),
+        (B::FloatIsNaN(FW::F64), [Val::F64(x)]) => EvalFlow::Ok(Val::Bool(x.is_nan())),
+        (B::FloatIsInfinite(FW::F32), [Val::F32(x)]) => EvalFlow::Ok(Val::Bool(x.is_infinite())),
+        (B::FloatIsInfinite(FW::F64), [Val::F64(x)]) => EvalFlow::Ok(Val::Bool(x.is_infinite())),
+        (B::FloatNeg(FW::F32), [Val::F32(x)]) => EvalFlow::Ok(Val::F32(x.ieee_neg())),
+        (B::FloatNeg(FW::F64), [Val::F64(x)]) => EvalFlow::Ok(Val::F64(x.ieee_neg())),
+        (B::FloatAbs(FW::F32), [Val::F32(x)]) => EvalFlow::Ok(Val::F32(x.abs())),
+        (B::FloatAbs(FW::F64), [Val::F64(x)]) => EvalFlow::Ok(Val::F64(x.abs())),
+        (B::FloatSqrt(FW::F32), [Val::F32(x)]) => EvalFlow::Ok(Val::F32(x.sqrt())),
+        (B::FloatSqrt(FW::F64), [Val::F64(x)]) => EvalFlow::Ok(Val::F64(x.sqrt())),
+        (B::FloatAdd(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::F32(a.ieee_add(*b))),
+        (B::FloatAdd(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::F64(a.ieee_add(*b))),
+        (B::FloatSub(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::F32(a.ieee_sub(*b))),
+        (B::FloatSub(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::F64(a.ieee_sub(*b))),
+        (B::FloatMul(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::F32(a.ieee_mul(*b))),
+        (B::FloatMul(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::F64(a.ieee_mul(*b))),
+        (B::FloatDiv(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::F32(a.ieee_div(*b))),
+        (B::FloatDiv(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::F64(a.ieee_div(*b))),
+        (B::FloatRem(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::F32(a.ieee_rem(*b))),
+        (B::FloatRem(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::F64(a.ieee_rem(*b))),
+        (B::FloatIeeeEq(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_eq(*b))),
+        (B::FloatIeeeEq(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_eq(*b))),
+        (B::FloatIeeeLt(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_lt(*b))),
+        (B::FloatIeeeLt(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_lt(*b))),
+        (B::FloatIeeeLe(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_le(*b))),
+        (B::FloatIeeeLe(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_le(*b))),
+        (B::FloatIeeeGt(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_gt(*b))),
+        (B::FloatIeeeGt(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_gt(*b))),
+        (B::FloatIeeeGe(FW::F32), [Val::F32(a), Val::F32(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_ge(*b))),
+        (B::FloatIeeeGe(FW::F64), [Val::F64(a), Val::F64(b)]) => EvalFlow::Ok(Val::Bool(a.ieee_ge(*b))),
+        (B::FloatCast(FW::F32, FW::F64), [Val::F32(a)]) => EvalFlow::Ok(Val::F64(a.to_f64())),
+        (B::FloatCast(FW::F64, FW::F32), [Val::F64(a)]) => EvalFlow::Ok(Val::F32(a.to_f32())),
         _ => return None,
     };
     Some(flow)
@@ -564,11 +630,40 @@ fn z_result(n: Option<kayo_native_rt::KayoInt>) -> EvalFlow {
         |v| EvalFlow::Ok(Val::Z(v)),
     )
 }
+#[expect(clippy::too_many_lines, reason = "exhaustive binary operator dispatch")]
 pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
     if matches!(v1, Val::U256(_)) || matches!(v2, Val::U256(_)) {
         return apply_u256_binop(op, &v1, &v2);
     }
     match (op, v1, v2) {
+        (op, Val::F32(a), Val::F32(b)) => EvalFlow::Ok(match op {
+            BinOp::Add => Val::F32(a.ieee_add(b)),
+            BinOp::Sub => Val::F32(a.ieee_sub(b)),
+            BinOp::Mul => Val::F32(a.ieee_mul(b)),
+            BinOp::Div => Val::F32(a.ieee_div(b)),
+            BinOp::Rem => Val::F32(a.ieee_rem(b)),
+            BinOp::Lt => Val::Bool(a < b),
+            BinOp::Le => Val::Bool(a <= b),
+            BinOp::Gt => Val::Bool(a > b),
+            BinOp::Ge => Val::Bool(a >= b),
+            BinOp::Eq => Val::Bool(a == b),
+            BinOp::Ne => Val::Bool(a != b),
+            _ => return EvalFlow::Refused("type-mismatch-binop".into()),
+        }),
+        (op, Val::F64(a), Val::F64(b)) => EvalFlow::Ok(match op {
+            BinOp::Add => Val::F64(a.ieee_add(b)),
+            BinOp::Sub => Val::F64(a.ieee_sub(b)),
+            BinOp::Mul => Val::F64(a.ieee_mul(b)),
+            BinOp::Div => Val::F64(a.ieee_div(b)),
+            BinOp::Rem => Val::F64(a.ieee_rem(b)),
+            BinOp::Lt => Val::Bool(a < b),
+            BinOp::Le => Val::Bool(a <= b),
+            BinOp::Gt => Val::Bool(a > b),
+            BinOp::Ge => Val::Bool(a >= b),
+            BinOp::Eq => Val::Bool(a == b),
+            BinOp::Ne => Val::Bool(a != b),
+            _ => return EvalFlow::Refused("type-mismatch-binop".into()),
+        }),
         (op, Val::Z(a), Val::Z(b)) => EvalFlow::Ok(match op {
             BinOp::Add => Val::Z(a + b),
             BinOp::Sub => Val::Z(a - b),
@@ -710,6 +805,8 @@ pub(super) fn val_eq(a: &Val, b: &Val) -> bool {
         (Val::Z(x), Val::Z(y)) => x == y,
         (Val::Int(left, x), Val::Int(right, y)) => left == right && x == y,
         (Val::U256(x), Val::U256(y)) => x == y,
+        (Val::F32(x), Val::F32(y)) => x == y,
+        (Val::F64(x), Val::F64(y)) => x == y,
         (Val::Map(xs), Val::Map(ys)) => {
             xs.len() == ys.len()
                 && xs

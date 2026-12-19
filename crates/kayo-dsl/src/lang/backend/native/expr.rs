@@ -87,6 +87,12 @@ impl<'a> EmitCtx<'a> {
             }
             Expr::Int(n, _) => rust_int_lit(*n, expected.or(expr.ty().repr().as_ref())),
             Expr::BigInt(n, _) => wide_literal(n, expected.or(expr.ty().repr().as_ref())),
+            Expr::Float(crate::lang::core_ir::FloatWidth::F32, bits, _) => {
+                format!("KayoF32::from_bits(0x{:08x}u32)", *bits)
+            }
+            Expr::Float(crate::lang::core_ir::FloatWidth::F64, bits, _) => {
+                format!("KayoF64::from_bits(0x{:016x}u64)", *bits)
+            }
             Expr::Bool(b, _) => b.to_string(),
             Expr::Str(s, _) => format!("String::from({s:?})"),
             Expr::Var(x, _) => format!("({}).clone()", rust_ident(x)),
@@ -698,6 +704,24 @@ impl<'a> EmitCtx<'a> {
             B::IntCast(..) | B::IntToStr(_) | B::U256ToHex | B::U256FromHex => {
                 self.emit_int_cast_qual_call(code, as_)
             }
+            B::FloatFromBits(_)
+            | B::FloatToBits(_)
+            | B::FloatIsNaN(_)
+            | B::FloatIsInfinite(_)
+            | B::FloatNeg(_)
+            | B::FloatAbs(_)
+            | B::FloatAdd(_)
+            | B::FloatSub(_)
+            | B::FloatMul(_)
+            | B::FloatDiv(_)
+            | B::FloatRem(_)
+            | B::FloatSqrt(_)
+            | B::FloatIeeeEq(_)
+            | B::FloatIeeeLt(_)
+            | B::FloatIeeeLe(_)
+            | B::FloatIeeeGt(_)
+            | B::FloatIeeeGe(_)
+            | B::FloatCast(_, _) => self.emit_float_qual_call(code, as_),
             B::SpanOf => None,
             B::IntWrappingAdd(w)
             | B::IntWrappingSub(w)
@@ -981,6 +1005,86 @@ impl<'a> EmitCtx<'a> {
                 "KayoBytes(({}).to_be_bytes())",
                 self.emit_expr(&as_[0], Some(&TypeExpr::U256))
             ),
+            _ => return None,
+        };
+        Some(out)
+    }
+
+    fn emit_float_qual_call(&mut self, op: B, as_: &[Expr]) -> Option<String> {
+        use crate::lang::core_ir::FloatWidth as FW;
+        let out = match op {
+            B::FloatFromBits(FW::F32) => format!(
+                "KayoF32::from_bits({})",
+                self.emit_expr(&as_[0], Some(&TypeExpr::U32))
+            ),
+            B::FloatFromBits(FW::F64) => format!(
+                "KayoF64::from_bits({})",
+                self.emit_expr(&as_[0], Some(&TypeExpr::U64))
+            ),
+            B::FloatToBits(w) => format!("({}).to_bits()", self.emit_expr(&as_[0], Some(&w.to_type_expr()))),
+            B::FloatIsNaN(w) => format!("({}).is_nan()", self.emit_expr(&as_[0], Some(&w.to_type_expr()))),
+            B::FloatIsInfinite(w) => {
+                format!("({}).is_infinite()", self.emit_expr(&as_[0], Some(&w.to_type_expr())))
+            }
+            B::FloatNeg(w) => format!("({}).ieee_neg()", self.emit_expr(&as_[0], Some(&w.to_type_expr()))),
+            B::FloatAbs(w) => format!("({}).abs()", self.emit_expr(&as_[0], Some(&w.to_type_expr()))),
+            B::FloatSqrt(w) => format!("({}).sqrt()", self.emit_expr(&as_[0], Some(&w.to_type_expr()))),
+            B::FloatAdd(w) => format!(
+                "({}).ieee_add({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatSub(w) => format!(
+                "({}).ieee_sub({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatMul(w) => format!(
+                "({}).ieee_mul({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatDiv(w) => format!(
+                "({}).ieee_div({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatRem(w) => format!(
+                "({}).ieee_rem({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatIeeeEq(w) => format!(
+                "({}).ieee_eq({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatIeeeLt(w) => format!(
+                "({}).ieee_lt({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatIeeeLe(w) => format!(
+                "({}).ieee_le({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatIeeeGt(w) => format!(
+                "({}).ieee_gt({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatIeeeGe(w) => format!(
+                "({}).ieee_ge({})",
+                self.emit_expr(&as_[0], Some(&w.to_type_expr())),
+                self.emit_expr(&as_[1], Some(&w.to_type_expr()))
+            ),
+            B::FloatCast(FW::F32, FW::F64) => {
+                format!("({}).to_f64()", self.emit_expr(&as_[0], Some(&TypeExpr::F32)))
+            }
+            B::FloatCast(FW::F64, FW::F32) => {
+                format!("({}).to_f32()", self.emit_expr(&as_[0], Some(&TypeExpr::F64)))
+            }
             _ => return None,
         };
         Some(out)
@@ -1503,6 +1607,20 @@ impl<'a> EmitCtx<'a> {
             Pat::BigInt(u) => {
                 let lit = wide_literal(u, ty);
                 let _ = write!(out, "if ({val_var}) != {lit} {{ {fail_stmt}; }} ");
+            }
+            Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits) => {
+                let _ = write!(
+                    out,
+                    "if ({val_var}) != KayoF32::from_bits(0x{:08x}u32) {{ {fail_stmt}; }} ",
+                    *bits
+                );
+            }
+            Pat::Float(crate::lang::core_ir::FloatWidth::F64, bits) => {
+                let _ = write!(
+                    out,
+                    "if ({val_var}) != KayoF64::from_bits(0x{:016x}u64) {{ {fail_stmt}; }} ",
+                    *bits
+                );
             }
             Pat::Bool(b) => {
                 let _ = write!(out, "if ({val_var}) != {b} {{ {fail_stmt}; }} ");
@@ -2034,6 +2152,8 @@ pub fn default_for_type(ty: &TypeExpr) -> String {
         TypeExpr::U64 => "0u64".to_owned(),
         TypeExpr::I64 => "0i64".to_owned(),
         TypeExpr::U256 => "KayoU256::ZERO".to_owned(),
+        TypeExpr::F32 => "KayoF32::from_bits(0u32)".to_owned(),
+        TypeExpr::F64 => "KayoF64::from_bits(0u64)".to_owned(),
         TypeExpr::Int => "KayoInt::from_i128(0)".to_owned(),
         TypeExpr::Str => "String::new()".to_owned(),
         TypeExpr::Bytes => "KayoBytes(Vec::new())".to_owned(),

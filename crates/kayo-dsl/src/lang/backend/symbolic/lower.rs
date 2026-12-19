@@ -32,8 +32,9 @@ pub enum KoreProfile {
     StrictExpression,
 }
 
-const STDLIB_NS: [&str; 12] = [
-    "Map", "Set", "List", "Str", "Int", "U8", "U16", "U32", "U64", "I64", "U256", "Bytes",
+const STDLIB_NS: [&str; 14] = [
+    "Map", "Set", "List", "Str", "Int", "U8", "U16", "U32", "U64", "I64", "U256", "F32", "F64",
+    "Bytes",
 ];
 
 const MAX_ALTS: usize = 64;
@@ -270,6 +271,7 @@ fn walk_pat_names(p: &Pat, out: &mut BTreeSet<String>) {
         Pat::Wild
         | Pat::Int(..)
         | Pat::BigInt(..)
+        | Pat::Float(..)
         | Pat::Bool(..)
         | Pat::Str(..)
         | Pat::None
@@ -300,6 +302,7 @@ fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
         | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
+        | Expr::Float(..)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_)
@@ -758,6 +761,8 @@ impl<'a> Lowerer<'a> {
             TypeExpr::Named(..)
             | TypeExpr::Unit
             | TypeExpr::Bool
+            | TypeExpr::F32
+            | TypeExpr::F64
             | TypeExpr::Str
             | TypeExpr::Bytes
             | TypeExpr::Trace(_)
@@ -819,6 +824,8 @@ impl<'a> Lowerer<'a> {
             Expr::Unit(_) => "VUnit()".to_owned(),
             Expr::Int(n, _) => Self::number(e, n),
             Expr::BigInt(n, _) => Self::number(e, n),
+            Expr::Float(crate::lang::core_ir::FloatWidth::F32, bits, _) => format!("VF32({bits})"),
+            Expr::Float(crate::lang::core_ir::FloatWidth::F64, bits, _) => format!("VF64({bits})"),
             Expr::Bool(b, _) => format!("VBool({b})"),
             Expr::Str(s, _) => format!("VStr({})", lit_str(s)),
             Expr::Var(x, _) => self.var(x, cx),
@@ -1328,6 +1335,12 @@ impl<'a> Lowerer<'a> {
                 v
             }
             Pat::Bool(b) => vec![(st, format!("VBool({b})"))],
+            Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits) => {
+                vec![(st, format!("VF32({bits})"))]
+            }
+            Pat::Float(crate::lang::core_ir::FloatWidth::F64, bits) => {
+                vec![(st, format!("VF64({bits})"))]
+            }
             Pat::Str(s) => vec![(st, format!("VStr({})", lit_str(s)))],
             Pat::None => vec![(st, "VNone()".to_owned())],
             Pat::Bind(x) | Pat::EqVar(x) => {

@@ -374,6 +374,7 @@ pub fn desugar_pat(pat: &Pat) -> Pat {
         Pat::Wild(s) => Pat::Wild(*s),
         Pat::Int(n, s) => Pat::Int(*n, *s),
         Pat::BigInt(n, s) => Pat::BigInt(n.clone(), *s),
+        Pat::Float(raw, s) => Pat::Float(raw.clone(), *s),
         Pat::Neg(inner, sp) => match desugar_pat(inner) {
             Pat::Int(n, _) if n >= 0 => Pat::Int(-n, *sp),
             Pat::BigInt(n, _) => {
@@ -382,6 +383,7 @@ pub fn desugar_pat(pat: &Pat) -> Pat {
                     .parse::<i128>()
                     .map_or_else(|_| Pat::BigInt(signed, *sp), |v| Pat::Int(v, *sp))
             }
+            Pat::Float(raw, _) => Pat::Float(format!("-{raw}"), *sp),
             other => Pat::Neg(Box::new(other), *sp),
         },
         Pat::Bool(b, s) => Pat::Bool(*b, *s),
@@ -552,6 +554,7 @@ pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
         Expr::Unit(s) => Expr::Unit(*s),
         Expr::Int(n, s) => Expr::Int(*n, *s),
         Expr::BigInt(n, s) => Expr::BigInt(n.clone(), *s),
+        Expr::Float(raw, s) => Expr::Float(raw.clone(), *s),
         Expr::Bool(b, s) => Expr::Bool(*b, *s),
         Expr::Str(x, s) => Expr::Str(x.clone(), *s),
         Expr::Var(x, s) => Expr::Var(x.clone(), *s),

@@ -674,6 +674,7 @@ partial fn normalize_pat(p: KPat) -> List<(MPat, (List<Str>, Bool))> {
         KPat::IntLit(n) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(n), []), [], false)],
         KPat::DecLit(n) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(n), []), [], false)],
         KPat::HexLit(h) => [malt(MPat::Ctor("#lit:h:" ++ h, []), [], false)],
+        KPat::FloatLit(s) => [malt(MPat::Ctor("#lit:f:" ++ s, []), [], false)],
         KPat::StrLit(s) => [malt(MPat::Ctor("#lit:s:" ++ s, []), [], false)],
         KPat::BoolTrue => [malt(MPat::Ctor("true", []), [], false)],
         KPat::BoolFalse => [malt(MPat::Ctor("false", []), [], false)],
@@ -1249,6 +1250,11 @@ partial fn check_shape(p: KPat, ty: Option<KType>, env: CheckEnv, locals: Map<St
             KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 | KType::LiteralRange(_, _) => true,
             _ => false,
         },
+        KPat::FloatLit(s) => match component_type(ty) {
+            KType::F32 => !Str::ends_with(s, "f64"),
+            KType::F64 => !Str::ends_with(s, "f32"),
+            _ => false,
+        },
         KPat::Unit => ty == Option::Some(KType::Unit),
         _ => true,
     };
@@ -1534,6 +1540,17 @@ fn is_int_like(t: KType) -> Bool {
     }
 }
 
+fn is_float_like(t: KType) -> Bool {
+    match t {
+        KType::F32 | KType::F64 => true,
+        _ => false,
+    }
+}
+
+fn is_numeric_like(t: KType) -> Bool {
+    is_int_like(t) || is_float_like(t)
+}
+
 fn is_concat_like(t: KType) -> Bool {
     match t {
         KType::Any | KType::Str | KType::Bytes | KType::Generic("List", _) => true,
@@ -1583,7 +1600,7 @@ fn check_binary_types(e: KExpr, a: KExpr, b: KExpr, env: CheckEnv) -> Result<Uni
     if conflicting_type(t)
         || bitwise && !fixed_integer(t) && t != KType::Any
         || bool_op && conflicting_type(merge_components(t, KType::Bool))
-        || num_op && !is_int_like(t)
+        || num_op && !is_numeric_like(t)
         || concat_op && !is_concat_like(t) {
         Result::Err("type-mismatch")
     } else {
@@ -1808,10 +1825,30 @@ fn check_numeric_call(n: Str, op: Str, w: KType, args: List<KExpr>, env: CheckEn
     }
 }
 
+fn float_type(n: Str) -> Option<KType> {
+    match n {
+        "F32" => Option::Some(KType::F32),
+        "F64" => Option::Some(KType::F64),
+        _ => Option::None,
+    }
+}
+
+fn check_float_call(n: Str, op: Str, w: KType, args: List<KExpr>, env: CheckEnv) -> Result<Unit, Str> {
+    match (n, op) {
+        ("F32", "from_bits") => check_arguments(args, [KType::U32], env),
+        ("F64", "from_bits") => check_arguments(args, [KType::U64], env),
+        ("F32", "to_f64") | ("F64", "to_f32") | (_, "to_bits") | (_, "is_nan") | (_, "is_infinite") | (_, "neg") | (_, "abs") | (_, "sqrt") => check_arguments(args, [w], env),
+        (_, "add") | (_, "sub") | (_, "mul") | (_, "div") | (_, "rem") | (_, "ieee_eq") | (_, "ieee_lt") | (_, "ieee_le") | (_, "ieee_gt") | (_, "ieee_ge") => check_arguments(args, [w, w], env),
+        _ => Result::Err("unknown-width-op"),
+    }
+}
+
 fn check_qualified(n: Str, op: Str, args: List<KExpr>, env: CheckEnv) -> Result<Unit, Str> {
     match integer_type(n) {
         Option::Some(w) => check_numeric_call(n, op, w, args, env),
-        Option::None => {
+        Option::None => match float_type(n) {
+            Option::Some(fw) => check_float_call(n, op, fw, args, env),
+            Option::None => {
             let any = KType::Any;
             let coll = if n == "Map" {
                 KType::Generic(n, inferred_types([any, any]))
@@ -1881,6 +1918,7 @@ fn check_qualified(n: Str, op: Str, args: List<KExpr>, env: CheckEnv) -> Result<
                 },
             })?;
             check_arguments(args, types, env)
+            },
         },
     }
 }
@@ -2120,7 +2158,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
         KExpr::Neg(a) => {
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             let ty = component_type(infer_simple_expr_type(a, env, env.local_types, Map::empty()));
-            if is_int_like(ty) {
+            if is_numeric_like(ty) {
                 Result::Ok(())
             } else {
                 Result::Err("type-mismatch")
@@ -2216,7 +2254,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
             let _ = visible_item("type:" ++ n, env)?;
             if n == "Option" && tag == "None" {
                 Result::Ok(())
-            } else if integer_type(n) != Option::None || list_contains_str(["List", "Map", "Pool", "Set", "Str", "Bytes", "Option", "Result"], n) {
+            } else if integer_type(n) != Option::None || float_type(n) != Option::None || list_contains_str(["List", "Map", "Pool", "Set", "Str", "Bytes", "Option", "Result"], n) {
                 Result::Err("type-mismatch")
             } else {
                 Result::Ok(())
@@ -2228,7 +2266,7 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
         } else {
             Result::Err("type-mismatch")
         },
-        KExpr::Unit | KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::BoolTrue | KExpr::BoolFalse | KExpr::StrLit(_) => Result::Ok(()),
+        KExpr::Unit | KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::FloatLit(_) | KExpr::BoolTrue | KExpr::BoolFalse | KExpr::StrLit(_) => Result::Ok(()),
     }
 }
 
@@ -2681,6 +2719,13 @@ partial fn infer_call(n: Str, op: Str, args: List<KExpr>, env: CheckEnv, ls: Map
             ("Bytes", "get_or") => Option::Some(KType::U8),
             ("Bytes", "to_u256_be") | (_, "to_u256") => Option::Some(KType::U256),
             (_, "to_str") | (_, "to_hex") | ("Str", "concat") => Option::Some(KType::Str),
+            ("F32", "to_bits") => Option::Some(KType::U32),
+            ("F64", "to_bits") => Option::Some(KType::U64),
+            ("F32", "to_f64") => Option::Some(KType::F64),
+            ("F64", "to_f32") => Option::Some(KType::F32),
+            ("F32", "is_nan") | ("F32", "is_infinite") | ("F32", "ieee_eq") | ("F32", "ieee_lt") | ("F32", "ieee_le") | ("F32", "ieee_gt") | ("F32", "ieee_ge") | ("F64", "is_nan") | ("F64", "is_infinite") | ("F64", "ieee_eq") | ("F64", "ieee_lt") | ("F64", "ieee_le") | ("F64", "ieee_gt") | ("F64", "ieee_ge") => Option::Some(KType::Bool),
+            ("F32", _) => Option::Some(KType::F32),
+            ("F64", _) => Option::Some(KType::F64),
             _ => {
                 let width = match n {
                     "U8" => KType::U8,
@@ -2718,6 +2763,11 @@ partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KTy
         KExpr::Unconstrained(t) | KExpr::FixedLit(t, _) => Option::Some(t),
         KExpr::IntLit(n) => Option::Some(KType::LiteralRange(n, n)),
         KExpr::HexLit(h) => infer_simple_expr_type(KExpr::IntLit(hex_integer(h)), env, var_tys, cur_tapes),
+        KExpr::FloatLit(s) => Option::Some(if Str::ends_with(s, "f32") {
+            KType::F32
+        } else {
+            KType::F64
+        }),
         KExpr::Neg(KExpr::IntLit(n)) => Option::Some(KType::LiteralRange(-n, -n)),
         KExpr::Neg(KExpr::HexLit(h)) => infer_simple_expr_type(KExpr::IntLit(-hex_integer(h)), env, var_tys, cur_tapes),
         KExpr::StrLit(_) => Option::Some(KType::Str),
@@ -5058,6 +5108,14 @@ partial fn resolve_expr_typed(e: KExpr, expected: Option<KType>, env: CheckEnv) 
                 e
             },
             Option::None => e,
+        },
+        KExpr::FloatLit(s) => match expected {
+            Option::Some(KType::F32) => if !Str::ends_with(s, "f32") && !Str::ends_with(s, "f64") {
+                KExpr::FloatLit(s ++ "f32")
+            } else {
+                e
+            },
+            _ => e,
         },
         KExpr::Neg(inner) => match (inner, expected) {
             (KExpr::IntLit(n), Option::Some(t)) => if fixed_integer(t) {

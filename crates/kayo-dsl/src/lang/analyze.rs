@@ -601,6 +601,7 @@ fn collect_strict_subterm_vars(pat: &Pat, out: &mut BTreeSet<String>) {
         Pat::Wild
         | Pat::Int(_)
         | Pat::BigInt(_)
+        | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)
         | Pat::None

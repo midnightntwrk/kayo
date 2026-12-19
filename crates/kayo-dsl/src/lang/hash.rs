@@ -360,6 +360,8 @@ impl CanonEncode for TypeExpr {
             Self::U64 => sink.write_tag(5),
             Self::I64 => sink.write_tag(6),
             Self::U256 => sink.write_tag(7),
+            Self::F32 => sink.write_tag(20),
+            Self::F64 => sink.write_tag(21),
             Self::Int => sink.write_tag(8),
             Self::Str => sink.write_tag(9),
             Self::Bytes => sink.write_tag(10),
@@ -1303,6 +1305,10 @@ impl CanonEncode for Pat {
                 sink.write_tag(2);
                 sink.write_str(n);
             }
+            Self::Float(raw, _) => {
+                sink.write_tag(25);
+                sink.write_str(raw);
+            }
             Self::Bool(b, _) => {
                 sink.write_tag(3);
                 sink.write_bool(*b);
@@ -1513,6 +1519,10 @@ impl CanonEncode for Expr {
             Self::BigInt(n, _) => {
                 sink.write_tag(2);
                 sink.write_str(n);
+            }
+            Self::Float(raw, _) => {
+                sink.write_tag(45);
+                sink.write_str(raw);
             }
             Self::Bool(b, _) => {
                 sink.write_tag(3);

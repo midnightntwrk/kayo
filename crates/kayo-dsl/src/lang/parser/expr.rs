@@ -260,6 +260,10 @@ impl Parser {
                 self.bump();
                 Ok(Expr::BigInt(v, sp))
             }
+            TokenKind::Float(v) => {
+                self.bump();
+                Ok(Expr::Float(v, sp))
+            }
             TokenKind::Bool(b) => {
                 self.bump();
                 Ok(Expr::Bool(b, sp))

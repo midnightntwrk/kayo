@@ -1,4 +1,4 @@
-use super::core_ir::IntWidth;
+use super::core_ir::{FloatWidth, IntWidth};
 use serde::Serialize;
 /// Standard operations resolved once at the boundary of the core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -115,10 +115,47 @@ pub enum BuiltinOp {
     IntToStr(IntWidth),
     /// Convert between two integer widths.
     IntCast(IntWidth, IntWidth),
+    /// `F32::from_bits` / `F64::from_bits` (canonicalizes NaN).
+    FloatFromBits(FloatWidth),
+    /// `F32::to_bits` / `F64::to_bits`.
+    FloatToBits(FloatWidth),
+    /// `F32::is_nan` / `F64::is_nan`.
+    FloatIsNaN(FloatWidth),
+    /// `F32::is_infinite` / `F64::is_infinite`.
+    FloatIsInfinite(FloatWidth),
+    /// `F32::neg` / `F64::neg`.
+    FloatNeg(FloatWidth),
+    /// `F32::abs` / `F64::abs`.
+    FloatAbs(FloatWidth),
+    /// `F32::add` / `F64::add`.
+    FloatAdd(FloatWidth),
+    /// `F32::sub` / `F64::sub`.
+    FloatSub(FloatWidth),
+    /// `F32::mul` / `F64::mul`.
+    FloatMul(FloatWidth),
+    /// `F32::div` / `F64::div`.
+    FloatDiv(FloatWidth),
+    /// `F32::rem` / `F64::rem`.
+    FloatRem(FloatWidth),
+    /// `F32::sqrt` / `F64::sqrt`.
+    FloatSqrt(FloatWidth),
+    /// `F32::ieee_eq` / `F64::ieee_eq`.
+    FloatIeeeEq(FloatWidth),
+    /// `F32::ieee_lt` / `F64::ieee_lt`.
+    FloatIeeeLt(FloatWidth),
+    /// `F32::ieee_le` / `F64::ieee_le`.
+    FloatIeeeLe(FloatWidth),
+    /// `F32::ieee_gt` / `F64::ieee_gt`.
+    FloatIeeeGt(FloatWidth),
+    /// `F32::ieee_ge` / `F64::ieee_ge`.
+    FloatIeeeGe(FloatWidth),
+    /// `F32::to_f64` / `F64::to_f32`.
+    FloatCast(FloatWidth, FloatWidth),
     /// Read the source extent stored in a concrete syntax tree.
     SpanOf,
 }
 impl BuiltinOp {
+    #[expect(clippy::too_many_lines, reason = "exhaustive builtin namespace lookup")]
     pub(crate) fn resolve(ns: &str, op: &str) -> Option<Self> {
         Some(match (ns, op) {
             ("Map", "empty") => Self::MapEmpty,
@@ -164,6 +201,34 @@ impl BuiltinOp {
             ("U256", "from_hex") => Self::U256FromHex,
 
             _ => {
+                if let Some(fw) = FloatWidth::from_namespace(ns) {
+                    return match (fw, op) {
+                        (FloatWidth::F32, "to_f64") => {
+                            Some(Self::FloatCast(FloatWidth::F32, FloatWidth::F64))
+                        }
+                        (FloatWidth::F64, "to_f32") => {
+                            Some(Self::FloatCast(FloatWidth::F64, FloatWidth::F32))
+                        }
+                        (_, "from_bits") => Some(Self::FloatFromBits(fw)),
+                        (_, "to_bits") => Some(Self::FloatToBits(fw)),
+                        (_, "is_nan") => Some(Self::FloatIsNaN(fw)),
+                        (_, "is_infinite") => Some(Self::FloatIsInfinite(fw)),
+                        (_, "neg") => Some(Self::FloatNeg(fw)),
+                        (_, "abs") => Some(Self::FloatAbs(fw)),
+                        (_, "add") => Some(Self::FloatAdd(fw)),
+                        (_, "sub") => Some(Self::FloatSub(fw)),
+                        (_, "mul") => Some(Self::FloatMul(fw)),
+                        (_, "div") => Some(Self::FloatDiv(fw)),
+                        (_, "rem") => Some(Self::FloatRem(fw)),
+                        (_, "sqrt") => Some(Self::FloatSqrt(fw)),
+                        (_, "ieee_eq") => Some(Self::FloatIeeeEq(fw)),
+                        (_, "ieee_lt") => Some(Self::FloatIeeeLt(fw)),
+                        (_, "ieee_le") => Some(Self::FloatIeeeLe(fw)),
+                        (_, "ieee_gt") => Some(Self::FloatIeeeGt(fw)),
+                        (_, "ieee_ge") => Some(Self::FloatIeeeGe(fw)),
+                        _ => None,
+                    };
+                }
                 if let Some((src, dst)) = IntWidth::conversion(ns, op) {
                     return Some(Self::IntCast(
                         IntWidth::from_type(&src),
@@ -259,6 +324,24 @@ impl BuiltinOp {
             | Self::BytesConcat
             | Self::BytesToU256Be
             | Self::BytesFromU256Be
+            | Self::FloatFromBits(_)
+            | Self::FloatToBits(_)
+            | Self::FloatIsNaN(_)
+            | Self::FloatIsInfinite(_)
+            | Self::FloatNeg(_)
+            | Self::FloatAbs(_)
+            | Self::FloatAdd(_)
+            | Self::FloatSub(_)
+            | Self::FloatMul(_)
+            | Self::FloatDiv(_)
+            | Self::FloatRem(_)
+            | Self::FloatSqrt(_)
+            | Self::FloatIeeeEq(_)
+            | Self::FloatIeeeLt(_)
+            | Self::FloatIeeeLe(_)
+            | Self::FloatIeeeGt(_)
+            | Self::FloatIeeeGe(_)
+            | Self::FloatCast(_, _)
             | Self::SpanOf => None,
         }
     }

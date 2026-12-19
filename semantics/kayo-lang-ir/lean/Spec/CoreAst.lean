@@ -118,6 +118,24 @@ inductive BuiltinOp where
   | IntSaturatingMul : String → BuiltinOp
   | IntToStr : String → BuiltinOp
   | IntCast : String → String → BuiltinOp
+  | FloatFromBits : String → BuiltinOp
+  | FloatToBits : String → BuiltinOp
+  | FloatIsNaN : String → BuiltinOp
+  | FloatIsInfinite : String → BuiltinOp
+  | FloatNeg : String → BuiltinOp
+  | FloatAbs : String → BuiltinOp
+  | FloatAdd : String → BuiltinOp
+  | FloatSub : String → BuiltinOp
+  | FloatMul : String → BuiltinOp
+  | FloatDiv : String → BuiltinOp
+  | FloatRem : String → BuiltinOp
+  | FloatSqrt : String → BuiltinOp
+  | FloatIeeeEq : String → BuiltinOp
+  | FloatIeeeLt : String → BuiltinOp
+  | FloatIeeeLe : String → BuiltinOp
+  | FloatIeeeGt : String → BuiltinOp
+  | FloatIeeeGe : String → BuiltinOp
+  | FloatCast : String → String → BuiltinOp
 def __kayo_canon_BuiltinOp (x : BuiltinOp) : String :=
   match x with
   | .MapEmpty => "ctor(BuiltinOp::MapEmpty" ++ String.intercalate ", " [] ++ ")"
@@ -176,6 +194,24 @@ def __kayo_canon_BuiltinOp (x : BuiltinOp) : String :=
   | .IntSaturatingMul a0 => "ctor(BuiltinOp::IntSaturatingMul(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .IntToStr a0 => "ctor(BuiltinOp::IntToStr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .IntCast a0 a1 => "ctor(BuiltinOp::IntCast(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .FloatFromBits a0 => "ctor(BuiltinOp::FloatFromBits(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatToBits a0 => "ctor(BuiltinOp::FloatToBits(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatIsNaN a0 => "ctor(BuiltinOp::FloatIsNaN(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatIsInfinite a0 => "ctor(BuiltinOp::FloatIsInfinite(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatNeg a0 => "ctor(BuiltinOp::FloatNeg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatAbs a0 => "ctor(BuiltinOp::FloatAbs(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatAdd a0 => "ctor(BuiltinOp::FloatAdd(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatSub a0 => "ctor(BuiltinOp::FloatSub(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatMul a0 => "ctor(BuiltinOp::FloatMul(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatDiv a0 => "ctor(BuiltinOp::FloatDiv(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatRem a0 => "ctor(BuiltinOp::FloatRem(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatSqrt a0 => "ctor(BuiltinOp::FloatSqrt(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatIeeeEq a0 => "ctor(BuiltinOp::FloatIeeeEq(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatIeeeLt a0 => "ctor(BuiltinOp::FloatIeeeLt(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatIeeeLe a0 => "ctor(BuiltinOp::FloatIeeeLe(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatIeeeGt a0 => "ctor(BuiltinOp::FloatIeeeGt(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatIeeeGe a0 => "ctor(BuiltinOp::FloatIeeeGe(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatCast a0 a1 => "ctor(BuiltinOp::FloatCast(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon BuiltinOp := ⟨__kayo_canon_BuiltinOp⟩
 instance : Repr BuiltinOp where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_BuiltinOp (x y : BuiltinOp) : Bool :=
@@ -236,6 +272,24 @@ def __kayo_eq_BuiltinOp (x y : BuiltinOp) : Bool :=
   | .IntSaturatingMul a0, .IntSaturatingMul b0 => (a0 == b0)
   | .IntToStr a0, .IntToStr b0 => (a0 == b0)
   | .IntCast a0 a1, .IntCast b0 b1 => (a0 == b0) && (a1 == b1)
+  | .FloatFromBits a0, .FloatFromBits b0 => (a0 == b0)
+  | .FloatToBits a0, .FloatToBits b0 => (a0 == b0)
+  | .FloatIsNaN a0, .FloatIsNaN b0 => (a0 == b0)
+  | .FloatIsInfinite a0, .FloatIsInfinite b0 => (a0 == b0)
+  | .FloatNeg a0, .FloatNeg b0 => (a0 == b0)
+  | .FloatAbs a0, .FloatAbs b0 => (a0 == b0)
+  | .FloatAdd a0, .FloatAdd b0 => (a0 == b0)
+  | .FloatSub a0, .FloatSub b0 => (a0 == b0)
+  | .FloatMul a0, .FloatMul b0 => (a0 == b0)
+  | .FloatDiv a0, .FloatDiv b0 => (a0 == b0)
+  | .FloatRem a0, .FloatRem b0 => (a0 == b0)
+  | .FloatSqrt a0, .FloatSqrt b0 => (a0 == b0)
+  | .FloatIeeeEq a0, .FloatIeeeEq b0 => (a0 == b0)
+  | .FloatIeeeLt a0, .FloatIeeeLt b0 => (a0 == b0)
+  | .FloatIeeeLe a0, .FloatIeeeLe b0 => (a0 == b0)
+  | .FloatIeeeGt a0, .FloatIeeeGt b0 => (a0 == b0)
+  | .FloatIeeeGe a0, .FloatIeeeGe b0 => (a0 == b0)
+  | .FloatCast a0 a1, .FloatCast b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq BuiltinOp := ⟨__kayo_eq_BuiltinOp⟩
 def __kayo_tag_BuiltinOp : BuiltinOp → Nat
@@ -295,6 +349,24 @@ def __kayo_tag_BuiltinOp : BuiltinOp → Nat
   | .IntSaturatingMul _ => 53
   | .IntToStr _ => 54
   | .IntCast _ _ => 55
+  | .FloatFromBits _ => 56
+  | .FloatToBits _ => 57
+  | .FloatIsNaN _ => 58
+  | .FloatIsInfinite _ => 59
+  | .FloatNeg _ => 60
+  | .FloatAbs _ => 61
+  | .FloatAdd _ => 62
+  | .FloatSub _ => 63
+  | .FloatMul _ => 64
+  | .FloatDiv _ => 65
+  | .FloatRem _ => 66
+  | .FloatSqrt _ => 67
+  | .FloatIeeeEq _ => 68
+  | .FloatIeeeLt _ => 69
+  | .FloatIeeeLe _ => 70
+  | .FloatIeeeGt _ => 71
+  | .FloatIeeeGe _ => 72
+  | .FloatCast _ _ => 73
 def __kayo_lt_BuiltinOp (x y : BuiltinOp) : Bool :=
   match x, y with
   | .MapEmpty, .MapEmpty => false
@@ -353,6 +425,24 @@ def __kayo_lt_BuiltinOp (x y : BuiltinOp) : Bool :=
   | .IntSaturatingMul a0, .IntSaturatingMul b0 => (KayoKeyOrd.kLt a0 b0)
   | .IntToStr a0, .IntToStr b0 => (KayoKeyOrd.kLt a0 b0)
   | .IntCast a0 a1, .IntCast b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .FloatFromBits a0, .FloatFromBits b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatToBits a0, .FloatToBits b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatIsNaN a0, .FloatIsNaN b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatIsInfinite a0, .FloatIsInfinite b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatNeg a0, .FloatNeg b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatAbs a0, .FloatAbs b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatAdd a0, .FloatAdd b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatSub a0, .FloatSub b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatMul a0, .FloatMul b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatDiv a0, .FloatDiv b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatRem a0, .FloatRem b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatSqrt a0, .FloatSqrt b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatIeeeEq a0, .FloatIeeeEq b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatIeeeLt a0, .FloatIeeeLt b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatIeeeLe a0, .FloatIeeeLe b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatIeeeGt a0, .FloatIeeeGt b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatIeeeGe a0, .FloatIeeeGe b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatCast a0 a1, .FloatCast b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | x', y' => __kayo_tag_BuiltinOp x' < __kayo_tag_BuiltinOp y'
 instance : KayoKeyOrd BuiltinOp := ⟨__kayo_lt_BuiltinOp⟩
 inductive VarId where
@@ -422,6 +512,7 @@ mutual
 inductive CorePat where
   | Wild : CorePat
   | Num : Signed → CorePat
+  | Float : String → Int → CorePat
   | True : CorePat
   | False : CorePat
   | Text : String → CorePat
@@ -450,6 +541,7 @@ def __kayo_canon_CorePat (x : CorePat) : String :=
   match x with
   | .Wild => "ctor(CorePat::Wild" ++ String.intercalate ", " [] ++ ")"
   | .Num a0 => "ctor(CorePat::Num(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Float a0 a1 => "ctor(CorePat::Float(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .True => "ctor(CorePat::True" ++ String.intercalate ", " [] ++ ")"
   | .False => "ctor(CorePat::False" ++ String.intercalate ", " [] ++ ")"
   | .Text a0 => "ctor(CorePat::Text(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -495,6 +587,7 @@ def __kayo_eq_CorePat (x y : CorePat) : Bool :=
   match x, y with
   | .Wild, .Wild => true
   | .Num a0, .Num b0 => (a0 == b0)
+  | .Float a0 a1, .Float b0 b1 => (a0 == b0) && (a1 == b1)
   | .True, .True => true
   | .False, .False => true
   | .Text a0, .Text b0 => (a0 == b0)
@@ -540,25 +633,26 @@ instance : BEq FieldPat := ⟨__kayo_eq_FieldPat⟩
 def __kayo_tag_CorePat : CorePat → Nat
   | .Wild => 0
   | .Num _ => 1
-  | .True => 2
-  | .False => 3
-  | .Text _ => 4
-  | .Bind _ => 5
-  | .EqVar _ => 6
-  | .At _ _ => 7
-  | .Or _ _ => 8
-  | .Pair _ _ => 9
-  | .Some _ => 10
-  | .None => 11
-  | .Ok _ => 12
-  | .Err _ => 13
-  | .Ctor _ _ _ => 14
-  | .Variant _ _ _ => 15
-  | .Record _ _ => 16
-  | .Bits _ => 17
-  | .Nil => 18
-  | .Single _ => 19
-  | .Cons _ _ => 20
+  | .Float _ _ => 2
+  | .True => 3
+  | .False => 4
+  | .Text _ => 5
+  | .Bind _ => 6
+  | .EqVar _ => 7
+  | .At _ _ => 8
+  | .Or _ _ => 9
+  | .Pair _ _ => 10
+  | .Some _ => 11
+  | .None => 12
+  | .Ok _ => 13
+  | .Err _ => 14
+  | .Ctor _ _ _ => 15
+  | .Variant _ _ _ => 16
+  | .Record _ _ => 17
+  | .Bits _ => 18
+  | .Nil => 19
+  | .Single _ => 20
+  | .Cons _ _ => 21
 def __kayo_tag_FieldPat : FieldPat → Nat
   | .Field _ _ => 0
   | .Rest => 1
@@ -567,6 +661,7 @@ def __kayo_lt_CorePat (x y : CorePat) : Bool :=
   match x, y with
   | .Wild, .Wild => false
   | .Num a0, .Num b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Float a0 a1, .Float b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .True, .True => false
   | .False, .False => false
   | .Text a0, .Text b0 => (KayoKeyOrd.kLt a0 b0)
@@ -625,6 +720,7 @@ inductive Node where
   | Unconstrained : Node
   | Unit : Node
   | Num : Signed → Node
+  | Float : String → Int → Node
   | True : Node
   | False : Node
   | Text : String → Node
@@ -678,6 +774,7 @@ def __kayo_canon_Node (x : Node) : String :=
   | .Unconstrained => "ctor(Node::Unconstrained" ++ String.intercalate ", " [] ++ ")"
   | .Unit => "ctor(Node::Unit" ++ String.intercalate ", " [] ++ ")"
   | .Num a0 => "ctor(Node::Num(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Float a0 a1 => "ctor(Node::Float(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .True => "ctor(Node::True" ++ String.intercalate ", " [] ++ ")"
   | .False => "ctor(Node::False" ++ String.intercalate ", " [] ++ ")"
   | .Text a0 => "ctor(Node::Text(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -758,6 +855,7 @@ def __kayo_eq_Node (x y : Node) : Bool :=
   | .Unconstrained, .Unconstrained => true
   | .Unit, .Unit => true
   | .Num a0, .Num b0 => (a0 == b0)
+  | .Float a0 a1, .Float b0 b1 => (a0 == b0) && (a1 == b1)
   | .True, .True => true
   | .False, .False => true
   | .Text a0, .Text b0 => (a0 == b0)
@@ -820,35 +918,36 @@ def __kayo_tag_Node : Node → Nat
   | .Unconstrained => 0
   | .Unit => 1
   | .Num _ => 2
-  | .True => 3
-  | .False => 4
-  | .Text _ => 5
-  | .Var _ => 6
-  | .Const _ => 7
-  | .Coerce _ _ => 8
-  | .Pair _ _ => 9
-  | .Some _ => 10
-  | .None => 11
-  | .Ok _ => 12
-  | .Err _ => 13
-  | .List _ => 14
-  | .Cons _ _ => 15
-  | .Fold _ _ _ _ _ => 16
-  | .Quant _ _ _ _ => 17
-  | .Builtin _ _ => 18
-  | .Call _ _ => 19
-  | .Ctor _ _ _ => 20
-  | .Variant _ _ _ => 21
-  | .Record _ _ _ => 22
-  | .Field _ _ => 23
-  | .Try _ _ => 24
-  | .Assert _ _ => 25
-  | .Let _ _ _ _ => 26
-  | .If _ _ _ => 27
-  | .Match _ _ => 28
-  | .Unary _ _ => 29
-  | .Binary _ _ _ _ => 30
-  | .Is _ _ => 31
+  | .Float _ _ => 3
+  | .True => 4
+  | .False => 5
+  | .Text _ => 6
+  | .Var _ => 7
+  | .Const _ => 8
+  | .Coerce _ _ => 9
+  | .Pair _ _ => 10
+  | .Some _ => 11
+  | .None => 12
+  | .Ok _ => 13
+  | .Err _ => 14
+  | .List _ => 15
+  | .Cons _ _ => 16
+  | .Fold _ _ _ _ _ => 17
+  | .Quant _ _ _ _ => 18
+  | .Builtin _ _ => 19
+  | .Call _ _ => 20
+  | .Ctor _ _ _ => 21
+  | .Variant _ _ _ => 22
+  | .Record _ _ _ => 23
+  | .Field _ _ => 24
+  | .Try _ _ => 25
+  | .Assert _ _ => 26
+  | .Let _ _ _ _ => 27
+  | .If _ _ _ => 28
+  | .Match _ _ => 29
+  | .Unary _ _ => 30
+  | .Binary _ _ _ _ => 31
+  | .Is _ _ => 32
 mutual
 def __kayo_lt_Arm (x y : Arm) : Bool :=
   match x, y with
@@ -873,6 +972,7 @@ def __kayo_lt_Node (x y : Node) : Bool :=
   | .Unconstrained, .Unconstrained => false
   | .Unit, .Unit => false
   | .Num a0, .Num b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Float a0 a1, .Float b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .True, .True => false
   | .False, .False => false
   | .Text a0, .Text b0 => (KayoKeyOrd.kLt a0 b0)
@@ -1092,6 +1192,7 @@ instance : KayoKeyOrd CoreProgram := ⟨__kayo_lt_CoreProgram⟩
 inductive CoreVal where
   | Unit : CoreVal
   | Num : String → Int → CoreVal
+  | Float : String → Int → CoreVal
   | Bool : Bool → CoreVal
   | Text : String → CoreVal
   | Raw : KayoBytes → CoreVal
@@ -1109,6 +1210,7 @@ def __kayo_canon_CoreVal (x : CoreVal) : String :=
   match x with
   | .Unit => "ctor(CoreVal::Unit" ++ String.intercalate ", " [] ++ ")"
   | .Num a0 a1 => "ctor(CoreVal::Num(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Float a0 a1 => "ctor(CoreVal::Float(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Bool a0 => "ctor(CoreVal::Bool(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Text a0 => "ctor(CoreVal::Text(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Raw a0 => "ctor(CoreVal::Raw(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -1163,6 +1265,7 @@ def __kayo_eq_CoreVal (x y : CoreVal) : Bool :=
   match x, y with
   | .Unit, .Unit => true
   | .Num a0 a1, .Num b0 b1 => (a0 == b0) && (a1 == b1)
+  | .Float a0 a1, .Float b0 b1 => (a0 == b0) && (a1 == b1)
   | .Bool a0, .Bool b0 => (a0 == b0)
   | .Text a0, .Text b0 => (a0 == b0)
   | .Raw a0, .Raw b0 => (a0 == b0)
@@ -1228,23 +1331,25 @@ instance : BEq CoreVal := ⟨__kayo_eq_CoreVal⟩
 def __kayo_tag_CoreVal : CoreVal → Nat
   | .Unit => 0
   | .Num _ _ => 1
-  | .Bool _ => 2
-  | .Text _ => 3
-  | .Raw _ => 4
-  | .Opt _ => 5
-  | .Outcome _ => 6
-  | .Pair _ _ => 7
-  | .Seq _ => 8
-  | .Dict _ => 9
-  | .Keys _ => 10
-  | .Record _ _ => 11
-  | .Ctor _ _ _ => 12
-  | .Variant _ _ _ => 13
+  | .Float _ _ => 2
+  | .Bool _ => 3
+  | .Text _ => 4
+  | .Raw _ => 5
+  | .Opt _ => 6
+  | .Outcome _ => 7
+  | .Pair _ _ => 8
+  | .Seq _ => 9
+  | .Dict _ => 10
+  | .Keys _ => 11
+  | .Record _ _ => 12
+  | .Ctor _ _ _ => 13
+  | .Variant _ _ _ => 14
 mutual
 def __kayo_lt_CoreVal (x y : CoreVal) : Bool :=
   match x, y with
   | .Unit, .Unit => false
   | .Num a0 a1, .Num b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Float a0 a1, .Float b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .Bool a0, .Bool b0 => (KayoKeyOrd.kLt a0 b0)
   | .Text a0, .Text b0 => (KayoKeyOrd.kLt a0 b0)
   | .Raw a0, .Raw b0 => (KayoKeyOrd.kLt a0 b0)

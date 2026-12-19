@@ -186,6 +186,12 @@ impl<'a> LeanEmitCtx<'a> {
                     lean_type(expected.unwrap_or(&TypeExpr::Int))
                 ));
             }
+            Expr::Float(crate::lang::core_ir::FloatWidth::F32, bits, _) => {
+                return Term::Value(format!("(KayoF32.fromBits 0x{:08x})", *bits));
+            }
+            Expr::Float(crate::lang::core_ir::FloatWidth::F64, bits, _) => {
+                return Term::Value(format!("(KayoF64.fromBits 0x{:016x})", *bits));
+            }
             Expr::Bool(b, _) => return Term::Value(b.to_string()),
             Expr::Str(s, _) => return Term::Value(lean_str_lit(s)),
             Expr::Var(name, _) => return Term::Value(self.var_name(name)),
@@ -387,6 +393,15 @@ impl<'a> LeanEmitCtx<'a> {
                 Term::finish(&lets, format!("(!{v})"))
             }
             UnOp::Neg => {
+                if let crate::lang::core_ir::CoreTy::Float(fw) = expr.ty() {
+                    let fty = fw.to_type_expr();
+                    let v = self.operand(&mut lets, "ng", expr, Some(&fty));
+                    let ns = match fw {
+                        crate::lang::core_ir::FloatWidth::F32 => "KayoF32",
+                        crate::lang::core_ir::FloatWidth::F64 => "KayoF64",
+                    };
+                    return Term::finish(&lets, format!("({ns}.neg {v})"));
+                }
                 let ty = self
                     .pick_arith_type(expr, expr, expected)
                     .or(Some(TypeExpr::Int));
@@ -425,6 +440,23 @@ impl<'a> LeanEmitCtx<'a> {
                 Term::Action(self.emit_short_circuit(op, lhs, rhs))
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                if let crate::lang::core_ir::CoreTy::Float(fw) = lhs.ty() {
+                    let fty = fw.to_type_expr();
+                    let l = self.operand(&mut lets, "a", lhs, Some(&fty));
+                    let r = self.operand(&mut lets, "b", rhs, Some(&fty));
+                    let ns = match fw {
+                        crate::lang::core_ir::FloatWidth::F32 => "KayoF32",
+                        crate::lang::core_ir::FloatWidth::F64 => "KayoF64",
+                    };
+                    let func = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "sub",
+                        BinOp::Mul => "mul",
+                        BinOp::Div => "div",
+                        _ => "rem",
+                    };
+                    return Term::finish(&lets, format!("({ns}.{func} {l} {r})"));
+                }
                 let ty = self.pick_arith_type(lhs, rhs, expected);
                 let l = self.operand(&mut lets, "a", lhs, ty.as_ref());
                 let r = self.operand(&mut lets, "b", rhs, ty.as_ref());
@@ -1065,8 +1097,69 @@ impl<'a> LeanEmitCtx<'a> {
             | B::IntSaturatingAdd(_)
             | B::IntSaturatingSub(_)
             | B::IntSaturatingMul(_) => Some(self.emit_width_call(code, as_)),
+            B::FloatFromBits(_)
+            | B::FloatToBits(_)
+            | B::FloatIsNaN(_)
+            | B::FloatIsInfinite(_)
+            | B::FloatNeg(_)
+            | B::FloatAbs(_)
+            | B::FloatAdd(_)
+            | B::FloatSub(_)
+            | B::FloatMul(_)
+            | B::FloatDiv(_)
+            | B::FloatRem(_)
+            | B::FloatSqrt(_)
+            | B::FloatIeeeEq(_)
+            | B::FloatIeeeLt(_)
+            | B::FloatIeeeLe(_)
+            | B::FloatIeeeGt(_)
+            | B::FloatIeeeGe(_)
+            | B::FloatCast(_, _) => Some(self.emit_float_call(code, as_)),
         }
         .expect("verified builtin")
+    }
+
+    fn emit_float_call(&mut self, op: B, as_: &[Expr]) -> String {
+        use crate::lang::core_ir::FloatWidth as FW;
+        let ns_of = |w: FW| match w {
+            FW::F32 => "KayoF32",
+            FW::F64 => "KayoF64",
+        };
+        let unary = |this: &mut Self, arg: &Expr, ty: &TypeExpr, func: &str| {
+            let v = this.fresh("f0");
+            let e = this.emit_expr(arg, Some(ty));
+            format!("(do let {v} ← {e}; pure ({func} {v}))")
+        };
+        let binary = |this: &mut Self, a: &Expr, b: &Expr, ty: &TypeExpr, func: &str| {
+            let v0 = this.fresh("f0");
+            let v1 = this.fresh("f1");
+            let e0 = this.emit_expr(a, Some(ty));
+            let e1 = this.emit_expr(b, Some(ty));
+            format!("(do let {v0} ← {e0}; let {v1} ← {e1}; pure ({func} {v0} {v1}))")
+        };
+        match op {
+            B::FloatFromBits(FW::F32) => unary(self, &as_[0], &TypeExpr::U32, "KayoF32.fromBits"),
+            B::FloatFromBits(FW::F64) => unary(self, &as_[0], &TypeExpr::U64, "KayoF64.fromBits"),
+            B::FloatToBits(w) => unary(self, &as_[0], &w.to_type_expr(), &format!("{}.toBits", ns_of(w))),
+            B::FloatIsNaN(w) => unary(self, &as_[0], &w.to_type_expr(), &format!("{}.isNaN", ns_of(w))),
+            B::FloatIsInfinite(w) => unary(self, &as_[0], &w.to_type_expr(), &format!("{}.isInfinite", ns_of(w))),
+            B::FloatNeg(w) => unary(self, &as_[0], &w.to_type_expr(), &format!("{}.neg", ns_of(w))),
+            B::FloatAbs(w) => unary(self, &as_[0], &w.to_type_expr(), &format!("{}.abs", ns_of(w))),
+            B::FloatSqrt(w) => unary(self, &as_[0], &w.to_type_expr(), &format!("{}.sqrt", ns_of(w))),
+            B::FloatAdd(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.add", ns_of(w))),
+            B::FloatSub(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.sub", ns_of(w))),
+            B::FloatMul(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.mul", ns_of(w))),
+            B::FloatDiv(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.div", ns_of(w))),
+            B::FloatRem(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.rem", ns_of(w))),
+            B::FloatIeeeEq(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.ieeeEq", ns_of(w))),
+            B::FloatIeeeLt(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.ieeeLt", ns_of(w))),
+            B::FloatIeeeLe(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.ieeeLe", ns_of(w))),
+            B::FloatIeeeGt(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.ieeeGt", ns_of(w))),
+            B::FloatIeeeGe(w) => binary(self, &as_[0], &as_[1], &w.to_type_expr(), &format!("{}.ieeeGe", ns_of(w))),
+            B::FloatCast(FW::F32, FW::F64) => unary(self, &as_[0], &TypeExpr::F32, "KayoF32.toF64"),
+            B::FloatCast(FW::F64, FW::F32) => unary(self, &as_[0], &TypeExpr::F64, "KayoF64.toF32"),
+            _ => unreachable!("handled above"),
+        }
     }
 
     fn emit_width_unary_call(&mut self, op: B, wty: &TypeExpr, arg: &Expr) -> String {
@@ -2221,6 +2314,14 @@ impl<'a> LeanEmitCtx<'a> {
                 "(if {val_var} == ({u} : {}) then {ok_k} else {fail_k})",
                 lean_type(ty.unwrap_or(&TypeExpr::Int))
             ),
+            Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits) => format!(
+                "(if {val_var} == (KayoF32.fromBits 0x{:08x}) then {ok_k} else {fail_k})",
+                *bits
+            ),
+            Pat::Float(crate::lang::core_ir::FloatWidth::F64, bits) => format!(
+                "(if {val_var} == (KayoF64.fromBits 0x{:016x}) then {ok_k} else {fail_k})",
+                *bits
+            ),
             Pat::Bool(b) => format!("(if {val_var} == {b} then {ok_k} else {fail_k})"),
             Pat::Str(s) => format!(
                 "(if {val_var} == {} then {ok_k} else {fail_k})",
@@ -2733,6 +2834,7 @@ fn collect_pat_vars_into(pat: &Pat, out: &mut BTreeSet<String>) {
         Pat::Wild
         | Pat::Int(_)
         | Pat::BigInt(_)
+        | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)
         | Pat::None

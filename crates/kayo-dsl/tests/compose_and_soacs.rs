@@ -221,6 +221,7 @@ test run_external {{
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "multi-case compose soundness test")]
 fn submachine_eqvar_lazy_effects_and_emit_preservation() {
     // 1. Cross-diff non-linear `Pat::EqVar` equality preserved in synthesized sub-machine rules.
     let eqvar_src = r"
@@ -363,6 +364,7 @@ test emit_refuses {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "multi-case typestate and linearity test")]
 fn typestate_and_linearity_soundness_rejects_bypasses() {
     let expect_refusal = |src: &str, code: &str, label: &str| {
         let err = elaborate_spec(src)

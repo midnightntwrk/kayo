@@ -20,6 +20,8 @@ def strDV (s : String) : Pat :=
 
 def valInt (width : Nat) (i : Int) := ctor "LblVInt" [intDV width, intDV i]
 def valU256 (n : Nat) := ctor "LblVU256" [intDV n]
+def valF32 (bits : Nat) := ctor "LblVF32" [intDV bits]
+def valF64 (bits : Nat) := ctor "LblVF64" [intDV bits]
 def valBool (b : Bool) := ctor "LblVBool" [.dv (.app "SortBool" []) (toString b)]
 def valStr (s : String) := ctor "LblVStr" [strDV s]
 def valUnit := ctor "LblVUnit" []
@@ -52,6 +54,8 @@ instance : ToKore UInt32 := ⟨fun n => valInt 2 n.toNat⟩
 instance : ToKore UInt64 := ⟨fun n => valInt 3 n.toNat⟩
 instance : ToKore Int64 := ⟨fun n => valInt 4 n.toInt⟩
 instance : ToKore KayoSpec.KayoU256 := ⟨fun n => valU256 n.val⟩
+instance : ToKore KayoSpec.KayoF32 := ⟨fun x => valF32 x.bits.toNat⟩
+instance : ToKore KayoSpec.KayoF64 := ⟨fun x => valF64 x.bits.toNat⟩
 instance : ToKore Bool := ⟨valBool⟩
 instance : ToKore String := ⟨valStr⟩
 instance : ToKore Unit := ⟨fun _ => valUnit⟩
@@ -125,6 +129,22 @@ instance : Faithful KayoSpec.KayoU256 where
     change valU256 a.val = valU256 b.val at h
     simp [valU256, ctor_inj] at h
     exact KayoSpec.KayoU256.eq_of_val_eq (Int.ofNat.inj h)
+
+instance : Faithful KayoSpec.KayoF32 where
+  injective := by
+    intro a b h
+    change valF32 a.bits.toNat = valF32 b.bits.toNat at h
+    simp [valF32, ctor_inj] at h
+    cases a; cases b
+    exact congrArg KayoSpec.KayoF32.mk (BitVec.eq_of_toNat_eq (Int.ofNat.inj h))
+
+instance : Faithful KayoSpec.KayoF64 where
+  injective := by
+    intro a b h
+    change valF64 a.bits.toNat = valF64 b.bits.toNat at h
+    simp [valF64, ctor_inj] at h
+    cases a; cases b
+    exact congrArg KayoSpec.KayoF64.mk (BitVec.eq_of_toNat_eq (Int.ofNat.inj h))
 
 instance : Faithful Bool where
   injective := by

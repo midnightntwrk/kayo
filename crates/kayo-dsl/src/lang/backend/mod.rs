@@ -112,6 +112,7 @@ pub(crate) fn collect_pat_vars(pat: &crate::lang::core_ir::Pat, out: &mut BTreeS
         Pat::Wild
         | Pat::Int(_)
         | Pat::BigInt(_)
+        | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)
         | Pat::None

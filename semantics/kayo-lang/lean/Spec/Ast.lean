@@ -20,6 +20,8 @@ inductive KType where
   | U64 : KType
   | I64 : KType
   | U256 : KType
+  | F32 : KType
+  | F64 : KType
   | Int : KType
   | Str : KType
   | Bytes : KType
@@ -47,6 +49,8 @@ def __kayo_canon_KType (x : KType) : String :=
   | .U64 => "ctor(KType::U64" ++ String.intercalate ", " [] ++ ")"
   | .I64 => "ctor(KType::I64" ++ String.intercalate ", " [] ++ ")"
   | .U256 => "ctor(KType::U256" ++ String.intercalate ", " [] ++ ")"
+  | .F32 => "ctor(KType::F32" ++ String.intercalate ", " [] ++ ")"
+  | .F64 => "ctor(KType::F64" ++ String.intercalate ", " [] ++ ")"
   | .Int => "ctor(KType::Int" ++ String.intercalate ", " [] ++ ")"
   | .Str => "ctor(KType::Str" ++ String.intercalate ", " [] ++ ")"
   | .Bytes => "ctor(KType::Bytes" ++ String.intercalate ", " [] ++ ")"
@@ -81,6 +85,8 @@ def __kayo_eq_KType (x y : KType) : Bool :=
   | .U64, .U64 => true
   | .I64, .I64 => true
   | .U256, .U256 => true
+  | .F32, .F32 => true
+  | .F64, .F64 => true
   | .Int, .Int => true
   | .Str, .Str => true
   | .Bytes, .Bytes => true
@@ -113,17 +119,19 @@ def __kayo_tag_KType : KType → Nat
   | .U64 => 5
   | .I64 => 6
   | .U256 => 7
-  | .Int => 8
-  | .Str => 9
-  | .Bytes => 10
-  | .Named _ => 11
-  | .LiteralRange _ _ => 12
-  | .Any => 13
-  | .Conflict => 14
-  | .MachineStep _ => 15
-  | .MachineTapes _ => 16
-  | .Generic _ _ => 17
-  | .Tuple _ _ => 18
+  | .F32 => 8
+  | .F64 => 9
+  | .Int => 10
+  | .Str => 11
+  | .Bytes => 12
+  | .Named _ => 13
+  | .LiteralRange _ _ => 14
+  | .Any => 15
+  | .Conflict => 16
+  | .MachineStep _ => 17
+  | .MachineTapes _ => 18
+  | .Generic _ _ => 19
+  | .Tuple _ _ => 20
 def __kayo_tag_KTypeList : KTypeList → Nat
   | .Nil => 0
   | .Single _ => 1
@@ -139,6 +147,8 @@ def __kayo_lt_KType (x y : KType) : Bool :=
   | .U64, .U64 => false
   | .I64, .I64 => false
   | .U256, .U256 => false
+  | .F32, .F32 => false
+  | .F64, .F64 => false
   | .Int, .Int => false
   | .Str, .Str => false
   | .Bytes, .Bytes => false
@@ -310,6 +320,7 @@ inductive KPat where
   | IntLit : Int → KPat
   | DecLit : Int → KPat
   | HexLit : String → KPat
+  | FloatLit : String → KPat
   | BoolTrue : KPat
   | BoolFalse : KPat
   | StrLit : String → KPat
@@ -361,6 +372,7 @@ def __kayo_canon_KPat (x : KPat) : String :=
   | .IntLit a0 => "ctor(KPat::IntLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .DecLit a0 => "ctor(KPat::DecLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .HexLit a0 => "ctor(KPat::HexLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatLit a0 => "ctor(KPat::FloatLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .BoolTrue => "ctor(KPat::BoolTrue" ++ String.intercalate ", " [] ++ ")"
   | .BoolFalse => "ctor(KPat::BoolFalse" ++ String.intercalate ", " [] ++ ")"
   | .StrLit a0 => "ctor(KPat::StrLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -431,6 +443,7 @@ def __kayo_eq_KPat (x y : KPat) : Bool :=
   | .IntLit a0, .IntLit b0 => (a0 == b0)
   | .DecLit a0, .DecLit b0 => (a0 == b0)
   | .HexLit a0, .HexLit b0 => (a0 == b0)
+  | .FloatLit a0, .FloatLit b0 => (a0 == b0)
   | .BoolTrue, .BoolTrue => true
   | .BoolFalse, .BoolFalse => true
   | .StrLit a0, .StrLit b0 => (a0 == b0)
@@ -483,20 +496,21 @@ def __kayo_tag_KPat : KPat → Nat
   | .IntLit _ => 2
   | .DecLit _ => 3
   | .HexLit _ => 4
-  | .BoolTrue => 5
-  | .BoolFalse => 6
-  | .StrLit _ => 7
-  | .Unit => 8
-  | .Tuple _ _ => 9
-  | .List _ => 10
-  | .CtorTuple _ _ _ => 11
-  | .CtorStruct _ _ _ => 12
-  | .CtorUnit _ _ => 13
-  | .Struct _ _ => 14
-  | .AnonStruct _ => 15
-  | .Bits _ => 16
-  | .At _ _ => 17
-  | .Or _ _ => 18
+  | .FloatLit _ => 5
+  | .BoolTrue => 6
+  | .BoolFalse => 7
+  | .StrLit _ => 8
+  | .Unit => 9
+  | .Tuple _ _ => 10
+  | .List _ => 11
+  | .CtorTuple _ _ _ => 12
+  | .CtorStruct _ _ _ => 13
+  | .CtorUnit _ _ => 14
+  | .Struct _ _ => 15
+  | .AnonStruct _ => 16
+  | .Bits _ => 17
+  | .At _ _ => 18
+  | .Or _ _ => 19
 def __kayo_tag_KPatList : KPatList → Nat
   | .Nil => 0
   | .Single _ => 1
@@ -537,6 +551,7 @@ def __kayo_lt_KPat (x y : KPat) : Bool :=
   | .IntLit a0, .IntLit b0 => (KayoKeyOrd.kLt a0 b0)
   | .DecLit a0, .DecLit b0 => (KayoKeyOrd.kLt a0 b0)
   | .HexLit a0, .HexLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatLit a0, .FloatLit b0 => (KayoKeyOrd.kLt a0 b0)
   | .BoolTrue, .BoolTrue => false
   | .BoolFalse, .BoolFalse => false
   | .StrLit a0, .StrLit b0 => (KayoKeyOrd.kLt a0 b0)
@@ -610,6 +625,7 @@ inductive KExpr where
   | IntLit : Int → KExpr
   | FixedLit : KType → Int → KExpr
   | HexLit : String → KExpr
+  | FloatLit : String → KExpr
   | BoolTrue : KExpr
   | BoolFalse : KExpr
   | StrLit : String → KExpr
@@ -717,6 +733,7 @@ def __kayo_canon_KExpr (x : KExpr) : String :=
   | .IntLit a0 => "ctor(KExpr::IntLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .FixedLit a0 a1 => "ctor(KExpr::FixedLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .HexLit a0 => "ctor(KExpr::HexLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FloatLit a0 => "ctor(KExpr::FloatLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .BoolTrue => "ctor(KExpr::BoolTrue" ++ String.intercalate ", " [] ++ ")"
   | .BoolFalse => "ctor(KExpr::BoolFalse" ++ String.intercalate ", " [] ++ ")"
   | .StrLit a0 => "ctor(KExpr::StrLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -882,6 +899,7 @@ def __kayo_eq_KExpr (x y : KExpr) : Bool :=
   | .IntLit a0, .IntLit b0 => (a0 == b0)
   | .FixedLit a0 a1, .FixedLit b0 b1 => (a0 == b0) && (a1 == b1)
   | .HexLit a0, .HexLit b0 => (a0 == b0)
+  | .FloatLit a0, .FloatLit b0 => (a0 == b0)
   | .BoolTrue, .BoolTrue => true
   | .BoolFalse, .BoolFalse => true
   | .StrLit a0, .StrLit b0 => (a0 == b0)
@@ -1036,56 +1054,57 @@ def __kayo_tag_KExpr : KExpr → Nat
   | .IntLit _ => 2
   | .FixedLit _ _ => 3
   | .HexLit _ => 4
-  | .BoolTrue => 5
-  | .BoolFalse => 6
-  | .StrLit _ => 7
-  | .Var _ => 8
-  | .Block _ => 9
-  | .Tuple _ _ => 10
-  | .List _ => 11
-  | .StructLit _ _ => 12
-  | .Call _ _ => 13
-  | .QualPath _ _ => 14
-  | .QualCall _ _ _ => 15
-  | .QualStruct _ _ _ => 16
-  | .MachineInit _ _ => 17
-  | .MachineRun _ _ => 18
-  | .Field _ _ => 19
-  | .Index _ _ => 20
-  | .MethodCall _ _ _ => 21
-  | .Try _ => 22
-  | .Handle _ _ => 23
-  | .HandleEffect _ _ => 24
-  | .IsPat _ _ => 25
-  | .Neg _ => 26
-  | .Not _ => 27
-  | .Mul _ _ => 28
-  | .Div _ _ => 29
-  | .Rem _ _ => 30
-  | .Add _ _ => 31
-  | .Sub _ _ => 32
-  | .Concat _ _ => 33
-  | .Shl _ _ => 34
-  | .Shr _ _ => 35
-  | .BitAnd _ _ => 36
-  | .BitXor _ _ => 37
-  | .BitOr _ _ => 38
-  | .Eq _ _ => 39
-  | .Ne _ _ => 40
-  | .Lt _ _ => 41
-  | .Le _ _ => 42
-  | .Gt _ _ => 43
-  | .Ge _ _ => 44
-  | .And _ _ => 45
-  | .Or _ _ => 46
-  | .Implies _ _ => 47
-  | .Pipe _ _ => 48
-  | .If _ _ _ => 49
-  | .Match _ _ => 50
-  | .Lambda _ _ => 51
-  | .Forall _ _ _ => 52
-  | .Exists _ _ _ => 53
-  | .Let _ _ _ _ => 54
+  | .FloatLit _ => 5
+  | .BoolTrue => 6
+  | .BoolFalse => 7
+  | .StrLit _ => 8
+  | .Var _ => 9
+  | .Block _ => 10
+  | .Tuple _ _ => 11
+  | .List _ => 12
+  | .StructLit _ _ => 13
+  | .Call _ _ => 14
+  | .QualPath _ _ => 15
+  | .QualCall _ _ _ => 16
+  | .QualStruct _ _ _ => 17
+  | .MachineInit _ _ => 18
+  | .MachineRun _ _ => 19
+  | .Field _ _ => 20
+  | .Index _ _ => 21
+  | .MethodCall _ _ _ => 22
+  | .Try _ => 23
+  | .Handle _ _ => 24
+  | .HandleEffect _ _ => 25
+  | .IsPat _ _ => 26
+  | .Neg _ => 27
+  | .Not _ => 28
+  | .Mul _ _ => 29
+  | .Div _ _ => 30
+  | .Rem _ _ => 31
+  | .Add _ _ => 32
+  | .Sub _ _ => 33
+  | .Concat _ _ => 34
+  | .Shl _ _ => 35
+  | .Shr _ _ => 36
+  | .BitAnd _ _ => 37
+  | .BitXor _ _ => 38
+  | .BitOr _ _ => 39
+  | .Eq _ _ => 40
+  | .Ne _ _ => 41
+  | .Lt _ _ => 42
+  | .Le _ _ => 43
+  | .Gt _ _ => 44
+  | .Ge _ _ => 45
+  | .And _ _ => 46
+  | .Or _ _ => 47
+  | .Implies _ _ => 48
+  | .Pipe _ _ => 49
+  | .If _ _ _ => 50
+  | .Match _ _ => 51
+  | .Lambda _ _ => 52
+  | .Forall _ _ _ => 53
+  | .Exists _ _ _ => 54
+  | .Let _ _ _ _ => 55
 def __kayo_tag_KExprList : KExprList → Nat
   | .Nil => 0
   | .Single _ => 1
@@ -1139,6 +1158,7 @@ def __kayo_lt_KExpr (x y : KExpr) : Bool :=
   | .IntLit a0, .IntLit b0 => (KayoKeyOrd.kLt a0 b0)
   | .FixedLit a0 a1, .FixedLit b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .HexLit a0, .HexLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FloatLit a0, .FloatLit b0 => (KayoKeyOrd.kLt a0 b0)
   | .BoolTrue, .BoolTrue => false
   | .BoolFalse, .BoolFalse => false
   | .StrLit a0, .StrLit b0 => (KayoKeyOrd.kLt a0 b0)

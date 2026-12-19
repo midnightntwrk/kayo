@@ -198,6 +198,7 @@ fn expr_to_pat(e: KExpr) -> KPat {
         KExpr::Var(x) => KPat::Var(x),
         KExpr::IntLit(n) => KPat::IntLit(n),
         KExpr::HexLit(s) => KPat::HexLit(s),
+        KExpr::FloatLit(s) => KPat::FloatLit(s),
         KExpr::BoolTrue => KPat::BoolTrue,
         KExpr::BoolFalse => KPat::BoolFalse,
         KExpr::StrLit(s) => KPat::StrLit(s),
@@ -329,6 +330,8 @@ enum KVal {
     Bool(Bool),
     Int(KWidth, Int),
     U256Val(U256),
+    F32Val(F32),
+    F64Val(F64),
     Str(Str),
     Bytes(Bytes),
     NoneVal,
@@ -434,6 +437,8 @@ partial fn key_before(a: KVal, b: KVal) -> Bool {
     match (a, b) {
         (KVal::Int(_, x), KVal::Int(_, y)) => x < y,
         (KVal::U256Val(x), KVal::U256Val(y)) => x < y,
+        (KVal::F32Val(x), KVal::F32Val(y)) => x < y,
+        (KVal::F64Val(x), KVal::F64Val(y)) => x < y,
         (KVal::Bytes(x), KVal::Bytes(y)) => byte_key_before(x, y, 0),
         (KVal::SomeVal(_), KVal::NoneVal) | (KVal::OkVal(_), KVal::ErrVal(_)) => true,
         (KVal::SomeVal(x), KVal::SomeVal(y)) | (KVal::OkVal(x), KVal::OkVal(y)) | (KVal::ErrVal(x), KVal::ErrVal(y)) => key_before(x, y),
@@ -481,6 +486,8 @@ partial fn format_val(v: KVal) -> Str {
         },
         KVal::Int(_, n) => "int(" ++ Int::to_str(n) ++ ")",
         KVal::U256Val(u) => "int(" ++ U256::to_str(u) ++ ")",
+        KVal::F32Val(f) => "f32(0x" ++ hex_fixed_lower(U32::to_int(F32::to_bits(f)), 8) ++ ")",
+        KVal::F64Val(f) => "f64(0x" ++ hex_fixed_lower(U64::to_int(F64::to_bits(f)), 16) ++ ")",
         KVal::Str(s) => "str(\"" ++ escape_canon_str_loop(s, 0, 0) ++ "\")",
         KVal::Bytes(bs) => "bytes([" ++ format_bytes_dec(bs, 0, Bytes::len(bs), []) ++ "])",
         KVal::NoneVal => "none",
@@ -526,6 +533,227 @@ partial fn format_pool_entries(entries: List<(Int, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
         (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(v),
     }), ", ")
+}
+
+fn hex_digit_lower(d: Int) -> Str {
+    match d {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+partial fn hex_fixed_lower(n: Int, digits: Int) -> Str {
+    if digits <= 0 {
+        ""
+    } else {
+        hex_fixed_lower(n / 16, digits - 1) ++ hex_digit_lower(n % 16)
+    }
+}
+
+partial fn pow_nat(base: Int, exp: Int) -> Int {
+    if exp <= 0 {
+        1
+    } else if exp % 2 == 0 {
+        let half = pow_nat(base, exp / 2);
+        half * half
+    } else {
+        base * pow_nat(base, exp - 1)
+    }
+}
+
+partial fn bit_len_pos(n: Int) -> Int {
+    if n <= 0 {
+        0
+    } else {
+        1 + bit_len_pos(n / 2)
+    }
+}
+
+partial fn parse_dec_float_digits(s: Str, pos: U64, len: U64, in_frac: Bool, mant: Int, frac_digits: Int) -> (Int, Int, U64) {
+    if pos >= len {
+        (mant, frac_digits, pos)
+    } else {
+        match Str::byte_at(s, pos) {
+            Option::Some(95) => parse_dec_float_digits(s, pos + 1, len, in_frac, mant, frac_digits),
+            Option::Some(46) => parse_dec_float_digits(s, pos + 1, len, true, mant, frac_digits),
+            Option::Some(b) => if b >= 48 && b <= 57 {
+                parse_dec_float_digits(s, pos + 1, len, in_frac, mant * 10 + (U8::to_int(b) - 48), if in_frac {
+                    frac_digits + 1
+                } else {
+                    frac_digits
+                })
+            } else {
+                (mant, frac_digits, pos)
+            },
+            Option::None => (mant, frac_digits, pos),
+        }
+    }
+}
+
+partial fn parse_dec_exp_digits(s: Str, pos: U64, len: U64, acc: Int) -> Int {
+    if pos >= len {
+        acc
+    } else {
+        match Str::byte_at(s, pos) {
+            Option::Some(95) => parse_dec_exp_digits(s, pos + 1, len, acc),
+            Option::Some(b) => if b >= 48 && b <= 57 {
+                parse_dec_exp_digits(s, pos + 1, len, acc * 10 + (U8::to_int(b) - 48))
+            } else {
+                acc
+            },
+            Option::None => acc,
+        }
+    }
+}
+
+partial fn round_pos_ratio_to_ieee_bits(num: Int, den: Int, prec: Int, emax: Int) -> Int {
+    if num == 0 {
+        0
+    } else {
+        let emin = 1 - emax;
+        let frac_bits = prec - 1;
+        let ebits = if prec == 24 {
+            8
+        } else {
+            11
+        };
+        let max_exp = pow_nat(2, ebits) - 1;
+        let min_sub = emin - frac_bits;
+        let bl_n = bit_len_pos(num);
+        let bl_d = bit_len_pos(den);
+        let est = bl_n - bl_d;
+        let floor_log2 = if est >= 0 {
+            if num >= den * pow_nat(2, est) {
+                est
+            } else {
+                est - 1
+            }
+        } else if num * pow_nat(2, -est) >= den {
+            est
+        } else {
+            est - 1
+        };
+        if floor_log2 > emax {
+            max_exp * pow_nat(2, frac_bits)
+        } else if floor_log2 < min_sub - 1 {
+            0
+        } else {
+            let target_exp = if floor_log2 - prec + 1 > min_sub {
+                floor_log2 - prec + 1
+            } else {
+                min_sub
+            };
+            let scaled_num = if target_exp < 0 {
+                num * pow_nat(2, -target_exp)
+            } else {
+                num
+            };
+            let scaled_den = if target_exp > 0 {
+                den * pow_nat(2, target_exp)
+            } else {
+                den
+            };
+            let q0 = scaled_num / scaled_den;
+            let rem = scaled_num % scaled_den;
+            let twice_rem = rem * 2;
+            let round_up = twice_rem > scaled_den || (twice_rem == scaled_den && q0 % 2 == 1);
+            let q1 = if round_up {
+                q0 + 1
+            } else {
+                q0
+            };
+            let top = pow_nat(2, prec);
+            let (sig, exp_final) = if q1 >= top {
+                (q1 / 2, target_exp + 1)
+            } else {
+                (q1, target_exp)
+            };
+            let biased = exp_final + frac_bits + emax;
+            if biased >= max_exp {
+                max_exp * pow_nat(2, frac_bits)
+            } else if exp_final == min_sub && sig < pow_nat(2, frac_bits) {
+                sig
+            } else {
+                biased * pow_nat(2, frac_bits) + (sig % pow_nat(2, frac_bits))
+            }
+        }
+    }
+}
+
+partial fn parse_float_lit_bits(text: Str, is_f32: Bool) -> Int {
+    let body = match Str::strip_suffix(text, "f32") {
+        Option::Some(b) => b,
+        Option::None => match Str::strip_suffix(text, "f64") {
+            Option::Some(b) => b,
+            Option::None => text,
+        },
+    };
+    let len = Str::len(body);
+    let (mant, frac_digits, pos) = parse_dec_float_digits(body, 0, len, false, 0, 0);
+    let exp10 = if pos < len {
+        let p1 = pos + 1;
+        let (neg_exp, p2) = match Str::byte_at(body, p1) {
+            Option::Some(45) => (true, p1 + 1),
+            Option::Some(43) => (false, p1 + 1),
+            _ => (false, p1),
+        };
+        let mag = parse_dec_exp_digits(body, p2, len, 0);
+        (if neg_exp {
+            -mag
+        } else {
+            mag
+        }) - frac_digits
+    } else {
+        -frac_digits
+    };
+    let prec = if is_f32 {
+        24
+    } else {
+        53
+    };
+    let emax = if is_f32 {
+        127
+    } else {
+        1023
+    };
+    if mant == 0 {
+        0
+    } else if exp10 > 400 {
+        let max_exp = if is_f32 {
+            255
+        } else {
+            2047
+        };
+        max_exp * pow_nat(2, prec - 1)
+    } else if exp10 < -400 {
+        0
+    } else if exp10 >= 0 {
+        round_pos_ratio_to_ieee_bits(mant * pow_nat(10, exp10), 1, prec, emax)
+    } else {
+        round_pos_ratio_to_ieee_bits(mant, pow_nat(10, -exp10), prec, emax)
+    }
+}
+
+partial fn parse_float_lit_val(text: Str) -> KVal {
+    if Str::ends_with(text, "f32") {
+        KVal::F32Val(F32::from_bits(U64::to_u32(Int::to_u64(parse_float_lit_bits(text, true)))))
+    } else {
+        KVal::F64Val(F64::from_bits(Int::to_u64(parse_float_lit_bits(text, false))))
+    }
 }
 
 // The grammar has already validated the token. Accumulate in Z, including

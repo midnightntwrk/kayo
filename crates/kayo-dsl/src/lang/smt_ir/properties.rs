@@ -167,7 +167,10 @@ impl<'a> Lower<'a> {
                 then_br,
                 else_br,
                 ..
-            } if !matches!(e.ty(), super::Ty::Int(_) | super::Ty::Bool) => Observation::Branch(
+            } if !matches!(
+                e.ty(),
+                super::Ty::Int(_) | super::Ty::Float(_) | super::Ty::Bool
+            ) => Observation::Branch(
                 self.lower_to_smt_ir(cond, scope, 0)?,
                 Box::new(self.observation(then_br, scope, ty)?),
                 Box::new(self.observation(else_br, scope, ty)?),

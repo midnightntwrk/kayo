@@ -116,6 +116,8 @@ sym VUnit() : V ctor
 sym VBool(B) : V ctor
 sym VInt(I, I) : V ctor
 sym VU256(I) : V ctor
+sym VF32(I) : V ctor
+sym VF64(I) : V ctor
 sym VBytes(V) : V ctor
 sym VStr(T) : V ctor
 sym VSome(V) : V ctor
@@ -333,6 +335,7 @@ pub fn prelude_dsl() -> String {
     strings(&mut p);
     coercions_and_hooks(&mut p);
     qual_calls(&mut p);
+    p.l(super::float_prelude::float_runtime_dsl());
     p.l(super::grammar::runtime_dsl());
     p.0
 }
@@ -396,6 +399,8 @@ fn equality_and_order(p: &mut P) {
         ("VCtor(s, t, x)", 15),
         ("VCtorS(s, t, x)", 16),
         ("VStep(s, x, y, z)", 17),
+        ("VF32(x)", 18),
+        ("VF64(x)", 19),
     ];
     for (pat, r) in ranks {
         p.l(format!("Rank({pat}) => {r} @20"));

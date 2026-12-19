@@ -17,6 +17,7 @@ pub(super) fn standalone(out: &mut String) {
         library!("Canon"),
         library!("Arithmetic"),
         library!("Collections"),
+        library!("Float"),
         library!("Machine"),
     ] {
         for line in src.lines() {

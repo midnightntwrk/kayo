@@ -8,15 +8,66 @@ use super::core_ir::CoreTy as Ty;
 use super::core_ir::{
     BinOp, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StatePat, TypeExpr, UnOp, WhereClause,
 };
-use super::core_ir::{CoreMachine, CoreProgram, FnEffects, IntWidth, OverlapSummary};
+use super::core_ir::{CoreMachine, CoreProgram, FloatWidth, FnEffects, IntWidth, OverlapSummary};
 use std::collections::BTreeMap;
 
 mod emit;
 pub(crate) mod properties;
 use super::core_ir::BuiltinOp as B;
+use FloatWidth as FW;
 use IntWidth as W;
 use SmtExpr as E;
 pub(crate) use emit::{Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmtSort {
+    Bool,
+    Int(W),
+    Float(FW),
+}
+
+impl SmtSort {
+    const fn int_width(self) -> Option<W> {
+        match self {
+            Self::Int(w) => Some(w),
+            Self::Bool | Self::Float(_) => None,
+        }
+    }
+
+    const fn float_width(self) -> Option<FW> {
+        match self {
+            Self::Float(w) => Some(w),
+            Self::Bool | Self::Int(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmtFloatUnaryOp {
+    FromBits,
+    ToBits,
+    IsNaN,
+    IsInfinite,
+    Neg,
+    Abs,
+    Sqrt,
+    ToF64,
+    ToF32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmtFloatBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    IeeeEq,
+    IeeeLt,
+    IeeeLe,
+    IeeeGt,
+    IeeeGe,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SmtVarId(usize);
@@ -60,28 +111,35 @@ enum SmtOption {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SmtExpr {
-    Var(SmtVarId, IntWidth),
+    Var(SmtVarId, SmtSort),
     IntLit(String, IntWidth),
+    FloatLit(FloatWidth, u64),
     BoolLit(bool),
     Outcome(Vec<SmtExpr>),
-    Exists(Vec<(SmtVarId, Option<W>)>, Box<SmtExpr>),
+    Exists(Vec<(SmtVarId, SmtSort)>, Box<SmtExpr>),
     Bits(BinOp, W, Box<SmtExpr>, Box<SmtExpr>),
     Not(Box<SmtExpr>),
     BoolBin(SmtBoolOp, Box<SmtExpr>, Box<SmtExpr>),
     Cmp(SmtCmpOp, Box<SmtExpr>, Box<SmtExpr>),
     Arith(Mode, SmtArithOp, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
-    Apply(usize, Option<W>, Vec<SmtExpr>),
+    FloatUnary(SmtFloatUnaryOp, FloatWidth, Box<SmtExpr>),
+    FloatBin(SmtFloatBinOp, FloatWidth, Box<SmtExpr>, Box<SmtExpr>),
+    Apply(usize, SmtSort, Vec<SmtExpr>),
     Optional(SmtOption),
     Coerce(IntWidth, IntWidth, Box<SmtExpr>),
     Ite(Box<SmtExpr>, Box<SmtExpr>, Box<SmtExpr>),
-    Let(SmtVarId, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
+    Let(SmtVarId, SmtSort, Box<SmtExpr>, Box<SmtExpr>),
 }
 
-fn scalar(ty: &TypeExpr) -> Result<Option<W>, ()> {
+fn scalar(ty: &TypeExpr) -> Result<SmtSort, ()> {
     use TypeExpr as T;
     match ty {
-        T::Bool => Ok(None),
-        T::Int | T::U8 | T::U16 | T::U32 | T::U64 | T::I64 | T::U256 => Ok(Some(W::from_type(ty))),
+        T::Bool => Ok(SmtSort::Bool),
+        T::Int | T::U8 | T::U16 | T::U32 | T::U64 | T::I64 | T::U256 => {
+            Ok(SmtSort::Int(W::from_type(ty)))
+        }
+        T::F32 => Ok(SmtSort::Float(FW::F32)),
+        T::F64 => Ok(SmtSort::Float(FW::F64)),
         T::Unit
         | T::Bytes
         | T::Str
@@ -98,61 +156,116 @@ fn scalar(ty: &TypeExpr) -> Result<Option<W>, ()> {
 }
 
 impl E {
-    fn width(&self) -> Option<W> {
+    fn sort(&self) -> SmtSort {
         match self {
+            Self::Var(_, s) | Self::Apply(_, s, _) => *s,
             Self::Bits(_, w, ..)
-            | Self::Var(_, w)
             | Self::IntLit(_, w)
             | Self::Arith(_, _, w, ..)
             | Self::Optional(SmtOption::None(w))
-            | Self::Coerce(_, w, _) => Some(*w),
-            Self::Optional(SmtOption::Some(e) | SmtOption::Payload(e)) => e.width(),
-            Self::Apply(_, w, _) => *w,
-            Self::Outcome(_) => Some(W::Int),
+            | Self::Coerce(_, w, _) => SmtSort::Int(*w),
+            Self::FloatLit(fw, _) => SmtSort::Float(*fw),
+            Self::FloatUnary(op, fw, _) => match op {
+                SmtFloatUnaryOp::ToBits => SmtSort::Int(match fw {
+                    FW::F32 => W::U32,
+                    FW::F64 => W::U64,
+                }),
+                SmtFloatUnaryOp::IsNaN | SmtFloatUnaryOp::IsInfinite => SmtSort::Bool,
+                SmtFloatUnaryOp::FromBits
+                | SmtFloatUnaryOp::Neg
+                | SmtFloatUnaryOp::Abs
+                | SmtFloatUnaryOp::Sqrt => SmtSort::Float(*fw),
+                SmtFloatUnaryOp::ToF64 => SmtSort::Float(FW::F64),
+                SmtFloatUnaryOp::ToF32 => SmtSort::Float(FW::F32),
+            },
+            Self::FloatBin(op, fw, ..) => match op {
+                SmtFloatBinOp::Add
+                | SmtFloatBinOp::Sub
+                | SmtFloatBinOp::Mul
+                | SmtFloatBinOp::Div
+                | SmtFloatBinOp::Rem => SmtSort::Float(*fw),
+                SmtFloatBinOp::IeeeEq
+                | SmtFloatBinOp::IeeeLt
+                | SmtFloatBinOp::IeeeLe
+                | SmtFloatBinOp::IeeeGt
+                | SmtFloatBinOp::IeeeGe => SmtSort::Bool,
+            },
+            Self::Optional(SmtOption::Some(e) | SmtOption::Payload(e)) => e.sort(),
+            Self::Outcome(_) => SmtSort::Int(W::Int),
             Self::Exists(..)
             | Self::BoolLit(_)
             | Self::Not(_)
             | Self::BoolBin(..)
-            | Self::Cmp(..) => None,
-            Self::Ite(_, t, _) | Self::Let(_, _, _, t) => t.width(),
+            | Self::Cmp(..) => SmtSort::Bool,
+            Self::Ite(_, t, _) | Self::Let(_, _, _, t) => t.sort(),
         }
+    }
+    fn width(&self) -> Option<W> {
+        self.sort().int_width()
     }
     fn coerce(self, ty: &TypeExpr) -> Option<Self> {
         if let TypeExpr::Option(inner) = ty {
-            return (scalar(inner).ok()?? == self.width()?).then_some(self);
+            return (scalar(inner).ok()? == self.sort()).then_some(self);
         }
         let dst = scalar(ty).ok()?;
-        if self.width() == dst {
+        if self.sort() == dst {
             return Some(self);
         }
-        let (src, dst) = (self.width()?, dst?);
+        let (SmtSort::Int(src), SmtSort::Int(dst)) = (self.sort(), dst) else {
+            return None;
+        };
         Some(Self::Coerce(src, dst, self.into()))
     }
     fn equal(self, rhs: Self) -> Self {
         Self::Cmp(SmtCmpOp::Eq, self.into(), rhs.into())
     }
-    fn variable(id: SmtVarId, w: Option<W>) -> Self {
-        w.map_or_else(
-            || Self::Var(id, W::U8).equal(Self::IntLit("1".into(), W::U8)),
-            |w| Self::Var(id, w),
-        )
+    fn variable(id: SmtVarId, s: SmtSort) -> Self {
+        match s {
+            SmtSort::Bool => Self::Var(id, SmtSort::Int(W::U8)).equal(Self::IntLit("1".into(), W::U8)),
+            other => Self::Var(id, other),
+        }
     }
     fn bind(self, id: SmtVarId, body: Self) -> Self {
-        let width = self.width();
-        let v = if width.is_some() {
-            self
-        } else {
-            Self::Ite(
-                self.into(),
-                Self::IntLit("1".into(), W::U8).into(),
-                Self::IntLit("0".into(), W::U8).into(),
-            )
-        };
-        Self::Let(id, width.unwrap_or(W::U8), v.into(), body.into())
+        let sort = self.sort();
+        match sort {
+            SmtSort::Bool => {
+                let v = Self::Ite(
+                    self.into(),
+                    Self::IntLit("1".into(), W::U8).into(),
+                    Self::IntLit("0".into(), W::U8).into(),
+                );
+                Self::Let(id, SmtSort::Int(W::U8), v.into(), body.into())
+            }
+            other => Self::Let(id, other, self.into(), body.into()),
+        }
     }
     fn binary(op: BinOp, mut a: Self, mut b: Self) -> Option<Self> {
         use BinOp as B;
-        let (x, y) = (a.width(), b.width());
+        let (sa, sb) = (a.sort(), b.sort());
+        if let (SmtSort::Float(fa), SmtSort::Float(fb)) = (sa, sb) {
+            if fa != fb {
+                return None;
+            }
+            let (a, b) = (a.into(), b.into());
+            return Some(match op {
+                B::Add => Self::FloatBin(SmtFloatBinOp::Add, fa, a, b),
+                B::Sub => Self::FloatBin(SmtFloatBinOp::Sub, fa, a, b),
+                B::Mul => Self::FloatBin(SmtFloatBinOp::Mul, fa, a, b),
+                B::Div => Self::FloatBin(SmtFloatBinOp::Div, fa, a, b),
+                B::Rem => Self::FloatBin(SmtFloatBinOp::Rem, fa, a, b),
+                B::Eq => Self::Cmp(SmtCmpOp::Eq, a, b),
+                B::Ne => Self::Cmp(SmtCmpOp::Ne, a, b),
+                B::Lt => Self::Cmp(SmtCmpOp::Lt, a, b),
+                B::Le => Self::Cmp(SmtCmpOp::Le, a, b),
+                B::Gt => Self::Cmp(SmtCmpOp::Gt, a, b),
+                B::Ge => Self::Cmp(SmtCmpOp::Ge, a, b),
+                _ => return None,
+            });
+        }
+        if sa.float_width().is_some() || sb.float_width().is_some() {
+            return None;
+        }
+        let (x, y) = (sa.int_width(), sb.int_width());
         if x.is_none() != y.is_none() {
             return None;
         }
@@ -189,8 +302,8 @@ impl E {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Query {
-    functions: Vec<(String, Vec<Option<W>>, Option<W>)>,
-    inputs: Vec<(SmtVarId, Option<W>)>,
+    functions: Vec<(String, Vec<SmtSort>, SmtSort)>,
+    inputs: Vec<(SmtVarId, SmtSort)>,
     guards: Vec<E>,
     updates: Vec<(Option<E>, E)>,
     goal: Option<E>,
@@ -279,15 +392,15 @@ impl<'a> Lower<'a> {
             .collect()
     }
 
-    fn application(&mut self, name: String, args: Vec<E>, width: Option<W>) -> Option<E> {
+    fn application(&mut self, name: String, args: Vec<E>, sort: SmtSort) -> Option<E> {
         self.observations.as_ref()?;
-        let sig = (name, args.iter().map(E::width).collect(), width);
+        let sig = (name, args.iter().map(E::sort).collect(), sort);
         let functions = &mut self.query.functions;
         let id = functions.iter().position(|f| *f == sig).unwrap_or_else(|| {
             functions.push(sig);
             functions.len() - 1
         });
-        Some(E::Apply(id, width, args))
+        Some(E::Apply(id, sort, args))
     }
 
     fn observe(
@@ -339,7 +452,7 @@ impl<'a> Lower<'a> {
         for (p, arg) in f.params.iter().zip(args) {
             let raw = self.lower_to_smt_ir(arg, env, depth)?;
             let val = if generic && p.ty == f.ret_ty {
-                if raw.width() != scalar(ret).ok()? {
+                if raw.sort() != scalar(ret).ok()? {
                     return None;
                 }
                 raw
@@ -347,11 +460,11 @@ impl<'a> Lower<'a> {
                 raw.coerce(&p.ty)?
             };
             let id = self.fresh();
-            scope.insert(p.id, Binding::Scalar(E::variable(id, val.width())));
+            scope.insert(p.id, Binding::Scalar(E::variable(id, val.sort())));
             bindings.push((id, val));
         }
         let raw = self.lower_to_smt_ir(&f.body, &scope, depth)?;
-        if generic && raw.width() != scalar(ret).ok()? {
+        if generic && raw.sort() != scalar(ret).ok()? {
             return None;
         }
         let mut body = raw.coerce(ret)?;
@@ -361,7 +474,67 @@ impl<'a> Lower<'a> {
         Some(body)
     }
 
+    fn float_op(&mut self, op: B, args: &[Expr], env: &Scope, depth: usize) -> Option<E> {
+        let (uop, fw) = match op {
+            B::FloatFromBits(w) => (SmtFloatUnaryOp::FromBits, w),
+            B::FloatToBits(w) => (SmtFloatUnaryOp::ToBits, w),
+            B::FloatIsNaN(w) => (SmtFloatUnaryOp::IsNaN, w),
+            B::FloatIsInfinite(w) => (SmtFloatUnaryOp::IsInfinite, w),
+            B::FloatNeg(w) => (SmtFloatUnaryOp::Neg, w),
+            B::FloatAbs(w) => (SmtFloatUnaryOp::Abs, w),
+            B::FloatSqrt(w) => (SmtFloatUnaryOp::Sqrt, w),
+            B::FloatCast(FW::F32, FW::F64) => (SmtFloatUnaryOp::ToF64, FW::F32),
+            B::FloatCast(FW::F64, FW::F32) => (SmtFloatUnaryOp::ToF32, FW::F64),
+            _ => {
+                let (bop, fw) = match op {
+                    B::FloatAdd(w) => (SmtFloatBinOp::Add, w),
+                    B::FloatSub(w) => (SmtFloatBinOp::Sub, w),
+                    B::FloatMul(w) => (SmtFloatBinOp::Mul, w),
+                    B::FloatDiv(w) => (SmtFloatBinOp::Div, w),
+                    B::FloatRem(w) => (SmtFloatBinOp::Rem, w),
+                    B::FloatIeeeEq(w) => (SmtFloatBinOp::IeeeEq, w),
+                    B::FloatIeeeLt(w) => (SmtFloatBinOp::IeeeLt, w),
+                    B::FloatIeeeLe(w) => (SmtFloatBinOp::IeeeLe, w),
+                    B::FloatIeeeGt(w) => (SmtFloatBinOp::IeeeGt, w),
+                    B::FloatIeeeGe(w) => (SmtFloatBinOp::IeeeGe, w),
+                    _ => return None,
+                };
+                let [a, b] = args else { return None };
+                let la = self.lower_to_smt_ir(a, env, depth)?;
+                let lb = self.lower_to_smt_ir(b, env, depth)?;
+                if la.sort() != SmtSort::Float(fw) || lb.sort() != SmtSort::Float(fw) {
+                    return None;
+                }
+                return Some(E::FloatBin(bop, fw, la.into(), lb.into()));
+            }
+        };
+        let [a] = args else { return None };
+        let la = self.lower_to_smt_ir(a, env, depth)?;
+        let expected_arg = match uop {
+            SmtFloatUnaryOp::FromBits => SmtSort::Int(match fw {
+                FW::F32 => W::U32,
+                FW::F64 => W::U64,
+            }),
+            _ => SmtSort::Float(fw),
+        };
+        let la = if uop == SmtFloatUnaryOp::FromBits {
+            la.coerce(&match fw {
+                FW::F32 => TypeExpr::U32,
+                FW::F64 => TypeExpr::U64,
+            })?
+        } else {
+            if la.sort() != expected_arg {
+                return None;
+            }
+            la
+        };
+        Some(E::FloatUnary(uop, fw, la.into()))
+    }
+
     fn width_op(&mut self, op: B, args: &[Expr], env: &Scope, depth: usize) -> Option<E> {
+        if let Some(e) = self.float_op(op, args, env, depth) {
+            return Some(e);
+        }
         let [a, b] = args else { return None };
         let w = op.width()?;
         let (mode, op) = match op {
@@ -394,12 +567,17 @@ impl<'a> Lower<'a> {
 
         let ty = expr.ty();
         let numeric_option = matches!(ty, Ty::Option(inner) if matches!(**inner, Ty::Int(_)));
-        if !numeric_option && self.observations.is_none() && !matches!(ty, Ty::Int(_) | Ty::Bool) {
+        if !numeric_option
+            && self.observations.is_none()
+            && !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool)
+        {
             return None;
         }
         let depth = depth + 1;
         let result = match expr {
-            Expr::Str(s, _) => return self.application(format!("str:{s}"), vec![], Some(W::Int)),
+            Expr::Str(s, _) => {
+                return self.application(format!("str:{s}"), vec![], SmtSort::Int(W::Int));
+            }
             Expr::BigInt(n, _) => E::IntLit(
                 n.clone(),
                 if let Ty::Int(w) = ty { *w } else { return None },
@@ -408,6 +586,7 @@ impl<'a> Lower<'a> {
                 n.to_string(),
                 if let Ty::Int(w) = ty { *w } else { return None },
             ),
+            Expr::Float(w, bits, _) => E::FloatLit(*w, *bits),
             Expr::Some(x, _) => {
                 if !numeric_option {
                     return None;
@@ -423,7 +602,7 @@ impl<'a> Lower<'a> {
             Expr::Var(n, _) => {
                 let v = env.get(&n.id)?;
                 if let Binding::Tape(t) = v {
-                    return self.application(format!("tape:{t}"), vec![], Some(W::Int));
+                    return self.application(format!("tape:{t}"), vec![], SmtSort::Int(W::Int));
                 }
                 v.expr()?
             }
@@ -460,10 +639,14 @@ impl<'a> Lower<'a> {
                 match op {
                     UnOp::Not => E::Not(a.into()),
                     UnOp::Neg => {
-                        if a.width() == Some(W::U256) {
-                            return None;
+                        if let Some(fw) = a.sort().float_width() {
+                            E::FloatUnary(SmtFloatUnaryOp::Neg, fw, a.into())
+                        } else {
+                            if a.width() == Some(W::U256) {
+                                return None;
+                            }
+                            E::binary(BinOp::Sub, E::IntLit("0".into(), W::Int), a)?
                         }
-                        E::binary(BinOp::Sub, E::IntLit("0".into(), W::Int), a)?
                     }
                 }
             }
@@ -485,7 +668,7 @@ impl<'a> Lower<'a> {
                 let c = self.lower_to_smt_ir(cond, env, depth)?;
                 let t = self.lower_to_smt_ir(then_br, env, depth)?;
                 let e = self.lower_to_smt_ir(else_br, env, depth)?;
-                if t.width() != e.width() {
+                if t.sort() != e.sort() {
                     return None;
                 }
                 E::Ite(c.into(), t.into(), e.into())
@@ -496,7 +679,7 @@ impl<'a> Lower<'a> {
                 }
                 let value = self.lower_to_smt_ir(expr, env, depth)?;
                 let id = self.fresh();
-                let var = Binding::Scalar(E::variable(id, value.width()));
+                let var = Binding::Scalar(E::variable(id, value.sort()));
                 let start = self.query.guards.len();
                 self.pattern(pat, &var, &mut Scope::new())?;
                 let test = self
@@ -512,7 +695,7 @@ impl<'a> Lower<'a> {
             } => {
                 let value = self.lower_to_smt_ir(scrutinee, env, depth)?;
                 let id = self.fresh();
-                let var = Binding::Scalar(E::variable(id, value.width()));
+                let var = Binding::Scalar(E::variable(id, value.sort()));
                 let mut result: Option<E> = None;
                 for (pat, arm) in arms.iter().rev() {
                     let mut bindings = Scope::new();
@@ -523,7 +706,7 @@ impl<'a> Lower<'a> {
                     scope.extend(bindings);
                     let branch = self.lower_to_smt_ir(arm, &scope, depth)?;
                     result = Some(if let Some(other) = result {
-                        if other.width() != branch.width() {
+                        if other.sort() != branch.sort() {
                             return None;
                         }
                         let test = tests
@@ -558,7 +741,7 @@ impl<'a> Lower<'a> {
                 let mut scope = env.clone();
                 let id = self.fresh();
                 if let Pat::Bind(n) = pat {
-                    scope.insert(n.id, Binding::Scalar(E::variable(id, val.width())));
+                    scope.insert(n.id, Binding::Scalar(E::variable(id, val.sort())));
                 } else if !matches!(pat, Pat::Wild) {
                     return None;
                 }
@@ -588,7 +771,7 @@ impl<'a> Lower<'a> {
                     for (p, arg) in f.params.iter().zip(args) {
                         let input = self.lower_to_smt_ir(arg, env, depth)?;
                         if p.ty == f.ret_ty {
-                            if input.width() != width {
+                            if input.sort() != width {
                                 return None;
                             }
                             instantiated = true;
@@ -658,7 +841,7 @@ impl<'a> Lower<'a> {
             | Expr::Assert { .. }
             | Expr::TemporalMatch { .. } => return None,
         };
-        (result.width().is_some() != matches!(ty, Ty::Bool)).then_some(result)
+        ((result.sort() != SmtSort::Bool) != matches!(ty, Ty::Bool)).then_some(result)
     }
 
     fn tapes(&mut self, m: &CoreMachine) -> Option<Tapes> {
@@ -679,7 +862,7 @@ impl<'a> Lower<'a> {
         match p {
             Pat::EqVar(n) => {
                 let prev = bindings.get(&n.id)?;
-                if prev.expr()?.width() != v.expr()?.width() {
+                if prev.expr()?.sort() != v.expr()?.sort() {
                     return None;
                 }
                 self.query.guards.push(prev.expr()?.equal(v.expr()?));
@@ -698,6 +881,10 @@ impl<'a> Lower<'a> {
                 .query
                 .guards
                 .push(v.expr()?.equal(E::IntLit(n.to_string(), W::Int))),
+            Pat::Float(fw, bits) => self
+                .query
+                .guards
+                .push(v.expr()?.equal(E::FloatLit(*fw, *bits))),
             Pat::Bool(b) => self.query.guards.push(v.expr()?.equal(E::BoolLit(*b))),
             Pat::Wild => {}
             Pat::Some(_) | Pat::None => {
@@ -815,8 +1002,8 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     let id = self.fresh();
-                    self.query.inputs.push((id, value.width()));
-                    let var = E::variable(id, value.width());
+                    self.query.inputs.push((id, value.sort()));
+                    let var = E::variable(id, value.sort());
                     self.query.guards.push(var.clone().equal(value.clone()));
                     let bound = if self.observations.is_some() && matches!(value, E::Var(..)) {
                         value

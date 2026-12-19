@@ -2,7 +2,7 @@
 //! Types attached to nodes of an immutable, resolved program.
 
 use super::ast::{Expr, Pat, Program, TypeExpr};
-use super::core_ir::IntWidth;
+use super::core_ir::{FloatWidth, IntWidth};
 use super::resolve::{Declarations, NameTable};
 use super::usefulness::{EnumSigs, analyze_typed_pats};
 use super::{LangError, Span};
@@ -21,6 +21,8 @@ pub enum Ty {
     Bytes,
     /// Checked or fixed-width integer.
     Int(IntWidth),
+    /// Deterministic IEEE-754 floating-point number.
+    Float(FloatWidth),
     /// Product.
     Tuple(Vec<Ty>),
     /// Homogeneous sequence.
@@ -82,6 +84,7 @@ impl Ty {
             | Self::Str
             | Self::Bytes
             | Self::Int(_)
+            | Self::Float(_)
             | Self::Machine(_)
             | Self::Effect(_)
             | Self::Trace(_)
@@ -110,6 +113,7 @@ impl Ty {
                 IntWidth::U256 => T::U256,
                 IntWidth::Int => T::Int,
             },
+            Self::Float(w) => w.to_type_expr(),
             Self::List(t) => T::List(bx(t)),
             Self::Option(t) => T::Option(bx(t)),
             Self::Set(t) => T::Set(bx(t)),

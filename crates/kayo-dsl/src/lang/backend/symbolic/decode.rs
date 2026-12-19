@@ -206,6 +206,20 @@ pub fn val(p: &Pattern) -> R<Val> {
                 .ok_or_else(|| Decoded::Malformed(format!("bad-u256:{s}")))?;
             Val::U256(u)
         }
+        ("LblVF32", [n]) => {
+            let s = dv(n, "SortInt")?;
+            let bits = s
+                .parse::<u32>()
+                .map_err(|_| Decoded::Malformed(format!("bad-f32:{s}")))?;
+            Val::F32(kayo_native_rt::KayoF32::from_bits(bits))
+        }
+        ("LblVF64", [n]) => {
+            let s = dv(n, "SortInt")?;
+            let bits = s
+                .parse::<u64>()
+                .map_err(|_| Decoded::Malformed(format!("bad-f64:{s}")))?;
+            Val::F64(kayo_native_rt::KayoF64::from_bits(bits))
+        }
         ("LblVBytes", [c]) => {
             let mut bs = Vec::new();
             for cell in chain(c, "LblBNil", "LblBCons", 2)? {

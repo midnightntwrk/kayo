@@ -146,6 +146,112 @@ impl IntWidth {
     }
 }
 
+/// Deterministic IEEE-754 floating-point width supported by `kayo-lang`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub enum FloatWidth {
+    /// IEEE-754 binary32 (`F32`).
+    F32,
+    /// IEEE-754 binary64 (`F64`).
+    F64,
+}
+
+impl FloatWidth {
+    /// Parse a float namespace string (`"F32"` or `"F64"`).
+    #[must_use]
+    pub fn from_namespace(ns: &str) -> Option<Self> {
+        match ns {
+            "F32" => Some(Self::F32),
+            "F64" => Some(Self::F64),
+            _ => None,
+        }
+    }
+
+    /// Extract [`FloatWidth`] from a [`TypeExpr`], if it is a float type.
+    #[must_use]
+    pub const fn from_type(ty: &TypeExpr) -> Option<Self> {
+        match ty {
+            TypeExpr::F32 => Some(Self::F32),
+            TypeExpr::F64 => Some(Self::F64),
+            _ => None,
+        }
+    }
+
+    /// Surface [`TypeExpr`] corresponding to this [`FloatWidth`].
+    #[must_use]
+    pub const fn to_type_expr(self) -> TypeExpr {
+        match self {
+            Self::F32 => TypeExpr::F32,
+            Self::F64 => TypeExpr::F64,
+        }
+    }
+
+    /// Bit width (`32` or `64`).
+    #[must_use]
+    pub const fn bit_width(self) -> u32 {
+        match self {
+            Self::F32 => 32,
+            Self::F64 => 64,
+        }
+    }
+
+    /// Canonical quiet NaN bit pattern stored in `u64`.
+    #[must_use]
+    pub const fn canonical_nan_bits(self) -> u64 {
+        match self {
+            Self::F32 => kayo_native_rt::KayoF32::CANONICAL_NAN_BITS as u64,
+            Self::F64 => kayo_native_rt::KayoF64::CANONICAL_NAN_BITS,
+        }
+    }
+
+    /// Canonicalize raw bits to this float width's canonical representation.
+    #[must_use]
+    pub const fn canonicalize_bits(self, raw: u64) -> u64 {
+        match self {
+            Self::F32 => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "F32 bit patterns occupy the low 32 bits"
+                )]
+                let b = kayo_native_rt::KayoF32::from_bits(raw as u32).to_bits();
+                b as u64
+            }
+            Self::F64 => kayo_native_rt::KayoF64::from_bits(raw).to_bits(),
+        }
+    }
+
+    /// Parse a surface decimal float literal (with optional `f32`/`f64` suffix)
+    /// into exact canonical IEEE-754 `RNE` bit patterns using `kayo_hooks::ExactFloat`.
+    ///
+    /// # Errors
+    /// Returns an error string if the decimal literal is malformed.
+    pub fn parse_decimal_bits(self, text: &str) -> Result<u64, String> {
+        let stripped = text
+            .strip_suffix("f32")
+            .or_else(|| text.strip_suffix("f64"))
+            .unwrap_or(text);
+        let cleaned: String = stripped.chars().filter(|&c| c != '_').collect();
+        match self {
+            Self::F32 => kayo_hooks::ExactFloat::parse_decimal_to_f32_bits(&cleaned)
+                .map(u64::from)
+                .ok_or_else(|| format!("invalid F32 literal `{text}`")),
+            Self::F64 => kayo_hooks::ExactFloat::parse_decimal_to_f64_bits(&cleaned)
+                .ok_or_else(|| format!("invalid F64 literal `{text}`")),
+        }
+    }
+
+    /// Explicit suffix on a surface float literal, if present.
+    #[must_use]
+    pub fn from_literal_suffix(text: &str) -> Option<Self> {
+        if text.ends_with("f32") {
+            Some(Self::F32)
+        } else if text.ends_with("f64") {
+            Some(Self::F64)
+        } else {
+            None
+        }
+    }
+}
+
 /// Sealed tape metadata inside a [`CoreMachine`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreTape {

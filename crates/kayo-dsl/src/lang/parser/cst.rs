@@ -191,6 +191,8 @@ pub enum KayoSyntaxKind {
     TokError = 112,
     /// Synthetic EOF token (carries trailing file comments/newlines in `leading` trivia).
     TokEof = 113,
+    /// Floating-point literal (`1.5`, `1.5f32`, `1.0e-3f64`).
+    TokFloat = 114,
 }
 
 impl From<KayoSyntaxKind> for SyntaxKind {
@@ -324,6 +326,7 @@ impl KayoSyntaxKind {
             111 => Some(Self::TokHash),
             112 => Some(Self::TokError),
             113 => Some(Self::TokEof),
+            114 => Some(Self::TokFloat),
             _ => None,
         }
     }
@@ -335,6 +338,7 @@ impl KayoSyntaxKind {
             TokenKind::Ident(_) => Self::TokIdent,
             TokenKind::Int(_) => Self::TokInt,
             TokenKind::BigInt(_) => Self::TokBigInt,
+            TokenKind::Float(_) => Self::TokFloat,
             TokenKind::Str(_) => Self::TokStr,
             TokenKind::Bool(_) => Self::TokBool,
             TokenKind::KwPub
@@ -470,6 +474,7 @@ impl KayoSyntaxKind {
             Self::TokIdent => "Ident",
             Self::TokInt => "Int",
             Self::TokBigInt => "BigInt",
+            Self::TokFloat => "Float",
             Self::TokStr => "Str",
             Self::TokBool => "Bool",
             Self::TokKeyword => "Keyword",

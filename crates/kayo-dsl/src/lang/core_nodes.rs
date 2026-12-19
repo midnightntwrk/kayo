@@ -4,7 +4,7 @@ pub use super::ast::{
     Linearity, TypeExpr, UnOp,
 };
 pub use super::builtin::BuiltinOp;
-use super::core_ir::IntWidth;
+use super::core_ir::{FloatWidth, IntWidth};
 use serde::Serialize;
 
 /// Struct field declaration.
@@ -528,6 +528,8 @@ pub enum CorePat {
     Int(i128),
     /// Canonical decimal integer outside the inline `i128` range.
     BigInt(String),
+    /// Canonical IEEE-754 floating-point bit pattern.
+    Float(FloatWidth, u64),
     /// Boolean literal.
     Bool(bool),
     /// String literal.
@@ -634,6 +636,8 @@ pub enum CoreExpr {
     Int(i128, CoreTy),
     /// Canonical decimal integer outside the inline `i128` range.
     BigInt(String, CoreTy),
+    /// Canonical IEEE-754 floating-point bit pattern.
+    Float(FloatWidth, u64, CoreTy),
     /// Boolean literal.
     Bool(bool, CoreTy),
     /// String literal.
@@ -927,6 +931,8 @@ pub enum BinaryMode {
     Comparison,
     /// Arithmetic or bitwise operation at the given width.
     Numeric(IntWidth),
+    /// Deterministic IEEE-754 floating-point arithmetic at the given width.
+    Float(FloatWidth),
     /// Sequence concatenation.
     Concat,
 }
@@ -959,6 +965,8 @@ pub enum CoreTy {
     Bytes,
     /// `Int`
     Int(IntWidth),
+    /// `F32` or `F64`
+    Float(FloatWidth),
     /// Binary product, with longer tuples nested on the right.
     Pair(Box<Self>, Box<Self>),
     /// `List<T>`
@@ -1011,6 +1019,7 @@ impl CoreExpr {
             | Self::Unit(.., result_ty)
             | Self::Int(.., result_ty)
             | Self::BigInt(.., result_ty)
+            | Self::Float(.., result_ty)
             | Self::Bool(.., result_ty)
             | Self::Str(.., result_ty)
             | Self::Var(.., result_ty)
@@ -1259,6 +1268,7 @@ pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
+        | Expr::Float(..)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_)

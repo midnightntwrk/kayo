@@ -109,6 +109,12 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
         (Pat::Int(n), Val::Z(m)) => *m == (*n).into(),
         (Pat::Int(n), Val::Int(_, m)) => n == m,
         (Pat::Int(n), Val::U256(u)) => KayoU256::from_i128(*n) == Some(*u),
+        (Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits), Val::F32(x)) => {
+            u64::from(x.to_bits()) == *bits
+        }
+        (Pat::Float(crate::lang::core_ir::FloatWidth::F64, bits), Val::F64(x)) => {
+            x.to_bits() == *bits
+        }
         (Pat::Str(s1), Val::Str(s2)) => s1 == s2,
         (Pat::Some(p), Val::Some(v)) | (Pat::Ok(p), Val::Ok(v)) | (Pat::Err(p), Val::Err(v)) => {
             pat_quick_matches(p, v)

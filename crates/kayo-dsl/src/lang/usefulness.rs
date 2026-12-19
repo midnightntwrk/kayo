@@ -226,6 +226,7 @@ pub fn expand_or(p: &Pat) -> Vec<Pat> {
         Pat::Wild(_)
         | Pat::Int(_, _)
         | Pat::BigInt(_, _)
+        | Pat::Float(_, _)
         | Pat::Bool(_, _)
         | Pat::Str(_, _)
         | Pat::Var(_, _)
@@ -356,6 +357,7 @@ pub(crate) fn collect_binders(
         Pat::Wild(_)
         | Pat::Int(_, _)
         | Pat::BigInt(_, _)
+        | Pat::Float(_, _)
         | Pat::Bool(_, _)
         | Pat::Str(_, _)
         | Pat::None(_)
@@ -374,6 +376,7 @@ pub fn normalize_pat(p: &Pat) -> MPat {
         Pat::Bool(b, _) => ctor0(if *b { "true" } else { "false" }),
         Pat::Int(n, _) => ctor0(&format!("#lit:i:{n}")),
         Pat::BigInt(u, _) => ctor0(&format!("#lit:i:{u}")),
+        Pat::Float(f, _) => ctor0(&format!("#lit:f:{f}")),
         Pat::Str(s, _) => ctor0(&format!("#lit:s:{s}")),
         Pat::Some(inner, _) => MPat::Ctor("Option::Some".to_owned(), vec![normalize_pat(inner)]),
         Pat::None(_) => ctor0("Option::None"),
@@ -481,6 +484,7 @@ fn core_pattern(p: &super::core_ir::Pat) -> Option<MPat> {
         P::Bool(b) => ctor0(if *b { "true" } else { "false" }),
         P::Int(n) => ctor0(&format!("#lit:i:{n}")),
         P::BigInt(n) => ctor0(&format!("#lit:i:{n}")),
+        P::Float(w, bits) => ctor0(&format!("#lit:f:{w:?}:{bits}")),
         P::Str(n) => ctor0(&format!("#lit:s:{n}")),
         P::Some(p) => MPat::Ctor("Option::Some".into(), vec![core_pattern(p)?]),
         P::None => ctor0("Option::None"),

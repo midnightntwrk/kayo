@@ -599,6 +599,15 @@ fn encode_int_width(sink: &mut CanonSink, w: IntWidth) {
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
+fn encode_float_width(sink: &mut CanonSink, width: crate::lang::core_ir::FloatWidth) {
+    let tag = match width {
+        crate::lang::core_ir::FloatWidth::F32 => 1,
+        crate::lang::core_ir::FloatWidth::F64 => 2,
+    };
+    sink.write_tag(tag);
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
 fn encode_binary_mode(sink: &mut CanonSink, mode: BinaryMode) {
     match mode {
         BinaryMode::Logical => sink.write_tag(1),
@@ -608,6 +617,10 @@ fn encode_binary_mode(sink: &mut CanonSink, mode: BinaryMode) {
             encode_int_width(sink, w);
         }
         BinaryMode::Concat => sink.write_tag(4),
+        BinaryMode::Float(w) => {
+            sink.write_tag(5);
+            encode_float_width(sink, w);
+        }
     }
 }
 
@@ -739,6 +752,79 @@ fn encode_builtin_op(sink: &mut CanonSink, op: BuiltinOp) {
             encode_int_width(sink, dst);
         }
         BuiltinOp::SpanOf => sink.write_tag(57),
+        BuiltinOp::FloatFromBits(w) => {
+            sink.write_tag(58);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatToBits(w) => {
+            sink.write_tag(59);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatIsNaN(w) => {
+            sink.write_tag(60);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatIsInfinite(w) => {
+            sink.write_tag(61);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatNeg(w) => {
+            sink.write_tag(62);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatAbs(w) => {
+            sink.write_tag(63);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatAdd(w) => {
+            sink.write_tag(64);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatSub(w) => {
+            sink.write_tag(65);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatMul(w) => {
+            sink.write_tag(66);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatDiv(w) => {
+            sink.write_tag(67);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatRem(w) => {
+            sink.write_tag(68);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatSqrt(w) => {
+            sink.write_tag(69);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatIeeeEq(w) => {
+            sink.write_tag(70);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatIeeeLt(w) => {
+            sink.write_tag(71);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatIeeeLe(w) => {
+            sink.write_tag(72);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatIeeeGt(w) => {
+            sink.write_tag(73);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatIeeeGe(w) => {
+            sink.write_tag(74);
+            encode_float_width(sink, w);
+        }
+        BuiltinOp::FloatCast(src, dst) => {
+            sink.write_tag(75);
+            encode_float_width(sink, src);
+            encode_float_width(sink, dst);
+        }
     }
 }
 
@@ -753,6 +839,8 @@ fn encode_type_expr(sink: &mut CanonSink, ty: &TypeExpr, ty_params: &TypeParamRe
         TypeExpr::U64 => sink.write_tag(6),
         TypeExpr::I64 => sink.write_tag(7),
         TypeExpr::U256 => sink.write_tag(8),
+        TypeExpr::F32 => sink.write_tag(22),
+        TypeExpr::F64 => sink.write_tag(23),
         TypeExpr::Int => sink.write_tag(9),
         TypeExpr::Str => sink.write_tag(10),
         TypeExpr::Bytes => sink.write_tag(11),
@@ -820,6 +908,10 @@ fn encode_core_ty(sink: &mut CanonSink, ty: &CoreTy, ty_params: &TypeParamRename
         CoreTy::Int(w) => {
             sink.write_tag(5);
             encode_int_width(sink, *w);
+        }
+        CoreTy::Float(w) => {
+            sink.write_tag(20);
+            encode_float_width(sink, *w);
         }
         CoreTy::Pair(a, b) => {
             sink.write_tag(6);
@@ -1672,6 +1764,11 @@ fn encode_pat(sink: &mut CanonSink, pat: &Pat, renamer: &mut AlphaRenamer) {
             sink.write_tag(3);
             sink.write_str(s);
         }
+        Pat::Float(w, bits) => {
+            sink.write_tag(22);
+            encode_float_width(sink, *w);
+            sink.write_i128(i128::from(*bits));
+        }
         Pat::Bool(b) => {
             sink.write_tag(4);
             sink.write_bool(*b);
@@ -1808,6 +1905,11 @@ fn encode_pat_by_name(sink: &mut CanonSink, pat: &Pat, names: &mut NameRenamer) 
         Pat::BigInt(s) => {
             sink.write_tag(3);
             sink.write_str(s);
+        }
+        Pat::Float(w, bits) => {
+            sink.write_tag(22);
+            encode_float_width(sink, *w);
+            sink.write_i128(i128::from(*bits));
         }
         Pat::Bool(b) => {
             sink.write_tag(4);
@@ -2019,6 +2121,12 @@ fn encode_expr(
         Expr::BigInt(s, ty) => {
             sink.write_tag(3);
             sink.write_str(s);
+            encode_core_ty(sink, ty, ty_params);
+        }
+        Expr::Float(w, bits, ty) => {
+            sink.write_tag(41);
+            encode_float_width(sink, *w);
+            sink.write_i128(i128::from(*bits));
             encode_core_ty(sink, ty, ty_params);
         }
         Expr::Bool(b, ty) => {
@@ -2454,6 +2562,8 @@ fn collect_type_expr_deps(
         | TypeExpr::U64
         | TypeExpr::I64
         | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
         | TypeExpr::Int
         | TypeExpr::Str
         | TypeExpr::Bytes => {}
@@ -2488,6 +2598,7 @@ fn collect_core_ty_deps(
         | CoreTy::Str
         | CoreTy::Bytes
         | CoreTy::Int(_)
+        | CoreTy::Float(_)
         | CoreTy::TypeParam(_) => {}
         CoreTy::List(a) | CoreTy::Option(a) | CoreTy::Set(a) => {
             collect_core_ty_deps(a, known_keys, deps);
@@ -2775,6 +2886,7 @@ fn collect_pat_deps(pat: &Pat, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeS
         Pat::Wild
         | Pat::Int(_)
         | Pat::BigInt(_)
+        | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)
         | Pat::Bind(_)
@@ -2854,6 +2966,7 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
         | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
+        | Expr::Float(..)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::Var(..)

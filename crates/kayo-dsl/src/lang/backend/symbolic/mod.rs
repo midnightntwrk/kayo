@@ -9,6 +9,7 @@
 //! is a total equational definition over hooked `INT`/`BOOL`/`STRING` builtins.
 
 pub mod decode;
+mod float_prelude;
 pub mod grammar;
 pub mod kdsl;
 pub mod lower;
@@ -154,6 +155,8 @@ fn format_type_expr(ty: &crate::lang::core_ir::TypeExpr) -> String {
         TypeExpr::U64 => "U64".to_owned(),
         TypeExpr::I64 => "I64".to_owned(),
         TypeExpr::U256 => "U256".to_owned(),
+        TypeExpr::F32 => "F32".to_owned(),
+        TypeExpr::F64 => "F64".to_owned(),
         TypeExpr::Int => "Int".to_owned(),
         TypeExpr::Bytes => "Bytes".to_owned(),
         TypeExpr::Str => "Str".to_owned(),

@@ -46,6 +46,12 @@ fn match_pat_inner(
         (Pat::Int(n), Val::Z(m)) => (*m == (*n).into()).then(|| env.clone()),
         (Pat::BigInt(u), Val::Z(m)) => (m.to_string() == *u).then(|| env.clone()),
         (Pat::BigInt(u), Val::U256(m)) => (m.to_dec_string() == *u).then(|| env.clone()),
+        (Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits), Val::F32(x)) => {
+            (u64::from(x.to_bits()) == *bits).then(|| env.clone())
+        }
+        (Pat::Float(crate::lang::core_ir::FloatWidth::F64, bits), Val::F64(x)) => {
+            (x.to_bits() == *bits).then(|| env.clone())
+        }
         (Pat::Bool(b1), Val::Bool(b2)) => (*b1 == *b2).then(|| env.clone()),
         (Pat::Str(s1), Val::Str(s2)) => (s1 == s2).then(|| env.clone()),
         (Pat::Bind(x), v) => Some(bind_with_node(x.id, v, node_id, env)),

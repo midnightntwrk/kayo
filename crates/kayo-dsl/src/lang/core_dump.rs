@@ -27,6 +27,7 @@ fn app(name: &str, args: &str) -> String {
 fn ty(t: &T) -> Dump {
     Ok(match t {
         T::Int(w) => format!("{w:?}"),
+        T::Float(w) => format!("{w:?}"),
         T::Unit | T::Str | T::Bytes | T::Bool => format!("{t:?}"),
         T::Pair(a, b) => format!("[Pair {} {}]", ty(a)?, ty(b)?),
         T::Map(a, b) => format!("[Map {} {}]", ty(a)?, ty(b)?),
@@ -51,7 +52,7 @@ fn signature(t: &D) -> Dump {
         D::Set(a) => app("Set", &signature(a)?),
         D::Named(n, ts) => app(&format!("Named {n}"), &many(ts, signature)?),
         D::Trace(_) | D::Pool(_) => return Err("machine signature"),
-        D::Unit | D::Bool | D::Str | D::Bytes => format!("{t:?}"),
+        D::Unit | D::Bool | D::Str | D::Bytes | D::F32 | D::F64 => format!("{t:?}"),
         D::Int | D::I64 | D::U8 | D::U16 | D::U32 | D::U64 | D::U256 => {
             format!("{:?}", IntWidth::from_type(t))
         }
@@ -71,6 +72,7 @@ fn pat(p: &P) -> Dump {
         P::Wild => "wild".into(),
         P::Int(n) => format!("num {n}"),
         P::BigInt(n) => format!("num {n}"),
+        P::Float(w, bits) => format!("float {w:?} {bits}"),
         P::Bool(b) => b.to_string(),
         P::Str(s) => format!("str {}", string(s)),
         P::Bind(v) => format!("bind {}", v.id),
@@ -131,6 +133,24 @@ fn builtin(op: B) -> Dump {
         B::IntSaturatingSub(w) => format!("IntSaturatingSub {w:?}"),
         B::IntSaturatingMul(w) => format!("IntSaturatingMul {w:?}"),
         B::IntToStr(w) => format!("IntToStr {w:?}"),
+        B::FloatFromBits(w) => format!("FloatFromBits {w:?}"),
+        B::FloatToBits(w) => format!("FloatToBits {w:?}"),
+        B::FloatIsNaN(w) => format!("FloatIsNaN {w:?}"),
+        B::FloatIsInfinite(w) => format!("FloatIsInfinite {w:?}"),
+        B::FloatNeg(w) => format!("FloatNeg {w:?}"),
+        B::FloatAbs(w) => format!("FloatAbs {w:?}"),
+        B::FloatAdd(w) => format!("FloatAdd {w:?}"),
+        B::FloatSub(w) => format!("FloatSub {w:?}"),
+        B::FloatMul(w) => format!("FloatMul {w:?}"),
+        B::FloatDiv(w) => format!("FloatDiv {w:?}"),
+        B::FloatRem(w) => format!("FloatRem {w:?}"),
+        B::FloatSqrt(w) => format!("FloatSqrt {w:?}"),
+        B::FloatIeeeEq(w) => format!("FloatIeeeEq {w:?}"),
+        B::FloatIeeeLt(w) => format!("FloatIeeeLt {w:?}"),
+        B::FloatIeeeLe(w) => format!("FloatIeeeLe {w:?}"),
+        B::FloatIeeeGt(w) => format!("FloatIeeeGt {w:?}"),
+        B::FloatIeeeGe(w) => format!("FloatIeeeGe {w:?}"),
+        B::FloatCast(a, b) => format!("FloatCast {a:?} {b:?}"),
         B::MapEmpty
         | B::MapInsert
         | B::MapGet
@@ -190,6 +210,7 @@ fn expr(e: &E) -> Dump {
         E::Unit(_) => "unit".into(),
         E::Int(n, _) => format!("num {n}"),
         E::BigInt(n, _) => format!("num {n}"),
+        E::Float(w, bits, _) => format!("float {w:?} {bits}"),
         E::Bool(b, _) => b.to_string(),
         E::Str(s, _) => format!("str {}", string(s)),
         E::Const(n, _) => format!("const {n}"),
@@ -299,6 +320,7 @@ fn expr(e: &E) -> Dump {
         } => {
             let mode = match mode {
                 BinaryMode::Numeric(w) => format!("{w:?}"),
+                BinaryMode::Float(w) => format!("{w:?}"),
                 _ => format!("{mode:?}"),
             };
             format!("binary {op:?} {mode} {} {}", expr(lhs)?, expr(rhs)?)

@@ -527,7 +527,7 @@ impl<T: KayoCanon> KayoCanon for BTreeSet<T> {
     }
 }
 
-pub use kayo_native_rt::{KayoInt,KayoMeasure};
+pub use kayo_native_rt::{KayoF32, KayoF64, KayoInt, KayoMeasure};
 "#;
 
 const PRELUDE_INT_AND_HELPERS: &str = r#"
@@ -684,6 +684,8 @@ impl core::ops::BitOr for KayoU256 { type Output = Self; fn bitor(self, r: Self)
 impl core::ops::BitXor for KayoU256 { type Output = Self; fn bitxor(self, r: Self) -> Self { Self([self.0[0]^r.0[0], self.0[1]^r.0[1], self.0[2]^r.0[2], self.0[3]^r.0[3]]) } }
 impl KayoCanon for KayoU256 { fn kayo_canon(&self) -> String { format!("int({})", self.to_dec_string()) } }
 impl KayoMeasure for KayoU256 { fn kayo_measure(&self) -> KayoInt { KayoInt::from_words(self.0) } }
+impl KayoCanon for KayoF32 { fn kayo_canon(&self) -> String { format!("f32(0x{:08x})", self.to_bits()) } }
+impl KayoCanon for KayoF64 { fn kayo_canon(&self) -> String { format!("f64(0x{:016x})", self.to_bits()) } }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct KayoBytes(pub Vec<u8>);
@@ -730,6 +732,30 @@ impl KayoArithmetic for KayoInt {
 pub trait KayoShift {
     fn k_shl(self, sh:u32)->Self;
     fn k_shr(self, sh: u32) -> Self;
+}
+impl KayoArithmetic for KayoF32 {
+    fn k_add(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_add(rhs)) }
+    fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_sub(rhs)) }
+    fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_mul(rhs)) }
+    fn k_div(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_div(rhs)) }
+    fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_rem(rhs)) }
+    fn k_checked_div(self, rhs: Self) -> Option<Self> { Some(self.ieee_div(rhs)) }
+    fn k_checked_rem(self, rhs: Self) -> Option<Self> { Some(self.ieee_rem(rhs)) }
+    fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_div(rhs)) }
+    fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_rem(rhs)) }
+    fn k_neg(self) -> Result<Self, &'static str> { Ok(self.ieee_neg()) }
+}
+impl KayoArithmetic for KayoF64 {
+    fn k_add(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_add(rhs)) }
+    fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_sub(rhs)) }
+    fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_mul(rhs)) }
+    fn k_div(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_div(rhs)) }
+    fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_rem(rhs)) }
+    fn k_checked_div(self, rhs: Self) -> Option<Self> { Some(self.ieee_div(rhs)) }
+    fn k_checked_rem(self, rhs: Self) -> Option<Self> { Some(self.ieee_rem(rhs)) }
+    fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_div(rhs)) }
+    fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.ieee_rem(rhs)) }
+    fn k_neg(self) -> Result<Self, &'static str> { Ok(self.ieee_neg()) }
 }
 impl KayoArithmetic for KayoU256 {
     fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or("int-overflow") }
@@ -934,6 +960,14 @@ impl KayoHookWire for String {
 impl KayoHookWire for KayoU256 {
     fn to_wire(&self) -> String { self.to_dec_string() }
     fn from_wire(s: &str) -> Option<Self> { Self::from_dec_str(s) }
+}
+impl KayoHookWire for KayoF32 {
+    fn to_wire(&self) -> String { format!("{:08x}", self.to_bits()) }
+    fn from_wire(s: &str) -> Option<Self> { u32::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok().map(Self::from_bits) }
+}
+impl KayoHookWire for KayoF64 {
+    fn to_wire(&self) -> String { format!("{:016x}", self.to_bits()) }
+    fn from_wire(s: &str) -> Option<Self> { u64::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok().map(Self::from_bits) }
 }
 impl KayoHookWire for KayoBytes {
     fn to_wire(&self) -> String {

@@ -29,6 +29,15 @@ impl Parser {
                 self.bump();
                 Ok(Pat::Wild(sp))
             }
+            TokenKind::Minus if matches!(self.peek_at(1).kind, TokenKind::Float(_)) => {
+                self.bump();
+                let token = self.bump();
+                let TokenKind::Float(v) = token.kind else {
+                    unreachable!()
+                };
+                let span = sp.merge(token.span);
+                Ok(Pat::Neg(Box::new(Pat::Float(v, token.span)), span))
+            }
             TokenKind::Minus if matches!(self.peek_at(1).kind, TokenKind::BigInt(_)) => {
                 self.bump();
                 let token = self.bump();
@@ -54,6 +63,10 @@ impl Parser {
             TokenKind::BigInt(v) => {
                 self.bump();
                 Ok(Pat::BigInt(v, sp))
+            }
+            TokenKind::Float(v) => {
+                self.bump();
+                Ok(Pat::Float(v, sp))
             }
             TokenKind::Bool(b) => {
                 self.bump();
@@ -318,6 +331,7 @@ pub(super) const fn lhs_pat_span(pat: &Pat) -> Span {
         Pat::Wild(s)
         | Pat::Int(_, s)
         | Pat::BigInt(_, s)
+        | Pat::Float(_, s)
         | Pat::Bool(_, s)
         | Pat::Str(_, s)
         | Pat::Var(_, s)

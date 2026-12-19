@@ -234,6 +234,7 @@ pub(crate) fn collect_pat_binders(
         }
         Pat::Int(..)
         | Pat::BigInt(..)
+        | Pat::Float(..)
         | Pat::Bool(..)
         | Pat::Str(..)
         | Pat::None(_)
@@ -809,6 +810,7 @@ pub(super) fn check_expr_lin(
         | Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
+        | Expr::Float(..)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_)
