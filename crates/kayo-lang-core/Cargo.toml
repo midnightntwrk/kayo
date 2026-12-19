@@ -1,0 +1,27 @@
+[package]
+name = "kayo-lang-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Pure, Z3-free, hook-free kayo-lang frontend, sealed Core-IR, CST/formatter, IDE engine, pure SMT plan, and const-eval kernel"
+
+[dependencies]
+annotate-snippets = { workspace = true }
+blake3 = { workspace = true }
+kayo-cas-core = { workspace = true }
+kayo-hooks = { workspace = true, default-features = false }
+kayo-kore = { workspace = true }
+kayo-native-rt = { workspace = true }
+regex-automata = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

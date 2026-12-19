@@ -1,0 +1,2333 @@
+#![forbid(unsafe_code)]
+//! First-class `FLOW.toml` vector & reference-oracle execution + `MUTATIONS.toml` hill-climbing
+//! engine for `.kayo` and `kayo.toml` specifications.
+//!
+//! Unifies `kayo check <FLOW.toml> [--mutations <MUTATIONS.toml>]` and `kayo dsl compare` across:
+//! - Multi-file `kayo.toml` projects (auto-loading `[hooks.*]` Wasm Components).
+//! - Multi-leg execution (`core-eval`, `native`, `symbolic`, `lean`).
+//! - Pluggable vector drivers (`kayo-tests`, `wasm`, `mir`, `evm`, `command`) and live external
+//!   reference oracles (`wasmtime`, `rustc`, `expected`, `command` JSONL adapter).
+//! - In-memory `MUTATIONS.toml` patching and killer-first mutation campaign grading.
+
+pub(crate) mod artifacts;
+pub mod evm_driver;
+pub mod mir_driver;
+mod source;
+pub use source::source_corpus_files;
+pub use source::{Domain, SourceProjection};
+
+/// Registers `flow::source_corpus_files` with [`crate::lang::fmt::register_corpus_files_resolver`].
+pub fn register_fmt_corpus_resolver() {
+    crate::lang::fmt::register_corpus_files_resolver(|path| {
+        source_corpus_files(path)
+            .ok()
+            .map(|set| set.into_iter().collect())
+    });
+}
+mod wasm_component;
+pub mod wasm_driver;
+
+use crate::lang::ast::Program;
+use crate::lang::cache::{ArtifactCache, ToolchainId};
+use crate::lang::check::check_and_elaborate;
+use crate::lang::compare::{
+    CanonicalOutcome, CompareLeg, LegVerdict, RefusalPhase, evaluate_core_leg_batch_with_hooks,
+    evaluate_core_leg_with_hooks, judge_leg,
+};
+use crate::lang::core_eval::eval_program;
+use crate::lang::core_hash::CoreDigestTable;
+use crate::lang::core_ir::CoreProgram;
+use crate::lang::depset::{CaseDepSet, MutantKillWitness};
+use crate::lang::hillclimb::{MutationKillReport, generate_core_mutants, generate_surface_mutants};
+use crate::lang::load_program_with_overrides;
+use crate::lang::parser::parse_program;
+use crate::lang::project::{KayoManifest, load_project_with_overrides};
+use crate::lang::span::LangError;
+use kayo_hooks::WasmHookRuntime;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// `[spec]` section of a `.kayo` `FLOW.toml` manifest.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowSpecSection {
+    /// Entry `.kayo` file or `kayo.toml` manifest relative to `FLOW.toml`.
+    pub entry: PathBuf,
+    /// Vector driver: `"kayo-tests"`, `"source"`, `"wasm"`, `"mir"`, `"evm"`, or `"command"`.
+    #[serde(default = "default_driver")]
+    pub driver: String,
+    /// Optional entry function name for `driver = "source"` (defaults to `"eval_source"`).
+    #[serde(default)]
+    pub eval: Option<String>,
+    /// Default spec legs to evaluate (`["core-eval"]` when omitted).
+    #[serde(default = "default_legs")]
+    pub legs: Vec<String>,
+    /// Proof package relative to the flow manifest.
+    #[serde(default)]
+    pub lean_proofs_dir: Option<PathBuf>,
+    /// Optional external driver command when `driver = "command"`.
+    #[serde(default)]
+    pub driver_cmd: Vec<String>,
+}
+
+fn default_driver() -> String {
+    "kayo-tests".to_owned()
+}
+
+fn default_legs() -> Vec<String> {
+    vec!["core-eval".to_owned()]
+}
+
+/// `[oracle]` section of a `.kayo` `FLOW.toml` manifest.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowOracleSection {
+    /// Reference oracle kind: `"none"`, `"expected"`, `"wasmtime"`, `"rustc"`, or `"command"`.
+    #[serde(default = "default_oracle_kind")]
+    pub kind: String,
+    /// Command argv when `kind = "command"` (speaks JSONL `{"id","file","input"}` -> `{"outcome"}`).
+    #[serde(default)]
+    pub cmd: Vec<String>,
+    /// Object backends, separate from the specification backends.
+    #[serde(default)]
+    pub legs: Vec<String>,
+    /// Run object proof obligations.
+    #[serde(default)]
+    pub prove: bool,
+    /// Object worker limit.
+    pub jobs: Option<usize>,
+    /// Per-object KORE timeout.
+    pub kore_lean_timeout_secs: Option<u64>,
+}
+
+fn default_oracle_kind() -> String {
+    "none".to_owned()
+}
+
+/// Single `[[program]]` vector entry in `FLOW.toml`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowProgramEntry {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Relative vector file path (or test name when `driver = "kayo-tests"`).
+    #[serde(default)]
+    pub file: PathBuf,
+    /// Module sources relative to the manifest.
+    #[serde(default)]
+    pub files: Vec<PathBuf>,
+    /// Module entry (defaults to main.kayo).
+    pub entry: Option<PathBuf>,
+    /// Kayo package path.
+    pub project: Option<PathBuf>,
+    /// Exact law statuses keyed by law name.
+    pub expected_laws: Option<BTreeMap<String, String>>,
+    /// Exact overlap statuses keyed by machine and rule pair.
+    pub expected_overlaps: Option<BTreeMap<String, String>>,
+    /// Expected checked arithmetic warning sites.
+    pub expected_bounds: Option<Vec<String>>,
+    /// Optional explicit expected outcome string (`ok:<...>` / `trap:<...>` / canonical outcome).
+    #[serde(default)]
+    pub expect: Option<String>,
+    /// Optional waiver reason (marks known upstream limitation without hiding it).
+    #[serde(default)]
+    pub waive: Option<String>,
+}
+
+/// `[budget]` execution limits in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowBudgetSection {
+    /// Per-case timeout in milliseconds.
+    #[serde(default)]
+    pub time_ms: Option<u64>,
+    /// Maximum execution depth / fuel limit.
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    /// Relative work multiplier for differential oracles.
+    #[serde(default)]
+    pub work_factor: Option<u64>,
+}
+
+/// `[[end]]` terminal outcome classifier entry in a `.kayo` `hillclimb.toml` manifest.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowEndSection {
+    /// Outcome class name (e.g. `"finished"` or `"refused"`).
+    pub class: String,
+    /// Predicate function name on the spec's outcome value.
+    pub function: String,
+    /// Optional reason-extractor function name for refused outcomes.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Known top-level keys accepted in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
+const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
+    "spec",
+    "oracle",
+    "budget",
+    "end",
+    "projection",
+    "program",
+    "audit",
+    "hillclimb",
+    "group",
+    "obligation",
+    "property",
+];
+
+/// Parsed `.kayo`-backed `FLOW.toml` manifest.
+#[derive(Debug, Clone, Deserialize)]
+pub struct KayoFlowManifest {
+    /// Spec entry & execution settings.
+    pub spec: KayoFlowSpecSection,
+    /// Reference oracle configuration.
+    #[serde(default)]
+    pub oracle: KayoFlowOracleSection,
+    /// Optional execution budget configuration.
+    #[serde(default)]
+    pub budget: Option<KayoFlowBudgetSection>,
+    /// Optional terminal outcome classifier declarations.
+    #[serde(default)]
+    pub end: Vec<KayoFlowEndSection>,
+    /// Ordered corpus vector programs.
+    #[serde(default)]
+    pub program: Vec<KayoFlowProgramEntry>,
+    /// Named observations of the source driver.
+    #[serde(default)]
+    pub projection: Vec<SourceProjection>,
+}
+
+impl KayoFlowManifest {
+    /// Load and parse a `.kayo` `FLOW.toml` manifest from disk, rejecting unknown top-level keys
+    /// and unknown fields in every manifest section.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] on I/O, unknown key, or TOML parse error.
+    pub fn load(path: &Path) -> Result<Self, LangError> {
+        let raw = fs::read_to_string(path).map_err(|e| LangError::Io {
+            context: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        Self::parse_str(&raw, &path.display().to_string())
+    }
+
+    /// Parse and validate a `.kayo` `FLOW.toml` manifest from a TOML string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] on unknown top-level keys or TOML parse error.
+    pub fn parse_str(raw: &str, context: &str) -> Result<Self, LangError> {
+        let table: toml::Table = toml::from_str(raw).map_err(|e| LangError::Io {
+            context: context.to_owned(),
+            detail: format!("FLOW.toml parse error: {e}"),
+        })?;
+        for key in table.keys() {
+            if !KNOWN_FLOW_TOP_LEVEL_KEYS.contains(&key.as_str()) {
+                return Err(LangError::Io {
+                    context: context.to_owned(),
+                    detail: format!(
+                        "FLOW.toml unknown top-level key `{key}` (expected one of: {})",
+                        KNOWN_FLOW_TOP_LEVEL_KEYS.join(", ")
+                    ),
+                });
+            }
+        }
+        toml::from_str(raw).map_err(|e| LangError::Io {
+            context: context.to_owned(),
+            detail: format!("FLOW.toml parse error: {e}"),
+        })
+    }
+}
+
+/// Resolve a hillclimb manifest path from a file or project directory.
+///
+/// When `input` is a directory, prefers `hillclimb.toml`, then `HILLCLIMB.toml`,
+/// falling back to legacy `FLOW.toml`.
+#[must_use]
+pub fn resolve_hillclimb_manifest(input: &Path) -> PathBuf {
+    if input.is_dir() {
+        for name in ["hillclimb.toml", "HILLCLIMB.toml", "FLOW.toml"] {
+            let candidate = input.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    input.to_path_buf()
+}
+
+/// Locate a sibling `MUTATIONS.toml` (or `mutations.toml`) file beside a manifest.
+#[must_use]
+pub fn find_sibling_mutations_toml(manifest_path: &Path) -> Option<PathBuf> {
+    let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    for name in ["MUTATIONS.toml", "mutations.toml"] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Returns `true` when `manifest_path` is a TOML file with `[spec] entry` pointing to a `.kayo`
+/// file or `kayo.toml` project manifest.
+#[must_use]
+pub fn is_kayo_flow_manifest(manifest_path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(manifest_path) else {
+        return false;
+    };
+    let Ok(val) = toml::from_str::<toml::Value>(&raw) else {
+        return false;
+    };
+    let Some(entry) = val
+        .get("spec")
+        .and_then(|s| s.get("entry"))
+        .and_then(toml::Value::as_str)
+    else {
+        return false;
+    };
+    Path::new(entry)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+        || entry.ends_with("kayo.toml")
+        || entry == "."
+}
+
+/// Prepared runnable vector lowered by a domain driver (`wasm`, `mir`, `evm`, `kayo-tests`).
+#[derive(Debug, Clone)]
+pub struct PreparedVector {
+    /// Stable assertion/case identifier (may expand one `.wast` file into N assertions).
+    pub id: String,
+    /// `.kayo` test block source appended to the spec AST (empty when using an existing test name).
+    pub kayo_test_src: String,
+    /// Name of the `test` block to execute.
+    pub test_name: String,
+    /// Expected outcome from the reference oracle (`Some(canonical_str)` when oracle ran).
+    pub oracle_outcome: Option<String>,
+    /// Actual refusal phase reported by the oracle, if available.
+    pub oracle_phase: Option<RefusalPhase>,
+    /// Explicit `expect` pin from the manifest, graded independently of the oracle.
+    pub pinned_expect: Option<String>,
+    /// Optional normalization function tag for projecting `CanonicalOutcome` to oracle space.
+    pub projection: VectorProjection,
+}
+
+/// Projection mapping raw `CanonicalOutcome` from `kayo-lang` into the reference oracle's domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorProjection {
+    /// Compare raw canonical `kayo-val/1` string directly.
+    Raw,
+    /// Project `Wasm::run` `(status, val_stack)` -> `"ok:i32(...)"` / `"trap:..."`.
+    WasmResult,
+    /// Project `Mir::run` `(phase, ret_val)` -> `"ok:<int>"` / `"panic"`.
+    MirResult,
+    /// Project `Evm::run` post-check `Bool` -> `"pass"` / `"fail:<detail>"`.
+    EvmCheck,
+    /// Project source-driver `Ok(val)` / `Refused(code)` outcomes into `"ok:<val>"` / `"refused:<code>"`.
+    SourceOutcome,
+    /// Source projection index in the manifest.
+    Named(usize),
+}
+
+/// Outcome for a single vector case in [`KayoFlowReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KayoFlowCaseReport {
+    /// Vector identifier.
+    pub id: String,
+    /// `true` when all legs agreed with each other and with the oracle/expectation.
+    pub holds: bool,
+    /// Waived status (when `waive` was set in `FLOW.toml`).
+    pub waived: bool,
+    /// Reference oracle result (if configured).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle: Option<String>,
+    /// Independent determinations in the projected domain.
+    #[serde(default)]
+    pub leg_verdicts: BTreeMap<String, LegVerdict>,
+    /// Per-leg projected outcomes.
+    pub legs: BTreeMap<String, String>,
+    /// Diagnostic detail on failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Elapsed wall time in milliseconds for this case.
+    #[serde(default)]
+    pub wall_ms: u64,
+}
+
+/// Full baseline report from [`run_kayo_flow`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KayoFlowReport {
+    /// Path to the `FLOW.toml` manifest.
+    pub manifest: PathBuf,
+    /// Spec entry path.
+    pub spec_entry: PathBuf,
+    /// Vector driver name.
+    pub driver: String,
+    /// Reference oracle kind.
+    pub oracle: String,
+    /// Loaded Wasm Component hook names.
+    pub hooks_loaded: Vec<String>,
+    /// Total vector assertions evaluated.
+    pub total: usize,
+    /// Number of assertions holding.
+    pub holds: usize,
+    /// Number of assertions failing (`does_not_hold`).
+    pub does_not_hold: usize,
+    /// Number of waived assertions.
+    pub waived: usize,
+    /// Total elapsed wall time in milliseconds.
+    pub wall_ms: u64,
+    /// Individual case outcomes.
+    pub cases: Vec<KayoFlowCaseReport>,
+}
+
+impl KayoFlowReport {
+    /// Returns `true` when zero non-waived assertions failed.
+    #[must_use]
+    pub const fn is_clean(&self) -> bool {
+        self.total > 0 && self.does_not_hold == 0
+    }
+
+    /// Render a concise human-readable scoreboard.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let mut out = String::new();
+        let status = if self.is_clean() { "ok" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "kayo check {} [driver={}, oracle={}, hooks={}]: {status} ({}/{} holds, {} fail, {} waived) in {} ms",
+            self.manifest.display(),
+            self.driver,
+            self.oracle,
+            self.hooks_loaded.len(),
+            self.holds,
+            self.total,
+            self.does_not_hold,
+            self.waived,
+            self.wall_ms
+        );
+        for c in &self.cases {
+            if !c.holds {
+                let _ = writeln!(
+                    out,
+                    "  FAIL {}: oracle={:?} legs={:?} ({})",
+                    c.id,
+                    c.oracle,
+                    c.legs,
+                    c.detail.as_deref().unwrap_or("")
+                );
+            }
+        }
+        out
+    }
+}
+
+/// Input specification for one source-level mutation in [`run_kayo_flow_mutations`].
+#[derive(Debug, Clone)]
+pub struct KayoFlowMutationInput {
+    /// Stable mutation identifier from `MUTATIONS.toml`.
+    pub id: String,
+    /// Human-readable description of the semantic misunderstanding (optional).
+    pub misunderstanding: String,
+    /// Whether this mutant is expected to survive (`expect = "survive"`).
+    pub expect_survive: bool,
+    /// In-memory file overrides (`canonical_or_rel_path -> mutated_source`).
+    pub overrides: BTreeMap<PathBuf, String>,
+}
+
+/// Graded result for one mutation in [`KayoFlowMutationReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KayoFlowMutationEntry {
+    /// Mutation identifier.
+    pub id: String,
+    /// Human-readable description of the semantic misunderstanding.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub misunderstanding: String,
+    /// `"killed"`, `"survived"`, or `"static_refused"`.
+    pub status: String,
+    /// Whether the observed status matched `expect = "kill"` vs `expect = "survive"`.
+    pub holds: bool,
+    /// First vector case that killed the mutant (when killed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub killer_case: Option<String>,
+    /// Diagnostic detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Full mutation campaign report for a `.kayo` `FLOW.toml` spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KayoFlowMutationReport {
+    /// Total mutants evaluated.
+    pub total: usize,
+    /// Mutants killed by vectors (or statically refused).
+    pub killed: usize,
+    /// Mutants that survived every vector.
+    pub survived: usize,
+    /// Mutants failing their declared expectation (`holds == false`).
+    pub does_not_hold: usize,
+    /// Elapsed wall time in milliseconds.
+    pub wall_ms: u64,
+    /// Per-mutant results.
+    pub entries: Vec<KayoFlowMutationEntry>,
+}
+
+impl KayoFlowMutationReport {
+    /// Render a concise mutation campaign summary.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let mut out = String::new();
+        let pct = (self.killed * 100).checked_div(self.total).unwrap_or(100);
+        let _ = writeln!(
+            out,
+            "mutations: {}/{} killed ({pct}%), {} survived, {} expectation failures in {} ms",
+            self.killed, self.total, self.survived, self.does_not_hold, self.wall_ms
+        );
+        for e in &self.entries {
+            if !e.holds {
+                let _ = writeln!(
+                    out,
+                    "  FAIL mutant `{}`: status={} detail={}",
+                    e.id,
+                    e.status,
+                    e.detail.as_deref().unwrap_or("")
+                );
+            } else if let Some(k) = &e.killer_case {
+                let _ = writeln!(out, "  kill `{}` by `{k}`", e.id);
+            } else {
+                let _ = writeln!(out, "  {} `{}`", e.status, e.id);
+            }
+        }
+        out
+    }
+}
+
+/// Loaded `.kayo` spec project + compiled Wasm Component hooks ready for vector execution.
+pub struct LoadedFlowSpec {
+    // All vectors share the checked specification. Preserve individual diagnostics
+    // by falling back to separate elaboration if any vector fails in the batch.
+    vector_tests: std::sync::OnceLock<BTreeMap<String, crate::lang::core_ir::TestDecl>>,
+    /// Root directory containing `FLOW.toml`.
+    pub flow_dir: PathBuf,
+    /// Resolved `[spec] entry` path.
+    pub entry_path: PathBuf,
+    /// Base AST, including the entry module’s self-tests.
+    pub base_program: Program,
+    /// Loaded live Wasm Component hooks from `kayo.toml` `[hooks.*]`.
+    pub wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
+    /// Prepared vectors from `FLOW.toml`.
+    pub vectors: Vec<(KayoFlowProgramEntry, Vec<PreparedVector>)>,
+}
+
+impl LoadedFlowSpec {
+    fn lower_vectors(&self) -> Result<BTreeMap<String, crate::lang::core_ir::TestDecl>, LangError> {
+        let mut program = self.base_program.clone();
+        program.tests.clear();
+        let mut ids = Vec::new();
+        for v in self
+            .vectors
+            .iter()
+            .flat_map(|(_, vs)| vs)
+            .filter(|v| !v.kayo_test_src.is_empty())
+        {
+            let Some(mut test) = parse_program(&v.kayo_test_src)?.tests.into_iter().next() else {
+                continue;
+            };
+            // Drivers may use the same local name in multiple source fragments.
+            ids.push((v.id.clone(), test.name.clone()));
+            test.name = format!("__vector_{}", ids.len());
+            program.tests.push(test);
+        }
+        let core = check_and_elaborate(&program)?;
+        Ok(ids
+            .into_iter()
+            .zip(core.into_data().tests)
+            .map(|((id, name), mut t)| {
+                t.name = name;
+                (id, t)
+            })
+            .collect())
+    }
+
+    /// Source fragments shared by the audit cards and the review ledger.
+    #[must_use]
+    pub fn self_test_sources(&self) -> Vec<(String, PathBuf, String)> {
+        let entry = &self.entry_path;
+        let path = if entry.is_dir() || entry.ends_with("kayo.toml") {
+            KayoManifest::load(entry).map_or_else(|_| entry.join("main.kayo"), |m| m.entry_path())
+        } else {
+            entry.clone()
+        };
+        let src = fs::read_to_string(&path).unwrap_or_default();
+        self.base_program
+            .tests
+            .iter()
+            .map(|test| {
+                let text = src.get(test.span.start..test.span.end).unwrap_or(&src);
+                (
+                    format!("spec::{}", test.name),
+                    path.clone(),
+                    text.to_owned(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// Load the spec, hooks, and prepared vectors (including live oracle outputs) for `manifest_path`.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on manifest, spec, hook, vector-parse, or oracle failure.
+pub fn prepare_kayo_flow(
+    manifest_path: &Path,
+    oracle_cmd_override: Option<&[String]>,
+) -> Result<(KayoFlowManifest, LoadedFlowSpec), LangError> {
+    let manifest = KayoFlowManifest::load(manifest_path)?;
+    let flow_dir = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let entry_path = flow_dir.join(&manifest.spec.entry);
+    let (base_program, wasm_hooks) = load_spec_and_hooks(&entry_path, &BTreeMap::new())?;
+
+    let mut ids = std::collections::BTreeSet::new();
+    let mut vectors = Vec::with_capacity(manifest.program.len());
+    for prog in &manifest.program {
+        let vec_path = flow_dir.join(&prog.file);
+        let prepared = if manifest.spec.driver == "source" && !manifest.projection.is_empty() {
+            source::prepare(&manifest, prog, &flow_dir, oracle_cmd_override)?
+        } else {
+            prepare_vectors_for_entry(
+                &manifest.spec.driver,
+                manifest.spec.eval.as_deref(),
+                &manifest.oracle,
+                oracle_cmd_override,
+                prog,
+                &vec_path,
+            )?
+        };
+        for v in &prepared {
+            if !ids.insert(v.id.clone()) {
+                return Err(source::error(format!("duplicate vector {}", v.id)));
+            }
+        }
+        vectors.push((prog.clone(), prepared));
+    }
+
+    Ok((
+        manifest,
+        LoadedFlowSpec {
+            vector_tests: std::sync::OnceLock::new(),
+            flow_dir,
+            entry_path,
+            base_program,
+            wasm_hooks,
+            vectors,
+        },
+    ))
+}
+
+fn load_spec_and_hooks(
+    entry_path: &Path,
+    overrides: &BTreeMap<PathBuf, String>,
+) -> Result<(Program, BTreeMap<String, Arc<WasmHookRuntime>>), LangError> {
+    if (entry_path.is_dir() && entry_path.join("kayo.toml").is_file())
+        || entry_path.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        let proj = load_project_with_overrides(entry_path, overrides)?;
+        let hooks = proj.load_wasm_hooks()?;
+        Ok((proj.program, hooks))
+    } else {
+        let entry = if entry_path.is_dir() {
+            entry_path.join("main.kayo")
+        } else {
+            entry_path.to_path_buf()
+        };
+        let prog = load_program_with_overrides(&entry, overrides)?;
+        Ok((prog, BTreeMap::new()))
+    }
+}
+
+/// Resolve the spec's source directory (used to apply relative paths from `MUTATIONS.toml`).
+#[must_use]
+pub fn resolve_spec_root_dir(manifest_path: &Path, manifest: &KayoFlowManifest) -> PathBuf {
+    let flow_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let entry_path = flow_dir.join(&manifest.spec.entry);
+    if entry_path.is_dir() {
+        entry_path
+    } else if entry_path.file_name().is_some_and(|n| n == "kayo.toml") {
+        KayoManifest::load(&entry_path).map_or_else(
+            |_| entry_path.parent().unwrap_or(flow_dir).to_path_buf(),
+            |m| m.root_dir,
+        )
+    } else {
+        entry_path.parent().unwrap_or(flow_dir).to_path_buf()
+    }
+}
+
+/// Execute a `.kayo` `FLOW.toml` baseline verification across the selected legs and reference oracle.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on manifest, spec, leg-name, or vector preparation error.
+pub fn run_kayo_flow(
+    manifest_path: &Path,
+    legs_override: Option<&[CompareLeg]>,
+    oracle_cmd_override: Option<&[String]>,
+) -> Result<(KayoFlowManifest, LoadedFlowSpec, KayoFlowReport), LangError> {
+    run_cached(
+        manifest_path,
+        legs_override,
+        oracle_cmd_override,
+        &artifacts::Outcomes::default(),
+    )
+}
+
+fn compute_hooks_digest(
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+) -> String {
+    let mut h = blake3::Hasher::new();
+    for (name, rt) in wasm_hooks {
+        crate::lang::cache::update_len_prefixed(&mut h, name.as_bytes());
+        crate::lang::cache::update_len_prefixed(&mut h, rt.engine_identity().as_bytes());
+        let cfg = rt.pool_config();
+        h.update(&cfg.fuel_per_call.to_le_bytes());
+        let mem = u64::try_from(cfg.max_memory_bytes).unwrap_or(u64::MAX);
+        h.update(&mem.to_le_bytes());
+        crate::lang::cache::update_len_prefixed(&mut h, rt.wasm_bytes());
+    }
+    h.finalize().to_hex().to_string()
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "collects per-projection batches and restores source order"
+)]
+pub(crate) fn run_cached(
+    manifest_path: &Path,
+    legs_override: Option<&[CompareLeg]>,
+    oracle_cmd_override: Option<&[String]>,
+    cache: &artifacts::Outcomes<'_>,
+) -> Result<(KayoFlowManifest, LoadedFlowSpec, KayoFlowReport), LangError> {
+    let started = Instant::now();
+    let (manifest, loaded) = prepare_kayo_flow(manifest_path, oracle_cmd_override)?;
+    let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
+
+    let base_core = check_and_elaborate(&loaded.base_program)?;
+
+    // Flatten vectors and resolve each vector's `TestDecl` ONCE up front, then evaluate each leg
+    // in single-compile batch mode (compiling `[spec]` ONCE per leg instead of N times!).
+    let mut flat_meta = Vec::new();
+    let mut resolved_tests: Vec<Result<crate::lang::core_ir::TestDecl, String>> = Vec::new();
+    for (entry, vecs) in &loaded.vectors {
+        for v in vecs {
+            let selected = manifest
+                .projection_for(v)
+                .filter(|p| !p.legs.is_empty())
+                .map_or_else(|| Ok(legs.clone()), |p| resolve_legs(&p.legs, None))?;
+            flat_meta.push((
+                v,
+                v.pinned_expect.as_deref(),
+                entry.waive.is_some(),
+                selected,
+            ));
+            resolved_tests
+                .push(resolve_vector_test(&loaded, &base_core, v).map_err(|e| e.to_string()));
+        }
+    }
+
+    let mut per_leg_outputs = BTreeMap::new();
+    let hooks_digest = compute_hooks_digest(&loaded.wasm_hooks);
+    let timeout_tag = manifest
+        .oracle
+        .kore_lean_timeout_secs
+        .unwrap_or(0)
+        .to_le_bytes();
+    for leg in CompareLeg::CANONICAL
+        .into_iter()
+        .chain([CompareLeg::Tooling])
+        .filter(|l| flat_meta.iter().any(|m| m.3.contains(l)))
+    {
+        let selected: Vec<_> = resolved_tests
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| flat_meta[*i].3.contains(&leg))
+            .filter_map(|(i, test)| Some((i, test.as_ref().ok()?)))
+            .collect();
+        let tests: Vec<_> = selected.iter().map(|(_, t)| *t).collect();
+        let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
+        let run =
+            || evaluate_core_leg_batch_with_hooks(leg, &base_core, &tests, &loaded.wasm_hooks);
+        let results = if cache.cache.is_some() {
+            let mut inputs: Vec<&[u8]> = vec![
+                base_core.semantic_digest.as_bytes(),
+                manifest.spec.driver.as_bytes(),
+                hooks_digest.as_bytes(),
+                &timeout_tag,
+            ];
+            inputs.extend(
+                selected
+                    .iter()
+                    .map(|(i, _)| flat_meta[*i].0.kayo_test_src.as_bytes()),
+            );
+            cache.batch("hillclimb-spec", leg, &inputs, run)?
+        } else {
+            run()
+        };
+        if results.len() != selected.len() {
+            return Err(source::error(format!(
+                "{} batch length mismatch",
+                leg.as_str()
+            )));
+        }
+        for ((index, _), value) in selected.into_iter().zip(results) {
+            outputs[index] = value;
+        }
+        per_leg_outputs.insert(leg, outputs);
+    }
+
+    let mut cases = Vec::with_capacity(flat_meta.len());
+    let mut holds = 0_usize;
+    let mut does_not_hold = 0_usize;
+    let mut waived = 0_usize;
+
+    for (flat_idx, (v, explicit_expect, is_waived, legs)) in flat_meta.into_iter().enumerate() {
+        let case_res = if let Err(err_msg) = &resolved_tests[flat_idx] {
+            KayoFlowCaseReport {
+                id: v.id.clone(),
+                holds: is_waived,
+                waived: is_waived,
+                oracle: v.oracle_outcome.clone(),
+                leg_verdicts: BTreeMap::new(),
+                legs: BTreeMap::new(),
+                detail: Some(format!("vector elaboration error: {err_msg}")),
+                wall_ms: 0,
+            }
+        } else {
+            let pos = flat_idx;
+            grade_vector_leg_outcomes(v, explicit_expect, is_waived, &legs, &per_leg_outputs, pos)
+        };
+        if case_res.waived {
+            waived += 1;
+        } else if case_res.holds {
+            holds += 1;
+        } else {
+            does_not_hold += 1;
+        }
+        cases.push(case_res);
+    }
+
+    let report = KayoFlowReport {
+        manifest: manifest_path.to_path_buf(),
+        spec_entry: loaded.entry_path.clone(),
+        driver: manifest.spec.driver.clone(),
+        oracle: if oracle_cmd_override.is_some() {
+            "command".to_owned()
+        } else {
+            manifest.oracle.kind.clone()
+        },
+        hooks_loaded: loaded.wasm_hooks.keys().cloned().collect(),
+        total: cases.len(),
+        holds,
+        does_not_hold,
+        waived,
+        wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        cases,
+    };
+    Ok((manifest, loaded, report))
+}
+
+/// Execute a `MUTATIONS.toml` campaign over a `.kayo` `FLOW.toml` specification.
+///
+/// Patches `.kayo` source files purely in memory, re-elaborates, and runs corpus vectors (killer-first
+/// unless `full` is set), grading each mutant against its baseline outcomes.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on leg parsing error.
+pub fn run_kayo_flow_mutations(
+    manifest: &KayoFlowManifest,
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    mutations: &[KayoFlowMutationInput],
+    legs_override: Option<&[CompareLeg]>,
+    full: bool,
+) -> Result<KayoFlowMutationReport, LangError> {
+    run_kayo_flow_mutations_cached(
+        manifest,
+        loaded,
+        baseline,
+        mutations,
+        legs_override,
+        full,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Execute a `MUTATIONS.toml` campaign with optional `CaseDepSet` conic filtering and
+/// content-addressed [`MutantKillWitness`] 1-eval re-verification.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on leg parsing error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "optional conic DepSet and ArtifactCache hooks extend run_kayo_flow_mutations cleanly"
+)]
+pub fn run_kayo_flow_mutations_cached(
+    manifest: &KayoFlowManifest,
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    mutations: &[KayoFlowMutationInput],
+    legs_override: Option<&[CompareLeg]>,
+    full: bool,
+    base_table: Option<&CoreDigestTable>,
+    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+) -> Result<KayoFlowMutationReport, LangError> {
+    let started = Instant::now();
+    let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
+    // Use the fastest leg (`CoreEval` if present, else first leg) for killer-first mutation checking.
+    let mut_leg = if legs.contains(&CompareLeg::CoreEval) {
+        CompareLeg::CoreEval
+    } else {
+        legs.first().copied().unwrap_or(CompareLeg::CoreEval)
+    };
+
+    let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
+        baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<_> = mutations
+        .iter()
+        .map(|_| std::sync::OnceLock::new())
+        .collect();
+    let jobs = manifest
+        .oracle
+        .jobs
+        .unwrap_or(1)
+        .max(1)
+        .min(mutations.len());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(slot) = slots.get(i) else { break };
+                    slot.get_or_init(|| {
+                        eval_single_mutation(
+                            &mutations[i],
+                            loaded,
+                            &baseline_by_id,
+                            mut_leg,
+                            full,
+                            base_table,
+                            case_dep_sets,
+                            cache,
+                            toolchain,
+                        )
+                    });
+                }
+            });
+        }
+    });
+    let mut entries = Vec::with_capacity(mutations.len());
+    let mut killed = 0_usize;
+    let mut survived = 0_usize;
+    let mut does_not_hold = 0_usize;
+
+    for slot in slots {
+        let entry = slot
+            .into_inner()
+            .ok_or_else(|| source::error("missing mutation outcome".into()))?;
+
+        match entry.status.as_str() {
+            "killed" | "static_refused" => killed += 1,
+            _ => survived += 1,
+        }
+        if !entry.holds {
+            does_not_hold += 1;
+        }
+        entries.push(entry);
+    }
+
+    Ok(KayoFlowMutationReport {
+        total: mutations.len(),
+        killed,
+        survived,
+        does_not_hold,
+        wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        entries,
+    })
+}
+
+fn mutation_priority(
+    m: &KayoFlowMutationInput,
+    entry: &KayoFlowProgramEntry,
+    v: &PreparedVector,
+) -> usize {
+    let refusal = v.oracle_phase == Some(RefusalPhase::Static);
+    if m.overrides.keys().any(|p| p.ends_with("check.kayo")) {
+        2 * usize::from(!(refusal && entry.id.contains("-refuse-")))
+            + usize::from(!v.id.ends_with("::static-check"))
+    } else if m.overrides.keys().any(|p| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("eval"))
+    }) {
+        2 * usize::from(refusal) + usize::from(v.id.contains("::"))
+    } else {
+        0
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "orders candidate projections deterministically with witness re-verify and conic filtering"
+)]
+fn eval_single_mutation(
+    m: &KayoFlowMutationInput,
+    loaded: &LoadedFlowSpec,
+    baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
+    mut_leg: CompareLeg,
+    full: bool,
+    base_table: Option<&CoreDigestTable>,
+    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+) -> KayoFlowMutationEntry {
+    let patched_core = match load_spec_and_hooks(&loaded.entry_path, &m.overrides)
+        .and_then(|(prog, _)| check_and_elaborate(&prog))
+    {
+        Ok(core) => core,
+        Err(err) => {
+            return KayoFlowMutationEntry {
+                id: m.id.clone(),
+                misunderstanding: m.misunderstanding.clone(),
+                status: "static_refused".to_owned(),
+                holds: !m.expect_survive,
+                killer_case: None,
+                detail: Some(err.to_string()),
+            };
+        }
+    };
+
+    let patched_table = (cache.is_some() || case_dep_sets.is_some())
+        .then(|| patched_core.digest_table());
+
+    // 1-eval MutantKillWitness re-verification: never trust a bare cached boolean —
+    // re-evaluate ONLY the recorded killer case on `patched_core` to confirm it still kills.
+    if !full
+        && let (Some(c), Some(tc), Some(bt), Some(pt)) =
+            (cache, toolchain, base_table, patched_table.as_ref())
+        && let Ok(Some(witness)) = MutantKillWitness::lookup(
+            c,
+            tc,
+            bt.world1_digest,
+            pt.world1_digest,
+            mut_leg.as_str(),
+        )
+        && let Some(base_case) = baseline_by_id.get(witness.killer_case_id.as_str())
+        && base_case.holds
+        && let Some(v) = loaded
+            .vectors
+            .iter()
+            .flat_map(|(_, vecs)| vecs.iter())
+            .find(|v| v.id == witness.killer_case_id)
+    {
+        let base_val = base_case
+            .legs
+            .get(mut_leg.as_str())
+            .or(base_case.oracle.as_ref());
+        let res = eval_single_vector(
+            loaded,
+            &patched_core,
+            &loaded.wasm_hooks,
+            &[mut_leg],
+            v,
+            v.pinned_expect.as_deref(),
+            false,
+        );
+        let got_val = res.legs.get(mut_leg.as_str());
+        if !res.holds || (base_val.is_some() && got_val != base_val) {
+            return KayoFlowMutationEntry {
+                id: m.id.clone(),
+                misunderstanding: m.misunderstanding.clone(),
+                status: "killed".to_owned(),
+                holds: !m.expect_survive,
+                killer_case: Some(v.id.clone()),
+                detail: Some(format!(
+                    "witness-reverified: baseline={base_val:?} vs mutant={got_val:?}"
+                )),
+            };
+        }
+    }
+
+    // Deterministic candidate ordering: never sort by wall-clock `wall_ms` so killer
+    // case identity is 100% reproducible across machines and runs.
+    let prefer_comp = m.id.contains("comp")
+        || m.overrides.keys().any(|p| {
+            let s = p.to_string_lossy();
+            s.contains("canon_abi") || s.contains("component") || s.contains("cabi_")
+        });
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
+    for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
+        if entry.waive.is_some() {
+            continue;
+        }
+        let is_comp_suite = entry.id.contains("comp")
+            || entry.id.contains("resource")
+            || entry.id.contains("indirect-option");
+        let prio = usize::from(is_comp_suite != prefer_comp);
+        for (vi, v) in vecs.iter().enumerate() {
+            let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
+                continue;
+            };
+            if !base_case.holds {
+                continue;
+            }
+            // Conic mutation filter: skip cases provably outside the mutant's reverse
+            // dependency cone when `CaseDepSet`s are available on `CoreEval`.
+            if mut_leg == CompareLeg::CoreEval
+                && let (Some(deps), Some(pt)) = (case_dep_sets, patched_table.as_ref())
+                && let Some(dep_set) = deps.get(&v.id)
+                && !dep_set.is_affected_by_world1(&patched_core, pt)
+            {
+                continue;
+            }
+            let affinity = mutation_priority(m, entry, v);
+            candidates.push((affinity * 2 + prio, vi, si));
+        }
+    }
+    candidates.sort_unstable();
+
+    let mut killing_hit: Option<(String, String, Option<String>, Option<String>)> = None;
+    for (_, vi, si) in candidates {
+        let (_, vecs) = &loaded.vectors[si];
+        let v = &vecs[vi];
+        let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
+            continue;
+        };
+        let base_val = base_case
+            .legs
+            .get(mut_leg.as_str())
+            .or(base_case.oracle.as_ref());
+        let res = eval_single_vector(
+            loaded,
+            &patched_core,
+            &loaded.wasm_hooks,
+            &[mut_leg],
+            v,
+            v.pinned_expect.as_deref(),
+            false,
+        );
+        let got_val = res.legs.get(mut_leg.as_str());
+        if !res.holds || (base_val.is_some() && got_val != base_val) {
+            killing_hit = Some((
+                v.id.clone(),
+                format!("baseline={base_val:?} vs mutant={got_val:?}"),
+                base_val.cloned(),
+                got_val.cloned(),
+            ));
+            if !full {
+                break;
+            }
+        }
+    }
+
+    if let Some((kcase, detail, base_out, mut_out)) = killing_hit {
+        if let (Some(c), Some(tc), Some(bt), Some(pt), Some(b), Some(mu)) =
+            (cache, toolchain, base_table, patched_table.as_ref(), base_out, mut_out)
+            && b != mu
+        {
+            let witness = MutantKillWitness {
+                mutant_id: m.id.clone(),
+                baseline_world1_digest: bt.world1_digest,
+                mutant_world1_digest: pt.world1_digest,
+                killer_case_id: kcase.clone(),
+                leg: mut_leg.as_str().to_owned(),
+                baseline_outcome: b,
+                mutant_outcome: mu,
+                killer_dep_set_digest: None,
+            };
+            let _ = witness.store(c, tc);
+        }
+        KayoFlowMutationEntry {
+            id: m.id.clone(),
+            misunderstanding: m.misunderstanding.clone(),
+            status: "killed".to_owned(),
+            holds: !m.expect_survive,
+            killer_case: Some(kcase),
+            detail: Some(detail),
+        }
+    } else {
+        KayoFlowMutationEntry {
+            id: m.id.clone(),
+            misunderstanding: m.misunderstanding.clone(),
+            status: "survived".to_owned(),
+            holds: m.expect_survive,
+            killer_case: None,
+            detail: if m.expect_survive {
+                None
+            } else {
+                Some("mutant survived all baseline vectors".to_owned())
+            },
+        }
+    }
+}
+
+pub(crate) fn resolve_legs(
+    manifest_legs: &[String],
+    override_legs: Option<&[CompareLeg]>,
+) -> Result<Vec<CompareLeg>, LangError> {
+    if let Some(ov) = override_legs
+        && !ov.is_empty()
+    {
+        return Ok(ov.to_vec());
+    }
+    let mut out = Vec::new();
+    for raw in manifest_legs {
+        let leg = CompareLeg::parse_name(raw).map_err(|msg| LangError::Backend {
+            backend: "flow",
+            detail: msg,
+        })?;
+        if !out.contains(&leg) {
+            out.push(leg);
+        }
+    }
+    if out.is_empty() {
+        out.push(CompareLeg::CoreEval);
+    }
+    Ok(out)
+}
+
+fn eval_single_vector(
+    loaded: &LoadedFlowSpec,
+    base_core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    legs: &[CompareLeg],
+    vec: &PreparedVector,
+    explicit_expect: Option<&str>,
+    waived: bool,
+) -> KayoFlowCaseReport {
+    let started = Instant::now();
+    let core = match build_vector_core(loaded, base_core, vec) {
+        Ok(c) => c,
+        Err(err) => {
+            return KayoFlowCaseReport {
+                id: vec.id.clone(),
+                holds: waived,
+                waived,
+                oracle: vec.oracle_outcome.clone(),
+                leg_verdicts: BTreeMap::new(),
+                legs: BTreeMap::new(),
+                detail: Some(format!("vector elaboration error: {err}")),
+                wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            };
+        }
+    };
+
+    let outputs = legs
+        .iter()
+        .map(|&leg| {
+            (
+                leg,
+                vec![evaluate_core_leg_with_hooks(leg, &core, wasm_hooks)],
+            )
+        })
+        .collect();
+    let mut report = grade_vector_leg_outcomes(vec, explicit_expect, waived, legs, &outputs, 0);
+    report.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    report
+}
+
+fn resolve_vector_test(
+    loaded: &LoadedFlowSpec,
+    base_core: &CoreProgram,
+    vec: &PreparedVector,
+) -> Result<crate::lang::core_ir::TestDecl, LangError> {
+    if vec.kayo_test_src.is_empty() {
+        base_core
+            .tests
+            .iter()
+            .find(|t| t.name == vec.test_name)
+            .cloned()
+            .ok_or_else(|| LangError::Backend {
+                backend: "flow",
+                detail: format!("test `{}` not found in spec", vec.test_name),
+            })
+    } else {
+        if let Some(test) = loaded
+            .vector_tests
+            .get_or_init(|| loaded.lower_vectors().unwrap_or_default())
+            .get(&vec.id)
+        {
+            return Ok(test.clone());
+        }
+        let parsed = parse_program(&vec.kayo_test_src)?;
+        let mut program = loaded.base_program.clone();
+        program.tests = parsed.tests;
+        check_and_elaborate(&program)?
+            .into_data()
+            .tests
+            .into_iter()
+            .next()
+            .ok_or_else(|| LangError::Backend {
+                backend: "flow",
+                detail: format!("vector `{}` produced no test block", vec.id),
+            })
+    }
+}
+
+/// Grade one vector from a batch against its pin, oracle, or reference output.
+#[must_use]
+pub fn grade_vector_leg_outcomes(
+    vec: &PreparedVector,
+    explicit_expect: Option<&str>,
+    waived: bool,
+    legs: &[CompareLeg],
+    per_leg_outputs: &BTreeMap<CompareLeg, Vec<CanonicalOutcome>>,
+    pos: usize,
+) -> KayoFlowCaseReport {
+    let expected = vec.oracle_outcome.as_deref().or(explicit_expect);
+    let pin = vec.pinned_expect.as_deref().or(explicit_expect);
+    let mut disagreement = match (pin, expected) {
+        (Some(pin), Some(oracle)) if pin != oracle => {
+            Some(format!("pinned expect `{pin}` != oracle `{oracle}`"))
+        }
+        _ => None,
+    };
+    let mut leg_results = BTreeMap::new();
+    let mut leg_verdicts = BTreeMap::new();
+    let mut reference = pin.or(expected).map(str::to_owned);
+    let mut ordered = legs.to_vec();
+    ordered.sort_by_key(|leg| (*leg != CompareLeg::CoreEval, *leg == CompareLeg::Tooling));
+    for leg in ordered {
+        let name = leg.as_str();
+        let Some(raw) = per_leg_outputs.get(&leg).and_then(|v| v.get(pos)) else {
+            let message = format!("leg `{name}` missing batch outcome");
+            disagreement.get_or_insert_with(|| message.clone());
+            leg_verdicts.insert(name.to_owned(), LegVerdict::Error { message });
+            continue;
+        };
+        let projected = project_outcome(raw, vec.projection);
+        let verdict = match raw {
+            CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. } => {
+                let base = reference.get_or_insert_with(|| projected.clone());
+                if leg != CompareLeg::Tooling && *base != projected {
+                    LegVerdict::Disagree {
+                        expected: CanonicalOutcome::Finished {
+                            value: base.clone(),
+                        },
+                        actual: CanonicalOutcome::Finished {
+                            value: projected.clone(),
+                        },
+                    }
+                } else if vec.oracle_phase == Some(RefusalPhase::Static) {
+                    LegVerdict::StaticRefusalAgree
+                } else {
+                    LegVerdict::Agree
+                }
+            }
+            _ => judge_leg(leg, raw, raw),
+        };
+        if matches!(
+            verdict,
+            LegVerdict::Disagree { .. }
+                | LegVerdict::Error { .. }
+                | LegVerdict::Incomplete { .. }
+                | LegVerdict::NotRun { .. }
+        ) {
+            disagreement.get_or_insert_with(|| format!("leg `{name}`: {verdict:?}"));
+        }
+        leg_results.insert(name.to_owned(), projected);
+        leg_verdicts.insert(name.to_owned(), verdict);
+    }
+    KayoFlowCaseReport {
+        id: vec.id.clone(),
+        holds: waived || disagreement.is_none(),
+        waived,
+        oracle: expected.map(str::to_owned),
+        legs: leg_results,
+        leg_verdicts,
+        detail: disagreement,
+        wall_ms: 0,
+    }
+}
+
+fn build_vector_core(
+    loaded: &LoadedFlowSpec,
+    base_core: &CoreProgram,
+    vec: &PreparedVector,
+) -> Result<CoreProgram, LangError> {
+    base_core.with_tests(vec![resolve_vector_test(loaded, base_core, vec)?])
+}
+
+fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
+    match proj {
+        VectorProjection::Raw => match out {
+            CanonicalOutcome::Finished { value } => format!("finished:{value}"),
+            CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
+            CanonicalOutcome::Error { message } => format!("error:{message}"),
+            CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
+            CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
+        },
+        VectorProjection::WasmResult => wasm_driver::project_wasm_outcome(out),
+        VectorProjection::MirResult => mir_driver::project_mir_outcome(out),
+        VectorProjection::EvmCheck => evm_driver::project_evm_outcome(out),
+        VectorProjection::SourceOutcome | VectorProjection::Named(_) => project_source_outcome(out),
+    }
+}
+
+fn project_source_outcome(out: &CanonicalOutcome) -> String {
+    match out {
+        CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
+        CanonicalOutcome::Error { message } => format!("error:{message}"),
+        CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+        CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
+        CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
+        CanonicalOutcome::Finished { value } => {
+            if let Some(inner) =
+                unwrap_ctor_str(value, "Ok").or_else(|| unwrap_result_str(value, "ok"))
+            {
+                format!("ok:{inner}")
+            } else if let Some(code) =
+                unwrap_ctor_str(value, "Refused").or_else(|| unwrap_result_str(value, "err"))
+            {
+                format!("refused:{code}")
+            } else if let Some(s) = unwrap_plain_str(value) {
+                s
+            } else {
+                format!("ok:{value}")
+            }
+        }
+    }
+}
+
+fn unwrap_plain_str(val: &str) -> Option<String> {
+    let inner = val.strip_prefix("str(\"")?.strip_suffix("\")")?;
+    Some(unescape_canonical_str(inner))
+}
+
+fn unwrap_result_str(val: &str, tag: &str) -> Option<String> {
+    let prefix = format!("{tag}(str(\"");
+    let inner = val.strip_prefix(&prefix)?.strip_suffix("\"))")?;
+    Some(unescape_canonical_str(inner))
+}
+
+fn unwrap_ctor_str(val: &str, variant: &str) -> Option<String> {
+    let body = val.strip_prefix("ctor(")?.strip_suffix(')')?;
+    let (_, rest) = body.split_once("::")?;
+    let prefix = format!("{variant}(str(\"");
+    let inner = rest.strip_prefix(&prefix)?.strip_suffix("\"))")?;
+    Some(unescape_canonical_str(inner))
+}
+
+fn unescape_canonical_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') | None => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub(super) fn escape_kayo_str_lit(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
+    let prog = match parse_program(src) {
+        Ok(p) => p,
+        Err(LangError::Refusal { code, .. }) => {
+            return (format!("refused:{code}"), Some(RefusalPhase::Static));
+        }
+        Err(err) => {
+            return (
+                format!("refused:parse-error:{err}"),
+                Some(RefusalPhase::Static),
+            );
+        }
+    };
+    let core = match check_and_elaborate(&prog) {
+        Ok(c) => c,
+        Err(LangError::Refusal { code, .. }) => {
+            return (format!("refused:{code}"), Some(RefusalPhase::Static));
+        }
+        Err(err) => {
+            return (
+                format!("refused:check-error:{err}"),
+                Some(RefusalPhase::Static),
+            );
+        }
+    };
+    if core.tests.len() <= 1 {
+        return match eval_program(&core) {
+            crate::lang::core_eval::EvalOutcome::Finished(v) => {
+                if let Some(test) = core.tests.first()
+                    && let Err(why) =
+                        crate::lang::compare::check_val_against_ty(&v, test.body.ty())
+                {
+                    return (
+                        format!("error:output-type-mismatch:{why}"),
+                        Some(RefusalPhase::Runtime),
+                    );
+                }
+                (
+                    format!("ok:{}", crate::lang::compare::canonicalize_val(&v)),
+                    None,
+                )
+            }
+            crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => (
+                format!("refused:{refusal_code}"),
+                Some(RefusalPhase::Runtime),
+            ),
+            crate::lang::core_eval::EvalOutcome::Incomplete { reason } => {
+                (format!("incomplete:{reason}"), None)
+            }
+        };
+    }
+    let results = crate::lang::core_eval::eval_program_all_tests(&core);
+    let mut rendered = Vec::with_capacity(results.len());
+    for ((_, out), test) in results.into_iter().zip(&core.tests) {
+        match out {
+            crate::lang::core_eval::EvalOutcome::Finished(v) => {
+                if let Err(why) =
+                    crate::lang::compare::check_val_against_ty(&v, test.body.ty())
+                {
+                    return (
+                        format!("error:output-type-mismatch:{why}"),
+                        Some(RefusalPhase::Runtime),
+                    );
+                }
+                rendered.push(crate::lang::compare::canonicalize_val(&v));
+            }
+            crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => {
+                return (
+                    format!("refused:{refusal_code}"),
+                    Some(RefusalPhase::Runtime),
+                );
+            }
+            crate::lang::core_eval::EvalOutcome::Incomplete { reason } => {
+                return (format!("incomplete:{reason}"), None);
+            }
+        }
+    }
+    (format!("ok:list([{}])", rendered.join(", ")), None)
+}
+
+fn prepare_vectors_for_entry(
+    driver: &str,
+    eval_fn: Option<&str>,
+    oracle: &KayoFlowOracleSection,
+    oracle_cmd_override: Option<&[String]>,
+    entry: &KayoFlowProgramEntry,
+    vec_path: &Path,
+) -> Result<Vec<PreparedVector>, LangError> {
+    let mut vecs = match driver {
+        "kayo-tests" => {
+            let test_name = entry.file.to_string_lossy().into_owned();
+            vec![PreparedVector {
+                id: entry.id.clone(),
+                kayo_test_src: String::new(),
+                test_name,
+                oracle_outcome: entry.expect.clone(),
+                oracle_phase: None,
+                pinned_expect: entry.expect.clone(),
+                projection: VectorProjection::Raw,
+            }]
+        }
+        "source" => {
+            let raw_src = fs::read_to_string(vec_path).map_err(|e| LangError::Io {
+                context: vec_path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+            let fn_name = eval_fn.unwrap_or("eval_source");
+            let escaped = escape_kayo_str_lit(&raw_src);
+            let (oracle_outcome, oracle_phase) = if oracle.kind == "kayo-dsl" {
+                let (value, phase) = eval_kayo_dsl_oracle(&raw_src);
+                (Some(value), phase)
+            } else {
+                (entry.expect.clone(), None)
+            };
+            vec![PreparedVector {
+                id: entry.id.clone(),
+                kayo_test_src: format!("test __vec {{ {fn_name}({escaped}) }}"),
+                test_name: "__vec".to_owned(),
+                oracle_outcome,
+                oracle_phase,
+                pinned_expect: entry.expect.clone(),
+                projection: VectorProjection::SourceOutcome,
+            }]
+        }
+        "wasm" => {
+            wasm_driver::prepare_wast_vectors(&entry.id, vec_path, oracle.kind == "wasmtime")?
+        }
+        "mir" => mir_driver::prepare_mir_vectors(&entry.id, vec_path, oracle.kind == "rustc")?,
+        "evm" => evm_driver::prepare_evm_json_vectors(&entry.id, vec_path)?,
+        other => {
+            return Err(LangError::Backend {
+                backend: "flow",
+                detail: format!("unknown FLOW.toml `[spec] driver = \"{other}\"`"),
+            });
+        }
+    };
+
+    if let Some(pin) = &entry.expect {
+        for v in &mut vecs {
+            if v.pinned_expect.is_none() {
+                v.pinned_expect = Some(pin.clone());
+            }
+        }
+    }
+
+    // Optional external JSONL command oracle override (`--oracle <cmd>` or `[oracle] kind = "command"`).
+    let cmd_argv: Option<&[String]> = oracle_cmd_override.or_else(|| {
+        if oracle.kind == "command" && !oracle.cmd.is_empty() {
+            Some(oracle.cmd.as_slice())
+        } else {
+            None
+        }
+    });
+    if let Some(argv) = cmd_argv {
+        let raw_input = fs::read_to_string(vec_path).unwrap_or_default();
+        for v in &mut vecs {
+            let oracle_out = invoke_external_jsonl_oracle(argv, &v.id, vec_path, &raw_input)?;
+            v.oracle_outcome = Some(oracle_out);
+            v.oracle_phase = None;
+        }
+    }
+    Ok(vecs)
+}
+
+/// Query an external JSONL reference oracle subprocess (`{"id","file","input"}\n` -> `{"outcome"}\n`).
+///
+/// # Errors
+///
+/// Returns [`LangError`] on spawn, I/O, or JSON protocol failure.
+pub fn invoke_external_jsonl_oracle(
+    argv: &[String],
+    id: &str,
+    file: &Path,
+    input: &str,
+) -> Result<String, LangError> {
+    let (program, cmd_args) = argv.split_first().ok_or_else(|| LangError::Backend {
+        backend: "oracle",
+        detail: "empty oracle command".to_owned(),
+    })?;
+    let mut child = kayo_process::StreamingChild::spawn(
+        &kayo_process::ProcessSpec::new(program).args(cmd_args),
+    )
+    .map_err(|e| LangError::Backend {
+        backend: "oracle",
+        detail: format!("spawn `{program}` failed: {e}"),
+    })?;
+    if let Some(mut stdin) = child.take_stdin() {
+        let req = serde_json::json!({
+            "id": id,
+            "file": file.display().to_string(),
+            "input": input,
+        });
+        let line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
+            backend: "oracle",
+            detail: e.to_string(),
+        })?;
+        writeln!(stdin, "{line}").map_err(|e| LangError::Backend {
+            backend: "oracle",
+            detail: e.to_string(),
+        })?;
+    }
+    let stdout = child.take_stdout().ok_or_else(|| LangError::Backend {
+        backend: "oracle",
+        detail: "missing oracle stdout pipe".to_owned(),
+    })?;
+    let mut reader = BufReader::new(stdout);
+    let mut resp_line = String::new();
+    let _ = reader
+        .read_line(&mut resp_line)
+        .map_err(|e| LangError::Backend {
+            backend: "oracle",
+            detail: e.to_string(),
+        })?;
+    let status = child.wait().map_err(|e| LangError::Backend {
+        backend: "oracle",
+        detail: e.to_string(),
+    })?;
+    if !status.success() {
+        return Err(LangError::Backend {
+            backend: "oracle",
+            detail: format!("oracle `{program}` exited with {status}"),
+        });
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(resp_line.trim()).map_err(|e| LangError::Backend {
+            backend: "oracle",
+            detail: format!("invalid oracle JSONL response `{resp_line}`: {e}"),
+        })?;
+    parsed
+        .get("outcome")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| LangError::Backend {
+            backend: "oracle",
+            detail: format!("oracle response missing string `outcome`: {parsed}"),
+        })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MutationsCatalogToml {
+    #[serde(default)]
+    mutation: Vec<MutationEntryToml>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MutationEntryToml {
+    id: String,
+    #[serde(default)]
+    misunderstanding: String,
+    #[serde(default)]
+    expect: Option<String>,
+    #[serde(default)]
+    edit: Vec<MutationEditToml>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MutationEditToml {
+    file: String,
+    find: String,
+    replace: String,
+}
+
+/// Load a `MUTATIONS.toml` catalog and build in-memory source overrides against `spec_root`.
+///
+/// Fails loudly on empty catalogs, duplicate mutation IDs, empty edit lists, no-op
+/// edits (`find == replace`), missing `find` patterns, or ambiguous non-unique `find` matches.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on I/O, TOML parse, or invalid/ambiguous `find` pattern errors.
+#[expect(
+    clippy::too_many_lines,
+    reason = "loads and strictly validates MUTATIONS.toml with raw and token-sequence matching"
+)]
+pub fn load_mutations_toml(
+    mut_path: &Path,
+    spec_root: &Path,
+) -> Result<Vec<KayoFlowMutationInput>, LangError> {
+    let raw = fs::read_to_string(mut_path).map_err(|e| LangError::Io {
+        context: mut_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let catalog: MutationsCatalogToml = toml::from_str(&raw).map_err(|e| LangError::Io {
+        context: mut_path.display().to_string(),
+        detail: format!("MUTATIONS.toml parse error: {e}"),
+    })?;
+    if catalog.mutation.is_empty() {
+        return Err(LangError::Backend {
+            backend: "mutations",
+            detail: format!("{} defines zero mutations", mut_path.display()),
+        });
+    }
+    let mut seen_ids = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(catalog.mutation.len());
+    for entry in catalog.mutation {
+        if !seen_ids.insert(entry.id.clone()) {
+            return Err(LangError::Backend {
+                backend: "mutations",
+                detail: format!("duplicate mutation id `{}` in {}", entry.id, mut_path.display()),
+            });
+        }
+        if entry.edit.is_empty() {
+            return Err(LangError::Backend {
+                backend: "mutations",
+                detail: format!("mutation `{}` has zero edits", entry.id),
+            });
+        }
+        let mut by_file: BTreeMap<String, String> = BTreeMap::new();
+        for ed in &entry.edit {
+            if ed.find.is_empty() || ed.find == ed.replace {
+                return Err(LangError::Backend {
+                    backend: "mutations",
+                    detail: format!(
+                        "mutation `{}` has empty or no-op edit in `{}`",
+                        entry.id, ed.file
+                    ),
+                });
+            }
+            let abs = spec_root.join(&ed.file);
+            let cur = if let Some(existing) = by_file.get(&ed.file) {
+                existing.clone()
+            } else {
+                fs::read_to_string(&abs).map_err(|e| LangError::Io {
+                    context: abs.display().to_string(),
+                    detail: format!("mutation `{}`: {e}", entry.id),
+                })?
+            };
+            let match_count = cur.matches(&ed.find).count();
+            match match_count.cmp(&1) {
+                std::cmp::Ordering::Equal => {
+                    by_file.insert(ed.file.clone(), cur.replacen(&ed.find, &ed.replace, 1));
+                }
+                std::cmp::Ordering::Greater => {
+                    return Err(LangError::Backend {
+                        backend: "mutations",
+                        detail: format!(
+                            "mutation `{}` find pattern matched {match_count} times in `{}` (must be unique)",
+                            entry.id, ed.file
+                        ),
+                    });
+                }
+                std::cmp::Ordering::Less => {
+                    // Whitespace-insensitive token-sequence fallback: formatting changes never
+                    // break curated `MUTATIONS.toml` edits while still enforcing strict uniqueness.
+                    let token_matches = find_token_sequence_matches(&cur, &ed.find);
+                    match token_matches.as_slice() {
+                        [(start, end)] => {
+                            let mut patched = String::with_capacity(
+                                cur.len().saturating_sub(end - start) + ed.replace.len(),
+                            );
+                            patched.push_str(&cur[..*start]);
+                            patched.push_str(&ed.replace);
+                            patched.push_str(&cur[*end..]);
+                            by_file.insert(ed.file.clone(), patched);
+                        }
+                        [] => {
+                            return Err(LangError::Backend {
+                                backend: "mutations",
+                                detail: format!(
+                                    "mutation `{}` find pattern not found in `{}`",
+                                    entry.id, ed.file
+                                ),
+                            });
+                        }
+                        many => {
+                            return Err(LangError::Backend {
+                                backend: "mutations",
+                                detail: format!(
+                                    "mutation `{}` token-sequence find pattern matched {} times in `{}` (must be unique)",
+                                    entry.id,
+                                    many.len(),
+                                    ed.file
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let mut overrides = BTreeMap::new();
+        for (rel, patched) in by_file {
+            let abs = spec_root.join(&rel);
+            if let Ok(canon) = fs::canonicalize(&abs) {
+                overrides.insert(canon, patched.clone());
+            }
+            overrides.insert(abs, patched);
+        }
+        out.push(KayoFlowMutationInput {
+            id: entry.id,
+            misunderstanding: entry.misunderstanding,
+            expect_survive: entry
+                .expect
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("survive")),
+            overrides,
+        });
+    }
+    Ok(out)
+}
+
+/// Finds every contiguous non-trivia token-sequence occurrence of `needle` inside `haystack`,
+/// returning exact `(start_byte, end_byte)` ranges in `haystack`.
+///
+/// Whitespace, indentation, line breaks, and comments between tokens are ignored so formatting
+/// changes never break curated `MUTATIONS.toml` edits, while token spelling stays exact.
+fn find_token_sequence_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let (Ok(hay_toks), Ok(nee_toks)) = (
+        crate::lang::token::lex(haystack),
+        crate::lang::token::lex(needle),
+    ) else {
+        return Vec::new();
+    };
+    let hay: Vec<_> = hay_toks
+        .into_iter()
+        .filter(|t| !matches!(t.kind, crate::lang::token::TokenKind::Eof))
+        .collect();
+    let nee: Vec<&str> = nee_toks
+        .iter()
+        .filter(|t| !matches!(t.kind, crate::lang::token::TokenKind::Eof))
+        .filter_map(|t| needle.get(t.span.start..t.span.end))
+        .collect();
+    if nee.is_empty() || nee.len() > hay.len() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for i in 0..=(hay.len() - nee.len()) {
+        let ok = nee.iter().enumerate().all(|(j, want)| {
+            let sp = hay[i + j].span;
+            haystack.get(sp.start..sp.end) == Some(*want)
+        });
+        if ok {
+            let start = hay[i].span.start;
+            let end = hay[i + nee.len() - 1].span.end;
+            matches.push((start, end));
+        }
+    }
+    matches
+}
+
+/// Dynamic coverage accumulated across all corpus vectors in a flow.
+#[derive(Debug, Clone, Default)]
+pub struct FlowSpecCoverage {
+    /// Machine rule hits (`"Machine::rule"` -> count).
+    pub rules: BTreeMap<String, usize>,
+    /// Function call hits (`"fn_name"` -> count).
+    pub fns: BTreeMap<String, usize>,
+    /// Grammar production reduction hits (`"grammar::G::Nt -> ..."` -> count).
+    pub grammar_prods: BTreeMap<String, usize>,
+    /// Per-case dynamic + negative [`CaseDepSet`] witnesses for conic mutation filtering.
+    pub case_dep_sets: BTreeMap<String, CaseDepSet>,
+    /// Merged dense depth-1 + depth-2 semantic coverage across all credited (`Holds`) cases.
+    pub rich: crate::lang::coverage::RichCaseCoverage,
+    /// Per-case dense semantic coverage (for witness reporting and coverage-guided fuzzing).
+    pub per_case_rich: BTreeMap<String, crate::lang::coverage::RichCaseCoverage>,
+}
+
+/// Accumulate dynamic machine rule hits, function call hits, grammar production hits, dense
+/// depth-1/depth-2 coverage, and per-case [`CaseDepSet`] witnesses of `base_core` (`[spec]`)
+/// across every prepared corpus vector in `loaded`.
+#[must_use]
+pub fn collect_flow_spec_coverage(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+) -> FlowSpecCoverage {
+    collect_flow_spec_coverage_for_holds(base_core, loaded, None)
+}
+
+/// Like [`collect_flow_spec_coverage`], but when `holds_case_ids` is `Some(set)`, credits
+/// coverage ONLY from cases whose check determination is `Holds` (Invariant I-4; preserves
+/// intentional `expect = "refused:*"` cases that returned their expected refusal).
+#[must_use]
+pub fn collect_flow_spec_coverage_for_holds(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    holds_case_ids: Option<&std::collections::BTreeSet<String>>,
+) -> FlowSpecCoverage {
+    let mut cov = FlowSpecCoverage::default();
+    let base_table = base_core.digest_table();
+    for (_, vecs) in &loaded.vectors {
+        for v in vecs {
+            if let Some(allowed) = holds_case_ids
+                && !allowed.contains(&v.id)
+            {
+                continue;
+            }
+            if let Ok(core) = build_vector_core(loaded, base_core, v) {
+                let (_, rich_cov) =
+                    crate::lang::core_eval::eval_program_with_rich_coverage(
+                        &core,
+                        &loaded.wasm_hooks,
+                    );
+                let r_hits: BTreeMap<String, usize> = rich_cov
+                    .rule_fired
+                    .iter()
+                    .map(|(k, &n)| (k.clone(), n as usize))
+                    .collect();
+                let f_hits: BTreeMap<String, usize> = rich_cov
+                    .fn_hits
+                    .iter()
+                    .map(|(k, &n)| (k.clone(), n as usize))
+                    .collect();
+                let g_hits: BTreeMap<String, usize> = rich_cov
+                    .grammar_label_hits
+                    .iter()
+                    .map(|(k, &n)| (k.clone(), n as usize))
+                    .collect();
+                let dep_set = CaseDepSet::from_eval(&core, &base_table, &r_hits, &f_hits, &g_hits);
+                cov.case_dep_sets.insert(v.id.clone(), dep_set);
+                for (k, n) in r_hits {
+                    *cov.rules.entry(k).or_default() += n;
+                }
+                for (k, n) in f_hits {
+                    *cov.fns.entry(k).or_default() += n;
+                }
+                for (k, n) in g_hits {
+                    *cov.grammar_prods.entry(k).or_default() += n;
+                }
+                cov.rich.merge(&rich_cov);
+                cov.per_case_rich.insert(v.id.clone(), rich_cov);
+            }
+        }
+    }
+    for idx in 0..base_core.tests.len() {
+        let core = if idx > 0 {
+            let mut tests = base_core.tests.clone();
+            tests.swap(0, idx);
+            base_core
+                .with_tests(tests)
+                .unwrap_or_else(|_| base_core.clone())
+        } else {
+            base_core.clone()
+        };
+        let (_, rich_cov) =
+            crate::lang::core_eval::eval_program_with_rich_coverage(&core, &loaded.wasm_hooks);
+        for (k, n) in &rich_cov.rule_fired {
+            *cov.rules.entry(k.clone()).or_default() += *n as usize;
+        }
+        for (k, n) in &rich_cov.fn_hits {
+            *cov.fns.entry(k.clone()).or_default() += *n as usize;
+        }
+        for (k, n) in &rich_cov.grammar_label_hits {
+            *cov.grammar_prods.entry(k.clone()).or_default() += *n as usize;
+        }
+        cov.rich.merge(&rich_cov);
+    }
+    cov
+}
+
+/// Generate automatic surface-AST + Core-IR mutations of `[spec]` (`loaded.base_program`) and
+/// test each mutant against the corpus vectors (killer-first!).
+#[must_use]
+pub fn run_spec_ast_mutations_against_flow(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    cap: usize,
+) -> MutationKillReport {
+    run_spec_ast_mutations_against_flow_with_coverage(base_core, loaded, baseline, None, cap)
+}
+
+/// Like [`run_spec_ast_mutations_against_flow`], using `spec_cov` for `CaseDepSet`-guided
+/// `unreached` pruning and "Coverage Lies" detection (`covered_sites ∩ surviving_mutants`).
+#[must_use]
+pub fn run_spec_ast_mutations_against_flow_with_coverage(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    spec_cov: Option<&FlowSpecCoverage>,
+    cap: usize,
+) -> MutationKillReport {
+    let mut mutants = generate_surface_mutants(&loaded.base_program, cap);
+    if mutants.len() < cap {
+        let mut seen: std::collections::BTreeSet<String> =
+            mutants.iter().map(|(t, _)| t.clone()).collect();
+        for (tag, mcore) in generate_core_mutants(base_core, cap) {
+            if mutants.len() >= cap {
+                break;
+            }
+            if seen.insert(tag.clone()) {
+                mutants.push((tag, mcore));
+            }
+        }
+    }
+
+    let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
+        baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let spec_label = loaded
+        .entry_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("spec")
+        .to_owned();
+
+    // Order baseline vectors deterministically (never sort by wall_ms).
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
+        if entry.waive.is_some() {
+            continue;
+        }
+        for (vi, v) in vecs.iter().enumerate() {
+            if let Some(bc) = baseline_by_id.get(v.id.as_str())
+                && bc.holds
+            {
+                candidates.push((si, vi));
+            }
+        }
+    }
+    candidates.sort_unstable();
+
+    let mut report = MutationKillReport::default();
+    for (tag, mutated_core) in mutants {
+        report.total += 1;
+        let full_tag = format!("{spec_label}::{tag}");
+        let mut killed_by_case: Option<String> = None;
+        let mut any_reached = false;
+        let mutated_table = spec_cov.map(|_| mutated_core.digest_table());
+        for &(si, vi) in &candidates {
+            let (_, vecs) = &loaded.vectors[si];
+            let v = &vecs[vi];
+            let Some(bc) = baseline_by_id.get(v.id.as_str()) else {
+                continue;
+            };
+            if let (Some(sc), Some(mt)) = (spec_cov, mutated_table.as_ref())
+                && let Some(dep_set) = sc.case_dep_sets.get(&v.id)
+                && !dep_set.is_affected_by_world1(&mutated_core, mt)
+            {
+                // Sound conic pruning: mutant cannot affect this case's execution!
+                continue;
+            }
+            any_reached = true;
+            let base_val = bc.legs.get("core-eval").or(bc.oracle.as_ref());
+            let res = eval_single_vector(
+                loaded,
+                &mutated_core,
+                &loaded.wasm_hooks,
+                &[CompareLeg::CoreEval],
+                v,
+                v.pinned_expect.as_deref(),
+                false,
+            );
+            let got_val = res.legs.get("core-eval");
+            if !res.holds || (base_val.is_some() && got_val != base_val) {
+                killed_by_case = Some(v.id.clone());
+                break;
+            }
+        }
+        if let Some(killer) = killed_by_case {
+            report.killed += 1;
+            report.killed_tags.push(full_tag);
+            report.killed_by.push(Some(killer));
+        } else {
+            report.survived.push(full_tag.clone());
+            if spec_cov.is_some() {
+                if any_reached {
+                    report.coverage_lies.push(full_tag);
+                } else {
+                    report.unreached.push(full_tag);
+                }
+            }
+        }
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BTreeMap, CanonicalOutcome, CompareLeg, PreparedVector, VectorProjection,
+        grade_vector_leg_outcomes,
+    };
+
+    fn graded(oracle: &str, pin: Option<&str>, spec_value: &str) -> super::KayoFlowCaseReport {
+        let vec = PreparedVector {
+            id: "pin".to_owned(),
+            kayo_test_src: String::new(),
+            test_name: "t".to_owned(),
+            oracle_outcome: Some(oracle.to_owned()),
+            oracle_phase: None,
+            pinned_expect: pin.map(str::to_owned),
+            projection: VectorProjection::Raw,
+        };
+        let mut outs = BTreeMap::new();
+        outs.insert(
+            CompareLeg::CoreEval,
+            vec![CanonicalOutcome::Finished {
+                value: spec_value.to_owned(),
+            }],
+        );
+        grade_vector_leg_outcomes(&vec, pin, false, &[CompareLeg::CoreEval], &outs, 0)
+    }
+
+    #[test]
+    fn pinned_expect_is_graded_even_when_oracle_and_spec_agree() {
+        let wrong = graded("finished:int(1)", Some("finished:int(2)"), "int(1)");
+        assert!(
+            !wrong.holds,
+            "oracle and spec agree on a value that differs from the `expect` pin"
+        );
+        assert!(
+            wrong
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("pinned expect"))
+        );
+
+        assert!(graded("finished:int(2)", Some("finished:int(2)"), "int(2)").holds);
+        assert!(graded("finished:int(1)", None, "int(1)").holds);
+        assert!(!graded("finished:int(1)", None, "int(3)").holds);
+
+        // External drivers (evm/wasm/mir) may leave `vec.pinned_expect = None` while `entry.expect`
+        // supplies `explicit_expect`; grading must still reject a contradictory manifest pin (P0-04).
+        let ext_vec = PreparedVector {
+            id: "evm-pin".to_owned(),
+            kayo_test_src: String::new(),
+            test_name: "t".to_owned(),
+            oracle_outcome: Some("finished:int(1)".to_owned()),
+            oracle_phase: None,
+            pinned_expect: None,
+            projection: VectorProjection::Raw,
+        };
+        let mut ext_outs = BTreeMap::new();
+        ext_outs.insert(
+            CompareLeg::CoreEval,
+            vec![CanonicalOutcome::Finished {
+                value: "int(1)".to_owned(),
+            }],
+        );
+        let ext_rep = grade_vector_leg_outcomes(
+            &ext_vec,
+            Some("finished:int(2)"),
+            false,
+            &[CompareLeg::CoreEval],
+            &ext_outs,
+            0,
+        );
+        assert!(
+            !ext_rep.holds,
+            "external driver vector must still honor explicit manifest expect pin"
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_unknown_fields_and_accepts_repo_manifests() {
+        let unknown_top = r#"
+[spec]
+entry = "spec/main.kayo"
+[bogus_section]
+foo = 1
+"#;
+        assert!(
+            super::KayoFlowManifest::parse_str(unknown_top, "unknown-top.toml").is_err(),
+            "unknown top-level manifest table must be rejected"
+        );
+
+        let unknown_spec = r#"
+[spec]
+entry = "spec/main.kayo"
+bogus_key = true
+"#;
+        assert!(
+            super::KayoFlowManifest::parse_str(unknown_spec, "unknown-spec.toml").is_err(),
+            "unknown field inside [spec] must be rejected"
+        );
+
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for rel in [
+            "semantics/kayo-lang/hillclimb.toml",
+            "semantics/kayo-lang-ir/hillclimb.toml",
+        ] {
+            let path = root.join(rel);
+            super::KayoFlowManifest::load(&path)
+                .unwrap_or_else(|e| panic!("expected {} to load cleanly: {e}", path.display()));
+        }
+    }
+
+    #[test]
+    fn load_mutations_toml_rejects_empty_ambiguous_noop_and_duplicate_entries() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let kayo_muts = super::load_mutations_toml(
+            &root.join("semantics/kayo-lang/MUTATIONS.toml"),
+            &root.join("semantics/kayo-lang/spec"),
+        )
+        .expect("kayo-lang MUTATIONS.toml must load cleanly");
+        assert!(!kayo_muts.is_empty());
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kayo-mutation-catalog-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        std::fs::write(tmp_dir.join("a.kayo"), "fn f() -> Int { 1 + 1 }\n").expect("write");
+
+        // Ambiguous find (`1` appears twice) must fail loudly.
+        let ambig = tmp_dir.join("ambig.toml");
+        std::fs::write(
+            &ambig,
+            r#"
+[[mutation]]
+id = "ambig"
+[[mutation.edit]]
+file = "a.kayo"
+find = "1"
+replace = "2"
+"#,
+        )
+        .expect("write ambig");
+        assert!(super::load_mutations_toml(&ambig, &tmp_dir).is_err());
+
+        // No-op find == replace must fail loudly.
+        let noop = tmp_dir.join("noop.toml");
+        std::fs::write(
+            &noop,
+            r#"
+[[mutation]]
+id = "noop"
+[[mutation.edit]]
+file = "a.kayo"
+find = "1 + 1"
+replace = "1 + 1"
+"#,
+        )
+        .expect("write noop");
+        assert!(super::load_mutations_toml(&noop, &tmp_dir).is_err());
+
+        // Empty catalog must fail loudly.
+        let empty = tmp_dir.join("empty.toml");
+        std::fs::write(&empty, "").expect("write empty");
+        assert!(super::load_mutations_toml(&empty, &tmp_dir).is_err());
+
+        // Unknown field in MUTATIONS.toml must fail loudly.
+        let unknown = tmp_dir.join("unknown.toml");
+        std::fs::write(
+            &unknown,
+            r#"
+[[mutation]]
+id = "bad"
+extra_typo = true
+[[mutation.edit]]
+file = "a.kayo"
+find = "1 + 1"
+replace = "1 + 2"
+"#,
+        )
+        .expect("write unknown");
+        assert!(super::load_mutations_toml(&unknown, &tmp_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

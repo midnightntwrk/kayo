@@ -1013,6 +1013,8 @@ struct CheckCommandReport {
 }
 
 fn main() -> ExitCode {
+    kayo_dsl::lang::prove::register_ide_law_prover();
+    kayo_dsl::lang::flow::register_fmt_corpus_resolver();
     let cli = Cli::parse();
     match dispatch(&cli) {
         Ok(true) => ExitCode::SUCCESS,

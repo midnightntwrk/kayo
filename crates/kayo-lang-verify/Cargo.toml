@@ -1,0 +1,35 @@
+[package]
+name = "kayo-lang-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "kayo-lang sibling backends (Native, Symbolic KORE, Lean 4, Tooling), Z3 prover, multi-leg comparison, mutation engine, and DepSet CAS"
+
+[features]
+default = []
+wasm-hooks = ["kayo-lang-eval/wasm-hooks", "kayo-hooks/wasm-components", "kayo-symbolic/wasm-hooks"]
+
+[dependencies]
+blake3 = { workspace = true }
+kayo-bundle = { workspace = true }
+kayo-cas-core = { workspace = true }
+kayo-hooks = { workspace = true }
+kayo-kore = { workspace = true }
+kayo-lang-core = { workspace = true }
+kayo-lang-eval = { workspace = true }
+kayo-native-rt = { workspace = true }
+kayo-process = { workspace = true }
+kayo-symbolic = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

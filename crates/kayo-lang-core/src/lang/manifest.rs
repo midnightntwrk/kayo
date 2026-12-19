@@ -1,0 +1,128 @@
+#![forbid(unsafe_code)]
+//! Pure `kayo.toml` package manifest parser (zero WASM/hook runtime dependencies).
+
+use crate::lang::span::LangError;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKayoManifest {
+    package: RawKayoPackage,
+    #[serde(default)]
+    hooks: BTreeMap<String, RawHookLinkSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKayoPackage {
+    #[serde(default)]
+    name: String,
+    #[serde(default = "default_pkg_version")]
+    version: String,
+    #[expect(dead_code, reason = "validated as known kayo.toml package field")]
+    #[serde(default)]
+    edition: Option<String>,
+    entry: PathBuf,
+}
+
+fn default_pkg_version() -> String {
+    "0.1.0".to_owned()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHookLinkSpec {
+    #[serde(default)]
+    wasm: Option<PathBuf>,
+    #[serde(default, rename = "crate")]
+    crate_dir: Option<PathBuf>,
+}
+
+/// Hook implementation linkage declared under `[hooks.<Name>]` in `kayo.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HookLinkSpec {
+    /// Optional compiled WASM guest module path (relative to `kayo.toml`).
+    pub wasm: Option<PathBuf>,
+    /// Optional Rust guest crate directory (relative to `kayo.toml`).
+    pub crate_dir: Option<PathBuf>,
+}
+
+/// Parsed `kayo.toml` package manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KayoManifest {
+    /// Package name (`[package] name`).
+    pub name: String,
+    /// Package version (`[package] version`).
+    pub version: String,
+    /// Entry `.kayo` file path relative to the manifest directory.
+    pub entry: PathBuf,
+    /// Directory containing `kayo.toml`.
+    pub root_dir: PathBuf,
+    /// External hook bindings (`[hooks.<Name>]`).
+    pub hooks: BTreeMap<String, HookLinkSpec>,
+}
+
+impl KayoManifest {
+    /// Parse a `kayo.toml` file from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] on I/O failure or malformed manifest.
+    pub fn load(path: &Path) -> Result<Self, LangError> {
+        let manifest_path = if path.is_dir() {
+            path.join("kayo.toml")
+        } else {
+            path.to_path_buf()
+        };
+        let root_dir = manifest_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let raw = std::fs::read_to_string(&manifest_path).map_err(|e| LangError::Io {
+            context: manifest_path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        Self::parse(&raw, root_dir)
+    }
+
+    /// Parse `kayo.toml` text given its root directory (rejecting unknown sections/fields).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] if TOML parsing fails, unknown fields exist, or `[package] entry` is missing.
+    pub fn parse(src: &str, root_dir: PathBuf) -> Result<Self, LangError> {
+        let context = root_dir.join("kayo.toml").display().to_string();
+        let raw: RawKayoManifest = toml::from_str(src).map_err(|e| LangError::Io {
+            context,
+            detail: format!("kayo.toml parse error: {e}"),
+        })?;
+        let hooks = raw
+            .hooks
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    HookLinkSpec {
+                        wasm: v.wasm.map(|p| root_dir.join(p)),
+                        crate_dir: v.crate_dir.map(|p| root_dir.join(p)),
+                    },
+                )
+            })
+            .collect();
+        Ok(Self {
+            name: raw.package.name,
+            version: raw.package.version,
+            entry: raw.package.entry,
+            root_dir,
+            hooks,
+        })
+    }
+
+    /// Absolute/resolved path to the entry `.kayo` file.
+    #[must_use]
+    pub fn entry_path(&self) -> PathBuf {
+        self.root_dir.join(&self.entry)
+    }
+}

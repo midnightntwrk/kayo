@@ -1,0 +1,1997 @@
+#![forbid(unsafe_code)]
+//! Lossless Concrete Syntax Trees (`Cst<T>`), automatic `Span` provenance, and precedence-aware
+//! bidirectional `*_unparse` for any [`CoreGrammar`].
+//!
+//! Powered by the same Van Wyk Context-Aware `LR(1)` engine in [`crate::lang::grammar_lr`],
+//! providing two ironclad roundtrip guarantees with ZERO `span: Span` pollution on user ASTs:
+//! 1. **Lossless CST roundtrip**: `unparse_cst(parse_cst(src)) == src` byte-for-byte, preserving
+//!    all whitespace and comments.
+//! 2. **Canonical AST roundtrip**: `parse_str(unparse(ast)) == Some(ast)` with automatic minimal
+//!    parenthesization derived directly from the grammar's `precedence { ... }` table.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::lang::val::Val;
+use crate::lang::core_ir::{
+    Assoc, CoreGrammar, CoreGrammarRule, CoreNonTerm, GrammarItem, GrammarRepeat, GrammarRhs,
+    IntWidth, TypeExpr,
+};
+use crate::lang::cst_runtime::{ArenaTriviaSpan, CompiledGrammarRuntime, PackedAction};
+use crate::lang::grammar_lr::{
+    CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, scan_next_token_context_aware,
+    try_skip_grammar_trivia_for_grammar,
+};
+use crate::lang::syntax_tree::{
+    ArenaChild, ArenaToken, GreenNode, RedNode, SyntaxArena, SyntaxKind, offset_to_line_col,
+};
+
+pub use crate::lang::fmt::generic::{
+    FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind,
+    GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_source,
+    format_grammar_source_detailed, format_grammar_source_detailed_with_lr_hits,
+    format_grammar_source_with_lints, format_grammar_source_with_mutant,
+    grammar_directive_trivia_pairs, grammar_formable_merge_hazards, grammar_format_directive_keys,
+    grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
+    grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts,
+    grammar_production_labels, reachable_terminal_pairs,
+};
+
+/// Byte + 1-based `(line, col)` span attached automatically to CST/AST nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NodeSpan {
+    /// Start byte offset (inclusive).
+    pub start: usize,
+    /// End byte offset (exclusive).
+    pub end: usize,
+    /// 1-based start line.
+    pub line: usize,
+    /// 1-based start column (UTF-8 char offset within line).
+    pub col: usize,
+}
+
+impl NodeSpan {
+    /// Compute 1-based `(line, col)` from `src` and byte offsets `(start, end)`.
+    #[must_use]
+    pub fn from_bytes(src: &str, start: usize, end: usize) -> Self {
+        let (line, col) = line_col_at(src, start);
+        Self {
+            start,
+            end,
+            line,
+            col,
+        }
+    }
+
+    /// Materialize this span as a Kayo `Span { start, end, line, col }` struct value.
+    #[must_use]
+    pub fn to_val(self) -> Val {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "start".to_owned(),
+            Val::Int(IntWidth::U64, i128::try_from(self.start).unwrap_or(0)),
+        );
+        fields.insert(
+            "end".to_owned(),
+            Val::Int(IntWidth::U64, i128::try_from(self.end).unwrap_or(0)),
+        );
+        fields.insert(
+            "line".to_owned(),
+            Val::Int(IntWidth::U64, i128::try_from(self.line).unwrap_or(1)),
+        );
+        fields.insert(
+            "col".to_owned(),
+            Val::Int(IntWidth::U64, i128::try_from(self.col).unwrap_or(1)),
+        );
+        Val::Struct("Span".to_owned(), fields)
+    }
+}
+
+/// Compute 1-based `(line, col)` for `byte_offset` in `src`.
+#[must_use]
+pub fn line_col_at(src: &str, byte_offset: usize) -> (usize, usize) {
+    let (line, col) = offset_to_line_col(src, byte_offset);
+    (line as usize, col as usize)
+}
+
+/// Single lossless concrete token with its exact leading trivia (whitespace & comments).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CstToken {
+    /// Exact byte slice of leading whitespace/comments before this token.
+    pub leading_trivia: String,
+    /// Exact token text slice.
+    pub text: String,
+    /// Token start byte offset.
+    pub start: usize,
+    /// Token end byte offset.
+    pub end: usize,
+}
+
+/// Single CST provenance node storing its exact source span and ordered child node IDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CstSpanNode {
+    /// Exact source byte/line/column span of this reduced node.
+    pub span: NodeSpan,
+    /// Ordered child CST node IDs matching constructor argument / element positions.
+    pub children: Vec<u64>,
+}
+
+/// Lossless Concrete Syntax Tree paired with its clean AST and node-ID `Span` provenance tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CstTree {
+    /// Grammar name that produced this tree.
+    pub grammar: String,
+    /// All concrete tokens in source order with exact leading trivia.
+    pub tokens: Vec<CstToken>,
+    /// Exact trailing trivia (whitespace/comments) after the final token before EOF.
+    pub trailing_trivia: String,
+    /// Root AST node span.
+    pub root_span: NodeSpan,
+    /// Clean AST value (zero `span` field pollution).
+    pub ast: Val,
+    /// Root node ID in [`Self::nodes`].
+    pub root_id: u64,
+    /// Node-ID indexed CST provenance tree (immune to value-equality collisions).
+    pub nodes: BTreeMap<u64, CstSpanNode>,
+    /// User grammar production keys (`grammar::<G>::<label>`) reduced while building this CST.
+    pub fired_productions: Vec<String>,
+}
+
+/// Reconstruct the exact original source byte-for-byte from a [`CstTree`].
+#[must_use]
+pub fn unparse_cst(cst: &CstTree) -> String {
+    let mut out = String::new();
+    for tok in &cst.tokens {
+        out.push_str(&tok.leading_trivia);
+        out.push_str(&tok.text);
+    }
+    out.push_str(&cst.trailing_trivia);
+    out
+}
+
+fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
+    match &table.cfg.terms[tid] {
+        CfgTerm::Eof => Some(Val::Unit),
+        CfgTerm::Lit(_) => Some(Val::Str(text.to_owned())),
+        CfgTerm::Tok(tname) => {
+            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname)
+                && matches!(
+                    spec.ty,
+                    TypeExpr::Int
+                        | TypeExpr::U8
+                        | TypeExpr::U16
+                        | TypeExpr::U32
+                        | TypeExpr::U64
+                        | TypeExpr::I64
+                        | TypeExpr::U256
+                )
+            {
+                return crate::lang::grammar_lr::parse_int_token_for_type(&spec.ty, text);
+            }
+            Some(Val::Str(text.to_owned()))
+        }
+    }
+}
+
+/// Parse `src` with `g` using the Van Wyk Context-Aware `LR(1)` automaton, returning a lossless
+/// [`CstTree`] preserving all trivia and recording exact [`NodeSpan`]s keyed by unique CST node ID.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "context-aware LR(1) shift-reduce CST & node-ID span recorder"
+)]
+pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
+    let table = cached_lalr1_table(g);
+    let mut state_stack: Vec<usize> = vec![0];
+    let mut val_stack: Vec<(Val, usize, usize, u64)> = Vec::new();
+    let mut tokens: Vec<CstToken> = Vec::new();
+    let mut nodes: BTreeMap<u64, CstSpanNode> = BTreeMap::new();
+    let mut next_id: u64 = 1;
+    let mut fired_productions: Vec<String> = Vec::new();
+    let mut byte_pos = 0usize;
+
+    loop {
+        let state = *state_stack.last()?;
+        let (lookahead_tid, lookahead_text, tok_start, next_byte_pos) =
+            scan_next_token_context_aware(g, &table, state, src, byte_pos)?;
+
+        match table.actions[state].get(&lookahead_tid).copied()? {
+            LrAction::Shift(next_state) => {
+                let leading_trivia = src[byte_pos..tok_start].to_owned();
+                tokens.push(CstToken {
+                    leading_trivia,
+                    text: lookahead_text.clone(),
+                    start: tok_start,
+                    end: next_byte_pos,
+                });
+                let tok_val = token_val_for_cst(g, &table, lookahead_tid, &lookahead_text)?;
+                let id = next_id;
+                next_id += 1;
+                nodes.insert(
+                    id,
+                    CstSpanNode {
+                        span: NodeSpan::from_bytes(src, tok_start, next_byte_pos),
+                        children: Vec::new(),
+                    },
+                );
+                state_stack.push(next_state);
+                val_stack.push((tok_val, tok_start, next_byte_pos, id));
+                byte_pos = next_byte_pos;
+            }
+            LrAction::Reduce(prod_idx) => {
+                let prod = &table.cfg.prods[prod_idx];
+                let pop_n = prod.rhs.len();
+                if state_stack.len() <= pop_n || val_stack.len() < pop_n {
+                    return None;
+                }
+                let start_idx = val_stack.len() - pop_n;
+                let children: Vec<(Val, usize, usize, u64)> = val_stack.drain(start_idx..).collect();
+                state_stack.truncate(state_stack.len() - pop_n);
+
+                let (span_start, span_end) = if let (Some((_, s, _, _)), Some((_, _, e, _))) =
+                    (children.first(), children.last())
+                {
+                    (*s, *e)
+                } else {
+                    let p = try_skip_grammar_trivia_for_grammar(g, src, byte_pos).ok()?;
+                    (p, p)
+                };
+
+                let node_span = NodeSpan::from_bytes(src, span_start, span_end);
+                let (reduced, reduced_id) = match &prod.action {
+                    CfgAction::Accept => {
+                        let (ast, rs, re, root_id) = children.into_iter().next()?;
+                        let trailing_trivia = src[byte_pos..].to_owned();
+                        let root_span = NodeSpan::from_bytes(src, rs, re);
+                        return Some(CstTree {
+                            grammar: g.name.clone(),
+                            tokens,
+                            trailing_trivia,
+                            root_span,
+                            ast,
+                            root_id,
+                            nodes,
+                            fired_productions,
+                        });
+                    }
+                    CfgAction::OptNone => {
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: Vec::new(),
+                            },
+                        );
+                        (Val::None, id)
+                    }
+                    CfgAction::OptSome => {
+                        let (v, _, _, cid) = children.into_iter().next()?;
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: vec![cid],
+                            },
+                        );
+                        (Val::Some(Box::new(v)), id)
+                    }
+                    CfgAction::ListEmpty => {
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: Vec::new(),
+                            },
+                        );
+                        (Val::List(Vec::new()), id)
+                    }
+                    CfgAction::ListSingle => {
+                        let (v, _, _, cid) = children.into_iter().next()?;
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: vec![cid],
+                            },
+                        );
+                        (Val::List(vec![v]), id)
+                    }
+                    CfgAction::ListPush => {
+                        let mut it = children.into_iter();
+                        let (Val::List(mut xs), _, _, list_id) = it.next()? else {
+                            return None;
+                        };
+                        let (el, _, _, el_id) = it.next()?;
+                        xs.push(el);
+                        let mut cids = nodes
+                            .get(&list_id)
+                            .map(|n| n.children.clone())
+                            .unwrap_or_default();
+                        cids.push(el_id);
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: cids,
+                            },
+                        );
+                        (Val::List(xs), id)
+                    }
+                    CfgAction::ListSepPush => {
+                        let mut it = children.into_iter();
+                        let (Val::List(mut xs), _, _, list_id) = it.next()? else {
+                            return None;
+                        };
+                        let _sep = it.next()?;
+                        let (el, _, _, el_id) = it.next()?;
+                        xs.push(el);
+                        let mut cids = nodes
+                            .get(&list_id)
+                            .map(|n| n.children.clone())
+                            .unwrap_or_default();
+                        cids.push(el_id);
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: cids,
+                            },
+                        );
+                        (Val::List(xs), id)
+                    }
+                    CfgAction::PassThrough => {
+                        let (v, _, _, cid) = children.into_iter().next()?;
+                        (v, cid)
+                    }
+                    CfgAction::UserRule { rhs, arg_slots } => {
+                        let (val, child_ids) = match rhs {
+                            GrammarRhs::BracketVar(_) => {
+                                let slot = *arg_slots.first()?;
+                                let (v, _, _, cid) = children.get(slot)?.clone();
+                                let cids = nodes
+                                    .get(&cid)
+                                    .map(|n| n.children.clone())
+                                    .unwrap_or_default();
+                                (v, cids)
+                            }
+                            GrammarRhs::UnitCtor { enum_name, variant } => (
+                                Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()),
+                                Vec::new(),
+                            ),
+                            GrammarRhs::Ctor {
+                                enum_name, variant, ..
+                            } => {
+                                let mut args = Vec::with_capacity(arg_slots.len());
+                                let mut cids = Vec::with_capacity(arg_slots.len());
+                                for &slot in arg_slots {
+                                    let c = children.get(slot)?;
+                                    args.push(c.0.clone());
+                                    cids.push(c.3);
+                                }
+                                (Val::Ctor(enum_name.clone(), variant.clone(), args), cids)
+                            }
+                        };
+                        fired_productions.push(format!("grammar::{}::{}", g.name, prod.label));
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: child_ids,
+                            },
+                        );
+                        (val, id)
+                    }
+                };
+
+                let top_state = *state_stack.last()?;
+                let next_state = *table.gotos[top_state].get(&prod.lhs)?;
+                state_stack.push(next_state);
+                val_stack.push((reduced, span_start, span_end, reduced_id));
+            }
+            LrAction::Accept => {
+                let (ast, rs, re, root_id) = val_stack.pop()?;
+                let trailing_trivia = src[byte_pos..].to_owned();
+                let root_span = NodeSpan::from_bytes(src, rs, re);
+                return Some(CstTree {
+                    grammar: g.name.clone(),
+                    tokens,
+                    trailing_trivia,
+                    root_span,
+                    ast,
+                    root_id,
+                    nodes,
+                    fired_productions,
+                });
+            }
+            LrAction::NonAssocError => return None,
+        }
+    }
+}
+
+/// First-class precedence-aware canonical unparser `G_unparse(ast) -> Str` for any [`CoreGrammar`].
+///
+/// Automatically inserts minimal grouping parentheses `"(" e ")"` whenever child precedence is
+/// looser than parent precedence or violates associativity, and separates adjacent tokens safely
+/// so `parse_str(unparse(ast)) == Some(ast)`.
+#[must_use]
+pub fn unparse_ast(g: &CoreGrammar, ast: &Val) -> Option<String> {
+    let start_nt = g.nonterms.first()?;
+    let nt_map: BTreeMap<&str, &CoreNonTerm> =
+        g.nonterms.iter().map(|nt| (nt.name.as_str(), nt)).collect();
+    let mut toks = Vec::new();
+    unparse_nt(g, &nt_map, start_nt, ast, None, &mut toks)?;
+    Some(join_tokens_safely(&toks))
+}
+
+#[derive(Clone, Copy)]
+struct ParentPrec {
+    level: usize,
+    assoc: Assoc,
+    is_right_child: bool,
+}
+
+fn find_bracket_delims(nt: &CoreNonTerm) -> Option<(&str, &str)> {
+    for r in &nt.rules {
+        if let GrammarRhs::BracketVar(_) = &r.rhs
+            && let [
+                GrammarItem::Lit(open),
+                GrammarItem::NonTerm(_)
+                | GrammarItem::TypedNonTerm {
+                    repeat: GrammarRepeat::One,
+                    ..
+                },
+                GrammarItem::Lit(close),
+            ] = r.items.as_slice()
+        {
+            return Some((open.as_str(), close.as_str()));
+        }
+    }
+    None
+}
+
+fn needs_parens(rule: &CoreGrammarRule, parent: Option<ParentPrec>) -> bool {
+    let Some(p) = parent else {
+        return false;
+    };
+    if rule.level == 0 || p.level == 0 {
+        return false;
+    }
+    // Lower level number = tighter binding (`1` tightest .. `N` loosest).
+    if rule.level > p.level {
+        return true;
+    }
+    if rule.level == p.level {
+        match p.assoc {
+            Assoc::Left => p.is_right_child,
+            Assoc::Right => !p.is_right_child,
+            Assoc::NonAssoc => true,
+        }
+    } else {
+        false
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "recursive precedence-aware AST-to-token unparser across all EBNF forms"
+)]
+fn unparse_nt(
+    g: &CoreGrammar,
+    nt_map: &BTreeMap<&str, &CoreNonTerm>,
+    nt: &CoreNonTerm,
+    val: &Val,
+    parent: Option<ParentPrec>,
+    out: &mut Vec<String>,
+) -> Option<()> {
+    // 1. Try direct constructor rules (`Ctor` / `UnitCtor`) in this nonterminal first.
+    for rule in &nt.rules {
+        let bindings = match (&rule.rhs, val) {
+            (GrammarRhs::UnitCtor { enum_name, variant }, Val::Ctor(ve, vv, vargs))
+                if ve == enum_name && vv == variant && vargs.is_empty() =>
+            {
+                BTreeMap::new()
+            }
+            (
+                GrammarRhs::Ctor {
+                    enum_name,
+                    variant,
+                    args,
+                },
+                Val::Ctor(ve, vv, vargs),
+            ) if ve == enum_name && vv == variant && args.len() == vargs.len() => {
+                let mut map = BTreeMap::new();
+                for (aname, aval) in args.iter().zip(vargs.iter()) {
+                    map.insert(aname.as_str(), aval);
+                }
+                map
+            }
+            _ => continue,
+        };
+
+        let mut trial = Vec::new();
+        let wrap = needs_parens(rule, parent);
+        let delims = if wrap { find_bracket_delims(nt) } else { None };
+        if let Some((open, _)) = delims {
+            trial.push(open.to_owned());
+        }
+
+        let mut ok = true;
+        let nt_positions: Vec<usize> = rule
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| matches!(it, GrammarItem::NonTerm(_)).then_some(i))
+            .collect();
+        let first_nt_pos = nt_positions.first().copied();
+
+        for (idx, item) in rule.items.iter().enumerate() {
+            match item {
+                GrammarItem::Lit(lit) => trial.push(lit.clone()),
+                GrammarItem::TokCap { tok_name, var } => {
+                    let Some(&arg_val) = bindings.get(var.as_str()) else {
+                        ok = false;
+                        break;
+                    };
+                    let Some(txt) = unparse_token_val(g, tok_name, arg_val) else {
+                        ok = false;
+                        break;
+                    };
+                    trial.push(txt);
+                }
+                GrammarItem::NonTerm(var) => {
+                    let Some(&arg_val) = bindings.get(var.as_str()) else {
+                        ok = false;
+                        break;
+                    };
+                    let is_right = first_nt_pos.is_some_and(|fp| idx > fp);
+                    let child_parent = if rule.level > 0 {
+                        Some(ParentPrec {
+                            level: rule.level,
+                            assoc: rule.assoc,
+                            is_right_child: is_right,
+                        })
+                    } else {
+                        None
+                    };
+                    if unparse_nt(g, nt_map, nt, arg_val, child_parent, &mut trial).is_none() {
+                        ok = false;
+                        break;
+                    }
+                }
+                GrammarItem::TypedNonTerm {
+                    var,
+                    nonterm,
+                    repeat,
+                    ..
+                } => {
+                    let Some(&arg_val) = bindings.get(var.as_str()) else {
+                        ok = false;
+                        break;
+                    };
+                    if unparse_typed_item(g, nt_map, nonterm, repeat, arg_val, &mut trial).is_none()
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                GrammarItem::TokVariant { .. } | GrammarItem::ByteRead { .. } => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+
+        if ok {
+            if let Some((_, close)) = delims {
+                trial.push(close.to_owned());
+            }
+            out.extend(trial);
+            return Some(());
+        }
+    }
+
+    // 2. Try pass-through wrapper rules (`x:SubNt <-> x;` or `"(" e ")" <-> e;` / `"else" e:If <-> e;`).
+    for rule in &nt.rules {
+        let GrammarRhs::BracketVar(bvar) = &rule.rhs else {
+            continue;
+        };
+        // Skip self-recursive grouping brackets like `"(" e ")" <-> e;` to prevent infinite loops!
+        if rule
+            .items
+            .iter()
+            .any(|it| matches!(it, GrammarItem::NonTerm(v) if v == bvar))
+        {
+            continue;
+        }
+        let mut trial = Vec::new();
+        let mut ok = true;
+        for item in &rule.items {
+            match item {
+                GrammarItem::Lit(lit) => trial.push(lit.clone()),
+                GrammarItem::TokCap { tok_name, var } if var == bvar => {
+                    let Some(txt) = unparse_token_val(g, tok_name, val) else {
+                        ok = false;
+                        break;
+                    };
+                    trial.push(txt);
+                }
+                GrammarItem::TypedNonTerm {
+                    var,
+                    nonterm,
+                    repeat,
+                    ..
+                } if var == bvar => {
+                    if unparse_typed_item(g, nt_map, nonterm, repeat, val, &mut trial).is_none() {
+                        ok = false;
+                        break;
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            out.extend(trial);
+            return Some(());
+        }
+    }
+
+    None
+}
+
+fn unparse_typed_item(
+    g: &CoreGrammar,
+    nt_map: &BTreeMap<&str, &CoreNonTerm>,
+    target: &str,
+    repeat: &GrammarRepeat,
+    val: &Val,
+    out: &mut Vec<String>,
+) -> Option<()> {
+    let emit_single = |v: &Val, dst: &mut Vec<String>| -> Option<()> {
+        if let Some(&sub_nt) = nt_map.get(target) {
+            unparse_nt(g, nt_map, sub_nt, v, None, dst)
+        } else {
+            let txt = unparse_token_val(g, target, v)?;
+            dst.push(txt);
+            Some(())
+        }
+    };
+
+    match repeat {
+        GrammarRepeat::One => emit_single(val, out),
+        GrammarRepeat::Opt => match val {
+            Val::None => Some(()),
+            Val::Some(inner) => emit_single(inner, out),
+            _ => None,
+        },
+        GrammarRepeat::Many0 => {
+            let Val::List(xs) = val else {
+                return None;
+            };
+            for x in xs {
+                emit_single(x, out)?;
+            }
+            Some(())
+        }
+        GrammarRepeat::Many1 => {
+            let Val::List(xs) = val else {
+                return None;
+            };
+            if xs.is_empty() {
+                return None;
+            }
+            for x in xs {
+                emit_single(x, out)?;
+            }
+            Some(())
+        }
+        GrammarRepeat::Sep0(sep) => {
+            let Val::List(xs) = val else {
+                return None;
+            };
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push(sep.clone());
+                }
+                emit_single(x, out)?;
+            }
+            Some(())
+        }
+        GrammarRepeat::Sep1(sep) => {
+            let Val::List(xs) = val else {
+                return None;
+            };
+            if xs.is_empty() {
+                return None;
+            }
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push(sep.clone());
+                }
+                emit_single(x, out)?;
+            }
+            Some(())
+        }
+    }
+}
+
+fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<String> {
+    let spec = g.tokens.iter().find(|t| t.name == tok_name);
+    match val {
+        Val::Z(n) if spec.is_some_and(|s| s.pattern.starts_with("0x")) => Some(format!("0x{n:x}")),
+        Val::Z(n) => Some(n.to_string()),
+        Val::Int(_, n) => {
+            if let Some(sp) = spec
+                && sp.pattern.starts_with("0x")
+            {
+                return Some(format!("0x{n:x}"));
+            }
+            Some(n.to_string())
+        }
+        Val::Str(s) => {
+            if let Some(sp) = spec
+                && !crate::lang::grammar_lr::token_matches_spec(sp, s)
+            {
+                return None;
+            }
+            Some(s.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Join emitted tokens with minimal spaces so adjacent tokens never accidentally glue together
+/// during re-scanning (e.g. `ident`+`ident`, `>`+`>` in nested generics if separated, `-`+`-`).
+fn join_tokens_safely(toks: &[String]) -> String {
+    let mut out = String::new();
+    for (i, tok) in toks.iter().enumerate() {
+        if i > 0 && !tok.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(tok);
+    }
+    out
+}
+
+// ============================================================================
+// Unified Green/Red CST, Context-Aware CPCT+ Error Recovery &
+// Topiary-Style Generic DSL Formatting for Any `CoreGrammar`
+// ============================================================================
+
+/// Reserved [`SyntaxKind`] tags for [`CoreGrammar`] lossless Green/Red CSTs.
+pub const GRAMMAR_ROOT_KIND: SyntaxKind = SyntaxKind(0);
+/// Error-recovery wrapper node kind in [`CoreGrammar`] CSTs.
+pub const GRAMMAR_ERROR_KIND: SyntaxKind = SyntaxKind(1);
+/// Leaf token kind in [`CoreGrammar`] CSTs.
+pub const GRAMMAR_TOKEN_KIND: SyntaxKind = SyntaxKind(2);
+/// Synthetic EOF token kind carrying trailing file trivia in [`CoreGrammar`] CSTs.
+pub const GRAMMAR_EOF_KIND: SyntaxKind = SyntaxKind(3);
+/// Base offset added to CFG nonterminal indices (`4 + nt_idx`).
+pub const GRAMMAR_NT_BASE: u16 = 4;
+
+/// A single syntax error and minimal CPCT+ repair recorded during resilient LR parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrammarParseDiagnostic {
+    /// Source span where the error occurred.
+    pub span: NodeSpan,
+    /// Human-readable diagnostic message.
+    pub message: String,
+    /// Human-readable description of the applied CPCT+ repair (`insert ...` / `delete ...`).
+    pub repair: String,
+}
+
+/// EBNF repetition classification for a CFG production (eliminates impossible boolean combinations).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EbnfListKind {
+    /// Regular non-repetition production.
+    None,
+    /// Unseparated repetition (`X*` / `X+`).
+    Many,
+    /// Separated repetition (`{E sep}*` / `{E sep}+`) carrying its literal separator.
+    Sep(String),
+}
+
+/// Precedence operator arity classification for a CFG production.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrecArity {
+    /// Not a ranked precedence operator.
+    None,
+    /// Ranked unary operator (`level > 0`, 1 non-literal operand).
+    Unary,
+    /// Ranked binary operator (`level > 0`, 2 non-literal operands).
+    Binary,
+}
+
+/// Production-level metadata attached to each interior `SyntaxKind` (`GRAMMAR_NT_BASE + prod_idx`)
+/// produced by [`parse_grammar_cst_resilient`], powering both Option D2 declarative `format { ... }`
+/// formatting and generic 5-axis `hillclimb` completeness (`FMT-1`, `FMT-2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrammarProdMeta {
+    /// Nonterminal name owning this production.
+    pub nonterm: String,
+    /// Stable production label (`Nt::Ctor` or `CfgProd::label`).
+    pub label: String,
+    /// Optional AST constructor (`Enum::Variant`) produced by this rule.
+    pub ctor: Option<String>,
+    /// Optional child binding names aligned 1:1 with `GreenNode::children`.
+    pub child_bindings: Vec<Option<String>>,
+    /// EBNF repetition classification (`None` / `Many` / `Sep(lit)`).
+    pub ebnf_list: EbnfListKind,
+    /// Structural recursion classification (true iff EBNF list OR self-recursive list nonterminal).
+    pub is_recursive_list: bool,
+    /// Optional separator literal inferred from EBNF or recursive list structure.
+    pub default_sep: Option<String>,
+    /// Ranked operator precedence arity (`None` / `Unary` / `Binary`).
+    pub prec_arity: PrecArity,
+}
+
+/// Output of resilient lossless CST parsing for any [`CoreGrammar`]
+/// ([`parse_grammar_cst_resilient`]).
+#[derive(Debug, Clone)]
+pub struct GrammarCstResult {
+    /// Flat index-based lossless CST arena (`arena.full_text() == src` unconditionally).
+    pub arena: SyntaxArena,
+    /// Reduced AST value when zero errors occurred (`Some` iff `diagnostics.is_empty()` and
+    /// `build_ast` was requested).
+    pub ast: Option<Val>,
+    /// Exact diagnostics and CPCT+ repairs encountered during parsing.
+    pub diagnostics: Vec<GrammarParseDiagnostic>,
+    /// Rich per-production metadata indexed by `SyntaxKind.0 - GRAMMAR_NT_BASE`.
+    pub prod_meta: Arc<Vec<GrammarProdMeta>>,
+}
+
+impl GrammarCstResult {
+    /// Materializes a [`GreenNode`] root on demand.
+    #[must_use]
+    pub fn green_root(&self) -> Arc<GreenNode> {
+        self.arena.to_green_node(self.arena.root)
+    }
+
+    /// Materializes a [`RedNode`] root facade on demand.
+    #[must_use]
+    pub fn red_root(&self) -> Arc<RedNode> {
+        RedNode::new_root(self.green_root())
+    }
+
+    /// Returns `true` when parsing succeeded with zero errors.
+    #[must_use]
+    pub const fn is_ok(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+
+    /// Resolves a [`SyntaxKind`] back to its production metadata (when an interior production node).
+    #[must_use]
+    pub fn prod_info(&self, kind: SyntaxKind) -> Option<&GrammarProdMeta> {
+        if kind.0 < GRAMMAR_NT_BASE {
+            return None;
+        }
+        let idx = usize::from(kind.0 - GRAMMAR_NT_BASE);
+        self.prod_meta.get(idx)
+    }
+
+    /// Resolves a [`SyntaxKind`] back to a display label.
+    #[must_use]
+    pub fn kind_name(&self, kind: SyntaxKind) -> String {
+        match kind {
+            GRAMMAR_ROOT_KIND => "Root".to_owned(),
+            GRAMMAR_ERROR_KIND => "Error".to_owned(),
+            GRAMMAR_TOKEN_KIND => "Token".to_owned(),
+            GRAMMAR_EOF_KIND => "Eof".to_owned(),
+            other => {
+                let idx = usize::from(other.0.saturating_sub(GRAMMAR_NT_BASE));
+                self.prod_meta
+                    .get(idx)
+                    .map_or_else(|| format!("NT#{idx}"), |m| m.nonterm.clone())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum CpctOp {
+    Insert(usize),
+    Delete,
+}
+
+/// Bounded Diekmann & Tratt CPCT+ minimal-cost repair search over `(state_stack, byte_pos)` pairs
+/// using the compiled dense runtime (cost <= 3, expanded nodes <= 500).
+#[expect(clippy::too_many_lines, reason = "bounded BFS CPCT+ repair search over LR states")]
+fn find_cpct_repair(
+    rt: &CompiledGrammarRuntime,
+    state_stack: &[usize],
+    src: &str,
+    byte_pos: usize,
+) -> Option<CpctOp> {
+    const MAX_COST: usize = 3;
+    const MAX_NODES: usize = 500;
+    const VALIDATE_SHIFTS: usize = 3;
+
+    #[derive(Clone)]
+    struct SearchNode {
+        stack: Vec<usize>,
+        pos: usize,
+        cost: usize,
+        first_op: Option<CpctOp>,
+    }
+
+    fn can_shift_n(
+        rt: &CompiledGrammarRuntime,
+        mut stack: Vec<usize>,
+        src: &str,
+        mut pos: usize,
+        shifts_needed: usize,
+    ) -> bool {
+        let mut shifts = 0usize;
+        let mut steps = 0usize;
+        while shifts < shifts_needed && steps < 64 {
+            steps += 1;
+            let Some(&state) = stack.last() else {
+                return false;
+            };
+            let Some((tid, _, next_pos)) = rt.scan_next_token_fast(state, src, pos) else {
+                return false;
+            };
+            match rt.action(state, tid) {
+                PackedAction::Accept => return true,
+                PackedAction::Shift(ns) => {
+                    stack.push(ns as usize);
+                    pos = next_pos;
+                    shifts += 1;
+                }
+                PackedAction::Reduce(pidx) => {
+                    let prod = &rt.table.cfg.prods[pidx as usize];
+                    let pop_n = prod.rhs.len();
+                    if stack.len() <= pop_n {
+                        return false;
+                    }
+                    stack.truncate(stack.len() - pop_n);
+                    let top = *stack.last().unwrap_or(&0);
+                    if matches!(prod.action, CfgAction::Accept) {
+                        return true;
+                    }
+                    let Some(ns) = rt.goto(top, prod.lhs) else {
+                        return false;
+                    };
+                    stack.push(ns);
+                }
+                PackedAction::Error => return false,
+            }
+        }
+        shifts >= shifts_needed
+    }
+
+    let mut queue = VecDeque::new();
+    queue.push_back(SearchNode {
+        stack: state_stack.to_vec(),
+        pos: byte_pos,
+        cost: 0,
+        first_op: None,
+    });
+    let mut expanded = 0usize;
+
+    while let Some(node) = queue.pop_front() {
+        if expanded >= MAX_NODES {
+            break;
+        }
+        expanded += 1;
+        if node.cost > 0
+            && can_shift_n(rt, node.stack.clone(), src, node.pos, VALIDATE_SHIFTS)
+        {
+            return node.first_op;
+        }
+        if node.cost >= MAX_COST {
+            continue;
+        }
+        let Some(&state) = node.stack.last() else {
+            continue;
+        };
+
+        // 1. Try inserting any valid terminal accepted in `state`.
+        for (&tid, &action) in &rt.table.actions[state] {
+            if matches!(rt.table.cfg.terms[tid], CfgTerm::Eof) {
+                continue;
+            }
+            let mut next_stack = node.stack.clone();
+            let ok = match action {
+                LrAction::Shift(ns) => {
+                    next_stack.push(ns);
+                    true
+                }
+                LrAction::Reduce(pidx) => {
+                    let prod = &rt.table.cfg.prods[pidx];
+                    let pop_n = prod.rhs.len();
+                    if next_stack.len() > pop_n {
+                        next_stack.truncate(next_stack.len() - pop_n);
+                        let top = *next_stack.last().unwrap_or(&0);
+                        if let Some(ns) = rt.goto(top, prod.lhs) {
+                            next_stack.push(ns);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                LrAction::Accept | LrAction::NonAssocError => false,
+            };
+            if ok {
+                queue.push_back(SearchNode {
+                    stack: next_stack,
+                    pos: node.pos,
+                    cost: node.cost + 1,
+                    first_op: node.first_op.clone().or(Some(CpctOp::Insert(tid))),
+                });
+            }
+        }
+
+        // 2. Try deleting the next token/character at `node.pos`.
+        if let Some((_, _, next_pos)) = rt.scan_next_token_fast(state, src, node.pos)
+            && next_pos > node.pos
+        {
+            queue.push_back(SearchNode {
+                stack: node.stack.clone(),
+                pos: next_pos,
+                cost: node.cost + 1,
+                first_op: node.first_op.clone().or(Some(CpctOp::Delete)),
+            });
+        }
+    }
+    None
+}
+
+fn reduce_cfg_action_val(action: &CfgAction, children: Vec<Val>) -> Option<Val> {
+    match action {
+        CfgAction::Accept | CfgAction::PassThrough => children.into_iter().next(),
+        CfgAction::OptNone => Some(Val::None),
+        CfgAction::OptSome => Some(Val::Some(Box::new(children.into_iter().next()?))),
+        CfgAction::ListEmpty => Some(Val::List(Vec::new())),
+        CfgAction::ListSingle => Some(Val::List(vec![children.into_iter().next()?])),
+        CfgAction::ListPush => {
+            let mut it = children.into_iter();
+            let Val::List(mut xs) = it.next()? else {
+                return None;
+            };
+            xs.push(it.next()?);
+            Some(Val::List(xs))
+        }
+        CfgAction::ListSepPush => {
+            let mut it = children.into_iter();
+            let Val::List(mut xs) = it.next()? else {
+                return None;
+            };
+            let _sep = it.next()?;
+            xs.push(it.next()?);
+            Some(Val::List(xs))
+        }
+        CfgAction::UserRule { rhs, arg_slots } => match rhs {
+            GrammarRhs::BracketVar(_) => children.get(*arg_slots.first()?).cloned(),
+            GrammarRhs::UnitCtor { enum_name, variant } => {
+                Some(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()))
+            }
+            GrammarRhs::Ctor {
+                enum_name, variant, ..
+            } => {
+                let mut args = Vec::with_capacity(arg_slots.len());
+                for &slot in arg_slots {
+                    args.push(children.get(slot)?.clone());
+                }
+                Some(Val::Ctor(enum_name.clone(), variant.clone(), args))
+            }
+        },
+    }
+}
+
+/// Parses `src` with `g` into the unified lossless Green/Red CST ([`GreenNode`]) with automatic
+/// context-aware CPCT+ error recovery over `(lr_state, byte_offset)` pairs and strict LR stack
+/// lockstep (`green_stack.len() + 1 == state_stack.len()`).
+///
+/// Guarantees `result.root.full_text() == src` unconditionally — even on broken/partial inputs.
+#[must_use]
+pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResult {
+    parse_grammar_cst_with_options(g, src, true)
+}
+
+/// Parses `src` with `g` into the unified lossless Green/Red CST, optionally skipping [`Val`] AST
+/// reduction (`build_ast = false`) for maximum clean-check throughput.
+#[must_use]
+pub fn parse_grammar_cst_with_options(
+    g: &CoreGrammar,
+    src: &str,
+    build_ast: bool,
+) -> GrammarCstResult {
+    let rt = g.runtime_cache.runtime(g);
+    parse_grammar_cst_with_runtime(&rt, src, build_ast)
+}
+
+/// Core compiled shift-reduce parser building a flat index-based [`SyntaxArena`] directly
+/// (4 `Vec` allocations total per file, zero `Arc`/`Box<str>` per node/token, strict LR stack
+/// lockstep `child_stack.len() + 1 == state_stack.len()`, and FIRST-set declaration-sync fallback).
+pub(crate) fn parse_grammar_cst_with_runtime(
+    rt: &CompiledGrammarRuntime,
+    src: &str,
+    build_ast: bool,
+) -> GrammarCstResult {
+    parse_grammar_cst_with_runtime_and_lr_hits(rt, src, build_ast, None)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "shift-reduce flat-arena CST builder with lookahead cache, CPCT+ recovery, and FIRST-set sync"
+)]
+pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
+    rt: &CompiledGrammarRuntime,
+    src: &str,
+    build_ast: bool,
+    mut lr_conflict_hits: Option<&mut std::collections::BTreeSet<String>>,
+) -> GrammarCstResult {
+    let prod_meta = Arc::clone(&rt.prod_meta);
+    let mut arena = SyntaxArena::with_capacity_for(src);
+
+    let mut state_stack: Vec<usize> = Vec::with_capacity(64);
+    state_stack.push(0);
+    let mut child_stack: Vec<ArenaChild> = Vec::with_capacity(64);
+    // Sparse side slots `(stack_depth, error_child)` — completely empty on valid files (0 overhead!).
+    let mut extras: Vec<(usize, ArenaChild)> = Vec::new();
+    let mut reduce_buf: Vec<ArenaChild> = Vec::new();
+    let mut val_stack: Option<Vec<Val>> = build_ast.then(|| Vec::with_capacity(64));
+    let mut diagnostics: Vec<GrammarParseDiagnostic> = Vec::new();
+
+    let (mut tok_start, lead_non_ws) = rt.skip_trivia_fast_flagged(src, 0);
+    let mut pending_leading =
+        rt.push_leading_trivia_arena(src, 0, tok_start, lead_non_ws, &mut arena.trivia);
+    let mut cached_la: Option<(u32, Option<(usize, usize)>)> = None;
+    let mut steps = 0usize;
+    let max_steps = src.len().saturating_mul(16).max(256);
+
+    while steps < max_steps {
+        steps += 1;
+        debug_assert_eq!(child_stack.len() + 1, state_stack.len());
+
+        let state = *state_stack.last().unwrap_or(&0);
+        let cur_cls = rt.lex_class[state];
+        let tok_res = match cached_la {
+            Some((cls, res)) if cls == cur_cls => res,
+            _ => {
+                let res = rt.scan_token_at(state, src, tok_start);
+                cached_la = Some((cur_cls, res));
+                res
+            }
+        };
+
+        let action = tok_res.map_or(PackedAction::Error, |(tid, _)| rt.action(state, tid));
+        if let (Some(hits), Some((tid, _))) = (&mut lr_conflict_hits, tok_res)
+            && let Some(key) = rt.resolved_conflict_at(state, tid)
+        {
+            hits.insert(key.to_owned());
+        }
+
+        match (tok_res, action) {
+            (Some((tid, next_pos)), PackedAction::Shift(next_state)) => {
+                if let Some(vs) = &mut val_stack {
+                    let text = src.get(tok_start..next_pos).unwrap_or("");
+                    if let Some(v) = rt.token_val(tid, text) {
+                        vs.push(v);
+                    } else {
+                        val_stack = None;
+                    }
+                }
+                let (after_gap, gap_non_ws) = rt.skip_trivia_fast_flagged(src, next_pos);
+                let (trail_span, next_lead) = rt.push_roslyn_gap_arena(
+                    src,
+                    next_pos,
+                    after_gap,
+                    gap_non_ws,
+                    &mut arena.trivia,
+                );
+                let tok_id = push_arena_token(
+                    &mut arena,
+                    GRAMMAR_TOKEN_KIND,
+                    u16::try_from(tid).unwrap_or(u16::MAX),
+                    pending_leading,
+                    tok_start,
+                    next_pos,
+                    trail_span,
+                );
+                pending_leading = next_lead;
+                tok_start = after_gap;
+                child_stack.push(ArenaChild::token(tok_id));
+                state_stack.push(next_state as usize);
+                cached_la = None;
+            }
+            (_, PackedAction::Reduce(prod_idx_u32)) => {
+                let prod_idx = prod_idx_u32 as usize;
+                let prod = &rt.table.cfg.prods[prod_idx];
+                let pop_n = prod.rhs.len();
+                if state_stack.len() <= pop_n || child_stack.len() < pop_n {
+                    break;
+                }
+                let start_idx = child_stack.len() - pop_n;
+                state_stack.truncate(state_stack.len() - pop_n);
+
+                let reduced_val = if let Some(vs) = &mut val_stack {
+                    if vs.len() >= pop_n {
+                        let vstart = vs.len() - pop_n;
+                        let popped: Vec<Val> = vs.drain(vstart..).collect();
+                        reduce_cfg_action_val(&prod.action, popped)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if reduced_val.is_none() {
+                    val_stack = None;
+                }
+
+                if matches!(prod.action, CfgAction::Accept) {
+                    let mut root_children =
+                        flatten_arena_stack_with_extras(&mut child_stack, &mut extras);
+                    append_eof_arena_token(&mut arena, pending_leading, tok_start, &mut root_children);
+                    arena.root = arena.push_node(GRAMMAR_ROOT_KIND, &root_children, 0, false);
+                    let ast = if diagnostics.is_empty() {
+                        reduced_val
+                    } else {
+                        None
+                    };
+                    return GrammarCstResult {
+                        arena,
+                        ast,
+                        diagnostics,
+                        prod_meta,
+                    };
+                }
+
+                let prod_kind = SyntaxKind(
+                    GRAMMAR_NT_BASE.saturating_add(u16::try_from(prod_idx).unwrap_or(0)),
+                );
+                let node_id = if extras.is_empty() {
+                    let nid = arena.push_node(prod_kind, &child_stack[start_idx..], tok_start, false);
+                    child_stack.truncate(start_idx);
+                    nid
+                } else {
+                    drain_arena_interleaved(&mut child_stack, &mut extras, start_idx, pop_n, &mut reduce_buf);
+                    arena.push_node(prod_kind, &reduce_buf, tok_start, false)
+                };
+
+                let top = *state_stack.last().unwrap_or(&0);
+                let Some(next_state) = rt.goto(top, prod.lhs) else {
+                    child_stack.push(ArenaChild::node(node_id));
+                    break;
+                };
+                state_stack.push(next_state);
+                child_stack.push(ArenaChild::node(node_id));
+                if let (Some(vs), Some(v)) = (&mut val_stack, reduced_val) {
+                    vs.push(v);
+                }
+            }
+            (_, PackedAction::Accept) => {
+                let mut root_children =
+                    flatten_arena_stack_with_extras(&mut child_stack, &mut extras);
+                append_eof_arena_token(&mut arena, pending_leading, tok_start, &mut root_children);
+                arena.root = arena.push_node(GRAMMAR_ROOT_KIND, &root_children, 0, false);
+                let ast = if diagnostics.is_empty() {
+                    val_stack.and_then(|mut vs| vs.pop())
+                } else {
+                    None
+                };
+                return GrammarCstResult {
+                    arena,
+                    ast,
+                    diagnostics,
+                    prod_meta,
+                };
+            }
+            (scanned_opt, _) => {
+                val_stack = None;
+                let expected: Vec<String> = rt.table.actions[state]
+                    .keys()
+                    .take(4)
+                    .map(|&tid| rt.table.cfg.terms[tid].display())
+                    .collect();
+                let (err_span, found_desc) = match scanned_opt {
+                    Some((_, end)) if end > tok_start => (
+                        NodeSpan::from_bytes(src, tok_start, end),
+                        format!("`{}`", src.get(tok_start..end).unwrap_or("")),
+                    ),
+                    _ => (
+                        NodeSpan::from_bytes(src, tok_start, (tok_start + 1).min(src.len())),
+                        "end of input".to_owned(),
+                    ),
+                };
+
+                if let Some(op) = find_cpct_repair(rt, &state_stack, src, tok_start) {
+                    match op {
+                        CpctOp::Insert(tid) => {
+                            let repair_label =
+                                format!("insert {}", rt.table.cfg.terms[tid].display());
+                            diagnostics.push(GrammarParseDiagnostic {
+                                span: err_span,
+                                message: format!(
+                                    "unexpected {found_desc}; expected one of {}",
+                                    expected.join(", ")
+                                ),
+                                repair: repair_label,
+                            });
+                            let mut inserted = false;
+                            for _ in 0..32 {
+                                let cur_st = *state_stack.last().unwrap_or(&0);
+                                match rt.action(cur_st, tid) {
+                                    PackedAction::Shift(ns) => {
+                                        let ghost = arena.push_node(
+                                            GRAMMAR_ERROR_KIND,
+                                            &[],
+                                            tok_start,
+                                            true,
+                                        );
+                                        child_stack.push(ArenaChild::node(ghost));
+                                        state_stack.push(ns as usize);
+                                        inserted = true;
+                                        break;
+                                    }
+                                    PackedAction::Reduce(pidx_u32) => {
+                                        let prod_idx = pidx_u32 as usize;
+                                        let prod = &rt.table.cfg.prods[prod_idx];
+                                        let pop_n = prod.rhs.len();
+                                        if state_stack.len() <= pop_n || child_stack.len() < pop_n {
+                                            break;
+                                        }
+                                        let start_idx = child_stack.len() - pop_n;
+                                        state_stack.truncate(state_stack.len() - pop_n);
+                                        let prod_kind = SyntaxKind(
+                                            GRAMMAR_NT_BASE.saturating_add(
+                                                u16::try_from(prod_idx).unwrap_or(0),
+                                            ),
+                                        );
+                                        let node_id = if extras.is_empty() {
+                                            let nid = arena.push_node(
+                                                prod_kind,
+                                                &child_stack[start_idx..],
+                                                tok_start,
+                                                false,
+                                            );
+                                            child_stack.truncate(start_idx);
+                                            nid
+                                        } else {
+                                            drain_arena_interleaved(
+                                                &mut child_stack,
+                                                &mut extras,
+                                                start_idx,
+                                                pop_n,
+                                                &mut reduce_buf,
+                                            );
+                                            arena.push_node(prod_kind, &reduce_buf, tok_start, false)
+                                        };
+                                        let top = *state_stack.last().unwrap_or(&0);
+                                        let Some(ns) = rt.goto(top, prod.lhs) else {
+                                            child_stack.push(ArenaChild::node(node_id));
+                                            break;
+                                        };
+                                        state_stack.push(ns);
+                                        child_stack.push(ArenaChild::node(node_id));
+                                    }
+                                    PackedAction::Accept | PackedAction::Error => break,
+                                }
+                            }
+                            if inserted {
+                                cached_la = None;
+                                continue;
+                            }
+                        }
+                        CpctOp::Delete => {
+                            let del_end = scanned_opt
+                                .map(|(_, end)| end)
+                                .filter(|&end| end > tok_start)
+                                .unwrap_or_else(|| next_char_boundary(src, tok_start));
+                            if del_end > tok_start {
+                                let txt = src.get(tok_start..del_end).unwrap_or("");
+                                diagnostics.push(GrammarParseDiagnostic {
+                                    span: err_span,
+                                    message: format!(
+                                        "unexpected {found_desc}; expected one of {}",
+                                        expected.join(", ")
+                                    ),
+                                    repair: format!("delete `{txt}`"),
+                                });
+                                let (after_gap, gap_non_ws) =
+                                    rt.skip_trivia_fast_flagged(src, del_end);
+                                let (trail_span, next_lead) = rt.push_roslyn_gap_arena(
+                                    src,
+                                    del_end,
+                                    after_gap,
+                                    gap_non_ws,
+                                    &mut arena.trivia,
+                                );
+                                let err_tok = push_arena_token(
+                                    &mut arena,
+                                    GRAMMAR_ERROR_KIND,
+                                    u16::MAX,
+                                    pending_leading,
+                                    tok_start,
+                                    del_end,
+                                    trail_span,
+                                );
+                                let err_node = arena.push_node(
+                                    GRAMMAR_ERROR_KIND,
+                                    &[ArenaChild::token(err_tok)],
+                                    tok_start,
+                                    true,
+                                );
+                                extras.push((state_stack.len() - 1, ArenaChild::node(err_node)));
+                                pending_leading = next_lead;
+                                tok_start = after_gap;
+                                cached_la = None;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                if let Some((sync_pos, unwind_depth)) =
+                    find_sync_recovery(rt, &state_stack, src, tok_start)
+                {
+                    diagnostics.push(GrammarParseDiagnostic {
+                        span: err_span,
+                        message: format!(
+                            "unexpected {found_desc}; expected one of {}",
+                            expected.join(", ")
+                        ),
+                        repair: "resync at next declaration".to_owned(),
+                    });
+                    let keep_children = unwind_depth - 1;
+                    let mut err_children = Vec::new();
+                    if child_stack.len() > keep_children {
+                        let pop_len = child_stack.len() - keep_children;
+                        drain_arena_interleaved(
+                            &mut child_stack,
+                            &mut extras,
+                            keep_children,
+                            pop_len,
+                            &mut err_children,
+                        );
+                    }
+                    state_stack.truncate(unwind_depth);
+                    if sync_pos > tok_start || pending_leading.len > 0 {
+                        let empty_trail = ArenaTriviaSpan {
+                            start: u32::try_from(arena.trivia.len()).unwrap_or(u32::MAX),
+                            len: 0,
+                            byte_start: u32::try_from(sync_pos).unwrap_or(u32::MAX),
+                            byte_len: 0,
+                            flags: 0,
+                        };
+                        let err_tok = push_arena_token(
+                            &mut arena,
+                            GRAMMAR_ERROR_KIND,
+                            u16::MAX,
+                            pending_leading,
+                            tok_start,
+                            sync_pos,
+                            empty_trail,
+                        );
+                        err_children.push(ArenaChild::token(err_tok));
+                    }
+                    if !err_children.is_empty() {
+                        let err_node =
+                            arena.push_node(GRAMMAR_ERROR_KIND, &err_children, tok_start, true);
+                        extras.push((state_stack.len() - 1, ArenaChild::node(err_node)));
+                    }
+                    let (cand_pos, cand_non_ws) = rt.skip_trivia_fast_flagged(src, sync_pos);
+                    pending_leading = rt.push_leading_trivia_arena(
+                        src,
+                        sync_pos,
+                        cand_pos,
+                        cand_non_ws,
+                        &mut arena.trivia,
+                    );
+                    tok_start = cand_pos;
+                    cached_la = None;
+                    continue;
+                }
+
+                diagnostics.push(GrammarParseDiagnostic {
+                    span: err_span,
+                    message: format!(
+                        "unexpected {found_desc}; expected one of {}",
+                        expected.join(", ")
+                    ),
+                    repair: "skip remaining unparseable tokens".to_owned(),
+                });
+                break;
+            }
+        }
+    }
+
+    let mut root_children = flatten_arena_stack_with_extras(&mut child_stack, &mut extras);
+    if tok_start < src.len() {
+        let empty_trail = ArenaTriviaSpan {
+            start: u32::try_from(arena.trivia.len()).unwrap_or(u32::MAX),
+            len: 0,
+            byte_start: u32::try_from(src.len()).unwrap_or(u32::MAX),
+            byte_len: 0,
+            flags: 0,
+        };
+        let tail_tok = push_arena_token(
+            &mut arena,
+            GRAMMAR_ERROR_KIND,
+            u16::MAX,
+            pending_leading,
+            tok_start,
+            src.len(),
+            empty_trail,
+        );
+        let err_node = arena.push_node(
+            GRAMMAR_ERROR_KIND,
+            &[ArenaChild::token(tail_tok)],
+            tok_start,
+            true,
+        );
+        root_children.push(ArenaChild::node(err_node));
+    } else {
+        append_eof_arena_token(&mut arena, pending_leading, tok_start, &mut root_children);
+    }
+
+    arena.root = arena.push_node(GRAMMAR_ROOT_KIND, &root_children, 0, false);
+    GrammarCstResult {
+        arena,
+        ast: None,
+        diagnostics,
+        prod_meta,
+    }
+}
+
+#[inline]
+fn push_arena_token(
+    arena: &mut SyntaxArena,
+    kind: SyntaxKind,
+    term_id: u16,
+    lead: ArenaTriviaSpan,
+    text_start: usize,
+    text_end: usize,
+    trail: ArenaTriviaSpan,
+) -> crate::lang::syntax_tree::TokenId {
+    let text_start_u32 = u32::try_from(text_start).unwrap_or(u32::MAX);
+    let text_len_u32 = u32::try_from(text_end.saturating_sub(text_start)).unwrap_or(u32::MAX);
+    let full_start = if lead.byte_len > 0 {
+        lead.byte_start
+    } else {
+        text_start_u32
+    };
+    let full_len = lead.byte_len + text_len_u32 + trail.byte_len;
+    let id = crate::lang::syntax_tree::TokenId(u32::try_from(arena.tokens.len()).unwrap_or(u32::MAX));
+    arena.tokens.push(ArenaToken {
+        kind,
+        term_id,
+        flags: lead.flags | trail.flags,
+        text_start: text_start_u32,
+        text_len: text_len_u32,
+        full_start,
+        full_len,
+        lead_start: lead.start,
+        lead_len: lead.len,
+        trail_len: trail.len,
+        trail_start: trail.start,
+    });
+    id
+}
+
+fn append_eof_arena_token(
+    arena: &mut SyntaxArena,
+    pending_leading: ArenaTriviaSpan,
+    eof_pos: usize,
+    root_children: &mut Vec<ArenaChild>,
+) {
+    if pending_leading.len == 0 {
+        return;
+    }
+    let empty_trail = ArenaTriviaSpan {
+        start: u32::try_from(arena.trivia.len()).unwrap_or(u32::MAX),
+        len: 0,
+        byte_start: u32::try_from(eof_pos).unwrap_or(u32::MAX),
+        byte_len: 0,
+        flags: 0,
+    };
+    let eof_tok = push_arena_token(
+        arena,
+        GRAMMAR_EOF_KIND,
+        u16::MAX,
+        pending_leading,
+        eof_pos,
+        eof_pos,
+        empty_trail,
+    );
+    root_children.push(ArenaChild::token(eof_tok));
+}
+
+fn next_char_boundary(src: &str, byte_pos: usize) -> usize {
+    if byte_pos >= src.len() {
+        return src.len();
+    }
+    let mut next = byte_pos + 1;
+    while next < src.len() && !src.is_char_boundary(next) {
+        next += 1;
+    }
+    next
+}
+
+fn drain_arena_interleaved(
+    child_stack: &mut Vec<ArenaChild>,
+    extras: &mut Vec<(usize, ArenaChild)>,
+    start_idx: usize,
+    pop_n: usize,
+    out: &mut Vec<ArenaChild>,
+) {
+    out.clear();
+    if pop_n == 0 {
+        return;
+    }
+    let end_depth = start_idx + pop_n;
+    let mut popped_extras: Vec<(usize, ArenaChild)> = Vec::new();
+    let mut kept = Vec::with_capacity(extras.len());
+    for (depth, ch) in extras.drain(..) {
+        if depth > start_idx && depth <= end_depth {
+            popped_extras.push((depth, ch));
+        } else {
+            kept.push((depth, ch));
+        }
+    }
+    *extras = kept;
+
+    for (rel, ch) in child_stack.drain(start_idx..).enumerate() {
+        out.push(ch);
+        let slot_depth = start_idx + 1 + rel;
+        for &(d, ex) in &popped_extras {
+            if d == slot_depth {
+                out.push(ex);
+            }
+        }
+    }
+}
+
+fn flatten_arena_stack_with_extras(
+    child_stack: &mut Vec<ArenaChild>,
+    extras: &mut Vec<(usize, ArenaChild)>,
+) -> Vec<ArenaChild> {
+    if extras.is_empty() {
+        return std::mem::take(child_stack);
+    }
+    let mut out = Vec::with_capacity(child_stack.len() + extras.len());
+    for &(d, ex) in extras.iter() {
+        if d == 0 {
+            out.push(ex);
+        }
+    }
+    for (idx, ch) in child_stack.drain(..).enumerate() {
+        out.push(ch);
+        let slot_depth = idx + 1;
+        for &(d, ex) in extras.iter() {
+            if d == slot_depth {
+                out.push(ex);
+            }
+        }
+    }
+    extras.clear();
+    out
+}
+
+fn find_sync_recovery(
+    rt: &CompiledGrammarRuntime,
+    state_stack: &[usize],
+    src: &str,
+    byte_pos: usize,
+) -> Option<(usize, usize)> {
+    if rt.sync_terms.is_empty() || byte_pos >= src.len() {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut scan = next_char_boundary(src, byte_pos);
+    while scan < bytes.len() {
+        if let Some(nl) = bytes[scan..].iter().position(|&b| b == b'\n') {
+            let line_start = scan + nl + 1;
+            let cand_pos = rt.skip_trivia_fast(src, line_start);
+            if cand_pos >= bytes.len() {
+                return None;
+            }
+            for depth in (1..=state_stack.len()).rev() {
+                let st = state_stack[depth - 1];
+                if let Some((tid, _)) = rt.scan_token_at(st, src, cand_pos)
+                    && rt.sync_terms.contains(&tid)
+                    && !matches!(rt.action(st, tid), PackedAction::Error)
+                {
+                    return Some((line_start, depth));
+                }
+            }
+            scan = line_start;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::elaborate_spec;
+
+    fn sample_arith_grammar() -> CoreGrammar {
+        let spec = r#"
+enum Expr { Lit(Int), Add(Expr, Expr), Mul(Expr, Expr) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    #[skip] BlockComment = "/\\*([^*]|\\*+[^*/])*\\*+/",
+    Num: Int = "[0-9]+",
+}
+grammar Arith: Lex <-> Expr {
+    Num(n) <-> Expr::Lit(n);
+    a "+" b <-> Expr::Add(a, b);
+    a "*" b <-> Expr::Mul(a, b);
+    "(" e ")" <-> e;
+    precedence {
+        left Expr::Mul;
+        left Expr::Add;
+    }
+}
+"#;
+        let core = elaborate_spec(spec).expect("elaborate arith grammar");
+        core.into_data()
+            .grammars
+            .into_iter()
+            .next()
+            .expect("Arith grammar")
+    }
+
+    #[test]
+    fn grammar_resilient_cst_is_lossless_recovers_with_cpct_and_formats_generically() {
+        let g = sample_arith_grammar();
+        // 1. Valid input with comments & messy spacing: lossless CST + generic formatting!
+        let messy = "/* header */ 1   +  (2  *   3) // trailing\n";
+        let ok = parse_grammar_cst_resilient(&g, messy);
+        assert!(ok.is_ok(), "diagnostics: {:?}", ok.diagnostics);
+        assert_eq!(ok.arena.full_text(), messy, "valid CST must be 100% lossless");
+
+        let formatted = format_grammar_source(&g, messy).expect("generic format");
+        assert!(formatted.contains("1 + (2 * 3)"), "got: {formatted}");
+        assert!(formatted.contains("/* header */"), "got: {formatted}");
+        assert!(formatted.contains("// trailing"), "got: {formatted}");
+
+        // 2. Broken input (`1 + + 2`): CPCT+ recovers cleanly and preserves every byte losslessly!
+        let broken = "1 + + 2\n";
+        let rec = parse_grammar_cst_resilient(&g, broken);
+        assert!(!rec.is_ok(), "broken input must emit CPCT+ diagnostic");
+        assert_eq!(
+            rec.arena.full_text(),
+            broken,
+            "error-recovered CST must preserve 100% of original bytes"
+        );
+        assert!(
+            rec.diagnostics.iter().any(|d| d.repair.contains("delete") || d.repair.contains("insert")),
+            "expected CPCT+ repair: {:?}",
+            rec.diagnostics
+        );
+    }
+
+    #[test]
+    fn format_block_validates_kore_grammar_and_isolates_world1_digest() {
+        let base_spec = r#"
+enum KoreDef { Def(Str, List<KoreSentence>) }
+enum KoreSentence {
+    Import(Str),
+    Sort(Str),
+    Axiom(Str, List<Str>, List<Str>),
+}
+tokens KoreLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+    StrLit: Str = "\"[^\"]*\"",
+}
+grammar Kore: KoreLex <-> KoreDef {
+    KoreDef {
+        "module" Ident(name) sentences:KoreSentence* "endmodule" <-> KoreDef::Def(name, sentences);
+    }
+    KoreSentence {
+        "import" Ident(m) <-> KoreSentence::Import(m);
+        "sort" Ident(s) <-> KoreSentence::Sort(s);
+        "axiom" "{" Ident(r) "}" "(" args:{Ident ","}* ")" "[" attrs:{StrLit ","}* "]" <-> KoreSentence::Axiom(r, args, attrs);
+    }
+"#;
+        let without_fmt = format!("{base_spec}}}\n");
+        let with_fmt = format!(
+            "{base_spec}
+    format {{
+        blank_line KoreDef::Def.sentences;
+        group KoreSentence::Import;
+        group KoreSentence::Sort;
+        tight_before \",\", \"{{\", \"(\";
+        tight_inside \"{{\" \"}}\";
+        tight_inside \"[\" \"]\";
+    }}
+}}
+"
+        );
+
+        let core_no_fmt = elaborate_spec(&without_fmt).expect("elaborate without format");
+        let core_with_fmt = elaborate_spec(&with_fmt).expect("elaborate with format");
+        let g_no_fmt = &core_no_fmt.grammars[0];
+        let g_with_fmt = &core_with_fmt.grammars[0];
+
+        // World-1 isolation: `format { ... }` MUST NOT change `canon_core_grammar` or `world1_digest`!
+        assert_eq!(
+            crate::lang::core_hash::canon_core_grammar(g_no_fmt),
+            crate::lang::core_hash::canon_core_grammar(g_with_fmt),
+            "format block must be strictly World-2 isolated from canon_core_grammar"
+        );
+        assert_eq!(
+            crate::lang::core_hash::canon_core_world1(&core_no_fmt),
+            crate::lang::core_hash::canon_core_world1(&core_with_fmt),
+            "format block must not perturb world1_digest"
+        );
+        assert_ne!(
+            g_no_fmt.fmt_policy_blake3(),
+            g_with_fmt.fmt_policy_blake3(),
+            "World-2 fmt_policy_blake3 must change when format block changes"
+        );
+
+        let messy = "module  M  import  A  import  B  sort  S  axiom { R } ( x , y ) [ \"a\" , \"b\" ]  endmodule\n";
+        let det = format_grammar_source_detailed(g_with_fmt, messy).expect("format KORE");
+        assert!(det.formatted.contains("import A\nimport B\n\nsort S\n"), "{}", det.formatted);
+        assert!(det.formatted.contains("axiom{R}(x, y) [\"a\", \"b\"]"), "{}", det.formatted);
+        assert!(
+            det.coverage.prods_hit.contains("KoreSentence::Axiom"),
+            "{:?}",
+            det.coverage.prods_hit
+        );
+
+        // Static validation: invalid constructor / field in `format { ... }` must be refused!
+        let bad_fmt = format!(
+            "{base_spec}
+    format {{
+        blank_line KoreDef::DoesNotExist.sentences;
+    }}
+}}
+"
+        );
+        let err = elaborate_spec(&bad_fmt).expect_err("unknown format target must fail");
+        assert!(
+            err.to_string().contains("invalid-format-target")
+                || err.to_string().contains("unknown constructor"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn format_block_validates_brace_free_ml_grammar() {
+        let ml_spec = r#"
+enum MlMod { Mod(List<MlDecl>) }
+enum MlDecl { Val(Str, MlExpr) }
+enum MlExpr {
+    Var(Str),
+    Int(Int),
+    Add(MlExpr, MlExpr),
+    Let(Str, MlExpr, MlExpr),
+    If(MlExpr, MlExpr, MlExpr),
+}
+tokens MlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+grammar MiniML: MlLex <-> MlMod {
+    MlMod {
+        decls:MlDecl* <-> MlMod::Mod(decls);
+    }
+    MlDecl {
+        "val" Ident(n) "=" body:MlExpr ";" <-> MlDecl::Val(n, body);
+    }
+    MlExpr {
+        Num(n) <-> MlExpr::Int(n);
+        Ident(x) <-> MlExpr::Var(x);
+        a "+" b <-> MlExpr::Add(a, b);
+        "let" Ident(x) "=" val:MlExpr "in" body:MlExpr <-> MlExpr::Let(x, val, body);
+        "if" c:MlExpr "then" then_br:MlExpr "else" else_br:MlExpr <-> MlExpr::If(c, then_br, else_br);
+        precedence {
+            left MlExpr::Add;
+            right MlExpr::Let, MlExpr::If;
+        }
+    }
+    format {
+        blank_line MlMod::Mod.decls;
+        indent MlExpr::Let.body, MlExpr::If.then_br, MlExpr::If.else_br;
+        tight_before ";";
+    }
+}
+"#;
+        let core = elaborate_spec(ml_spec).expect("elaborate MiniML");
+        let g = &core.grammars[0];
+        let messy = "val  f  =  let  x  =  1  in  if  x  then  x  +  1  else  2 ;  val  g  =  3 ;\n";
+        let out = format_grammar_source(g, messy).expect("format MiniML");
+        assert!(
+            out.contains("let x = 1 in\n    if x then\n        x + 1\n    else\n        2"),
+            "expected indented brace-free ML layout, got:\n{out}"
+        );
+        assert!(out.contains(";\n\nval g = 3;\n"), "expected blank line between decls:\n{out}");
+        assert!(
+            !reachable_terminal_pairs(g).is_empty(),
+            "LR(1) reachable terminal pairs must be populated"
+        );
+    }
+
+    #[test]
+    fn non_c_style_hash_and_dash_comments_are_never_silently_dropped() {
+        let hash_spec = r##"
+enum Stmt { Let(Str, Int) }
+enum Mod { Prog(List<Stmt>) }
+tokens PyLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] #[highlight(comment)] HashComment = "#[^\n]*",
+    Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+    Num : Int = "[0-9]+",
+}
+grammar PyLang : PyLex <-> Mod {
+    Mod {
+        stmts:Stmt* <-> Mod::Prog(stmts);
+    }
+    Stmt {
+        "val" Ident(n) "=" Num(v) ";" <-> Stmt::Let(n, v);
+    }
+    format {
+        line Mod::Prog.stmts;
+        tight_before ";";
+    }
+}
+"##;
+        let core = elaborate_spec(hash_spec).expect("elaborate PyLang");
+        let g = &core.grammars[0];
+        let src = "# important invariant\nval   x  =  1 ; # trailing note\nval y = 2;\n";
+        let out = format_grammar_source(g, src).expect("format PyLang");
+        assert!(
+            out.contains("# important invariant") && out.contains("# trailing note"),
+            "hash comments must be preserved verbatim, got:\n{out}"
+        );
+        assert_eq!(
+            out,
+            "# important invariant\nval x = 1; # trailing note\nval y = 2;\n"
+        );
+    }
+
+    #[test]
+    fn cpct_delete_preserves_lr_stack_lockstep_and_valid_tree() {
+        let g = sample_arith_grammar();
+        let rec = parse_grammar_cst_resilient(&g, "1 + + 2\n");
+        assert_eq!(rec.arena.full_text(), "1 + + 2\n");
+        assert!(!rec.diagnostics.is_empty());
+        let non_eof: Vec<_> = rec
+            .arena
+            .node_children(rec.arena.root)
+            .iter()
+            .filter(|el| {
+                el.as_token()
+                    .is_none_or(|tid| rec.arena.token(tid).kind != GRAMMAR_EOF_KIND)
+            })
+            .collect();
+        assert_eq!(
+            non_eof.len(),
+            1,
+            "expected single top-level Expr::Add node without orphaned Lit(1), got {} children",
+            non_eof.len()
+        );
+    }
+}

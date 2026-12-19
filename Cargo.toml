@@ -19,6 +19,10 @@ kayo-bundle = { path = "crates/kayo-bundle" }
 kayo-k-prelude = { path = "crates/kayo-k-prelude" }
 kayo-k-frontend = { path = "crates/kayo-k-frontend" }
 kayo-symbolic = { path = "crates/kayo-symbolic" }
+kayo-lang-core = { path = "crates/kayo-lang-core" }
+kayo-lang-eval = { path = "crates/kayo-lang-eval" }
+kayo-lang-verify = { path = "crates/kayo-lang-verify" }
+kayo-lang-flow = { path = "crates/kayo-lang-flow" }
 kayo-dsl = { path = "crates/kayo-dsl" }
 kayo-native-rt = { path = "crates/kayo-native-rt" }
 kayo-check = { path = "crates/kayo-check" }
@@ -38,7 +42,6 @@ smallvec = { version = "1.15.2", features = ["serde"] }
 tempfile = "3"
 thiserror = "2.0"
 toml = "0.8"
-wasm-encoder = "0.263.0"
 wasmparser = "0.263.0"
 wasmtime = { version = "51.0.0", default-features = false }
 wast = "263.0.0"

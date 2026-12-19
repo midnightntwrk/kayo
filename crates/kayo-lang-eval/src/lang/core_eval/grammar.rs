@@ -1,0 +1,411 @@
+#![forbid(unsafe_code)]
+//! Embedded `grammar` LALR(1) parsing, fallback parser, and syntax highlighting for `core_eval`.
+
+use super::{Val, World};
+use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, GrammarItem, GrammarRhs, TypeExpr};
+use crate::lang::grammar_lr::{
+    CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, parse_int_token_for_type,
+    scan_next_token_context_aware,
+};
+use std::sync::Arc;
+
+pub(super) fn grammar_parse_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Val {
+    let parsed = if let Some(mname) = g.scanner_machine() {
+        super::grammar_ddg::parse_scanner_grammar_str(g, mname, src, w)
+    } else if g.is_data_dependent() {
+        super::grammar_ddg::parse_ddg_str(g, src, w)
+    } else {
+        parse_str_lr_context_aware(g, src, w)
+    };
+    parsed.map_or(Val::None, |v| Val::Some(Box::new(v)))
+}
+
+pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Val {
+    if g.scanner_machine().is_some() {
+        let parsed = super::grammar_ddg::parse_val_tokens_lr(g, toks, w);
+        return parsed.map_or(Val::None, |v| Val::Some(Box::new(v)));
+    }
+    let strs: Option<Vec<&str>> = toks
+        .iter()
+        .map(|v| match v {
+            Val::Str(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    let Some(strs) = strs else {
+        return Val::None;
+    };
+    let parsed = parse_tokens_lr(g, &strs, w);
+    parsed.map_or(Val::None, |v| Val::Some(Box::new(v)))
+}
+
+pub(super) fn get_or_build_lr_table(g: &CoreGrammar, w: &World<'_>) -> Arc<LrTable> {
+    if let Some(existing) = w.lr_tables.borrow().get(&g.name) {
+        return Arc::clone(existing);
+    }
+    let table = cached_lalr1_table(g);
+    w.lr_tables
+        .borrow_mut()
+        .insert(g.name.clone(), Arc::clone(&table));
+    table
+}
+
+pub(super) fn classify_lr_token(
+    g: &CoreGrammar,
+    table: &LrTable,
+    state: usize,
+    tok: &str,
+) -> Option<(usize, Val)> {
+    let state_acts = &table.actions[state];
+    // 1. Prefer exact literal terminal when active in the current LR state.
+    if let Some(&tid) = table.cfg.lit_to_term.get(tok)
+        && state_acts.contains_key(&tid)
+    {
+        return Some((tid, Val::Str(tok.to_owned())));
+    }
+    // 2. Try declared lexical tokens in declaration order (contextual keywords allowed when
+    //    their literal terminal is NOT active in the current LR state!).
+    let lit_exists = table.cfg.lit_to_term.contains_key(tok);
+    for spec in &g.tokens {
+        if spec.is_skip {
+            continue;
+        }
+        let Some(&tid) = table.cfg.tok_to_term.get(&spec.name) else {
+            continue;
+        };
+        if !state_acts.contains_key(&tid) {
+            continue;
+        }
+        if let Some(val) = match_token_spec_contextual(
+            g,
+            spec,
+            tok,
+            lit_exists && state_acts.contains_key(&table.cfg.lit_to_term[tok]),
+        ) {
+            return Some((tid, val));
+        }
+    }
+    None
+}
+
+pub(super) fn match_token_spec_contextual(
+    g: &CoreGrammar,
+    spec: &CoreTokenSpec,
+    tok: &str,
+    block_ident_lit: bool,
+) -> Option<Val> {
+    if block_ident_lit {
+        return None;
+    }
+    let matched = g
+        .token_dfas
+        .get(&spec.name)
+        .map_or_else(
+            || crate::lang::grammar_lr::match_token_prefix(spec, tok) == Some(tok.len()),
+            |dfa| dfa.matches_exact(tok),
+        );
+    if !matched {
+        return None;
+    }
+    match spec.ty {
+        TypeExpr::Int
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256 => parse_int_token_for_type(&spec.ty, tok),
+        _ => Some(Val::Str(tok.to_owned())),
+    }
+}
+
+fn token_val_for_term(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
+    match &table.cfg.terms[tid] {
+        CfgTerm::Eof => Some(Val::Unit),
+        CfgTerm::Lit(_) => Some(Val::Str(text.to_owned())),
+        CfgTerm::Tok(tname) => {
+            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname) {
+                return match_token_spec_contextual(g, spec, text, false);
+            }
+            Some(Val::Str(text.to_owned()))
+        }
+    }
+}
+
+pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'_>) -> Option<Val> {
+    let table = get_or_build_lr_table(g, w);
+    let mut state_stack: Vec<usize> = vec![0];
+    let mut val_stack: Vec<Val> = Vec::new();
+    let mut byte_pos = 0usize;
+
+    loop {
+        let state = *state_stack.last()?;
+        let (lookahead_tid, lookahead_text, _start, next_byte_pos) =
+            scan_next_token_context_aware(g, &table, state, src, byte_pos)?;
+
+        match table.actions[state].get(&lookahead_tid).copied()? {
+            LrAction::Shift(next_state) => {
+                let tok_val = token_val_for_term(g, &table, lookahead_tid, &lookahead_text)?;
+                state_stack.push(next_state);
+                val_stack.push(tok_val);
+                byte_pos = next_byte_pos;
+            }
+            LrAction::Reduce(prod_idx) => {
+                let prod = &table.cfg.prods[prod_idx];
+                let pop_n = prod.rhs.len();
+                if state_stack.len() <= pop_n || val_stack.len() < pop_n {
+                    return None;
+                }
+                let start = val_stack.len() - pop_n;
+                let children: Vec<Val> = val_stack.drain(start..).collect();
+                state_stack.truncate(state_stack.len() - pop_n);
+                let reduced = reduce_lr_prod(g, prod, children, w)?;
+                if matches!(prod.action, CfgAction::Accept) {
+                    return Some(reduced);
+                }
+                let top_state = *state_stack.last()?;
+                let next_state = *table.gotos[top_state].get(&prod.lhs)?;
+                state_stack.push(next_state);
+                val_stack.push(reduced);
+            }
+            LrAction::Accept => return val_stack.pop(),
+            LrAction::NonAssocError => return None,
+        }
+    }
+}
+
+pub(super) fn reduce_lr_prod(
+    g: &CoreGrammar,
+    prod: &crate::lang::grammar_lr::CfgProd,
+    children: Vec<Val>,
+    w: &World<'_>,
+) -> Option<Val> {
+    Some(match &prod.action {
+        CfgAction::Accept => return children.into_iter().next(),
+        CfgAction::OptNone => Val::None,
+        CfgAction::OptSome => Val::Some(Box::new(children.into_iter().next()?)),
+        CfgAction::ListEmpty => Val::List(Vec::new()),
+        CfgAction::ListSingle => Val::List(vec![children.into_iter().next()?]),
+        CfgAction::ListPush => {
+            let mut it = children.into_iter();
+            let Val::List(mut xs) = it.next()? else {
+                return None;
+            };
+            xs.push(it.next()?);
+            Val::List(xs)
+        }
+        CfgAction::ListSepPush => {
+            let mut it = children.into_iter();
+            let Val::List(mut xs) = it.next()? else {
+                return None;
+            };
+            let _sep = it.next()?;
+            xs.push(it.next()?);
+            Val::List(xs)
+        }
+        CfgAction::PassThrough => children.into_iter().next()?,
+        CfgAction::UserRule { rhs, arg_slots } => {
+            let prod_key = format!("grammar::{}::{}", g.name, prod.label);
+            *w.grammar_hits.borrow_mut().entry(prod_key).or_default() += 1;
+            match rhs {
+                GrammarRhs::BracketVar(_) => {
+                    let slot = *arg_slots.first()?;
+                    children.get(slot)?.clone()
+                }
+                GrammarRhs::UnitCtor { enum_name, variant } => {
+                    if let Some(rc) = &w.rich_cov {
+                        let parent_key = format!("{}::{enum_name}::{variant}", g.name);
+                        rc.borrow_mut().record_grammar_parse(&parent_key);
+                    }
+                    Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())
+                }
+                GrammarRhs::Ctor {
+                    enum_name, variant, ..
+                } => {
+                    let args: Vec<Val> = arg_slots
+                        .iter()
+                        .filter_map(|&slot| children.get(slot).cloned())
+                        .collect();
+                    if let Some(rc) = &w.rich_cov {
+                        let parent_key = format!("{}::{enum_name}::{variant}", g.name);
+                        let mut cov = rc.borrow_mut();
+                        cov.record_grammar_parse(&parent_key);
+                        for arg in &args {
+                            match arg {
+                                Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) => {
+                                    cov.record_syntax_path(
+                                        parent_key.clone(),
+                                        format!("{}::{ce}::{cv}", g.name),
+                                    );
+                                }
+                                Val::List(vs) => {
+                                    for v in vs {
+                                        if let Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) = v
+                                        {
+                                            cov.record_syntax_path(
+                                                parent_key.clone(),
+                                                format!("{}::{ce}::{cv}", g.name),
+                                            );
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Val::Ctor(enum_name.clone(), variant.clone(), args)
+                }
+            }
+        }
+    })
+}
+
+pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> Option<Val> {
+    let table = get_or_build_lr_table(g, w);
+    let mut state_stack: Vec<usize> = vec![0];
+    let mut val_stack: Vec<Val> = Vec::new();
+    let mut owned_toks: Vec<String> = toks.iter().map(|s| (*s).to_owned()).collect();
+    let mut pos = 0usize;
+
+    loop {
+        let state = *state_stack.last()?;
+        let (lookahead_tid, lookahead_val) = if pos < owned_toks.len() {
+            if let Some(pair) = classify_lr_token(g, &table, state, &owned_toks[pos]) {
+                pair
+            } else {
+                // Context-aware split of compound punctuation token (e.g. `>>` -> `>` + `>`)
+                let cur = owned_toks[pos].clone();
+                let mut split_hit = None;
+                for split_at in (1..cur.len()).rev() {
+                    if !cur.is_char_boundary(split_at) {
+                        continue;
+                    }
+                    let prefix = &cur[..split_at];
+                    if let Some(pair) = classify_lr_token(g, &table, state, prefix) {
+                        let rest = cur[split_at..].to_owned();
+                        prefix.clone_into(&mut owned_toks[pos]);
+                        owned_toks.insert(pos + 1, rest);
+                        split_hit = Some(pair);
+                        break;
+                    }
+                }
+                split_hit?
+            }
+        } else {
+            (0usize, Val::Unit)
+        };
+
+        match table.actions[state].get(&lookahead_tid).copied()? {
+            LrAction::Shift(next_state) => {
+                state_stack.push(next_state);
+                val_stack.push(lookahead_val);
+                pos += 1;
+            }
+            LrAction::Reduce(prod_idx) => {
+                let prod = &table.cfg.prods[prod_idx];
+                let pop_n = prod.rhs.len();
+                if state_stack.len() <= pop_n || val_stack.len() < pop_n {
+                    return None;
+                }
+                let start = val_stack.len() - pop_n;
+                let children: Vec<Val> = val_stack.drain(start..).collect();
+                state_stack.truncate(state_stack.len() - pop_n);
+                let reduced = reduce_lr_prod(g, prod, children, w)?;
+                if matches!(prod.action, CfgAction::Accept) {
+                    return Some(reduced);
+                }
+                let top_state = *state_stack.last()?;
+                let next_state = *table.gotos[top_state].get(&prod.lhs)?;
+                state_stack.push(next_state);
+                val_stack.push(reduced);
+            }
+            LrAction::Accept => {
+                return val_stack.pop();
+            }
+            LrAction::NonAssocError => return None,
+        }
+    }
+}
+
+pub(super) fn is_grammar_lit(g: &CoreGrammar, tok: &str) -> bool {
+    g.rules.iter().any(|r| {
+        r.items
+            .iter()
+            .any(|it| matches!(it, GrammarItem::Lit(l) if l == tok))
+    })
+}
+
+pub(super) fn grammar_highlight(g: &CoreGrammar, toks: &[Val]) -> Vec<Val> {
+    toks.iter()
+        .filter_map(|v| match v {
+            Val::Str(s) => {
+                let scope = classify_token(g, s);
+                Some(Val::Tuple(
+                    Box::new(Val::Str(s.clone())),
+                    Box::new(Val::Str(scope)),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn classify_token(g: &CoreGrammar, tok: &str) -> String {
+    if is_grammar_lit(g, tok) {
+        if tok.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') && !tok.is_empty() {
+            return "keyword".to_owned();
+        }
+        if matches!(tok, "(" | ")" | "{" | "}" | "[" | "]" | "," | ";") {
+            return "punctuation".to_owned();
+        }
+        return "operator".to_owned();
+    }
+    for spec in &g.tokens {
+        if !spec.is_skip && match_token_spec_contextual(g, spec, tok, false).is_some() {
+            return spec.scope.clone();
+        }
+    }
+    "unknown".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::eval_spec;
+
+    #[test]
+    fn grammar_eval_honors_skip_tokens_for_double_slash_operator() {
+        let src = r#"
+tokens FloorLex {
+    #[skip] Ws  = "[ \t\r\n]+",
+            Num : Int = "[0-9]+",
+}
+
+enum DivExpr {
+    Lit(Int),
+    FloorDiv(DivExpr, DivExpr),
+}
+
+grammar FloorGrammar : FloorLex <-> DivExpr {
+    Num(n)     <-> DivExpr::Lit(n);
+    a "//" b   <-> DivExpr::FloorDiv(a, b);
+
+    precedence {
+        left DivExpr::FloorDiv;
+    }
+}
+
+test floor_div {
+    FloorGrammar_parse_str("10 // 3")
+}
+"#;
+        let out = eval_spec(src).expect("grammar with // operator should evaluate");
+        assert!(
+            matches!(
+                out,
+                crate::lang::core_eval::EvalOutcome::Finished(ref val)
+                    if format!("{val:?}").contains("FloorDiv")
+            ),
+            "expected FloorDiv parse result, got {out:?}"
+        );
+    }
+}

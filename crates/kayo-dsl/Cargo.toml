@@ -5,34 +5,38 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "kayo-lang executable semantics compiler with CoreEval, Native, Symbolic KORE, Lean 4, and Tooling backends"
+description = "Unified facade re-exporting kayo-lang-{core,eval,verify,flow} plus browser playground facade"
 
 [features]
 default = []
-wasm-hooks = ["kayo-hooks/wasm-components", "kayo-symbolic/wasm-hooks"]
+wasm-hooks = [
+  "kayo-lang-flow/wasm-hooks",
+  "kayo-lang-verify/wasm-hooks",
+  "kayo-lang-eval/wasm-hooks",
+  "kayo-hooks/wasm-components",
+  "kayo-symbolic/wasm-hooks",
+]
 
 [dependencies]
-kayo-native-rt.workspace = true
-annotate-snippets = { workspace = true }
-blake3 = { workspace = true }
 kayo-bundle = { workspace = true }
 kayo-cas-core = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
+kayo-lang-core = { workspace = true }
+kayo-lang-eval = { workspace = true }
+kayo-lang-flow = { workspace = true }
+kayo-lang-verify = { workspace = true }
+kayo-native-rt = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
-regex-automata = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tempfile = { workspace = true }
-thiserror = { workspace = true }
-toml = { workspace = true }
-wasm-encoder = { workspace = true }
-wasmparser = { workspace = true }
-wast = { workspace = true }
 
 [dev-dependencies]
+blake3 = { workspace = true }
 tempfile = { workspace = true }
+toml = { workspace = true }
+wast = { workspace = true }
 
 [lints]
 workspace = true

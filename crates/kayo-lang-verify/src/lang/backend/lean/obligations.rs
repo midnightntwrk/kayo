@@ -1,0 +1,592 @@
+//! Lean statements and executable checks for unresolved SMT laws.
+
+use super::{
+    CoreProgram, DataItem, EmittedFile, LangError, LeanBackend, build_data_dep_graph,
+    collect_named_types, data, data_items, expr::lean_str_lit, lean_fn_type_params, lean_ident,
+    lean_type, lean_type_app, project::backend_error, tarjan_scc,
+};
+use crate::lang::core_ir::{LawBody, LawDecl, TypeExpr};
+use crate::lang::prove::{LawProofStatus, ProveReport};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::Path,
+};
+
+/// Pre-proof search result. Passing trials leave the statement open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Check {
+    /// All trials succeeded.
+    Passed {
+        /// Successful trials.
+        tests: usize,
+    },
+    /// The checker reduced a concrete failure.
+    Falsified {
+        /// Last failing input.
+        witness: String,
+        /// Successful shrink operations.
+        shrink_steps: usize,
+        /// Reproducible generator seed.
+        seed: String,
+    },
+    /// The generator exhausted its discard budget.
+    GaveUp {
+        /// Discarded trials.
+        discards: usize,
+    },
+    /// The runner failed or omitted a diagnostic for this pending law.
+    Error {
+        /// Failure detail.
+        message: String,
+    },
+}
+
+impl std::fmt::Display for Check {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Passed { tests } => write!(f, "passed ({tests} tests)"),
+            Self::Falsified {
+                witness,
+                shrink_steps,
+                seed,
+            } => write!(
+                f,
+                "falsified [{witness}] ({shrink_steps} shrinks, seed {seed})"
+            ),
+            Self::GaveUp { discards } => write!(f, "gave up ({discards} discards)"),
+            Self::Error { message } => write!(f, "error ({message})"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Diagnostic {
+    name: String,
+    #[serde(flatten)]
+    check: Check,
+}
+
+#[derive(Default)]
+struct Inputs {
+    args: Vec<String>,
+    setup: String,
+    guards: Vec<String>,
+    needed: BTreeSet<String>,
+}
+
+impl Inputs {
+    fn add(&mut self, ty: &TypeExpr) -> String {
+        collect_named_types(ty, &mut self.needed);
+        let name = format!("x{}", self.args.len());
+        self.args.push(format!("({name} : {})", lean_type(ty)));
+        if matches!(ty, TypeExpr::Int) {
+            self.guards
+                .push(format!("(-(2^127) ≤ {name} ∧ {name} < 2^127)"));
+        }
+        name
+    }
+
+    // Generate traces from actual transitions. Shrinking inputs replays the same
+    // program instead of splicing unrelated snapshots into a synthetic trace.
+    fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool, any_init_event: bool) -> String {
+        let tr = format!("tr{}", self.args.len());
+        let m = core
+            .machines
+            .iter()
+            .find(|m| m.name == machine)
+            .expect("validated machine");
+        let fields = m
+            .tapes
+            .iter()
+            .map(|t| format!("{} := {}", lean_ident(&t.name), self.add(&t.ty)))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let init = if any_init_event {
+            let init_st = m
+                .states
+                .first()
+                .map_or_else(|| "()".to_owned(), |s| format!("{machine}State.{}", s.name));
+            let ev_ty = m.emits.clone().unwrap_or(TypeExpr::Unit);
+            let ev0 = self.add(&TypeExpr::Option(Box::new(ev_ty)));
+            format!("[{{ tapes := {{ {fields} }}, state := {init_st}, event := {ev0} }}]")
+        } else {
+            format!("{machine}_init_trace {{ {fields} }}")
+        };
+        if complete
+            && m.rules
+                .iter()
+                .all(|r| r.input.is_none() && !r.has_input_parens)
+        {
+            // Discard exhausted searches. An arbitrary prefix need not satisfy
+            // the postcondition of a run to quiescence.
+            let _ = writeln!(
+                self.setup,
+                "    let .ok {tr} := {machine}_run_loop __KayoHooks.empty 128 ({init}) (fun _ => .ok none) | return none\n    if {tr}.length > 128 then return none"
+            );
+            return tr;
+        }
+        if m.rules.is_empty() {
+            let _ = writeln!(self.setup, "    let {tr} := {init}");
+            return tr;
+        }
+        let choices = self.add(&TypeExpr::List(Box::new(TypeExpr::U64)));
+        let mut actions = Vec::new();
+        if m.rules
+            .iter()
+            .any(|r| r.input.is_none() && !r.has_input_parens)
+        {
+            actions.push(format!("{machine}_eval_label __KayoHooks.empty cur .auto"));
+        }
+        for (idx, r) in m
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.input.is_some() || r.has_input_parens)
+        {
+            let args = r
+                .input
+                .iter()
+                .chain(&r.extra_inputs)
+                .map(|(_, t)| self.add(t))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let rn = format!("{}_{idx}", lean_ident(&r.name));
+            let label = if args.is_empty() {
+                format!(".input_{rn}")
+            } else {
+                format!("(.input_{rn} {args})")
+            };
+            actions.push(format!("{machine}_eval_label __KayoHooks.empty cur {label}"));
+        }
+        let count = actions.len();
+        let mut dispatch = String::new();
+        for (i, action) in actions.iter().enumerate() {
+            let _ = writeln!(dispatch, "        | {i} => {}", action.trim_end());
+        }
+        let _ = writeln!(
+            self.setup,
+            r"    let mut {tr} := {init}
+    for action in {choices} do
+      let some last := {tr}.getLast? | return none
+      let cur : {machine}Cfg := {{ tapes := last.tapes, state := last.state }}
+      let step := match action.toNat % {count} with
+{dispatch}        | _ => .propNone
+      if let .ok (next, ev) := step then
+        {tr} := {tr} ++ [{{ tapes := next.tapes, state := next.state, event := ev }}]"
+        );
+        tr
+    }
+}
+
+fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -> String {
+    let n = lean_ident(&law.name);
+    let call = format!("__kayo_law_{n} __KayoHooks.empty");
+    let mut inputs = Inputs::default();
+    let body = match &law.body {
+        LawBody::Expr(_) => format!("verdict ({call})"),
+        LawBody::ForallVal { params, .. } => {
+            let args = params
+                .iter()
+                .map(|p| {
+                    if let TypeExpr::Trace(inner) = &p.ty
+                        && let TypeExpr::Named(name, _) = inner.as_ref()
+                    {
+                        return inputs.trace(core, name, false, false);
+                    }
+                    inputs.add(&p.ty)
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("verdict ({call} {args})")
+        }
+        LawBody::Steps { machine, .. } => {
+            let tr = inputs.trace(core, machine, false, true);
+            let _ = writeln!(inputs.setup, "    if {tr}.length < 2 then return none");
+            format!("verdict ({call} {tr})")
+        }
+        LawBody::Runs { machine, .. } => {
+            let tr = inputs.trace(core, machine, true, false);
+            let _ = writeln!(inputs.setup, "    if {tr}.length < 2 then return none");
+            format!("verdict ({call} {tr})")
+        }
+    };
+    let body = if inputs.setup.is_empty() {
+        body
+    } else {
+        format!("Id.run do\n{}    return {body}", inputs.setup)
+    };
+    needed.extend(inputs.needed);
+    let condition = if inputs.guards.is_empty() {
+        String::new()
+    } else {
+        format!("if {} then\n    ", inputs.guards.join(" ∧ "))
+    };
+    let otherwise = if condition.is_empty() {
+        ""
+    } else {
+        "\n  else none"
+    };
+    let args = if inputs.args.is_empty() {
+        String::new()
+    } else {
+        format!("fun {} =>\n  ", inputs.args.join(" "))
+    };
+    let body = if condition.is_empty() {
+        body
+    } else {
+        body.replace('\n', "\n  ")
+    };
+    format!("{args}{condition}{body}{otherwise}")
+}
+
+fn binders(item: &DataItem<'_>) -> String {
+    let params = data::params(item);
+    let mut binders = lean_fn_type_params(params);
+    for p in params {
+        let _ = write!(binders, " [Arbitrary {p}] [Shrinkable {p}]");
+    }
+    binders
+}
+
+// A finite base can include recursive types under an empty container.
+// Only use instances from an earlier layer of the dependency graph.
+fn draw(field: &TypeExpr, available: &BTreeSet<&str>, params: &[String]) -> Option<String> {
+    let mut deps = BTreeSet::new();
+    collect_named_types(field, &mut deps);
+    if deps
+        .iter()
+        .all(|n| available.contains(n.as_str()) || params.contains(n))
+    {
+        return Some(format!("(← (arbitrary : Gen {}))", lean_type(field)));
+    }
+    match field {
+        TypeExpr::List(_) => Some("[]".into()),
+        TypeExpr::Option(_) => Some("none".into()),
+        TypeExpr::Map(..) => Some("KayoMap.empty".into()),
+        TypeExpr::Set(_) => Some("KayoSet.empty".into()),
+        TypeExpr::Tuple(a, b, ..) => Some(format!(
+            "({}, {})",
+            draw(a, available, params)?,
+            draw(b, available, params)?
+        )),
+        TypeExpr::Result(ok, err) => draw(ok, available, params)
+            .map(|x| format!("(.ok {x})"))
+            .or_else(|| draw(err, available, params).map(|x| format!("(.error {x})"))),
+        _ => None,
+    }
+}
+
+fn generator(name: &str, item: &DataItem<'_>, available: &BTreeSet<&str>) -> Option<String> {
+    let mut choices = data::constructors(item)
+        .into_iter()
+        .filter_map(|(ctor, fields)| {
+            let args = fields
+                .iter()
+                .map(|(_, t)| draw(t, available, data::params(item)))
+                .collect::<Option<Vec<_>>>()?
+                .join(" ");
+            Some(format!("(do return {name}.{ctor} {args})"))
+        });
+    Some(format!(
+        "Gen.oneOf {} [{}]",
+        choices.next()?,
+        choices.collect::<Vec<_>>().join(", ")
+    ))
+}
+
+fn shrinker(name: &str, item: &DataItem<'_>, generated: &BTreeSet<&str>) -> String {
+    let params = data::params(item);
+    let ty = lean_type_app(name, params);
+    let mut shrink = format!(
+        "instance{} : Shrinkable {ty} where\n  shrink\n",
+        binders(item)
+    );
+    for (ctor, fields) in data::constructors(item) {
+        let mut patterns = vec![];
+        let mut smaller = vec![];
+        for (i, (_, field)) in fields.iter().enumerate() {
+            let mut names = BTreeSet::new();
+            collect_named_types(field, &mut names);
+            let x = format!("a{i}");
+            if lean_type(field) == ty {
+                smaller.push(format!("[{x}]"));
+            } else if names
+                .iter()
+                .all(|n| generated.contains(n.as_str()) || params.contains(n))
+            {
+                let vals = (0..fields.len())
+                    .map(|j| {
+                        if i == j {
+                            "y".to_owned()
+                        } else {
+                            format!("a{j}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                smaller.push(format!("(shrink {x}).map (fun y => .{ctor} {vals})"));
+            } else if let TypeExpr::List(inner) = field
+                && lean_type(inner) == ty
+            {
+                smaller.push(x.clone());
+            }
+            patterns.push(x);
+        }
+        if smaller.is_empty() {
+            smaller.push("[]".into());
+            patterns.fill("_".into());
+        }
+        let _ = writeln!(
+            shrink,
+            "    | .{ctor} {} => {}",
+            patterns.join(" "),
+            smaller.join(" ++ ")
+        );
+    }
+    shrink
+}
+
+fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
+    let items = data_items(core);
+    let adj = build_data_dep_graph(&items, &BTreeSet::new());
+    let groups = tarjan_scc(items.keys().copied(), &adj);
+    for group in groups.iter().rev() {
+        if group.iter().any(|n| needed.contains(*n)) {
+            for name in group {
+                needed.extend(adj[name].iter().map(ToString::to_string));
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut generated = BTreeSet::new();
+    for group in groups {
+        if !group.iter().any(|n| needed.contains(*n)) {
+            continue;
+        }
+        let recursive = group.len() > 1 || adj[group[0]].contains(&group[0]);
+        let depth = if recursive { group.len() + 3 } else { 0 };
+        let mut available = generated.clone();
+        // Local layers bound the depth of mutually recursive generators without
+        // adding recursion or termination assumptions to the statement module.
+        out.push_str("section\n");
+        for level in 0..=depth {
+            let mut added = vec![];
+            for &name in &group {
+                let item = &items[name];
+                let Some(draw) = generator(name, item, &available) else {
+                    continue;
+                };
+                let ty = lean_type_app(name, data::params(item));
+                let params = binders(item);
+                if level == depth {
+                    let _ = writeln!(out, "instance{params} : Arbitrary {ty} := ⟨{draw}⟩");
+                    out.push_str(&shrinker(name, item, &generated));
+                    generated.insert(name);
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "local instance draw{name}_{level}{params} : Arbitrary {ty} := ⟨Gen.resize 6 ({draw})⟩"
+                    );
+                }
+                added.push(name);
+            }
+            available.extend(added);
+        }
+        out.push_str("end\n");
+    }
+    out
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn statement(_core: &CoreProgram, law: &LawDecl) -> String {
+    let name = lean_ident(&law.name);
+    format!("def {name}_stmt : Prop := KayoSpec.law_{name}")
+}
+
+fn statements(core: &CoreProgram, report: &ProveReport) -> String {
+    let mut out = String::new();
+    let mut needed = BTreeSet::new();
+    let mut checks = vec![];
+    for (law, entry) in core.laws.iter().zip(&report.laws) {
+        if entry.status != LawProofStatus::Unknown {
+            continue;
+        }
+        let n = lean_ident(&law.name);
+        let label = lean_str_lit(&law.name);
+        let stmt = statement(core, law);
+        let pred = predicate(core, law, &mut needed);
+        let _ = writeln!(
+            out,
+            r"
+{stmt}
+
+def {n}_sample :=
+  {pred}
+
+def {n}_check (cfg : Config) : Diagnostic :=
+  falsifyLaw {label} cfg {n}_sample"
+        );
+        checks.push(format!("{n}_check"));
+    }
+    let _ = writeln!(
+        out,
+        "\ndef checks : List (Config → Diagnostic) := [{}]\n\nend Obligations",
+        checks.join(", ")
+    );
+    format!(
+        "{}\n{}{out}",
+        include_str!("Obligations.lean"),
+        generators(core, needed)
+    )
+}
+
+/// Write a pinned Lake project with a check-obligations executable.
+///
+/// # Errors
+/// Returns generation or filesystem errors.
+pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
+    let root = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean")
+        .ok_or_else(|| backend_error(&"cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)"))?;
+    let plausible = root
+        .join("kayo-plausible")
+        .canonicalize()
+        .map_err(|e| backend_error(&e))?;
+    let path = lean_str_lit(&plausible.to_string_lossy());
+    if core.smt.laws.len() != report.laws.len()
+        || core
+            .laws
+            .iter()
+            .zip(&report.laws)
+            .any(|(l, r)| l.name != r.name)
+    {
+        return Err(backend_error(&"proof report does not match specification"));
+    }
+    // Proved and refuted laws may still be executable dependencies of pending checks.
+    let world = core.with_tests(Vec::new())?;
+    let mut package = LeanBackend::emit_modular(&world, &root.join("kayo-prelude"))?;
+    for file in &mut package.files {
+        if file.path == "lakefile.lean" {
+            let _ = writeln!(
+                file.contents,
+                r"
+require «kayo-plausible» from {path}
+
+@[default_target] lean_lib Obligations
+@[default_target] lean_exe «check-obligations» where
+  root := `CheckObligations"
+            );
+        }
+    }
+    package.files.push(EmittedFile {
+        path: "Obligations.lean".into(),
+        contents: statements(core, report),
+    });
+    package.files.push(EmittedFile {
+        path: "CheckObligations.lean".into(),
+        contents: include_str!("CheckObligations.lean").into(),
+    });
+    LeanBackend::write_project(package, dir)?;
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn parse_jsonl_diagnostics(
+    stdout: &str,
+    expected_laws: &[&str],
+) -> Result<BTreeMap<String, Check>, LangError> {
+    let mut results = BTreeMap::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let diag: Diagnostic = serde_json::from_str(line).map_err(|e| {
+            backend_error(&format!(
+                "invalid KayoPlausible JSONL diagnostic `{line}`: {e}"
+            ))
+        })?;
+        results.insert(diag.name, diag.check);
+    }
+    let missing: Vec<&str> = expected_laws
+        .iter()
+        .copied()
+        .filter(|name| !results.contains_key(*name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(backend_error(&format!(
+            "KayoPlausible runner omitted diagnostic(s) for pending law(s): {}",
+            missing.join(", ")
+        )));
+    }
+    Ok(results)
+}
+
+#[doc(hidden)]
+pub fn run(
+    core: &CoreProgram,
+    report: &ProveReport,
+) -> Result<BTreeMap<String, Check>, LangError> {
+    let expected: Vec<&str> = report
+        .laws
+        .iter()
+        .take(core.laws.len())
+        .filter(|law| law.status == LawProofStatus::Unknown)
+        .map(|law| law.name.as_str())
+        .collect();
+    let dir = tempfile::tempdir().map_err(|e| backend_error(&e))?;
+    write(core, report, dir.path())?;
+    let out = kayo_process::run(
+        &kayo_process::ProcessSpec::new("lake")
+            .current_dir(dir.path())
+            .args(["exe", "check-obligations", "--json"])
+            .timeout(std::time::Duration::from_secs(300)),
+    )
+    .map_err(|e| backend_error(&e))?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(backend_error(&format!(
+            "check-obligations exited with {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    parse_jsonl_diagnostics(&String::from_utf8_lossy(&out.stdout), &expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsonl_roundtrip_handles_escaped_witnesses_and_rejects_omitted_laws() {
+        let jsonl = concat!(
+            "{\"name\":\"escaped_law\",\"status\":\"falsified\",",
+            "\"witness\":\"\\\"a\\\\b\\nc\\td\\\"\",\"shrinkSteps\":3,",
+            "\"seed\":\"12345678901234567890\",\"elapsedMs\":1}\n",
+            "{\"name\":\"ok_law\",\"status\":\"passed\",\"tests\":500,\"elapsedMs\":2}\n"
+        );
+        let parsed =
+            parse_jsonl_diagnostics(jsonl, &["escaped_law", "ok_law"]).expect("valid jsonl");
+        assert_eq!(
+            parsed.get("escaped_law"),
+            Some(&Check::Falsified {
+                witness: "\"a\\b\nc\td\"".to_owned(),
+                shrink_steps: 3,
+                seed: "12345678901234567890".to_owned(),
+            })
+        );
+        assert_eq!(parsed.get("ok_law"), Some(&Check::Passed { tests: 500 }));
+
+        let err = parse_jsonl_diagnostics(jsonl, &["escaped_law", "ok_law", "missing_law"])
+            .expect_err("omitted law must fail closed");
+        assert!(err.to_string().contains("missing_law"), "{err}");
+    }
+}

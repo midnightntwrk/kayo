@@ -1,0 +1,20 @@
+#![forbid(unsafe_code)]
+//! `kayo-lang` operational evaluation layer built atop [`kayo_lang_core`].
+
+pub use kayo_lang_core::lang::*;
+
+pub mod bisect;
+pub mod core_eval;
+pub mod project;
+
+use core_eval::{EvalOutcome, eval_program};
+
+/// Parse, validate, elaborate, and evaluate a `.kayo` source string using [`core_eval`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on parse or static refusal.
+pub fn eval_spec(source: &str) -> Result<EvalOutcome, LangError> {
+    let core = elaborate_spec(source)?;
+    Ok(eval_program(&core))
+}

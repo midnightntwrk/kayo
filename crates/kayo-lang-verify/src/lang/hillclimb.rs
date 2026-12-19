@@ -1,0 +1,1141 @@
+#![forbid(unsafe_code)]
+//! Anti-shortcut metamorphic properties, Core-IR semantic mutation killing, and differential
+//! program mutation checks for hill-climbing `kayo-lang` backends without overfitting.
+
+use crate::lang::ast::{BinOp, Expr, MachineItem, Program, StateExpr, TopItem, WhereClause};
+use crate::lang::backend::Backend as _;
+use crate::lang::backend::lean::LeanBackend;
+use crate::lang::backend::native::NativeBackend;
+use crate::lang::backend::symbolic::SymbolicBackend;
+use crate::lang::check::check_and_elaborate;
+use crate::lang::compare::{
+    CanonicalOutcome, CompareLeg, CompareReport, LegVerdict, RefusalPhase, canonicalize_val,
+    evaluate_leg, judge_leg,
+};
+use crate::lang::core_eval::{EvalOutcome, eval_program};
+use crate::lang::core_ir::CoreProgram;
+use crate::lang::parser::parse_program;
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Result of a single metamorphic property check across the corpus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyOutcome {
+    /// Stable property identifier.
+    pub name: String,
+    /// Number of cases checked by this property.
+    pub checked: usize,
+    /// Number of cases passing this property.
+    pub passed: usize,
+    /// Detailed failure witnesses (empty when `passed == checked`).
+    pub failures: Vec<String>,
+}
+
+/// Summary of Core-IR semantic mutation testing across valid specs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MutationKillReport {
+    /// Total generated Core-IR mutants across the corpus.
+    pub total: usize,
+    /// Mutants killed (changed `core_eval` outcome).
+    pub killed: usize,
+    /// Labels (`<case_id>::<mutant>`) of killed mutants for per-case reporting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub killed_tags: Vec<String>,
+    /// Optional corpus case ID that killed each entry in `killed_tags` (1:1 aligned when known).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub killed_by: Vec<Option<String>>,
+    /// Mutants that survived (potential corpus coverage blind spots).
+    pub survived: Vec<String>,
+    /// Subset of surviving mutants provably unreached by any `Holds` corpus case (`CaseDepSet`-pruned).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<String>,
+    /// Subset of surviving mutants whose mutated site WAS covered dynamically ("Coverage Lies").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage_lies: Vec<String>,
+}
+
+/// Summary of differential anti-hardcoding mutants run against every agreeing backend leg.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DifferentialMutantReport {
+    /// Total `(case, mutant, leg)` differential probes executed.
+    pub checked: usize,
+    /// Probes where backend agreed with `core-eval` on the mutated program too.
+    pub agreed: usize,
+    /// Probes where backend disagreed on the mutated program (anti-shortcut failure!).
+    pub disagreements: Vec<String>,
+}
+
+/// Combined anti-shortcut hill-climb report (`compare` + `properties` + `mutations`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HillclimbReport {
+    /// Core multi-leg differential comparison scoreboard.
+    pub compare: CompareReport,
+    /// Metamorphic anti-shortcut property results.
+    pub properties: Vec<PropertyOutcome>,
+    /// Core-IR mutation-kill summary across valid specs.
+    pub core_mutations: MutationKillReport,
+    /// Differential anti-hardcoding mutant probes on agreeing backend legs.
+    pub diff_mutants: DifferentialMutantReport,
+}
+
+impl HillclimbReport {
+    /// Returns `true` when zero hard disagreements, zero errors, and all properties pass.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.compare.is_consistent()
+            && self.properties.iter().all(|p| p.failures.is_empty())
+            && self.diff_mutants.disagreements.is_empty()
+    }
+
+    /// Render a concise human-readable hill-climb scoreboard.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let mut out = self.compare.render_text();
+        if !self.properties.is_empty() {
+            out.push_str("\nmetamorphic properties:\n");
+            for prop in &self.properties {
+                let status = if prop.failures.is_empty() {
+                    "ok"
+                } else {
+                    "FAIL"
+                };
+                let _ = writeln!(
+                    out,
+                    "  {:<32} {}/{} [{status}]",
+                    prop.name, prop.passed, prop.checked
+                );
+                for f in &prop.failures {
+                    let _ = writeln!(out, "    failure: {f}");
+                }
+            }
+        }
+        if let Some(pct) = (self.core_mutations.killed * 100).checked_div(self.core_mutations.total)
+        {
+            let _ = writeln!(
+                out,
+                "\nCore-IR mutation kill score: {}/{} ({pct}%) [{} survived]",
+                self.core_mutations.killed,
+                self.core_mutations.total,
+                self.core_mutations.survived.len()
+            );
+            for s in self.core_mutations.survived.iter().take(10) {
+                let _ = writeln!(out, "  survived: {s}");
+            }
+        }
+        if self.diff_mutants.checked > 0 || !self.diff_mutants.disagreements.is_empty() {
+            let _ = writeln!(
+                out,
+                "\ndifferential anti-hardcoding mutants: {}/{} agreed ({} disagreements)",
+                self.diff_mutants.agreed,
+                self.diff_mutants.checked,
+                self.diff_mutants.disagreements.len()
+            );
+            for d in &self.diff_mutants.disagreements {
+                let _ = writeln!(out, "  DISAGREE: {d}");
+            }
+        }
+        out
+    }
+}
+
+/// Run the full metamorphic property suite across `cases`.
+#[must_use]
+pub fn run_metamorphic_properties(cases: &[(String, PathBuf, String)]) -> Vec<PropertyOutcome> {
+    vec![
+        prop_world2_digest_isolation(cases),
+        prop_decl_order_invariance(cases),
+        prop_typestate_native_compile_fail(cases),
+    ]
+}
+
+fn prop_world2_digest_isolation(cases: &[(String, PathBuf, String)]) -> PropertyOutcome {
+    let mut checked = 0usize;
+    let mut passed = 0usize;
+    let mut failures = Vec::new();
+    for (id, _, src) in cases {
+        let Ok(prog) = parse_program(src) else {
+            continue;
+        };
+        let Ok(base) = check_and_elaborate(&prog) else {
+            continue;
+        };
+        checked += 1;
+        let probed_src = format!("{src}\ntest __kayo_world2_probe {{ 1 + 1 }}\n");
+        let Ok(prog2) = parse_program(&probed_src) else {
+            failures.push(format!("{id}: failed to parse World-2 probe"));
+            continue;
+        };
+        let Ok(mutated) = check_and_elaborate(&prog2) else {
+            failures.push(format!("{id}: failed to elaborate World-2 probe"));
+            continue;
+        };
+        if base.semantic_digest != mutated.semantic_digest {
+            failures.push(format!("{id}: World-2 edit changed semantic_digest"));
+            continue;
+        }
+        let s1 = SymbolicBackend.emit(&base).ok();
+        let s2 = SymbolicBackend.emit(&mutated).ok();
+        let l1 = LeanBackend.emit(&base).ok();
+        let l2 = LeanBackend.emit(&mutated).ok();
+        if s1 != s2 {
+            failures.push(format!("{id}: World-2 edit changed SymbolicLayer output"));
+            continue;
+        }
+        if l1 != l2 {
+            failures.push(format!("{id}: World-2 edit changed LeanLayer output"));
+            continue;
+        }
+        passed += 1;
+    }
+    PropertyOutcome {
+        name: "world2-digest-isolation".to_owned(),
+        checked,
+        passed,
+        failures,
+    }
+}
+
+fn prop_decl_order_invariance(cases: &[(String, PathBuf, String)]) -> PropertyOutcome {
+    let mut checked = 0usize;
+    let mut passed = 0usize;
+    let mut failures = Vec::new();
+    for (id, _, src) in cases {
+        let Ok(prog) = parse_program(src) else {
+            continue;
+        };
+        let Ok(base_core) = check_and_elaborate(&prog) else {
+            continue;
+        };
+        // Rotate independent top-level `struct`/`enum`/`fn` declarations (keeping `tapes`/`machine`
+        // refinement ordering intact).
+        let movable: Vec<usize> = prog
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                matches!(item, TopItem::Struct(_) | TopItem::Enum(_) | TopItem::Fn(_)).then_some(i)
+            })
+            .collect();
+        if movable.len() < 2 {
+            continue;
+        }
+        checked += 1;
+        let mut rotated = prog.clone();
+        let last_val = rotated.items[movable[movable.len() - 1]].clone();
+        for k in (1..movable.len()).rev() {
+            rotated.items[movable[k]] = rotated.items[movable[k - 1]].clone();
+        }
+        rotated.items[movable[0]] = last_val;
+
+        let Ok(rot_core) = check_and_elaborate(&rotated) else {
+            failures.push(format!("{id}: rotated declarations failed elaboration"));
+            continue;
+        };
+        let out1 = eval_program(&base_core);
+        let out2 = eval_program(&rot_core);
+        if out1 == out2 {
+            passed += 1;
+        } else {
+            failures.push(format!(
+                "{id}: decl-order changed outcome ({out1:?} vs {out2:?})"
+            ));
+        }
+    }
+    PropertyOutcome {
+        name: "decl-order-invariance".to_owned(),
+        checked,
+        passed,
+        failures,
+    }
+}
+
+fn prop_typestate_native_compile_fail(cases: &[(String, PathBuf, String)]) -> PropertyOutcome {
+    let mut checked = 0usize;
+    let mut passed = 0usize;
+    let mut failures = Vec::new();
+    for (id, _, src) in cases {
+        let Ok(prog) = parse_program(src) else {
+            continue;
+        };
+        let Ok(core) = check_and_elaborate(&prog) else {
+            continue;
+        };
+        for m in &core.machines {
+            let Some(first_state) = m.states.first() else {
+                continue;
+            };
+            let Some(wrong_rule) = m.rules.iter().find(|r| {
+                r.input.is_some()
+                    && r.state_trans.as_ref().is_some_and(|st| {
+                        super::core_ir::state_pat_name(&st.from) != first_state.name
+                    })
+            }) else {
+                continue;
+            };
+            checked += 1;
+            match verify_negative_typestate_compile(
+                &core,
+                &m.name,
+                &first_state.name,
+                &wrong_rule.name,
+            ) {
+                Ok(true) => passed += 1,
+                Ok(false) => failures.push(format!(
+                    "{id}: rustc ACCEPTED invalid call `{}{}.{}(...)`",
+                    m.name, first_state.name, wrong_rule.name
+                )),
+                Err(msg) => failures.push(format!("{id}: {msg}")),
+            }
+        }
+    }
+    PropertyOutcome {
+        name: "typestate-native-compile-fail".to_owned(),
+        checked,
+        passed,
+        failures,
+    }
+}
+
+fn verify_negative_typestate_compile(
+    core: &CoreProgram,
+    machine: &str,
+    first_state: &str,
+    wrong_rule: &str,
+) -> Result<bool, String> {
+    let output = NativeBackend
+        .emit(core)
+        .map_err(|e| format!("NativeBackend emit: {e}"))?;
+    let lib_rs = output
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .ok_or_else(|| "missing src/lib.rs".to_owned())?;
+    let seq = NEG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("kayo-neg-ts-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let res = run_negative_rustc(&dir, &lib_rs.contents, machine, first_state, wrong_rule);
+    let _ = fs::remove_dir_all(&dir);
+    res
+}
+
+fn run_negative_rustc(
+    dir: &Path,
+    lib_src: &str,
+    machine: &str,
+    first_state: &str,
+    wrong_rule: &str,
+) -> Result<bool, String> {
+    let lib_path = dir.join("spec.rs");
+    let rlib_path = dir.join("libspec.rlib");
+    let neg_path = dir.join("neg.rs");
+    let neg_bin = dir.join("neg");
+    fs::write(&lib_path, lib_src).map_err(|e| e.to_string())?;
+    let build_lib = super::compare::native_rustc(dir)?
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "--crate-name=spec",
+            "-o",
+        ])
+        .arg(&rlib_path)
+        .arg(&lib_path)
+        .run()
+        .map_err(|e| format!("rustc lib invoke: {e}"))?;
+    if !build_lib.success() {
+        return Err(format!(
+            "valid lib failed to compile: {}",
+            build_lib.stderr_lossy().trim()
+        ));
+    }
+    let neg_src = format!(
+        "fn check(s: spec::{machine}{first_state}) {{ let _ = s.{wrong_rule}(0); }}\nfn main() {{}}\n"
+    );
+    fs::write(&neg_path, neg_src).map_err(|e| e.to_string())?;
+    let build_neg = super::compare::native_rustc(dir)?
+        .args(["--edition=2024", "-o"])
+        .arg(&neg_bin)
+        .arg("--extern")
+        .arg(format!("spec={}", rlib_path.display()))
+        .arg(&neg_path)
+        .run()
+        .map_err(|e| format!("rustc neg invoke: {e}"))?;
+    // MUST fail to compile!
+    Ok(!build_neg.success())
+}
+
+/// Enumerate and execute pre-elaboration semantic AST mutations across valid specs
+/// (max `per_spec_cap` per spec), re-elaborating every mutant so mutations inside sub-machines
+/// propagate accurately through `compose`, `Pool<M>`, and SOAC desugaring.
+#[must_use]
+pub fn run_core_ir_mutations(
+    cases: &[(String, PathBuf, String)],
+    per_spec_cap: usize,
+) -> MutationKillReport {
+    let mut report = MutationKillReport::default();
+    for (id, _, src) in cases {
+        let Ok(prog) = parse_program(src) else {
+            continue;
+        };
+        let Ok(core) = check_and_elaborate(&prog) else {
+            continue;
+        };
+        mutate_program(id, &prog, &core, per_spec_cap, &mut report);
+    }
+    report
+}
+
+#[doc(hidden)]
+pub fn mutate_program(
+    id: &str,
+    prog: &Program,
+    core: &CoreProgram,
+    per_spec_cap: usize,
+    report: &mut MutationKillReport,
+) {
+    if core.tests.is_empty() {
+        return;
+    }
+    let baseline = crate::lang::core_eval::eval_program_all_tests(core);
+    let mutants = generate_surface_mutants(prog, per_spec_cap);
+    for (label, mutated) in mutants {
+        report.total += 1;
+        let got = crate::lang::core_eval::eval_program_all_tests(&mutated);
+        if got == baseline {
+            report.survived.push(format!("{id}::{label}"));
+        } else {
+            report.killed += 1;
+            report.killed_tags.push(format!("{id}::{label}"));
+        }
+    }
+}
+
+fn push_surface_mut(
+    out: &mut Vec<(String, CoreProgram)>,
+    cap: usize,
+    label: String,
+    cand: &Program,
+) {
+    if out.len() < cap
+        && let Ok(core) = check_and_elaborate(cand)
+    {
+        out.push((label, core));
+    }
+}
+
+/// Generate up to `cap` semantic mutants at the surface AST level and re-elaborate each into a
+/// sealed [`CoreProgram`] (general to any Kayo spec, including `compose` sub-machines & SOACs).
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "surface AST semantic mutation catalog"
+)]
+pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, CoreProgram)> {
+    let desugared = super::desugar::desugar_program(prog).unwrap_or_else(|_| prog.clone());
+    let prog = &desugared;
+    let mut out = Vec::new();
+
+    for (idx, item) in prog.items.iter().enumerate() {
+        if out.len() >= cap {
+            break;
+        }
+        match item {
+            TopItem::Const {
+                name,
+                ty,
+                value: Expr::Int(n, sp),
+                span,
+            } => {
+                let mut m = prog.clone();
+                m.items[idx] = TopItem::Const {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    value: Expr::Int(n.saturating_add(1), *sp),
+                    span: *span,
+                };
+                push_surface_mut(&mut out, cap, format!("const.{name}.bump"), &m);
+            }
+            TopItem::Fn(f) => {
+                let mut expr_muts = Vec::new();
+                collect_expr_mutations(
+                    &f.body,
+                    &mut expr_muts,
+                    cap.saturating_sub(out.len()).min(3),
+                );
+                for (tag, new_body) in expr_muts {
+                    let mut m = prog.clone();
+                    if let TopItem::Fn(mf) = &mut m.items[idx] {
+                        mf.body = new_body;
+                    }
+                    push_surface_mut(&mut out, cap, format!("fn.{}.{tag}", f.name), &m);
+                }
+            }
+            TopItem::Machine(mach) => {
+                for (mi, mitem) in mach.items.iter().enumerate() {
+                    if out.len() >= cap {
+                        break;
+                    }
+                    let MachineItem::Rule(rule) = mitem else {
+                        continue;
+                    };
+                    for (wi, wc) in rule.where_clauses.iter().enumerate() {
+                        if matches!(wc, WhereClause::Requires(_, _)) {
+                            let mut m = prog.clone();
+                            if let TopItem::Machine(mm) = &mut m.items[idx]
+                                && let MachineItem::Rule(mr) = &mut mm.items[mi]
+                            {
+                                mr.where_clauses.remove(wi);
+                            }
+                            push_surface_mut(
+                                &mut out,
+                                cap,
+                                format!(
+                                    "machine.{}.rule.{}.drop-requires-{wi}",
+                                    mach.name, rule.name
+                                ),
+                                &m,
+                            );
+                        }
+                    }
+                    if let Some(st) = &rule.state_trans
+                        && let StateExpr::If {
+                            cond,
+                            then_st,
+                            else_st,
+                        } = &st.to
+                    {
+                        let mut m = prog.clone();
+                        if let TopItem::Machine(mm) = &mut m.items[idx]
+                            && let MachineItem::Rule(mr) = &mut mm.items[mi]
+                            && let Some(mst) = &mut mr.state_trans
+                        {
+                            mst.to = StateExpr::If {
+                                cond: cond.clone(),
+                                then_st: else_st.clone(),
+                                else_st: then_st.clone(),
+                            };
+                        }
+                        push_surface_mut(
+                            &mut out,
+                            cap,
+                            format!("machine.{}.rule.{}.swap-state-if", mach.name, rule.name),
+                            &m,
+                        );
+                    }
+                    for (di, diff) in rule.diffs.iter().enumerate() {
+                        if let Some(after) = &diff.after {
+                            let mut expr_muts = Vec::new();
+                            collect_expr_mutations(after, &mut expr_muts, 2);
+                            for (tag, new_after) in expr_muts {
+                                let mut m = prog.clone();
+                                if let TopItem::Machine(mm) = &mut m.items[idx]
+                                    && let MachineItem::Rule(mr) = &mut mm.items[mi]
+                                {
+                                    mr.diffs[di].after = Some(new_after);
+                                }
+                                push_surface_mut(
+                                    &mut out,
+                                    cap,
+                                    format!(
+                                        "machine.{}.rule.{}.tape.{}.{tag}",
+                                        mach.name, rule.name, diff.tape
+                                    ),
+                                    &m,
+                                );
+                            }
+                        }
+                    }
+                    if let Some(re) = &rule.ret_expr {
+                        let mut expr_muts = Vec::new();
+                        collect_expr_mutations(re, &mut expr_muts, 1);
+                        for (tag, new_re) in expr_muts {
+                            let mut m = prog.clone();
+                            if let TopItem::Machine(mm) = &mut m.items[idx]
+                                && let MachineItem::Rule(mr) = &mut mm.items[mi]
+                            {
+                                mr.ret_expr = Some(new_re);
+                            }
+                            push_surface_mut(
+                                &mut out,
+                                cap,
+                                format!("machine.{}.rule.{}.ret.{tag}", mach.name, rule.name),
+                                &m,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Generate up to `cap` semantic Core-IR mutants for `core`.
+#[must_use]
+pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
+    use super::core_ir::{Expr, WhereClause};
+    let mut out = Vec::new();
+
+    // 1. Const initializer mutations
+    for (idx, c) in core.consts.iter().enumerate() {
+        if out.len() >= cap {
+            return out;
+        }
+        if let Expr::Int(n, sp) = &c.value
+            && let Ok(m) = core.try_reseal(|draft| {
+                draft.consts[idx].value = Expr::Int(n.saturating_add(1), sp.clone());
+            })
+        {
+            out.push((format!("const.{}.bump", c.name), m));
+        }
+    }
+
+    // 2. Function body mutations (skipping compiler-synthesized `__` helpers)
+    for (idx, f) in core.fns.iter().enumerate() {
+        if out.len() >= cap {
+            return out;
+        }
+        if f.name.contains("__") {
+            continue;
+        }
+        let mut expr_muts = Vec::new();
+        collect_core_mutations(&f.body, &mut expr_muts, cap.saturating_sub(out.len()));
+        for (tag, new_body) in expr_muts {
+            if out.len() >= cap {
+                return out;
+            }
+            if let Ok(m) = core.try_reseal(|draft| {
+                draft.fns[idx].body = new_body;
+            }) {
+                out.push((format!("fn.{}.{tag}", f.name), m));
+            }
+        }
+    }
+
+    // 3. Machine rule `where requires` drop + tape diff RHS mutations
+    for (mi, mach) in core.machines.iter().enumerate() {
+        for (ri, rule) in mach.rules.iter().enumerate() {
+            for (wi, wc) in rule.where_clauses.iter().enumerate() {
+                if out.len() >= cap {
+                    return out;
+                }
+                if matches!(wc, WhereClause::Requires(_))
+                    && let Ok(m) = core.try_reseal(|draft| {
+                        draft.machines[mi].rules[ri].where_clauses.remove(wi);
+                    })
+                {
+                    out.push((
+                        format!(
+                            "machine.{}.rule.{}.drop-requires-{wi}",
+                            mach.name, rule.name
+                        ),
+                        m,
+                    ));
+                }
+            }
+            for (di, diff) in rule.diffs.iter().enumerate() {
+                if out.len() >= cap {
+                    return out;
+                }
+                if let Some(after) = &diff.after {
+                    let mut expr_muts = Vec::new();
+                    collect_core_mutations(after, &mut expr_muts, 2);
+                    for (tag, new_after) in expr_muts {
+                        if out.len() >= cap {
+                            return out;
+                        }
+                        if let Ok(m) = core.try_reseal(|draft| {
+                            draft.machines[mi].rules[ri].diffs[di].after = Some(new_after);
+                        }) {
+                            out.push((
+                                format!(
+                                    "machine.{}.rule.{}.tape.{}.{tag}",
+                                    mach.name, rule.name, diff.tape
+                                ),
+                                m,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_core_mutations(
+    e: &super::core_ir::Expr,
+    out: &mut Vec<(String, super::core_ir::Expr)>,
+    limit: usize,
+) {
+    use super::core_ir::Expr as E;
+    fn children(x: &mut E) -> Vec<&mut E> {
+        match x {
+            E::Binary { lhs: a, rhs: b, .. }
+            | E::Let {
+                value: a, body: b, ..
+            } => vec![a.as_mut(), b.as_mut()],
+            E::QualCall {
+                args: Some(args), ..
+            } => args.iter_mut().collect(),
+            E::Match { arms, .. } => arms.iter_mut().map(|(_, x)| x).collect(),
+            _ => vec![],
+        }
+    }
+    if limit == 0 {
+        return;
+    }
+    let mut x = e.clone();
+    match &mut x {
+        E::Binary { op, .. } => {
+            if let Some(alt) = flip_binop(*op) {
+                let tag = format!("binop-{op:?}-to-{alt:?}");
+                *op = alt;
+                out.push((tag, x));
+            }
+        }
+        E::If {
+            then_br, else_br, ..
+        } => {
+            std::mem::swap(then_br, else_br);
+            out.push(("swap-if".into(), x));
+        }
+        E::Bool(b, _) => {
+            *b = !*b;
+            out.push(("flip-bool".into(), x));
+        }
+        _ => {}
+    }
+    for (i, child) in children(&mut e.clone()).into_iter().enumerate() {
+        let mut changes = vec![];
+        collect_core_mutations(child, &mut changes, limit.saturating_sub(out.len()));
+        for (tag, value) in changes {
+            let mut y = e.clone();
+            *children(&mut y)[i] = value;
+            out.push((tag, y));
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive surface AST expression mutator across all Expr variants"
+)]
+fn collect_expr_mutations(expr: &Expr, out: &mut Vec<(String, Expr)>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    match expr {
+        Expr::Binary { op, lhs, rhs, span } => {
+            if let Some(alt) = flip_binop(*op) {
+                out.push((
+                    format!("binop-{op:?}-to-{alt:?}"),
+                    Expr::Binary {
+                        op: alt,
+                        lhs: lhs.clone(),
+                        rhs: rhs.clone(),
+                        span: *span,
+                    },
+                ));
+            }
+            let mut lhs_m = Vec::new();
+            collect_expr_mutations(lhs, &mut lhs_m, limit.saturating_sub(out.len()));
+            for (t, new_l) in lhs_m {
+                out.push((
+                    t,
+                    Expr::Binary {
+                        op: *op,
+                        lhs: Box::new(new_l),
+                        rhs: rhs.clone(),
+                        span: *span,
+                    },
+                ));
+            }
+            let mut rhs_m = Vec::new();
+            collect_expr_mutations(rhs, &mut rhs_m, limit.saturating_sub(out.len()));
+            for (t, new_r) in rhs_m {
+                out.push((
+                    t,
+                    Expr::Binary {
+                        op: *op,
+                        lhs: lhs.clone(),
+                        rhs: Box::new(new_r),
+                        span: *span,
+                    },
+                ));
+            }
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            span,
+        } => {
+            out.push((
+                "swap-if".to_owned(),
+                Expr::If {
+                    cond: cond.clone(),
+                    then_br: else_br.clone(),
+                    else_br: then_br.clone(),
+                    span: *span,
+                },
+            ));
+        }
+        Expr::Bool(b, sp) => {
+            out.push(("flip-bool".to_owned(), Expr::Bool(!b, *sp)));
+        }
+        Expr::Let {
+            pat,
+            ty,
+            value,
+            body,
+            span,
+        } => {
+            let mut vm = Vec::new();
+            collect_expr_mutations(value, &mut vm, limit.saturating_sub(out.len()));
+            for (t, new_v) in vm {
+                out.push((
+                    t,
+                    Expr::Let {
+                        pat: pat.clone(),
+                        ty: ty.clone(),
+                        value: Box::new(new_v),
+                        body: body.clone(),
+                        span: *span,
+                    },
+                ));
+            }
+            let mut bm = Vec::new();
+            collect_expr_mutations(body, &mut bm, limit.saturating_sub(out.len()));
+            for (t, new_b) in bm {
+                out.push((
+                    t,
+                    Expr::Let {
+                        pat: pat.clone(),
+                        ty: ty.clone(),
+                        value: value.clone(),
+                        body: Box::new(new_b),
+                        span: *span,
+                    },
+                ));
+            }
+        }
+        Expr::Lambda { params, body, span } => {
+            let mut bm = Vec::new();
+            collect_expr_mutations(body, &mut bm, limit.saturating_sub(out.len()));
+            for (t, new_b) in bm {
+                out.push((
+                    t,
+                    Expr::Lambda {
+                        params: params.clone(),
+                        body: Box::new(new_b),
+                        span: *span,
+                    },
+                ));
+            }
+        }
+        Expr::QualCall {
+            ns,
+            op,
+            args: Some(args),
+            span,
+        } => {
+            for (ai, a) in args.iter().enumerate() {
+                if out.len() >= limit {
+                    break;
+                }
+                let mut am = Vec::new();
+                collect_expr_mutations(a, &mut am, limit.saturating_sub(out.len()));
+                for (t, new_a) in am {
+                    let mut new_args = args.clone();
+                    new_args[ai] = new_a;
+                    out.push((
+                        t,
+                        Expr::QualCall {
+                            ns: ns.clone(),
+                            op: op.clone(),
+                            args: Some(new_args),
+                            span: *span,
+                        },
+                    ));
+                }
+            }
+        }
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => {
+            for (ai, (_, ab)) in arms.iter().enumerate() {
+                if out.len() >= limit {
+                    break;
+                }
+                let mut am = Vec::new();
+                collect_expr_mutations(ab, &mut am, limit.saturating_sub(out.len()));
+                for (t, new_ab) in am {
+                    let mut new_arms = arms.clone();
+                    new_arms[ai].1 = new_ab;
+                    out.push((
+                        t,
+                        Expr::Match {
+                            scrutinee: scrutinee.clone(),
+                            arms: new_arms,
+                            span: *span,
+                        },
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+const fn flip_binop(op: BinOp) -> Option<BinOp> {
+    match op {
+        BinOp::Add => Some(BinOp::Sub),
+        BinOp::Sub | BinOp::Mul => Some(BinOp::Add),
+        BinOp::Lt | BinOp::Le => Some(BinOp::Gt),
+        BinOp::Gt | BinOp::Ge => Some(BinOp::Lt),
+        BinOp::Eq => Some(BinOp::Ne),
+        BinOp::Ne => Some(BinOp::Eq),
+        BinOp::And => Some(BinOp::Or),
+        BinOp::Or => Some(BinOp::And),
+        _ => None,
+    }
+}
+
+/// For every `(case, leg)` that returned [`LegVerdict::Agree`] on a runtime backend leg, synthesize
+/// a source-mutated twin and verify the backend still agrees with `core-eval` (anti-hardcoding!).
+#[must_use]
+pub fn run_differential_mutants(
+    cases: &[(String, PathBuf, String)],
+    compare: &CompareReport,
+    legs: &[CompareLeg],
+) -> DifferentialMutantReport {
+    let mut report = DifferentialMutantReport::default();
+    for (case_meta, (id, _, src)) in compare.cases.iter().zip(cases.iter()) {
+        let agreeing_legs: Vec<CompareLeg> = legs
+            .iter()
+            .copied()
+            .filter(|&l| {
+                !matches!(l, CompareLeg::CoreEval | CompareLeg::Tooling)
+                    && matches!(case_meta.legs.get(l.as_str()), Some(LegVerdict::Agree))
+            })
+            .collect();
+        if agreeing_legs.is_empty() {
+            continue;
+        }
+        let Some(mutated_src) = synthesize_source_twin(src) else {
+            continue;
+        };
+        let expected = evaluate_leg(CompareLeg::CoreEval, &mutated_src);
+        for leg in agreeing_legs {
+            report.checked += 1;
+            let actual = evaluate_leg(leg, &mutated_src);
+            match judge_leg(leg, &expected, &actual) {
+                LegVerdict::Agree | LegVerdict::StaticRefusalAgree => report.agreed += 1,
+                other => report.disagreements.push(format!(
+                    "{id} [{}]: mutated twin diverged ({other:?})",
+                    leg.as_str()
+                )),
+            }
+        }
+    }
+    report
+}
+
+fn synthesize_source_twin(src: &str) -> Option<String> {
+    // 1. Bump the first `const ... = <int>` initializer
+    if let Some(mutated) = bump_const_int(src) {
+        return Some(mutated);
+    }
+    // 2. Bump a standalone integer literal inside the `test` block (perturbing runtime inputs)
+    if let Some(mutated) = bump_test_int_literal(src) {
+        return Some(mutated);
+    }
+    // 3. Flip a whole-word `true` <-> `false` inside the `test` block
+    if let Some(mutated) = flip_test_bool(src) {
+        return Some(mutated);
+    }
+    // 4. Perturb a digit inside a string literal in `test` (e.g. grammar inputs `"1 + 2 * 3"`)
+    if let Some(mutated) = bump_test_string_digit(src) {
+        return Some(mutated);
+    }
+    None
+}
+
+fn bump_const_int(src: &str) -> Option<String> {
+    let pos = src.find("const ")?;
+    let eq_rel = src[pos..].find(" = ")?;
+    let num_start = pos + eq_rel + 3;
+    let digits_len = src[num_start..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if digits_len == 0
+        || src
+            .as_bytes()
+            .get(num_start + digits_len)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return None;
+    }
+    let n = src[num_start..num_start + digits_len].parse::<u64>().ok()?;
+    let next = if n >= 250 { n.saturating_sub(1) } else { n + 1 };
+    let mut out = String::with_capacity(src.len() + 2);
+    out.push_str(&src[..num_start]);
+    let _ = write!(out, "{next}");
+    out.push_str(&src[num_start + digits_len..]);
+    Some(out)
+}
+
+fn bump_test_int_literal(src: &str) -> Option<String> {
+    let tpos = src
+        .find("\ntest ")
+        .map_or_else(|| src.find("test "), |p| Some(p + 1))?;
+    let brace = src[tpos..].find('{')?;
+    let start = tpos + brace + 1;
+    let bytes = src.as_bytes();
+    let mut i = start;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if !in_str && bytes[i].is_ascii_digit() {
+            let prev_is_ident =
+                i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let mut end = i;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let next_is_ident =
+                end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if !prev_is_ident
+                && !next_is_ident
+                && let Ok(n) = src[i..end].parse::<u64>()
+            {
+                let next = if n >= 250 { n.saturating_sub(1) } else { n + 1 };
+                let mut out = String::with_capacity(src.len() + 2);
+                out.push_str(&src[..i]);
+                let _ = write!(out, "{next}");
+                out.push_str(&src[end..]);
+                return Some(out);
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn flip_test_bool(src: &str) -> Option<String> {
+    let tpos = src
+        .find("\ntest ")
+        .map_or_else(|| src.find("test "), |p| Some(p + 1))?;
+    for (needle, repl) in [("true", "false"), ("false", "true")] {
+        if let Some(rel) = src[tpos..].find(needle) {
+            let idx = tpos + rel;
+            let end = idx + needle.len();
+            let bytes = src.as_bytes();
+            let prev_ok =
+                idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            let next_ok =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if prev_ok && next_ok {
+                let mut out = String::with_capacity(src.len() + 1);
+                out.push_str(&src[..idx]);
+                out.push_str(repl);
+                out.push_str(&src[end..]);
+                return Some(out);
+            }
+        }
+    }
+    None
+}
+
+fn bump_test_string_digit(src: &str) -> Option<String> {
+    let tpos = src
+        .find("\ntest ")
+        .map_or_else(|| src.find("test "), |p| Some(p + 1))?;
+    let bytes = src.as_bytes();
+    let mut i = tpos;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if in_str && bytes[i].is_ascii_digit() {
+            let next = if bytes[i] == b'9' { b'8' } else { bytes[i] + 1 };
+            let mut out = String::with_capacity(src.len());
+            out.push_str(&src[..i]);
+            out.push(next as char);
+            out.push_str(&src[i + 1..]);
+            return Some(out);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Helper converting [`EvalOutcome`] directly to [`CanonicalOutcome`] (runtime phase).
+#[must_use]
+pub fn eval_outcome_to_canonical(outcome: EvalOutcome) -> CanonicalOutcome {
+    match outcome {
+        EvalOutcome::Finished(v) => CanonicalOutcome::Finished {
+            value: canonicalize_val(&v),
+        },
+        EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
+            code,
+            phase: RefusalPhase::Runtime,
+        },
+        EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
+    }
+}
+
+/// Summary of Lean trace translation validation across concrete machine cases.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeanTraceValidationSummary {
+    /// Total concrete traces checked by Lean's kernel.
+    pub checked: usize,
+    /// Total transitions validated across all traces.
+    pub transitions: usize,
+    /// Validation errors (empty when every trace matches `<M>Run` under Lean).
+    pub failures: Vec<String>,
+}
+
+/// Validate concrete `CoreEval` machine traces against emitted Lean `<M>Step`/`<M>Run`
+/// transition relations using Lean's kernel (`decide`/`rfl`).
+#[must_use]
+pub fn run_lean_trace_translation_validation(
+    cases: &[(String, CoreProgram)],
+    prelude_dir: &std::path::Path,
+) -> LeanTraceValidationSummary {
+    let mut summary = LeanTraceValidationSummary::default();
+    for (id, core) in cases {
+        if core.machines.is_empty() {
+            continue;
+        }
+        match crate::lang::backend::lean::validate_core_eval_trace_in_lean(core, prelude_dir) {
+            Ok(rep) => {
+                summary.checked += 1;
+                summary.transitions += rep.transitions_checked;
+            }
+            Err(e) => {
+                summary.failures.push(format!("{id}: {e}"));
+            }
+        }
+    }
+    summary
+}
