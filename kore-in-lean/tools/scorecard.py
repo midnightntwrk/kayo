@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Differential scorecard runner for KORE-in-Lean against frozen Stage-1 (stage1-kore-in-k-freeze).
+"""Fail-closed differential scorecard runner for KORE-in-Lean over kernel-proved End.Agrees.
 
-Reads TOML metadata only (C-04: zero KORE parsing or comparison in Python).
-All KORE parsing, execution, certificate replay, and End.Agrees comparison run
-inside the compiled Lean executable `kore-in-lean/.lake/build/bin/kore-lean-corpus`.
+Reads TOML metadata only (zero KORE parsing or comparison in Python).
+All KORE parsing, execution, certificate replay, and kernel-proved `Agreement.agrees`
+(`End.Agrees`) comparisons run inside the compiled Lean executable
+`kore-in-lean/.lake/build/bin/kore-lean-corpus`.
 """
 import argparse
 import concurrent.futures
@@ -73,13 +74,15 @@ def extract_end_spec(block: dict):
     raise ValueError(f"Unrecognized end block keys: {list(block.keys())}")
 
 
-def collect_flow_cases(kore_root: Path, rmap: dict):
+def collect_flow_cases(kore_root: Path, rmap: dict, mode_filter: str = "all"):
     flow = tomllib.loads((kore_root / "FLOW.toml").read_text())
     waived_programs = {
         w["program"]
         for w in flow.get("waiver", [])
         if w.get("check") == "expectation" and "program" in w
     }
+    want_default = mode_filter in ("default", "all")
+    want_explicit = mode_filter in ("explicit", "all")
     cases = []
 
     # 1. texts/*/kore-k.toml
@@ -93,25 +96,36 @@ def collect_flow_cases(kore_root: Path, rmap: dict):
         module = inp["MODULE"]
         et = tomllib.loads((d / "entry.toml").read_text())
         rk = et.get("ruling", {}).get("kore", {})
-        if "default_end" in rk:
-            kind, payload = extract_end_spec(rk["default_end"])
-            mode = "default"
-        else:
+        if want_default:
+            kind, payload = extract_end_spec(rk["default_end"] if "default_end" in rk else rk["end"])
+            cases.append({
+                "id": rel_prog,
+                "suite": "FLOW",
+                "group": "texts",
+                "waived": rel_prog in waived_programs,
+                "def_path": str(def_path),
+                "module": module,
+                "start_path": str(start_path),
+                "mode": "default",
+                "readings": [],
+                "exp_kind": kind,
+                "exp_payload": payload,
+            })
+        if want_explicit and "end" in rk:
             kind, payload = extract_end_spec(rk["end"])
-            mode = "default"
-        cases.append({
-            "id": rel_prog,
-            "suite": "FLOW",
-            "group": "texts",
-            "waived": rel_prog in waived_programs,
-            "def_path": str(def_path),
-            "module": module,
-            "start_path": str(start_path),
-            "mode": mode,
-            "readings": [],
-            "exp_kind": kind,
-            "exp_payload": payload,
-        })
+            cases.append({
+                "id": f"{rel_prog}[explicit]",
+                "suite": "FLOW-EXPLICIT",
+                "group": "texts",
+                "waived": rel_prog in waived_programs,
+                "def_path": str(def_path),
+                "module": module,
+                "start_path": str(start_path),
+                "mode": "explicit",
+                "readings": [],
+                "exp_kind": kind,
+                "exp_payload": payload,
+            })
 
     # 2. malformed/*/end.toml
     for et_path in sorted((kore_root / "malformed").glob("*/end.toml")):
@@ -122,19 +136,34 @@ def collect_flow_cases(kore_root: Path, rmap: dict):
         def_path = d / f"{d.name}.kore"
         start_path = d / "start.kore"
         kind, payload = extract_end_spec(et["end"])
-        cases.append({
-            "id": rel_prog,
-            "suite": "FLOW",
-            "group": "malformed",
-            "waived": rel_prog in waived_programs,
-            "def_path": str(def_path),
-            "module": module,
-            "start_path": str(start_path),
-            "mode": "default",
-            "readings": [],
-            "exp_kind": kind,
-            "exp_payload": payload,
-        })
+        if want_default:
+            cases.append({
+                "id": rel_prog,
+                "suite": "FLOW",
+                "group": "malformed",
+                "waived": rel_prog in waived_programs,
+                "def_path": str(def_path),
+                "module": module,
+                "start_path": str(start_path),
+                "mode": "default",
+                "readings": [],
+                "exp_kind": kind,
+                "exp_payload": payload,
+            })
+        if want_explicit:
+            cases.append({
+                "id": f"{rel_prog}[explicit]",
+                "suite": "FLOW-EXPLICIT",
+                "group": "malformed",
+                "waived": rel_prog in waived_programs,
+                "def_path": str(def_path),
+                "module": module,
+                "start_path": str(start_path),
+                "mode": "explicit",
+                "readings": [],
+                "exp_kind": kind,
+                "exp_payload": payload,
+            })
 
     # 3. controls/*/end.toml
     for et_path in sorted((kore_root / "controls").glob("*/end.toml")):
@@ -146,20 +175,41 @@ def collect_flow_cases(kore_root: Path, rmap: dict):
         default_end = et.get("default_end")
         end_field = et.get("end")
         blocks = end_field if isinstance(end_field, list) else ([end_field] if isinstance(end_field, dict) else [])
-        for idx, blk in enumerate(blocks):
+        for blk in blocks:
             raw_readings = blk.get("readings", [])
             if not raw_readings:
                 rel_prog = f"controls/{d.name}/kore-k.toml"
-                # In default mode (matching kore.k FLOW), use [default_end] when present beside strict open block.
-                if default_end is not None:
-                    kind, payload = extract_end_spec(default_end)
-                    mode = "default"
-                else:
+                if want_default:
+                    kind, payload = extract_end_spec(default_end if default_end is not None else blk)
+                    cases.append({
+                        "id": rel_prog,
+                        "suite": "FLOW",
+                        "group": "controls",
+                        "waived": rel_prog in waived_programs,
+                        "def_path": str(def_path),
+                        "module": module,
+                        "start_path": str(start_path),
+                        "mode": "default",
+                        "readings": [],
+                        "exp_kind": kind,
+                        "exp_payload": payload,
+                    })
+                if want_explicit:
                     kind, payload = extract_end_spec(blk)
-                    mode = "default"
-                mapped = []
+                    cases.append({
+                        "id": f"{rel_prog}[explicit]",
+                        "suite": "FLOW-EXPLICIT",
+                        "group": "controls",
+                        "waived": rel_prog in waived_programs,
+                        "def_path": str(def_path),
+                        "module": module,
+                        "start_path": str(start_path),
+                        "mode": "explicit",
+                        "readings": [],
+                        "exp_kind": kind,
+                        "exp_payload": payload,
+                    })
             else:
-                # Hypothesis block: map reading IDs via open-points.toml
                 parts = []
                 mapped = []
                 for rid in raw_readings:
@@ -167,24 +217,37 @@ def collect_flow_cases(kore_root: Path, rmap: dict):
                         mapped.append(rmap[rid])
                     else:
                         mapped.append(f"UNMAPPED:{rid}")
-                    # Match FLOW program naming for waiver lookup
                     parts.append(rid.removeprefix("kk:").replace("/", ".").replace("#", "."))
                 rel_prog = f"controls/{d.name}/kore-k.{'+'.join(parts)}.toml"
                 kind, payload = extract_end_spec(blk)
-                mode = "default"
-            cases.append({
-                "id": rel_prog,
-                "suite": "FLOW",
-                "group": "controls",
-                "waived": rel_prog in waived_programs,
-                "def_path": str(def_path),
-                "module": module,
-                "start_path": str(start_path),
-                "mode": mode,
-                "readings": mapped,
-                "exp_kind": kind,
-                "exp_payload": payload,
-            })
+                if want_default:
+                    cases.append({
+                        "id": rel_prog,
+                        "suite": "FLOW",
+                        "group": "controls",
+                        "waived": rel_prog in waived_programs,
+                        "def_path": str(def_path),
+                        "module": module,
+                        "start_path": str(start_path),
+                        "mode": "default",
+                        "readings": mapped,
+                        "exp_kind": kind,
+                        "exp_payload": payload,
+                    })
+                if want_explicit:
+                    cases.append({
+                        "id": f"{rel_prog}[explicit]",
+                        "suite": "FLOW-EXPLICIT",
+                        "group": "controls",
+                        "waived": rel_prog in waived_programs,
+                        "def_path": str(def_path),
+                        "module": module,
+                        "start_path": str(start_path),
+                        "mode": "explicit",
+                        "readings": mapped,
+                        "exp_kind": kind,
+                        "exp_payload": payload,
+                    })
 
     return cases
 
@@ -345,15 +408,14 @@ def summarize(title: str, cases: list[dict], results_by_id: dict):
                 replayed_pass += 1
         if st == "ticket":
             tickets[r["detail"]] += 1
-        if st in ("mismatch", "parse_error", "option_error", "unsupported_surface", "timeout", "crash"):
+        if st != "pass":
             mismatches.append((c["id"], c["exp_kind"], st, r["actual_kind"], r["detail"]))
     n = len(cases)
     p = st_counts["pass"]
     print(f"\n=== {title} ({n} cases) ===")
     print(f"  pass: {p}/{n} ({100.0*p/n if n else 0:.1f}%)  [finals replay-verified: {replayed_pass}/{finals_pass}]")
-    for k in ["ticket", "open_point", "mismatch", "budget_exhausted", "unsupported_surface", "parse_error", "option_error", "timeout", "crash"]:
-        if st_counts[k]:
-            print(f"  {k:20s}: {st_counts[k]}")
+    for k in sorted(k for k in st_counts if k != "pass"):
+        print(f"  {k:20s}: {st_counts[k]}")
     print("  By expected kind:")
     for ek in sorted(by_exp):
         tot = sum(by_exp[ek].values())
@@ -373,10 +435,12 @@ def summarize(title: str, cases: list[dict], results_by_id: dict):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--suite", choices=["flow", "legacy", "all"], default="all")
+    ap.add_argument("--mode", choices=["default", "explicit", "all"], default="all")
     ap.add_argument("--budget", type=int, default=2000)
     ap.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 4))
     ap.add_argument("--timeout", type=float, default=2.0)
     ap.add_argument("--json-out", type=Path, default=None)
+    ap.add_argument("--allow-failures", action="store_true")
     args = ap.parse_args()
 
     lean_dir = Path(__file__).resolve().parent.parent
@@ -389,7 +453,7 @@ def main():
 
     t0 = time.monotonic()
     rmap = load_reading_map(kore_root)
-    flow_cases = collect_flow_cases(kore_root, rmap) if args.suite in ("flow", "all") else []
+    flow_cases = collect_flow_cases(kore_root, rmap, args.mode) if args.suite in ("flow", "all") else []
     legacy_cases = collect_legacy_cases(kore_root) if args.suite in ("legacy", "all") else []
     all_cases = flow_cases + legacy_cases
 
@@ -405,25 +469,42 @@ def main():
     elapsed = time.monotonic() - t0
     by_id = {r["id"]: r for r in results}
 
-    print(f"KORE-in-Lean Stage-1 Freeze Differential Scorecard (budget={args.budget}, wall={elapsed:.2f}s)")
-    if flow_cases:
-        unwaived = [c for c in flow_cases if not c["waived"]]
-        waived = [c for c in flow_cases if c["waived"]]
-        summarize("FLOW (all)", flow_cases, by_id)
-        summarize("FLOW (unwaived)", unwaived, by_id)
+    print(f"KORE-in-Lean End.Agrees Differential Scorecard (mode={args.mode}, budget={args.budget}, wall={elapsed:.2f}s)")
+    flow_default = [c for c in flow_cases if c["suite"] == "FLOW"]
+    flow_explicit = [c for c in flow_cases if c["suite"] == "FLOW-EXPLICIT"]
+    if flow_default:
+        unwaived = [c for c in flow_default if not c["waived"]]
+        waived = [c for c in flow_default if c["waived"]]
+        summarize("FLOW default (all)", flow_default, by_id)
+        summarize("FLOW default (unwaived)", unwaived, by_id)
         if waived:
-            summarize("FLOW (waived in kore.k)", waived, by_id)
+            summarize("FLOW default (waived in kore.k)", waived, by_id)
+    if flow_explicit:
+        unwaived_exp = [c for c in flow_explicit if not c["waived"]]
+        summarize("FLOW explicit-only (all)", flow_explicit, by_id)
+        summarize("FLOW explicit-only (unwaived)", unwaived_exp, by_id)
     if legacy_cases:
         summarize("LEGACY (real kompiled definitions)", legacy_cases, by_id)
 
+    unwaived_failures = [
+        c for c in all_cases
+        if not c["waived"] and by_id[c["id"]]["status"] != "pass"
+    ]
+
     if args.json_out:
         payload = {
+            "mode": args.mode,
             "budget": args.budget,
             "wall_seconds": round(elapsed, 3),
             "total": len(all_cases),
+            "unwaived_failures": len(unwaived_failures),
             "cases": [{**c, **by_id[c["id"]]} for c in all_cases],
         }
         args.json_out.write_text(json.dumps(payload, indent=2))
+
+    if unwaived_failures and not args.allow_failures:
+        print(f"\nFAIL-CLOSED: {len(unwaived_failures)} unwaived End.Agrees failures", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

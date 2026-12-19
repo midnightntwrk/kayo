@@ -229,18 +229,30 @@ theorem part (hw : w.Lawful) (hη : η.Sorted w.sig KSort.var)
         result.targets)))
 
 theorem rulelessFinals_meaning (normalize : Normalizes ctx w s η)
-    (scope : Checked w.sig [] s p) (z : w.M.Val) :
-    w.M.unionOf η (ctx.rulelessFinals s p) z ↔ w.M.denotes η p z := by
-  unfold Context.rulelessFinals
-  split
-  next run =>
-    obtain ⟨closed, form⟩ := Bool.and_eq_true_iff.mp run
-    have same := (normalize p ⟨scope, List.isEmpty_iff.mp closed⟩ form).2
-    dsimp only
-    split
-    · exact (branches_denote _ z).trans (same z).symm
-    · simp [Model.unionOf]
-  · simp [Model.unionOf]
+    (scope : Checked w.sig [] s p) {qs : List Pat} (ok : ctx.rulelessFinals? s p = .ok qs)
+    (z : w.M.Val) :
+    w.M.unionOf η qs z ↔ w.M.denotes η p z := by
+  unfold Context.rulelessFinals? at ok
+  split at ok
+  · cases ok
+  next form =>
+    have static : p.finalForm = true := by
+      simpa only [Bool.not_eq_true', Bool.not_eq_false] using form
+    split at ok
+    next closed =>
+      cases hnorm : ctx.normalizeChecked p with
+      | none => rw [hnorm] at ok; cases ok
+      | some norm =>
+        rw [hnorm] at ok
+        cases ok
+        have eqNorm : ctx.normalize p = norm := by rw [Context.normalize, hnorm]; rfl
+        have same := (normalize p ⟨scope, List.isEmpty_iff.mp closed⟩ static).2
+        rw [eqNorm] at same
+        split
+        · exact (branches_denote _ z).trans (same z).symm
+        · simp [Model.unionOf]
+    · cases ok
+      simp [Model.unionOf]
 
 theorem expand (hw : w.Lawful) (hη : η.Sorted w.sig KSort.var)
     (ty : w.sig.sortOK [] s = true) (pieces : Local ctx w s η)
@@ -250,21 +262,25 @@ theorem expand (hw : w.Lawful) (hη : η.Sorted w.sig KSort.var)
     Exact w s η ⟨p,e⟩ := by
   unfold Context.expand at success
   split at success
-  next none =>
-    cases success
-    have final : Included (w.M.denotes η p) (w.Final s) := by
-      intro z _ r applies
-      obtain ⟨i, hi, _⟩ := plan.complete r z applies
-      rw [List.isEmpty_iff.mp none] at hi
-      exact List.not_mem_nil hi
-    refine ⟨?_, (Exact.stationary hw final).image⟩
-    intro z
-    exact (rulelessFinals_meaning normalize scope z).trans
-      ⟨fun h => ⟨h, final z h⟩, And.left⟩
-  next =>
+  · contradiction
+  next form =>
     split at success
-    · contradiction
-    next form =>
+    next none =>
+      cases hrf : ctx.rulelessFinals? s p with
+      | error _ => rw [hrf] at success; cases success
+      | ok qs =>
+        rw [hrf] at success
+        cases success
+        have final : Included (w.M.denotes η p) (w.Final s) := by
+          intro z _ r applies
+          obtain ⟨i, hi, _⟩ := plan.complete r z applies
+          rw [List.isEmpty_iff.mp none] at hi
+          exact List.not_mem_nil hi
+        refine ⟨?_, (Exact.stationary hw final).image⟩
+        intro z
+        exact (rulelessFinals_meaning normalize scope hrf z).trans
+          ⟨fun h => ⟨h, final z h⟩, And.left⟩
+    next =>
       have static : p.finalForm = true := by
         simpa only [Bool.not_eq_true', Bool.not_eq_false] using form
       have normalized : Checked w.sig [] s (ctx.sourceForm p) ∧

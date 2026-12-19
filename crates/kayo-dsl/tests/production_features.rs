@@ -175,7 +175,7 @@ fn external_evm_spec_verifies_across_all_legs_and_real_wasm_keccak() {
     //    and dynamically linking it against `evm_crypto_wasm.component.wasm` inside `wasmtime`!
     let spec_component_bytes = build_spec_component_bytes(
         &proj.core,
-        Some("evm-spec"),
+        Some(&proj.manifest.name),
         Some("evm_keccak256_abc"),
         true,
     )

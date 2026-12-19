@@ -1,19 +1,20 @@
-//! Certify concrete traces and discharge the available equation and handler proofs.
+//! Certify concrete traces against the emitted `definition.kore` / `trace.kore`
+//! via `kore-lean --verify --eval-mode=cbv`, `KoreLean.CLI.evaluate_sound`,
+//! `kayo-symbolic`, `CoreEval`, and Lean kernel replay.
 
 use super::{
     CoreMachine, CoreProgram, LangError, LeanBackend, LeanEmitCtx, LeanMonad, TOOLCHAIN, TypeCtx,
     VariantDecl, VariantKind, expr::lean_str_lit, lean_ident, lean_type,
 };
 use crate::lang::{
-    backend::{
-        Backend, EmittedFile,
-        symbolic::{SymbolicBackend, lower::esc},
-    },
+    backend::{Backend, EmittedFile, symbolic::SymbolicBackend},
+    compare::{KORE_LEAN_BUDGET, KORE_LEAN_READINGS, resolve_kore_lean_binary},
     core_eval::{EvalOutcome, Val, eval_program},
     core_ir::{Expr, LawBody, TestDecl, TypeExpr, WhereClause},
 };
 use kayo_bundle::NullTelemetrySink;
 use kayo_kore::{Definition, Pattern, Sentence, Sort, parse_definition, parse_pattern};
+use kayo_process::ProcessSpec;
 use kayo_symbolic::{
     ExecutionBudget, NativeSymbolicEngine, RunRequest, RuntimeConfig, StopReason, SymbolicEngine,
 };
@@ -21,8 +22,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
+
+mod effects;
+
+static CERTIFY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn error(e: impl Into<String>) -> LangError {
     LangError::Backend {
@@ -31,18 +38,18 @@ fn error(e: impl Into<String>) -> LangError {
     }
 }
 
-/// Scope of the generated simulation evidence.
+/// Scope of the generated certification evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CertificateEvidence {
-    /// Concrete trace replay.
-    TraceOnly,
-    /// Autonomous rule and dispatch equations. Input edges use the supplied Lean relation.
-    GeneralEquations,
-    /// Conditional handler composition using the supplied component simulations.
+    /// Concrete trace verified against the emitted `definition.kore` / `trace.kore`
+    /// via `kore-lean --verify --eval-mode=cbv` and `KoreLean.CLI.evaluate_sound`.
+    KoreLeanVerified,
+    /// Verified trace plus conditional compositional effect-handler simulations.
     EffectComposition,
 }
 
-/// A complete Lake project, including the original definition and the trace driver.
+/// A complete Lake project, including the emitted `definition.kore`, `trace.kore`,
+/// `start.kore`, Lean spec proofs, and `CLI.evaluate_sound` P2 certificate.
 pub struct Certification {
     /// Strength and scope of the generated certificate.
     pub evidence: CertificateEvidence,
@@ -96,12 +103,11 @@ fn project_run(expr: &Expr, name: &str) -> Option<Expr> {
 
 fn driver(core: &CoreProgram, name: &str, run: Option<&Expr>) -> Result<CoreProgram, LangError> {
     let test = if let Some(run) = run {
-        if !matches!(run,Expr::MachineRun{machine,..} if machine==name) {
+        if !matches!(run, Expr::MachineRun { machine, .. } if machine == name) {
             return Err(error(format!("expected {name}::run")));
         }
         TestDecl {
             name: "certify".into(),
-
             body: run.clone(),
             hook_binds: vec![],
         }
@@ -130,7 +136,7 @@ fn definition(core: &CoreProgram) -> Result<(String, Definition), LangError> {
     Ok((file.contents, def))
 }
 
-fn execute(def: &Definition) -> Result<Pattern, LangError> {
+fn execute_symbolic(def: &Definition) -> Result<Pattern, LangError> {
     let budget = ExecutionBudget::default()
         .with_max_steps(20_000)
         .with_max_polls(500_000);
@@ -152,6 +158,60 @@ fn execute(def: &Definition) -> Result<Pattern, LangError> {
         .states
         .pop()
         .ok_or_else(|| error("missing symbolic result"))
+}
+
+fn execute_kore_lean(kore_lean: &Path, trace_kore: &str, start_kore: &str) -> Result<Pattern, LangError> {
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-certify-kore-lean-{}-{}",
+        std::process::id(),
+        CERTIFY_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&tmp).map_err(|e| error(format!("temp dir: {e}")))?;
+    let def_path = tmp.join("trace.kore");
+    let start_path = tmp.join("start.kore");
+    let res = (|| {
+        fs::write(&def_path, trace_kore).map_err(|e| error(format!("write trace.kore: {e}")))?;
+        fs::write(&start_path, start_kore).map_err(|e| error(format!("write start.kore: {e}")))?;
+        let out = kayo_process::run(
+            &ProcessSpec::new(kore_lean)
+                .arg(&def_path)
+                .arg("KAYO-SPEC")
+                .arg(&start_path)
+                .arg("--eval-mode=cbv")
+                .arg("--verify")
+                .arg("--json")
+                .arg(format!("--budget={KORE_LEAN_BUDGET}"))
+                .args(KORE_LEAN_READINGS)
+                .timeout(Duration::from_secs(120)),
+        )
+        .map_err(|e| error(format!("kore-lean invocation failed: {e}")))?;
+        if !out.success() {
+            return Err(error(format!(
+                "kore-lean --verify failed (exit {:?}): {}{}",
+                out.status.code(),
+                out.stdout_lossy(),
+                out.stderr_lossy()
+            )));
+        }
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| error(format!("kore-lean JSON parse failed: {e}")))?;
+        let finals = json
+            .get("finals")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| error(format!("kore-lean did not return finals: {json}")))?;
+        if finals.len() != 1 {
+            return Err(error(format!(
+                "expected 1 kore-lean final, got {}",
+                finals.len()
+            )));
+        }
+        let raw = finals[0]
+            .as_str()
+            .ok_or_else(|| error("kore-lean final entry is not a string"))?;
+        parse_pattern(raw).map_err(|e| error(format!("kore-lean final parse failed: {e}")))
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
 }
 
 fn app<'a>(p: &'a Pattern, head: &str) -> Result<&'a [Pattern], LangError> {
@@ -282,7 +342,7 @@ fn record(core: &CoreProgram, fields: &BTreeMap<String, Val>) -> Result<String, 
     let fs = fields
         .iter()
         .map(|(k, v)| Ok(format!("{} := {}", lean_ident(k), literal(core, v)?)))
-        .collect::<Result<Vec<_>, LangError>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(format!("{{ {} }}", fs.join(", ")))
 }
 
@@ -483,6 +543,8 @@ fn check_constructors(def: &Definition) -> Result<usize, LangError> {
     let cfg = Sort::concrete("SortMCfg");
     let profiles: &[(&str, &[&Sort], &Sort)] = &[
         ("LblVInt", &[&int, &int], &val),
+        ("LblVF32", &[&int], &val),
+        ("LblVF64", &[&int], &val),
         ("LblVU256", &[&int], &val),
         ("LblVBool", &[&boolean], &val),
         ("LblVStr", &[&string], &val),
@@ -549,7 +611,7 @@ fn proofs(
     m: &CoreMachine,
     trace: &[Val],
     encoders: &str,
-    root: &str,
+    expected_pat: &str,
 ) -> Result<String, LangError> {
     let name = &m.name;
     let n = trace.len() - 1;
@@ -622,7 +684,7 @@ def handleOut (c : {name}Cfg) : Option ({name}Cfg × Option {ev}) :=
   | _ => none
 
 theorem steps : ∀ i : Fin {n}, transition (config i.castSucc) (config i.succ) := fun i =>
-  KayoBridge.Trace.replayTrace_steps
+  KayoBridge.replayTrace_steps
     (fun r : {name}StepRec => ({name}Cfg.mk r.tapes r.state))
     (fun c ev => ({name}StepRec.mk c.tapes c.state ev))
     (fun _ _ => rfl)
@@ -638,14 +700,21 @@ theorem steps : ∀ i : Fin {n}, transition (config i.castSucc) (config i.succ) 
       cases h1 : {name}_step_fn hooks a <;> simp [h1] at hs
       cases h2 : handle a <;> simp [h2] at hh
       exact .inr ⟨h1, ev, by simpa [hh] using h2⟩)
-    (show KayoBridge.Trace.replayTrace
+    (show KayoBridge.replayTrace
       (fun r : {name}StepRec => ({name}Cfg.mk r.tapes r.state))
       (fun c ev => ({name}StepRec.mk c.tapes c.state ev))
       stepOut handleOut {n} (row 0) = trace from rfl)
     i.val (Nat.succ_lt_succ i.isLt)
+
+theorem stopped : {name}_step_fn hooks (config {n}) = .propNone ∧
+    handle (config {n}) = .ok none := ⟨rfl, rfl⟩
+
+def expectedTracePat : Pat :=
+  {expected_pat}
+
+theorem trace_encodes : valList (encodeList toKore trace) = expectedTracePat := rfl
 "
     );
-    transfer(&mut out, name, n, root, has_handler(&test.body));
     for law in &core.laws {
         if let LawBody::Steps { machine, .. } = &law.body
             && machine == name
@@ -661,149 +730,23 @@ theorem steps : ∀ i : Fin {n}, transition (config i.castSucc) (config i.succ) 
     Ok(out)
 }
 
-fn has_handler(expr: &Expr) -> bool {
-    match expr {
-        Expr::Let { body, .. } => has_handler(body),
-        Expr::MachineRun { handle_arms, .. } => !handle_arms.is_empty(),
-        _ => false,
-    }
-}
-
-fn transfer(out: &mut String, name: &str, n: usize, root: &str, handled: bool) {
-    let (extra, case) = if handled {
-        (
-            "    (inputs : KayoSpec.Preserved handled I)\n",
-            "exact inputs h",
-        )
-    } else {
-        ("", "obtain ⟨_, ev, hit⟩ := h; cases hit")
-    };
-    let _ = writeln!(
-        out,
-        r#"
-theorem stopped : {name}_step_fn hooks (config {n}) = .propNone ∧
-    handle (config {n}) = .ok none := ⟨rfl, rfl⟩
-
-def chart := KayoBridge.Trace.chart "{root}" {n}
-abbrev request := chart.request
-
-theorem p3 : P3 KayoBridge.Model.standard request := chart.checked.p3
-theorem hasStart : HasStart KayoBridge.Model.standard request := chart.checked.hasStart
-theorem client : Client chart.view KayoBridge.Model.standard request 0
-    (KayoSpec.Terminal chart.view.step) := chart.checked.client
-theorem simulation : Simulation chart.view KayoBridge.Model.standard request 0 := client.toSimulation
-theorem coverage : Coverage chart.view KayoBridge.Model.standard request 0 := simulation.toCoverage
-
-theorem safety_transfer {{I : {name}Cfg → Prop}} (pres : {name}Preserved hooks I)
-{extra}    (init : I (config 0)) {{w : Frame}} {{ρ : Valuation w.M}}
-    (hw : w.Realizes KayoBridge.Model.standard request) (sorted : ρ.Sorted w.sig KSort.var) :
-    Included (w.Reachable Chart.ty (w.M.denotes ρ request.start))
-      (chart.view.Image w ρ (I ∘ config)) := by
-  have inv : KayoSpec.Preserved transition I := by
-    rintro a b (h | h)
-    · exact pres h
-    · {case}
-  exact transfer_safety (KayoBridge.Trace.preserved config steps inv) init coverage hw sorted
-
-theorem duration_exact (t : Nat) : Duration KayoBridge.Model.standard request t ↔ t = {n} :=
-  KayoBridge.Trace.duration "{root}" {n} t
-"#
-    );
-}
-
-fn equation_head(p: &Pattern) -> Option<&str> {
-    if let Pattern::Implies { right, .. } = p
-        && let Pattern::Equals { left, .. } = right.as_ref()
-        && let Pattern::Application { symbol, .. } = left.as_ref()
-    {
-        Some(symbol.as_str())
-    } else {
-        None
-    }
-}
-
-fn equation_slice(def: &Definition, machine: &CoreMachine) -> Definition {
-    let mut pending = vec![];
-    let mut groups = BTreeMap::<_, Vec<_>>::new();
-    for sentence in def.modules.iter().flat_map(|m| &m.sentences) {
-        if let Sentence::Axiom { pattern, .. } = sentence {
-            if let Some(head) = equation_head(pattern) {
-                groups.entry(head).or_default().push(pattern.as_ref());
-            } else if matches!(pattern.as_ref(), Pattern::Rewrites { .. }) {
-                pending.push(pattern.as_ref());
-            }
-        }
-    }
-    let mut heads = BTreeSet::from(["LblPickStep"]);
-    for i in 0..machine.rules.len() {
-        let symbol = format!("LblR'{}'{i}", esc(&machine.name));
-        if let Some(eqs) = groups.get(symbol.as_str()) {
-            pending.extend(eqs);
-        }
-    }
-    pending.extend(groups.remove("LblPickStep").unwrap_or_default());
-    while let Some(p) = pending.pop() {
-        if let Pattern::Application { symbol, .. } = p
-            && heads.insert(symbol.as_str())
-            && let Some(eqs) = groups.remove(symbol.as_str())
-        {
-            pending.extend(eqs);
-        }
-        p.direct_children(&mut pending);
-    }
-    let mut slice = def.clone();
-    for m in &mut slice.modules {
-        m.sentences.retain(|s| match s {
-            Sentence::SymbolDecl { symbol, .. } | Sentence::HookedSymbolDecl { symbol, .. } => {
-                heads.contains(symbol.as_str())
-            }
-            Sentence::Axiom { pattern, .. } => {
-                matches!(pattern.as_ref(), Pattern::Rewrites { .. })
-                    || equation_head(pattern).is_some_and(|head| heads.contains(head))
-            }
-            Sentence::Import { .. }
-            | Sentence::SortDecl { .. }
-            | Sentence::HookedSortDecl { .. } => true,
-            _ => false,
-        });
-    }
-    slice
-}
-
-mod equations;
-
-mod effects;
-
 enum Evidence {
-    Trace,
-    Equations((String, String)),
+    KoreLeanVerified,
     Effect(String),
 }
 
 impl Evidence {
-    fn select(core: &CoreProgram, m: &CoreMachine, def: &Definition) -> Self {
+    fn select(core: &CoreProgram, m: &CoreMachine) -> Self {
         if let Some(proof) = effects::certificate(core, m) {
             Self::Effect(proof)
-        } else if let Some(proof) = equations::certificate(m, def) {
-            Self::Equations(proof)
         } else {
-            Self::Trace
+            Self::KoreLeanVerified
         }
     }
 
     fn theorems(&self, name: &str) -> String {
         let names: &[&str] = match self {
-            Self::Trace => &[],
-            Self::Equations(_) => &[
-                "EqCert.eqSound",
-                "EqCert.equationProof",
-                "EqCert.verified",
-                "EqCert.forward",
-                "EqCert.backward",
-                "EqCert.arbitrary_length",
-                "EqCert.invariant_transfer",
-                "EqCert.withInputs",
-            ],
+            Self::KoreLeanVerified => &[],
             Self::Effect(_) => &[
                 "EffectCert.resume_ok",
                 "EffectCert.cycle_iff",
@@ -821,180 +764,159 @@ impl Evidence {
 
     fn module(&self, name: &str) -> String {
         match self {
-            Self::Trace => format!("Bridge.{name}"),
-            Self::Equations(_) => format!("Bridge.{name}EqCert"),
+            Self::KoreLeanVerified => format!("Bridge.{name}"),
             Self::Effect(_) => format!("Bridge.{name}EffectCert"),
         }
     }
 }
 
-fn emission_check(name: &str, evidence: &Evidence) -> String {
-    let extra = match evidence {
-        Evidence::Trace => {
-            r#"  IO.println "Concrete trace only. No general proof adapter for this machine.""#
-        }
-        Evidence::Equations(_) => {
-            r#"  unless slice.rules == [EqCert.rewrite] do
-    throw <| IO.userError "EqSim rewrite mismatch"
-  for decl in EqCert.profiles do
-    unless slice.declarations.contains decl do
-      throw <| IO.userError s!"EqSim profile mismatch for {decl.name}"
-  let mut count := 0
-  for group in EqCert.equations do
-    for clause in group.clauses do
-      let args := clause.args.map fun
-        | .var _ t | .dv t _ => KSort.app t []
-        | .app _ _ => KayoBridge.sortVal
-      let profile : SymbolDecl := ⟨group.name, [], args, group.sort, false, KayoBridge.KoreRuleSet.fnAttrs⟩
-      unless slice.declarations.contains profile do
-        throw <| IO.userError s!"EqSim function profile mismatch for {group.name}"
-      unless slice.axioms.contains (clause.formula group) do
-        throw <| IO.userError s!"EqSim equation mismatch for {group.name}"
-      count := count + 1
-  let certified := EqCert.equations.flatMap fun g => g.clauses.map (·.formula g)
-  let source ← IO.FS.readFile "runtime.kore"
-  unless KayoPrelude.sha256 source.toUTF8 == EqCert.runtimeDigest do
-    throw <| IO.userError "runtime equation digest mismatch"
-  let .ok runtime := Parser.definition source
-    | throw <| IO.userError "invalid runtime equations"
-  let fixed := (Signature.ofModule runtime "KAYO-RUNTIME").axioms
-  let emitted := slice.axioms.filter fun f => (EquationOrder.lhs? f.body).isSome
-  let remaining := certified.foldl (fun rest f => rest.erase f) emitted
-  unless remaining == fixed && slice.axioms.length == emitted.length + 1 do
-    throw <| IO.userError "uncertified operational equation"
-  IO.println s!"EqSim checked {count} defining equations, {EqCert.profiles.length} profiles and rewrite""#
+fn certificates(name: &str, evidence: &Evidence) -> String {
+    let module = evidence.module(name);
+    format!(
+        r"import KayoBridge.Certificates
+import {module}
+
+set_option autoImplicit false
+set_option maxRecDepth 16384
+set_option maxHeartbeats 8000000
+open KayoBridge KayoBridge.Certificates KoreLean KoreLean.Bridge KoreLean.Rulings
+namespace Bridge.{name}
+
+/-- Conditional real `P2` over the actual parsed KORE text (`trace.kore` / `definition.kore`),
+    discharged via `KoreLean.CLI.evaluate_sound` from a replay-verified
+    `kore-lean --verify --eval-mode=cbv` run. -/
+theorem p2_from_kore_lean (priority : Choice → Formula → Option Nat) (rules : Judgments)
+    {{koreText startText : String}} {{limit : Option Nat}}
+    (ok : CLI.evaluate koreText {root} startText strictReadings limit true .cbv =
+      .answer (.finals [expectedTracePat]) true) :
+    ∃ x y, Parser.SourceRequest koreText {root} startText strictReadings x ∧
+      P1.Answerable y ∧
+      (Parser.RuleAliases.written koreText x).meaning = some y ∧
+      Writable {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] ∧
+      P2 (catalogueFor Backend.runtime (Structural.deployed priority) rules).standard
+        {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] := by
+  simpa only [trace_encodes] using verified_finals_p2 priority rules ok
+
+/-- Budget-independent uniqueness of verified `kore-lean` finals for this machine run. -/
+theorem finals_unique {{koreText startText : String}} {{n m : Nat}} {{other : Pat}}
+    (h₁ : CLI.evaluate koreText {root} startText strictReadings (some n) true .cbv =
+      .answer (.finals [expectedTracePat]) true)
+    (h₂ : CLI.evaluate koreText {root} startText strictReadings (some m) true .cbv =
+      .answer (.finals [other]) true) :
+    other = valList (encodeList toKore trace) := by
+  rw [trace_encodes]
+  exact (verified_finals_unique h₁ h₂).symm
+
+end Bridge.{name}
+",
+        root = lean_str_lit("KAYO-SPEC")
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits the self-contained AuditBridge.lean script in one template"
+)]
+fn audit(name: &str, evidence: &Evidence, kore_lean: &Path) -> String {
+    let core_module = evidence.module(name);
+    let extra = evidence.theorems(name);
+    let kore_lean_lit = lean_str_lit(&kore_lean.to_string_lossy());
+    let readings_args = KORE_LEAN_READINGS
+        .iter()
+        .map(|r| lean_str_lit(r))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let emission_banner = match evidence {
+        Evidence::KoreLeanVerified => {
+            r#"  IO.println "Verified trace.kore against definition.kore via kore-lean --verify --eval-mode=cbv""#
         }
         Evidence::Effect(_) => {
             r#"  IO.println "EffectSim checked handled_forward_sim, handled_backward_sim and effect_swap_equiv""#
         }
     };
-    let module = evidence.module(name);
+    let banner = match evidence {
+        Evidence::KoreLeanVerified => {
+            "Three-leg trace agreement verified on emitted definition.kore via kore-lean --verify and CLI.evaluate_sound"
+        }
+        Evidence::Effect(_) => {
+            "Three-leg trace agreement (kore-lean --verify) and effect-composition certificate passed"
+        }
+    };
     format!(
-        r#"import {module}
+        r#"import Lean
+import Lean.Data.Json
+import {core_module}
 import KoreLean.Parser
-import KayoPrelude.Sha256
 
-open KoreLean
-namespace Bridge.{name}
+open Lean KoreLean
 
 private def signature (file : String) : IO Signature := do
   let .ok d := Parser.definition (← IO.FS.readFile file)
     | throw <| IO.userError s!"KORE parse failed for {{file}}"
   return Signature.ofModule d "KAYO-MACHINE"
 
-def checkEmission : IO Unit := do
-  let slice ← signature "equations.kore"
-  let heads := Std.HashSet.ofList (slice.declarations.map (·.name))
-  for file in ["definition.kore", "trace.kore"] do
-    let sig ← signature file
-    unless sig.rules == slice.rules do
-      throw <| IO.userError s!"rewrite mismatch in {{file}}"
-    unless sig.declarations.filter (fun d => heads.contains d.name) == slice.declarations do
-      throw <| IO.userError s!"symbol profile mismatch in {{file}}"
-    let relevant := fun f : Formula =>
-      (EquationOrder.lhs? f.body).any fun lhs => heads.contains lhs.head.name
-    unless sig.axioms.filter relevant == slice.axioms.filter relevant do
-      throw <| IO.userError s!"defining equation mismatch in {{file}}"
-{extra}
-  IO.println s!"KAYO-MACHINE matched {{slice.axioms.length}} formulas and {{heads.size}} symbol profiles"
+private def verifyWithKoreLean : IO Unit := do
+  let out ← IO.Process.output {{
+    cmd := {kore_lean_lit}
+    args := #["trace.kore", "KAYO-SPEC", "start.kore", "--eval-mode=cbv", "--verify", "--json",
+      "--budget={KORE_LEAN_BUDGET}", {readings_args}]
+  }}
+  if out.exitCode != 0 then
+    throw <| IO.userError s!"kore-lean --verify failed (exit {{out.exitCode}}): {{out.stdout}}{{out.stderr}}"
+  let .ok json := Lean.Json.parse out.stdout
+    | throw <| IO.userError s!"kore-lean output is not valid JSON: {{out.stdout}}"
+  let .ok finals := json.getObjValAs? (Array String) "finals"
+    | throw <| IO.userError s!"kore-lean did not return finals: {{out.stdout}}"
+  let #[rawFinal] := finals
+    | throw <| IO.userError s!"expected 1 kore-lean final, got {{finals.size}}"
+  let .ok actualPat := Parser.pattern rawFinal
+    | throw <| IO.userError s!"failed to parse kore-lean final pattern"
+  unless actualPat == Bridge.{name}.expectedTracePat do
+    throw <| IO.userError "kore-lean --verify final pattern mismatch with Lean trace encoding"
 
-#eval checkEmission
-end Bridge.{name}
-"#
-    )
-}
+private partial def patHeads (acc : Std.HashSet String) : Pat → Std.HashSet String
+  | .app h args => args.foldl patHeads (acc.insert h.name)
+  | .un _ _ p | .bind _ _ _ p | .test _ _ _ p => patHeads acc p
+  | .bin _ _ p q | .cmp _ _ _ p q => patHeads (patHeads acc p) q
+  | _ => acc
 
-fn certificates(name: &str, rows: &[String]) -> String {
-    let n = rows.len() - 1;
-    let mut out = format!(
-        r"import KayoBridge.Certificates
-import Bridge.{name}Emission
+private partial def machineClosure (sig : Signature) (frontier : List String)
+    (seen : Std.HashSet String) : Std.HashSet String :=
+  match frontier with
+  | [] => seen
+  | h :: rest =>
+    let (seen', rest') := sig.axioms.foldl (init := (seen, rest)) fun (s, q) f =>
+      match EquationOrder.lhs? f.body with
+      | some lhs =>
+        if lhs.head.name == h then
+          (patHeads ({{}} : Std.HashSet String) f.body).fold (init := (s, q)) fun (s', q') n =>
+            if s'.contains n then (s', q') else (s'.insert n, n :: q')
+        else (s, q)
+      | none => (s, q)
+    machineClosure sig rest' seen'
 
-set_option autoImplicit false
-set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
-open KayoBridge KoreLean KoreLean.Bridge KoreLean.Exec
-namespace Bridge.{name}
-
-def key (i : Node) (p : Pat) (_ : toKore (row i) = p) : Pat := chart.encode i
-"
-    );
-    for (i, p) in rows.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "def symbolic{i} : Pat := {p}\ndef key{i} : Pat := key {i} symbolic{i} rfl"
-        );
-    }
-    out.push_str("\ndef graph : Certificate :=\n  [");
-    for i in 0..n {
-        let _ = write!(out, "⟨key{i}, ⟨[], [key{}]⟩⟩,\n   ", i + 1);
-    }
-    let evidence = if n == 0 {
-        "theorem stationary : request.signature.rules = [] := chart.checked.rewrites"
-    } else {
-        "theorem supported : Exec.Ground.supports request Chart.ty = true :=\n  Certificates.chart_supports chart (by decide +kernel)"
-    };
-    let (p4, p2) = if n == 0 {
-        ("P4.refl _ request", "P2.no_rules stationary")
-    } else {
-        (
-            "Certificates.replay_p4 supported replay (by decide +kernel)",
-            "Certificates.replay_p2 supported replay",
-        )
-    };
-    let _ = writeln!(
-        out,
-        r"⟨key{n}, ⟨[key{n}], []⟩⟩]
-
-{evidence}
-
-theorem replay : check (Exec.Ground.step request) request.start graph = true := by
-  unfold Exec.Ground.step Exec.Ground.pool
-  rw [chart.checked.rewrites]
-  decide +kernel
-
-theorem reach : P4 KayoBridge.Model.standard request (chart.encode {n}) :=
-  {p4}
-
-theorem finals : P2 KayoBridge.Model.standard request [chart.encode {n}] :=
-  {p2}
-
-theorem output_exact {{w : Frame}} {{ρ : Valuation w.M}} {{z : w.M.Val}} {{i : Node}}
-    (hw : w.Realizes KayoBridge.Model.standard request) (sorted : ρ.Sorted w.sig KSort.var)
-    (rep : chart.view.Represents w ρ i z)
-    (done : w.Fin Chart.ty (w.M.denotes ρ request.start) z) :
-    toKore (row i) = symbolic{n} := by
-  obtain ⟨p, hp, hz⟩ := (finals w hw Chart.ty chart.checked.typed ρ sorted z).mpr done
-  rw [List.mem_singleton] at hp
-  subst p
-  have eq : i = {n} := chart.checked.decode hw rep hz
-  subst i
-  rfl
-
-end Bridge.{name}"
-    );
-    out
-}
-
-fn audit(name: &str, evidence: &Evidence) -> String {
-    let core_module = evidence.module(name);
-    let extra = evidence.theorems(name);
-    let banner = match evidence {
-        Evidence::Trace => {
-            "Three-leg trace agreement passed (synthetic chart; not a definition.kore P2/P3/P4 proof)"
-        }
-        Evidence::Equations(_) => {
-            "Three-leg trace agreement and autonomous equation certificate passed"
-        }
-        Evidence::Effect(_) => {
-            "Three-leg trace agreement and effect-composition certificate passed"
-        }
-    };
-    format!(
-        r#"import Lean.Util.Path
-import Bridge.{name}Emission
-
-open Lean
+private def checkEmission : IO Unit := do
+  let defSig ← signature "definition.kore"
+  let traceSig ← signature "trace.kore"
+  unless defSig.rules == traceSig.rules do
+    throw <| IO.userError "KAYO-MACHINE rewrite mismatch between definition.kore and trace.kore"
+  let seeds := defSig.rules.foldl
+    (fun s r => patHeads (patHeads s r.lhs) r.rhs)
+    (Std.HashSet.ofList ["LblPickStep"])
+  let heads := machineClosure defSig seeds.toList seeds
+  let defDecls := defSig.declarations.filter (fun d => heads.contains d.name)
+  let traceDecls := traceSig.declarations.filter (fun d => heads.contains d.name)
+  unless defDecls == traceDecls do
+    throw <| IO.userError "KAYO-MACHINE symbol profile mismatch between definition.kore and trace.kore"
+  let relevant := fun f : Formula =>
+    (EquationOrder.lhs? f.body).any fun lhs => heads.contains lhs.head.name
+  let defAxioms := defSig.axioms.filter relevant
+  let traceAxioms := traceSig.axioms.filter relevant
+  unless defAxioms == traceAxioms do
+    throw <| IO.userError "KAYO-MACHINE defining equation mismatch between definition.kore and trace.kore"
+  verifyWithKoreLean
+{emission_banner}
+  IO.println s!"KAYO-MACHINE matched {{defAxioms.length}} formulas and {{defDecls.length}} symbol profiles"
 
 def checkProofs : CoreM Unit := do
   let env ← getEnv
@@ -1002,18 +924,16 @@ def checkProofs : CoreM Unit := do
   for m in env.header.moduleNames, data in env.header.moduleData do
     unless (`Bridge).isPrefixOf m || (`Spec).isPrefixOf m do continue
     names := names ++ data.constNames
-  for thm in [`Bridge.{name}.p3, `Bridge.{name}.hasStart, `Bridge.{name}.coverage,
-      `Bridge.{name}.simulation, `Bridge.{name}.client, `Bridge.{name}.safety_transfer,
-      `Bridge.{name}.duration_exact, `Bridge.{name}.run_checked, `Bridge.{name}.steps,
-      `Bridge.{name}.stopped, `Bridge.{name}.replay, `Bridge.{name}.reach,
-      `Bridge.{name}.finals, `Bridge.{name}.output_exact{extra}] do
+  for thm in [`Bridge.{name}.run_checked, `Bridge.{name}.steps, `Bridge.{name}.stopped,
+      `Bridge.{name}.trace_encodes, `Bridge.{name}.p2_from_kore_lean,
+      `Bridge.{name}.finals_unique{extra}] do
     unless names.contains thm && (env.find? thm).any (·.isTheorem) do
       throwError "missing theorem {{thm}}"
   IO.println s!"{{names.size}} declarations checked"
   IO.println "{banner}"
 
 def main : IO Unit := do
-  Bridge.{name}.checkEmission
+  checkEmission
   initSearchPath (← findSysroot)
   let logic ← importModules #[{{ module := `KoreLean.Logic }}] {{}}
   let core ← importModules #[{{ module := `{core_module} }}] {{}}
@@ -1036,13 +956,8 @@ def main : IO Unit := do
 
 fn lakefile(name: &str, evidence: &Evidence, prelude: &Path, bridge: &Path) -> String {
     let core_roots = match evidence {
-        Evidence::Trace => format!("`Bridge.{name}"),
-        _ => format!("`Bridge.{name}, `{}", evidence.module(name)),
-    };
-    let (input, dep) = if matches!(evidence, Evidence::Equations(_)) {
-        ("input_file runtimeKore where\n  path := \"runtime.kore\"\n", ", runtimeKore")
-    } else {
-        ("", "")
+        Evidence::KoreLeanVerified => format!("`Bridge.{name}"),
+        Evidence::Effect(_) => format!("`Bridge.{name}, `{}", evidence.module(name)),
     };
     format!(
         r#"import Lake
@@ -1059,23 +974,33 @@ input_file definitionKore where
   path := "definition.kore"
 input_file traceKore where
   path := "trace.kore"
-input_file equationsKore where
-  path := "equations.kore"
-{input}
+input_file startKore where
+  path := "start.kore"
+
 @[default_target] lean_lib SpecCertificates where
-  needs := #[definitionKore, traceKore, equationsKore{dep}]
-  roots := #[`Bridge.{name}Emission, `Bridge.{name}Certificates]
+  needs := #[definitionKore, traceKore, startKore]
+  roots := #[`Bridge.{name}Certificates]
 "#,
         lean_str_lit(&prelude.to_string_lossy()),
         lean_str_lit(&bridge.to_string_lossy())
     )
 }
 
+fn resolve_kore_lean_for_certify() -> Result<PathBuf, LangError> {
+    resolve_kore_lean_binary()
+        .ok_or_else(|| {
+            error("cannot locate kore-lean binary (build kore-in-lean or set KAYO_KORE_LEAN)")
+        })?
+        .canonicalize()
+        .map_err(|e| error(format!("canonicalize kore-lean: {e}")))
+}
+
 /// Generate a certification package for the first matching test, or supply a closed
 /// `Expr::MachineRun` with concrete initial tapes and optional handler arms.
 ///
 /// # Errors
-/// Fails for missing runs, unsupported data, unsuccessful execution or a KORE mismatch.
+/// Fails for missing runs, unsupported data, unsuccessful execution, missing `kore-lean`,
+/// or any disagreement across `CoreEval`, `kayo-symbolic`, and `kore-lean --verify`.
 pub fn certify(
     core: &CoreProgram,
     name: &str,
@@ -1087,9 +1012,12 @@ pub fn certify(
         .find(|m| m.name == name)
         .ok_or_else(|| error(format!("unknown machine {name}")))?;
     let lean = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean")
-        .ok_or_else(|| error("cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)"))?
+        .ok_or_else(|| {
+            error("cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)")
+        })?
         .canonicalize()
         .map_err(|e| error(e.to_string()))?;
+    let kore_lean = resolve_kore_lean_for_certify()?;
     let prelude = lean.join("kayo-prelude");
     let bridge = lean.join("kayo-bridge");
     let mut files = LeanBackend::emit_modular(core, &prelude)?.files;
@@ -1102,28 +1030,31 @@ pub fn certify(
     let program = driver(core, name, run)?;
     let (driver_kore, driver_def) = definition(&program)?;
     check_constructors(&driver_def)?;
-    let result = execute(&driver_def)?;
-    let rows = symbolic_rows(&result, name)?;
-    let root = format!(
-        "KAYO{}X{}",
-        esc(name),
-        blake3::hash(result.to_kore_string().as_bytes()).to_hex()
-    );
+    let start_kore = "LblTestMain{}()\n";
+    let symbolic_result = execute_symbolic(&driver_def)?;
+    let kore_lean_result = execute_kore_lean(&kore_lean, &driver_kore, start_kore)?;
+    if symbolic_result != kore_lean_result {
+        return Err(error(format!(
+            "kayo-symbolic and kore-lean --verify disagreed on trace.kore:\n  symbolic:  {}\n  kore-lean: {}",
+            symbolic_result.to_kore_string(),
+            kore_lean_result.to_kore_string()
+        )));
+    }
+    let rows = symbolic_rows(&kore_lean_result, name)?;
+    let expected_pat = ground(&kore_lean_result)?;
     let EvalOutcome::Finished(Val::List(trace)) = eval_program(&program) else {
         return Err(error("CoreEval did not produce a trace"));
     };
     if trace.len() != rows.len() || trace.is_empty() {
         return Err(error(format!(
-            "expected matching traces, CoreEval {} rows, symbolic {} rows",
+            "expected matching traces, CoreEval {} rows, kore-lean {} rows",
             trace.len(),
             rows.len()
         )));
     }
-    let slice = equation_slice(&def, m);
-    let evidence = Evidence::select(core, m, &slice);
+    let evidence = Evidence::select(core, m);
     let kind = match &evidence {
-        Evidence::Trace => CertificateEvidence::TraceOnly,
-        Evidence::Equations(_) => CertificateEvidence::GeneralEquations,
+        Evidence::KoreLeanVerified => CertificateEvidence::KoreLeanVerified,
         Evidence::Effect(_) => CertificateEvidence::EffectComposition,
     };
     let mut add = |path: &str, contents: String| {
@@ -1139,27 +1070,18 @@ pub fn certify(
     );
     add("definition.kore", kore);
     add("trace.kore", driver_kore);
+    add("start.kore", start_kore.to_owned());
     add(
         &format!("Bridge/{name}.lean"),
-        proofs(&program, m, &trace, &enc.source, &root)?,
+        proofs(&program, m, &trace, &enc.source, &expected_pat)?,
     );
     add(
         &format!("Bridge/{name}Certificates.lean"),
-        certificates(name, &rows),
+        certificates(name, &evidence),
     );
-    add("equations.kore", slice.to_kore_string());
-    add(
-        &format!("Bridge/{name}Emission.lean"),
-        emission_check(name, &evidence),
-    );
-    add("tools/AuditBridge.lean", audit(name, &evidence));
-    match evidence {
-        Evidence::Trace => (),
-        Evidence::Equations((proof, runtime)) => {
-            add(&format!("Bridge/{name}EqCert.lean"), proof);
-            add("runtime.kore", runtime);
-        }
-        Evidence::Effect(proof) => add(&format!("Bridge/{name}EffectCert.lean"), proof),
+    add("tools/AuditBridge.lean", audit(name, &evidence, &kore_lean));
+    if let Evidence::Effect(proof) = evidence {
+        add(&format!("Bridge/{name}EffectCert.lean"), proof);
     }
     Ok(Certification {
         evidence: kind,

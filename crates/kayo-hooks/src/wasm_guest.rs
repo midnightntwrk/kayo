@@ -31,7 +31,9 @@ use wasmi::{
 };
 
 use crate::HookError;
-use crate::guest::{EntryIndex, GuestCallResponse, GuestHookDispatch, GuestPoolConfig};
+use crate::guest::{
+    DEFAULT_MAX_TABLE_ELEMENTS, EntryIndex, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
+};
 
 /// Required linear memory export name for guest hook modules.
 pub const GUEST_MEMORY_EXPORT: &str = "memory";
@@ -199,6 +201,7 @@ impl GuestHookDispatch for WasmGuestDispatcher {
 
         let limits = StoreLimitsBuilder::new()
             .memory_size(memory_limit)
+            .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
             .instances(1)
             .memories(1)
             .tables(16)
@@ -702,5 +705,71 @@ mod tests {
             dispatcher.invoke(EntryIndex(1), &[1]),
             Err(HookError::UnknownHook(_))
         ));
+    }
+
+    #[test]
+    fn table_growth_bomb_fails_with_resource_exhausted() {
+        // Minimal Guest Plugin ABI v1 module whose `kayo_hook_call` tries to grow a funcref table
+        // by 200_000 elements, exceeding DEFAULT_MAX_TABLE_ELEMENTS (65_536).
+        let mut wasm = Vec::new();
+        wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+        // Type section (2 types: (i32)->i32, (i32,i32,i32)->i64)
+        let type_sec = [
+            0x02,
+            0x60, 0x01, 0x7F, 0x01, 0x7F,
+            0x60, 0x03, 0x7F, 0x7F, 0x7F, 0x01, 0x7E,
+        ];
+        push_section(&mut wasm, 1, &type_sec);
+        // Function section (2 funcs: type 0, type 1)
+        push_section(&mut wasm, 3, &[0x02, 0x00, 0x01]);
+        // Table section (1 funcref table, min=1, no max)
+        push_section(&mut wasm, 4, &[0x01, 0x70, 0x00, 0x01]);
+        // Memory section (1 page)
+        push_section(&mut wasm, 5, &[0x01, 0x00, 0x01]);
+        // Export section: memory, kayo_alloc, kayo_hook_call
+        let mut exp_sec = vec![0x03];
+        push_name(&mut exp_sec, "memory");
+        exp_sec.extend_from_slice(&[0x02, 0x00]);
+        push_name(&mut exp_sec, "kayo_alloc");
+        exp_sec.extend_from_slice(&[0x00, 0x00]);
+        push_name(&mut exp_sec, "kayo_hook_call");
+        exp_sec.extend_from_slice(&[0x00, 0x01]);
+        push_section(&mut wasm, 7, &exp_sec);
+        // Code section:
+        // func 0 (kayo_alloc): return 64
+        let alloc_body = [0x00, 0x41, 0x40, 0x0B];
+        // func 1 (kayo_hook_call): ref.null func; i32.const 200000; table.grow 0; drop; i64.const 0
+        // 200000 in signed LEB128 = 0xC0, 0x9A, 0x0C
+        let hook_body = [
+            0x00,
+            0xD0, 0x70, // ref.null func
+            0x41, 0xC0, 0x9A, 0x0C, // i32.const 200000
+            0xFC, 0x0F, 0x00, // table.grow 0
+            0x1A, // drop
+            0x42, 0x00, // i64.const 0
+            0x0B,
+        ];
+        let mut code_sec = vec![0x02];
+        push_uleb128(
+            &mut code_sec,
+            u32::try_from(alloc_body.len()).expect("small body"),
+        );
+        code_sec.extend_from_slice(&alloc_body);
+        push_uleb128(
+            &mut code_sec,
+            u32::try_from(hook_body.len()).expect("small body"),
+        );
+        code_sec.extend_from_slice(&hook_body);
+        push_section(&mut wasm, 10, &code_sec);
+
+        let dispatcher = WasmGuestDispatcher::from_wasm_bytes(&wasm, GuestPoolConfig::default())
+            .expect("table bomb module loads");
+        let err = dispatcher
+            .invoke(EntryIndex(0), &[1])
+            .expect_err("table.grow above DEFAULT_MAX_TABLE_ELEMENTS must fail");
+        assert!(
+            matches!(err, HookError::GuestResourceExhausted(_)),
+            "expected GuestResourceExhausted for wasmi table bomb, got: {err:?}"
+        );
     }
 }

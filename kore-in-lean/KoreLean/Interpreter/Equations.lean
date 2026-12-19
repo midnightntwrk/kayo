@@ -27,6 +27,7 @@ structure Equation where
   args : List Pat
   rhs : Pat
   premise : Option Pat
+  rank : Option Int := none
   deriving Inhabited, Repr
 
 namespace Equation
@@ -36,23 +37,25 @@ def headOf? : Pat → Option Head
   | .bin .imp _ _ (.cmp .eq _ _ (.app h _) _) => some h
   | _ => none
 
-def fromConclusion? (premise : Option Pat) (conclusion : Pat) : Option Equation := do
+def fromConclusion? (premise : Option Pat) (conclusion : Pat)
+    (rank : Option Int := none) : Option Equation := do
   let .cmp .eq a _ (.app h args) rhs := conclusion | none
   guard a.ground
   let σ := fun (_ : String) => a
   let instPat := fun p : Pat => p.instantiate σ
-  return ⟨h.subst σ, args.map instPat, instPat rhs, premise.map instPat⟩
+  return ⟨h.subst σ, args.map instPat, instPat rhs, premise.map instPat, rank⟩
 
 def equation? (f : Formula) : Option Equation := do
   guard (asserted f)
+  let rank := Priority.resolve (fun _ => none) .equation f.attrs
   match f.body with
-  | .bin .imp _ cond rhs => fromConclusion? (some cond) rhs
-  | _ => fromConclusion? none f.body
+  | .bin .imp _ cond rhs => fromConclusion? (some cond) rhs rank
+  | _ => fromConclusion? none f.body rank
 
 def candidate? : Sentence → Option Equation
   | .ax f => equation? f
   | .aliasDecl d (.app h args) rhs =>
-    if d.params.isEmpty then some ⟨h, args, rhs, none⟩ else none
+    if d.params.isEmpty then some ⟨h, args, rhs, none, none⟩ else none
   | _ => none
 
 def callable (sig : Signature) (h : Head) : Bool :=

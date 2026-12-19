@@ -177,6 +177,12 @@ pub(crate) fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -
             return Err(Error::other("unsupported linked Lean directory"));
         }
         if entry.file_type()?.is_dir() {
+            // A nested directory containing its own lakefile is a separate Lake subpackage
+            // (e.g. `Spec/` in `kayo certify`); its own manifest defines its module roots, so
+            // do not prefix its files as `<dir>.<file>` in the parent package.
+            if path.join("lakefile.lean").is_file() || path.join("lakefile.toml").is_file() {
+                continue;
+            }
             collect_modules(&path, &format!("{prefix}{name}."), out)?;
         } else if let Some(stem) = name.strip_suffix(".lean") {
             let module = format!("{prefix}{stem}");
@@ -323,7 +329,7 @@ fn collect_export_opaques(dir: &Path, modules: &[String]) -> io::Result<BTreeSet
     names.insert(0, String::new());
     for line in BufReader::new(stdout).lines() {
         let line = line?;
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with("{\"ie\":") || line.starts_with("{\"il\":") {
             continue;
         }
         let val: serde_json::Value = serde_json::from_str(&line)
@@ -428,7 +434,11 @@ fn check_export_record(
         if !policy.allow_kore_lean && name.starts_with("KoreLean.") {
             violations.push(format!("forbidden KoreLean import `{name}`"));
         }
-        if !init_opaques.contains(name) && !is_stdlib_std_or_lean_opaque(name) {
+        let allowed_kore_repr = policy.allow_kore_lean && name.starts_with("KoreLean.instRepr");
+        if !init_opaques.contains(name)
+            && !is_stdlib_std_or_lean_opaque(name)
+            && !allowed_kore_repr
+        {
             violations.push(format!("non-total opaque/partial declaration `{name}`"));
         }
     } else if let Some(ind) = val.get("inductive") {
@@ -507,7 +517,7 @@ fn verify_leanexport_policy(
 
     for line in BufReader::new(stdout).lines() {
         let line = line?;
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with("{\"ie\":") || line.starts_with("{\"il\":") {
             continue;
         }
         let val: serde_json::Value = serde_json::from_str(&line)

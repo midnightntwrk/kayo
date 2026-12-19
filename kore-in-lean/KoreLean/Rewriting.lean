@@ -281,7 +281,7 @@ def Signature.guardOfCondition (sig : Signature) (left : Pat) : Guard :=
     else .elsewhere
 
 def Signature.guard (sig : Signature) (left : Pat) : Guard :=
-  sig.guardOfCondition (sig.condition left)
+  sig.guardOfCondition left
 
 def meetTrue (sig : Signature) : Pat → Pat
   | .bin .conj s p q => .bin .conj s (meetTrue sig p) (meetTrue sig q)
@@ -289,11 +289,11 @@ def meetTrue (sig : Signature) : Pat → Pat
   | p => p
 
 /-- t307 interprets a predicate requirement by intersection with true.
-    Ordinary equations and the source formula retain equality. -/
+    Read the guard shape on the written left side before normalization so
+    Plain.normalize rewrites cannot alter whether t307 applies. -/
 def requirement (sig : Signature) (left : Pat) : Option Pat :=
-  let normalized := sig.condition left
-  if sig.predicateRequires == some true && sig.guardOfCondition normalized == .conjunct then
-    some (meetTrue sig normalized)
+  if sig.predicateRequires == some true && sig.guardOfCondition left == .conjunct then
+    some (meetTrue sig (sig.condition left))
   else none
 
 def readRequirement (sig : Signature) (left : Pat) : Option Pat :=

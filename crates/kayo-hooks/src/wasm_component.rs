@@ -20,7 +20,10 @@ use wasmtime::component::{Component, ComponentExportIndex, Linker, Val};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
 
 use crate::HookError;
-use crate::guest::{ComponentVal, GuestPoolConfig, WasmBinaryKind, to_wit_kebab};
+use crate::guest::{
+    ComponentVal, DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_MEMORIES, DEFAULT_MAX_MEMORY_BYTES,
+    DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES, GuestPoolConfig, WasmBinaryKind, to_wit_kebab,
+};
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
 
@@ -146,11 +149,7 @@ impl WasmComponentDispatcher {
         for (import_name, item) in comp_ty.imports(&engine) {
             match item.ty {
                 ComponentItem::ComponentInstance(inst_ty) => {
-                    let provider = find_provider_for_interface(providers, import_name).ok_or_else(|| {
-                        HookError::GuestTrap(format!(
-                            "unsatisfied component import interface `{import_name}` (only pure kayo hook providers are permitted)"
-                        ))
-                    })?;
+                    let provider = find_provider_for_interface(providers, import_name)?;
                     let mut inst_linker = linker.instance(import_name).map_err(|err| {
                         HookError::GuestTrap(format!(
                             "failed to define linked interface `{import_name}`: {err}"
@@ -162,19 +161,22 @@ impl WasmComponentDispatcher {
                             let iface_owned = import_name.to_owned();
                             let fn_owned = fn_name.to_owned();
                             inst_linker
-                                .func_new(fn_name, move |_store, _ty, params, results| {
-                                    let mut cargs = Vec::with_capacity(params.len());
-                                    for p in params {
-                                        let cv = wasmtime_val_to_component(p)
-                                            .map_err(|e| wasmtime::format_err!("{e}"))?;
-                                        cargs.push(cv);
-                                    }
-                                    let ret = prov
-                                        .invoke_typed(Some(&iface_owned), &fn_owned, &cargs)
+                                .func_new(fn_name, move |mut store, _ty, params, results| {
+                                    let caller_fuel = store
+                                        .get_fuel()
                                         .map_err(|e| wasmtime::format_err!("{e}"))?;
-                                    if let Some(slot) = results.first_mut() {
-                                        *slot = component_val_to_wasmtime(&ret);
-                                    }
+                                    let remaining = prov
+                                        .invoke_raw_with_fuel(
+                                            Some(&iface_owned),
+                                            &fn_owned,
+                                            params,
+                                            results,
+                                            caller_fuel,
+                                        )
+                                        .map_err(|e| wasmtime::format_err!("{e}"))?;
+                                    store
+                                        .set_fuel(remaining)
+                                        .map_err(|e| wasmtime::format_err!("{e}"))?;
                                     Ok(())
                                 })
                                 .map_err(|err| {
@@ -282,38 +284,15 @@ impl WasmComponentDispatcher {
             HookError::UnknownHook(label)
         })?;
 
-        let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
-        let _guard = ActiveCallGuard {
-            counter: &self.active_calls,
-        };
-        let _strategy = self.config.select_strategy(prev_active)?;
-        self.invocations.fetch_add(1, Ordering::Relaxed);
-
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(self.config.per_instance_memory_bytes())
-            .build();
-        let mut store = Store::new(&self.engine, ComponentStoreState { limits });
-        store.limiter(|state| &mut state.limits);
-        store
-            .set_fuel(self.config.fuel_per_call)
-            .map_err(|err| HookError::GuestTrap(format!("failed to set component fuel: {err}")))?;
-
-        let instance = self
-            .linker
-            .instantiate(&mut store, &self.component)
-            .map_err(|e| classify_wasmtime_error(&e))?;
-
-        let func = instance.get_func(&mut store, target.index).ok_or_else(|| {
-            HookError::GuestTrap(format!(
-                "resolved export `{}` missing from instantiated component",
-                target.name
-            ))
-        })?;
-
         let params: Vec<Val> = args.iter().map(component_val_to_wasmtime).collect();
         let mut results = vec![Val::Bool(false); target.result_count];
-        func.call(&mut store, &params, &mut results)
-            .map_err(|e| classify_wasmtime_error(&e))?;
+        let _remaining_fuel = self.invoke_raw_with_fuel(
+            interface,
+            func_name,
+            &params,
+            &mut results,
+            self.config.fuel_per_call,
+        )?;
 
         match results.as_slice() {
             [] => Ok(ComponentVal::Unit),
@@ -328,17 +307,82 @@ impl WasmComponentDispatcher {
         }
     }
 
+    /// Invokes an exported WIT function directly on `wasmtime::component::Val` slices using the
+    /// supplied `fuel_budget`, returning the remaining fuel after the call.
+    ///
+    /// Used both by [`Self::invoke_typed`] and by linked-component trampolines so cross-component
+    /// calls share the caller's single fuel budget and avoid lossy `ComponentVal` round-trips.
+    fn invoke_raw_with_fuel(
+        &self,
+        interface: Option<&str>,
+        func_name: &str,
+        params: &[Val],
+        results: &mut [Val],
+        fuel_budget: u64,
+    ) -> Result<u64, HookError> {
+        let target = self.resolve_export(interface, func_name).ok_or_else(|| {
+            let label = interface.map_or_else(
+                || func_name.to_owned(),
+                |iface| format!("{iface}::{func_name}"),
+            );
+            HookError::UnknownHook(label)
+        })?;
+
+        let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
+        let _guard = ActiveCallGuard {
+            counter: &self.active_calls,
+        };
+        let _strategy = self.config.select_strategy(prev_active)?;
+        self.invocations.fetch_add(1, Ordering::Relaxed);
+
+        let limits = build_component_store_limits(self.config.per_instance_memory_bytes());
+        let mut store = Store::new(&self.engine, ComponentStoreState { limits });
+        store.limiter(|state| &mut state.limits);
+        store
+            .set_fuel(fuel_budget)
+            .map_err(|err| HookError::GuestTrap(format!("failed to set component fuel: {err}")))?;
+
+        let instance = self
+            .linker
+            .instantiate(&mut store, &self.component)
+            .map_err(|e| classify_wasmtime_error(&e))?;
+
+        let func = instance.get_func(&mut store, target.index).ok_or_else(|| {
+            HookError::GuestTrap(format!(
+                "resolved export `{}` missing from instantiated component",
+                target.name
+            ))
+        })?;
+
+        func.call(&mut store, params, results)
+            .map_err(|e| classify_wasmtime_error(&e))?;
+
+        store
+            .get_fuel()
+            .map_err(|err| HookError::GuestTrap(format!("failed to read remaining fuel: {err}")))
+    }
+
     fn resolve_export(&self, interface: Option<&str>, func_name: &str) -> Option<&ExportedHookFn> {
         let kebab_fn = to_wit_kebab(func_name);
         if let Some(iface) = interface {
+            let is_qualified = iface.contains(':') || iface.contains('/') || iface.contains('@');
+            if is_qualified {
+                // Fully-qualified `ns:pkg/iface@version` lookups require exact equality.
+                return self.exports.iter().find(|e| {
+                    e.interface.as_deref() == Some(iface)
+                        && (e.name == kebab_fn || e.name == func_name)
+                });
+            }
             let kebab_iface = to_wit_kebab(iface);
-            if let Some(found) = self.exports.iter().find(|e| {
+            let mut matches = self.exports.iter().filter(|e| {
                 e.interface
                     .as_deref()
                     .is_some_and(|exp_iface| interface_matches(exp_iface, iface, &kebab_iface))
                     && (e.name == kebab_fn || e.name == func_name)
-            }) {
-                return Some(found);
+            });
+            if let Some(first) = matches.next() {
+                // Reject ambiguous short-name collisions across multiple packages or versions.
+                return matches.next().is_none().then_some(first);
             }
         }
         // Fallback: top-level exported function with matching name.
@@ -438,10 +482,22 @@ impl WasmHookRuntime {
     }
 }
 
+fn build_component_store_limits(memory_bytes: usize) -> StoreLimits {
+    StoreLimitsBuilder::new()
+        .memory_size(memory_bytes)
+        .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
+        .tables(DEFAULT_MAX_TABLES)
+        .memories(DEFAULT_MAX_MEMORIES)
+        .instances(DEFAULT_MAX_COMPONENT_INSTANCES)
+        .trap_on_grow_failure(true)
+        .build()
+}
+
 fn build_pure_component_engine() -> Result<Engine, HookError> {
     let mut cfg = Config::new();
     cfg.wasm_component_model(true);
     cfg.consume_fuel(true);
+    cfg.wasm_relaxed_simd(false);
     cfg.cranelift_nan_canonicalization(true);
     #[cfg(target_arch = "wasm32")]
     {
@@ -502,26 +558,33 @@ fn count_func_results(func_ty: &ComponentFunc) -> usize {
 fn find_provider_for_interface<'a>(
     providers: &'a [Arc<WasmComponentDispatcher>],
     import_name: &str,
-) -> Option<&'a Arc<WasmComponentDispatcher>> {
-    let short_import = import_name
-        .split_once('@')
-        .map_or(import_name, |(h, _)| h)
-        .rsplit_once('/')
-        .map_or(import_name, |(_, t)| t);
-    providers.iter().find(|p| {
-        p.exports.iter().any(|e| {
-            e.interface
-                .as_deref()
-                .is_some_and(|exp| interface_matches(exp, short_import, short_import))
-        })
-    })
+) -> Result<&'a Arc<WasmComponentDispatcher>, HookError> {
+    let mut matched = providers.iter().filter(|p| {
+        p.exports
+            .iter()
+            .any(|e| e.interface.as_deref() == Some(import_name))
+    });
+    let Some(first) = matched.next() else {
+        return Err(HookError::GuestTrap(format!(
+            "unsatisfied component import interface `{import_name}` (requires exact fully-qualified provider export)"
+        )));
+    };
+    if matched.next().is_some() {
+        return Err(HookError::GuestTrap(format!(
+            "ambiguous providers for component import interface `{import_name}`"
+        )));
+    }
+    Ok(first)
 }
 
 fn interface_matches(exported: &str, raw: &str, kebab: &str) -> bool {
     if exported == raw || exported == kebab {
         return true;
     }
-    // Strip optional `@semver` suffix and optional `ns:pkg/` prefix.
+    if raw.contains(':') || raw.contains('/') || raw.contains('@') {
+        return false;
+    }
+    // Short unqualified lookup only (caller already verified uniqueness).
     let without_ver = exported.split_once('@').map_or(exported, |(head, _)| head);
     let short = without_ver
         .rsplit_once('/')
@@ -530,17 +593,28 @@ fn interface_matches(exported: &str, raw: &str, kebab: &str) -> bool {
 }
 
 fn classify_wasmtime_error(err: &wasmtime::Error) -> HookError {
-    if let Some(trap) = err.downcast_ref::<Trap>() {
-        if matches!(trap, Trap::OutOfFuel) {
+    for cause in err.chain() {
+        if let Some(trap) = cause.downcast_ref::<Trap>()
+            && matches!(trap, Trap::OutOfFuel)
+        {
             return HookError::GuestResourceExhausted("component fuel exhausted".to_owned());
         }
-        return HookError::GuestTrap(format!("component trap: {trap}"));
     }
-    let msg = err.to_string();
-    if msg.contains("out of fuel") || msg.contains("memory") && msg.contains("limit") {
-        HookError::GuestResourceExhausted(msg)
+    let full = format!("{err:#}");
+    let lower = full.to_ascii_lowercase();
+    if lower.contains("out of fuel")
+        || lower.contains("fuel exhausted")
+        || lower.contains("guest resource exhausted")
+        || lower.contains("resource limiter")
+        || ((lower.contains("memory") || lower.contains("table") || lower.contains("instance"))
+            && (lower.contains("limit")
+                || lower.contains("grow")
+                || lower.contains("maximum")
+                || lower.contains("denied")))
+    {
+        HookError::GuestResourceExhausted(full)
     } else {
-        HookError::GuestTrap(msg)
+        HookError::GuestTrap(full)
     }
 }
 
@@ -733,6 +807,7 @@ pub fn run_core_wasm_sequence(
 ) -> Result<Vec<CoreWasmVal>, HookError> {
     let mut cfg = Config::new();
     cfg.consume_fuel(true);
+    cfg.wasm_relaxed_simd(false);
     #[cfg(not(target_arch = "wasm32"))]
     cfg.cranelift_nan_canonicalization(true);
     #[cfg(target_arch = "wasm32")]
@@ -748,12 +823,14 @@ pub fn run_core_wasm_sequence(
         .map_err(|e| HookError::GuestTrap(format!("wasmtime engine init: {e}")))?;
     let module = wasmtime::Module::from_binary(&engine, wasm_bytes)
         .map_err(|e| HookError::GuestTrap(format!("core wasm compile: {e:#}")))?;
-    let mut store = Store::new(&engine, ());
+    let limits = build_component_store_limits(DEFAULT_MAX_MEMORY_BYTES);
+    let mut store = Store::new(&engine, ComponentStoreState { limits });
+    store.limiter(|state| &mut state.limits);
     store
         .set_fuel(fuel)
         .map_err(|e| HookError::GuestTrap(format!("set fuel: {e}")))?;
     let instance = wasmtime::Instance::new(&mut store, &module, &[])
-        .map_err(|e| HookError::GuestTrap(format!("core wasm instantiate: {e}")))?;
+        .map_err(|e| classify_wasmtime_error(&e))?;
 
     let mut last_out = Vec::new();
     for &(export_name, args) in calls {
@@ -776,12 +853,7 @@ pub fn run_core_wasm_sequence(
             .collect();
         let mut wt_results = vec![wasmtime::Val::I32(0); ty.results().len()];
         func.call(&mut store, &wt_args, &mut wt_results)
-            .map_err(|e| {
-                let msg = e
-                    .downcast_ref::<wasmtime::Trap>()
-                    .map_or_else(|| format!("{e:#}"), ToString::to_string);
-                HookError::GuestTrap(msg)
-            })?;
+            .map_err(|e| classify_wasmtime_error(&e))?;
         last_out.clear();
         for v in wt_results {
             match v {
@@ -848,5 +920,332 @@ mod tests {
         let runtime_err = WasmHookRuntime::from_wasm_bytes(b"bad", GuestPoolConfig::default())
             .expect_err("garbage bytes must fail");
         assert!(matches!(runtime_err, HookError::GuestTrap(_)));
+    }
+
+    fn encode_wat(src: &str) -> Vec<u8> {
+        let buf = wast::parser::ParseBuffer::new(src).expect("wat lex");
+        let mut wat = wast::parser::parse::<wast::Wat<'_>>(&buf).expect("wat parse");
+        wat.encode().expect("wat encode")
+    }
+
+    #[test]
+    fn table_growth_bomb_fails_with_resource_exhausted() {
+        // Core Wasm table-growth bomb: tries to grow a funcref table by 200_000 elements.
+        let core_bomb = encode_wat(
+            r#"(module
+                (table 1 funcref)
+                (func (export "bomb") (result i32)
+                    (table.grow 0 (ref.null func) (i32.const 200000))
+                )
+            )"#,
+        );
+        let core_err = super::run_core_wasm_export(&core_bomb, "bomb", &[], 1_000_000)
+            .expect_err("core wasm table.grow past StoreLimits must fail");
+        assert!(
+            matches!(core_err, HookError::GuestResourceExhausted(_)),
+            "expected GuestResourceExhausted for core table bomb, got: {core_err:?}"
+        );
+
+        // Component Model table-growth bomb: declares a core module whose table exceeds limit.
+        let comp_bomb = encode_wat(
+            r#"(component
+                (core module $m
+                    (table 1 funcref)
+                    (func (export "bomb") (result i32)
+                        (table.grow 0 (ref.null func) (i32.const 200000))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func (export "bomb") (result u32)
+                    (canon lift (core func $i "bomb"))
+                )
+            )"#,
+        );
+        let dispatcher =
+            WasmComponentDispatcher::from_wasm_bytes(&comp_bomb, GuestPoolConfig::default())
+                .expect("component compiles");
+        let comp_err = dispatcher
+            .invoke_typed(None, "bomb", &[])
+            .expect_err("component table.grow past StoreLimits must fail");
+        assert!(
+            matches!(comp_err, HookError::GuestResourceExhausted(_)),
+            "expected GuestResourceExhausted for component table bomb, got: {comp_err:?}"
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "constructs two providers and two consumers in WAT to exercise namespace and version isolation"
+    )]
+    fn linked_components_reject_short_name_and_version_collisions() {
+        let provider_a = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "calc") (param i32) (result i32)
+                        (i32.add (local.get 0) (i32.const 10))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $calc (param "x" u32) (result u32)
+                    (canon lift (core func $i "calc"))
+                )
+                (instance $math (export "calc" (func $calc)))
+                (export "foo:a/math@0.1.0" (instance $math))
+            )"#,
+        );
+        let provider_b_v2 = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "calc") (param i32) (result i32)
+                        (i32.add (local.get 0) (i32.const 20))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $calc (param "x" u32) (result u32)
+                    (canon lift (core func $i "calc"))
+                )
+                (instance $math (export "calc" (func $calc)))
+                (export "foo:a/math@0.2.0" (instance $math))
+            )"#,
+        );
+        let consumer_bar = encode_wat(
+            r#"(component
+                (import "bar:b/math@0.1.0" (instance $math
+                    (export "calc" (func (param "x" u32) (result u32)))
+                ))
+                (core func $calc (canon lower (func $math "calc")))
+                (core module $m
+                    (import "env" "calc" (func $c (param i32) (result i32)))
+                    (func (export "run") (param i32) (result i32)
+                        (call $c (local.get 0))
+                    )
+                )
+                (core instance $env (export "calc" (func $calc)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "x" u32) (result u32)
+                    (canon lift (core func $i "run"))
+                )
+            )"#,
+        );
+
+        let disp_a = std::sync::Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes(&provider_a, GuestPoolConfig::default())
+                .expect("provider A compiles"),
+        );
+        let disp_b = std::sync::Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes(&provider_b_v2, GuestPoolConfig::default())
+                .expect("provider B v2 compiles"),
+        );
+
+        // Neither `foo:a/math@0.1.0` nor `foo:a/math@0.2.0` may satisfy `bar:b/math@0.1.0`.
+        let err = WasmComponentDispatcher::from_linked_components(
+            &consumer_bar,
+            &[std::sync::Arc::clone(&disp_a), std::sync::Arc::clone(&disp_b)],
+            GuestPoolConfig::default(),
+        )
+        .expect_err("short-name collision across namespaces must be rejected");
+        assert!(
+            err.to_string().contains("bar:b/math@0.1.0"),
+            "unexpected error: {err}"
+        );
+
+        // Version mismatch: consumer importing `foo:a/math@0.1.0` cannot bind to `@0.2.0`.
+        let consumer_v1 = encode_wat(
+            r#"(component
+                (import "foo:a/math@0.1.0" (instance $math
+                    (export "calc" (func (param "x" u32) (result u32)))
+                ))
+                (core func $calc (canon lower (func $math "calc")))
+                (core module $m
+                    (import "env" "calc" (func $c (param i32) (result i32)))
+                    (func (export "run") (param i32) (result i32)
+                        (call $c (local.get 0))
+                    )
+                )
+                (core instance $env (export "calc" (func $calc)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "x" u32) (result u32)
+                    (canon lift (core func $i "run"))
+                )
+            )"#,
+        );
+        let ver_err = WasmComponentDispatcher::from_linked_components(
+            &consumer_v1,
+            &[std::sync::Arc::clone(&disp_b)],
+            GuestPoolConfig::default(),
+        )
+        .expect_err("version mismatch @0.1.0 vs @0.2.0 must be rejected");
+        assert!(ver_err.to_string().contains("foo:a/math@0.1.0"));
+
+        // Exact fully-qualified match succeeds.
+        let linked = WasmComponentDispatcher::from_linked_components(
+            &consumer_v1,
+            &[disp_a, disp_b],
+            GuestPoolConfig::default(),
+        )
+        .expect("exact fully-qualified match links cleanly");
+        let out = linked
+            .invoke_typed(None, "run", &[crate::guest::ComponentVal::U32(5)])
+            .expect("exact match executes");
+        assert_eq!(out, crate::guest::ComponentVal::U32(15));
+    }
+
+    #[test]
+    fn linked_components_share_single_caller_fuel_budget() {
+        // Provider burns ~20_000 loop iterations per call (enough to exceed a small caller budget
+        // on a single invocation, even though provider's own GuestPoolConfig has 10_000_000 fuel).
+        let provider_burn = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "burn") (param $n i32) (result i32)
+                        (local $i i32)
+                        (block $done
+                            (loop $lp
+                                (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+                                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                                (br $lp)
+                            )
+                        )
+                        (local.get $i)
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $burn (param "n" u32) (result u32)
+                    (canon lift (core func $i "burn"))
+                )
+                (instance $work (export "burn" (func $burn)))
+                (export "kayo:test/work@0.1.0" (instance $work))
+            )"#,
+        );
+        let consumer = encode_wat(
+            r#"(component
+                (import "kayo:test/work@0.1.0" (instance $work
+                    (export "burn" (func (param "n" u32) (result u32)))
+                ))
+                (core func $burn (canon lower (func $work "burn")))
+                (core module $m
+                    (import "env" "burn" (func $b (param i32) (result i32)))
+                    (func (export "run") (param $n i32) (result i32)
+                        (i32.add (call $b (local.get $n)) (call $b (local.get $n)))
+                    )
+                )
+                (core instance $env (export "burn" (func $burn)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "n" u32) (result u32)
+                    (canon lift (core func $i "run"))
+                )
+            )"#,
+        );
+        let prov = std::sync::Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes(&provider_burn, GuestPoolConfig::default())
+                .expect("provider compiles"),
+        );
+        let linked = WasmComponentDispatcher::from_linked_components(
+            &consumer,
+            &[prov],
+            GuestPoolConfig {
+                fuel_per_call: 500,
+                ..GuestPoolConfig::default()
+            },
+        )
+        .expect("links cleanly");
+
+        let err = linked
+            .invoke_typed(None, "run", &[crate::guest::ComponentVal::U32(500)])
+            .expect_err("linked provider must draw from caller's 500-fuel budget");
+        assert!(
+            matches!(err, HookError::GuestResourceExhausted(_)),
+            "expected GuestResourceExhausted from shared fuel budget, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn linked_components_preserve_lossless_val_types_and_canonicalize_nan() {
+        // Provider exports `echo-s8(s8) -> s8` and `nan-bits() -> u32` (testing both direct
+        // `wasmtime::component::Val` passing of narrow signed ints without widening to s64,
+        // and deterministic NaN canonicalization on float arithmetic).
+        let provider = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "echo_s8") (param i32) (result i32)
+                        (local.get 0)
+                    )
+                    (func (export "nan_bits") (result i32)
+                        (i32.reinterpret_f32
+                            (f32.add
+                                (f32.reinterpret_i32 (i32.const 0x7fc12345))
+                                (f32.const 1.0)
+                            )
+                        )
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $echo (param "v" s8) (result s8)
+                    (canon lift (core func $i "echo_s8"))
+                )
+                (func $nan (result u32)
+                    (canon lift (core func $i "nan_bits"))
+                )
+                (instance $iface
+                    (export "echo-s8" (func $echo))
+                    (export "nan-bits" (func $nan))
+                )
+                (export "kayo:test/types@0.1.0" (instance $iface))
+            )"#,
+        );
+        let consumer = encode_wat(
+            r#"(component
+                (import "kayo:test/types@0.1.0" (instance $t
+                    (export "echo-s8" (func (param "v" s8) (result s8)))
+                    (export "nan-bits" (func (result u32)))
+                ))
+                (core func $echo (canon lower (func $t "echo-s8")))
+                (core func $nan (canon lower (func $t "nan-bits")))
+                (core module $m
+                    (import "env" "echo" (func $e (param i32) (result i32)))
+                    (import "env" "nan" (func $n (result i32)))
+                    (func (export "check_s8") (result i32)
+                        (call $e (i32.const -42))
+                    )
+                    (func (export "check_nan") (result i32)
+                        (call $n)
+                    )
+                )
+                (core instance $env
+                    (export "echo" (func $echo))
+                    (export "nan" (func $nan))
+                )
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "check-s8") (result s32)
+                    (canon lift (core func $i "check_s8"))
+                )
+                (func (export "check-nan") (result u32)
+                    (canon lift (core func $i "check_nan"))
+                )
+            )"#,
+        );
+        let prov = std::sync::Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes(&provider, GuestPoolConfig::default())
+                .expect("provider compiles"),
+        );
+        let linked = WasmComponentDispatcher::from_linked_components(
+            &consumer,
+            &[prov],
+            GuestPoolConfig::default(),
+        )
+        .expect("links cleanly");
+
+        // Direct `Val::S8` round-trip must NOT trap on S8->S64 widening mismatch!
+        let s8_res = linked
+            .invoke_typed(None, "check-s8", &[])
+            .expect("lossless s8 linked call succeeds");
+        assert_eq!(s8_res, crate::guest::ComponentVal::S64(-42));
+
+        // Canonical quiet NaN bit pattern (0x7fc0_0000), stripping non-canonical payload 0x12345.
+        let nan_res = linked
+            .invoke_typed(None, "check-nan", &[])
+            .expect("canonical NaN call succeeds");
+        assert_eq!(nan_res, crate::guest::ComponentVal::U32(0x7fc0_0000));
     }
 }

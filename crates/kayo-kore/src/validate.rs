@@ -1058,7 +1058,7 @@ fn finish_pattern_sort(
             let s1 = instantiate_sort(&sig.arg_sorts[1], sig.sort_vars, sort_args);
             let sr = instantiate_sort(sig.result_sort, sig.sort_vars, sort_args);
             if arg_sorts_inferred.len() == 1 {
-                // KORE-in-K `kk:t691-assoc-chain` (1)(e): a 1-operand assoc chain stands for its
+                // KORE associative-chain rule: a 1-operand assoc chain stands for its
                 // sole operand at that operand's own sort without applying `symbol`.
                 return Ok(arg_sorts_inferred[0].clone());
             }

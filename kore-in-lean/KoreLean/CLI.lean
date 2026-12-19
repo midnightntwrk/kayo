@@ -9,7 +9,7 @@ namespace KoreLean.CLI
 def options (xs : List String) (execution : Bool := true) (strict : Bool := false) : Except String (Option Nat × Readings × Bool × EvalMode) := do
   let mut budget : Option Nat := some 10000
   let mut r : Readings := []
-  let mut replay := false
+  let mut replay := true
   let mut evalMode := EvalMode.auto
   let mut mode := Registry.Mode.explicitOnly
   for x in xs do

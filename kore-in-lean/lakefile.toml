@@ -1,6 +1,6 @@
 name = "kore-in-lean"
 version = "0.1.0"
-defaultTargets = ["KoreLean", "kore-lean", "kore-lean-model", "kore-lean-corpus", "kore-lean-compare"]
+defaultTargets = ["KoreLean", "kore-lean"]
 
 [[lean_lib]]
 name = "KoreLean"

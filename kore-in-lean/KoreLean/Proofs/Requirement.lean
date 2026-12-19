@@ -1476,7 +1476,9 @@ private theorem condition_indexed (sig : Signature) {p q : Pat} (h : Plain.alpha
 
 theorem Signature.guard_alpha_compat (sig : Signature) {p q : Pat} (h : Plain.alpha (· == ·) p q = true) :
     sig.guard p = sig.guard q := by
-  rw [guard,guard,← indexed_guard sig (sig.condition p),condition_indexed sig h,indexed_guard]
+  have same : indexed [] p = indexed [] q :=
+    key_injective ((Plain.alphaKey_eq_iff_alpha _ _).mp h)
+  rw [guard,guard,← indexed_guard sig p,same,indexed_guard]
 
 theorem ensuresForm_alpha_compat (sig : Signature) {p q : Pat} (h : Plain.alpha (· == ·) p q = true) :
     ensuresForm sig p = ensuresForm sig q := by
@@ -1523,21 +1525,36 @@ theorem Signature.condition_conj_comm (sig : Signature) (s : KSort) (a b : Pat) 
 theorem Signature.guard_conj_assoc (sig : Signature) (s : KSort) (a b c : Pat) :
     sig.guard (.bin .conj s (.bin .conj s a b) c) =
       sig.guard (.bin .conj s a (.bin .conj s b c)) := by
-  simp only [guard,condition_conj_assoc]
+  have h1 : sig.truthTests (.bin .conj s (.bin .conj s a b) c) =
+      sig.truthTests (.bin .conj s a (.bin .conj s b c)) := by
+    simp only [truthTests,Pat.fold,Signature.atBool,atBoolWith,List.sum_cons,List.sum_nil,
+      Bool.false_eq_true,ite_false,Nat.add_zero,Nat.add_assoc]
+  simp only [guard,guardOfCondition,h1,conjuncts,List.any_append,Bool.or_assoc]
 
 theorem Signature.guard_conj_comm (sig : Signature) (s : KSort) (a b : Pat) :
-    sig.guard (.bin .conj s a b) = sig.guard (.bin .conj s b a) :=
-  congrArg sig.guardOfCondition (sig.condition_conj_comm s a b)
+    sig.guard (.bin .conj s a b) = sig.guard (.bin .conj s b a) := by
+  have h1 : sig.truthTests (.bin .conj s a b) = sig.truthTests (.bin .conj s b a) := by
+    simp only [truthTests,Pat.fold,Signature.atBool,atBoolWith,List.sum_cons,List.sum_nil,
+      Bool.false_eq_true,ite_false,Nat.add_zero]
+    exact Nat.add_comm _ _
+  simp only [guard,guardOfCondition,h1,conjuncts,List.any_append]
+  rw [Bool.or_comm ((conjuncts a).any _) ((conjuncts b).any _),
+    Bool.or_comm ((conjuncts a).any sig.atBool) ((conjuncts b).any sig.atBool)]
 
 theorem requirement_conj_assoc (sig : Signature) (s : KSort) (a b c : Pat) :
     requirement sig (.bin .conj s (.bin .conj s a b) c) =
       requirement sig (.bin .conj s a (.bin .conj s b c)) := by
-  simp only [requirement,Signature.condition_conj_assoc]
+  unfold requirement
+  rw [show sig.guardOfCondition (.bin .conj s (.bin .conj s a b) c) =
+      sig.guardOfCondition (.bin .conj s a (.bin .conj s b c)) from sig.guard_conj_assoc s a b c,
+    sig.condition_conj_assoc]
 
 theorem requirement_conj_comm (sig : Signature) (s : KSort) (a b : Pat) :
     requirement sig (.bin .conj s a b) = requirement sig (.bin .conj s b a) := by
   unfold requirement
-  rw [sig.condition_conj_comm s a b]
+  rw [show sig.guardOfCondition (.bin .conj s a b) =
+      sig.guardOfCondition (.bin .conj s b a) from sig.guard_conj_comm s a b,
+    sig.condition_conj_comm s a b]
 
 theorem plain_typed (h : Typed V params left s) : Typed V params (plain left) s := by
   have a : Plain.AtSort V params [] s (plain left) :=
@@ -1570,7 +1587,6 @@ theorem Rule.lhs_of_guard {sig : Signature} {r : Rule} (mem : r ∈ sig.rules)
 theorem Rule.lhs_typed {sig : Signature} {r : Rule} (mem : r ∈ sig.rules)
     (h : Typed V r.params r.writtenLeft r.ty) : Typed V r.params r.lhs r.ty := by
   rw [lhs,requires_origin mem,readRequirement,requirement]
-  dsimp only
   split
   · exact meetTrue_typed (sig.condition_typed h)
   · exact h

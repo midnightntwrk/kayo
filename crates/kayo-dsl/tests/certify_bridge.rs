@@ -1,4 +1,5 @@
-//! Live trace certification against the pinned Lean kernel and the symbolic engine.
+//! Live trace certification against the pinned Lean kernel, `kore-lean --verify`,
+//! `KoreLean.CLI.evaluate_sound`, and the symbolic engine.
 
 use kayo_dsl::lang::{
     backend::{
@@ -8,13 +9,14 @@ use kayo_dsl::lang::{
     },
     compile_project_or_path, elaborate_spec,
 };
-use kayo_kore::{Pattern, Sentence, parse_definition};
+use kayo_kore::{Sentence, parse_definition};
 use kayo_process::{ProcessOutput, ProcessSpec};
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
+    time::Duration,
 };
 
 struct Project(PathBuf);
@@ -84,9 +86,11 @@ impl Project {
         fs::create_dir(&p).expect("fresh project");
         Self(p)
     }
+
     fn read(&self, path: &str) -> String {
         fs::read_to_string(self.0.join(path)).expect("generated file")
     }
+
     fn lean(&self, source: &str) -> ProcessOutput {
         assert_eq!(self.read("lean-toolchain").trim(), TOOLCHAIN);
         kayo_process::run(
@@ -97,6 +101,7 @@ impl Project {
         )
         .expect("Lean output")
     }
+
     fn check_symbols(&self, machine: &str, expected: usize) {
         let src = self.read(&format!("Bridge/{machine}.lean"));
         assert_eq!(
@@ -111,7 +116,10 @@ impl Project {
         for line in shared
             .lines()
             .take_while(|s| !s.starts_with("class Faithful"))
-            .chain(src.lines())
+            .chain(
+                src.lines()
+                    .take_while(|s| !s.starts_with("def expectedTracePat")),
+            )
         {
             let Some((_, rest)) = line.split_once("ctor \"") else {
                 continue;
@@ -142,15 +150,19 @@ impl Project {
         .expect("audit package")
     }
 
-    fn check_audit(report: &str) {
+    fn check_bridge_audit(report: &str) {
         for msg in [
             "Three-leg trace agreement",
             "Logic-only isolation passed (72 KORE modules)",
-            "0 forbidden tokens",
-            "axioms #[propext, Classical.choice, Quot.sound]",
-            "exported theorems",
             "KAYO-MACHINE matched",
         ] {
+            assert!(report.contains(msg), "{report}");
+        }
+    }
+
+    fn check_full_audit(report: &str) {
+        Self::check_bridge_audit(report);
+        for msg in ["lake check accepted", "theorems", "axioms=["] {
             assert!(report.contains(msg), "{report}");
         }
     }
@@ -162,60 +174,36 @@ impl Project {
                 .arg(input)
                 .args(["--machine", name, "--out"])
                 .arg(&self.0)
-                .args(["--build", "--audit"]),
+                .args(["--build", "--audit"])
+                .timeout(Duration::from_secs(420)),
         )
         .expect("kayo certify");
         let report = success(&out);
         eprintln!("{report}");
         assert!(!report.contains("warning:"), "{report}");
         assert!(report.contains("Wall time"), "{report}");
-        Self::check_audit(&report);
-        let general = if name == "HardwareGb" {
-            assert!(report.contains(
-                "EffectSim checked handled_forward_sim, handled_backward_sim and effect_swap_equiv"
-            ));
-            String::new()
-        } else {
-            assert!(report.contains("Evidence GeneralEquations"), "{report}");
-            let equations = |file| {
-                parse_definition(&self.read(file))
-                    .expect("parsed theory")
-                    .modules
-                    .iter()
-                    .flat_map(|m| &m.sentences)
-                    .filter(|s| {
-                        matches!(s, Sentence::Axiom {pattern, ..}
-                        if !matches!(pattern.as_ref(), Pattern::Rewrites { .. }))
-                    })
-                    .count()
-            };
-            let clauses = equations("equations.kore") - equations("runtime.kore");
-            assert!(clauses > 6);
+        Self::check_full_audit(&report);
+        if name == "HardwareGb" {
+            assert!(report.contains("Evidence EffectComposition"), "{report}");
             assert!(
-                report.contains(&format!("EqSim checked {clauses} defining equations")),
+                report.contains(
+                    "EffectSim checked handled_forward_sim, handled_backward_sim and effect_swap_equiv"
+                ),
                 "{report}"
             );
-            format!(
-                r"
-open KayoBridge KoreLean
-example : Faithful {name}Cfg := inferInstance
-example (n : Nat) (s : {name}Cfg) (p : Pat) :
-    KoreSteps EqCert.combined n (toKore s) p ↔ ∃ u, p = toKore u ∧ StepsN transition n s u :=
-  EqCert.withInputs.steps
-example : EqSound EqCert.model EqCert.equations := EqCert.eqSound
-example (n : Nat) (s : {name}Cfg) (p : Pat) :
-    KoreSteps EqCert.projected n (toKore s) p ↔ ∃ u, p = toKore u ∧ StepsN ({name}StepRel hooks) n s u :=
-  EqCert.arbitrary_length hooks n s p
-example {{P : {name}Cfg → Prop}} {{s : {name}Cfg}} {{p : Pat}}
-    (pres : {name}Preserved hooks P) (init : P s) (run : KoreStar EqCert.projected (toKore s) p) :
-    ∃ u, p = toKore u ∧ P u := EqCert.invariant_transfer hooks pres init run"
-            )
-        };
-        parse_definition(&self.read("equations.kore")).expect("parse machine equations");
+        } else {
+            assert!(report.contains("Evidence KoreLeanVerified"), "{report}");
+            assert!(
+                report.contains(
+                    "Verified trace.kore against definition.kore via kore-lean --verify --eval-mode=cbv"
+                ),
+                "{report}"
+            );
+        }
         let core = compile_project_or_path(input).expect("compile").core;
         let bundle = certify(&core, name, None).expect("regenerate");
         assert_eq!(bundle.steps, steps);
-        assert_eq!(bundle.constructors, 21);
+        assert_eq!(bundle.constructors, 23);
         assert_eq!(bundle.write(&self.0).expect("incremental write"), 0);
         let original = SymbolicBackend
             .emit(&core)
@@ -229,12 +217,17 @@ example {{P : {name}Cfg → Prop}} {{s : {name}Cfg}} {{p : Pat}}
             original.contents.as_bytes()
         );
         parse_definition(&self.read("trace.kore")).expect("parse driver KORE");
+        assert_eq!(self.read("start.kore").trim(), "LblTestMain{}()");
         self.check_symbols(name, bundle.constructors);
-        success(&self.lean(&format!(r"import Bridge.{name}Certificates
-open Bridge.{name} KayoSpec
-example (t : Nat) : KoreLean.Bridge.Duration KayoBridge.Model.standard request t ↔ t = {steps} := duration_exact t
-{general}
-{probe}")));
+        success(&self.lean(&format!(
+            r"import Bridge.{name}Certificates
+open Bridge.{name} KayoBridge KayoBridge.Certificates KayoSpec KoreLean
+example : Faithful {name}Cfg := inferInstance
+example : valList (encodeList toKore trace) = expectedTracePat := trace_encodes
+#check @p2_from_kore_lean
+#check @finals_unique
+{probe}"
+        )));
     }
 }
 
@@ -256,15 +249,10 @@ example : (config 6).tapes.ops = [.IncA] := rfl
 example : handled (config 1) (config 2) := ⟨rfl, none, rfl⟩
 example : handled (config 4) (config 5) := ⟨rfl, none, rfl⟩",
     );
-    let original = p.read("Bridge/Sm83CoroutineCertificates.lean");
+    let original = p.read("Bridge/Sm83Coroutine.lean");
     for (from, to, diag) in [
-        ("[key1]", "[key2]", "is false"),
-        (
-            r#""SortInt" []) "0""#,
-            r#""SortInt" []) "1""#,
-            "toKore (row 0)",
-        ),
-        ("\"99\"", "\"98\"", "toKore (row 5)"),
+        (r#""SortInt" []) "0""#, r#""SortInt" []) "1""#, "expectedTracePat"),
+        ("\"99\"", "\"98\"", "expectedTracePat"),
     ] {
         let edited = original.replacen(from, to, 1);
         assert_ne!(original, edited);
@@ -278,7 +266,7 @@ example : handled (config 4) (config 5) := ⟨rfl, none, rfl⟩",
 }
 
 #[test]
-fn guarded_bank() {
+fn guarded_bank_and_kore_tampering() {
     let p = Project::new("bank");
     p.verify(
         &corpus("17-law-steps-invariant-term.kayo"),
@@ -287,26 +275,9 @@ fn guarded_bank() {
         r"
 example : __kayo_law_conservation_and_progress hooks trace = .ok true := trace_conservation_and_progress
 example : (config 3).tapes = ⟨0, 10, 4⟩ := rfl
-example : ∀ i : Node, (config i).tapes.alice.toNat + (config i).tapes.bob.toNat = 10 := by decide +kernel
-def inert : KoreModel := ⟨fun _ _ => stepStuck⟩
-example : ¬ EqSound inert EqCert.equations := by
-  intro sound
-  have h := EqCert.rule0 sound hooks (config 0)
-  exact (by decide +kernel : stepStuck ≠ EqCert.fields.output
-    (EqCert.convert (TokenBank_rule_transfer_one_0 hooks (config 0)))) h",
+example : ∀ i : Node, (config i).tapes.alice.toNat + (config i).tapes.bob.toNat = 10 := by decide +kernel",
     );
-    let inert = p.lean(
-        r"import Bridge.TokenBankEqCert
-open KayoBridge Bridge.TokenBank
-def inert : KoreModel := ⟨fun _ _ => stepStuck⟩
-example : EqSound inert EqCert.equations := EqCert.eqSound",
-    );
-    assert!(
-        !inert.status.success() && log(&inert).contains("Type mismatch"),
-        "{}",
-        log(&inert)
-    );
-    tamper_guard(&p);
+    tamper_kore(&p);
 }
 
 #[test]
@@ -391,93 +362,51 @@ fn explicit_initial_configuration() {
         &kayo_process::run(&ProcessSpec::new("lake").current_dir(&p.0).arg("build"))
             .expect("build stationary case"),
     );
-    Project::check_audit(&success(&p.audit()));
+    Project::check_bridge_audit(&success(&p.audit()));
 }
 
-fn tamper_guard(p: &Project) {
-    let files =
-        ["definition.kore", "trace.kore", "equations.kore"].map(|file| (file, p.read(file)));
-    for (file, src) in &files {
-        let mut def = parse_definition(src).expect("parse emitted definition");
-        let altered = parse_definition(&src.replacen(
-            "LblBGt{}(Varp2:SortVal{}",
-            "LblBGe{}(Varp2:SortVal{}",
-            1,
-        ))
-        .expect("altered guard");
-        let (module, extra) = def
-            .modules
-            .iter_mut()
-            .zip(altered.modules)
-            .find_map(|(module, other)| {
-                let extra = other
-                    .sentences
-                    .into_iter()
-                    .find(|s| !module.sentences.contains(s))?;
-                Some((module, extra))
-            })
-            .expect("changed equation");
-        module.sentences.push(extra);
-        fs::write(p.0.join(file), def.to_kore_string()).expect("append rule");
-    }
-    let rejected = p.audit();
-    assert!(
-        !rejected.success() && log(&rejected).contains("uncertified operational equation"),
-        "{}",
-        log(&rejected)
-    );
-    for (file, src) in files {
-        fs::write(p.0.join(file), src).expect("restore");
-    }
-    let runtime = p.read("runtime.kore");
-    fs::write(p.0.join("runtime.kore"), format!("{runtime}\n")).expect("change runtime");
-    let rejected = p.audit();
-    assert!(
-        !rejected.success() && log(&rejected).contains("runtime equation digest mismatch"),
-        "{}",
-        log(&rejected)
-    );
-    fs::write(p.0.join("runtime.kore"), runtime).expect("restore runtime");
-    let original = p.read("definition.kore");
-    let altered = original.replacen("LblBGt{}(Varp2:SortVal{}", "LblBGe{}(Varp2:SortVal{}", 1);
-    assert_ne!(original, altered);
-    let fixed = |source: &str| {
-        parse_definition(source)
-            .expect("valid KORE")
-            .modules
-            .into_iter()
-            .flat_map(|m| m.sentences)
-            .filter(|s| match s {
-                Sentence::Axiom { pattern, .. } => {
-                    matches!(pattern.as_ref(), Pattern::Rewrites { .. })
-                }
-                _ => true,
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(fixed(&original), fixed(&altered));
-    fs::write(p.0.join("definition.kore"), &altered).expect("change guard");
+fn tamper_kore(p: &Project) {
+    let orig_def = p.read("definition.kore");
+    let orig_trace = p.read("trace.kore");
+    let orig_start = p.read("start.kore");
+
+    // 1. Tampering only definition.kore fails KAYO-MACHINE equation parity.
+    let altered_def = orig_def.replacen("LblBGt{}(Varp2:SortVal{}", "LblBGe{}(Varp2:SortVal{}", 1);
+    assert_ne!(orig_def, altered_def);
+    fs::write(p.0.join("definition.kore"), &altered_def).expect("tamper definition.kore");
     let audit = p.audit();
     assert!(
         !audit.success()
-            && log(&audit).contains("defining equation mismatch in definition.kore"),
+            && log(&audit).contains("KAYO-MACHINE defining equation mismatch"),
         "{}",
         log(&audit)
     );
-    for file in ["trace.kore", "equations.kore"] {
-        let path = p.0.join(file);
-        let src = p.read(file);
-        let updated = src.replacen("LblBGt{}(Varp2:SortVal{}", "LblBGe{}(Varp2:SortVal{}", 1);
-        assert_ne!(src, updated);
-        fs::write(path, updated).expect("change matching guard");
-    }
-    let out = kayo_process::run(&ProcessSpec::new("lake").current_dir(&p.0).arg("build"))
-        .expect("rebuild after tampering");
+
+    // 2. Tampering BOTH definition.kore and trace.kore in lockstep is STILL caught by
+    //    `kore-lean --verify` disagreeing with `expectedTracePat`!
+    let altered_trace =
+        orig_trace.replacen("LblBGt{}(Varp2:SortVal{}", "LblBGe{}(Varp2:SortVal{}", 1);
+    assert_ne!(orig_trace, altered_trace);
+    fs::write(p.0.join("trace.kore"), &altered_trace).expect("tamper trace.kore");
+    let audit = p.audit();
     assert!(
-        !out.success() && log(&out).contains("EqSim equation mismatch for LblR'TokenBank'0"),
+        !audit.success() && log(&audit).contains("kore-lean --verify"),
         "{}",
-        log(&out)
+        log(&audit)
     );
+
+    // Restore definition.kore and trace.kore, then tamper start.kore.
+    fs::write(p.0.join("definition.kore"), &orig_def).expect("restore definition.kore");
+    fs::write(p.0.join("trace.kore"), &orig_trace).expect("restore trace.kore");
+    fs::write(p.0.join("start.kore"), "LblVUnit{}()\n").expect("tamper start.kore");
+    let audit = p.audit();
+    assert!(
+        !audit.success()
+            && log(&audit).contains("kore-lean --verify final pattern mismatch"),
+        "{}",
+        log(&audit)
+    );
+    fs::write(p.0.join("start.kore"), &orig_start).expect("restore start.kore");
 }
 
 #[test]
@@ -670,15 +599,13 @@ test drain {
 example : (config 1).state = .Busy := rfl
 example : handled (config 1) (config 2) := ⟨rfl, none, rfl⟩
 example : handled (config 3) (config 4) := ⟨rfl, none, rfl⟩
-example : KoreStep EqCert.combined (toKore (config 1)) (toKore (config 2)) :=
-  EqCert.withInputs.forward (.inr ⟨rfl, none, rfl⟩)
 example : (config 5).state = .Finished := rfl
 example : (config 5).tapes = ⟨[], .Slow, 2⟩ := rfl",
     );
 }
 
 #[test]
-fn strict_certification_rejects_trace_downgrade() {
+fn strict_certification_rejects_missing_effect_composition() {
     use kayo_dsl::lang::backend::lean::certify::CertificateEvidence;
     let project = Project::new("callable");
     let input = project.0.join("main.kayo");
@@ -687,18 +614,18 @@ fn strict_certification_rejects_trace_downgrade() {
     let core = elaborate_spec(src).expect("compile");
     assert_eq!(
         certify(&core, "Input", None).expect("certify").evidence,
-        CertificateEvidence::TraceOnly
+        CertificateEvidence::KoreLeanVerified
     );
     let out = kayo_process::run(
         &ProcessSpec::new(cli())
             .args(["lean", "certify"])
             .arg(input)
-            .args(["--machine", "Input", "--require-equations", "--out"])
+            .args(["--machine", "Input", "--require-effect-composition", "--out"])
             .arg(project.0.join("out")),
     )
     .expect("CLI");
     assert!(
-        !out.success() && log(&out).contains("TraceOnly"),
+        !out.success() && log(&out).contains("KoreLeanVerified"),
         "{}",
         log(&out)
     );

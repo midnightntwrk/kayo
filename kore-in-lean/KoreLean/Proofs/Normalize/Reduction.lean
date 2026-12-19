@@ -177,6 +177,47 @@ theorem applied_meaning (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equatio
     rw [first] at hit
     exact constantCall_meaning b proof hit
 
+private theorem uniqueMatch_go_eq {α β : Type} {key : β → Pat} {rankOf : α → Option Int}
+    {xs : List α} {f : α → Option β} {acc v : β} {r : Option Int}
+    (h : Context.uniqueMatch.go key rankOf xs f (some (acc, r)) = some v) : v = acc := by
+  induction xs with
+  | nil => exact (Option.some.inj h).symm
+  | cons x xs ih =>
+    unfold Context.uniqueMatch.go at h
+    dsimp only at h
+    split at h
+    · exact ih h
+    · cases fx : f x with
+      | none =>
+        rw [fx] at h
+        exact ih h
+      | some u =>
+        rw [fx] at h
+        dsimp only at h
+        split at h
+        · exact ih h
+        · cases h
+
+private theorem uniqueMatch_mem {α β : Type} {key : β → Pat} {rankOf : α → Option Int}
+    {xs : List α} {f : α → Option β} {v : β}
+    (h : Context.uniqueMatch key rankOf xs f = some v) :
+    ∃ x ∈ xs, f x = some v := by
+  unfold Context.uniqueMatch at h
+  induction xs with
+  | nil => cases h
+  | cons x xs ih =>
+    unfold Context.uniqueMatch.go at h
+    cases fx : f x with
+    | none =>
+      rw [fx] at h
+      obtain ⟨y, mem, hy⟩ := ih h
+      exact ⟨y, .tail _ mem, hy⟩
+    | some u =>
+      rw [fx] at h
+      have hv : v = u := uniqueMatch_go_eq h
+      subst hv
+      exact ⟨x, .head _, fx⟩
+
 theorem equationRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     (guarded : Preserves ctx.sig M check) :
     Preserves ctx.sig M (ctx.equationRoot check cap) := by
@@ -202,12 +243,12 @@ theorem equationRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations 
         split
         next q chosen =>
           split at chosen
-          · cases direct : (entries.filter (ctx.directed h)).findSome?
+          · cases direct : Context.uniqueMatch id Equation.rank (entries.filter (ctx.directed h))
                 (ctx.applyEquation? check cap h args) with
             | some r =>
               rw [direct] at chosen
               cases Option.some.inj chosen
-              obtain ⟨eqn, mem, hit⟩ := List.exists_of_findSome?_eq_some direct
+              obtain ⟨eqn, mem, hit⟩ := uniqueMatch_mem direct
               exact apply eqn (List.mem_filter.mp mem).1 _ hit
             | none =>
               rw [direct] at chosen
@@ -1122,7 +1163,7 @@ theorem groundRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
     next entries lookup =>
       split
       next ds q found =>
-        obtain ⟨e,mem,hit⟩ := List.exists_of_findSome?_eq_some found
+        obtain ⟨e,mem,hit⟩ := uniqueMatch_mem found
         obtain ⟨rd,rep⟩ := groundCall b prior safe hp (eqs.normal _ _ lookup e mem) hit
         exact rep.trans (safe ds rd _ _ rep.checked)
       · exact .refl hp
@@ -1299,19 +1340,43 @@ theorem groundRounds (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations 
     · have rep := groundEval b sep eqs cap depth none [] (by simp [ReadyValues]) _ _ hp
       exact rep.trans (ih _ _ rep.checked)
 
+theorem groundRoundsChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    (cap depth rounds : Nat) {s : KSort} {p q : Pat} (hp : Checked ctx.sig [] s p)
+    (h : ctx.groundRoundsChecked cap depth rounds p = some q) :
+    Replaces ctx.sig M s p q := by
+  induction rounds generalizing p with
+  | zero => cases h
+  | succ n ih =>
+    rw [Context.groundRoundsChecked] at h
+    dsimp only at h
+    split at h
+    · cases Option.some.inj h
+      exact .refl hp
+    · have rep := groundEval b sep eqs cap depth none [] (by simp [ReadyValues]) _ _ hp
+      exact rep.trans (ih rep.checked h)
+
+theorem normalizeChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    {s : KSort} {p q : Pat} (hp : Checked ctx.sig [] s p)
+    (h : ctx.normalizeChecked p = some q) :
+    Replaces ctx.sig M s p q := by
+  unfold Context.normalizeChecked at h
+  split at h
+  · split at h
+    · exact groundRoundsChecked b sep eqs _ _ _ hp h
+    · cases Option.some.inj h; exact .refl hp
+  split at h
+  · cases Option.some.inj h; exact .refl hp
+  dsimp only at h
+  split at h
+  · cases Option.some.inj h; exact normalizeWith b sep eqs {} s p hp
+  · cases h
+
 theorem normalize (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M) :
     Preserves ctx.sig M ctx.normalize := by
   intro s p hp
   unfold Context.normalize
-  split
-  · split
-    · exact groundRounds b sep eqs _ _ _ _ _ hp
-    · exact .refl hp
-  split
-  · exact .refl hp
-  dsimp only
-  split
-  · exact normalizeWith b sep eqs {} s p hp
-  · exact .refl hp
+  cases h : ctx.normalizeChecked p with
+  | none => exact .refl hp
+  | some q => exact normalizeChecked b sep eqs hp h
 
 end KoreLean.Exec.Normalize

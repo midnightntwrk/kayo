@@ -32,6 +32,9 @@ theorem scope : Ticket "unsupported:invariant-off-sort" :=
 theorem reading : Ticket "unsupported:readings-inadmissible" :=
   List.mem_of_getElem? (l := tickets) (i := 84) rfl
 
+theorem searchBound : Ticket "unsupported:search-bound" :=
+  List.mem_of_getElem? (l := tickets) (i := 168) rfl
+
 end KoreLean.Registry.Issuable
 
 namespace KoreLean.Exec.Diagnostic

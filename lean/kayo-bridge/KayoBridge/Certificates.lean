@@ -1,9 +1,18 @@
 import KayoBridge.Model
 import KayoBridge.Machine
 import KoreLean.Bridge.Ground
+import KoreLean.Proofs.CLI
 
 namespace KayoBridge.Certificates
-open KoreLean KoreLean.Bridge KoreLean.Exec
+open KoreLean KoreLean.Bridge KoreLean.Exec KoreLean.Rulings
+
+/-- Explicit strict readings used when evaluating emitted KORE definitions with
+    `kore-lean --eval-mode=cbv --verify`. -/
+def strictReadings : Readings :=
+  Registry.Mode.explicitOnly.expand Registry.parameters
+    [("functional-attribute-meaning", "functional-axiom"),
+     ("constructor-attribute-meaning", "no-confusion"),
+     ("base2string-letter-case", "lowercase")]
 
 variable {std : Standard} {x : Request} {s : KSort} {rows : Certificate}
   {p q : Pat} {fs : List Pat} {host : Builtin.Host}
@@ -43,40 +52,45 @@ theorem replay_equivalent_p4 (ok : Exec.Ground.supports x s = true)
 theorem equivalent_p2 (eq : Equivalent std x p q) (finals : P2 std x [p]) : P2 std x [q] :=
   eq.finals finals
 
-open Exec.Ground
+/-- Full `CLI.SoundFor .cbv` theorem over the actual parsed KORE definition text
+    from a replay-verified `kore-lean --verify --eval-mode=cbv` run. -/
+theorem verified_finals_sound (priority : Choice → Formula → Option Nat) (rules : Judgments)
+    {text root initial : String} {rs : Readings} {limit : Option Nat} {finalPat : Pat}
+    (ok : CLI.evaluate text root initial rs limit true .cbv = .answer (.finals [finalPat]) true) :
+    CLI.SoundFor .cbv priority rules text root initial rs (.finals [finalPat]) :=
+  CLI.evaluate_sound priority rules ok
 
-variable {α : Type} (m : Chart α)
+/-- Extract the real `P2` statement over the parsed KORE definition text from a
+    replay-verified `kore-lean --verify --eval-mode=cbv` run.
+    Unlike synthetic chart proofs, `SourceRequest` ties `P2` directly to the actual
+    emitted KORE text. -/
+theorem verified_finals_p2 (priority : Choice → Formula → Option Nat) (rules : Judgments)
+    {text root initial : String} {rs : Readings} {limit : Option Nat} {finalPat : Pat}
+    (ok : CLI.evaluate text root initial rs limit true .cbv = .answer (.finals [finalPat]) true) :
+    ∃ x y, Parser.SourceRequest text root initial rs x ∧
+      P1.Answerable y ∧
+      (Parser.RuleAliases.written text x).meaning = some y ∧
+      Writable { y with evalMode := .cbv } [finalPat] ∧
+      P2 (catalogueFor Backend.runtime (Structural.deployed priority) rules).standard
+        { y with evalMode := .cbv } [finalPat] := by
+  have h := verified_finals_sound priority rules ok
+  cases h with
+  | halted _ _ cause =>
+    rcases cause with h1 | h2 | ⟨_, _, _, h3, _⟩
+    · cases h1
+    · cases h2
+    · cases h3
+  | accepted src valid meaning result =>
+    exact ⟨_, _, src, valid, meaning, result.1, result.2⟩
 
-theorem chart_tree (a : α) : tree m.request.signature Chart.ty (m.encode a) = true := by
-  rw [Chart.encode, tree, m.profile]
-  have decl : declared m.request.signature (m.head a) [] Chart.ty = true := by
-    rw [declared, m.checked.symbols]
-    exact List.any_eq_true.mpr ⟨m.symbol a, List.mem_map_of_mem (m.complete a),
-      decide_eq_true ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
-  simp [decl, trees]
-
-theorem chart_supports (live : m.rules ≠ []) : supports m.request Chart.ty = true := by
-  apply decide_eq_true
-  refine ⟨m.checked.typed, rfl, m.checked.rewrites ▸ live, m.checked.clear,
-    .tail _ (.head _), chart_tree m m.start, List.all_eq_true.mpr ?_, (writable_iff _ _).mpr ?_⟩
-  · intro r hr
-    rw [m.checked.rewrites, Chart.mem_rules] at hr
-    obtain ⟨a, b, _, rfl⟩ := hr
-    exact decide_eq_true ⟨rfl, rfl, rfl, chart_tree m a, .inl (chart_tree m b)⟩
-  · intro p hp
-    obtain ⟨a, rfl⟩ : ∃ a, p = m.encode a := by
-      rcases pool_iff.mp hp with rfl | ⟨r, hr, _, rfl⟩
-      · exact ⟨m.start, rfl⟩
-      · rw [m.checked.rewrites, Chart.mem_rules] at hr
-        obtain ⟨_, b, _, rfl⟩ := hr
-        exact ⟨b, rfl⟩
-    have ty : m.request.signature.result? (m.encode a) = some Chart.ty := by
-      rw [Chart.encode, Signature.result?, Chart.profile]
-      rfl
-    refine ⟨rfl, ?_, ty.trans m.checked.typed.symm⟩
-    rw [P1.patternOK, ty]
-    change (true && ((P1.nodeOK m.request.signature [] (.app (m.head a) [])) && true) && true) = true
-    rw [P1.nodeOK, Chart.profile]
-    rfl
+/-- Budget-independent uniqueness of verified `kore-lean` finals over the actual KORE text. -/
+theorem verified_finals_unique {text root initial : String} {rs : Readings}
+    {n m : Nat} {p q : Pat}
+    (h₁ : CLI.evaluate text root initial rs (some n) true .cbv = .answer (.finals [p]) true)
+    (h₂ : CLI.evaluate text root initial rs (some m) true .cbv = .answer (.finals [q]) true) :
+    p = q := by
+  have eq := CLI.evaluate_unique h₁ h₂
+  cases eq
+  rfl
 
 end KayoBridge.Certificates

@@ -18,6 +18,18 @@ pub const DEFAULT_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// Default deterministic fuel ceiling charged per guest hook invocation.
 pub const DEFAULT_FUEL_PER_CALL: u64 = 10_000_000;
 
+/// Default cap on table elements per guest store (prevents table-growth exhaustion).
+pub const DEFAULT_MAX_TABLE_ELEMENTS: usize = 65_536;
+
+/// Default cap on tables per guest store.
+pub const DEFAULT_MAX_TABLES: usize = 16;
+
+/// Default cap on linear memories per guest store.
+pub const DEFAULT_MAX_MEMORIES: usize = 16;
+
+/// Default cap on component sub-instances per guest store.
+pub const DEFAULT_MAX_COMPONENT_INSTANCES: usize = 64;
+
 /// Minimum WebAssembly linear memory size (one `64 KiB` Wasm page).
 pub const WASM_PAGE_BYTES: usize = 64 * 1024;
 

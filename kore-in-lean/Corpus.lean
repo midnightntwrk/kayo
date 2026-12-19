@@ -2,7 +2,6 @@ import KoreLean.Backend.Runtime
 import KoreLean.Printer
 import KoreLean.Console
 import KoreLean.Agreement
-import KoreLean.Comparison
 
 open KoreLean
 
@@ -86,12 +85,7 @@ private def runCase (line : String) : IO String := do
   | .answer act replayed =>
     if !replayed then
       return s!"{cid}\treplay_error\terror\tcertificate replay failed\tfalse\t{dt / 1000}"
-    let ok := match act, expected with
-      | .finals _, .finals _ =>
-        match Parser.request text root initial readings with
-        | .ok x => Comparison.agrees x act expected
-        | .error _ => Agreement.agrees act expected
-      | _, _ => Agreement.agrees act expected
+    let ok := Agreement.agrees act expected
     let st :=
       if ok then "pass"
       else match act with
@@ -101,17 +95,25 @@ private def runCase (line : String) : IO String := do
     let detail := sanitize (CLI.render act)
     return s!"{cid}\t{st}\t{endKind act}\t{detail}\t{replayed}\t{dt / 1000}"
 
+private def isPassRow (row : String) : Bool :=
+  match row.splitOn "\t" with
+  | _ :: "pass" :: _ => true
+  | _ => false
+
 def main (args : List String) : IO UInt32 := CLI.command "kore-lean-corpus" args do
   let stdout ← IO.getStdout
   match args with
   | [path] =>
     let content ← CLI.readFile path
+    let mut failed := false
     for line in content.splitOn "\n" do
       if !line.isEmpty then
         let out ← runCase line
+        if !isPassRow out then
+          failed := true
         stdout.putStrLn out
         stdout.flush
-    return 0
+    return if failed then 1 else 0
   | [] =>
     let stdin ← IO.getStdin
     repeat do

@@ -25,11 +25,8 @@ def Source.lift (c : Source) (d : Definition) :=
 variable {priority : Choice → Formula → Option Nat} {rules : Judgments}
 
 theorem classification {x : Request} {a b : End} (h : CLI.Classified priority rules x b)
-    (eq : a.Agrees b) : CLI.Classified priority rules x a := by
-  rcases h with h | ⟨id,rfl,h⟩
-  · exact .inl (h.transfer eq.symm)
-  · have same : a = .undetermined id := by cases a <;> exact eq
-    exact .inr ⟨id,same,h.transfer eq.symm⟩
+    (eq : a.Agrees b) : CLI.Classified priority rules x a :=
+  h.transfer eq.symm
 
 private theorem transport {t m s : String} {rs : Readings} {a b : End}
     (h : CLI.Sound priority rules t m s rs b) (eq : a.Agrees b) :

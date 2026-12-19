@@ -1313,6 +1313,27 @@ def preserveGeneral (ctx : Context) (h : Head) :=
       | _ => true
     | _ => false
 
+/-- Apply a matching pass across same-rank equations, refusing to silently pick
+    sentence order when two equations at the same rank produce conflicting results.
+    Equations at strictly different ranks are skipped once a match is found. -/
+def uniqueMatch {α β : Type} (key : β → Pat) (rankOf : α → Option Int) :
+    List α → (α → Option β) → Option β :=
+  fun xs f => go xs f none
+where
+  go : List α → (α → Option β) → Option (β × Option Int) → Option β
+    | [], _, acc => acc.map Prod.fst
+    | x :: xs, f, acc =>
+      match acc with
+      | none =>
+        match f x with
+        | none => go xs f none
+        | some v => go xs f (some (v, rankOf x))
+      | some (prev, prevRank) =>
+        if rankOf x != prevRank then go xs f (some (prev, prevRank))
+        else match f x with
+          | none => go xs f (some (prev, prevRank))
+          | some v => if key v == key prev then go xs f (some (prev, prevRank)) else none
+
 def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
   | .app h args =>
     let raw := Pat.app h args
@@ -1325,7 +1346,7 @@ def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
         let eqns := eqns.filter (ctx.directed h)
         let found :=
           if Equation.rewritten ctx.sig h then
-            (eqns.findSome? (ctx.applyEquation? check cap h args)).orElse fun _ =>
+            (uniqueMatch id Equation.rank eqns (ctx.applyEquation? check cap h args)).orElse fun _ =>
               if Equation.callable ctx.sig h then ctx.splitCall check h args eqns else none
           else Equation.heldChoice ctx.sig (eqns.filterMap fun e =>
             (ctx.applyEquation? check cap h args e).map (Equation.heldKey ctx.sig e, ·))
@@ -2296,7 +2317,7 @@ def groundRoot (ctx : Context) (known : List Pat) (recur : List Pat → Pat → 
     if out != raw then out else
       match ctx.info.equations[h.name]? with
       | some eqns =>
-        match eqns.findSome? (ctx.groundCall known recur cap h args) with
+        match uniqueMatch Prod.snd Equation.rank eqns (ctx.groundCall known recur cap h args) with
         | some (done,rhs) => recur done rhs
         | none => raw
       | none => raw
@@ -2387,21 +2408,32 @@ def groundRounds (ctx : Context) (cap depth : Nat) : Nat → Pat → Pat
     let q := ctx.groundEval cap depth none [] p
     if q == p then p else ctx.groundRounds cap depth n q
 
-/-- Stepping and replay share one policy. Exhaustion leaves a pattern,
-    never a negative conclusion about applicability. A reduction cut off
-    before it is stable keeps the pattern as written. -/
-def normalize (ctx : Context) (p : Pat) : Pat :=
+def groundRoundsChecked (ctx : Context) (cap depth : Nat) : Nat → Pat → Option Pat
+  | 0, _ => none
+  | n+1, p =>
+    let q := ctx.groundEval cap depth none [] p
+    if q == p then some p else ctx.groundRoundsChecked cap depth n q
+
+/-- Checked normalization that reports `none` when an internal evaluation cut
+    (ground round cap or non-stable step/node limit) prevented stability. -/
+def normalizeChecked (ctx : Context) (p : Pat) : Option Pat :=
   if ctx.groundMode then
     if p.closed then
       let n := p.nodeCount
       let rounds := match ctx.info.evalMode with
         | .cbv => 256
         | _ => 1
-      ctx.groundRounds (n + 150000) (min 5000 (1200 + n / 10)) rounds p
-    else p
-  else if ctx.plainLiteral p then p else
+      ctx.groundRoundsChecked (n + 150000) (min 5000 (1200 + n / 10)) rounds p
+    else some p
+  else if ctx.plainLiteral p then some p else
     let r := ctx.normalizeWith {} p
-    if r.stop == .stable then r.term else p
+    if r.stop == .stable then some r.term else none
+
+/-- Stepping and replay share one policy. Exhaustion leaves a pattern,
+    never a negative conclusion about applicability. A reduction cut off
+    before it is stable keeps the pattern as written. -/
+def normalize (ctx : Context) (p : Pat) : Pat :=
+  (ctx.normalizeChecked p).getD p
 
 end Context
 end KoreLean.Exec

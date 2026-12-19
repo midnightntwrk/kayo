@@ -2675,10 +2675,9 @@ fn effective_rule_priority(
             {
                 best = Some(best.map_or(val, |cur| cur.min(val)));
             } else {
-                // KORE-in-K ruling `kk:t409-priority-not-numeral`: a string literal priority that
-                // is not an unsigned decimal numeral (e.g. `"-1"` or `""`) is an unstated priority.
-                // Record it in `unsupported_axioms` rather than aborting load so standalone rules
-                // still execute per `t409`.
+                // KORE priority-attribute rule: a string literal priority that is not an unsigned
+                // decimal numeral (e.g. `"-1"` or `""`) is an unstated priority. Record it in
+                // `unsupported_axioms` rather than aborting load so standalone rules still execute.
                 warning = Some(format!(
                     "non-numeral `priority` attribute `{raw}` (unstated priority)"
                 ));

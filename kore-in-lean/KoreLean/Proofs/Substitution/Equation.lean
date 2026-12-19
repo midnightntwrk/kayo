@@ -29,11 +29,11 @@ structure Bound (eqn : Equation) : Prop where
 variable {sig : Signature} {M : Model} {params : List String} {attrs : Attrs}
   {a t : KSort} {h : Head} {args : List Pat} {cond rhs : Pat} {σ : SortEnv}
 
-theorem ValidAt.of_equality
+theorem ValidAt.of_equality {rank : Option Int}
     (sat : M.Satisfies sig ⟨params, .cmp .eq a t (.app h args) rhs, attrs⟩)
     (ok : P1.patternOK sig params (.cmp .eq a t (.app h args) rhs) = true)
     (ground : GroundEnv sig params σ) (nonempty : Inhabits (M.carrier (t.subst σ))) :
-    ValidAt ⟨h.subst σ, args.map (fun p => p.instantiate σ), rhs.instantiate σ, none⟩
+    ValidAt ⟨h.subst σ, args.map (fun p => p.instantiate σ), rhs.instantiate σ, none, rank⟩
       sig M (t.subst σ) := by
   intro η sorted _
   obtain ⟨z, hz⟩ := nonempty
@@ -43,13 +43,13 @@ theorem ValidAt.of_equality
     Model.compareRegion] at holds
   exact funext fun y => propext (holds.2 y)
 
-theorem ValidAt.of_conditional
+theorem ValidAt.of_conditional {rank : Option Int}
     (sat : M.Satisfies sig ⟨params, .bin .imp t cond (.cmp .eq a t (.app h args) rhs), attrs⟩)
     (ok : P1.patternOK sig params
       (.bin .imp t cond (.cmp .eq a t (.app h args) rhs)) = true)
     (ground : GroundEnv sig params σ) (nonempty : Inhabits (M.carrier (t.subst σ))) :
     ValidAt ⟨h.subst σ, args.map (fun p => p.instantiate σ), rhs.instantiate σ,
-      some (cond.instantiate σ)⟩ sig M (t.subst σ) := by
+      some (cond.instantiate σ), rank⟩ sig M (t.subst σ) := by
   intro η sorted premise
   obtain ⟨z, hz⟩ := nonempty
   have holds := sat.instantiate ok (s := t) rfl ground sorted z hz
@@ -63,7 +63,7 @@ theorem ValidAt.of_conditional
 
 theorem ValidAt.of_alias {d : SymbolDecl}
     (aliasDef : M.Defines sig d (.app h args) rhs) (mono : d.params = []) :
-    ValidAt ⟨h, args, rhs, none⟩ sig M t := by
+    ValidAt ⟨h, args, rhs, none, none⟩ sig M t := by
   intro η sorted _
   have ground : GroundEnv sig d.params KSort.var := by
     rw [mono]

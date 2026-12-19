@@ -171,7 +171,7 @@ def profile (q : Loose) (sig : Signature) : Sentence → Bool
       ((bare d.attrs "constructor" = true ∨ bare d.attrs "injective" = true) →
         ((d.name = q.start ∧ d.args.length = 0) ∨ (d.name = q.wrap ∧ d.args.length = 1))))
   | .aliasDecl .. => false
-  | .ax f => decide (hasAttr f.conventions "subsort" = false ∧ (asserted f = true → q.law f.body = true))
+  | .ax f => decide (hasAttr f.conventions "subsort" = false ∧ hasOverload f.conventions = false ∧ (asserted f = true → q.law f.body = true))
   | _ => true
 
 def outsideDomain : Point := ⟨"dv-outside-domain","kk:t815-dv-outside-domain"⟩
@@ -338,7 +338,7 @@ def profile (q : Branch) (sig : Signature) : Sentence → Bool
   | .sortDecl d => q.sortCheck sig d
   | .symbol d => q.marks d
   | .aliasDecl .. => false
-  | .ax f => decide (hasAttr f.conventions "subsort" = false ∧ (asserted f = true → q.law f.body = true))
+  | .ax f => decide (hasAttr f.conventions "subsort" = false ∧ hasOverload f.conventions = false ∧ (asserted f = true → q.law f.body = true))
   | _ => true
 
 set_option synthInstance.maxSize 512 in
@@ -422,14 +422,16 @@ def profile (q : Unfixed) : Sentence → Bool
         bare d.attrs "functional" = false)
   | .aliasDecl .. => false
   | .ax f => decide ((asserted f = true → q.law f.body = true) ∧
+      hasOverload f.conventions = false ∧
       (subPairs f).all (fun p => p == q.edge && p.1.ground && p.2.ground &&
         (injection p.1 p.2).head != q.head) = true)
   | _ => true
 
-/-- t401 (1). No scoped production ends at the upper sort of a proper edge. -/
+/-- t401 (1). No scoped or ordinary production ends at the upper sort of a proper edge. -/
 def apart (q : Unfixed) (sig : Signature) : Bool :=
   q.edge.1 == q.edge.2 || sig.declarations.all fun d =>
-    !castScope (OverloadPolicy.edges sig) d || (d.operation []).result != q.edge.2
+    (!castScope (OverloadPolicy.edges sig) d && !(d.params.isEmpty && constructorTerm d)) ||
+      (d.operation []).result != q.edge.2
 
 def checks (q : Unfixed) (x : Request) :=
   decide (q.a ≠ q.b ∧ q.head.name ≠ q.a ∧ q.head.name ≠ q.b ∧

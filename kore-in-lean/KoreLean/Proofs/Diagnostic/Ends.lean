@@ -23,13 +23,12 @@ namespace KoreLean
 open Rulings
 
 def Exec.diagnosticStandard (base : Standard) : Exec.Evidence → Standard
-  | .held _ | .wordRule _ => Structural.standard base
-  | _ => base
+  | _ => Structural.standard base
 
 theorem Exec.verified_undetermined {x : Request} {id : String} {host : Builtin.Host}
     {e : Exec.Evidence} {ps : Registry.Table} {priority : Choice → Formula → Option Nat}
     (rules : Judgments) (ok : Exec.verify host x ⟨.undetermined id,e⟩ = true) :
-    (catalogueFor Backend.runtime (Exec.diagnosticStandard (Split.std ps priority) e) rules).Holds x (.undetermined id) := by
+    (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
   cases e with
   | split q => exact Split.verified rules ok
   | loose q => exact Loose.verified rules ok

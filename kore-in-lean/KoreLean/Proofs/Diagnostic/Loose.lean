@@ -150,8 +150,17 @@ hasUnit d.attrs = false ∧
   of_decide_eq_true (Bool.and_eq_true_iff.mp (List.all_eq_true.mp h.all _ (Signature.mem_declarations.mp mem))).2
 
 theorem sentence (h : Checked q x) {f : Formula} (mem : f ∈ x.signature.axioms) :
-    hasAttr f.conventions "subsort" = false ∧ (asserted f = true → q.law f.body = true) :=
+    hasAttr f.conventions "subsort" = false ∧ hasOverload f.conventions = false ∧
+      (asserted f = true → q.law f.body = true) :=
   of_decide_eq_true (List.all_eq_true.mp h.all _ (Signature.mem_axioms.mp mem))
+
+theorem noFamily (h : Checked q x) {name reading : String} :
+    Separation.looseMember x.signature name reading ≠ true := by
+  intro member
+  simp only [Separation.looseMember,Bool.and_eq_true] at member
+  obtain ⟨f,mem,mark⟩ := List.any_eq_true.mp member.1.1.1
+  rw [(sentence h mem).2.1] at mark
+  contradiction
 
 theorem noBelow (h : Checked q x) {s t : KSort} : ¬ Below x.signature s t := by
   intro edge
@@ -680,18 +689,92 @@ theorem fact (h : Checked q x) (σ : SortEnv) (ρ : Valuation (q.model more)) (p
 
 variable {ps : Registry.Table} {priority : Choice → Formula → Option Nat}
 
+theorem structural (h : Checked q x) : Structural.Laws x.signature c (q.model more) := by
+  have blocked : Generation.plain x.signature ≠ true := by
+    intro plain
+    have hasDom : ∃ s k, domainName? x.signature s = some k := by
+      have tok := h.invalid
+      unfold inputs at tok
+      cases e : q.addend with
+      | none =>
+        simp only [e,Bool.and_eq_true,beq_iff_eq] at tok
+        exact ⟨q.input,q.scalar,tok.1.2⟩
+      | some p =>
+        simp only [e,Bool.and_eq_true,beq_iff_eq] at tok
+        exact ⟨p.1,"INT.Int",tok.1.2⟩
+    obtain ⟨s,k,dom⟩ := hasDom
+    match s with
+    | .app n [] =>
+      rw [domainName?] at dom
+      obtain ⟨d,found,rest⟩ := CheckedCall.bind_some dom
+      obtain ⟨_,hook⟩ := CheckedCall.guard_some rest
+      obtain ⟨_,pr⟩ := h.presents
+      have mem := ((pr.sort _ _).mp found).1
+      have clean := List.all_eq_true.mp plain _ ((pr.text _).mpr mem)
+      change (!d.hooked && !hookForm d.attrs && !d.hasDomainValues) = true at clean
+      simp only [Bool.and_eq_true,Bool.not_eq_true'] at clean
+      have empty : hookStrings d.attrs = [] := by simpa [hookForm] using clean.1.2
+      change hookName? d.attrs = some k at hook
+      rw [hookName?,empty] at hook
+      contradiction
+    | .app _ (_::_) | .var _ => contradiction
+  have data : Collapse.LocalCover x.signature c (q.model more) := by
+    intro _ s d mem site
+    simp only [Collapse.sole,Bool.and_eq_true,beq_iff_eq,List.isEmpty_iff] at site
+    obtain ⟨⟨⟨⟨⟨⟨mark,rfl⟩,args⟩,outside⟩,_⟩,_⟩,allSent⟩ := site
+    have shape := (marks h mem).2.2.2.2 (.inl (Bool.and_eq_true_iff.mp mark).1)
+    rcases shape with ⟨eq,_⟩|⟨_,len⟩
+    · have dSent := List.all_eq_true.mp allSent _ (Signature.mem_declarations.mp mem)
+      have emptyParams : d.params = [] := by
+        simp only [Bool.and_eq_true,List.isEmpty_iff] at dSent
+        exact dSent.1.1.1.1.1
+      obtain ⟨_,pr⟩ := h.presents
+      have lookup : x.signature.symbols[d.name]? = some d :=
+        (pr.symbol d.name d).mpr ⟨.inl ((pr.text _).mp (Signature.mem_declarations.mp mem)),rfl⟩
+      have ty := h.ty
+      rw [h.start,Split.constant,← eq] at ty
+      simp [Signature.result?,Signature.profile?,lookup,emptyParams,guard,Option.bind_some,
+        Option.map_some] at ty
+      have env : KSort.inst [] [] = KSort.var := funext fun _ => rfl
+      rw [env,KSort.subst_id] at ty
+      simp [h.rules,rule,ty] at outside
+    · simp [args] at len
+  have images : HookImages.Laws x.signature c (q.model more) := by
+    apply HookImages.unnamed
+    intro d m k key test
+    have ok := (domain (more := more) h).allowed d m k key
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at test
+    rcases test with rfl|rfl <;> revert ok <;> decide
+  have alg : Algebra.Laws x.signature (q.model more) :=
+    Algebra.absent fun d mem => by
+      have ok := List.all_eq_true.mp h.all _ (Signature.mem_declarations.mp mem)
+      simpa only [Bool.not_eq_true'] using (Bool.and_eq_true_iff.mp ok).1
+  refine ⟨images,fun _ _ sub => False.elim (noBelow h sub),
+    fun _ _ sub => False.elim (noBelow h sub),
+    fun _ _ sub => False.elim (noBelow h sub),data,
+    fun _ dom => False.elim ((domain (more := more) h).impossible dom (by decide)),
+    (domain h).partialMake c,
+    ⟨fun p => False.elim (blocked p),fun p => False.elim (blocked p),fun p => False.elim (blocked p)⟩,
+    ⟨fun _ _ _ below => False.elim (noBelow h below),fun _ _ below => False.elim (noBelow h below),
+      fun _ _ _ _ _ _ _ _ member => False.elim (noFamily h member)⟩,
+    alg, ?_⟩
+  intro _ _ d _ _ _ _ _ decl hook
+  have info := (marks h decl.1).2.1
+  rw [hook] at info
+  rcases info with ⟨_|⟨_,_|_|⟨_,_⟩|⟨_|_,_⟩⟩⟩|⟨_,_⟩ <;> simp_all
+
 theorem text (h : Checked q x) (ext : ExtendsReadings c x.readings) :
-    ModelsText (Split.std ps priority) x.signature c (fun _ => 50) (q.model more) where
+    ModelsText (Structural.standard (Split.std ps priority)) x.signature c (fun _ => 50) (q.model more) where
   sorted := ⟨fun _ _ => ⟨(0 : Nat),trivial⟩,fun _ _ _ _ _ _ _ _ _ => trivial,
     fun _ _ _ _ _ => trivial,fun _ _ _ _ => ⟨trivial,trivial⟩⟩
   sentences := fun _ mem active _ => EquationOrder.of_satisfies
-    (fun _ _ σ _ ρ _ z _ => fact h σ ρ _ ((sentence h mem).2 active) z)
+    (fun _ _ σ _ ρ _ z _ => fact h σ ρ _ ((sentence h mem).2.2 active) z)
   aliases := fun d l r mem => False.elim (noAlias h d l r mem)
   attributes := attributes h ext
   units := Units.absent (fun _ mem => (marks h mem).1)
   injections := injections h _
   builtin := (domain h).runtime (index h) (injections h _) (mint h) (floats h)
-  extra := trivial
+  extra := ⟨trivial,structural h⟩
 
 theorem left (h : Checked q x) (σ : SortEnv) (ρ : Valuation (q.model more)) (y : Nat) :
     (q.model more).denote σ ρ q.rule.lhs y ↔ y = 0 := by
@@ -801,8 +884,8 @@ def fork (q : Loose) : ForkModel :=
   ⟨q.sort,Split.constant q.start,q.rule.lhs,q.rule.rhs,q.attrs,q.other,
     (q.model false).carrier,(q.model false).rel,(q.model false).token⟩
 
-theorem sound (h : Checked q x) (existsModel : P3 (Split.std ps priority) x) :
-    ¬ ∃ fs, Writable x fs ∧ P2 (Split.std ps priority) x fs := by
+theorem sound (h : Checked q x) (existsModel : P3 (Structural.standard (Split.std ps priority)) x) :
+    ¬ ∃ fs, Writable x fs ∧ P2 (Structural.standard (Split.std ps priority)) x fs := by
   refine ForkModel.sound (q := q.fork) ?_ existsModel
   refine ⟨h.ground,h.start,h.ty,h.rules,?_,?_,fun _ => trivial,rfl,
     fun {_ m} => text (more := m) h,fun {m} σ ρ z =>
@@ -817,7 +900,7 @@ theorem sound (h : Checked q x) (existsModel : P3 (Split.std ps priority) x) :
 
 theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.loose q⟩ = true) :
-    (catalogueFor Backend.runtime (Split.std ps priority) rules).Holds x (.undetermined id) := by
+    (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with
   | some => simp [Exec.verify,v] at ok
   | none =>

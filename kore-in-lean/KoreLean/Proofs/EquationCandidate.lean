@@ -183,7 +183,7 @@ private theorem alias_checked (valid : P1.Answerable x)
 theorem alias_supported {w : Frame} {std : Standard} (valid : P1.Answerable x)
     (hw : w.Realizes std x)
     (source : Sentence.aliasDecl d (.app h args) rhs ∈ x.signature.sentences)
-    (mono : d.params = []) : Supported ⟨h, args, rhs, none⟩ x.signature w.M := by
+    (mono : d.params = []) : Supported ⟨h, args, rhs, none, none⟩ x.signature w.M := by
   have text := hw.2.2.2.text
   rw [hw.2.1] at text
   obtain ⟨left, right⟩ := alias_checked valid source mono
@@ -198,11 +198,11 @@ open Guards
 
 variable {x : Request} {w : Frame} {std : Standard} {eqn : Equation}
 
-private theorem recognizes {p : Pat} {premise : Option Pat}
-    (ok : fromConclusion? premise p = some eqn) :
+private theorem recognizes {p : Pat} {premise : Option Pat} {rank : Option Int}
+    (ok : fromConclusion? premise p rank = some eqn) :
     ∃ a t h args rhs, p = .cmp .eq a t (.app h args) rhs ∧ a.ground = true ∧
       eqn = ⟨h.subst (fun _ => a), args.map (fun q => q.instantiate (fun _ => a)),
-        rhs.instantiate (fun _ => a), premise.map (fun q => q.instantiate (fun _ => a))⟩ := by
+        rhs.instantiate (fun _ => a), premise.map (fun q => q.instantiate (fun _ => a)), rank⟩ := by
   cases p with
   | cmp op a t lhs rhs =>
     cases op with
@@ -216,12 +216,12 @@ private theorem recognizes {p : Pat} {premise : Option Pat}
     | mem => contradiction
   | _ => contradiction
 
-private theorem classify (p : Pat)
+private theorem classify (p : Pat) {rank : Option Int}
     (ok : (match p with
-      | .bin .imp _ cond rhs => fromConclusion? (some cond) rhs
-      | _ => fromConclusion? none p) = some eqn) :
-    fromConclusion? none p = some eqn ∨
-      ∃ t c q, p = .bin .imp t c q ∧ fromConclusion? (some c) q = some eqn := by
+      | .bin .imp _ cond rhs => fromConclusion? (some cond) rhs rank
+      | _ => fromConclusion? none p rank) = some eqn) :
+    fromConclusion? none p rank = some eqn ∨
+      ∃ t c q, p = .bin .imp t c q ∧ fromConclusion? (some c) q rank = some eqn := by
   cases p with
   | bin op t a b =>
     cases op with
@@ -310,7 +310,7 @@ theorem candidate_supported (valid : P1.Answerable x) (hw : w.Realizes std x)
       rw [candidate?] at found
       split at found
       · rename_i empty
-        have same : Equation.mk h args rhs none = eqn := Option.some.inj found
+        have same : Equation.mk h args rhs none none = eqn := Option.some.inj found
         subst eqn
         exact alias_supported valid hw source (List.isEmpty_iff.mp empty)
       · contradiction

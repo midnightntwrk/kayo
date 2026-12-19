@@ -23,17 +23,28 @@ def inert (x : Request) : Bool :=
   x.start.every (dataNode plain)
 
 /-- At a configuration with no rewrite rules, functions still have
-    equations. Use the ordinary bounded reducer and retain a writable
-    residual. Splitting is linear and leaves the order of branches intact. -/
+    equations. Gate non-identity fixpoints and internal evaluation cuts
+    instead of returning silent unreduced finals. -/
+def stationaryTerms? (x : Request) (host : Builtin.Host) : Except End (List Pat) :=
+  if !x.start.finalForm then .error (.unsupported "unsupported:fixpoint")
+  else if x.start.closed && !inert x then
+    match (Context.make x host).normalizeChecked x.start with
+    | none => .error (.unsupported "unsupported:search-bound")
+    | some norm =>
+      let qs := collectFinals norm []
+      .ok (if writable x qs then qs else [x.start])
+  else .ok [x.start]
+
 def stationaryTerms (x : Request) (host : Builtin.Host) : List Pat :=
-  if x.start.closed && x.start.finalForm && !inert x then
-    let qs := collectFinals ((Context.make x host).normalize x.start) []
-    if writable x qs then qs else [x.start]
-  else [x.start]
+  match stationaryTerms? x host with
+  | .ok qs => qs
+  | .error _ => [x.start]
 
 /-- A replay can supply arbitrary rows. Normalize only the checked start.
     With no rules every other row is a sound identity row. -/
 def stationaryStep (x : Request) (host : Builtin.Host) : Stepper := fun p =>
-  .ok ⟨if p == x.start then stationaryTerms x host else [p], []⟩
+  if !p.finalForm then .error (.unsupported "unsupported:fixpoint")
+  else if p == x.start then (stationaryTerms? x host).map fun qs => ⟨qs, []⟩
+  else .ok ⟨[p], []⟩
 
 end KoreLean.Exec

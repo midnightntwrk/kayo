@@ -1,11 +1,15 @@
-//! Generate a trace bridge and check its proofs with the pinned Lake project.
+//! Generate a trace bridge verified against emitted `definition.kore` / `trace.kore`
+//! via `kore-lean --verify` and check its proofs with the pinned Lake project.
 
 use crate::CliError;
 use kayo_dsl::lang::backend::lean::audit::{self, AuditPolicy, Mode};
 use kayo_dsl::lang::backend::lean::{certify, certify::CertificateEvidence};
 use kayo_dsl::lang::elaborate_project_or_path;
 use kayo_process::{ProcessSpec, run as run_process};
-use std::{path::PathBuf, time::{Duration, Instant}};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 /// Options for certifying the first test run of a machine.
 #[derive(Debug, clap::Args)]
@@ -24,9 +28,9 @@ pub struct CertifyArgs {
     /// Build, then check declarations, dependencies and source tokens.
     #[arg(long)]
     audit: bool,
-    /// Require general autonomous equation evidence.
+    /// Require compositional effect-handler simulation evidence.
     #[arg(long)]
-    require_equations: bool,
+    require_effect_composition: bool,
 }
 
 pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
@@ -34,17 +38,17 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
     let core = elaborate_project_or_path(&args.file)?;
     let bundle = certify(&core, &args.machine, None)?;
     let scope = match bundle.evidence {
-        CertificateEvidence::TraceOnly => "concrete replay only",
-        CertificateEvidence::GeneralEquations => {
-            "autonomous equations, input edges assume the Lean handler"
+        CertificateEvidence::KoreLeanVerified => {
+            "emitted definition.kore / trace.kore verified via kore-lean --verify and CLI.evaluate_sound"
         }
         CertificateEvidence::EffectComposition => {
-            "conditional component simulations, handler equations unchecked"
+            "kore-lean --verify trace plus conditional component effect-handler simulations"
         }
     };
     println!("Evidence {:?} ({scope})", bundle.evidence);
-    if args.require_equations && bundle.evidence != CertificateEvidence::GeneralEquations {
-        eprintln!("General autonomous equation certificate required");
+    if args.require_effect_composition && bundle.evidence != CertificateEvidence::EffectComposition
+    {
+        eprintln!("Compositional effect-handler certificate required");
         return Ok(false);
     }
     let changed = bundle.write(&args.out)?;
@@ -96,6 +100,7 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
             eprint!("{}", bridge.stderr_lossy());
             return Ok(false);
         }
+        print!("{}", bridge.stdout_lossy());
         match audit::run_with_policy(
             &args.out,
             Mode::Audit { paranoid: false },

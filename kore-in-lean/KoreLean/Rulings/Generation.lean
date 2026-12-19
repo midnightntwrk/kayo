@@ -4,7 +4,7 @@ open Exec Exec.Refute
 
 def generator (sig : Signature) (d : SymbolDecl) :=
   stableConstructor d ||
-    (!hasAttr d.attrs "function" && !hookForm d.attrs &&
+    (!bare d.attrs "function" && !hookForm d.attrs &&
       (sig.axioms.flatMap overloadPairs).any fun p => d.name == p.1 || d.name == p.2)
 
 def production (sig : Signature) (f : Operation) :=

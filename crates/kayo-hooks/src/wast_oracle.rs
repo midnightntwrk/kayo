@@ -14,7 +14,8 @@ use wasmtime::component::{
     Component, ComponentExportIndex, Linker as CompLinker, LinkerInstance, Val as CompVal,
 };
 use wasmtime::{
-    Config, Engine, ExternRef, Linker as CoreLinker, Module, Store, Val as CoreVal,
+    Config, Engine, ExternRef, Linker as CoreLinker, Module, Store, StoreLimits,
+    StoreLimitsBuilder, Val as CoreVal,
 };
 use wast::component::WastVal;
 use wast::core::{AbstractHeapType, HeapType, WastArgCore};
@@ -22,6 +23,28 @@ use wast::parser::{self, ParseBuffer};
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, Wat};
 
 use crate::HookError;
+use crate::guest::{
+    DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_MEMORIES, DEFAULT_MAX_MEMORY_BYTES,
+    DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES,
+};
+
+struct OracleStoreState {
+    limits: StoreLimits,
+}
+
+fn new_oracle_store(engine: &Engine) -> Store<OracleStoreState> {
+    let limits = StoreLimitsBuilder::new()
+        .memory_size(DEFAULT_MAX_MEMORY_BYTES)
+        .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
+        .tables(DEFAULT_MAX_TABLES)
+        .memories(DEFAULT_MAX_MEMORIES)
+        .instances(DEFAULT_MAX_COMPONENT_INSTANCES)
+        .trap_on_grow_failure(true)
+        .build();
+    let mut store = Store::new(engine, OracleStoreState { limits });
+    store.limiter(|state| &mut state.limits);
+    store
+}
 
 /// Canonical value produced by `wasmtime 51` for a Core Wasm or Component Model `.wast` action.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +121,7 @@ enum ActiveInst {
 
 struct CompSlot {
     component: Component,
-    store: Arc<Mutex<Store<()>>>,
+    store: Arc<Mutex<Store<OracleStoreState>>>,
     inst: wasmtime::component::Instance,
 }
 
@@ -108,6 +131,7 @@ fn build_wast_oracle_engine() -> Result<Engine, HookError> {
         .wasm_component_model(true)
         .wasm_multi_value(true)
         .wasm_bulk_memory(true)
+        .wasm_relaxed_simd(false)
         .cranelift_nan_canonicalization(true);
     #[cfg(target_family = "wasm")]
     {
@@ -136,10 +160,10 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
         .map_err(|e| HookError::GuestTrap(format!("wast parse error: {e}")))?;
 
     let engine = build_wast_oracle_engine()?;
-    let mut core_store = Store::new(&engine, ());
-    let mut core_linker: CoreLinker<()> = CoreLinker::new(&engine);
+    let mut core_store = new_oracle_store(&engine);
+    let mut core_linker: CoreLinker<OracleStoreState> = CoreLinker::new(&engine);
     let mut registered_core: BTreeMap<String, wasmtime::Instance> = BTreeMap::new();
-    let mut comp_linker: CompLinker<()> = CompLinker::new(&engine);
+    let mut comp_linker: CompLinker<OracleStoreState> = CompLinker::new(&engine);
 
     let mut comp_slots: Vec<CompSlot> = Vec::new();
     let mut registered_comps: BTreeMap<String, usize> = BTreeMap::new();
@@ -162,7 +186,7 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                 if is_comp {
                     let comp = Component::new(&engine, &bytes)
                         .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
-                    let mut store = Store::new(&engine, ());
+                    let mut store = new_oracle_store(&engine);
                     let inst = comp_linker
                         .instantiate(&mut store, &comp)
                         .map_err(|e| HookError::GuestTrap(format!("component instantiate: {e}")))?;
@@ -270,7 +294,7 @@ fn resolve_inst<'a>(
 
 fn register_component(
     engine: &Engine,
-    comp_linker: &mut CompLinker<()>,
+    comp_linker: &mut CompLinker<OracleStoreState>,
     name: &str,
     slot: &CompSlot,
 ) -> Result<(), HookError> {
@@ -295,12 +319,12 @@ fn register_component(
 
 fn register_component_exports<'a>(
     engine: &'a Engine,
-    store: &mut Store<()>,
-    store_arc: &Arc<Mutex<Store<()>>>,
+    store: &mut Store<OracleStoreState>,
+    store_arc: &Arc<Mutex<Store<OracleStoreState>>>,
     inst: &wasmtime::component::Instance,
     parent_export: Option<&ComponentExportIndex>,
     exports: impl Iterator<Item = (&'a str, ComponentExtern<'a>)>,
-    linker_inst: &mut LinkerInstance<'_, ()>,
+    linker_inst: &mut LinkerInstance<'_, OracleStoreState>,
 ) -> Result<(), HookError> {
     for (export_name, ext) in exports {
         match ext.ty {
@@ -389,11 +413,11 @@ fn register_component_exports<'a>(
 #[expect(clippy::too_many_arguments)]
 fn run_execute(
     engine: &Engine,
-    core_linker: &CoreLinker<()>,
-    comp_linker: &CompLinker<()>,
+    core_linker: &CoreLinker<OracleStoreState>,
+    comp_linker: &CompLinker<OracleStoreState>,
     active: Option<&ActiveInst>,
     named: &HashMap<String, ActiveInst>,
-    core_store: &mut Store<()>,
+    core_store: &mut Store<OracleStoreState>,
     comp_slots: &[CompSlot],
     exec: WastExecute<'_>,
 ) -> Result<WastActionOutcome, HookError> {
@@ -407,7 +431,7 @@ fn run_execute(
             if is_comp {
                 let comp = Component::new(engine, &bytes)
                     .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
-                let mut store = Store::new(engine, ());
+                let mut store = new_oracle_store(engine);
                 if comp_linker.instantiate(&mut store, &comp).is_err() {
                     return Ok(WastActionOutcome::Trap);
                 }
@@ -444,7 +468,7 @@ fn run_execute(
 fn run_invoke(
     active: Option<&ActiveInst>,
     named: &HashMap<String, ActiveInst>,
-    core_store: &mut Store<()>,
+    core_store: &mut Store<OracleStoreState>,
     comp_slots: &[CompSlot],
     inv: &WastInvoke<'_>,
 ) -> Result<WastActionOutcome, HookError> {
@@ -502,7 +526,7 @@ fn run_invoke(
 
 fn lookup_comp_func(
     inst: &wasmtime::component::Instance,
-    store: &mut Store<()>,
+    store: &mut Store<OracleStoreState>,
     name: &str,
 ) -> Result<wasmtime::component::Func, HookError> {
     if let Some(f) = inst.get_func(&mut *store, name) {
@@ -530,7 +554,7 @@ fn lookup_comp_func(
     )))
 }
 
-fn wast_arg_to_core(core_store: &mut Store<()>, arg: &WastArg<'_>) -> Result<CoreVal, HookError> {
+fn wast_arg_to_core(core_store: &mut Store<OracleStoreState>, arg: &WastArg<'_>) -> Result<CoreVal, HookError> {
     match arg {
         WastArg::Core(c) => match c {
             WastArgCore::I32(n) => Ok(CoreVal::I32(*n)),
@@ -632,7 +656,10 @@ fn wast_val_to_comp(v: &WastVal<'_>) -> Result<CompVal, HookError> {
     })
 }
 
-fn core_val_to_oracle(v: &CoreVal, core_store: &Store<()>) -> Result<WastOracleVal, HookError> {
+fn core_val_to_oracle(
+    v: &CoreVal,
+    core_store: &Store<OracleStoreState>,
+) -> Result<WastOracleVal, HookError> {
     Ok(match v {
         CoreVal::I32(n) => WastOracleVal::I32(n.cast_unsigned()),
         CoreVal::I64(n) => WastOracleVal::I64(n.cast_unsigned()),

@@ -1,4 +1,4 @@
-import Lean.Util.Path
+import Lean
 
 set_option autoImplicit false
 open Lean
@@ -13,9 +13,8 @@ private def sources : IO (Array Name) := do
     if parts.head? == some "KayoBridge" || parts.head? == some "examples" then
       modules := modules.push (String.intercalate "." parts).toName
   for m in [`KayoBridge, `KayoBridge.Encode, `KayoBridge.Machine, `KayoBridge.Model,
-      `KayoBridge.Trace, `examples.Examples, `KayoBridge.Certificates, `KayoBridge.RuleSim,
-      `KayoBridge.EffectSim, `examples.Reference, `examples.GeneralSimExamples,
-      `KayoBridge.EqModel, `KayoBridge.EqSim, `examples.EqExamples] do
+      `KayoBridge.Certificates, `KayoBridge.RuleSim, `KayoBridge.EffectSim,
+      `examples.Reference, `examples.GeneralSimExamples, `examples.EffectExample] do
     unless modules.contains m do throw <| IO.userError s!"missing source for {m}"
   IO.println s!"Checked {count} source files ({modules.size} bridge modules)"
   return modules.qsort Name.lt

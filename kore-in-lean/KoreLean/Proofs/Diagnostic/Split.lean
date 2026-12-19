@@ -1,5 +1,6 @@
 import KoreLean.Proofs.Generated.PlainRuntime
 import KoreLean.Rulings.Catalogue
+import KoreLean.Rulings.Structural
 import KoreLean.Proofs.Primitive.Attributes
 
 namespace KoreLean.Rulings.Split
@@ -126,8 +127,60 @@ abbrev std (ps : Registry.Table) (priority : Choice → Formula → Option Nat) 
 
 variable {ps : Registry.Table} {priority : Choice → Formula → Option Nat}
 
+theorem structural (h : Checked q x) : Structural.Laws x.signature c (q.model more) := by
+  have noDom {s k} (dom : domainName? x.signature s = some k) : False := by
+    match s with
+    | .app n [] =>
+      rw [domainName?] at dom
+      obtain ⟨d,found,rest⟩ := CheckedCall.bind_some dom
+      obtain ⟨_,hook⟩ := CheckedCall.guard_some rest
+      rw [(h.plainSorts.lookup n d found).1] at hook
+      cases hook
+    | .app _ (_::_) | .var _ => cases dom
+  have noCtorDecl {d} (mem : d ∈ x.signature.declarations) : bare d.attrs "constructor" = false := by
+    have check := h.decl.checked
+    unfold Primitive.declarationShape at check
+    exact (of_decide_eq_true (Bool.and_eq_true_iff.mp
+      (List.all_eq_true.mp check _ (Signature.mem_declarations.mp mem))).2).1
+  have noCover {s} (cov : Generation.covered x.signature s = true) : False := by
+    simp only [Generation.covered,Bool.and_eq_true,List.any_eq_true] at cov
+    obtain ⟨d,mem,yes⟩ := cov.2
+    have mark : bare d.attrs "constructor" = true := by
+      simp only [Bool.and_eq_true,stableConstructor] at yes
+      exact yes.1.1
+    exact Bool.false_ne_true ((noCtorDecl mem).symm.trans mark)
+  have noFree {g} (fr : Generation.free x.signature g = true) : False := by
+    simp only [Generation.free,Bool.and_eq_true] at fr
+    cases found : x.signature.symbols[g.name]? with
+    | none => simp [found] at fr
+    | some d =>
+      simp only [found,Option.any_some,Bool.and_eq_true] at fr
+      obtain ⟨_,pr⟩ := h.decl.presents
+      obtain ⟨src,_⟩ := (pr.symbol _ _).mp found
+      rcases src with sym | ⟨l,r,al⟩
+      · exact Bool.false_ne_true
+          ((noCtorDecl (Signature.mem_declarations.mpr ((pr.text _).mpr sym))).symm.trans fr.1.1.1.2)
+      · exact h.decl.noAlias d l r ((pr.text _).mpr al)
+  refine ⟨HookImages.absent (fun dom _ => noDom dom),
+    fun _ _ sub => False.elim (h.decl.noEdge sub),
+    fun _ _ sub => False.elim (h.decl.noEdge sub),
+    fun _ _ sub => False.elim (h.decl.noEdge sub),
+    fun _ _ d mem site => False.elim (Bool.false_ne_true ((noCtorDecl mem).symm.trans (by
+      simp only [Collapse.sole,stableConstructor,Bool.and_eq_true] at site
+      exact site.1.1.1.1.1.1.1))),
+    fun _ dom => False.elim (noDom dom),
+    fun _ _ _ _ _ dom => False.elim (noDom dom),
+    ⟨fun _ _ _ cov => False.elim (noCover cov),
+     fun _ _ _ _ cov => False.elim (noCover cov),
+     fun _ _ _ _ _ _ fr => False.elim (noFree fr)⟩,
+    ⟨fun _ _ _ sub => False.elim (h.decl.noEdge sub),
+     fun _ _ sub => False.elim (h.decl.noEdge sub),
+     fun _ _ _ _ _ decl _ _ _ _ _ mark => False.elim (Bool.false_ne_true ((noCtorDecl decl.1).symm.trans mark))⟩,
+    Algebra.absent h.decl.formless,
+    fun _ _ _ _ _ _ _ _ _ _ dom => False.elim (noDom dom)⟩
+
 theorem text (h : Checked q x) :
-    ModelsText (std ps priority) x.signature c (fun _ => 50) (q.model more) where
+    ModelsText (Structural.standard (std ps priority)) x.signature c (fun _ => 50) (q.model more) where
   sorted := ⟨fun _ _ => ⟨(0 : Nat),trivial⟩, fun _ _ _ _ _ _ _ _ _ => trivial,
     fun _ _ _ _ _ => trivial, fun _ _ _ _ => ⟨trivial,trivial⟩⟩
   sentences := fun f mem active _ => EquationOrder.of_satisfies
@@ -137,7 +190,7 @@ theorem text (h : Checked q x) :
   units := h.decl.units
   injections := h.decl.injections _
   builtin := Backend.runtime_preserves _ _ _ h.plainSorts h.decl.index (h.decl.injections _)
-  extra := trivial
+  extra := ⟨trivial,structural h⟩
 
 def frame (q : Split) (x : Request) (theory : Standard) (c : Choice) (more : Bool) : Frame :=
   ⟨theory,x.signature,c,q.model more,fun _ => 50⟩
@@ -242,16 +295,17 @@ theorem final (h : Checked q x) (n : Nat) (hn : n = 3 ∨ n = 4) :
 
 theorem realizes (h : Checked q x) (ext : ExtendsReadings c x.readings)
     (allowed : Registry.Admissible ps c) :
-    (q.frame x (std ps priority) c more).Realizes (std ps priority) x :=
+    (q.frame x (Structural.standard (std ps priority)) c more).Realizes
+      (Structural.standard (std ps priority)) x :=
   ⟨rfl,rfl,ext,allowed,text h,positive h,closure h⟩
 
-theorem sound (h : Checked q x) (existsModel : P3 (std ps priority) x) :
-    ¬ ∃ fs, Writable x fs ∧ P2 (std ps priority) x fs := by
+theorem sound (h : Checked q x) (existsModel : P3 (Structural.standard (std ps priority)) x) :
+    ¬ ∃ fs, Writable x fs ∧ P2 (Structural.standard (std ps priority)) x fs := by
   obtain ⟨_,c,_,ext,lawful⟩ := existsModel
-  let w := q.frame x (std ps priority) c false
-  let v := q.frame x (std ps priority) c true
-  have hw : w.Realizes (std ps priority) x := realizes h ext lawful.readings
-  have hv : v.Realizes (std ps priority) x := realizes h ext lawful.readings
+  let w := q.frame x (Structural.standard (std ps priority)) c false
+  let v := q.frame x (Structural.standard (std ps priority)) c true
+  have hw : w.Realizes (Structural.standard (std ps priority)) x := realizes h ext lawful.readings
+  have hv : v.Realizes (Structural.standard (std ps priority)) x := realizes h ext lawful.readings
   let ρ := q.allValues false
   refine no_writable_answer (R := q.edges true) (ρ := ρ) hw hv h.ty
     (fun _ _ => ⟨trivial,fun _ _ => trivial⟩) ?_
@@ -274,7 +328,7 @@ theorem sound (h : Checked q x) (existsModel : P3 (std ps priority) x) :
 
 theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.split q⟩ = true) :
-    (catalogueFor Backend.runtime (std ps priority) rules).Holds x (.undetermined id) := by
+    (catalogueFor Backend.runtime (Structural.standard (std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with
   | some => simp [Exec.verify,v] at ok
   | none =>

@@ -196,7 +196,7 @@ fn check_terms_apart_opt_table(
         {
             return Apartness::Apart;
         }
-        // KORE-in-K ruling `kk:t764-array-sort` (under default `array-value-identity = "rest"`):
+        // KORE `SortArray` identity (under default `array-value-identity = "rest"`):
         // two `SortArray` constructor applications `arr(store, len, default)` are apart if their
         // lengths differ or if some index maps to apart elements (using `default` past `store.len()`);
         // otherwise their identity is held open (`Unknown`).

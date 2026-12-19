@@ -927,16 +927,21 @@ def combine (results : List Expansion) : Expansion :=
     (results.flatMap Expansion.successors).eraseDups⟩
 
 /-- An empty schedule certifies finality at this sort. Equations can still
-    reduce the source even when other sorts have rewrite rules. -/
-def rulelessFinals (ctx : Context) (s : KSort) (p : Pat) : List Pat :=
-  if p.closed && p.finalForm then
-    let qs := branches (ctx.normalize p)
-    if qs.all (fun q => q.finalForm && ctx.lawTyped s q) then qs else [p]
-  else [p]
+    reduce the source even when other sorts have rewrite rules, but internal
+    evaluation cuts report `unsupported:search-bound` instead of silent finals. -/
+def rulelessFinals? (ctx : Context) (s : KSort) (p : Pat) : Except End (List Pat) :=
+  if !p.finalForm then .error (.unsupported "unsupported:fixpoint")
+  else if p.closed then
+    match ctx.normalizeChecked p with
+    | none => .error (.unsupported "unsupported:search-bound")
+    | some norm =>
+      let qs := branches norm
+      .ok (if qs.all (fun q => q.finalForm && ctx.lawTyped s q) then qs else [p])
+  else .ok [p]
 
 def expand (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) : Except End Expansion :=
-  if rules.isEmpty then .ok ⟨ctx.rulelessFinals s p, []⟩
-  else if !p.finalForm then .error (.unsupported "unsupported:fixpoint")
+  if !p.finalForm then .error (.unsupported "unsupported:fixpoint")
+  else if rules.isEmpty then (ctx.rulelessFinals? s p).map fun qs => ⟨qs, []⟩
   else
     match ctx.stateParts s (ctx.sourceForm p) with
     | [q] => ctx.expandPart s rules q

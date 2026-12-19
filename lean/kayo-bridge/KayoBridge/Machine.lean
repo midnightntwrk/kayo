@@ -67,4 +67,106 @@ theorem transfer_deterministic_finals (client : Client d std x i (KayoSpec.Termi
   exact ⟨by rintro rfl; exact ⟨star_to_kore_path run, done⟩,
     fun ⟨p, t⟩ => det.terminal_unique (kore_path_to_star p) run t done⟩
 
+/-- Generic bounded run-trace replay used to certify every adjacent pair of a trace in `O(1)`
+proof-term size without per-step `Fin.cases` expansion.
+`stepOut c = some (some (nxt, ev))` encodes a rule step, `some none` encodes no rule enabled
+(`.propNone`), and `none` stops replay. -/
+def replayTrace {Cfg Ev StepRec : Type}
+    (cfgOf : StepRec → Cfg)
+    (mkRec : Cfg → Option Ev → StepRec)
+    (stepOut : Cfg → Option (Option (Cfg × Option Ev)))
+    (handleOut : Cfg → Option (Cfg × Option Ev)) :
+    Nat → StepRec → List StepRec
+  | 0, cur => [cur]
+  | n + 1, cur =>
+    match stepOut (cfgOf cur) with
+    | some (some (nxt, ev)) =>
+      cur :: replayTrace cfgOf mkRec stepOut handleOut n (mkRec nxt ev)
+    | some none =>
+      match handleOut (cfgOf cur) with
+      | some (nxt, ev) =>
+        cur :: replayTrace cfgOf mkRec stepOut handleOut n (mkRec nxt ev)
+      | none => [cur]
+    | none => [cur]
+
+theorem replayTrace_head {Cfg Ev StepRec : Type}
+    (cfgOf : StepRec → Cfg)
+    (mkRec : Cfg → Option Ev → StepRec)
+    (stepOut : Cfg → Option (Option (Cfg × Option Ev)))
+    (handleOut : Cfg → Option (Cfg × Option Ev))
+    (n : Nat) (cur : StepRec) :
+    ∃ rest, replayTrace cfgOf mkRec stepOut handleOut n cur = cur :: rest := by
+  cases n with
+  | zero => exact ⟨[], rfl⟩
+  | succ k =>
+    unfold replayTrace
+    cases stepOut (cfgOf cur) with
+    | none => exact ⟨[], rfl⟩
+    | some opt =>
+      cases opt with
+      | some pair => exact ⟨_, rfl⟩
+      | none =>
+        cases handleOut (cfgOf cur) with
+        | none => exact ⟨[], rfl⟩
+        | some pair => exact ⟨_, rfl⟩
+
+theorem replayTrace_steps {Cfg Ev StepRec : Type}
+    (cfgOf : StepRec → Cfg)
+    (mkRec : Cfg → Option Ev → StepRec)
+    (cfg_mkRec : ∀ c ev, cfgOf (mkRec c ev) = c)
+    (stepOut : Cfg → Option (Option (Cfg × Option Ev)))
+    (handleOut : Cfg → Option (Cfg × Option Ev))
+    (rel : Cfg → Cfg → Prop)
+    (stepSound : ∀ {a b ev}, stepOut a = some (some (b, ev)) → rel a b)
+    (handleSound : ∀ {a b ev}, stepOut a = some none → handleOut a = some (b, ev) → rel a b) :
+    ∀ {n : Nat} {cur : StepRec} {tr : List StepRec},
+      replayTrace cfgOf mkRec stepOut handleOut n cur = tr →
+      ∀ (i : Nat) (h : i + 1 < tr.length),
+        rel (cfgOf (tr.get ⟨i, Nat.lt_of_succ_lt h⟩)) (cfgOf (tr.get ⟨i + 1, h⟩)) := by
+  intro n
+  induction n with
+  | zero =>
+    intro cur tr h i hi
+    subst h
+    simp [replayTrace] at hi
+  | succ k ih =>
+    intro cur tr h i hi
+    dsimp only [replayTrace] at h
+    cases hst : stepOut (cfgOf cur) with
+    | none =>
+      simp only [hst] at h
+      subst h
+      simp at hi
+    | some opt =>
+      cases opt with
+      | some pair =>
+        rcases pair with ⟨nxt, ev⟩
+        simp only [hst] at h
+        subst h
+        cases i with
+        | zero =>
+          obtain ⟨rest, hrest⟩ := replayTrace_head cfgOf mkRec stepOut handleOut k (mkRec nxt ev)
+          simp only [hrest, List.get_eq_getElem, List.getElem_cons_zero, List.getElem_cons_succ]
+          simpa [cfg_mkRec] using stepSound hst
+        | succ j =>
+          exact ih rfl j (Nat.lt_of_succ_lt_succ hi)
+      | none =>
+        simp only [hst] at h
+        cases hh : handleOut (cfgOf cur) with
+        | none =>
+          simp only [hh] at h
+          subst h
+          simp at hi
+        | some pair =>
+          rcases pair with ⟨nxt, ev⟩
+          simp only [hh] at h
+          subst h
+          cases i with
+          | zero =>
+            obtain ⟨rest, hrest⟩ := replayTrace_head cfgOf mkRec stepOut handleOut k (mkRec nxt ev)
+            simp only [hrest, List.get_eq_getElem, List.getElem_cons_zero, List.getElem_cons_succ]
+            simpa [cfg_mkRec] using handleSound hst hh
+          | succ j =>
+            exact ih rfl j (Nat.lt_of_succ_lt_succ hi)
+
 end KayoBridge

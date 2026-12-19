@@ -228,12 +228,24 @@ theorem single (stopped : ctx.expand s rules a = .error err) :
     Classified ctx.readings (Single ctx s rules a) err := by
   unfold Context.expand at stopped
   split at stopped
-  · contradiction
-  next active =>
+  · cases stopped
+    exact .ticket Registry.Issuable.fixed
+  next form =>
     split at stopped
-    · cases stopped
-      exact .ticket Registry.Issuable.fixed
-    next form =>
+    · unfold Context.rulelessFinals? at stopped
+      split at stopped
+      · cases stopped; exact .ticket Registry.Issuable.fixed
+      · split at stopped
+        · cases hnorm : ctx.normalizeChecked a with
+          | none =>
+            rw [hnorm] at stopped
+            cases stopped
+            exact .ticket Registry.Issuable.searchBound
+          | some norm =>
+            rw [hnorm] at stopped
+            cases stopped
+        · cases stopped
+    next active =>
       have each : ∀ q ∈ ctx.stateParts s (ctx.sourceForm a),
           ctx.expandPart s rules q = .error err →
           Classified ctx.readings (Single ctx s rules a) err := by
@@ -480,7 +492,24 @@ theorem path_error (valid : P1.Answerable x) (clear : inconsistent? x.signature 
   by_cases empty : x.signature.rules.isEmpty = true
   · simp only [prepare, empty, ite_true, Except.ok.injEq] at h
     subst f
-    contradiction
+    unfold stationaryStep at stopped
+    split at stopped
+    · cases stopped; exact .ticket Registry.Issuable.fixed
+    · split at stopped
+      · unfold stationaryTerms? at stopped
+        split at stopped
+        · cases stopped; exact .ticket Registry.Issuable.fixed
+        · split at stopped
+          · cases hnorm : (Context.make x host).normalizeChecked x.start with
+            | none =>
+              rw [hnorm] at stopped
+              cases stopped
+              exact .ticket Registry.Issuable.searchBound
+            | some norm =>
+              rw [hnorm] at stopped
+              cases stopped
+          · cases stopped
+      · cases stopped
   obtain ⟨s, ty, _⟩ := valid.start_sort
   by_cases fast : Ground.supports x s = true
   · simp only [prepare, ite_eq_right empty, ty, fast, ite_true, Except.ok.injEq] at h

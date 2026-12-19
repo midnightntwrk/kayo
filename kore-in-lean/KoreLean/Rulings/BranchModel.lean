@@ -60,8 +60,17 @@ theorem index (h : Checked q x) : HookIndex x.signature := by
   · exact False.elim (noAlias h _ _ _ ((pr.text _).mpr alias))
 
 theorem sentence (h : Checked q x) {f : Formula} (mem : f ∈ x.signature.axioms) :
-    hasAttr f.conventions "subsort" = false ∧ (asserted f = true → q.law f.body = true) :=
+    hasAttr f.conventions "subsort" = false ∧ hasOverload f.conventions = false ∧
+      (asserted f = true → q.law f.body = true) :=
   of_decide_eq_true (List.all_eq_true.mp h.all _ (Signature.mem_axioms.mp mem))
+
+theorem noFamily (h : Checked q x) {name reading : String} :
+    Separation.looseMember x.signature name reading ≠ true := by
+  intro member
+  simp only [Separation.looseMember,Bool.and_eq_true] at member
+  obtain ⟨f,mem,mark⟩ := List.any_eq_true.mp member.1.1.1
+  rw [(sentence h mem).2.1] at mark
+  contradiction
 
 theorem noBelow (h : Checked q x) {s t : KSort} : ¬ Below x.signature s t := by
   intro edge
@@ -604,18 +613,107 @@ theorem fact (h : Checked q x) (σ : SortEnv) (ρ : Valuation (q.model more)) (p
 
 variable {ps : Registry.Table} {priority : Choice → Formula → Option Nat}
 
+theorem structural (h : Checked q x) : Structural.Laws x.signature c (q.model more) := by
+  have blocked : Generation.plain x.signature ≠ true := by
+    intro plain
+    cases fl : q.flag with
+    | true =>
+      have dom := h.boolean fl
+      match qi : q.input with
+      | .app n [] =>
+        rw [qi,domainName?] at dom
+        obtain ⟨d,found,rest⟩ := CheckedCall.bind_some dom
+        obtain ⟨_,hook⟩ := CheckedCall.guard_some rest
+        obtain ⟨_,pr⟩ := h.presents
+        have mem := ((pr.sort _ _).mp found).1
+        have clean := List.all_eq_true.mp plain _ ((pr.text _).mpr mem)
+        change (!d.hooked && !hookForm d.attrs && !d.hasDomainValues) = true at clean
+        simp only [Bool.and_eq_true,Bool.not_eq_true'] at clean
+        have empty : hookStrings d.attrs = [] := by simpa [hookForm] using clean.1.2
+        change hookName? d.attrs = some "BOOL.Bool" at hook
+        rw [hookName?,empty] at hook
+        contradiction
+      | .app _ (_::_) | .var _ => rw [qi] at dom; contradiction
+    | false =>
+      have ok := h.word fl
+      unfold MInt.agreedWidth? at ok
+      split at ok
+      · contradiction
+      · unfold MInt.width? MInt.widthWith? at ok
+        split at ok
+        next m n ts =>
+          obtain ⟨_,rest⟩ := CheckedCall.guard_some ok
+          obtain ⟨d,found,rest⟩ := CheckedCall.bind_some rest
+          obtain ⟨⟨_,hook⟩,_⟩ := CheckedCall.guard_some rest
+          obtain ⟨_,pr⟩ := h.presents
+          have mem := ((pr.sort _ _).mp found).1
+          have clean := List.all_eq_true.mp plain _ ((pr.text _).mpr mem)
+          change (!d.hooked && !hookForm d.attrs && !d.hasDomainValues) = true at clean
+          simp only [Bool.and_eq_true,Bool.not_eq_true'] at clean
+          have empty : hookStrings d.attrs = [] := by simpa [hookForm] using clean.1.2
+          rw [hookName?,empty] at hook
+          contradiction
+        next => contradiction
+  have data : Collapse.LocalCover x.signature c (q.model more) := by
+    intro _ s d mem site
+    simp only [Collapse.sole,Bool.and_eq_true,beq_iff_eq,List.isEmpty_iff] at site
+    obtain ⟨⟨⟨⟨⟨⟨mark,rfl⟩,args⟩,outside⟩,_⟩,_⟩,allSent⟩ := site
+    have shape := (attributesOf h mem).2.2.1 (.inl (Bool.and_eq_true_iff.mp mark).1)
+    rcases shape.2 with ⟨eq,_⟩|⟨_,_,len⟩
+    · have dSent := List.all_eq_true.mp allSent _ (Signature.mem_declarations.mp mem)
+      have emptyParams : d.params = [] := by
+        simp only [Bool.and_eq_true,List.isEmpty_iff] at dSent
+        exact dSent.1.1.1.1.1
+      obtain ⟨_,pr⟩ := h.presents
+      have lookup : x.signature.symbols[d.name]? = some d :=
+        (pr.symbol d.name d).mpr ⟨.inl ((pr.text _).mp (Signature.mem_declarations.mp mem)),rfl⟩
+      have isStart : q.initial = Split.constant q.start := by
+        unfold initial
+        cases hs : q.source <;> simp [image,hs] at shape ⊢
+      have ty := h.ty
+      rw [h.start,isStart,Split.constant,← eq] at ty
+      simp [Signature.result?,Signature.profile?,lookup,emptyParams,guard,Option.bind_some,
+        Option.map_some] at ty
+      have env : KSort.inst [] [] = KSort.var := funext fun _ => rfl
+      rw [env,KSort.subst_id] at ty
+      simp [h.rules,rule,ty] at outside
+    · simp [args] at len
+  have images : HookImages.Laws x.signature c (q.model more) := by
+    apply HookImages.unnamed
+    intro d m k key test
+    have ok := (isolated (more := more) h).allowed d m k key
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at test
+    rcases test with rfl|rfl <;> revert ok <;> decide
+  have alg : Algebra.Laws x.signature (q.model more) :=
+    Algebra.absent fun d mem => by
+      have ok := List.all_eq_true.mp h.all _ (Signature.mem_declarations.mp mem)
+      simpa only [marks,Bool.and_eq_true,Bool.not_eq_true'] using (Bool.and_eq_true_iff.mp ok).1
+  refine ⟨images,fun _ _ sub => False.elim (noBelow h sub),
+    fun _ _ sub => False.elim (noBelow h sub),
+    fun _ _ sub => False.elim (noBelow h sub),data,
+    fun _ dom => False.elim ((isolated (more := more) h).impossible dom (by decide)),
+    (isolated h).partialMake c,
+    ⟨fun p => False.elim (blocked p),fun p => False.elim (blocked p),fun p => False.elim (blocked p)⟩,
+    ⟨fun _ _ _ below => False.elim (noBelow h below),fun _ _ below => False.elim (noBelow h below),
+      fun _ _ _ _ _ _ _ _ member => False.elim (noFamily h member)⟩,
+    alg, ?_⟩
+  intro _ _ d _ _ _ _ _ decl hook
+  have info := (attributesOf h decl.1).2.1
+  rw [hook] at info
+  rcases info with _|⟨_,⟨_,_⟩|⟨_,_⟩⟩ <;> simp_all
+
 theorem text (h : Checked q x) (ext : ExtendsReadings c x.readings) :
-    ModelsText (Split.std ps priority) x.signature c (fun _ => 50) (q.model more) where
+    ModelsText (Structural.standard (Split.std ps priority)) x.signature c (fun _ => 50) (q.model more) where
   sorted := sorted h
   sentences := fun _ mem active _ => EquationOrder.of_satisfies
-    (fun _ out σ _ ρ _ z hz => fact h σ ρ _ ((sentence h mem).2 active) z
+    (fun _ out σ _ ρ _ z hz => fact h σ ρ _ ((sentence h mem).2.2 active) z
       (fun _ eq => by cases Option.some.inj (eq.symm.trans out); exact hz))
   aliases := fun d l r mem => False.elim (noAlias h d l r mem)
   attributes := attributes h ext
   units := Units.absent (fun _ mem => (attributesOf h mem).1)
   injections := injections h _
   builtin := (isolated h).runtime (index h) (injections h _) (mint h ext) (floats h)
-  extra := trivial
+  extra := ⟨trivial,structural h⟩
 
 theorem image_zero (h : Checked q x) (on : q.image = true) (off : q.flag = false)
     {t} (parse : q.parsed t 0 = true) (σ : SortEnv) (ρ : Valuation (q.model more)) (z : Nat) :
@@ -710,8 +808,8 @@ def fork (q : Branch) : ForkModel :=
   ⟨q.sort,q.initial,q.rule.lhs,q.rule.rhs,q.attrs,q.other,
     (q.model false).carrier,(q.model false).rel,q.token⟩
 
-theorem sound (h : Checked q x) (modelExists : P3 (Split.std ps priority) x) :
-    ¬ ∃ fs, Writable x fs ∧ P2 (Split.std ps priority) x fs := by
+theorem sound (h : Checked q x) (modelExists : P3 (Structural.standard (Split.std ps priority)) x) :
+    ¬ ∃ fs, Writable x fs ∧ P2 (Structural.standard (Split.std ps priority)) x fs := by
   refine ForkModel.sound (q := q.fork) ?_ modelExists
   refine ⟨h.ground,h.start,h.ty,h.rules,?_,?_,fun _ _ => Nat.two_pow_pos _,rfl,
     fun {_ m} => text (more := m) h,fun {m} => left (more := m) h,
@@ -721,7 +819,7 @@ theorem sound (h : Checked q x) (modelExists : P3 (Split.std ps priority) x) :
 
 theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.branch q⟩ = true) :
-    (catalogueFor Backend.runtime (Split.std ps priority) rules).Holds x (.undetermined id) := by
+    (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with
   | some => simp [Exec.verify,v] at ok
   | none =>

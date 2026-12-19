@@ -31,11 +31,10 @@ private theorem runs (host : Builtin.Host) (silent : refute? host (request true)
     rw [inconsistent?, noAxioms] <;> rfl
   have idle : inert (request true) = true := by
     simp only [inert, clear, decls] <;> rfl
-  have result := stationary_run host (valid true) consistent silent (rules true) rfl
-  have eq : stationaryTerms (request true) host = [(request true).start] := by
-    simp [stationaryTerms, idle]
-  dsimp only at result
-  rw [eq] at result
+  have hf : (request true).start.finalForm = true := rfl
+  have eq : stationaryTerms? (request true) host = .ok [(request true).start] := by
+    simp [stationaryTerms?, hf, idle]
+  have result := stationary_run host (valid true) consistent silent (rules true) hf eq
   exact ⟨_, result⟩
 
 private theorem live (host : Builtin.Host) :
