@@ -725,7 +725,8 @@ pub(super) fn check_expr_lin(
                 check_expr_lin(r, env, lctx)?;
             }
         }
-        Expr::Unit(_)
+        Expr::Unconstrained(..)
+        | Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Bool(..)

@@ -1057,6 +1057,8 @@ pub enum BinOp {
 /// Expression AST node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Expr {
+    /// Explicit symbolic choice.
+    Unconstrained(TypeExpr, Span),
     /// `()`
     Unit(Span),
     /// Integer literal.
@@ -1334,6 +1336,7 @@ impl Expr {
     pub const fn span(&self) -> Span {
         match self {
             Self::Unit(s)
+            | Self::Unconstrained(_, s)
             | Self::Int(_, s)
             | Self::BigInt(_, s)
             | Self::Bool(_, s)

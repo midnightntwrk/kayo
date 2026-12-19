@@ -1388,6 +1388,10 @@ impl CanonEncode for Expr {
     #[deny(clippy::wildcard_enum_match_arm)]
     fn canon_encode(&self, sink: &mut CanonSink) {
         match self {
+            Self::Unconstrained(ty, _) => {
+                sink.write_tag(36);
+                ty.canon_encode(sink);
+            }
             Self::Unit(_) => sink.write_tag(0),
             Self::Int(n, _) => {
                 sink.write_tag(1);

@@ -30,11 +30,12 @@ pub(super) fn collect_core_proofs(
         grammar_overrides,
         summary,
     );
-    if summary.z3_available && (!core.laws.is_empty() || !core.machines.is_empty()) {
+    if summary.z3_available {
         let Ok(rep) = prove_core_laws_with_z3(core) else {
             // An absent report cannot certify scanner disjointness.
             return;
         };
+        summary.checked_specs.insert(id.into());
         fold_prove_report(id, &rep, summary);
         if rep.unknown > 0
             && let Ok(checks) = crate::lang::backend::lean::obligations::run(core, &rep)
@@ -193,6 +194,7 @@ pub(super) fn fold_prove_report(case_id: &str, rep: &ProveReport, out: &mut Proo
         out.laws.push(ProofLawRow {
             case_id: case_id.to_owned(),
             law_name: law.name.clone(),
+            discharge: None,
             status: status.to_owned(),
             detail: law.detail.clone().unwrap_or_default(),
         });
@@ -248,10 +250,7 @@ struct ProofMeasurement {
     freeze_check_passed: Option<bool>,
 }
 
-pub(super) fn proof_package(
-    target: &Path,
-    configured: Option<&Path>,
-) -> Option<super::LeanProofPackageAudit> {
+pub(super) fn package_dir(target: &Path, configured: Option<&Path>) -> Option<std::path::PathBuf> {
     let base = if target.is_dir() {
         target
     } else {
@@ -269,6 +268,14 @@ pub(super) fn proof_package(
                     .any(|f| dir.join(f).is_file())
             })?
     };
+    Some(dir)
+}
+
+pub(super) fn proof_package(
+    target: &Path,
+    configured: Option<&Path>,
+) -> Option<super::LeanProofPackageAudit> {
+    let dir = package_dir(target, configured)?;
     let mut benchmark: ProofBenchmark = std::fs::read_to_string(dir.join("BENCHMARK.toml"))
         .ok()
         .and_then(|text| toml::from_str(&text).ok())

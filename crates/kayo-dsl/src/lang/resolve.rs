@@ -1190,6 +1190,7 @@ impl NameResolver<'_> {
                 self.expr(cond)?;
                 self.opt(rest.as_deref())
             }
+            Expr::Unconstrained(ty, span) => self.ty(ty, *span),
             Expr::Unit(_)
             | Expr::Int(_, _)
             | Expr::BigInt(_, _)

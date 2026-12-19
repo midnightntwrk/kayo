@@ -547,6 +547,13 @@ impl Parser {
     }
 
     pub(super) fn parse_ident_expr(&mut self, name: String, sp: Span) -> Result<Expr, LangError> {
+        if name == "unconstrained" && self.eat(&TokenKind::Lt) {
+            let ty = self.parse_type()?;
+            self.expect_gt()?;
+            self.expect(&TokenKind::LParen, "`(`")?;
+            let span = sp.merge(self.expect(&TokenKind::RParen, "`)`")?);
+            return Ok(Expr::Unconstrained(ty, span));
+        }
         if self.eat(&TokenKind::ColonColon) {
             return self.parse_qual_expr(name, sp);
         }

@@ -428,6 +428,62 @@ machine SigmaProtocol {
 
 ---
 
+### Specification assertions in `hillclimb.toml`
+
+Each assertion applies independently to the sealed specification.
+The JSON report lists effective requirements, subjects, witnesses and waivers under `spec_properties`.
+The dashboard shows these rows under **Formal Proofs → Spec Property Assertions**.
+Failed assertions appear in `--next` and fail `--gate`.
+Required solver checks still run when optional proof collection is disabled.
+
+```toml
+[hillclimb]
+determinism = "strict"
+determinism_overrides = { Dispatcher = "ordered" }
+progress = "deadlock_free"
+progress_overrides = { Dispatcher = "no_dead_rules" }
+totality = "total_fns"
+step_complexity = "o1"
+step_complexity_overrides = { Loader = "any" }
+codec_policy = "bijective"
+codec_policy_overrides = { Text = "roundtrip" }
+allowed_effects = []
+bounds = "strict"
+lean_proofs = "verified"
+laws = "all_proved"
+noninterference = "strict"
+secret_tapes = { Worker = ["key"] }
+```
+
+Machine and codec overrides replace their corresponding global requirement.
+The default is `any` except for `lean_proofs` (`advisory`), `laws` (`no_refutations`) and `allowed_effects` (unrestricted when omitted).
+
+| Assertion | Evidence required |
+| --- | --- |
+| `determinism` | `ordered` excludes `unconstrained<T>()`. `strict` also requires disjoint autonomous rules, with no inconclusive pairs. Concrete evaluation refuses an unconstrained choice. |
+| `progress` | `no_dead_rules` checks structural reachability from the first declared state and satisfiability of each rule's patterns and guards. `deadlock_free` additionally requires guard coverage of every nonterminal state, including the implicit state of a stateless machine. A callable rule can cover a configuration when some well-typed argument enables it. |
+| `totality` | `total_fns` excludes every declared partial function. |
+| `step_complexity` | `o1` excludes cycles in the functions called by a rule and collection folds, combinators and quantifiers anywhere along those calls. |
+| `codec_policy` | `roundtrip` requires decoding each encoded value to recover that value. `bijective` also requires canonical encoding of each accepted raw input. Both check AST equality after unparsing and reparsing, and exact CST text recovery for each positive source case. |
+| `allowed_effects` | Every external hook namespace must appear in the list. An empty list requires a self-contained specification. |
+| `bounds` | `strict` or the legacy `fail_on_bounds_warnings = true` rejects checked-arithmetic warnings. |
+| `lean_proofs` | `verified` requires a pinned Lean 4.37.0 package with a successful declaration and axiom audit, no forbidden tokens or KoreLean imports, and a matching `freeze.txt`. A cached receipt can satisfy an unchanged check. |
+| `laws` | Refutations always fail. Under `all_proved`, an unknown law needs a verified frozen theorem named `law_<name>` or an explicit law waiver. |
+| `noninterference` | `strict` compares two copies of each configured rule with shared public tapes, state and arguments. Independent secrets must preserve enablement, successful execution, public updates, emitted events and control state. |
+
+The relational check covers one step of the specification.
+The solver reports unsupported expressions as inconclusive and fails the required progress or noninterference assertion.
+Mapping checks use the synthesized encoder and decoder on finite domains, with structural handling of identity mappings and literal or bitfield wire patterns.
+When the checker cannot establish a complete domain it reports the obligation as unproved.
+
+Law waivers in `REVIEW.toml` use the specification label and law name shown in the report.
+Each waiver requires a nonempty reason.
+
+```toml
+[law_waivers]
+"spec::identity_list" = "Reviewed pending the list induction proof"
+```
+
 ## 5. Design Lineage, Inspirations & Rejected Alternatives
 
 Preserved so future contributors and agents understand **what we drew from** and **why rejected alternatives were dropped**:

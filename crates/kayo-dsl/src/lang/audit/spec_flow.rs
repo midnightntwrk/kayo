@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::finalize::finalize_audit_report;
 use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
+use super::properties::Assertions;
 use super::review::{ReviewLedger, reconcile_case, reconcile_case_with_outcome};
 use super::{
     AuditOptions, AuditReport, CaseAuditEntry, CuratedMutationRow, CuratedMutationSummary,
@@ -46,7 +47,9 @@ pub(super) fn run_kayo_corpus_audit(
     repo_root: Option<&Path>,
     git_head: Option<String>,
     opts: &AuditOptions,
+    cache: Option<&dyn crate::lang::cache::ArtifactCache>,
 ) -> Result<AuditReport, LangError> {
+    let mut assertions = Assertions::default();
     let entry = if target.join("kayo.toml").is_file() {
         KayoManifest::load(target)?.entry_path()
     } else {
@@ -120,6 +123,7 @@ pub(super) fn run_kayo_corpus_audit(
                         &mut proofs,
                     );
                 }
+                assertions.inspect(id, &core, &flow_meta.audit, &proofs, &[]);
                 (Some(core), outcomes)
             }
             Err(e) => {
@@ -310,6 +314,13 @@ pub(super) fn run_kayo_corpus_audit(
         mutations,
         curated,
         properties,
+        assertions.finish(
+            &flow_meta.audit,
+            &mut proofs,
+            ledger,
+            super::proofs::package_dir(target, None).as_deref(),
+            cache,
+        ),
         proofs,
     ))
 }
@@ -700,6 +711,14 @@ pub(super) fn run_external_driver_audit(
 
     let properties = evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
+    let mut assertions = Assertions::default();
+    let sources = if flow_report.driver == "source" {
+        &case_entries[..corpus_len]
+    } else {
+        &[]
+    };
+    assertions.inspect(&spec_label, &base_core, &flow_meta.audit, &proofs, sources);
+    let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
     let mut report = finalize_audit_report(
         title,
         target_rel,
@@ -717,6 +736,13 @@ pub(super) fn run_external_driver_audit(
         mutations,
         curated,
         properties,
+        assertions.finish(
+            &flow_meta.audit,
+            &mut proofs,
+            ledger,
+            dir.as_deref(),
+            objects.cache,
+        ),
         proofs,
     );
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);

@@ -12,10 +12,11 @@ use super::core_ir::{CoreMachine, CoreProgram, FnEffects, IntWidth, OverlapSumma
 use std::collections::BTreeMap;
 
 mod emit;
-pub(crate) use emit::{Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
+pub(crate) mod properties;
 use super::core_ir::BuiltinOp as B;
 use IntWidth as W;
 use SmtExpr as E;
+pub(crate) use emit::{Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SmtVarId(usize);
@@ -62,6 +63,9 @@ enum SmtExpr {
     Var(SmtVarId, IntWidth),
     IntLit(String, IntWidth),
     BoolLit(bool),
+    Enabled(Box<SmtExpr>),
+    Exists(Vec<(SmtVarId, Option<W>)>, Box<SmtExpr>),
+    Bits(BinOp, W, Box<SmtExpr>, Box<SmtExpr>),
     Not(Box<SmtExpr>),
     BoolBin(SmtBoolOp, Box<SmtExpr>, Box<SmtExpr>),
     Cmp(SmtCmpOp, Box<SmtExpr>, Box<SmtExpr>),
@@ -96,14 +100,20 @@ fn scalar(ty: &TypeExpr) -> Result<Option<W>, ()> {
 impl E {
     fn width(&self) -> Option<W> {
         match self {
-            Self::Var(_, w)
+            Self::Bits(_, w, ..)
+            | Self::Var(_, w)
             | Self::IntLit(_, w)
             | Self::Arith(_, _, w, ..)
             | Self::Optional(SmtOption::None(w))
             | Self::Coerce(_, w, _) => Some(*w),
             Self::Optional(SmtOption::Some(e) | SmtOption::Payload(e)) => e.width(),
             Self::Apply(_, w, _) => *w,
-            Self::BoolLit(_) | Self::Not(_) | Self::BoolBin(..) | Self::Cmp(..) => None,
+            Self::Exists(..)
+            | Self::Enabled(_)
+            | Self::BoolLit(_)
+            | Self::Not(_)
+            | Self::BoolBin(..)
+            | Self::Cmp(..) => None,
             Self::Ite(_, t, _) | Self::Let(_, _, _, t) => t.width(),
         }
     }
@@ -167,7 +177,12 @@ impl E {
             B::And => Self::BoolBin(SmtBoolOp::And, a, b),
             B::Or => Self::BoolBin(SmtBoolOp::Or, a, b),
             B::Implies => Self::BoolBin(SmtBoolOp::Implies, a, b),
-            B::BitAnd | B::BitOr | B::BitXor | B::Shl | B::Shr | B::Concat => return None,
+            B::BitAnd | B::BitOr | B::BitXor
+                if matches!(width?, W::U8 | W::U16 | W::U32 | W::U64 | W::U256) =>
+            {
+                Self::Bits(op, width?, a, b)
+            }
+            _ => return None,
         })
     }
 }
@@ -229,6 +244,7 @@ struct Lower<'a> {
     query: Query,
     next: usize,
     fuel: usize,
+    shared: Option<BTreeMap<String, E>>,
     projected_pattern: bool,
     observations: Option<Observations<'a>>,
 }
@@ -241,6 +257,7 @@ impl<'a> Lower<'a> {
             next: 0,
             fuel: 4096,
             observations: None,
+            shared: None,
             projected_pattern: false,
         }
     }
@@ -452,6 +469,10 @@ impl<'a> Lower<'a> {
                     }
                 }
             }
+            Expr::Binary {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
+                ..
+            } if self.shared.is_none() => return None,
             Expr::Binary { op, lhs, rhs, .. } => E::binary(
                 *op,
                 self.lower_to_smt_ir(lhs, env, depth)?,
@@ -624,7 +645,8 @@ impl<'a> Lower<'a> {
                 }
                 self.width_op(code, args, env, depth)?
             }
-            Expr::Unit(..)
+            Expr::Unconstrained(_)
+            | Expr::Unit(..)
             | Expr::Tuple(..)
             | Expr::Quantifier { .. }
             | Expr::Ok(..)
@@ -721,8 +743,8 @@ impl<'a> Lower<'a> {
                 if ps.len() != types.len() {
                     return None;
                 }
-                for (pat, ty) in ps.iter().zip(types) {
-                    let v = Binding::Scalar(self.input(ty)?);
+                for (i, (pat, ty)) in ps.iter().zip(types).enumerate() {
+                    let v = Binding::Scalar(self.shared_input(format!("state.{i}"), ty)?);
                     self.pattern(pat, &v, &mut scope)?;
                 }
             }
@@ -734,7 +756,7 @@ impl<'a> Lower<'a> {
                         FieldPat::Rest => continue,
                     };
                     let f = m.state_fields(name).iter().find(|f| f.name == *key)?;
-                    let v = Binding::Scalar(self.input(&f.ty)?);
+                    let v = Binding::Scalar(self.shared_input(format!("state.{key}"), &f.ty)?);
                     if let FieldPat::Named(_, pat) = field {
                         self.pattern(pat, &v, &mut scope)?;
                     } else if scope.insert(key.clone(), v).is_some() {
@@ -765,7 +787,10 @@ impl<'a> Lower<'a> {
             scope.extend(self.state(m, &st.from)?);
         }
         for (name, ty) in r.input.iter().chain(&r.extra_inputs) {
-            scope.insert(name.clone(), Binding::Scalar(self.input(ty)?));
+            scope.insert(
+                name.clone(),
+                Binding::Scalar(self.shared_input(format!("argument.{}.{}", r.name, name), ty)?),
+            );
         }
         for c in &r.where_clauses {
             match c {
@@ -776,6 +801,15 @@ impl<'a> Lower<'a> {
                 WhereClause::Let(p, e) => {
                     let value = self.lower_to_smt_ir(e, &scope, 0)?;
                     let mut bindings = Scope::new();
+                    if self.shared.is_some() {
+                        let id = self.fresh();
+                        self.query
+                            .guards
+                            .push(value.clone().bind(id, E::BoolLit(true)));
+                        self.pattern(p, &Binding::Scalar(value), &mut bindings)?;
+                        scope.extend(bindings);
+                        continue;
+                    }
                     if scalar(&e.ty().repr()?).is_err() {
                         if matches!(e.ty(), Ty::Option(_)) {
                             let id = self.fresh();
@@ -799,6 +833,7 @@ impl<'a> Lower<'a> {
                     self.pattern(p, &Binding::Scalar(bound), &mut bindings)?;
                     scope.extend(bindings);
                 }
+                WhereClause::Emit(..) if self.shared.is_some() => {}
                 WhereClause::Emit(..) => return None,
             }
         }

@@ -562,6 +562,7 @@ impl<'a> Lower<'a> {
                     result_ty,
                 }
             }
+            X::Unconstrained(..) => Expr::Unconstrained(result_ty),
             X::Call { callee, args, .. } => Expr::Call {
                 builtin: (callee == super::resolve::SPAN_OF).then_some(BuiltinOp::SpanOf),
                 callee: callee.clone(),

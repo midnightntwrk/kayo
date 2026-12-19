@@ -1759,6 +1759,11 @@ impl Formatter<'_> {
     fn fmt_expr(&mut self, expr: &Expr, min_bp: u8, no_struct_brace: bool) {
         self.emit_inline_comments_before(expr.span().start);
         match expr {
+            Expr::Unconstrained(ty, _) => {
+                self.out.push_str("unconstrained<");
+                self.fmt_type(ty);
+                self.out.push_str(">()");
+            }
             Expr::Unit(_) => self.out.push_str("()"),
             Expr::Int(n, _) => {
                 if *n < 0 {

@@ -1548,6 +1548,7 @@ impl<'a> TypeChecker<'a, '_> {
                 let sig = self.qualified(ns, op, es.len(), sp)?;
                 self.apply(sig, es, scope, expected, sp)?
             }
+            Expr::Unconstrained(ty, _) => self.ty(ty),
             Expr::Call { callee, args, .. } => {
                 if self.in_rule
                     && self.d.queries.contains_key(callee.as_str())

@@ -4,6 +4,7 @@
 //! constructively type-check (lenses, exact codec roundtrip theorems, machine `step_sound` proofs,
 //! `law` propositions) AND execute to exact canonical parity under `lean --run`.
 
+pub mod audit;
 pub mod certify;
 pub mod meta;
 pub mod obligations;

@@ -67,7 +67,7 @@ pub(crate) fn world2_order(core: &CoreProgram) -> Result<Vec<String>, super::Lan
     Ok(order)
 }
 
-fn build_call_graph(
+pub(crate) fn build_call_graph(
     core: &CoreProgram,
     fn_names: &BTreeSet<&str>,
 ) -> BTreeMap<String, BTreeSet<String>> {
@@ -246,6 +246,7 @@ fn scan_direct_effects(
         }
         Expr::Try(_, TryKind::Option, _) => ef.propagates_opt = true,
         Expr::Try(_, TryKind::Result, _) => ef.propagates_err = true,
+        Expr::Unconstrained(_) => refuse("unconstrained"),
         Expr::Assert { .. } => refuse("assertion-failed"),
         Expr::Unary {
             op: UnOp::Neg,
@@ -455,6 +456,7 @@ fn check_structural_calls(
 ) -> bool {
     match expr {
         Expr::Unit(_)
+        | Expr::Unconstrained(_)
         | Expr::Int(_, _)
         | Expr::BigInt(_, _)
         | Expr::Bool(_, _)
@@ -726,7 +728,10 @@ fn check_structural_calls(
     }
 }
 
-fn tarjan_scc(nodes: &[String], graph: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
+pub(crate) fn tarjan_scc(
+    nodes: &[String],
+    graph: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<Vec<String>> {
     struct State<'a> {
         index: usize,
         indices: BTreeMap<&'a str, usize>,

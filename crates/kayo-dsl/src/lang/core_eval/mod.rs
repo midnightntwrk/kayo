@@ -466,36 +466,7 @@ pub fn eval_fn_with_coverage(
     BTreeMap<String, usize>,
     BTreeMap<String, usize>,
 ) {
-    let mut world = World {
-        program,
-        consts: BTreeMap::new(),
-        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
-        grammars: program
-            .grammars
-            .iter()
-            .map(|g| (g.name.clone(), g))
-            .collect(),
-        machines: program
-            .machines
-            .iter()
-            .map(|m| (m.name.clone(), m))
-            .collect(),
-        queries: program
-            .queries
-            .iter()
-            .map(|q| (q.name.clone(), q))
-            .collect(),
-        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
-        hooks: Vec::new(),
-        wasm_hooks: wasm_hooks.clone(),
-        mode: 0,
-        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        node_spans: Rc::new(RefCell::new(Vec::new())),
-        call_depth: Rc::new(Cell::new(0)),
-    };
+    let mut world = function_world(program, wasm_hooks);
 
     for c in &program.consts {
         match eval_expr(&c.value, &world, &Env::new()) {
@@ -592,4 +563,71 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         node_spans: Rc::clone(&w.node_spans),
         call_depth: Rc::clone(&w.call_depth),
     }
+}
+
+fn function_world<'a>(
+    program: &'a CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> World<'a> {
+    World {
+        program,
+        consts: BTreeMap::new(),
+        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
+        grammars: program
+            .grammars
+            .iter()
+            .map(|g| (g.name.clone(), g))
+            .collect(),
+        machines: program
+            .machines
+            .iter()
+            .map(|m| (m.name.clone(), m))
+            .collect(),
+        queries: program
+            .queries
+            .iter()
+            .map(|q| (q.name.clone(), q))
+            .collect(),
+        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
+        hooks: Vec::new(),
+        wasm_hooks: wasm_hooks.clone(),
+        mode: 0,
+        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        node_spans: Rc::new(RefCell::new(Vec::new())),
+        call_depth: Rc::new(Cell::new(0)),
+    }
+}
+
+pub(crate) fn grammar_roundtrip(
+    program: &CoreProgram,
+    g: &CoreGrammar,
+    source: &str,
+) -> Result<(), String> {
+    let mut world = function_world(program, &BTreeMap::new());
+    for c in &program.consts {
+        let EvalFlow::Ok(v) = eval_expr(&c.value, &world, &Env::new()) else {
+            return Err(format!("cannot initialize {}", c.name));
+        };
+        world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+    }
+    let Val::Some(ast) = grammar::grammar_parse_str(g, source, &world) else {
+        return Err("AST parse refused".into());
+    };
+    let text = if g.is_data_dependent() {
+        grammar_ddg::unparse_ddg_str(g, &ast, &world)
+    } else {
+        crate::lang::cst::unparse_ast(g, &ast)
+    }
+    .ok_or("AST unparse refused")?;
+    if grammar::grammar_parse_str(g, &text, &world) != Val::Some(ast) {
+        return Err(format!("AST roundtrip mismatch on {text:?}"));
+    }
+    let tree = crate::lang::cst::parse_cst_lr(g, source).ok_or("CST parse refused")?;
+    if crate::lang::cst::unparse_cst(&tree) != source {
+        return Err("CST roundtrip mismatch".into());
+    }
+    Ok(())
 }

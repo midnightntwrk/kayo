@@ -614,6 +614,89 @@ fn parse_z3_int_model(model: &str) -> BTreeMap<String, String> {
     out
 }
 
+fn check_property(
+    label: &str,
+    obligation: Option<super::smt_ir::properties::Obligation>,
+    expect_sat: bool,
+) -> Option<String> {
+    let Some(test) = obligation else {
+        return Some(format!("{label} unknown (outside typed SMT fragment)"));
+    };
+    match run_z3(&test.query.script()) {
+        Ok(Z3Outcome::Sat(_)) if expect_sat => None,
+        Ok(Z3Outcome::Unsat) if !expect_sat => None,
+        Ok(Z3Outcome::Unsat) => Some(format!("{label} (UNSAT)")),
+        Ok(Z3Outcome::Sat(model)) => {
+            let values = parse_z3_int_model(&model);
+            let inputs = test
+                .inputs
+                .iter()
+                .map(|(name, var)| format!("{name}={}", values.get(var).unwrap_or(var)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!("{label} witness [{inputs}] {model}"))
+        }
+        Ok(Z3Outcome::Unknown(msg) | Z3Outcome::ToolError(msg)) => {
+            Some(format!("{label} unknown ({msg})"))
+        }
+        Err(e) => Some(format!("{label} failed ({e})")),
+    }
+}
+
+pub(crate) fn progress(
+    core: &CoreProgram,
+    m: &super::core_ir::CoreMachine,
+    deadlock_free: bool,
+) -> Vec<String> {
+    use super::smt_ir::properties::{covered, live};
+    let mut gaps = vec![];
+    for r in &m.rules {
+        gaps.extend(check_property(
+            &format!("dead rule {}", r.name),
+            live(core, m, r),
+            true,
+        ));
+    }
+    if deadlock_free {
+        for state in m
+            .states
+            .iter()
+            .filter(|s| !s.is_terminal)
+            .map(|s| Some(s.name.as_str()))
+            .chain(m.states.is_empty().then_some(None))
+        {
+            gaps.extend(check_property(
+                &format!("stuck state {}", state.unwrap_or("(stateless)")),
+                covered(core, m, state),
+                false,
+            ));
+        }
+    }
+    gaps
+}
+
+pub(crate) fn noninterference(
+    core: &CoreProgram,
+    m: &super::core_ir::CoreMachine,
+    secrets: &[String],
+) -> Vec<String> {
+    use super::smt_ir::properties::independent;
+    let mut gaps = vec![];
+    for r in &m.rules {
+        for (outputs, label) in [
+            (false, "enablement/timing leak"),
+            (true, "public output/event leak"),
+        ] {
+            gaps.extend(check_property(
+                &format!("{} {label}", r.name),
+                independent(core, m, r, secrets, outputs),
+                false,
+            ));
+        }
+    }
+    gaps
+}
+
 enum Z3Outcome {
     Unsat,
     Sat(String),

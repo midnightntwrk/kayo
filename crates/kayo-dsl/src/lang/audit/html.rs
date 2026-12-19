@@ -1288,9 +1288,43 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
     out.push_str("</section>\n");
 }
 
-#[expect(clippy::too_many_lines, reason = "renders all Formal Proofs tables with conditional multi-case column")]
+fn render_assertions(out: &mut String, report: &AuditReport) {
+    out.push_str("<h2>Spec Property Assertions</h2>");
+    if report.spec_properties.is_empty() {
+        out.push_str("<p class=\"muted\">No policies asserted.</p>");
+        return;
+    }
+    out.push_str("<table class=\"data-tbl\"><thead><tr><th>Policy</th><th>Subject</th><th>Status</th><th>Evidence and counterexamples</th></tr></thead><tbody>");
+    for row in &report.spec_properties {
+        let (class, status) = if !row.holds {
+            ("c-fail", "FAIL")
+        } else if !row.waivers.is_empty() {
+            ("c-warn", "WAIVED")
+        } else {
+            ("c-ok", "PASS")
+        };
+        let _ = write!(
+            out,
+            "<tr><td><code>{} = {}</code></td><td>{}</td><td class=\"{class}\">{status}</td><td>",
+            esc(&row.policy),
+            esc(&row.requirement),
+            esc(&row.subject)
+        );
+        for msg in row.failures.iter().chain(&row.waivers).chain(&row.evidence) {
+            let _ = write!(out, "<div><code>{}</code></div>", esc(msg));
+        }
+        out.push_str("</td></tr>");
+    }
+    out.push_str("</tbody></table>");
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders all Formal Proofs tables with conditional multi-case column"
+)]
 fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     out.push_str("<section class=\"panel hidden\" id=\"panel-proofs\">\n");
+    render_assertions(out, report);
     let show_case = report.mode == "kayo-corpus";
     let case_hdr = if show_case { "<th>Case</th>" } else { "" };
 
@@ -1336,7 +1370,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
                     "      <tr>{cell}<td><code>{}</code></td><td class=\"mono {cls}\">{}</td><td>{}</td></tr>",
                     esc(&row.law_name),
                     esc(&row.status),
-                    esc(&row.detail)
+                    esc(row.discharge.as_deref().unwrap_or(&row.detail))
                 );
             }
             out.push_str("    </tbody></table>\n  </div>\n");
@@ -1443,7 +1477,12 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     // 5. Z3 Arithmetic Bounds
     let _ = writeln!(
         out,
-        "  <h2>Arithmetic Bounds [Z3, advisory] — {} safe · {} possible overflow</h2>",
+        "  <h2>Arithmetic Bounds [Z3, {}] — {} safe · {} possible overflow</h2>",
+        if report.spec_properties.iter().any(|r| r.policy == "bounds") {
+            "strict"
+        } else {
+            "advisory"
+        },
         report.proofs.bounds_safe,
         report.proofs.bounds_warnings.len()
     );

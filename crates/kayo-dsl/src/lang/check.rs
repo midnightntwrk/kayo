@@ -1498,7 +1498,8 @@ fn check_world1_expr(
             check(inner, *span)?;
             handlers.iter().try_for_each(|(_, h)| check(h, *span))
         }
-        Expr::Unit(_)
+        Expr::Unconstrained(..)
+        | Expr::Unit(_)
         | Expr::Int(_, _)
         | Expr::BigInt(_, _)
         | Expr::Bool(_, _)

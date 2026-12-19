@@ -495,7 +495,8 @@ fn collect_expr_edits(
     edits: &mut Vec<TextEdit>,
 ) {
     match expr {
-        Expr::Unit(_)
+        Expr::Unconstrained(..)
+        | Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Bool(..)

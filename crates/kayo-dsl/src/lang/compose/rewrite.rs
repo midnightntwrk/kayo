@@ -387,7 +387,8 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
                 .collect(),
             span: *span,
         },
-        Expr::Unit(_)
+        Expr::Unconstrained(..)
+        | Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Bool(..)

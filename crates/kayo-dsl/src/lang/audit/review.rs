@@ -69,6 +69,9 @@ pub struct ReviewLedger {
     /// Map of corpus case ID -> recorded sign-off entry.
     #[serde(default)]
     pub cases: BTreeMap<String, ReviewEntry>,
+    /// Explicit law waivers keyed by `specification::law`, with a mandatory justification.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub law_waivers: BTreeMap<String, String>,
 }
 
 impl ReviewLedger {
@@ -93,6 +96,7 @@ impl Default for ReviewLedger {
         Self {
             schema: REVIEW_SCHEMA_VERSION,
             cases: BTreeMap::new(),
+            law_waivers: BTreeMap::new(),
         }
     }
 }

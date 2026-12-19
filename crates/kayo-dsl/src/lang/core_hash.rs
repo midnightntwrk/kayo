@@ -1997,6 +1997,10 @@ fn encode_expr(
     renamer: &mut AlphaRenamer,
 ) {
     match expr {
+        Expr::Unconstrained(ty) => {
+            sink.write_tag(40);
+            encode_core_ty(sink, ty, ty_params);
+        }
         Expr::Unit(ty) => {
             sink.write_tag(1);
             encode_core_ty(sink, ty, ty_params);
@@ -2844,6 +2848,7 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
     collect_core_ty_deps(expr.ty(), known_keys, deps);
     match expr {
         Expr::Unit(_)
+        | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Bool(..)

@@ -480,6 +480,8 @@ pub struct HandleArm {
 /// Executable expression with its checked type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum CoreExpr {
+    /// Symbolic choice with an explicit result type.
+    Unconstrained(CoreTy),
     /// `()`
     Unit(CoreTy),
     /// Integer literal.
@@ -857,7 +859,8 @@ impl CoreExpr {
     #[must_use]
     pub fn ty(&self) -> &CoreTy {
         match self {
-            Self::Unit(.., result_ty)
+            Self::Unconstrained(result_ty)
+            | Self::Unit(.., result_ty)
             | Self::Int(.., result_ty)
             | Self::BigInt(.., result_ty)
             | Self::Bool(.., result_ty)
@@ -1105,6 +1108,7 @@ pub(crate) fn state_expr_name(e: &Expr) -> &str {
 pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match e {
         Expr::Unit(_)
+        | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Bool(..)

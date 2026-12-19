@@ -16,6 +16,8 @@ pub use object::ObjectOptions;
 pub mod grammar_analysis;
 pub mod html;
 mod proofs;
+mod properties;
+pub use properties::*;
 pub mod review;
 mod spec_flow;
 
@@ -42,6 +44,51 @@ use spec_flow::{rel_display, run_external_driver_audit, run_kayo_corpus_audit};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditSettings {
+    /// Required determinism policy.
+    #[serde(default)]
+    pub determinism: DeterminismRequirement,
+    /// Per-declaration determinism requirements.
+    #[serde(default)]
+    pub determinism_overrides: BTreeMap<String, DeterminismRequirement>,
+    /// Required progress policy.
+    #[serde(default)]
+    pub progress: ProgressRequirement,
+    /// Per-declaration progress requirements.
+    #[serde(default)]
+    pub progress_overrides: BTreeMap<String, ProgressRequirement>,
+    /// Required totality policy.
+    #[serde(default)]
+    pub totality: TotalityRequirement,
+    /// Required step complexity policy.
+    #[serde(default)]
+    pub step_complexity: StepComplexityRequirement,
+    /// Per-declaration step complexity requirements.
+    #[serde(default)]
+    pub step_complexity_overrides: BTreeMap<String, StepComplexityRequirement>,
+    /// Required codec policy.
+    #[serde(default)]
+    pub codec_policy: CodecPolicyRequirement,
+    /// Per-declaration codec policy requirements.
+    #[serde(default)]
+    pub codec_policy_overrides: BTreeMap<String, CodecPolicyRequirement>,
+    /// Required bounds policy.
+    #[serde(default)]
+    pub bounds: BoundsRequirement,
+    /// Required Lean proof policy.
+    #[serde(default)]
+    pub lean_proofs: LeanProofsRequirement,
+    /// Required laws policy.
+    #[serde(default)]
+    pub laws: LawsRequirement,
+    /// Required noninterference policy.
+    #[serde(default)]
+    pub noninterference: NoninterferenceRequirement,
+    /// External effect namespaces permitted by this specification.
+    #[serde(default)]
+    pub allowed_effects: Option<Vec<String>>,
+    /// Secret tapes indexed by machine name.
+    #[serde(default)]
+    pub secret_tapes: BTreeMap<String, Vec<String>>,
     /// Optional human-friendly flow title shown in reports.
     #[serde(default)]
     pub title: Option<String>,
@@ -568,6 +615,9 @@ pub struct ProofLawRow {
     pub case_id: String,
     /// Law name.
     pub law_name: String,
+    /// Exact verified theorem or explicit waiver for a solver-unknown law.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discharge: Option<String>,
     /// Status (`proved`, `refuted`, `unknown`).
     pub status: String,
     /// Counterexample or witness detail.
@@ -640,6 +690,9 @@ pub struct LeanProofPackageAudit {
 /// Complete formal proof obligations breakdown across Z3, Lean 4, and Grammar Unambiguity.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofAuditSummary {
+    /// Specifications with a completed live solver report.
+    #[serde(default)]
+    pub checked_specs: std::collections::BTreeSet<String>,
     /// Required Lean version.
     pub lean_pinned: String,
     /// Installed Lean version.
@@ -819,6 +872,9 @@ pub struct AuditReport {
     /// User-declared metamorphic `[[property]]` determinations from `FLOW.toml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<FlowPropertyResult>,
+    /// Policy assertions on the sealed specification.
+    #[serde(default)]
+    pub spec_properties: Vec<SpecProperty>,
     /// Live Z3 proofs (laws, rule disjointness, arithmetic bounds).
     pub proofs: ProofAuditSummary,
     /// All corpus cases with per-case determinations, kills, rule hits, sign-offs, and diffs.
@@ -852,6 +908,9 @@ pub fn run_audit_with_objects(
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
     let flow_meta = load_flow_audit_metadata(target)?;
+    let mut effective = opts.clone();
+    effective.run_prove |= flow_meta.audit.needs_proofs();
+    let opts = &effective;
     let ledger_path = review_ledger_path(target);
     let ledger = load_review_ledger(&ledger_path)?;
     let repo_root = find_git_root(target);
@@ -880,6 +939,7 @@ pub fn run_audit_with_objects(
             repo_root.as_deref(),
             git_head,
             opts,
+            objects.cache,
         )?
     };
     let active_ids: std::collections::BTreeSet<String> =

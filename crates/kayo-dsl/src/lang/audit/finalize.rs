@@ -33,6 +33,7 @@ pub(super) fn finalize_audit_report(
     mutations: MutationKillReport,
     curated_mutations: Option<CuratedMutationSummary>,
     properties: Vec<FlowPropertyResult>,
+    spec_properties: Vec<super::SpecProperty>,
     mut proofs: ProofAuditSummary,
 ) -> AuditReport {
     let mut soundness_failures = Vec::new();
@@ -163,7 +164,7 @@ pub(super) fn finalize_audit_report(
     proofs.lean_pending_laws = proofs
         .laws
         .iter()
-        .filter(|law| law.status == "unknown")
+        .filter(|law| law.status == "unknown" && law.discharge.is_none())
         .map(|law| format!("{}::{}", law.case_id, law.law_name))
         .collect();
     if !self_tests.is_empty() {
@@ -485,7 +486,9 @@ pub(super) fn finalize_audit_report(
                         summary: format!("Z3 refuted law `{}`: {}", row.law_name, row.detail),
                         action: "Fix law/rule counterexample exposed by Z3".to_owned(),
                     });
-                } else if row.status == "unknown" {
+                } else if row.status == "unknown"
+                    && flow_meta.audit.laws != super::LawsRequirement::AllProved
+                {
                     gaps.push(GapItem {
                         severity: GapSeverity::Proof,
                         axis: "z3-laws".to_owned(),
@@ -505,35 +508,14 @@ pub(super) fn finalize_audit_report(
             axes.push(AxisScore::build(
                 "proofs",
                 "z3-overlaps",
-                "Rule Determinism [Static + Z3]",
-                true,
+                "Rule Disjointness [Static + Z3]",
+                false,
                 proofs.overlaps_disjoint,
-                proofs.overlaps_found,
                 0,
-                proofs.overlaps_unknown,
+                0,
+                proofs.overlaps_unknown + proofs.overlaps_found,
                 "proofs",
             ));
-            if proofs.overlaps_found > 0 {
-                soundness_failures.push(format!(
-                    "Z3 found {} overlapping rule pair(s)",
-                    proofs.overlaps_found
-                ));
-            }
-            for ov in &proofs.overlaps {
-                if ov.status == "overlapping" {
-                    gaps.push(GapItem {
-                        severity: GapSeverity::Soundness,
-                        axis: "z3-overlaps".to_owned(),
-                        id: format!("{}::{}::{}", ov.case_id, ov.machine, ov.pair),
-                        file: cases
-                            .iter()
-                            .find(|c| c.id == ov.case_id)
-                            .map(|c| c.path.clone()),
-                        summary: format!("Overlapping rules `{}` on `{}`", ov.pair, ov.machine),
-                        action: "Make rule guards mutually exclusive".to_owned(),
-                    });
-                }
-            }
         }
 
         // Lean 4 Codec Roundtrips (`mapping <->`)
@@ -695,8 +677,12 @@ pub(super) fn finalize_audit_report(
             axes.push(AxisScore::build(
                 "proofs",
                 "z3-bounds",
-                "Arithmetic Bounds [Z3, advisory]",
-                false,
+                if flow_meta.audit.strict_bounds() {
+                    "Arithmetic Bounds [Z3, strict]"
+                } else {
+                    "Arithmetic Bounds [Z3, advisory]"
+                },
+                flow_meta.audit.strict_bounds(),
                 proofs.bounds_safe,
                 0,
                 0,
@@ -821,9 +807,12 @@ pub(super) fn finalize_audit_report(
             axis.status = super::AxisStatus::Warn;
         }
     }
+    let mut policy_failures = vec![];
+    super::properties::reconcile(&spec_properties, &mut axes, &mut gaps, &mut policy_failures);
     gaps.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.id.cmp(&b.id)));
 
     let mut gate_failures = soundness_failures.clone();
+    gate_failures.extend(policy_failures);
     if empty {
         gate_failures.push(
             if no_tests {
@@ -841,13 +830,6 @@ pub(super) fn finalize_audit_report(
             rev_changed + rev_new + rev_stale
         ));
     }
-    if settings.fail_on_bounds_warnings && !proofs.bounds_warnings.is_empty() {
-        gate_failures.push(format!(
-            "Z3 reported {} arithmetic bounds warning(s)",
-            proofs.bounds_warnings.len()
-        ));
-    }
-
     if settings.require_compiler_diagnostics
         && let Some(ax) = axes.iter().find(|a| a.key == "compiler-diagnostics")
         && ax.uncovered > 0
@@ -882,6 +864,7 @@ pub(super) fn finalize_audit_report(
         mutations,
         curated_mutations,
         properties,
+        spec_properties,
         proofs,
         cases,
         orphan_review_ids: Vec::new(),

@@ -118,6 +118,44 @@ impl Encoder {
         }
     }
 
+    fn property_term(&mut self, e: &E, path: &str) -> String {
+        match e {
+            E::Enabled(e) => {
+                let start = self.checks.len();
+                let mut terms = vec![self.expr(e, "true")];
+                terms.extend(self.checks.drain(start..).map(|(_, _, check)| check));
+                format!("(and {})", terms.join(" "))
+            }
+            E::Exists(vars, e) => {
+                let mut names = String::new();
+                let mut guards = String::new();
+                for (id, width) in vars {
+                    let x = format!("v{}", id.0);
+                    let bounds = width.map_or_else(|| format!("(<= 0 {x} 1)"), |w| range(w, &x));
+                    let _ = write!(names, "({x} Int)");
+                    let _ = write!(guards, "{bounds} ");
+                }
+                format!("(exists ({names}) (and {guards}{}))", self.expr(e, path))
+            }
+            E::Bits(op, width, lhs, rhs) => {
+                let name = match op {
+                    super::BinOp::BitAnd => "bvand",
+                    super::BinOp::BitOr => "bvor",
+                    super::BinOp::BitXor => "bvxor",
+                    _ => unreachable!(),
+                };
+                let w = if *width == W::U256 {
+                    256
+                } else {
+                    width.bit_width().expect("sized")
+                };
+                let (a, b) = (self.expr(lhs, path), self.expr(rhs, path));
+                format!("(bv2int ({name} ((_ int2bv {w}) {a}) ((_ int2bv {w}) {b})))")
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn expr(&mut self, e: &E, path: &str) -> String {
         match e {
             E::Apply(id, _, args) => {
@@ -131,6 +169,7 @@ impl Encoder {
                     .join(" ");
                 format!("(uf{id} {values})")
             }
+            E::Enabled(_) | E::Exists(..) | E::Bits(..) => self.property_term(e, path),
             E::Var(id, _) => format!("v{}", id.0),
             E::IntLit(n, _) => n
                 .strip_prefix('-')

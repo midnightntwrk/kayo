@@ -11,6 +11,7 @@ run_cmd Lean.Elab.Command.liftCoreM do
   let mut names := #[]
   let mut count := 0
   for m in env.header.moduleNames, data in env.header.moduleData do
+    if (`KoreLean).isPrefixOf m then throwError "forbidden KoreLean import {m}"
     if modules.contains m then
       names := names ++ data.constNames
       count := count + 1

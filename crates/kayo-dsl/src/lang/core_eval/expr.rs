@@ -23,6 +23,7 @@ use std::rc::Rc;
 #[expect(clippy::too_many_lines, reason = "exhaustive core expression dispatch")]
 pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
     match expr {
+        Expr::Unconstrained(_) => EvalFlow::Refused("unconstrained".into()),
         Expr::Unit(_) => EvalFlow::Ok(Val::Unit),
         Expr::Int(n, _) => EvalFlow::Ok(coerce_type(
             &expr.ty().repr().unwrap_or(TypeExpr::Int),
