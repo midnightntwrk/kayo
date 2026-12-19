@@ -393,12 +393,12 @@ impl Term {
         });
         match domain_tag {
             Some("BOOL.Bool") => match value {
-                "true" => Self::bool_literal(sort_id, true),
-                "false" => Self::bool_literal(sort_id, false),
+                "true" => table.bool_term(sort_id, true),
+                "false" => table.bool_term(sort_id, false),
                 _ => Self::held_invalid_domain_value(sort_id, value),
             },
             Some("INT.Int") => match SmallInt::parse_radix(value, 10) {
-                Ok(parsed) => Self::int_literal(sort_id, parsed),
+                Ok(parsed) => table.int_term(sort_id, parsed),
                 Err(_) => Self::held_invalid_domain_value(sort_id, value),
             },
             Some("STRING.String") => Self::string_literal(sort_id, value),
@@ -583,6 +583,19 @@ impl Term {
     #[must_use]
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Returns the raw address of the underlying `Arc<TermData>` allocation (valid only while
+    /// a strong reference to `self` is kept alive).
+    #[must_use]
+    pub fn ptr_addr(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    /// Returns the strong reference count of the underlying `Arc<TermData>`.
+    #[must_use]
+    pub fn strong_count(&self) -> usize {
+        Arc::strong_count(&self.0)
     }
 
     /// Returns the cached `u64` structural hash.

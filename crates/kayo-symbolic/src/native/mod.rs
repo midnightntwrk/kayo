@@ -29,7 +29,9 @@ pub use externalize::{
     externalize_state, externalize_term, predicate_to_kore_pattern, predicate_to_kore_string,
     state_to_kore_pattern, state_to_kore_string, term_to_kore_pattern, term_to_kore_string,
 };
+pub use native_engine::{StreamingRunMeta, TextRunOutcome};
 pub use predicate::{PatternState, Predicate, PredicateData, PredicateKind};
+pub use prune::CachedNormalFormHit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use smt_subprocess::{SubprocessSmtFactory, SubprocessSmtSession};
 pub use smt_subprocess::{

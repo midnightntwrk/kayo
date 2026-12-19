@@ -6,10 +6,16 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use kayo_hooks::{HookId, descriptor};
+use kayo_hooks::{HookId, SmallInt, descriptor};
 use kayo_kore::{Identifier, Sort as KoreSort};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
+
+use crate::native::term::Term;
+
+const SMALL_INT_MIN: i64 = -128;
+const SMALL_INT_MAX: i64 = 255;
+const SMALL_INT_COUNT: usize = 384;
 
 static NEXT_EPOCH: AtomicU32 = AtomicU32::new(1);
 
@@ -719,8 +725,11 @@ pub struct SymbolTable {
     subsort_members: FxHashMap<SortId, FxHashSet<SortId>>,
     apart_symbol_pairs: FxHashSet<(SymbolId, SymbolId)>,
     variable_names: FxHashMap<u32, Arc<str>>,
+    variable_ids_by_name: FxHashMap<Arc<str>, u32>,
     symbol_keywords: FxHashMap<SymbolId, Arc<str>>,
     keyword_symbols: FxHashMap<Arc<str>, Symbol>,
+    preinterned_bools: FxHashMap<SortId, [Term; 2]>,
+    preinterned_ints: FxHashMap<SortId, Box<[Term]>>,
     inj_collapse_enabled: bool,
 }
 
@@ -748,8 +757,11 @@ impl SymbolTable {
             subsort_members: FxHashMap::default(),
             apart_symbol_pairs: FxHashSet::default(),
             variable_names: FxHashMap::default(),
+            variable_ids_by_name: FxHashMap::default(),
             symbol_keywords: FxHashMap::default(),
             keyword_symbols: FxHashMap::default(),
+            preinterned_bools: FxHashMap::default(),
+            preinterned_ints: FxHashMap::default(),
             inj_collapse_enabled: true,
         }
     }
@@ -1198,9 +1210,57 @@ impl SymbolTable {
         &self.sorts
     }
 
-    /// Registers a builtin hook for a concrete sort (e.g. `SortN -> INT.Int`).
+    /// Registers a builtin hook for a concrete sort (e.g. `SortN -> INT.Int`) and pre-interns
+    /// common `Bool` and `Int(-128..=255)` literals for that sort.
     pub fn register_sort_hook(&mut self, sort: SortId, hook: HookId) {
         self.sort_hooks.insert(sort, hook);
+        match descriptor(hook).map(|d| d.canonical_name) {
+            Some("BOOL.Bool") => self.preintern_bool_sort(sort),
+            Some("INT.Int") => self.preintern_int_sort(sort),
+            _ => {}
+        }
+    }
+
+    fn preintern_bool_sort(&mut self, sort: SortId) {
+        self.preinterned_bools.entry(sort).or_insert_with(|| {
+            [
+                Term::bool_literal(sort, false),
+                Term::bool_literal(sort, true),
+            ]
+        });
+    }
+
+    fn preintern_int_sort(&mut self, sort: SortId) {
+        self.preinterned_ints.entry(sort).or_insert_with(|| {
+            (SMALL_INT_MIN..=SMALL_INT_MAX)
+                .map(|v| Term::int_literal(sort, v))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+    }
+
+    /// Returns a pre-interned `SortBool` literal when available, otherwise allocates one.
+    #[must_use]
+    pub fn bool_term(&self, sort: SortId, value: bool) -> Term {
+        if let Some(pair) = self.preinterned_bools.get(&sort) {
+            return pair[usize::from(value)].clone();
+        }
+        Term::bool_literal(sort, value)
+    }
+
+    /// Returns a pre-interned `SortInt` literal for values in `-128..=255`, otherwise allocates one.
+    #[must_use]
+    pub fn int_term(&self, sort: SortId, value: SmallInt) -> Term {
+        if let Some(v) = value.to_i64()
+            && (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v)
+            && let Some(cache) = self.preinterned_ints.get(&sort)
+            && let Ok(idx) = usize::try_from(v - SMALL_INT_MIN)
+            && let Some(term) = cache.get(idx)
+        {
+            debug_assert!(idx < SMALL_INT_COUNT);
+            return term.clone();
+        }
+        Term::int_literal(sort, value)
     }
 
     /// Registers a builtin hook for a parameterized sort constructor (e.g. `SortM -> MINT.MInt`).
@@ -1455,12 +1515,22 @@ impl SymbolTable {
 
     /// Associates a human-readable KORE variable name with a numeric variable identifier.
     pub fn register_variable_name(&mut self, var_id: u32, name: impl Into<Arc<str>>) {
-        self.variable_names.insert(var_id, name.into());
+        let arc: Arc<str> = name.into();
+        self.variable_ids_by_name
+            .entry(Arc::clone(&arc))
+            .or_insert(var_id);
+        self.variable_names.insert(var_id, arc);
     }
 
     /// Returns the registered KORE variable name for `var_id`, if any.
     #[must_use]
     pub fn variable_name(&self, var_id: u32) -> Option<&str> {
         self.variable_names.get(&var_id).map(Arc::as_ref)
+    }
+
+    /// Returns the registered numeric variable identifier for `name`, if any.
+    #[must_use]
+    pub fn variable_id(&self, name: &str) -> Option<u32> {
+        self.variable_ids_by_name.get(name).copied()
     }
 }

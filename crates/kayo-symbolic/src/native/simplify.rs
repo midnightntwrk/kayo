@@ -695,6 +695,8 @@ impl KnowledgeMap {
 pub struct LazyKnowledge {
     path_condition: Predicate,
     materialized: Option<KnowledgeMap>,
+    epoch: u64,
+    unknown_guard_events: u64,
 }
 
 impl LazyKnowledge {
@@ -704,7 +706,27 @@ impl LazyKnowledge {
         Self {
             path_condition,
             materialized: None,
+            epoch: 0,
+            unknown_guard_events: 0,
         }
+    }
+
+    /// Returns the monotonic mutation epoch of the active path condition.
+    #[must_use]
+    pub const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Returns how many symbolic `Unknown` / blocked-guard events have been observed.
+    #[must_use]
+    pub const fn unknown_guard_events(&self) -> u64 {
+        self.unknown_guard_events
+    }
+
+    /// Records that a symbolic guard or rule match returned `Unknown` (preventing unsound DAG
+    /// memoization across blocked-guard boundaries).
+    pub const fn record_unknown_guard(&mut self) {
+        self.unknown_guard_events = self.unknown_guard_events.saturating_add(1);
     }
 
     /// Returns `true` when the internal knowledge map has been materialized.
@@ -732,6 +754,7 @@ impl LazyKnowledge {
             self.path_condition = conjoin_predicates(vec![self.path_condition.clone(), extra]);
         }
         self.materialized = None;
+        self.epoch = self.epoch.saturating_add(1);
     }
 
     /// Evaluates `predicate` against syntactic facts and lazily materialized path knowledge.
@@ -1012,7 +1035,43 @@ pub struct SimplifyOutcome {
     pub poll_profile: Option<PollProfile>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct DagMemoKey {
+    node_addr: usize,
+    knowledge_epoch: u64,
+    side_depth: u8,
+    policy: ReadingPolicy,
+}
+
+#[derive(Clone, Debug)]
+struct DagMemoEntry {
+    _keepalive: Term,
+    result: Term,
+    poll_delta: u64,
+    memory_delta: u64,
+}
+
+fn is_dag_memo_leaf(term: &Term) -> bool {
+    matches!(
+        term.kind(),
+        TermKind::Variable { .. }
+            | TermKind::Bool(_)
+            | TermKind::Int(_)
+            | TermKind::String(_)
+            | TermKind::Bytes(_)
+            | TermKind::DomainValue { .. }
+            | TermKind::Bottom { .. }
+    )
+}
+
 enum SimplifyFrame {
+    DagMemoCommit {
+        key: DagMemoKey,
+        keepalive: Term,
+        start_polls: u64,
+        start_bytes: u64,
+        start_unknown: u64,
+    },
     Application {
         original: Term,
         symbol: Symbol,
@@ -1262,44 +1321,132 @@ impl<'a> Simplifier<'a> {
         }
     }
 
-    /// Iterative child simplification with short-circuit tail-call equation evaluation.
+    /// Iterative child simplification with short-circuit tail-call equation evaluation and
+    /// per-pass DAG memoization over shared `Arc<TermData>` nodes.
     ///
     /// # Errors
     /// Returns [`SimplifyHalt`] if the poll budget, memory budget, wall deadline, strict
     /// open-reading policy, host refusal, or an external hook failure halts simplification.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "iterative simplifier main loop with DAG memoization, profile frames, and head reduction"
+    )]
     pub fn simplify_plain_children(
         &self,
         root: &Term,
         ctx: &mut SimplifyContext<'_>,
     ) -> Result<Term, SimplifyHalt> {
         let mut stack: Vec<SimplifyFrame> = Vec::new();
+        let mut dag_memo: FxHashMap<DagMemoKey, DagMemoEntry> = FxHashMap::default();
         let mut current = root.clone();
 
         'eval: loop {
-            let descend = match self.descend_or_reduce(current, ctx) {
-                Ok(action) => action,
-                Err(halt) => {
-                    Self::unwind_profile_frames(&mut stack, ctx);
-                    return Err(halt);
+            let mut finished = if !ctx.coverage.is_profiling()
+                && !is_dag_memo_leaf(&current)
+                && current.strong_count() >= 3
+            {
+                let key = DagMemoKey {
+                    node_addr: current.ptr_addr(),
+                    knowledge_epoch: ctx.knowledge.epoch(),
+                    side_depth: ctx.side_depth,
+                    policy: ctx.policy,
+                };
+                if let Some(entry) = dag_memo.get(&key) {
+                    if let Err(reason) = ctx.polls.charge_polls(entry.poll_delta) {
+                        Self::unwind_profile_frames(&mut stack, ctx);
+                        return Err(SimplifyHalt::Stop(reason));
+                    }
+                    if let Err(reason) = ctx
+                        .polls
+                        .charge_memory(entry.memory_delta, "dag-memo-replay")
+                    {
+                        Self::unwind_profile_frames(&mut stack, ctx);
+                        return Err(SimplifyHalt::Stop(reason));
+                    }
+                    entry.result.clone()
+                } else {
+                    stack.push(SimplifyFrame::DagMemoCommit {
+                        key,
+                        keepalive: current.clone(),
+                        start_polls: ctx.polls.polls(),
+                        start_bytes: ctx.polls.allocated_bytes(),
+                        start_unknown: ctx.knowledge.unknown_guard_events(),
+                    });
+                    let descend = match self.descend_or_reduce(current, ctx) {
+                        Ok(action) => action,
+                        Err(halt) => {
+                            Self::unwind_profile_frames(&mut stack, ctx);
+                            return Err(halt);
+                        }
+                    };
+                    match descend {
+                        DescendAction::PushAndDescend { frame, child } => {
+                            stack.push(frame);
+                            current = child;
+                            continue 'eval;
+                        }
+                        DescendAction::TailCall(next_term) => {
+                            current = next_term;
+                            continue 'eval;
+                        }
+                        DescendAction::Finished(normal) => normal,
+                    }
                 }
-            };
-            let mut finished = match descend {
-                DescendAction::PushAndDescend { frame, child } => {
-                    stack.push(frame);
-                    current = child;
-                    continue 'eval;
+            } else {
+                let descend = match self.descend_or_reduce(current, ctx) {
+                    Ok(action) => action,
+                    Err(halt) => {
+                        Self::unwind_profile_frames(&mut stack, ctx);
+                        return Err(halt);
+                    }
+                };
+                match descend {
+                    DescendAction::PushAndDescend { frame, child } => {
+                        stack.push(frame);
+                        current = child;
+                        continue 'eval;
+                    }
+                    DescendAction::TailCall(next_term) => {
+                        current = next_term;
+                        continue 'eval;
+                    }
+                    DescendAction::Finished(normal) => normal,
                 }
-                DescendAction::TailCall(next_term) => {
-                    current = next_term;
-                    continue 'eval;
-                }
-                DescendAction::Finished(normal) => normal,
             };
 
             loop {
                 let Some(frame) = stack.last_mut() else {
                     return Ok(finished);
                 };
+                if matches!(frame, SimplifyFrame::DagMemoCommit { .. }) {
+                    let Some(SimplifyFrame::DagMemoCommit {
+                        key,
+                        keepalive,
+                        start_polls,
+                        start_bytes,
+                        start_unknown,
+                    }) = stack.pop()
+                    else {
+                        unreachable!("checked DagMemoCommit above");
+                    };
+                    if ctx.knowledge.epoch() == key.knowledge_epoch
+                        && ctx.knowledge.unknown_guard_events() == start_unknown
+                    {
+                        dag_memo.insert(
+                            key,
+                            DagMemoEntry {
+                                _keepalive: keepalive,
+                                result: finished.clone(),
+                                poll_delta: ctx.polls.polls().saturating_sub(start_polls),
+                                memory_delta: ctx
+                                    .polls
+                                    .allocated_bytes()
+                                    .saturating_sub(start_bytes),
+                            },
+                        );
+                    }
+                    continue;
+                }
                 if let SimplifyFrame::ProfileExit {
                     sym_scope,
                     rule_scope,
@@ -1998,7 +2145,9 @@ impl<'a> Simplifier<'a> {
                     self.symbol_table.inj_collapse_enabled(),
                 ),
             )),
-            SimplifyFrame::ProfileExit { .. } => Ok(PopAction::Completed(child_result)),
+            SimplifyFrame::ProfileExit { .. } | SimplifyFrame::DagMemoCommit { .. } => {
+                Ok(PopAction::Completed(child_result))
+            }
         }
     }
 
@@ -2207,7 +2356,7 @@ impl<'a> Simplifier<'a> {
             {
                 continue;
             }
-            match self.try_apply_theory_equations(theory, app_term, symbol, args.first(), ctx) {
+            match self.try_apply_theory_equations(theory, app_term, symbol, args, ctx) {
                 Ok(TheoryApplyOutcome::Fired {
                     term: reduced,
                     rule_scope,
@@ -2220,6 +2369,7 @@ impl<'a> Simplifier<'a> {
                 }
                 Ok(TheoryApplyOutcome::BlockedByUnknown) => {
                     any_blocked_by_unknown = true;
+                    ctx.knowledge.record_unknown_guard();
                 }
                 Ok(TheoryApplyOutcome::NoMatch) => {}
                 Err(halt) => {
@@ -2247,17 +2397,17 @@ impl<'a> Simplifier<'a> {
         theory: TheoryKind,
         app_term: &Term,
         symbol: &Symbol,
-        arg0: Option<&Term>,
+        args: &[Term],
         ctx: &mut SimplifyContext<'_>,
     ) -> Result<TheoryApplyOutcome, SimplifyHalt> {
         let mut fired: Option<(Term, Option<RuleProfileScope>)> = None;
         let mut stopped: Option<SimplifyHalt> = None;
         let mut any_unknown_guard = false;
 
-        let _ = self.equation_index.for_each_candidate_group(
+        let _ = self.equation_index.for_each_candidate_group_args(
             theory,
             Some(symbol.id()),
-            arg0,
+            args,
             |bucket, group| {
                 ctx.coverage.record_bucket(bucket);
                 if group.rules.is_empty() {
@@ -4051,5 +4201,69 @@ mod tests {
                 assert_eq!(out.polls, 1, "expected 1 poll at N={size} for {term:?}");
             }
         }
+    }
+
+    #[test]
+    fn shared_tree_16_dag_memo_avoids_exponential_blowup_and_replays_polls() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(77));
+        let sort_s = table.intern_sort("SortS").id();
+        let leaf = table.intern_symbol("leaf", &[], sort_s, SymbolFlags::FUNCTION, None);
+        let done = table.intern_symbol("done", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let pair = table.intern_symbol(
+            "pair",
+            &[sort_s, sort_s],
+            sort_s,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+
+        let r_leaf = CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Function,
+            Term::application(leaf.clone(), []),
+            Term::application(done.clone(), []),
+        );
+        let rules = [r_leaf];
+        let index = RuleIndex::build(&rules);
+        let simplifier = Simplifier::new(&table, &rules, &index);
+
+        // Build a 16-deep shared DAG (2^16 = 65,536 leaves, only 17 distinct Arc nodes).
+        let mut dag = Term::application(leaf, []);
+        for _ in 0..16 {
+            dag = Term::application(pair.clone(), [dag.clone(), dag]);
+        }
+
+        let started = std::time::Instant::now();
+        let out = simplifier
+            .simplify_term(
+                &dag,
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded(),
+                CoverageConfig::default(),
+            )
+            .expect("shared-tree-16 simplifies cleanly");
+        let elapsed = started.elapsed();
+
+        assert_eq!(out.stop_reason, StopReason::Finished);
+        assert!(
+            elapsed.as_millis() < 50,
+            "shared-tree-16 must simplify in < 50 ms (got {elapsed:?})"
+        );
+        // Exact poll replay: 2^16 = 65,536 logical leaf evaluations replayed in O(16) actual work!
+        assert_eq!(out.polls, 65_536);
+
+        // Tight poll budget must still halt deterministically with PollLimit.
+        let capped = simplifier
+            .simplify_term(
+                &dag,
+                ReadingPolicy::strict(),
+                ExecutionBudget {
+                    max_polls: Some(100),
+                    ..ExecutionBudget::unbounded()
+                },
+                CoverageConfig::default(),
+            )
+            .expect("capped run succeeds");
+        assert_eq!(capped.stop_reason, StopReason::PollLimit);
     }
 }

@@ -3,6 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::ops::ControlFlow;
 
+use kayo_kore::ContentDigest;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 
@@ -321,18 +322,21 @@ fn rule_bucket(rule: &CompiledRule) -> ConsultedBucket {
 #[derive(Clone, Debug)]
 struct NormalFormCacheKey {
     cached_hash: u64,
+    theory_digest: Option<ContentDigest>,
     term: Term,
     policy: ReadingPolicy,
 }
 
 impl NormalFormCacheKey {
-    fn new(term: Term, policy: ReadingPolicy) -> Self {
+    fn new(theory_digest: Option<ContentDigest>, term: Term, policy: ReadingPolicy) -> Self {
         let mut hasher = FxHasher::default();
+        theory_digest.hash(&mut hasher);
         term.cached_hash().hash(&mut hasher);
         policy.hash(&mut hasher);
         let cached_hash = hasher.finish();
         Self {
             cached_hash,
+            theory_digest,
             term,
             policy,
         }
@@ -342,6 +346,7 @@ impl NormalFormCacheKey {
 impl PartialEq for NormalFormCacheKey {
     fn eq(&self, other: &Self) -> bool {
         self.cached_hash == other.cached_hash
+            && self.theory_digest == other.theory_digest
             && self.policy == other.policy
             && (self.term.ptr_eq(&other.term) || self.term == other.term)
     }
@@ -355,17 +360,36 @@ impl Hash for NormalFormCacheKey {
     }
 }
 
+/// Borrowed normal-form cache hit payload with exact poll/memory/coverage replay metadata.
+#[derive(Clone, Copy, Debug)]
+pub struct CachedNormalFormHit<'a> {
+    /// Cached simplified normal form.
+    pub normal_form: &'a Term,
+    /// Pre-narrowing rule buckets consulted while producing `normal_form`.
+    pub consulted_buckets: &'a [ConsultedBucket],
+    /// Deterministically sorted rule identifiers hit while producing `normal_form`.
+    pub hit_rules: &'a [u32],
+    /// Exact poll count consumed to produce `normal_form`.
+    pub polls: u64,
+    /// Exact host allocation bytes charged while producing `normal_form`.
+    pub allocated_bytes: u64,
+}
+
 #[derive(Clone, Debug)]
 struct CachedNormalForm {
     normal_form: Term,
     consulted_buckets: Box<[ConsultedBucket]>,
+    hit_rules: Box<[u32]>,
+    polls: u64,
+    allocated_bytes: u64,
 }
 
 /// Bucket-tagged normal-form memo cache enabling sound intra-step and cross-mutant reuse.
 ///
-/// Entries are keyed by `(Term, ReadingPolicy)` using `Term`'s cached `u64` hash and
-/// `Term::ptr_eq` fast path, and tagged with the pre-narrowing [`ConsultedBucket`]s consulted
-/// during simplification so [`Self::invalidate_buckets`] drops ONLY affected entries.
+/// Entries are keyed by `(theory_digest, Term, ReadingPolicy)` using `Term`'s cached `u64` hash
+/// and `Term::ptr_eq` fast path, and tagged with the pre-narrowing [`ConsultedBucket`]s consulted
+/// during simplification so [`Self::invalidate_buckets`] or [`Self::fork_invalidated_for_theory`]
+/// drops ONLY affected entries without mutating shared parent caches.
 #[derive(Clone, Debug)]
 pub struct BucketTaggedNormalFormCache {
     max_entries: usize,
@@ -412,25 +436,44 @@ impl BucketTaggedNormalFormCache {
         self.max_entries
     }
 
-    /// Looks up the cached normal form for `(term, policy)`.
+    /// Looks up the cached normal form for `(term, policy)` (untagged theory digest).
     #[must_use]
     pub fn lookup(&self, term: &Term, policy: ReadingPolicy) -> Option<&Term> {
-        let key = NormalFormCacheKey::new(term.clone(), policy);
+        let key = NormalFormCacheKey::new(None, term.clone(), policy);
         self.entries.get(&key).map(|entry| &entry.normal_form)
     }
 
     /// Looks up both the cached normal form and its consulted dependency buckets for
-    /// `(term, policy)`.
+    /// `(term, policy)` (untagged theory digest).
     #[must_use]
     pub fn lookup_with_buckets(
         &self,
         term: &Term,
         policy: ReadingPolicy,
     ) -> Option<(&Term, &[ConsultedBucket])> {
-        let key = NormalFormCacheKey::new(term.clone(), policy);
+        let key = NormalFormCacheKey::new(None, term.clone(), policy);
         self.entries
             .get(&key)
             .map(|entry| (&entry.normal_form, entry.consulted_buckets.as_ref()))
+    }
+
+    /// Looks up a theory-digest-keyed cached normal form with full `(polls, memory, coverage)`
+    /// replay metadata.
+    #[must_use]
+    pub fn lookup_for_theory(
+        &self,
+        theory_digest: ContentDigest,
+        term: &Term,
+        policy: ReadingPolicy,
+    ) -> Option<CachedNormalFormHit<'_>> {
+        let key = NormalFormCacheKey::new(Some(theory_digest), term.clone(), policy);
+        self.entries.get(&key).map(|entry| CachedNormalFormHit {
+            normal_form: &entry.normal_form,
+            consulted_buckets: entry.consulted_buckets.as_ref(),
+            hit_rules: entry.hit_rules.as_ref(),
+            polls: entry.polls,
+            allocated_bytes: entry.allocated_bytes,
+        })
     }
 
     /// Inserts `(normal_form, consulted_buckets)` keyed by `(term, policy)`.
@@ -441,10 +484,66 @@ impl BucketTaggedNormalFormCache {
         normal_form: Term,
         consulted_buckets: Box<[ConsultedBucket]>,
     ) {
+        self.insert_inner(
+            None,
+            term,
+            policy,
+            normal_form,
+            consulted_buckets,
+            Box::new([]),
+            0,
+            0,
+        );
+    }
+
+    /// Inserts a theory-digest-keyed normal form with full `(polls, memory, coverage)` replay
+    /// metadata.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "stores exact replay metadata (digest, policy, normal form, buckets, hits, polls, bytes)"
+    )]
+    pub fn insert_for_theory(
+        &mut self,
+        theory_digest: ContentDigest,
+        term: Term,
+        policy: ReadingPolicy,
+        normal_form: Term,
+        consulted_buckets: Box<[ConsultedBucket]>,
+        hit_rules: Box<[u32]>,
+        polls: u64,
+        allocated_bytes: u64,
+    ) {
+        self.insert_inner(
+            Some(theory_digest),
+            term,
+            policy,
+            normal_form,
+            consulted_buckets,
+            hit_rules,
+            polls,
+            allocated_bytes,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal insertion helper backing both insert and insert_for_theory"
+    )]
+    fn insert_inner(
+        &mut self,
+        theory_digest: Option<ContentDigest>,
+        term: Term,
+        policy: ReadingPolicy,
+        normal_form: Term,
+        consulted_buckets: Box<[ConsultedBucket]>,
+        hit_rules: Box<[u32]>,
+        polls: u64,
+        allocated_bytes: u64,
+    ) {
         if self.max_entries == 0 {
             return;
         }
-        let key = NormalFormCacheKey::new(term, policy);
+        let key = NormalFormCacheKey::new(theory_digest, term, policy);
         if !self.entries.contains_key(&key) && self.entries.len() >= self.max_entries {
             self.entries.clear();
         }
@@ -453,8 +552,35 @@ impl BucketTaggedNormalFormCache {
             CachedNormalForm {
                 normal_form,
                 consulted_buckets,
+                hit_rules,
+                polls,
+                allocated_bytes,
             },
         );
+    }
+
+    /// Returns a copy-on-write child cache containing ONLY entries unaffected by `touched`,
+    /// re-keyed under `target_theory_digest` so parallel mutants reuse unaffected baseline entries
+    /// without mutating or leaking into sibling caches.
+    #[must_use]
+    pub fn fork_invalidated_for_theory(
+        &self,
+        touched: &[ConsultedBucket],
+        target_theory_digest: ContentDigest,
+    ) -> Self {
+        let mut child = FxHashMap::default();
+        for (key, entry) in &self.entries {
+            if !touched.is_empty() && buckets_intersect(&entry.consulted_buckets, touched) {
+                continue;
+            }
+            let rekeyed =
+                NormalFormCacheKey::new(Some(target_theory_digest), key.term.clone(), key.policy);
+            child.insert(rekeyed, entry.clone());
+        }
+        Self {
+            max_entries: self.max_entries,
+            entries: child,
+        }
     }
 
     /// Invalidates ONLY cached normal forms whose consulted buckets intersect `touched`,

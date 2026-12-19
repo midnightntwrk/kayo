@@ -19,7 +19,8 @@ use crate::config::{RuntimeConfig, TelemetryVerbosity};
 use crate::engine::{SymbolicEngine, filter_trace_for_coverage};
 use crate::external_hooks::ExternalHookRegistry;
 use crate::native::externalize::{
-    AstKoreSink, externalize_state_with_vars, state_to_kore_pattern_with_vars,
+    AstKoreSink, KoreSink, TextKoreSink, externalize_state_with_vars,
+    state_to_kore_pattern_with_vars,
 };
 use crate::native::index::{CompiledRule, RuleId, RulePriority};
 use crate::native::matcher::conjoin_predicates;
@@ -2077,19 +2078,27 @@ impl NativeSymbolicEngine {
     }
 
     /// Returns a cloned engine bound to `patched` that shares this engine's normal-form cache
-    /// after selectively invalidating ONLY `touched_buckets`.
+    /// Returns a cloned engine bound to `patched` backed by a copy-on-write child
+    /// [`BucketTaggedNormalFormCache`] containing ONLY baseline entries unaffected by
+    /// `touched_buckets` (never mutating the parent cache or leaking across sibling mutants).
     #[must_use]
     pub fn with_patched_theory(
         &self,
         patched: Arc<NativeTheory>,
         touched_buckets: &[ConsultedBucket],
     ) -> Self {
-        let _ = self.invalidate_normal_form_buckets(touched_buckets);
+        let child_cache = {
+            let guard = self
+                .normal_form_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.fork_invalidated_for_theory(touched_buckets, patched.definition_digest)
+        };
         let smt_decider = build_smt_decider(&patched, &self.config).ok().flatten();
         Self {
             theory: patched,
             config: Arc::clone(&self.config),
-            normal_form_cache: Arc::clone(&self.normal_form_cache),
+            normal_form_cache: Arc::new(Mutex::new(child_cache)),
             smt_decider,
             external_hooks: self.external_hooks.clone(),
             aliases: Arc::clone(&self.aliases),
@@ -2122,28 +2131,50 @@ impl NativeSymbolicEngine {
         &self,
         term: &Term,
         policy: ReadingPolicy,
-    ) -> Option<(Term, Vec<ConsultedBucket>)> {
+    ) -> Option<OwnedCacheHit> {
         let guard = self
             .normal_form_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         guard
-            .lookup_with_buckets(term, policy)
-            .map(|(normal_form, buckets)| (normal_form.clone(), buckets.to_vec()))
+            .lookup_for_theory(self.theory.definition_digest, term, policy)
+            .map(|hit| OwnedCacheHit {
+                normal_form: hit.normal_form.clone(),
+                consulted_buckets: hit.consulted_buckets.to_vec(),
+                hit_rules: hit.hit_rules.to_vec(),
+                polls: hit.polls,
+                allocated_bytes: hit.allocated_bytes,
+            })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "stores exact replay metadata (term, policy, normal form, buckets, hits, polls, bytes)"
+    )]
     fn cache_insert(
         &self,
         term: Term,
         policy: ReadingPolicy,
         normal_form: Term,
         consulted_buckets: Box<[ConsultedBucket]>,
+        hit_rules: Box<[u32]>,
+        polls: u64,
+        allocated_bytes: u64,
     ) {
         let mut guard = self
             .normal_form_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        guard.insert(term, policy, normal_form, consulted_buckets);
+        guard.insert_for_theory(
+            self.theory.definition_digest,
+            term,
+            policy,
+            normal_form,
+            consulted_buckets,
+            hit_rules,
+            polls,
+            allocated_bytes,
+        );
     }
 
     fn run_simplify_only(
@@ -2158,20 +2189,24 @@ impl NativeSymbolicEngine {
 
         let cacheable = initial_state.predicate.is_true() && initial_state.substitution.is_empty();
         if cacheable
-            && !effective_coverage.track_rule_hits
             && !effective_coverage.profile_polls
-            && let Some((cached_nf, cached_buckets)) =
-                self.cache_lookup(&initial_state.term, request.reading_policy)
+            && let Some(cached) = self.cache_lookup(&initial_state.term, request.reading_policy)
+            && effective_budget
+                .max_polls
+                .is_none_or(|limit| cached.polls <= limit)
+            && effective_budget
+                .max_memory_bytes
+                .is_none_or(|limit| cached.allocated_bytes <= limit)
         {
             let state_pat = state_to_kore_pattern_with_vars(
-                &PatternState::from_term(cached_nf),
+                &PatternState::from_term(cached.normal_form),
                 &self.theory.symbol_table,
                 extra_var_names,
             )
             .map_err(|err| SymbolicError::Engine(err.to_string()))?;
             let raw_trace = request.coverage.map(|cov| EvalTrace {
-                hit_rules: Vec::new(),
-                consulted_buckets: cached_buckets,
+                hit_rules: cached.hit_rules,
+                consulted_buckets: cached.consulted_buckets,
                 retained_states: if cov.retain_trace {
                     vec![state_pat.clone()]
                 } else {
@@ -2184,13 +2219,13 @@ impl NativeSymbolicEngine {
                 stop_reason: StopReason::Finished,
                 stop_detail: None,
                 steps: 0,
-                polls: 0,
+                polls: cached.polls,
                 trace: filter_trace_for_coverage(raw_trace, request.coverage),
             });
         }
 
         let simplify_cov = CoverageConfig {
-            track_rule_hits: effective_coverage.track_rule_hits,
+            track_rule_hits: true,
             track_consulted_buckets: true,
             retain_trace: false,
             profile_polls: effective_coverage.profile_polls,
@@ -2220,6 +2255,9 @@ impl NativeSymbolicEngine {
                 request.reading_policy,
                 simplify_out.state.term.clone(),
                 simplify_out.consulted_buckets.clone().into_boxed_slice(),
+                simplify_out.hit_rules.clone().into_boxed_slice(),
+                simplify_out.polls,
+                0,
             );
         }
 
@@ -2252,22 +2290,204 @@ impl NativeSymbolicEngine {
         &self,
         telemetry: &dyn TelemetrySink,
         started: MonotonicClock,
-        outcome: &RunOutcome,
+        steps: u64,
+        polls: u64,
     ) {
         let duration_micros = started.elapsed_micros();
         telemetry.record(TelemetryEvent {
             stage: "symbolic.run".to_owned(),
             duration_micros,
-            count: Some(outcome.steps),
+            count: Some(steps),
         });
         if self.config.observational.telemetry_verbosity == TelemetryVerbosity::Detailed {
             telemetry.record(TelemetryEvent {
                 stage: "symbolic.polls".to_owned(),
                 duration_micros,
-                count: Some(outcome.polls),
+                count: Some(polls),
             });
         }
     }
+
+    /// Executes `request` and streams every resulting state directly into `sink_factory` without
+    /// building intermediate KORE [`Pattern`] AST trees.
+    ///
+    /// # Errors
+    /// Returns [`SymbolicError`] if internalization, execution, or externalization fails.
+    pub fn run_to_sink<S, F>(
+        &self,
+        request: &RunRequest,
+        telemetry: &dyn TelemetrySink,
+        mut on_state: F,
+    ) -> Result<StreamingRunMeta, SymbolicError>
+    where
+        S: KoreSink,
+        F: FnMut(&mut dyn FnMut(&mut S) -> Result<(), SymbolicError>) -> Result<(), SymbolicError>,
+    {
+        let started = MonotonicClock::now();
+        let mut effective_budget = self.config.effective_budget(request.budget);
+        effective_budget.wall_deadline = self.config.effective_wall_deadline(request.budget);
+        let effective_coverage = request.effective_coverage();
+
+        validate_bound_var_sorts(&request.initial, &FxHashMap::default())?;
+        let expanded_initial = expand_aliases(&request.initial, &self.aliases, 0)?;
+        let (initial_state, initial_var_names) =
+            internalize_kore_state(&expanded_initial, &self.theory.symbol_table)?;
+        let extra_var_names = (!initial_var_names.is_empty()).then_some(&initial_var_names);
+
+        let (states, stop_reason, stop_detail, steps, polls) = if effective_budget.max_steps
+            == Some(0)
+            && request.search_mode == SearchMode::SinglePath
+            && request.state_matches.is_empty()
+        {
+            request.reading_policy.require_proof_safe()?;
+            let simplify_cov = CoverageConfig {
+                track_rule_hits: effective_coverage.track_rule_hits,
+                track_consulted_buckets: effective_coverage.track_consulted_buckets,
+                retain_trace: false,
+                profile_polls: effective_coverage.profile_polls,
+            };
+            let tls_state =
+                ExecutionTlsState::from_coverage_config(request.reading_policy, simplify_cov);
+            let (simplify_result, _) = with_execution_scope(tls_state, || {
+                self.theory
+                    .simplifier()
+                    .with_smt(self.smt_decider.as_deref())
+                    .with_external_hooks(self.external_hooks.as_deref())
+                    .simplify_state(
+                        &initial_state,
+                        request.reading_policy,
+                        effective_budget,
+                        simplify_cov,
+                    )
+            });
+            let out = simplify_result?;
+            (
+                vec![out.state],
+                out.stop_reason,
+                out.stop_detail,
+                0,
+                out.polls,
+            )
+        } else {
+            let mut match_terms = Vec::with_capacity(request.state_matches.len());
+            for target in &request.state_matches {
+                let expanded = expand_aliases(target, &self.aliases, 0)?;
+                match_terms.push(internalize_kore_pattern(&expanded, &self.theory.symbol_table)?);
+            }
+            let tls_state =
+                ExecutionTlsState::from_coverage_config(request.reading_policy, effective_coverage);
+            let (run_result, _) = with_execution_scope(tls_state, || {
+                let engine = RewriteEngine::new(Arc::clone(&self.theory))
+                    .with_smt(self.smt_decider.clone())
+                    .with_external_hooks(self.external_hooks.clone());
+                engine.search_bfs(
+                    initial_state,
+                    request.search_mode,
+                    &match_terms,
+                    request.reading_policy,
+                    effective_budget,
+                    effective_coverage,
+                )
+            });
+            let out = run_result?;
+            (
+                out.states,
+                out.stop_reason,
+                out.stop_detail,
+                out.steps,
+                out.polls,
+            )
+        };
+
+        for state in &states {
+            let mut emitter = |sink: &mut S| {
+                externalize_state_with_vars(
+                    state,
+                    &self.theory.symbol_table,
+                    extra_var_names,
+                    sink,
+                )
+                .map_err(|err| SymbolicError::Engine(err.to_string()))
+            };
+            on_state(&mut emitter)?;
+        }
+
+        self.emit_telemetry(telemetry, started, steps, polls);
+        Ok(StreamingRunMeta {
+            state_count: states.len(),
+            stop_reason,
+            stop_detail,
+            steps,
+            polls,
+        })
+    }
+
+    /// Executes `request` and renders every resulting state directly to KORE text via
+    /// [`TextKoreSink`] without allocating intermediate KORE [`Pattern`] AST nodes.
+    ///
+    /// # Errors
+    /// Returns [`SymbolicError`] if internalization, execution, or externalization fails.
+    pub fn run_to_text(
+        &self,
+        request: &RunRequest,
+        telemetry: &dyn TelemetrySink,
+    ) -> Result<TextRunOutcome, SymbolicError> {
+        let mut states = Vec::new();
+        let meta = self.run_to_sink::<TextKoreSink<String>, _>(request, telemetry, |emit| {
+            let mut sink = TextKoreSink::new(String::new());
+            emit(&mut sink)?;
+            let rendered = sink
+                .finish()
+                .map_err(|err| SymbolicError::Engine(err.to_string()))?;
+            states.push(rendered);
+            Ok(())
+        })?;
+        Ok(TextRunOutcome {
+            states,
+            stop_reason: meta.stop_reason,
+            stop_detail: meta.stop_detail,
+            steps: meta.steps,
+            polls: meta.polls,
+        })
+    }
+}
+
+struct OwnedCacheHit {
+    normal_form: Term,
+    consulted_buckets: Vec<ConsultedBucket>,
+    hit_rules: Vec<u32>,
+    polls: u64,
+    allocated_bytes: u64,
+}
+
+/// Summary metadata returned by [`NativeSymbolicEngine::run_to_sink`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamingRunMeta {
+    /// Number of states streamed into the caller's sink.
+    pub state_count: usize,
+    /// Why execution terminated.
+    pub stop_reason: StopReason,
+    /// Optional diagnostic detail for non-`Finished` stop reasons.
+    pub stop_detail: Option<String>,
+    /// Total rewrite steps performed.
+    pub steps: u64,
+    /// Total polls consumed.
+    pub polls: u64,
+}
+
+/// Direct-to-text execution outcome returned by [`NativeSymbolicEngine::run_to_text`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextRunOutcome {
+    /// Rendered KORE text for every resulting symbolic state.
+    pub states: Vec<String>,
+    /// Why execution terminated.
+    pub stop_reason: StopReason,
+    /// Optional diagnostic detail for non-`Finished` stop reasons.
+    pub stop_detail: Option<String>,
+    /// Total rewrite steps performed.
+    pub steps: u64,
+    /// Total polls consumed.
+    pub polls: u64,
 }
 
 impl SymbolicEngine for NativeSymbolicEngine {
@@ -2306,7 +2526,7 @@ impl SymbolicEngine for NativeSymbolicEngine {
                 effective_budget,
                 effective_coverage,
             )?;
-            self.emit_telemetry(telemetry, started, &outcome);
+            self.emit_telemetry(telemetry, started, outcome.steps, outcome.polls);
             return Ok(outcome);
         }
 
@@ -2338,7 +2558,7 @@ impl SymbolicEngine for NativeSymbolicEngine {
             .map_err(|err| SymbolicError::Engine(err.to_string()))?;
         outcome.trace = filter_trace_for_coverage(outcome.trace, request.coverage);
 
-        self.emit_telemetry(telemetry, started, &outcome);
+        self.emit_telemetry(telemetry, started, outcome.steps, outcome.polls);
         Ok(outcome)
     }
 }
@@ -4470,7 +4690,7 @@ mod tests {
         assert_eq!(first.states, vec![six.clone()]);
         assert!(first.polls > 0);
 
-        // Second simplification hits the cache directly (zero polls).
+        // Second simplification hits the cache directly while replaying exact poll counts.
         let second = engine
             .simplify(
                 &inc_five,
@@ -4481,7 +4701,7 @@ mod tests {
             .expect("cached simplify succeeds");
         assert_eq!(second.stop_reason, StopReason::Finished);
         assert_eq!(second.states, vec![six]);
-        assert_eq!(second.polls, 0);
+        assert_eq!(second.polls, first.polls);
 
         // Invalidating an unrelated bucket keeps the cached normal form warm.
         let st_sym = engine
@@ -4508,5 +4728,72 @@ mod tests {
             50,
         )]);
         assert_eq!(evicted, 1);
+    }
+
+    #[test]
+    fn cow_patched_theory_cache_isolates_mutants_and_run_to_text_matches_run() {
+        use std::sync::Arc;
+
+        use crate::SearchMode;
+
+        let def = parse_definition(SAMPLE_DEFINITION).expect("sample definition parses");
+        let config = RuntimeConfig::new().into_arc();
+        let base = NativeSymbolicEngine::from_kore_definition(&def, "MAIN", config)
+            .expect("native engine initializes");
+        let sink = RecordingSink::new();
+
+        let inc_five =
+            parse_pattern(r#"inc{}(\dv{SortInt{}}("5"))"#).expect("inc(5) parses");
+        let first = base
+            .simplify(
+                &inc_five,
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded(),
+                &sink,
+            )
+            .expect("base simplify");
+        assert_eq!(base.normal_form_cache().lock().expect("lock").len(), 1);
+
+        // Fork a CoW patched engine touching `inc`: parent cache must remain intact!
+        let inc_sym = base
+            .theory()
+            .symbol_table
+            .symbol_by_name("inc")
+            .expect("inc symbol");
+        let child = base.with_patched_theory(
+            Arc::clone(base.theory()),
+            &[ConsultedBucket::new(TheoryKind::Function, inc_sym.id().raw(), 50)],
+        );
+        assert_eq!(
+            base.normal_form_cache().lock().expect("lock").len(),
+            1,
+            "parent cache must not be mutated by child fork"
+        );
+        assert_eq!(
+            child.normal_form_cache().lock().expect("lock").len(),
+            0,
+            "child cache must drop touched bucket"
+        );
+
+        // `run_to_text` streams identical KORE text to `run()`.
+        let req = RunRequest {
+            initial: inc_five,
+            search_mode: SearchMode::SinglePath,
+            state_matches: Vec::new(),
+            reading_policy: ReadingPolicy::strict(),
+            budget: ExecutionBudget {
+                max_steps: Some(0),
+                ..ExecutionBudget::unbounded()
+            },
+            coverage: None,
+        };
+        let streamed = base
+            .run_to_text(&req, &sink)
+            .expect("run_to_text succeeds");
+        let mut expected_text = String::new();
+        kayo_kore::print_pattern(&first.states[0], &mut expected_text)
+            .expect("print expected pattern");
+        assert_eq!(streamed.states, vec![expected_text]);
+        assert_eq!(streamed.polls, first.polls);
     }
 }

@@ -670,7 +670,6 @@ impl RewriteEngine {
         collector: &mut CoverageCollector,
     ) -> Result<StepResult, SimplifyHalt> {
         let head = extract_head_symbol(&state.term);
-        let arg0 = first_arg(&state.term);
 
         let mut collected_successors = Vec::new();
         let mut remaining_predicate = state.predicate.clone();
@@ -806,10 +805,14 @@ impl RewriteEngine {
                 }
             }
         } else {
-            let _ = self.theory.rewrite_index.for_each_candidate_group(
+            let args = match state.term.kind() {
+                TermKind::Application { args, .. } => args.as_ref(),
+                _ => &[],
+            };
+            let _ = self.theory.rewrite_index.for_each_candidate_group_args(
                 TheoryKind::Rewrite,
                 head,
-                arg0,
+                args,
                 |bucket, group| {
                     collector.record_bucket(bucket);
                     if group.rules.is_empty() {
@@ -1433,13 +1436,6 @@ fn predicate_refutes_term_definedness(term: &Term, pred: &Predicate) -> bool {
         }
     }
     false
-}
-
-fn first_arg(term: &Term) -> Option<&Term> {
-    match term.kind() {
-        TermKind::Application { args, .. } => args.first(),
-        _ => None,
-    }
 }
 
 fn initial_fresh_var_id(

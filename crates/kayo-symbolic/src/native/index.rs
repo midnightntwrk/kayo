@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::native::predicate::Predicate;
@@ -202,14 +202,21 @@ impl CompiledRule {
         self.priority
     }
 
+    /// Returns the `pos`-th argument of `lhs` when `lhs` is a symbol application with at least
+    /// `pos + 1` arguments.
+    #[must_use]
+    pub fn lhs_arg(&self, pos: usize) -> Option<&Term> {
+        match self.lhs.kind() {
+            TermKind::Application { args, .. } => args.get(pos),
+            _ => None,
+        }
+    }
+
     /// Returns the first argument of `lhs` when `lhs` is a symbol application with at least one
     /// argument.
     #[must_use]
     pub fn first_lhs_arg(&self) -> Option<&Term> {
-        match self.lhs.kind() {
-            TermKind::Application { args, .. } => args.first(),
-            _ => None,
-        }
+        self.lhs_arg(0)
     }
 }
 
@@ -225,11 +232,22 @@ pub fn extract_head_symbol(mut term: &Term) -> Option<SymbolId> {
     }
 }
 
-/// Symbolic-sound first-argument literal or constructor discrimination key.
+/// Maximum argument positions (`arg0..arg2`) inspected by the multi-position discrimination index.
+const MAX_INDEXED_ARGS: usize = 3;
+
+/// Minimum rule count in a primary exact bucket before constructing a secondary discrimination
+/// index on another argument position.
+const SECONDARY_INDEX_THRESHOLD: usize = 8;
+
+/// Symbolic-sound argument literal or constructor discrimination key.
 ///
-/// Variables, function calls, overloaded symbols, injections, collections, and out-of-range
+/// Variables, function calls, overloaded symbols, nested injections, collections, and out-of-range
 /// integers always map to [`DiscriminationKey::Wildcard`] so symbolic arguments soundly consult
 /// every candidate rule in the priority group.
+///
+/// Single-hop subsort injections `inj{from, to}(inner)` are looked through ONLY when `from` is
+/// recorded in the key (requiring exact `from`-sort agreement) and `inner` itself has a pure,
+/// non-overloaded literal or constructor key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DiscriminationKey {
     /// Inline 64-bit integer literal (`\dv{SortInt}`).
@@ -247,15 +265,51 @@ pub enum DiscriminationKey {
     },
     /// Pure, non-overloaded constructor symbol head.
     Constructor(SymbolId),
+    /// Single-hop `inj{from, _}(IntLit)` where `from` must match identically.
+    InjIntLit {
+        /// Exact source subsort of the injection.
+        from: SortId,
+        /// Integer literal payload.
+        value: i64,
+    },
+    /// Single-hop `inj{from, _}(BoolLit)` where `from` must match identically.
+    InjBoolLit {
+        /// Exact source subsort of the injection.
+        from: SortId,
+        /// Boolean literal payload.
+        value: bool,
+    },
+    /// Single-hop `inj{from, _}(StringLit)` where `from` must match identically.
+    InjStringLit {
+        /// Exact source subsort of the injection.
+        from: SortId,
+        /// String literal payload.
+        value: Arc<str>,
+    },
+    /// Single-hop `inj{from, _}(DomainLit)` where `from` must match identically.
+    InjDomainLit {
+        /// Exact source subsort of the injection.
+        from: SortId,
+        /// Domain sort identifier.
+        sort: SortId,
+        /// Unquoted domain value payload.
+        value: Arc<str>,
+    },
+    /// Single-hop `inj{from, _}(Constructor)` where `from` matches identically and the child head
+    /// is a pure, non-overloaded constructor.
+    InjConstructor {
+        /// Exact source subsort of the injection.
+        from: SortId,
+        /// Pure non-overloaded constructor symbol identifier.
+        symbol: SymbolId,
+    },
     /// Wildcard key representing variables, non-constructor calls, overloaded symbols, or complex
     /// terms.
     Wildcard,
 }
 
 impl DiscriminationKey {
-    /// Computes the symbolic-sound discrimination key for a pattern or subject term.
-    #[must_use]
-    pub fn from_term(mut term: &Term) -> Self {
+    fn from_uninjected_term(mut term: &Term) -> Self {
         while let TermKind::As { pattern, .. } = term.kind() {
             term = pattern;
         }
@@ -295,6 +349,32 @@ impl DiscriminationKey {
         }
     }
 
+    /// Computes the symbolic-sound discrimination key for a pattern or subject term.
+    #[must_use]
+    pub fn from_term(mut term: &Term) -> Self {
+        while let TermKind::As { pattern, .. } = term.kind() {
+            term = pattern;
+        }
+        if let TermKind::Injection { from, child, .. } = term.kind() {
+            return match Self::from_uninjected_term(child) {
+                Self::IntLit(value) => Self::InjIntLit { from: *from, value },
+                Self::BoolLit(value) => Self::InjBoolLit { from: *from, value },
+                Self::StringLit(value) => Self::InjStringLit { from: *from, value },
+                Self::DomainLit { sort, value } => Self::InjDomainLit {
+                    from: *from,
+                    sort,
+                    value,
+                },
+                Self::Constructor(symbol) => Self::InjConstructor {
+                    from: *from,
+                    symbol,
+                },
+                _ => Self::Wildcard,
+            };
+        }
+        Self::from_uninjected_term(term)
+    }
+
     /// Returns `true` when this key is [`DiscriminationKey::Wildcard`].
     #[must_use]
     pub const fn is_wildcard(&self) -> bool {
@@ -303,33 +383,118 @@ impl DiscriminationKey {
 }
 
 /// Pre-merged discrimination map narrowing ground literal/constructor arguments while preserving
-/// exact rule order and wildcard fallback rules.
+/// exact rule order and wildcard fallback rules, with optional second-argument refinement for
+/// crowded buckets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscriminationIndex {
+    position: usize,
+    exact: FxHashMap<DiscriminationKey, Box<[RuleId]>>,
+    secondary: FxHashMap<DiscriminationKey, SecondaryDiscrimination>,
+    wildcard_rules: Box<[RuleId]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SecondaryDiscrimination {
+    position: usize,
     exact: FxHashMap<DiscriminationKey, Box<[RuleId]>>,
     wildcard_rules: Box<[RuleId]>,
 }
 
-impl DiscriminationIndex {
-    fn build(entries: &[(RuleId, DiscriminationKey)]) -> Option<Self> {
+impl SecondaryDiscrimination {
+    fn build(
+        position: usize,
+        rule_ids: &[RuleId],
+        key_lookup: &FxHashMap<RuleId, [DiscriminationKey; MAX_INDEXED_ARGS]>,
+    ) -> Option<Self> {
         let mut has_exact = false;
         let mut wildcard_rules = Vec::new();
         let mut exact_buckets: FxHashMap<DiscriminationKey, Vec<RuleId>> = FxHashMap::default();
 
-        for (rule_id, key) in entries {
+        for &rule_id in rule_ids {
+            let key = key_lookup
+                .get(&rule_id)
+                .map_or(&DiscriminationKey::Wildcard, |keys| &keys[position]);
             if key.is_wildcard() {
-                wildcard_rules.push(*rule_id);
+                wildcard_rules.push(rule_id);
             } else {
                 has_exact = true;
                 exact_buckets.entry(key.clone()).or_default();
             }
         }
-
         if !has_exact {
             return None;
         }
+        for &rule_id in rule_ids {
+            let key = key_lookup
+                .get(&rule_id)
+                .map_or(&DiscriminationKey::Wildcard, |keys| &keys[position]);
+            if key.is_wildcard() {
+                for bucket in exact_buckets.values_mut() {
+                    bucket.push(rule_id);
+                }
+            } else if let Some(bucket) = exact_buckets.get_mut(key) {
+                bucket.push(rule_id);
+            }
+        }
+        let exact = exact_buckets
+            .into_iter()
+            .map(|(k, v)| (k, v.into_boxed_slice()))
+            .collect();
+        Some(Self {
+            position,
+            exact,
+            wildcard_rules: wildcard_rules.into_boxed_slice(),
+        })
+    }
 
-        for (rule_id, key) in entries {
+    fn lookup<'a>(&'a self, args: &[Term], fallback: &'a [RuleId]) -> &'a [RuleId] {
+        let Some(arg) = args.get(self.position) else {
+            return fallback;
+        };
+        let key = DiscriminationKey::from_term(arg);
+        if key.is_wildcard() {
+            return fallback;
+        }
+        self.exact.get(&key).map_or(&self.wildcard_rules, Box::as_ref)
+    }
+}
+
+impl DiscriminationIndex {
+    fn build_multi(entries: &[(RuleId, [DiscriminationKey; MAX_INDEXED_ARGS])]) -> Option<Self> {
+        // Pick the argument position (0..3) with highest exact-key selectivity; ties prefer lower index.
+        let mut best_pos: Option<usize> = None;
+        let mut best_score: (usize, usize) = (0, 0);
+        for pos in 0..MAX_INDEXED_ARGS {
+            let mut non_wild = 0_usize;
+            let mut distinct: FxHashSet<&DiscriminationKey> = FxHashSet::default();
+            for (_, keys) in entries {
+                if !keys[pos].is_wildcard() {
+                    non_wild += 1;
+                    distinct.insert(&keys[pos]);
+                }
+            }
+            if non_wild > 0 {
+                let score = (distinct.len(), non_wild);
+                if best_pos.is_none() || score > best_score {
+                    best_score = score;
+                    best_pos = Some(pos);
+                }
+            }
+        }
+        let position = best_pos?;
+
+        let mut wildcard_rules = Vec::new();
+        let mut exact_buckets: FxHashMap<DiscriminationKey, Vec<RuleId>> = FxHashMap::default();
+        for (rule_id, keys) in entries {
+            let key = &keys[position];
+            if key.is_wildcard() {
+                wildcard_rules.push(*rule_id);
+            } else {
+                exact_buckets.entry(key.clone()).or_default();
+            }
+        }
+        for (rule_id, keys) in entries {
+            let key = &keys[position];
             if key.is_wildcard() {
                 for bucket in exact_buckets.values_mut() {
                     bucket.push(*rule_id);
@@ -339,24 +504,95 @@ impl DiscriminationIndex {
             }
         }
 
+        let mut secondary: FxHashMap<DiscriminationKey, SecondaryDiscrimination> =
+            FxHashMap::default();
+        let has_crowded = exact_buckets
+            .values()
+            .any(|v| v.len() >= SECONDARY_INDEX_THRESHOLD);
+        if has_crowded {
+            let key_lookup: FxHashMap<RuleId, [DiscriminationKey; MAX_INDEXED_ARGS]> =
+                entries.iter().cloned().collect();
+            for (k, rule_ids) in &exact_buckets {
+                if rule_ids.len() < SECONDARY_INDEX_THRESHOLD {
+                    continue;
+                }
+                let mut best_sec_pos: Option<usize> = None;
+                let mut best_sec_score: (usize, usize) = (0, 0);
+                for pos2 in 0..MAX_INDEXED_ARGS {
+                    if pos2 == position {
+                        continue;
+                    }
+                    let mut non_wild = 0_usize;
+                    let mut distinct: FxHashSet<&DiscriminationKey> = FxHashSet::default();
+                    for rid in rule_ids {
+                        if let Some(ks) = key_lookup.get(rid)
+                            && !ks[pos2].is_wildcard()
+                        {
+                            non_wild += 1;
+                            distinct.insert(&ks[pos2]);
+                        }
+                    }
+                    if non_wild > 0 {
+                        let score = (distinct.len(), non_wild);
+                        if best_sec_pos.is_none() || score > best_sec_score {
+                            best_sec_score = score;
+                            best_sec_pos = Some(pos2);
+                        }
+                    }
+                }
+                if let Some(pos2) = best_sec_pos
+                    && let Some(sec) = SecondaryDiscrimination::build(pos2, rule_ids, &key_lookup)
+                {
+                    secondary.insert(k.clone(), sec);
+                }
+            }
+        }
+
         let exact = exact_buckets
             .into_iter()
             .map(|(k, v)| (k, v.into_boxed_slice()))
             .collect();
 
         Some(Self {
+            position,
             exact,
+            secondary,
             wildcard_rules: wildcard_rules.into_boxed_slice(),
         })
     }
 
-    /// Returns the narrowed candidate slice for a non-wildcard `key`.
+    /// Returns the primary argument position indexed by this discrimination table.
+    #[must_use]
+    pub const fn position(&self) -> usize {
+        self.position
+    }
+
+    /// Returns the narrowed candidate slice for a non-wildcard `key` at [`Self::position`].
     #[must_use]
     pub fn lookup_exact(&self, key: &DiscriminationKey) -> &[RuleId] {
         self.exact.get(key).map_or(&self.wildcard_rules, Box::as_ref)
     }
 
-    /// Returns the slice of rules whose first argument is a wildcard.
+    /// Returns the narrowed candidate slice for full application argument slice `args`.
+    #[must_use]
+    pub fn lookup_args<'a>(&'a self, args: &[Term], fallback: &'a [RuleId]) -> &'a [RuleId] {
+        let Some(arg) = args.get(self.position) else {
+            return fallback;
+        };
+        let key = DiscriminationKey::from_term(arg);
+        if key.is_wildcard() {
+            return fallback;
+        }
+        match self.exact.get(&key) {
+            Some(bucket) => match self.secondary.get(&key) {
+                Some(sec) => sec.lookup(args, bucket),
+                None => bucket,
+            },
+            None => &self.wildcard_rules,
+        }
+    }
+
+    /// Returns the slice of rules whose indexed argument is a wildcard.
     #[must_use]
     pub fn wildcard_rules(&self) -> &[RuleId] {
         &self.wildcard_rules
@@ -382,17 +618,23 @@ pub struct PriorityGroup {
 }
 
 impl PriorityGroup {
-    /// Returns the candidate rule slice for `key`.
-    ///
-    /// Symbolic / [`DiscriminationKey::Wildcard`] keys soundly return the full [`Self::rules`]
-    /// slice; exact literal and constructor keys return only matching rules plus wildcard rules.
+    /// Returns the candidate rule slice for `key` (assuming `arg0` when position 0 is indexed).
     #[must_use]
     pub fn candidates_for_key(&self, key: &DiscriminationKey) -> &[RuleId] {
         if key.is_wildcard() {
             return &self.rules;
         }
         match &self.discrimination {
-            Some(index) => index.lookup_exact(key),
+            Some(index) if index.position() == 0 => index.lookup_exact(key),
+            _ => &self.rules,
+        }
+    }
+
+    /// Returns the candidate rule slice for full application arguments `args`.
+    #[must_use]
+    pub fn candidates_for_args(&self, args: &[Term]) -> &[RuleId] {
+        match &self.discrimination {
+            Some(index) => index.lookup_args(args, &self.rules),
             None => &self.rules,
         }
     }
@@ -401,10 +643,7 @@ impl PriorityGroup {
     #[must_use]
     pub fn candidates_for_arg0(&self, arg0: Option<&Term>) -> &[RuleId] {
         match arg0 {
-            Some(term) => {
-                let key = DiscriminationKey::from_term(term);
-                self.candidates_for_key(&key)
-            }
+            Some(term) => self.candidates_for_args(std::slice::from_ref(term)),
             None => &self.rules,
         }
     }
@@ -423,20 +662,20 @@ pub struct RuleBucket {
 
 impl RuleBucket {
     fn build(
-        entries: Vec<(RulePriority, RuleId, DiscriminationKey)>,
+        entries: Vec<(RulePriority, RuleId, [DiscriminationKey; MAX_INDEXED_ARGS])>,
         all_require_non_ctor_arg0: bool,
     ) -> Self {
-        let mut by_priority: BTreeMap<RulePriority, Vec<(RuleId, DiscriminationKey)>> =
-            BTreeMap::new();
-        for (priority, rule_id, key) in entries {
-            by_priority.entry(priority).or_default().push((rule_id, key));
+        type GroupItems = Vec<(RuleId, [DiscriminationKey; MAX_INDEXED_ARGS])>;
+        let mut by_priority: BTreeMap<RulePriority, GroupItems> = BTreeMap::new();
+        for (priority, rule_id, keys) in entries {
+            by_priority.entry(priority).or_default().push((rule_id, keys));
         }
 
         let groups = by_priority
             .into_iter()
             .map(|(priority, items)| {
                 let rules: Box<[RuleId]> = items.iter().map(|(id, _)| *id).collect();
-                let discrimination = DiscriminationIndex::build(&items);
+                let discrimination = DiscriminationIndex::build_multi(&items);
                 PriorityGroup {
                     priority,
                     rules,
@@ -505,10 +744,10 @@ impl RuleIndex {
     }
 
     /// Builds a flat [`RuleIndex`] over `rules` with dense `SymbolId` bucketing and automatic
-    /// first-argument [`DiscriminationIndex`] construction.
+    /// multi-position `arg0..arg2` `inj`-transparent [`DiscriminationIndex`] construction.
     #[must_use]
     pub fn build(rules: &[CompiledRule]) -> Self {
-        type BucketEntry = (RulePriority, RuleId, DiscriminationKey);
+        type BucketEntry = (RulePriority, RuleId, [DiscriminationKey; MAX_INDEXED_ARGS]);
         let mut max_head: [Option<usize>; THEORY_COUNT] = [None; THEORY_COUNT];
         let mut head_entries: [FxHashMap<SymbolId, (Vec<BucketEntry>, bool)>; THEORY_COUNT] =
             std::array::from_fn(|_| FxHashMap::default());
@@ -519,7 +758,10 @@ impl RuleIndex {
             let slot = theory_slot(rule.theory);
             let priority = rule.effective_priority();
             let first_arg = rule.first_lhs_arg();
-            let key = first_arg.map_or(DiscriminationKey::Wildcard, DiscriminationKey::from_term);
+            let keys: [DiscriminationKey; MAX_INDEXED_ARGS] = std::array::from_fn(|pos| {
+                rule.lhs_arg(pos)
+                    .map_or(DiscriminationKey::Wildcard, DiscriminationKey::from_term)
+            });
             let requires_non_ctor = first_arg.is_some_and(term_rigidly_requires_non_constructor);
             match rule.head_symbol {
                 Some(head) => {
@@ -528,11 +770,15 @@ impl RuleIndex {
                     let entry = head_entries[slot]
                         .entry(head)
                         .or_insert_with(|| (Vec::new(), true));
-                    entry.0.push((priority, rule.id, key));
+                    entry.0.push((priority, rule.id, keys));
                     entry.1 &= requires_non_ctor;
                 }
                 None => {
-                    wildcard_entries[slot].push((priority, rule.id, DiscriminationKey::Wildcard));
+                    wildcard_entries[slot].push((
+                        priority,
+                        rule.id,
+                        std::array::from_fn(|_| DiscriminationKey::Wildcard),
+                    ));
                 }
             }
         }
@@ -623,8 +869,44 @@ impl RuleIndex {
         out
     }
 
+    /// Looks up candidate priority groups for `(theory, head, args)`, ALWAYS recording each
+    /// [`ConsultedBucket`] into `consulted_log` BEFORE applying [`DiscriminationKey`] narrowing.
+    #[must_use]
+    pub fn lookup_candidates_for_args<'a>(
+        &'a self,
+        theory: TheoryKind,
+        head: Option<SymbolId>,
+        args: &[Term],
+        mut consulted_log: Option<&mut Vec<ConsultedBucket>>,
+    ) -> Vec<CandidateGroup<'a>> {
+        let mut out = Vec::new();
+        let _ = self.for_each_candidate_group_args(theory, head, args, |bucket, group| {
+            if let Some(log) = consulted_log.as_deref_mut() {
+                log.push(bucket);
+            }
+            if !group.rules.is_empty() {
+                out.push(group);
+            }
+            ControlFlow::Continue(())
+        });
+        out
+    }
+
     /// Zero-allocation priority-group visitor delivering `(ConsultedBucket, CandidateGroup)` in
-    /// ascending priority order.
+    /// ascending priority order using optional first argument `arg0`.
+    pub fn for_each_candidate_group<'a>(
+        &'a self,
+        theory: TheoryKind,
+        head: Option<SymbolId>,
+        arg0: Option<&Term>,
+        visit: impl FnMut(ConsultedBucket, CandidateGroup<'a>) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let single_arg = arg0.map_or(&[][..], std::slice::from_ref);
+        self.for_each_candidate_group_args(theory, head, single_arg, visit)
+    }
+
+    /// Zero-allocation priority-group visitor delivering `(ConsultedBucket, CandidateGroup)` in
+    /// ascending priority order using full application arguments `args`.
     ///
     /// The [`ConsultedBucket`] is ALWAYS materialized and delivered BEFORE [`DiscriminationKey`]
     /// narrowing, even when narrowing yields an empty candidate slice, preserving sound
@@ -633,15 +915,15 @@ impl RuleIndex {
         clippy::too_many_lines,
         reason = "zero-allocation head + wildcard priority-group merge loop"
     )]
-    pub fn for_each_candidate_group<'a>(
+    pub fn for_each_candidate_group_args<'a>(
         &'a self,
         theory: TheoryKind,
         head: Option<SymbolId>,
-        arg0: Option<&Term>,
+        args: &[Term],
         mut visit: impl FnMut(ConsultedBucket, CandidateGroup<'a>) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         let partition = &self.partitions[theory_slot(theory)];
-        let key = arg0.map_or(DiscriminationKey::Wildcard, DiscriminationKey::from_term);
+        let first_arg = args.first();
         let mut consulted_any = false;
 
         if let Some(head_id) = head {
@@ -651,7 +933,7 @@ impl RuleIndex {
                 .and_then(Option::as_ref);
             let head_groups = head_bucket.map_or(&[][..], RuleBucket::priority_groups);
             let skip_non_ctor = head_bucket.is_some_and(|b| {
-                b.all_require_non_ctor_arg0 && arg0.is_some_and(Term::is_constructor_like)
+                b.all_require_non_ctor_arg0 && first_arg.is_some_and(Term::is_constructor_like)
             });
             let wild_groups = partition
                 .wildcard_bucket
@@ -680,7 +962,7 @@ impl RuleIndex {
                         let candidates = if skip_non_ctor {
                             &[]
                         } else {
-                            group.candidates_for_key(&key)
+                            group.candidates_for_args(args)
                         };
                         if visit(
                             consulted,
@@ -938,5 +1220,101 @@ mod tests {
                 u64::from(OWISE_PRIORITY),
             )]
         );
+    }
+
+    #[test]
+    fn multi_position_and_inj_transparent_discrimination_narrows_soundly() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(9));
+        let sort_op = table.intern_sort("SortOp").id();
+        let sort_other = table.intern_sort("SortOther").id();
+        let sort_kitem = table.intern_sort("SortKItem").id();
+        let sort_int = table.intern_sort("SortInt").id();
+
+        let step_fn = table.intern_symbol(
+            "step",
+            &[sort_int, sort_kitem],
+            sort_int,
+            SymbolFlags::FUNCTION,
+            None,
+        );
+        let op_add = table.intern_symbol("ADD", &[], sort_op, SymbolFlags::CONSTRUCTOR, None);
+        let op_sub = table.intern_symbol("SUB", &[], sort_op, SymbolFlags::CONSTRUCTOR, None);
+        let op_other =
+            table.intern_symbol("OTHER", &[], sort_other, SymbolFlags::CONSTRUCTOR, None);
+        let ov_op = table.intern_symbol(
+            "OV",
+            &[],
+            sort_op,
+            SymbolFlags::CONSTRUCTOR | SymbolFlags::OVERLOADED,
+            None,
+        );
+
+        let x = Term::element_variable(0, sort_int);
+        let r_add = CompiledRule::new(
+            RuleId::new(10),
+            TheoryKind::Function,
+            Term::application(
+                step_fn.clone(),
+                [
+                    x.clone(),
+                    Term::injection(sort_op, sort_kitem, Term::application(op_add.clone(), [])),
+                ],
+            ),
+            Term::int_literal(sort_int, 1),
+        );
+        let r_sub = CompiledRule::new(
+            RuleId::new(11),
+            TheoryKind::Function,
+            Term::application(
+                step_fn.clone(),
+                [
+                    x.clone(),
+                    Term::injection(sort_op, sort_kitem, Term::application(op_sub.clone(), [])),
+                ],
+            ),
+            Term::int_literal(sort_int, 2),
+        );
+        let r_ov = CompiledRule::new(
+            RuleId::new(12),
+            TheoryKind::Function,
+            Term::application(
+                step_fn.clone(),
+                [
+                    x.clone(),
+                    Term::injection(sort_op, sort_kitem, Term::application(ov_op.clone(), [])),
+                ],
+            ),
+            Term::int_literal(sort_int, 3),
+        );
+        let index = RuleIndex::build(&[r_add, r_sub, r_ov]);
+
+        // Arg0 is a variable in all rules; index must choose arg1 and look through `inj{SortOp, SortKItem}`.
+        let query_add = [
+            Term::int_literal(sort_int, 42),
+            Term::injection(sort_op, sort_kitem, Term::application(op_add, [])),
+        ];
+        let groups = index.lookup_candidates_for_args(
+            TheoryKind::Function,
+            Some(step_fn.id()),
+            &query_add,
+            None,
+        );
+        assert_eq!(groups.len(), 1);
+        // Must include r_add (exact match) AND r_ov (wildcard because overloaded), excluding r_sub!
+        assert_eq!(groups[0].rules, &[RuleId::new(10), RuleId::new(12)]);
+
+        // Different `from` sort `SortOther` must NOT match `SortOp` exact buckets (only wildcard r_ov).
+        let query_other = [
+            Term::int_literal(sort_int, 42),
+            Term::injection(sort_other, sort_kitem, Term::application(op_other, [])),
+        ];
+        let other_groups = index.lookup_candidates_for_args(
+            TheoryKind::Function,
+            Some(step_fn.id()),
+            &query_other,
+            None,
+        );
+        assert_eq!(other_groups.len(), 1);
+        assert_eq!(other_groups[0].rules, &[RuleId::new(12)]);
     }
 }

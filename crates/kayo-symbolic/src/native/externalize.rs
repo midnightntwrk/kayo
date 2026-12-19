@@ -1342,10 +1342,30 @@ fn resolve_variable_name<'a>(
         };
     }
     let name_taken_by_other = |candidate: &str| -> bool {
+        if table
+            .variable_id(candidate)
+            .is_some_and(|other_id| other_id != id)
+        {
+            return true;
+        }
         extra_var_names.is_some_and(|m| {
             m.iter()
                 .any(|(&other_id, other_name)| other_id != id && other_name == candidate)
         })
+    };
+    let fresh_non_colliding = |base: &str| -> String {
+        let first = format!("{base}'Fresh{id}");
+        if !name_taken_by_other(&first) {
+            return first;
+        }
+        let mut suffix = 1_u32;
+        loop {
+            let candidate = format!("{base}'Fresh{id}_{suffix}");
+            if !name_taken_by_other(&candidate) {
+                return candidate;
+            }
+            suffix = suffix.saturating_add(1);
+        }
     };
     if let Some(name) = table.variable_name(id) {
         let base = if is_set && !name.starts_with('@') {
@@ -1356,7 +1376,7 @@ fn resolve_variable_name<'a>(
         if !name_taken_by_other(base.as_ref()) {
             return base;
         }
-        return Cow::Owned(format!("{base}'Fresh{id}"));
+        return Cow::Owned(fresh_non_colliding(base.as_ref()));
     }
     let fallback = if is_set {
         format!("@V{id}")
@@ -1365,7 +1385,11 @@ fn resolve_variable_name<'a>(
     };
     if name_taken_by_other(&fallback) {
         let prefix = if is_set { "@Vfresh" } else { "Vfresh" };
-        Cow::Owned(format!("{prefix}{id}"))
+        let first = format!("{prefix}{id}");
+        if !name_taken_by_other(&first) {
+            return Cow::Owned(first);
+        }
+        Cow::Owned(fresh_non_colliding(&first))
     } else {
         Cow::Owned(fallback)
     }
@@ -1399,6 +1423,35 @@ mod tests {
         assert!(
             matches!(err, ExternalizeError::NodeBudgetExceeded { .. }),
             "expected NodeBudgetExceeded, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn unnamed_fresh_variable_does_not_capture_existing_v7_in_symbol_table() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(2));
+        let sort_int = table.intern_sort("SortInt").id();
+        // Existing user variable registered as "V7" with numeric id 2.
+        table.register_variable_name(2, "V7");
+
+        // Fresh unnamed variable with numeric id 7 would naively format as "V7" and capture id 2!
+        let existing_v7 = Term::element_variable(2, sort_int);
+        let fresh_id7 = Term::element_variable(7, sort_int);
+        let pair_sym = table.intern_symbol(
+            "pair",
+            &[sort_int, sort_int],
+            sort_int,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+        let term = Term::application(pair_sym, [existing_v7, fresh_id7]);
+        let rendered = term_to_kore_string(&term, &table).expect("externalize succeeds");
+        assert!(
+            rendered.contains("V7:SortInt{}"),
+            "existing V7 name should be preserved: {rendered}"
+        );
+        assert!(
+            rendered.contains("Vfresh7:SortInt{}"),
+            "fresh id 7 must avoid colliding with table's V7: {rendered}"
         );
     }
 }
