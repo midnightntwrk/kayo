@@ -1192,12 +1192,12 @@ fn round4_zero_test_static_refusals() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "end-to-end grammar production coverage and gate enforcement fixture"
+    reason = "end-to-end grammar production coverage and gap reporting fixture"
 )]
-fn grammar_production_coverage_catches_unreached_rules_and_enforces_gate() {
+fn grammar_production_coverage_reports_unreached_rules_in_next() {
     use std::fs;
     let tmp = std::env::temp_dir().join(format!(
-        "kayo-grammar-cov-gate-{}",
+        "kayo-grammar-cov-{}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&tmp);
@@ -1255,7 +1255,6 @@ kind = "expected"
 [hillclimb]
 title = "MiniCalc Grammar Coverage"
 grammar_class = "lr1"
-min_grammar_coverage_pct = 100
 
 [[program]]
 id = "01-add"
@@ -1279,17 +1278,19 @@ expect = "ok:3"
         .iter()
         .find(|a| a.key == "grammar-obligations")
         .expect("grammar-obligations axis");
-    assert_eq!((g1.passed, g1.total), (2, 3), "Sub production must be 0-hit: {:?}", r1.coverage.grammar_productions);
-    assert!(!r1.gate_ok, "min_grammar_coverage_pct = 100 must fail gate when Sub is unreached");
+    assert_eq!((g1.passed, g1.total, g1.uncovered), (2, 3, 1));
+    assert_eq!(g1.status, AxisStatus::Warn);
+    assert!(r1.gate_ok, "{:?}", r1.gate_failures);
+    let next = render_next_text(&r1, opts.next_limit);
     assert!(
-        r1.gaps.iter().any(|g| g.axis == "grammar-obligations" && g.summary.contains("Sub")),
-        "expected Sub production in --next gaps: {:?}",
-        r1.gaps
+        next.lines().any(|line| line.contains("(grammar-obligations)")
+            && line.contains("Sub")
+            && line.contains("unreached (0 hits)")),
+        "{next}"
     );
     let html = render_audit_html(&r1, false);
     assert!(html.contains("Grammar Productions (dynamic hits)"));
 
-    // Now add a corpus case covering `Sub` -> 3/3 (100%) and gate PASSES!
     fs::write(tmp.join("corpus/02-sub.txt"), "3 - 2").expect("write 02");
     let manifest_full = format!(
         "{manifest_partial}\n[[program]]\nid = \"02-sub\"\nfile = \"corpus/02-sub.txt\"\nexpect = \"ok:1\"\n"
@@ -1303,7 +1304,8 @@ expect = "ok:3"
         .expect("grammar-obligations axis");
     assert_eq!((g2.passed, g2.total), (3, 3));
     assert_eq!(g2.status, AxisStatus::Pass);
-    assert!(r2.gate_ok, "100% grammar production coverage must pass gate");
+    assert!(r2.gate_ok, "{:?}", r2.gate_failures);
+    assert!(!r2.gaps.iter().any(|g| g.axis == "grammar-obligations"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

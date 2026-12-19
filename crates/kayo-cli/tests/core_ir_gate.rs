@@ -1,4 +1,4 @@
-//! Exercise the public CLI, including the gate's nonzero exit on a failed threshold.
+//! Exercise the public CLI, including the pure Core IR scorecard.
 #![forbid(unsafe_code)]
 
 use serde_json::Value;
@@ -42,14 +42,15 @@ fn pure_core_gate() {
     assert_eq!(grammar["class"], "lr1");
     assert_eq!(grammar["conflicts"], serde_json::json!([]));
     assert_eq!(grammar["proved_unambiguous"], true);
-    for (key, minimum) in [
-        ("checks", 100),
-        ("grammar-obligations", 100),
-        ("declared-obligations", 100),
-        ("curated-mutations", 100),
-        ("mutations", 80),
-        ("properties", 100),
-        ("z3-laws", 100),
+    for key in [
+        "checks",
+        "rule-obligations",
+        "grammar-obligations",
+        "declared-obligations",
+        "curated-mutations",
+        "mutations",
+        "properties",
+        "z3-laws",
     ] {
         let axis = report["axes"]
             .as_array()
@@ -59,9 +60,10 @@ fn pure_core_gate() {
             .unwrap_or_else(|| panic!("missing {key}"));
         let total = axis["total"].as_u64().expect("total");
         let passed = axis["passed"].as_u64().expect("passed");
-        assert!(total > 0 && passed * 100 >= total * minimum, "{axis}");
+        assert!(total > 0, "{axis}");
+        assert_eq!(passed, total, "{axis}");
         if key == "z3-laws" {
-            assert!(total >= 3);
+            assert_eq!(total, 4);
         }
     }
 }

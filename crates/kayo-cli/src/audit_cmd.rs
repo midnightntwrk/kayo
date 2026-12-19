@@ -77,7 +77,7 @@ pub struct AuditCmdParams<'a> {
     pub next: bool,
     /// Maximum gaps displayed by `--next`.
     pub next_limit: usize,
-    /// Enforce `[audit]` gate thresholds.
+    /// Fail on soundness violations or unmet gate requirements.
     pub gate: bool,
     /// Skip surface AST + Core-IR mutation testing.
     pub no_mutations: bool,

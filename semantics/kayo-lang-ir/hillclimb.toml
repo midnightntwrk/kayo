@@ -16,9 +16,6 @@ compare = ["result"]
 [hillclimb]
 title = "Pure Core IR"
 grammar_class = "lr1"
-min_grammar_coverage_pct = 100
-min_mutation_kill_pct = 80
-min_obligation_coverage_pct = 100
 require_signed_off = false
 fail_on_bounds_warnings = false
 

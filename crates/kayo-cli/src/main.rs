@@ -535,7 +535,7 @@ pub enum DslAction {
         /// Maximum gaps listed by `--next`.
         #[arg(long, default_value_t = 15)]
         next_limit: usize,
-        /// Enforce `[audit]` thresholds and fail on any soundness or threshold violation.
+        /// Fail on soundness violations or unmet gate requirements.
         #[arg(long)]
         gate: bool,
         /// Skip surface AST + Core-IR mutation testing.
@@ -799,7 +799,7 @@ pub struct HillclimbArgs {
     /// Maximum gaps listed by `--next`.
     #[arg(long, default_value_t = 15)]
     pub next_limit: usize,
-    /// Enforce `[hillclimb]` thresholds and fail on any soundness or threshold violation.
+    /// Fail on soundness violations or unmet gate requirements.
     #[arg(long)]
     pub gate: bool,
     /// Skip surface AST + Core-IR mutation testing.

@@ -823,7 +823,6 @@ pub(super) fn finalize_audit_report(
     }
     gaps.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.id.cmp(&b.id)));
 
-    // Evaluate `[audit]` thresholds from `FLOW.toml`
     let mut gate_failures = soundness_failures.clone();
     if empty {
         gate_failures.push(
@@ -835,57 +834,21 @@ pub(super) fn finalize_audit_report(
             .into(),
         );
     }
-    let th = &flow_meta.audit;
-    if let Some(min_m) = th.min_mutation_kill_pct
-        && let Some(ax) = axes.iter().find(|a| a.key == "mutations")
-        && u16::from(min_m) * 10 > ax.floor_pct_tenths
-    {
-        gate_failures.push(format!(
-            "Mutant kill rate {} ({}/{}) below threshold {min_m}%",
-            ax.pct_display, ax.passed, ax.total
-        ));
-    }
-    if let Some(min_r) = th.min_rule_coverage_pct
-        && let Some(ax) = axes.iter().find(|a| a.key == "rule-obligations")
-        && u16::from(min_r) * 10 > ax.floor_pct_tenths
-    {
-        gate_failures.push(format!(
-            "Rule obligation coverage {} ({}/{}) below threshold {min_r}%",
-            ax.pct_display, ax.passed, ax.total
-        ));
-    }
-    if let Some(min_g) = th.min_grammar_coverage_pct
-        && let Some(ax) = axes.iter().find(|a| a.key == "grammar-obligations")
-        && u16::from(min_g) * 10 > ax.floor_pct_tenths
-    {
-        gate_failures.push(format!(
-            "Grammar production coverage {} ({}/{}) below threshold {min_g}%",
-            ax.pct_display, ax.passed, ax.total
-        ));
-    }
-    if let Some(min_ob) = th.min_obligation_coverage_pct
-        && let Some(ax) = axes.iter().find(|a| a.key == "declared-obligations")
-        && u16::from(min_ob) * 10 > ax.floor_pct_tenths
-    {
-        gate_failures.push(format!(
-            "Declared obligation coverage {} ({}/{}) below threshold {min_ob}%",
-            ax.pct_display, ax.passed, ax.total
-        ));
-    }
-    if th.require_signed_off && (rev_changed + rev_new + rev_stale) > 0 {
+    let settings = &flow_meta.audit;
+    if settings.require_signed_off && (rev_changed + rev_new + rev_stale) > 0 {
         gate_failures.push(format!(
             "Human sign-off required: {} case(s) pending",
             rev_changed + rev_new + rev_stale
         ));
     }
-    if th.fail_on_bounds_warnings && !proofs.bounds_warnings.is_empty() {
+    if settings.fail_on_bounds_warnings && !proofs.bounds_warnings.is_empty() {
         gate_failures.push(format!(
             "Z3 reported {} arithmetic bounds warning(s)",
             proofs.bounds_warnings.len()
         ));
     }
 
-    if th.require_compiler_diagnostics
+    if settings.require_compiler_diagnostics
         && let Some(ax) = axes.iter().find(|a| a.key == "compiler-diagnostics")
         && ax.uncovered > 0
     {

@@ -1044,9 +1044,6 @@ expect = "ok:ok"
 
 [hillclimb]
 title = "kayo-lang Self-Hosted Specification"
-min_mutation_kill_pct = 80
-min_obligation_coverage_pct = 100
-min_grammar_coverage_pct = 100
 require_signed_off = false
 fail_on_bounds_warnings = false
 grammar_class = "lr1"

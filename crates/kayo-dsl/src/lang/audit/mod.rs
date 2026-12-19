@@ -8,7 +8,7 @@
 //! - `obligation`, `coverage`, `mutation`, `kill`, `waiver`, `proof`, `sign-off`, `report`
 //!
 //! Zero language-specific strings live in this module. Project-owned `[[obligation]]`,
-//! `[[group]]`, `[[projection]]`, and `[audit]` thresholds live directly in `FLOW.toml`.
+//! `[[group]]`, `[[projection]]`, and `[audit]` settings live directly in `FLOW.toml`.
 
 mod finalize;
 mod object;
@@ -44,18 +44,6 @@ pub struct AuditSettings {
     /// Optional human-friendly flow title shown in reports.
     #[serde(default)]
     pub title: Option<String>,
-    /// Minimum floored percentage of semantic mutants killed (`0..=100`).
-    #[serde(default)]
-    pub min_mutation_kill_pct: Option<u8>,
-    /// Minimum floored percentage of spec rule/step obligations reached (`0..=100`).
-    #[serde(default)]
-    pub min_rule_coverage_pct: Option<u8>,
-    /// Minimum floored percentage of spec grammar productions reached (`0..=100`).
-    #[serde(default)]
-    pub min_grammar_coverage_pct: Option<u8>,
-    /// Minimum floored percentage of declared `[[obligation]]` items reached (`0..=100`).
-    #[serde(default)]
-    pub min_obligation_coverage_pct: Option<u8>,
     /// Require 100% of cases to have a current BLAKE3 sign-off in `REVIEW.toml`.
     #[serde(default)]
     pub require_signed_off: bool,
@@ -137,7 +125,7 @@ pub struct FlowProjectionSpec {
 /// Project-owned audit metadata parsed directly from `FLOW.toml` (zero separate `AUDIT.toml`!).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowAuditMetadata {
-    /// `[hillclimb]` (or legacy `[audit]`) thresholds and title.
+    /// `[hillclimb]` (or legacy `[audit]`) gate settings and title.
     #[serde(default, alias = "hillclimb")]
     pub audit: AuditSettings,
     /// `[[projection]]` declarations from `FLOW.toml`.
@@ -221,7 +209,7 @@ pub struct AuditOptions {
     pub run_prove: bool,
     /// Maximum number of gaps emitted by `--next`.
     pub next_limit: usize,
-    /// Enforce `[audit]` thresholds + zero soundness failures.
+    /// Enforce soundness and configured gate requirements.
     pub gate: bool,
 }
 
@@ -791,7 +779,7 @@ pub struct AuditReport {
     pub soundness_ok: bool,
     /// Explicit soundness failure messages (empty when `soundness_ok`).
     pub soundness_failures: Vec<String>,
-    /// Whether `--gate` thresholds passed.
+    /// Whether all gate requirements passed.
     pub gate_ok: bool,
     /// Gate failure messages (empty when `gate_ok`).
     pub gate_failures: Vec<String>,
