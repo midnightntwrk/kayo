@@ -1078,37 +1078,32 @@ fn perturb_safe_whitespace(src: &str) -> String {
         out.push_str(extra);
         let mut in_str = false;
         let mut esc = false;
-        let bytes = trimmed.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if !in_str && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        let mut chars = trimmed.char_indices().peekable();
+        while let Some((i, ch)) = chars.next() {
+            if !in_str && ch == '/' && chars.peek().is_some_and(|&(_, next)| next == '/') {
                 out.push_str(&trimmed[i..]);
                 break;
             }
             if in_str {
                 if esc {
                     esc = false;
-                } else if b == b'\\' {
+                } else if ch == '\\' {
                     esc = true;
-                } else if b == b'"' {
+                } else if ch == '"' {
                     in_str = false;
                 }
-                out.push(char::from(b));
-                i += 1;
+                out.push(ch);
                 continue;
             }
-            if b == b'"' {
+            if ch == '"' {
                 in_str = true;
                 out.push('"');
-                i += 1;
                 continue;
             }
-            out.push(char::from(b));
-            if matches!(b, b',' | b'=') && i + 1 < bytes.len() && bytes[i + 1] == b' ' {
+            out.push(ch);
+            if matches!(ch, ',' | '=') && chars.peek().is_some_and(|&(_, next)| next == ' ') {
                 out.push_str("  ");
             }
-            i += 1;
         }
         out.push('\n');
     }

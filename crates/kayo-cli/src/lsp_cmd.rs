@@ -270,7 +270,7 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                         "definitionProvider": generic.is_none(),
                         "documentSymbolProvider": true,
                         "documentFormattingProvider": true,
-                        "codeActionProvider": generic.is_none(),
+                        "codeActionProvider": false,
                     },
                     "serverInfo": {
                         "name": "kayo-lsp",
@@ -304,12 +304,14 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                         .pointer("/textDocument/text")
                         .and_then(Value::as_str),
                 ) {
-                    let diags = if let Some(g) = &mut generic {
-                        g.update_document(uri, text.to_owned())
+                    let (src_text, diags) = if let Some(g) = &mut generic {
+                        let d = g.update_document(uri, text.to_owned());
+                        (g.source_text(uri).unwrap_or(text), d)
                     } else {
-                        workspace.update_document(uri, text.to_owned()).diagnostics.clone()
+                        let snap = workspace.update_document(uri, text.to_owned());
+                        (snap.text.as_str(), snap.diagnostics.clone())
                     };
-                    publish_diagnostics(writer, uri, &diags)?;
+                    publish_diagnostics(writer, uri, src_text, &diags)?;
                 }
             }
             "textDocument/didChange" => {
@@ -320,12 +322,14 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                         .pointer("/contentChanges/0/text")
                         .and_then(Value::as_str)
                 {
-                    let diags = if let Some(g) = &mut generic {
-                        g.update_document(uri, text.to_owned())
+                    let (src_text, diags) = if let Some(g) = &mut generic {
+                        let d = g.update_document(uri, text.to_owned());
+                        (g.source_text(uri).unwrap_or(text), d)
                     } else {
-                        workspace.update_document(uri, text.to_owned()).diagnostics.clone()
+                        let snap = workspace.update_document(uri, text.to_owned());
+                        (snap.text.as_str(), snap.diagnostics.clone())
                     };
-                    publish_diagnostics(writer, uri, &diags)?;
+                    publish_diagnostics(writer, uri, src_text, &diags)?;
                 }
             }
             "textDocument/didClose" => {
@@ -333,8 +337,12 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                     .pointer("/textDocument/uri")
                     .and_then(Value::as_str)
                 {
-                    workspace.close_document(uri);
-                    publish_diagnostics(writer, uri, &[])?;
+                    if let Some(g) = &mut generic {
+                        g.close_document(uri);
+                    } else {
+                        workspace.close_document(uri);
+                    }
+                    publish_diagnostics(writer, uri, "", &[])?;
                 }
             }
             "textDocument/documentSymbol" => {
@@ -342,14 +350,14 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                     .pointer("/textDocument/uri")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let syms = if let Some(g) = &generic {
-                    g.document_symbols(uri)
+                let (src_text, syms) = if let Some(g) = &generic {
+                    (g.source_text(uri).unwrap_or(""), g.document_symbols(uri))
                 } else {
-                    workspace
-                        .snapshot(uri)
-                        .map_or_else(Vec::new, |s| s.symbols.clone())
+                    workspace.snapshot(uri).map_or(("", Vec::new()), |s| {
+                        (s.text.as_str(), s.symbols.clone())
+                    })
                 };
-                let lsp_syms: Vec<Value> = syms.iter().map(symbol_to_lsp).collect();
+                let lsp_syms: Vec<Value> = syms.iter().map(|s| symbol_to_lsp(src_text, s)).collect();
                 if let Some(req_id) = id {
                     write_lsp_message(
                         writer,
@@ -362,13 +370,14 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                     .pointer("/textDocument/uri")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let (line, col) = lsp_position_1based(&params);
+                let src_text = workspace.snapshot(uri).map_or("", |s| s.text.as_str());
+                let (line, col) = lsp_position_1based(src_text, &params);
                 let result = workspace
                     .hover(uri, line, col, false, None)
                     .map_or(Value::Null, |h| {
                         json!({
                             "contents": { "kind": "markdown", "value": h.markdown },
-                            "range": range_to_lsp(h.range),
+                            "range": range_to_lsp(src_text, h.range),
                         })
                     });
                 if let Some(req_id) = id {
@@ -383,11 +392,15 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                     .pointer("/textDocument/uri")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let (line, col) = lsp_position_1based(&params);
+                let src_text = workspace.snapshot(uri).map_or("", |s| s.text.as_str());
+                let (line, col) = lsp_position_1based(src_text, &params);
                 let result = workspace
                     .goto_definition(uri, line, col)
                     .map_or(Value::Null, |loc| {
-                        json!({ "uri": loc.uri, "range": range_to_lsp(loc.range) })
+                        let target_src = workspace
+                            .snapshot(&loc.uri)
+                            .map_or(src_text, |s| s.text.as_str());
+                        json!({ "uri": loc.uri, "range": range_to_lsp(target_src, loc.range) })
                     });
                 if let Some(req_id) = id {
                     write_lsp_message(
@@ -408,9 +421,13 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                 };
                 let edits = match formatted {
                     Some(new_text) => {
-                        let line_count = workspace
-                            .snapshot(uri)
-                            .map_or(100_000, |s| s.text.lines().count() + 1);
+                        let line_count = if let Some(g) = &generic {
+                            g.source_text(uri).map_or(0, |s| s.lines().count() + 1)
+                        } else {
+                            workspace
+                                .snapshot(uri)
+                                .map_or(0, |s| s.text.lines().count() + 1)
+                        };
                         json!([{
                             "range": {
                                 "start": { "line": 0, "character": 0 },
@@ -457,29 +474,33 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
     Ok(())
 }
 
-fn lsp_position_1based(params: &Value) -> (u32, u32) {
-    let line0 = params
-        .pointer("/position/line")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let col0 = params
-        .pointer("/position/character")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    (
-        u32::try_from(line0).unwrap_or(0).saturating_add(1),
-        u32::try_from(col0).unwrap_or(0).saturating_add(1),
+fn lsp_position_1based(src: &str, params: &Value) -> (u32, u32) {
+    let line0 = u32::try_from(
+        params
+            .pointer("/position/line")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     )
+    .unwrap_or(0);
+    let col0_utf16 = u32::try_from(
+        params
+            .pointer("/position/character")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    )
+    .unwrap_or(0);
+    kayo_dsl::lang::syntax_tree::utf16_pos_to_line_col(src, line0, col0_utf16)
 }
 
-fn range_to_lsp(r: IdeRange) -> Value {
+fn range_to_lsp(src: &str, r: IdeRange) -> Value {
+    let (sl, sc, el, ec) = r.to_lsp_utf16(src);
     json!({
-        "start": { "line": r.start_line.saturating_sub(1), "character": r.start_col.saturating_sub(1) },
-        "end": { "line": r.end_line.saturating_sub(1), "character": r.end_col.saturating_sub(1) },
+        "start": { "line": sl, "character": sc },
+        "end": { "line": el, "character": ec },
     })
 }
 
-fn symbol_to_lsp(s: &IdeSymbol) -> Value {
+fn symbol_to_lsp(src: &str, s: &IdeSymbol) -> Value {
     let lsp_kind = match s.kind.as_str() {
         "fn" | "query" => 12,
         "struct" | "tapes" => 23,
@@ -492,14 +513,15 @@ fn symbol_to_lsp(s: &IdeSymbol) -> Value {
     json!({
         "name": s.name,
         "kind": lsp_kind,
-        "range": range_to_lsp(s.range),
-        "selectionRange": range_to_lsp(s.selection_range),
+        "range": range_to_lsp(src, s.range),
+        "selectionRange": range_to_lsp(src, s.selection_range),
     })
 }
 
 fn publish_diagnostics<W: Write>(
     writer: &mut W,
     uri: &str,
+    src: &str,
     diags: &[IdeDiagnostic],
 ) -> Result<(), CliError> {
     let lsp_diags: Vec<Value> = diags
@@ -510,7 +532,7 @@ fn publish_diagnostics<W: Write>(
                 let _ = write!(msg, "\nhint: {hint}");
             }
             json!({
-                "range": range_to_lsp(d.range),
+                "range": range_to_lsp(src, d.range),
                 "severity": d.severity.lsp_code(),
                 "code": d.code,
                 "source": "kayo",

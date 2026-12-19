@@ -1357,13 +1357,25 @@ impl CstFormatter {
             if closed_quantifier_dot {
                 self.prev = PrevTok::None;
             } else {
+                let prev_was_member_sep = matches!(
+                    self.prev,
+                    PrevTok::Token {
+                        kind: KayoSyntaxKind::TokColonColon | KayoSyntaxKind::TokDot,
+                        ..
+                    }
+                );
+                let word_class = if kind == KayoSyntaxKind::TokKeyword && prev_was_member_sep {
+                    PrevWordClass::NoParenSpaceKw
+                } else {
+                    classify_word(kind, &tok.text)
+                };
                 self.prev = PrevTok::Token {
                     kind: if append_comma_before_trailing_comment {
                         KayoSyntaxKind::TokComma
                     } else {
                         kind
                     },
-                    text_is_spread_or_kw: classify_word(kind, &tok.text),
+                    text_is_spread_or_kw: word_class,
                     was_unary_op: is_unary_op,
                     closed_lambda_pipe,
                     opened_lambda_pipe,

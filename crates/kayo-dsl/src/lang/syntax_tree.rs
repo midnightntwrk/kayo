@@ -784,14 +784,14 @@ impl TreeBuilder {
     }
 }
 
-/// Computes `(line, col)` (1-based) for a byte offset inside `src`.
+/// Computes `(line, col)` (1-based line, 1-based Unicode scalar column) for a byte offset inside `src`.
 #[must_use]
 pub fn offset_to_line_col(src: &str, byte_offset: usize) -> (u32, u32) {
-    let clamped = byte_offset.min(src.len());
+    let clamped = floor_char_boundary(src, byte_offset.min(src.len()));
     let mut line = 1u32;
     let mut col = 1u32;
-    for b in src.as_bytes().iter().take(clamped) {
-        if *b == b'\n' {
+    for ch in src[..clamped].chars() {
+        if ch == '\n' {
             line += 1;
             col = 1;
         } else {
@@ -799,6 +799,55 @@ pub fn offset_to_line_col(src: &str, byte_offset: usize) -> (u32, u32) {
         }
     }
     (line, col)
+}
+
+/// Computes `(line0, col0_utf16)` (0-based LSP 3.17 UTF-16 position) for a byte offset in `src`.
+#[must_use]
+pub fn offset_to_utf16_line_col(src: &str, byte_offset: usize) -> (u32, u32) {
+    let clamped = floor_char_boundary(src, byte_offset.min(src.len()));
+    let mut line = 0u32;
+    let mut col_utf16 = 0u32;
+    for ch in src[..clamped].chars() {
+        if ch == '\n' {
+            line += 1;
+            col_utf16 = 0;
+        } else {
+            col_utf16 = col_utf16.saturating_add(u32::try_from(ch.len_utf16()).unwrap_or(1));
+        }
+    }
+    (line, col_utf16)
+}
+
+/// Converts a 0-based LSP 3.17 `(line0, col0_utf16)` position to a 1-based scalar `(line, col)`.
+#[must_use]
+pub fn utf16_pos_to_line_col(src: &str, target_line0: u32, target_utf16_col0: u32) -> (u32, u32) {
+    let mut line0 = 0u32;
+    let mut col_utf16 = 0u32;
+    let mut col_scalar = 1u32;
+    for ch in src.chars() {
+        if line0 == target_line0 && col_utf16 >= target_utf16_col0 {
+            return (line0 + 1, col_scalar);
+        }
+        if ch == '\n' {
+            if line0 == target_line0 {
+                return (line0 + 1, col_scalar);
+            }
+            line0 += 1;
+            col_utf16 = 0;
+            col_scalar = 1;
+        } else {
+            col_utf16 = col_utf16.saturating_add(u32::try_from(ch.len_utf16()).unwrap_or(1));
+            col_scalar += 1;
+        }
+    }
+    (target_line0 + 1, col_scalar)
+}
+
+fn floor_char_boundary(src: &str, mut idx: usize) -> usize {
+    while idx > 0 && !src.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
 }
 
 /// Converts a byte range `(start, end)` in `src` to a [`Span`].
@@ -811,6 +860,19 @@ pub fn range_to_span(src: &str, start: usize, end: usize) -> Span {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf16_and_scalar_coordinates_handle_multibyte_chars() {
+        let src = "let s = \"é😀\"; x";
+        let x_off = src.rfind('x').expect("x");
+        // Scalar col: 1-based; UTF-16 col: 0-based (😀 is 2 UTF-16 code units).
+        let (line, col_scalar) = offset_to_line_col(src, x_off);
+        let (line0, col0_utf16) = offset_to_utf16_line_col(src, x_off);
+        assert_eq!(line, 1);
+        assert_eq!(line0, 0);
+        assert_eq!(col0_utf16, col_scalar); // 1-based scalar == 0-based utf16 because 1 emoji adds +1 unit
+        assert_eq!(utf16_pos_to_line_col(src, line0, col0_utf16), (line, col_scalar));
+    }
 
     #[test]
     fn roslyn_trivia_ownership_keeps_trailing_comments_pinned_and_lossless() {

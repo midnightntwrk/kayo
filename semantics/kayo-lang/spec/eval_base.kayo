@@ -1122,12 +1122,22 @@ fn obj_match_single_rule(g: ObjGrammar, r: ObjGrammarRule, toks: List<Str>) -> O
                         } else if depth == 0 && tok == close {
                             Option::None
                         } else {
-                            let next = if tok == open { depth + 1 } else if tok == close { depth - 1 } else { depth };
+                            let next = if tok == open {
+                                depth + 1
+                            } else if tok == close {
+                                depth - 1
+                            } else {
+                                depth
+                            };
                             Option::Some((next, List::push(item, tok), acc))
                         }
                     });
                     let (depth, item, acc) = parsed?;
-                    let last = if depth == 0 { obj_parse_tokens(g, item) } else { Option::None };
+                    let last = if depth == 0 {
+                        obj_parse_tokens(g, item)
+                    } else {
+                        Option::None
+                    };
                     List::push(acc, last?)
                 };
                 Option::Some(KVal::Ctor(en, vn, [KVal::List(values)]))

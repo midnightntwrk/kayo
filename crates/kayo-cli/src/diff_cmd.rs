@@ -1,11 +1,11 @@
 //! `kayo diff` command: semantic declaration-level diff over `DefDigest { I, S, T }` and
-//! `BlastRadiusReport` (`Wave 5`).
+//! `BlastRadiusReport`.
 //!
 //! Compares two `.kayo` files or `kayo.toml` projects (or git revisions via `--git <rev>`),
 //! reporting exact `world1_digest` invariance, `interface_changed`, `semantic_changed`,
 //! `transitive_changed`, `added`, `removed`, `unchanged`, and transitive reverse-cone impact.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,6 +40,7 @@ struct SemanticDiffReport {
     interface_changed: Vec<String>,
     semantic_changed: Vec<String>,
     transitive_changed: Vec<String>,
+    added: Vec<String>,
     removed: Vec<String>,
     unchanged_count: usize,
 }
@@ -51,10 +52,10 @@ struct SemanticDiffReport {
 pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let after_core = load_core_path(&args.after)?;
     let (before_label, before_core) = if args.git {
-        let rev_spec = format!("{}:{}", args.before, args.after.display());
-        let src = read_git_file(&rev_spec)?;
-        let core = elaborate_spec(&src)
-            .map_err(|e| CliError::InvalidArgument(format!("{rev_spec}: {e}")))?;
+        let rel_path = resolve_git_relative_path(&args.after)?;
+        let rev_spec = format!("{}:{rel_path}", args.before);
+        let src = read_git_file(&args.after, &rev_spec)?;
+        let core = load_before_git_core(&args.after, &src, &rev_spec)?;
         (rev_spec, core)
     } else {
         let before_path = PathBuf::from(&args.before);
@@ -66,6 +67,13 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
     let after_table = after_core.digest_table();
     let blast = measure_blast_radius(&before_table, &after_table);
     let fmt_key = |k: &kayo_dsl::lang::core_ir::DeclKey| format!("{:?}::{}", k.0, k.1);
+    let before_keys: BTreeSet<_> = before_table.defs.keys().collect();
+    let added: Vec<String> = after_table
+        .defs
+        .keys()
+        .filter(|k| !before_keys.contains(k))
+        .map(fmt_key)
+        .collect();
 
     let report = SemanticDiffReport {
         before_label,
@@ -76,6 +84,7 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
         interface_changed: blast.interface_changed.iter().map(fmt_key).collect(),
         semantic_changed: blast.semantic_changed.iter().map(fmt_key).collect(),
         transitive_changed: blast.transitive_changed.iter().map(fmt_key).collect(),
+        added,
         removed: blast.removed.iter().map(fmt_key).collect(),
         unchanged_count: blast.unchanged.len(),
     };
@@ -113,6 +122,9 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
     if !report.transitive_changed.is_empty() {
         let _ = writeln!(out, "  transitive_cone   ({}): {}", report.transitive_changed.len(), report.transitive_changed.join(", "));
     }
+    if !report.added.is_empty() {
+        let _ = writeln!(out, "  added             ({}): {}", report.added.len(), report.added.join(", "));
+    }
     if !report.removed.is_empty() {
         let _ = writeln!(out, "  removed           ({}): {}", report.removed.len(), report.removed.join(", "));
     }
@@ -126,8 +138,49 @@ fn load_core_path(path: &Path) -> Result<CoreProgram, CliError> {
     Ok(core)
 }
 
-fn read_git_file(rev_spec: &str) -> Result<String, CliError> {
+fn load_before_git_core(
+    after_path: &Path,
+    src: &str,
+    rev_spec: &str,
+) -> Result<CoreProgram, CliError> {
+    let mut overrides = BTreeMap::new();
+    let key = after_path
+        .canonicalize()
+        .unwrap_or_else(|_| after_path.to_path_buf());
+    overrides.insert(key, src.to_owned());
+    if let Ok((_, core)) = load_and_elaborate_with_overrides(after_path, &overrides) {
+        return Ok(core);
+    }
+    elaborate_spec(src).map_err(|e| CliError::InvalidArgument(format!("{rev_spec}: {e}")))
+}
+
+fn resolve_git_relative_path(path: &Path) -> Result<String, CliError> {
+    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let dir = abs.parent().unwrap_or_else(|| Path::new("."));
     let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| CliError::InvalidArgument(format!("git rev-parse: {e}")))?;
+    if !out.status.success() {
+        return Ok(path.to_string_lossy().replace('\\', "/"));
+    }
+    let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let root_canon = root.canonicalize().unwrap_or(root);
+    let rel = abs.strip_prefix(&root_canon).unwrap_or(path);
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn read_git_file(after_path: &Path, rev_spec: &str) -> Result<String, CliError> {
+    let dir = after_path
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
         .arg("show")
         .arg(rev_spec)
         .output()

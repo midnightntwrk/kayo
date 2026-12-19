@@ -85,6 +85,16 @@ impl IdeRange {
     pub fn from_span(src: &str, span: Span) -> Self {
         Self::from_bytes(src, span.start, span.end)
     }
+
+    /// Converts this 1-based scalar range into 0-based LSP 3.17 UTF-16 `(sl, sc, el, ec)` coordinates.
+    #[must_use]
+    pub fn to_lsp_utf16(self, src: &str) -> (u32, u32, u32, u32) {
+        let s_off = line_col_to_offset(src, self.start_line, self.start_col).unwrap_or(0);
+        let e_off = line_col_to_offset(src, self.end_line, self.end_col).unwrap_or(s_off);
+        let (sl, sc) = crate::lang::syntax_tree::offset_to_utf16_line_col(src, s_off);
+        let (el, ec) = crate::lang::syntax_tree::offset_to_utf16_line_col(src, e_off);
+        (sl, sc, el, ec)
+    }
 }
 
 /// Single diagnostic emitted by [`WorkspaceEngine`] or [`GenericDslEngine`].
@@ -245,7 +255,8 @@ impl WorkspaceEngine {
         let mut core = None;
         let mut digests = None;
         if !cst.partial_program.items.is_empty() || !cst.partial_program.tests.is_empty() {
-            match check_and_elaborate(&cst.partial_program) {
+            let elaborate_res = elaborate_document_with_imports(uri, &text, &cst.partial_program);
+            match elaborate_res {
                 Ok(elaborated) => {
                     let table = elaborated.digest_table();
                     digests = Some(table);
@@ -694,6 +705,17 @@ impl GenericDslEngine {
         out
     }
 
+    /// Removes a closed document from memory.
+    pub fn close_document(&mut self, uri: &str) {
+        self.docs.remove(uri);
+    }
+
+    /// Returns the open source text for `uri`, if open.
+    #[must_use]
+    pub fn source_text(&self, uri: &str) -> Option<&str> {
+        self.docs.get(uri).map(|(src, _)| src.as_str())
+    }
+
     /// Formats `uri` using the Topiary-inspired generic CST formatter ([`format_grammar_source`]).
     ///
     /// # Errors
@@ -728,6 +750,45 @@ fn collect_generic_symbols(
     }
     for child in node.child_nodes() {
         collect_generic_symbols(src, res, &child, out);
+    }
+}
+
+fn elaborate_document_with_imports(
+    uri: &str,
+    text: &str,
+    partial_program: &Program,
+) -> Result<CoreProgram, LangError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let has_imports = partial_program
+            .items
+            .iter()
+            .any(|item| matches!(item, TopItem::Import { .. }));
+        if has_imports
+            && let Some(path) = uri_to_local_path(uri)
+            && path.exists()
+        {
+            let mut overrides = BTreeMap::new();
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            overrides.insert(canon, text.to_owned());
+            if let Ok((_, core)) =
+                crate::lang::load_and_elaborate_with_overrides(&path, &overrides)
+            {
+                return Ok(core);
+            }
+        }
+    }
+    let _ = (uri, text);
+    check_and_elaborate(partial_program)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn uri_to_local_path(uri: &str) -> Option<std::path::PathBuf> {
+    let raw = uri.strip_prefix("file://").unwrap_or(uri);
+    if raw.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(raw))
     }
 }
 

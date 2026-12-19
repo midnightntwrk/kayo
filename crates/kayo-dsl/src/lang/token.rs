@@ -495,26 +495,30 @@ impl<'a> Lexer<'a> {
                 break;
             }
             if ch == b'\\' {
-                if self.i + 1 >= len {
+                let Some(esc) = self.src[self.i + 1..].chars().next() else {
                     return Err(LangError::parse(
                         Span::new(start, self.i, start_line, start_col),
                         "unterminated escape in string literal",
                     ));
-                }
-                let esc = self.bytes[self.i + 1];
+                };
                 match esc {
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'\\' => out.push('\\'),
-                    b'"' => out.push('"'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
                     other => {
                         out.push('\\');
-                        out.push(char::from(other));
+                        out.push(other);
                     }
                 }
-                self.i += 2;
-                self.col += 2;
+                self.i += 1 + esc.len_utf8();
+                if esc == '\n' {
+                    self.line += 1;
+                    self.col = 1;
+                } else {
+                    self.col += 2;
+                }
             } else if let Some(c) = self.src[self.i..].chars().next() {
                 if c == '\n' {
                     self.line += 1;
@@ -619,7 +623,11 @@ impl<'a> Lexer<'a> {
             self.col += 1;
         }
         let word = &self.src[start..self.i];
-        if word == "bits" && self.i < len && self.bytes[self.i] == b'!' {
+        if word == "bits"
+            && self.i < len
+            && self.bytes[self.i] == b'!'
+            && self.bytes.get(self.i + 1) != Some(&b'=')
+        {
             self.i += 1;
             self.col += 1;
             return Token {
@@ -772,5 +780,30 @@ impl<'a> Lexer<'a> {
             Span::new(start, start + 1, start_line, start_col),
             format!("unexpected character `{}`", char::from(b)),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lex_non_ascii_escape_does_not_panic() {
+        let toks = lex(r#""\é""#).expect("lex non-ascii escape");
+        assert_eq!(toks.len(), 2);
+        assert_eq!(toks[0].kind, TokenKind::Str("\\é".to_owned()));
+        let lossless = lex_lossless(r#""\é""#);
+        assert!(lossless.errors.is_empty());
+    }
+
+    #[test]
+    fn lex_bits_not_equal_is_ident_plus_noteq() {
+        let toks = lex("bits!=0").expect("lex bits!=0");
+        assert_eq!(toks[0].kind, TokenKind::Ident("bits".to_owned()));
+        assert_eq!(toks[1].kind, TokenKind::NotEq);
+        assert_eq!(toks[2].kind, TokenKind::Int(0));
+
+        let macro_toks = lex("bits![x:4]").expect("lex bits! macro");
+        assert_eq!(macro_toks[0].kind, TokenKind::KwBitsBang);
     }
 }

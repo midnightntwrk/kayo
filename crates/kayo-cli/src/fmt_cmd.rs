@@ -232,7 +232,7 @@ fn process_single_file(path: &Path, check_mode: bool) -> FileOutcome {
                 FileOutcome::Unchanged(det.lints)
             } else if check_mode {
                 FileOutcome::WouldChange(det.lints)
-            } else if let Err(e) = atomic_write(path, det.formatted.as_bytes()) {
+            } else if let Err(e) = write_formatted_preserving_meta(path, det.formatted.as_bytes()) {
                 FileOutcome::Error(e.to_string())
             } else {
                 FileOutcome::Formatted(det.lints)
@@ -294,7 +294,7 @@ fn run_generic_dsl_fmt(
                 } else if args.check {
                     report.would_change.push(path.display().to_string());
                 } else {
-                    atomic_write(path, formatted.as_bytes())?;
+                    write_formatted_preserving_meta(path, formatted.as_bytes())?;
                     report.formatted += 1;
                 }
             }
@@ -305,6 +305,20 @@ fn run_generic_dsl_fmt(
         }
     }
     render_report(&report, json_output)
+}
+
+fn write_formatted_preserving_meta(path: &Path, bytes: &[u8]) -> Result<(), kayo_check::CheckError> {
+    let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let perms = fs::metadata(&target).ok().map(|m| m.permissions());
+    atomic_write(&target, bytes)?;
+    if let Some(p) = perms {
+        let _ = fs::set_permissions(&target, p);
+    }
+    Ok(())
 }
 
 fn render_report(report: &FmtReport, json_output: bool) -> Result<(bool, String), CliError> {

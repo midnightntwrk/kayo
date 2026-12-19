@@ -1360,8 +1360,8 @@ fn check_pattern(p: KPat, env: CheckEnv) -> Result<List<Str>, Str> {
 }
 
 fn bind_names(names: List<Str>, env: CheckEnv) -> CheckEnv {
-    let remaining = List::fold(names, env.private_items, |items, n| Map::remove (items, "const:" ++ n));
-    let locals = List::fold(names, env.local_types, |items, n| Map::remove (items, n));
+    let remaining = List::fold(names, env.private_items, |items, n| Map::remove(items, "const:" ++ n));
+    let locals = List::fold(names, env.local_types, |items, n| Map::remove(items, n));
     new CheckEnv { ..env, private_items: remaining, local_types: locals }
 }
 
@@ -3419,7 +3419,7 @@ fn check_machine_rules(machine_name: Str, items: List<KMachineItem>, env: CheckE
             KMachineItem::RemoveRule(rname) => if !Map::contains(rules, rname) {
                 Result::Err("invalid-remove")
             } else {
-                check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, Map::remove (rules, rname), remove_rule_decl(rule_decls, rname))
+                check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, Map::remove(rules, rname), remove_rule_decl(rule_decls, rname))
             },
             KMachineItem::Rule(rd) => {
                 let (is_ov, rname, opt_ps, ret_ty, rbody, opt_wh) = match rd {
@@ -4546,7 +4546,7 @@ fn check_world2(todo: List<(Str, KTopItem)>, env: CheckEnv) -> Result<Unit, Str>
         let (pending, blocked) = prev?;
         let (name, item) = entry;
         match check_observer(item, new CheckEnv { ..env, pending: pending }) {
-            Result::Ok(_) => Result::Ok((Map::remove (pending, name), blocked)),
+            Result::Ok(_) => Result::Ok((Map::remove(pending, name), blocked)),
             Result::Err("world2-cycle") => Result::Ok((pending, List::push(blocked, entry))),
             Result::Err(code) => Result::Err(code),
         }
