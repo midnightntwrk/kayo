@@ -20,7 +20,8 @@ pub(crate) use rewrite::rewrite_submachine_inits;
 pub(crate) use typestate::elaborate_hierarchical_machine;
 
 use crate::lang::ast::{
-    EnumDecl, Expr, FnDecl, HookDecl, Pat, RuleDecl, StructDecl, TypeExpr, WhereClause,
+    BitField, EnumDecl, Expr, FieldPat, FnDecl, HookDecl, Pat, RuleDecl, StatePat, StructDecl,
+    TypeExpr, WhereClause,
 };
 use crate::lang::stage::StageMachine as CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,8 +71,9 @@ impl SubmachineContext<'_> {
     }
 }
 
-/// Returns `true` if a machine rule has a `requires` guard, refutable tape pattern, or `?` inside
-/// its `where` block (meaning calling it by name returns `Option<...>`).
+/// Returns `true` if a machine rule has a `requires` guard, refutable tape/state pattern,
+/// non-linear repeated pattern variable (`Pat::EqVar`), or `?` inside its `where` block
+/// (meaning calling it by name returns `Option<...>`).
 #[must_use]
 pub fn rule_is_guarded(r: &RuleDecl) -> bool {
     if r.where_clauses
@@ -80,33 +82,114 @@ pub fn rule_is_guarded(r: &RuleDecl) -> bool {
     {
         return true;
     }
-    if r.diffs
-        .iter()
-        .any(|d| !matches!(d.pat, Pat::Var(_, _) | Pat::Wild(_)))
+    let mut seen_diff_vars = BTreeSet::new();
+    for d in &r.diffs {
+        if !matches!(d.pat, Pat::Var(_, _) | Pat::Wild(_)) {
+            return true;
+        }
+        if !pat_vars_linear(&d.pat, &mut seen_diff_vars) {
+            return true;
+        }
+    }
+    if let Some(st) = &r.state_trans
+        && !state_pat_payload_is_irrefutable(&st.from)
     {
         return true;
     }
     for wc in &r.where_clauses {
-        if let WhereClause::Let(p, e, _) = wc
-            && (!pat_is_irrefutable(p) || expr_contains_try(e))
-        {
-            return true;
+        match wc {
+            WhereClause::Let(p, e, _) if !pat_is_irrefutable(p) || expr_contains_try(e) => {
+                return true;
+            }
+            WhereClause::Emit(e, _) if expr_contains_try(e) => {
+                return true;
+            }
+            WhereClause::Requires(_, _) | WhereClause::Let(_, _, _) | WhereClause::Emit(_, _) => {}
         }
     }
     false
 }
 
-pub(super) fn pat_is_irrefutable(p: &Pat) -> bool {
+/// Returns `true` if `p` introduces no repeated variable names (including against `seen`).
+pub(super) fn pat_vars_linear(p: &Pat, seen: &mut BTreeSet<String>) -> bool {
+    match p {
+        Pat::Wild(_)
+        | Pat::Int(..)
+        | Pat::BigInt(..)
+        | Pat::Bool(..)
+        | Pat::Str(..)
+        | Pat::None(_)
+        | Pat::ListEmpty(_) => true,
+        Pat::Var(n, _) => seen.insert(n.clone()),
+        Pat::At(n, inner, _) => seen.insert(n.clone()) && pat_vars_linear(inner, seen),
+        Pat::Tuple(a, b, _, _) => pat_vars_linear(a, seen) && pat_vars_linear(b, seen),
+        Pat::TupleList(ps, _) | Pat::Ctor { args: ps, .. } => {
+            ps.iter().all(|sub| pat_vars_linear(sub, seen))
+        }
+        Pat::Some(sub, _)
+        | Pat::Ok(sub, _)
+        | Pat::Err(sub, _)
+        | Pat::Neg(sub, _)
+        | Pat::ListSingle(sub, _) => pat_vars_linear(sub, seen),
+        Pat::ListCons { head, tail, .. } => {
+            pat_vars_linear(head, seen) && pat_vars_linear(tail, seen)
+        }
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            fields.iter().all(|f| match f {
+                FieldPat::Named(_, sub) => pat_vars_linear(sub, seen),
+                FieldPat::Shorthand(n) => seen.insert(n.clone()),
+                FieldPat::Rest => true,
+            })
+        }
+        Pat::Bits(bs, _) => bs.iter().all(|b| match b {
+            BitField::Var { name, .. } => seen.insert(name.clone()),
+            BitField::Lit { .. } => true,
+        }),
+        Pat::Or(a, b, _) => {
+            let mut left = seen.clone();
+            let mut right = seen.clone();
+            let ok = pat_vars_linear(a, &mut left) && pat_vars_linear(b, &mut right);
+            seen.extend(left);
+            ok
+        }
+    }
+}
+
+pub(super) fn state_pat_payload_is_irrefutable(sp: &StatePat) -> bool {
+    let mut seen = BTreeSet::new();
+    match sp {
+        StatePat::Unit(_) => true,
+        StatePat::Tuple(_, ps) => ps
+            .iter()
+            .all(|p| pat_is_irrefutable_structurally(p) && pat_vars_linear(p, &mut seen)),
+        StatePat::Struct(_, fps) => fps.iter().all(|f| match f {
+            FieldPat::Named(_, sub) => {
+                pat_is_irrefutable_structurally(sub) && pat_vars_linear(sub, &mut seen)
+            }
+            FieldPat::Shorthand(n) => seen.insert(n.clone()),
+            FieldPat::Rest => true,
+        }),
+    }
+}
+
+fn pat_is_irrefutable_structurally(p: &Pat) -> bool {
     match p {
         Pat::Wild(_) | Pat::Var(_, _) => true,
-        Pat::Tuple(a, b, _, _) => pat_is_irrefutable(a) && pat_is_irrefutable(b),
-        Pat::At(_, inner, _) => pat_is_irrefutable(inner),
+        Pat::Tuple(a, b, _, _) => {
+            pat_is_irrefutable_structurally(a) && pat_is_irrefutable_structurally(b)
+        }
+        Pat::TupleList(ps, _) => ps.iter().all(pat_is_irrefutable_structurally),
+        Pat::At(_, inner, _) => pat_is_irrefutable_structurally(inner),
         Pat::Struct { fields, .. } => fields.iter().all(|f| match f {
-            crate::lang::ast::FieldPat::Named(_, sub) => pat_is_irrefutable(sub),
-            crate::lang::ast::FieldPat::Shorthand(_) | crate::lang::ast::FieldPat::Rest => true,
+            FieldPat::Named(_, sub) => pat_is_irrefutable_structurally(sub),
+            FieldPat::Shorthand(_) | FieldPat::Rest => true,
         }),
         _ => false,
     }
+}
+
+pub(super) fn pat_is_irrefutable(p: &Pat) -> bool {
+    pat_is_irrefutable_structurally(p) && pat_vars_linear(p, &mut BTreeSet::new())
 }
 
 fn expr_contains_try(e: &Expr) -> bool {

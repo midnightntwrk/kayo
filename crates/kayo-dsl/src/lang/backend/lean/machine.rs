@@ -23,16 +23,19 @@ pub(super) fn emit_lean_machine(
     if !types_emitted {
         emit_machine_types(out, m, &core.tape_groups);
     }
-    if core
+    let has_inst = core
         .structs
         .iter()
-        .any(|s| s.name == format!("{}__Inst", m.name))
-    {
+        .any(|s| s.name == format!("{}__Inst", m.name));
+    if has_inst {
         emit_instance_bridge(out, m);
     }
     emit_machine_rules(out, core, types, m);
     emit_machine_step_and_proof(out, m);
     emit_machine_runtime(out, core, m);
+    if has_inst && m.hooks.is_empty() {
+        emit_instance_step_bridge(out, core, types, m);
+    }
 }
 
 fn emit_instance_bridge(out: &mut String, m: &CoreMachine) {
@@ -82,6 +85,186 @@ def {n}Cfg.toInst (c : {n}Cfg) : {n}__Inst := ⟨{}⟩
         tapes.join(", "),
         inst_fields.join(", ")
     );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits per-rule call_sound and step_once_sound lifting lemmas against <M>Step"
+)]
+fn emit_instance_step_bridge(
+    out: &mut String,
+    core: &CoreProgram,
+    types: &TypeCtx,
+    m: &CoreMachine,
+) {
+    let n = &m.name;
+    let field_count = m.tapes.len() + usize::from(!m.states.is_empty());
+    let (destruct_inst, close_inst) = if m.states.is_empty() {
+        let binders: Vec<String> = (0..m.tapes.len()).map(|k| format!("__f{k}")).collect();
+        let binders_out: Vec<String> = (0..m.tapes.len()).map(|k| format!("__g{k}")).collect();
+        let d = if binders.is_empty() {
+            "  rcases i with ⟨⟩\n  rcases i' with ⟨⟩\n".to_owned()
+        } else {
+            format!(
+                "  rcases i with ⟨{}⟩\n  rcases i' with ⟨{}⟩\n",
+                binders.join(", "),
+                binders_out.join(", ")
+            )
+        };
+        (d, String::new())
+    } else {
+        let mut binders = vec!["__st".to_owned()];
+        let mut binders_out = vec!["__st'".to_owned()];
+        for k in 0..m.tapes.len() {
+            binders.push(format!("__f{k}"));
+            binders_out.push(format!("__g{k}"));
+        }
+        (
+            format!(
+                "  rcases i with ⟨{}⟩\n  rcases i' with ⟨{}⟩\n  cases __st\n",
+                binders.join(", "),
+                binders_out.join(", ")
+            ),
+            "cases __st' <;> ".to_owned(),
+        )
+    };
+    let _ = field_count;
+
+    let auto_rules: Vec<(usize, &RuleDecl)> = m
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.has_input_parens && r.input.is_none())
+        .collect();
+
+    for (idx, r) in m.rules.iter().enumerate() {
+        let call_name = format!("{n}__call_{}", r.name);
+        let Some(core_fn) = core.fns.iter().find(|f| f.name == call_name) else {
+            continue;
+        };
+        if types.hook_fns.contains(&call_name) || types.timeout.contains(&call_name) {
+            continue;
+        }
+        let rn = rule_fn_name(r, idx);
+        let fn_id = types.fn_ident(&call_name);
+        let is_pure = types.pure.contains(&call_name);
+        let is_opt = matches!(core_fn.ret_ty, TypeExpr::Option(_));
+        let has_ret = r
+            .ret_ty
+            .as_ref()
+            .is_some_and(|t| !matches!(t, TypeExpr::Unit));
+        let is_input = r.has_input_parens || r.input.is_some();
+
+        let mut arg_params = String::new();
+        let mut arg_names = String::new();
+        for (k, (_, ty)) in r.input.iter().chain(&r.extra_inputs).enumerate() {
+            let _ = write!(arg_params, " (arg{k} : {})", lean_type(ty));
+            let _ = write!(arg_names, " arg{k}");
+        }
+        let ret_param = if has_ret {
+            format!(
+                " (rv : {})",
+                lean_type(r.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit))
+            )
+        } else {
+            String::new()
+        };
+        let ok_inner = if has_ret { "(i', rv)" } else { "i'" };
+        let ok_opt = if is_opt {
+            format!("some {ok_inner}")
+        } else {
+            ok_inner.to_owned()
+        };
+        let rhs_ok = if is_pure {
+            ok_opt
+        } else if is_opt {
+            format!(".ok ({ok_opt})")
+        } else {
+            format!(".ok {ok_opt}")
+        };
+
+        let target_stmt = if is_input {
+            format!("∃ ev, {n}Step hooks i.toCfg (.input_{rn}{arg_names}) (.ok i'.toCfg ev)")
+        } else if auto_rules.len() == 1 {
+            format!("∃ ev, {n}Step hooks i.toCfg .auto (.ok i'.toCfg ev)")
+        } else {
+            format!("∃ ev, {n}_rule_{rn} hooks i.toCfg = .ok (i'.toCfg, ev)")
+        };
+
+        let rule_goal = format!("{n}_rule_{rn} hooks i.toCfg{arg_names} = .ok (i'.toCfg, ev)");
+        let suffices_line = if is_input {
+            format!(
+                "  suffices ∃ ev, {rule_goal} by\n    rcases this with ⟨ev, hit⟩\n    exact ⟨ev, .input_{rn}{arg_names} hit⟩\n"
+            )
+        } else if auto_rules.len() == 1 {
+            format!(
+                "  suffices ∃ ev, {rule_goal} by\n    rcases this with ⟨ev, hit⟩\n    exact ⟨ev, .rule_{rn} hit⟩\n"
+            )
+        } else {
+            String::new()
+        };
+
+        let _ = writeln!(
+            out,
+            r"set_option linter.unusedSimpArgs false in
+theorem {n}__call_{}_sound (hooks : __KayoHooks) (i i' : {n}__Inst){arg_params}{ret_param}
+    (h : {fn_id} i{arg_names} = {rhs_ok}) :
+    {target_stmt} := by
+{suffices_line}{destruct_inst}  all_goals
+    simp only [{fn_id}, {n}_rule_{rn}, {n}__Inst.toCfg, Bind.bind, Pure.pure, Id.run,
+      KayoLift.kLift, kayoRes_bind_ok, kayoRes_bind_refused, kayoRes_bind_assoc,
+      kayoRes_bind_ite, outcome_bind_ok, outcome_bind_refused, outcome_bind_timeout,
+      outcome_bind_assoc, outcome_bind_ite, kayoRule_bind_ite, kayoLift_kayoRule_ite,
+      Option.bind] at h ⊢
+    try simp only [kayoRes_bind_eq, outcome_bind_eq, kayoLift_kayoRule_eq,
+      kayoLift_outcome_eq, kayoRule_lift_eq, kayoRule_unwrap_eq] at h ⊢
+    repeat' (split at * <;> try simp_all [{n}__Inst.toCfg])
+    all_goals try ({close_inst}simp_all [{n}__Inst.toCfg])
+    all_goals try grind
+",
+            r.name
+        );
+    }
+
+    let step_name = format!("{n}__step_once");
+    if core.fns.iter().any(|f| f.name == step_name)
+        && !types.hook_fns.contains(&step_name)
+        && !types.timeout.contains(&step_name)
+    {
+        let step_fn_id = types.fn_ident(&step_name);
+        let step_is_pure = types.pure.contains(&step_name);
+        let rhs_ok = if step_is_pure {
+            "some i'"
+        } else {
+            ".ok (some i')"
+        };
+        let mut rule_unfolds = String::new();
+        for &(idx, r) in &auto_rules {
+            let _ = write!(rule_unfolds, ", {n}_rule_{}", rule_fn_name(r, idx));
+        }
+        let _ = writeln!(
+            out,
+            r"set_option linter.unusedSimpArgs false in
+theorem {n}__step_once_sound (hooks : __KayoHooks) (i i' : {n}__Inst)
+    (h : {step_fn_id} i = {rhs_ok}) :
+    ∃ ev, {n}Step hooks i.toCfg .auto (.ok i'.toCfg ev) := by
+  suffices ∃ ev, {n}_step_fn hooks i.toCfg = .ok (i'.toCfg, ev) by
+    rcases this with ⟨ev, hit⟩
+    exact ⟨ev, {n}_step_sound hit⟩
+{destruct_inst}  all_goals
+    simp only [{step_fn_id}, {n}_step_fn{rule_unfolds}, {n}__Inst.toCfg, kayoDispatch,
+      Bind.bind, Pure.pure, Id.run, KayoLift.kLift, kayoRes_bind_ok, kayoRes_bind_refused,
+      kayoRes_bind_assoc, kayoRes_bind_ite, outcome_bind_ok, outcome_bind_refused,
+      outcome_bind_timeout, outcome_bind_assoc, outcome_bind_ite, kayoRule_bind_ite,
+      kayoLift_kayoRule_ite, Option.bind] at h ⊢
+    try simp only [kayoRes_bind_eq, outcome_bind_eq, kayoLift_kayoRule_eq,
+      kayoLift_outcome_eq, kayoRule_lift_eq, kayoRule_unwrap_eq] at h ⊢
+    repeat' (split at * <;> try simp_all [{n}__Inst.toCfg, kayoDispatch])
+    all_goals try ({close_inst}simp_all [{n}__Inst.toCfg, kayoDispatch])
+    all_goals try grind
+"
+        );
+    }
 }
 
 #[expect(

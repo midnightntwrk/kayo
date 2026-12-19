@@ -79,6 +79,22 @@ pub(crate) fn data_linearities(
                 changed = true;
             }
         }
+        for (&(mname, _), tape_ty) in &decls.tapes {
+            let prev = map.get(mname).copied().unwrap_or(Linearity::Copyable);
+            let lin = max_linearity(prev, type_linearity(tape_ty, &map));
+            if lin != prev {
+                map.insert(mname.to_owned(), lin);
+                changed = true;
+            }
+            for derived in [format!("{mname}__Inst"), format!("Pool__{mname}")] {
+                let dprev = map.get(&derived).copied().unwrap_or(Linearity::Copyable);
+                let dlin = max_linearity(dprev, lin);
+                if dlin != dprev {
+                    map.insert(derived, dlin);
+                    changed = true;
+                }
+            }
+        }
         if !changed {
             break;
         }
@@ -107,6 +123,7 @@ pub(super) struct LinEnv {
 pub(super) struct LinCtx<'a> {
     pub(super) struct_lin: &'a BTreeMap<String, Linearity>,
     pub(super) decls: &'a Declarations<'a>,
+    pub(super) visiting_generics: &'a BTreeSet<String>,
 }
 
 type BinderVisitor<'a> = dyn FnMut(Option<&str>, bool, Option<&TypeExpr>, Span) + 'a;
@@ -389,6 +406,18 @@ pub(crate) fn check_body_linearity<'a>(
     struct_lin: &BTreeMap<String, Linearity>,
     decls: &Declarations<'_>,
 ) -> Result<(), LangError> {
+    let visiting = BTreeSet::new();
+    check_body_linearity_with_visiting(params, guards, body, struct_lin, decls, &visiting)
+}
+
+fn check_body_linearity_with_visiting<'a>(
+    params: &[Param],
+    guards: impl Iterator<Item = &'a Expr>,
+    body: &Expr,
+    struct_lin: &BTreeMap<String, Linearity>,
+    decls: &Declarations<'_>,
+    visiting_generics: &BTreeSet<String>,
+) -> Result<(), LangError> {
     if struct_lin.values().all(|&l| l == Linearity::Copyable) {
         return Ok(());
     }
@@ -407,7 +436,11 @@ pub(crate) fn check_body_linearity<'a>(
             );
         }
     }
-    let lctx = LinCtx { struct_lin, decls };
+    let lctx = LinCtx {
+        struct_lin,
+        decls,
+        visiting_generics,
+    };
     for guard in guards {
         check_expr_lin(guard, &mut env, lctx)?;
     }
@@ -425,7 +458,12 @@ pub(crate) fn check_machine_linearity(
     if struct_lin.values().all(|&l| l == Linearity::Copyable) {
         return Ok(());
     }
-    let ctx = LinCtx { struct_lin, decls };
+    let visiting = BTreeSet::new();
+    let ctx = LinCtx {
+        struct_lin,
+        decls,
+        visiting_generics: &visiting,
+    };
     for item in &source.items {
         let crate::lang::ast::MachineItem::Rule(rule) = item else {
             continue;
@@ -703,12 +741,11 @@ pub(super) fn check_expr_lin(
             }
         }
         Expr::QualCall {
-            args: Some(args), ..
-        }
-        | Expr::List(args, _)
-        | Expr::Call { args, .. } => {
-            // During diagnostic recovery an unresolved call has no result type.
-            // Preserve its inputs' resource obligations until the call is rejected.
+            ns,
+            op,
+            args: Some(args),
+            span,
+        } => {
             if matches!(
                 decls.types.expr(expr),
                 Some(crate::lang::typed_ir::Ty::Discarded)
@@ -719,6 +756,33 @@ pub(super) fn check_expr_lin(
                 }
                 return Ok((lin, None));
             }
+            check_builtin_linearity(ns, op, args, *span, env, lctx)?;
+        }
+        Expr::List(args, _) => {
+            if matches!(
+                decls.types.expr(expr),
+                Some(crate::lang::typed_ir::Ty::Discarded)
+            ) {
+                let mut lin = Linearity::Copyable;
+                for arg in args {
+                    lin = max_linearity(lin, check_expr_lin(arg, env, lctx)?.0);
+                }
+                return Ok((lin, None));
+            }
+            check_args(args, env, lctx)?;
+        }
+        Expr::Call { callee, args, span } => {
+            if matches!(
+                decls.types.expr(expr),
+                Some(crate::lang::typed_ir::Ty::Discarded)
+            ) {
+                let mut lin = Linearity::Copyable;
+                for arg in args {
+                    lin = max_linearity(lin, check_expr_lin(arg, env, lctx)?.0);
+                }
+                return Ok((lin, None));
+            }
+            check_generic_call_linearity(callee, args, expr, *span, lctx)?;
             check_args(args, env, lctx)?;
         }
         Expr::MethodCall { base, args, .. } => {
@@ -919,4 +983,205 @@ pub(super) fn reconcile_branch_envs(
         entry.consumed = all_consumed;
     }
     Ok(())
+}
+
+/// Borrow an argument without consuming it (for read-only inspection builtins such as `List::len`,
+/// `Map::contains`, `Set::contains`, `Pool::len`, `Option::is_some`).
+fn check_borrow_arg(
+    arg: &Expr,
+    ns: &str,
+    op: &str,
+    env: &mut LinEnv,
+    lctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    if let Expr::Var(name, sp) = arg {
+        if let Some(entry) = env.vars.get(name)
+            && entry.consumed
+        {
+            return Err(LangError::refusal(
+                "linear-already-consumed",
+                *sp,
+                format!("resource `{name}` was already consumed"),
+            ));
+        }
+        return Ok(());
+    }
+    let (lin, _) = check_expr_lin(arg, env, lctx)?;
+    match lin {
+        Linearity::Copyable => Ok(()),
+        Linearity::Linear => Err(LangError::refusal(
+            "linear-cannot-discard",
+            arg.span(),
+            format!("`{ns}::{op}` borrows its argument and would drop a temporary `linear` value"),
+        )),
+        Linearity::Affine => Err(LangError::refusal(
+            "affine-unconsumed",
+            arg.span(),
+            format!("`{ns}::{op}` borrows its argument and would drop a temporary `affine` value"),
+        )),
+    }
+}
+
+/// Enforce borrow vs consume vs non-dropping signatures on qualified builtins (`List::*`, `Map::*`,
+/// `Set::*`, `Pool::*`, `Option::*`, `Result::*`).
+fn check_builtin_linearity(
+    ns: &str,
+    op: &str,
+    args: &[Expr],
+    span: Span,
+    env: &mut LinEnv,
+    lctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    let struct_lin = lctx.struct_lin;
+    let decls = lctx.decls;
+
+    // 1. Read-only inspection builtins borrow their container/subject without consuming it.
+    let is_borrow_first = matches!(
+        (ns, op),
+        (
+            "List" | "Map" | "Set" | "Pool" | "Bytes",
+            "len" | "is_empty"
+        ) | ("Map", "contains" | "has" | "contains_key")
+            | ("Set", "contains")
+            | ("Option", "is_some" | "is_none")
+            | ("Result", "is_ok" | "is_err")
+    );
+    if is_borrow_first && !args.is_empty() {
+        check_borrow_arg(&args[0], ns, op, env, lctx)?;
+        for rest in &args[1..] {
+            check_borrow_arg(rest, ns, op, env, lctx)?;
+        }
+        return Ok(());
+    }
+
+    // 2. Lossy / overwriting container operations cannot silently drop `linear` elements.
+    if let Some(first) = args.first()
+        && let Some(container_ty) = decls.types.surface(first)
+    {
+        let drops_linear = match (ns, op, &container_ty) {
+            (
+                "Map",
+                "insert" | "get" | "get_or" | "remove" | "keys",
+                TypeExpr::Map(_, v),
+            ) if type_linearity(v, struct_lin) == Linearity::Linear => true,
+            (
+                "Map",
+                "get" | "get_or" | "remove" | "values",
+                TypeExpr::Map(k, _),
+            ) if type_linearity(k, struct_lin) == Linearity::Linear => true,
+            (
+                "List",
+                "set" | "get" | "get_or" | "head" | "tail" | "first" | "last" | "take" | "drop"
+                | "slice" | "filter",
+                TypeExpr::List(elem),
+            ) if type_linearity(elem, struct_lin) == Linearity::Linear => true,
+            ("Set", "insert" | "remove", TypeExpr::Set(elem))
+                if type_linearity(elem, struct_lin) == Linearity::Linear =>
+            {
+                true
+            }
+            _ => false,
+        };
+        if drops_linear {
+            return Err(LangError::refusal(
+                "linear-cannot-discard",
+                span,
+                format!(
+                    "`{ns}::{op}` may overwrite or drop `linear` elements inside `{container_ty:?}`"
+                ),
+            ));
+        }
+    }
+
+    // 3. Default: consuming signature over all arguments.
+    check_args(args, env, lctx)
+}
+
+/// Check call-site type-parameter instantiations of generic functions so linear/affine arguments
+/// cannot be duplicated or dropped by polymorphic callees (`fn dup<T>(x: T) -> (T, T)` etc.).
+fn check_generic_call_linearity(
+    callee: &str,
+    args: &[Expr],
+    call_expr: &Expr,
+    span: Span,
+    lctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    let Some(f) = lctx.decls.functions.get(callee) else {
+        return Ok(());
+    };
+    if f.type_params.is_empty() || lctx.visiting_generics.contains(callee) {
+        return Ok(());
+    }
+
+    let mut subst = BTreeMap::new();
+    for (param, arg) in f.params.iter().zip(args) {
+        if let Some(arg_ty) = lctx.decls.types.surface(arg) {
+            match_type_params(&param.ty, &arg_ty, &f.type_params, &mut subst);
+        }
+    }
+    if let Some(ret_ty) = lctx.decls.types.surface(call_expr) {
+        match_type_params(&f.ret_ty, &ret_ty, &f.type_params, &mut subst);
+    }
+
+    for tp in &f.type_params {
+        let Some(actual_ty) = subst.get(tp) else {
+            continue;
+        };
+        let actual_lin = type_linearity(actual_ty, lctx.struct_lin);
+        if actual_lin == Linearity::Copyable {
+            continue;
+        }
+        let mut test_lin = lctx.struct_lin.clone();
+        test_lin.insert(tp.clone(), actual_lin);
+        let mut next_visiting = lctx.visiting_generics.clone();
+        next_visiting.insert(callee.to_owned());
+        if let Err(err) = check_body_linearity_with_visiting(
+            &f.params,
+            f.decreases.iter().chain(&f.requires),
+            &f.body,
+            &test_lin,
+            lctx.decls,
+            &next_visiting,
+        ) {
+            return Err(LangError::refusal(
+                "linear-generic-violation",
+                span,
+                format!(
+                    "cannot instantiate generic parameter `{tp}` of `{callee}` with {actual_lin:?} type: {err}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn match_type_params(
+    pattern: &TypeExpr,
+    actual: &TypeExpr,
+    type_params: &[String],
+    subst: &mut BTreeMap<String, TypeExpr>,
+) {
+    match (pattern, actual) {
+        (TypeExpr::Named(name, args), act)
+            if args.is_empty() && type_params.iter().any(|tp| tp == name) =>
+        {
+            subst.entry(name.clone()).or_insert_with(|| act.clone());
+        }
+        (TypeExpr::Named(n1, a1), TypeExpr::Named(n2, a2)) if n1 == n2 => {
+            for (p, a) in a1.iter().zip(a2) {
+                match_type_params(p, a, type_params, subst);
+            }
+        }
+        (TypeExpr::Option(p), TypeExpr::Option(a))
+        | (TypeExpr::List(p), TypeExpr::List(a))
+        | (TypeExpr::Set(p), TypeExpr::Set(a))
+        | (TypeExpr::Pool(p), TypeExpr::Pool(a)) => match_type_params(p, a, type_params, subst),
+        (TypeExpr::Map(pk, pv), TypeExpr::Map(ak, av))
+        | (TypeExpr::Result(pk, pv), TypeExpr::Result(ak, av))
+        | (TypeExpr::Tuple(pk, pv, ..), TypeExpr::Tuple(ak, av, ..)) => {
+            match_type_params(pk, ak, type_params, subst);
+            match_type_params(pv, av, type_params, subst);
+        }
+        _ => {}
+    }
 }

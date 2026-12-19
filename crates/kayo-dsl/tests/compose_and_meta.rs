@@ -194,6 +194,16 @@ theorem credit_rule (h : __KayoHooks) {a b : LedgerCoordCfg} {ev}
   repeat' (split at * <;> simp_all)
   all_goals grind
 
+theorem credit_step_via_bridge (h : __KayoHooks) (i i' : Treasury__Inst)
+    (hit : __kayo_checked_Treasury__call_credit i = .ok i') :
+    ∃ ev, TreasuryStep h i.toCfg .auto (.ok i'.toCfg ev) :=
+  Treasury__call_credit_sound h i i' hit
+
+theorem worker_step_via_bridge (h : __KayoHooks) (i i' : Worker__Inst)
+    (hit : __kayo_fn_Worker__step_once i = some i') :
+    ∃ ev, WorkerStep h i.toCfg .auto (.ok i'.toCfg ev) :=
+  Worker__step_once_sound h i i' hit
+
 theorem commute : tick ∘ credit = credit ∘ tick := rfl
 
 inductive Action (h : __KayoHooks) : LedgerCoordCfg → LedgerCoordCfg → Prop where

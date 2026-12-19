@@ -3,8 +3,9 @@
 
 use super::{SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded};
 use crate::lang::ast::{
-    BinOp, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, Linearity, Param, Pat, RuleDecl, StateExpr,
-    StatePat, StructDecl, TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
+    BinOp, BitField, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, HandleArm, HookBind, Linearity,
+    Param, Pat, QueryClause, RuleDecl, StateExpr, StatePat, StructDecl, TypeExpr, UnOp,
+    VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::stage::StageMachine as CoreMachine;
@@ -239,7 +240,16 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
                 span: sp,
             });
         }
-        let body = build_rule_fn_body(&m, rule, &inst_name, &state_enum_name, guarded, has_ret, sp);
+        let body = build_rule_fn_body(
+            &m,
+            rule,
+            &inst_name,
+            &state_enum_name,
+            &fn_ret,
+            guarded,
+            has_ret,
+            sp,
+        );
         ctx.fns.push(FnDecl {
             name: format!("{mname}__call_{}", rule.name),
             type_params: Vec::new(),
@@ -517,7 +527,13 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                 }
                 threaded_where.push(WhereClause::Let(pat.clone(), new_val, *wsp));
             }
-            WhereClause::Emit(_, _) => {}
+            WhereClause::Emit(ev, wsp) => {
+                let (binds, new_ev) = thread_effects_expr(ev, &eff_to_handler, &mut cur_h, ctx);
+                for (p, v) in binds {
+                    threaded_where.push(WhereClause::Let(p, v, *wsp));
+                }
+                threaded_where.push(WhereClause::Emit(new_ev, *wsp));
+            }
         }
     }
     let mut upd_fields = Vec::new();
@@ -596,7 +612,15 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                     };
                 }
             }
-            WhereClause::Emit(_, _) => {}
+            WhereClause::Emit(ev, wsp) => {
+                inner = Expr::Let {
+                    pat: Pat::Wild(*wsp),
+                    ty: None,
+                    value: Box::new(ev.clone()),
+                    body: Box::new(inner),
+                    span: *wsp,
+                };
+            }
         }
     }
 
@@ -611,17 +635,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
             if guarded {
                 Expr::None(sp)
             } else {
-                let mut fb = vec![Expr::Var("__inst".to_owned(), sp)];
-                for hv in &h_vars {
-                    fb.push(Expr::Var(hv.clone(), sp));
-                }
-                if has_ret {
-                    fb.push(default_expr_for_type(
-                        rule.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit),
-                        sp,
-                    ));
-                }
-                make_nary_tuple_expr(fb, sp)
+                unreachable_refusal_expr(&fn_ret_ty, sp)
             }
         },
         sp,
@@ -696,6 +710,64 @@ fn thread_effects_expr(
                 binds.push((Pat::Var(next_h, *span), call));
                 (binds, Expr::Unit(*span))
             }
+        }
+        Expr::Binary { op, lhs, rhs, span }
+            if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) =>
+        {
+            // Short-circuit boolean operators MUST NOT evaluate `rhs` (or its effects) when `lhs`
+            // determines the result. Lower to a handler-merging `if` whenever `rhs` invokes effects.
+            let (mut binds, nl) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx);
+            let mut rhs_h = cur_h.clone();
+            let (rb, nr) = thread_effects_expr(rhs, eff_to_handler, &mut rhs_h, ctx);
+            if rb.is_empty() && rhs_h == *cur_h {
+                return (
+                    binds,
+                    Expr::Binary {
+                        op: *op,
+                        lhs: Box::new(nl),
+                        rhs: Box::new(nr),
+                        span: *span,
+                    },
+                );
+            }
+            let rhs_out = make_nary_tuple_expr(
+                std::iter::once(nr)
+                    .chain(rhs_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let rhs_branch = wrap_let_binds(rb, rhs_out, *span);
+            let short_val = match op {
+                BinOp::And => Expr::Bool(false, *span),
+                BinOp::Or | BinOp::Implies => Expr::Bool(true, *span),
+                _ => unreachable!(),
+            };
+            let short_branch = make_nary_tuple_expr(
+                std::iter::once(short_val)
+                    .chain(cur_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let (then_br, else_br) = match op {
+                BinOp::And | BinOp::Implies => (rhs_branch, short_branch),
+                BinOp::Or => (short_branch, rhs_branch),
+                _ => unreachable!(),
+            };
+            let if_e = Expr::If {
+                cond: Box::new(nl),
+                then_br: Box::new(then_br),
+                else_br: Box::new(else_br),
+                span: *span,
+            };
+            let res_v = ctx.fresh("eff_sc");
+            let mut pats = vec![Pat::Var(res_v.clone(), *span)];
+            for slot in cur_h.iter_mut() {
+                let nh = ctx.fresh("eff_h");
+                pats.push(Pat::Var(nh.clone(), *span));
+                *slot = nh;
+            }
+            binds.push((make_nary_tuple_pat(pats, *span), if_e));
+            (binds, Expr::Var(res_v, *span))
         }
         Expr::Binary { op, lhs, rhs, span } => {
             let (mut b1, l) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx);
@@ -1010,9 +1082,415 @@ fn thread_effects_expr(
             binds.push((make_nary_tuple_pat(pats, *span), match_e));
             (binds, Expr::Var(res_v, *span))
         }
-        other => {
+        Expr::Assert { cond, rest, span } => {
+            let (mut binds, nc) = thread_effects_expr(cond, eff_to_handler, cur_h, ctx);
+            let nr = rest.as_ref().map(|r| {
+                let (mut rb, nr) = thread_effects_expr(r, eff_to_handler, cur_h, ctx);
+                binds.append(&mut rb);
+                Box::new(nr)
+            });
+            (
+                binds,
+                Expr::Assert {
+                    cond: Box::new(nc),
+                    rest: nr,
+                    span: *span,
+                },
+            )
+        }
+        Expr::Discard(x, span) => {
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            (b, Expr::Discard(Box::new(nx), *span))
+        }
+        Expr::Pipe { lhs, rhs, span } => {
+            let (mut b1, nl) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx);
+            let (mut b2, nr) = thread_effects_expr(rhs, eff_to_handler, cur_h, ctx);
+            b1.append(&mut b2);
+            (
+                b1,
+                Expr::Pipe {
+                    lhs: Box::new(nl),
+                    rhs: Box::new(nr),
+                    span: *span,
+                },
+            )
+        }
+        Expr::TupleList(es, span) => {
+            let mut binds = Vec::new();
+            let mut nes = Vec::with_capacity(es.len());
+            for e in es {
+                let (mut b, ne) = thread_effects_expr(e, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nes.push(ne);
+            }
+            (binds, Expr::TupleList(nes, *span))
+        }
+        Expr::MethodCall {
+            base,
+            method,
+            args,
+            span,
+        } => {
+            let (mut binds, nb) = thread_effects_expr(base, eff_to_handler, cur_h, ctx);
+            let mut nargs = Vec::with_capacity(args.len());
+            for a in args {
+                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nargs.push(na);
+            }
+            (
+                binds,
+                Expr::MethodCall {
+                    base: Box::new(nb),
+                    method: method.clone(),
+                    args: nargs,
+                    span: *span,
+                },
+            )
+        }
+        Expr::ListFold {
+            list,
+            init,
+            acc_var,
+            elem_var,
+            body,
+            span,
+        } => {
+            let (mut binds, nl) = thread_effects_expr(list, eff_to_handler, cur_h, ctx);
+            let (mut bi, ni) = thread_effects_expr(init, eff_to_handler, cur_h, ctx);
+            binds.append(&mut bi);
+            let mut body_h: Vec<String> = (0..cur_h.len())
+                .map(|_| ctx.fresh("eff_fh"))
+                .collect();
+            let init_body_h = body_h.clone();
+            let (bb, nb) = thread_effects_expr(body, eff_to_handler, &mut body_h, ctx);
+            if bb.is_empty() && body_h == init_body_h {
+                return (
+                    binds,
+                    Expr::ListFold {
+                        list: Box::new(nl),
+                        init: Box::new(ni),
+                        acc_var: acc_var.clone(),
+                        elem_var: elem_var.clone(),
+                        body: Box::new(nb),
+                        span: *span,
+                    },
+                );
+            }
+            let packed_acc = ctx.fresh("eff_facc");
+            let packed_init = make_nary_tuple_expr(
+                std::iter::once(ni)
+                    .chain(cur_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let unpack_pats: Vec<Pat> = std::iter::once(Pat::Var(acc_var.clone(), *span))
+                .chain(init_body_h.iter().map(|h| Pat::Var(h.clone(), *span)))
+                .collect();
+            let packed_out = make_nary_tuple_expr(
+                std::iter::once(nb)
+                    .chain(body_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let wrapped_body = Expr::Let {
+                pat: make_nary_tuple_pat(unpack_pats, *span),
+                ty: None,
+                value: Box::new(Expr::Var(packed_acc.clone(), *span)),
+                body: Box::new(wrap_let_binds(bb, packed_out, *span)),
+                span: *span,
+            };
+            let fold_e = Expr::ListFold {
+                list: Box::new(nl),
+                init: Box::new(packed_init),
+                acc_var: packed_acc,
+                elem_var: elem_var.clone(),
+                body: Box::new(wrapped_body),
+                span: *span,
+            };
+            let res_v = ctx.fresh("eff_fold");
+            let mut res_pats = vec![Pat::Var(res_v.clone(), *span)];
+            for slot in cur_h.iter_mut() {
+                let nh = ctx.fresh("eff_h");
+                res_pats.push(Pat::Var(nh.clone(), *span));
+                *slot = nh;
+            }
+            binds.push((make_nary_tuple_pat(res_pats, *span), fold_e));
+            (binds, Expr::Var(res_v, *span))
+        }
+        Expr::HandleEffect {
+            expr: inner,
+            handlers,
+            span,
+        } => {
+            let (mut binds, ni) = thread_effects_expr(inner, eff_to_handler, cur_h, ctx);
+            let mut nhs = Vec::with_capacity(handlers.len());
+            for (ename, hexpr) in handlers {
+                let (mut b, nh) = thread_effects_expr(hexpr, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nhs.push((ename.clone(), nh));
+            }
+            (
+                binds,
+                Expr::HandleEffect {
+                    expr: Box::new(ni),
+                    handlers: nhs,
+                    span: *span,
+                },
+            )
+        }
+        Expr::MachineInit {
+            machine,
+            fields,
+            hook_binds,
+            span,
+        } => {
+            let mut binds = Vec::new();
+            let mut nfs = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                let (mut b, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nfs.push((k.clone(), nv));
+            }
+            let mut nhbs = Vec::with_capacity(hook_binds.len());
+            for hb in hook_binds {
+                let mut nargs = Vec::with_capacity(hb.args.len());
+                for a in &hb.args {
+                    let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                    binds.append(&mut b);
+                    nargs.push(na);
+                }
+                let (mut br, nres) = thread_effects_expr(&hb.result, eff_to_handler, cur_h, ctx);
+                binds.append(&mut br);
+                nhbs.push(HookBind {
+                    hook: hb.hook.clone(),
+                    op: hb.op.clone(),
+                    args: nargs,
+                    result: nres,
+                    span: hb.span,
+                });
+            }
+            (
+                binds,
+                Expr::MachineInit {
+                    machine: machine.clone(),
+                    fields: nfs,
+                    hook_binds: nhbs,
+                    span: *span,
+                },
+            )
+        }
+        Expr::MachineRun {
+            machine,
+            fields,
+            handle_arms,
+            hook_binds,
+            span,
+        } => {
+            let mut binds = Vec::new();
+            let mut nfs = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                let (mut b, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nfs.push((k.clone(), nv));
+            }
+            let mut narms = Vec::with_capacity(handle_arms.len());
+            for arm in handle_arms {
+                let (mut b, na) = thread_effects_expr(&arm.arg, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                narms.push(HandleArm {
+                    state_pat: arm.state_pat.clone(),
+                    rule_name: arm.rule_name.clone(),
+                    arg: na,
+                    span: arm.span,
+                });
+            }
+            let mut nhbs = Vec::with_capacity(hook_binds.len());
+            for hb in hook_binds {
+                let mut nargs = Vec::with_capacity(hb.args.len());
+                for a in &hb.args {
+                    let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                    binds.append(&mut b);
+                    nargs.push(na);
+                }
+                let (mut br, nres) = thread_effects_expr(&hb.result, eff_to_handler, cur_h, ctx);
+                binds.append(&mut br);
+                nhbs.push(HookBind {
+                    hook: hb.hook.clone(),
+                    op: hb.op.clone(),
+                    args: nargs,
+                    result: nres,
+                    span: hb.span,
+                });
+            }
+            (
+                binds,
+                Expr::MachineRun {
+                    machine: machine.clone(),
+                    fields: nfs,
+                    handle_arms: narms,
+                    hook_binds: nhbs,
+                    span: *span,
+                },
+            )
+        }
+        Expr::TemporalMatch {
+            trace,
+            s1,
+            mid,
+            s2,
+            clauses,
+            then_br,
+            else_br,
+            span,
+        } => {
+            let (mut binds, nt) = thread_effects_expr(trace, eff_to_handler, cur_h, ctx);
+            let mut th_h = cur_h.clone();
+            let mut nclauses = Vec::with_capacity(clauses.len());
+            let mut tb = Vec::new();
+            for c in clauses {
+                match c {
+                    QueryClause::Let(p, v, csp) => {
+                        let (mut b, nv) = thread_effects_expr(v, eff_to_handler, &mut th_h, ctx);
+                        for (bp, bv) in b.drain(..) {
+                            nclauses.push(QueryClause::Let(bp, bv, *csp));
+                        }
+                        nclauses.push(QueryClause::Let(p.clone(), nv, *csp));
+                    }
+                    QueryClause::Requires(e, csp) => {
+                        let (mut b, ne) = thread_effects_expr(e, eff_to_handler, &mut th_h, ctx);
+                        for (bp, bv) in b.drain(..) {
+                            nclauses.push(QueryClause::Let(bp, bv, *csp));
+                        }
+                        nclauses.push(QueryClause::Requires(ne, *csp));
+                    }
+                    QueryClause::RequiresForall {
+                        var,
+                        list_id,
+                        pred,
+                        span: csp,
+                    } => {
+                        let mut ph = th_h.clone();
+                        let (pb, np) = thread_effects_expr(pred, eff_to_handler, &mut ph, ctx);
+                        nclauses.push(QueryClause::RequiresForall {
+                            var: var.clone(),
+                            list_id: list_id.clone(),
+                            pred: wrap_let_binds(pb, np, *csp),
+                            span: *csp,
+                        });
+                    }
+                }
+            }
+            let (mut tb2, nthen) = thread_effects_expr(then_br, eff_to_handler, &mut th_h, ctx);
+            tb.append(&mut tb2);
+            let mut el_h = cur_h.clone();
+            let (eb, nelse) = thread_effects_expr(else_br, eff_to_handler, &mut el_h, ctx);
+            if tb.is_empty() && eb.is_empty() && th_h == *cur_h && el_h == *cur_h {
+                return (
+                    binds,
+                    Expr::TemporalMatch {
+                        trace: Box::new(nt),
+                        s1: s1.clone(),
+                        mid: mid.clone(),
+                        s2: s2.clone(),
+                        clauses: nclauses,
+                        then_br: Box::new(nthen),
+                        else_br: Box::new(nelse),
+                        span: *span,
+                    },
+                );
+            }
+            let th_out = make_nary_tuple_expr(
+                std::iter::once(nthen)
+                    .chain(th_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let el_out = make_nary_tuple_expr(
+                std::iter::once(nelse)
+                    .chain(el_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let tm = Expr::TemporalMatch {
+                trace: Box::new(nt),
+                s1: s1.clone(),
+                mid: mid.clone(),
+                s2: s2.clone(),
+                clauses: nclauses,
+                then_br: Box::new(wrap_let_binds(tb, th_out, *span)),
+                else_br: Box::new(wrap_let_binds(eb, el_out, *span)),
+                span: *span,
+            };
+            let res_v = ctx.fresh("eff_tm");
+            let mut pats = vec![Pat::Var(res_v.clone(), *span)];
+            for slot in cur_h.iter_mut() {
+                let nh = ctx.fresh("eff_h");
+                pats.push(Pat::Var(nh.clone(), *span));
+                *slot = nh;
+            }
+            binds.push((make_nary_tuple_pat(pats, *span), tm));
+            (binds, Expr::Var(res_v, *span))
+        }
+        Expr::Lambda { params, body, span } => {
+            let mut lh = cur_h.clone();
+            let (lb, nb) = thread_effects_expr(body, eff_to_handler, &mut lh, ctx);
+            (
+                Vec::new(),
+                Expr::Lambda {
+                    params: params.clone(),
+                    body: Box::new(wrap_let_binds(lb, nb, *span)),
+                    span: *span,
+                },
+            )
+        }
+        Expr::Forall {
+            var,
+            list_id,
+            pred,
+            span,
+        } => {
+            let mut ph = cur_h.clone();
+            let (pb, np) = thread_effects_expr(pred, eff_to_handler, &mut ph, ctx);
+            (
+                Vec::new(),
+                Expr::Forall {
+                    var: var.clone(),
+                    list_id: list_id.clone(),
+                    pred: Box::new(wrap_let_binds(pb, np, *span)),
+                    span: *span,
+                },
+            )
+        }
+        Expr::Exists {
+            var,
+            list_id,
+            pred,
+            span,
+        } => {
+            let mut ph = cur_h.clone();
+            let (pb, np) = thread_effects_expr(pred, eff_to_handler, &mut ph, ctx);
+            (
+                Vec::new(),
+                Expr::Exists {
+                    var: var.clone(),
+                    list_id: list_id.clone(),
+                    pred: Box::new(wrap_let_binds(pb, np, *span)),
+                    span: *span,
+                },
+            )
+        }
+        Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::Var(..)
+        | Expr::None(_)
+        | Expr::Unconstrained(..)
+        | Expr::QualCall { args: None, .. } => {
             let _ = sp;
-            (Vec::new(), other.clone())
+            (Vec::new(), expr.clone())
         }
     }
 }
@@ -1321,11 +1799,16 @@ pub(super) fn state_expr_to_expr(enum_name: &str, se: &StateExpr, sp: Span) -> E
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "synthesizes pure submachine rule helper body with exact fallback type"
+)]
 fn build_rule_fn_body(
     m: &CoreMachine,
     rule: &RuleDecl,
     inst_name: &str,
     state_enum_name: &str,
+    fn_ret_ty: &TypeExpr,
     guarded: bool,
     has_ret: bool,
     sp: Span,
@@ -1387,7 +1870,15 @@ fn build_rule_fn_body(
                     };
                 }
             }
-            WhereClause::Emit(_, _) => {}
+            WhereClause::Emit(ev, wsp) => {
+                inner = Expr::Let {
+                    pat: Pat::Wild(*wsp),
+                    ty: None,
+                    value: Box::new(ev.clone()),
+                    body: Box::new(inner),
+                    span: *wsp,
+                };
+            }
         }
     }
 
@@ -1400,20 +1891,188 @@ fn build_rule_fn_body(
         || {
             if guarded {
                 Expr::None(sp)
-            } else if has_ret {
-                let fb = default_expr_for_type(rule.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit), sp);
-                Expr::Tuple(
-                    Box::new(Expr::Var("__inst".to_owned(), sp)),
-                    Box::new(fb),
-                    false,
-                    sp,
-                )
             } else {
-                Expr::Var("__inst".to_owned(), sp)
+                unreachable_refusal_expr(fn_ret_ty, sp)
             }
         },
         sp,
     )
+}
+
+/// Rewrite repeated variable binders across tape diffs into fresh `__kayo_eq_{k}` binders and
+/// collect `(fresh_var, orig_var)` equality guards so cross-diff `Pat::EqVar` semantics are
+/// preserved identically to `CoreMachine` rules.
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive recursive Pat traversal preserving cross-diff EqVar equality"
+)]
+fn rewrite_cross_diff_eq_pat(
+    pat: &Pat,
+    seen: &mut BTreeSet<String>,
+    eq_counter: &mut usize,
+    eqs: &mut Vec<(String, String)>,
+) -> Pat {
+    match pat {
+        Pat::Var(n, sp) => {
+            if seen.insert(n.clone()) {
+                pat.clone()
+            } else {
+                let fresh = format!("__kayo_eq_{}", *eq_counter);
+                *eq_counter += 1;
+                eqs.push((fresh.clone(), n.clone()));
+                Pat::Var(fresh, *sp)
+            }
+        }
+        Pat::At(n, inner, sp) => {
+            let outer = if seen.insert(n.clone()) {
+                n.clone()
+            } else {
+                let fresh = format!("__kayo_eq_{}", *eq_counter);
+                *eq_counter += 1;
+                eqs.push((fresh.clone(), n.clone()));
+                fresh
+            };
+            Pat::At(
+                outer,
+                Box::new(rewrite_cross_diff_eq_pat(inner, seen, eq_counter, eqs)),
+                *sp,
+            )
+        }
+        Pat::Tuple(a, b, flat, sp) => Pat::Tuple(
+            Box::new(rewrite_cross_diff_eq_pat(a, seen, eq_counter, eqs)),
+            Box::new(rewrite_cross_diff_eq_pat(b, seen, eq_counter, eqs)),
+            *flat,
+            *sp,
+        ),
+        Pat::TupleList(ps, sp) => Pat::TupleList(
+            ps.iter()
+                .map(|p| rewrite_cross_diff_eq_pat(p, seen, eq_counter, eqs))
+                .collect(),
+            *sp,
+        ),
+        Pat::Some(p, sp) => Pat::Some(
+            Box::new(rewrite_cross_diff_eq_pat(p, seen, eq_counter, eqs)),
+            *sp,
+        ),
+        Pat::Ok(p, sp) => Pat::Ok(
+            Box::new(rewrite_cross_diff_eq_pat(p, seen, eq_counter, eqs)),
+            *sp,
+        ),
+        Pat::Err(p, sp) => Pat::Err(
+            Box::new(rewrite_cross_diff_eq_pat(p, seen, eq_counter, eqs)),
+            *sp,
+        ),
+        Pat::Neg(p, sp) => Pat::Neg(
+            Box::new(rewrite_cross_diff_eq_pat(p, seen, eq_counter, eqs)),
+            *sp,
+        ),
+        Pat::ListSingle(p, sp) => Pat::ListSingle(
+            Box::new(rewrite_cross_diff_eq_pat(p, seen, eq_counter, eqs)),
+            *sp,
+        ),
+        Pat::ListCons { head, tail, span } => Pat::ListCons {
+            head: Box::new(rewrite_cross_diff_eq_pat(head, seen, eq_counter, eqs)),
+            tail: Box::new(rewrite_cross_diff_eq_pat(tail, seen, eq_counter, eqs)),
+            span: *span,
+        },
+        Pat::Ctor {
+            enum_name,
+            variant,
+            args,
+            span,
+        } => Pat::Ctor {
+            enum_name: enum_name.clone(),
+            variant: variant.clone(),
+            args: args
+                .iter()
+                .map(|p| rewrite_cross_diff_eq_pat(p, seen, eq_counter, eqs))
+                .collect(),
+            span: *span,
+        },
+        Pat::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span,
+        } => Pat::CtorStruct {
+            enum_name: enum_name.clone(),
+            variant: variant.clone(),
+            fields: rewrite_cross_diff_fields(fields, *span, seen, eq_counter, eqs),
+            span: *span,
+        },
+        Pat::Struct { name, fields, span } => Pat::Struct {
+            name: name.clone(),
+            fields: rewrite_cross_diff_fields(fields, *span, seen, eq_counter, eqs),
+            span: *span,
+        },
+        Pat::Bits(bs, sp) => {
+            let nbs = bs
+                .iter()
+                .map(|b| match b {
+                    BitField::Var { name, width, span } => {
+                        if seen.insert(name.clone()) {
+                            b.clone()
+                        } else {
+                            let fresh = format!("__kayo_eq_{}", *eq_counter);
+                            *eq_counter += 1;
+                            eqs.push((fresh.clone(), name.clone()));
+                            BitField::Var {
+                                name: fresh,
+                                width: *width,
+                                span: *span,
+                            }
+                        }
+                    }
+                    BitField::Lit { .. } => b.clone(),
+                })
+                .collect();
+            Pat::Bits(nbs, *sp)
+        }
+        Pat::Or(a, b, sp) => {
+            let mut s1 = seen.clone();
+            let mut s2 = seen.clone();
+            let na = rewrite_cross_diff_eq_pat(a, &mut s1, eq_counter, eqs);
+            let nb = rewrite_cross_diff_eq_pat(b, &mut s2, eq_counter, eqs);
+            seen.extend(s1);
+            Pat::Or(Box::new(na), Box::new(nb), *sp)
+        }
+        Pat::Wild(_)
+        | Pat::Int(..)
+        | Pat::BigInt(..)
+        | Pat::Bool(..)
+        | Pat::Str(..)
+        | Pat::None(_)
+        | Pat::ListEmpty(_) => pat.clone(),
+    }
+}
+
+fn rewrite_cross_diff_fields(
+    fields: &[FieldPat],
+    sp: Span,
+    seen: &mut BTreeSet<String>,
+    eq_counter: &mut usize,
+    eqs: &mut Vec<(String, String)>,
+) -> Vec<FieldPat> {
+    fields
+        .iter()
+        .map(|f| match f {
+            FieldPat::Named(n, sub) => FieldPat::Named(
+                n.clone(),
+                rewrite_cross_diff_eq_pat(sub, seen, eq_counter, eqs),
+            ),
+            FieldPat::Shorthand(n) => {
+                if seen.insert(n.clone()) {
+                    FieldPat::Shorthand(n.clone())
+                } else {
+                    let fresh = format!("__kayo_eq_{}", *eq_counter);
+                    *eq_counter += 1;
+                    eqs.push((fresh.clone(), n.clone()));
+                    FieldPat::Named(n.clone(), Pat::Var(fresh, sp))
+                }
+            }
+            FieldPat::Rest => FieldPat::Rest,
+        })
+        .collect()
 }
 
 fn wrap_rule_tape_and_state_binds(
@@ -1425,19 +2084,42 @@ fn wrap_rule_tape_and_state_binds(
     fallback: impl Fn() -> Expr,
     sp: Span,
 ) -> Expr {
-    // 1. Match tape diff patterns
-    for d in rule.diffs.iter().rev() {
+    // 1. Forward pass across tape diffs to preserve cross-diff non-linear `Pat::EqVar` equality.
+    let mut seen_diff_vars = BTreeSet::new();
+    let mut eq_counter = 0usize;
+    let mut prepared_diffs = Vec::with_capacity(rule.diffs.len());
+    for d in &rule.diffs {
+        let mut eqs = Vec::new();
+        let pat = rewrite_cross_diff_eq_pat(&d.pat, &mut seen_diff_vars, &mut eq_counter, &mut eqs);
+        prepared_diffs.push((&d.tape, pat, eqs));
+    }
+
+    // Wrap tape diff patterns (innermost to outermost, so earlier diffs bind before later eq checks).
+    for (tape, pat, eqs) in prepared_diffs.into_iter().rev() {
+        for (fresh_var, orig_var) in eqs.into_iter().rev() {
+            inner = Expr::If {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Eq,
+                    lhs: Box::new(Expr::Var(fresh_var, sp)),
+                    rhs: Box::new(Expr::Var(orig_var, sp)),
+                    span: sp,
+                }),
+                then_br: Box::new(inner),
+                else_br: Box::new(fallback()),
+                span: sp,
+            };
+        }
         let tape_read = Expr::Field {
             base: Box::new(Expr::Var("__inst".to_owned(), sp)),
-            field: d.tape.clone(),
+            field: tape.clone(),
             span: sp,
         };
-        if matches!(&d.pat, Pat::Wild(_)) {
+        if matches!(&pat, Pat::Wild(_)) {
             continue;
         }
-        if pat_is_irrefutable(&d.pat) {
+        if pat_is_irrefutable(&pat) {
             inner = Expr::Let {
-                pat: d.pat.clone(),
+                pat,
                 ty: None,
                 value: Box::new(tape_read),
                 body: Box::new(inner),
@@ -1446,7 +2128,7 @@ fn wrap_rule_tape_and_state_binds(
         } else {
             inner = Expr::Match {
                 scrutinee: Box::new(tape_read),
-                arms: vec![(d.pat.clone(), inner), (Pat::Wild(sp), fallback())],
+                arms: vec![(pat, inner), (Pat::Wild(sp), fallback())],
                 span: sp,
             };
         }
@@ -1557,38 +2239,27 @@ fn build_auto_rule_try_expr(
                     };
                 }
             }
-            WhereClause::Emit(_, _) => {}
+            WhereClause::Emit(ev, wsp) => {
+                inner = Expr::Let {
+                    pat: Pat::Wild(*wsp),
+                    ty: None,
+                    value: Box::new(ev.clone()),
+                    body: Box::new(inner),
+                    span: *wsp,
+                };
+            }
         }
     }
     wrap_rule_tape_and_state_binds(m, rule, state_enum_name, true, inner, || Expr::None(sp), sp)
 }
 
-pub(super) fn default_expr_for_type(ty: &TypeExpr, sp: Span) -> Expr {
-    match ty {
-        TypeExpr::Bool => Expr::Bool(false, sp),
-        TypeExpr::U8
-        | TypeExpr::U16
-        | TypeExpr::U32
-        | TypeExpr::U64
-        | TypeExpr::I64
-        | TypeExpr::U256
-        | TypeExpr::Int => Expr::Int(0, sp),
-        TypeExpr::Str => Expr::Str(String::new(), sp),
-        TypeExpr::Option(_) => Expr::None(sp),
-        TypeExpr::List(_) => Expr::List(Vec::new(), sp),
-        TypeExpr::Map(_, _) => Expr::QualCall {
-            ns: "Map".to_owned(),
-            op: "empty".to_owned(),
-            args: Some(Vec::new()),
-            span: sp,
-        },
-        TypeExpr::Tuple(a, b, flat) => Expr::Tuple(
-            Box::new(default_expr_for_type(a, sp)),
-            Box::new(default_expr_for_type(b, sp)),
-            *flat,
-            sp,
-        ),
-        _ => Expr::Unit(sp),
+/// Fail-closed refusal expression for statically unreachable wrong-state arms in unguarded
+/// synthesized helpers (replaces fabricated default values).
+fn unreachable_refusal_expr(ret_ty: &TypeExpr, sp: Span) -> Expr {
+    Expr::Assert {
+        cond: Box::new(Expr::Bool(false, sp)),
+        rest: Some(Box::new(Expr::Unconstrained(ret_ty.clone(), sp))),
+        span: sp,
     }
 }
 

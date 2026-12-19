@@ -555,7 +555,12 @@ impl<'a> LeanEmitCtx<'a> {
         let proj = match field {
             "0" => "fst".to_owned(),
             "1" => "snd".to_owned(),
-            "last" | "first" => {
+            "last" | "first"
+                if matches!(
+                    base.ty(),
+                    crate::lang::core_ir::CoreTy::Trace(_) | crate::lang::core_ir::CoreTy::List(_)
+                ) =>
+            {
                 let f = if field == "last" {
                     "kayoListLast"
                 } else {

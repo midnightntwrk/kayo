@@ -155,9 +155,10 @@ pub(crate) fn elaborate_hierarchical_machine(
     let mut parent_entry: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     parent_entry.insert(init_parent_st.clone(), base_sub_states);
 
-    // Fixed-point loop (converges in <= |parent_states| * |sub_states| iterations)
-    let mut final_rules: Vec<RuleDecl> = Vec::new();
-    for _iter in 0..32 {
+    // Strictly monotone fixed-point loop over the finite lattice
+    // `parent_states × sub_tapes × 2^(sub_states)` (guaranteed to converge).
+    let mut final_rules: Vec<RuleDecl>;
+    loop {
         let mut next_entry = parent_entry.clone();
         let mut lowered_rules = Vec::with_capacity(machine.rules.len());
         let mut progressed = false;
@@ -198,9 +199,6 @@ pub(crate) fn elaborate_hierarchical_machine(
                     if cur.len() > before_len {
                         progressed = true;
                     }
-                }
-                if !parent_entry.contains_key(&slot_key_dummy()) {
-                    // Track newly discovered parent states via map len check below
                 }
             }
         }
@@ -244,10 +242,6 @@ pub(crate) fn elaborate_hierarchical_machine(
 
     machine.rules = final_rules;
     Ok(true)
-}
-
-fn slot_key_dummy() -> String {
-    String::new()
 }
 
 fn rule_uses_submachine_constructs(r: &RuleDecl) -> bool {
@@ -981,19 +975,8 @@ fn lower_expr(
             let lc = lower_expr(cond, None, env, ctx)?;
             let lt = lower_expr(then_br, expected, env, ctx)?;
             let le = lower_expr(else_br, expected, env, ctx)?;
-            let merged_state = match (lt.state, le.state) {
-                (Some(mut a), Some(b)) => {
-                    a.extend(b);
-                    Some(a)
-                }
-                (Some(a), None) | (None, Some(a)) => Some(a),
-                (None, None) => None,
-            };
-            let merged_kind = if matches!(lt.kind, TapeKind::Plain(_)) {
-                le.kind
-            } else {
-                lt.kind
-            };
+            let (merged_kind, merged_state, merged_elems) =
+                join_branch_abstractions(lt.kind, lt.state, lt.elem_states, le.kind, le.state, le.elem_states);
             Ok(LoweredExpr {
                 expr: Expr::If {
                     cond: Box::new(lc.expr),
@@ -1003,7 +986,7 @@ fn lower_expr(
                 },
                 kind: merged_kind,
                 state: merged_state,
-                elem_states: Vec::new(),
+                elem_states: merged_elems,
             })
         }
 
@@ -1047,29 +1030,46 @@ fn lower_expr(
         } => {
             let ll = lower_expr(list, None, env, ctx)?;
             let li = lower_expr(init, None, env, ctx)?;
-            let mut inner = env.clone();
-            inner.kinds.insert(acc_var.clone(), li.kind.clone());
-            if let Some(st) = &li.state {
-                inner.states.insert(acc_var.clone(), st.clone());
+            let mut acc_state = li.state.clone();
+            let mut acc_elems = li.elem_states.clone();
+            let mut final_body_expr;
+            loop {
+                let mut inner = env.clone();
+                inner.kinds.insert(acc_var.clone(), li.kind.clone());
+                if let Some(st) = &acc_state {
+                    inner.states.insert(acc_var.clone(), st.clone());
+                }
+                if !acc_elems.is_empty() {
+                    inner.opt_states.insert(acc_var.clone(), acc_elems.clone());
+                }
+                let lb = lower_expr(body, Some(&li.kind), &inner, ctx)?;
+                final_body_expr = lb.expr;
+                let (_, next_state, next_elems) = join_branch_abstractions(
+                    li.kind.clone(),
+                    acc_state.clone(),
+                    acc_elems.clone(),
+                    lb.kind,
+                    lb.state,
+                    lb.elem_states,
+                );
+                if next_state == acc_state && next_elems == acc_elems {
+                    break;
+                }
+                acc_state = next_state;
+                acc_elems = next_elems;
             }
-            if !li.elem_states.is_empty() {
-                inner
-                    .opt_states
-                    .insert(acc_var.clone(), li.elem_states.clone());
-            }
-            let lb = lower_expr(body, Some(&li.kind), &inner, ctx)?;
             Ok(LoweredExpr {
                 expr: Expr::ListFold {
                     list: Box::new(ll.expr),
                     init: Box::new(li.expr),
                     acc_var: acc_var.clone(),
                     elem_var: elem_var.clone(),
-                    body: Box::new(lb.expr),
+                    body: Box::new(final_body_expr),
                     span: *span,
                 },
                 kind: li.kind,
-                state: lb.state.or(li.state),
-                elem_states: li.elem_states,
+                state: acc_state,
+                elem_states: acc_elems,
             })
         }
 
@@ -1288,15 +1288,20 @@ fn lower_submachine_call(
         ));
     };
 
-    // Finite-state typestate check!
+    // Finite-state typestate check (fail-closed: unknown `cur_state` defaults to ⊤ = all states!).
     let mut next_sub_state: Option<BTreeSet<String>> = None;
     if !m.states.is_empty()
         && let Some(st) = &rule.state_trans
     {
         let req_from = state_pat_name(&st.from);
-        if let Some(poss) = cur_state
-            && (poss.len() != 1 || !poss.contains(req_from))
-        {
+        let fallback_all;
+        let poss = if let Some(s) = cur_state {
+            s
+        } else {
+            fallback_all = all_machine_states(&m);
+            &fallback_all
+        };
+        if poss.len() != 1 || !poss.contains(req_from) {
             return Err(LangError::refusal(
                 "wrong-submachine-state",
                 span,
@@ -1883,8 +1888,7 @@ fn lower_match(
             span,
         };
         let mut new_arms = Vec::with_capacity(arms.len());
-        let mut merged_state: Option<BTreeSet<String>> = None;
-        let mut merged_kind = TapeKind::Plain(TypeExpr::Unit);
+        let mut acc: Option<BranchAbstraction> = None;
         for (pat, body) in arms {
             let mut arm_env = env.clone();
             let new_pat = if let Some(rp) = rewrite_submachine_state_pat(pat, mname) {
@@ -1900,14 +1904,16 @@ fn lower_match(
                 pat.clone()
             };
             let lb = lower_expr(body, expected, &arm_env, ctx)?;
-            if let Some(st) = lb.state {
-                merged_state.get_or_insert_with(BTreeSet::new).extend(st);
-            }
-            if !matches!(lb.kind, TapeKind::Plain(_)) {
-                merged_kind = lb.kind;
-            }
+            acc = Some(match acc {
+                None => (lb.kind, lb.state, lb.elem_states),
+                Some((ak, as_, ae)) => {
+                    join_branch_abstractions(ak, as_, ae, lb.kind, lb.state, lb.elem_states)
+                }
+            });
             new_arms.push((new_pat, lb.expr));
         }
+        let (merged_kind, merged_state, merged_elems) =
+            acc.unwrap_or_else(|| (TapeKind::Plain(TypeExpr::Unit), None, Vec::new()));
         return Ok(LoweredExpr {
             expr: Expr::Match {
                 scrutinee: Box::new(state_scr),
@@ -1916,14 +1922,13 @@ fn lower_match(
             },
             kind: merged_kind,
             state: merged_state,
-            elem_states: Vec::new(),
+            elem_states: merged_elems,
         });
     }
 
     // Case 2: Standard `match` (including `Option<SubMachine>` / `Option<(SubMachine, R)>` narrowing!)
     let mut new_arms = Vec::with_capacity(arms.len());
-    let mut merged_state: Option<BTreeSet<String>> = None;
-    let mut merged_kind = TapeKind::Plain(TypeExpr::Unit);
+    let mut acc: Option<BranchAbstraction> = None;
     for (pat, body) in arms {
         let mut arm_env = env.clone();
         bind_pat_env(
@@ -1935,14 +1940,16 @@ fn lower_match(
             ctx,
         );
         let lb = lower_expr(body, expected, &arm_env, ctx)?;
-        if let Some(st) = lb.state {
-            merged_state.get_or_insert_with(BTreeSet::new).extend(st);
-        }
-        if !matches!(lb.kind, TapeKind::Plain(_)) {
-            merged_kind = lb.kind;
-        }
+        acc = Some(match acc {
+            None => (lb.kind, lb.state, lb.elem_states),
+            Some((ak, as_, ae)) => {
+                join_branch_abstractions(ak, as_, ae, lb.kind, lb.state, lb.elem_states)
+            }
+        });
         new_arms.push((pat.clone(), lb.expr));
     }
+    let (merged_kind, merged_state, merged_elems) =
+        acc.unwrap_or_else(|| (TapeKind::Plain(TypeExpr::Unit), None, Vec::new()));
     Ok(LoweredExpr {
         expr: Expr::Match {
             scrutinee: Box::new(ls.expr),
@@ -1951,8 +1958,55 @@ fn lower_match(
         },
         kind: merged_kind,
         state: merged_state,
-        elem_states: Vec::new(),
+        elem_states: merged_elems,
     })
+}
+
+type BranchAbstraction = (TapeKind, Option<BTreeSet<String>>, Vec<Option<BTreeSet<String>>>);
+
+/// Join abstract typestate summaries across two control-flow branches.
+///
+/// When one branch is `Plain` (e.g. `Option::None` alongside `Option::Some(sub)`), the non-`Plain`
+/// branch determines the sub-machine kind and element states. When both branches carry sub-machine
+/// abstractions, `Some(s1) ⊔ Some(s2) = Some(s1 ∪ s2)` and `None` (⊤ / unknown) absorbs any set.
+fn join_branch_abstractions(
+    k1: TapeKind,
+    s1: Option<BTreeSet<String>>,
+    e1: Vec<Option<BTreeSet<String>>>,
+    k2: TapeKind,
+    s2: Option<BTreeSet<String>>,
+    e2: Vec<Option<BTreeSet<String>>>,
+) -> BranchAbstraction {
+    let p1 = matches!(k1, TapeKind::Plain(_));
+    let p2 = matches!(k2, TapeKind::Plain(_));
+    if p1 && !p2 {
+        return (k2, s2, e2);
+    }
+    if p2 && !p1 {
+        return (k1, s1, e1);
+    }
+    let state = match (s1, s2) {
+        (Some(mut a), Some(b)) => {
+            a.extend(b);
+            Some(a)
+        }
+        (None, _) | (_, None) => None,
+    };
+    let elem_states = if e1.is_empty() || e2.is_empty() {
+        Vec::new()
+    } else {
+        e1.into_iter()
+            .zip(e2)
+            .map(|(a, b)| match (a, b) {
+                (Some(mut sa), Some(sb)) => {
+                    sa.extend(sb);
+                    Some(sa)
+                }
+                (None, _) | (_, None) => None,
+            })
+            .collect()
+    };
+    (k1, state, elem_states)
 }
 
 fn rewrite_submachine_state_pat(pat: &Pat, mname: &str) -> Option<Pat> {
