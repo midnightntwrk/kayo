@@ -6,7 +6,6 @@
 
 [spec]
 entry = "spec/kayo.toml"
-lean_proofs_dir = "../../lean/kayo-lang-proofs"
 driver = "source"
 eval = "eval_kayo_source"
 legs = ["core-eval"]

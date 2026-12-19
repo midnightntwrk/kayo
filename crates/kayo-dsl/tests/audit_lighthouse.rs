@@ -907,7 +907,7 @@ fn kayo_lang_audit_lists_five_canonical_legs() {
         .as_ref()
         .expect("proof package");
     let benchmark: toml::Value = toml::from_str(include_str!(
-        "../../../lean/kayo-lang-proofs/BENCHMARK.toml"
+        "../../../semantics/kayo-lang/lean/BENCHMARK.toml"
     ))
     .expect("benchmark");
     let current = &benchmark["current"];

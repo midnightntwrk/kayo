@@ -1,0 +1,61 @@
+toolchain = "leanprover/lean4:v4.37.0"
+platform = "x86_64-unknown-linux-gnu"
+spec = "semantics/kayo-lang-ir/spec/main.kayo"
+proof_modules = ["Division", "Fuel", "Laws", "Values", "Widths"]
+freeze = "freeze.txt"
+frozen_theorems = 31
+generated_theorems = 12
+audited_modules = 11
+axioms = ["propext", "Classical.choice", "Quot.sound"]
+forbidden_tokens = 0
+partial_definitions = 0
+bridge_imports = 0
+warm_target_ms = 500
+
+[method]
+command = "cargo build --bin kayo && semantics/kayo-lang-ir/lean/measure.sh"
+cold = "Wall time of lake build after lake clean, including the local prelude."
+warm = "Wall time of lake build with unchanged inputs. Emission, audit and freeze verification are timed separately."
+edit = "Rename a local hypothesis in eval_fuel_mono, time lake build, then restore Fuel.lean and rebuild."
+heartbeats = "Raw IO.getNumHeartbeats deltas around elabCommand with Elab.async disabled."
+
+[current]
+declarations = 3288
+audit_passed = true
+freeze_check_passed = true
+regenerated_files_changed = 0
+cold_ms = 10824
+warm_ms = 330
+edit_ms = 941
+regenerate_ms = 246
+proof_loc = 162
+theorems = 19
+heartbeats = 7308459
+[current.raw_heartbeats]
+div_rem_zero = 204211
+div_rem_checked = 517771
+euclidean_reconstruction = 168087
+eval_fuel_mono = 43809
+mask_u8_range = 166722
+signed_i64_range = 236280
+narrow_u64_to_u8 = 151212
+euclidean_law = 313329
+numeric_before = 70153
+insert_numeric = 1440848
+render_number = 41400
+residue_bounds = 160635
+residue_fixed = 180268
+residue_idempotent = 19020
+checked_bounds = 736768
+cast_checked = 25714
+saturate_bounds = 418836
+u256_checked_bounds = 216147
+u256_add_overflow = 2197249
+
+[repeat]
+command = "hyperfine --warmup 1 --runs 9 'lake build'"
+wall = "Unchanged builds on a busy 32-CPU host. The 500 ms target was met on the first warm build but missed on both repeat medians."
+five_run_median_ms = 533
+nine_run_median_ms = 975
+nine_run_min_ms = 864
+nine_run_max_ms = 1450
