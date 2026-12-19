@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::finalize::finalize_audit_report;
 use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
-use super::review::{ReviewLedger, reconcile_case};
+use super::review::{ReviewLedger, reconcile_case, reconcile_case_with_outcome};
 use super::{
     AuditOptions, AuditReport, CaseAuditEntry, CuratedMutationRow, CuratedMutationSummary,
     FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus,
@@ -25,7 +25,7 @@ use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_flow_spec_coverage,
     find_sibling_mutations_toml, load_mutations_toml, resolve_legs, resolve_spec_root_dir,
-    run_cached, run_kayo_flow_mutations, run_spec_ast_mutations_against_flow,
+    run_cached, run_spec_ast_mutations_against_flow,
 };
 use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
@@ -379,7 +379,18 @@ pub(super) fn run_external_driver_audit(
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             (path, text)
         };
-        let rev_info = reconcile_case(&fc.id, &abs_path, &src, ledger, repo_root);
+        let observed_preview = fc
+            .oracle
+            .as_deref()
+            .or_else(|| fc.legs.get("core-eval").map(String::as_str));
+        let rev_info = reconcile_case_with_outcome(
+            &fc.id,
+            &abs_path,
+            &src,
+            observed_preview,
+            ledger,
+            repo_root,
+        );
         let (group_key, group_label) = classify_case_group(&fc.id, &abs_path, flow_meta);
         let parity_ok = fc.holds || fc.waived;
         let mut leg_map = leg_cells(&fc.leg_verdicts, &selected, &disabled, |name, _| {
@@ -537,13 +548,19 @@ pub(super) fn run_external_driver_audit(
             backend: "mutations",
             detail: format!("{} has no mutations", mut_path.display()),
         })?;
-        let mrep = run_kayo_flow_mutations(
+        let base_table = base_core.digest_table();
+        let toolchain = crate::lang::cache::ToolchainId::current();
+        let mrep = crate::lang::flow::run_kayo_flow_mutations_cached(
             &manifest,
             &loaded,
             &flow_report,
             &mut_inputs,
             Some(&[CompareLeg::CoreEval]),
             false,
+            Some(&base_table),
+            Some(&spec_cov.case_dep_sets),
+            objects.cache,
+            Some(&toolchain),
         )?;
         {
             cur.total = mrep.total;
@@ -704,7 +721,113 @@ pub(super) fn run_external_driver_audit(
     );
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
     report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
+    let transform_summary = audit_core_transforms(&base_core, spec_cov.case_dep_sets.len());
+    let tf_failed = transform_summary.failures.len();
+    report.axes.push(super::AxisScore::build(
+        "checks",
+        "transforms",
+        "Digest & Blast-Radius Invariants",
+        false,
+        transform_summary.checks_passed,
+        tf_failed,
+        0,
+        0,
+        "overview",
+    ));
+    for fail in &transform_summary.failures {
+        report.soundness_ok = false;
+        report.soundness_failures.push(fail.clone());
+        report.gaps.push(super::GapItem {
+            severity: super::GapSeverity::Soundness,
+            axis: "transforms".to_owned(),
+            id: "digest-invariance".to_owned(),
+            file: Some(rel_display(target, repo_root)),
+            summary: fail.clone(),
+            action: "Fix canonical Core-IR hashing or blast-radius isolation regression".to_owned(),
+        });
+    }
+    report.transforms = Some(transform_summary);
     Ok(report)
+}
+
+fn audit_core_transforms(
+    base_core: &crate::lang::core_ir::CoreProgram,
+    case_depsets_recorded: usize,
+) -> super::TransformAuditSummary {
+    let base_table = base_core.digest_table();
+    let mut failures = Vec::new();
+    let mut passed = 0_usize;
+    let total = 4_usize;
+
+    // 1. World-1 digest matches sealed CoreDigestTable.
+    if base_core.semantic_digest == base_table.world1_digest.to_string() {
+        passed += 1;
+    } else {
+        failures.push(
+            "world1-digest-mismatch: CoreProgram::semantic_digest disagrees with CoreDigestTable"
+                .to_owned(),
+        );
+    }
+
+    // 2. World-2 test insertion leaves World-1 digests invariant.
+    let mut with_w2 = base_core.clone();
+    with_w2.tests.insert(
+        0,
+        crate::lang::core_ir::TestDecl {
+            name: "__ca36_w2_probe".to_owned(),
+            hook_binds: Vec::new(),
+            body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
+        },
+    );
+    if with_w2.digest_table() == base_table {
+        passed += 1;
+    } else {
+        failures.push(
+            "world2-isolation: inserting a World-2 test changed World-1 digests".to_owned(),
+        );
+    }
+
+    // 3. Reversing top-level `fns` order leaves every DefDigest and world1_digest invariant.
+    let mut reversed = base_core.clone();
+    reversed.fns.reverse();
+    if reversed.digest_table() == base_table {
+        passed += 1;
+    } else {
+        failures.push(
+            "decl-order-invariance: reordering CoreProgram::fns changed digests".to_owned(),
+        );
+    }
+
+    // 4. Appending an isolated function has zero blast-radius leak onto pre-existing defs.
+    let mut appended = base_core.clone();
+    appended.fns.push(crate::lang::core_ir::FnDecl {
+        name: "__ca36_isolated_probe".to_owned(),
+        type_params: Vec::new(),
+        is_partial: false,
+        decreases: None,
+        requires: None,
+        params: Vec::new(),
+        ret_ty: crate::lang::core_ir::TypeExpr::Unit,
+        body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
+    });
+    let report =
+        crate::lang::transform::measure_blast_radius(&base_table, &appended.digest_table());
+    if report.unchanged.len() == base_table.defs.len() {
+        passed += 1;
+    } else {
+        failures.push(format!(
+            "blast-radius-leak: appending an isolated fn perturbed {} pre-existing defs",
+            base_table.defs.len().saturating_sub(report.unchanged.len())
+        ));
+    }
+
+    super::TransformAuditSummary {
+        world1_decls_hashed: base_table.defs.len(),
+        case_depsets_recorded,
+        checks_passed: passed,
+        checks_total: total,
+        failures,
+    }
 }
 
 

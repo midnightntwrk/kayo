@@ -6,6 +6,7 @@ pub mod analyze;
 pub mod ast;
 pub mod audit;
 pub mod backend;
+pub mod bisect;
 pub mod cache;
 pub mod check;
 pub mod compare;

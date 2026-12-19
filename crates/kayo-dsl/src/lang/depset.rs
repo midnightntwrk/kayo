@@ -36,6 +36,9 @@ use crate::lang::hash::{CanonEncode as _, CanonSink};
 /// Named ref-table namespace storing [`CaseOutcomeWitness`] pointers.
 pub const CASE_WITNESS_REF_NAMESPACE: &str = "case-outcome-witness";
 
+/// Named ref-table namespace storing [`MutantKillWitness`] pointers (`CA-29`).
+pub const MUTANT_KILL_REF_NAMESPACE: &str = "mutant-kill-witness";
+
 /// Blob schema version for serialized [`CaseDepSet`] blobs (`CacheArtifactKind::DepSet`).
 pub const CASE_DEPSET_SCHEMA: u16 = 1;
 
@@ -43,8 +46,13 @@ pub const CASE_DEPSET_SCHEMA: u16 = 1;
 /// (`CacheArtifactKind::OutcomeRecord`).
 pub const CASE_WITNESS_SCHEMA: u16 = 1;
 
+/// Blob schema version for serialized [`MutantKillWitness`] blobs
+/// (`CacheArtifactKind::MutantKillWitness`).
+pub const MUTANT_KILL_SCHEMA: u16 = 1;
+
 const DOMAIN_CASE_ID: &[u8] = b"kayo-dsl:v1:case-id\0";
 const DOMAIN_CONSTS_SNAPSHOT: &[u8] = b"kayo-dsl:v1:consts-snapshot\0";
+const DOMAIN_MUTANT_KILL_KEY: &[u8] = b"kayo-dsl:v1:mutant-kill-key\0";
 
 /// Exact dynamic + negative dependency witness for a single evaluated test case (`CA-27`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +256,193 @@ impl CaseDepSet {
             }
         }
         true
+    }
+
+    /// Returns `true` iff any World-1 declaration recorded in this [`CaseDepSet`] changed between
+    /// baseline and `mutant_program` / `mutant_table` (`CA-34`: conic mutation filter).
+    ///
+    /// When this returns `false`, the case is strictly outside the mutant's reverse dependency
+    /// cone and cannot distinguish `mutant_program` from baseline.
+    #[must_use]
+    pub fn is_affected_by_world1(
+        &self,
+        mutant_program: &CoreProgram,
+        mutant_table: &CoreDigestTable,
+    ) -> bool {
+        if self.consts_digest != compute_consts_digest(mutant_program, mutant_table) {
+            return true;
+        }
+        for (key, expected_semantic) in &self.semantic_deps {
+            let Some(def) = mutant_table.defs.get(key) else {
+                return true;
+            };
+            if def.semantic != *expected_semantic {
+                return true;
+            }
+        }
+        for (key, expected_transitive) in &self.transitive_deps {
+            let Some(def) = mutant_table.defs.get(key) else {
+                return true;
+            };
+            if def.transitive != *expected_transitive {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Result of conic mutation filtering (`CA-34`) over a set of baseline cases with [`CaseDepSet`]s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConicFilterResult {
+    /// Case IDs whose [`CaseDepSet`] intersects the mutant's changed declarations (must run).
+    pub in_cone: Vec<String>,
+    /// Case IDs strictly outside the mutant's changed cone (provably unaffected).
+    pub out_of_cone: Vec<String>,
+}
+
+/// Partition `ordered_case_ids` into in-cone and out-of-cone candidates for `mutant_program`
+/// (`CA-34`). Any case without a recorded [`CaseDepSet`] is conservatively placed in `in_cone`.
+#[must_use]
+pub fn filter_cases_in_cone(
+    ordered_case_ids: &[String],
+    case_dep_sets: &BTreeMap<String, CaseDepSet>,
+    mutant_program: &CoreProgram,
+    mutant_table: &CoreDigestTable,
+) -> ConicFilterResult {
+    let mut in_cone = Vec::new();
+    let mut out_of_cone = Vec::new();
+    for id in ordered_case_ids {
+        match case_dep_sets.get(id) {
+            Some(dep_set) if !dep_set.is_affected_by_world1(mutant_program, mutant_table) => {
+                out_of_cone.push(id.clone());
+            }
+            _ => in_cone.push(id.clone()),
+        }
+    }
+    ConicFilterResult {
+        in_cone,
+        out_of_cone,
+    }
+}
+
+/// Persisted witness proving a mutant was killed by a specific case under two same-path outcomes
+/// (`CA-29`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MutantKillWitness {
+    /// Human-readable mutant identifier (informational; lookup key uses content digests).
+    pub mutant_id: String,
+    /// Baseline World-1 [`CoreDigestTable::world1_digest`].
+    pub baseline_world1_digest: ContentDigest,
+    /// Mutant World-1 [`CoreDigestTable::world1_digest`].
+    pub mutant_world1_digest: ContentDigest,
+    /// Stable identifier of the killing corpus case.
+    pub killer_case_id: String,
+    /// Evaluation leg on which both outcomes were observed (e.g. `"core-eval"`).
+    pub leg: String,
+    /// Canonical baseline outcome for `killer_case_id` on `leg`.
+    pub baseline_outcome: String,
+    /// Canonical mutant outcome for `killer_case_id` on `leg` (must differ from baseline).
+    pub mutant_outcome: String,
+    /// Optional content digest of the killer case's [`CaseDepSet`] blob.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killer_dep_set_digest: Option<ContentDigest>,
+}
+
+impl MutantKillWitness {
+    /// Constructs the content-addressed [`CacheKey`] for a mutant kill witness keyed strictly by
+    /// `(toolchain, baseline_world1, mutant_world1, leg)`.
+    #[must_use]
+    pub fn cache_key(
+        toolchain: ToolchainId,
+        baseline_world1: ContentDigest,
+        mutant_world1: ContentDigest,
+        leg: &str,
+    ) -> CacheKey {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(DOMAIN_MUTANT_KILL_KEY);
+        hasher.update(baseline_world1.as_bytes());
+        hasher.update(mutant_world1.as_bytes());
+        update_len_prefixed(&mut hasher, leg.as_bytes());
+        let payload_digest = ContentDigest::from_bytes(*hasher.finalize().as_bytes());
+        CacheKey::new(
+            MUTANT_KILL_REF_NAMESPACE,
+            MUTANT_KILL_SCHEMA,
+            toolchain,
+            payload_digest,
+        )
+    }
+
+    /// Persists this kill witness to `cache` under an RAII GC lease (`CA-29`).
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] if serialization or storage fails, or if `baseline_outcome ==
+    /// mutant_outcome` (not a valid kill witness).
+    pub fn store(
+        &self,
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+    ) -> Result<ContentDigest, CacheError> {
+        if self.baseline_outcome == self.mutant_outcome {
+            return Err(CacheError::Integrity(format!(
+                "invalid kill witness for `{}`: baseline and mutant outcomes are identical",
+                self.mutant_id
+            )));
+        }
+        let payload =
+            serde_json::to_vec(self).map_err(|e| CacheError::Serialization(e.to_string()))?;
+        let refs: Vec<ContentDigest> = self.killer_dep_set_digest.into_iter().collect();
+        let key = Self::cache_key(
+            toolchain.clone(),
+            self.baseline_world1_digest,
+            self.mutant_world1_digest,
+            &self.leg,
+        );
+        let lease = cache.acquire_lease(MUTANT_KILL_REF_NAMESPACE)?;
+        let digest = cache.put_blob(
+            CacheArtifactKind::MutantKillWitness,
+            MUTANT_KILL_SCHEMA,
+            &refs,
+            &payload,
+        )?;
+        cache.put_ref(MUTANT_KILL_REF_NAMESPACE, &key, digest)?;
+        drop(lease);
+        Ok(digest)
+    }
+
+    /// Looks up a previously stored [`MutantKillWitness`] for `(baseline_world1, mutant_world1,
+    /// leg)`.
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] on storage or integrity failure.
+    pub fn lookup(
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+        baseline_world1: ContentDigest,
+        mutant_world1: ContentDigest,
+        leg: &str,
+    ) -> Result<Option<Self>, CacheError> {
+        let key = Self::cache_key(toolchain.clone(), baseline_world1, mutant_world1, leg);
+        let Some(digest) = cache.get_ref(MUTANT_KILL_REF_NAMESPACE, &key)? else {
+            return Ok(None);
+        };
+        let Some(blob) = cache.get_blob(&digest)? else {
+            return Ok(None);
+        };
+        if blob.kind != CacheArtifactKind::MutantKillWitness || blob.schema != MUTANT_KILL_SCHEMA {
+            return Ok(None);
+        }
+        let witness = serde_json::from_slice::<Self>(&blob.payload)
+            .map_err(|e| CacheError::Serialization(e.to_string()))?;
+        if witness.baseline_world1_digest == baseline_world1
+            && witness.mutant_world1_digest == mutant_world1
+            && witness.leg == leg
+            && witness.baseline_outcome != witness.mutant_outcome
+        {
+            Ok(Some(witness))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -656,5 +851,83 @@ test t { f(5) }
         let const_miss =
             eval_program_cached(&mut_const, &cache, &tc1, "case/const").expect("const miss");
         assert!(!const_miss.cache_hit);
+    }
+
+    #[test]
+    fn mutant_kill_witness_and_conic_filter_skip_out_of_cone_cases() {
+        let base_a = elaborate_spec(
+            r"
+fn lhs_fn(x: Int) -> Int { x + 1 }
+fn rhs_fn(x: Int) -> Int { x * 2 }
+test t_left { lhs_fn(5) }
+",
+        )
+        .expect("base_a");
+        let base_b = elaborate_spec(
+            r"
+fn lhs_fn(x: Int) -> Int { x + 1 }
+fn rhs_fn(x: Int) -> Int { x * 2 }
+test t_right { rhs_fn(5) }
+",
+        )
+        .expect("base_b");
+        let mutant_left = elaborate_spec(
+            r"
+fn lhs_fn(x: Int) -> Int { x + 99 }
+fn rhs_fn(x: Int) -> Int { x * 2 }
+test t_left { lhs_fn(5) }
+",
+        )
+        .expect("mutant_left");
+
+        let table_a = base_a.digest_table();
+        let table_b = base_b.digest_table();
+        let table_mut = mutant_left.digest_table();
+
+        let (_, rh_a, fh_a, gh_a) = eval_program_with_grammar_coverage(&base_a, &BTreeMap::new());
+        let (_, rh_b, fh_b, gh_b) = eval_program_with_grammar_coverage(&base_b, &BTreeMap::new());
+        let dep_a = CaseDepSet::from_eval(&base_a, &table_a, &rh_a, &fh_a, &gh_a);
+        let dep_b = CaseDepSet::from_eval(&base_b, &table_b, &rh_b, &fh_b, &gh_b);
+
+        let mut dep_map = BTreeMap::new();
+        dep_map.insert("t_left".to_owned(), dep_a);
+        dep_map.insert("t_right".to_owned(), dep_b);
+
+        let ordered = vec!["t_left".to_owned(), "t_right".to_owned()];
+        let conic = filter_cases_in_cone(&ordered, &dep_map, &mutant_left, &table_mut);
+        assert_eq!(conic.in_cone, vec!["t_left".to_owned()]);
+        assert_eq!(conic.out_of_cone, vec!["t_right".to_owned()]);
+
+        // Store and re-lookup MutantKillWitness in ArtifactCache.
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::dev();
+        let witness = MutantKillWitness {
+            mutant_id: "left-plus-99".to_owned(),
+            baseline_world1_digest: table_a.world1_digest,
+            mutant_world1_digest: table_mut.world1_digest,
+            killer_case_id: "t_left".to_owned(),
+            leg: "core-eval".to_owned(),
+            baseline_outcome: "finished:int(6)".to_owned(),
+            mutant_outcome: "finished:int(104)".to_owned(),
+            killer_dep_set_digest: None,
+        };
+        witness.store(&cache, &tc).expect("store kill witness");
+        let loaded = MutantKillWitness::lookup(
+            &cache,
+            &tc,
+            table_a.world1_digest,
+            table_mut.world1_digest,
+            "core-eval",
+        )
+        .expect("lookup")
+        .expect("present");
+        assert_eq!(loaded, witness);
+
+        // Identical baseline and mutant outcomes must be rejected as an invalid kill witness.
+        let invalid = MutantKillWitness {
+            mutant_outcome: "finished:int(6)".to_owned(),
+            ..witness
+        };
+        assert!(invalid.store(&cache, &tc).is_err());
     }
 }
