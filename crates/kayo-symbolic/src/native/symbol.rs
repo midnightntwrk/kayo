@@ -1210,6 +1210,12 @@ impl SymbolTable {
         &self.sorts
     }
 
+    /// Returns all interned symbols in dense [`SymbolId`] order.
+    #[must_use]
+    pub fn symbols(&self) -> &[Symbol] {
+        &self.symbols
+    }
+
     /// Registers a builtin hook for a concrete sort (e.g. `SortN -> INT.Int`) and pre-interns
     /// common `Bool` and `Int(-128..=255)` literals for that sort.
     pub fn register_sort_hook(&mut self, sort: SortId, hook: HookId) {

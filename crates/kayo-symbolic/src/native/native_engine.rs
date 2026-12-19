@@ -25,7 +25,7 @@ use crate::native::externalize::{
 use crate::native::index::{CompiledRule, RuleId, RulePriority};
 use crate::native::matcher::conjoin_predicates;
 use crate::native::predicate::{PatternState, Predicate};
-use crate::native::prune::BucketTaggedNormalFormCache;
+use crate::native::prune::{BucketTaggedNormalFormCache, TheoryEditSummary};
 use crate::native::rewrite::{NativeTheory, RewriteEngine, UnsupportedAxiom};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::native::smt::{DEFAULT_SMT_CACHE_CAPACITY, ValidityDecider};
@@ -769,6 +769,249 @@ pub fn internalize_kore_definition(
 ) -> Result<NativeTheory, SymbolicError> {
     let (theory, _) = internalize_kore_definition_with_aliases(def, main_module)?;
     Ok(theory)
+}
+
+/// Applies a rule-level overlay from `mutant_def` onto an already-internalized `base`
+/// [`NativeTheory`] (matching `base_def`), sharing `base.symbol_table` and rebuilding ONLY touched
+/// rule indices when non-axiom declarations and structural axioms are unchanged.
+///
+/// Returns `(mutant_theory, edit_summary, overlaid_incrementally)`. Whenever any sort/symbol/alias
+/// declaration or structural axiom changed (or a diffed axiom cannot be cleanly matched), falls
+/// back to full [`internalize_kore_definition`] with [`TheoryEditSummary::conservative_rerun_all`]
+/// so downstream mutant pruning fails closed cleanly.
+///
+/// # Errors
+/// Returns [`SymbolicError`] if full fallback internalization fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies declaration invariance, diffs reachable axioms, compiles changed axioms, and builds symbol-name-keyed edit summary"
+)]
+pub fn overlay_kore_definition_rules(
+    base: &NativeTheory,
+    base_def: &Definition,
+    mutant_def: &Definition,
+    main_module: &str,
+) -> Result<(Arc<NativeTheory>, TheoryEditSummary, bool), SymbolicError> {
+    let fallback = || -> Result<(Arc<NativeTheory>, TheoryEditSummary, bool), SymbolicError> {
+        let full = internalize_kore_definition(mutant_def, main_module)?;
+        Ok((Arc::new(full), TheoryEditSummary::conservative_rerun_all(), false))
+    };
+
+    let Ok(base_mods) = collect_reachable_modules(base_def, main_module) else {
+        return fallback();
+    };
+    let Ok(mut_mods) = collect_reachable_modules(mutant_def, main_module) else {
+        return fallback();
+    };
+    if base_mods.len() != mut_mods.len() {
+        return fallback();
+    }
+
+    let mut base_axioms: Vec<(&[kayo_kore::Identifier], &Pattern, &Attributes)> = Vec::new();
+    let mut mut_axioms: Vec<(&[kayo_kore::Identifier], &Pattern, &Attributes)> = Vec::new();
+    let aliases = collect_module_aliases(&base_mods);
+
+    for (bm, mm) in base_mods.iter().zip(mut_mods.iter()) {
+        if bm.name != mm.name {
+            return fallback();
+        }
+        let mut b_non_ax = Vec::new();
+        let mut m_non_ax = Vec::new();
+        for s in &bm.sentences {
+            match s {
+                Sentence::Axiom {
+                    sort_vars,
+                    pattern,
+                    attributes,
+                } => base_axioms.push((&sort_vars[..], pattern.as_ref(), attributes)),
+                _ => b_non_ax.push(s),
+            }
+        }
+        for s in &mm.sentences {
+            match s {
+                Sentence::Axiom {
+                    sort_vars,
+                    pattern,
+                    attributes,
+                } => mut_axioms.push((&sort_vars[..], pattern.as_ref(), attributes)),
+                _ => m_non_ax.push(s),
+            }
+        }
+        if b_non_ax != m_non_ax {
+            return fallback();
+        }
+    }
+
+    // Diff axiom lists: fast 1-to-1 scan when lengths match, else prefix/suffix trim.
+    let mut removed_axioms = Vec::new();
+    let mut added_axioms = Vec::new();
+    if base_axioms.len() == mut_axioms.len() {
+        for (ba, ma) in base_axioms.iter().zip(mut_axioms.iter()) {
+            if ba != ma {
+                removed_axioms.push(*ba);
+                added_axioms.push(*ma);
+            }
+        }
+    } else {
+        let prefix = base_axioms
+            .iter()
+            .zip(mut_axioms.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let b_rem = &base_axioms[prefix..];
+        let m_rem = &mut_axioms[prefix..];
+        let suffix = b_rem
+            .iter()
+            .rev()
+            .zip(m_rem.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        removed_axioms.extend_from_slice(&b_rem[..b_rem.len() - suffix]);
+        added_axioms.extend_from_slice(&m_rem[..m_rem.len() - suffix]);
+    }
+
+    let mutant_digest = digest_definition(mutant_def);
+    if removed_axioms.is_empty() && added_axioms.is_empty() {
+        let (overlaid, summary) = base.with_rule_overlay(&[], Vec::new(), mutant_digest, None);
+        return Ok((overlaid, summary, true));
+    }
+
+    // Collect high-priority (>200) equation heads once if any diffed axiom is an equation.
+    let mut high_prio_eq_heads: FxHashSet<String> = FxHashSet::default();
+    for (_, pat, attrs) in base_axioms.iter().chain(mut_axioms.iter()) {
+        if find_structural_axiom_attr(attrs).is_some() || is_builtin_injection_collapse_axiom(pat) {
+            continue;
+        }
+        let Ok((prio, _, _)) = effective_rule_priority(attrs) else {
+            return fallback();
+        };
+        if prio.raw() > crate::native::index::OWISE_PRIORITY
+            && let Pattern::Implies { right, .. } = pat
+            && let Some((lhs_pat, _, _)) = extract_equation_body(right)
+            && let Some((lhs_term_pat, _)) = split_term_and_predicates(lhs_pat)
+            && let Pattern::Application { symbol, .. } = lhs_term_pat
+        {
+            high_prio_eq_heads.insert(symbol.as_str().to_owned());
+        }
+    }
+
+    // Reject any structural, injection-collapse, high-priority-tier-crossing, or no-junk axiom edit.
+    let is_overlay_safe_axiom = |pat: &Pattern, attrs: &Attributes| -> bool {
+        if find_structural_axiom_attr(attrs).is_some()
+            || is_builtin_injection_collapse_axiom(pat)
+            || attrs.find_by_symbol("smt-lemma").is_some()
+            || matches!(pat, Pattern::Or { .. })
+        {
+            return false;
+        }
+        matches!(
+            effective_rule_priority(attrs),
+            Ok((prio, _, None)) if prio.raw() <= crate::native::index::OWISE_PRIORITY
+        )
+    };
+    for &(_, pat, attrs) in removed_axioms.iter().chain(added_axioms.iter()) {
+        if !is_overlay_safe_axiom(pat, attrs) {
+            return fallback();
+        }
+    }
+
+    // Compile ONLY the diffed axioms against a scratch clone of `base.symbol_table`.
+    let mut scratch_table = (*base.symbol_table).clone();
+    let orig_sorts = scratch_table.sorts().len();
+    let orig_symbols = scratch_table.symbols().len();
+
+    let mut removed_rule_ids: Vec<RuleId> = Vec::with_capacity(removed_axioms.len());
+    let mut used_base_slots: FxHashSet<RuleId> = FxHashSet::default();
+    for &(sort_vars, pat, attrs) in &removed_axioms {
+        for sv in sort_vars {
+            let _ = scratch_table.intern_sort_variable(sv.as_str());
+        }
+        let Ok(expanded) = expand_aliases(pat, &aliases, 0) else {
+            return fallback();
+        };
+        let mut vars = VarAllocator::default();
+        let Ok(CompiledAxiom::Rule(compiled, None)) = try_compile_axiom(
+            &expanded,
+            attrs,
+            0,
+            &high_prio_eq_heads,
+            &mut scratch_table,
+            &mut vars,
+        ) else {
+            return fallback();
+        };
+        if compiled.theory == TheoryKind::Rewrite
+            && compiled.lhs.is_ground()
+            && matches!(
+                compiled.rhs.kind(),
+                crate::native::term::TermKind::Variable { is_set: false, .. }
+            )
+        {
+            return fallback();
+        }
+        let matched_id = base
+            .rules
+            .iter()
+            .find(|r| {
+                !used_base_slots.contains(&r.id)
+                    && r.theory == compiled.theory
+                    && r.priority == compiled.priority
+                    && r.is_otherwise == compiled.is_otherwise
+                    && r.lhs == compiled.lhs
+                    && r.rhs == compiled.rhs
+                    && r.requires == compiled.requires
+                    && r.ensures == compiled.ensures
+            })
+            .map(|r| r.id);
+        let Some(rid) = matched_id else {
+            return fallback();
+        };
+        used_base_slots.insert(rid);
+        removed_rule_ids.push(rid);
+    }
+
+    let mut added_rules: Vec<CompiledRule> = Vec::with_capacity(added_axioms.len());
+    for &(sort_vars, pat, attrs) in &added_axioms {
+        for sv in sort_vars {
+            let _ = scratch_table.intern_sort_variable(sv.as_str());
+        }
+        let Ok(expanded) = expand_aliases(pat, &aliases, 0) else {
+            return fallback();
+        };
+        let mut vars = VarAllocator::default();
+        let Ok(CompiledAxiom::Rule(compiled, None)) = try_compile_axiom(
+            &expanded,
+            attrs,
+            0,
+            &high_prio_eq_heads,
+            &mut scratch_table,
+            &mut vars,
+        ) else {
+            return fallback();
+        };
+        if compiled.theory == TheoryKind::Rewrite
+            && compiled.lhs.is_ground()
+            && matches!(
+                compiled.rhs.kind(),
+                crate::native::term::TermKind::Variable { is_set: false, .. }
+            )
+        {
+            return fallback();
+        }
+        vars.register_names(&mut scratch_table);
+        added_rules.push(compiled);
+    }
+
+    let override_table = if scratch_table.sorts().len() == orig_sorts
+        && scratch_table.symbols().len() == orig_symbols
+    {
+        None
+    } else {
+        Some(Arc::new(scratch_table))
+    };
+    let (overlaid, summary) =
+        base.with_rule_overlay(&removed_rule_ids, added_rules, mutant_digest, override_table);
+    Ok((overlaid, summary, true))
 }
 
 fn pattern_mentions_var(pat: &Pattern, target: &str, is_set: bool) -> bool {
@@ -4795,5 +5038,61 @@ mod tests {
             .expect("print expected pattern");
         assert_eq!(streamed.states, vec![expected_text]);
         assert_eq!(streamed.polls, first.polls);
+    }
+
+    #[test]
+    fn overlay_kore_definition_rules_shares_symbol_table_and_tracks_touched_buckets() {
+        use std::sync::Arc;
+
+        use crate::native::native_engine::overlay_kore_definition_rules;
+
+        let base_def = parse_definition(SAMPLE_DEFINITION).expect("base definition parses");
+        let mutated_src = SAMPLE_DEFINITION.replace(
+            r#"\dv{SortInt{}}("1")"#,
+            r#"\dv{SortInt{}}("2")"#,
+        );
+        let mut_def = parse_definition(&mutated_src).expect("mutated definition parses");
+
+        let base = Arc::new(
+            internalize_kore_definition(&base_def, "MAIN").expect("base internalizes"),
+        );
+        let (overlaid, summary, used_overlay) =
+            overlay_kore_definition_rules(&base, &base_def, &mut_def, "MAIN")
+                .expect("overlay succeeds");
+
+        assert!(used_overlay, "rule-only edit must use fast rule overlay");
+        assert!(
+            Arc::ptr_eq(&base.symbol_table, &overlaid.symbol_table),
+            "rule overlay must share base SymbolTable via Arc::ptr_eq"
+        );
+        let inc_sym = base
+            .symbol_table
+            .symbol_by_name("inc")
+            .expect("inc symbol present");
+        assert!(
+            summary
+                .touched_buckets
+                .iter()
+                .any(|b| b.head_symbol_index == inc_sym.id().raw()),
+            "touched_buckets must include `inc`: {:?}",
+            summary.touched_buckets
+        );
+
+        // Execution on overlaid theory must match full re-internalization (`inc(5) => 7`).
+        let config = RuntimeConfig::new().into_arc();
+        let engine = NativeSymbolicEngine::new(overlaid, config);
+        let sink = RecordingSink::new();
+        let inc_five =
+            parse_pattern(r#"inc{}(\dv{SortInt{}}("5"))"#).expect("inc(5) parses");
+        let seven = parse_pattern(r#"\dv{SortInt{}}("7")"#).expect("7 parses");
+        let out = engine
+            .simplify(
+                &inc_five,
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded(),
+                &sink,
+            )
+            .expect("simplify on overlaid theory");
+        assert_eq!(out.states, vec![seven]);
     }
 }

@@ -207,6 +207,82 @@ pub fn buckets_intersect(consulted: &[ConsultedBucket], touched: &[ConsultedBuck
     })
 }
 
+impl TheoryEditSummary {
+    /// Conservative summary forcing `MustRerun` on every baseline case (used when non-rule
+    /// declarations or global structural axioms changed).
+    #[must_use]
+    pub fn conservative_rerun_all() -> Self {
+        Self {
+            touched_buckets: Vec::new(),
+            added_to_equation_free_constructor: false,
+            added_wildcard_catch_all: true,
+            edited_smt_lemma: true,
+            changed_symbol_properties: Vec::new(),
+        }
+    }
+}
+
+/// Builds a sound [`TheoryEditSummary`] keyed strictly by symbol name resolved in
+/// `base.symbol_table` (never relying on raw `SymbolId`s from a separately internalized theory).
+#[must_use]
+pub fn summarize_rule_overlay_by_name(
+    base: &NativeTheory,
+    removed_rules: &[&CompiledRule],
+    added_rules: &[&CompiledRule],
+) -> TheoryEditSummary {
+    let mut acc = EditSummaryAccumulator::default();
+    for &rule in removed_rules {
+        acc.touched_set.insert(rule_bucket_by_name(base, rule));
+        if rule.theory == TheoryKind::Predicate {
+            acc.edited_smt_lemma = true;
+        }
+    }
+    for &rule in added_rules {
+        let bucket = rule_bucket_by_name(base, rule);
+        acc.touched_set.insert(bucket);
+        if rule.theory == TheoryKind::Predicate {
+            acc.edited_smt_lemma = true;
+        }
+        if bucket.head_symbol_index == WILDCARD_HEAD_SYMBOL_INDEX {
+            acc.added_wildcard_catch_all = true;
+        } else if rule.theory != TheoryKind::Rewrite
+            && let Some(sym) = base.symbol_table.symbol(SymbolId::new(bucket.head_symbol_index))
+            && sym.is_constructor()
+            && !sym.is_function()
+            && base
+                .equation_index
+                .bucket(rule.theory, Some(sym.id()))
+                .is_none()
+        {
+            acc.added_to_equation_free_constructor = true;
+        }
+    }
+    acc.finish()
+}
+
+fn rule_bucket_by_name(base: &NativeTheory, rule: &CompiledRule) -> ConsultedBucket {
+    let head_idx = rule
+        .head_symbol
+        .and_then(|_| head_symbol_name(&rule.lhs))
+        .and_then(|name| base.symbol_table.symbol_by_name(name))
+        .map_or(WILDCARD_HEAD_SYMBOL_INDEX, |sym| sym.id().raw());
+    ConsultedBucket::new(
+        rule.theory,
+        head_idx,
+        u64::from(rule.effective_priority().raw()),
+    )
+}
+
+fn head_symbol_name(mut term: &Term) -> Option<&str> {
+    loop {
+        match term.kind() {
+            TermKind::Application { symbol, .. } => return Some(symbol.name()),
+            TermKind::As { pattern, .. } => term = pattern,
+            _ => return None,
+        }
+    }
+}
+
 /// Builds a sound [`TheoryEditSummary`] describing how `edits` impact `base`.
 #[must_use]
 pub fn summarize_theory_edits(
@@ -767,5 +843,52 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.lookup(&f_call, ReadingPolicy::strict()), None);
         assert_eq!(cache.lookup(&g_call, ReadingPolicy::strict()), Some(&nf_g));
+    }
+
+    #[test]
+    fn exhausted_head_sentinel_triggers_must_rerun_when_owise_rule_is_added() {
+        use crate::native::index::EXHAUSTED_PRIORITY;
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(603));
+        let sort_int = table.intern_sort("SortInt").id();
+        let sym_f = table.intern_symbol("f", &[sort_int], sort_int, SymbolFlags::FUNCTION, None);
+
+        let owise_edit = TheoryEditSummary {
+            touched_buckets: vec![ConsultedBucket::new(
+                TheoryKind::Function,
+                sym_f.id().raw(),
+                200,
+            )],
+            ..TheoryEditSummary::default()
+        };
+
+        // Case 1: Baseline matched at prio 50 (never fell through -> no EXHAUSTED_PRIORITY).
+        // Adding [owise] (prio 200) CANNOT preempt prio 50 -> ReuseBaseline!
+        let matched_trace = DependencyTrace {
+            consulted_buckets: vec![ConsultedBucket::new(
+                TheoryKind::Function,
+                sym_f.id().raw(),
+                50,
+            )],
+            ..DependencyTrace::new()
+        };
+        assert_eq!(
+            decide_prune(&matched_trace, &owise_edit),
+            PruneDecision::ReuseBaseline
+        );
+
+        // Case 2: Baseline fell through prio 50 without matching (recorded EXHAUSTED_PRIORITY).
+        // Adding [owise] (prio 200) WILL now fire -> MustRerun!
+        let stuck_trace = DependencyTrace {
+            consulted_buckets: vec![
+                ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), 50),
+                ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), EXHAUSTED_PRIORITY),
+            ],
+            ..DependencyTrace::new()
+        };
+        assert_eq!(
+            decide_prune(&stuck_trace, &owise_edit),
+            PruneDecision::MustRerun(PruneRerunReason::ConsultedBucketTouched)
+        );
     }
 }

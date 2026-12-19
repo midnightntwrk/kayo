@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::ops::ControlFlow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use kayo_bundle::MonotonicClock;
@@ -25,7 +25,7 @@ use crate::native::matcher::{
     conjoin_predicates, match_term_tracked,
 };
 use crate::native::predicate::{PatternState, Predicate, PredicateKind};
-use crate::native::smt::{SmtOutcome, ValidityDecider};
+use crate::native::smt::{GuardDecision, ValidityDecider};
 use crate::native::symbol::{SortId, Symbol, SymbolId, SymbolTable};
 use crate::native::term::{Term, TermKind};
 use crate::request::{
@@ -2571,25 +2571,19 @@ impl<'a> Simplifier<'a> {
                 KnowledgeVerdict::Refuted => return Ok(KnowledgeVerdict::Refuted),
                 KnowledgeVerdict::Unknown => {
                     if let Some(smt_lock) = self.smt {
-                        let mut decider =
-                            smt_lock.lock().unwrap_or_else(PoisonError::into_inner);
-                        if decider.is_smt_enabled() {
-                            let premise = ctx.knowledge.path_condition();
-                            if matches!(
-                                decider.decide_validity(premise, &simplified_side),
-                                Ok(SmtOutcome::Valid)
-                            ) {
+                        let premise = ctx.knowledge.path_condition();
+                        match ValidityDecider::decide_guard_shared(
+                            smt_lock,
+                            premise,
+                            &simplified_side,
+                        ) {
+                            Ok(GuardDecision::Entailed) => {
                                 // Entailed by SMT; continue to check `rule.requires`.
-                            } else if matches!(
-                                decider.decide_validity(premise, &Predicate::not(simplified_side)),
-                                Ok(SmtOutcome::Valid)
-                            ) {
-                                return Ok(KnowledgeVerdict::Refuted);
-                            } else {
+                            }
+                            Ok(GuardDecision::Refuted) => return Ok(KnowledgeVerdict::Refuted),
+                            Ok(GuardDecision::Unknown) | Err(_) => {
                                 return Ok(KnowledgeVerdict::Unknown);
                             }
-                        } else {
-                            return Ok(KnowledgeVerdict::Unknown);
                         }
                     } else {
                         return Ok(KnowledgeVerdict::Unknown);
@@ -2619,16 +2613,11 @@ impl<'a> Simplifier<'a> {
             return Ok(verdict);
         }
         if let Some(smt_lock) = self.smt {
-            let mut decider = smt_lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if decider.is_smt_enabled() {
-                let premise = ctx.knowledge.path_condition();
-                if matches!(decider.decide_validity(premise, &simplified), Ok(SmtOutcome::Valid)) {
-                    return Ok(KnowledgeVerdict::Entailed);
-                }
-                let negated = Predicate::not(simplified);
-                if matches!(decider.decide_validity(premise, &negated), Ok(SmtOutcome::Valid)) {
-                    return Ok(KnowledgeVerdict::Refuted);
-                }
+            let premise = ctx.knowledge.path_condition();
+            match ValidityDecider::decide_guard_shared(smt_lock, premise, &simplified) {
+                Ok(GuardDecision::Entailed) => return Ok(KnowledgeVerdict::Entailed),
+                Ok(GuardDecision::Refuted) => return Ok(KnowledgeVerdict::Refuted),
+                Ok(GuardDecision::Unknown) | Err(_) => {}
             }
         }
         Ok(KnowledgeVerdict::Unknown)

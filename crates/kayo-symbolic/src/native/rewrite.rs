@@ -14,12 +14,16 @@ use crate::native::definedness::{Apartness, check_terms_apart_with_table};
 use crate::native::externalize::{
     ExternalizeError, state_to_kore_pattern, state_to_kore_pattern_with_vars,
 };
-use crate::native::index::{CompiledRule, RuleId, RuleIndex, extract_head_symbol};
+use crate::native::index::{
+    CompiledRule, EXHAUSTED_PRIORITY, RuleId, RuleIndex, WILDCARD_HEAD_SYMBOL_INDEX,
+    extract_head_symbol,
+};
 use crate::native::matcher::{
     MatchOutcome, Substitution, apply_substitution, apply_substitution_predicate,
     conjoin_predicates, match_term_all_tracked, match_term_tracked,
 };
 use crate::native::predicate::{PatternState, Predicate};
+use crate::native::prune::{TheoryEditSummary, summarize_rule_overlay_by_name};
 use crate::native::simplify::{
     CoverageCollector, KnowledgeVerdict, LazyKnowledge, PollTracker, Simplifier, SimplifyContext,
     SimplifyHalt, lookup_rule,
@@ -116,6 +120,90 @@ impl NativeTheory {
     #[must_use]
     pub fn rule(&self, id: RuleId) -> Option<&CompiledRule> {
         lookup_rule(&self.rules, id)
+    }
+
+    /// Produces a derived [`NativeTheory`] sharing `symbol_table` (`Arc::clone` when `override_table`
+    /// is `None`), removing `removed_rule_ids`, appending `added_rules` with dense [`RuleId`]s,
+    /// rebuilding ONLY touched equation/rewrite indices, and returning a symbol-name-keyed
+    /// [`TheoryEditSummary`] for sound mutant pruning.
+    #[must_use]
+    pub fn with_rule_overlay(
+        &self,
+        removed_rule_ids: &[RuleId],
+        mut added_rules: Vec<CompiledRule>,
+        new_digest: ContentDigest,
+        override_table: Option<Arc<SymbolTable>>,
+    ) -> (Arc<Self>, TheoryEditSummary) {
+        let removed_set: FxHashSet<RuleId> = removed_rule_ids.iter().copied().collect();
+        let mut removed_refs: Vec<&CompiledRule> = Vec::with_capacity(removed_set.len());
+        let mut touched_equations = false;
+        let mut touched_rewrites = false;
+
+        let mut next_rules: Vec<CompiledRule> =
+            Vec::with_capacity(self.rules.len().saturating_add(added_rules.len()));
+        for rule in self.rules.as_ref() {
+            if removed_set.contains(&rule.id) {
+                removed_refs.push(rule);
+                if rule.theory == TheoryKind::Rewrite {
+                    touched_rewrites = true;
+                } else {
+                    touched_equations = true;
+                }
+            } else {
+                next_rules.push(rule.clone());
+            }
+        }
+
+        let mut next_id = self
+            .rules
+            .iter()
+            .map(|r| r.id.raw().saturating_add(1))
+            .max()
+            .unwrap_or(0);
+        for rule in &mut added_rules {
+            rule.id = RuleId::new(next_id);
+            next_id = next_id.saturating_add(1);
+            if rule.theory == TheoryKind::Rewrite {
+                touched_rewrites = true;
+            } else {
+                touched_equations = true;
+            }
+        }
+        let added_refs: Vec<&CompiledRule> = added_rules.iter().collect();
+        let summary = summarize_rule_overlay_by_name(self, &removed_refs, &added_refs);
+        next_rules.extend(added_rules);
+
+        let equation_index = if touched_equations {
+            let eq_rules: Vec<CompiledRule> = next_rules
+                .iter()
+                .filter(|r| r.theory != TheoryKind::Rewrite)
+                .cloned()
+                .collect();
+            RuleIndex::build(&eq_rules)
+        } else {
+            self.equation_index.clone()
+        };
+        let rewrite_index = if touched_rewrites {
+            let rw_rules: Vec<CompiledRule> = next_rules
+                .iter()
+                .filter(|r| r.theory == TheoryKind::Rewrite)
+                .cloned()
+                .collect();
+            RuleIndex::build(&rw_rules)
+        } else {
+            self.rewrite_index.clone()
+        };
+
+        let symbol_table = override_table.unwrap_or_else(|| Arc::clone(&self.symbol_table));
+        let overlaid = Arc::new(Self {
+            symbol_table,
+            rules: next_rules.into(),
+            equation_index,
+            rewrite_index,
+            definition_digest: new_digest,
+            unsupported_axioms: Arc::clone(&self.unsupported_axioms),
+        });
+        (overlaid, summary)
     }
 }
 
@@ -705,6 +793,13 @@ impl RewriteEngine {
             });
 
         if has_cross_head_candidates {
+            // Cross-head rewrite scan may match rules belonging to arbitrary heads; record a
+            // wildcard rewrite bucket so any rewrite-rule mutation invalidates pruning soundly.
+            collector.record_bucket(ConsultedBucket::new(
+                TheoryKind::Rewrite,
+                WILDCARD_HEAD_SYMBOL_INDEX,
+                EXHAUSTED_PRIORITY,
+            ));
             let mut by_prio: std::collections::BTreeMap<u32, Vec<&CompiledRule>> =
                 std::collections::BTreeMap::new();
             for rule in self.theory.rules.as_ref() {

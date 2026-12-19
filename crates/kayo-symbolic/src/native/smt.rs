@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustc_hash::{FxHashMap, FxHasher};
 
@@ -130,22 +130,45 @@ impl SmtSolverFactory for NoOpSmtFactory {
     }
 }
 
+/// Joint dual-polarity decision for a rule guard `guard` under path condition `premise`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GuardDecision {
+    /// `premise -> guard` is valid (guard holds on all models of `premise`).
+    Entailed,
+    /// `premise -> !guard` is valid (guard is refuted on all models of `premise`).
+    Refuted,
+    /// Neither polarity could be proved within `rlimit` (or SMT is disabled).
+    Unknown,
+}
+
+/// Discriminates single-polarity validity queries from joint dual-polarity guard queries so
+/// learned lemmas carried across `pop` in a shared solver session NEVER pollute single-polarity
+/// cache entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QueryPolarity {
+    /// Single-polarity validity check `premise -> goal`.
+    Single,
+    /// Joint dual-polarity guard check (`premise -> goal` then `premise -> !goal` in one session).
+    Joint,
+}
+
 /// Deterministic, value-based cache key for an SMT validity query.
 ///
-/// Keyed strictly by `(definition_epoch, smt_rlimit, premise, goal)` using cached `u64` hashes
-/// and `Arc::ptr_eq`-accelerated structural [`Predicate`] equality, with zero raw pointer keys
-/// and zero wall-clock fields.
+/// Keyed strictly by `(definition_epoch, smt_rlimit, polarity, premise, goal)` using cached `u64`
+/// hashes and `Arc::ptr_eq`-accelerated structural [`Predicate`] equality, with zero raw pointer
+/// keys and zero wall-clock fields.
 #[derive(Clone, Debug)]
 pub struct SmtQueryKey {
     cached_hash: u64,
     definition_epoch: DefinitionEpoch,
     smt_rlimit: u32,
+    polarity: QueryPolarity,
     premise: Predicate,
     goal: Predicate,
 }
 
 impl SmtQueryKey {
-    /// Constructs a canonical query cache key and computes its cached `u64` hash in one pass.
+    /// Constructs a canonical single-polarity query cache key.
     #[must_use]
     pub fn new(
         definition_epoch: DefinitionEpoch,
@@ -153,9 +176,31 @@ impl SmtQueryKey {
         premise: Predicate,
         goal: Predicate,
     ) -> Self {
+        Self::with_polarity(definition_epoch, smt_rlimit, QueryPolarity::Single, premise, goal)
+    }
+
+    /// Constructs a canonical joint dual-polarity guard cache key.
+    #[must_use]
+    pub fn new_joint(
+        definition_epoch: DefinitionEpoch,
+        smt_rlimit: u32,
+        premise: Predicate,
+        guard: Predicate,
+    ) -> Self {
+        Self::with_polarity(definition_epoch, smt_rlimit, QueryPolarity::Joint, premise, guard)
+    }
+
+    fn with_polarity(
+        definition_epoch: DefinitionEpoch,
+        smt_rlimit: u32,
+        polarity: QueryPolarity,
+        premise: Predicate,
+        goal: Predicate,
+    ) -> Self {
         let mut hasher = FxHasher::default();
         definition_epoch.hash(&mut hasher);
         smt_rlimit.hash(&mut hasher);
+        polarity.hash(&mut hasher);
         premise.cached_hash().hash(&mut hasher);
         goal.cached_hash().hash(&mut hasher);
         let cached_hash = hasher.finish();
@@ -163,9 +208,16 @@ impl SmtQueryKey {
             cached_hash,
             definition_epoch,
             smt_rlimit,
+            polarity,
             premise,
             goal,
         }
+    }
+
+    /// Returns the query polarity tag (`Single` vs `Joint`).
+    #[must_use]
+    pub const fn polarity(&self) -> QueryPolarity {
+        self.polarity
     }
 
     /// Returns the cached `u64` hash of this key.
@@ -204,6 +256,7 @@ impl PartialEq for SmtQueryKey {
         self.cached_hash == other.cached_hash
             && self.definition_epoch == other.definition_epoch
             && self.smt_rlimit == other.smt_rlimit
+            && self.polarity == other.polarity
             && (self.premise.ptr_eq(&other.premise) || self.premise == other.premise)
             && (self.goal.ptr_eq(&other.goal) || self.goal == other.goal)
     }
@@ -422,6 +475,8 @@ pub struct ValidityDecider {
     smt_enabled: bool,
     factory: Arc<dyn SmtSolverFactory>,
     cache: SmtQueryCache,
+    joint_cache: FxHashMap<SmtQueryKey, GuardDecision>,
+    joint_cache_capacity: usize,
     smt_queries: u64,
 }
 
@@ -456,6 +511,8 @@ impl ValidityDecider {
             smt_enabled,
             factory,
             cache: SmtQueryCache::new(cache_capacity),
+            joint_cache: FxHashMap::default(),
+            joint_cache_capacity: cache_capacity,
             smt_queries: 0,
         }
     }
@@ -485,6 +542,8 @@ impl ValidityDecider {
             smt_enabled: factory.is_enabled(),
             factory,
             cache: SmtQueryCache::new(cache_capacity),
+            joint_cache: FxHashMap::default(),
+            joint_cache_capacity: cache_capacity,
             smt_queries: 0,
         }
     }
@@ -625,6 +684,159 @@ impl ValidityDecider {
         } else {
             Ok(SmtOutcome::Valid)
         }
+    }
+
+    /// Decides both polarities of `guard` under `premise` (`premise -> guard` and
+    /// `premise -> !guard`) using ONE scoped [`SmtSolverSession`] and caching the result strictly
+    /// under `(definition_epoch, smt_rlimit, premise, guard, Joint)` (never writing to the
+    /// single-polarity cache).
+    ///
+    /// # Errors
+    /// Returns [`SymbolicError`] if the underlying solver factory or session fails.
+    pub fn decide_guard(
+        &mut self,
+        premise: &Predicate,
+        guard: &Predicate,
+    ) -> Result<GuardDecision, SymbolicError> {
+        if let Some(fast) = try_syntactic_guard(premise, guard) {
+            return Ok(fast);
+        }
+        let key = SmtQueryKey::new_joint(
+            self.definition_epoch,
+            self.smt_rlimit,
+            premise.clone(),
+            guard.clone(),
+        );
+        if let Some(&cached) = self.joint_cache.get(&key) {
+            return Ok(cached);
+        }
+        if !self.smt_enabled || !self.factory.is_enabled() {
+            return Ok(GuardDecision::Unknown);
+        }
+        let (decision, queries) =
+            run_joint_guard_session(self.factory.as_ref(), self.smt_rlimit, premise, guard)?;
+        self.smt_queries = self.smt_queries.saturating_add(queries);
+        self.insert_joint_cache(key, decision);
+        Ok(decision)
+    }
+
+    /// Executes dual-polarity [`Self::decide_guard`] through a shared [`Mutex`], releasing the
+    /// lock BEFORE opening the Z3 solver session so concurrent workers do not serialize on solver
+    /// I/O, while keeping cache reads/writes atomic and strictly isolated to `Joint` keys.
+    ///
+    /// # Errors
+    /// Returns [`SymbolicError`] if the underlying solver factory or session fails.
+    pub fn decide_guard_shared(
+        lock: &Mutex<Self>,
+        premise: &Predicate,
+        guard: &Predicate,
+    ) -> Result<GuardDecision, SymbolicError> {
+        if let Some(fast) = try_syntactic_guard(premise, guard) {
+            return Ok(fast);
+        }
+        let (factory, rlimit, key) = {
+            let decider = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if !decider.smt_enabled || !decider.factory.is_enabled() {
+                return Ok(GuardDecision::Unknown);
+            }
+            let key = SmtQueryKey::new_joint(
+                decider.definition_epoch,
+                decider.smt_rlimit,
+                premise.clone(),
+                guard.clone(),
+            );
+            if let Some(&cached) = decider.joint_cache.get(&key) {
+                return Ok(cached);
+            }
+            (Arc::clone(&decider.factory), decider.smt_rlimit, key)
+        };
+        let (decision, queries) =
+            run_joint_guard_session(factory.as_ref(), rlimit, premise, guard)?;
+        let mut decider = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        decider.smt_queries = decider.smt_queries.saturating_add(queries);
+        decider.insert_joint_cache(key, decision);
+        drop(decider);
+        Ok(decision)
+    }
+
+    fn insert_joint_cache(&mut self, key: SmtQueryKey, decision: GuardDecision) {
+        if self.joint_cache_capacity == 0 {
+            return;
+        }
+        if !self.joint_cache.contains_key(&key)
+            && self.joint_cache.len() >= self.joint_cache_capacity
+        {
+            self.joint_cache.clear();
+        }
+        self.joint_cache.insert(key, decision);
+    }
+}
+
+fn try_syntactic_guard(premise: &Predicate, guard: &Predicate) -> Option<GuardDecision> {
+    if matches!(try_syntactic_validity(premise, guard), Some(SmtOutcome::Valid)) {
+        return Some(GuardDecision::Entailed);
+    }
+    let negated = Predicate::not(guard.clone());
+    if matches!(try_syntactic_validity(premise, &negated), Some(SmtOutcome::Valid)) {
+        return Some(GuardDecision::Refuted);
+    }
+    None
+}
+
+fn run_joint_guard_session(
+    factory: &dyn SmtSolverFactory,
+    rlimit: u32,
+    premise: &Predicate,
+    guard: &Predicate,
+) -> Result<(GuardDecision, u64), SymbolicError> {
+    let mut premise_conjuncts = Vec::new();
+    flatten_conjuncts(premise, &mut premise_conjuncts);
+    if premise_conjuncts.iter().any(|item| item.is_false()) {
+        return Ok((GuardDecision::Entailed, 0));
+    }
+    premise_conjuncts.retain(|item| !item.is_true());
+
+    let mut session = factory.new_scoped_session(rlimit)?;
+    for fact in &premise_conjuncts {
+        session.assert_formula(fact)?;
+    }
+
+    let mut queries = 0_u64;
+
+    // Polarity 1: check `premise -> guard` (i.e. `premise /\ !guard` UNSAT).
+    let mut goal_conjuncts = Vec::new();
+    flatten_conjuncts(guard, &mut goal_conjuncts);
+    let mut entailed = true;
+    for sub_goal in goal_conjuncts {
+        if syntactic_entails_atom(premise, &premise_conjuncts, sub_goal) {
+            continue;
+        }
+        session.push()?;
+        session.assert_formula(&Predicate::not(sub_goal.clone()))?;
+        queries = queries.saturating_add(1);
+        tls::record_smt_query();
+        let sat = session.check_sat()?;
+        session.pop()?;
+        if sat != SmtSatResult::Unsat {
+            entailed = false;
+            break;
+        }
+    }
+    if entailed {
+        return Ok((GuardDecision::Entailed, queries));
+    }
+
+    // Polarity 2 (reusing the same scoped session): check `premise -> !guard` (`premise /\ guard` UNSAT).
+    session.push()?;
+    session.assert_formula(guard)?;
+    queries = queries.saturating_add(1);
+    tls::record_smt_query();
+    let sat = session.check_sat()?;
+    session.pop()?;
+    if sat == SmtSatResult::Unsat {
+        Ok((GuardDecision::Refuted, queries))
+    } else {
+        Ok((GuardDecision::Unknown, queries))
     }
 }
 
@@ -1030,5 +1242,42 @@ mod tests {
         assert_eq!(outcome, SmtOutcome::Invalid);
         assert_eq!(factory.sessions_created(), 1);
         assert_eq!(decider.smt_queries(), 1);
+    }
+
+    #[test]
+    fn decide_guard_reuses_single_session_and_never_pollutes_single_polarity_cache() {
+        use crate::native::smt::GuardDecision;
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(10));
+        let sort_int = table.intern_sort("SortInt").id();
+        let x = Term::element_variable(0, sort_int);
+        let guard = Predicate::equals(x, Term::int_literal(sort_int, 7_i64));
+
+        // RecordingFactory returns Sat when `invalid_goal` matches `!guard` (so polarity 1 fails),
+        // then Unsat for polarity 2 (`guard`), yielding Refuted inside ONE single solver session!
+        let factory = Arc::new(RecordingFactory::new(Some(guard.clone())));
+        let decider_lock = Mutex::new(ValidityDecider::with_rlimit(
+            table.epoch(),
+            50_000,
+            Arc::clone(&factory) as Arc<dyn SmtSolverFactory>,
+            8,
+        ));
+
+        let first = ValidityDecider::decide_guard_shared(&decider_lock, &Predicate::truth(), &guard)
+            .expect("decide_guard_shared succeeds");
+        assert_eq!(first, GuardDecision::Refuted);
+        // Only ONE solver session opened across BOTH polarities!
+        assert_eq!(factory.sessions_created(), 1);
+
+        // Second identical call hits the Joint cache (still 1 session created!).
+        let second =
+            ValidityDecider::decide_guard_shared(&decider_lock, &Predicate::truth(), &guard)
+                .expect("cached decide_guard_shared succeeds");
+        assert_eq!(second, GuardDecision::Refuted);
+        assert_eq!(factory.sessions_created(), 1);
+
+        // Single-polarity cache MUST remain untouched (zero cross-polarity pollution)!
+        let decider = decider_lock.lock().expect("lock");
+        assert_eq!(decider.cache().len(), 0);
     }
 }

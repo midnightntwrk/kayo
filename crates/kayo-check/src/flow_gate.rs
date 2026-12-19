@@ -28,8 +28,11 @@ use kayo_kore::{
     parse_definition_to_kast, parse_pattern_to_kast, quote_as, quote_str, unquote, unquote_as,
 };
 use kayo_symbolic::native::externalize::term_to_kore_pattern;
-use kayo_symbolic::native::native_engine::internalize_kore_definition;
+use kayo_symbolic::native::native_engine::{
+    internalize_kore_definition, overlay_kore_definition_rules,
+};
 use kayo_symbolic::native::predicate::PatternState;
+use kayo_symbolic::native::prune::{DependencyTrace, TheoryEditSummary, decide_prune};
 use kayo_symbolic::native::rewrite::{NativeTheory, RewriteEngine};
 use kayo_symbolic::native::symbol::{SortId, Symbol, SymbolTable};
 use kayo_symbolic::native::term::{Term, TermKind, cmp_term};
@@ -4691,6 +4694,9 @@ pub struct CaseGateOutcome {
     /// Dense rule sentence indices hit during execution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hit_rules: Vec<u32>,
+    /// Pre-narrowing rule buckets consulted during baseline execution (used for sound mutant pruning).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consulted_buckets: Vec<ConsultedBucket>,
     /// Optional per-symbol and per-rule poll profile (populated when `FlowGateOptions::profile_polls` is `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_profile: Option<PollProfile>,
@@ -5144,6 +5150,7 @@ pub fn run_flow_gate(
             stop_reason: run.stop_reason,
             stop_detail: run.stop_detail,
             hit_rules: run.hit_rules,
+            consulted_buckets: run.consulted_buckets,
             poll_profile: run.poll_profile,
             difference: judgment.difference,
             cached: was_cached,
@@ -6250,7 +6257,42 @@ impl MutationGateReport {
     }
 }
 
-type MutantWaveEntry<'a> = (&'a str, Option<(CachedCaseRun, KillClass)>);
+type MutantWaveEntry<'a> = (&'a str, Option<(CachedCaseRun, KillClass, bool)>);
+
+/// Sound fail-closed pruning check: returns `true` ONLY when `base` finished cleanly with tracked
+/// `consulted_buckets` and `decide_prune` proves `edit_summary` cannot affect the baseline run.
+fn can_reuse_baseline_for_mutant(base: &CaseGateOutcome, edit_summary: &TheoryEditSummary) -> bool {
+    if base.stop_reason != StopReason::Finished
+        || is_baseline_inconclusive(base)
+        || base.consulted_buckets.is_empty()
+    {
+        return false;
+    }
+    let trace = DependencyTrace {
+        consulted_buckets: base.consulted_buckets.clone(),
+        accessed_total_symbols: Vec::new(),
+        accessed_functional_symbols: Vec::new(),
+        // Conservative non-zero SMT query count so any `[smt-lemma]` edit fails closed to MustRerun.
+        smt_queries: 1,
+    };
+    decide_prune(&trace, edit_summary).can_reuse()
+}
+
+fn baseline_as_cached_run(base: &CaseGateOutcome) -> CachedCaseRun {
+    CachedCaseRun {
+        answer: base.answer.clone(),
+        answer_kore: base.answer_kore.clone(),
+        answer_kind: base.answer_kind,
+        k_cell_empty: base.k_cell_empty,
+        steps: base.steps,
+        polls: base.polls,
+        stop_reason: base.stop_reason,
+        stop_detail: base.stop_detail.clone(),
+        hit_rules: base.hit_rules.clone(),
+        consulted_buckets: base.consulted_buckets.clone(),
+        poll_profile: None,
+    }
+}
 
 /// Executes the live mutation gate for `catalog` against `flow`, `compiled`, and `baseline`.
 ///
@@ -6492,8 +6534,13 @@ pub fn run_flow_mutations(
         };
 
         let mutant_def = mutant_ws.definition();
-        let mutant_theory = match internalize_kore_definition(mutant_def, &flow.spec.main_module) {
-            Ok(th) => Arc::new(th),
+        let (mutant_theory, edit_summary, _overlaid) = match overlay_kore_definition_rules(
+            &compiled.theory,
+            compiled.workspace.definition(),
+            mutant_def,
+            &flow.spec.main_module,
+        ) {
+            Ok(res) => res,
             Err(err) => {
                 record_inconclusive_error(
                     CheckError::from(err),
@@ -6507,8 +6554,18 @@ pub fn run_flow_mutations(
                 continue;
             }
         };
-        let mutant_kast_to_symbol = build_kast_label_map(mutant_def, &mutant_theory.symbol_table);
-        let mutant_kore_to_kast = build_kore_to_kast_label_map(mutant_def);
+        let shared_symbol_table =
+            Arc::ptr_eq(&mutant_theory.symbol_table, &compiled.theory.symbol_table);
+        let owned_kast_to_symbol = (!shared_symbol_table)
+            .then(|| build_kast_label_map(mutant_def, &mutant_theory.symbol_table));
+        let owned_kore_to_kast =
+            (!shared_symbol_table).then(|| build_kore_to_kast_label_map(mutant_def));
+        let mutant_kast_to_symbol = owned_kast_to_symbol
+            .as_ref()
+            .unwrap_or(&compiled.kast_to_symbol);
+        let mutant_kore_to_kast = owned_kore_to_kast
+            .as_ref()
+            .unwrap_or(&compiled.kore_to_kast);
 
         // Build killer-first schedule: declared killers -> hints -> coverage witnesses -> cheapest.
         let schedule = build_killer_first_schedule(
@@ -6547,6 +6604,12 @@ pub fn run_flow_mutations(
                             ) else {
                                 return Ok((case_id, None));
                             };
+                            if can_reuse_baseline_for_mutant(base, &edit_summary) {
+                                return Ok((
+                                    case_id,
+                                    Some((baseline_as_cached_run(base), KillClass::Survived, true)),
+                                ));
+                            }
                             let case_floor = if base.answer_kind == AnswerKind::Refused
                                 || base.answer_kind.is_ticket()
                             {
@@ -6573,11 +6636,11 @@ pub fn run_flow_mutations(
                             let init_term = build_initial_config_from_preparsed(
                                 preparsed,
                                 &mutant_theory,
-                                &mutant_kast_to_symbol,
+                                mutant_kast_to_symbol,
                             )?;
                             let mut effective_poll_limit = poll_limit;
                             let mut m_run = execute_native_case(
-                                &mutant_kore_to_kast,
+                                mutant_kore_to_kast,
                                 &mutant_theory,
                                 init_term.clone(),
                                 budget,
@@ -6594,7 +6657,7 @@ pub fn run_flow_mutations(
                                 effective_poll_limit = ruled_bound;
                                 let ruled_budget = budget.with_max_polls(ruled_bound);
                                 m_run = execute_native_case(
-                                    &mutant_kore_to_kast,
+                                    mutant_kore_to_kast,
                                     &mutant_theory,
                                     init_term,
                                     ruled_budget,
@@ -6631,7 +6694,7 @@ pub fn run_flow_mutations(
                             if kc.is_kill() && !options.full {
                                 found_kill.store(true, Ordering::Relaxed);
                             }
-                            Ok((case_id, Some((m_run, kc))))
+                            Ok((case_id, Some((m_run, kc, false))))
                         })
                         .collect()
                 });
@@ -6646,10 +6709,12 @@ pub fn run_flow_mutations(
 
             let mut stop_after_wave = false;
             for (case_id, outcome_opt) in entries {
-                let Some((m_run, kc)) = outcome_opt else {
+                let Some((m_run, kc, pruned)) = outcome_opt else {
                     continue;
                 };
-                cases_run += 1;
+                if !pruned {
+                    cases_run += 1;
+                }
                 let m_kind = m_run.answer_kind;
                 let m_polls = m_run.polls;
                 let base_opt = baseline_by_id.get(case_id).copied();
@@ -6712,7 +6777,7 @@ pub fn run_flow_mutations(
                 .into_iter()
                 .collect();
             if !missing_sides.is_empty() {
-                let side_results: Result<Vec<(&str, CachedCaseRun)>, CheckError> =
+                let side_results: Result<Vec<(&str, CachedCaseRun, bool)>, CheckError> =
                     pool.install(|| {
                         missing_sides
                             .par_iter()
@@ -6722,6 +6787,9 @@ pub fn run_flow_mutations(
                                 else {
                                     return None;
                                 };
+                                if can_reuse_baseline_for_mutant(base, &edit_summary) {
+                                    return Some(Ok((side, baseline_as_cached_run(base), true)));
+                                }
                                 let case_floor = if base.answer_kind == AnswerKind::Refused
                                     || base.answer_kind.is_ticket()
                                 {
@@ -6746,25 +6814,27 @@ pub fn run_flow_mutations(
                                 let run = build_initial_config_from_preparsed(
                                     preparsed,
                                     &mutant_theory,
-                                    &mutant_kast_to_symbol,
+                                    mutant_kast_to_symbol,
                                 )
                                 .and_then(|init_term| {
                                     execute_native_case(
-                                        &mutant_kore_to_kast,
+                                        mutant_kore_to_kast,
                                         &mutant_theory,
                                         init_term,
                                         budget,
                                         CoverageConfig::default(),
                                     )
                                 });
-                                Some(run.map(|r| (side, r)))
+                                Some(run.map(|r| (side, r, false)))
                             })
                             .collect()
                     });
                 match side_results {
                     Ok(sides) => {
-                        for (side, m_run) in sides {
-                            cases_run += 1;
+                        for (side, m_run, pruned) in sides {
+                            if !pruned {
+                                cases_run += 1;
+                            }
                             mutant_runs.insert(side, m_run);
                         }
                     }
@@ -7934,6 +8004,7 @@ expect = { ends = [{ cells = { answer = "done(good())" } }] }
                     stop_reason: StopReason::Finished,
                     stop_detail: None,
                     hit_rules: Vec::new(),
+                    consulted_buckets: Vec::new(),
                     poll_profile: None,
                     difference: None,
                     cached: false,
@@ -7954,6 +8025,7 @@ expect = { ends = [{ cells = { answer = "done(good())" } }] }
                     stop_reason: StopReason::PollLimit,
                     stop_detail: None,
                     hit_rules: Vec::new(),
+                    consulted_buckets: Vec::new(),
                     poll_profile: None,
                     difference: None,
                     cached: false,
@@ -8830,6 +8902,7 @@ endmodule []
             stop_reason: StopReason::Finished,
             stop_detail: None,
             hit_rules: Vec::new(),
+            consulted_buckets: Vec::new(),
             poll_profile: None,
             difference: None,
             cached: false,
@@ -9792,6 +9865,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             stop_reason: refused_run.stop_reason,
             stop_detail: refused_run.stop_detail,
             hit_rules: Vec::new(),
+            consulted_buckets: Vec::new(),
             poll_profile: None,
             difference: judgment.difference,
             cached: false,

@@ -22,6 +22,10 @@ pub const OWISE_PRIORITY: u32 = 200;
 /// Sentinel head symbol index recorded in [`ConsultedBucket`] when consulting wildcard-head rules.
 pub const WILDCARD_HEAD_SYMBOL_INDEX: u32 = u32::MAX;
 
+/// Sentinel priority recorded in [`ConsultedBucket`] when dispatch on a head symbol exhausts all
+/// priority tiers without matching (so adding a lower-priority `[owise]` rule invalidates pruning).
+pub const EXHAUSTED_PRIORITY: u64 = u64::MAX;
+
 const THEORY_COUNT: usize = 6;
 
 const fn theory_slot(theory: TheoryKind) -> usize {
@@ -924,7 +928,6 @@ impl RuleIndex {
     ) -> ControlFlow<()> {
         let partition = &self.partitions[theory_slot(theory)];
         let first_arg = args.first();
-        let mut consulted_any = false;
 
         if let Some(head_id) = head {
             let head_bucket = partition
@@ -941,7 +944,6 @@ impl RuleIndex {
                 .map_or(&[][..], RuleBucket::priority_groups);
 
             if !head_groups.is_empty() || !wild_groups.is_empty() {
-                consulted_any = true;
                 let mut hi = 0_usize;
                 let mut wi = 0_usize;
                 while hi < head_groups.len() || wi < wild_groups.len() {
@@ -997,47 +999,42 @@ impl RuleIndex {
                     }
                 }
             }
-            if !consulted_any {
-                let sentinel = ConsultedBucket::new(
-                    theory,
-                    head_id.raw(),
-                    u64::from(OWISE_PRIORITY),
-                );
-                let _ = visit(
-                    sentinel,
-                    CandidateGroup {
-                        priority: RulePriority::OWISE,
-                        rules: &[],
-                    },
-                );
-            }
-        } else if let Some(wildcard) = &partition.wildcard_bucket {
-            for group in wildcard.priority_groups() {
-                let consulted = ConsultedBucket::new(
-                    theory,
-                    WILDCARD_HEAD_SYMBOL_INDEX,
-                    u64::from(group.priority.raw()),
-                );
-                if visit(
-                    consulted,
-                    CandidateGroup {
-                        priority: group.priority,
-                        rules: &group.rules,
-                    },
-                )
-                .is_break()
-                {
-                    return ControlFlow::Break(());
+            // Dispatch exhausted every priority group without matching: emit `EXHAUSTED_PRIORITY`
+            // so adding ANY rule (including `[owise]` at prio 200) to `(theory, head_id)` triggers
+            // re-execution during mutant pruning.
+            let exhausted = ConsultedBucket::new(theory, head_id.raw(), EXHAUSTED_PRIORITY);
+            let _ = visit(
+                exhausted,
+                CandidateGroup {
+                    priority: RulePriority::OWISE,
+                    rules: &[],
+                },
+            );
+        } else {
+            if let Some(wildcard) = &partition.wildcard_bucket {
+                for group in wildcard.priority_groups() {
+                    let consulted = ConsultedBucket::new(
+                        theory,
+                        WILDCARD_HEAD_SYMBOL_INDEX,
+                        u64::from(group.priority.raw()),
+                    );
+                    if visit(
+                        consulted,
+                        CandidateGroup {
+                            priority: group.priority,
+                            rules: &group.rules,
+                        },
+                    )
+                    .is_break()
+                    {
+                        return ControlFlow::Break(());
+                    }
                 }
             }
-        } else {
-            let sentinel = ConsultedBucket::new(
-                theory,
-                WILDCARD_HEAD_SYMBOL_INDEX,
-                u64::from(OWISE_PRIORITY),
-            );
+            let exhausted =
+                ConsultedBucket::new(theory, WILDCARD_HEAD_SYMBOL_INDEX, EXHAUSTED_PRIORITY);
             let _ = visit(
-                sentinel,
+                exhausted,
                 CandidateGroup {
                     priority: RulePriority::OWISE,
                     rules: &[],
@@ -1077,7 +1074,7 @@ fn term_rigidly_requires_non_constructor(root: &Term) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CompiledRule, DiscriminationKey, OWISE_PRIORITY, RuleId, RuleIndex, RulePriority,
+        CompiledRule, DiscriminationKey, EXHAUSTED_PRIORITY, RuleId, RuleIndex, RulePriority,
     };
     use crate::native::symbol::{DefinitionEpoch, SymbolFlags, SymbolTable};
     use crate::native::term::Term;
@@ -1200,7 +1197,10 @@ mod tests {
         assert!(candidates.is_empty());
         assert_eq!(
             log,
-            vec![ConsultedBucket::new(TheoryKind::Function, f.id().raw(), 25)]
+            vec![
+                ConsultedBucket::new(TheoryKind::Function, f.id().raw(), 25),
+                ConsultedBucket::new(TheoryKind::Function, f.id().raw(), EXHAUSTED_PRIORITY),
+            ]
         );
 
         let g = table.intern_symbol("g", &[sort_int], sort_int, SymbolFlags::FUNCTION, None);
@@ -1217,7 +1217,7 @@ mod tests {
             vec![ConsultedBucket::new(
                 TheoryKind::Function,
                 g.id().raw(),
-                u64::from(OWISE_PRIORITY),
+                EXHAUSTED_PRIORITY,
             )]
         );
     }
