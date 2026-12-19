@@ -232,13 +232,17 @@ pub enum KStrLitList {
 pub enum KGrammarIdentTail {
     NonTermBlock(Str, List<KGrammarItemDecl>),
     NonTermBlockSelf(List<KGrammarItemDecl>),
+    ParamNonTermBlock(KParamList, Str, List<KGrammarItemDecl>),
     TokCapRule(Str, List<KGrammarSym>, KGrammarRhs),
+    TokVariantRule(Str, KIdList, List<KGrammarSym>, KGrammarRhs),
     TypedOneRule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedOptRule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedMany0Rule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedMany1Rule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedSep0Rule(Str, Str, List<KGrammarSym>, KGrammarRhs),
     TypedSep1Rule(Str, Str, List<KGrammarSym>, KGrammarRhs),
+    TypedCallRule(Str, KExprList, List<KGrammarSym>, KGrammarRhs),
+    ByteReadRule(Str, Str, KExprList, List<KGrammarSym>, KGrammarRhs),
     NonTermRule(List<KGrammarSym>, KGrammarRhs),
 }
 
@@ -261,6 +265,7 @@ pub enum KQualCtorList {
 pub enum KGrammarSym {
     Lit(Str),
     TokCap(Str, Str),
+    TokVariant(Str, Str, KIdList),
     NonTerm(Str),
     TypedOne(Str, Str),
     TypedOpt(Str, Str),
@@ -268,6 +273,8 @@ pub enum KGrammarSym {
     TypedMany1(Str, Str),
     TypedSep0(Str, Str, Str),
     TypedSep1(Str, Str, Str),
+    TypedCall(Str, Str, KExprList),
+    ByteRead(Str, Str, Str, KExprList),
 }
 
 pub enum KGrammarRhs {
@@ -332,7 +339,7 @@ pub enum KFieldInit {
 
 pub enum KListElem {
     Expr(KExpr),
-    Spread(Str),
+    Spread(KExpr),
 }
 
 pub enum KListElemList {

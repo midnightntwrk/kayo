@@ -1319,6 +1319,7 @@ impl<'a> Lower<'a> {
             token_dfas,
             lr_table: None,
             format: g.format.clone(),
+            runtime_cache: crate::lang::cst_runtime::CoreGrammarCache::default(),
         };
         cg.lr_table = Some(std::sync::Arc::new(
             crate::lang::grammar_lr::build_lalr1_table(&cg),

@@ -9,7 +9,7 @@
 
 pub use super::core_nodes::*;
 pub use crate::lang::ast::{FormatDirective, FormatTarget};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -346,14 +346,14 @@ pub enum GrammarSourceKind {
 /// Strictly excluded from World-1 `canon_core_grammar` / `DefDigest` / `world1_digest` hashing so
 /// layout edits never invalidate Lean proofs or Z3 caches; hashed separately via
 /// [`CoreGrammar::fmt_policy_blake3`] for `O(1)` CAS invalidation of `fmt` projections & checks.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreFormatSpec {
     /// Validated declarative formatting directives (with spans stripped).
     pub directives: Vec<CoreFormatDirective>,
 }
 
 /// Span-free sealed directive inside [`CoreFormatSpec`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoreFormatDirective {
     /// Emit listed constructor(s) with zero internal spaces.
     Tight(Vec<FormatTarget>),
@@ -485,24 +485,32 @@ pub struct CoreGrammar {
     /// World-1 `canon_core_grammar` hashing!).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<CoreFormatSpec>,
+    /// Lazy compiled runtime + formatting policy cache (excluded from serialization, equality,
+    /// and World-1 hashing).
+    #[serde(skip)]
+    pub(crate) runtime_cache: crate::lang::cst_runtime::CoreGrammarCache,
 }
 
 impl CoreGrammar {
-    /// Computes the deterministic World-2 BLAKE3 policy digest covering this grammar's semantic
-    /// digest + optional `format { ... }` specification (used for `O(1)` CAS invalidation of
-    /// generic DSL `fmt` checks without perturbing World-1 proofs).
+    /// Computes (and caches) the deterministic World-2 BLAKE3 policy digest covering this
+    /// grammar's semantic digest + optional `format { ... }` specification (used for `O(1)` CAS
+    /// invalidation of generic DSL `fmt` checks without perturbing World-1 proofs).
     #[must_use]
     pub fn fmt_policy_blake3(&self) -> String {
-        let mut h = blake3::Hasher::new();
-        h.update(b"kayo-grammar-fmt-policy:v1\0");
-        h.update(crate::lang::core_hash::canon_core_grammar(self).as_bytes());
-        if let Some(spec) = &self.format
-            && let Ok(bytes) = serde_json::to_vec(spec)
-        {
-            h.update(b"\0format=");
-            h.update(&bytes);
-        }
-        h.finalize().to_hex().to_string()
+        self.runtime_cache
+            .fmt_policy_hash(|| {
+                let mut h = blake3::Hasher::new();
+                h.update(b"kayo-grammar-fmt-policy:v1\0");
+                h.update(crate::lang::core_hash::canon_core_grammar(self).as_bytes());
+                if let Some(spec) = &self.format
+                    && let Ok(bytes) = serde_json::to_vec(spec)
+                {
+                    h.update(b"\0format=");
+                    h.update(&bytes);
+                }
+                h.finalize().to_hex().to_string()
+            })
+            .to_owned()
     }
     /// Returns `true` when this grammar declares multiple nonterminals, typed EBNF references,
     /// or Tier B enum-variant terminals.

@@ -2277,18 +2277,18 @@ id = "fmt:token-spelling-and-steering"
 category = "CST Formatter"
 description = "Formatter preserves raw hex literals, pipe chains, nested generics, right-shifts, bits!, and steerable trailing-comma / newline structs"
 cases = ["fmt-hex-and-pipes-in", "fmt-hex-and-pipes-out", "fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out"]
-rules = ["fmt_slot::hex_literal", "fmt_slot::pipe_op", "fmt_slot::nested_generics", "fmt_slot::shr_op", "fmt_slot::bits_macro", "fmt_slot::trailing_comma_multiline", "fmt_slot::newline_steered_multiline", "fmt_slot::inline_brace_lit"]
+rules = ["fmt::KExpr::HexLit", "fmt::KExpr::Pipe", "fmt::KType::Generic", "fmt::KExpr::Shr", "fmt::KPat::Bits", "fmt::KExpr::StructLit", "fmt_dir::chain:KExpr::Pipe", "fmt_dir::inline:KExpr::StructLit", "fmt_dir::steerable:KFieldInitList"]
 
 [[obligation]]
 id = "fmt:comments-and-surface"
 category = "CST Formatter"
 description = "Formatter preserves Roslyn/Biome leading, trailing, inline block, EOF comments, blank lines, and grammar/machine surface"
 cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out", "fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out"]
-rules = ["fmt_slot::leading_comment", "fmt_slot::trailing_comment", "fmt_slot::block_comment_inline", "fmt_slot::blank_line_preserved", "fmt_slot::eof_comment", "fmt_slot::grammar_rule", "fmt_slot::grammar_sep_list"]
+rules = ["fmt::KTopItem::Grammar", "fmt::KTopItem::Machine", "fmt::KTopItem::Law", "fmt::KGrammarSym::TypedSep1", "fmt_dir::block:KTopItem::Grammar", "fmt_dir::blank_line:KProgram::Program.items"]
 
 [[obligation]]
 id = "fmt:grammar-format-fmt-off-and-lints"
 category = "CST Formatter"
 description = "Formatter covers co-located grammar format { ... }, // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
 cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out"]
-rules = ["fmt::GrammarFormat", "fmt_slot::fmt_off_region", "fmt_slot::line_comment_steered_multiline", "fmt_slot::block_trailing_comma", "fmt_slot::smashed_line_lint", "fmt_lint::smashed-line"]
+rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KFieldDeclList", "fmt_lint::smashed-line"]

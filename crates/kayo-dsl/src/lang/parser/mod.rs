@@ -1,13 +1,12 @@
 #![forbid(unsafe_code)]
 //! Recursive-descent + Pratt parser for finalized `kayo-lang`.
 
-pub mod cst;
 mod decl;
 mod expr;
 mod grammar;
 mod pat;
 
-pub use cst::{CstParseResult, KayoSyntaxKind, parse_cst};
+pub use crate::lang::fmt::parse_kayo_cst as parse_cst;
 
 use crate::lang::ast::{Program, TopItem, TypeExpr};
 use crate::lang::span::{LangError, Span};
@@ -31,18 +30,6 @@ pub fn parse_program(src: &str) -> Result<Program, LangError> {
 pub fn parse_tokens(tokens: Vec<Token>) -> Result<Program, LangError> {
     let mut parser = Parser::new(tokens);
     parser.parse_program()
-}
-
-/// Like [`parse_tokens`], but returns the original token vector on error so resilient CST parsing
-/// avoids cloning `Vec<Token>` on the common valid path.
-pub(crate) fn parse_tokens_recoverable(
-    tokens: Vec<Token>,
-) -> Result<Program, (LangError, Vec<Token>)> {
-    let mut parser = Parser::new(tokens);
-    match parser.parse_program() {
-        Ok(prog) => Ok(prog),
-        Err(err) => Err((err, parser.tokens)),
-    }
 }
 
 /// Maximum syntactic nesting depth allowed by [`Parser`] and [`parse_cst`].

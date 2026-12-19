@@ -30,9 +30,14 @@ grammar KayoLang: KayoLex <-> KProgram {
     }
 
     KTopItem {
-        "import" Ident(m) "::" "{" ids:KIdList "}" ";" <-> KTopItem::Import(m, ids);
+        "import" Ident(m) ids:KOptImportList ";" <-> KTopItem::Import(m, ids);
         "pub" d:KPubDecl <-> KTopItem::Pub(d);
         d:KPubDecl <-> d;
+    }
+
+    KOptImportList -> KIdList {
+        <-> KIdList::Nil;
+        "::" "{" ids:KIdList "}" <-> ids;
     }
 
     // Declarations that may carry `pub`, exactly as in the Rust parser.
@@ -260,9 +265,24 @@ grammar KayoLang: KayoLex <-> KProgram {
         attrs:KAttr* "token" Ident(n) ty:KOptTypeAnn? "=" StrLit(pat) ";" <-> KGrammarItemDecl::InlineToken(attrs, n, ty, pat);
         "precedence" "{" lvls:KPrecLevel* "}" <-> KGrammarItemDecl::Precedence(lvls);
         "format" "{" dirs:KFormatDir* "}" <-> KGrammarItemDecl::Format(dirs);
-        "<->" rhs:KGrammarRhs ";" <-> KGrammarItemDecl::RuleEmpty(rhs);
-        s:KGrammarLitSym syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarItemDecl::RuleLead(s, syms, rhs);
+        rhs:KGrammarRuleEnd <-> KGrammarItemDecl::RuleEmpty(rhs);
+        s:KGrammarLitSym syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarItemDecl::RuleLead(s, syms, rhs);
         Ident(id) tail:KGrammarIdentTail <-> KGrammarItemDecl::IdentRule(id, tail);
+    }
+
+    KGrammarRuleEnd -> KGrammarRhs {
+        "<->" rhs:KGrammarRhs ";" <-> rhs;
+        "<->" rhs:KGrammarRhs "where" "{" b:KBlock "}" ";" <-> rhs;
+    }
+
+    KOptVarList -> KIdList {
+        <-> KIdList::Nil;
+        "(" vs:KIdList ")" <-> vs;
+    }
+
+    KOptCallArgs -> KExprList {
+        <-> KExprList::Nil;
+        "(" args:KExprList ")" <-> args;
     }
 
     KFormatDir {
@@ -300,14 +320,18 @@ grammar KayoLang: KayoLex <-> KProgram {
     KGrammarIdentTail {
         "->" Ident(ast) "{" ds:KGrammarItemDecl* "}" <-> KGrammarIdentTail::NonTermBlock(ast, ds);
         "{" ds:KGrammarItemDecl* "}" <-> KGrammarIdentTail::NonTermBlockSelf(ds);
-        "(" Ident(v) ")" syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TokCapRule(v, syms, rhs);
-        ":" Ident(nt) syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TypedOneRule(nt, syms, rhs);
-        ":" Ident(nt) "?" syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TypedOptRule(nt, syms, rhs);
-        ":" Ident(nt) "*" syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TypedMany0Rule(nt, syms, rhs);
-        ":" Ident(nt) "+" syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TypedMany1Rule(nt, syms, rhs);
-        ":" "{" Ident(nt) StrLit(sep) "}" "*" syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TypedSep0Rule(nt, sep, syms, rhs);
-        ":" "{" Ident(nt) StrLit(sep) "}" "+" syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TypedSep1Rule(nt, sep, syms, rhs);
-        syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::NonTermRule(syms, rhs);
+        "(" ps:KParamList ")" "->" Ident(ast) "{" ds:KGrammarItemDecl* "}" <-> KGrammarIdentTail::ParamNonTermBlock(ps, ast, ds);
+        "(" Ident(v) ")" syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TokCapRule(v, syms, rhs);
+        "::" Ident(v) vs:KOptVarList syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TokVariantRule(v, vs, syms, rhs);
+        ":" Ident(nt) syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TypedOneRule(nt, syms, rhs);
+        ":" Ident(nt) "?" syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TypedOptRule(nt, syms, rhs);
+        ":" Ident(nt) "*" syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TypedMany0Rule(nt, syms, rhs);
+        ":" Ident(nt) "+" syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TypedMany1Rule(nt, syms, rhs);
+        ":" "{" Ident(nt) StrLit(sep) "}" "*" syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TypedSep0Rule(nt, sep, syms, rhs);
+        ":" "{" Ident(nt) StrLit(sep) "}" "+" syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TypedSep1Rule(nt, sep, syms, rhs);
+        ":" Ident(nt) "(" args:KExprList ")" syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::TypedCallRule(nt, args, syms, rhs);
+        ":" Ident(b) "::" Ident(prim) args:KOptCallArgs syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::ByteReadRule(b, prim, args, syms, rhs);
+        syms:KGrammarSym* rhs:KGrammarRuleEnd <-> KGrammarIdentTail::NonTermRule(syms, rhs);
     }
 
     KPrecLevel {
@@ -329,6 +353,7 @@ grammar KayoLang: KayoLex <-> KProgram {
     KGrammarSym {
         StrLit(s) <-> KGrammarSym::Lit(s);
         Ident(tok) "(" Ident(v) ")" <-> KGrammarSym::TokCap(tok, v);
+        Ident(en) "::" Ident(v) vs:KOptVarList <-> KGrammarSym::TokVariant(en, v, vs);
         Ident(v) <-> KGrammarSym::NonTerm(v);
         Ident(v) ":" Ident(nt) <-> KGrammarSym::TypedOne(v, nt);
         Ident(v) ":" Ident(nt) "?" <-> KGrammarSym::TypedOpt(v, nt);
@@ -336,6 +361,8 @@ grammar KayoLang: KayoLex <-> KProgram {
         Ident(v) ":" Ident(nt) "+" <-> KGrammarSym::TypedMany1(v, nt);
         Ident(v) ":" "{" Ident(nt) StrLit(sep) "}" "*" <-> KGrammarSym::TypedSep0(v, nt, sep);
         Ident(v) ":" "{" Ident(nt) StrLit(sep) "}" "+" <-> KGrammarSym::TypedSep1(v, nt, sep);
+        Ident(v) ":" Ident(nt) "(" args:KExprList ")" <-> KGrammarSym::TypedCall(v, nt, args);
+        Ident(v) ":" Ident(b) "::" Ident(prim) args:KOptCallArgs <-> KGrammarSym::ByteRead(v, b, prim, args);
     }
 
     KGrammarRhs {
@@ -453,7 +480,7 @@ grammar KayoLang: KayoLex <-> KProgram {
 
     KListElem {
         e:KExpr <-> KListElem::Expr(e);
-        Ident(r) "@" ".." <-> KListElem::Spread(r);
+        e:KExpr "@" ".." <-> KListElem::Spread(e);
     }
 
     KListElemList {
@@ -736,12 +763,13 @@ grammar KayoLang: KayoLex <-> KProgram {
         tight_around ".", "::";
 
         block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
-        inline KTopItem::Import, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule;
+        inline KTopItem::Import, KOptImportList, KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule;
         line KBlock, KArmExpr, KTopItem::Effect.hs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
         soft_line KAttr;
-        blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds;
+        blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds, KGrammarIdentTail::ParamNonTermBlock.ds;
         chain KExpr::Pipe, KExpr::And, KExpr::Or, KExpr::Implies;
-        group KTopItem::Import, KGrammarItemDecl::InlineToken, KGrammarItemDecl::RuleEmpty, KGrammarItemDecl::RuleLead, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::NonTermRule;
+        group KTopItem::Import;
+        group KGrammarItemDecl::InlineToken, KGrammarItemDecl::RuleEmpty, KGrammarItemDecl::RuleLead, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::TokVariantRule, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedCallRule, KGrammarIdentTail::ByteReadRule, KGrammarIdentTail::NonTermRule;
 
         steerable KFieldDeclList, KParamList, KVariantList, KTypeList, KFieldInitList, KExprList, KMatchArmList, KHandleArmList, KPatList, KTapeDeclList, KMappingArmList, KTokenDeclList, KListElemList, KListPatElemList, KBitFieldList, KHookBindList, KEffectBindList, KTapeDiffList, KTapeOrInitList, KFieldPatList;
         steerable(no_trailing_sep) KStateMatchArmList;
@@ -764,7 +792,7 @@ grammar KayoLang: KayoLex <-> KProgram {
         in KStmt::Discard {
             tight_after "discard";
         }
-        in KFnDecl::Fn, KFnDecl::PartialFn, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarRhs::Ctor, KAttr::Arg, KFormatArgs::OptTargets {
+        in KFnDecl::Fn, KFnDecl::PartialFn, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::ParamNonTermBlock, KGrammarSym::TypedCall, KGrammarIdentTail::TypedCallRule, KOptVarList, KOptCallArgs, KGrammarRhs::Ctor, KAttr::Arg, KFormatArgs::OptTargets {
             tight_before "(";
         }
         in KExpr::Unconstrained {
@@ -781,18 +809,28 @@ grammar KayoLang: KayoLex <-> KProgram {
         in KExpr::Forall, KExpr::Exists, KLawBody::ForallSlice, KLawBody::ForallVals {
             space_after ".";
         }
-        in KTopItem::Import {
+        in KOptImportList {
             tight_before "{";
             tight_inside "{" "}";
             steerable(no_trailing_sep) KIdList;
         }
-        in KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KExpr::MachineInit, KExpr::MachineRun {
+        in KGrammarRuleEnd, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KExpr::MachineInit, KExpr::MachineRun {
             space_inside "{" "}";
         }
-        in KGrammarSym::TypedOne, KGrammarSym::TypedOpt, KGrammarSym::TypedMany0, KGrammarSym::TypedMany1, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule {
+        in KGrammarSym::TypedOne, KGrammarSym::TypedOpt, KGrammarSym::TypedMany0, KGrammarSym::TypedMany1, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarSym::TypedCall, KGrammarSym::ByteRead, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedCallRule, KGrammarIdentTail::ByteReadRule {
             tight_around ":";
+        }
+        in KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule {
             tight_inside "{" "}";
-            tight_before "?", "*", "+";
+        }
+        in KGrammarSym::TypedOpt, KGrammarIdentTail::TypedOptRule {
+            tight_before "?";
+        }
+        in KGrammarSym::TypedMany0, KGrammarSym::TypedSep0, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedSep0Rule {
+            tight_before "*";
+        }
+        in KGrammarSym::TypedMany1, KGrammarSym::TypedSep1, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep1Rule {
+            tight_before "+";
         }
     }
 }

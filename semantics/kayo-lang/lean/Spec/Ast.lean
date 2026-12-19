@@ -696,7 +696,7 @@ inductive KHandleArmList where
   | Cons : KHandleArm → KHandleArmList → KHandleArmList
 inductive KListElem where
   | Expr : KExpr → KListElem
-  | Spread : String → KListElem
+  | Spread : KExpr → KListElem
 inductive KListElemList where
   | Nil : KListElemList
   | Single : KListElem → KListElemList
@@ -816,7 +816,7 @@ termination_by structural x
 def __kayo_canon_KListElem (x : KListElem) : String :=
   match x with
   | .Expr a0 => "ctor(KListElem::Expr(" ++ String.intercalate ", " [(__kayo_canon_KExpr a0)] ++ "))"
-  | .Spread a0 => "ctor(KListElem::Spread(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Spread a0 => "ctor(KListElem::Spread(" ++ String.intercalate ", " [(__kayo_canon_KExpr a0)] ++ "))"
 termination_by structural x
 def __kayo_canon_KListElemList (x : KListElemList) : String :=
   match x with
@@ -987,7 +987,7 @@ termination_by structural x
 def __kayo_eq_KListElem (x y : KListElem) : Bool :=
   match x, y with
   | .Expr a0, .Expr b0 => (__kayo_eq_KExpr a0 b0)
-  | .Spread a0, .Spread b0 => (a0 == b0)
+  | .Spread a0, .Spread b0 => (__kayo_eq_KExpr a0 b0)
   | _, _ => false
 termination_by structural x
 def __kayo_eq_KListElemList (x y : KListElemList) : Bool :=
@@ -1246,7 +1246,7 @@ termination_by structural x
 def __kayo_lt_KListElem (x y : KListElem) : Bool :=
   match x, y with
   | .Expr a0, .Expr b0 => (__kayo_lt_KExpr a0 b0)
-  | .Spread a0, .Spread b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Spread a0, .Spread b0 => (__kayo_lt_KExpr a0 b0)
   | x', y' => __kayo_tag_KListElem x' < __kayo_tag_KListElem y'
 termination_by structural x
 def __kayo_lt_KListElemList (x y : KListElemList) : Bool :=
@@ -2278,6 +2278,7 @@ instance : KayoKeyOrd KGrammarRhs := ⟨__kayo_lt_KGrammarRhs⟩
 inductive KGrammarSym where
   | Lit : String → KGrammarSym
   | TokCap : String → String → KGrammarSym
+  | TokVariant : String → String → KIdList → KGrammarSym
   | NonTerm : String → KGrammarSym
   | TypedOne : String → String → KGrammarSym
   | TypedOpt : String → String → KGrammarSym
@@ -2285,10 +2286,13 @@ inductive KGrammarSym where
   | TypedMany1 : String → String → KGrammarSym
   | TypedSep0 : String → String → String → KGrammarSym
   | TypedSep1 : String → String → String → KGrammarSym
+  | TypedCall : String → String → KExprList → KGrammarSym
+  | ByteRead : String → String → String → KExprList → KGrammarSym
 def __kayo_canon_KGrammarSym (x : KGrammarSym) : String :=
   match x with
   | .Lit a0 => "ctor(KGrammarSym::Lit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .TokCap a0 a1 => "ctor(KGrammarSym::TokCap(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .TokVariant a0 a1 a2 => "ctor(KGrammarSym::TokVariant(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .NonTerm a0 => "ctor(KGrammarSym::NonTerm(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .TypedOne a0 a1 => "ctor(KGrammarSym::TypedOne(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .TypedOpt a0 a1 => "ctor(KGrammarSym::TypedOpt(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
@@ -2296,12 +2300,15 @@ def __kayo_canon_KGrammarSym (x : KGrammarSym) : String :=
   | .TypedMany1 a0 a1 => "ctor(KGrammarSym::TypedMany1(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .TypedSep0 a0 a1 a2 => "ctor(KGrammarSym::TypedSep0(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .TypedSep1 a0 a1 a2 => "ctor(KGrammarSym::TypedSep1(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .TypedCall a0 a1 a2 => "ctor(KGrammarSym::TypedCall(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .ByteRead a0 a1 a2 a3 => "ctor(KGrammarSym::ByteRead(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
 instance : KayoCanon KGrammarSym := ⟨__kayo_canon_KGrammarSym⟩
 instance : Repr KGrammarSym where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_KGrammarSym (x y : KGrammarSym) : Bool :=
   match x, y with
   | .Lit a0, .Lit b0 => (a0 == b0)
   | .TokCap a0 a1, .TokCap b0 b1 => (a0 == b0) && (a1 == b1)
+  | .TokVariant a0 a1 a2, .TokVariant b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | .NonTerm a0, .NonTerm b0 => (a0 == b0)
   | .TypedOne a0 a1, .TypedOne b0 b1 => (a0 == b0) && (a1 == b1)
   | .TypedOpt a0 a1, .TypedOpt b0 b1 => (a0 == b0) && (a1 == b1)
@@ -2309,22 +2316,28 @@ def __kayo_eq_KGrammarSym (x y : KGrammarSym) : Bool :=
   | .TypedMany1 a0 a1, .TypedMany1 b0 b1 => (a0 == b0) && (a1 == b1)
   | .TypedSep0 a0 a1 a2, .TypedSep0 b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | .TypedSep1 a0 a1 a2, .TypedSep1 b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
+  | .TypedCall a0 a1 a2, .TypedCall b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
+  | .ByteRead a0 a1 a2 a3, .ByteRead b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | _, _ => false
 instance : BEq KGrammarSym := ⟨__kayo_eq_KGrammarSym⟩
 def __kayo_tag_KGrammarSym : KGrammarSym → Nat
   | .Lit _ => 0
   | .TokCap _ _ => 1
-  | .NonTerm _ => 2
-  | .TypedOne _ _ => 3
-  | .TypedOpt _ _ => 4
-  | .TypedMany0 _ _ => 5
-  | .TypedMany1 _ _ => 6
-  | .TypedSep0 _ _ _ => 7
-  | .TypedSep1 _ _ _ => 8
+  | .TokVariant _ _ _ => 2
+  | .NonTerm _ => 3
+  | .TypedOne _ _ => 4
+  | .TypedOpt _ _ => 5
+  | .TypedMany0 _ _ => 6
+  | .TypedMany1 _ _ => 7
+  | .TypedSep0 _ _ _ => 8
+  | .TypedSep1 _ _ _ => 9
+  | .TypedCall _ _ _ => 10
+  | .ByteRead _ _ _ _ => 11
 def __kayo_lt_KGrammarSym (x y : KGrammarSym) : Bool :=
   match x, y with
   | .Lit a0, .Lit b0 => (KayoKeyOrd.kLt a0 b0)
   | .TokCap a0 a1, .TokCap b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .TokVariant a0 a1 a2, .TokVariant b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .NonTerm a0, .NonTerm b0 => (KayoKeyOrd.kLt a0 b0)
   | .TypedOne a0 a1, .TypedOne b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .TypedOpt a0 a1, .TypedOpt b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
@@ -2332,6 +2345,8 @@ def __kayo_lt_KGrammarSym (x y : KGrammarSym) : Bool :=
   | .TypedMany1 a0 a1, .TypedMany1 b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .TypedSep0 a0 a1 a2, .TypedSep0 b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TypedSep1 a0 a1 a2, .TypedSep1 b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedCall a0 a1 a2, .TypedCall b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .ByteRead a0 a1 a2 a3, .ByteRead b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | x', y' => __kayo_tag_KGrammarSym x' < __kayo_tag_KGrammarSym y'
 instance : KayoKeyOrd KGrammarSym := ⟨__kayo_lt_KGrammarSym⟩
 inductive KQualCtor where
@@ -2420,13 +2435,17 @@ mutual
 inductive KGrammarIdentTail where
   | NonTermBlock : String → (List KGrammarItemDecl) → KGrammarIdentTail
   | NonTermBlockSelf : (List KGrammarItemDecl) → KGrammarIdentTail
+  | ParamNonTermBlock : KParamList → String → (List KGrammarItemDecl) → KGrammarIdentTail
   | TokCapRule : String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
+  | TokVariantRule : String → KIdList → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedOneRule : String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedOptRule : String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedMany0Rule : String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedMany1Rule : String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedSep0Rule : String → String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedSep1Rule : String → String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
+  | TypedCallRule : String → KExprList → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
+  | ByteReadRule : String → String → KExprList → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | NonTermRule : (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
 inductive KGrammarItemDecl where
   | InlineToken : (List KAttr) → String → (Option KType) → String → KGrammarItemDecl
@@ -2441,13 +2460,17 @@ def __kayo_canon_KGrammarIdentTail (x : KGrammarIdentTail) : String :=
   match x with
   | .NonTermBlock a0 a1 => "ctor(KGrammarIdentTail::NonTermBlock(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), ("list([" ++ String.intercalate ", " (__kayo_canon_KGrammarIdentTail_nested0 a1) ++ "])" )] ++ "))"
   | .NonTermBlockSelf a0 => "ctor(KGrammarIdentTail::NonTermBlockSelf(" ++ String.intercalate ", " [("list([" ++ String.intercalate ", " (__kayo_canon_KGrammarIdentTail_nested0 a0) ++ "])" )] ++ "))"
+  | .ParamNonTermBlock a0 a1 a2 => "ctor(KGrammarIdentTail::ParamNonTermBlock(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), ("list([" ++ String.intercalate ", " (__kayo_canon_KGrammarIdentTail_nested0 a2) ++ "])" )] ++ "))"
   | .TokCapRule a0 a1 a2 => "ctor(KGrammarIdentTail::TokCapRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .TokVariantRule a0 a1 a2 a3 => "ctor(KGrammarIdentTail::TokVariantRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .TypedOneRule a0 a1 a2 => "ctor(KGrammarIdentTail::TypedOneRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .TypedOptRule a0 a1 a2 => "ctor(KGrammarIdentTail::TypedOptRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .TypedMany0Rule a0 a1 a2 => "ctor(KGrammarIdentTail::TypedMany0Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .TypedMany1Rule a0 a1 a2 => "ctor(KGrammarIdentTail::TypedMany1Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .TypedSep0Rule a0 a1 a2 a3 => "ctor(KGrammarIdentTail::TypedSep0Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .TypedSep1Rule a0 a1 a2 a3 => "ctor(KGrammarIdentTail::TypedSep1Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
+  | .TypedCallRule a0 a1 a2 a3 => "ctor(KGrammarIdentTail::TypedCallRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
+  | .ByteReadRule a0 a1 a2 a3 a4 => "ctor(KGrammarIdentTail::ByteReadRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4)] ++ "))"
   | .NonTermRule a0 a1 => "ctor(KGrammarIdentTail::NonTermRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 termination_by structural x
 def __kayo_canon_KGrammarItemDecl (x : KGrammarItemDecl) : String :=
@@ -2474,13 +2497,17 @@ def __kayo_eq_KGrammarIdentTail (x y : KGrammarIdentTail) : Bool :=
   match x, y with
   | .NonTermBlock a0 a1, .NonTermBlock b0 b1 => (a0 == b0) && (__kayo_eq_KGrammarIdentTail_nested0 a1 b1)
   | .NonTermBlockSelf a0, .NonTermBlockSelf b0 => (__kayo_eq_KGrammarIdentTail_nested0 a0 b0)
+  | .ParamNonTermBlock a0 a1 a2, .ParamNonTermBlock b0 b1 b2 => (a0 == b0) && (a1 == b1) && (__kayo_eq_KGrammarIdentTail_nested0 a2 b2)
   | .TokCapRule a0 a1 a2, .TokCapRule b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
+  | .TokVariantRule a0 a1 a2 a3, .TokVariantRule b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | .TypedOneRule a0 a1 a2, .TypedOneRule b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | .TypedOptRule a0 a1 a2, .TypedOptRule b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | .TypedMany0Rule a0 a1 a2, .TypedMany0Rule b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | .TypedMany1Rule a0 a1 a2, .TypedMany1Rule b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | .TypedSep0Rule a0 a1 a2 a3, .TypedSep0Rule b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | .TypedSep1Rule a0 a1 a2 a3, .TypedSep1Rule b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
+  | .TypedCallRule a0 a1 a2 a3, .TypedCallRule b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
+  | .ByteReadRule a0 a1 a2 a3 a4, .ByteReadRule b0 b1 b2 b3 b4 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4)
   | .NonTermRule a0 a1, .NonTermRule b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 termination_by structural x
@@ -2506,14 +2533,18 @@ instance : BEq KGrammarItemDecl := ⟨__kayo_eq_KGrammarItemDecl⟩
 def __kayo_tag_KGrammarIdentTail : KGrammarIdentTail → Nat
   | .NonTermBlock _ _ => 0
   | .NonTermBlockSelf _ => 1
-  | .TokCapRule _ _ _ => 2
-  | .TypedOneRule _ _ _ => 3
-  | .TypedOptRule _ _ _ => 4
-  | .TypedMany0Rule _ _ _ => 5
-  | .TypedMany1Rule _ _ _ => 6
-  | .TypedSep0Rule _ _ _ _ => 7
-  | .TypedSep1Rule _ _ _ _ => 8
-  | .NonTermRule _ _ => 9
+  | .ParamNonTermBlock _ _ _ => 2
+  | .TokCapRule _ _ _ => 3
+  | .TokVariantRule _ _ _ _ => 4
+  | .TypedOneRule _ _ _ => 5
+  | .TypedOptRule _ _ _ => 6
+  | .TypedMany0Rule _ _ _ => 7
+  | .TypedMany1Rule _ _ _ => 8
+  | .TypedSep0Rule _ _ _ _ => 9
+  | .TypedSep1Rule _ _ _ _ => 10
+  | .TypedCallRule _ _ _ _ => 11
+  | .ByteReadRule _ _ _ _ _ => 12
+  | .NonTermRule _ _ => 13
 def __kayo_tag_KGrammarItemDecl : KGrammarItemDecl → Nat
   | .InlineToken _ _ _ _ => 0
   | .Precedence _ => 1
@@ -2526,13 +2557,17 @@ def __kayo_lt_KGrammarIdentTail (x y : KGrammarIdentTail) : Bool :=
   match x, y with
   | .NonTermBlock a0 a1, .NonTermBlock b0 b1 => (if (a0 == b0) then (__kayo_lt_KGrammarIdentTail_nested0 a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .NonTermBlockSelf a0, .NonTermBlockSelf b0 => (__kayo_lt_KGrammarIdentTail_nested0 a0 b0)
+  | .ParamNonTermBlock a0 a1 a2, .ParamNonTermBlock b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KGrammarIdentTail_nested0 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TokCapRule a0 a1 a2, .TokCapRule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TokVariantRule a0 a1 a2 a3, .TokVariantRule b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TypedOneRule a0 a1 a2, .TypedOneRule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TypedOptRule a0 a1 a2, .TypedOptRule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TypedMany0Rule a0 a1 a2, .TypedMany0Rule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TypedMany1Rule a0 a1 a2, .TypedMany1Rule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TypedSep0Rule a0 a1 a2 a3, .TypedSep0Rule b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .TypedSep1Rule a0 a1 a2 a3, .TypedSep1Rule b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedCallRule a0 a1 a2 a3, .TypedCallRule b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .ByteReadRule a0 a1 a2 a3 a4, .ByteReadRule b0 b1 b2 b3 b4 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (KayoKeyOrd.kLt a4 b4) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
   | .NonTermRule a0 a1, .NonTermRule b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | x', y' => __kayo_tag_KGrammarIdentTail x' < __kayo_tag_KGrammarIdentTail y'
 termination_by structural x

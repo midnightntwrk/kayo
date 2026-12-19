@@ -21,13 +21,14 @@ use crate::lang::cst::{
 };
 use crate::lang::diagnostics::lookup_diagnostic;
 use crate::lang::fmt::{
-    FormatError, FormatOptions, format_range, format_source_resilient, lint_smashed_lines,
+    FormatError, format_kayo_range_from_parsed, format_kayo_resilient_from_parsed,
+    lint_kayo_smashed_lines, parse_kayo_cst,
 };
-use crate::lang::parser::cst::{CstParseResult, KayoSyntaxKind, parse_cst};
+use crate::lang::parser::parse_program;
 use crate::lang::prove::{LawProofEntry, LawProofStatus, prove_core_laws_with_z3_cached};
 use crate::lang::resolve::{ResolvedIndex, ResolvedTarget, resolve_program_index};
 use crate::lang::span::{LangError, Span};
-use crate::lang::syntax_tree::{RedNode, offset_to_line_col};
+use crate::lang::syntax_tree::{NodeId, RedNode, offset_to_line_col};
 use crate::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
 
 /// Diagnostic severity matching LSP (`1 = Error`, `2 = Warning`, `3 = Information`).
@@ -199,8 +200,10 @@ pub struct DocumentSnapshot {
     pub uri: String,
     /// Exact source text.
     pub text: String,
-    /// Lossless resilient CST parse result.
-    pub cst: CstParseResult,
+    /// Lossless resilient flat-arena CST parsed by the compiled `syntax.kayo` engine.
+    pub cst: GrammarCstResult,
+    /// Resiliently parsed partial AST (all healthy top-level declarations even on broken files).
+    pub partial_program: Program,
     /// Scoped resolved reference index (locals, declarations, synthesized grammar/mapping targets).
     pub resolved: ResolvedIndex,
     /// Sealed Core-IR when static checking succeeded on `partial_program`.
@@ -245,20 +248,47 @@ impl WorkspaceEngine {
     /// early-cutoff tracking.
     pub fn update_document(&mut self, uri: &str, text: String) -> &DocumentSnapshot {
         let prev_digests = self.docs.get(uri).and_then(|d| d.digests.clone());
-        let cst = parse_cst(&text);
+        let cst = parse_kayo_cst(&text);
         let mut diagnostics = Vec::new();
 
-        // 1. Lex/parse diagnostics from resilient CST parse.
-        for err in &cst.errors {
-            diagnostics.push(lang_error_to_diagnostic(&text, err));
+        // 1. Lex/parse diagnostics from resilient compiled `syntax.kayo` CST parse.
+        let mut error_spans: Vec<Span> = Vec::new();
+        for d in &cst.diagnostics {
+            let sp = Span::new(
+                d.span.start,
+                d.span.end,
+                u32::try_from(d.span.line).unwrap_or(1),
+                u32::try_from(d.span.col).unwrap_or(1),
+            );
+            error_spans.push(sp);
+            diagnostics.push(IdeDiagnostic {
+                range: IdeRange::from_bytes(&text, d.span.start, d.span.end),
+                severity: IdeSeverity::Error,
+                code: Some("parse-error".to_owned()),
+                message: d.message.clone(),
+                hint: Some(format!("CPCT+ repair: {}", d.repair)),
+            });
         }
 
-        // 2. Static checking over the resilient `partial_program` (all healthy top-level decls
-        // still type-check even when a sibling function has syntax errors!).
+        // 2. Resilient partial AST recovery + static checking (healthy top-level decls still
+        // type-check even when a sibling function has syntax errors!).
+        let partial_program = match parse_program(&text) {
+            Ok(prog) => prog,
+            Err(err) => {
+                if diagnostics.is_empty() {
+                    if let Some(sp) = err.span() {
+                        error_spans.push(sp);
+                    }
+                    diagnostics.push(lang_error_to_diagnostic(&text, &err));
+                }
+                recover_healthy_top_items(&text, &cst)
+            }
+        };
+
         let mut core = None;
         let mut digests = None;
-        if !cst.partial_program.items.is_empty() || !cst.partial_program.tests.is_empty() {
-            let elaborate_res = elaborate_document_with_imports(uri, &text, &cst.partial_program);
+        if !partial_program.items.is_empty() || !partial_program.tests.is_empty() {
+            let elaborate_res = elaborate_document_with_imports(uri, &text, &partial_program);
             match elaborate_res {
                 Ok(elaborated) => {
                     let table = elaborated.digest_table();
@@ -267,7 +297,7 @@ impl WorkspaceEngine {
                 }
                 Err(err) => {
                     let overlaps_parse_err = err.span().is_some_and(|sp| {
-                        cst.error_spans
+                        error_spans
                             .iter()
                             .any(|ep| sp.start < ep.end && ep.start < sp.end)
                     });
@@ -278,8 +308,8 @@ impl WorkspaceEngine {
             }
         }
 
-        // 3. Structural anti-smashing lint warnings over the lossless CST.
-        for lint in lint_smashed_lines(&text, &cst.root) {
+        // 3. Structural anti-smashing lint warnings directly over the cached `SyntaxArena`.
+        for lint in lint_kayo_smashed_lines(&text, &cst) {
             diagnostics.push(IdeDiagnostic {
                 range: IdeRange::from_bytes(&text, lint.start, lint.end),
                 severity: IdeSeverity::Warning,
@@ -297,13 +327,14 @@ impl WorkspaceEngine {
             _ => EarlyCutoffSummary::default(),
         };
 
-        let symbols = extract_kayo_symbols(&text, &cst.red_root());
-        let resolved = resolve_program_index(&cst.partial_program);
+        let symbols = extract_kayo_symbols(&text, &cst);
+        let resolved = resolve_program_index(&partial_program);
 
         let snap = DocumentSnapshot {
             uri: uri.to_owned(),
             text,
             cst,
+            partial_program,
             resolved,
             core,
             digests,
@@ -317,8 +348,8 @@ impl WorkspaceEngine {
             .or_insert(snap)
     }
 
-    /// Formats an open document using the resilient CST-native formatter (`FMT-4`): healthy
-    /// declarations format cleanly while any syntax-error subtrees pass through verbatim.
+    /// Formats an open document using the resilient CST-native formatter (`FMT-4`), reusing the
+    /// cached `doc.cst` directly without re-parsing!
     ///
     /// # Errors
     /// Returns [`FormatError`] only when `uri` is not open.
@@ -329,12 +360,11 @@ impl WorkspaceEngine {
                 format!("document not open: {uri}"),
             )));
         };
-        Ok(format_source_resilient(&doc.text, FormatOptions::default()).formatted)
+        Ok(format_kayo_resilient_from_parsed(&doc.text, &doc.cst).formatted)
     }
 
     /// Formats only the top-level declaration(s) overlapping the 1-based `(start_line, start_col)`
-    /// to `(end_line, end_col)` range (`FMT-4`), returning `Ok(Some((range, new_text)))` if
-    /// formatting changes the selected range.
+    /// to `(end_line, end_col)` range (`FMT-4`), reusing `doc.cst` directly without re-parsing.
     ///
     /// # Errors
     /// Returns [`FormatError`] when `uri` is not open or range formatting fails.
@@ -355,7 +385,7 @@ impl WorkspaceEngine {
         let start_byte = line_col_to_offset(&doc.text, start_line, start_col).unwrap_or(0);
         let end_byte = line_col_to_offset(&doc.text, end_line, end_col).unwrap_or(doc.text.len());
         let Some((es, ee, new_text)) =
-            format_range(&doc.text, start_byte, end_byte, FormatOptions::default())?
+            format_kayo_range_from_parsed(&doc.text, &doc.cst, start_byte, end_byte)?
         else {
             return Ok(None);
         };
@@ -375,17 +405,17 @@ impl WorkspaceEngine {
     ) -> Option<IdeHover> {
         let doc = self.docs.get(uri)?;
         let offset = line_col_to_offset(&doc.text, line, col)?;
-        let tok = doc.cst.red_root().token_at_offset(offset)?;
-        let ident = tok.text();
+        let tid = doc.cst.arena.token_at_offset(offset)?;
+        let ident = doc.cst.arena.token_text(tid);
         if ident.is_empty() {
             return None;
         }
-        let (ts, te) = tok.trimmed_range();
+        let (ts, te) = doc.cst.arena.token_trimmed_range(tid);
         let range = IdeRange::from_bytes(&doc.text, ts, te);
 
         let md = describe_symbol_in_program(
             ident,
-            &doc.cst.partial_program,
+            &doc.partial_program,
             doc.core.as_ref(),
             doc.digests.as_ref(),
             prove_laws,
@@ -453,8 +483,8 @@ impl WorkspaceEngine {
             }
         }
 
-        let tok = doc.cst.red_root().token_at_offset(offset)?;
-        let ident = tok.text();
+        let tid = doc.cst.arena.token_at_offset(offset)?;
+        let ident = doc.cst.arena.token_text(tid);
         if ident.is_empty() {
             return None;
         }
@@ -722,51 +752,245 @@ fn lang_error_to_diagnostic(src: &str, err: &LangError) -> IdeDiagnostic {
     }
 }
 
-fn extract_kayo_symbols(src: &str, root: &std::sync::Arc<RedNode>) -> Vec<IdeSymbol> {
+fn collect_kayo_top_items(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>) {
+    for &el in cst.arena.node_children(node) {
+        if let Some(child) = el.as_node() {
+            let cn = cst.arena.node(child);
+            let is_wrapper = cst.prod_info(cn.kind).is_some_and(|m| {
+                m.is_recursive_list
+                    || m.nonterm == "KProgram"
+                    || m.nonterm == "KTopItemList"
+                    || m.nonterm.starts_with("__many")
+            });
+            if is_wrapper {
+                collect_kayo_top_items(cst, child, out);
+            } else if cn.full_len > 0 {
+                out.push(child);
+            }
+        }
+    }
+}
+
+/// Replaces `range` in `buf` with ASCII spaces (preserving `'\n'`) so every surviving token keeps
+/// its exact original byte offset, line, and column!
+fn blank_range_preserving_newlines(buf: &mut [u8], start: usize, end: usize) {
+    let end = end.min(buf.len());
+    for b in &mut buf[start.min(end)..end] {
+        if *b != b'\n' {
+            *b = b' ';
+        }
+    }
+}
+
+fn recover_healthy_top_items(src: &str, cst: &GrammarCstResult) -> Program {
+    let mut top = Vec::new();
+    collect_kayo_top_items(cst, cst.arena.root, &mut top);
+
+    // Mask out any error-containing (or unparseable) top-level item with same-length spaces while
+    // keeping `\n` intact, then parse once so every healthy declaration retains 100% exact spans!
+    let mut masked = src.as_bytes().to_vec();
+    let mut any_healthy = false;
+    for node in &top {
+        let (s, e) = cst.arena.node_full_range(*node);
+        let healthy = !cst.arena.node(*node).has_error()
+            && src
+                .get(s..e)
+                .is_some_and(|slice| parse_program(slice).is_ok());
+        if healthy {
+            any_healthy = true;
+        } else {
+            blank_range_preserving_newlines(&mut masked, s, e);
+        }
+    }
+    if any_healthy
+        && let Ok(masked_str) = std::str::from_utf8(&masked)
+        && let Ok(prog) = parse_program(masked_str)
+    {
+        return prog;
+    }
+
+    // Fallback: line-anchored top-level keyword slicing (handles errors where CPCT+ grouped two
+    // sibling declarations under one `Error` node).
+    let mut masked2 = src.as_bytes().to_vec();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut off = 0usize;
+    for line in src.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if [
+            "pub ", "fn ", "partial ", "struct ", "linear ", "affine ", "enum ", "const ",
+            "tapes ", "effect ", "law ", "mapping ", "tokens ", "grammar ", "machine ", "query ",
+            "test ", "import ",
+        ]
+        .iter()
+        .any(|kw| trimmed.starts_with(kw))
+        {
+            starts.push(off);
+        }
+        off += line.len();
+    }
+    for (idx, &s) in starts.iter().enumerate() {
+        let e = starts.get(idx + 1).copied().unwrap_or(src.len());
+        if src.get(s..e).is_none_or(|sl| parse_program(sl).is_err()) {
+            blank_range_preserving_newlines(&mut masked2, s, e);
+        }
+    }
+    if let Ok(masked_str) = std::str::from_utf8(&masked2)
+        && let Ok(prog) = parse_program(masked_str)
+    {
+        return prog;
+    }
+
+    Program {
+        items: Vec::new(),
+        tests: Vec::new(),
+        modules: Vec::new(),
+        decl_modules: crate::lang::ast::DeclModules::default(),
+        pub_decls: BTreeSet::new(),
+    }
+}
+
+fn decl_kind_label_for_node(cst: &GrammarCstResult, node: NodeId) -> Option<&'static str> {
+    let kind = cst.arena.node(node).kind;
+    let meta = cst.prod_info(kind)?;
+    match meta.ctor.as_deref() {
+        Some("KTopItem::Pub") => {
+            for &el in cst.arena.node_children(node) {
+                if let Some(child) = el.as_node()
+                    && let Some(lbl) = decl_kind_label_for_node(cst, child)
+                {
+                    return Some(lbl);
+                }
+            }
+            None
+        }
+        None if meta.nonterm == "KTopItem" => {
+            for &el in cst.arena.node_children(node) {
+                if let Some(child) = el.as_node()
+                    && let Some(lbl) = decl_kind_label_for_node(cst, child)
+                {
+                    return Some(lbl);
+                }
+            }
+            None
+        }
+        Some("KTopItem::Const" | "KPubDecl::Const") => Some("const"),
+        Some(
+            "KTopItem::Struct"
+            | "KTopItem::LinearStruct"
+            | "KTopItem::AffineStruct"
+            | "KPubDecl::Struct"
+            | "KPubDecl::LinearStruct"
+            | "KPubDecl::AffineStruct",
+        ) => Some("struct"),
+        Some("KTopItem::Enum" | "KPubDecl::Enum") => Some("enum"),
+        Some("KTopItem::Fn" | "KPubDecl::Fn" | "KFnDecl::Fn" | "KFnDecl::PartialFn") => Some("fn"),
+        Some("KTopItem::TapesGroup" | "KPubDecl::TapesGroup") => Some("tapes"),
+        Some("KTopItem::Effect" | "KPubDecl::Effect") => Some("effect"),
+        Some("KTopItem::Law" | "KPubDecl::Law" | "KLawDecl::Law") => Some("law"),
+        Some("KTopItem::Mapping" | "KPubDecl::Mapping") => Some("mapping"),
+        Some("KTopItem::TokensGroup" | "KPubDecl::TokensGroup") => Some("tokens"),
+        Some("KTopItem::Grammar" | "KPubDecl::Grammar") => Some("grammar"),
+        Some("KTopItem::Machine" | "KPubDecl::Machine" | "KMachineDecl::Machine") => Some("machine"),
+        Some("KTopItem::Query" | "KPubDecl::Query") => Some("query"),
+        Some("KTestDecl::Test") => Some("test"),
+        _ => None,
+    }
+}
+
+fn extract_kayo_symbols(src: &str, cst: &GrammarCstResult) -> Vec<IdeSymbol> {
+    let mut top = Vec::new();
+    collect_kayo_top_items(cst, cst.arena.root, &mut top);
+    let arena = &cst.arena;
     let mut out = Vec::new();
-    for child in root.child_nodes() {
-        let Some(kind) = KayoSyntaxKind::from_syntax_kind(child.kind()) else {
+
+    for node in top {
+        let Some(kind_label) = decl_kind_label_for_node(cst, node) else {
+            // Also recover header outline symbols from error-wrapped declarations on half-typed files!
+            if arena.node(node).kind == GRAMMAR_ERROR_KIND {
+                extract_symbols_from_error_tokens(src, arena, node, &mut out);
+            }
             continue;
         };
-        if !kind.is_top_decl() || kind == KayoSyntaxKind::ImportDecl {
+        let (ns, ne) = arena.node_trimmed_range(node);
+        let nd = arena.node(node);
+        if nd.first_tok == crate::lang::syntax_tree::ARENA_NO_TOKEN {
             continue;
         }
-        let kind_label = match kind {
-            KayoSyntaxKind::ConstDecl => "const",
-            KayoSyntaxKind::StructDecl => "struct",
-            KayoSyntaxKind::EnumDecl => "enum",
-            KayoSyntaxKind::FnDecl => "fn",
-            KayoSyntaxKind::TapesDecl => "tapes",
-            KayoSyntaxKind::EffectDecl => "effect",
-            KayoSyntaxKind::LawDecl => "law",
-            KayoSyntaxKind::MappingDecl => "mapping",
-            KayoSyntaxKind::TokensDecl => "tokens",
-            KayoSyntaxKind::GrammarDecl => "grammar",
-            KayoSyntaxKind::MachineDecl => "machine",
-            KayoSyntaxKind::QueryDecl => "query",
-            KayoSyntaxKind::TestDecl => "test",
-            _ => continue,
-        };
-        let (ns, ne) = child.trimmed_range();
-        // First `TokIdent` child token inside the declaration header is its symbol name.
-        if let Some(name_tok) = child.children().into_iter().find_map(|el| match el {
-            crate::lang::syntax_tree::RedElement::Token(t)
-                if KayoSyntaxKind::from_syntax_kind(t.kind()) == Some(KayoSyntaxKind::TokIdent) =>
-            {
-                Some(t)
+        let mut saw_decl_kw = false;
+        for idx in (nd.first_tok as usize)..=(nd.last_tok as usize) {
+            let tid = crate::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+            let txt = arena.token_text(tid);
+            if !saw_decl_kw {
+                if txt == kind_label {
+                    saw_decl_kw = true;
+                }
+                continue;
             }
-            _ => None,
-        }) {
-            let (ss, se) = name_tok.trimmed_range();
-            out.push(IdeSymbol {
-                name: name_tok.text().to_owned(),
-                kind: kind_label.to_owned(),
-                range: IdeRange::from_bytes(src, ns, ne),
-                selection_range: IdeRange::from_bytes(src, ss, se),
-            });
+            if txt
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            {
+                let (ss, se) = arena.token_trimmed_range(tid);
+                out.push(IdeSymbol {
+                    name: txt.to_owned(),
+                    kind: kind_label.to_owned(),
+                    range: IdeRange::from_bytes(src, ns, ne),
+                    selection_range: IdeRange::from_bytes(src, ss, se),
+                });
+                break;
+            }
         }
     }
     out
+}
+
+fn extract_symbols_from_error_tokens(
+    src: &str,
+    arena: &crate::lang::syntax_tree::SyntaxArena,
+    node: NodeId,
+    out: &mut Vec<IdeSymbol>,
+) {
+    let (ns, ne) = arena.node_trimmed_range(node);
+    let Some(slice) = src.get(ns..ne) else {
+        return;
+    };
+    let mut rel_off = 0usize;
+    for line in slice.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let lead_ws = line.len() - trimmed.len();
+        let after_pub = trimmed.strip_prefix("pub ").map_or(trimmed, str::trim_start);
+        let after_partial = after_pub.strip_prefix("partial ").map_or(after_pub, str::trim_start);
+        for kw in [
+            "fn", "struct", "enum", "const", "tapes", "effect", "law", "mapping", "tokens",
+            "grammar", "machine", "query", "test",
+        ] {
+            if let Some(rest) = after_partial.strip_prefix(kw)
+                && rest.starts_with(char::is_whitespace)
+            {
+                let rest_trim = rest.trim_start();
+                let name_len = rest_trim
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count();
+                if name_len > 0 {
+                    let name = &rest_trim[..name_len];
+                    let line_start = ns + rel_off + lead_ws;
+                    let name_offset_in_line = line.find(name).unwrap_or(lead_ws);
+                    let ss = ns + rel_off + name_offset_in_line;
+                    let se = ss + name_len;
+                    out.push(IdeSymbol {
+                        name: name.to_owned(),
+                        kind: kw.to_owned(),
+                        range: IdeRange::from_bytes(src, line_start, ne),
+                        selection_range: IdeRange::from_bytes(src, ss, se),
+                    });
+                }
+                break;
+            }
+        }
+        rel_off += line.len();
+    }
 }
 
 /// Converts 1-based `(line, col)` to a byte offset in `src`.

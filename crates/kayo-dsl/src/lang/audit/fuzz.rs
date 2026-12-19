@@ -508,15 +508,14 @@ fn push_failure(failures: &mut Vec<String>, msg: String) {
 /// corrupted programs to verify `format_source_resilient` panic-freedom, comment preservation,
 /// and pass-2 idempotence (`FMT-16`).
 fn run_fmt_fuzz_checks(cases: &[FuzzCase], case_failed: &mut [bool], failures: &mut Vec<String>) {
-    let opts = crate::lang::fmt::FormatOptions::default();
     for (i, case) in cases.iter().enumerate() {
         match case.kind {
             FuzzKind::WellTyped | FuzzKind::AlphaBase(_) | FuzzKind::AlphaRenamed(_) => {
-                match crate::lang::fmt::format_source_with_options(&case.src, opts) {
+                match crate::lang::fmt::format_source(&case.src) {
                     Ok(formatted) => {
                         if i % 8 == 0 {
                             let crlf = crate::lang::fmt::synthesize_crlf(&case.src);
-                            match crate::lang::fmt::format_source_with_options(&crlf, opts) {
+                            match crate::lang::fmt::format_source(&crlf) {
                                 Ok(crlf_fmt) if crlf_fmt == formatted && !crlf_fmt.contains('\r') => {}
                                 Ok(_) => {
                                     case_failed[i] = true;
@@ -546,8 +545,8 @@ fn run_fmt_fuzz_checks(cases: &[FuzzCase], case_failed: &mut [bool], failures: &
             }
             FuzzKind::Corrupted => {
                 let broken = make_syntax_corrupted_twin(&case.src, i);
-                let r1 = crate::lang::fmt::format_source_resilient(&broken, opts);
-                let r2 = crate::lang::fmt::format_source_resilient(&r1.formatted, opts);
+                let r1 = crate::lang::fmt::format_source_resilient(&broken);
+                let r2 = crate::lang::fmt::format_source_resilient(&r1.formatted);
                 if r2.formatted != r1.formatted {
                     case_failed[i] = true;
                     push_failure(

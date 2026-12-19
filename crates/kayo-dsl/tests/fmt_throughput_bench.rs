@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
-//! Deterministic `kayo fmt` throughput & stage-breakdown benchmark harness (`FMT-17`).
+//! Deterministic `kayo fmt` throughput & stage-breakdown benchmark harness (`FMT-17`, Wave B `FMT-20`/`FMT-21`).
 //!
-//! Run in release mode to establish or hill-climb formatting performance baselines:
+//! Run in release mode to measure or hill-climb formatting throughput on the unified compiled
+//! `syntax.kayo` flat-arena CST engine:
 //! ```bash
 //! cargo test --release -p kayo-dsl --test fmt_throughput_bench -- --ignored --nocapture
 //! ```
@@ -9,12 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use kayo_dsl::lang::cst::format_grammar_source;
 use kayo_dsl::lang::fmt::{
-    FormatOptions, format_parsed_detailed, format_source_with_options, lint_smashed_lines,
+    format_parsed_detailed, format_source, format_source_with_lints, lint_kayo_smashed_lines,
+    parse_kayo_cst,
 };
-use kayo_dsl::lang::parser::parse_cst;
-use kayo_dsl::lang::token::lex_lossless;
 
 fn collect_kayo_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -50,54 +49,48 @@ fn time_avg_us(iters: u32, mut f: impl FnMut()) -> f64 {
     t0.elapsed().as_secs_f64() * 1e6 / f64::from(iters)
 }
 
-fn bench_check_kayo(repo_root: &Path, opts: FormatOptions) {
+fn bench_check_kayo(repo_root: &Path) {
     let check_path = repo_root.join("semantics/kayo-lang/spec/check.kayo");
-    let check_src = std::fs::read_to_string(&check_path).expect("read spec/check.kayo");
+    let raw_src = std::fs::read_to_string(&check_path).expect("read spec/check.kayo");
+    // Format once to ensure clean fixed-point input for the clean-path timing.
+    let check_src = format_source(&raw_src).expect("canonicalize check.kayo");
     let check_dirty = format!("   {check_src}");
     let iters = 10_u32;
 
     for _ in 0..2 {
-        let _ = format_source_with_options(&check_src, opts);
+        let _ = format_source(&check_src);
     }
 
-    let lex_us = time_avg_us(iters, || {
-        let _ = std::hint::black_box(lex_lossless(&check_src));
-    });
     let parse_us = time_avg_us(iters, || {
-        let _ = std::hint::black_box(parse_cst(&check_src));
+        let _ = std::hint::black_box(parse_kayo_cst(&check_src));
     });
-    let parsed = parse_cst(&check_src);
+    let parsed = parse_kayo_cst(&check_src);
     let lint_us = time_avg_us(iters, || {
-        let _ = std::hint::black_box(lint_smashed_lines(&check_src, &parsed.root));
+        let _ = std::hint::black_box(lint_kayo_smashed_lines(&check_src, &parsed));
     });
     let fmt_only_us = time_avg_us(iters, || {
         let _ = std::hint::black_box(
-            format_parsed_detailed(&check_src, &parsed, opts, false).expect("fmt clean"),
+            format_parsed_detailed(&check_src, &parsed, false).expect("fmt clean"),
         );
     });
     let clean_e2e_us = time_avg_us(iters, || {
-        let _ = std::hint::black_box(
-            format_source_with_options(&check_src, opts).expect("fmt clean e2e"),
-        );
+        let _ = std::hint::black_box(format_source_with_lints(&check_src).expect("fmt clean e2e"));
     });
     let dirty_e2e_us = time_avg_us(iters, || {
-        let _ = std::hint::black_box(
-            format_source_with_options(&check_dirty, opts).expect("fmt dirty e2e"),
-        );
+        let _ = std::hint::black_box(format_source_with_lints(&check_dirty).expect("fmt dirty e2e"));
     });
 
     println!(
-        "\n=== spec/check.kayo ({:.1} KB, {} lines) — avg over {iters} runs ===",
+        "\n=== spec/check.kayo ({:.1} KB, {} lines) — Wave B unified syntax.kayo engine (avg {iters} runs) ===",
         usize_to_f64(check_src.len()) / 1024.0,
         check_src.lines().count()
     );
     for (label, us) in [
-        ("lex_lossless", lex_us),
-        ("parse_cst", parse_us),
+        ("parse_kayo_cst", parse_us),
         ("lint_smashed_lines", lint_us),
         ("fmt_only (clean)", fmt_only_us),
         ("e2e clean --check", clean_e2e_us),
-        ("e2e dirty (5-oracle)", dirty_e2e_us),
+        ("e2e dirty (oracle)", dirty_e2e_us),
     ] {
         println!(
             "  {label:<22}: {:8.1} us ({:6.1} MB/s)",
@@ -107,7 +100,7 @@ fn bench_check_kayo(repo_root: &Path, opts: FormatOptions) {
     }
 }
 
-fn bench_full_corpus(repo_root: &Path, opts: FormatOptions) {
+fn bench_full_corpus(repo_root: &Path) {
     let mut files = Vec::new();
     for dir in [
         repo_root.join("semantics/kayo-lang/spec"),
@@ -116,66 +109,69 @@ fn bench_full_corpus(repo_root: &Path, opts: FormatOptions) {
         collect_kayo_files(&dir, &mut files);
     }
     files.sort();
-    let mut sources: Vec<String> = Vec::new();
+    let mut raw_sources: Vec<String> = Vec::new();
+    let mut clean_sources: Vec<String> = Vec::new();
     let mut total_bytes = 0usize;
     for path in &files {
         if let Ok(src) = std::fs::read_to_string(path)
-            && parse_cst(&src).is_ok()
+            && parse_kayo_cst(&src).is_ok()
+            && let Ok(canon) = format_source(&src)
         {
-            total_bytes += src.len();
-            sources.push(src);
+            total_bytes += canon.len();
+            raw_sources.push(src);
+            clean_sources.push(canon);
         }
     }
 
     let t0 = Instant::now();
-    for src in &sources {
-        let _ = std::hint::black_box(format_source_with_options(src, opts).expect("clean fmt"));
+    for src in &clean_sources {
+        let _ = std::hint::black_box(parse_kayo_cst(src));
     }
-    let corpus_clean_s = t0.elapsed().as_secs_f64();
+    let parse_s = t0.elapsed().as_secs_f64();
 
-    let dirty_sources: Vec<String> = sources.iter().map(|s| format!("   {s}")).collect();
+    let t0 = Instant::now();
+    for src in &clean_sources {
+        let _ = std::hint::black_box(format_source_with_lints(src).expect("clean fmt"));
+    }
+    let clean_s = t0.elapsed().as_secs_f64();
+
+    let dirty_sources: Vec<String> = clean_sources.iter().map(|s| format!("   {s}")).collect();
     let t0 = Instant::now();
     for src in &dirty_sources {
-        let _ = std::hint::black_box(format_source_with_options(src, opts).expect("dirty fmt"));
+        let _ = std::hint::black_box(format_source_with_lints(src).expect("dirty fmt"));
     }
-    let corpus_dirty_s = t0.elapsed().as_secs_f64();
-
-    let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
-    let core = kayo_dsl::lang::elaborate_project_or_path(&spec_path).expect("elaborate spec");
-    let kayo_lang = core
-        .grammars
-        .iter()
-        .find(|g| g.name == "KayoLang")
-        .expect("KayoLang");
+    let dirty_s = t0.elapsed().as_secs_f64();
 
     let t0 = Instant::now();
-    let mut generic_ok = 0usize;
-    for src in &sources {
-        if format_grammar_source(kayo_lang, src).is_ok() {
-            generic_ok += 1;
-        }
+    for src in &raw_sources {
+        let _ = std::hint::black_box(format_source_with_lints(src).expect("raw fmt"));
     }
-    let corpus_generic_s = t0.elapsed().as_secs_f64();
+    let raw_s = t0.elapsed().as_secs_f64();
 
     println!(
-        "\n=== Full corpus+spec ({} files, {:.1} KB) — single-threaded ===",
-        sources.len(),
+        "\n=== Full corpus+spec ({} files, {:.1} KB) — single-threaded Wave B ===",
+        clean_sources.len(),
         usize_to_f64(total_bytes) / 1024.0
     );
     println!(
-        "  native clean          : {:7.2} ms ({:6.1} MB/s)",
-        corpus_clean_s * 1e3,
-        mb_per_sec(total_bytes, corpus_clean_s)
+        "  parse_kayo_cst        : {:7.2} ms ({:6.1} MB/s)",
+        parse_s * 1e3,
+        mb_per_sec(total_bytes, parse_s)
     );
     println!(
-        "  native dirty (oracle) : {:7.2} ms ({:6.1} MB/s)",
-        corpus_dirty_s * 1e3,
-        mb_per_sec(total_bytes, corpus_dirty_s)
+        "  e2e clean (fixed-pt)  : {:7.2} ms ({:6.1} MB/s)",
+        clean_s * 1e3,
+        mb_per_sec(total_bytes, clean_s)
     );
     println!(
-        "  generic KayoLang ({generic_ok}): {:7.2} ms ({:6.1} MB/s)",
-        corpus_generic_s * 1e3,
-        mb_per_sec(total_bytes, corpus_generic_s)
+        "  e2e raw corpus mix    : {:7.2} ms ({:6.1} MB/s)",
+        raw_s * 1e3,
+        mb_per_sec(total_bytes, raw_s)
+    );
+    println!(
+        "  e2e dirty (oracle)    : {:7.2} ms ({:6.1} MB/s)",
+        dirty_s * 1e3,
+        mb_per_sec(total_bytes, dirty_s)
     );
 }
 
@@ -183,7 +179,6 @@ fn bench_full_corpus(repo_root: &Path, opts: FormatOptions) {
 #[ignore = "throughput benchmark; run with --release -- --ignored --nocapture"]
 fn fmt_throughput_baseline_check_kayo_and_full_corpus() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let opts = FormatOptions::default();
-    bench_check_kayo(&repo_root, opts);
-    bench_full_corpus(&repo_root, opts);
+    bench_check_kayo(&repo_root);
+    bench_full_corpus(&repo_root);
 }

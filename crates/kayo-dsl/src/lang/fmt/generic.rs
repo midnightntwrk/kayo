@@ -1,30 +1,33 @@
 #![forbid(unsafe_code)]
 //! Topiary-inspired generic self-checking CST formatter for any user-defined [`CoreGrammar`].
 //!
-//! Extracted from `lang/cst.rs` (and re-exported there for backwards compatibility) so BOTH the
-//! native `kayo-lang` formatter (`fmt/kayo.rs`) and the generic DSL formatter share the exact same
-//! [`FmtBuffer`], comment-attachment oracle, `// kayo-fmt: off/on` toggles, and `smashed-line`
-//! lint thresholds.
+//! Powered by Wave B's flat index-based [`SyntaxArena`] (`FMT-20`) and integer-indexed
+//! [`CompiledFormatPolicy`] (`prod_flags` + per-scope dense `term_flags` tables) so every node and
+//! token formatting decision runs in `O(1)` with zero per-node `BTreeSet<String>` lookups and zero
+//! recursive tree scans.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use super::lint::{
-    GIANT_ATOM_MIN_LEN, SMASHED_LINE_MAX_CHARS, SMASHED_LIST_MIN_ITEMS, SmashedLineLint,
-    token_leading_fmt_toggle, update_fmt_off_from_element,
+    GIANT_ATOM_MIN_LEN, LintTextEdit, SMASHED_LINE_MAX_CHARS, SMASHED_LIST_MIN_ITEMS,
+    SmashedLineLint, arena_token_leading_fmt_toggle, arena_token_trailing_fmt_toggle,
+    collect_fmt_off_byte_ranges_arena, update_fmt_off_from_arena_child,
 };
-use super::oracle::{check_comment_attachment_fidelity, first_diff_line};
-use super::trivia_emit::{
-    FmtBuffer, first_non_empty_token, first_token, first_token_of_element, last_non_empty_token,
-    node_has_comments, write_element_verbatim,
+use super::oracle::{
+    check_comment_attachment_fidelity_arena, check_token_spelling_fidelity_arena, first_diff_line,
 };
+use super::trivia_emit::FmtBuffer;
 use crate::lang::core_ir::{CoreFormatDirective, CoreGrammar, FormatTarget};
 use crate::lang::cst::{
-    EbnfListKind, GRAMMAR_EOF_KIND, GRAMMAR_ERROR_KIND, GrammarCstResult, PrecArity,
-    cached_prod_meta, parse_grammar_cst_resilient,
+    EbnfListKind, GRAMMAR_EOF_KIND, GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GrammarCstResult,
+    PrecArity, parse_grammar_cst_resilient, parse_grammar_cst_with_options,
 };
-use crate::lang::grammar_lr::{CfgAction, CfgSym, CfgTerm, cached_lalr1_table};
-use crate::lang::syntax_tree::{GreenElement, GreenNode, GreenToken, offset_to_line_col};
+use crate::lang::cst_runtime::CompiledGrammarRuntime;
+use crate::lang::grammar_lr::{CfgAction, CfgSym, CfgTerm};
+use crate::lang::syntax_tree::{
+    ARENA_NO_TOKEN, ArenaChild, NodeId, SyntaxArena, SyntaxKind, TokenId, offset_to_line_col,
+};
 use crate::lang::trivia::TriviaKind;
 
 /// Coverage & lint summary produced by formatting any user-defined [`CoreGrammar`] (`FMT-1`/`FMT-2`).
@@ -104,12 +107,11 @@ impl GenericFmtMutantKind {
 /// Enumerates all user-declared production labels in `g` (used by `FMT-2` generic completeness).
 #[must_use]
 pub fn grammar_production_labels(g: &CoreGrammar) -> Vec<String> {
-    let table = cached_lalr1_table(g);
-    let metas = cached_prod_meta(g, &table);
+    let rt = g.runtime_cache.runtime(g);
     let mut labels = BTreeSet::new();
-    for (idx, prod) in table.cfg.prods.iter().enumerate() {
+    for (idx, prod) in rt.table.cfg.prods.iter().enumerate() {
         if matches!(prod.action, CfgAction::UserRule { .. })
-            && let Some(m) = metas.prod_meta.get(idx)
+            && let Some(m) = rt.prod_meta.get(idx)
         {
             labels.insert(m.label.clone());
         }
@@ -127,7 +129,8 @@ pub fn grammar_format_directive_keys(g: &CoreGrammar) -> Vec<String> {
 /// `LR(1)` automaton / `FIRST` + `FOLLOW` sets (for `FMT-2` generic token-boundary completeness).
 #[must_use]
 pub fn reachable_terminal_pairs(g: &CoreGrammar) -> Vec<(String, String)> {
-    let table = cached_lalr1_table(g);
+    let rt = g.runtime_cache.runtime(g);
+    let table = &rt.table;
     let mut pairs = BTreeSet::new();
     let term_class = |tid: usize| -> Option<String> {
         match &table.cfg.terms[tid] {
@@ -167,6 +170,18 @@ pub fn format_grammar_source(g: &CoreGrammar, src: &str) -> Result<String, Strin
     format_grammar_internal(g, src, None, false).map(|d| d.formatted)
 }
 
+/// Fast production entry point returning formatted text + lints WITHOUT collecting coverage sets
+/// (eliminates 2 `String` allocations per token boundary in `kayo fmt --spec`).
+///
+/// # Errors
+/// Returns an error message if `src` fails to parse or fails any preservation/idempotence check.
+pub fn format_grammar_source_with_lints(
+    g: &CoreGrammar,
+    src: &str,
+) -> Result<GenericFormatDetailed, String> {
+    format_grammar_internal(g, src, None, false)
+}
+
 /// Formats `src` under `g`, returning formatted output together with [`GenericFmtCoverage`] and
 /// generic `smashed-line` lints (`FMT-1`/`FMT-2`).
 ///
@@ -177,6 +192,266 @@ pub fn format_grammar_source_detailed(
     src: &str,
 ) -> Result<GenericFormatDetailed, String> {
     format_grammar_internal(g, src, None, true)
+}
+
+/// Formats an already-parsed [`GrammarCstResult`] using precompiled runtime/policy tables
+/// (used by both [`format_grammar_internal`] and the static `syntax.kayo` engine in `FMT-21`).
+///
+/// # Errors
+/// Returns an error message if `before` failed to parse or any self-check invariant drifts.
+pub(crate) fn format_parsed_with_runtime(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+    before: &GrammarCstResult,
+    mutant: Option<GenericFmtMutantKind>,
+    collect_coverage: bool,
+) -> Result<GenericFormatDetailed, String> {
+    if !before.is_ok() {
+        let first = before
+            .diagnostics
+            .first()
+            .map_or_else(|| "parse failed".to_owned(), |d| d.message.clone());
+        return Err(first);
+    }
+    let (formatted, coverage, lints) =
+        format_grammar_cst_once(before, policy, src, mutant, collect_coverage);
+    if formatted == src && mutant.is_none() {
+        return Ok(GenericFormatDetailed {
+            formatted,
+            unchanged: true,
+            coverage,
+            lints,
+        });
+    }
+    let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &formatted, false);
+    if !after.is_ok() {
+        let diag = after
+            .diagnostics
+            .first()
+            .map_or_else(|| "unknown".to_owned(), |d| d.message.clone());
+        return Err(format!(
+            "generic formatter self-check failed: output did not re-parse ({diag}):\n{formatted}"
+        ));
+    }
+    let tokens_identical =
+        check_token_spelling_fidelity_arena(&before.arena, &after.arena, &policy.separators)
+            .map_err(|detail| {
+                format!("generic formatter self-check failed: token spelling drifted ({detail})")
+            })?;
+    if !tokens_identical {
+        let before_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
+        let after_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &formatted, true);
+        if before_ast.ast != after_ast.ast
+            && !asts_equivalent_modulo_trailing_sep(before_ast.ast.as_ref(), after_ast.ast.as_ref())
+        {
+            return Err("generic formatter self-check failed: AST drifted".to_owned());
+        }
+    }
+    if let Err(detail) = check_comment_attachment_fidelity_arena(&before.arena, &after.arena) {
+        return Err(format!(
+            "generic formatter self-check failed: comments changed ({detail})"
+        ));
+    }
+    let (second, _, after_lints) =
+        format_grammar_cst_once(&after, policy, &formatted, mutant, false);
+    if second != formatted {
+        return Err(format!(
+            "generic formatter self-check failed: output is not idempotent ({})",
+            first_diff_line(&formatted, &second)
+        ));
+    }
+    Ok(GenericFormatDetailed {
+        formatted,
+        unchanged: false,
+        coverage,
+        lints: after_lints,
+    })
+}
+
+/// Resilient generic CST formatter for LSP / mid-edit buffers: formats valid subtrees cleanly
+/// while preserving CPCT+ `Error` subtrees verbatim, falling back to `src` if comments or pass-2
+/// idempotence drift.
+#[must_use]
+pub fn format_grammar_resilient(g: &CoreGrammar, src: &str) -> super::ResilientFormatResult {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    format_resilient_with_runtime(&rt, &policy, src)
+}
+
+pub(crate) fn format_resilient_with_runtime(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+) -> super::ResilientFormatResult {
+    let parsed = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, false);
+    format_resilient_from_parsed(rt, policy, src, &parsed)
+}
+
+pub(crate) fn format_resilient_from_parsed(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+    parsed: &GrammarCstResult,
+) -> super::ResilientFormatResult {
+    let had_errors = !parsed.is_ok();
+    if !had_errors
+        && let Ok(det) = format_parsed_with_runtime(rt, policy, src, parsed, None, false)
+    {
+        return super::ResilientFormatResult {
+            formatted: det.formatted,
+            had_errors: false,
+            preserved_error_nodes: 0,
+        };
+    }
+    let (candidate, _, _) = format_grammar_cst_once(parsed, policy, src, None, false);
+    if candidate == src {
+        return super::ResilientFormatResult {
+            formatted: candidate,
+            had_errors,
+            preserved_error_nodes: parsed.diagnostics.len(),
+        };
+    }
+    let reparsed = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
+    if check_comment_attachment_fidelity_arena(&parsed.arena, &reparsed.arena).is_ok() {
+        let (second, _, _) = format_grammar_cst_once(&reparsed, policy, &candidate, None, false);
+        if second == candidate {
+            return super::ResilientFormatResult {
+                formatted: candidate,
+                had_errors,
+                preserved_error_nodes: parsed.diagnostics.len(),
+            };
+        }
+    }
+    super::ResilientFormatResult {
+        formatted: src.to_owned(),
+        had_errors,
+        preserved_error_nodes: parsed.diagnostics.len(),
+    }
+}
+
+/// Range-based generic CST formatter for LSP `textDocument/rangeFormatting`.
+///
+/// Uses strict half-open byte range overlap (`off < clamped_end && end > start_byte`), honors
+/// enclosing `// kayo-fmt: off` regions, skips error subtrees, and verifies comment preservation +
+/// re-parse before returning an edit.
+///
+/// # Errors
+/// Returns an error message if range formatting fails verification.
+pub fn format_grammar_range(
+    g: &CoreGrammar,
+    src: &str,
+    start_byte: usize,
+    end_byte: usize,
+) -> Result<Option<(usize, usize, String)>, String> {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    let parsed = crate::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
+    Ok(format_range_from_parsed(
+        &rt,
+        &policy,
+        src,
+        &parsed,
+        start_byte,
+        end_byte,
+    ))
+}
+
+pub(crate) fn format_range_from_parsed(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+    parsed: &GrammarCstResult,
+    start_byte: usize,
+    end_byte: usize,
+) -> Option<(usize, usize, String)> {
+    if src.is_empty() || start_byte >= end_byte || start_byte >= src.len() {
+        return None;
+    }
+    let clamped_end = end_byte.min(src.len());
+    let off_ranges = collect_fmt_off_byte_ranges_arena(&parsed.arena);
+    if off_ranges
+        .iter()
+        .any(|&(os, oe)| start_byte >= os && clamped_end <= oe)
+    {
+        return None;
+    }
+
+    let mut items: Vec<NodeId> = Vec::new();
+    collect_top_level_items(parsed, parsed.arena.root, &mut items);
+    let mut selected: Vec<(usize, usize, NodeId)> = Vec::new();
+    for item in items {
+        let (off, end) = parsed.arena.node_full_range(item);
+        if off < clamped_end && end > start_byte {
+            let (ts, te) = parsed.arena.node_trimmed_range(item);
+            if off_ranges.iter().any(|&(os, oe)| ts < oe && te > os) {
+                return None;
+            }
+            if parsed.arena.node(item).has_error() {
+                return None;
+            }
+            selected.push((off, end, item));
+        }
+    }
+    if selected.is_empty() {
+        return None;
+    }
+    let snap_start = selected[0].0;
+    let snap_end = selected[selected.len() - 1].1;
+    let orig_slice = src.get(snap_start..snap_end).unwrap_or("");
+    let mut out = String::new();
+    for (idx, &(_, _, item)) in selected.iter().enumerate() {
+        let mut f = GenericCstFormatter::new(parsed, policy, src, None, false, &off_ranges);
+        if idx > 0 {
+            let author_blank = parsed
+                .arena
+                .first_token(item)
+                .is_some_and(|t| parsed.arena.token(t).has_leading_blank_line());
+            let grouped = f.items_in_same_group_family(selected[idx - 1].2, item);
+            if grouped && !author_blank {
+                out.push('\n');
+            } else {
+                out.push_str("\n\n");
+            }
+        }
+        f.fmt_node(item, DelimListMode::Steerable);
+        let chunk = f.buf.out.trim_end_matches('\n');
+        out.push_str(chunk);
+    }
+    if orig_slice.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if out == orig_slice {
+        return None;
+    }
+    let mut candidate = String::with_capacity(src.len() + out.len());
+    candidate.push_str(&src[..snap_start]);
+    candidate.push_str(&out);
+    candidate.push_str(&src[snap_end..]);
+    let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
+    if parsed.is_ok() && !after.is_ok() {
+        return None;
+    }
+    if check_comment_attachment_fidelity_arena(&parsed.arena, &after.arena).is_err() {
+        return None;
+    }
+    Some((snap_start, snap_end, out))
+}
+
+fn collect_top_level_items(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>) {
+    for &el in cst.arena.node_children(node) {
+        if let Some(child) = el.as_node() {
+            let cn = cst.arena.node(child);
+            let is_wrapper = cst.prod_info(cn.kind).is_some_and(|m| {
+                m.is_recursive_list || (cn.child_len <= 2 && m.nonterm.contains("Program"))
+            });
+            if is_wrapper {
+                collect_top_level_items(cst, child, out);
+            } else if cn.full_len > 0 {
+                out.push(child);
+            }
+        }
+    }
 }
 
 /// Formats `src` under `g` with a deliberate [`GenericFmtMutantKind`] fault injected (`FMT-2`).
@@ -192,33 +467,59 @@ pub fn format_grammar_source_with_mutant(
 }
 
 /// Compiler-verified cleanup for any user-defined [`CoreGrammar`] (`FMT-13`): expands every
-/// generic [`SmashedLineLint`] single-line steerable list by inserting a steering newline and
-/// verifying AST equality + re-parse + idempotence.
+/// generic [`SmashedLineLint`] single-line steerable list to fixed point (handling nested and
+/// undelimited steerable lists!) and verifies AST equality + re-parse + idempotence.
 ///
 /// # Errors
 /// Returns an error message on parse failure or AST drift.
 pub fn expand_grammar_smashed_lines(g: &CoreGrammar, src: &str) -> Result<(String, usize), String> {
-    let initial = format_grammar_source_detailed(g, src)?;
+    let initial = format_grammar_source_with_lints(g, src)?;
     if initial.lints.is_empty() {
         return Ok((initial.formatted, 0));
     }
-    let mut edited = initial.formatted.clone();
-    let mut spans: Vec<(usize, usize)> = initial.lints.iter().map(|l| (l.start, l.end)).collect();
-    spans.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let mut expanded = 0usize;
-    for (s, e) in spans {
-        if e > s && e <= edited.len() && edited.is_char_boundary(s) {
-            edited.insert(s, '\n');
-            expanded += 1;
+    let mut current = initial.formatted.clone();
+    let mut total_expanded = 0usize;
+    for _pass in 0..8 {
+        let det = format_grammar_source_with_lints(g, &current)?;
+        if det.lints.is_empty() {
+            break;
         }
+        let mut edited = det.formatted.clone();
+        let mut edits: Vec<(usize, usize, String)> = det
+            .lints
+            .iter()
+            .filter_map(|l| l.fix.as_ref().map(|f| (f.start, f.end, f.replacement.clone())))
+            .collect();
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+        let mut pass_count = 0usize;
+        for (s, e, repl) in edits {
+            if s <= e
+                && e <= edited.len()
+                && edited.is_char_boundary(s)
+                && edited.is_char_boundary(e)
+            {
+                edited.replace_range(s..e, &repl);
+                pass_count += 1;
+            }
+        }
+        if pass_count == 0 {
+            break;
+        }
+        let next = format_grammar_source_with_lints(g, &edited)?.formatted;
+        if next == current {
+            break;
+        }
+        total_expanded += pass_count;
+        current = next;
     }
-    let after = format_grammar_source_detailed(g, &edited)?;
     let before_cst = parse_grammar_cst_resilient(g, &initial.formatted);
-    let after_cst = parse_grammar_cst_resilient(g, &after.formatted);
-    if before_cst.ast != after_cst.ast {
+    let after_cst = parse_grammar_cst_resilient(g, &current);
+    if before_cst.ast != after_cst.ast
+        && !asts_equivalent_modulo_trailing_sep(before_cst.ast.as_ref(), after_cst.ast.as_ref())
+    {
         return Err("generic expand-smashed drifted AST".to_owned());
     }
-    Ok((after.formatted, expanded))
+    Ok((current, total_expanded))
 }
 
 fn format_grammar_internal(
@@ -227,60 +528,38 @@ fn format_grammar_internal(
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
 ) -> Result<GenericFormatDetailed, String> {
-    let before = parse_grammar_cst_resilient(g, src);
-    if !before.is_ok() {
-        let first = before
-            .diagnostics
-            .first()
-            .map_or_else(|| "parse failed".to_owned(), |d| d.message.clone());
-        return Err(first);
-    }
+    let rt = g.runtime_cache.runtime(g);
     let policy = cached_format_policy(g);
-    let (formatted, coverage, lints) =
-        format_grammar_cst_once(&before, &policy, src, mutant, collect_coverage);
-    if formatted == src && mutant.is_none() {
-        return Ok(GenericFormatDetailed {
-            formatted,
-            unchanged: true,
-            coverage,
-            lints,
-        });
-    }
-    let after = parse_grammar_cst_resilient(g, &formatted);
-    if !after.is_ok() {
-        let diag = after
-            .diagnostics
-            .first()
-            .map_or_else(|| "unknown".to_owned(), |d| d.message.clone());
-        return Err(format!(
-            "generic formatter self-check failed: output did not re-parse ({diag}):\n{formatted}"
-        ));
-    }
-    if before.ast != after.ast
-        && !asts_equivalent_modulo_trailing_sep(before.ast.as_ref(), after.ast.as_ref())
-    {
-        return Err("generic formatter self-check failed: AST drifted".to_owned());
-    }
-    if let Err(detail) = check_comment_attachment_fidelity(&before.root, &after.root) {
-        return Err(format!(
-            "generic formatter self-check failed: comments changed ({detail})"
-        ));
-    }
-    let (second, _, after_lints) =
-        format_grammar_cst_once(&after, &policy, &formatted, mutant, false);
-    if second != formatted {
-        return Err(format!(
-            "generic formatter self-check failed: output is not idempotent ({})",
-            first_diff_line(&formatted, &second)
-        ));
-    }
-    Ok(GenericFormatDetailed {
-        formatted,
-        unchanged: false,
-        coverage,
-        lints: after_lints,
-    })
+    let before = parse_grammar_cst_with_options(g, src, false);
+    format_parsed_with_runtime(&rt, &policy, src, &before, mutant, collect_coverage)
 }
+
+// ---------------------------------------------------------------------------
+// Precompiled integer-indexed formatting policy (`FMT-20`)
+// ---------------------------------------------------------------------------
+
+const TF_SPACE_BEFORE: u8 = 1 << 0;
+const TF_SPACE_AFTER: u8 = 1 << 1;
+const TF_TIGHT_BEFORE: u8 = 1 << 2;
+const TF_TIGHT_AFTER: u8 = 1 << 3;
+const TF_TIGHT_INSIDE_OPEN: u8 = 1 << 4;
+const TF_SPACE_INSIDE_OPEN: u8 = 1 << 5;
+const TF_DEFAULT_NO_SPACE_BEFORE: u8 = 1 << 6;
+const TF_DEFAULT_NO_SPACE_AFTER: u8 = 1 << 7;
+
+const PF_TIGHT: u16 = 1 << 0;
+const PF_BLOCK: u16 = 1 << 1;
+const PF_INLINE: u16 = 1 << 2;
+const PF_LINE_NT: u16 = 1 << 3;
+const PF_SOFT_LINE: u16 = 1 << 4;
+const PF_VERBATIM: u16 = 1 << 5;
+const PF_CHAIN: u16 = 1 << 6;
+const PF_RECURSIVE_LIST: u16 = 1 << 7;
+const PF_STEERABLE: u16 = 1 << 8;
+const PF_STEERABLE_NO_TRAIL: u16 = 1 << 9;
+const PF_EBNF_SEP: u16 = 1 << 10;
+
+const NO_SCOPE: u16 = u16::MAX;
 
 #[derive(Debug, Default, Clone)]
 struct SpaceScope {
@@ -293,41 +572,69 @@ struct SpaceScope {
     steerable_targets: BTreeMap<String, bool>,
 }
 
+/// Dense integer-indexed scope compiled once per grammar (`term_flags[term_id]`: 1-byte `O(1)` lookup!).
 #[derive(Debug, Default, Clone)]
-struct CompiledFormatPolicy {
-    root_scope: SpaceScope,
-    scoped: BTreeMap<String, SpaceScope>,
-    tight_targets: BTreeSet<String>,
-    block_targets: BTreeSet<String>,
-    inline_targets: BTreeSet<String>,
-    indent_targets: BTreeSet<String>,
-    line_targets: BTreeSet<String>,
-    soft_line_targets: BTreeSet<String>,
-    blank_line_targets: BTreeSet<String>,
-    chain_targets: BTreeSet<String>,
+struct CompiledSpaceScope {
+    key: Option<String>,
+    term_flags: Vec<u8>,
+    tight_inside_brace: bool,
+    space_inside_brace: bool,
+    raw: SpaceScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildBindingAction {
+    None,
+    BlankLine,
+    Line,
+    Indent,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ProdFormatInfo {
+    flags: u16,
+    scope_ids: [u16; 2],
+    /// Bitmask of `group` equivalence families (bit `k` set iff member of family `k`; up to 64
+    /// families, falling back to `group_families` if > 64).
+    group_mask: u64,
+    group_key: Option<String>,
+    /// Index into `prod_steerable_seps` (or `u16::MAX` for default `","`).
+    sep_str: Option<String>,
+    /// Coverage directive keys cached when `collect_coverage == true`.
+    tight_cov_key: Option<String>,
+    block_cov_key: Option<String>,
+    inline_cov_key: Option<String>,
+    soft_line_cov_key: Option<String>,
+    verbatim_cov_key: Option<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CompiledFormatPolicy {
+    /// Compiled scopes: index `0` is ALWAYS the root scope; `1..` are named `in <target> { ... }` scopes.
+    scopes: Vec<CompiledSpaceScope>,
+    /// Precomputed per-production integer flags indexed by `prod_idx = kind.0 - GRAMMAR_NT_BASE`.
+    prod_info: Vec<ProdFormatInfo>,
+    /// Precomputed per-production child binding actions indexed by `[prod_idx][child_idx]`.
+    prod_child_actions: Vec<Vec<(ChildBindingAction, Option<String>)>>,
+    /// Per-scope steerable lookup (`scope_idx -> prod_idx -> Option<bool>` only for scopes that
+    /// actually declare scoped `steerable`).
+    scoped_steerable: Vec<Option<Vec<Option<bool>>>>,
+    /// Per-terminal default no-space flags (`TF_DEFAULT_NO_SPACE_{BEFORE,AFTER}`).
+    default_term_flags: Vec<u8>,
+    /// Group targets & families (fallback when > 64 group families exist).
     group_targets: BTreeSet<String>,
-    steerable_targets: BTreeMap<String, bool>,
-    verbatim_targets: BTreeSet<String>,
+    group_families: Vec<BTreeSet<String>>,
+    /// Declared directive keys (for `FMT-2` hillclimb completeness).
     declared_keys: Vec<String>,
+    /// Multi-character lexer merge hazards (`||`, `==`, `->`, ...).
+    merge_hazards: BTreeSet<String>,
+    /// All separator literals used by grammar list rules (for token-spelling fidelity oracle).
+    separators: BTreeSet<String>,
 }
 
 fn cached_format_policy(g: &CoreGrammar) -> Arc<CompiledFormatPolicy> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<CompiledFormatPolicy>>>> = OnceLock::new();
-    let key = g.fmt_policy_blake3();
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&key)
-    {
-        return Arc::clone(hit);
-    }
-    let compiled = Arc::new(CompiledFormatPolicy::from_grammar(g));
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 64 {
-            guard.clear();
-        }
-        guard.insert(key, Arc::clone(&compiled));
-    }
-    compiled
+    g.runtime_cache
+        .format_policy(g, CompiledFormatPolicy::from_grammar)
 }
 
 fn format_target_key(t: &FormatTarget) -> String {
@@ -342,20 +649,26 @@ fn format_target_key(t: &FormatTarget) -> String {
     }
 }
 
-impl CompiledFormatPolicy {
-    fn from_grammar(g: &CoreGrammar) -> Self {
-        let mut policy = Self::default();
-        let Some(spec) = &g.format else {
-            return policy;
-        };
-        for dir in &spec.directives {
-            policy.apply_directive(None, dir);
-        }
-        policy.declared_keys.sort();
-        policy.declared_keys.dedup();
-        policy
-    }
+#[derive(Default)]
+struct RawPolicyBuilder {
+    root_scope: SpaceScope,
+    scoped: BTreeMap<String, SpaceScope>,
+    tight_targets: BTreeSet<String>,
+    block_targets: BTreeSet<String>,
+    inline_targets: BTreeSet<String>,
+    indent_targets: BTreeSet<String>,
+    line_targets: BTreeSet<String>,
+    soft_line_targets: BTreeSet<String>,
+    blank_line_targets: BTreeSet<String>,
+    chain_targets: BTreeSet<String>,
+    group_targets: BTreeSet<String>,
+    group_families: Vec<BTreeSet<String>>,
+    steerable_targets: BTreeMap<String, bool>,
+    verbatim_targets: BTreeSet<String>,
+    declared_keys: Vec<String>,
+}
 
+impl RawPolicyBuilder {
     fn scope_mut(&mut self, scope: Option<&str>) -> &mut SpaceScope {
         match scope {
             Some(k) => self.scoped.entry(k.to_owned()).or_default(),
@@ -363,36 +676,9 @@ impl CompiledFormatPolicy {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "dispatches all declarative format directives")]
     fn apply_directive(&mut self, scope: Option<&str>, dir: &CoreFormatDirective) {
         let prefix = scope.map_or_else(String::new, |s| format!("in:{s}:"));
-        match dir {
-            CoreFormatDirective::TightBefore(_)
-            | CoreFormatDirective::TightAfter(_)
-            | CoreFormatDirective::TightAround(_)
-            | CoreFormatDirective::SpaceBefore(_)
-            | CoreFormatDirective::SpaceAfter(_)
-            | CoreFormatDirective::TightInside { .. }
-            | CoreFormatDirective::SpaceInside { .. } => {
-                self.apply_spacing_directive(scope, &prefix, dir);
-            }
-            CoreFormatDirective::Scoped { scopes, directives } => {
-                for sc in scopes {
-                    let sk = format_target_key(sc);
-                    for inner in directives {
-                        self.apply_directive(Some(&sk), inner);
-                    }
-                }
-            }
-            _ => self.apply_layout_directive(scope, &prefix, dir),
-        }
-    }
-
-    fn apply_spacing_directive(
-        &mut self,
-        scope: Option<&str>,
-        prefix: &str,
-        dir: &CoreFormatDirective,
-    ) {
         match dir {
             CoreFormatDirective::TightBefore(lits) => {
                 for l in lits {
@@ -440,17 +726,14 @@ impl CompiledFormatPolicy {
                     .space_inside
                     .push((open.clone(), close.clone()));
             }
-            _ => {}
-        }
-    }
-
-    fn apply_layout_directive(
-        &mut self,
-        scope: Option<&str>,
-        prefix: &str,
-        dir: &CoreFormatDirective,
-    ) {
-        match dir {
+            CoreFormatDirective::Scoped { scopes, directives } => {
+                for sc in scopes {
+                    let sk = format_target_key(sc);
+                    for inner in directives {
+                        self.apply_directive(Some(&sk), inner);
+                    }
+                }
+            }
             CoreFormatDirective::Tight(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
@@ -487,10 +770,15 @@ impl CompiledFormatPolicy {
                 }
             }
             CoreFormatDirective::Group(ts) => {
+                let mut fam = BTreeSet::new();
                 for t in ts {
                     let k = format_target_key(t);
                     self.declared_keys.push(format!("{prefix}group:{k}"));
-                    self.group_targets.insert(k);
+                    self.group_targets.insert(k.clone());
+                    fam.insert(k);
+                }
+                if !fam.is_empty() {
+                    self.group_families.push(fam);
                 }
             }
             CoreFormatDirective::Block(ts) => {
@@ -537,8 +825,338 @@ impl CompiledFormatPolicy {
                     self.verbatim_targets.insert(k);
                 }
             }
-            _ => {}
         }
+    }
+}
+
+fn compile_space_scope(
+    key: Option<String>,
+    raw: SpaceScope,
+    terms: &[CfgTerm],
+) -> CompiledSpaceScope {
+    let mut term_flags = vec![0u8; terms.len()];
+    for (tid, term) in terms.iter().enumerate() {
+        let lit_opt = match term {
+            CfgTerm::Lit(s) => Some(s.as_str()),
+            CfgTerm::Tok(_) | CfgTerm::Eof => None,
+        };
+        let Some(lit) = lit_opt else {
+            continue;
+        };
+        let mut f = 0u8;
+        if raw.space_before.contains(lit) {
+            f |= TF_SPACE_BEFORE;
+        }
+        if raw.space_after.contains(lit) {
+            f |= TF_SPACE_AFTER;
+        }
+        if raw.tight_before.contains(lit) {
+            f |= TF_TIGHT_BEFORE;
+        }
+        if raw.tight_after.contains(lit) {
+            f |= TF_TIGHT_AFTER;
+        }
+        if raw.tight_inside.iter().any(|(o, _)| o == lit) {
+            f |= TF_TIGHT_INSIDE_OPEN;
+        }
+        if raw.space_inside.iter().any(|(o, _)| o == lit) {
+            f |= TF_SPACE_INSIDE_OPEN;
+        }
+        term_flags[tid] = f;
+    }
+    let tight_inside_brace = raw.tight_inside.iter().any(|(o, _)| o == "{");
+    let space_inside_brace = raw.space_inside.iter().any(|(o, _)| o == "{");
+    CompiledSpaceScope {
+        key,
+        term_flags,
+        tight_inside_brace,
+        space_inside_brace,
+        raw,
+    }
+}
+
+impl CompiledFormatPolicy {
+    pub(crate) fn declared_keys_cloned(&self) -> Vec<String> {
+        self.declared_keys.clone()
+    }
+
+    pub(crate) const fn separators(&self) -> &BTreeSet<String> {
+        &self.separators
+    }
+
+    pub(crate) fn from_grammar(g: &CoreGrammar, rt: &CompiledGrammarRuntime) -> Self {
+        Self::from_spec_and_runtime(g.format.as_ref(), rt)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "precompiles per-production and per-terminal format tables")]
+    pub(crate) fn from_spec_and_runtime(
+        spec: Option<&crate::lang::core_ir::CoreFormatSpec>,
+        rt: &CompiledGrammarRuntime,
+    ) -> Self {
+        let mut raw = RawPolicyBuilder::default();
+        if let Some(spec) = spec {
+            for dir in &spec.directives {
+                raw.apply_directive(None, dir);
+            }
+        }
+        raw.declared_keys.sort();
+        raw.declared_keys.dedup();
+
+        let terms = &rt.table.cfg.terms;
+        let mut default_term_flags = vec![0u8; terms.len()];
+        for (tid, term) in terms.iter().enumerate() {
+            if let CfgTerm::Lit(s) = term {
+                let mut f = 0u8;
+                if matches!(s.as_str(), "," | ";" | ")" | "]") {
+                    f |= TF_DEFAULT_NO_SPACE_BEFORE;
+                }
+                if matches!(s.as_str(), "(" | "[") {
+                    f |= TF_DEFAULT_NO_SPACE_AFTER;
+                }
+                default_term_flags[tid] = f;
+            }
+        }
+
+        // Index 0 = root scope; 1.. = named scopes.
+        let mut scopes = Vec::with_capacity(1 + raw.scoped.len());
+        scopes.push(compile_space_scope(None, raw.root_scope, terms));
+        let mut scope_name_to_id: BTreeMap<String, u16> = BTreeMap::new();
+        for (name, sc) in raw.scoped {
+            let sid = u16::try_from(scopes.len()).unwrap_or(NO_SCOPE);
+            scope_name_to_id.insert(name.clone(), sid);
+            scopes.push(compile_space_scope(Some(name), sc, terms));
+        }
+
+        let mut separators = BTreeSet::new();
+        let mut prod_info = Vec::with_capacity(rt.prod_meta.len());
+        let mut prod_child_actions = Vec::with_capacity(rt.prod_meta.len());
+
+        for m in rt.prod_meta.iter() {
+            if let Some(sep) = &m.default_sep {
+                separators.insert(sep.clone());
+            }
+            let mut flags = 0u16;
+            if m.is_recursive_list {
+                flags |= PF_RECURSIVE_LIST;
+            }
+            let mut scope_ids = [NO_SCOPE; 2];
+            let mut slot = 0usize;
+            if let Some(ctor) = &m.ctor
+                && let Some(&sid) = scope_name_to_id.get(ctor)
+            {
+                scope_ids[slot] = sid;
+                slot += 1;
+            }
+            if let Some(&sid) = scope_name_to_id.get(&m.nonterm)
+                && slot < 2
+            {
+                scope_ids[slot] = sid;
+            }
+
+            let tight_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.tight_targets.contains(*c))
+                .map(str::to_owned);
+            if tight_cov_key.is_some()
+                || raw.tight_targets.contains(&m.nonterm)
+                || m.prec_arity == PrecArity::Unary
+            {
+                flags |= PF_TIGHT;
+            }
+
+            let block_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.block_targets.contains(*c))
+                .or_else(|| {
+                    raw.block_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if block_cov_key.is_some() {
+                flags |= PF_BLOCK;
+            }
+
+            let inline_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.inline_targets.contains(*c))
+                .or_else(|| {
+                    raw.inline_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if inline_cov_key.is_some() {
+                flags |= PF_INLINE;
+            }
+
+            if raw.line_targets.contains(&m.nonterm) {
+                flags |= PF_LINE_NT;
+            }
+
+            let soft_line_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.soft_line_targets.contains(*c))
+                .or_else(|| {
+                    raw.soft_line_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if soft_line_cov_key.is_some() {
+                flags |= PF_SOFT_LINE;
+            }
+
+            let verbatim_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.verbatim_targets.contains(*c))
+                .or_else(|| {
+                    raw.verbatim_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if verbatim_cov_key.is_some() {
+                flags |= PF_VERBATIM;
+            }
+
+            if m.ctor
+                .as_deref()
+                .is_some_and(|c| raw.chain_targets.contains(c))
+            {
+                flags |= PF_CHAIN;
+            }
+
+            if let Some(&no_trail) = raw
+                .steerable_targets
+                .get(&m.nonterm)
+                .or_else(|| m.ctor.as_deref().and_then(|c| raw.steerable_targets.get(c)))
+            {
+                flags |= PF_STEERABLE;
+                if no_trail {
+                    flags |= PF_STEERABLE_NO_TRAIL;
+                }
+            }
+            if matches!(m.ebnf_list, EbnfListKind::Sep(_)) {
+                flags |= PF_EBNF_SEP;
+            }
+
+            let mut group_mask = 0u64;
+            let group_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.group_targets.contains(*c))
+                .map(str::to_owned);
+            if let Some(gk) = &group_key {
+                for (fidx, fam) in raw.group_families.iter().enumerate() {
+                    if fidx < 64 && fam.contains(gk) {
+                        group_mask |= 1u64 << fidx;
+                    }
+                }
+            }
+
+            prod_info.push(ProdFormatInfo {
+                flags,
+                scope_ids,
+                group_mask,
+                group_key,
+                sep_str: m.default_sep.clone(),
+                tight_cov_key,
+                block_cov_key,
+                inline_cov_key,
+                soft_line_cov_key,
+                verbatim_cov_key,
+            });
+
+            let mut row = Vec::with_capacity(m.child_bindings.len());
+            for field_opt in &m.child_bindings {
+                let mut act = (ChildBindingAction::None, None);
+                if let (Some(ctor), Some(field)) = (&m.ctor, field_opt) {
+                    let bk = format!("{ctor}.{field}");
+                    if raw.blank_line_targets.contains(&bk) {
+                        act = (ChildBindingAction::BlankLine, Some(bk));
+                    } else if raw.line_targets.contains(&bk) {
+                        act = (ChildBindingAction::Line, Some(bk));
+                    } else if raw.indent_targets.contains(&bk) {
+                        act = (ChildBindingAction::Indent, Some(bk));
+                    }
+                }
+                row.push(act);
+            }
+            prod_child_actions.push(row);
+        }
+
+        // Precompute per-scope steerable flags indexed by `prod_idx`.
+        let scoped_steerable: Vec<Option<Vec<Option<bool>>>> = scopes
+            .iter()
+            .map(|sc| {
+                if sc.raw.steerable_targets.is_empty() {
+                    return None;
+                }
+                let table = rt
+                    .prod_meta
+                    .iter()
+                    .map(|m| {
+                        sc.raw
+                            .steerable_targets
+                            .get(&m.nonterm)
+                            .copied()
+                            .or_else(|| {
+                                m.ctor
+                                    .as_deref()
+                                    .and_then(|c| sc.raw.steerable_targets.get(c).copied())
+                            })
+                    })
+                    .collect();
+                Some(table)
+            })
+            .collect();
+
+        Self {
+            scopes,
+            prod_info,
+            prod_child_actions,
+            scoped_steerable,
+            default_term_flags,
+            group_targets: raw.group_targets,
+            group_families: raw.group_families,
+            declared_keys: raw.declared_keys,
+            merge_hazards: rt.merge_hazards.clone(),
+            separators,
+        }
+    }
+
+    #[inline]
+    fn prod_info_for(&self, kind: SyntaxKind) -> Option<(usize, &ProdFormatInfo)> {
+        if kind.0 < GRAMMAR_NT_BASE {
+            return None;
+        }
+        let idx = usize::from(kind.0 - GRAMMAR_NT_BASE);
+        self.prod_info.get(idx).map(|p| (idx, p))
+    }
+
+    #[inline]
+    fn same_group_family(&self, a: &ProdFormatInfo, b: &ProdFormatInfo) -> bool {
+        if (a.group_mask & b.group_mask) != 0 {
+            return true;
+        }
+        if self.group_families.len() > 64
+            && let (Some(ka), Some(kb)) = (&a.group_key, &b.group_key)
+        {
+            if ka == kb {
+                return self.group_targets.contains(ka);
+            }
+            return self
+                .group_families
+                .iter()
+                .any(|fam| fam.contains(ka) && fam.contains(kb));
+        }
+        false
     }
 }
 
@@ -572,33 +1190,16 @@ enum SpaceOverride {
     Space,
 }
 
-fn format_grammar_cst_once<'a>(
+pub(crate) fn format_grammar_cst_once<'a>(
     cst: &'a GrammarCstResult,
     policy: &'a CompiledFormatPolicy,
     src: &'a str,
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
 ) -> (String, GenericFmtCoverage, Vec<SmashedLineLint>) {
-    let mut f = GenericCstFormatter {
-        cst,
-        policy,
-        src,
-        mutant,
-        collect_coverage,
-        buf: FmtBuffer::new(cst.root.text_len + 64, 4),
-        prev_text: None,
-        prev_had_trailing_trivia: false,
-        prev_space_after: None,
-        fmt_toggle: GenericFmtToggle::Active,
-        current_node_scopes: [None, None],
-        current_node_tight: TightMode::Normal,
-        active_tight_inside: Vec::new(),
-        active_space_inside: Vec::new(),
-        just_opened_inside: None,
-        coverage: GenericFmtCoverage::default(),
-        lints: Vec::new(),
-    };
-    f.fmt_node(&cst.root, 0, DelimListMode::Steerable);
+    let off_ranges = collect_fmt_off_byte_ranges_arena(&cst.arena);
+    let mut f = GenericCstFormatter::new(cst, policy, src, mutant, collect_coverage, &off_ranges);
+    f.fmt_node(cst.arena.root, DelimListMode::Steerable);
     if !f.buf.out.is_empty() && !f.buf.out.ends_with('\n') {
         f.buf.out.push('\n');
     }
@@ -607,21 +1208,21 @@ fn format_grammar_cst_once<'a>(
 
 struct GenericCstFormatter<'a> {
     cst: &'a GrammarCstResult,
+    arena: &'a SyntaxArena,
     policy: &'a CompiledFormatPolicy,
     src: &'a str,
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
+    off_ranges: &'a [(usize, usize)],
     buf: FmtBuffer,
     prev_text: Option<&'a str>,
+    prev_tid: u16,
     prev_had_trailing_trivia: bool,
-    /// Trailing space/tight override carried from the previous token across child-node entry
-    /// (e.g., `!` in `!b`, `-` in `-1`, `.` in `forall x: U8. { ... }`).
     prev_space_after: Option<SpaceOverride>,
     fmt_toggle: GenericFmtToggle,
-    /// Shallow scopes active ONLY for direct token children of the current production (fixes E4).
-    current_node_scopes: [Option<(&'a str, &'a SpaceScope)>; 2],
-    /// Shallow tight mode active ONLY for internal boundaries of the current production (fixes E3).
+    current_node_scopes: [u16; 2],
     current_node_tight: TightMode,
+    in_inline_single_line: bool,
     active_tight_inside: Vec<&'a str>,
     active_space_inside: Vec<&'a str>,
     just_opened_inside: Option<OpenedInside>,
@@ -630,6 +1231,50 @@ struct GenericCstFormatter<'a> {
 }
 
 impl<'a> GenericCstFormatter<'a> {
+    fn new(
+        cst: &'a GrammarCstResult,
+        policy: &'a CompiledFormatPolicy,
+        src: &'a str,
+        mutant: Option<GenericFmtMutantKind>,
+        collect_coverage: bool,
+        off_ranges: &'a [(usize, usize)],
+    ) -> Self {
+        Self {
+            cst,
+            arena: &cst.arena,
+            policy,
+            src,
+            mutant,
+            collect_coverage,
+            off_ranges,
+            buf: FmtBuffer::new(src.len() + 64, 4),
+            prev_text: None,
+            prev_tid: u16::MAX,
+            prev_had_trailing_trivia: false,
+            prev_space_after: None,
+            fmt_toggle: GenericFmtToggle::Active,
+            current_node_scopes: [NO_SCOPE, NO_SCOPE],
+            current_node_tight: TightMode::Normal,
+            in_inline_single_line: false,
+            active_tight_inside: Vec::new(),
+            active_space_inside: Vec::new(),
+            just_opened_inside: None,
+            coverage: GenericFmtCoverage::default(),
+            lints: Vec::new(),
+        }
+    }
+
+    fn items_in_same_group_family(&self, a: NodeId, b: NodeId) -> bool {
+        let Some(pa) = self.item_group_info(a) else {
+            return false;
+        };
+        let Some(pb) = self.item_group_info(b) else {
+            return false;
+        };
+        self.policy.same_group_family(pa, pb)
+    }
+
+    #[inline]
     fn effective_indent(&self) -> usize {
         if self.mutant == Some(GenericFmtMutantKind::DropBlockIndent) {
             0
@@ -638,15 +1283,19 @@ impl<'a> GenericCstFormatter<'a> {
         }
     }
 
+    #[inline]
     fn ensure_newline(&mut self) {
         self.buf.ensure_newline();
         self.prev_text = None;
+        self.prev_tid = u16::MAX;
         self.prev_space_after = None;
     }
 
+    #[inline]
     fn ensure_blank_line(&mut self) {
         self.buf.ensure_blank_line();
         self.prev_text = None;
+        self.prev_tid = u16::MAX;
         self.prev_space_after = None;
     }
 
@@ -672,59 +1321,181 @@ impl<'a> GenericCstFormatter<'a> {
         self.coverage.directives_hit.insert(key);
     }
 
-    fn match_tight_inside_opener(&self, text: &str) -> Option<(Option<&'a str>, &'a str)> {
-        for (sk, sc) in self.current_node_scopes.into_iter().flatten() {
-            for (open, close) in &sc.tight_inside {
-                if open == text {
-                    return Some((Some(sk), close.as_str()));
+    fn record_list_wrapper_prods(&mut self, el: ArenaChild) {
+        let Some(nid) = el.as_node() else {
+            return;
+        };
+        let kind = self.arena.node(nid).kind;
+        if let Some((prod_idx, pf)) = self.policy.prod_info_for(kind)
+            && (pf.flags & (PF_RECURSIVE_LIST | PF_EBNF_SEP)) != 0
+        {
+            if let Some(m) = self.cst.prod_meta.get(prod_idx) {
+                self.coverage.prods_hit.insert(m.label.clone());
+            }
+            let n = *self.arena.node(nid);
+            let s = n.child_start as usize;
+            let e = s + n.child_len as usize;
+            for i in s..e {
+                let ch = self.arena.children[i];
+                self.record_list_wrapper_prods(ch);
+            }
+        }
+    }
+
+    #[inline]
+    fn scope_has_tight_inside_brace(&self) -> bool {
+        for sid in self.current_node_scopes {
+            if sid != NO_SCOPE && self.policy.scopes[usize::from(sid)].tight_inside_brace {
+                return true;
+            }
+        }
+        self.policy
+            .scopes
+            .first()
+            .is_some_and(|s| s.tight_inside_brace)
+    }
+
+    #[inline]
+    fn scope_has_space_inside_brace(&self) -> bool {
+        for sid in self.current_node_scopes {
+            if sid != NO_SCOPE && self.policy.scopes[usize::from(sid)].space_inside_brace {
+                return true;
+            }
+        }
+        self.policy
+            .scopes
+            .first()
+            .is_some_and(|s| s.space_inside_brace)
+    }
+
+    fn match_tight_inside_opener(&self, tid: u16, text: &str) -> Option<(Option<&'a str>, &'a str)> {
+        let tid_idx = usize::from(tid);
+        for sid in self.current_node_scopes {
+            if sid != NO_SCOPE {
+                let sc = &self.policy.scopes[usize::from(sid)];
+                let may_match = sc
+                    .term_flags
+                    .get(tid_idx)
+                    .is_none_or(|&f| (f & TF_TIGHT_INSIDE_OPEN) != 0);
+                if may_match {
+                    for (open, close) in &sc.raw.tight_inside {
+                        if open == text {
+                            return Some((sc.key.as_deref(), close.as_str()));
+                        }
+                    }
                 }
             }
         }
-        for (open, close) in &self.policy.root_scope.tight_inside {
-            if open == text {
-                return Some((None, close.as_str()));
+        let root = &self.policy.scopes[0];
+        let may_match = root
+            .term_flags
+            .get(tid_idx)
+            .is_none_or(|&f| (f & TF_TIGHT_INSIDE_OPEN) != 0);
+        if may_match {
+            for (open, close) in &root.raw.tight_inside {
+                if open == text {
+                    return Some((None, close.as_str()));
+                }
             }
         }
         None
     }
 
-    fn match_space_inside_opener(&self, text: &str) -> Option<(Option<&'a str>, &'a str)> {
-        for (sk, sc) in self.current_node_scopes.into_iter().flatten() {
-            for (open, close) in &sc.space_inside {
-                if open == text {
-                    return Some((Some(sk), close.as_str()));
+    fn match_space_inside_opener(&self, tid: u16, text: &str) -> Option<(Option<&'a str>, &'a str)> {
+        let tid_idx = usize::from(tid);
+        for sid in self.current_node_scopes {
+            if sid != NO_SCOPE {
+                let sc = &self.policy.scopes[usize::from(sid)];
+                let may_match = sc
+                    .term_flags
+                    .get(tid_idx)
+                    .is_none_or(|&f| (f & TF_SPACE_INSIDE_OPEN) != 0);
+                if may_match {
+                    for (open, close) in &sc.raw.space_inside {
+                        if open == text {
+                            return Some((sc.key.as_deref(), close.as_str()));
+                        }
+                    }
                 }
             }
         }
-        for (open, close) in &self.policy.root_scope.space_inside {
-            if open == text {
-                return Some((None, close.as_str()));
+        let root = &self.policy.scopes[0];
+        let may_match = root
+            .term_flags
+            .get(tid_idx)
+            .is_none_or(|&f| (f & TF_SPACE_INSIDE_OPEN) != 0);
+        if may_match {
+            for (open, close) in &root.raw.space_inside {
+                if open == text {
+                    return Some((None, close.as_str()));
+                }
             }
         }
         None
     }
 
-    fn check_scope_space(
+    #[inline]
+    fn check_compiled_scope_space(
         &mut self,
-        sk: Option<&str>,
-        sc: &SpaceScope,
+        sid: usize,
+        prev_tid: u16,
+        next_tid: u16,
         prev: &str,
         next: &str,
     ) -> Option<bool> {
-        if sc.space_before.contains(next) {
+        let sc = &self.policy.scopes[sid];
+        if let (Some(&pf), Some(&nf)) = (
+            sc.term_flags.get(usize::from(prev_tid)),
+            sc.term_flags.get(usize::from(next_tid)),
+        ) {
+            if (nf & TF_SPACE_BEFORE) != 0 {
+                if self.collect_coverage {
+                    let sk = sc.key.as_deref();
+                    self.record_directive(sk, "space_before", next);
+                }
+                return Some(true);
+            }
+            if (pf & TF_SPACE_AFTER) != 0 {
+                if self.collect_coverage {
+                    let sk = sc.key.as_deref();
+                    self.record_directive(sk, "space_after", prev);
+                }
+                return Some(true);
+            }
+            if (nf & TF_TIGHT_BEFORE) != 0 {
+                if self.collect_coverage {
+                    let sk = sc.key.as_deref();
+                    self.record_directive(sk, "tight_before", next);
+                    self.record_directive(sk, "tight_around", next);
+                }
+                return Some(self.mutant == Some(GenericFmtMutantKind::BreakTightPair));
+            }
+            if (pf & TF_TIGHT_AFTER) != 0 {
+                if self.collect_coverage {
+                    let sk = sc.key.as_deref();
+                    self.record_directive(sk, "tight_after", prev);
+                    self.record_directive(sk, "tight_around", prev);
+                }
+                return Some(self.mutant == Some(GenericFmtMutantKind::BreakTightPair));
+            }
+            return None;
+        }
+        // Fallback for synthetic tokens without a `term_id`.
+        let sk = sc.key.as_deref();
+        if sc.raw.space_before.contains(next) {
             self.record_directive(sk, "space_before", next);
             return Some(true);
         }
-        if sc.space_after.contains(prev) {
+        if sc.raw.space_after.contains(prev) {
             self.record_directive(sk, "space_after", prev);
             return Some(true);
         }
-        if sc.tight_before.contains(next) {
+        if sc.raw.tight_before.contains(next) {
             self.record_directive(sk, "tight_before", next);
             self.record_directive(sk, "tight_around", next);
             return Some(self.mutant == Some(GenericFmtMutantKind::BreakTightPair));
         }
-        if sc.tight_after.contains(prev) {
+        if sc.raw.tight_after.contains(prev) {
             self.record_directive(sk, "tight_after", prev);
             self.record_directive(sk, "tight_around", prev);
             return Some(self.mutant == Some(GenericFmtMutantKind::BreakTightPair));
@@ -732,8 +1503,29 @@ impl<'a> GenericCstFormatter<'a> {
         None
     }
 
+    #[inline]
     fn decide_space(
         &mut self,
+        prev_tid: u16,
+        next_tid: u16,
+        prev: &str,
+        next: &str,
+        adjacent_raw: bool,
+        at_first_child: bool,
+    ) -> bool {
+        let raw_decision =
+            self.decide_space_raw(prev_tid, next_tid, prev, next, adjacent_raw, at_first_child);
+        if raw_decision {
+            return true;
+        }
+        tokens_would_merge(prev, next, adjacent_raw, &self.policy.merge_hazards)
+    }
+
+    #[inline]
+    fn decide_space_raw(
+        &mut self,
+        prev_tid: u16,
+        next_tid: u16,
         prev: &str,
         next: &str,
         adjacent_raw: bool,
@@ -754,8 +1546,6 @@ impl<'a> GenericCstFormatter<'a> {
         if self.active_space_inside.last().is_some_and(|c| *c == next) {
             return true;
         }
-        // Honor scoped `space_after` / `tight_after` / `ShallowTight` carried from `prev` token
-        // (e.g. `forall x: U8. {`, `!b`, `-1`) BEFORE falling through to root rules!
         if let Some(ov) = self.prev_space_after {
             return match ov {
                 SpaceOverride::Space => true,
@@ -768,38 +1558,76 @@ impl<'a> GenericCstFormatter<'a> {
         if prev == ">" && next == ">" && adjacent_raw {
             return false;
         }
-        // Explicit `in Scope { tight_before / space_before }` applies even at `idx == 0`
-        // (e.g. `KOptRuleParams` starting with `(` or `KOptTypeParams::Some` starting with `<`),
-        // whereas `ShallowTight` above is strictly internal (`!at_first_child`).
         let scopes = self.current_node_scopes;
-        for (sk, sc) in scopes.into_iter().flatten() {
-            if let Some(decision) = self.check_scope_space(Some(sk), sc, prev, next) {
+        for sid in scopes {
+            if sid != NO_SCOPE
+                && let Some(decision) = self.check_compiled_scope_space(
+                    usize::from(sid),
+                    prev_tid,
+                    next_tid,
+                    prev,
+                    next,
+                )
+            {
                 return decision;
             }
         }
-        if let Some(decision) = self.check_scope_space(None, &self.policy.root_scope, prev, next) {
+        if let Some(decision) =
+            self.check_compiled_scope_space(0, prev_tid, next_tid, prev, next)
+        {
             return decision;
         }
-        if matches!(next, "," | ";" | ")" | "]") {
-            return false;
+        if let (Some(&pf), Some(&nf)) = (
+            self.policy.default_term_flags.get(usize::from(prev_tid)),
+            self.policy.default_term_flags.get(usize::from(next_tid)),
+        ) {
+            if (nf & TF_DEFAULT_NO_SPACE_BEFORE) != 0 || (pf & TF_DEFAULT_NO_SPACE_AFTER) != 0 {
+                return false;
+            }
+            return true;
         }
-        if matches!(prev, "(" | "[") {
-            return false;
-        }
-        true
+        !(matches!(next, "," | ";" | ")" | "]") || matches!(prev, "(" | "["))
     }
 
-    fn compute_space_after_override(&mut self, text: &str, has_more_siblings: bool) -> Option<SpaceOverride> {
+    #[inline]
+    fn compute_space_after_override(
+        &mut self,
+        tid: u16,
+        text: &str,
+        has_more_siblings: bool,
+    ) -> Option<SpaceOverride> {
         let scopes = self.current_node_scopes;
-        for (sk, sc) in scopes.into_iter().flatten() {
-            if sc.space_after.contains(text) {
-                self.record_directive(Some(sk), "space_after", text);
-                return Some(SpaceOverride::Space);
+        for sid in scopes {
+            if sid == NO_SCOPE {
+                continue;
             }
-            if sc.tight_after.contains(text) {
-                self.record_directive(Some(sk), "tight_after", text);
-                self.record_directive(Some(sk), "tight_around", text);
-                return Some(SpaceOverride::Tight);
+            let sc = &self.policy.scopes[usize::from(sid)];
+            if let Some(&tf) = sc.term_flags.get(usize::from(tid)) {
+                if (tf & TF_SPACE_AFTER) != 0 {
+                    if self.collect_coverage {
+                        self.record_directive(sc.key.as_deref(), "space_after", text);
+                    }
+                    return Some(SpaceOverride::Space);
+                }
+                if (tf & TF_TIGHT_AFTER) != 0 {
+                    if self.collect_coverage {
+                        let sk = sc.key.as_deref();
+                        self.record_directive(sk, "tight_after", text);
+                        self.record_directive(sk, "tight_around", text);
+                    }
+                    return Some(SpaceOverride::Tight);
+                }
+            } else {
+                if sc.raw.space_after.contains(text) {
+                    self.record_directive(sc.key.as_deref(), "space_after", text);
+                    return Some(SpaceOverride::Space);
+                }
+                if sc.raw.tight_after.contains(text) {
+                    let sk = sc.key.as_deref();
+                    self.record_directive(sk, "tight_after", text);
+                    self.record_directive(sk, "tight_around", text);
+                    return Some(SpaceOverride::Tight);
+                }
             }
         }
         if has_more_siblings && self.current_node_tight == TightMode::ShallowTight {
@@ -808,48 +1636,72 @@ impl<'a> GenericCstFormatter<'a> {
         None
     }
 
-    fn lookup_steerable(&self, nt: &str, ctor: Option<&str>) -> Option<bool> {
-        for (_, sc) in self.current_node_scopes.into_iter().flatten() {
-            if let Some(&no_trail) = sc.steerable_targets.get(nt) {
-                return Some(no_trail);
-            }
-            if let Some(c) = ctor
-                && let Some(&no_trail) = sc.steerable_targets.get(c)
+    #[inline]
+    fn lookup_steerable_prod(
+        &self,
+        prod_idx: usize,
+        pf: &ProdFormatInfo,
+    ) -> Option<(Option<&'a str>, bool)> {
+        for sid in self.current_node_scopes {
+            if sid != NO_SCOPE
+                && let Some(Some(table)) = self.policy.scoped_steerable.get(usize::from(sid))
+                && let Some(Some(no_trail)) = table.get(prod_idx)
             {
-                return Some(no_trail);
+                let sk = self.policy.scopes[usize::from(sid)].key.as_deref();
+                return Some((sk, *no_trail));
             }
         }
-        self.policy
-            .steerable_targets
-            .get(nt)
-            .copied()
-            .or_else(|| ctor.and_then(|c| self.policy.steerable_targets.get(c).copied()))
+        if (pf.flags & PF_STEERABLE) != 0 {
+            Some((None, (pf.flags & PF_STEERABLE_NO_TRAIL) != 0))
+        } else {
+            None
+        }
     }
 
-    fn try_emit_fmt_off_element(&mut self, el: &GreenElement) -> bool {
-        let leading_toggle = first_token_of_element(el).and_then(token_leading_fmt_toggle);
+    fn try_emit_fmt_off_child(&mut self, el: ArenaChild) -> bool {
+        let has_comments = if let Some(tid) = el.as_token() {
+            self.arena.token(tid).has_comments()
+        } else if let Some(nid) = el.as_node() {
+            self.arena.node(nid).has_comments()
+        } else {
+            false
+        };
+        if self.fmt_toggle == GenericFmtToggle::Active && !has_comments {
+            return false;
+        }
+        let first_tok = if let Some(tid) = el.as_token() {
+            Some(tid)
+        } else if let Some(nid) = el.as_node() {
+            self.arena.first_token(nid)
+        } else {
+            None
+        };
+        let leading_toggle =
+            first_tok.and_then(|t| arena_token_leading_fmt_toggle(self.arena, t));
         if leading_toggle == Some(false) {
             self.fmt_toggle = GenericFmtToggle::Active;
         }
         if self.fmt_toggle == GenericFmtToggle::Active && leading_toggle != Some(true) {
             return false;
         }
-        let mut raw = String::new();
-        write_element_verbatim(&mut raw, el);
-        let slice = if self.buf.out.ends_with('\n') {
-            if let Some(rest) = raw.strip_prefix("\r\n") {
-                rest
-            } else if let Some(rest) = raw.strip_prefix('\n') {
-                rest
-            } else {
-                raw.as_str()
-            }
+        let raw = if let Some(tid) = el.as_token() {
+            self.arena.token_full_text(tid)
+        } else if let Some(nid) = el.as_node() {
+            self.arena.node_full_text(nid)
         } else {
-            raw.as_str()
+            ""
+        };
+        let slice = if self.buf.out.ends_with('\n') {
+            raw.strip_prefix("\r\n")
+                .or_else(|| raw.strip_prefix('\n'))
+                .unwrap_or(raw)
+        } else {
+            raw
         };
         self.buf.push_verbatim(slice);
         self.prev_text = None;
-        self.fmt_toggle = if update_fmt_off_from_element(el, true) {
+        self.prev_tid = u16::MAX;
+        self.fmt_toggle = if update_fmt_off_from_arena_child(self.arena, el, true) {
             GenericFmtToggle::VerbatimOff
         } else {
             GenericFmtToggle::Active
@@ -857,94 +1709,88 @@ impl<'a> GenericCstFormatter<'a> {
         true
     }
 
-    fn fmt_node(&mut self, node: &'a GreenNode, byte_start: usize, list_mode: DelimListMode) {
+    fn fmt_node(&mut self, node: NodeId, list_mode: DelimListMode) {
+        let n = *self.arena.node(node);
         // E13: Preserve resilient CPCT+ error subtrees verbatim.
-        if node.kind == GRAMMAR_ERROR_KIND {
-            let raw = node.full_text();
-            self.buf.push_verbatim(&raw);
+        if n.kind == GRAMMAR_ERROR_KIND {
+            self.buf.push_verbatim(self.arena.node_full_text(node));
             self.prev_text = None;
+            self.prev_tid = u16::MAX;
             return;
         }
 
-        let meta = self.cst.prod_info(node.kind);
-        if let Some(m) = meta {
-            if self.collect_coverage {
+        let pinfo = self.policy.prod_info_for(n.kind);
+        if let Some((prod_idx, pf)) = pinfo {
+            if self.collect_coverage
+                && let Some(m) = self.cst.prod_meta.get(prod_idx)
+            {
                 self.coverage.prods_hit.insert(m.label.clone());
             }
-            if self.try_fmt_verbatim_or_steerable(node, byte_start, m, list_mode) {
+            if self.try_fmt_verbatim_or_steerable(node, prod_idx, pf, list_mode) {
                 return;
             }
-            if self.try_fmt_chain(node, byte_start, m) {
+            if (pf.flags & PF_CHAIN) != 0 && self.try_fmt_chain(node, prod_idx) {
                 return;
             }
         }
 
         let saved_scopes = self.current_node_scopes;
         let saved_tight = self.current_node_tight;
-        let (is_block_node, is_inline_node, is_line_nt) = self.enter_node_policy(meta);
+        let saved_inline_single = self.in_inline_single_line;
+        let (is_block_node, is_inline_node, is_line_nt) = self.enter_node_policy(pinfo);
 
-        // E12: Dual-brace production (e.g. `KRuleBody::TransBrace`: `{ init } { diffs }`):
-        // if a production has 2 `{...}` pairs and the second pair is non-empty, keep the first
-        // pair inline and format only the last pair as a block.
-        let brace_info = analyze_brace_layout(node, is_block_node, is_inline_node, self);
+        let brace_info = analyze_brace_layout(self.arena, node, is_block_node, is_inline_node, self);
+        if is_inline_node && !brace_info.format_as_block {
+            self.in_inline_single_line = true;
+        } else if brace_info.format_as_block {
+            self.in_inline_single_line = false;
+        }
 
-        // E5: Handle delimited non-block inline `{ ... }` containers owning a direct steerable list
-        // (while `(...)` and `[...]` steerable pairs are handled per-span in `fmt_node_children`
-        // so productions with BOTH `(` KParamList `)` AND `{` KBlock `}` like `KFnDecl::Fn` format
-        // multi-line parameter lists with proper indentation!).
-        if !brace_info.format_as_block
-            && self.try_fmt_delimited_steerable_container(node, byte_start)
-        {
+        if !brace_info.format_as_block && self.try_fmt_delimited_steerable_container(node) {
             self.current_node_scopes = saved_scopes;
             self.current_node_tight = saved_tight;
+            self.in_inline_single_line = saved_inline_single;
             return;
         }
 
-        self.fmt_node_children(node, byte_start, meta, &brace_info, is_line_nt);
+        self.fmt_node_children(node, n.kind, pinfo, &brace_info, is_line_nt);
 
-        // `soft_line <Target>`: emit trailing newline iff the node's final token had a trailing `\n`.
-        if let Some(m) = meta {
-            let soft_hit = m
-                .ctor
-                .as_deref()
-                .filter(|c| self.policy.soft_line_targets.contains(*c))
-                .or_else(|| {
-                    self.policy
-                        .soft_line_targets
-                        .contains(&m.nonterm)
-                        .then_some(m.nonterm.as_str())
-                });
-            if let Some(key) = soft_hit {
+        if let Some((_, pf)) = pinfo
+            && (pf.flags & PF_SOFT_LINE) != 0
+        {
+            if self.collect_coverage
+                && let Some(key) = pf.soft_line_cov_key.as_deref()
+            {
                 self.record_directive(None, "soft_line", key);
-                if super::trivia_emit::last_token(node)
-                    .is_some_and(GreenToken::has_trailing_newline)
-                {
-                    self.ensure_newline();
-                }
+            }
+            if self
+                .arena
+                .last_token(node)
+                .is_some_and(|t| self.arena.token(t).has_trailing_newline())
+            {
+                self.ensure_newline();
             }
         }
 
         self.current_node_scopes = saved_scopes;
         self.current_node_tight = saved_tight;
+        self.in_inline_single_line = saved_inline_single;
     }
 
     /// Formats `chain <Ctor, ...>` author-steered flat-indented infix chains (`|>`, `&&`, `||`, `==>`).
-    fn try_fmt_chain(
-        &mut self,
-        node: &'a GreenNode,
-        byte_start: usize,
-        m: &'a crate::lang::cst::GrammarProdMeta,
-    ) -> bool {
-        let Some(ctor) = m.ctor.as_deref() else {
-            return false;
-        };
-        if !self.policy.chain_targets.contains(ctor) || node.children.len() != 3 {
+    fn try_fmt_chain(&mut self, node: NodeId, prod_idx: usize) -> bool {
+        let children = self.arena.node_children(node);
+        if children.len() != 3 {
             return false;
         }
-        let mut head: Option<(usize, &'a GreenElement)> = None;
-        let mut links: Vec<(&'a GreenToken, usize, &'a GreenElement)> = Vec::new();
-        self.flatten_chain(node, byte_start, &mut head, &mut links);
-        let Some((head_off, head_el)) = head else {
+        // Fast reject: if the whole subtree has zero newlines, there can be no chain line break!
+        if !self.arena.node(node).has_any_newline() {
+            return false;
+        }
+        let mut head: Option<ArenaChild> = None;
+        let mut links: Vec<(TokenId, ArenaChild)> = Vec::new();
+        self.flatten_chain(node, &mut head, &mut links);
+        let Some(head_el) = head else {
             return false;
         };
         if links.is_empty() {
@@ -954,12 +1800,23 @@ impl<'a> GenericCstFormatter<'a> {
         let mut any_break = false;
         let mut step_breaks: Vec<(bool, bool)> = Vec::with_capacity(links.len());
         let mut prev_el = head_el;
-        for &(op_tok, _, rhs_el) in &links {
-            let break_before = op_tok.has_leading_newline()
-                || super::trivia_emit::last_token_of_element(prev_el)
-                    .is_some_and(GreenToken::has_trailing_newline);
-            let break_after = op_tok.has_trailing_newline()
-                || first_token_of_element(rhs_el).is_some_and(GreenToken::has_leading_newline);
+        for &(op_tok, rhs_el) in &links {
+            let op_t = self.arena.token(op_tok);
+            let op_lead_nl = op_t.has_any_newline()
+                && self
+                    .arena
+                    .token_leading(op_tok)
+                    .iter()
+                    .any(|tr| tr.is_newline());
+            let prev_trail_nl = arena_child_last_token(self.arena, prev_el)
+                .is_some_and(|t| self.arena.token(t).has_trailing_newline());
+            let break_before = op_lead_nl || prev_trail_nl;
+
+            let rhs_lead_nl = arena_child_first_token(self.arena, rhs_el).is_some_and(|t| {
+                self.arena.token(t).has_any_newline()
+                    && self.arena.token_leading(t).iter().any(|tr| tr.is_newline())
+            });
+            let break_after = op_t.has_trailing_newline() || rhs_lead_nl;
             if break_before || break_after {
                 any_break = true;
             }
@@ -970,14 +1827,21 @@ impl<'a> GenericCstFormatter<'a> {
             return false;
         }
 
-        self.record_directive(None, "chain", ctor);
-        match head_el {
-            GreenElement::Node(n) => self.fmt_node(n, head_off, DelimListMode::Steerable),
-            GreenElement::Token(t) => self.emit_token(t),
-        }
-        for ((op_tok, rhs_off, rhs_el), (break_before, break_after)) in
-            links.into_iter().zip(step_breaks)
+        if self.collect_coverage
+            && let Some(ctor) = self
+                .cst
+                .prod_meta
+                .get(prod_idx)
+                .and_then(|m| m.ctor.as_deref())
         {
+            self.record_directive(None, "chain", ctor);
+        }
+        if let Some(nid) = head_el.as_node() {
+            self.fmt_node(nid, DelimListMode::Steerable);
+        } else if let Some(tid) = head_el.as_token() {
+            self.emit_token(tid);
+        }
+        for ((op_tok, rhs_el), (break_before, break_after)) in links.into_iter().zip(step_breaks) {
             if break_before {
                 self.buf.indent += 1;
                 self.ensure_newline();
@@ -989,9 +1853,10 @@ impl<'a> GenericCstFormatter<'a> {
                     self.ensure_newline();
                 }
             }
-            match rhs_el {
-                GreenElement::Node(n) => self.fmt_node(n, rhs_off, DelimListMode::Steerable),
-                GreenElement::Token(t) => self.emit_token(t),
+            if let Some(nid) = rhs_el.as_node() {
+                self.fmt_node(nid, DelimListMode::Steerable);
+            } else if let Some(tid) = rhs_el.as_token() {
+                self.emit_token(tid);
             }
         }
         true
@@ -999,153 +1864,116 @@ impl<'a> GenericCstFormatter<'a> {
 
     fn flatten_chain(
         &self,
-        node: &'a GreenNode,
-        byte_start: usize,
-        head: &mut Option<(usize, &'a GreenElement)>,
-        links: &mut Vec<(&'a GreenToken, usize, &'a GreenElement)>,
+        node: NodeId,
+        head: &mut Option<ArenaChild>,
+        links: &mut Vec<(TokenId, ArenaChild)>,
     ) {
-        if node.children.len() == 3
-            && let GreenElement::Token(op_tok) = &node.children[1]
+        let children = self.arena.node_children(node);
+        if children.len() == 3
+            && let Some(op_tok) = children[1].as_token()
             && self
-                .cst
-                .prod_info(node.kind)
-                .and_then(|m| m.ctor.as_deref())
-                .is_some_and(|c| self.policy.chain_targets.contains(c))
+                .policy
+                .prod_info_for(self.arena.node(node).kind)
+                .is_some_and(|(_, pf)| (pf.flags & PF_CHAIN) != 0)
         {
-            let lhs = &node.children[0];
-            let rhs = &node.children[2];
-            let lhs_len = lhs.text_len();
-            let op_len = op_tok.text_len;
-            let rhs_off = byte_start + lhs_len + op_len;
-
-            if let GreenElement::Node(lhs_node) = lhs
-                && lhs_node.children.len() == 3
+            let lhs = children[0];
+            let rhs = children[2];
+            if let Some(lhs_node) = lhs.as_node()
+                && self.arena.node(lhs_node).child_len == 3
                 && self
-                    .cst
-                    .prod_info(lhs_node.kind)
-                    .and_then(|m| m.ctor.as_deref())
-                    .is_some_and(|c| self.policy.chain_targets.contains(c))
+                    .policy
+                    .prod_info_for(self.arena.node(lhs_node).kind)
+                    .is_some_and(|(_, pf)| (pf.flags & PF_CHAIN) != 0)
             {
-                self.flatten_chain(lhs_node, byte_start, head, links);
+                self.flatten_chain(lhs_node, head, links);
             } else {
-                *head = Some((byte_start, lhs));
+                *head = Some(lhs);
             }
-            if let GreenElement::Node(rhs_node) = rhs
-                && rhs_node.children.len() == 3
+            if let Some(rhs_node) = rhs.as_node()
+                && self.arena.node(rhs_node).child_len == 3
                 && self
-                    .cst
-                    .prod_info(rhs_node.kind)
-                    .and_then(|m| m.ctor.as_deref())
-                    .is_some_and(|c| self.policy.chain_targets.contains(c))
+                    .policy
+                    .prod_info_for(self.arena.node(rhs_node).kind)
+                    .is_some_and(|(_, pf)| (pf.flags & PF_CHAIN) != 0)
             {
                 let mut rhs_head = None;
                 let mut rhs_links = Vec::new();
-                self.flatten_chain(rhs_node, rhs_off, &mut rhs_head, &mut rhs_links);
-                if let Some((rh_off, rh_el)) = rhs_head {
-                    links.push((op_tok, rh_off, rh_el));
+                self.flatten_chain(rhs_node, &mut rhs_head, &mut rhs_links);
+                if let Some(rh_el) = rhs_head {
+                    links.push((op_tok, rh_el));
                     links.extend(rhs_links);
                     return;
                 }
             }
-            links.push((op_tok, rhs_off, rhs));
+            links.push((op_tok, rhs));
         }
     }
 
+    #[inline]
     fn try_fmt_verbatim_or_steerable(
         &mut self,
-        node: &'a GreenNode,
-        byte_start: usize,
-        m: &'a crate::lang::cst::GrammarProdMeta,
+        node: NodeId,
+        prod_idx: usize,
+        pf: &'a ProdFormatInfo,
         list_mode: DelimListMode,
     ) -> bool {
-        if let Some(ctor) = &m.ctor
-            && self.policy.verbatim_targets.contains(ctor)
-        {
-            self.record_directive(None, "verbatim", ctor);
+        if (pf.flags & PF_VERBATIM) != 0 {
+            if self.collect_coverage
+                && let Some(key) = pf.verbatim_cov_key.as_deref()
+            {
+                self.record_directive(None, "verbatim", key);
+            }
             self.emit_verbatim_node(node);
             return true;
         }
-        if self.policy.verbatim_targets.contains(&m.nonterm) {
-            self.record_directive(None, "verbatim", &m.nonterm);
-            self.emit_verbatim_node(node);
-            return true;
-        }
-        if let Some(no_trailing_sep) = self.lookup_steerable(&m.nonterm, m.ctor.as_deref()) {
-            self.record_directive(None, "steerable", &m.nonterm);
-            let sep = match &m.ebnf_list {
-                EbnfListKind::Sep(s) => s.as_str(),
-                _ => ",",
-            };
-            if self.try_fmt_steerable_list(node, byte_start, sep, no_trailing_sep, list_mode) {
+        if let Some((sk, no_trailing_sep)) = self.lookup_steerable_prod(prod_idx, pf) {
+            if self.collect_coverage
+                && let Some(m) = self.cst.prod_meta.get(prod_idx)
+            {
+                self.record_directive(sk, "steerable", &m.nonterm);
+            }
+            let sep: &'a str = pf.sep_str.as_deref().unwrap_or(",");
+            if self.try_fmt_steerable_list(node, sep, no_trailing_sep, list_mode) {
                 return true;
             }
-        } else if let EbnfListKind::Sep(sep) = &m.ebnf_list {
-            // Default implicit EBNF `{E sep}*` to `no_trailing_sep = true` (fixes KORE!).
-            if self.try_fmt_steerable_list(node, byte_start, sep, true, list_mode) {
+        } else if (pf.flags & PF_EBNF_SEP) != 0 {
+            let sep: &'a str = pf.sep_str.as_deref().unwrap_or(",");
+            if self.try_fmt_steerable_list(node, sep, true, list_mode) {
                 return true;
             }
         }
         false
     }
 
-    fn enter_node_policy(
-        &mut self,
-        meta: Option<&'a crate::lang::cst::GrammarProdMeta>,
-    ) -> (bool, bool, bool) {
-        let mut new_scopes: [Option<(&'a str, &'a SpaceScope)>; 2] = [None, None];
-        let mut slot = 0usize;
-        let mut is_tight = false;
-        let mut is_block = false;
-        let mut is_inline = false;
-        let mut is_line_nt = false;
+    #[inline]
+    fn enter_node_policy(&mut self, pinfo: Option<(usize, &'a ProdFormatInfo)>) -> (bool, bool, bool) {
+        let Some((prod_idx, pf)) = pinfo else {
+            self.current_node_scopes = [NO_SCOPE, NO_SCOPE];
+            self.current_node_tight = TightMode::Normal;
+            return (false, false, false);
+        };
+        let flags = pf.flags;
+        let is_tight = (flags & PF_TIGHT) != 0;
+        let is_block = (flags & PF_BLOCK) != 0;
+        let is_inline = (flags & PF_INLINE) != 0;
+        let is_line_nt = (flags & PF_LINE_NT) != 0;
 
-        if let Some(m) = meta {
-            if let Some(ctor) = &m.ctor
-                && let Some(sc) = self.policy.scoped.get(ctor)
-            {
-                new_scopes[slot] = Some((ctor.as_str(), sc));
-                slot += 1;
+        if self.collect_coverage {
+            if let Some(k) = pf.tight_cov_key.as_deref() {
+                self.record_directive(None, "tight", k);
             }
-            if let Some(sc) = self.policy.scoped.get(&m.nonterm)
-                && slot < 2
-            {
-                new_scopes[slot] = Some((m.nonterm.as_str(), sc));
+            if let Some(k) = pf.block_cov_key.as_deref() {
+                self.record_directive(None, "block", k);
             }
-            is_tight = m
-                .ctor
-                .as_ref()
-                .is_some_and(|c| self.policy.tight_targets.contains(c))
-                || self.policy.tight_targets.contains(&m.nonterm)
-                || m.prec_arity == PrecArity::Unary;
-            if let Some(c) = &m.ctor {
-                if self.policy.tight_targets.contains(c) {
-                    self.record_directive(None, "tight", c);
-                }
-                if self.policy.block_targets.contains(c) {
-                    self.record_directive(None, "block", c);
-                    is_block = true;
-                }
-                if self.policy.inline_targets.contains(c) {
-                    self.record_directive(None, "inline", c);
-                    is_inline = true;
-                }
+            if let Some(k) = pf.inline_cov_key.as_deref() {
+                self.record_directive(None, "inline", k);
             }
-            if self.policy.block_targets.contains(&m.nonterm) {
-                self.record_directive(None, "block", &m.nonterm);
-                is_block = true;
-            }
-            if self.policy.inline_targets.contains(&m.nonterm) {
-                self.record_directive(None, "inline", &m.nonterm);
-                is_inline = true;
-            }
-            if self.policy.line_targets.contains(&m.nonterm) {
+            if is_line_nt && let Some(m) = self.cst.prod_meta.get(prod_idx) {
                 self.record_directive(None, "line", &m.nonterm);
-                is_line_nt = true;
             }
         }
 
-        // Shallow scopes & shallow tight: active ONLY for this node's direct children!
-        self.current_node_scopes = new_scopes;
+        self.current_node_scopes = pf.scope_ids;
         self.current_node_tight = if is_tight {
             TightMode::ShallowTight
         } else {
@@ -1156,46 +1984,37 @@ impl<'a> GenericCstFormatter<'a> {
 
     fn fmt_node_children(
         &mut self,
-        node: &'a GreenNode,
-        byte_start: usize,
-        meta: Option<&'a crate::lang::cst::GrammarProdMeta>,
+        node: NodeId,
+        node_kind: SyntaxKind,
+        pinfo: Option<(usize, &'a ProdFormatInfo)>,
         brace_info: &BraceLayout,
         is_line_nt: bool,
     ) {
-        let mut cur_offset = byte_start;
+        let n = *self.arena.node(node);
+        let child_start = n.child_start as usize;
+        let child_len = n.child_len as usize;
         let mut prev_was_nonempty_blank_list = false;
         let mut inside_block_braces = false;
         let mut idx = 0usize;
 
-        while idx < node.children.len() {
-            let el = &node.children[idx];
-            let el_len = el.text_len();
-            if inside_block_braces && self.try_emit_fmt_off_element(el) {
-                cur_offset += el_len;
+        while idx < child_len {
+            let el = self.arena.children[child_start + idx];
+            if inside_block_braces && self.try_emit_fmt_off_child(el) {
                 idx += 1;
                 continue;
             }
 
             // E5b: Handle `(...)` / `[...]` steerable parameter/arg lists inside productions that
             // ALSO own a `{ ... }` block (e.g. `KFnDecl::Fn`, `KTopItem::Query`).
-            if matches!(el, GreenElement::Token(t) if matches!(&*t.text, "(" | "["))
-                && let Some((close_idx, consumed_bytes)) =
-                    self.try_fmt_inline_delim_span(node, idx, cur_offset)
+            if let Some(tid) = el.as_token()
+                && matches!(self.arena.token_text(tid), "(" | "[")
+                && let Some(close_idx) = self.try_fmt_inline_delim_span(node, idx)
             {
-                cur_offset += consumed_bytes;
                 idx = close_idx + 1;
                 continue;
             }
 
-            // Check `blank_line` / `line` / `indent` directives on `Ctor.field` bindings.
-            if self.try_fmt_child_binding(
-                meta,
-                idx,
-                el,
-                cur_offset,
-                &mut prev_was_nonempty_blank_list,
-            ) {
-                cur_offset += el_len;
+            if self.try_fmt_child_binding(node_kind, idx, el, &mut prev_was_nonempty_blank_list) {
                 idx += 1;
                 continue;
             }
@@ -1206,89 +2025,85 @@ impl<'a> GenericCstFormatter<'a> {
                 DelimListMode::Steerable
             };
 
-            match el {
-                GreenElement::Node(child) => {
-                    // E8: Preserve single author blank line inside `block` / `line` bodies.
-                    if (inside_block_braces || is_line_nt)
-                        && first_token(child).is_some_and(GreenToken::has_leading_blank_line)
-                        && !self.buf.out.ends_with("{\n")
-                        && self.buf.at_line_start()
-                    {
-                        self.ensure_blank_line();
+            if let Some(child) = el.as_node() {
+                // E8: Preserve single author blank line inside `block` / `line` bodies.
+                if (inside_block_braces || is_line_nt)
+                    && self
+                        .arena
+                        .first_token(child)
+                        .is_some_and(|t| self.arena.token(t).has_leading_blank_line())
+                    && !self.buf.out.ends_with("{\n")
+                    && self.buf.at_line_start()
+                {
+                    self.ensure_blank_line();
+                }
+                self.fmt_node(child, child_list_mode);
+                // E2: Suppress newline before a terminator token (`;`, `,`).
+                let next_is_terminator = idx + 1 < child_len
+                    && self.arena.children[child_start + idx + 1]
+                        .as_token()
+                        .is_some_and(|t| matches!(self.arena.token_text(t), ";" | ","));
+                if is_line_nt
+                    && !self.in_inline_single_line
+                    && child_len == 2
+                    && !next_is_terminator
+                    && idx + 1 < child_len
+                    && self
+                        .cst
+                        .prod_info(self.arena.node(child).kind)
+                        .map(|cm| cm.nonterm.as_str())
+                        != pinfo
+                            .and_then(|(pi, _)| self.cst.prod_meta.get(pi))
+                            .map(|m| m.nonterm.as_str())
+                {
+                    self.ensure_newline();
+                }
+            } else if let Some(tok) = el.as_token() {
+                if let Some((_, _, is_empty)) = brace_info.block_open(idx) {
+                    self.emit_token(tok);
+                    if !is_empty {
+                        self.ensure_newline();
+                        self.buf.indent += 1;
+                        inside_block_braces = true;
                     }
-                    self.fmt_node(child, cur_offset, child_list_mode);
-                    // E2: Suppress newline before a terminator token (`;`, `,`).
-                    let next_is_terminator = node.children.get(idx + 1).is_some_and(|n| {
-                        matches!(n, GreenElement::Token(t) if matches!(&*t.text, ";" | ","))
-                    });
-                    if is_line_nt
-                        && node.children.len() == 2
-                        && !next_is_terminator
-                        && idx + 1 < node.children.len()
-                        && self.cst.prod_info(child.kind).map(|cm| cm.nonterm.as_str())
-                            != meta.map(|m| m.nonterm.as_str())
+                } else if let Some((_, _, is_empty)) = brace_info.block_close(idx) {
+                    inside_block_braces = false;
+                    if is_empty {
+                        self.prev_text = None;
+                        self.prev_tid = u16::MAX;
+                        self.emit_token(tok);
+                    } else {
+                        self.emit_block_close_token(tok);
+                    }
+                } else {
+                    let has_more = idx + 1 < child_len;
+                    self.emit_token_in_node(tok, idx == 0, has_more);
+                    if (inside_block_braces || (is_line_nt && !self.in_inline_single_line))
+                        && self.arena.token_text(tok) == ";"
                     {
                         self.ensure_newline();
                     }
                 }
-                GreenElement::Token(tok) => {
-                    if let Some((_, _, is_empty)) = brace_info.block_open(idx) {
-                        self.emit_token(tok);
-                        if !is_empty {
-                            self.ensure_newline();
-                            self.buf.indent += 1;
-                            inside_block_braces = true;
-                        }
-                    } else if let Some((_, _, is_empty)) = brace_info.block_close(idx) {
-                        inside_block_braces = false;
-                        if is_empty {
-                            self.prev_text = None;
-                            self.emit_token(tok);
-                        } else {
-                            if token_leading_fmt_toggle(tok) == Some(false) {
-                                self.fmt_toggle = GenericFmtToggle::Active;
-                            }
-                            self.buf
-                                .emit_dangling_leading_comments(tok, self.effective_indent());
-                            self.buf.indent = self.buf.indent.saturating_sub(1);
-                            self.ensure_newline();
-                            self.emit_token_skip_leading_comments(tok);
-                        }
-                    } else {
-                        let has_more = idx + 1 < node.children.len();
-                        self.emit_token_in_node(tok, idx == 0, has_more);
-                        if (inside_block_braces || is_line_nt) && &*tok.text == ";" {
-                            self.ensure_newline();
-                        }
-                    }
-                }
             }
-            cur_offset += el_len;
             idx += 1;
         }
     }
 
-    /// Formats a `(...)` or `[...]` slice inside `node.children` starting at `open_idx` when it
-    /// encloses a multi-line steerable list, bumping indentation cleanly even inside block-owning
+    /// Formats a `(...)` or `[...]` slice inside `node` starting at `open_idx` when it encloses
+    /// a multi-line steerable list, bumping indentation cleanly even inside block-owning
     /// productions like `KFnDecl::Fn`.
-    fn try_fmt_inline_delim_span(
-        &mut self,
-        node: &'a GreenNode,
-        open_idx: usize,
-        open_offset: usize,
-    ) -> Option<(usize, usize)> {
-        let GreenElement::Token(open_tok) = &node.children[open_idx] else {
-            return None;
-        };
-        let expected_close = match &*open_tok.text {
+    fn try_fmt_inline_delim_span(&mut self, node: NodeId, open_idx: usize) -> Option<usize> {
+        let children = self.arena.node_children(node);
+        let open_tok = children[open_idx].as_token()?;
+        let expected_close = match self.arena.token_text(open_tok) {
             "(" => ")",
             "[" => "]",
             _ => return None,
         };
         let mut close_idx = None;
-        for (i, el) in node.children.iter().enumerate().skip(open_idx + 1) {
-            if let GreenElement::Token(t) = el
-                && &*t.text == expected_close
+        for (i, &el) in children.iter().enumerate().skip(open_idx + 1) {
+            if let Some(t) = el.as_token()
+                && self.arena.token_text(t) == expected_close
             {
                 close_idx = Some(i);
                 break;
@@ -1298,50 +2113,35 @@ impl<'a> GenericCstFormatter<'a> {
         if close_idx <= open_idx + 1 {
             return None;
         }
-        let GreenElement::Token(close_tok) = &node.children[close_idx] else {
-            return None;
-        };
-        let inner = &node.children[open_idx + 1..close_idx];
-        let mut sep_str: &str = ",";
-        let mut no_trailing_sep = false;
-        let mut found_steerable = false;
-        for el in inner {
-            if let GreenElement::Node(n) = el
-                && let Some(cm) = self.cst.prod_info(n.kind)
-            {
-                if let Some(nt_flag) = self.lookup_steerable(&cm.nonterm, cm.ctor.as_deref()) {
-                    found_steerable = true;
-                    no_trailing_sep = nt_flag;
-                    if let EbnfListKind::Sep(s) = &cm.ebnf_list {
-                        sep_str = s.as_str();
-                    }
-                    break;
-                }
-                if let EbnfListKind::Sep(s) = &cm.ebnf_list {
-                    found_steerable = true;
-                    no_trailing_sep = true;
-                    sep_str = s.as_str();
-                    break;
-                }
+        let close_tok = children[close_idx].as_token()?;
+        let inner = &children[open_idx + 1..close_idx];
+
+        let (sep_str, no_trailing_sep) = self.find_inner_steerable_policy(inner)?;
+        // O(1) fast-reject for single-line delimited lists with no trailing sep / newline / comment!
+        let nd = self.arena.node(node);
+        if !nd.has_any_newline() && !nd.has_line_comment() {
+            let prev_before_close = close_tok
+                .0
+                .checked_sub(1)
+                .map(|i| self.arena.token_text(TokenId(i)));
+            if prev_before_close != Some(sep_str) {
+                return None;
             }
         }
-        if !found_steerable {
-            return None;
-        }
 
-        let mut items: Vec<(usize, &'a GreenElement)> = Vec::new();
-        let mut seps: Vec<&'a GreenToken> = Vec::new();
-        let mut cur = open_offset + open_tok.text_len;
-        for el in inner {
-            let len = el.text_len();
-            collect_inner_steerable_elements(self.cst, el, cur, sep_str, &mut items, &mut seps);
-            cur += len;
+        let mut items: Vec<ArenaChild> = Vec::new();
+        let mut seps: Vec<TokenId> = Vec::new();
+        for &el in inner {
+            if self.collect_coverage {
+                self.record_list_wrapper_prods(el);
+            }
+            collect_inner_steerable_elements(self.arena, self.policy, el, sep_str, &mut items, &mut seps);
         }
         if items.is_empty() {
             return None;
         }
         let (has_newline, has_line_comment) =
-            shallow_steerable_trivia(Some(open_tok), Some(close_tok), &items, &seps);
+            shallow_steerable_trivia(self.arena, Some(open_tok), Some(close_tok), &items, &seps);
         let has_trailing_sep = seps.len() >= items.len();
         let collapse = self.mutant == Some(GenericFmtMutantKind::CollapseMultilineSteerable);
         if collapse || !(has_trailing_sep || has_newline || has_line_comment) {
@@ -1353,152 +2153,155 @@ impl<'a> GenericCstFormatter<'a> {
         self.buf.indent += 1;
         self.emit_steerable_multiline_items(&items, &seps, sep_str, no_trailing_sep);
 
-        if token_leading_fmt_toggle(close_tok) == Some(false) {
+        if arena_token_leading_fmt_toggle(self.arena, close_tok) == Some(false) {
             self.fmt_toggle = GenericFmtToggle::Active;
         }
         self.buf
-            .emit_dangling_leading_comments(close_tok, self.effective_indent());
+            .emit_dangling_leading_comments_arena(self.arena, close_tok, self.effective_indent());
         self.buf.indent = self.buf.indent.saturating_sub(1);
         self.ensure_newline();
         self.emit_token_skip_leading_comments(close_tok);
 
-        let consumed: usize = node.children[open_idx..=close_idx]
-            .iter()
-            .map(GreenElement::text_len)
-            .sum();
-        Some((close_idx, consumed))
+        Some(close_idx)
     }
 
+    fn find_inner_steerable_policy(&mut self, inner: &[ArenaChild]) -> Option<(&'a str, bool)> {
+        for &el in inner {
+            if let Some(nid) = el.as_node()
+                && let Some((prod_idx, pf)) = self.policy.prod_info_for(self.arena.node(nid).kind)
+            {
+                if let Some((sk, nt_flag)) = self.lookup_steerable_prod(prod_idx, pf) {
+                    if self.collect_coverage
+                        && let Some(m) = self.cst.prod_meta.get(prod_idx)
+                    {
+                        self.record_directive(sk, "steerable", &m.nonterm);
+                    }
+                    let sep = pf.sep_str.as_deref().unwrap_or(",");
+                    return Some((sep, nt_flag));
+                }
+                if (pf.flags & PF_EBNF_SEP) != 0 {
+                    let sep = pf.sep_str.as_deref().unwrap_or(",");
+                    return Some((sep, true));
+                }
+            }
+        }
+        None
+    }
+
+    #[inline]
     fn try_fmt_child_binding(
         &mut self,
-        meta: Option<&'a crate::lang::cst::GrammarProdMeta>,
+        parent_kind: SyntaxKind,
         idx: usize,
-        el: &'a GreenElement,
-        cur_offset: usize,
+        el: ArenaChild,
         prev_was_nonempty_blank_list: &mut bool,
     ) -> bool {
-        let Some(m) = meta else {
+        if parent_kind.0 < GRAMMAR_NT_BASE {
+            return false;
+        }
+        let prod_idx = usize::from(parent_kind.0 - GRAMMAR_NT_BASE);
+        let Some((action, key_opt)) = self
+            .policy
+            .prod_child_actions
+            .get(prod_idx)
+            .and_then(|row| row.get(idx))
+        else {
             return false;
         };
-        let Some(ctor) = m.ctor.as_deref() else {
+        if *action == ChildBindingAction::None {
+            return false;
+        }
+        let Some(child_node) = el.as_node() else {
             return false;
         };
-        let Some(field) = m.child_bindings.get(idx).and_then(Option::as_deref) else {
-            return false;
-        };
-        let GreenElement::Node(child_node) = el else {
-            return false;
-        };
-        let bk = format!("{ctor}.{field}");
-        if self.policy.blank_line_targets.contains(&bk) {
-            self.record_directive(None, "blank_line", &bk);
-            // E1: Emit blank line between consecutive non-empty sibling `blank_line` lists
-            // (e.g. `KProgram::Program.items` followed by `KProgram::Program.tests`).
-            if *prev_was_nonempty_blank_list && child_node.text_len > 0 {
-                self.ensure_blank_line();
+        let bk = key_opt.as_deref().unwrap_or("");
+        match action {
+            ChildBindingAction::BlankLine => {
+                self.record_directive(None, "blank_line", bk);
+                if *prev_was_nonempty_blank_list && self.arena.node(child_node).full_len > 0 {
+                    self.ensure_blank_line();
+                }
+                let emitted = self.fmt_vertical_list(child_node, true);
+                if emitted > 0 {
+                    *prev_was_nonempty_blank_list = true;
+                }
+                true
             }
-            let emitted = self.fmt_vertical_list(child_node, cur_offset, true);
-            if emitted > 0 {
-                *prev_was_nonempty_blank_list = true;
+            ChildBindingAction::Line => {
+                self.record_directive(None, "line", bk);
+                self.fmt_vertical_list(child_node, false);
+                true
             }
-            return true;
+            ChildBindingAction::Indent => {
+                self.record_directive(None, "indent", bk);
+                self.ensure_newline();
+                self.buf.indent += 1;
+                self.fmt_node(child_node, DelimListMode::Steerable);
+                self.buf.indent = self.buf.indent.saturating_sub(1);
+                self.ensure_newline();
+                true
+            }
+            ChildBindingAction::None => false,
         }
-        if self.policy.line_targets.contains(&bk) {
-            self.record_directive(None, "line", &bk);
-            self.fmt_vertical_list(child_node, cur_offset, false);
-            return true;
-        }
-        if self.policy.indent_targets.contains(&bk) {
-            self.record_directive(None, "indent", &bk);
-            self.ensure_newline();
-            self.buf.indent += 1;
-            self.fmt_node(child_node, cur_offset, DelimListMode::Steerable);
-            self.buf.indent = self.buf.indent.saturating_sub(1);
-            self.ensure_newline();
-            return true;
-        }
-        false
     }
 
     /// E5: Handles delimited containers `open ... close` (`(...)`, `[...]`, inline `{...}`) that
-    /// directly own a steerable list child (or head+tail tuple `open a "," rest close`), inspecting
-    /// ONLY shallow delimiter + list-level trivia and bumping `self.buf.indent` when multi-line.
-    fn try_fmt_delimited_steerable_container(
-        &mut self,
-        node: &'a GreenNode,
-        byte_start: usize,
-    ) -> bool {
-        let Some((open_idx, close_idx, open_tok, close_tok)) = find_delim_pair(node) else {
+    /// directly own a steerable list child (or head+tail tuple `open a "," rest close`).
+    fn try_fmt_delimited_steerable_container(&mut self, node: NodeId) -> bool {
+        let Some((open_idx, close_idx, open_tok, close_tok)) = find_delim_pair(self.arena, node)
+        else {
             return false;
         };
         if close_idx <= open_idx + 1 {
             return false;
         }
-        let inner = &node.children[open_idx + 1..close_idx];
-
-        // Identify either a single steerable list child OR a head + "," + tail steerable list.
-        let mut sep_str: &str = ",";
-        let mut no_trailing_sep = false;
-        let mut found_steerable = false;
-        for el in inner {
-            if let GreenElement::Node(n) = el
-                && let Some(cm) = self.cst.prod_info(n.kind)
-            {
-                if let Some(nt_flag) = self.lookup_steerable(&cm.nonterm, cm.ctor.as_deref()) {
-                    found_steerable = true;
-                    no_trailing_sep = nt_flag;
-                    if let EbnfListKind::Sep(s) = &cm.ebnf_list {
-                        sep_str = s.as_str();
-                    }
-                    break;
-                }
-                if let EbnfListKind::Sep(s) = &cm.ebnf_list {
-                    found_steerable = true;
-                    no_trailing_sep = true;
-                    sep_str = s.as_str();
-                    break;
-                }
+        let children = self.arena.node_children(node);
+        let inner = &children[open_idx + 1..close_idx];
+        let Some((sep_str, no_trailing_sep)) = self.find_inner_steerable_policy(inner) else {
+            return false;
+        };
+        // O(1) fast-reject for single-line delimited containers with no trailing sep / newline!
+        let nd = self.arena.node(node);
+        if !nd.has_any_newline() && !nd.has_line_comment() {
+            let prev_before_close = close_tok
+                .0
+                .checked_sub(1)
+                .map(|i| self.arena.token_text(TokenId(i)));
+            if prev_before_close != Some(sep_str) {
+                return false;
             }
         }
-        if !found_steerable {
-            return false;
-        }
 
-        // Collect flattened items and direct separator tokens across `inner`.
-        let mut items: Vec<(usize, &'a GreenElement)> = Vec::new();
-        let mut seps: Vec<&'a GreenToken> = Vec::new();
-        let mut cur = byte_start;
-        for el in &node.children[..=open_idx] {
-            cur += el.text_len();
-        }
-        for el in inner {
-            let len = el.text_len();
-            collect_inner_steerable_elements(self.cst, el, cur, sep_str, &mut items, &mut seps);
-            cur += len;
+        let mut items: Vec<ArenaChild> = Vec::new();
+        let mut seps: Vec<TokenId> = Vec::new();
+        for &el in inner {
+            if self.collect_coverage {
+                self.record_list_wrapper_prods(el);
+            }
+            collect_inner_steerable_elements(self.arena, self.policy, el, sep_str, &mut items, &mut seps);
         }
         if items.is_empty() {
             return false;
         }
 
         let (has_newline, has_line_comment) =
-            shallow_steerable_trivia(Some(open_tok), Some(close_tok), &items, &seps);
+            shallow_steerable_trivia(self.arena, Some(open_tok), Some(close_tok), &items, &seps);
         let has_trailing_sep = seps.len() >= items.len();
-
         let collapse = self.mutant == Some(GenericFmtMutantKind::CollapseMultilineSteerable);
         let is_multiline = !collapse && (has_trailing_sep || has_newline || has_line_comment);
         if !is_multiline {
             return false;
         }
 
-        // Emit prefix children up to `open_idx`.
-        let mut prefix_off = byte_start;
-        for el in &node.children[..open_idx] {
-            let len = el.text_len();
-            match el {
-                GreenElement::Node(n) => self.fmt_node(n, prefix_off, DelimListMode::Steerable),
-                GreenElement::Token(t) => self.emit_token(t),
+        let child_start = self.arena.node(node).child_start as usize;
+        let child_len = self.arena.node(node).child_len as usize;
+        for i in 0..open_idx {
+            let el = self.arena.children[child_start + i];
+            if let Some(n) = el.as_node() {
+                self.fmt_node(n, DelimListMode::Steerable);
+            } else if let Some(t) = el.as_token() {
+                self.emit_token(t);
             }
-            prefix_off += len;
         }
         self.emit_token_plain(open_tok);
         self.ensure_newline();
@@ -1506,126 +2309,143 @@ impl<'a> GenericCstFormatter<'a> {
 
         self.emit_steerable_multiline_items(&items, &seps, sep_str, no_trailing_sep);
 
-        if token_leading_fmt_toggle(close_tok) == Some(false) {
+        if arena_token_leading_fmt_toggle(self.arena, close_tok) == Some(false) {
             self.fmt_toggle = GenericFmtToggle::Active;
         }
         self.buf
-            .emit_dangling_leading_comments(close_tok, self.effective_indent());
+            .emit_dangling_leading_comments_arena(self.arena, close_tok, self.effective_indent());
         self.buf.indent = self.buf.indent.saturating_sub(1);
         self.ensure_newline();
         self.emit_token_skip_leading_comments(close_tok);
 
-        let mut suffix_off = byte_start;
-        for el in &node.children[..=close_idx] {
-            suffix_off += el.text_len();
-        }
-        for el in &node.children[close_idx + 1..] {
-            let len = el.text_len();
-            match el {
-                GreenElement::Node(n) => self.fmt_node(n, suffix_off, DelimListMode::Steerable),
-                GreenElement::Token(t) => self.emit_token(t),
+        for i in (close_idx + 1)..child_len {
+            let el = self.arena.children[child_start + i];
+            if let Some(n) = el.as_node() {
+                self.fmt_node(n, DelimListMode::Steerable);
+            } else if let Some(t) = el.as_token() {
+                self.emit_token(t);
             }
-            suffix_off += len;
         }
         true
     }
 
+    fn emit_block_close_token(&mut self, close_tok: TokenId) {
+        if arena_token_leading_fmt_toggle(self.arena, close_tok) == Some(false) {
+            self.fmt_toggle = GenericFmtToggle::Active;
+        }
+        self.buf
+            .emit_dangling_leading_comments_arena(self.arena, close_tok, self.effective_indent());
+        self.buf.indent = self.buf.indent.saturating_sub(1);
+        self.ensure_newline();
+        self.emit_token_skip_leading_comments(close_tok);
+    }
+
     fn emit_steerable_multiline_items(
         &mut self,
-        items: &[(usize, &'a GreenElement)],
-        seps: &[&'a GreenToken],
+        items: &[ArenaChild],
+        seps: &[TokenId],
         sep: &str,
         no_trailing_sep: bool,
     ) {
-        let emit_trailing = !no_trailing_sep
+        let synthesize_trailing = !no_trailing_sep
             && self.mutant != Some(GenericFmtMutantKind::DropSteerableTrailingSep);
         let len = items.len();
-        for (idx, &(off, item)) in items.iter().enumerate() {
-            if self.try_emit_fmt_off_element(item) {
+        for (idx, &item) in items.iter().enumerate() {
+            if self.try_emit_fmt_off_child(item) {
+                if let Some(&sep_tok) = seps.get(idx) {
+                    self.buf.push_verbatim(self.arena.token_full_text(sep_tok));
+                    if let Some(t) = arena_token_trailing_fmt_toggle(self.arena, sep_tok) {
+                        self.fmt_toggle = if t {
+                            GenericFmtToggle::VerbatimOff
+                        } else {
+                            GenericFmtToggle::Active
+                        };
+                    }
+                    self.prev_text = None;
+                    self.prev_tid = u16::MAX;
+                }
                 continue;
             }
-            if first_token_of_element(item).is_some_and(GreenToken::has_leading_blank_line)
+            if arena_child_first_token(self.arena, item)
+                .is_some_and(|t| self.arena.token(t).has_leading_blank_line())
                 && self.buf.at_line_start()
                 && !self.buf.out.ends_with("{\n")
             {
                 self.ensure_blank_line();
             }
-            match item {
-                GreenElement::Node(n) => self.fmt_node(n, off, DelimListMode::Steerable),
-                GreenElement::Token(t) => self.emit_token(t),
+            if let Some(n) = item.as_node() {
+                self.fmt_node(n, DelimListMode::Steerable);
+            } else if let Some(t) = item.as_token() {
+                self.emit_token(t);
             }
             let is_last = idx + 1 == len;
-            if !is_last || emit_trailing {
+            if !is_last || synthesize_trailing {
                 if let Some(&sep_tok) = seps.get(idx) {
                     self.emit_token(sep_tok);
                 } else {
                     self.buf.insert_sep_at_last_token(sep);
                 }
+            } else if let Some(&sep_tok) = seps.get(idx) {
+                self.emit_token(sep_tok);
             }
             self.ensure_newline();
         }
     }
 
-    fn emit_verbatim_node(&mut self, node: &'a GreenNode) {
-        let Some(first) = first_non_empty_token(node) else {
+    fn emit_verbatim_node(&mut self, node: NodeId) {
+        let Some(first) = self.arena.first_token(node) else {
             return;
         };
-        let last = last_non_empty_token(node).unwrap_or(first);
+        let last = self.arena.last_token(node).unwrap_or(first);
 
-        // Emit leading comments of first token via shared FmtBuffer (no raw.trim() teleport!).
-        let res = self.buf.emit_leading_comments(
+        let res = self.buf.emit_leading_comments_arena(
+            self.arena,
             first,
             !self.buf.at_line_start(),
             self.effective_indent(),
         );
-        if res.emitted_own_line || res.emitted_inline_block {
+        if res.emitted_own_line {
             self.prev_text = None;
+            self.prev_tid = u16::MAX;
         }
+        let first_text = self.arena.token_text(first);
+        let first_tid = self.arena.token(first).term_id;
         if self.buf.at_line_start() {
             self.buf.push_indent_levels(self.effective_indent());
         } else if let Some(prev) = self.prev_text
-            && self.decide_space(prev, &first.text, false, true)
+            && self.decide_space(self.prev_tid, first_tid, prev, first_text, false, true)
         {
             self.buf.out.push(' ');
         }
 
-        // Emit exact interior bytes from first.text through last.text (preserving raw interior
-        // spacing verbatim while handling boundary trivia cleanly).
-        let raw = node.full_text();
-        let lead_trim = first.leading_len;
-        let trail_len = last.text_len - last.leading_len - last.text.len();
-        let end = raw.len().saturating_sub(trail_len);
-        let interior = raw.get(lead_trim..end).unwrap_or(raw.trim());
-        self.buf.push_token_text(interior);
+        let (ts, te) = self.arena.node_trimmed_range(node);
+        self.buf.push_token_text(&self.src[ts..te]);
 
-        let drop = self.mutant == Some(GenericFmtMutantKind::DropTrailingComment);
-        let tres = self.buf.emit_trailing_comments(last, drop);
-        if tres.emitted_line_comment {
-            self.prev_text = None;
-            self.prev_space_after = None;
-        } else {
-            self.prev_text = Some(&last.text);
-            self.prev_had_trailing_trivia = !last.trailing.is_empty();
-            self.prev_space_after = None;
-        }
+        let last_text = self.arena.token_text(last);
+        let last_tid = self.arena.token(last).term_id;
+        self.finish_trailing_comments(last, last_tid, last_text, None);
     }
 
-    fn fmt_vertical_list(
-        &mut self,
-        node: &'a GreenNode,
-        byte_start: usize,
-        blank_lines: bool,
-    ) -> usize {
-        let mut items: Vec<(usize, &'a GreenNode)> = Vec::new();
-        collect_repeated_items(self.cst, node, byte_start, &mut items);
+    fn fmt_vertical_list(&mut self, node: NodeId, blank_lines: bool) -> usize {
+        let mut items: Vec<NodeId> = Vec::new();
+        if self.collect_coverage {
+            self.record_list_wrapper_prods(ArenaChild::node(node));
+        }
+        collect_repeated_items(self.arena, self.policy, node, &mut items);
         let count = items.len();
         if count > 0 && !self.buf.at_line_start() {
             self.ensure_newline();
         }
-        let mut prev_group_key: Option<&'a str> = None;
-        for (idx, (off, item)) in items.into_iter().enumerate() {
-            // Check `// kayo-fmt: off` on vertical list items.
-            let leading_toggle = first_token(item).and_then(token_leading_fmt_toggle);
+        let mut prev_group_info: Option<&'a ProdFormatInfo> = None;
+        for (idx, item) in items.into_iter().enumerate() {
+            let item_has_comments = self.arena.node(item).has_comments();
+            let leading_toggle = if item_has_comments || self.fmt_toggle == GenericFmtToggle::VerbatimOff {
+                self.arena
+                    .first_token(item)
+                    .and_then(|t| arena_token_leading_fmt_toggle(self.arena, t))
+            } else {
+                None
+            };
             if leading_toggle == Some(false) {
                 self.fmt_toggle = GenericFmtToggle::Active;
             }
@@ -1633,36 +2453,38 @@ impl<'a> GenericCstFormatter<'a> {
                 if idx > 0 && self.fmt_toggle == GenericFmtToggle::Active && blank_lines {
                     self.ensure_blank_line();
                 }
-                let raw = item.full_text();
+                let raw = self.arena.node_full_text(item);
                 let emitted = if self.buf.out.ends_with("\n\n") {
                     raw.trim_start_matches(['\n', '\r'])
                 } else {
-                    raw.as_str()
+                    raw
                 };
                 self.buf.push_verbatim(emitted);
                 self.ensure_newline();
-                self.fmt_toggle = if super::lint::update_fmt_off_from_node(item, true) {
-                    GenericFmtToggle::VerbatimOff
-                } else {
-                    GenericFmtToggle::Active
-                };
-                prev_group_key = None;
+                self.fmt_toggle =
+                    if update_fmt_off_from_arena_child(self.arena, ArenaChild::node(item), true) {
+                        GenericFmtToggle::VerbatimOff
+                    } else {
+                        GenericFmtToggle::Active
+                    };
+                prev_group_info = None;
                 continue;
             }
 
-            let cur_key = self.item_group_key(item);
+            let cur_info = self.item_group_info(item);
             if idx > 0 {
-                let grouped = cur_key.is_some_and(|c| {
-                    prev_group_key.is_some_and(|pk| {
-                        self.policy.group_targets.contains(c)
-                            && self.policy.group_targets.contains(pk)
-                            && (pk == c || both_same_group_family(pk, c))
-                    })
+                let grouped = cur_info.is_some_and(|ci| {
+                    prev_group_info.is_some_and(|pi| self.policy.same_group_family(pi, ci))
                 });
-                let author_blank = first_token(item).is_some_and(GreenToken::has_leading_blank_line);
+                let author_blank = self
+                    .arena
+                    .first_token(item)
+                    .is_some_and(|t| self.arena.token(t).has_leading_blank_line());
                 if grouped && !author_blank {
-                    if let Some(c) = cur_key {
-                        self.record_directive(None, "group", c);
+                    if self.collect_coverage
+                        && let Some(gk) = cur_info.and_then(|ci| ci.group_key.as_deref())
+                    {
+                        self.record_directive(None, "group", gk);
                     }
                     self.ensure_newline();
                 } else if blank_lines || author_blank {
@@ -1671,29 +2493,32 @@ impl<'a> GenericCstFormatter<'a> {
                     self.ensure_newline();
                 }
             }
-            self.fmt_node(item, off, DelimListMode::Steerable);
+            self.fmt_node(item, DelimListMode::Steerable);
             self.ensure_newline();
-            prev_group_key = cur_key;
+            prev_group_info = cur_info;
         }
         count
     }
 
-    /// E11: Resolves the constructor key for `group` matching, unwrapping left-factored wrapper
-    /// productions (e.g. `KGrammarItemDecl::IdentRule` -> `KGrammarIdentTail::*`) when the outer
-    /// ctor is not directly in `group_targets`.
-    fn item_group_key(&self, item: &'a GreenNode) -> Option<&'a str> {
-        let outer = self.cst.prod_info(item.kind).and_then(|m| m.ctor.as_deref());
-        if let Some(c) = outer
-            && self.policy.group_targets.contains(c)
+    /// E11: Resolves the group family info for `group` matching, unwrapping left-factored wrapper
+    /// productions (e.g. `KGrammarItemDecl::IdentRule` -> `KGrammarIdentTail::*`).
+    #[inline]
+    fn item_group_info(&self, item: NodeId) -> Option<&'a ProdFormatInfo> {
+        let outer = self
+            .policy
+            .prod_info_for(self.arena.node(item).kind)
+            .map(|(_, pf)| pf);
+        if let Some(pf) = outer
+            && pf.group_key.is_some()
         {
-            return Some(c);
+            return Some(pf);
         }
-        for el in &item.children {
-            if let GreenElement::Node(n) = el
-                && let Some(c) = self.cst.prod_info(n.kind).and_then(|m| m.ctor.as_deref())
-                && self.policy.group_targets.contains(c)
+        for &el in self.arena.node_children(item) {
+            if let Some(nid) = el.as_node()
+                && let Some((_, pf)) = self.policy.prod_info_for(self.arena.node(nid).kind)
+                && pf.group_key.is_some()
             {
-                return Some(c);
+                return Some(pf);
             }
         }
         outer
@@ -1701,21 +2526,37 @@ impl<'a> GenericCstFormatter<'a> {
 
     fn try_fmt_steerable_list(
         &mut self,
-        node: &'a GreenNode,
-        byte_start: usize,
-        sep: &str,
+        node: NodeId,
+        sep: &'a str,
         no_trailing_sep: bool,
         list_mode: DelimListMode,
     ) -> bool {
-        let mut items: Vec<(usize, &'a GreenElement)> = Vec::new();
-        let mut seps: Vec<&'a GreenToken> = Vec::new();
-        collect_separated_items(self.cst, node, byte_start, sep, &mut items, &mut seps);
+        // O(1) fast-path for short single-line steerable lists: format children directly in-place
+        // without allocating `items`/`seps` `Vec`s (cannot be multi-line or trigger `smashed-line`).
+        let nd = self.arena.node(node);
+        if list_mode != DelimListMode::ForceMultilineBlock
+            && !nd.has_any_newline()
+            && !nd.has_line_comment()
+            && (nd.full_len as usize) <= SMASHED_LINE_MAX_CHARS
+            && self
+                .arena
+                .last_token(node)
+                .is_none_or(|t| self.arena.token_text(t) != sep)
+        {
+            return false;
+        }
+        let mut items: Vec<ArenaChild> = Vec::new();
+        let mut seps: Vec<TokenId> = Vec::new();
+        if self.collect_coverage {
+            self.record_list_wrapper_prods(ArenaChild::node(node));
+        }
+        collect_separated_items(self.arena, self.cst, self.policy, node, sep, &mut items, &mut seps);
         if items.is_empty() {
             return false;
         }
         let has_trailing_sep = seps.len() >= items.len();
         let (has_newline, has_line_comment) =
-            shallow_steerable_trivia(None, None, &items, &seps);
+            shallow_steerable_trivia(self.arena, None, None, &items, &seps);
 
         let collapse = self.mutant == Some(GenericFmtMutantKind::CollapseMultilineSteerable);
         let force_block = list_mode == DelimListMode::ForceMultilineBlock;
@@ -1730,73 +2571,120 @@ impl<'a> GenericCstFormatter<'a> {
         } else {
             let start_out = self.buf.out.len();
             let len = items.len();
-            for (idx, (off, item)) in items.into_iter().enumerate() {
-                match item {
-                    GreenElement::Node(n) => self.fmt_node(n, off, DelimListMode::Steerable),
-                    GreenElement::Token(t) => self.emit_token(t),
+            let second_item_off = items
+                .get(1)
+                .and_then(|&el| arena_child_first_token(self.arena, el))
+                .map(|t| self.arena.token_full_range(t).0);
+            for (idx, item) in items.into_iter().enumerate() {
+                if let Some(n) = item.as_node() {
+                    self.fmt_node(n, DelimListMode::Steerable);
+                } else if let Some(t) = item.as_token() {
+                    self.emit_token(t);
                 }
                 if idx + 1 < len {
                     if let Some(&sep_tok) = seps.get(idx) {
                         self.emit_token(sep_tok);
                     } else {
                         self.buf.push_token_text(sep);
-                        self.prev_text = Some(if sep == "," { "," } else { ";" });
+                        self.prev_text = Some(sep);
+                        self.prev_tid = u16::MAX;
                     }
                 }
             }
-            let rendered_width = self.buf.out.len().saturating_sub(start_out);
-            if len >= SMASHED_LIST_MIN_ITEMS
-                && rendered_width > SMASHED_LINE_MAX_CHARS
-                && !has_giant_token(node)
-            {
-                let (line, col) = offset_to_line_col(self.src, byte_start);
-                self.lints.push(SmashedLineLint {
-                    start: byte_start,
-                    end: byte_start + node.text_len,
-                    line,
-                    col,
-                    kind: self.cst.kind_name(node.kind),
-                    item_count: len,
-                    width: rendered_width,
-                    message: format!(
-                        "{len}-item {} crammed onto one {rendered_width}-char line; add a newline or trailing `{sep}` to expand",
-                        self.cst.kind_name(node.kind)
-                    ),
-                });
+            if len >= SMASHED_LIST_MIN_ITEMS {
+                let rendered_slice = &self.buf.out[start_out..];
+                let rendered_width = rendered_slice.chars().count();
+                if rendered_width > SMASHED_LINE_MAX_CHARS {
+                    let (ts, te) = self.arena.node_trimmed_range(node);
+                    let inside_fmt_off = self
+                        .off_ranges
+                        .iter()
+                        .any(|&(os, oe)| ts >= os && te <= oe);
+                    if !inside_fmt_off && !has_giant_token(self.arena, node) {
+                        let (line, col) = offset_to_line_col(self.src, ts);
+                        let fix = second_item_off.map(|pos| LintTextEdit {
+                            start: pos,
+                            end: pos,
+                            replacement: "\n".to_owned(),
+                        });
+                        let kind_name = self.cst.kind_name(self.arena.node(node).kind);
+                        self.lints.push(SmashedLineLint {
+                            start: ts,
+                            end: te,
+                            line,
+                            col,
+                            kind: kind_name.clone(),
+                            item_count: len,
+                            width: rendered_width,
+                            message: format!(
+                                "{len}-item {kind_name} crammed onto one {rendered_width}-char line; add a newline or trailing `{sep}` to expand",
+                            ),
+                            fix,
+                        });
+                    }
+                }
             }
         }
         true
     }
 
-    fn emit_token_skip_leading_comments(&mut self, tok: &'a GreenToken) {
-        if self.buf.at_line_start() {
-            self.buf.push_indent_levels(self.effective_indent());
-        }
-        self.buf.push_token_text(&tok.text);
+    #[inline]
+    fn finish_trailing_comments(
+        &mut self,
+        tok: TokenId,
+        tid: u16,
+        text: &'a str,
+        space_after_ov: Option<SpaceOverride>,
+    ) {
+        let t = self.arena.token(tok);
         let drop = self.mutant == Some(GenericFmtMutantKind::DropTrailingComment);
-        let tres = self.buf.emit_trailing_comments(tok, drop);
+        let tres = self.buf.emit_trailing_comments_arena(self.arena, tok, drop);
+        if t.has_trailing_comment()
+            && let Some(toggle) = arena_token_trailing_fmt_toggle(self.arena, tok)
+        {
+            self.fmt_toggle = if toggle {
+                GenericFmtToggle::VerbatimOff
+            } else {
+                GenericFmtToggle::Active
+            };
+        }
         if tres.emitted_line_comment {
             self.prev_text = None;
+            self.prev_tid = u16::MAX;
             self.prev_space_after = None;
         } else {
-            self.prev_text = Some(&tok.text);
-            self.prev_had_trailing_trivia = !tok.trailing.is_empty();
-            self.prev_space_after = None;
+            self.prev_text = Some(text);
+            self.prev_tid = tid;
+            self.prev_had_trailing_trivia = t.trail_len > 0;
+            self.prev_space_after = space_after_ov;
         }
     }
 
-    fn emit_token_plain(&mut self, tok: &'a GreenToken) {
-        let res = self.buf.emit_leading_comments(
+    fn emit_token_skip_leading_comments(&mut self, tok: TokenId) {
+        if self.buf.at_line_start() {
+            self.buf.push_indent_levels(self.effective_indent());
+        }
+        let text = self.arena.token_text(tok);
+        let tid = self.arena.token(tok).term_id;
+        self.buf.push_token_text(text);
+        self.finish_trailing_comments(tok, tid, text, None);
+    }
+
+    fn emit_token_plain(&mut self, tok: TokenId) {
+        let t = *self.arena.token(tok);
+        let res = self.buf.emit_leading_comments_arena(
+            self.arena,
             tok,
             !self.buf.at_line_start(),
             self.effective_indent(),
         );
-        if res.emitted_own_line || res.emitted_inline_block {
+        if res.emitted_own_line {
             self.prev_text = None;
+            self.prev_tid = u16::MAX;
             self.prev_space_after = None;
         }
-        let text: &'a str = &tok.text;
-        let adjacent_raw = !self.prev_had_trailing_trivia && tok.leading.is_empty();
+        let text = self.arena.token_text(tok);
+        let adjacent_raw = !self.prev_had_trailing_trivia && t.lead_len == 0;
         if self.buf.at_line_start() {
             self.buf.push_indent_levels(self.effective_indent());
         } else if let Some(prev) = self.prev_text {
@@ -1805,47 +2693,44 @@ impl<'a> GenericCstFormatter<'a> {
                     .token_pairs_hit
                     .insert((prev.to_owned(), text.to_owned()));
             }
-            if self.decide_space(prev, text, adjacent_raw, false) {
+            if self.decide_space(self.prev_tid, t.term_id, prev, text, adjacent_raw, false) {
                 self.buf.out.push(' ');
             }
         }
         self.buf.push_token_text(text);
-        let drop = self.mutant == Some(GenericFmtMutantKind::DropTrailingComment);
-        let tres = self.buf.emit_trailing_comments(tok, drop);
-        if tres.emitted_line_comment {
-            self.prev_text = None;
-            self.prev_space_after = None;
-        } else {
-            self.prev_text = Some(text);
-            self.prev_had_trailing_trivia = !tok.trailing.is_empty();
-            self.prev_space_after = None;
-        }
+        self.finish_trailing_comments(tok, t.term_id, text, None);
     }
 
-    fn emit_token(&mut self, tok: &'a GreenToken) {
+    #[inline]
+    fn emit_token(&mut self, tok: TokenId) {
         self.emit_token_in_node(tok, false, false);
     }
 
-    fn emit_token_in_node(&mut self, tok: &'a GreenToken, at_first_child: bool, has_more_siblings: bool) {
-        if tok.kind == GRAMMAR_EOF_KIND {
-            self.buf.emit_eof_comments(tok, self.effective_indent());
+    fn emit_token_in_node(&mut self, tok: TokenId, at_first_child: bool, has_more_siblings: bool) {
+        let t = *self.arena.token(tok);
+        if t.kind == GRAMMAR_EOF_KIND {
+            self.buf
+                .emit_eof_comments_arena(self.arena, tok, self.effective_indent());
             self.prev_text = None;
+            self.prev_tid = u16::MAX;
             self.prev_space_after = None;
             return;
         }
 
-        let res = self.buf.emit_leading_comments(
+        let res = self.buf.emit_leading_comments_arena(
+            self.arena,
             tok,
             !self.buf.at_line_start(),
             self.effective_indent(),
         );
-        if res.emitted_own_line || res.emitted_inline_block {
+        if res.emitted_own_line {
             self.prev_text = None;
+            self.prev_tid = u16::MAX;
             self.prev_space_after = None;
         }
 
-        let text: &'a str = &tok.text;
-        let adjacent_raw = !self.prev_had_trailing_trivia && tok.leading.is_empty();
+        let text = self.arena.token_text(tok);
+        let adjacent_raw = !self.prev_had_trailing_trivia && t.lead_len == 0;
 
         let closing_tight = self.active_tight_inside.last().is_some_and(|c| *c == text);
         let closing_space = self.active_space_inside.last().is_some_and(|c| *c == text);
@@ -1858,7 +2743,14 @@ impl<'a> GenericCstFormatter<'a> {
                     .token_pairs_hit
                     .insert((prev.to_owned(), text.to_owned()));
             }
-            if self.decide_space(prev, text, adjacent_raw, at_first_child) {
+            if self.decide_space(
+                self.prev_tid,
+                t.term_id,
+                prev,
+                text,
+                adjacent_raw,
+                at_first_child,
+            ) {
                 self.buf.out.push(' ');
             }
         }
@@ -1868,167 +2760,229 @@ impl<'a> GenericCstFormatter<'a> {
             self.active_tight_inside.pop();
         } else if closing_space {
             self.active_space_inside.pop();
-        } else if let Some((sk, close)) = self.match_tight_inside_opener(text) {
+        } else if let Some((sk, close)) = self.match_tight_inside_opener(t.term_id, text) {
             self.record_pair_directive(sk, "tight_inside", text, close);
             self.active_tight_inside.push(close);
             self.just_opened_inside = Some(OpenedInside::Tight);
-        } else if let Some((sk, close)) = self.match_space_inside_opener(text) {
+        } else if let Some((sk, close)) = self.match_space_inside_opener(t.term_id, text) {
             self.record_pair_directive(sk, "space_inside", text, close);
             self.active_space_inside.push(close);
             self.just_opened_inside = Some(OpenedInside::Space);
         }
 
-        let space_after_ov = self.compute_space_after_override(text, has_more_siblings);
+        let space_after_ov = self.compute_space_after_override(t.term_id, text, has_more_siblings);
         self.buf.push_token_text(text);
-        let drop = self.mutant == Some(GenericFmtMutantKind::DropTrailingComment);
-        let tres = self.buf.emit_trailing_comments(tok, drop);
-        if tres.emitted_line_comment {
-            self.prev_text = None;
-            self.prev_space_after = None;
-        } else {
-            self.prev_text = Some(text);
-            self.prev_had_trailing_trivia = !tok.trailing.is_empty();
-            self.prev_space_after = space_after_ov;
-        }
+        self.finish_trailing_comments(tok, t.term_id, text, space_after_ov);
     }
 }
 
 struct BraceLayout {
     format_as_block: bool,
-    /// `(open_idx, close_idx, is_empty)` for every `{ ... }` pair in `node.children` that should
-    /// be formatted as a multi-line indented block.
-    block_pairs: Vec<(usize, usize, bool)>,
+    /// Inline fixed-size array of up to 4 `(open_idx, close_idx, is_empty)` pairs (zero heap
+    /// allocation on every node!).
+    count: usize,
+    pairs: [(usize, usize, bool); 4],
 }
 
 impl BraceLayout {
-    fn block_open(&self, idx: usize) -> Option<(usize, usize, bool)> {
-        self.block_pairs.iter().copied().find(|&(o, _, _)| o == idx)
+    const EMPTY: Self = Self {
+        format_as_block: false,
+        count: 0,
+        pairs: [(0, 0, false); 4],
+    };
+
+    #[inline]
+    fn push(&mut self, pair: (usize, usize, bool)) {
+        if self.count < self.pairs.len() {
+            self.pairs[self.count] = pair;
+            self.count += 1;
+            self.format_as_block = true;
+        }
     }
 
+    #[inline]
+    fn block_open(&self, idx: usize) -> Option<(usize, usize, bool)> {
+        self.pairs
+            .iter()
+            .take(self.count)
+            .copied()
+            .find(|&(o, _, _)| o == idx)
+    }
+
+    #[inline]
     fn block_close(&self, idx: usize) -> Option<(usize, usize, bool)> {
-        self.block_pairs.iter().copied().find(|&(_, c, _)| c == idx)
+        self.pairs
+            .iter()
+            .take(self.count)
+            .copied()
+            .find(|&(_, c, _)| c == idx)
     }
 }
 
 fn analyze_brace_layout(
-    node: &GreenNode,
+    arena: &SyntaxArena,
+    node: NodeId,
     is_block_node: bool,
     is_inline_node: bool,
     f: &GenericCstFormatter<'_>,
 ) -> BraceLayout {
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let children = arena.node_children(node);
+    let mut raw_pairs = [(0usize, 0usize); 4];
+    let mut raw_count = 0usize;
     let mut cur_open: Option<usize> = None;
-    for (idx, el) in node.children.iter().enumerate() {
-        if let GreenElement::Token(t) = el {
-            if &*t.text == "{" && cur_open.is_none() {
+    for (idx, &el) in children.iter().enumerate() {
+        if let Some(tid) = el.as_token() {
+            let txt = arena.token_text(tid);
+            if txt == "{" && cur_open.is_none() {
                 cur_open = Some(idx);
-            } else if &*t.text == "}"
+            } else if txt == "}"
                 && let Some(oi) = cur_open.take()
+                && raw_count < raw_pairs.len()
             {
-                pairs.push((oi, idx));
+                raw_pairs[raw_count] = (oi, idx);
+                raw_count += 1;
             }
         }
     }
-    if pairs.is_empty() {
-        return BraceLayout {
-            format_as_block: false,
-            block_pairs: Vec::new(),
-        };
+    if raw_count == 0 {
+        return BraceLayout::EMPTY;
     }
 
-    let last_pair_idx = pairs.len() - 1;
-    let mut block_pairs = Vec::new();
-    for (p_idx, &(oi, ci)) in pairs.iter().enumerate() {
+    let last_pair_idx = raw_count - 1;
+    let mut layout = BraceLayout::EMPTY;
+    for (p_idx, &(oi, ci)) in raw_pairs[..raw_count].iter().enumerate() {
         let is_last = p_idx == last_pair_idx;
-        let followed_by_brace_child = pairs.len() == 1
-            && node.children[ci + 1..]
-                .iter()
-                .any(|el| first_token_of_element(el).is_some_and(|t| &*t.text == "{"));
+        let followed_by_brace_child = raw_count == 1
+            && children[ci + 1..].iter().any(|&el| {
+                arena_child_first_token(arena, el).is_some_and(|t| arena.token_text(t) == "{")
+            });
         let brace_styled_inline = is_inline_node
             || followed_by_brace_child
-            || f.match_tight_inside_opener("{").is_some()
-            || f.match_space_inside_opener("{").is_some();
+            || f.scope_has_tight_inside_brace()
+            || f.scope_has_space_inside_brace();
 
-        let open_nl = matches!(&node.children[oi], GreenElement::Token(t) if t.has_trailing_newline());
-        let close_nl = matches!(&node.children[ci], GreenElement::Token(t) if t.has_leading_newline());
+        let open_nl = children[oi]
+            .as_token()
+            .is_some_and(|t| arena.token(t).has_trailing_newline());
+        let close_nl = children[ci].as_token().is_some_and(|t| {
+            arena.token(t).has_any_newline()
+                && arena.token_leading(t).iter().any(|tr| tr.is_newline())
+        });
         let steered_multiline = open_nl || close_nl;
 
         let as_block = if is_block_node {
             true
         } else if is_last {
             !brace_styled_inline
-                || (is_inline_node
-                    && steered_multiline
-                    && f.match_space_inside_opener("{").is_none())
+                || (is_inline_node && steered_multiline && !f.scope_has_space_inside_brace())
         } else {
-            // Earlier `{ ... }` pairs in multi-brace productions (`if c { t } else { f } { diffs }`)
-            // are steerable: multi-line iff the author placed a newline after `{` or before `}`.
             steered_multiline
         };
         if !as_block {
             continue;
         }
-        let inner_empty = node.children[oi + 1..ci]
-            .iter()
-            .all(|el| el.text_len() == 0 && !element_has_comments(el));
-        let close_has_comments = matches!(
-            &node.children[ci],
-            GreenElement::Token(t)
-                if t.leading
-                    .iter()
-                    .any(crate::lang::syntax_tree::TriviaItem::is_comment)
-        );
-        block_pairs.push((oi, ci, inner_empty && !close_has_comments));
+        let inner_empty = children[oi + 1..ci].iter().all(|&el| {
+            if let Some(t) = el.as_token() {
+                let tk = arena.token(t);
+                tk.full_len == 0 && !tk.has_comments()
+            } else if let Some(n) = el.as_node() {
+                let nd = arena.node(n);
+                nd.full_len == 0 && !nd.has_comments()
+            } else {
+                true
+            }
+        });
+        let close_has_comments = children[ci]
+            .as_token()
+            .is_some_and(|t| arena.token(t).has_leading_comment());
+        layout.push((oi, ci, inner_empty && !close_has_comments));
     }
+    layout
+}
 
-    BraceLayout {
-        format_as_block: !block_pairs.is_empty(),
-        block_pairs,
+#[inline]
+fn arena_child_first_token(arena: &SyntaxArena, el: ArenaChild) -> Option<TokenId> {
+    if let Some(tid) = el.as_token() {
+        Some(tid)
+    } else if let Some(nid) = el.as_node() {
+        arena.first_token(nid)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn arena_child_last_token(arena: &SyntaxArena, el: ArenaChild) -> Option<TokenId> {
+    if let Some(tid) = el.as_token() {
+        Some(tid)
+    } else if let Some(nid) = el.as_node() {
+        arena.last_token(nid)
+    } else {
+        None
     }
 }
 
 fn shallow_steerable_trivia(
-    open_tok: Option<&GreenToken>,
-    close_tok: Option<&GreenToken>,
-    items: &[(usize, &GreenElement)],
-    seps: &[&GreenToken],
+    arena: &SyntaxArena,
+    open_tok: Option<TokenId>,
+    close_tok: Option<TokenId>,
+    items: &[ArenaChild],
+    seps: &[TokenId],
 ) -> (bool, bool) {
-    let mut has_newline = open_tok.is_some_and(GreenToken::has_trailing_newline)
-        || close_tok.is_some_and(GreenToken::has_leading_newline);
+    let mut has_newline = open_tok.is_some_and(|t| arena.token(t).has_trailing_newline())
+        || close_tok.is_some_and(|t| {
+            arena.token(t).has_any_newline()
+                && arena.token_leading(t).iter().any(|tr| tr.is_newline())
+        });
     let mut has_line_comment = open_tok.is_some_and(|t| {
-        t.trailing
-            .iter()
-            .any(|tr| tr.kind == TriviaKind::LineComment)
+        arena.token(t).has_trailing_comment()
+            && arena
+                .token_trailing(t)
+                .iter()
+                .any(|tr| tr.kind == TriviaKind::LineComment)
     }) || close_tok.is_some_and(|t| {
-        t.leading
-            .iter()
-            .any(|tr| tr.kind == TriviaKind::LineComment)
+        arena.token(t).has_leading_comment()
+            && arena
+                .token_leading(t)
+                .iter()
+                .any(|tr| tr.kind == TriviaKind::LineComment)
     });
-    for sep_tok in seps {
-        if sep_tok.has_leading_newline() || sep_tok.has_trailing_newline() {
+    for &sep_tok in seps {
+        let st = arena.token(sep_tok);
+        if st.has_any_newline() {
             has_newline = true;
         }
-        if sep_tok.has_line_comment() {
+        if st.has_line_comment() {
             has_line_comment = true;
         }
     }
-    for &(_, item) in items {
-        if let Some(ft) = first_token_of_element(item) {
-            if ft.has_leading_newline() {
+    for &item in items {
+        if let Some(ft) = arena_child_first_token(arena, item) {
+            let t = arena.token(ft);
+            if t.has_any_newline()
+                && arena.token_leading(ft).iter().any(|tr| tr.is_newline())
+            {
                 has_newline = true;
             }
-            if ft.leading.iter().any(|t| t.kind == TriviaKind::LineComment) {
+            if t.has_leading_comment()
+                && arena
+                    .token_leading(ft)
+                    .iter()
+                    .any(|tr| tr.kind == TriviaKind::LineComment)
+            {
                 has_line_comment = true;
             }
         }
-        if let Some(lt) = super::trivia_emit::last_token_of_element(item) {
-            if lt.has_trailing_newline() {
+        if let Some(lt) = arena_child_last_token(arena, item) {
+            let t = arena.token(lt);
+            if t.has_trailing_newline() {
                 has_newline = true;
             }
-            if lt
-                .trailing
-                .iter()
-                .any(|t| t.kind == TriviaKind::LineComment)
+            if t.has_trailing_comment()
+                && arena
+                    .token_trailing(lt)
+                    .iter()
+                    .any(|tr| tr.kind == TriviaKind::LineComment)
             {
                 has_line_comment = true;
             }
@@ -2037,11 +2991,14 @@ fn shallow_steerable_trivia(
     (has_newline, has_line_comment)
 }
 
-fn find_delim_pair(node: &GreenNode) -> Option<(usize, usize, &GreenToken, &GreenToken)> {
-    let mut open: Option<(usize, &GreenToken, &str)> = None;
-    for (idx, el) in node.children.iter().enumerate() {
-        if let GreenElement::Token(t) = el {
-            match &*t.text {
+fn find_delim_pair(
+    arena: &SyntaxArena,
+    node: NodeId,
+) -> Option<(usize, usize, TokenId, TokenId)> {
+    let mut open: Option<(usize, TokenId, &str)> = None;
+    for (idx, &el) in arena.node_children(node).iter().enumerate() {
+        if let Some(t) = el.as_token() {
+            match arena.token_text(t) {
                 "(" => open = Some((idx, t, ")")),
                 "[" => open = Some((idx, t, "]")),
                 "{" => open = Some((idx, t, "}")),
@@ -2058,71 +3015,165 @@ fn find_delim_pair(node: &GreenNode) -> Option<(usize, usize, &GreenToken, &Gree
     None
 }
 
-fn element_has_comments(el: &GreenElement) -> bool {
-    match el {
-        GreenElement::Token(t) => t.has_comments(),
-        GreenElement::Node(n) => node_has_comments(n),
+fn has_giant_token(arena: &SyntaxArena, node: NodeId) -> bool {
+    let n = arena.node(node);
+    if n.first_tok == ARENA_NO_TOKEN || n.last_tok == ARENA_NO_TOKEN {
+        return false;
     }
+    let first = n.first_tok as usize;
+    let last = n.last_tok as usize;
+    arena.tokens[first..=last]
+        .iter()
+        .any(|t| (t.text_len as usize) >= GIANT_ATOM_MIN_LEN)
 }
 
-fn has_giant_token(node: &GreenNode) -> bool {
-    node.children.iter().any(|el| match el {
-        GreenElement::Node(n) => has_giant_token(n),
-        GreenElement::Token(t) => t.text.len() >= GIANT_ATOM_MIN_LEN,
-    })
-}
-
-fn both_same_group_family(a: &str, b: &str) -> bool {
-    let is_grammar_rule = |s: &str| {
-        s == "KGrammarItemDecl::InlineToken"
-            || s.starts_with("KGrammarItemDecl::Rule")
-            || s.starts_with("KGrammarIdentTail::")
+#[inline]
+fn tokens_would_merge(
+    prev: &str,
+    next: &str,
+    adjacent_raw: bool,
+    merge_hazards: &BTreeSet<String>,
+) -> bool {
+    let (Some(p_last), Some(n_first)) = (
+        prev.as_bytes().last().copied(),
+        next.as_bytes().first().copied(),
+    ) else {
+        return false;
     };
-    is_grammar_rule(a) && is_grammar_rule(b)
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    if is_word(p_last) && is_word(n_first) {
+        return true;
+    }
+    if prev == ">" && next == ">" && adjacent_raw {
+        return false;
+    }
+    if prev.len() + next.len() <= 8 {
+        let mut buf = [0u8; 8];
+        let p_len = prev.len();
+        let total = p_len + next.len();
+        buf[..p_len].copy_from_slice(prev.as_bytes());
+        buf[p_len..total].copy_from_slice(next.as_bytes());
+        if let Ok(joined) = std::str::from_utf8(&buf[..total])
+            && merge_hazards.contains(joined)
+        {
+            return true;
+        }
+    }
+    let pair = [p_last, n_first];
+    if let Ok(s) = std::str::from_utf8(&pair)
+        && merge_hazards.contains(s)
+    {
+        return true;
+    }
+    false
 }
 
-fn collect_repeated_items<'a>(
-    cst: &GrammarCstResult,
-    node: &'a GreenNode,
-    byte_start: usize,
-    out: &mut Vec<(usize, &'a GreenNode)>,
+fn collect_repeated_items(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    out: &mut Vec<NodeId>,
 ) {
-    let is_list_wrapper = cst
-        .prod_info(node.kind)
-        .is_some_and(|m| m.ebnf_list == EbnfListKind::Many || m.nonterm.ends_with("List"));
+    let n = arena.node(node);
+    let is_list_wrapper = policy
+        .prod_info_for(n.kind)
+        .is_some_and(|(_, pf)| (pf.flags & PF_RECURSIVE_LIST) != 0);
     if is_list_wrapper {
-        let mut off = byte_start;
-        for el in &node.children {
-            let len = el.text_len();
-            if let GreenElement::Node(n) = el {
-                collect_repeated_items(cst, n, off, out);
+        for &el in arena.node_children(node) {
+            if let Some(child) = el.as_node() {
+                collect_repeated_items(arena, policy, child, out);
             }
-            off += len;
         }
-    } else if !node.children.is_empty() {
-        out.push((byte_start, node));
+    } else if n.child_len > 0 {
+        out.push(node);
     }
 }
 
-fn collect_inner_steerable_elements<'a>(
-    cst: &GrammarCstResult,
-    el: &'a GreenElement,
-    byte_start: usize,
+fn collect_inner_steerable_elements(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    el: ArenaChild,
     sep: &str,
-    items: &mut Vec<(usize, &'a GreenElement)>,
-    seps: &mut Vec<&'a GreenToken>,
+    items: &mut Vec<ArenaChild>,
+    seps: &mut Vec<TokenId>,
 ) {
-    match el {
-        GreenElement::Token(t) if &*t.text == sep => seps.push(t),
-        GreenElement::Node(n)
-            if cst
-                .prod_info(n.kind)
-                .is_some_and(|m| matches!(m.ebnf_list, EbnfListKind::Sep(_)) || m.nonterm.ends_with("List")) =>
-        {
-            collect_separated_items(cst, n, byte_start, sep, items, seps);
+    if let Some(t) = el.as_token() {
+        if arena.token_text(t) == sep {
+            seps.push(t);
+        } else if arena.token(t).full_len > 0 {
+            items.push(el);
         }
-        other if other.text_len() > 0 => items.push((byte_start, other)),
-        _ => {}
+    } else if let Some(n) = el.as_node() {
+        let nd = arena.node(n);
+        if policy
+            .prod_info_for(nd.kind)
+            .is_some_and(|(_, pf)| (pf.flags & PF_RECURSIVE_LIST) != 0)
+        {
+            collect_separated_items_fast(arena, policy, n, sep, items, seps);
+        } else if nd.full_len > 0 {
+            items.push(el);
+        }
+    }
+}
+
+fn collect_separated_items_fast(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    sep: &str,
+    items: &mut Vec<ArenaChild>,
+    seps: &mut Vec<TokenId>,
+) {
+    for &el in arena.node_children(node) {
+        if let Some(t) = el.as_token() {
+            if arena.token_text(t) == sep {
+                seps.push(t);
+            } else if arena.token(t).full_len > 0 {
+                items.push(el);
+            }
+        } else if let Some(n) = el.as_node() {
+            let nd = arena.node(n);
+            if policy
+                .prod_info_for(nd.kind)
+                .is_some_and(|(_, pf)| (pf.flags & (PF_RECURSIVE_LIST | PF_EBNF_SEP)) != 0)
+            {
+                collect_separated_items_fast(arena, policy, n, sep, items, seps);
+            } else if nd.full_len > 0 {
+                items.push(el);
+            }
+        }
+    }
+}
+
+fn collect_separated_items(
+    arena: &SyntaxArena,
+    cst: &GrammarCstResult,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    sep: &str,
+    items: &mut Vec<ArenaChild>,
+    seps: &mut Vec<TokenId>,
+) {
+    let my_nt = cst.prod_info(arena.node(node).kind).map(|m| m.nonterm.as_str());
+    for &el in arena.node_children(node) {
+        if let Some(t) = el.as_token() {
+            if arena.token_text(t) == sep {
+                seps.push(t);
+            } else if arena.token(t).full_len > 0 {
+                items.push(el);
+            }
+        } else if let Some(n) = el.as_node() {
+            let nd = arena.node(n);
+            let same_nt = cst.prod_info(nd.kind).map(|m| m.nonterm.as_str()) == my_nt;
+            let is_ebnf_sep = policy
+                .prod_info_for(nd.kind)
+                .is_some_and(|(_, pf)| (pf.flags & PF_EBNF_SEP) != 0);
+            if same_nt || is_ebnf_sep {
+                collect_separated_items(arena, cst, policy, n, sep, items, seps);
+            } else if nd.full_len > 0 {
+                items.push(el);
+            }
+        }
     }
 }
 
@@ -2156,36 +3207,5 @@ fn asts_equivalent_modulo_trailing_sep(
         (Some(va), Some(vb)) => norm(va) == norm(vb),
         (None, None) => true,
         _ => false,
-    }
-}
-
-fn collect_separated_items<'a>(
-    cst: &GrammarCstResult,
-    node: &'a GreenNode,
-    byte_start: usize,
-    sep: &str,
-    items: &mut Vec<(usize, &'a GreenElement)>,
-    seps: &mut Vec<&'a GreenToken>,
-) {
-    let my_nt = cst.prod_info(node.kind).map(|m| m.nonterm.as_str());
-    let mut off = byte_start;
-    for el in &node.children {
-        let len = el.text_len();
-        match el {
-            GreenElement::Token(t) if &*t.text == sep => seps.push(t),
-            GreenElement::Node(n)
-                if cst.prod_info(n.kind).map(|m| m.nonterm.as_str()) == my_nt
-                    || cst
-                        .prod_info(n.kind)
-                        .is_some_and(|m| matches!(m.ebnf_list, EbnfListKind::Sep(_))) =>
-            {
-                collect_separated_items(cst, n, off, sep, items, seps);
-            }
-            other if other.text_len() > 0 => {
-                items.push((off, other));
-            }
-            _ => {}
-        }
-        off += len;
     }
 }

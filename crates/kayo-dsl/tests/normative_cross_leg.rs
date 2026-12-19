@@ -176,9 +176,9 @@ fn parser_and_cst_enforce_nesting_depth_limit() {
     );
     let cst = parse_cst(&deep);
     assert_eq!(
-        cst.root.full_text(),
+        cst.arena.full_text(),
         deep,
-        "CST builder must remain lossless under depth cap without stack overflow"
+        "CST builder must remain lossless under deep nesting without stack overflow"
     );
 }
 

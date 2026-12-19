@@ -20,6 +20,7 @@ mod core_nodes;
 mod lower;
 mod builtin;
 pub mod cst;
+pub(crate) mod cst_runtime;
 pub mod depset;
 pub mod desugar;
 pub mod diagnostics;

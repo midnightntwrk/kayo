@@ -1,40 +1,43 @@
 //! `kayo fmt` command: deterministic, self-checking CST-native formatter for `.kayo` files and
-//! user-defined `grammar` DSLs.
+//! user-defined `grammar` DSLs (`FMT-21`/`FMT-22`).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::UNIX_EPOCH;
 
 use clap::Args;
 use kayo_check::atomic_write;
 use kayo_dsl::lang::audit::review::unified_diff;
-use kayo_dsl::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId};
+use kayo_dsl::lang::cache::ToolchainId;
 use kayo_dsl::lang::core_ir::CoreGrammar;
 use kayo_dsl::lang::cst::{
-    expand_grammar_smashed_lines, format_grammar_source, format_grammar_source_detailed,
+    expand_grammar_smashed_lines, format_grammar_source, format_grammar_source_with_lints,
 };
 use kayo_dsl::lang::fmt::{
-    FormatOptions, SmashedLineLint, SourceCorpusExclusionCache, expand_smashed_lines,
-    fmt_policy_blake3, format_source_detailed, sort_imports,
+    SmashedLineLint, SourceCorpusExclusionCache, expand_smashed_lines, fmt_policy_blake3,
+    format_source, format_source_with_lints, sort_imports,
 };
-use kayo_kore::ContentDigest;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::CliError;
-use crate::cache_adapter::{CasArtifactCache, default_user_cas_dir};
+use crate::cache_adapter::default_user_cas_dir;
 
-const FMT_CAS_NAMESPACE: &str = "kayo_fmt_clean_v1";
+const CLEAN_INDEX_VERSION: u32 = 2;
+const CLEAN_INDEX_FILENAME: &str = "fmt_clean_index_v2.json";
 
 /// Git-based file discovery flags for `kayo fmt`.
 #[derive(Debug, Default, Args)]
 pub struct GitScopeArgs {
-    /// Format only git-staged `.kayo` files (`git diff --cached --name-only`).
+    /// Format only git-staged `.kayo` files (`git diff -z --cached --name-only`).
     #[arg(long)]
     pub staged: bool,
-    /// Format only git-changed `.kayo` files (`git diff --name-only HEAD`).
+    /// Format only git-changed `.kayo` files (`git diff -z --name-only HEAD`).
     #[arg(long)]
     pub changed: bool,
     /// Include `driver = "source"` corpus files declared in `hillclimb.toml` (excluded by default).
@@ -45,7 +48,7 @@ pub struct GitScopeArgs {
 /// Optional compiler-verified cleanup & cache control flags for `kayo fmt`.
 #[derive(Debug, Default, Args)]
 pub struct CleanupArgs {
-    /// Disable local CAS `O(1)` `--check` memoization (`FMT-7`).
+    /// Disable local stat+BLAKE3 `O(1)` `--check` memoization (`FMT-22`).
     #[arg(long)]
     pub no_cache: bool,
     /// Opt-in compiler-verified cleanup: auto-expand `smashed-line` lists (`FMT-8`).
@@ -58,6 +61,10 @@ pub struct CleanupArgs {
 
 /// Command-line arguments for `kayo fmt`.
 #[derive(Debug, Default, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap CLI flag struct with independent boolean modes (--check/--diff/--stdout/--stdin)"
+)]
 pub struct FmtArgs {
     /// `.kayo` files or directories to format (defaults to current directory `.`).
     pub paths: Vec<PathBuf>,
@@ -70,6 +77,12 @@ pub struct FmtArgs {
     /// Print formatted source for a single file to stdout without writing to disk.
     #[arg(long)]
     pub stdout: bool,
+    /// Read source from stdin and write formatted output to stdout (or run `--check`/`--diff`).
+    #[arg(long)]
+    pub stdin: bool,
+    /// Virtual file path reported in diagnostics and diffs when using `--stdin`.
+    #[arg(long)]
+    pub stdin_filepath: Option<PathBuf>,
     /// Optional `.kayo` specification defining a `grammar` to format files of that user DSL.
     #[arg(long)]
     pub spec: Option<PathBuf>,
@@ -114,6 +127,173 @@ struct FmtFileError {
     error: String,
 }
 
+/// Single-file stat+BLAKE3 clean index (`FMT-22`): replaces 350 per-file CAS `fsync()`/`flock()`
+/// writes with 1 atomic index update per run and 0 file reads on warm `--check` stat hits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CleanIndexFile {
+    version: u32,
+    toolchain_hash: String,
+    entries: BTreeMap<String, CleanIndexEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CleanIndexEntry {
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    len: u64,
+    content_blake3: String,
+    lints: Vec<SmashedLineLint>,
+}
+
+struct CleanIndexStore {
+    path: PathBuf,
+    toolchain_hash: String,
+    entries: BTreeMap<String, CleanIndexEntry>,
+    updates: Mutex<Vec<(String, CleanIndexEntry)>>,
+}
+
+impl CleanIndexStore {
+    fn open(dir: &Path, toolchain_hash: String) -> Self {
+        let path = dir.join(CLEAN_INDEX_FILENAME);
+        let entries = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<CleanIndexFile>(&bytes).ok())
+            .filter(|f| f.version == CLEAN_INDEX_VERSION && f.toolchain_hash == toolchain_hash)
+            .map_or_else(BTreeMap::new, |f| f.entries);
+        Self {
+            path,
+            toolchain_hash,
+            entries,
+            updates: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn key(policy_hash: &str, canonical_path: &Path) -> String {
+        format!("{policy_hash}\0{}", canonical_path.display())
+    }
+
+    /// Zero-read warm stat lookup: returns cached lints immediately if `(mtime, len)` matches.
+    fn lookup_by_stat(
+        &self,
+        policy_hash: &str,
+        canonical_path: &Path,
+        stat: Option<(u64, u32, u64)>,
+    ) -> Option<Vec<SmashedLineLint>> {
+        let (ms, mn, len) = stat?;
+        let key = Self::key(policy_hash, canonical_path);
+        let entry = self.entries.get(&key)?;
+        if entry.mtime_secs == ms && entry.mtime_nanos == mn && entry.len == len {
+            Some(entry.lints.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Fallback BLAKE3 content match when mtime changed (e.g. `git checkout` / `touch`) without
+    /// changing file contents: skips parsing/formatting and refreshes the stat tuple in memory.
+    fn lookup_by_blake3(
+        &self,
+        policy_hash: &str,
+        canonical_path: &Path,
+        content_hash: &str,
+        stat: Option<(u64, u32, u64)>,
+    ) -> Option<Vec<SmashedLineLint>> {
+        let key = Self::key(policy_hash, canonical_path);
+        let entry = self.entries.get(&key)?;
+        if entry.content_blake3 == content_hash {
+            if let Some((ms, mn, len)) = stat {
+                self.record_entry(
+                    key,
+                    CleanIndexEntry {
+                        mtime_secs: ms,
+                        mtime_nanos: mn,
+                        len,
+                        content_blake3: entry.content_blake3.clone(),
+                        lints: entry.lints.clone(),
+                    },
+                );
+            }
+            Some(entry.lints.clone())
+        } else {
+            None
+        }
+    }
+
+    fn record_clean(
+        &self,
+        policy_hash: &str,
+        canonical_path: &Path,
+        canonical_bytes: &[u8],
+        lints: &[SmashedLineLint],
+        stat: Option<(u64, u32, u64)>,
+    ) {
+        let Some((ms, mn, len)) = stat else {
+            return;
+        };
+        let key = Self::key(policy_hash, canonical_path);
+        let entry = CleanIndexEntry {
+            mtime_secs: ms,
+            mtime_nanos: mn,
+            len,
+            content_blake3: blake3::hash(canonical_bytes).to_hex().to_string(),
+            lints: lints.to_vec(),
+        };
+        self.record_entry(key, entry);
+    }
+
+    fn record_entry(&self, key: String, entry: CleanIndexEntry) {
+        if let Ok(mut guard) = self.updates.lock() {
+            guard.push((key, entry));
+        }
+    }
+
+    /// Persists all recorded updates in ONE single atomic write (0 writes if nothing changed).
+    fn flush(mut self) {
+        let pending = self
+            .updates
+            .into_inner()
+            .unwrap_or_default();
+        if pending.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for (k, v) in pending {
+            if self.entries.get(&k) != Some(&v) {
+                self.entries.insert(k, v);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        // Cap stale entries so the index file stays bounded over months of branches.
+        if self.entries.len() > 20_000 {
+            let excess = self.entries.len() - 16_000;
+            let keys: Vec<String> = self.entries.keys().take(excess).cloned().collect();
+            for k in keys {
+                self.entries.remove(&k);
+            }
+        }
+        let file = CleanIndexFile {
+            version: CLEAN_INDEX_VERSION,
+            toolchain_hash: self.toolchain_hash,
+            entries: self.entries,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&file) {
+            if let Some(parent) = self.path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = atomic_write(&self.path, &bytes);
+        }
+    }
+}
+
+fn file_stat_tuple(path: &Path) -> Option<(u64, u32, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some((mtime.as_secs(), mtime.subsec_nanos(), meta.len()))
+}
+
 enum FileOutcome {
     Unchanged {
         lints: Vec<SmashedLineLint>,
@@ -150,9 +330,8 @@ impl FmtExecMode {
 #[derive(Clone, Copy)]
 struct FmtRunCtx<'a> {
     mode: FmtExecMode,
-    cas: Option<&'a CasArtifactCache>,
+    index: Option<&'a CleanIndexStore>,
     policy_hash: &'a str,
-    toolchain: &'a ToolchainId,
 }
 
 impl FmtArgs {
@@ -170,6 +349,21 @@ impl FmtArgs {
             sort_imports: self.cleanups.sort_imports,
         }
     }
+
+    fn validate_flags(&self) -> Result<(), CliError> {
+        if self.stdout && (self.check || self.diff) {
+            return Err(CliError::InvalidArgument(
+                "`--stdout` cannot be combined with `--check` or `--diff`".to_owned(),
+            ));
+        }
+        if self.stdin && !self.paths.is_empty() {
+            return Err(CliError::InvalidArgument(
+                "`--stdin` cannot be combined with file paths (use `--stdin-filepath <path>`)"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Executes `kayo fmt` and returns `(clean_exit, rendered_output)`.
@@ -177,8 +371,16 @@ impl FmtArgs {
 /// # Errors
 /// Returns [`CliError`] on invalid CLI arguments, I/O errors, or JSON serialization failure.
 pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    args.validate_flags()?;
+
     if let Some(spec_path) = &args.spec {
         return run_generic_dsl_fmt(spec_path, args, json_output);
+    }
+
+    if args.stdin {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        return run_kayo_stdin_str(&buf, args, json_output);
     }
 
     let inputs = resolve_kayo_inputs(args)?;
@@ -188,18 +390,19 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
 
     let (active_files, skipped_source_corpus) = discover_active_kayo_files(&inputs, args)?;
     let mode = args.exec_mode();
-    let cas = open_fmt_cas(args, mode);
-    let policy_hash = fmt_policy_blake3(FormatOptions::default());
-    let toolchain = ToolchainId::current();
+    let index = open_clean_index(args, mode, &default_user_cas_dir());
+    let policy_hash = fmt_policy_blake3();
 
     let ctx = FmtRunCtx {
         mode,
-        cas: cas.as_ref(),
-        policy_hash: &policy_hash,
-        toolchain: &toolchain,
+        index: index.as_ref(),
+        policy_hash,
     };
 
     let per_file = run_parallel_lpt(&active_files, |path| process_single_kayo_file(path, ctx));
+    if let Some(store) = index {
+        store.flush();
+    }
 
     let report = assemble_report(
         mode.is_check(),
@@ -207,6 +410,65 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
         skipped_source_corpus,
         per_file,
     );
+    render_report(&report, json_output)
+}
+
+fn run_kayo_stdin_str(
+    src: &str,
+    args: &FmtArgs,
+    json_output: bool,
+) -> Result<(bool, String), CliError> {
+    let label = args
+        .stdin_filepath
+        .as_ref()
+        .map_or_else(|| "<stdin>".to_owned(), |p| p.display().to_string());
+    let mut working = Cow::Borrowed(src);
+    if args.cleanups.sort_imports {
+        working = Cow::Owned(
+            sort_imports(&working)
+                .map_err(|err| CliError::InvalidArgument(format!("{label}: {err}")))?
+                .0,
+        );
+    }
+    if args.cleanups.expand_smashed {
+        working = Cow::Owned(
+            expand_smashed_lines(&working)
+                .map_err(|err| CliError::InvalidArgument(format!("{label}: {err}")))?
+                .0,
+        );
+    }
+    let det = format_source_with_lints(&working)
+        .map_err(|err| CliError::InvalidArgument(format!("{label}: {err}")))?;
+    let mode = args.exec_mode();
+    if !mode.is_check() && !json_output {
+        return Ok((true, det.formatted));
+    }
+    let outcome = if det.formatted == src {
+        FileOutcome::Unchanged {
+            lints: det.lints,
+            cas_hit: false,
+        }
+    } else if mode.is_check() {
+        let diff = if mode.write == WriteMode::Diff {
+            let (_, _, diff_text) = unified_diff(
+                src,
+                &det.formatted,
+                &format!("a/{label}"),
+                &format!("b/{label}"),
+                3,
+            );
+            Some(diff_text)
+        } else {
+            None
+        };
+        FileOutcome::WouldChange {
+            lints: det.lints,
+            diff,
+        }
+    } else {
+        FileOutcome::Formatted(det.lints)
+    };
+    let report = assemble_report(mode.is_check(), 1, 0, vec![(PathBuf::from(&label), outcome)]);
     render_report(&report, json_output)
 }
 
@@ -227,20 +489,31 @@ fn run_kayo_stdout(inputs: &[PathBuf], args: &FmtArgs) -> Result<(bool, String),
         ));
     }
     let mut src = fs::read_to_string(&inputs[0])?;
-    let opts = FormatOptions::default();
     if args.cleanups.sort_imports {
-        src = sort_imports(&src, opts)
+        src = sort_imports(&src)
             .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?
             .0;
     }
     if args.cleanups.expand_smashed {
-        src = expand_smashed_lines(&src, opts)
+        src = expand_smashed_lines(&src)
             .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?
             .0;
     }
-    let det = format_source_detailed(&src, opts)
+    let formatted = format_source(&src)
         .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?;
-    Ok((true, det.formatted))
+    Ok((true, formatted))
+}
+
+fn canonical_dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen.insert(canon) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 fn discover_active_kayo_files(
@@ -258,7 +531,7 @@ fn discover_active_kayo_files(
         collect_kayo_targets(input, &mut files)?;
     }
     files.sort();
-    files.dedup();
+    let files = canonical_dedup_paths(files);
 
     if args.scope.include_source_corpus {
         return Ok((files, 0));
@@ -276,11 +549,12 @@ fn discover_active_kayo_files(
     Ok((active, skipped))
 }
 
-fn open_fmt_cas(args: &FmtArgs, mode: FmtExecMode) -> Option<CasArtifactCache> {
+fn open_clean_index(args: &FmtArgs, mode: FmtExecMode, dir: &Path) -> Option<CleanIndexStore> {
     if args.cleanups.no_cache || mode.expand_smashed || mode.sort_imports {
         None
     } else {
-        CasArtifactCache::open(default_user_cas_dir()).ok()
+        let tc = ToolchainId::current().digest().to_string();
+        Some(CleanIndexStore::open(dir, tc))
     }
 }
 
@@ -353,48 +627,6 @@ fn assemble_report(
     report
 }
 
-fn fmt_cas_key(policy_hash: &str, raw_bytes: &[u8], toolchain: &ToolchainId) -> CacheKey {
-    let mut h = blake3::Hasher::new();
-    h.update(b"kayo-fmt-clean:v1\0");
-    h.update(policy_hash.as_bytes());
-    h.update(b"\0");
-    h.update(raw_bytes);
-    CacheKey::new(
-        "kayo-fmt-clean",
-        1,
-        toolchain.clone(),
-        ContentDigest::from_bytes(*h.finalize().as_bytes()),
-    )
-}
-
-fn lookup_cas_clean(
-    cas: &CasArtifactCache,
-    policy_hash: &str,
-    raw_bytes: &[u8],
-    toolchain: &ToolchainId,
-) -> Option<Vec<SmashedLineLint>> {
-    let key = fmt_cas_key(policy_hash, raw_bytes, toolchain);
-    let digest = cas.get_ref(FMT_CAS_NAMESPACE, &key).ok()??;
-    let blob = cas.get_blob(&digest).ok()??;
-    serde_json::from_slice(&blob.payload).ok()
-}
-
-fn record_cas_clean(
-    cas: &CasArtifactCache,
-    policy_hash: &str,
-    canonical_bytes: &[u8],
-    lints: &[SmashedLineLint],
-    toolchain: &ToolchainId,
-) {
-    let Ok(payload) = serde_json::to_vec(lints) else {
-        return;
-    };
-    let key = fmt_cas_key(policy_hash, canonical_bytes, toolchain);
-    if let Ok(digest) = cas.put_blob(CacheArtifactKind::ProjectionValue, 1, &[], &payload) {
-        let _ = cas.put_ref(FMT_CAS_NAMESPACE, &key, digest);
-    }
-}
-
 /// Executes `process` across `files` using Longest-Processing-Time-first (LPT, sorted by byte size
 /// descending) dynamic work-stealing so large files like `spec/check.kayo` start immediately on
 /// separate workers instead of serializing the tail chunk, then restores original path order.
@@ -410,7 +642,6 @@ where
         return files.iter().map(|p| (p.clone(), process(p))).collect();
     }
 
-    // Build LPT work order: largest files first, deterministic tie-break by original index.
     let mut order: Vec<(usize, u64)> = files
         .iter()
         .enumerate()
@@ -469,13 +700,12 @@ where
 }
 
 fn process_single_kayo_file(path: &Path, ctx: FmtRunCtx<'_>) -> FileOutcome {
-    let src = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => return FileOutcome::Error(e.to_string()),
-    };
-    if let Some(store) = ctx.cas
-        && let Some(cached_lints) =
-            lookup_cas_clean(store, ctx.policy_hash, src.as_bytes(), ctx.toolchain)
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let stat = file_stat_tuple(&canon);
+
+    // 1. Zero-read warm stat hit!
+    if let Some(store) = ctx.index
+        && let Some(cached_lints) = store.lookup_by_stat(ctx.policy_hash, &canon, stat)
     {
         return FileOutcome::Unchanged {
             lints: cached_lints,
@@ -483,37 +713,61 @@ fn process_single_kayo_file(path: &Path, ctx: FmtRunCtx<'_>) -> FileOutcome {
         };
     }
 
-    let opts = FormatOptions::default();
+    let src = match fs::read_to_string(&canon) {
+        Ok(s) => s,
+        Err(e) => return FileOutcome::Error(e.to_string()),
+    };
+
+    // 2. Fallback BLAKE3 content hit when mtime touched without content change!
+    if let Some(store) = ctx.index {
+        let hash = blake3::hash(src.as_bytes()).to_hex().to_string();
+        if let Some(cached_lints) = store.lookup_by_blake3(ctx.policy_hash, &canon, &hash, stat) {
+            return FileOutcome::Unchanged {
+                lints: cached_lints,
+                cas_hit: true,
+            };
+        }
+    }
+
     let mut working = Cow::Borrowed(src.as_str());
     if ctx.mode.sort_imports {
-        match sort_imports(&working, opts) {
+        match sort_imports(&working) {
             Ok((next, _)) => working = Cow::Owned(next),
             Err(err) => return FileOutcome::Error(err.to_string()),
         }
     }
     if ctx.mode.expand_smashed {
-        match expand_smashed_lines(&working, opts) {
+        match expand_smashed_lines(&working) {
             Ok((next, _)) => working = Cow::Owned(next),
             Err(err) => return FileOutcome::Error(err.to_string()),
         }
     }
 
-    match format_source_detailed(&working, opts) {
-        Ok(det) => finalize_file_outcome(path, &src, &det.formatted, det.lints, ctx),
+    // Production CLI: `collect_coverage = false` (`FMT-22`).
+    match format_source_with_lints(&working) {
+        Ok(det) => finalize_file_outcome(path, &canon, &src, &det.formatted, det.lints, stat, ctx),
         Err(err) => FileOutcome::Error(err.to_string()),
     }
 }
 
 fn finalize_file_outcome(
-    path: &Path,
+    display_path: &Path,
+    canonical_path: &Path,
     src: &str,
     formatted: &str,
     lints: Vec<SmashedLineLint>,
+    orig_stat: Option<(u64, u32, u64)>,
     ctx: FmtRunCtx<'_>,
 ) -> FileOutcome {
     if formatted == src {
-        if let Some(store) = ctx.cas {
-            record_cas_clean(store, ctx.policy_hash, src.as_bytes(), &lints, ctx.toolchain);
+        if let Some(store) = ctx.index {
+            store.record_clean(
+                ctx.policy_hash,
+                canonical_path,
+                src.as_bytes(),
+                &lints,
+                orig_stat,
+            );
         }
         return FileOutcome::Unchanged {
             lints,
@@ -522,7 +776,7 @@ fn finalize_file_outcome(
     }
     if ctx.mode.is_check() {
         let diff = if ctx.mode.write == WriteMode::Diff {
-            let label = path.display().to_string();
+            let label = display_path.display().to_string();
             let (_, _, diff_text) = unified_diff(
                 src,
                 formatted,
@@ -536,16 +790,17 @@ fn finalize_file_outcome(
         };
         return FileOutcome::WouldChange { lints, diff };
     }
-    if let Err(e) = write_formatted_preserving_meta(path, formatted.as_bytes()) {
+    if let Err(e) = write_formatted_preserving_meta(canonical_path, formatted.as_bytes()) {
         return FileOutcome::Error(e.to_string());
     }
-    if let Some(store) = ctx.cas {
-        record_cas_clean(
-            store,
+    if let Some(store) = ctx.index {
+        let new_stat = file_stat_tuple(canonical_path);
+        store.record_clean(
             ctx.policy_hash,
+            canonical_path,
             formatted.as_bytes(),
             &lints,
-            ctx.toolchain,
+            new_stat,
         );
     }
     FileOutcome::Formatted(lints)
@@ -567,6 +822,57 @@ fn run_generic_dsl_fmt(
             spec_path.display()
         )));
     };
+
+    if args.stdin {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        let label = args
+            .stdin_filepath
+            .as_ref()
+            .map_or_else(|| "<stdin>".to_owned(), |p| p.display().to_string());
+        let mut working = Cow::Borrowed(buf.as_str());
+        if args.cleanups.expand_smashed {
+            working = Cow::Owned(
+                expand_grammar_smashed_lines(grammar, &working)
+                    .map_err(|e| CliError::InvalidArgument(format!("{label}: {e}")))?
+                    .0,
+            );
+        }
+        let det = format_grammar_source_with_lints(grammar, &working)
+            .map_err(|e| CliError::InvalidArgument(format!("{label}: {e}")))?;
+        let mode = args.exec_mode();
+        if !mode.is_check() && !json_output {
+            return Ok((true, det.formatted));
+        }
+        let outcome = if det.formatted == buf {
+            FileOutcome::Unchanged {
+                lints: det.lints,
+                cas_hit: false,
+            }
+        } else if mode.is_check() {
+            let diff = if mode.write == WriteMode::Diff {
+                let (_, _, d) = unified_diff(
+                    &buf,
+                    &det.formatted,
+                    &format!("a/{label}"),
+                    &format!("b/{label}"),
+                    3,
+                );
+                Some(d)
+            } else {
+                None
+            };
+            FileOutcome::WouldChange {
+                lints: det.lints,
+                diff,
+            }
+        } else {
+            FileOutcome::Formatted(det.lints)
+        };
+        let report = assemble_report(mode.is_check(), 1, 0, vec![(PathBuf::from(&label), outcome)]);
+        return render_report(&report, json_output);
+    }
+
     if args.paths.is_empty() {
         return Err(CliError::InvalidArgument(
             "`kayo fmt --spec <spec>` requires at least one target file path".to_owned(),
@@ -589,23 +895,25 @@ fn run_generic_dsl_fmt(
         return Ok((true, formatted));
     }
 
+    let targets = canonical_dedup_paths(args.paths.clone());
     let mode = args.exec_mode();
-    let cas = open_fmt_cas(args, mode);
+    let index = open_clean_index(args, mode, &default_user_cas_dir());
     let policy_hash = grammar.fmt_policy_blake3();
-    let toolchain = ToolchainId::current();
 
     let ctx = FmtRunCtx {
         mode,
-        cas: cas.as_ref(),
+        index: index.as_ref(),
         policy_hash: &policy_hash,
-        toolchain: &toolchain,
     };
 
-    let per_file = run_parallel_lpt(&args.paths, |path| {
+    let per_file = run_parallel_lpt(&targets, |path| {
         process_single_generic_file(grammar, path, ctx)
     });
+    if let Some(store) = index {
+        store.flush();
+    }
 
-    let report = assemble_report(mode.is_check(), args.paths.len(), 0, per_file);
+    let report = assemble_report(mode.is_check(), targets.len(), 0, per_file);
     render_report(&report, json_output)
 }
 
@@ -614,18 +922,31 @@ fn process_single_generic_file(
     path: &Path,
     ctx: FmtRunCtx<'_>,
 ) -> FileOutcome {
-    let src = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => return FileOutcome::Error(e.to_string()),
-    };
-    if let Some(store) = ctx.cas
-        && let Some(cached_lints) =
-            lookup_cas_clean(store, ctx.policy_hash, src.as_bytes(), ctx.toolchain)
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let stat = file_stat_tuple(&canon);
+
+    if let Some(store) = ctx.index
+        && let Some(cached_lints) = store.lookup_by_stat(ctx.policy_hash, &canon, stat)
     {
         return FileOutcome::Unchanged {
             lints: cached_lints,
             cas_hit: true,
         };
+    }
+
+    let src = match fs::read_to_string(&canon) {
+        Ok(s) => s,
+        Err(e) => return FileOutcome::Error(e.to_string()),
+    };
+
+    if let Some(store) = ctx.index {
+        let hash = blake3::hash(src.as_bytes()).to_hex().to_string();
+        if let Some(cached_lints) = store.lookup_by_blake3(ctx.policy_hash, &canon, &hash, stat) {
+            return FileOutcome::Unchanged {
+                lints: cached_lints,
+                cas_hit: true,
+            };
+        }
     }
 
     let working = if ctx.mode.expand_smashed {
@@ -637,24 +958,44 @@ fn process_single_generic_file(
         Cow::Borrowed(src.as_str())
     };
 
-    match format_grammar_source_detailed(grammar, &working) {
-        Ok(det) => finalize_file_outcome(path, &src, &det.formatted, det.lints, ctx),
+    match format_grammar_source_with_lints(grammar, &working) {
+        Ok(det) => finalize_file_outcome(path, &canon, &src, &det.formatted, det.lints, stat, ctx),
         Err(err) => FileOutcome::Error(err),
     }
 }
 
-fn write_formatted_preserving_meta(path: &Path, bytes: &[u8]) -> Result<(), kayo_check::CheckError> {
+/// Atomically writes `bytes` to `target`, setting original file permissions on the temporary file
+/// BEFORE `fs::rename` so there is zero permission-leak window (`FMT-22`).
+fn write_formatted_preserving_meta(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         fs::canonicalize(path)?
     } else {
         path.to_path_buf()
     };
     let perms = fs::metadata(&target).ok().map(|m| m.permissions());
-    atomic_write(&target, bytes)?;
-    if let Some(p) = perms {
-        let _ = fs::set_permissions(&target, p);
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".kayo-fmt-{}-{seq}.tmp",
+        std::process::id(),
+    );
+    let tmp_path = parent.join(tmp_name);
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = fs::File::create(&tmp_path)?;
+        if let Some(p) = perms {
+            f.set_permissions(p)?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp_path, &target)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
     }
-    Ok(())
+    write_res
 }
 
 fn render_report(report: &FmtReport, json_output: bool) -> Result<(bool, String), CliError> {
@@ -703,9 +1044,23 @@ fn render_report(report: &FmtReport, json_output: bool) -> Result<(bool, String)
     Ok((clean, out))
 }
 
+/// Resolves git-staged or git-changed `.kayo` paths safely from any subdirectory using
+/// `git rev-parse --show-toplevel` + `git diff -z` (`FMT-22`).
 fn collect_git_kayo_targets(staged_only: bool) -> Result<Vec<PathBuf>, CliError> {
+    let top_spec = kayo_process::ProcessSpec::new("git").args(["rev-parse", "--show-toplevel"]);
+    let top_out = kayo_process::run(&top_spec).map_err(|e| {
+        CliError::InvalidArgument(format!("failed to resolve git repository root: {e}"))
+    })?;
+    if !top_out.success() {
+        return Err(CliError::InvalidArgument(format!(
+            "git rev-parse failed: {}",
+            top_out.stderr_lossy().trim()
+        )));
+    }
+    let repo_root = PathBuf::from(top_out.stdout_lossy().trim());
+
     let mut spec = kayo_process::ProcessSpec::new("git")
-        .args(["diff", "--name-only", "--diff-filter=ACMR"]);
+        .args(["diff", "-z", "--name-only", "--diff-filter=ACMR"]);
     spec = if staged_only {
         spec.arg("--cached")
     } else {
@@ -721,16 +1076,16 @@ fn collect_git_kayo_targets(staged_only: bool) -> Result<Vec<PathBuf>, CliError>
         )));
     }
     let paths = out
-        .stdout_lossy()
-        .lines()
-        .map(str::trim)
-        .filter(|line| {
-            Path::new(line)
-                .extension()
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|slice| !slice.is_empty())
+        .filter_map(|slice| std::str::from_utf8(slice).ok())
+        .map(|rel| repo_root.join(rel))
+        .filter(|p| {
+            p.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+                && p.is_file()
         })
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
         .collect();
     Ok(paths)
 }
@@ -765,7 +1120,10 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    use super::{CleanupArgs, FmtArgs, GitScopeArgs, run};
+    use super::{
+        CleanIndexStore, CleanupArgs, FmtArgs, FmtExecMode, FmtRunCtx, GitScopeArgs, WriteMode,
+        canonical_dedup_paths, file_stat_tuple, process_single_kayo_file, run, run_kayo_stdin_str,
+    };
 
     fn test_args(path: std::path::PathBuf, check: bool, diff: bool) -> FmtArgs {
         FmtArgs {
@@ -773,6 +1131,8 @@ mod tests {
             check,
             diff,
             stdout: false,
+            stdin: false,
+            stdin_filepath: None,
             spec: None,
             scope: GitScopeArgs::default(),
             cleanups: CleanupArgs {
@@ -872,6 +1232,8 @@ grammar Arith: Lex <-> Expr {
             check: false,
             diff: true,
             stdout: false,
+            stdin: false,
+            stdin_filepath: None,
             spec: Some(spec_file),
             scope: GitScopeArgs::default(),
             cleanups: CleanupArgs {
@@ -884,5 +1246,64 @@ grammar Arith: Lex <-> Expr {
         assert!(!clean);
         assert!(out.contains("+1 + 2"), "expected unified diff for good.arith:\n{out}");
         assert!(out.contains("errors=1"), "expected per-file error count:\n{out}");
+    }
+
+    #[test]
+    fn fmt_hardening_clean_index_stdout_conflict_stdin_and_json_fix() {
+        // 1. `--stdout` + `--check` / `--diff` is rejected explicitly.
+        let bad = FmtArgs {
+            stdout: true,
+            check: true,
+            ..FmtArgs::default()
+        };
+        assert!(run(&bad, false).is_err(), "--stdout + --check must error");
+
+        // 2. `--stdin --stdin-filepath` formats, diffs, and emits structured `LintTextEdit` in JSON.
+        let crammed = "fn f() -> S {\n    new S { alpha_field_one: 1000000000, beta_field_two: 2000000000, gamma_field_three: 3000000000, delta_field_four: 4000000000, epsilon_field_five: 5000000000 }\n}\n";
+        let stdin_args = FmtArgs {
+            stdin: true,
+            stdin_filepath: Some(std::path::PathBuf::from("virtual/demo.kayo")),
+            check: true,
+            ..FmtArgs::default()
+        };
+        let (clean, json_out) = run_kayo_stdin_str(crammed, &stdin_args, true).expect("stdin json");
+        assert!(clean, "already formatted input is clean: {json_out}");
+        assert!(json_out.contains("virtual/demo.kayo"), "{json_out}");
+        assert!(json_out.contains("\"fix\""), "JSON lint must include structured LintTextEdit:\n{json_out}");
+
+        // 3. Single-file stat+BLAKE3 clean index hits on warm check and invalidates on edit.
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("clean.kayo");
+        let canon_src = "fn id(x: Int) -> Int {\n    x\n}\n";
+        fs::write(&file, canon_src).expect("write clean.kayo");
+        let cache_dir = dir.path().join("cache");
+        let policy = kayo_dsl::lang::fmt::fmt_policy_blake3();
+
+        let store1 = CleanIndexStore::open(&cache_dir, "tc-v1".to_owned());
+        let ctx1 = FmtRunCtx {
+            mode: FmtExecMode {
+                write: WriteMode::Check,
+                expand_smashed: false,
+                sort_imports: false,
+            },
+            index: Some(&store1),
+            policy_hash: policy,
+        };
+        let out1 = process_single_kayo_file(&file, ctx1);
+        assert!(matches!(out1, super::FileOutcome::Unchanged { cas_hit: false, .. }));
+        store1.flush();
+
+        // Reload index: warm stat hit must trigger!
+        let store2 = CleanIndexStore::open(&cache_dir, "tc-v1".to_owned());
+        let canon = fs::canonicalize(&file).expect("canon");
+        let stat = file_stat_tuple(&canon);
+        assert!(
+            store2.lookup_by_stat(policy, &canon, stat).is_some(),
+            "warm clean index must hit on unchanged stat"
+        );
+
+        // 4. Canonical path dedup collapses duplicate path references.
+        let deduped = canonical_dedup_paths(vec![file.clone(), dir.path().join("./clean.kayo")]);
+        assert_eq!(deduped.len(), 1);
     }
 }

@@ -651,7 +651,7 @@ pub enum GrammarRhs {
 }
 
 /// Target of a declarative `format { ... }` directive inside `grammar`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FormatTarget {
     /// Whole AST constructor (`KTopItem::Struct`, `KExpr::Call`).
     Ctor {

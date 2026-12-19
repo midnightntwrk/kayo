@@ -231,7 +231,8 @@ fn list_elems_to_pat_list(xs: KListElemList) -> KListPatElemList {
 fn list_elem_to_pat(el: KListElem) -> KListPatElem {
     match el {
         KListElem::Expr(e) => KListPatElem::Elem(expr_to_pat(e)),
-        KListElem::Spread(r) => KListPatElem::RestBind(r),
+        KListElem::Spread(KExpr::Var(r)) => KListPatElem::RestBind(r),
+        KListElem::Spread(_) => KListPatElem::RestWild,
     }
 }
 

@@ -820,7 +820,7 @@ fn insert_prec_ctors(cs: List<KQualCtor>, lvl: Int, assoc: Str, acc: Map<Str, (I
 fn first_nonterm_block_name(ds: List<KGrammarItemDecl>, fallback: Str) -> Str {
     match ds {
         [] => fallback,
-        [KGrammarItemDecl::IdentRule(nt, KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_)), ..] => nt,
+        [KGrammarItemDecl::IdentRule(nt, KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_) | KGrammarIdentTail::ParamNonTermBlock(_, _, _)), ..] => nt,
         [_, rest @ ..] => first_nonterm_block_name(rest, fallback),
     }
 }
@@ -855,6 +855,7 @@ partial fn extract_obj_grammar_block(
             KGrammarItemDecl::RuleLead(s, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([s], more), rhs)), pmap),
             KGrammarItemDecl::IdentRule(id, tail) => match tail {
                 KGrammarIdentTail::TokCapRule(v, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TokCap(id, v)], more), rhs)), pmap),
+                KGrammarIdentTail::TokVariantRule(v, vs, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TokVariant(id, v, vs)], more), rhs)), pmap),
                 KGrammarIdentTail::NonTermRule(more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::NonTerm(id)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedOneRule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedOne(id, nt)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedOptRule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedOpt(id, nt)], more), rhs)), pmap),
@@ -862,7 +863,9 @@ partial fn extract_obj_grammar_block(
                 KGrammarIdentTail::TypedMany1Rule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedMany1(id, nt)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedSep0Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep0(id, nt, sep)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedSep1Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep1(id, nt, sep)], more), rhs)), pmap),
-                KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) => {
+                KGrammarIdentTail::TypedCallRule(nt, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedCall(id, nt, args)], more), rhs)), pmap),
+                KGrammarIdentTail::ByteReadRule(b, prim, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::ByteRead(id, b, prim, args)], more), rhs)), pmap),
+                KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub) => {
                     let (t2, r2, p2) = extract_obj_grammar_block(id, sub, toks, raw_rls, pmap);
                     extract_obj_grammar_block(cur_nt, rest, t2, r2, p2)
                 },
@@ -1046,6 +1049,32 @@ fn lower_rule_syms(
                 let (lits2, ll2) = add_lit(sep, lits, lit_list);
                 lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(h1)), List::push(binds, (v, pos)), sh2, hm2, lits2, hl_lits, ll2)
             },
+            KGrammarSym::TypedCall(v, nt, _) => lower_rule_syms(
+                cur_nt,
+                rest,
+                pos + 1,
+                tok_names,
+                List::push(out_syms, ref_cfg_sym(nt, tok_names)),
+                List::push(binds, (v, pos)),
+                seen_helpers,
+                helpers,
+                lits,
+                hl_lits,
+                lit_list,
+            ),
+            KGrammarSym::TokVariant(_, _, _) | KGrammarSym::ByteRead(_, _, _, _) => lower_rule_syms(
+                cur_nt,
+                rest,
+                pos + 1,
+                tok_names,
+                out_syms,
+                binds,
+                seen_helpers,
+                helpers,
+                lits,
+                hl_lits,
+                lit_list,
+            ),
         },
     }
 }

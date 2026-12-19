@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, IntWidth, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Single state in a compiled deterministic token automaton ([`TokenDfa`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenDfaState {
     /// Whether reaching this state at end-of-token accepts.
     pub accept: bool,
@@ -29,7 +29,7 @@ pub struct TokenDfaState {
 ///
 /// Built once during elaboration via `regex-automata` and consumed identically by `CoreEval`,
 /// `Native`, `Symbolic`, and `Lean` backends with zero prefix-sniffing heuristics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenDfa {
     /// Start state index in [`Self::states`].
     pub start: u32,
@@ -2191,6 +2191,7 @@ test ok_comment {
             token_dfas: std::collections::BTreeMap::new(),
             lr_table: None,
             format: None,
+            runtime_cache: crate::lang::cst_runtime::CoreGrammarCache::default(),
         };
 
         let g1 = make_grammar("alpha", Span::new(1, 5, 1, 2));

@@ -1,12 +1,11 @@
 #![forbid(unsafe_code)]
-//! Shared output buffer, comment/trivia emitter, and shallow CST inspection helpers used by BOTH
-//! the native `kayo-lang` formatter (`fmt/kayo.rs`) and the generic `grammar` formatter
-//! (`fmt/generic.rs`).
+//! Shared output buffer and arena-native comment/trivia emitter for the unified compiled CST
+//! formatter (`FMT-20`/`FMT-21`).
 
-use crate::lang::syntax_tree::{GreenElement, GreenNode, GreenToken};
+use crate::lang::syntax_tree::{SyntaxArena, TokenId};
 use crate::lang::trivia::TriviaKind;
 
-/// Outcome flags returned when emitting leading comments so callers can update coverage & `prev`.
+/// Outcome flags returned when emitting leading comments so callers can update `prev` state.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct LeadingCommentResult {
     pub(crate) emitted_own_line: bool,
@@ -47,15 +46,13 @@ impl FmtBuffer {
     }
 
     #[inline]
-    pub(crate) fn push_indent(&mut self) {
-        self.push_indent_levels(self.indent);
-    }
-
-    #[inline]
     pub(crate) fn push_indent_levels(&mut self, levels: usize) {
-        let spaces = levels * self.indent_width;
-        for _ in 0..spaces {
-            self.out.push(' ');
+        const SPACES: &str = "                                                                ";
+        let mut rem = levels * self.indent_width;
+        while rem > 0 {
+            let chunk = rem.min(SPACES.len());
+            self.out.push_str(&SPACES[..chunk]);
+            rem -= chunk;
         }
     }
 
@@ -84,7 +81,7 @@ impl FmtBuffer {
     }
 
     /// Inserts `sep` immediately after the most recently emitted non-trivia token text, BEFORE any
-    /// trailing `//` or `/* ... */` comment on that token.
+    /// trailing comment on that token.
     pub(crate) fn insert_sep_at_last_token(&mut self, sep: &str) {
         let pos = self.last_token_end_pos.min(self.out.len());
         if self.out.is_char_boundary(pos) {
@@ -96,36 +93,46 @@ impl FmtBuffer {
         }
     }
 
-    /// Emits a raw verbatim slice (e.g. `fmt_off` or `Error` node), updating `last_token_end_pos`
-    /// to the end of the non-newline verbatim content.
+    /// Emits a raw verbatim slice (e.g. `fmt_off` or `Error` node), normalizing `\r\n` to `\n`
+    /// and updating `last_token_end_pos` to the end of the non-newline verbatim content.
     pub(crate) fn push_verbatim(&mut self, text: &str) {
-        self.out.push_str(text);
+        if text.contains('\r') {
+            self.out.push_str(&text.replace("\r\n", "\n"));
+        } else {
+            self.out.push_str(text);
+        }
         self.last_token_end_pos = self.out.trim_end_matches(['\n', '\r']).len();
     }
 
-    /// Emits leading comments attached to `tok`, preserving single blank lines and inline
-    /// `/* ... */` block comments when `allow_inline_block` is true.
-    pub(crate) fn emit_leading_comments(
+    /// Emits leading comments attached to `tok` (`O(1)` skip when token has no leading comments).
+    pub(crate) fn emit_leading_comments_arena(
         &mut self,
-        tok: &GreenToken,
+        arena: &SyntaxArena,
+        tok: TokenId,
         allow_inline_block: bool,
         indent_levels: usize,
     ) -> LeadingCommentResult {
+        if !arena.token(tok).has_leading_comment() {
+            return LeadingCommentResult::default();
+        }
+        let src = arena.source();
         let mut res = LeadingCommentResult::default();
         let mut prev_was_comment = false;
         let mut newlines_since_comment = 0usize;
-        for item in &tok.leading {
+        for &item in arena.token_leading(tok) {
             if item.is_newline() {
                 newlines_since_comment += 1;
             } else if item.is_comment() {
+                let text = item.text(src);
                 match item.kind {
-                    TriviaKind::BlockComment if allow_inline_block && !self.at_line_start() => {
+                    TriviaKind::BlockComment
+                        if allow_inline_block
+                            && !self.at_line_start()
+                            && !text.contains('\n') =>
+                    {
                         res.emitted_inline_block = true;
-                        if !self.out.ends_with([' ', '(', '[', '{']) {
-                            self.out.push(' ');
-                        }
-                        self.out.push_str(&item.text);
                         self.out.push(' ');
+                        self.out.push_str(text);
                     }
                     _ => {
                         res.emitted_own_line = true;
@@ -140,7 +147,7 @@ impl FmtBuffer {
                             self.ensure_newline();
                         }
                         self.push_indent_levels(indent_levels);
-                        self.out.push_str(&item.text);
+                        self.out.push_str(text);
                         self.out.push('\n');
                         prev_was_comment = true;
                         newlines_since_comment = 0;
@@ -154,24 +161,27 @@ impl FmtBuffer {
         res
     }
 
-    /// Emits trailing comments attached to `tok` without disturbing `last_token_end_pos`.
-    pub(crate) fn emit_trailing_comments(
+    /// Emits trailing comments attached to `tok` without disturbing `last_token_end_pos` (`O(1)`
+    /// skip when token has no trailing comments).
+    pub(crate) fn emit_trailing_comments_arena(
         &mut self,
-        tok: &GreenToken,
+        arena: &SyntaxArena,
+        tok: TokenId,
         drop_comments: bool,
     ) -> TrailingCommentResult {
         let mut res = TrailingCommentResult::default();
-        if drop_comments {
+        if drop_comments || !arena.token(tok).has_trailing_comment() {
             return res;
         }
-        for item in &tok.trailing {
+        let src = arena.source();
+        for &item in arena.token_trailing(tok) {
             if item.is_comment() {
                 res.emitted_any = true;
                 if item.kind == TriviaKind::BlockComment {
                     res.emitted_block_comment = true;
                 }
                 self.out.push(' ');
-                self.out.push_str(&item.text);
+                self.out.push_str(item.text(src));
                 if item.kind == TriviaKind::LineComment {
                     res.emitted_line_comment = true;
                 }
@@ -185,14 +195,19 @@ impl FmtBuffer {
 
     /// Emits dangling leading comments attached to a closing delimiter (`}`, `)`, `]`), preserving
     /// single blank lines between comment paragraphs.
-    pub(crate) fn emit_dangling_leading_comments(
+    pub(crate) fn emit_dangling_leading_comments_arena(
         &mut self,
-        close_tok: &GreenToken,
+        arena: &SyntaxArena,
+        close_tok: TokenId,
         indent_levels: usize,
     ) -> bool {
+        if !arena.token(close_tok).has_leading_comment() {
+            return false;
+        }
+        let src = arena.source();
         let mut saw_comment = false;
         let mut newlines_since_comment = 0usize;
-        for item in &close_tok.leading {
+        for &item in arena.token_leading(close_tok) {
             if item.is_newline() {
                 newlines_since_comment += 1;
             } else if item.is_comment() {
@@ -202,7 +217,7 @@ impl FmtBuffer {
                     self.ensure_newline();
                 }
                 self.push_indent_levels(indent_levels);
-                self.out.push_str(&item.text);
+                self.out.push_str(item.text(src));
                 self.out.push('\n');
                 saw_comment = true;
                 newlines_since_comment = 0;
@@ -212,10 +227,19 @@ impl FmtBuffer {
     }
 
     /// Emits EOF leading comments attached to the synthetic `Eof` token, preserving blank lines.
-    pub(crate) fn emit_eof_comments(&mut self, eof: &GreenToken, indent_levels: usize) -> bool {
+    pub(crate) fn emit_eof_comments_arena(
+        &mut self,
+        arena: &SyntaxArena,
+        eof: TokenId,
+        indent_levels: usize,
+    ) -> bool {
+        if !arena.token(eof).has_leading_comment() {
+            return false;
+        }
+        let src = arena.source();
         let mut prev_was_comment = false;
         let mut newlines_since_comment = 0usize;
-        for item in &eof.leading {
+        for &item in arena.token_leading(eof) {
             if item.is_newline() {
                 newlines_since_comment += 1;
             } else if item.is_comment() {
@@ -230,7 +254,7 @@ impl FmtBuffer {
                     self.ensure_newline();
                 }
                 self.push_indent_levels(indent_levels);
-                self.out.push_str(&item.text);
+                self.out.push_str(item.text(src));
                 self.out.push('\n');
                 prev_was_comment = true;
                 newlines_since_comment = 0;
@@ -238,134 +262,4 @@ impl FmtBuffer {
         }
         prev_was_comment
     }
-}
-
-/// Returns `true` if any token inside `node` carries comments (zero heap allocations).
-pub(crate) fn node_has_comments(node: &GreenNode) -> bool {
-    node.children.iter().any(|el| match el {
-        GreenElement::Token(t) => t.has_comments(),
-        GreenElement::Node(n) => node_has_comments(n),
-    })
-}
-
-/// Returns the first leaf [`GreenToken`] inside `node` (skipping empty non-token nodes).
-pub(crate) fn first_token(node: &GreenNode) -> Option<&GreenToken> {
-    for el in &node.children {
-        if let Some(t) = first_token_of_element(el) {
-            return Some(t);
-        }
-    }
-    None
-}
-
-/// Returns the last leaf [`GreenToken`] inside `node`.
-pub(crate) fn last_token(node: &GreenNode) -> Option<&GreenToken> {
-    for el in node.children.iter().rev() {
-        if let Some(t) = last_token_of_element(el) {
-            return Some(t);
-        }
-    }
-    None
-}
-
-/// Returns the first non-empty leaf [`GreenToken`] inside `node` (skipping empty `Eof` tokens).
-pub(crate) fn first_non_empty_token(node: &GreenNode) -> Option<&GreenToken> {
-    for el in &node.children {
-        match el {
-            GreenElement::Token(t) if !t.text.is_empty() => return Some(t),
-            GreenElement::Token(_) => {}
-            GreenElement::Node(n) => {
-                if let Some(t) = first_non_empty_token(n) {
-                    return Some(t);
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Returns the last non-empty leaf [`GreenToken`] inside `node`.
-pub(crate) fn last_non_empty_token(node: &GreenNode) -> Option<&GreenToken> {
-    for el in node.children.iter().rev() {
-        match el {
-            GreenElement::Token(t) if !t.text.is_empty() => return Some(t),
-            GreenElement::Token(_) => {}
-            GreenElement::Node(n) => {
-                if let Some(t) = last_non_empty_token(n) {
-                    return Some(t);
-                }
-            }
-        }
-    }
-    None
-}
-
-pub(crate) fn first_token_of_element(el: &GreenElement) -> Option<&GreenToken> {
-    match el {
-        GreenElement::Token(t) => Some(t),
-        GreenElement::Node(n) => first_token(n),
-    }
-}
-
-pub(crate) fn last_token_of_element(el: &GreenElement) -> Option<&GreenToken> {
-    match el {
-        GreenElement::Token(t) => Some(t),
-        GreenElement::Node(n) => last_token(n),
-    }
-}
-
-pub(crate) fn write_element_verbatim(out: &mut String, el: &GreenElement) {
-    match el {
-        GreenElement::Token(t) => t.write_full_text(out),
-        GreenElement::Node(n) => n.write_full_text(out),
-    }
-}
-
-/// Returns the byte offset of the first non-empty token's raw text inside `node`, given `node`'s
-/// start byte offset in the source file (zero heap allocations).
-pub(crate) fn trimmed_start_offset(node: &GreenNode, byte_start: usize) -> Option<usize> {
-    let mut off = byte_start;
-    for el in &node.children {
-        match el {
-            GreenElement::Token(t) if !t.text.is_empty() => return Some(off + t.leading_len),
-            GreenElement::Token(t) => off += t.text_len,
-            GreenElement::Node(n) => {
-                if let Some(found) = trimmed_start_offset(n, off) {
-                    return Some(found);
-                }
-                off += n.text_len;
-            }
-        }
-    }
-    None
-}
-
-/// Returns the exclusive byte offset of the last non-empty token's raw text inside `node`, given
-/// `node`'s start byte offset in the source file (zero heap allocations).
-pub(crate) fn trimmed_end_offset(node: &GreenNode, byte_start: usize) -> Option<usize> {
-    let mut end = byte_start + node.text_len;
-    for el in node.children.iter().rev() {
-        let len = el.text_len();
-        let child_start = end - len;
-        match el {
-            GreenElement::Token(t) if !t.text.is_empty() => {
-                return Some(child_start + t.leading_len + t.text.len());
-            }
-            GreenElement::Token(_) => {}
-            GreenElement::Node(n) => {
-                if let Some(found) = trimmed_end_offset(n, child_start) {
-                    return Some(found);
-                }
-            }
-        }
-        end = child_start;
-    }
-    None
-}
-
-/// Returns `(trimmed_start, trimmed_end)` for `node` without allocating a `RedNode` or `Vec`.
-pub(crate) fn node_trimmed_range(node: &GreenNode, byte_start: usize) -> (usize, usize) {
-    let s = trimmed_start_offset(node, byte_start).unwrap_or(byte_start);
-    let e = trimmed_end_offset(node, byte_start).unwrap_or(byte_start + node.text_len);
-    (s, e.max(s))
 }

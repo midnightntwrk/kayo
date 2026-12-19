@@ -262,14 +262,17 @@ partial fn collect_grammar_ctors(ds: List<KGrammarItemDecl>, acc: Set<Str>) -> S
                 KGrammarItemDecl::RuleEmpty(rhs) => collect_grammar_ctors_rhs(rhs, acc),
                 KGrammarItemDecl::RuleLead(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                 KGrammarItemDecl::IdentRule(_, tail) => match tail {
-                    KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) => collect_grammar_ctors(sub, acc),
+                    KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub) => collect_grammar_ctors(sub, acc),
                     KGrammarIdentTail::TokCapRule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
+                    KGrammarIdentTail::TokVariantRule(_, _, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedOneRule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedOptRule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedMany0Rule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedMany1Rule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedSep0Rule(_, _, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedSep1Rule(_, _, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
+                    KGrammarIdentTail::TypedCallRule(_, _, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
+                    KGrammarIdentTail::ByteReadRule(_, _, _, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::NonTermRule(_, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                 },
                 _ => acc,
@@ -336,7 +339,7 @@ fn grammar_style_flags(ds: List<KGrammarItemDecl>, has_nt: Bool, has_top: Bool) 
     match ds {
         [] => (has_nt, has_top),
         [d, rest @ ..] => match d {
-            KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_)) => grammar_style_flags(rest, true, has_top),
+            KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_) | KGrammarIdentTail::ParamNonTermBlock(_, _, _)) => grammar_style_flags(rest, true, has_top),
             KGrammarItemDecl::InlineToken(_, _, _, _) | KGrammarItemDecl::Format(_) => grammar_style_flags(rest, has_nt, has_top),
             _ => grammar_style_flags(rest, has_nt, true),
         },
@@ -348,7 +351,7 @@ fn check_grammar_nt_headers(ds: List<KGrammarItemDecl>, g_ast_ty: Str, first: Bo
         [] => Result::Ok(seen_nts),
         [d, rest @ ..] => {
             let opt_hdr = match d {
-                KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlock(ast_ty, _)) => Option::Some((nt_name, ast_ty)),
+                KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlock(ast_ty, _) | KGrammarIdentTail::ParamNonTermBlock(_, ast_ty, _)) => Option::Some((nt_name, ast_ty)),
                 KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlockSelf(_)) => Option::Some((nt_name, nt_name)),
                 _ => Option::None,
             };
@@ -372,6 +375,7 @@ fn check_grammar_syms_known(syms: List<KGrammarSym>, nts: Set<Str>, toks: Set<St
         [s, rest @ ..] => {
             let ref_nt = match s {
                 KGrammarSym::TypedOne(_, nt) | KGrammarSym::TypedOpt(_, nt) | KGrammarSym::TypedMany0(_, nt) | KGrammarSym::TypedMany1(_, nt) | KGrammarSym::TypedSep0(_, nt, _) | KGrammarSym::TypedSep1(_, nt, _) => Option::Some(nt),
+                KGrammarSym::TypedCall(_, nt, _) => Option::Some(nt),
                 _ => Option::None,
             };
             let _ = (match ref_nt {
@@ -394,14 +398,19 @@ fn check_nt_block_refs(sub: List<KGrammarItemDecl>, nts: Set<Str>, toks: Set<Str
             let _ = (match d {
                 KGrammarItemDecl::RuleLead(first, syms, _) => check_grammar_syms_known(List::concat([first], syms), nts, toks),
                 KGrammarItemDecl::IdentRule(_, tail) => match tail {
-                    KGrammarIdentTail::TokCapRule(_, syms, _) => check_grammar_syms_known(syms, nts, toks),
+                    KGrammarIdentTail::TokCapRule(_, syms, _) | KGrammarIdentTail::TokVariantRule(_, _, syms, _) | KGrammarIdentTail::ByteReadRule(_, _, _, syms, _) => check_grammar_syms_known(syms, nts, toks),
                     KGrammarIdentTail::TypedOneRule(nt, syms, _) | KGrammarIdentTail::TypedOptRule(nt, syms, _) | KGrammarIdentTail::TypedMany0Rule(nt, syms, _) | KGrammarIdentTail::TypedMany1Rule(nt, syms, _) | KGrammarIdentTail::TypedSep0Rule(nt, _, syms, _) | KGrammarIdentTail::TypedSep1Rule(nt, _, syms, _) => if !Set::contains(nts, nt) && !Set::contains(toks, nt) {
                         Result::Err("unknown-nonterminal")
                     } else {
                         check_grammar_syms_known(syms, nts, toks)
                     },
+                    KGrammarIdentTail::TypedCallRule(nt, _, syms, _) => if !Set::contains(nts, nt) && !Set::contains(toks, nt) {
+                        Result::Err("unknown-nonterminal")
+                    } else {
+                        check_grammar_syms_known(syms, nts, toks)
+                    },
                     KGrammarIdentTail::NonTermRule(syms, _) => check_grammar_syms_known(syms, nts, toks),
-                    KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_) => Result::Ok(()),
+                    KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_) | KGrammarIdentTail::ParamNonTermBlock(_, _, _) => Result::Ok(()),
                 },
                 _ => Result::Ok(()),
             })?;
@@ -415,7 +424,7 @@ fn check_all_nt_blocks_refs(ds: List<KGrammarItemDecl>, nts: Set<Str>, toks: Set
         [] => Result::Ok(()),
         [d, rest @ ..] => {
             let _ = (match d {
-                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub)) => check_nt_block_refs(sub, nts, toks),
+                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub)) => check_nt_block_refs(sub, nts, toks),
                 _ => Result::Ok(()),
             })?;
             check_all_nt_blocks_refs(rest, nts, toks)
@@ -430,7 +439,7 @@ fn check_grammar_items(ds: List<KGrammarItemDecl>, env: CheckEnv, declared: Set<
             let _ = (match d {
                 KGrammarItemDecl::InlineToken(_, _, Option::Some(t), _) => visible_types([t], env),
                 KGrammarItemDecl::Precedence(lvls) => check_prec_levels(lvls, declared),
-                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub)) => {
+                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub)) => {
                     let sub_ctors = collect_grammar_ctors(sub, Set::empty());
                     check_grammar_items(sub, env, sub_ctors)
                 },
@@ -1849,75 +1858,75 @@ fn check_qualified(n: Str, op: Str, args: List<KExpr>, env: CheckEnv) -> Result<
         Option::None => match float_type(n) {
             Option::Some(fw) => check_float_call(n, op, fw, args, env),
             Option::None => {
-            let any = KType::Any;
-            let coll = if n == "Map" {
-                KType::Generic(n, inferred_types([any, any]))
-            } else {
-                container_type(n, any)
-            };
-            let base = match args {
-                [a, ..] => if list_contains_str(["List", "Set", "Pool", "Map"], n) {
-                    infer_simple_expr_type(a, env, env.local_types, Map::empty())
+                let any = KType::Any;
+                let coll = if n == "Map" {
+                    KType::Generic(n, inferred_types([any, any]))
                 } else {
-                    Option::None
-                },
-                _ => Option::None,
-            };
-            let elem = type_arg(base, 0);
-            let key = if conflicting_type(elem) {
-                any
-            } else {
-                elem
-            };
-            let val = type_arg(base, 1);
-            let types = (match (n, op) {
-                ("List", "len") | ("List", "head") | ("List", "first") | ("List", "last") | ("List", "reverse") | ("Map", "entries") | ("Pool", "entries") | ("Pool", "len") => Result::Ok([coll]),
-                ("List", "get") | ("List", "take") | ("List", "drop") => Result::Ok([coll, KType::U64]),
-                ("List", "get_or") | ("List", "set") => Result::Ok([coll, KType::U64, key]),
-                ("List", "concat") => Result::Ok([coll, container_type("List", key)]),
-                ("List", "push") | ("Map", "get") | ("Map", "remove") | ("Map", "contains") | ("Set", "insert") | ("Set", "contains") | ("Pool", "spawn") => Result::Ok([coll, key]),
-                ("List", "map") | ("List", "filter") | ("List", "filter_map") | ("Map", "retain") | ("Map", "map_step") | ("Pool", "map_step") => Result::Ok([coll, any]),
-                ("List", "fold") => Result::Ok([coll, any, any]),
-                ("Map", "insert") | ("Map", "get_or") => Result::Ok([coll, key, val]),
-                ("Map", "reduce_by_key") => {
-                    let xs = container_type("List", any);
-                    Result::Ok(if List::len(args) == 4 {
-                        [xs, any, any, any]
+                    container_type(n, any)
+                };
+                let base = match args {
+                    [a, ..] => if list_contains_str(["List", "Set", "Pool", "Map"], n) {
+                        infer_simple_expr_type(a, env, env.local_types, Map::empty())
                     } else {
-                        [xs, any, any]
-                    })
-                },
-                ("Map", "empty") | ("Set", "empty") | ("Pool", "empty") | ("Bytes", "empty") => Result::Ok([]),
-                ("Option", "Some") | ("Result", "Ok") | ("Result", "Err") => Result::Ok([any]),
-                ("Bytes", "from_u8") => Result::Ok([KType::U8]),
-                ("Bytes", "zeros") => Result::Ok([KType::U64]),
-                ("Bytes", "from_list") => Result::Ok([container_type("List", KType::U8)]),
-                ("Bytes", "from_u256_be") => Result::Ok([KType::U256]),
-                ("Bytes", "to_u256_be") | ("Bytes", "len") => Result::Ok([KType::Bytes]),
-                ("Bytes", "concat") => Result::Ok([KType::Bytes, KType::Bytes]),
-                ("Bytes", "get") => Result::Ok([KType::Bytes, KType::U64]),
-                ("Bytes", "get_or") => Result::Ok([KType::Bytes, KType::U64, KType::U8]),
-                ("Bytes", "slice") => Result::Ok([KType::Bytes, KType::U64, KType::U64]),
-                ("Str", "len") | ("Str", "unescape_lit") => Result::Ok([KType::Str]),
-                ("Str", "concat") | ("Str", "strip_prefix") | ("Str", "strip_suffix") | ("Str", "starts_with") | ("Str", "ends_with") => Result::Ok([KType::Str, KType::Str]),
-                ("Str", "byte_at") => Result::Ok([KType::Str, KType::U64]),
-                ("Str", "slice") => Result::Ok([KType::Str, KType::U64, KType::U64]),
-                ("List", "flat_map") | ("List", "all") | ("List", "any") | ("List", "find") | ("List", "sort_by") | ("Option", "map") | ("Option", "and_then") | ("Result", "map") | ("Result", "and_then") => if env.recovering {
-                    Result::Ok([any, any])
+                        Option::None
+                    },
+                    _ => Option::None,
+                };
+                let elem = type_arg(base, 0);
+                let key = if conflicting_type(elem) {
+                    any
                 } else {
-                    Result::Err("unsupported-operation")
-                },
-                _ => {
-                    let tags = List::map(Map::get_or(env.variants, n, []), |v| variant_name(v));
-                    let ops = List::map(Map::get_or(env.effect_ops, n, []), |entry| entry.0);
-                    if list_contains_str(tags, op) || list_contains_str(ops, op) || env.recovering {
-                        Result::Ok(List::map(args, |a| any))
+                    elem
+                };
+                let val = type_arg(base, 1);
+                let types = (match (n, op) {
+                    ("List", "len") | ("List", "head") | ("List", "first") | ("List", "last") | ("List", "reverse") | ("Map", "entries") | ("Pool", "entries") | ("Pool", "len") => Result::Ok([coll]),
+                    ("List", "get") | ("List", "take") | ("List", "drop") => Result::Ok([coll, KType::U64]),
+                    ("List", "get_or") | ("List", "set") => Result::Ok([coll, KType::U64, key]),
+                    ("List", "concat") => Result::Ok([coll, container_type("List", key)]),
+                    ("List", "push") | ("Map", "get") | ("Map", "remove") | ("Map", "contains") | ("Set", "insert") | ("Set", "contains") | ("Pool", "spawn") => Result::Ok([coll, key]),
+                    ("List", "map") | ("List", "filter") | ("List", "filter_map") | ("Map", "retain") | ("Map", "map_step") | ("Pool", "map_step") => Result::Ok([coll, any]),
+                    ("List", "fold") => Result::Ok([coll, any, any]),
+                    ("Map", "insert") | ("Map", "get_or") => Result::Ok([coll, key, val]),
+                    ("Map", "reduce_by_key") => {
+                        let xs = container_type("List", any);
+                        Result::Ok(if List::len(args) == 4 {
+                            [xs, any, any, any]
+                        } else {
+                            [xs, any, any]
+                        })
+                    },
+                    ("Map", "empty") | ("Set", "empty") | ("Pool", "empty") | ("Bytes", "empty") => Result::Ok([]),
+                    ("Option", "Some") | ("Result", "Ok") | ("Result", "Err") => Result::Ok([any]),
+                    ("Bytes", "from_u8") => Result::Ok([KType::U8]),
+                    ("Bytes", "zeros") => Result::Ok([KType::U64]),
+                    ("Bytes", "from_list") => Result::Ok([container_type("List", KType::U8)]),
+                    ("Bytes", "from_u256_be") => Result::Ok([KType::U256]),
+                    ("Bytes", "to_u256_be") | ("Bytes", "len") => Result::Ok([KType::Bytes]),
+                    ("Bytes", "concat") => Result::Ok([KType::Bytes, KType::Bytes]),
+                    ("Bytes", "get") => Result::Ok([KType::Bytes, KType::U64]),
+                    ("Bytes", "get_or") => Result::Ok([KType::Bytes, KType::U64, KType::U8]),
+                    ("Bytes", "slice") => Result::Ok([KType::Bytes, KType::U64, KType::U64]),
+                    ("Str", "len") | ("Str", "unescape_lit") => Result::Ok([KType::Str]),
+                    ("Str", "concat") | ("Str", "strip_prefix") | ("Str", "strip_suffix") | ("Str", "starts_with") | ("Str", "ends_with") => Result::Ok([KType::Str, KType::Str]),
+                    ("Str", "byte_at") => Result::Ok([KType::Str, KType::U64]),
+                    ("Str", "slice") => Result::Ok([KType::Str, KType::U64, KType::U64]),
+                    ("List", "flat_map") | ("List", "all") | ("List", "any") | ("List", "find") | ("List", "sort_by") | ("Option", "map") | ("Option", "and_then") | ("Result", "map") | ("Result", "and_then") => if env.recovering {
+                        Result::Ok([any, any])
                     } else {
                         Result::Err("unsupported-operation")
-                    }
-                },
-            })?;
-            check_arguments(args, types, env)
+                    },
+                    _ => {
+                        let tags = List::map(Map::get_or(env.variants, n, []), |v| variant_name(v));
+                        let ops = List::map(Map::get_or(env.effect_ops, n, []), |entry| entry.0);
+                        if list_contains_str(tags, op) || list_contains_str(ops, op) || env.recovering {
+                            Result::Ok(List::map(args, |a| any))
+                        } else {
+                            Result::Err("unsupported-operation")
+                        }
+                    },
+                })?;
+                check_arguments(args, types, env)
             },
         },
     }
@@ -2305,8 +2314,8 @@ partial fn check_list_elems_static(es: List<KListElem>, env: CheckEnv, in_world1
             let _ = check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_list_elems_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
-        [KListElem::Spread(n), rest @ ..] => {
-            let _ = check_expr_static(KExpr::Var(n), env, in_world1, in_rule, has_emits, allowed_hooks)?;
+        [KListElem::Spread(e), rest @ ..] => {
+            let _ = check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_list_elems_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
     }
@@ -2781,7 +2790,7 @@ partial fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KTy
             let elem = List::fold(list_elem_list_vec(es), KType::Any, |acc, el| {
                 let t = match el {
                     KListElem::Expr(a) => component_type(infer_simple_expr_type(a, env, var_tys, cur_tapes)),
-                    KListElem::Spread(n) => type_arg(infer_simple_expr_type(KExpr::Var(n), env, var_tys, cur_tapes), 0),
+                    KListElem::Spread(e) => type_arg(infer_simple_expr_type(e, env, var_tys, cur_tapes), 0),
                 };
                 merge_components(acc, t)
             });
@@ -3095,7 +3104,7 @@ partial fn consume_expr_moves(e: KExpr, res: Map<Str, (Str, Bool)>, var_tys: Map
         },
         KExpr::List(es) => consume_expr_list(List::map(list_elem_list_vec(es), |el| match el {
             KListElem::Expr(x) => x,
-            KListElem::Spread(n) => KExpr::Var(n),
+            KListElem::Spread(e) => e,
         }), res, var_tys, env),
         KExpr::Let(p, ty, val, body) => check_block_resources(KBlock::StmtSeq(KStmt::Let(p, ty, val), KBlock::Tail(body)), env, res, var_tys, Map::empty()),
         KExpr::Field(x, _) | KExpr::Index(x, _) => consume_expr_moves(x, res, var_tys, env),
@@ -4357,7 +4366,7 @@ partial fn check_hier_expr(e: KExpr, env: CheckEnv, vars: Map<Str, SubValShape>)
         KExpr::List(es) => {
             let xs = List::map(list_elem_list_vec(es), |el| match el {
                 KListElem::Expr(x) => x,
-                KListElem::Spread(n) => KExpr::Var(n),
+                KListElem::Spread(e) => e,
             });
             let _ = check_hier_exprs(xs, env, vars)?;
             Result::Ok(SubValShape::Plain)

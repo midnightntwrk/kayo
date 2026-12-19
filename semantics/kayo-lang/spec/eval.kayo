@@ -321,15 +321,19 @@ partial fn eval_list_elems_eff(es: List<KListElem>, w: EvalWorld, env: Map<Str, 
                 other => (Result::Err(other), effs1),
             }
         },
-        [KListElem::Spread(r), rest @ ..] => match Map::get(env, r) {
-            Option::Some(KVal::List(xs)) => {
-                let (r2, effs2) = eval_list_elems_eff(rest, w, env, effs);
-                match r2 {
-                    Result::Ok(vr) => (Result::Ok(List::concat(xs, vr)), effs2),
-                    Result::Err(fl) => (Result::Err(fl), effs2),
-                }
-            },
-            _ => (Result::Err(EvalFlow::Refused("cons-tail-not-list")), effs),
+        [KListElem::Spread(e), rest @ ..] => {
+            let (r1, effs1) = eval_expr_eff(e, w, env, effs);
+            match r1 {
+                EvalFlow::Ok(KVal::List(xs)) => {
+                    let (r2, effs2) = eval_list_elems_eff(rest, w, env, effs1);
+                    match r2 {
+                        Result::Ok(vr) => (Result::Ok(List::concat(xs, vr)), effs2),
+                        Result::Err(fl) => (Result::Err(fl), effs2),
+                    }
+                },
+                EvalFlow::Ok(_) => (Result::Err(EvalFlow::Refused("cons-tail-not-list")), effs1),
+                other => (Result::Err(other), effs1),
+            }
         },
     }
 }

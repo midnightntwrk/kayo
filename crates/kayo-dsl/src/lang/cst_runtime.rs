@@ -1,0 +1,1364 @@
+#![forbid(unsafe_code)]
+//! Compiled high-throughput runtime tables for [`CoreGrammar`] CST parsing & generic formatting.
+//!
+//! Built once lazily per [`CoreGrammar`] and cached on [`CoreGrammarCache`] (`OnceLock` — zero
+//! BLAKE3 re-hashing, zero `Mutex` locks, zero `serde_json` on hot paths):
+//! - Dense flat `[state * 256 + byte]` `FastDfa` tables (from `CoreGrammar.token_dfas`),
+//! - Dense `O(1)` `actions` and `gotos` arrays (replacing `BTreeMap` lookups in LR shift/reduce),
+//! - Per-state `lex_class` equivalence IDs (eliminating 3–6× redundant re-lexing across LR reductions),
+//! - Zero-Drop Trivia Conservation (`split_raw_trivia_items`: every non-whitespace byte in a skipped
+//!   gap is preserved as comment trivia — never silently dropped for `#`, `--`, `;`, or any DSL),
+//! - Precomputed `merge_hazards` (for lexer-aware maximal-munch guard in formatting),
+//! - Structural `is_recursive_list` & `default_sep` on [`GrammarProdMeta`], and
+//! - FIRST-set `sync_terms` for declaration-level resilient recovery fallback.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use crate::lang::core_eval::Val;
+use crate::lang::core_ir::{CoreGrammar, GrammarItem, GrammarRhs, TypeExpr};
+use crate::lang::cst::{EbnfListKind, GrammarProdMeta, PrecArity};
+use crate::lang::fmt::generic::CompiledFormatPolicy;
+use crate::lang::grammar_lr::{
+    CfgAction, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable, TokenDfa, cached_lalr1_table,
+    compile_token_dfa, parse_int_token_for_type,
+};
+use crate::lang::syntax_tree::{
+    ARENA_FLAG_HAS_COMMENT, ARENA_FLAG_HAS_LEAD_BLANK, ARENA_FLAG_HAS_LEAD_COMMENT,
+    ARENA_FLAG_HAS_LINE_COMMENT, ARENA_FLAG_HAS_NEWLINE, ARENA_FLAG_HAS_TRAIL_COMMENT,
+    ARENA_FLAG_HAS_TRAIL_NL, ArenaTrivia,
+};
+use crate::lang::trivia::TriviaKind;
+
+/// Slice descriptor of leading or trailing [`ArenaTrivia`] pushed into [`SyntaxArena::trivia`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ArenaTriviaSpan {
+    pub(crate) start: u32,
+    pub(crate) len: u16,
+    pub(crate) byte_start: u32,
+    pub(crate) byte_len: u32,
+    pub(crate) flags: u8,
+}
+
+/// Dense `[state * 256 + byte]` byte-level DFA with 1-byte `start_bytes` fast-reject.
+/// Dense `[state * 256 + byte]` byte-level DFA with 1-byte `start_bytes` fast-reject and compact
+/// `u16` state indices (`u16::MAX` = dead, halving L1/L2 cache footprint).
+#[derive(Debug, Clone)]
+pub(crate) struct FastDfa {
+    start: u16,
+    accept: Vec<bool>,
+    trans: Vec<u16>,
+    pub(crate) start_bytes: [bool; 256],
+}
+
+impl FastDfa {
+    pub(crate) fn from_token_dfa(dfa: &TokenDfa) -> Self {
+        let n = dfa.states.len();
+        let mut accept = Vec::with_capacity(n);
+        let mut trans = vec![u16::MAX; n * 256];
+        for (si, st) in dfa.states.iter().enumerate() {
+            accept.push(st.accept);
+            let base = si * 256;
+            for &(lo, hi, next) in &st.transitions {
+                let next16 = u16::try_from(next).unwrap_or(u16::MAX);
+                for b in lo..=hi {
+                    trans[base + usize::from(b)] = next16;
+                }
+            }
+        }
+        let mut start_bytes = [false; 256];
+        if (dfa.start as usize) < n {
+            let base = (dfa.start as usize) * 256;
+            for b in 0..256 {
+                start_bytes[b] = trans[base + b] != u16::MAX;
+            }
+        }
+        Self {
+            start: u16::try_from(dfa.start).unwrap_or(0),
+            accept,
+            trans,
+            start_bytes,
+        }
+    }
+
+    /// Returns the longest non-empty byte prefix of `bytes` accepted by this DFA.
+    #[inline]
+    pub(crate) fn longest_prefix(&self, bytes: &[u8]) -> Option<usize> {
+        let first = *bytes.first()?;
+        if !self.start_bytes[usize::from(first)] {
+            return None;
+        }
+        let mut st = usize::from(self.start);
+        let mut best = None;
+        for (idx, &b) in bytes.iter().enumerate() {
+            let next = self.trans[st * 256 + usize::from(b)];
+            if next == u16::MAX {
+                break;
+            }
+            st = usize::from(next);
+            if self.accept[st] {
+                best = Some(idx + 1);
+            }
+        }
+        best
+    }
+}
+
+/// Compact `Copy` LR action returned by [`CompiledGrammarRuntime::action`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackedAction {
+    Error,
+    Accept,
+    Shift(u32),
+    Reduce(u32),
+}
+
+/// Compact 4-byte encoded action stored in flat dense `actions` table (`0` = Error, `1` = Accept,
+/// `2..0x8000_0000` = Shift(s + 2), `>= 0x8000_0000` = Reduce(p)).
+const ACT_ERROR: u32 = 0;
+const ACT_ACCEPT: u32 = 1;
+const ACT_REDUCE_BIT: u32 = 0x8000_0000;
+
+/// Inline-stored active literal candidate (zero heap indirection for literals `<= 16` bytes!).
+#[derive(Debug, Clone)]
+pub(crate) struct InlineLit {
+    pub(crate) bytes: [u8; 16],
+    pub(crate) len: u8,
+    pub(crate) ends_word: bool,
+    pub(crate) tid: u16,
+    pub(crate) overflow: Option<Box<str>>,
+}
+
+impl InlineLit {
+    #[inline]
+    fn as_bytes(&self) -> &[u8] {
+        if let Some(ov) = &self.overflow {
+            ov.as_bytes()
+        } else {
+            &self.bytes[..usize::from(self.len)]
+        }
+    }
+}
+
+/// Per-`lex_class` deduplicated scanning table with `O(1)` first-byte literal buckets and
+/// `O(1)` first-byte active-token bitmask (eliminates scanning irrelevant literals & DFAs!).
+#[derive(Debug, Clone)]
+pub(crate) struct LexClassTable {
+    /// `(start, len)` slice inside `lits` for ASCII first byte `0..128` (longest-first per byte).
+    lit_buckets: [(u16, u16); 128],
+    lits: Vec<InlineLit>,
+    /// Bit `k` set iff `tok_dfas[k]` is BOTH active in this lex class AND accepts byte `b` first.
+    tok_mask_by_byte: [u32; 256],
+    /// Fallback indices for grammars with > 32 token classes.
+    extra_toks: Vec<u16>,
+}
+
+/// Compiled `#[skip]` comment DFA used by both `skip_trivia_fast` and Zero-Drop trivia splitting.
+#[derive(Debug, Clone)]
+pub(crate) struct SkipCommentDfa {
+    pub(crate) dfa: FastDfa,
+    pub(crate) is_block: bool,
+}
+
+/// Compiled active lexical token class for context-aware scanning.
+#[derive(Debug, Clone)]
+pub(crate) struct CompiledTokDfa {
+    pub(crate) tid: u16,
+    pub(crate) dfa: FastDfa,
+}
+
+/// Pre-indexed `Val` constructor kind per terminal ID.
+#[derive(Debug, Clone)]
+pub(crate) enum TokenValKind {
+    Eof,
+    Str,
+    Int(TypeExpr),
+}
+
+/// Compiled runtime bundle built once per [`CoreGrammar`].
+#[derive(Debug)]
+pub(crate) struct CompiledGrammarRuntime {
+    pub(crate) table: Arc<LrTable>,
+    pub(crate) num_terms: usize,
+    pub(crate) num_nonterms: usize,
+    pub(crate) actions: Vec<u32>,
+    pub(crate) gotos: Vec<u16>,
+    pub(crate) lex_classes: Vec<LexClassTable>,
+    pub(crate) tok_dfas: Vec<CompiledTokDfa>,
+    pub(crate) lex_class: Vec<u32>,
+    pub(crate) has_ws_skip: bool,
+    pub(crate) ws_skips: Vec<FastDfa>,
+    pub(crate) comment_skips: Vec<SkipCommentDfa>,
+    pub(crate) comment_start_bytes: [bool; 256],
+    pub(crate) token_val_kinds: Vec<TokenValKind>,
+    pub(crate) prod_meta: Arc<Vec<GrammarProdMeta>>,
+    pub(crate) merge_hazards: BTreeSet<String>,
+    pub(crate) sync_terms: BTreeSet<usize>,
+}
+
+impl CompiledGrammarRuntime {
+    /// Builds the compiled runtime tables once from `g` and its cached [`LrTable`].
+    #[must_use]
+    pub(crate) fn build(g: &CoreGrammar) -> Arc<Self> {
+        let table = cached_lalr1_table(g);
+        Self::build_from_table(g, table)
+    }
+
+    /// Builds the compiled runtime tables from an already-constructed (or AOT-loaded) [`LrTable`].
+    #[must_use]
+    pub(crate) fn build_from_table(g: &CoreGrammar, table: Arc<LrTable>) -> Arc<Self> {
+        let num_states = table.actions.len();
+        let num_terms = table.cfg.terms.len();
+        let num_nonterms = table.cfg.nonterms.len();
+
+        let (actions, gotos) = build_dense_lr_tables(&table, num_states, num_terms, num_nonterms);
+        let (has_ws_skip, ws_skips, comment_skips, comment_start_bytes) =
+            build_skip_classifiers(g);
+        let tok_dfas = build_active_tok_dfas(g, &table);
+        let (lex_classes, lex_class) =
+            build_per_state_lex_tables(&table, &tok_dfas, num_states);
+        let token_val_kinds = build_token_val_kinds(g, &table);
+        let prod_meta = Arc::new(build_prod_meta(g, &table));
+        let merge_hazards = build_merge_hazards(g, &table);
+        let sync_terms = build_sync_terms(&table);
+
+        Arc::new(Self {
+            table,
+            num_terms,
+            num_nonterms,
+            actions,
+            gotos,
+            lex_classes,
+            tok_dfas,
+            lex_class,
+            has_ws_skip,
+            ws_skips,
+            comment_skips,
+            comment_start_bytes,
+            token_val_kinds,
+            prod_meta,
+            merge_hazards,
+            sync_terms,
+        })
+    }
+
+    /// Reconstructs a [`CompiledGrammarRuntime`] directly from precompiled AOT static parts
+    /// (zero elaboration and zero LALR(1) table construction at startup — `FMT-21`).
+    #[must_use]
+    pub(crate) fn from_static_parts(
+        table: Arc<LrTable>,
+        skip_dfas: Vec<(TokenDfa, String, String, bool)>,
+        active_tok_dfas: Vec<(u16, TokenDfa)>,
+        prod_meta: Vec<GrammarProdMeta>,
+        merge_hazards: BTreeSet<String>,
+    ) -> Arc<Self> {
+        let num_states = table.actions.len();
+        let num_terms = table.cfg.terms.len();
+        let num_nonterms = table.cfg.nonterms.len();
+        let (actions, gotos) = build_dense_lr_tables(&table, num_states, num_terms, num_nonterms);
+
+        let mut has_ws_skip = false;
+        let mut ws_skips = Vec::new();
+        let mut comment_skips = Vec::new();
+        let mut comment_start_bytes = [false; 256];
+        for (dfa, name, scope, is_block_hint) in skip_dfas {
+            let fast = FastDfa::from_token_dfa(&dfa);
+            let accepts_only_ws = (0u8..=u8::MAX).all(|b| {
+                !fast.start_bytes[usize::from(b)]
+                    || matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c')
+            });
+            if accepts_only_ws {
+                if fast.start_bytes[usize::from(b' ')]
+                    && fast.start_bytes[usize::from(b'\n')]
+                    && fast.start_bytes[usize::from(b'\t')]
+                {
+                    has_ws_skip = true;
+                }
+                ws_skips.push(fast);
+            } else {
+                let is_block = is_block_hint
+                    || scope == "block_comment"
+                    || name.to_ascii_lowercase().contains("block");
+                for (b, flag) in fast.start_bytes.iter().enumerate() {
+                    if *flag {
+                        comment_start_bytes[b] = true;
+                    }
+                }
+                comment_skips.push(SkipCommentDfa {
+                    dfa: fast,
+                    is_block,
+                });
+            }
+        }
+
+        let tok_dfas: Vec<CompiledTokDfa> = active_tok_dfas
+            .into_iter()
+            .map(|(tid, dfa)| CompiledTokDfa {
+                tid,
+                dfa: FastDfa::from_token_dfa(&dfa),
+            })
+            .collect();
+        let (lex_classes, lex_class) =
+            build_per_state_lex_tables(&table, &tok_dfas, num_states);
+        let token_val_kinds = table
+            .cfg
+            .terms
+            .iter()
+            .map(|t| match t {
+                CfgTerm::Eof => TokenValKind::Eof,
+                _ => TokenValKind::Str,
+            })
+            .collect();
+        let sync_terms = build_sync_terms(&table);
+
+        Arc::new(Self {
+            table,
+            num_terms,
+            num_nonterms,
+            actions,
+            gotos,
+            lex_classes,
+            tok_dfas,
+            lex_class,
+            has_ws_skip,
+            ws_skips,
+            comment_skips,
+            comment_start_bytes,
+            token_val_kinds,
+            prod_meta: Arc::new(prod_meta),
+            merge_hazards,
+            sync_terms,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn action(&self, state: usize, tid: usize) -> PackedAction {
+        let raw = self
+            .actions
+            .get(state * self.num_terms + tid)
+            .copied()
+            .unwrap_or(ACT_ERROR);
+        if raw == ACT_ERROR {
+            PackedAction::Error
+        } else if raw == ACT_ACCEPT {
+            PackedAction::Accept
+        } else if (raw & ACT_REDUCE_BIT) != 0 {
+            PackedAction::Reduce(raw & !ACT_REDUCE_BIT)
+        } else {
+            PackedAction::Shift(raw - 2)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn goto(&self, state: usize, lhs: usize) -> Option<usize> {
+        let v = *self.gotos.get(state * self.num_nonterms + lhs)?;
+        (v != u16::MAX).then_some(usize::from(v))
+    }
+
+    /// Zero-allocation fast trivia skipper honoring `g.tokens` `#[skip]` specs.
+    #[inline]
+    pub(crate) fn skip_trivia_fast(&self, src: &str, pos: usize) -> usize {
+        self.skip_trivia_fast_flagged(src, pos).0
+    }
+
+    /// Skips trivia starting at `pos` and returns `(new_pos, had_non_ws)` so callers can take the
+    /// pure-whitespace arena fast path when no comment token was matched.
+    #[inline]
+    pub(crate) fn skip_trivia_fast_flagged(&self, src: &str, mut pos: usize) -> (usize, bool) {
+        let bytes = src.as_bytes();
+        let len = bytes.len();
+        let mut had_non_ws = false;
+        loop {
+            if pos >= len {
+                return (pos, had_non_ws);
+            }
+            let b = bytes[pos];
+            // Fast path for ASCII whitespace when the grammar declares a whitespace skip token.
+            if self.has_ws_skip && matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                pos += 1;
+                while pos < len && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+                    pos += 1;
+                }
+                continue;
+            }
+            if self.comment_start_bytes[usize::from(b)] {
+                let mut matched = 0usize;
+                for c in &self.comment_skips {
+                    if let Some(m) = c.dfa.longest_prefix(&bytes[pos..])
+                        && m > matched
+                    {
+                        matched = m;
+                    }
+                }
+                if matched > 0 {
+                    had_non_ws = true;
+                    pos += matched;
+                    continue;
+                }
+            }
+            if !self.ws_skips.is_empty() {
+                let mut matched = 0usize;
+                for w in &self.ws_skips {
+                    if let Some(m) = w.longest_prefix(&bytes[pos..])
+                        && m > matched
+                    {
+                        matched = m;
+                    }
+                }
+                if matched > 0 {
+                    pos += matched;
+                    continue;
+                }
+            }
+            return (pos, had_non_ws);
+        }
+    }
+
+    /// Scans the next token starting at already-skipped offset `tok_start` in LR `state`.
+    /// Returns `(tid, tok_end)` with zero heap allocations.
+    #[inline]
+    pub(crate) fn scan_token_at(
+        &self,
+        state: usize,
+        src: &str,
+        tok_start: usize,
+    ) -> Option<(usize, usize)> {
+        if tok_start >= src.len() {
+            return Some((0usize, tok_start));
+        }
+        let rest_bytes = &src.as_bytes()[tok_start..];
+        let first = rest_bytes[0];
+
+        let cls_tbl = &self.lex_classes[self.lex_class[state] as usize];
+
+        // 1. Longest valid active literal starting with `first` (`O(1)` first-byte bucket!).
+        let mut best_lit: Option<(usize, usize)> = None;
+        if first < 128 {
+            let (b_start, b_len) = cls_tbl.lit_buckets[usize::from(first)];
+            if b_len > 0 {
+                let slice = &cls_tbl.lits[usize::from(b_start)..usize::from(b_start + b_len)];
+                for sl in slice {
+                    let lit_bytes = sl.as_bytes();
+                    if rest_bytes.len() < lit_bytes.len()
+                        || &rest_bytes[..lit_bytes.len()] != lit_bytes
+                    {
+                        continue;
+                    }
+                    if sl.ends_word
+                        && rest_bytes
+                            .get(lit_bytes.len())
+                            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    {
+                        continue;
+                    }
+                    best_lit = Some((usize::from(sl.tid), lit_bytes.len()));
+                    break;
+                }
+            }
+        } else {
+            for sl in &cls_tbl.lits {
+                let lit_bytes = sl.as_bytes();
+                if lit_bytes.first().copied() != Some(first)
+                    || rest_bytes.len() < lit_bytes.len()
+                    || &rest_bytes[..lit_bytes.len()] != lit_bytes
+                {
+                    continue;
+                }
+                best_lit = Some((usize::from(sl.tid), lit_bytes.len()));
+                break;
+            }
+        }
+
+        // 2. Longest valid active lexical token class accepting `first` (`O(1)` bitmask!).
+        let mut best_tok: Option<(usize, usize)> = None;
+        let mut mask = cls_tbl.tok_mask_by_byte[usize::from(first)];
+        while mask != 0 {
+            let tok_idx = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let td = &self.tok_dfas[tok_idx];
+            if let Some(len) = td.dfa.longest_prefix(rest_bytes)
+                && best_tok.is_none_or(|(_, bl)| len > bl)
+            {
+                best_tok = Some((usize::from(td.tid), len));
+            }
+        }
+        for &tok_idx in &cls_tbl.extra_toks {
+            let td = &self.tok_dfas[usize::from(tok_idx)];
+            if let Some(len) = td.dfa.longest_prefix(rest_bytes)
+                && best_tok.is_none_or(|(_, bl)| len > bl)
+            {
+                best_tok = Some((usize::from(td.tid), len));
+            }
+        }
+
+        // 3. Maximal munch within `valid_terms(state)` with Van Wyk keyword priority on ties.
+        let (chosen_tid, chosen_len) = match (best_lit, best_tok) {
+            (Some((lt, ll)), Some((tt, tl))) => {
+                if ll >= tl {
+                    (lt, ll)
+                } else {
+                    (tt, tl)
+                }
+            }
+            (Some(l), None) => l,
+            (None, Some(t)) => t,
+            (None, None) => return None,
+        };
+        Some((chosen_tid, tok_start + chosen_len))
+    }
+
+    /// Skips trivia from `pos` and scans the next token in `state`.
+    /// Returns `(tid, tok_start, tok_end)` with zero heap allocations.
+    #[inline]
+    pub(crate) fn scan_next_token_fast(
+        &self,
+        state: usize,
+        src: &str,
+        pos: usize,
+    ) -> Option<(usize, usize, usize)> {
+        let tok_start = self.skip_trivia_fast(src, pos);
+        let (tid, tok_end) = self.scan_token_at(state, src, tok_start)?;
+        Some((tid, tok_start, tok_end))
+    }
+
+    /// Converts a scanned token slice into a [`Val`] for AST reduction.
+    #[inline]
+    pub(crate) fn token_val(&self, tid: usize, text: &str) -> Option<Val> {
+        match self.token_val_kinds.get(tid)? {
+            TokenValKind::Eof => Some(Val::Unit),
+            TokenValKind::Str => Some(Val::Str(text.to_owned())),
+            TokenValKind::Int(ty) => parse_int_token_for_type(ty, text),
+        }
+    }
+
+    /// Zero-allocation arena trivia emitter for leading-only gaps (e.g. file start `0..first_tok`).
+    pub(crate) fn push_leading_trivia_arena(
+        &self,
+        src: &str,
+        gap_start: usize,
+        gap_end: usize,
+        had_non_ws: bool,
+        out: &mut Vec<ArenaTrivia>,
+    ) -> ArenaTriviaSpan {
+        let start_idx = u32::try_from(out.len()).unwrap_or(u32::MAX);
+        if gap_start >= gap_end {
+            return ArenaTriviaSpan {
+                start: start_idx,
+                len: 0,
+                byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
+                byte_len: 0,
+                flags: 0,
+            };
+        }
+        self.push_raw_trivia_items_arena(src, gap_start, gap_end, had_non_ws, out);
+        let items = &out[start_idx as usize..];
+        let flags = compute_leading_trivia_flags(src, items);
+        ArenaTriviaSpan {
+            start: start_idx,
+            len: u16::try_from(items.len()).unwrap_or(u16::MAX),
+            byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
+            byte_len: u32::try_from(gap_end - gap_start).unwrap_or(u32::MAX),
+            flags,
+        }
+    }
+
+    /// Zero-allocation Roslyn gap partitioner pushing `ArenaTrivia` directly into `out`.
+    /// Returns `(prev_trailing, next_leading)` with precomputed token bitflags.
+    pub(crate) fn push_roslyn_gap_arena(
+        &self,
+        src: &str,
+        gap_start: usize,
+        gap_end: usize,
+        had_non_ws: bool,
+        out: &mut Vec<ArenaTrivia>,
+    ) -> (ArenaTriviaSpan, ArenaTriviaSpan) {
+        let trail_idx = u32::try_from(out.len()).unwrap_or(u32::MAX);
+        if gap_start >= gap_end {
+            let empty = ArenaTriviaSpan {
+                start: trail_idx,
+                len: 0,
+                byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
+                byte_len: 0,
+                flags: 0,
+            };
+            return (empty, empty);
+        }
+
+        // Fast path: 98% of inter-token gaps are pure ASCII whitespace / newlines!
+        if !had_non_ws {
+            return push_roslyn_ws_only_arena(src.as_bytes(), gap_start, gap_end, out);
+        }
+
+        self.push_raw_trivia_items_arena(src, gap_start, gap_end, true, out);
+        let base = trail_idx as usize;
+        let total = out.len() - base;
+        let mut split = total;
+        let mut trail_bytes = 0u32;
+        let mut trail_flags = 0u8;
+        for (rel, item) in out[base..].iter().enumerate() {
+            trail_bytes += item.len;
+            match item.kind {
+                TriviaKind::Newline => {
+                    trail_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_TRAIL_NL;
+                    split = rel + 1;
+                    break;
+                }
+                TriviaKind::LineComment => {
+                    trail_flags |= ARENA_FLAG_HAS_COMMENT
+                        | ARENA_FLAG_HAS_LINE_COMMENT
+                        | ARENA_FLAG_HAS_TRAIL_COMMENT;
+                }
+                TriviaKind::BlockComment => {
+                    trail_flags |= ARENA_FLAG_HAS_COMMENT | ARENA_FLAG_HAS_TRAIL_COMMENT;
+                    if item.text(src).contains('\n') {
+                        trail_flags |= ARENA_FLAG_HAS_NEWLINE;
+                    }
+                }
+                TriviaKind::Whitespace => {}
+            }
+        }
+        let trail_span = ArenaTriviaSpan {
+            start: trail_idx,
+            len: u16::try_from(split).unwrap_or(u16::MAX),
+            byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
+            byte_len: trail_bytes,
+            flags: trail_flags,
+        };
+        let lead_base = base + split;
+        let lead_items = &out[lead_base..];
+        let lead_byte_start = gap_start + trail_bytes as usize;
+        let lead_flags = compute_leading_trivia_flags(src, lead_items);
+        let lead_span = ArenaTriviaSpan {
+            start: u32::try_from(lead_base).unwrap_or(u32::MAX),
+            len: u16::try_from(lead_items.len()).unwrap_or(u16::MAX),
+            byte_start: u32::try_from(lead_byte_start).unwrap_or(u32::MAX),
+            byte_len: u32::try_from(gap_end.saturating_sub(lead_byte_start)).unwrap_or(u32::MAX),
+            flags: lead_flags,
+        };
+        (trail_span, lead_span)
+    }
+
+    fn push_raw_trivia_items_arena(
+        &self,
+        src: &str,
+        gap_start: usize,
+        gap_end: usize,
+        had_non_ws: bool,
+        out: &mut Vec<ArenaTrivia>,
+    ) {
+        let bytes = src.as_bytes();
+        let mut i = gap_start;
+        while i < gap_end {
+            let b = bytes[i];
+            if b == b'\n' {
+                out.push(ArenaTrivia {
+                    kind: TriviaKind::Newline,
+                    start: u32::try_from(i).unwrap_or(u32::MAX),
+                    len: 1,
+                });
+                i += 1;
+            } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+                out.push(ArenaTrivia {
+                    kind: TriviaKind::Newline,
+                    start: u32::try_from(i).unwrap_or(u32::MAX),
+                    len: 2,
+                });
+                i += 2;
+            } else if matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                let start = i;
+                i += 1;
+                while i < gap_end && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                    i += 1;
+                }
+                out.push(ArenaTrivia {
+                    kind: TriviaKind::Whitespace,
+                    start: u32::try_from(start).unwrap_or(u32::MAX),
+                    len: u32::try_from(i - start).unwrap_or(u32::MAX),
+                });
+            } else {
+                // Zero-Drop Trivia Conservation: try comment DFAs, then fallback to LineComment!
+                let mut best: Option<(usize, bool)> = None;
+                if had_non_ws && self.comment_start_bytes[usize::from(b)] {
+                    for c in &self.comment_skips {
+                        if let Some(m) = c.dfa.longest_prefix(&bytes[i..gap_end])
+                            && best.is_none_or(|(bl, _)| m > bl)
+                        {
+                            best = Some((m, c.is_block));
+                        }
+                    }
+                }
+                if let Some((m, is_block)) = best {
+                    let mut end = i + m;
+                    if !is_block {
+                        while end > i && matches!(bytes[end - 1], b'\n' | b'\r') {
+                            end -= 1;
+                        }
+                    }
+                    if end > i {
+                        let kind = if is_block || bytes[i..end].contains(&b'\n') {
+                            TriviaKind::BlockComment
+                        } else {
+                            TriviaKind::LineComment
+                        };
+                        out.push(ArenaTrivia {
+                            kind,
+                            start: u32::try_from(i).unwrap_or(u32::MAX),
+                            len: u32::try_from(end - i).unwrap_or(u32::MAX),
+                        });
+                        i = end;
+                        continue;
+                    }
+                }
+                let start = i;
+                i += 1;
+                while i < gap_end
+                    && bytes[i] != b'\n'
+                    && !(bytes[i] == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n')
+                {
+                    i += 1;
+                }
+                out.push(ArenaTrivia {
+                    kind: TriviaKind::LineComment,
+                    start: u32::try_from(start).unwrap_or(u32::MAX),
+                    len: u32::try_from(i - start).unwrap_or(u32::MAX),
+                });
+            }
+        }
+    }
+}
+
+#[inline]
+fn compute_leading_trivia_flags(src: &str, items: &[ArenaTrivia]) -> u8 {
+    let mut flags = 0u8;
+    let mut saw_comment = false;
+    for item in items {
+        match item.kind {
+            TriviaKind::Newline => {
+                flags |= ARENA_FLAG_HAS_NEWLINE;
+                if !saw_comment {
+                    flags |= ARENA_FLAG_HAS_LEAD_BLANK;
+                }
+            }
+            TriviaKind::LineComment => {
+                saw_comment = true;
+                flags |= ARENA_FLAG_HAS_COMMENT
+                    | ARENA_FLAG_HAS_LINE_COMMENT
+                    | ARENA_FLAG_HAS_LEAD_COMMENT;
+            }
+            TriviaKind::BlockComment => {
+                saw_comment = true;
+                flags |= ARENA_FLAG_HAS_COMMENT | ARENA_FLAG_HAS_LEAD_COMMENT;
+                if item.text(src).contains('\n') {
+                    flags |= ARENA_FLAG_HAS_NEWLINE;
+                }
+            }
+            TriviaKind::Whitespace => {}
+        }
+    }
+    flags
+}
+
+/// Ultra-fast pure-whitespace Roslyn gap splitter (zero DFA calls, zero allocations).
+#[inline]
+fn push_roslyn_ws_only_arena(
+    bytes: &[u8],
+    gap_start: usize,
+    gap_end: usize,
+    out: &mut Vec<ArenaTrivia>,
+) -> (ArenaTriviaSpan, ArenaTriviaSpan) {
+    let trail_idx = u32::try_from(out.len()).unwrap_or(u32::MAX);
+    let mut i = gap_start;
+    let mut trail_flags = 0u8;
+    let mut saw_nl = false;
+
+    while i < gap_end {
+        let b = bytes[i];
+        if b == b'\n' {
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len: 1,
+            });
+            i += 1;
+            trail_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_TRAIL_NL;
+            saw_nl = true;
+            break;
+        } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len: 2,
+            });
+            i += 2;
+            trail_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_TRAIL_NL;
+            saw_nl = true;
+            break;
+        }
+        let start = i;
+        i += 1;
+        while i < gap_end && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c') {
+            i += 1;
+        }
+        out.push(ArenaTrivia {
+            kind: TriviaKind::Whitespace,
+            start: u32::try_from(start).unwrap_or(u32::MAX),
+            len: u32::try_from(i - start).unwrap_or(u32::MAX),
+        });
+    }
+
+    let trail_end_idx = out.len();
+    let trail_span = ArenaTriviaSpan {
+        start: trail_idx,
+        len: u16::try_from(trail_end_idx - trail_idx as usize).unwrap_or(u16::MAX),
+        byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
+        byte_len: u32::try_from(i - gap_start).unwrap_or(u32::MAX),
+        flags: trail_flags,
+    };
+
+    if !saw_nl || i >= gap_end {
+        let empty = ArenaTriviaSpan {
+            start: u32::try_from(trail_end_idx).unwrap_or(u32::MAX),
+            len: 0,
+            byte_start: u32::try_from(i).unwrap_or(u32::MAX),
+            byte_len: 0,
+            flags: 0,
+        };
+        return (trail_span, empty);
+    }
+
+    let lead_byte_start = i;
+    let lead_idx = u32::try_from(trail_end_idx).unwrap_or(u32::MAX);
+    let mut lead_flags = 0u8;
+    while i < gap_end {
+        let b = bytes[i];
+        if b == b'\n' {
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len: 1,
+            });
+            i += 1;
+            lead_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_LEAD_BLANK;
+        } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len: 2,
+            });
+            i += 2;
+            lead_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_LEAD_BLANK;
+        } else {
+            let start = i;
+            i += 1;
+            while i < gap_end && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                i += 1;
+            }
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Whitespace,
+                start: u32::try_from(start).unwrap_or(u32::MAX),
+                len: u32::try_from(i - start).unwrap_or(u32::MAX),
+            });
+        }
+    }
+
+    let lead_span = ArenaTriviaSpan {
+        start: lead_idx,
+        len: u16::try_from(out.len() - lead_idx as usize).unwrap_or(u16::MAX),
+        byte_start: u32::try_from(lead_byte_start).unwrap_or(u32::MAX),
+        byte_len: u32::try_from(gap_end - lead_byte_start).unwrap_or(u32::MAX),
+        flags: lead_flags,
+    };
+    (trail_span, lead_span)
+}
+
+/// Zero-overhead lazy cache attached to [`CoreGrammar`] (`#[serde(skip)]`, ignored by `PartialEq`
+/// and World-1 canonical hashing).
+#[derive(Clone, Default)]
+pub struct CoreGrammarCache {
+    runtime: Arc<OnceLock<Arc<CompiledGrammarRuntime>>>,
+    format_policy: Arc<OnceLock<Arc<CompiledFormatPolicy>>>,
+    fmt_policy_hash: Arc<OnceLock<String>>,
+}
+
+impl CoreGrammarCache {
+    pub(crate) fn runtime(&self, g: &CoreGrammar) -> Arc<CompiledGrammarRuntime> {
+        Arc::clone(
+            self.runtime
+                .get_or_init(|| CompiledGrammarRuntime::build(g)),
+        )
+    }
+
+    pub(crate) fn format_policy(
+        &self,
+        g: &CoreGrammar,
+        build: impl FnOnce(&CoreGrammar, &CompiledGrammarRuntime) -> CompiledFormatPolicy,
+    ) -> Arc<CompiledFormatPolicy> {
+        Arc::clone(self.format_policy.get_or_init(|| {
+            let rt = self.runtime(g);
+            Arc::new(build(g, &rt))
+        }))
+    }
+
+    pub(crate) fn fmt_policy_hash(&self, compute: impl FnOnce() -> String) -> &str {
+        self.fmt_policy_hash.get_or_init(compute).as_str()
+    }
+}
+
+impl fmt::Debug for CoreGrammarCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CoreGrammarCache(..)")
+    }
+}
+
+impl PartialEq for CoreGrammarCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CoreGrammarCache {}
+
+fn build_dense_lr_tables(
+    table: &LrTable,
+    num_states: usize,
+    num_terms: usize,
+    num_nonterms: usize,
+) -> (Vec<u32>, Vec<u16>) {
+    let mut actions = vec![ACT_ERROR; num_states * num_terms];
+    for (s, row) in table.actions.iter().enumerate() {
+        let base = s * num_terms;
+        for (&tid, &act) in row {
+            actions[base + tid] = match act {
+                LrAction::Shift(ns) => u32::try_from(ns).unwrap_or(0) + 2,
+                LrAction::Reduce(pidx) => ACT_REDUCE_BIT | u32::try_from(pidx).unwrap_or(0),
+                LrAction::Accept => ACT_ACCEPT,
+                LrAction::NonAssocError => ACT_ERROR,
+            };
+        }
+    }
+    let mut gotos = vec![u16::MAX; num_states * num_nonterms];
+    for (s, row) in table.gotos.iter().enumerate() {
+        let base = s * num_nonterms;
+        for (&nt, &ns) in row {
+            gotos[base + nt] = u16::try_from(ns).unwrap_or(u16::MAX);
+        }
+    }
+    (actions, gotos)
+}
+
+fn build_skip_classifiers(
+    g: &CoreGrammar,
+) -> (bool, Vec<FastDfa>, Vec<SkipCommentDfa>, [bool; 256]) {
+    let mut has_ws_skip = false;
+    let mut ws_skips = Vec::new();
+    let mut comment_skips = Vec::new();
+    let mut comment_start_bytes = [false; 256];
+
+    for spec in &g.tokens {
+        if !spec.is_skip {
+            continue;
+        }
+        let dfa_opt = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| compile_token_dfa(&spec.pattern).ok());
+        let Some(dfa) = dfa_opt else {
+            continue;
+        };
+        let fast = FastDfa::from_token_dfa(&dfa);
+        let accepts_only_ws = (0u8..=u8::MAX).all(|b| {
+            !fast.start_bytes[usize::from(b)]
+                || matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c')
+        });
+        if accepts_only_ws {
+            if fast.start_bytes[usize::from(b' ')]
+                && fast.start_bytes[usize::from(b'\n')]
+                && fast.start_bytes[usize::from(b'\t')]
+            {
+                has_ws_skip = true;
+            }
+            ws_skips.push(fast);
+        } else {
+            let is_block = spec.scope == "block_comment"
+                || spec.name.to_ascii_lowercase().contains("block")
+                || spec.pattern.contains("\\*")
+                || spec.pattern.contains("/*");
+            for (b, flag) in fast.start_bytes.iter().enumerate() {
+                if *flag {
+                    comment_start_bytes[b] = true;
+                }
+            }
+            comment_skips.push(SkipCommentDfa {
+                dfa: fast,
+                is_block,
+            });
+        }
+    }
+
+    (has_ws_skip, ws_skips, comment_skips, comment_start_bytes)
+}
+
+fn build_active_tok_dfas(g: &CoreGrammar, table: &LrTable) -> Vec<CompiledTokDfa> {
+    let mut out = Vec::new();
+    for spec in &g.tokens {
+        if spec.is_skip {
+            continue;
+        }
+        let Some(&tid) = table.cfg.tok_to_term.get(&spec.name) else {
+            continue;
+        };
+        let dfa_opt = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| compile_token_dfa(&spec.pattern).ok());
+        if let Some(dfa) = dfa_opt {
+            out.push(CompiledTokDfa {
+                tid: u16::try_from(tid).unwrap_or(0),
+                dfa: FastDfa::from_token_dfa(&dfa),
+            });
+        }
+    }
+    out
+}
+
+fn build_per_state_lex_tables(
+    table: &LrTable,
+    tok_dfas: &[CompiledTokDfa],
+    num_states: usize,
+) -> (Vec<LexClassTable>, Vec<u32>) {
+    let mut lex_classes: Vec<LexClassTable> = Vec::new();
+    let mut lex_class = Vec::with_capacity(num_states);
+    let mut class_map: BTreeMap<(Vec<u16>, Vec<u16>), u32> = BTreeMap::new();
+
+    for row in &table.actions {
+        let mut lit_ids = Vec::new();
+        for &tid in row.keys() {
+            if let CfgTerm::Lit(lit) = &table.cfg.terms[tid]
+                && !lit.is_empty()
+            {
+                lit_ids.push(u16::try_from(tid).unwrap_or(0));
+            }
+        }
+        let mut toks = Vec::new();
+        for (idx, td) in tok_dfas.iter().enumerate() {
+            if row.contains_key(&usize::from(td.tid)) {
+                toks.push(u16::try_from(idx).unwrap_or(0));
+            }
+        }
+
+        let key = (lit_ids, toks);
+        if let Some(&existing) = class_map.get(&key) {
+            lex_class.push(existing);
+            continue;
+        }
+        let cls_id = u32::try_from(lex_classes.len()).unwrap_or(0);
+
+        let mut raw_lits: Vec<(u8, InlineLit)> = Vec::with_capacity(key.0.len());
+        for &tid16 in &key.0 {
+            if let CfgTerm::Lit(lit) = &table.cfg.terms[usize::from(tid16)] {
+                let lb = lit.as_bytes();
+                let first_byte = lb[0];
+                let ends_word = lb
+                    .last()
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+                let mut bytes = [0u8; 16];
+                let overflow = if lb.len() <= 16 {
+                    bytes[..lb.len()].copy_from_slice(lb);
+                    None
+                } else {
+                    Some(lit.clone().into_boxed_str())
+                };
+                raw_lits.push((
+                    first_byte,
+                    InlineLit {
+                        bytes,
+                        len: u8::try_from(lb.len().min(16)).unwrap_or(16),
+                        ends_word,
+                        tid: tid16,
+                        overflow,
+                    },
+                ));
+            }
+        }
+        // Sort by `(first_byte ASC, len DESC, tid ASC)` so each ASCII bucket is contiguous & longest-first!
+        raw_lits.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.as_bytes().len().cmp(&a.1.as_bytes().len()))
+                .then_with(|| a.1.tid.cmp(&b.1.tid))
+        });
+
+        let mut lit_buckets = [(0u16, 0u16); 128];
+        let mut lits = Vec::with_capacity(raw_lits.len());
+        for (fb, il) in raw_lits {
+            let idx = u16::try_from(lits.len()).unwrap_or(u16::MAX);
+            lits.push(il);
+            if fb < 128 {
+                let entry = &mut lit_buckets[usize::from(fb)];
+                if entry.1 == 0 {
+                    entry.0 = idx;
+                }
+                entry.1 += 1;
+            }
+        }
+
+        let mut tok_mask_by_byte = [0u32; 256];
+        let mut extra_toks = Vec::new();
+        for &tok_idx in &key.1 {
+            let idx = usize::from(tok_idx);
+            if idx < 32 {
+                let bit = 1u32 << idx;
+                let starts = &tok_dfas[idx].dfa.start_bytes;
+                for b in 0..256 {
+                    if starts[b] {
+                        tok_mask_by_byte[b] |= bit;
+                    }
+                }
+            } else {
+                extra_toks.push(tok_idx);
+            }
+        }
+
+        lex_classes.push(LexClassTable {
+            lit_buckets,
+            lits,
+            tok_mask_by_byte,
+            extra_toks,
+        });
+        class_map.insert(key, cls_id);
+        lex_class.push(cls_id);
+    }
+
+    (lex_classes, lex_class)
+}
+
+fn build_token_val_kinds(g: &CoreGrammar, table: &LrTable) -> Vec<TokenValKind> {
+    table
+        .cfg
+        .terms
+        .iter()
+        .map(|term| match term {
+            CfgTerm::Eof => TokenValKind::Eof,
+            CfgTerm::Lit(_) => TokenValKind::Str,
+            CfgTerm::Tok(tname) => {
+                if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname)
+                    && matches!(
+                        spec.ty,
+                        TypeExpr::Int
+                            | TypeExpr::U8
+                            | TypeExpr::U16
+                            | TypeExpr::U32
+                            | TypeExpr::U64
+                            | TypeExpr::I64
+                            | TypeExpr::U256
+                    )
+                {
+                    TokenValKind::Int(spec.ty.clone())
+                } else {
+                    TokenValKind::Str
+                }
+            }
+        })
+        .collect()
+}
+
+fn build_merge_hazards(g: &CoreGrammar, table: &LrTable) -> BTreeSet<String> {
+    let mut hazards = BTreeSet::new();
+    for term in &table.cfg.terms {
+        if let CfgTerm::Lit(lit) = term
+            && lit.len() >= 2
+        {
+            hazards.insert(lit.clone());
+        }
+    }
+    for spec in &g.tokens {
+        if spec.is_skip {
+            let pat = spec.pattern.as_str();
+            if pat.starts_with("//") {
+                hazards.insert("//".to_owned());
+            } else if pat.starts_with("/*") || pat.starts_with("/\\*") {
+                hazards.insert("/*".to_owned());
+            } else if pat.starts_with("--") {
+                hazards.insert("--".to_owned());
+            }
+        }
+    }
+    hazards
+}
+
+fn build_sync_terms(table: &LrTable) -> BTreeSet<usize> {
+    let mut sync = BTreeSet::new();
+    // Collect literal keywords/delimiters that can legally start top-level items (valid terminals
+    // in state 0 or repeated-item states), excluding punctuation like `,` / `)` / `]`.
+    if let Some(row0) = table.actions.first() {
+        for &tid in row0.keys() {
+            if let CfgTerm::Lit(lit) = &table.cfg.terms[tid]
+                && lit
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'#')
+            {
+                sync.insert(tid);
+            }
+        }
+    }
+    sync
+}
+
+#[expect(clippy::too_many_lines, reason = "extracts production metadata from CFG + CoreGrammar")]
+fn build_prod_meta(g: &CoreGrammar, table: &LrTable) -> Vec<GrammarProdMeta> {
+    // Detect structurally recursive list nonterminals from the CFG itself (zero name guessing!).
+    // A nonterminal `N` is a structural list if:
+    // - It has an EBNF repetition kind (`Many0`/`Many1`/`Sep0`/`Sep1`), OR
+    // - It has >= 1 self-recursive production (referencing `N` in its RHS with arity <= 3) AND
+    //   >= 1 non-recursive base production (arity <= 1) AND no production with > 1 `N` reference.
+    let num_nts = table.cfg.nonterms.len();
+    let mut nt_has_base = vec![false; num_nts];
+    let mut nt_has_rec = vec![false; num_nts];
+    let mut nt_multi_rec = vec![false; num_nts];
+    let mut nt_rec_sep: Vec<Option<String>> = vec![None; num_nts];
+
+    for prod in &table.cfg.prods {
+        let lhs = prod.lhs;
+        let self_refs = prod
+            .rhs
+            .iter()
+            .filter(|s| matches!(s, CfgSym::NonTerm(nt) if *nt == lhs))
+            .count();
+        if self_refs == 0 {
+            if prod.rhs.len() <= 1 {
+                nt_has_base[lhs] = true;
+            }
+        } else if self_refs == 1 && prod.rhs.len() <= 3 {
+            nt_has_rec[lhs] = true;
+            if prod.rhs.len() == 3
+                && let CfgSym::Term(tid) = prod.rhs[1]
+                && let CfgTerm::Lit(lit) = &table.cfg.terms[tid]
+            {
+                nt_rec_sep[lhs].get_or_insert_with(|| lit.clone());
+            }
+        } else {
+            nt_multi_rec[lhs] = true;
+        }
+    }
+
+    let mut out = Vec::with_capacity(table.cfg.prods.len());
+    for prod in &table.cfg.prods {
+        let nt = &table.cfg.nonterms[prod.lhs];
+        let ebnf_list = match nt.ebnf_kind {
+            EbnfNtKind::Sep0(sep1_nt) => {
+                let lit = match table.cfg.nonterms.get(sep1_nt).map(|n| n.ebnf_kind) {
+                    Some(EbnfNtKind::Sep1(_, sep_tid)) => match &table.cfg.terms[sep_tid] {
+                        CfgTerm::Lit(s) => s.clone(),
+                        _ => ",".to_owned(),
+                    },
+                    _ => ",".to_owned(),
+                };
+                EbnfListKind::Sep(lit)
+            }
+            EbnfNtKind::Sep1(_, sep_tid) => {
+                let lit = match &table.cfg.terms[sep_tid] {
+                    CfgTerm::Lit(s) => s.clone(),
+                    _ => ",".to_owned(),
+                };
+                EbnfListKind::Sep(lit)
+            }
+            EbnfNtKind::Many0(_) | EbnfNtKind::Many1(_) => EbnfListKind::Many,
+            _ => EbnfListKind::None,
+        };
+        let is_recursive_list = !matches!(ebnf_list, EbnfListKind::None)
+            || (nt_has_base[prod.lhs] && nt_has_rec[prod.lhs] && !nt_multi_rec[prod.lhs]);
+        let default_sep = match &ebnf_list {
+            EbnfListKind::Sep(s) => Some(s.clone()),
+            _ => nt_rec_sep[prod.lhs].clone(),
+        };
+
+        let ctor = match &prod.action {
+            CfgAction::UserRule {
+                rhs:
+                    GrammarRhs::Ctor {
+                        enum_name, variant, ..
+                    }
+                    | GrammarRhs::UnitCtor { enum_name, variant },
+                ..
+            } => Some(format!("{enum_name}::{variant}")),
+            _ => None,
+        };
+        let child_bindings = match &prod.action {
+            CfgAction::UserRule { rhs, .. } => {
+                find_rule_child_bindings(g, &nt.name, rhs, prod.rhs.len())
+            }
+            _ => vec![None; prod.rhs.len()],
+        };
+        let non_lit_count = prod
+            .rhs
+            .iter()
+            .filter(|sym| match sym {
+                CfgSym::Term(tid) => !matches!(table.cfg.terms[*tid], CfgTerm::Lit(_)),
+                CfgSym::NonTerm(_) => true,
+            })
+            .count();
+        let lit_count = prod.rhs.len().saturating_sub(non_lit_count);
+        let prec_arity = if prod.level > 0 && lit_count >= 1 {
+            if non_lit_count == 1 {
+                PrecArity::Unary
+            } else if non_lit_count == 2 {
+                PrecArity::Binary
+            } else {
+                PrecArity::None
+            }
+        } else {
+            PrecArity::None
+        };
+
+        out.push(GrammarProdMeta {
+            nonterm: nt.name.clone(),
+            label: ctor.clone().unwrap_or_else(|| prod.label.clone()),
+            ctor,
+            child_bindings,
+            ebnf_list,
+            is_recursive_list,
+            default_sep,
+            prec_arity,
+        });
+    }
+    out
+}
+
+fn find_rule_child_bindings(
+    g: &CoreGrammar,
+    nt_name: &str,
+    rhs: &GrammarRhs,
+    rhs_len: usize,
+) -> Vec<Option<String>> {
+    let matching_rule = g
+        .nonterms
+        .iter()
+        .find(|nt| nt.name == nt_name)
+        .and_then(|nt| {
+            nt.rules
+                .iter()
+                .find(|r| &r.rhs == rhs && r.items.len() == rhs_len)
+        })
+        .or_else(|| {
+            g.rules
+                .iter()
+                .find(|r| &r.rhs == rhs && r.items.len() == rhs_len)
+        });
+    let Some(rule) = matching_rule else {
+        return vec![None; rhs_len];
+    };
+    rule.items
+        .iter()
+        .map(|it| match it {
+            GrammarItem::Lit(_) => None,
+            GrammarItem::TokCap { var, .. }
+            | GrammarItem::NonTerm(var)
+            | GrammarItem::TypedNonTerm { var, .. }
+            | GrammarItem::ByteRead { var, .. } => Some(var.clone()),
+            GrammarItem::TokVariant { vars, .. } => vars.first().cloned(),
+        })
+        .collect()
+}
