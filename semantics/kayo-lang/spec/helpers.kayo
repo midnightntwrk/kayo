@@ -185,7 +185,11 @@ fn handle_arm_list_vec(xs: KHandleArmList) -> List<KHandleArm> {
 fn list_contains_str(xs: List<Str>, target: Str) -> Bool {
     match xs {
         [] => false,
-        [h, t @ ..] => if h == target { true } else { list_contains_str(t, target) },
+        [h, t @ ..] => if h == target {
+            true
+        } else {
+            list_contains_str(t, target)
+        },
     }
 }
 
@@ -353,19 +357,25 @@ fn join_strs(xs: List<Str>, sep: Str) -> Str {
 }
 
 fn format_val_list(xs: List<KVal>) -> Str {
-    join_strs(xs |> List::map(|v| format_val(v)), ", ")
+    join_strs(List::map(xs, |v| format_val(v)), ", ")
 }
 
 fn format_struct_fields(entries: List<(Str, KVal)>) -> Str {
-    join_strs(entries |> List::map(|p| match p { (k, v) => k ++ ": " ++ format_val(v) }), ", ")
+    join_strs(List::map(entries, |p| match p {
+        (k, v) => k ++ ": " ++ format_val(v),
+    }), ", ")
 }
 
 fn format_map_entries(entries: List<(KVal, KVal)>) -> Str {
-    join_strs(entries |> List::map(|p| match p { (k, v) => format_val(k) ++ " => " ++ format_val(v) }), ", ")
+    join_strs(List::map(entries, |p| match p {
+        (k, v) => format_val(k) ++ " => " ++ format_val(v),
+    }), ", ")
 }
 
 fn format_set_entries(entries: List<(KVal, Bool)>) -> Str {
-    join_strs(entries |> List::map(|p| match p { (k, _) => format_val(k) }), ", ")
+    join_strs(List::map(entries, |p| match p {
+        (k, _) => format_val(k),
+    }), ", ")
 }
 
 fn format_bytes_dec(bs: Bytes, idx: U64, len: U64, acc: List<Str>) -> Str {
@@ -390,21 +400,32 @@ fn escape_canon_str_loop(s: Str, start: U64, idx: U64) -> Str {
             Option::Some(0) => "\\0",
             _ => "",
         };
-        if piece == "" { escape_canon_str_loop(s, start, idx + 1) }
-        else { Str::slice(s, start, idx) ++ piece ++ escape_canon_str_loop(s, idx + 1, idx + 1) }
+        if piece == "" {
+            escape_canon_str_loop(s, start, idx + 1)
+        } else {
+            Str::slice(s, start, idx) ++ piece ++ escape_canon_str_loop(s, idx + 1, idx + 1)
+        }
     }
 }
 
 fn byte_key_before(a: Bytes, b: Bytes, i: U64) -> Bool {
     match (Bytes::get(a, i), Bytes::get(b, i)) {
-        (Option::Some(x), Option::Some(y)) => if x == y { byte_key_before(a, b, i + 1) } else { x < y },
+        (Option::Some(x), Option::Some(y)) => if x == y {
+            byte_key_before(a, b, i + 1)
+        } else {
+            x < y
+        },
         _ => Bytes::len(a) < Bytes::len(b),
     }
 }
 
 fn keys_before(xs: List<KVal>, ys: List<KVal>) -> Bool {
     match (xs, ys) {
-        ([x, rest @ ..], [y, tail @ ..]) => if x == y { keys_before(rest, tail) } else { key_before(x, y) },
+        ([x, rest @ ..], [y, tail @ ..]) => if x == y {
+            keys_before(rest, tail)
+        } else {
+            key_before(x, y)
+        },
         _ => List::len(xs) < List::len(ys),
     }
 }
@@ -415,12 +436,14 @@ fn key_before(a: KVal, b: KVal) -> Bool {
         (KVal::U256Val(x), KVal::U256Val(y)) => x < y,
         (KVal::Bytes(x), KVal::Bytes(y)) => byte_key_before(x, y, 0),
         (KVal::SomeVal(_), KVal::NoneVal) | (KVal::OkVal(_), KVal::ErrVal(_)) => true,
-        (KVal::SomeVal(x), KVal::SomeVal(y)) | (KVal::OkVal(x), KVal::OkVal(y))
-        | (KVal::ErrVal(x), KVal::ErrVal(y)) => key_before(x, y),
-        (KVal::Tuple(x, u), KVal::Tuple(y, v)) => if x == y { key_before(u, v) } else { key_before(x, y) },
+        (KVal::SomeVal(x), KVal::SomeVal(y)) | (KVal::OkVal(x), KVal::OkVal(y)) | (KVal::ErrVal(x), KVal::ErrVal(y)) => key_before(x, y),
+        (KVal::Tuple(x, u), KVal::Tuple(y, v)) => if x == y {
+            key_before(u, v)
+        } else {
+            key_before(x, y)
+        },
         (KVal::List(xs), KVal::List(ys)) | (KVal::NTuple(xs), KVal::NTuple(ys)) => keys_before(xs, ys),
-        (KVal::Struct(_, xs), KVal::Struct(_, ys)) =>
-            keys_before(Map::entries(xs) |> List::map(|p| p.1), Map::entries(ys) |> List::map(|p| p.1)),
+        (KVal::Struct(_, xs), KVal::Struct(_, ys)) => keys_before(List::map(Map::entries(xs), |p| p.1), List::map(Map::entries(ys), |p| p.1)),
         _ => false,
     }
 }
@@ -428,13 +451,16 @@ fn key_before(a: KVal, b: KVal) -> Bool {
 fn insert_entry<V>(pair: (KVal, V), entries: List<(KVal, V)>) -> List<(KVal, V)> {
     match entries {
         [] => [pair],
-        [head, rest @ ..] => if key_before(pair.0, head.0) { List::concat([pair], entries) }
-            else { List::concat([head], insert_entry(pair, rest)) },
+        [head, rest @ ..] => if key_before(pair.0, head.0) {
+            List::concat([pair], entries)
+        } else {
+            List::concat([head], insert_entry(pair, rest))
+        },
     }
 }
 
 fn ordered_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
-    Map::entries(m) |> List::fold([], |acc, pair| insert_entry(pair, acc))
+    List::fold(Map::entries(m), [], |acc, pair| insert_entry(pair, acc))
 }
 
 fn format_ntuple(xs: List<KVal>) -> Str {
@@ -448,7 +474,11 @@ fn format_ntuple(xs: List<KVal>) -> Str {
 fn format_val(v: KVal) -> Str {
     match v {
         KVal::Unit => "unit",
-        KVal::Bool(b) => if b { "bool(true)" } else { "bool(false)" },
+        KVal::Bool(b) => if b {
+            "bool(true)"
+        } else {
+            "bool(false)"
+        },
         KVal::Int(_, n) => "int(" ++ Int::to_str(n) ++ ")",
         KVal::U256Val(u) => "int(" ++ U256::to_str(u) ++ ")",
         KVal::Str(s) => "str(\"" ++ escape_canon_str_loop(s, 0, 0) ++ "\")",
@@ -463,18 +493,14 @@ fn format_val(v: KVal) -> Str {
         KVal::Map(m) => "map({" ++ format_map_entries(ordered_entries(m)) ++ "})",
         KVal::Set(s) => "set({" ++ format_set_entries(ordered_entries(s)) ++ "})",
         KVal::Struct(name, fs) => "struct(" ++ name ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
-        KVal::Ctor(en, vn, args) =>
-            if List::len(args) == 0 {
-                "ctor(" ++ en ++ "::" ++ vn ++ ")"
-            } else {
-                "ctor(" ++ en ++ "::" ++ vn ++ "(" ++ format_val_list(args) ++ "))"
-            },
-        KVal::CtorStruct(en, vn, fs) =>
-            "ctor_struct(" ++ en ++ "::" ++ vn ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
-        KVal::Step(m, tps, st, ev) =>
-            "step(" ++ m ++ ", state=" ++ format_val(st) ++ ", tapes={" ++ format_struct_fields(Map::entries(tps)) ++ "}, event=" ++ format_val(ev) ++ ")",
-        KVal::Pool(m, next_id, items) =>
-            "struct(Pool__" ++ m ++ "{items: map({" ++ format_pool_entries(Map::entries(items)) ++ "}), next_id: int(" ++ Int::to_str(next_id) ++ ")})",
+        KVal::Ctor(en, vn, args) => if List::len(args) == 0 {
+            "ctor(" ++ en ++ "::" ++ vn ++ ")"
+        } else {
+            "ctor(" ++ en ++ "::" ++ vn ++ "(" ++ format_val_list(args) ++ "))"
+        },
+        KVal::CtorStruct(en, vn, fs) => "ctor_struct(" ++ en ++ "::" ++ vn ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
+        KVal::Step(m, tps, st, ev) => "step(" ++ m ++ ", state=" ++ format_val(st) ++ ", tapes={" ++ format_struct_fields(Map::entries(tps)) ++ "}, event=" ++ format_val(ev) ++ ")",
+        KVal::Pool(m, next_id, items) => "struct(Pool__" ++ m ++ "{items: map({" ++ format_pool_entries(Map::entries(items)) ++ "}), next_id: int(" ++ Int::to_str(next_id) ++ ")})",
         KVal::Closure(_, _, _) => "closure",
     }
 }
@@ -497,7 +523,9 @@ fn format_pool_item(v: KVal) -> Str {
 }
 
 fn format_pool_entries(entries: List<(Int, KVal)>) -> Str {
-    join_strs(entries |> List::map(|p| match p { (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(v) }), ", ")
+    join_strs(List::map(entries, |p| match p {
+        (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(v),
+    }), ", ")
 }
 
 // The grammar has already validated the token. Accumulate in Z, including
@@ -512,7 +540,13 @@ fn hex_integer_loop(text: Str, pos: U64, acc: Int) -> Int {
         Option::Some(95) => hex_integer_loop(text, pos + 1, acc),
         Option::Some(byte) => {
             let c = U8::to_int(byte);
-            let digit = if c >= 97 { c - 87 } else if c >= 65 { c - 55 } else { c - 48 };
+            let digit = if c >= 97 {
+                c - 87
+            } else if c >= 65 {
+                c - 55
+            } else {
+                c - 48
+            };
             hex_integer_loop(text, pos + 1, acc * 16 + digit)
         },
     }
@@ -557,27 +591,28 @@ fn width_hint(e: KExpr, scope: Map<Str, WidthHint>) -> WidthHint {
         KExpr::FixedLit(t, _) => fixed_hint(t),
         KExpr::Neg(x) => width_hint(x, scope),
         KExpr::Not(x) => only_constraint(width_hint(x, scope)),
-        KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b)
-        | KExpr::BitAnd(a, b) | KExpr::BitOr(a, b) | KExpr::BitXor(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) =>
-            join_hint(width_hint(a, scope), width_hint(b, scope)),
-        KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b)
-        | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) =>
-            only_constraint(join_hint(width_hint(a, scope), width_hint(b, scope))),
+        KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::BitAnd(a, b) | KExpr::BitOr(a, b) | KExpr::BitXor(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) => join_hint(width_hint(a, scope), width_hint(b, scope)),
+        KExpr::Eq(a, b) | KExpr::Ne(a, b) | KExpr::Lt(a, b) | KExpr::Le(a, b) | KExpr::Gt(a, b) | KExpr::Ge(a, b) | KExpr::And(a, b) | KExpr::Or(a, b) | KExpr::Implies(a, b) => only_constraint(join_hint(width_hint(a, scope), width_hint(b, scope))),
         KExpr::If(KCondExpr::Wrap(c), yes, no) => {
-            let alt = match no { Option::Some(x) => width_hint(x, scope), _ => WidthHint::Unknown };
+            let alt = match no {
+                Option::Some(x) => width_hint(x, scope),
+                _ => WidthHint::Unknown,
+            };
             join_hint(only_constraint(width_hint(c, scope)), join_hint(width_hint(KExpr::Block(yes), scope), alt))
         },
         KExpr::Block(KBlock::Tail(x)) => width_hint(x, scope),
-        KExpr::Block(KBlock::StmtSeq(KStmt::Let(p, ty, x), rest)) =>
-            width_hint(KExpr::Let(p, ty, x, KExpr::Block(rest)), scope),
-        KExpr::Block(KBlock::ExprSeq(x, rest)) | KExpr::Block(KBlock::StmtSeq(KStmt::Requires(x), rest))
-        | KExpr::Block(KBlock::StmtSeq(KStmt::Expr(x), rest)) | KExpr::Block(KBlock::StmtSeq(KStmt::Emit(x), rest))
-        | KExpr::Block(KBlock::StmtSeq(KStmt::Discard(x), rest)) =>
-            join_hint(only_constraint(width_hint(x, scope)), width_hint(KExpr::Block(rest), scope)),
+        KExpr::Block(KBlock::StmtSeq(KStmt::Let(p, ty, x), rest)) => width_hint(KExpr::Let(p, ty, x, KExpr::Block(rest)), scope),
+        KExpr::Block(KBlock::ExprSeq(x, rest)) | KExpr::Block(KBlock::StmtSeq(KStmt::Requires(x), rest)) | KExpr::Block(KBlock::StmtSeq(KStmt::Expr(x), rest)) | KExpr::Block(KBlock::StmtSeq(KStmt::Emit(x), rest)) | KExpr::Block(KBlock::StmtSeq(KStmt::Discard(x), rest)) => join_hint(only_constraint(width_hint(x, scope)), width_hint(KExpr::Block(rest), scope)),
         KExpr::Let(p, ty, x, body) => {
             let h = width_hint(x, scope);
-            let bound = match ty { Option::Some(t) => join_hint(h, fixed_hint(t)), _ => h };
-            let inner = match p { KPat::Var(n) => Map::insert(scope, n, bound), _ => scope };
+            let bound = match ty {
+                Option::Some(t) => join_hint(h, fixed_hint(t)),
+                _ => h,
+            };
+            let inner = match p {
+                KPat::Var(n) => Map::insert(scope, n, bound),
+                _ => scope,
+            };
             join_hint(only_constraint(bound), width_hint(body, inner))
         },
         _ => WidthHint::Unknown,
@@ -599,8 +634,7 @@ fn value_hint(v: KVal) -> WidthHint {
 fn resolve_binding(p: KPat, ty: Option<KType>, value: KExpr, body: KExpr, env: Map<Str, KVal>) -> KExpr {
     match (p, ty) {
         (KPat::Var(n), Option::None) => {
-            let scope = Map::entries(env) |> List::fold(Map::empty(), |acc, pair|
-                Map::insert(acc, pair.0, value_hint(pair.1)));
+            let scope = List::fold(Map::entries(env), Map::empty(), |acc, pair| Map::insert(acc, pair.0, value_hint(pair.1)));
             let constraint = only_constraint(width_hint(body, Map::insert(scope, n, WidthHint::Binding)));
             let expected = match join_hint(constraint, width_hint(value, scope)) {
                 WidthHint::Required(t) | WidthHint::Fixed(t) => Option::Some(t),
@@ -624,14 +658,9 @@ fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
                 Option::None => Option::None,
             }),
             _ => match (t, e) {
-                (KType::Generic("Map", KTypeList::Cons(kt, KTypeList::Single(vt))),
-                 KExpr::QualCall("Map", "insert", KExprList::Cons(m, KExprList::Cons(k, KExprList::Single(v))))) =>
-                    KExpr::QualCall("Map", "insert", KExprList::Cons(resolve_literals(m, expected),
-                        KExprList::Cons(resolve_literals(k, Option::Some(kt)), KExprList::Single(resolve_literals(v, Option::Some(vt)))))),
-                (KType::Generic("Set", KTypeList::Single(et)), KExpr::QualCall("Set", "insert", KExprList::Cons(s, KExprList::Single(x)))) =>
-                    KExpr::QualCall("Set", "insert", KExprList::Cons(resolve_literals(s, expected), KExprList::Single(resolve_literals(x, Option::Some(et))))),
-                (KType::Generic("List", KTypeList::Single(et)), KExpr::List(xs)) =>
-                    KExpr::List(resolve_list_literals(xs, et)),
+                (KType::Generic("Map", KTypeList::Cons(kt, KTypeList::Single(vt))), KExpr::QualCall("Map", "insert", KExprList::Cons(m, KExprList::Cons(k, KExprList::Single(v))))) => KExpr::QualCall("Map", "insert", KExprList::Cons(resolve_literals(m, expected), KExprList::Cons(resolve_literals(k, Option::Some(kt)), KExprList::Single(resolve_literals(v, Option::Some(vt)))))),
+                (KType::Generic("Set", KTypeList::Single(et)), KExpr::QualCall("Set", "insert", KExprList::Cons(s, KExprList::Single(x)))) => KExpr::QualCall("Set", "insert", KExprList::Cons(resolve_literals(s, expected), KExprList::Single(resolve_literals(x, Option::Some(et))))),
+                (KType::Generic("List", KTypeList::Single(et)), KExpr::List(xs)) => KExpr::List(resolve_list_literals(xs, et)),
                 _ => match t {
                     KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => fixed_literals(e, t),
                     _ => e,
@@ -643,8 +672,7 @@ fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
 
 fn resolve_list_literals(xs: KListElemList, t: KType) -> KListElemList {
     match xs {
-        KListElemList::Single(KListElem::Expr(x)) =>
-            KListElemList::Single(KListElem::Expr(resolve_literals(x, Option::Some(t)))),
+        KListElemList::Single(KListElem::Expr(x)) => KListElemList::Single(KListElem::Expr(resolve_literals(x, Option::Some(t)))),
         KListElemList::Cons(x, rest) => {
             let head = match x {
                 KListElem::Expr(e) => KListElem::Expr(resolve_literals(e, Option::Some(t))),
@@ -680,10 +708,11 @@ fn fixed_literals(e: KExpr, t: KType) -> KExpr {
 fn resolve_return(b: KBlock, ty: KType) -> KBlock {
     match b {
         KBlock::Tail(e) => KBlock::Tail(resolve_literals(e, Option::Some(ty))),
-        KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::None, value), KBlock::Tail(KExpr::Var(result))) =>
-            if n == result {
-                KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::Some(ty), value), KBlock::Tail(KExpr::Var(result)))
-            } else { b },
+        KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::None, value), KBlock::Tail(KExpr::Var(result))) => if n == result {
+            KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::Some(ty), value), KBlock::Tail(KExpr::Var(result)))
+        } else {
+            b
+        },
         KBlock::StmtSeq(stmt, rest) => KBlock::StmtSeq(stmt, resolve_return(rest, ty)),
         KBlock::ExprSeq(e, rest) => KBlock::ExprSeq(e, resolve_return(rest, ty)),
         KBlock::Empty => b,

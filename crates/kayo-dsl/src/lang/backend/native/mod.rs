@@ -32,11 +32,11 @@ impl Backend for NativeBackend {
         // The no_std library relies on its final host for allocation and
         // panic handling. Only the standalone component wrapper is a cdylib.
         let cargo_toml = format!(
-            "[package]\nname = \"kayo-spec-native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\"]\n\n[workspace]\n\n[dependencies]\nkayo-native-rt = {{ path = {:?} }}\n\n# Semantic digest: {}\n",
+            "[package]\nname = \"kayo-spec-native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\"]\n\n[workspace]\n\n[dependencies]\nkayo-native-rt = {{ path = {:?} }}\n",
             concat!(env!("CARGO_MANIFEST_DIR"), "/../kayo-native-rt"),
-            core.semantic_digest
         );
         let lib_rs = emit_lib_rs(core);
+        let manifest = emit_native_manifest_json(core)?;
         Ok(BackendOutput {
             files: vec![
                 EmittedFile {
@@ -47,9 +47,40 @@ impl Backend for NativeBackend {
                     path: "src/lib.rs".to_owned(),
                     contents: lib_rs,
                 },
+                EmittedFile {
+                    path: "manifest.json".to_owned(),
+                    contents: manifest,
+                },
             ],
         })
     }
+}
+
+fn emit_native_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
+    let table = core.digest_table();
+    let def_digests: serde_json::Map<String, serde_json::Value> = table
+        .defs
+        .iter()
+        .map(|((ns, name), d)| {
+            (
+                format!("{ns:?}::{name}"),
+                serde_json::json!({
+                    "interface": d.interface.to_string(),
+                    "semantic": d.semantic.to_string(),
+                    "transitive": d.transitive.to_string(),
+                }),
+            )
+        })
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({
+        "format": "kayo-native-manifest/1",
+        "semantic_digest": core.semantic_digest,
+        "def_digests": def_digests,
+    }))
+    .map_err(|e| LangError::Backend {
+        backend: "native",
+        detail: e.to_string(),
+    })
 }
 
 /// Emits a complete, zero-`unsafe` WebAssembly Component Rust crate (`Cargo.toml`, `wit/spec.wit`,

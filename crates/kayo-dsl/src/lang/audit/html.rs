@@ -381,6 +381,7 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             "z3-laws" => "refuted",
             "z3-overlaps" => "overlapping",
             "review" => "stale waivers",
+            "transforms" => "invariant failures",
             _ => "DoesNotHold",
         };
         parts.push(format!("<span class=\"c-fail\">{} {lbl}</span>", ax.failed));

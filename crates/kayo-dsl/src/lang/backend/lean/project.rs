@@ -38,16 +38,33 @@ pub(super) struct Project {
     pub shared: String,
     names: BTreeMap<String, String>,
     owners: crate::lang::core_ir::DeclModules,
+    type_files: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
     main: String,
 }
 impl Project {
+    pub fn is_modular(&self) -> bool {
+        !self.names.is_empty()
+    }
+
     pub fn source(&mut self, ns: Ns, name: &str) -> &mut String {
         if self.names.is_empty() {
             return &mut self.shared;
         }
         let id = self.owners.get(ns, name).unwrap_or(&self.main);
         self.files.entry(id.clone()).or_default()
+    }
+
+    pub fn type_target(&mut self, owner_module: Option<&str>) -> &mut String {
+        if self.names.is_empty() {
+            return &mut self.shared;
+        }
+        match owner_module {
+            Some(id) if self.names.contains_key(id) => {
+                self.type_files.entry(id.to_owned()).or_default()
+            }
+            _ => &mut self.shared,
+        }
     }
     fn new(core: &CoreProgram) -> Self {
         let mut project = Self {
@@ -81,13 +98,21 @@ impl Project {
     }
 }
 
-fn module(imports: &str, body: &str, expose: bool) -> String {
-    let attr = if expose { "@[expose] " } else { "" };
-    format!(
-        "module\n{imports}meta import Lean.Elab.Command\n\n{attr}public section\n{}\nnamespace KayoSpec\n{body}\nend KayoSpec\n{}\n",
-        prelude::OPTIONS,
-        r#"run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}""#
-    )
+fn module(imports: &str, type_body: &str, body: &str, expose: bool) -> String {
+    let hb = r#"run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}""#;
+    if expose || type_body.is_empty() {
+        let attr = if expose { "@[expose] " } else { "" };
+        format!(
+            "module\n{imports}meta import Lean.Elab.Command\n\n{attr}public section\n{}\nnamespace KayoSpec\n{type_body}{body}\nend KayoSpec\n{hb}\n",
+            prelude::OPTIONS,
+        )
+    } else {
+        format!(
+            "module\n{imports}meta import Lean.Elab.Command\n\n@[expose] public section\n{}\nnamespace KayoSpec\n{type_body}\nend KayoSpec\nend\n\npublic section\n{}\nnamespace KayoSpec\n{body}\nend KayoSpec\n{hb}\n",
+            prelude::OPTIONS,
+            prelude::OPTIONS,
+        )
+    }
 }
 
 impl LeanBackend {
@@ -138,7 +163,7 @@ require «kayo-prelude» from {dep}
         );
         add(
             "Spec/Types.lean",
-            module("public import KayoPrelude\n", &project.shared, true),
+            module("public import KayoPrelude\n", "", &project.shared, true),
         );
         let mut facade = "module\npublic import Spec.Types\n".to_owned();
         for (id, name) in &project.names {
@@ -150,6 +175,7 @@ require «kayo-prelude» from {dep}
                     }
                 }
             }
+            let type_body = project.type_files.remove(id).unwrap_or_default();
             let body = project.files.remove(id).unwrap_or_default();
             let expose = !core
                 .pub_decls
@@ -157,7 +183,7 @@ require «kayo-prelude» from {dep}
                 .any(|(ns, n)| core.decl_modules.get(*ns, n) == Some(id));
             add(
                 &format!("Spec/{name}.lean"),
-                module(&imports, &body, expose),
+                module(&imports, &type_body, &body, expose),
             );
             let _ = writeln!(facade, "public import Spec.{name}");
         }
@@ -189,5 +215,60 @@ require «kayo-prelude» from {dep}
             changed += 1;
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::load_and_elaborate_with_overrides;
+    use std::path::PathBuf;
+
+    #[test]
+    fn ca21_types_split_by_owner_isolates_leaf_module_type_edits() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let entry = root.join("semantics/kayo-lang/spec/main.kayo");
+        let prelude = root.join("lean/kayo-prelude");
+        let check_path = root.join("semantics/kayo-lang/spec/check.kayo");
+
+        let (_, base_core) =
+            load_and_elaborate_with_overrides(&entry, &BTreeMap::new()).expect("base spec");
+        let base_out = LeanBackend::emit_modular(&base_core, &prelude).expect("emit base");
+        let base_map: BTreeMap<&str, &str> = base_out
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.contents.as_str()))
+            .collect();
+
+        // `KProgram` is owned by `ast.kayo` -> lives in `Spec/Ast.lean`, not `Spec/Types.lean`.
+        assert!(
+            base_map["Spec/Ast.lean"].contains("inductive KProgram"),
+            "Spec/Ast.lean must own KProgram"
+        );
+        assert!(
+            !base_map["Spec/Types.lean"].contains("inductive KProgram"),
+            "Spec/Types.lean must no longer contain ast.kayo's types"
+        );
+
+        // Adding a module-local struct in `check.kayo` changes ONLY `Spec/Check.lean`!
+        let check_src = fs::read_to_string(&check_path).expect("read check.kayo");
+        let edited_check = format!("{check_src}\nstruct Ca21LocalProbe {{ x: Int }}\n");
+        let mut overrides = BTreeMap::new();
+        overrides.insert(check_path, edited_check);
+        let (_, edited_core) =
+            load_and_elaborate_with_overrides(&entry, &overrides).expect("edited spec");
+        let edited_out = LeanBackend::emit_modular(&edited_core, &prelude).expect("emit edited");
+
+        let changed_files: Vec<&str> = edited_out
+            .files
+            .iter()
+            .filter(|f| base_map.get(f.path.as_str()) != Some(&f.contents.as_str()))
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(
+            changed_files,
+            vec!["Spec/Check.lean"],
+            "editing a struct in check.kayo must touch ONLY Spec/Check.lean"
+        );
     }
 }

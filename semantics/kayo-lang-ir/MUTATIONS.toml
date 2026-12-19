@@ -11,8 +11,8 @@ id = "eqvar-rebind"
 misunderstanding = "A repeated name introduces a new binding"
 [[mutation.edit]]
 file = "spec/eval_core.kayo"
-find = "if lookup(env, v)? == x { yes } else { Option::None }"
-replace = "Option::Some(bind(env, v, x))"
+find = "        (CorePat::EqVar(v), _) => if lookup(env, v)? == x {\n            yes\n        } else {\n            Option::None\n        },"
+replace = "        (CorePat::EqVar(v), _) => Option::Some(bind(env, v, x)),"
 
 [[mutation]]
 id = "coerce-identity"

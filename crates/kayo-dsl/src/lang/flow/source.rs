@@ -22,6 +22,7 @@ pub enum Domain {
 
 /// An executable source projection.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SourceProjection {
     /// Stable observation name.
     pub name: String,

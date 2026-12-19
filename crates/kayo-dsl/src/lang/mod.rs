@@ -6,6 +6,7 @@ pub mod analyze;
 pub mod ast;
 pub mod audit;
 pub mod backend;
+pub mod bisect;
 pub mod cache;
 pub mod check;
 pub mod compare;
@@ -651,19 +652,32 @@ fn finalize_emit_report(
     })
 }
 
-fn write_backend_files(dir: &Path, out: &BackendOutput) -> Result<(), LangError> {
-    for f in &out.files {
-        let full = dir.join(&f.path);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| LangError::Io {
-                context: parent.display().to_string(),
-                detail: e.to_string(),
-            })?;
-        }
-        std::fs::write(&full, &f.contents).map_err(|e| LangError::Io {
-            context: full.display().to_string(),
+fn write_if_changed(full: &Path, bytes: &[u8]) -> Result<bool, LangError> {
+    if std::fs::read(full).is_ok_and(|existing| existing == bytes) {
+        return Ok(false);
+    }
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| LangError::Io {
+            context: parent.display().to_string(),
             detail: e.to_string(),
         })?;
     }
-    Ok(())
+    std::fs::write(full, bytes).map_err(|e| LangError::Io {
+        context: full.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    Ok(true)
+}
+
+/// Write backend output files to `dir`, preserving mtimes for unchanged files (`CA-03`).
+///
+/// Returns the number of files actually written.
+fn write_backend_files(dir: &Path, out: &BackendOutput) -> Result<usize, LangError> {
+    let mut written = 0_usize;
+    for f in &out.files {
+        if write_if_changed(&dir.join(&f.path), f.contents.as_bytes())? {
+            written += 1;
+        }
+    }
+    Ok(written)
 }

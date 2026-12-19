@@ -23,7 +23,6 @@ use crate::lang::span::LangError;
 use kayo_kore::{parse_definition, validate_definition};
 use lower::Lowerer;
 use serde_json::json;
-use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 /// `SymbolicLayer` KORE backend (default profile).
@@ -127,10 +126,8 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     out.push_str(prelude::SORTS);
     out.push_str(prelude_text);
     out.push_str(&program_body);
-    let _ = write!(
-        out,
-        "endmodule [main{{}}(), kayoDigest{{}}(\"{}\")]\n\nmodule KAYO-MACHINE\n  import KAYO-SPEC []\n  sort SortMCfg{{}} []\n",
-        escape_kore_str(&core.semantic_digest)
+    out.push_str(
+        "endmodule [main{}()]\n\nmodule KAYO-MACHINE\n  import KAYO-SPEC []\n  sort SortMCfg{} []\n",
     );
     out.push_str(&mu.render_module_body());
     out.push_str(&mu.render_rewrites());
@@ -175,13 +172,29 @@ fn emit_hooks_json(core: &CoreProgram) -> Result<String, LangError> {
 }
 
 fn emit_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
+    let table = core.digest_table();
+    let def_digests: serde_json::Map<String, serde_json::Value> = table
+        .defs
+        .iter()
+        .map(|((ns, name), d)| {
+            (
+                format!("{ns:?}::{name}"),
+                json!({
+                    "interface": d.interface.to_string(),
+                    "semantic": d.semantic.to_string(),
+                    "transitive": d.transitive.to_string(),
+                }),
+            )
+        })
+        .collect();
     serde_json::to_string_pretty(&json!({
-        "format": "kayo-symbolic-manifest/1",
+        "format": "kayo-symbolic-manifest/2",
         "semantic_digest": core.semantic_digest,
         "main_module": "KAYO-SPEC",
         "machines": core.machines.iter().map(|m| &m.name).collect::<Vec<_>>(),
         "fns": core.fns.iter().map(|f| &f.name).collect::<Vec<_>>(),
         "laws": core.laws.iter().map(|l| &l.name).collect::<Vec<_>>(),
+        "def_digests": def_digests,
     }))
     .map_err(|e| LangError::Backend {
         backend: "symbolic",

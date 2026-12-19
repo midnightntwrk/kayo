@@ -40,6 +40,7 @@ use spec_flow::{rel_display, run_external_driver_audit, run_kayo_corpus_audit};
 
 /// Optional `[audit]` settings read directly from `FLOW.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuditSettings {
     /// Optional human-friendly flow title shown in reports.
     #[serde(default)]
@@ -77,6 +78,7 @@ pub enum PropertyRelation {
 
 /// User-declared cross-case metamorphic `[[property]]` in `FLOW.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FlowPropertySpec {
     /// Unique property name.
     pub name: String,
@@ -144,6 +146,7 @@ pub struct FlowAuditMetadata {
 
 /// Optional case-grouping rule declared via `[[group]]` in `FLOW.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaseGroupRule {
     /// Short machine key.
     pub key: String,
@@ -163,6 +166,7 @@ pub struct CaseGroupRule {
 /// Single declared `[[obligation]]` in `FLOW.toml` (a production, rule, refusal code, or feature
 /// the corpus is expected to reach).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ObligationSpec {
     /// Unique obligation identifier (e.g. `"refusal:linear-field-borrow"`).
     pub id: String,
@@ -750,6 +754,22 @@ pub struct CaseAuditEntry {
     pub source: String,
 }
 
+/// Summary of native content-addressing transform & witness invariants (`CA-26` / `CA-36`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransformAuditSummary {
+    /// Total World-1 declarations hashed into `CoreDigestTable`.
+    pub world1_decls_hashed: usize,
+    /// Number of per-case `CaseDepSet` witnesses recorded for conic mutation filtering.
+    pub case_depsets_recorded: usize,
+    /// Number of built-in digest/blast-radius invariant checks that passed.
+    pub checks_passed: usize,
+    /// Total built-in digest/blast-radius invariant checks executed.
+    pub checks_total: usize,
+    /// Explicit failure details when any invariant check fails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+}
+
 /// Complete zero-lies audit report for any Kayo `FLOW.toml` or `.kayo` specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditReport {
@@ -803,6 +823,12 @@ pub struct AuditReport {
     pub proofs: ProofAuditSummary,
     /// All corpus cases with per-case determinations, kills, rule hits, sign-offs, and diffs.
     pub cases: Vec<CaseAuditEntry>,
+    /// Case IDs present in `REVIEW.toml` that no longer exist in the active corpus (`CA-31`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orphan_review_ids: Vec<String>,
+    /// Native content-addressing transform and witness invariant summary (`CA-36`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transforms: Option<TransformAuditSummary>,
 }
 
 /// Run a complete zero-lies hillclimb check on any `hillclimb.toml`, `FLOW.toml`, project
@@ -832,7 +858,7 @@ pub fn run_audit_with_objects(
     let git_head = git_rev_short("HEAD", repo_root.as_deref());
     let curated = inspect_sibling_mutations_toml(target, repo_root.as_deref());
 
-    if is_kayo_flow_manifest(target) {
+    let mut report = if is_kayo_flow_manifest(target) {
         run_external_driver_audit(
             target,
             &ledger_path,
@@ -843,7 +869,7 @@ pub fn run_audit_with_objects(
             git_head,
             opts,
             objects,
-        )
+        )?
     } else {
         run_kayo_corpus_audit(
             target,
@@ -854,8 +880,23 @@ pub fn run_audit_with_objects(
             repo_root.as_deref(),
             git_head,
             opts,
-        )
+        )?
+    };
+    let active_ids: std::collections::BTreeSet<String> =
+        report.cases.iter().map(|c| c.id.clone()).collect();
+    let orphans = ledger.orphan_ids(&active_ids);
+    for orphan in &orphans {
+        report.gaps.push(GapItem {
+            severity: GapSeverity::Review,
+            axis: "review".to_owned(),
+            id: orphan.clone(),
+            file: Some(report.review_ledger_path.clone()),
+            summary: format!("Orphaned REVIEW.toml entry `{orphan}` not present in manifest"),
+            action: format!("Remove stale entry `{orphan}` from REVIEW.toml"),
+        });
     }
+    report.orphan_review_ids = orphans;
+    Ok(report)
 }
 
 /// Parse `[hillclimb]`, `[[obligation]]`, `[[group]]`, `[[projection]]`, and `[[property]]`

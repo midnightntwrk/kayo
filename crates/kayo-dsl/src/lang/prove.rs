@@ -1,51 +1,75 @@
 #![forbid(unsafe_code)]
-//! Live Z3 SMT verification for `kayo-lang` specifications (`kayo dsl prove`).
+//! Live Z3 SMT verification for `kayo-lang` specifications (`kayo dsl prove`), hardened (`CA-08`)
+//! with deterministic `rlimit` + `smt.random_seed`, `ToolError` separation, vacuity checks,
+//! `core_eval` counterexample replay, and opt-in `ArtifactCache` persistence (`CA-32`).
 //!
 //! Discharges three classes of proof obligations against live `z3 -in -smt2`:
 //! 1. **Pure equational `law`s** (`forall x: T, ... . P(x)`): proves universal validity (`unsat`
-//!    on `¬P`) or returns a concrete Z3 counterexample model (`sat`).
+//!    on `¬P`, verified non-vacuous) or returns a concrete Z3 counterexample model (`sat`,
+//!    replayed in `core_eval` for scalar `ForallVal` laws).
 //! 2. **1-step inductive machine laws** (`forall [s1, s2] in M::steps. P(s1, s2)`): verifies
-//!    every rule transition of machine `M` (including tape patterns, automatic framing of
-//!    untouched tapes, and `where` `requires`/`let` clauses), reporting `Proved` when all rules
-//!    preserve `P` or `Refuted` naming the exact violating rule and counterexample state.
+//!    every rule transition of machine `M`, reporting `Proved` when all rules preserve `P` (with
+//!    at least one non-vacuous case) or `Refuted` naming the violating rule and witness state.
 //! 3. **Rule guard disjointness & static checked-arithmetic bounds**: discharges syntactically
 //!    unresolved overlapping rule pairs (`guard_a ∧ guard_b` `unsat`) and checks fixed-width
 //!    checked arithmetic and divisor sites under rule/function `requires` preconditions.
 
-use super::core_ir::CoreProgram;
-use super::smt_ir::Law;
-use super::span::LangError;
-use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+use kayo_kore::ContentDigest;
+use serde::{Deserialize, Serialize};
+
+use super::cache::{
+    ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, update_len_prefixed,
+};
+use super::core_eval::{EvalOutcome, Val, eval_program};
+use super::core_hash::CoreDigestTable;
+use super::core_ir::{CoreProgram, CoreTy, DeclNamespace, Expr, IntWidth, LawBody, Pat, TestDecl, TypeExpr, VarId};
+use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
+use super::span::LangError;
+
+/// Named ref-table namespace for cached Z3 law verdicts (`CA-32`).
+pub const Z3_VERDICT_REF_NAMESPACE: &str = "z3-law-verdict";
+
+/// Blob schema version for cached Z3 law verdicts (`CA-32`).
+pub const Z3_VERDICT_SCHEMA: u16 = 1;
+
+const DOMAIN_Z3_LAW_KEY: &[u8] = b"kayo-dsl:v1:z3-law-key\0";
+
+static Z3_VERSION_CACHE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Verdict for a single `law` obligation discharged by Z3.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LawProofStatus {
-    /// Negation of the law is `unsat` — universally valid.
+    /// Negation of the law is `unsat` and premises are non-vacuous — universally valid.
     Proved,
-    /// Negation of the law is `sat` — concrete counterexample found.
+    /// Negation of the law is `sat` (counterexample found) or premises are vacuous (`unsat`).
     Refuted,
     /// Z3 returned `unknown` or the law uses constructs outside the SMT fragment.
     Unknown,
+    /// Z3 process failed, crashed, or emitted a solver error on stderr/stdout (`CA-08`).
+    ToolError,
 }
 
 /// Proof result for one `law` declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LawProofEntry {
     /// Law identifier.
     pub name: String,
     /// Prover status.
     pub status: LawProofStatus,
     /// Concrete counterexample or diagnostic note.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
 /// Z3 verdict for a syntactically unresolved pair of rules in the same machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlapZ3Status {
     /// `guard_a ∧ guard_b` is `unsat` — Z3 proved the two rules are disjoint.
@@ -57,7 +81,7 @@ pub enum OverlapZ3Status {
 }
 
 /// Z3 overlap-disjointness result for one rule pair.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlapProofEntry {
     /// Machine name.
     pub machine: String,
@@ -68,12 +92,12 @@ pub struct OverlapProofEntry {
     /// Disjointness verdict.
     pub status: OverlapZ3Status,
     /// Witness state or diagnostic note.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
 /// Advisory warning when Z3 finds a reachable overflow/underflow for a checked fixed-width op.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundsWarning {
     /// Location (`Machine::rule` or `fn name`).
     pub location: String,
@@ -83,17 +107,23 @@ pub struct BoundsWarning {
     pub counterexample: String,
 }
 
-/// Summary report from [`prove_core_laws_with_z3`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Summary report from [`prove_core_laws_with_z3`] or [`prove_core_laws_with_z3_cached`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProveReport {
     /// Total `law` declarations inspected.
     pub total: usize,
-    /// Number of laws proved (`unsat` negation).
+    /// Number of laws proved (`unsat` negation, non-vacuous).
     pub proved: usize,
-    /// Number of laws refuted with a concrete counterexample.
+    /// Number of laws refuted with a concrete counterexample (or refused as vacuous).
     pub refuted: usize,
     /// Number of laws outside the SMT fragment or `unknown`.
     pub unknown: usize,
+    /// Number of laws where Z3 returned a solver/process tool error (`CA-08`).
+    #[serde(default)]
+    pub tool_errors: usize,
+    /// Number of law verdicts served directly from `ArtifactCache` (`CA-32`).
+    #[serde(default)]
+    pub cache_hits: usize,
     /// Per-law results.
     pub laws: Vec<LawProofEntry>,
     /// Z3 guard-disjointness checks for syntactically unresolved rule pairs.
@@ -108,10 +138,10 @@ pub struct ProveReport {
 }
 
 impl ProveReport {
-    /// Returns `true` when zero laws were refuted.
+    /// Returns `true` when zero laws were refuted and zero tool errors occurred.
     #[must_use]
     pub const fn is_clean(&self) -> bool {
-        self.refuted == 0
+        self.refuted == 0 && self.tool_errors == 0
     }
 
     /// Number of syntactically unresolved rule pairs proven disjoint by Z3.
@@ -129,11 +159,12 @@ impl ProveReport {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "dsl prove (Z3): {} laws ({} proved, {} refuted, {} unknown) | {} overlaps ({} z3-disjoint) | bounds ({} safe, {} possible-overflow)",
+            "dsl prove (Z3): {} laws ({} proved, {} refuted, {} unknown, {} tool_err) | {} overlaps ({} z3-disjoint) | bounds ({} safe, {} possible-overflow)",
             self.total,
             self.proved,
             self.refuted,
             self.unknown,
+            self.tool_errors,
             self.overlaps.len(),
             self.overlaps_proven_disjoint(),
             self.bounds_safe,
@@ -178,15 +209,31 @@ impl ProveReport {
     }
 }
 
+/// Returns the first trimmed line of `z3 --version`, cached for the lifetime of the process
+/// (`CA-08`).
+#[must_use]
+pub fn z3_version() -> Option<String> {
+    Z3_VERSION_CACHE
+        .get_or_init(|| {
+            let out = Command::new("z3").arg("--version").output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8(out.stdout).ok()?;
+            let line = text.lines().next()?.trim();
+            if line.is_empty() {
+                None
+            } else {
+                Some(line.to_owned())
+            }
+        })
+        .clone()
+}
+
 /// Returns `true` when the `z3` solver binary is available on `PATH`.
 #[must_use]
 pub fn z3_available() -> bool {
-    Command::new("z3")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    z3_version().is_some()
 }
 
 /// Discharge every `law`, syntactically unresolved rule overlap, and checked-arithmetic
@@ -194,33 +241,93 @@ pub fn z3_available() -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`LangError`] if `z3` is not installed or fails to execute.
+/// Returns [`LangError`] if `core` is unsealed or `z3` fails to spawn.
 pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangError> {
+    prove_core_laws_impl(core, None, None)
+}
+
+/// Discharge every `law`, overlap, and bounds obligation in `core` using live `z3`, reusing
+/// cached `Proved` / `Refuted` law verdicts from `cache` (`CA-32`).
+///
+/// Never caches `Unknown` or `ToolError` verdicts. Cache keys bind `toolchain` (with `z3_version`
+/// folded in), `Z3_ENC_VERSION`, `Z3_DEFAULT_RLIMIT`, the law's Merkle-SCC transitive digest,
+/// and the exact canonical SMT scripts.
+///
+/// # Errors
+///
+/// Returns [`LangError`] if `core` is unsealed or `z3` fails to spawn.
+pub fn prove_core_laws_with_z3_cached(
+    core: &CoreProgram,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+) -> Result<ProveReport, LangError> {
+    let mut effective_tc = toolchain.clone();
+    if effective_tc.z3_version.is_none() {
+        effective_tc.z3_version = z3_version();
+    }
+    prove_core_laws_impl(core, Some(cache), Some(&effective_tc))
+}
+
+fn prove_core_laws_impl(
+    core: &CoreProgram,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+) -> Result<ProveReport, LangError> {
     if core.semantic_digest != core.smt.digest || core.compute_world1_digest() != core.smt.digest {
         return Err(LangError::Backend {
             backend: "z3-prove",
             detail: "unsealed program changed after type checking".into(),
         });
     }
+    let digest_table = cache.map(|_| core.digest_table());
     let mut report = ProveReport {
         total: core.smt.laws.len(),
         proved: 0,
         refuted: 0,
         unknown: 0,
+        tool_errors: 0,
+        cache_hits: 0,
         laws: vec![],
         overlaps: vec![],
         bounds_safe: 0,
         bounds_warnings: vec![],
     };
+
     for law in &core.smt.laws {
-        let entry = discharge(law)?;
+        let cache_key = match (cache, toolchain, digest_table.as_ref()) {
+            (Some(_), Some(tc), Some(table)) => Some(z3_law_cache_key(tc, table, law)),
+            _ => None,
+        };
+
+        let (entry, hit) = if let (Some(c), Some(key)) = (cache, cache_key.as_ref())
+            && let Ok(Some(cached)) = lookup_cached_law_verdict(c, key)
+        {
+            (cached, true)
+        } else {
+            let computed = discharge(core, law)?;
+            if let (Some(c), Some(key)) = (cache, cache_key.as_ref())
+                && matches!(
+                    computed.status,
+                    LawProofStatus::Proved | LawProofStatus::Refuted
+                )
+            {
+                let _ = store_cached_law_verdict(c, key, &computed);
+            }
+            (computed, false)
+        };
+
+        if hit {
+            report.cache_hits += 1;
+        }
         match entry.status {
             LawProofStatus::Proved => report.proved += 1,
             LawProofStatus::Refuted => report.refuted += 1,
             LawProofStatus::Unknown => report.unknown += 1,
+            LawProofStatus::ToolError => report.tool_errors += 1,
         }
         report.laws.push(entry);
     }
+
     for pair in &core.smt.pairs {
         let (status, detail) = if let Some(query) = &pair.query {
             match run_z3(&query.script())? {
@@ -236,7 +343,9 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
                     OverlapZ3Status::Overlapping,
                     format!("overlap witness: {model}"),
                 ),
-                Z3Outcome::Unknown(msg) => (OverlapZ3Status::Unknown, msg),
+                Z3Outcome::Unknown(msg) | Z3Outcome::ToolError(msg) => {
+                    (OverlapZ3Status::Unknown, msg)
+                }
             }
         } else {
             (OverlapZ3Status::Unknown, "rule outside SMT fragment".into())
@@ -249,6 +358,7 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
             detail: Some(detail),
         });
     }
+
     for (location, query) in &core.smt.bounds {
         for (op, smt) in query.bounds() {
             match run_z3(&smt)? {
@@ -258,14 +368,89 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
                     op,
                     counterexample,
                 }),
-                Z3Outcome::Unknown(_) => {}
+                Z3Outcome::Unknown(_) | Z3Outcome::ToolError(_) => {}
             }
         }
     }
     Ok(report)
 }
 
-fn discharge(law: &Law) -> Result<LawProofEntry, LangError> {
+fn z3_law_cache_key(toolchain: &ToolchainId, table: &CoreDigestTable, law: &Law) -> CacheKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DOMAIN_Z3_LAW_KEY);
+    hasher.update(&Z3_ENC_VERSION.to_le_bytes());
+    hasher.update(&Z3_DEFAULT_RLIMIT.to_le_bytes());
+    update_len_prefixed(&mut hasher, law.name.as_bytes());
+    if let Some(def) = table.defs.get(&(DeclNamespace::Law, law.name.clone())) {
+        hasher.update(def.transitive.as_bytes());
+    }
+    if let Some(cases) = &law.cases {
+        let len = u64::try_from(cases.len()).unwrap_or(u64::MAX);
+        hasher.update(&len.to_le_bytes());
+        for (name, query) in cases {
+            update_len_prefixed(&mut hasher, name.as_bytes());
+            update_len_prefixed(&mut hasher, query.script().as_bytes());
+        }
+    }
+    let payload_digest = ContentDigest::from_bytes(*hasher.finalize().as_bytes());
+    CacheKey::new(
+        Z3_VERDICT_REF_NAMESPACE,
+        Z3_VERDICT_SCHEMA,
+        toolchain.clone(),
+        payload_digest,
+    )
+}
+
+fn lookup_cached_law_verdict(
+    cache: &dyn ArtifactCache,
+    key: &CacheKey,
+) -> Result<Option<LawProofEntry>, super::cache::CacheError> {
+    let Some(digest) = cache.get_ref(Z3_VERDICT_REF_NAMESPACE, key)? else {
+        return Ok(None);
+    };
+    let Some(blob) = cache.get_blob(&digest)? else {
+        return Ok(None);
+    };
+    if blob.schema != Z3_VERDICT_SCHEMA
+        || !matches!(
+            blob.kind,
+            CacheArtifactKind::Z3Proof | CacheArtifactKind::Z3Refutation
+        )
+    {
+        return Ok(None);
+    }
+    let entry: LawProofEntry = serde_json::from_slice(&blob.payload)
+        .map_err(|e| super::cache::CacheError::Serialization(e.to_string()))?;
+    if matches!(
+        entry.status,
+        LawProofStatus::Proved | LawProofStatus::Refuted
+    ) {
+        Ok(Some(entry))
+    } else {
+        Ok(None)
+    }
+}
+
+fn store_cached_law_verdict(
+    cache: &dyn ArtifactCache,
+    key: &CacheKey,
+    entry: &LawProofEntry,
+) -> Result<(), super::cache::CacheError> {
+    let kind = match entry.status {
+        LawProofStatus::Proved => CacheArtifactKind::Z3Proof,
+        LawProofStatus::Refuted => CacheArtifactKind::Z3Refutation,
+        LawProofStatus::Unknown | LawProofStatus::ToolError => return Ok(()),
+    };
+    let payload = serde_json::to_vec(entry)
+        .map_err(|e| super::cache::CacheError::Serialization(e.to_string()))?;
+    let lease = cache.acquire_lease(Z3_VERDICT_REF_NAMESPACE)?;
+    let digest = cache.put_blob(kind, Z3_VERDICT_SCHEMA, &[], &payload)?;
+    cache.put_ref(Z3_VERDICT_REF_NAMESPACE, key, digest)?;
+    drop(lease);
+    Ok(())
+}
+
+fn discharge(core: &CoreProgram, law: &Law) -> Result<LawProofEntry, LangError> {
     let entry = |status, detail| {
         Ok(LawProofEntry {
             name: law.name.clone(),
@@ -279,33 +464,161 @@ fn discharge(law: &Law) -> Result<LawProofEntry, LangError> {
             Some("outside typed SMT fragment".into()),
         );
     };
+    let mut vacuity_checked = 0_usize;
+    let mut vacuous_cases = 0_usize;
     for (name, query) in cases {
-        if let Some(check) = query.intermediate_safety()
-            && !matches!(run_z3(&check)?, Z3Outcome::Unsat)
-        {
-            return entry(
-                LawProofStatus::Unknown,
-                Some(format!("{name} may refuse before writing its result")),
-            );
+        if let Some(check) = query.intermediate_safety() {
+            match run_z3(&check)? {
+                Z3Outcome::Unsat => {}
+                Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg)),
+                Z3Outcome::Sat(_) | Z3Outcome::Unknown(_) => {
+                    return entry(
+                        LawProofStatus::Unknown,
+                        Some(format!("{name} may refuse before writing its result")),
+                    );
+                }
+            }
         }
         match run_z3(&query.script())? {
-            Z3Outcome::Unsat => {}
+            Z3Outcome::Unsat => {
+                if let Some(prem_script) = query.premises_only_script() {
+                    vacuity_checked += 1;
+                    if matches!(run_z3(&prem_script)?, Z3Outcome::Unsat) {
+                        vacuous_cases += 1;
+                    }
+                }
+            }
             Z3Outcome::Sat(model) => {
+                let input_names = query.input_names();
+                let replay_note =
+                    replay_counterexample_in_core_eval(core, &law.name, &input_names, &model)
+                        .map_or(String::new(), |note| format!(" [{note}]"));
                 return entry(
                     LawProofStatus::Refuted,
-                    Some(format!("{name} counterexample: {model}")),
+                    Some(format!("{name} counterexample: {model}{replay_note}")),
                 );
             }
             Z3Outcome::Unknown(msg) => return entry(LawProofStatus::Unknown, Some(msg)),
+            Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg)),
         }
     }
+    if !cases.is_empty() && vacuity_checked == cases.len() && vacuous_cases == cases.len() {
+        return entry(
+            LawProofStatus::Refuted,
+            Some("vacuous law: premises are unsatisfiable across all cases".into()),
+        );
+    }
     entry(LawProofStatus::Proved, None)
+}
+
+/// Attempts to replay a Z3 counterexample model for a scalar `ForallVal` law directly inside
+/// `core_eval` (`CA-08`).
+fn replay_counterexample_in_core_eval(
+    core: &CoreProgram,
+    law_name: &str,
+    input_names: &[String],
+    model: &str,
+) -> Option<String> {
+    let law_decl = core.laws.iter().find(|l| l.name == law_name)?;
+    let LawBody::ForallVal { params, body } = &law_decl.body else {
+        return None;
+    };
+    let parsed = parse_z3_int_model(model);
+    let mut wrapped = body.clone();
+    for (idx, param) in params.iter().enumerate().rev() {
+        let var_key = input_names.get(idx)?;
+        let raw_val = parsed.get(var_key)?;
+        let lit = model_value_to_core_expr(raw_val, &param.ty)?;
+        let result_ty = wrapped.ty().clone();
+        wrapped = Expr::Let {
+            pat: Pat::Bind(VarId {
+                id: param.id,
+                name_hint: param.name.clone(),
+            }),
+            ty: Some(Box::new(param.ty.clone())),
+            value: Box::new(lit),
+            body: Box::new(wrapped),
+            result_ty,
+        };
+    }
+
+    let mut replay_core = core.clone();
+    replay_core.tests = vec![TestDecl {
+        name: "__z3_counterexample_replay".to_owned(),
+        hook_binds: Vec::new(),
+        body: wrapped,
+    }];
+    match eval_program(&replay_core) {
+        EvalOutcome::Finished(Val::Bool(false)) => {
+            Some("core_eval replay: confirmed false".to_owned())
+        }
+        EvalOutcome::Refused(reason) => {
+            Some(format!("core_eval replay: confirmed refused({reason})"))
+        }
+        EvalOutcome::Finished(Val::Bool(true)) => {
+            Some("core_eval replay: model evaluated true (abstracted)".to_owned())
+        }
+        EvalOutcome::Finished(_) => None,
+    }
+}
+
+fn model_value_to_core_expr(raw: &str, ty: &TypeExpr) -> Option<Expr> {
+    match ty {
+        TypeExpr::Bool => Some(Expr::Bool(raw != "0" && raw != "false", CoreTy::Bool)),
+        TypeExpr::Int
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256 => {
+            let w = IntWidth::from_type(ty);
+            if let Ok(n) = raw.parse::<i128>() {
+                Some(Expr::Int(n, CoreTy::Int(w)))
+            } else {
+                Some(Expr::BigInt(raw.to_owned(), CoreTy::Int(w)))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_z3_int_model(model: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut rest = model;
+    while let Some(pos) = rest.find("(define-fun ") {
+        rest = &rest[pos + "(define-fun ".len()..];
+        let mut parts = rest.split_whitespace();
+        let Some(name) = parts.next() else { break };
+        if !name.starts_with('v') {
+            continue;
+        }
+        let Some(after_sort) = rest.find("() Int ") else {
+            continue;
+        };
+        let val_slice = rest[after_sort + "() Int ".len()..].trim_start();
+        if let Some(neg) = val_slice.strip_prefix("(- ") {
+            if let Some(end) = neg.find(')') {
+                let digits = neg[..end].trim();
+                if digits.chars().all(|c| c.is_ascii_digit()) && !digits.is_empty() {
+                    out.insert(name.to_owned(), format!("-{digits}"));
+                }
+            }
+        } else if let Some(end) = val_slice.find(')') {
+            let digits = val_slice[..end].trim();
+            if digits.chars().all(|c| c.is_ascii_digit()) && !digits.is_empty() {
+                out.insert(name.to_owned(), digits.to_owned());
+            }
+        }
+    }
+    out
 }
 
 enum Z3Outcome {
     Unsat,
     Sat(String),
     Unknown(String),
+    ToolError(String),
 }
 
 fn run_z3(smt: &str) -> Result<Z3Outcome, LangError> {
@@ -319,33 +632,88 @@ fn run_z3(smt: &str) -> Result<Z3Outcome, LangError> {
             backend: "z3-prove",
             detail: format!("failed to spawn `z3`: {e}"),
         })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(format!("{smt}(check-sat)\n(get-model)\n").as_bytes())
-            .map_err(|e| LangError::Backend {
-                backend: "z3-prove",
-                detail: e.to_string(),
-            })?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| LangError::Backend {
+        backend: "z3-prove",
+        detail: "failed to capture z3 stdin".into(),
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| LangError::Backend {
+        backend: "z3-prove",
+        detail: "failed to capture z3 stdout".into(),
+    })?;
+    let mut stderr = child.stderr.take().ok_or_else(|| LangError::Backend {
+        backend: "z3-prove",
+        detail: "failed to capture z3 stderr".into(),
+    })?;
+
+    stdin
+        .write_all(format!("{smt}(check-sat)\n").as_bytes())
+        .and_then(|()| stdin.flush())
+        .map_err(|e| LangError::Backend {
+            backend: "z3-prove",
+            detail: e.to_string(),
+        })?;
+
+    let mut reader = BufReader::new(stdout);
+    let mut first_line_buf = String::new();
+    let _ = reader.read_line(&mut first_line_buf);
+    let first_line = first_line_buf.trim().to_owned();
+
+    if first_line == "sat" {
+        let _ = stdin.write_all(b"(get-model)\n");
+        let _ = stdin.flush();
     }
-    let output = child.wait_with_output().map_err(|e| LangError::Backend {
+    drop(stdin);
+
+    let model = if first_line == "sat" {
+        let mut rest = String::new();
+        let _ = reader.read_to_string(&mut rest);
+        rest.lines().collect::<Vec<_>>().join(" ").trim().to_owned()
+    } else {
+        let mut drain = String::new();
+        let _ = reader.read_to_string(&mut drain);
+        String::new()
+    };
+
+    let mut stderr_text = String::new();
+    let _ = stderr.read_to_string(&mut stderr_text);
+    let status = child.wait().map_err(|e| LangError::Backend {
         backend: "z3-prove",
         detail: e.to_string(),
     })?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let first_line = stdout.lines().next().unwrap_or("").trim();
-    match first_line {
+
+    let stderr_trimmed = stderr_text.trim();
+    if !stderr_trimmed.is_empty() {
+        return Ok(Z3Outcome::ToolError(format!(
+            "z3 stderr: {stderr_trimmed}"
+        )));
+    }
+    if first_line.starts_with("(error") {
+        return Ok(Z3Outcome::ToolError(format!("z3 error: {first_line}")));
+    }
+    if !status.success() {
+        return Ok(Z3Outcome::ToolError(format!(
+            "z3 exited with status {status}: {first_line}"
+        )));
+    }
+
+    match first_line.as_str() {
         "unsat" => Ok(Z3Outcome::Unsat),
-        "sat" => {
-            let model: String = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
-            Ok(Z3Outcome::Sat(model.trim().to_owned()))
-        }
-        other => Ok(Z3Outcome::Unknown(other.to_owned())),
+        "sat" => Ok(Z3Outcome::Sat(model)),
+        "unknown" => Ok(Z3Outcome::Unknown("unknown".to_owned())),
+        other => Ok(Z3Outcome::ToolError(format!(
+            "unexpected z3 output: {other}"
+        ))),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LawProofStatus, prove_core_laws_with_z3, z3_available};
+    use super::{
+        LawProofStatus, prove_core_laws_with_z3, prove_core_laws_with_z3_cached, z3_available,
+        z3_version,
+    };
+    use crate::lang::cache::{MemoryCache, ToolchainId};
     use crate::lang::elaborate_spec;
 
     fn law_status(src: &str) -> LawProofStatus {
@@ -359,6 +727,7 @@ mod tests {
         if !z3_available() {
             return;
         }
+        assert!(z3_version().is_some());
         assert_eq!(
             law_status("law rem_nonneg: forall n: Int . n % 256 >= 0;"),
             LawProofStatus::Proved,
@@ -440,5 +809,59 @@ mod tests {
         assert!(warned.contains(&"fn bad_i64_div"), "warned={warned:?}");
         assert!(!warned.contains(&"fn guarded_div"), "warned={warned:?}");
         assert!(!warned.contains(&"fn req_div"), "warned={warned:?}");
+    }
+
+    #[test]
+    fn vacuous_law_refused_counterexample_replayed_and_z3_cas_caches_only_proved_and_refuted() {
+        if !z3_available() {
+            return;
+        }
+        // 1. Vacuous implication law must NOT be reported Proved (`CA-08`).
+        let vacuous = elaborate_spec(
+            "law impossible: forall x: Int . (x > 5 && x < 3) ==> (1 == 2);",
+        )
+        .expect("vacuous");
+        let vac_rep = prove_core_laws_with_z3(&vacuous).expect("z3 vacuous");
+        assert_eq!(vac_rep.laws[0].status, LawProofStatus::Refuted);
+        assert!(
+            vac_rep.laws[0]
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("vacuous"))
+        );
+
+        // 2. Counterexample replays in core_eval (`CA-08`) + Z3 CAS (`CA-32`).
+        let core = elaborate_spec(
+            r"
+            law good_add: forall x: Int . x + 0 == x;
+            law bad_gt: forall x: Int . x > 10;
+            ",
+        )
+        .expect("laws");
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::dev();
+
+        let first = prove_core_laws_with_z3_cached(&core, &cache, &tc).expect("first z3");
+        assert_eq!(first.proved, 1);
+        assert_eq!(first.refuted, 1);
+        assert_eq!(first.cache_hits, 0);
+        let bad = first.laws.iter().find(|l| l.name == "bad_gt").expect("bad_gt");
+        assert!(
+            bad.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("core_eval replay: confirmed false")),
+            "expected CoreEval counterexample replay confirmation, got {:?}",
+            bad.detail
+        );
+
+        // Second call hits CAS for both Proved and Refuted verdicts.
+        let second = prove_core_laws_with_z3_cached(&core, &cache, &tc).expect("second z3");
+        assert_eq!(second.cache_hits, 2);
+        assert_eq!(second.laws, first.laws);
+
+        // Toolchain change misses CAS cleanly.
+        let tc2 = ToolchainId::dev().with_z3_version("Z3 version 9.99.9");
+        let third = prove_core_laws_with_z3_cached(&core, &cache, &tc2).expect("third z3");
+        assert_eq!(third.cache_hits, 0);
     }
 }

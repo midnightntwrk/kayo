@@ -9,21 +9,26 @@ pub fn eval_core_dump(dump: Str) -> Result<Str, Str> {
     }
 }
 
-law mask_u8_range:
-    forall x: Int . residue(x, 0, 256) >= 0 && residue(x, 0, 256) < 256;
-law narrow_u64_to_u8:
-    forall x: Int . residue(residue(x, 0, 18446744073709551616), 0, 256) == residue(x, 0, 256);
-law signed_i64_range:
-    forall x: Int . residue(x, -9223372036854775808, 18446744073709551616) >= -9223372036854775808
-        && residue(x, -9223372036854775808, 18446744073709551616) <= 9223372036854775807;
-law euclidean_reconstruction:
-    forall a: Int, b: Int . b != 0 ==> (a / b) * b + a % b == a && a % b >= 0;
+law mask_u8_range: forall x: Int. residue(x, 0, 256) >= 0 && residue(x, 0, 256) < 256;
+
+law narrow_u64_to_u8: forall x: Int. residue(residue(x, 0, 18446744073709551616), 0, 256) == residue(x, 0, 256);
+
+law signed_i64_range: forall x: Int. residue(x, (-9223372036854775808), 18446744073709551616) >= (-9223372036854775808) && residue(x, (-9223372036854775808), 18446744073709551616) <= 9223372036854775807;
+
+law euclidean_reconstruction: forall a: Int, b: Int. b != 0 ==> a / b * b + a % b == a && a % b >= 0;
 
 test wrap {
     let out = eval_core_dump("core1 test t (U8 builtin IntWrappingAdd U8 (U8 num 255) (U8 num 1))");
-    assert(match out { Result::Ok(s) => s == "int(0)", _ => false })
+    assert(match out {
+        Result::Ok(s) => s == "int(0)",
+        _ => false,
+    })
 }
+
 test invalid {
     let out = eval_core_dump("core1 test t (Int var)");
-    assert(match out { Result::Err(s) => s == "parse-error", _ => false })
+    assert(match out {
+        Result::Err(s) => s == "parse-error",
+        _ => false,
+    })
 }

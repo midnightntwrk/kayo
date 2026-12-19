@@ -67,10 +67,18 @@ struct Encoder {
     checks: Vec<(W, String, String)>,
 }
 
+/// Default Z3 resource limit folded into deterministic SMT scripts and Z3 CAS keys (`CA-08`/`CA-32`).
+pub(crate) const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
+
+/// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys (`CA-32`).
+pub(crate) const Z3_ENC_VERSION: u32 = 1;
+
 impl Encoder {
     fn new(q: &Query) -> Self {
         let mut enc = Self {
-            text: "(set-logic ALL)\n(set-option :timeout 5000)\n(declare-datatype Opt ((none) (some (payload Int))))\n".into(),
+            text: format!(
+                "(set-logic ALL)\n(set-option :timeout 5000)\n(set-option :smt.random_seed 0)\n(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n(declare-datatype Opt ((none) (some (payload Int))))\n"
+            ),
             checks: vec![],
         };
         let sort = |w: &Option<W>| if w.is_some() { "Int" } else { "Bool" };
@@ -236,6 +244,45 @@ impl Query {
             enc.text.push_str(")))\n");
         }
         enc.text
+    }
+
+    /// Ordered SMT variable names (`v{id}`) matching the query's declared inputs (`CA-08`).
+    pub(crate) fn input_names(&self) -> Vec<String> {
+        self.inputs.iter().map(|(id, _)| format!("v{}", id.0)).collect()
+    }
+
+    /// Emits a premises-only SMT script for vacuity detection (`CA-08`).
+    ///
+    /// Returns `Some(script)` when the query has explicit preconditions (`guards`, or a top-level
+    /// `lhs ==> rhs` implication goal) whose joint satisfiability should be verified before
+    /// accepting an `unsat` proof as non-vacuous.
+    pub(crate) fn premises_only_script(&self) -> Option<String> {
+        let antecedent = match &self.goal {
+            Some(E::BoolBin(SmtBoolOp::Implies, lhs, _)) => Some(lhs.as_ref()),
+            _ => None,
+        };
+        if self.guards.is_empty() && antecedent.is_none() {
+            return None;
+        }
+        let mut enc = Encoder::new(self);
+        let mut post = vec![];
+        for (target, expr) in &self.updates {
+            let val = enc.expr(expr, "true");
+            if let Some(var) = target {
+                let lhs = enc.expr(var, "true");
+                post.push(format!("(= {lhs} {val})"));
+            }
+            enc.require_defined();
+        }
+        for eq in post {
+            let _ = writeln!(enc.text, "(assert {eq})");
+        }
+        if let Some(ant) = antecedent {
+            let val = enc.expr(ant, "true");
+            enc.require_defined();
+            let _ = writeln!(enc.text, "(assert {val})");
+        }
+        Some(enc.text)
     }
 
     pub(crate) fn bounds(&self) -> Vec<(String, String)> {

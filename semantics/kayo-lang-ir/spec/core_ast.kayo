@@ -1,58 +1,213 @@
-pub enum CoreProgram { Program(List<DataDecl>, List<CoreConst>, List<CoreFn>, List<CoreTest>) }
-pub enum DataDecl {
-    Struct(Str, List<ParamName>, List<FieldTy>), Enum(Str, List<ParamName>, List<Variant>),
+pub enum CoreProgram {
+    Program(List<DataDecl>, List<CoreConst>, List<CoreFn>, List<CoreTest>),
 }
-pub enum ParamName { Name(Str) }
-pub enum FieldTy { Field(Str, CoreTy) }
-pub enum Variant { Unit(Str), Tuple(Str, List<CoreTy>), Record(Str, List<FieldTy>) }
-pub enum CoreConst { Const(Str, CoreTy, CoreExpr) }
+
+pub enum DataDecl {
+    Struct(Str, List<ParamName>, List<FieldTy>),
+    Enum(Str, List<ParamName>, List<Variant>),
+}
+
+pub enum ParamName {
+    Name(Str),
+}
+
+pub enum FieldTy {
+    Field(Str, CoreTy),
+}
+
+pub enum Variant {
+    Unit(Str),
+    Tuple(Str, List<CoreTy>),
+    Record(Str, List<FieldTy>),
+}
+
+pub enum CoreConst {
+    Const(Str, CoreTy, CoreExpr),
+}
+
 pub enum CoreFn {
     Fn(Str, Str, List<ParamName>, List<Param>, CoreTy, MaybeExpr, MaybeExpr, CoreExpr),
 }
-pub enum Param { Arg(VarId, CoreTy) }
-pub enum CoreTest { Test(Str, CoreExpr) }
-pub enum CoreTy { Atom(Str), App(Str, List<CoreTy>) }
-pub enum Signed { Positive(Int), Negative(Int) }
-pub enum VarId { Id(Int) }
-pub enum MaybeExpr { Absent, Present(CoreExpr) }
-pub enum CoreExpr { Typed(CoreTy, Node) }
+
+pub enum Param {
+    Arg(VarId, CoreTy),
+}
+
+pub enum CoreTest {
+    Test(Str, CoreExpr),
+}
+
+pub enum CoreTy {
+    Atom(Str),
+    App(Str, List<CoreTy>),
+}
+
+pub enum Signed {
+    Positive(Int),
+    Negative(Int),
+}
+
+pub enum VarId {
+    Id(Int),
+}
+
+pub enum MaybeExpr {
+    Absent,
+    Present(CoreExpr),
+}
+
+pub enum CoreExpr {
+    Typed(CoreTy, Node),
+}
+
 pub enum Node {
-    Unit, Num(Signed), True, False, Text(Str), Var(VarId), Const(Str), Coerce(Str, CoreExpr),
-    Pair(CoreExpr, CoreExpr), Some(CoreExpr), None, Ok(CoreExpr), Err(CoreExpr),
-    List(List<CoreExpr>), Cons(CoreExpr, CoreExpr), Fold(CoreExpr, CoreExpr, VarId, VarId,
-    CoreExpr), Quant(Str, VarId, VarId, CoreExpr), Builtin(BuiltinOp, List<CoreExpr>), Call(Str,
-    List<CoreExpr>), Ctor(Str, Str, List<CoreExpr>), Variant(Str, Str, List<FieldExpr>), Record(Str,
-    MaybeExpr, List<FieldExpr>), Field(Str, CoreExpr), Try(Str, CoreExpr), Assert(CoreExpr,
-    MaybeExpr), Let(CorePat, CoreTy, CoreExpr, CoreExpr), If(CoreExpr, CoreExpr, CoreExpr),
-    Match(CoreExpr, List<Arm>), Unary(Str, CoreExpr), Binary(Str, Str, CoreExpr, CoreExpr),
+    Unit,
+    Num(Signed),
+    True,
+    False,
+    Text(Str),
+    Var(VarId),
+    Const(Str),
+    Coerce(Str, CoreExpr),
+    Pair(CoreExpr, CoreExpr),
+    Some(CoreExpr),
+    None,
+    Ok(CoreExpr),
+    Err(CoreExpr),
+    List(List<CoreExpr>),
+    Cons(CoreExpr, CoreExpr),
+    Fold(CoreExpr, CoreExpr, VarId, VarId, CoreExpr),
+    Quant(Str, VarId, VarId, CoreExpr),
+    Builtin(BuiltinOp, List<CoreExpr>),
+    Call(Str, List<CoreExpr>),
+    Ctor(Str, Str, List<CoreExpr>),
+    Variant(Str, Str, List<FieldExpr>),
+    Record(Str, MaybeExpr, List<FieldExpr>),
+    Field(Str, CoreExpr),
+    Try(Str, CoreExpr),
+    Assert(CoreExpr, MaybeExpr),
+    Let(CorePat, CoreTy, CoreExpr, CoreExpr),
+    If(CoreExpr, CoreExpr, CoreExpr),
+    Match(CoreExpr, List<Arm>),
+    Unary(Str, CoreExpr),
+    Binary(Str, Str, CoreExpr, CoreExpr),
     Is(CoreExpr, CorePat),
 }
-pub enum FieldExpr { Field(Str, CoreExpr) }
-pub enum Arm { Case(CorePat, CoreExpr) }
-pub enum CorePat {
-    Wild, Num(Signed), True, False, Text(Str), Bind(VarId), EqVar(VarId), At(VarId, CorePat),
-    Or(CorePat, CorePat), Pair(CorePat, CorePat), Some(CorePat), None, Ok(CorePat), Err(CorePat),
-    Ctor(Str, Str, List<CorePat>), Variant(Str, Str, List<FieldPat>), Record(Str, List<FieldPat>),
-    Bits(List<BitPart>), Nil, Single(CorePat), Cons(CorePat, CorePat),
+
+pub enum FieldExpr {
+    Field(Str, CoreExpr),
 }
-pub enum BitPart { Lit(Int, Int), Take(VarId, Int) }
-pub enum FieldPat { Field(Str, CorePat), Rest }
+
+pub enum Arm {
+    Case(CorePat, CoreExpr),
+}
+
+pub enum CorePat {
+    Wild,
+    Num(Signed),
+    True,
+    False,
+    Text(Str),
+    Bind(VarId),
+    EqVar(VarId),
+    At(VarId, CorePat),
+    Or(CorePat, CorePat),
+    Pair(CorePat, CorePat),
+    Some(CorePat),
+    None,
+    Ok(CorePat),
+    Err(CorePat),
+    Ctor(Str, Str, List<CorePat>),
+    Variant(Str, Str, List<FieldPat>),
+    Record(Str, List<FieldPat>),
+    Bits(List<BitPart>),
+    Nil,
+    Single(CorePat),
+    Cons(CorePat, CorePat),
+}
+
+pub enum BitPart {
+    Lit(Int, Int),
+    Take(VarId, Int),
+}
+
+pub enum FieldPat {
+    Field(Str, CorePat),
+    Rest,
+}
+
 pub enum BuiltinOp {
-    MapEmpty, MapInsert, MapGet, MapGetOr, MapContains, MapRemove, MapEntries, SetEmpty, SetInsert,
-    SetContains, ListLen, ListPush, ListGet, ListGetOr, ListSet, ListTake, ListDrop, ListReverse,
-    ListConcat, StrLen, StrConcat, StrStartsWith, StrEndsWith, StrStripPrefix, StrStripSuffix,
-    StrSlice, StrByteAt, StrUnescapeLit, BytesEmpty, BytesFromU8, BytesFromList, BytesZeros,
-    BytesLen, BytesGet, BytesGetOr, BytesSlice, BytesConcat, BytesToU256Be, BytesFromU256Be,
-    U256ToHex, U256FromHex, IntWrappingAdd(Str), IntWrappingSub(Str), IntWrappingMul(Str),
-    IntCheckedAdd(Str), IntCheckedSub(Str), IntCheckedMul(Str), IntCheckedDiv(Str),
-    IntCheckedRem(Str), IntTruncDiv(Str), IntTruncRem(Str), IntSaturatingAdd(Str),
-    IntSaturatingSub(Str), IntSaturatingMul(Str), IntToStr(Str), IntCast(Str, Str),
+    MapEmpty,
+    MapInsert,
+    MapGet,
+    MapGetOr,
+    MapContains,
+    MapRemove,
+    MapEntries,
+    SetEmpty,
+    SetInsert,
+    SetContains,
+    ListLen,
+    ListPush,
+    ListGet,
+    ListGetOr,
+    ListSet,
+    ListTake,
+    ListDrop,
+    ListReverse,
+    ListConcat,
+    StrLen,
+    StrConcat,
+    StrStartsWith,
+    StrEndsWith,
+    StrStripPrefix,
+    StrStripSuffix,
+    StrSlice,
+    StrByteAt,
+    StrUnescapeLit,
+    BytesEmpty,
+    BytesFromU8,
+    BytesFromList,
+    BytesZeros,
+    BytesLen,
+    BytesGet,
+    BytesGetOr,
+    BytesSlice,
+    BytesConcat,
+    BytesToU256Be,
+    BytesFromU256Be,
+    U256ToHex,
+    U256FromHex,
+    IntWrappingAdd(Str),
+    IntWrappingSub(Str),
+    IntWrappingMul(Str),
+    IntCheckedAdd(Str),
+    IntCheckedSub(Str),
+    IntCheckedMul(Str),
+    IntCheckedDiv(Str),
+    IntCheckedRem(Str),
+    IntTruncDiv(Str),
+    IntTruncRem(Str),
+    IntSaturatingAdd(Str),
+    IntSaturatingSub(Str),
+    IntSaturatingMul(Str),
+    IntToStr(Str),
+    IntCast(Str, Str),
 }
 
 pub enum CoreVal {
-    Unit, Num(Str, Int), Bool(Bool), Text(Str), Raw(Bytes),
-    Opt(Option<CoreVal>), Outcome(Result<CoreVal, CoreVal>), Pair(CoreVal, CoreVal),
-    Seq(List<CoreVal>), Dict(Map<CoreVal, CoreVal>), Keys(Map<CoreVal, CoreVal>),
-    Record(Str, Map<Str, CoreVal>), Ctor(Str, Str, List<CoreVal>),
+    Unit,
+    Num(Str, Int),
+    Bool(Bool),
+    Text(Str),
+    Raw(Bytes),
+    Opt(Option<CoreVal>),
+    Outcome(Result<CoreVal, CoreVal>),
+    Pair(CoreVal, CoreVal),
+    Seq(List<CoreVal>),
+    Dict(Map<CoreVal, CoreVal>),
+    Keys(Map<CoreVal, CoreVal>),
+    Record(Str, Map<Str, CoreVal>),
+    Ctor(Str, Str, List<CoreVal>),
     Variant(Str, Str, Map<Str, CoreVal>),
 }

@@ -19,13 +19,16 @@ mod wasm_component;
 pub mod wasm_driver;
 
 use crate::lang::ast::Program;
+use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, LegVerdict, RefusalPhase, evaluate_core_leg_batch_with_hooks,
     evaluate_core_leg_with_hooks, judge_leg,
 };
 use crate::lang::core_eval::eval_program;
+use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::CoreProgram;
+use crate::lang::depset::{CaseDepSet, MutantKillWitness};
 use crate::lang::hillclimb::{MutationKillReport, generate_core_mutants, generate_surface_mutants};
 use crate::lang::load_program_with_overrides;
 use crate::lang::parser::parse_program;
@@ -44,6 +47,7 @@ use std::time::Instant;
 
 /// `[spec]` section of a `.kayo` `FLOW.toml` manifest.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KayoFlowSpecSection {
     /// Entry `.kayo` file or `kayo.toml` manifest relative to `FLOW.toml`.
     pub entry: PathBuf,
@@ -74,6 +78,7 @@ fn default_legs() -> Vec<String> {
 
 /// `[oracle]` section of a `.kayo` `FLOW.toml` manifest.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KayoFlowOracleSection {
     /// Reference oracle kind: `"none"`, `"expected"`, `"wasmtime"`, `"rustc"`, or `"command"`.
     #[serde(default = "default_oracle_kind")]
@@ -99,6 +104,7 @@ fn default_oracle_kind() -> String {
 
 /// Single `[[program]]` vector entry in `FLOW.toml`.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KayoFlowProgramEntry {
     /// Stable vector identifier.
     pub id: String,
@@ -126,6 +132,49 @@ pub struct KayoFlowProgramEntry {
     pub waive: Option<String>,
 }
 
+/// `[budget]` execution limits in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowBudgetSection {
+    /// Per-case timeout in milliseconds.
+    #[serde(default)]
+    pub time_ms: Option<u64>,
+    /// Maximum execution depth / fuel limit.
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    /// Relative work multiplier for differential oracles.
+    #[serde(default)]
+    pub work_factor: Option<u64>,
+}
+
+/// `[[end]]` terminal outcome classifier entry in a `.kayo` `hillclimb.toml` manifest.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowEndSection {
+    /// Outcome class name (e.g. `"finished"` or `"refused"`).
+    pub class: String,
+    /// Predicate function name on the spec's outcome value.
+    pub function: String,
+    /// Optional reason-extractor function name for refused outcomes.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Known top-level keys accepted in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
+const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
+    "spec",
+    "oracle",
+    "budget",
+    "end",
+    "projection",
+    "program",
+    "audit",
+    "hillclimb",
+    "group",
+    "obligation",
+    "property",
+];
+
 /// Parsed `.kayo`-backed `FLOW.toml` manifest.
 #[derive(Debug, Clone, Deserialize)]
 pub struct KayoFlowManifest {
@@ -134,6 +183,12 @@ pub struct KayoFlowManifest {
     /// Reference oracle configuration.
     #[serde(default)]
     pub oracle: KayoFlowOracleSection,
+    /// Optional execution budget configuration.
+    #[serde(default)]
+    pub budget: Option<KayoFlowBudgetSection>,
+    /// Optional terminal outcome classifier declarations.
+    #[serde(default)]
+    pub end: Vec<KayoFlowEndSection>,
     /// Ordered corpus vector programs.
     #[serde(default)]
     pub program: Vec<KayoFlowProgramEntry>,
@@ -143,18 +198,43 @@ pub struct KayoFlowManifest {
 }
 
 impl KayoFlowManifest {
-    /// Load and parse a `.kayo` `FLOW.toml` manifest from disk.
+    /// Load and parse a `.kayo` `FLOW.toml` manifest from disk, rejecting unknown top-level keys
+    /// and unknown fields in every manifest section (`CA-12`).
     ///
     /// # Errors
     ///
-    /// Returns [`LangError`] on I/O or TOML parse error.
+    /// Returns [`LangError`] on I/O, unknown key, or TOML parse error.
     pub fn load(path: &Path) -> Result<Self, LangError> {
         let raw = fs::read_to_string(path).map_err(|e| LangError::Io {
             context: path.display().to_string(),
             detail: e.to_string(),
         })?;
-        toml::from_str(&raw).map_err(|e| LangError::Io {
-            context: path.display().to_string(),
+        Self::parse_str(&raw, &path.display().to_string())
+    }
+
+    /// Parse and validate a `.kayo` `FLOW.toml` manifest from a TOML string (`CA-12`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] on unknown top-level keys or TOML parse error.
+    pub fn parse_str(raw: &str, context: &str) -> Result<Self, LangError> {
+        let table: toml::Table = toml::from_str(raw).map_err(|e| LangError::Io {
+            context: context.to_owned(),
+            detail: format!("FLOW.toml parse error: {e}"),
+        })?;
+        for key in table.keys() {
+            if !KNOWN_FLOW_TOP_LEVEL_KEYS.contains(&key.as_str()) {
+                return Err(LangError::Io {
+                    context: context.to_owned(),
+                    detail: format!(
+                        "FLOW.toml unknown top-level key `{key}` (expected one of: {})",
+                        KNOWN_FLOW_TOP_LEVEL_KEYS.join(", ")
+                    ),
+                });
+            }
+        }
+        toml::from_str(raw).map_err(|e| LangError::Io {
+            context: context.to_owned(),
             detail: format!("FLOW.toml parse error: {e}"),
         })
     }
@@ -756,6 +836,42 @@ pub fn run_kayo_flow_mutations(
     legs_override: Option<&[CompareLeg]>,
     full: bool,
 ) -> Result<KayoFlowMutationReport, LangError> {
+    run_kayo_flow_mutations_cached(
+        manifest,
+        loaded,
+        baseline,
+        mutations,
+        legs_override,
+        full,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Execute a `MUTATIONS.toml` campaign with optional `CaseDepSet` conic filtering (`CA-34`) and
+/// content-addressed [`MutantKillWitness`] 1-eval re-verification (`CA-29`).
+///
+/// # Errors
+///
+/// Returns [`LangError`] on leg parsing error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "optional conic DepSet and ArtifactCache hooks extend run_kayo_flow_mutations cleanly"
+)]
+pub fn run_kayo_flow_mutations_cached(
+    manifest: &KayoFlowManifest,
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    mutations: &[KayoFlowMutationInput],
+    legs_override: Option<&[CompareLeg]>,
+    full: bool,
+    base_table: Option<&CoreDigestTable>,
+    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+) -> Result<KayoFlowMutationReport, LangError> {
     let started = Instant::now();
     let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
     // Use the fastest leg (`CoreEval` if present, else first leg) for killer-first mutation checking.
@@ -786,7 +902,17 @@ pub fn run_kayo_flow_mutations(
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(slot) = slots.get(i) else { break };
                     slot.get_or_init(|| {
-                        eval_single_mutation(&mutations[i], loaded, &baseline_by_id, mut_leg, full)
+                        eval_single_mutation(
+                            &mutations[i],
+                            loaded,
+                            &baseline_by_id,
+                            mut_leg,
+                            full,
+                            base_table,
+                            case_dep_sets,
+                            cache,
+                            toolchain,
+                        )
                     });
                 }
             });
@@ -843,7 +969,8 @@ fn mutation_priority(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "orders candidate projections and records the first distinguishing observation"
+    clippy::too_many_arguments,
+    reason = "orders candidate projections deterministically with witness re-verify and conic filtering"
 )]
 fn eval_single_mutation(
     m: &KayoFlowMutationInput,
@@ -851,6 +978,10 @@ fn eval_single_mutation(
     baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
     mut_leg: CompareLeg,
     full: bool,
+    base_table: Option<&CoreDigestTable>,
+    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
 ) -> KayoFlowMutationEntry {
     let patched_core = match load_spec_and_hooks(&loaded.entry_path, &m.overrides)
         .and_then(|(prog, _)| check_and_elaborate(&prog))
@@ -868,15 +999,65 @@ fn eval_single_mutation(
         }
     };
 
-    // Order candidate vectors fastest-first (using baseline `wall_ms`) with suite-priority
-    // grouping, so fast 1ms killer vectors always run before multi-second stress vectors.
-    // Still visits 100% of baseline vectors before declaring a mutant survived.
+    let patched_table = (cache.is_some() || case_dep_sets.is_some())
+        .then(|| patched_core.digest_table());
+
+    // 1-eval MutantKillWitness re-verification (`CA-29`): never trust a bare cached boolean —
+    // re-evaluate ONLY the recorded killer case on `patched_core` to confirm it still kills.
+    if !full
+        && let (Some(c), Some(tc), Some(bt), Some(pt)) =
+            (cache, toolchain, base_table, patched_table.as_ref())
+        && let Ok(Some(witness)) = MutantKillWitness::lookup(
+            c,
+            tc,
+            bt.world1_digest,
+            pt.world1_digest,
+            mut_leg.as_str(),
+        )
+        && let Some(base_case) = baseline_by_id.get(witness.killer_case_id.as_str())
+        && base_case.holds
+        && let Some(v) = loaded
+            .vectors
+            .iter()
+            .flat_map(|(_, vecs)| vecs.iter())
+            .find(|v| v.id == witness.killer_case_id)
+    {
+        let base_val = base_case
+            .legs
+            .get(mut_leg.as_str())
+            .or(base_case.oracle.as_ref());
+        let res = eval_single_vector(
+            loaded,
+            &patched_core,
+            &loaded.wasm_hooks,
+            &[mut_leg],
+            v,
+            v.pinned_expect.as_deref(),
+            false,
+        );
+        let got_val = res.legs.get(mut_leg.as_str());
+        if !res.holds || (base_val.is_some() && got_val != base_val) {
+            return KayoFlowMutationEntry {
+                id: m.id.clone(),
+                misunderstanding: m.misunderstanding.clone(),
+                status: "killed".to_owned(),
+                holds: !m.expect_survive,
+                killer_case: Some(v.id.clone()),
+                detail: Some(format!(
+                    "witness-reverified: baseline={base_val:?} vs mutant={got_val:?}"
+                )),
+            };
+        }
+    }
+
+    // Deterministic candidate ordering (`CA-29`): never sort by wall-clock `wall_ms` so killer
+    // case identity is 100% reproducible across machines and runs.
     let prefer_comp = m.id.contains("comp")
         || m.overrides.keys().any(|p| {
             let s = p.to_string_lossy();
             s.contains("canon_abi") || s.contains("component") || s.contains("cabi_")
         });
-    let mut candidates: Vec<(usize, u64, usize, usize)> = Vec::new();
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
         if entry.waive.is_some() {
             continue;
@@ -892,24 +1073,23 @@ fn eval_single_mutation(
             if !base_case.holds {
                 continue;
             }
-            // Bucket into fast (< 250ms) vs slow (>= 250ms) first, then prefer matching domain,
-            // then sort by wall_ms ascending and round-robin index `vi`.
-            let slow_bucket = usize::from(base_case.wall_ms >= 250);
+            // Conic mutation filter (`CA-34`): skip cases provably outside the mutant's reverse
+            // dependency cone when `CaseDepSet`s are available on `CoreEval`.
+            if mut_leg == CompareLeg::CoreEval
+                && let (Some(deps), Some(pt)) = (case_dep_sets, patched_table.as_ref())
+                && let Some(dep_set) = deps.get(&v.id)
+                && !dep_set.is_affected_by_world1(&patched_core, pt)
+            {
+                continue;
+            }
             let affinity = mutation_priority(m, entry, v);
-            candidates.push((
-                affinity * 4 + slow_bucket * 2 + prio,
-                base_case.wall_ms,
-                vi,
-                (si << 20) | vi,
-            ));
+            candidates.push((affinity * 2 + prio, vi, si));
         }
     }
     candidates.sort_unstable();
 
-    let mut killing_hit: Option<(String, String)> = None;
-    for (_, _, _, packed) in candidates {
-        let si = packed >> 20;
-        let vi = packed & ((1 << 20) - 1);
+    let mut killing_hit: Option<(String, String, Option<String>, Option<String>)> = None;
+    for (_, vi, si) in candidates {
         let (_, vecs) = &loaded.vectors[si];
         let v = &vecs[vi];
         let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
@@ -933,6 +1113,8 @@ fn eval_single_mutation(
             killing_hit = Some((
                 v.id.clone(),
                 format!("baseline={base_val:?} vs mutant={got_val:?}"),
+                base_val.cloned(),
+                got_val.cloned(),
             ));
             if !full {
                 break;
@@ -940,7 +1122,23 @@ fn eval_single_mutation(
         }
     }
 
-    if let Some((kcase, detail)) = killing_hit {
+    if let Some((kcase, detail, base_out, mut_out)) = killing_hit {
+        if let (Some(c), Some(tc), Some(bt), Some(pt), Some(b), Some(mu)) =
+            (cache, toolchain, base_table, patched_table.as_ref(), base_out, mut_out)
+            && b != mu
+        {
+            let witness = MutantKillWitness {
+                mutant_id: m.id.clone(),
+                baseline_world1_digest: bt.world1_digest,
+                mutant_world1_digest: pt.world1_digest,
+                killer_case_id: kcase.clone(),
+                leg: mut_leg.as_str().to_owned(),
+                baseline_outcome: b,
+                mutant_outcome: mu,
+                killer_dep_set_digest: None,
+            };
+            let _ = witness.store(c, tc);
+        }
         KayoFlowMutationEntry {
             id: m.id.clone(),
             misunderstanding: m.misunderstanding.clone(),
@@ -1450,12 +1648,14 @@ pub fn invoke_external_jsonl_oracle(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MutationsCatalogToml {
     #[serde(default)]
     mutation: Vec<MutationEntryToml>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MutationEntryToml {
     id: String,
     #[serde(default)]
@@ -1467,6 +1667,7 @@ struct MutationEntryToml {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MutationEditToml {
     file: String,
     find: String,
@@ -1475,9 +1676,12 @@ struct MutationEditToml {
 
 /// Load a `MUTATIONS.toml` catalog and build in-memory source overrides against `spec_root`.
 ///
+/// Fails loudly (`CA-13`) on empty catalogs, duplicate mutation IDs, empty edit lists, no-op
+/// edits (`find == replace`), missing `find` patterns, or ambiguous non-unique `find` matches.
+///
 /// # Errors
 ///
-/// Returns [`LangError`] on I/O, TOML parse, or missing `find` pattern errors.
+/// Returns [`LangError`] on I/O, TOML parse, or invalid/ambiguous `find` pattern errors.
 pub fn load_mutations_toml(
     mut_path: &Path,
     spec_root: &Path,
@@ -1490,10 +1694,38 @@ pub fn load_mutations_toml(
         context: mut_path.display().to_string(),
         detail: format!("MUTATIONS.toml parse error: {e}"),
     })?;
+    if catalog.mutation.is_empty() {
+        return Err(LangError::Backend {
+            backend: "mutations",
+            detail: format!("{} defines zero mutations", mut_path.display()),
+        });
+    }
+    let mut seen_ids = std::collections::BTreeSet::new();
     let mut out = Vec::with_capacity(catalog.mutation.len());
     for entry in catalog.mutation {
+        if !seen_ids.insert(entry.id.clone()) {
+            return Err(LangError::Backend {
+                backend: "mutations",
+                detail: format!("duplicate mutation id `{}` in {}", entry.id, mut_path.display()),
+            });
+        }
+        if entry.edit.is_empty() {
+            return Err(LangError::Backend {
+                backend: "mutations",
+                detail: format!("mutation `{}` has zero edits", entry.id),
+            });
+        }
         let mut by_file: BTreeMap<String, String> = BTreeMap::new();
         for ed in &entry.edit {
+            if ed.find.is_empty() || ed.find == ed.replace {
+                return Err(LangError::Backend {
+                    backend: "mutations",
+                    detail: format!(
+                        "mutation `{}` has empty or no-op edit in `{}`",
+                        entry.id, ed.file
+                    ),
+                });
+            }
             let abs = spec_root.join(&ed.file);
             let cur = if let Some(existing) = by_file.get(&ed.file) {
                 existing.clone()
@@ -1503,11 +1735,21 @@ pub fn load_mutations_toml(
                     detail: format!("mutation `{}`: {e}", entry.id),
                 })?
             };
-            if !cur.contains(&ed.find) {
+            let match_count = cur.matches(&ed.find).count();
+            if match_count == 0 {
                 return Err(LangError::Backend {
                     backend: "mutations",
                     detail: format!(
                         "mutation `{}` find pattern not found in `{}`",
+                        entry.id, ed.file
+                    ),
+                });
+            }
+            if match_count > 1 {
+                return Err(LangError::Backend {
+                    backend: "mutations",
+                    detail: format!(
+                        "mutation `{}` find pattern matched {match_count} times in `{}` (must be unique)",
                         entry.id, ed.file
                     ),
                 });
@@ -1544,16 +1786,20 @@ pub struct FlowSpecCoverage {
     pub fns: BTreeMap<String, usize>,
     /// Grammar production reduction hits (`"grammar::G::Nt -> ..."` -> count).
     pub grammar_prods: BTreeMap<String, usize>,
+    /// Per-case dynamic + negative [`CaseDepSet`] witnesses for conic mutation filtering (`CA-34`).
+    pub case_dep_sets: BTreeMap<String, CaseDepSet>,
 }
 
-/// Accumulate dynamic machine rule hits, function call hits, and grammar production hits of
-/// `base_core` (`[spec]`) across every prepared corpus vector in `loaded`.
+/// Accumulate dynamic machine rule hits, function call hits, grammar production hits, and
+/// per-case [`CaseDepSet`] witnesses of `base_core` (`[spec]`) across every prepared corpus
+/// vector in `loaded`.
 #[must_use]
 pub fn collect_flow_spec_coverage(
     base_core: &CoreProgram,
     loaded: &LoadedFlowSpec,
 ) -> FlowSpecCoverage {
     let mut cov = FlowSpecCoverage::default();
+    let base_table = base_core.digest_table();
     for (_, vecs) in &loaded.vectors {
         for v in vecs {
             if let Ok(core) = build_vector_core(loaded, base_core, v) {
@@ -1562,6 +1808,8 @@ pub fn collect_flow_spec_coverage(
                         &core,
                         &loaded.wasm_hooks,
                     );
+                let dep_set = CaseDepSet::from_eval(&core, &base_table, &r_hits, &f_hits, &g_hits);
+                cov.case_dep_sets.insert(v.id.clone(), dep_set);
                 for (k, n) in r_hits {
                     *cov.rules.entry(k).or_default() += n;
                 }
@@ -1626,8 +1874,8 @@ pub fn run_spec_ast_mutations_against_flow(
         .unwrap_or("spec")
         .to_owned();
 
-    // Order baseline vectors fastest-first for rapid killer discovery
-    let mut candidates: Vec<(u64, usize, usize)> = Vec::new();
+    // Order baseline vectors deterministically (`CA-29`: never sort by wall_ms).
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
         if entry.waive.is_some() {
             continue;
@@ -1636,7 +1884,7 @@ pub fn run_spec_ast_mutations_against_flow(
             if let Some(bc) = baseline_by_id.get(v.id.as_str())
                 && bc.holds
             {
-                candidates.push((bc.wall_ms, si, vi));
+                candidates.push((si, vi));
             }
         }
     }
@@ -1647,7 +1895,7 @@ pub fn run_spec_ast_mutations_against_flow(
         report.total += 1;
         let full_tag = format!("{spec_label}::{tag}");
         let mut killed_by_case: Option<String> = None;
-        for &(_, si, vi) in &candidates {
+        for &(si, vi) in &candidates {
             let (_, vecs) = &loaded.vectors[si];
             let v = &vecs[vi];
             let Some(bc) = baseline_by_id.get(v.id.as_str()) else {
@@ -1755,5 +2003,114 @@ mod tests {
             !ext_rep.holds,
             "external driver vector must still honor explicit manifest expect pin"
         );
+    }
+
+    #[test]
+    fn manifest_rejects_unknown_fields_and_accepts_repo_manifests() {
+        let unknown_top = r#"
+[spec]
+entry = "spec/main.kayo"
+[bogus_section]
+foo = 1
+"#;
+        assert!(
+            super::KayoFlowManifest::parse_str(unknown_top, "unknown-top.toml").is_err(),
+            "unknown top-level manifest table must be rejected"
+        );
+
+        let unknown_spec = r#"
+[spec]
+entry = "spec/main.kayo"
+bogus_key = true
+"#;
+        assert!(
+            super::KayoFlowManifest::parse_str(unknown_spec, "unknown-spec.toml").is_err(),
+            "unknown field inside [spec] must be rejected"
+        );
+
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for rel in [
+            "semantics/kayo-lang/hillclimb.toml",
+            "semantics/kayo-lang-ir/hillclimb.toml",
+        ] {
+            let path = root.join(rel);
+            super::KayoFlowManifest::load(&path)
+                .unwrap_or_else(|e| panic!("expected {} to load cleanly: {e}", path.display()));
+        }
+    }
+
+    #[test]
+    fn load_mutations_toml_rejects_empty_ambiguous_noop_and_duplicate_entries() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let kayo_muts = super::load_mutations_toml(
+            &root.join("semantics/kayo-lang/MUTATIONS.toml"),
+            &root.join("semantics/kayo-lang/spec"),
+        )
+        .expect("kayo-lang MUTATIONS.toml must load cleanly");
+        assert!(!kayo_muts.is_empty());
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kayo-ca13-mut-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        std::fs::write(tmp_dir.join("a.kayo"), "fn f() -> Int { 1 + 1 }\n").expect("write");
+
+        // Ambiguous find (`1` appears twice) must fail loudly.
+        let ambig = tmp_dir.join("ambig.toml");
+        std::fs::write(
+            &ambig,
+            r#"
+[[mutation]]
+id = "ambig"
+[[mutation.edit]]
+file = "a.kayo"
+find = "1"
+replace = "2"
+"#,
+        )
+        .expect("write ambig");
+        assert!(super::load_mutations_toml(&ambig, &tmp_dir).is_err());
+
+        // No-op find == replace must fail loudly.
+        let noop = tmp_dir.join("noop.toml");
+        std::fs::write(
+            &noop,
+            r#"
+[[mutation]]
+id = "noop"
+[[mutation.edit]]
+file = "a.kayo"
+find = "1 + 1"
+replace = "1 + 1"
+"#,
+        )
+        .expect("write noop");
+        assert!(super::load_mutations_toml(&noop, &tmp_dir).is_err());
+
+        // Empty catalog must fail loudly.
+        let empty = tmp_dir.join("empty.toml");
+        std::fs::write(&empty, "").expect("write empty");
+        assert!(super::load_mutations_toml(&empty, &tmp_dir).is_err());
+
+        // Unknown field in MUTATIONS.toml must fail loudly.
+        let unknown = tmp_dir.join("unknown.toml");
+        std::fs::write(
+            &unknown,
+            r#"
+[[mutation]]
+id = "bad"
+extra_typo = true
+[[mutation.edit]]
+file = "a.kayo"
+find = "1 + 1"
+replace = "1 + 2"
+"#,
+        )
+        .expect("write unknown");
+        assert!(super::load_mutations_toml(&unknown, &tmp_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

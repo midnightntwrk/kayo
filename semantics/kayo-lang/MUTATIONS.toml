@@ -15,16 +15,16 @@ id = "checked-underflow-wraps"
 misunderstanding = "fixed-width `-` silently allows negative results instead of refusing `int-underflow`"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "if n < 0 { Result::Err(\"int-underflow\") }"
-  replace = "if n < 0 { Result::Ok(KVal::Int(w, mask_width(w, n))) }"
+  find = "        _ => if n < 0 {\n            Result::Err(\"int-underflow\")\n        } else if n > width_max(w) {"
+  replace = "        _ => if n < 0 {\n            Result::Ok(KVal::Int(w, mask_width(w, n)))\n        } else if n > width_max(w) {"
 
 [[mutation]]
 id = "checked-overflow-wraps"
 misunderstanding = "fixed-width `+`/`*` silently wraps on overflow instead of refusing `int-overflow`"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "else if n > width_max(w) { Result::Err(\"int-overflow\") }"
-  replace = "else if n > width_max(w) { Result::Ok(KVal::Int(w, mask_width(w, n))) }"
+  find = "        } else if n > width_max(w) {\n            Result::Err(\"int-overflow\")\n        } else {"
+  replace = "        } else if n > width_max(w) {\n            Result::Ok(KVal::Int(w, mask_width(w, n)))\n        } else {"
 
 [[mutation]]
 id = "div-by-zero-returns-zero"
@@ -55,8 +55,8 @@ id = "nonlinear-pat-unchecked"
 misunderstanding = "repeated variable in pattern overwrites instead of checking equality"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "KPat::Var(x) => match Map::get(env, x) {\n            Option::Some(existing) => if vals_eq(existing, val) { Option::Some(env) } else { Option::None },"
-  replace = "KPat::Var(x) => match Map::get(env, x) {\n            Option::Some(_) => Option::Some(Map::insert(env, x, val)),"
+  find = "            Option::Some(existing) => if vals_eq(existing, val) {\n                Option::Some(env)\n            } else {\n                Option::None\n            },"
+  replace = "            Option::Some(_) => Option::Some(Map::insert(env, x, val)),"
 
 [[mutation]]
 id = "or-pat-ignores-second"
@@ -71,8 +71,8 @@ id = "bits-lit-unchecked"
 misunderstanding = "`bits!` literal tag check accepts any bit pattern"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "if extracted != lit { Option::None } else { match_bit_fields(rest, rem - bw, raw, w, env) }"
-  replace = "match_bit_fields(rest, rem - bw, raw, w, env)"
+  find = "                if extracted != lit {\n                    Option::None\n                } else {\n                    match_bit_fields(rest, rem - bw, raw, w, env)\n                }"
+  replace = "                match_bit_fields(rest, rem - bw, raw, w, env)"
 
 [[mutation]]
 id = "grammar-infix-disabled"
@@ -147,8 +147,8 @@ misunderstanding = "`Pool<M>` forgets to auto-prune sub-machines reaching a `ter
   replace = "let items2 = if false && compose_is_terminal_val(updated_p, w) {"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "let acc2 = if compose_is_terminal_val(p_val, w) { acc } else { Map::insert(acc, id, p_val) };"
-  replace = "let acc2 = Map::insert(acc, id, p_val);"
+  find = "            let acc2 = if compose_is_terminal_val(p_val, w) {\n                acc\n            } else {\n                Map::insert(acc, id, p_val)\n            };"
+  replace = "            let acc2 = Map::insert(acc, id, p_val);"
 
 [[mutation]]
 id = "temporal-where-requires-ignored"
@@ -171,16 +171,16 @@ id = "duplicate-tape-overwrites"
 misunderstanding = "disjoint `tapes { ..GroupA, ..GroupB }` spread silently overwrites duplicate tapes"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "KTapeDecl::Rw(n, ty) => {\n                    if Map::contains(acc, n) {\n                        Result::Err(\"duplicate-tape\")"
-  replace = "KTapeDecl::Rw(n, ty) => {\n                    if false && Map::contains(acc, n) {\n                        Result::Err(\"duplicate-tape\")"
+  find = "                KTapeDecl::Rw(n, ty) => if Map::contains(acc, n) {"
+  replace = "                KTapeDecl::Rw(n, ty) => if false && Map::contains(acc, n) {"
 
 [[mutation]]
 id = "emit-without-event-allowed"
 misunderstanding = "`emit` is permitted on machines/composes without an `emits` header"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if !has_emits {\n                        Result::Err(\"emit-without-event-tape\")"
-  replace = "if false && !has_emits {\n                        Result::Err(\"emit-without-event-tape\")"
+  find = "                KStmt::Emit(val) => if !has_emits {"
+  replace = "                KStmt::Emit(val) => if false && !has_emits {"
 
 [[mutation]]
 id = "query-in-where-allowed"
@@ -215,8 +215,8 @@ misunderstanding = "`?` on `Result` is silently permitted inside a machine rule 
   replace = "if false && in_rule && is_res {\n                Result::Err(\"result-try-in-rule\")"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "\n            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode { EvalFlow::Refused(\"result-try-in-rule\") } else { EvalFlow::PropErr(e) },"
-  replace = "\n            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode { EvalFlow::PropNone } else { EvalFlow::PropErr(e) },"
+  find = "            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                EvalFlow::Refused(\"result-try-in-rule\")\n            } else {"
+  replace = "            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                EvalFlow::PropNone\n            } else {"
 
 [[mutation]]
 id = "unknown-tokens-group-accepted"
@@ -239,8 +239,8 @@ id = "non-exhaustive-match-allowed"
 misunderstanding = "a non-exhaustive `match` is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if !exhaustive { Result::Err(\"non-exhaustive-match\") }"
-  replace = "if false && !exhaustive { Result::Err(\"non-exhaustive-match\") }"
+  find = "    if !exhaustive {"
+  replace = "    if false && !exhaustive {"
 
 [[mutation]]
 id = "match-ctor-args-ignored"
@@ -311,8 +311,8 @@ id = "invalid-remove-accepted"
 misunderstanding = "`remove rule` targeting a missing base rule is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if !Map::contains(rules, rname) {\n                    Result::Err(\"invalid-remove\")"
-  replace = "if false && !Map::contains(rules, rname) {\n                    Result::Err(\"invalid-remove\")"
+  find = "            KMachineItem::RemoveRule(rname) => if !Map::contains(rules, rname) {"
+  replace = "            KMachineItem::RemoveRule(rname) => if false && !Map::contains(rules, rname) {"
 
 [[mutation]]
 id = "shadowed-rule-allowed"
@@ -351,8 +351,8 @@ id = "wrong-submachine-state-allowed"
 misunderstanding = "`compose` ignores sub-machine finite-state typestate checks"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "\n                                        if List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st) {"
-  replace = "\n                                        if true || (List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st)) {"
+  find = "                                    Option::None => Result::Ok(cur_sts),\n                                    Option::Some(req_st) => if List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st) {\n                                        Result::Ok(cr.to_states)"
+  replace = "                                    Option::None => Result::Ok(cur_sts),\n                                    Option::Some(req_st) => if true || List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st) {\n                                        Result::Ok(cr.to_states)"
 
 [[mutation]]
 id = "linear-cannot-discard-allowed"
@@ -367,48 +367,48 @@ id = "linear-already-consumed-allowed"
 misunderstanding = "consuming a `linear struct` twice is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if already {\n                Result::Err(\"linear-already-consumed\")"
-  replace = "if false && already {\n                Result::Err(\"linear-already-consumed\")"
+  find = "        Option::Some((k, already)) => if already {"
+  replace = "        Option::Some((k, already)) => if false && already {"
 
 [[mutation]]
 id = "linear-field-borrow-allowed"
 misunderstanding = "borrowing a linear field via `.field` is silently allowed"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if k == \"linear\" || k == \"affine\" {\n                    Result::Err(\"linear-field-borrow\")"
-  replace = "if false && (k == \"linear\" || k == \"affine\") {\n                    Result::Err(\"linear-field-borrow\")"
+  find = "            if k == \"linear\" || k == \"affine\" {"
+  replace = "            if false && (k == \"linear\" || k == \"affine\") {"
 
 [[mutation]]
 id = "mixed-grammar-style-allowed"
 misunderstanding = "mixing top-level grammar rules with named nonterminal blocks is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "let _ = if has_nt && has_top {\n                        Result::Err(\"mixed-grammar-style\")"
-  replace = "let _ = if false && has_nt && has_top {\n                        Result::Err(\"mixed-grammar-style\")"
+  find = "                    let _ = (if has_nt && has_top {"
+  replace = "                    let _ = (if false && has_nt && has_top {"
 
 [[mutation]]
 id = "duplicate-nonterminal-allowed"
 misunderstanding = "duplicate nonterminal block in a multi-nonterminal grammar is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if Set::contains(seen_nts, nt_name) {\n                        Result::Err(\"duplicate-nonterminal\")"
-  replace = "if false && Set::contains(seen_nts, nt_name) {\n                        Result::Err(\"duplicate-nonterminal\")"
+  find = "                Option::Some((nt_name, ast_ty)) => if Set::contains(seen_nts, nt_name) {"
+  replace = "                Option::Some((nt_name, ast_ty)) => if false && Set::contains(seen_nts, nt_name) {"
 
 [[mutation]]
 id = "grammar-start-type-mismatch-allowed"
 misunderstanding = "first nonterminal block AST type differing from the grammar header type is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "else if first && ast_ty != g_ast_ty {\n                        Result::Err(\"grammar-start-type-mismatch\")"
-  replace = "else if false && first && ast_ty != g_ast_ty {\n                        Result::Err(\"grammar-start-type-mismatch\")"
+  find = "                } else if first && ast_ty != g_ast_ty {"
+  replace = "                } else if false && first && ast_ty != g_ast_ty {"
 
 [[mutation]]
 id = "unknown-nonterminal-allowed"
 misunderstanding = "referencing an undeclared nonterminal in a grammar rule is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if !Set::contains(nts, nt) && !Set::contains(toks, nt) {\n                            Result::Err(\"unknown-nonterminal\")"
-  replace = "if false && !Set::contains(nts, nt) && !Set::contains(toks, nt) {\n                            Result::Err(\"unknown-nonterminal\")"
+  find = "                    KGrammarIdentTail::TypedOneRule(nt, syms, _) | KGrammarIdentTail::TypedOptRule(nt, syms, _) | KGrammarIdentTail::TypedMany0Rule(nt, syms, _) | KGrammarIdentTail::TypedMany1Rule(nt, syms, _) | KGrammarIdentTail::TypedSep0Rule(nt, _, syms, _) | KGrammarIdentTail::TypedSep1Rule(nt, _, syms, _) => if !Set::contains(nts, nt) && !Set::contains(toks, nt) {"
+  replace = "                    KGrammarIdentTail::TypedOneRule(nt, syms, _) | KGrammarIdentTail::TypedOptRule(nt, syms, _) | KGrammarIdentTail::TypedMany0Rule(nt, syms, _) | KGrammarIdentTail::TypedMany1Rule(nt, syms, _) | KGrammarIdentTail::TypedSep0Rule(nt, _, syms, _) | KGrammarIdentTail::TypedSep1Rule(nt, _, syms, _) => if false && !Set::contains(nts, nt) && !Set::contains(toks, nt) {"
 
 [[mutation]]
 id = "struct-field-eq-ignored"
@@ -439,15 +439,15 @@ id = "u256-add-wraps"
 misunderstanding = "`U256` `+` wraps instead of refusing `int-overflow`"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "if op == \"+\" { match U256::checked_add(a, b) {"
-  replace = "if op == \"+\" { match Option::Some(U256::wrapping_add(a, b)) {"
+  find = "        match U256::checked_add(a, b) {"
+  replace = "        match Option::Some(U256::wrapping_add(a, b)) {"
 
 [[mutation]]
 id = "u256-div-missing"
 misunderstanding = "`U256` `/` is unsupported"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "    else if op == \"/\" { match U256::checked_div(a, b) {\n        Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),\n        Option::None => EvalFlow::Refused(\"div-by-zero\"),\n    } }"
+  find = "        }\n    } else if op == \"/\" {\n        match U256::checked_div(a, b) {\n            Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),\n            Option::None => EvalFlow::Refused(\"div-by-zero\"),\n"
   replace = ""
 
 [[mutation]]
@@ -479,8 +479,8 @@ id = "u256-shift-count-truncated"
 misunderstanding = "a `U256` shift count of 2^64 or more is truncated to its low 64 bits"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a << b })) }"
-  replace = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(a << U256::from_u64(U256::to_u64(b)))) }"
+  find = "        EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) {\n            U256::from_u64(0)\n        } else {\n            a << b\n        }))"
+  replace = "        EvalFlow::Ok(KVal::U256Val(a << U256::from_u64(U256::to_u64(b))))"
 
 [[mutation]]
 id = "u256-narrowing-ignored"
@@ -527,8 +527,8 @@ id = "unknown-effect-allowed"
 misunderstanding = "handling an undeclared effect on a sub-machine is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if !Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name) {\n                Result::Err(\"unknown-effect\")"
-  replace = "if false && (!Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name)) {\n                Result::Err(\"unknown-effect\")"
+  find = "        [(eff_name, h_var), rest @ ..] => if !Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name) {"
+  replace = "        [(eff_name, h_var), rest @ ..] => if false && (!Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name)) {"
 
 [[mutation]]
 id = "effect-handler-mismatch-allowed"

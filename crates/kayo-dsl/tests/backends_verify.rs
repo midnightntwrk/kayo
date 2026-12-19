@@ -65,9 +65,19 @@ fn all_valid_specs_compile_across_all_4_backends() {
             .find(|f| f.path == "definition.kore")
             .expect("definition.kore");
         assert!(kore_file.contents.contains("module KAYO-SPEC"));
-        assert!(kore_file.contents.contains(&compiled.core.semantic_digest));
+        assert!(
+            !kore_file.contents.contains("kayoDigest"),
+            "{name}: definition.kore must keep digests in sidecar manifest.json (CA-03)"
+        );
+        let sym_manifest = compiled
+            .symbolic
+            .files
+            .iter()
+            .find(|f| f.path == "manifest.json")
+            .expect("symbolic manifest.json");
+        assert!(sym_manifest.contents.contains(&compiled.core.semantic_digest));
 
-        // A3 NativeLayer: `#![no_std]` + `SEMANTIC_DIGEST`
+        // A3 NativeLayer: `#![no_std]` + sidecar `manifest.json`
         let lib_rs = compiled
             .native
             .files
@@ -76,8 +86,18 @@ fn all_valid_specs_compile_across_all_4_backends() {
             .expect("src/lib.rs");
         assert!(lib_rs.contents.contains("#![no_std]"));
         assert!(lib_rs.contents.contains(&compiled.core.semantic_digest));
+        let native_cargo = compiled
+            .native
+            .files
+            .iter()
+            .find(|f| f.path == "Cargo.toml")
+            .expect("Cargo.toml");
+        assert!(
+            !native_cargo.contents.contains("Semantic digest:"),
+            "{name}: Cargo.toml must not embed global semantic digest (CA-03)"
+        );
 
-        // A4 LeanLayer: `set_option autoImplicit false`, zero `sorry`
+        // A4 LeanLayer: `set_option autoImplicit false`, zero `sorry`, clean `lakefile.lean`
         let spec_lean = compiled
             .lean
             .files
@@ -88,6 +108,16 @@ fn all_valid_specs_compile_across_all_4_backends() {
         assert!(
             !spec_lean.contents.contains("sorry"),
             "{name}: Spec.lean must have zero `sorry`"
+        );
+        let lakefile = compiled
+            .lean
+            .files
+            .iter()
+            .find(|f| f.path == "lakefile.lean")
+            .expect("lakefile.lean");
+        assert!(
+            !lakefile.contents.contains("Semantic digest:"),
+            "{name}: lakefile.lean must not embed global semantic digest (CA-03)"
         );
     }
 }
