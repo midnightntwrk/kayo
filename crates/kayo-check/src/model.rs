@@ -276,8 +276,72 @@ pub enum VerdictKind {
     Fail,
     /// Obligation intentionally waived.
     Waived,
-    /// Obligation could not be decided.
+    /// Obligation could not be decided (for example budget exhaustion).
     Inconclusive,
+    /// Obligation was not evaluated (for example missing leg or skipped run).
+    NotEvaluated,
+    /// Underlying verifier, solver, or harness tool failed.
+    ToolError,
+}
+
+impl VerdictKind {
+    /// Returns `true` only when this verdict satisfies a fail-closed gate (`Pass` or `Waived`).
+    #[must_use]
+    pub const fn satisfies_gate(self) -> bool {
+        matches!(self, Self::Pass | Self::Waived)
+    }
+}
+
+/// Fail-closed mutant outcome lattice: invalid mutants, leg errors, and host crashes NEVER fold
+/// into `Killed` or pass.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MutantOutcome {
+    /// Mutant was genuinely distinguished from the baseline by a valid witness.
+    Killed {
+        /// Witness identifying the killing case or property.
+        witness: String,
+    },
+    /// Mutant produced outputs indistinguishable from baseline on all evaluated cases.
+    Survived,
+    /// Mutant patch failed to apply, parse, or elaborate.
+    InvalidMutant {
+        /// Reason the mutant itself was invalid.
+        reason: String,
+    },
+    /// A backend leg reported an execution or compiler error on the mutant.
+    LegError {
+        /// Leg error diagnostic.
+        reason: String,
+    },
+    /// The host/harness encountered an infrastructure failure (crash, OOM, timeout, I/O).
+    HostError {
+        /// Host error diagnostic.
+        reason: String,
+    },
+}
+
+impl MutantOutcome {
+    /// Returns `true` ONLY when the mutant was genuinely killed (never on errors or invalid mutants).
+    #[must_use]
+    pub const fn is_killed(&self) -> bool {
+        matches!(self, Self::Killed { .. })
+    }
+}
+
+/// Shared fail-closed gate predicate: returns `true` ONLY when `obligations > 0` (unless
+/// `allow_empty` is explicitly set) and every verdict is [`VerdictKind::Pass`] or
+/// [`VerdictKind::Waived`].
+#[must_use]
+pub fn gate_passed(
+    obligations: usize,
+    allow_empty: bool,
+    verdicts: impl IntoIterator<Item = VerdictKind>,
+) -> bool {
+    if obligations == 0 && !allow_empty {
+        return false;
+    }
+    verdicts.into_iter().all(VerdictKind::satisfies_gate)
 }
 
 /// Universal typed verdict algebra shared across checking, mutation, comparison, and properties.
@@ -295,6 +359,16 @@ pub enum Verdict<E> {
     /// Obligation could not be decided (for example budget exhaustion).
     Inconclusive {
         /// Reason the obligation could not be decided.
+        reason: String,
+    },
+    /// Obligation was not evaluated (missing leg or skipped execution).
+    NotEvaluated {
+        /// Reason the obligation was not evaluated.
+        reason: String,
+    },
+    /// Underlying verifier, solver, or tool failed.
+    ToolError {
+        /// Tool failure diagnostic.
         reason: String,
     },
 }
@@ -324,6 +398,18 @@ impl<E> Verdict<E> {
         matches!(self, Self::Inconclusive { .. })
     }
 
+    /// Returns `true` when the verdict is [`Verdict::NotEvaluated`].
+    #[must_use]
+    pub const fn is_not_evaluated(&self) -> bool {
+        matches!(self, Self::NotEvaluated { .. })
+    }
+
+    /// Returns `true` when the verdict is [`Verdict::ToolError`].
+    #[must_use]
+    pub const fn is_tool_error(&self) -> bool {
+        matches!(self, Self::ToolError { .. })
+    }
+
     /// Returns the coarse [`VerdictKind`] without payload evidence.
     #[must_use]
     pub const fn kind(&self) -> VerdictKind {
@@ -332,6 +418,8 @@ impl<E> Verdict<E> {
             Self::Fail(_) => VerdictKind::Fail,
             Self::Waived { .. } => VerdictKind::Waived,
             Self::Inconclusive { .. } => VerdictKind::Inconclusive,
+            Self::NotEvaluated { .. } => VerdictKind::NotEvaluated,
+            Self::ToolError { .. } => VerdictKind::ToolError,
         }
     }
 }
@@ -664,6 +752,12 @@ pub struct CheckSummary {
     pub waived: u64,
     /// Count of inconclusive checks.
     pub inconclusive: u64,
+    /// Count of not-evaluated checks.
+    #[serde(default)]
+    pub not_evaluated: u64,
+    /// Count of tool-error checks.
+    #[serde(default)]
+    pub tool_errors: u64,
     /// Per-check verdict classification ordered lexicographically by check name.
     pub checks: BTreeMap<String, VerdictKind>,
     /// Reachable assumed-total rules counted for this run.
@@ -682,6 +776,8 @@ impl Default for CheckSummary {
             failed: 0,
             waived: 0,
             inconclusive: 0,
+            not_evaluated: 0,
+            tool_errors: 0,
             checks: BTreeMap::new(),
             assumed_totals: 0,
             underspecified: 0,
@@ -726,18 +822,33 @@ impl CheckSummary {
             .map_err(|err| CheckError::Serialization(format!("check summary JSON: {err}")))
     }
 
+    /// Returns `true` only under the fail-closed gate rule (`total > 0 || allow_empty` and all
+    /// verdicts are `Pass` or `Waived`).
+    #[must_use]
+    pub fn passed(&self, allow_empty: bool) -> bool {
+        gate_passed(
+            self.checks.len(),
+            allow_empty,
+            self.checks.values().copied(),
+        )
+    }
+
     fn recompute_counts(&mut self) {
         self.total = u64::try_from(self.checks.len()).unwrap_or(u64::MAX);
         self.passed = 0;
         self.failed = 0;
         self.waived = 0;
         self.inconclusive = 0;
+        self.not_evaluated = 0;
+        self.tool_errors = 0;
         for kind in self.checks.values() {
             match kind {
                 VerdictKind::Pass => self.passed += 1,
                 VerdictKind::Fail => self.failed += 1,
                 VerdictKind::Waived => self.waived += 1,
                 VerdictKind::Inconclusive => self.inconclusive += 1,
+                VerdictKind::NotEvaluated => self.not_evaluated += 1,
+                VerdictKind::ToolError => self.tool_errors += 1,
             }
         }
     }

@@ -386,7 +386,7 @@ impl KayoFlowReport {
     /// Returns `true` when zero non-waived assertions failed.
     #[must_use]
     pub const fn is_clean(&self) -> bool {
-        self.does_not_hold == 0
+        self.total > 0 && self.does_not_hold == 0
     }
 
     /// Render a concise human-readable scoreboard.
@@ -1319,7 +1319,10 @@ pub fn grade_vector_leg_outcomes(
         };
         if matches!(
             verdict,
-            LegVerdict::Disagree { .. } | LegVerdict::Error { .. } | LegVerdict::Incomplete { .. }
+            LegVerdict::Disagree { .. }
+                | LegVerdict::Error { .. }
+                | LegVerdict::Incomplete { .. }
+                | LegVerdict::NotRun { .. }
         ) {
             disagreement.get_or_insert_with(|| format!("leg `{name}`: {verdict:?}"));
         }

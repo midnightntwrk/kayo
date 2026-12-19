@@ -1,7 +1,7 @@
 # Kayo content-hashed corpus sign-off ledger (`kayo dsl review` / `kayo dsl audit`).
 # Unchanged entries stay approved across rebases; editing a file invalidates only that entry.
 
-schema = 1
+schema = 2
 
 [cases.01-wrapping-arith]
 blake3 = "60808f7a21743aeb32ffb7372063d6b7ce2e5935f269344a6f46f84f58e6c066"

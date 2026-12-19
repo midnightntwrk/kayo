@@ -153,13 +153,18 @@ pub fn blake3_hex(content: &str) -> String {
     blake3::hash(content.as_bytes()).to_hex().to_string()
 }
 
-/// Return the default `REVIEW.toml` path sibling to a `FLOW.toml` (or single spec file).
+/// Return the default `REVIEW.toml` path sibling to a `FLOW.toml` / `hillclimb.toml` (or inside a
+/// directory target).
 #[must_use]
 pub fn review_ledger_path(manifest_path: &Path) -> PathBuf {
-    manifest_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("REVIEW.toml")
+    if manifest_path.is_dir() {
+        manifest_path.join("REVIEW.toml")
+    } else {
+        manifest_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("REVIEW.toml")
+    }
 }
 
 fn io_err(context: impl Into<String>, detail: impl Into<String>) -> LangError {
@@ -171,8 +176,7 @@ fn io_err(context: impl Into<String>, detail: impl Into<String>) -> LangError {
 
 /// Load `REVIEW.toml` if present, or return an empty default ledger.
 ///
-/// Supports both `schema = 1` (legacy) and `schema = 2` while rejecting unknown schema
-/// versions or unknown TOML fields.
+/// Requires `schema = 2` (schema 1 is rejected) and rejects unknown TOML fields.
 ///
 /// # Errors
 /// Returns [`LangError::Io`] if reading or parsing an existing `REVIEW.toml` fails.
@@ -184,11 +188,11 @@ pub fn load_review_ledger(path: &Path) -> Result<ReviewLedger, LangError> {
         .map_err(|e| io_err(format!("read {}", path.display()), e.to_string()))?;
     let ledger = toml::from_str::<ReviewLedger>(&text)
         .map_err(|e| io_err(format!("parse {}", path.display()), e.to_string()))?;
-    if ledger.schema == 0 || ledger.schema > REVIEW_SCHEMA_VERSION {
+    if ledger.schema != REVIEW_SCHEMA_VERSION {
         return Err(io_err(
             format!("parse {}", path.display()),
             format!(
-                "unsupported REVIEW.toml schema version {} (max supported: {REVIEW_SCHEMA_VERSION})",
+                "unsupported REVIEW.toml schema version {} (required: {REVIEW_SCHEMA_VERSION})",
                 ledger.schema
             ),
         ));

@@ -22,8 +22,19 @@ use crate::lang::compare::CompareLeg;
 
 /// Render a self-contained, table-first zero-lies HTML audit report.
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "self-contained single-file HTML audit console")]
 pub fn render_audit_html(report: &AuditReport, serve_mode: bool) -> String {
+    render_audit_html_with_token(report, serve_mode, None)
+}
+
+/// Render a self-contained, table-first zero-lies HTML audit report with an optional per-session
+/// CSRF token for `--serve` mode.
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "self-contained single-file HTML audit console")]
+pub fn render_audit_html_with_token(
+    report: &AuditReport,
+    serve_mode: bool,
+    csrf_token: Option<&str>,
+) -> String {
     let mut out = String::with_capacity(64 * 1024);
 
     let needs_review_count = report
@@ -225,6 +236,11 @@ pub fn render_audit_html(report: &AuditReport, serve_mode: bool) -> String {
     out.push_str("</main>\n<div id=\"toast\" class=\"toast hidden\"></div>\n");
     out.push_str("<script>\n");
     let _ = writeln!(out, "const SERVE_MODE = {};", if serve_mode { "true" } else { "false" });
+    let _ = writeln!(
+        out,
+        "const REVIEW_CSRF_TOKEN = {};",
+        serde_json::to_string(&csrf_token.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_owned())
+    );
     let _ = writeln!(
         out,
         "const TARGET_MANIFEST = {};",
@@ -2201,7 +2217,10 @@ async function submitReview(action, ids, reason) {
   }
   const resp = await fetch("/api/review", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Kayo-Review-Token": REVIEW_CSRF_TOKEN,
+    },
     body: JSON.stringify({ action, ids, reason: reason || null }),
   });
   if (!resp.ok) { showToast("Error: " + await resp.text()); return; }

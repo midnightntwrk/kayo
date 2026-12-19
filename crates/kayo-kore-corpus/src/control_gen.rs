@@ -545,13 +545,27 @@ fn process_control_dir(
         existing_files.retain(|p| p.file_name().and_then(|n| n.to_str()) == Some(only_name));
     }
 
-    let need_derivation = existing_files.is_empty() && create_missing;
+    let need_derivation = create_missing || explicit_expect_file.is_none();
     let mut derived_cache: Option<BTreeMap<String, DerivedDocInfo>> = None;
 
     let mut targets: Vec<PathBuf> = Vec::new();
     if !existing_files.is_empty() {
         targets.extend(existing_files);
-    } else if need_derivation {
+        // Compare the full derived reading document set against disk so missing reading docs
+        // (e.g., `kore-k-alt.toml`) are detected by `kayo kore expect --check`.
+        if explicit_expect_file.is_none()
+            && let Ok(derived) =
+                get_or_load_derived(&mut derived_cache, &end_toml_path, corpus_root, ctx)
+        {
+            for doc_name in derived.keys() {
+                let candidate = control_dir.join(doc_name);
+                if !targets.contains(&candidate) {
+                    targets.push(candidate);
+                }
+            }
+            targets.sort();
+        }
+    } else if need_derivation && create_missing {
         let derived =
             get_or_load_derived(&mut derived_cache, &end_toml_path, corpus_root, ctx)?;
         for doc_name in derived.keys() {
@@ -1238,18 +1252,79 @@ fn reconcile_expect_section(
     let derived_canonical: BTreeSet<CanonicalEnd> =
         derived_records.iter().map(canonicalize_ruling_end).collect();
 
-    if existing_canonical == derived_canonical {
-        return (preserved_expect.to_owned(), false);
-    }
-
     let existing_had_nomodel = existing_records.iter().any(end_is_nomodel);
     let derived_is_p3_beside =
         has_matching_p3 || derived_beside.iter().any(is_p3_only_beside_end);
     let derived_is_refused = derived_records.iter().any(end_is_refused);
 
+    // Compare beside cells (`done(_)`, `unwritable(_, _)`, `undetermined(_)`, `unsupported(...)`)
+    // alongside record cells so tampered, smuggled, or dropped beside expectations are never
+    // silently accepted by `kayo kore expect --check`.
+    let beside_ok = if derived_is_p3_beside {
+        // A P3 control may intentionally keep NO beside cells (strict `nomodel`-only, e.g. c9802)
+        // OR keep valid P3 beside cells (`done(_)`, `unsupported(T)`/`unsupported(_)`,
+        // `undetermined(...)`, optional `unwritable(_, _)`), never bogus or altered beside cells.
+        if existing_beside.is_empty() {
+            true
+        } else {
+            let is_unsupported_beside = |e: &RulingEnd| {
+                is_wildcard_unsupported_end(e)
+                    || (matches!(
+                        e.cells.get("answer"),
+                        Some(RulingPattern::Apply { label, args })
+                            if label == "unsupported" && matches!(args.as_slice(), [RulingPattern::Var(_)])
+                    ) && e.requires.is_some())
+            };
+            let is_optional_unwritable_beside = |e: &RulingEnd| {
+                matches!(
+                    e.cells.get("answer"),
+                    Some(RulingPattern::Apply { label, args })
+                        if label == "unwritable"
+                            && matches!(args.as_slice(), [RulingPattern::Wildcard, RulingPattern::Wildcard])
+                )
+            };
+            let existing_non_ticket: BTreeSet<CanonicalEnd> = existing_beside
+                .iter()
+                .filter(|e| !is_unsupported_beside(e) && !is_optional_unwritable_beside(e))
+                .map(canonicalize_ruling_end)
+                .collect();
+            let derived_non_ticket: BTreeSet<CanonicalEnd> = derived_beside
+                .iter()
+                .filter(|e| !is_unsupported_beside(e) && !is_optional_unwritable_beside(e))
+                .map(canonicalize_ruling_end)
+                .collect();
+            let all_derived_non_ticket_present = derived_non_ticket.is_subset(&existing_non_ticket);
+            let no_bogus_extra_beside = existing_beside
+                .iter()
+                .all(|e| is_p3_only_beside_end(e) || is_wildcard_unsupported_end(e));
+            let unsupported_presence_matches = derived_beside.iter().any(is_unsupported_beside)
+                <= existing_beside.iter().any(is_unsupported_beside);
+            all_derived_non_ticket_present
+                && no_bogus_extra_beside
+                && unsupported_presence_matches
+                && existing_non_ticket.is_subset(&derived_non_ticket)
+        }
+    } else if derived_is_refused {
+        existing_beside.is_empty()
+    } else {
+        let derived_beside_canonical: BTreeSet<CanonicalEnd> =
+            derived_beside.iter().map(canonicalize_ruling_end).collect();
+        let existing_beside_canonical: BTreeSet<CanonicalEnd> =
+            existing_beside.iter().map(canonicalize_ruling_end).collect();
+        derived_beside_canonical.is_subset(&existing_beside_canonical)
+            && existing_beside.iter().all(|b| {
+                is_wildcard_unsupported_end(b)
+                    || derived_beside_canonical.contains(&canonicalize_ruling_end(b))
+            })
+    };
+
+    if existing_canonical == derived_canonical && beside_ok {
+        return (preserved_expect.to_owned(), false);
+    }
+
     let mut rebuilt = derived_records;
     if derived_is_p3_beside {
-        if existing_had_nomodel {
+        if existing_had_nomodel && beside_ok {
             rebuilt.extend(existing_beside);
         } else {
             rebuilt.extend(derived_beside);

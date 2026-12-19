@@ -1,23 +1,27 @@
 //! CLI implementation for `kayo dsl audit` (Lighthouse scorecard, `--next`, `--gate`, `--html`,
 //! `--serve`) and `kayo dsl review` (`REVIEW.toml` content-hashed sign-off ledger).
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use kayo_dsl::lang::audit::html::render_audit_html;
+use kayo_dsl::lang::audit::html::{render_audit_html, render_audit_html_with_token};
 use kayo_dsl::lang::audit::review::{
-    CaseReviewStatus, approve_entries, approve_from_commit, find_git_root, git_rev_short,
-    git_user_name, load_review_ledger, reconcile_case, review_ledger_path, revoke_entries,
-    save_review_ledger, waive_entry,
+    CaseReviewStatus, approve_entries_with_outcomes, approve_from_commit, find_git_root,
+    git_rev_short, git_user_name, load_review_ledger, reconcile_case,
+    reconcile_case_with_outcome, review_ledger_path, revoke_entries, save_review_ledger,
+    waive_entry,
 };
 use kayo_dsl::lang::audit::{
     AuditOptions, LegsSource, ObjectOptions, render_next_text, render_summary_text,
     run_audit_with_objects,
 };
 use kayo_dsl::lang::compare::{CompareLeg, load_kayo_cases};
-use kayo_dsl::lang::flow::{is_kayo_flow_manifest, prepare_kayo_flow, resolve_hillclimb_manifest};
+use kayo_dsl::lang::flow::{
+    is_kayo_flow_manifest, prepare_kayo_flow, resolve_hillclimb_manifest, run_kayo_flow,
+};
 use serde::Deserialize;
 
 use crate::CliError;
@@ -323,9 +327,11 @@ pub fn run_dsl_review(
                     ledger_path.display()
                 )
             } else if *all {
-                let n = approve_entries(
+                let outcomes = collect_observed_outcomes(target);
+                let n = approve_entries_with_outcomes(
                     &mut ledger,
                     &cases,
+                    &outcomes,
                     None,
                     head.as_deref(),
                     reviewer.as_deref(),
@@ -339,9 +345,11 @@ pub fn run_dsl_review(
                     "specify one or more case IDs, `--all`, or `--from-commit <rev>`".to_owned(),
                 ));
             } else {
-                let n = approve_entries(
+                let outcomes = collect_observed_outcomes(target);
+                let n = approve_entries_with_outcomes(
                     &mut ledger,
                     &cases,
+                    &outcomes,
                     Some(ids),
                     head.as_deref(),
                     reviewer.as_deref(),
@@ -394,6 +402,57 @@ struct ReviewApiPayload {
     reason: Option<String>,
 }
 
+fn collect_observed_outcomes(target: &Path) -> BTreeMap<String, String> {
+    let mut outcomes = BTreeMap::new();
+    if is_kayo_flow_manifest(target)
+        && let Ok((_, _, flow_report)) = run_kayo_flow(target, None, None)
+    {
+        for fc in &flow_report.cases {
+            if let Some(out) = fc
+                .oracle
+                .as_deref()
+                .or_else(|| fc.legs.get("core-eval").map(String::as_str))
+            {
+                outcomes.insert(fc.id.clone(), out.to_owned());
+            }
+        }
+    }
+    outcomes
+}
+
+fn generate_csrf_token() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_nanos());
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo:review-csrf-token:v1\0");
+    h.update(&std::process::id().to_le_bytes());
+    h.update(&now.to_le_bytes());
+    let addr = (&raw const now) as usize;
+    h.update(&addr.to_le_bytes());
+    h.finalize().to_hex()[..32].to_owned()
+}
+
+fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
+    let head = req.split("\r\n\r\n").next().unwrap_or(req);
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case(name)
+        {
+            return Some(v.trim());
+        }
+    }
+    None
+}
+
+fn validate_review_post_csrf(req: &str, expected_token: &str, expected_host: &str) -> bool {
+    let token_ok = header_value(req, "X-Kayo-Review-Token") == Some(expected_token);
+    let host_ok = header_value(req, "Host").is_some_and(|h| h == expected_host);
+    let origin_ok =
+        header_value(req, "Origin").is_none_or(|o| o == format!("http://{expected_host}"));
+    token_ok && host_ok && origin_ok
+}
+
 fn serve_audit_http(
     target: &Path,
     opts: &AuditOptions,
@@ -402,14 +461,17 @@ fn serve_audit_http(
 ) -> Result<(bool, String), CliError> {
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr)?;
+    let resolved = resolve_hillclimb_manifest(target);
+    let ledger_path = review_ledger_path(&resolved);
+    let csrf_token = generate_csrf_token();
     eprintln!(
         "Kayo Lighthouse Audit Server listening at http://{addr}/\n  target: {}\n  ledger: {}\n  Press Ctrl+C to stop.",
-        report.target, report.review_ledger_path
+        report.target,
+        ledger_path.display()
     );
 
-    let cases = load_manifest_cases(target)?;
-    let ledger_path = review_ledger_path(target);
-    let repo_root = find_git_root(target);
+    let cases = load_manifest_cases(&resolved)?;
+    let repo_root = find_git_root(&resolved);
 
     for stream_res in listener.incoming() {
         let Ok(mut stream) = stream_res else {
@@ -429,29 +491,50 @@ fn serve_audit_http(
         let path = parts.next().unwrap_or("/");
 
         if method == "GET" && (path == "/" || path.starts_with("/?")) {
-            let body = render_audit_html(&report, true);
+            let body = render_audit_html_with_token(&report, true, Some(&csrf_token));
             write_http(&mut stream, "200 OK", "text/html; charset=utf-8", body.as_bytes());
         } else if method == "GET" && path == "/api/report" {
             let body = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned());
             write_http(&mut stream, "200 OK", "application/json", body.as_bytes());
         } else if method == "POST" && path == "/api/review" {
+            if !validate_review_post_csrf(&req, &csrf_token, &addr) {
+                write_http(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain",
+                    b"missing or invalid X-Kayo-Review-Token or Origin/Host header",
+                );
+                continue;
+            }
             let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
             match serde_json::from_str::<ReviewApiPayload>(body_str) {
                 Ok(payload) => {
                     let head = git_rev_short("HEAD", repo_root.as_deref());
                     let reviewer = git_user_name(repo_root.as_deref());
+                    let outcomes: BTreeMap<String, String> = report
+                        .cases
+                        .iter()
+                        .filter(|c| !c.outcome_summary.is_empty())
+                        .map(|c| (c.id.clone(), c.outcome_summary.clone()))
+                        .collect();
                     let res = handle_review_api(
                         &ledger_path,
                         &cases,
+                        &outcomes,
                         &payload,
                         head.as_deref(),
                         reviewer.as_deref(),
                     );
                     match res {
                         Ok(msg) => {
-                            // Refresh review reconciliation in-memory without re-running slow backends
                             if let Ok(fresh_ledger) = load_review_ledger(&ledger_path) {
-                                refresh_report_reviews(&mut report, &cases, &fresh_ledger, repo_root.as_deref());
+                                refresh_report_reviews(
+                                    &mut report,
+                                    &cases,
+                                    &outcomes,
+                                    &fresh_ledger,
+                                    repo_root.as_deref(),
+                                );
                             }
                             let _ = opts;
                             let resp = serde_json::json!({ "ok": true, "message": msg }).to_string();
@@ -481,6 +564,7 @@ fn serve_audit_http(
 fn handle_review_api(
     ledger_path: &Path,
     cases: &[(String, PathBuf, String)],
+    outcomes: &BTreeMap<String, String>,
     payload: &ReviewApiPayload,
     head: Option<&str>,
     reviewer: Option<&str>,
@@ -488,9 +572,10 @@ fn handle_review_api(
     let mut ledger = load_review_ledger(ledger_path).map_err(|e| e.to_string())?;
     let msg = match payload.action.as_str() {
         "approve" => {
-            let n = approve_entries(
+            let n = approve_entries_with_outcomes(
                 &mut ledger,
                 cases,
+                outcomes,
                 Some(&payload.ids),
                 head,
                 reviewer,
@@ -519,12 +604,20 @@ fn handle_review_api(
 fn refresh_report_reviews(
     report: &mut kayo_dsl::lang::audit::AuditReport,
     cases: &[(String, PathBuf, String)],
+    outcomes: &BTreeMap<String, String>,
     ledger: &kayo_dsl::lang::audit::review::ReviewLedger,
     repo_root: Option<&Path>,
 ) {
     for c in &mut report.cases {
         if let Some((_, abs, src)) = cases.iter().find(|(id, _, _)| id == &c.id) {
-            c.review = reconcile_case(&c.id, abs, src, ledger, repo_root);
+            c.review = reconcile_case_with_outcome(
+                &c.id,
+                abs,
+                src,
+                outcomes.get(&c.id).map(String::as_str),
+                ledger,
+                repo_root,
+            );
         }
     }
     let approved = report
@@ -575,4 +668,32 @@ fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_review_post_csrf;
+
+    #[test]
+    fn serve_csrf_rejects_missing_token_wrong_host_and_cross_origin() {
+        let token = "deadbeef0123456789abcdef01234567";
+        let host = "127.0.0.1:7420";
+        let ok_req = format!(
+            "POST /api/review HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
+        );
+        assert!(validate_review_post_csrf(&ok_req, token, host));
+
+        let no_token = format!("POST /api/review HTTP/1.1\r\nHost: {host}\r\n\r\n{{}}");
+        assert!(!validate_review_post_csrf(&no_token, token, host));
+
+        let bad_origin = format!(
+            "POST /api/review HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.example\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
+        );
+        assert!(!validate_review_post_csrf(&bad_origin, token, host));
+
+        let bad_host = format!(
+            "POST /api/review HTTP/1.1\r\nHost: evil.example\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
+        );
+        assert!(!validate_review_post_csrf(&bad_host, token, host));
+    }
 }

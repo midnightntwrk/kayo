@@ -1924,12 +1924,25 @@ fn compare_answer_terms_at(
                     reason: format!("set cardinality mismatch: expected {}, got {}", ea.len(), eb.len()),
                 });
             }
-            for (idx, (a, b)) in ea.iter().zip(eb.iter()).enumerate() {
+            let empty_hooks = SortHookMap::default();
+            let mut norm_a: Vec<AnswerTerm> = ea
+                .iter()
+                .map(|t| normalize_answer_term(t, &empty_hooks))
+                .collect();
+            let mut norm_b: Vec<AnswerTerm> = eb
+                .iter()
+                .map(|t| normalize_answer_term(t, &empty_hooks))
+                .collect();
+            norm_a.sort();
+            norm_b.sort();
+            for (idx, (a, b)) in norm_a.iter().zip(norm_b.iter()).enumerate() {
                 if a != b {
                     path.push(format!("set[{idx}]"));
-                    let diff = compare_answer_terms_at(a, b, path);
+                    if let Some(diff) = compare_answer_terms_at(a, b, path) {
+                        path.pop();
+                        return Some(diff);
+                    }
                     path.pop();
-                    return diff;
                 }
             }
             None
@@ -2962,12 +2975,19 @@ impl FlowConfig {
 // Raw TOML deserialization structs (accepting FLOW.toml, LEGACY-FLOW.toml, and kayo.toml cleanly)
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawFlowManifest {
     spec: RawSpecSection,
     #[serde(default)]
     corpus: Option<RawCorpusSection>,
     #[serde(default)]
     budget: Option<RawBudgetSection>,
+    #[expect(dead_code, reason = "validated as known manifest section")]
+    #[serde(default)]
+    citations: Option<RawCitationsSection>,
+    #[expect(dead_code, reason = "validated as known manifest section")]
+    #[serde(default)]
+    coverage: Option<RawCoverageSection>,
     #[serde(default)]
     end: Vec<RawEndEntry>,
     #[serde(default)]
@@ -2989,6 +3009,29 @@ struct RawFlowManifest {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCitationsSection {
+    #[expect(dead_code, reason = "validated as known manifest field")]
+    #[serde(default)]
+    form: Option<String>,
+    #[expect(dead_code, reason = "validated as known manifest field")]
+    #[serde(default)]
+    required: bool,
+    #[expect(dead_code, reason = "validated as known manifest field")]
+    #[serde(default)]
+    pattern: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCoverageSection {
+    #[expect(dead_code, reason = "validated as known manifest field")]
+    #[serde(default)]
+    depth: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawBoundarySection {
     #[serde(default)]
     derived: bool,
@@ -3005,6 +3048,7 @@ struct RawBoundarySection {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawSpecSection {
     entry: PathBuf,
     main_module: String,
@@ -3019,12 +3063,14 @@ struct RawSpecSection {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawCorpusSection {
     #[serde(default)]
     root: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawBudgetSection {
     #[serde(default)]
     memory_mb: Option<u64>,
@@ -3045,6 +3091,7 @@ struct RawBudgetSection {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawEndEntry {
     class: String,
     function: String,
@@ -3052,9 +3099,13 @@ struct RawEndEntry {
     reason: Option<String>,
     #[serde(default)]
     incomplete: bool,
+    #[expect(dead_code, reason = "validated as known manifest field")]
+    #[serde(default)]
+    facts: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawProjectionEntry {
     name: String,
     kind: String,
@@ -3069,6 +3120,7 @@ struct RawProjectionEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawProgramEntry {
     #[serde(default)]
     cases: Option<String>,
@@ -3091,6 +3143,7 @@ struct RawProgramEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawWaiverEntry {
     check: String,
     #[serde(default)]
@@ -3109,11 +3162,13 @@ struct RawWaiverEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawLedgerRef {
     programs: PathBuf,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawSameTheoryEntry {
     #[serde(default)]
     program: Option<String>,
@@ -3134,6 +3189,7 @@ struct RawSameTheoryEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawRunSection {
     #[serde(default)]
     determinacy: bool,
@@ -3154,12 +3210,14 @@ enum RawInputValue {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawExpectSection {
     #[serde(default)]
     ends: Vec<RawExpectEnd>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawExpectEnd {
     #[serde(default)]
     cells: BTreeMap<String, String>,
@@ -3168,6 +3226,7 @@ struct RawExpectEnd {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawCaseDocument {
     #[serde(default)]
     inputs: BTreeMap<String, RawInputValue>,
@@ -4577,10 +4636,14 @@ pub struct FlowGateReport {
 }
 
 impl FlowGateReport {
-    /// Returns `true` when zero cases failed, zero were inconclusive, and zero determinacy findings exist.
+    /// Returns `true` ONLY when at least one obligation was checked, zero cases failed, zero were
+    /// inconclusive, and zero determinacy findings exist.
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.does_not_hold == 0 && self.inconclusive == 0 && self.same_theory_findings.is_empty()
+        self.total > 0
+            && self.does_not_hold == 0
+            && self.inconclusive == 0
+            && self.same_theory_findings.is_empty()
     }
 }
 
@@ -6045,6 +6108,15 @@ pub struct MutationGateReport {
     pub inconclusive_baselines: InconclusiveBaselineSummary,
     /// Per-mutant outcomes in catalog order.
     pub mutants: Vec<MutantGateOutcome>,
+}
+
+impl MutationGateReport {
+    /// Returns `true` ONLY when at least one mutant was evaluated, zero unexpected survivors or
+    /// failures occurred, and zero mutants were inconclusive.
+    #[must_use]
+    pub const fn passed(&self) -> bool {
+        self.total > 0 && self.does_not_hold == 0 && self.inconclusive == 0
+    }
 }
 
 type MutantWaveEntry<'a> = (&'a str, Option<(CachedCaseRun, KillClass)>);

@@ -1737,20 +1737,30 @@ fn run_dsl_run(
         (core, BTreeMap::new())
     };
     let results = compare_core_all_tests_with_hooks(&core, &parsed_legs, &wasm_hooks);
-    let mut clean = true;
+    let mut clean = !results.is_empty() && !parsed_legs.is_empty();
     for (_, outcomes) in &results {
-        let mut executed = outcomes
-            .values()
-            .filter(|o| !matches!(o, CanonicalOutcome::NotRun { .. }));
-        let baseline = executed.clone().next();
-        for out in &mut executed {
-            if matches!(out, CanonicalOutcome::Error { .. }) {
-                clean = false;
-            }
-            if let Some(base) = baseline
-                && out != base
-            {
-                clean = false;
+        if outcomes.is_empty() {
+            clean = false;
+            continue;
+        }
+        let mut baseline: Option<&CanonicalOutcome> = None;
+        for out in outcomes.values() {
+            match out {
+                CanonicalOutcome::NotRun { .. }
+                | CanonicalOutcome::Error { .. }
+                | CanonicalOutcome::Incomplete { .. }
+                | CanonicalOutcome::Refused { .. } => {
+                    clean = false;
+                }
+                CanonicalOutcome::Finished { .. } | CanonicalOutcome::NotApplicable => {
+                    if let Some(base) = baseline {
+                        if out != base {
+                            clean = false;
+                        }
+                    } else {
+                        baseline = Some(out);
+                    }
+                }
             }
         }
     }
@@ -2793,7 +2803,7 @@ fn run_flow_check_mutations(
         ..MutationGateOptions::default()
     };
     let mut_report = run_flow_mutations(flow, compiled, baseline, &selected_catalog, &mut_opts)?;
-    let mut_ok = resolution.unresolved == 0 && mut_report.does_not_hold == 0;
+    let mut_ok = resolution.unresolved == 0 && mut_report.passed();
     Ok((resolution, mut_report, mut_ok))
 }
 
@@ -2867,7 +2877,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
         ..FlowGateOptions::default()
     };
     let baseline = run_flow_gate(&flow, &compiled, cas.as_ref(), &baseline_opts)?;
-    let baseline_ok = baseline.does_not_hold == 0 && baseline.same_theory_findings.is_empty();
+    let baseline_ok = baseline.passed();
 
     let (mutation_resolution, mutations_report, mutations_ok) =
         if let Some(mutations_path) = &args.mutations {

@@ -7,9 +7,44 @@ use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
 use crate::lang::load_and_elaborate_with_overrides;
 use kayo_hooks::{GuestPoolConfig, WasmHookRuntime};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKayoManifest {
+    package: RawKayoPackage,
+    #[serde(default)]
+    hooks: BTreeMap<String, RawHookLinkSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKayoPackage {
+    #[serde(default)]
+    name: String,
+    #[serde(default = "default_pkg_version")]
+    version: String,
+    #[expect(dead_code, reason = "validated as known kayo.toml package field")]
+    #[serde(default)]
+    edition: Option<String>,
+    entry: PathBuf,
+}
+
+fn default_pkg_version() -> String {
+    "0.1.0".to_owned()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHookLinkSpec {
+    #[serde(default)]
+    wasm: Option<PathBuf>,
+    #[serde(default, rename = "crate")]
+    crate_dir: Option<PathBuf>,
+}
 
 /// Hook implementation linkage declared under `[hooks.<Name>]` in `kayo.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -58,58 +93,34 @@ impl KayoManifest {
         Self::parse(&raw, root_dir)
     }
 
-    /// Parse `kayo.toml` text given its root directory.
+    /// Parse `kayo.toml` text given its root directory (rejecting unknown sections/fields).
     ///
     /// # Errors
     ///
-    /// Returns [`LangError`] if required `[package] entry` is missing.
+    /// Returns [`LangError`] if TOML parsing fails, unknown fields exist, or `[package] entry` is missing.
     pub fn parse(src: &str, root_dir: PathBuf) -> Result<Self, LangError> {
-        let mut name = String::new();
-        let mut version = "0.1.0".to_owned();
-        let mut entry: Option<PathBuf> = None;
-        let mut hooks: BTreeMap<String, HookLinkSpec> = BTreeMap::new();
-        let mut section = String::new();
-
-        for raw_line in src.lines() {
-            let line = strip_toml_comment(raw_line).trim();
-            if line.is_empty() {
-                continue;
-            }
-            if line.starts_with('[') && line.ends_with(']') {
-                line[1..line.len() - 1].trim().clone_into(&mut section);
-                continue;
-            }
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            let key = k.trim();
-            let val = unquote_toml_str(v.trim());
-            if section == "package" {
-                match key {
-                    "name" => name = val,
-                    "version" => version = val,
-                    "entry" => entry = Some(PathBuf::from(val)),
-                    _ => {}
-                }
-            } else if let Some(hook_name) = section.strip_prefix("hooks.") {
-                let spec = hooks.entry(hook_name.trim().to_owned()).or_default();
-                match key {
-                    "wasm" => spec.wasm = Some(root_dir.join(val)),
-                    "crate" => spec.crate_dir = Some(root_dir.join(val)),
-                    _ => {}
-                }
-            }
-        }
-
-        let entry_rel = entry.ok_or_else(|| LangError::Io {
-            context: root_dir.join("kayo.toml").display().to_string(),
-            detail: "missing `[package] entry = \"...\"`".to_owned(),
+        let context = root_dir.join("kayo.toml").display().to_string();
+        let raw: RawKayoManifest = toml::from_str(src).map_err(|e| LangError::Io {
+            context,
+            detail: format!("kayo.toml parse error: {e}"),
         })?;
-
+        let hooks = raw
+            .hooks
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    HookLinkSpec {
+                        wasm: v.wasm.map(|p| root_dir.join(p)),
+                        crate_dir: v.crate_dir.map(|p| root_dir.join(p)),
+                    },
+                )
+            })
+            .collect();
         Ok(Self {
-            name,
-            version,
-            entry: entry_rel,
+            name: raw.package.name,
+            version: raw.package.version,
+            entry: raw.package.entry,
             root_dir,
             hooks,
         })
@@ -196,32 +207,5 @@ impl LoadedProject {
     pub fn eval_with_wasm_hooks(&self) -> Result<EvalOutcome, LangError> {
         let hooks = self.load_wasm_hooks()?;
         Ok(eval_program_with_wasm_hooks(&self.core, &hooks))
-    }
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_str = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_str => escaped = true,
-            '"' => in_str = !in_str,
-            '#' if !in_str => return &line[..idx],
-            _ => {}
-        }
-    }
-    line
-}
-
-fn unquote_toml_str(v: &str) -> String {
-    let trimmed = v.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1].to_owned()
-    } else {
-        trimmed.to_owned()
     }
 }

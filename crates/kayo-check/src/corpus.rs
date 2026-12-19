@@ -96,6 +96,7 @@ pub fn parse_definition_fast(source: &str) -> Result<KastLoadOutcome, CheckError
 
 /// Convention-based discovery rule for locating executable KORE cases without per-case sidecar TOMLs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DiscoveryRule {
     /// Relative directory or glob pattern under the corpus root (supports `*`, `?`, and `**`).
     pub pattern: String,
@@ -272,6 +273,7 @@ pub fn discover_corpus_cases(
 
 /// Optional `[spec]` metadata section in a declarative [`CorpusManifest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpecSection {
     /// Entry K or KORE specification source path.
     pub entry: PathBuf,
@@ -284,6 +286,7 @@ pub struct SpecSection {
 
 /// Optional `[corpus]` root directory section in a declarative [`CorpusManifest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CorpusSection {
     /// Relative or absolute corpus root directory.
     pub root: PathBuf,
@@ -291,6 +294,7 @@ pub struct CorpusSection {
 
 /// Declarative `[citations]` configuration governing waiver and catalogue citation extraction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CitationConfig {
     /// Citation identifier family (for example `"kk"`).
     pub form: String,
@@ -318,6 +322,7 @@ pub enum ManifestProjectionKind {
 
 /// Declarative `[[projection]]` entry in a [`CorpusManifest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestProjection {
     /// Unique projection name referenced by `[[check]]` and `[[property]]` entries.
     pub name: String,
@@ -357,6 +362,7 @@ impl ManifestProjection {
 
 /// Declarative `[[check]]` entry in a [`CorpusManifest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestCheck {
     /// Unique check identifier.
     pub name: String,
@@ -368,6 +374,7 @@ pub struct ManifestCheck {
 
 /// Declarative `[[property]]` entry in a [`CorpusManifest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestProperty {
     /// Unique property identifier.
     pub name: String,
@@ -396,6 +403,7 @@ pub enum ManifestJudgeMode {
 
 /// Declarative per-case or default judging policy entry in a [`CorpusManifest`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestJudgePolicy {
     /// Judging rule applied to projected outputs.
     #[serde(default)]
@@ -458,6 +466,7 @@ impl ManifestJudgePolicy {
 /// Declarative `FLOW.toml`-style corpus manifest combining specifications, projections, checks,
 /// metamorphic properties, citations, per-case judging policies, and convention-based discovery rules.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CorpusManifest {
     /// Optional `[spec]` metadata block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
