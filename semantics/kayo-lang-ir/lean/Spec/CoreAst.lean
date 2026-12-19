@@ -42,6 +42,25 @@ def __kayo_eq_CoreTy_nested0 (x y : (List CoreTy)) : Bool :=
 termination_by structural x
 end
 instance : BEq CoreTy := ⟨__kayo_eq_CoreTy⟩
+def __kayo_tag_CoreTy : CoreTy → Nat
+  | .Atom _ => 0
+  | .App _ _ => 1
+mutual
+def __kayo_lt_CoreTy (x y : CoreTy) : Bool :=
+  match x, y with
+  | .Atom a0, .Atom b0 => (KayoKeyOrd.kLt a0 b0)
+  | .App a0 a1, .App b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreTy_nested0 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_CoreTy x' < __kayo_tag_CoreTy y'
+termination_by structural x
+def __kayo_lt_CoreTy_nested0 (x y : (List CoreTy)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_CoreTy_nested0 xs ys else (__kayo_lt_CoreTy a b)
+termination_by structural x
+end
+instance : KayoKeyOrd CoreTy := ⟨__kayo_lt_CoreTy⟩
 inductive BuiltinOp where
   | MapEmpty : BuiltinOp
   | MapInsert : BuiltinOp
@@ -219,6 +238,123 @@ def __kayo_eq_BuiltinOp (x y : BuiltinOp) : Bool :=
   | .IntCast a0 a1, .IntCast b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq BuiltinOp := ⟨__kayo_eq_BuiltinOp⟩
+def __kayo_tag_BuiltinOp : BuiltinOp → Nat
+  | .MapEmpty => 0
+  | .MapInsert => 1
+  | .MapGet => 2
+  | .MapGetOr => 3
+  | .MapContains => 4
+  | .MapRemove => 5
+  | .MapEntries => 6
+  | .SetEmpty => 7
+  | .SetInsert => 8
+  | .SetContains => 9
+  | .ListLen => 10
+  | .ListPush => 11
+  | .ListGet => 12
+  | .ListGetOr => 13
+  | .ListSet => 14
+  | .ListTake => 15
+  | .ListDrop => 16
+  | .ListReverse => 17
+  | .ListConcat => 18
+  | .StrLen => 19
+  | .StrConcat => 20
+  | .StrStartsWith => 21
+  | .StrEndsWith => 22
+  | .StrStripPrefix => 23
+  | .StrStripSuffix => 24
+  | .StrSlice => 25
+  | .StrByteAt => 26
+  | .StrUnescapeLit => 27
+  | .BytesEmpty => 28
+  | .BytesFromU8 => 29
+  | .BytesFromList => 30
+  | .BytesZeros => 31
+  | .BytesLen => 32
+  | .BytesGet => 33
+  | .BytesGetOr => 34
+  | .BytesSlice => 35
+  | .BytesConcat => 36
+  | .BytesToU256Be => 37
+  | .BytesFromU256Be => 38
+  | .U256ToHex => 39
+  | .U256FromHex => 40
+  | .IntWrappingAdd _ => 41
+  | .IntWrappingSub _ => 42
+  | .IntWrappingMul _ => 43
+  | .IntCheckedAdd _ => 44
+  | .IntCheckedSub _ => 45
+  | .IntCheckedMul _ => 46
+  | .IntCheckedDiv _ => 47
+  | .IntCheckedRem _ => 48
+  | .IntTruncDiv _ => 49
+  | .IntTruncRem _ => 50
+  | .IntSaturatingAdd _ => 51
+  | .IntSaturatingSub _ => 52
+  | .IntSaturatingMul _ => 53
+  | .IntToStr _ => 54
+  | .IntCast _ _ => 55
+def __kayo_lt_BuiltinOp (x y : BuiltinOp) : Bool :=
+  match x, y with
+  | .MapEmpty, .MapEmpty => false
+  | .MapInsert, .MapInsert => false
+  | .MapGet, .MapGet => false
+  | .MapGetOr, .MapGetOr => false
+  | .MapContains, .MapContains => false
+  | .MapRemove, .MapRemove => false
+  | .MapEntries, .MapEntries => false
+  | .SetEmpty, .SetEmpty => false
+  | .SetInsert, .SetInsert => false
+  | .SetContains, .SetContains => false
+  | .ListLen, .ListLen => false
+  | .ListPush, .ListPush => false
+  | .ListGet, .ListGet => false
+  | .ListGetOr, .ListGetOr => false
+  | .ListSet, .ListSet => false
+  | .ListTake, .ListTake => false
+  | .ListDrop, .ListDrop => false
+  | .ListReverse, .ListReverse => false
+  | .ListConcat, .ListConcat => false
+  | .StrLen, .StrLen => false
+  | .StrConcat, .StrConcat => false
+  | .StrStartsWith, .StrStartsWith => false
+  | .StrEndsWith, .StrEndsWith => false
+  | .StrStripPrefix, .StrStripPrefix => false
+  | .StrStripSuffix, .StrStripSuffix => false
+  | .StrSlice, .StrSlice => false
+  | .StrByteAt, .StrByteAt => false
+  | .StrUnescapeLit, .StrUnescapeLit => false
+  | .BytesEmpty, .BytesEmpty => false
+  | .BytesFromU8, .BytesFromU8 => false
+  | .BytesFromList, .BytesFromList => false
+  | .BytesZeros, .BytesZeros => false
+  | .BytesLen, .BytesLen => false
+  | .BytesGet, .BytesGet => false
+  | .BytesGetOr, .BytesGetOr => false
+  | .BytesSlice, .BytesSlice => false
+  | .BytesConcat, .BytesConcat => false
+  | .BytesToU256Be, .BytesToU256Be => false
+  | .BytesFromU256Be, .BytesFromU256Be => false
+  | .U256ToHex, .U256ToHex => false
+  | .U256FromHex, .U256FromHex => false
+  | .IntWrappingAdd a0, .IntWrappingAdd b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntWrappingSub a0, .IntWrappingSub b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntWrappingMul a0, .IntWrappingMul b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntCheckedAdd a0, .IntCheckedAdd b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntCheckedSub a0, .IntCheckedSub b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntCheckedMul a0, .IntCheckedMul b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntCheckedDiv a0, .IntCheckedDiv b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntCheckedRem a0, .IntCheckedRem b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntTruncDiv a0, .IntTruncDiv b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntTruncRem a0, .IntTruncRem b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntSaturatingAdd a0, .IntSaturatingAdd b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntSaturatingSub a0, .IntSaturatingSub b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntSaturatingMul a0, .IntSaturatingMul b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntToStr a0, .IntToStr b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntCast a0 a1, .IntCast b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_BuiltinOp x' < __kayo_tag_BuiltinOp y'
+instance : KayoKeyOrd BuiltinOp := ⟨__kayo_lt_BuiltinOp⟩
 inductive VarId where
   | Id : Int → VarId
 def __kayo_canon_VarId (x : VarId) : String :=
@@ -230,6 +366,10 @@ def __kayo_eq_VarId (x y : VarId) : Bool :=
   match x, y with
   | .Id a0, .Id b0 => (a0 == b0)
 instance : BEq VarId := ⟨__kayo_eq_VarId⟩
+def __kayo_lt_VarId (x y : VarId) : Bool :=
+  match x, y with
+  | .Id a0, .Id b0 => (KayoKeyOrd.kLt a0 b0)
+instance : KayoKeyOrd VarId := ⟨__kayo_lt_VarId⟩
 inductive BitPart where
   | Lit : Int → Int → BitPart
   | Take : VarId → Int → BitPart
@@ -245,6 +385,15 @@ def __kayo_eq_BitPart (x y : BitPart) : Bool :=
   | .Take a0 a1, .Take b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq BitPart := ⟨__kayo_eq_BitPart⟩
+def __kayo_tag_BitPart : BitPart → Nat
+  | .Lit _ _ => 0
+  | .Take _ _ => 1
+def __kayo_lt_BitPart (x y : BitPart) : Bool :=
+  match x, y with
+  | .Lit a0 a1, .Lit b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Take a0 a1, .Take b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_BitPart x' < __kayo_tag_BitPart y'
+instance : KayoKeyOrd BitPart := ⟨__kayo_lt_BitPart⟩
 inductive Signed where
   | Positive : Int → Signed
   | Negative : Int → Signed
@@ -260,6 +409,15 @@ def __kayo_eq_Signed (x y : Signed) : Bool :=
   | .Negative a0, .Negative b0 => (a0 == b0)
   | _, _ => false
 instance : BEq Signed := ⟨__kayo_eq_Signed⟩
+def __kayo_tag_Signed : Signed → Nat
+  | .Positive _ => 0
+  | .Negative _ => 1
+def __kayo_lt_Signed (x y : Signed) : Bool :=
+  match x, y with
+  | .Positive a0, .Positive b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Negative a0, .Negative b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_Signed x' < __kayo_tag_Signed y'
+instance : KayoKeyOrd Signed := ⟨__kayo_lt_Signed⟩
 mutual
 inductive CorePat where
   | Wild : CorePat
@@ -379,6 +537,80 @@ termination_by structural x
 end
 instance : BEq CorePat := ⟨__kayo_eq_CorePat⟩
 instance : BEq FieldPat := ⟨__kayo_eq_FieldPat⟩
+def __kayo_tag_CorePat : CorePat → Nat
+  | .Wild => 0
+  | .Num _ => 1
+  | .True => 2
+  | .False => 3
+  | .Text _ => 4
+  | .Bind _ => 5
+  | .EqVar _ => 6
+  | .At _ _ => 7
+  | .Or _ _ => 8
+  | .Pair _ _ => 9
+  | .Some _ => 10
+  | .None => 11
+  | .Ok _ => 12
+  | .Err _ => 13
+  | .Ctor _ _ _ => 14
+  | .Variant _ _ _ => 15
+  | .Record _ _ => 16
+  | .Bits _ => 17
+  | .Nil => 18
+  | .Single _ => 19
+  | .Cons _ _ => 20
+def __kayo_tag_FieldPat : FieldPat → Nat
+  | .Field _ _ => 0
+  | .Rest => 1
+mutual
+def __kayo_lt_CorePat (x y : CorePat) : Bool :=
+  match x, y with
+  | .Wild, .Wild => false
+  | .Num a0, .Num b0 => (KayoKeyOrd.kLt a0 b0)
+  | .True, .True => false
+  | .False, .False => false
+  | .Text a0, .Text b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Bind a0, .Bind b0 => (KayoKeyOrd.kLt a0 b0)
+  | .EqVar a0, .EqVar b0 => (KayoKeyOrd.kLt a0 b0)
+  | .At a0 a1, .At b0 b1 => (if (a0 == b0) then (__kayo_lt_CorePat a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Or a0 a1, .Or b0 b1 => (if (a0 == b0) then (__kayo_lt_CorePat a1 b1) else (__kayo_lt_CorePat a0 b0))
+  | .Pair a0 a1, .Pair b0 b1 => (if (a0 == b0) then (__kayo_lt_CorePat a1 b1) else (__kayo_lt_CorePat a0 b0))
+  | .Some a0, .Some b0 => (__kayo_lt_CorePat a0 b0)
+  | .None, .None => false
+  | .Ok a0, .Ok b0 => (__kayo_lt_CorePat a0 b0)
+  | .Err a0, .Err b0 => (__kayo_lt_CorePat a0 b0)
+  | .Ctor a0 a1 a2, .Ctor b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_CorePat_nested0 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Variant a0 a1 a2, .Variant b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_CorePat_nested1 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Record a0 a1, .Record b0 b1 => (if (a0 == b0) then (__kayo_lt_CorePat_nested1 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Bits a0, .Bits b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_CorePat a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_CorePat a1 b1) else (__kayo_lt_CorePat a0 b0))
+  | x', y' => __kayo_tag_CorePat x' < __kayo_tag_CorePat y'
+termination_by structural x
+def __kayo_lt_FieldPat (x y : FieldPat) : Bool :=
+  match x, y with
+  | .Field a0 a1, .Field b0 b1 => (if (a0 == b0) then (__kayo_lt_CorePat a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Rest, .Rest => false
+  | x', y' => __kayo_tag_FieldPat x' < __kayo_tag_FieldPat y'
+termination_by structural x
+def __kayo_lt_CorePat_nested0 (x y : (List CorePat)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_CorePat_nested0 xs ys else (__kayo_lt_CorePat a b)
+termination_by structural x
+def __kayo_lt_CorePat_nested1 (x y : (List FieldPat)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_CorePat_nested1 xs ys else (__kayo_lt_FieldPat a b)
+termination_by structural x
+end
+instance : KayoKeyOrd CorePat := ⟨__kayo_lt_CorePat⟩
+instance : KayoKeyOrd FieldPat := ⟨__kayo_lt_FieldPat⟩
 mutual
 inductive Arm where
   | Case : CorePat → CoreExpr → Arm
@@ -581,6 +813,124 @@ instance : BEq CoreExpr := ⟨__kayo_eq_CoreExpr⟩
 instance : BEq FieldExpr := ⟨__kayo_eq_FieldExpr⟩
 instance : BEq MaybeExpr := ⟨__kayo_eq_MaybeExpr⟩
 instance : BEq Node := ⟨__kayo_eq_Node⟩
+def __kayo_tag_MaybeExpr : MaybeExpr → Nat
+  | .Absent => 0
+  | .Present _ => 1
+def __kayo_tag_Node : Node → Nat
+  | .Unconstrained => 0
+  | .Unit => 1
+  | .Num _ => 2
+  | .True => 3
+  | .False => 4
+  | .Text _ => 5
+  | .Var _ => 6
+  | .Const _ => 7
+  | .Coerce _ _ => 8
+  | .Pair _ _ => 9
+  | .Some _ => 10
+  | .None => 11
+  | .Ok _ => 12
+  | .Err _ => 13
+  | .List _ => 14
+  | .Cons _ _ => 15
+  | .Fold _ _ _ _ _ => 16
+  | .Quant _ _ _ _ => 17
+  | .Builtin _ _ => 18
+  | .Call _ _ => 19
+  | .Ctor _ _ _ => 20
+  | .Variant _ _ _ => 21
+  | .Record _ _ _ => 22
+  | .Field _ _ => 23
+  | .Try _ _ => 24
+  | .Assert _ _ => 25
+  | .Let _ _ _ _ => 26
+  | .If _ _ _ => 27
+  | .Match _ _ => 28
+  | .Unary _ _ => 29
+  | .Binary _ _ _ _ => 30
+  | .Is _ _ => 31
+mutual
+def __kayo_lt_Arm (x y : Arm) : Bool :=
+  match x, y with
+  | .Case a0 a1, .Case b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+termination_by structural x
+def __kayo_lt_CoreExpr (x y : CoreExpr) : Bool :=
+  match x, y with
+  | .Typed a0 a1, .Typed b0 b1 => (if (a0 == b0) then (__kayo_lt_Node a1 b1) else (KayoKeyOrd.kLt a0 b0))
+termination_by structural x
+def __kayo_lt_FieldExpr (x y : FieldExpr) : Bool :=
+  match x, y with
+  | .Field a0 a1, .Field b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+termination_by structural x
+def __kayo_lt_MaybeExpr (x y : MaybeExpr) : Bool :=
+  match x, y with
+  | .Absent, .Absent => false
+  | .Present a0, .Present b0 => (__kayo_lt_CoreExpr a0 b0)
+  | x', y' => __kayo_tag_MaybeExpr x' < __kayo_tag_MaybeExpr y'
+termination_by structural x
+def __kayo_lt_Node (x y : Node) : Bool :=
+  match x, y with
+  | .Unconstrained, .Unconstrained => false
+  | .Unit, .Unit => false
+  | .Num a0, .Num b0 => (KayoKeyOrd.kLt a0 b0)
+  | .True, .True => false
+  | .False, .False => false
+  | .Text a0, .Text b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Var a0, .Var b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Const a0, .Const b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Coerce a0 a1, .Coerce b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Pair a0 a1, .Pair b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (__kayo_lt_CoreExpr a0 b0))
+  | .Some a0, .Some b0 => (__kayo_lt_CoreExpr a0 b0)
+  | .None, .None => false
+  | .Ok a0, .Ok b0 => (__kayo_lt_CoreExpr a0 b0)
+  | .Err a0, .Err b0 => (__kayo_lt_CoreExpr a0 b0)
+  | .List a0, .List b0 => (__kayo_lt_Arm_nested0 a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (__kayo_lt_CoreExpr a0 b0))
+  | .Fold a0 a1 a2 a3 a4, .Fold b0 b1 b2 b3 b4 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (__kayo_lt_CoreExpr a4 b4) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (__kayo_lt_CoreExpr a1 b1)) else (__kayo_lt_CoreExpr a0 b0))
+  | .Quant a0 a1 a2 a3, .Quant b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (__kayo_lt_CoreExpr a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Builtin a0 a1, .Builtin b0 b1 => (if (a0 == b0) then (__kayo_lt_Arm_nested0 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Call a0 a1, .Call b0 b1 => (if (a0 == b0) then (__kayo_lt_Arm_nested0 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Ctor a0 a1 a2, .Ctor b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_Arm_nested0 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Variant a0 a1 a2, .Variant b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_Arm_nested1 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Record a0 a1 a2, .Record b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_Arm_nested1 a2 b2) else (__kayo_lt_MaybeExpr a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Field a0 a1, .Field b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Try a0 a1, .Try b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Assert a0 a1, .Assert b0 b1 => (if (a0 == b0) then (__kayo_lt_MaybeExpr a1 b1) else (__kayo_lt_CoreExpr a0 b0))
+  | .Let a0 a1 a2 a3, .Let b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (__kayo_lt_CoreExpr a3 b3) else (__kayo_lt_CoreExpr a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .If a0 a1 a2, .If b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_CoreExpr a2 b2) else (__kayo_lt_CoreExpr a1 b1)) else (__kayo_lt_CoreExpr a0 b0))
+  | .Match a0 a1, .Match b0 b1 => (if (a0 == b0) then (__kayo_lt_Arm_nested2 a1 b1) else (__kayo_lt_CoreExpr a0 b0))
+  | .Unary a0 a1, .Unary b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Binary a0 a1 a2 a3, .Binary b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (__kayo_lt_CoreExpr a3 b3) else (__kayo_lt_CoreExpr a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Is a0 a1, .Is b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (__kayo_lt_CoreExpr a0 b0))
+  | x', y' => __kayo_tag_Node x' < __kayo_tag_Node y'
+termination_by structural x
+def __kayo_lt_Arm_nested0 (x y : (List CoreExpr)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_Arm_nested0 xs ys else (__kayo_lt_CoreExpr a b)
+termination_by structural x
+def __kayo_lt_Arm_nested1 (x y : (List FieldExpr)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_Arm_nested1 xs ys else (__kayo_lt_FieldExpr a b)
+termination_by structural x
+def __kayo_lt_Arm_nested2 (x y : (List Arm)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_Arm_nested2 xs ys else (__kayo_lt_Arm a b)
+termination_by structural x
+end
+instance : KayoKeyOrd Arm := ⟨__kayo_lt_Arm⟩
+instance : KayoKeyOrd CoreExpr := ⟨__kayo_lt_CoreExpr⟩
+instance : KayoKeyOrd FieldExpr := ⟨__kayo_lt_FieldExpr⟩
+instance : KayoKeyOrd MaybeExpr := ⟨__kayo_lt_MaybeExpr⟩
+instance : KayoKeyOrd Node := ⟨__kayo_lt_Node⟩
 inductive CoreConst where
   | Const : String → CoreTy → CoreExpr → CoreConst
 def __kayo_canon_CoreConst (x : CoreConst) : String :=
@@ -592,6 +942,10 @@ def __kayo_eq_CoreConst (x y : CoreConst) : Bool :=
   match x, y with
   | .Const a0 a1 a2, .Const b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
 instance : BEq CoreConst := ⟨__kayo_eq_CoreConst⟩
+def __kayo_lt_CoreConst (x y : CoreConst) : Bool :=
+  match x, y with
+  | .Const a0 a1 a2, .Const b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd CoreConst := ⟨__kayo_lt_CoreConst⟩
 inductive Param where
   | Arg : VarId → CoreTy → Param
 def __kayo_canon_Param (x : Param) : String :=
@@ -603,6 +957,10 @@ def __kayo_eq_Param (x y : Param) : Bool :=
   match x, y with
   | .Arg a0 a1, .Arg b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq Param := ⟨__kayo_eq_Param⟩
+def __kayo_lt_Param (x y : Param) : Bool :=
+  match x, y with
+  | .Arg a0 a1, .Arg b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd Param := ⟨__kayo_lt_Param⟩
 inductive ParamName where
   | Name : String → ParamName
 def __kayo_canon_ParamName (x : ParamName) : String :=
@@ -614,6 +972,10 @@ def __kayo_eq_ParamName (x y : ParamName) : Bool :=
   match x, y with
   | .Name a0, .Name b0 => (a0 == b0)
 instance : BEq ParamName := ⟨__kayo_eq_ParamName⟩
+def __kayo_lt_ParamName (x y : ParamName) : Bool :=
+  match x, y with
+  | .Name a0, .Name b0 => (KayoKeyOrd.kLt a0 b0)
+instance : KayoKeyOrd ParamName := ⟨__kayo_lt_ParamName⟩
 inductive CoreFn where
   | Fn : String → String → (List ParamName) → (List Param) → CoreTy → MaybeExpr → MaybeExpr → CoreExpr → CoreFn
 def __kayo_canon_CoreFn (x : CoreFn) : String :=
@@ -625,6 +987,10 @@ def __kayo_eq_CoreFn (x y : CoreFn) : Bool :=
   match x, y with
   | .Fn a0 a1 a2 a3 a4 a5 a6 a7, .Fn b0 b1 b2 b3 b4 b5 b6 b7 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7)
 instance : BEq CoreFn := ⟨__kayo_eq_CoreFn⟩
+def __kayo_lt_CoreFn (x y : CoreFn) : Bool :=
+  match x, y with
+  | .Fn a0 a1 a2 a3 a4 a5 a6 a7, .Fn b0 b1 b2 b3 b4 b5 b6 b7 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (if (a4 == b4) then (if (a5 == b5) then (if (a6 == b6) then (KayoKeyOrd.kLt a7 b7) else (KayoKeyOrd.kLt a6 b6)) else (KayoKeyOrd.kLt a5 b5)) else (KayoKeyOrd.kLt a4 b4)) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd CoreFn := ⟨__kayo_lt_CoreFn⟩
 inductive CoreTest where
   | Test : String → CoreExpr → CoreTest
 def __kayo_canon_CoreTest (x : CoreTest) : String :=
@@ -636,6 +1002,10 @@ def __kayo_eq_CoreTest (x y : CoreTest) : Bool :=
   match x, y with
   | .Test a0 a1, .Test b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq CoreTest := ⟨__kayo_eq_CoreTest⟩
+def __kayo_lt_CoreTest (x y : CoreTest) : Bool :=
+  match x, y with
+  | .Test a0 a1, .Test b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd CoreTest := ⟨__kayo_lt_CoreTest⟩
 inductive FieldTy where
   | Field : String → CoreTy → FieldTy
 def __kayo_canon_FieldTy (x : FieldTy) : String :=
@@ -647,6 +1017,10 @@ def __kayo_eq_FieldTy (x y : FieldTy) : Bool :=
   match x, y with
   | .Field a0 a1, .Field b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq FieldTy := ⟨__kayo_eq_FieldTy⟩
+def __kayo_lt_FieldTy (x y : FieldTy) : Bool :=
+  match x, y with
+  | .Field a0 a1, .Field b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd FieldTy := ⟨__kayo_lt_FieldTy⟩
 inductive Variant where
   | Unit : String → Variant
   | Tuple : String → (List CoreTy) → Variant
@@ -665,6 +1039,17 @@ def __kayo_eq_Variant (x y : Variant) : Bool :=
   | .Record a0 a1, .Record b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq Variant := ⟨__kayo_eq_Variant⟩
+def __kayo_tag_Variant : Variant → Nat
+  | .Unit _ => 0
+  | .Tuple _ _ => 1
+  | .Record _ _ => 2
+def __kayo_lt_Variant (x y : Variant) : Bool :=
+  match x, y with
+  | .Unit a0, .Unit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Record a0 a1, .Record b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_Variant x' < __kayo_tag_Variant y'
+instance : KayoKeyOrd Variant := ⟨__kayo_lt_Variant⟩
 inductive DataDecl where
   | Struct : String → (List ParamName) → (List FieldTy) → DataDecl
   | Enum : String → (List ParamName) → (List Variant) → DataDecl
@@ -680,6 +1065,15 @@ def __kayo_eq_DataDecl (x y : DataDecl) : Bool :=
   | .Enum a0 a1 a2, .Enum b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | _, _ => false
 instance : BEq DataDecl := ⟨__kayo_eq_DataDecl⟩
+def __kayo_tag_DataDecl : DataDecl → Nat
+  | .Struct _ _ _ => 0
+  | .Enum _ _ _ => 1
+def __kayo_lt_DataDecl (x y : DataDecl) : Bool :=
+  match x, y with
+  | .Struct a0 a1 a2, .Struct b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Enum a0 a1 a2, .Enum b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_DataDecl x' < __kayo_tag_DataDecl y'
+instance : KayoKeyOrd DataDecl := ⟨__kayo_lt_DataDecl⟩
 inductive CoreProgram where
   | Program : (List DataDecl) → (List CoreConst) → (List CoreFn) → (List CoreTest) → CoreProgram
 def __kayo_canon_CoreProgram (x : CoreProgram) : String :=
@@ -691,6 +1085,10 @@ def __kayo_eq_CoreProgram (x y : CoreProgram) : Bool :=
   match x, y with
   | .Program a0 a1 a2 a3, .Program b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
 instance : BEq CoreProgram := ⟨__kayo_eq_CoreProgram⟩
+def __kayo_lt_CoreProgram (x y : CoreProgram) : Bool :=
+  match x, y with
+  | .Program a0 a1 a2 a3, .Program b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd CoreProgram := ⟨__kayo_lt_CoreProgram⟩
 inductive CoreVal where
   | Unit : CoreVal
   | Num : String → Int → CoreVal
@@ -827,6 +1225,92 @@ def __kayo_eq_CoreVal_nested8 (x y : (String × CoreVal)) : Bool :=
 termination_by structural x
 end
 instance : BEq CoreVal := ⟨__kayo_eq_CoreVal⟩
+def __kayo_tag_CoreVal : CoreVal → Nat
+  | .Unit => 0
+  | .Num _ _ => 1
+  | .Bool _ => 2
+  | .Text _ => 3
+  | .Raw _ => 4
+  | .Opt _ => 5
+  | .Outcome _ => 6
+  | .Pair _ _ => 7
+  | .Seq _ => 8
+  | .Dict _ => 9
+  | .Keys _ => 10
+  | .Record _ _ => 11
+  | .Ctor _ _ _ => 12
+  | .Variant _ _ _ => 13
+mutual
+def __kayo_lt_CoreVal (x y : CoreVal) : Bool :=
+  match x, y with
+  | .Unit, .Unit => false
+  | .Num a0 a1, .Num b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Bool a0, .Bool b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Text a0, .Text b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Raw a0, .Raw b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Opt a0, .Opt b0 => (__kayo_lt_CoreVal_nested0 a0 b0)
+  | .Outcome a0, .Outcome b0 => (__kayo_lt_CoreVal_nested1 a0 b0)
+  | .Pair a0 a1, .Pair b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreVal a1 b1) else (__kayo_lt_CoreVal a0 b0))
+  | .Seq a0, .Seq b0 => (__kayo_lt_CoreVal_nested2 a0 b0)
+  | .Dict a0, .Dict b0 => (__kayo_lt_CoreVal_nested3 a0 b0)
+  | .Keys a0, .Keys b0 => (__kayo_lt_CoreVal_nested3 a0 b0)
+  | .Record a0 a1, .Record b0 b1 => (if (a0 == b0) then (__kayo_lt_CoreVal_nested4 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Ctor a0 a1 a2, .Ctor b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_CoreVal_nested2 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Variant a0 a1 a2, .Variant b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_CoreVal_nested4 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_CoreVal x' < __kayo_tag_CoreVal y'
+termination_by structural x
+def __kayo_lt_CoreVal_nested0 (x y : (Option CoreVal)) : Bool :=
+  match x, y with
+  | some a, some b => (__kayo_lt_CoreVal a b)
+  | some _, none => true
+  | none, _ => false
+termination_by structural x
+def __kayo_lt_CoreVal_nested1 (x y : (Except CoreVal CoreVal)) : Bool :=
+  match x, y with
+  | .ok a, .ok b => (__kayo_lt_CoreVal a b)
+  | .error c, .error d => (__kayo_lt_CoreVal c d)
+  | .ok _, .error _ => true
+  | .error _, .ok _ => false
+termination_by structural x
+def __kayo_lt_CoreVal_nested2 (x y : (List CoreVal)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_CoreVal_nested2 xs ys else (__kayo_lt_CoreVal a b)
+termination_by structural x
+def __kayo_lt_CoreVal_nested3 (x y : (KayoMap CoreVal CoreVal)) : Bool :=
+  match x, y with
+  | ⟨a⟩, ⟨b⟩ => (__kayo_lt_CoreVal_nested5 a b)
+termination_by structural x
+def __kayo_lt_CoreVal_nested4 (x y : (KayoMap String CoreVal)) : Bool :=
+  match x, y with
+  | ⟨a⟩, ⟨b⟩ => (__kayo_lt_CoreVal_nested6 a b)
+termination_by structural x
+def __kayo_lt_CoreVal_nested5 (x y : (List (CoreVal × CoreVal))) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_CoreVal_nested5 xs ys else (__kayo_lt_CoreVal_nested7 a b)
+termination_by structural x
+def __kayo_lt_CoreVal_nested6 (x y : (List (String × CoreVal))) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_CoreVal_nested6 xs ys else (__kayo_lt_CoreVal_nested8 a b)
+termination_by structural x
+def __kayo_lt_CoreVal_nested7 (x y : (CoreVal × CoreVal)) : Bool :=
+  match x, y with
+  | (a,c), (b,d) => if a == b then (__kayo_lt_CoreVal c d) else (__kayo_lt_CoreVal a b)
+termination_by structural x
+def __kayo_lt_CoreVal_nested8 (x y : (String × CoreVal)) : Bool :=
+  match x, y with
+  | (a,c), (b,d) => if a == b then (__kayo_lt_CoreVal c d) else (KayoKeyOrd.kLt a b)
+termination_by structural x
+end
+instance : KayoKeyOrd CoreVal := ⟨__kayo_lt_CoreVal⟩
 
 end KayoSpec
 end

@@ -50,6 +50,7 @@ instance : ToKore UInt8 := ⟨fun n => valInt 0 n.toNat⟩
 instance : ToKore UInt16 := ⟨fun n => valInt 1 n.toNat⟩
 instance : ToKore UInt32 := ⟨fun n => valInt 2 n.toNat⟩
 instance : ToKore UInt64 := ⟨fun n => valInt 3 n.toNat⟩
+instance : ToKore Int64 := ⟨fun n => valInt 4 n.toInt⟩
 instance : ToKore KayoSpec.KayoU256 := ⟨fun n => valU256 n.val⟩
 instance : ToKore Bool := ⟨valBool⟩
 instance : ToKore String := ⟨valStr⟩
@@ -114,12 +115,16 @@ instance : Faithful UInt32 where
   injective := fun {_ _} h => UInt32.toNat_inj.mp (Int.ofNat.inj (valInt_inj.mp h))
 instance : Faithful UInt64 where
   injective := fun {_ _} h => UInt64.toNat_inj.mp (Int.ofNat.inj (valInt_inj.mp h))
+instance : Faithful Int64 where
+  injective := fun {a b} h => by
+    have hi : a.toInt = b.toInt := valInt_inj.mp h
+    exact Int64.toInt_inj.mp hi
 instance : Faithful KayoSpec.KayoU256 where
   injective := by
-    rintro ⟨a⟩ ⟨b⟩ h
-    change valU256 a = valU256 b at h
+    intro a b h
+    change valU256 a.val = valU256 b.val at h
     simp [valU256, ctor_inj] at h
-    exact congrArg KayoSpec.KayoU256.mk (Int.ofNat.inj h)
+    exact KayoSpec.KayoU256.eq_of_val_eq (Int.ofNat.inj h)
 
 instance : Faithful Bool where
   injective := by

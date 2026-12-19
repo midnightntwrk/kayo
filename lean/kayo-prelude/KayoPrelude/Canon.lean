@@ -46,6 +46,9 @@ instance : KayoCanon UInt32 where
 instance : KayoCanon UInt64 where
   kCanon n := s!"int({n.toNat})"
 
+instance : KayoCanon Int64 where
+  kCanon n := s!"int({n.toInt})"
+
 instance : KayoCanon Nat where
   kCanon n := s!"int({n})"
 
@@ -82,6 +85,7 @@ instance : KayoMeasure UInt8 where kMeasure n := Int.ofNat n.toNat
 instance : KayoMeasure UInt16 where kMeasure n := Int.ofNat n.toNat
 instance : KayoMeasure UInt32 where kMeasure n := Int.ofNat n.toNat
 instance : KayoMeasure UInt64 where kMeasure n := Int.ofNat n.toNat
+instance : KayoMeasure Int64 where kMeasure n := n.toInt
 instance : KayoMeasure Nat where kMeasure n := Int.ofNat n
 instance : KayoMeasure Int where kMeasure n := n
 instance {α : Type} : KayoMeasure (List α) where kMeasure xs := Int.ofNat xs.length

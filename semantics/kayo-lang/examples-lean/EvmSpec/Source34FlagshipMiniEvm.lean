@@ -21,6 +21,10 @@ def __kayo_eq_EvmEvent (x y : EvmEvent) : Bool :=
   match x, y with
   | .Op a0, .Op b0 => (a0 == b0)
 instance : BEq EvmEvent := ⟨__kayo_eq_EvmEvent⟩
+def __kayo_lt_EvmEvent (x y : EvmEvent) : Bool :=
+  match x, y with
+  | .Op a0, .Op b0 => (KayoKeyOrd.kLt a0 b0)
+instance : KayoKeyOrd EvmEvent := ⟨__kayo_lt_EvmEvent⟩
 inductive EvmOp where
   | Push : UInt64 → EvmOp
   | Add : EvmOp
@@ -39,6 +43,17 @@ def __kayo_eq_EvmOp (x y : EvmOp) : Bool :=
   | .Hash, .Hash => true
   | _, _ => false
 instance : BEq EvmOp := ⟨__kayo_eq_EvmOp⟩
+def __kayo_tag_EvmOp : EvmOp → Nat
+  | .Push _ => 0
+  | .Add => 1
+  | .Hash => 2
+def __kayo_lt_EvmOp (x y : EvmOp) : Bool :=
+  match x, y with
+  | .Push a0, .Push b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Add, .Add => false
+  | .Hash, .Hash => false
+  | x', y' => __kayo_tag_EvmOp x' < __kayo_tag_EvmOp y'
+instance : KayoKeyOrd EvmOp := ⟨__kayo_lt_EvmOp⟩
 structure MiniEvmTapes where
   stack : (List UInt64)
   gas : UInt64
@@ -49,6 +64,9 @@ structure MiniEvmTapes where
 
 instance : KayoCanon MiniEvmTapes where
   kCanon x := s!"struct(Tapes\{{String.intercalate ", " [s!"code: {KayoCanon.kCanon x.code}", s!"g_base: {KayoCanon.kCanon x.g_base}", s!"g_hash: {KayoCanon.kCanon x.g_hash}", s!"gas: {KayoCanon.kCanon x.gas}", s!"stack: {KayoCanon.kCanon x.stack}"]}})"
+
+instance : KayoKeyOrd MiniEvmTapes where
+  kLt a b := (if a.stack == b.stack then (if a.gas == b.gas then (if a.g_base == b.g_base then (if a.g_hash == b.g_hash then (KayoKeyOrd.kLt a.code b.code) else (KayoKeyOrd.kLt a.g_hash b.g_hash)) else (KayoKeyOrd.kLt a.g_base b.g_base)) else (KayoKeyOrd.kLt a.gas b.gas)) else (KayoKeyOrd.kLt a.stack b.stack))
 
 instance : HasEvmGas MiniEvmTapes where
   get s := { gas := s.gas }
@@ -65,6 +83,9 @@ structure MiniEvmCfg where
   state : MiniEvmState
   deriving Repr, BEq
 
+instance : KayoKeyOrd MiniEvmCfg where
+  kLt a b := if a.tapes == b.tapes then KayoKeyOrd.kLt a.state b.state else KayoKeyOrd.kLt a.tapes b.tapes
+
 structure MiniEvmStepRec where
   tapes : MiniEvmTapes
   state : MiniEvmState
@@ -73,6 +94,9 @@ structure MiniEvmStepRec where
 
 instance : KayoCanon MiniEvmStepRec where
   kCanon s := s!"step(MiniEvm, {KayoCanon.kCanon s.tapes}, {KayoCanon.kCanon s.state}, {KayoCanon.kCanon s.event})"
+
+instance : KayoKeyOrd MiniEvmStepRec where
+  kLt a b := if a.tapes == b.tapes then (if a.state == b.state then KayoKeyOrd.kLt a.event b.event else KayoKeyOrd.kLt a.state b.state) else KayoKeyOrd.kLt a.tapes b.tapes
 
 def MiniEvm_rule_exec_push_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : MiniEvmCfg) : KayoRule (MiniEvmCfg × Option EvmEvent) :=
   (let stack := __kayo_cfg.tapes.stack; let gas := __kayo_cfg.tapes.gas; let g_base := __kayo_cfg.tapes.g_base; let g_hash := __kayo_cfg.tapes.g_hash; let code := __kayo_cfg.tapes.code; (match __kayo_cfg.tapes.code with | __k_lh_5 :: __k_lt_6 => (match __k_lh_5 with | EvmOp.Push __k_cv_7 => (let v := __k_cv_7; (let rest := __k_lt_6; (let st := __kayo_cfg.tapes.stack; (let g := __kayo_cfg.tapes.gas; (do let __k_wr_0 ← (pure (decide (g >= g_base))); if __k_wr_0 then (do let __k_wev_1 ← (pure (EvmEvent.Op g_base)); (do let __k_nt_2 ← (pure (v :: st)); let __k_nt_3 ← (KayoLift.kLift (KayoInt.kSub g g_base)); let __k_nt_4 ← (pure rest); pure ({ tapes := { __kayo_cfg.tapes with stack := __k_nt_2, gas := __k_nt_3, code := __k_nt_4 }, state := __kayo_cfg.state }, (Option.some __k_wev_1)))) else KayoRule.propNone))))) | _ => KayoRule.propNone) | [] => KayoRule.propNone))

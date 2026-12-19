@@ -80,10 +80,9 @@ impl Inputs {
         collect_named_types(ty, &mut self.needed);
         let name = format!("x{}", self.args.len());
         self.args.push(format!("({name} : {})", lean_type(ty)));
-        if matches!(ty, TypeExpr::Int | TypeExpr::I64) {
-            let bits = if *ty == TypeExpr::Int { 127 } else { 63 };
+        if matches!(ty, TypeExpr::Int) {
             self.guards
-                .push(format!("(-(2^{bits}) ≤ {name} ∧ {name} < 2^{bits})"));
+                .push(format!("(-(2^127) ≤ {name} ∧ {name} < 2^127)"));
         }
         name
     }

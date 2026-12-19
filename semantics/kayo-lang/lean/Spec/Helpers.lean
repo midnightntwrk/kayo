@@ -41,6 +41,25 @@ def __kayo_eq_KWidth (x y : KWidth) : Bool :=
   | .Int, .Int => true
   | _, _ => false
 instance : BEq KWidth := ⟨__kayo_eq_KWidth⟩
+def __kayo_tag_KWidth : KWidth → Nat
+  | .U8 => 0
+  | .U16 => 1
+  | .U32 => 2
+  | .U64 => 3
+  | .I64 => 4
+  | .U256 => 5
+  | .Int => 6
+def __kayo_lt_KWidth (x y : KWidth) : Bool :=
+  match x, y with
+  | .U8, .U8 => false
+  | .U16, .U16 => false
+  | .U32, .U32 => false
+  | .U64, .U64 => false
+  | .I64, .I64 => false
+  | .U256, .U256 => false
+  | .Int, .Int => false
+  | x', y' => __kayo_tag_KWidth x' < __kayo_tag_KWidth y'
+instance : KayoKeyOrd KWidth := ⟨__kayo_lt_KWidth⟩
 inductive KVal where
   | Unit : KVal
   | Bool : Bool → KVal
@@ -222,6 +241,123 @@ def __kayo_eq_KVal_nested12 (x y : (Int × KVal)) : Bool :=
 termination_by structural x
 end
 instance : BEq KVal := ⟨__kayo_eq_KVal⟩
+def __kayo_tag_KVal : KVal → Nat
+  | .Unit => 0
+  | .Bool _ => 1
+  | .Int _ _ => 2
+  | .U256Val _ => 3
+  | .Str _ => 4
+  | .Bytes _ => 5
+  | .NoneVal => 6
+  | .SomeVal _ => 7
+  | .OkVal _ => 8
+  | .ErrVal _ => 9
+  | .Tuple _ _ => 10
+  | .NTuple _ => 11
+  | .List _ => 12
+  | .Map _ => 13
+  | .Set _ => 14
+  | .Struct _ _ => 15
+  | .Ctor _ _ _ => 16
+  | .CtorStruct _ _ _ => 17
+  | .Step _ _ _ _ => 18
+  | .Pool _ _ _ => 19
+  | .Closure _ _ _ => 20
+mutual
+def __kayo_lt_KVal (x y : KVal) : Bool :=
+  match x, y with
+  | .Unit, .Unit => false
+  | .Bool a0, .Bool b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Int a0 a1, .Int b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .U256Val a0, .U256Val b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Str a0, .Str b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Bytes a0, .Bytes b0 => (KayoKeyOrd.kLt a0 b0)
+  | .NoneVal, .NoneVal => false
+  | .SomeVal a0, .SomeVal b0 => (__kayo_lt_KVal a0 b0)
+  | .OkVal a0, .OkVal b0 => (__kayo_lt_KVal a0 b0)
+  | .ErrVal a0, .ErrVal b0 => (__kayo_lt_KVal a0 b0)
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (__kayo_lt_KVal a1 b1) else (__kayo_lt_KVal a0 b0))
+  | .NTuple a0, .NTuple b0 => (__kayo_lt_KVal_nested0 a0 b0)
+  | .List a0, .List b0 => (__kayo_lt_KVal_nested0 a0 b0)
+  | .Map a0, .Map b0 => (__kayo_lt_KVal_nested1 a0 b0)
+  | .Set a0, .Set b0 => (__kayo_lt_KVal_nested2 a0 b0)
+  | .Struct a0 a1, .Struct b0 b1 => (if (a0 == b0) then (__kayo_lt_KVal_nested3 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Ctor a0 a1 a2, .Ctor b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KVal_nested0 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .CtorStruct a0 a1 a2, .CtorStruct b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KVal_nested3 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Step a0 a1 a2 a3, .Step b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (__kayo_lt_KVal a3 b3) else (__kayo_lt_KVal a2 b2)) else (__kayo_lt_KVal_nested3 a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Pool a0 a1 a2, .Pool b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KVal_nested4 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Closure a0 a1 a2, .Closure b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KVal_nested3 a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KVal x' < __kayo_tag_KVal y'
+termination_by structural x
+def __kayo_lt_KVal_nested0 (x y : (List KVal)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_KVal_nested0 xs ys else (__kayo_lt_KVal a b)
+termination_by structural x
+def __kayo_lt_KVal_nested1 (x y : (KayoMap KVal KVal)) : Bool :=
+  match x, y with
+  | ⟨a⟩, ⟨b⟩ => (__kayo_lt_KVal_nested5 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested2 (x y : (KayoMap KVal Bool)) : Bool :=
+  match x, y with
+  | ⟨a⟩, ⟨b⟩ => (__kayo_lt_KVal_nested6 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested3 (x y : (KayoMap String KVal)) : Bool :=
+  match x, y with
+  | ⟨a⟩, ⟨b⟩ => (__kayo_lt_KVal_nested7 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested4 (x y : (KayoMap Int KVal)) : Bool :=
+  match x, y with
+  | ⟨a⟩, ⟨b⟩ => (__kayo_lt_KVal_nested8 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested5 (x y : (List (KVal × KVal))) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_KVal_nested5 xs ys else (__kayo_lt_KVal_nested9 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested6 (x y : (List (KVal × Bool))) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_KVal_nested6 xs ys else (__kayo_lt_KVal_nested10 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested7 (x y : (List (String × KVal))) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_KVal_nested7 xs ys else (__kayo_lt_KVal_nested11 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested8 (x y : (List (Int × KVal))) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_KVal_nested8 xs ys else (__kayo_lt_KVal_nested12 a b)
+termination_by structural x
+def __kayo_lt_KVal_nested9 (x y : (KVal × KVal)) : Bool :=
+  match x, y with
+  | (a,c), (b,d) => if a == b then (__kayo_lt_KVal c d) else (__kayo_lt_KVal a b)
+termination_by structural x
+def __kayo_lt_KVal_nested10 (x y : (KVal × Bool)) : Bool :=
+  match x, y with
+  | (a,c), (b,d) => if a == b then (KayoKeyOrd.kLt c d) else (__kayo_lt_KVal a b)
+termination_by structural x
+def __kayo_lt_KVal_nested11 (x y : (String × KVal)) : Bool :=
+  match x, y with
+  | (a,c), (b,d) => if a == b then (__kayo_lt_KVal c d) else (KayoKeyOrd.kLt a b)
+termination_by structural x
+def __kayo_lt_KVal_nested12 (x y : (Int × KVal)) : Bool :=
+  match x, y with
+  | (a,c), (b,d) => if a == b then (__kayo_lt_KVal c d) else (KayoKeyOrd.kLt a b)
+termination_by structural x
+end
+instance : KayoKeyOrd KVal := ⟨__kayo_lt_KVal⟩
 inductive WidthHint where
   | Unknown : WidthHint
   | Binding : WidthHint
@@ -243,6 +379,19 @@ def __kayo_eq_WidthHint (x y : WidthHint) : Bool :=
   | .Required a0, .Required b0 => (a0 == b0)
   | _, _ => false
 instance : BEq WidthHint := ⟨__kayo_eq_WidthHint⟩
+def __kayo_tag_WidthHint : WidthHint → Nat
+  | .Unknown => 0
+  | .Binding => 1
+  | .Fixed _ => 2
+  | .Required _ => 3
+def __kayo_lt_WidthHint (x y : WidthHint) : Bool :=
+  match x, y with
+  | .Unknown, .Unknown => false
+  | .Binding, .Binding => false
+  | .Fixed a0, .Fixed b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Required a0, .Required b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_WidthHint x' < __kayo_tag_WidthHint y'
+instance : KayoKeyOrd WidthHint := ⟨__kayo_lt_WidthHint⟩
 def __kayo_fn_list_contains_str (xs : (List String)) (target : String) : KayoRes Bool :=
   (match xs with | [] => (pure false) | (h :: t) => (if (h == target) then (pure true) else (KayoLift.kLift (__kayo_fn_list_contains_str t target))))
 def __kayo_fn_type_list_vec (xs : KTypeList) : (List KType) :=
@@ -262,7 +411,7 @@ inductive kayo_hex_integer_loopIn where
 inductive kayo_hex_integer_loopOut where
   | ret_hex_integer_loop : Int → kayo_hex_integer_loopOut
 def __kayo_body_hex_integer_loop (text : String) (pos : UInt64) (acc : Int) : KayoBody kayo_hex_integer_loopIn kayo_hex_integer_loopOut Empty Int :=
-  (do let __k_scrut_2 ← (do let __k_s_0 ← (pure text); let __k_i_1 ← (pure pos); pure (kayoStrByteAt __k_s_0 __k_i_1)); (match __k_scrut_2 with | Option.none => (pure acc) | (Option.some 95) => (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); (do let __ans ← KayoBody.request (.call_hex_integer_loop text __k_arg_3 acc); match __ans with | .ret_hex_integer_loop v => pure v | _ => KayoLift.kRefuse "invalid-dispatch")) | (Option.some byte) => (do let __k_lv_5 ← (do let __k_w0_4 ← (pure byte); pure (Int.ofNat __k_w0_4.toNat)); (let c := __k_lv_5; (do let __k_lv_6 ← (if (decide (c >= 97)) then (KayoLift.kLift (KayoInt.kSub c (87 : Int))) else (if (decide (c >= 65)) then (KayoLift.kLift (KayoInt.kSub c (55 : Int))) else (KayoLift.kLift (KayoInt.kSub c (48 : Int))))); (let digit := __k_lv_6; (do let __k_arg_7 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); let __k_arg_9 ← (do let __k_a_8 ← (KayoLift.kLift (KayoInt.kMul acc (16 : Int))); KayoLift.kLift (KayoInt.kAdd __k_a_8 digit)); (do let __ans ← KayoBody.request (.call_hex_integer_loop text __k_arg_7 __k_arg_9); match __ans with | .ret_hex_integer_loop v => pure v | _ => KayoLift.kRefuse "invalid-dispatch"))))))))
+  (do let __k_scrut_2 ← (do let __k_s_0 ← (pure text); let __k_i_1 ← (pure pos); pure (kayoStrByteAt __k_s_0 __k_i_1)); (match __k_scrut_2 with | Option.none => (pure acc) | (Option.some 95) => (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); (do let __ans ← KayoBody.request (.call_hex_integer_loop text __k_arg_3 acc); match __ans with | .ret_hex_integer_loop v => pure v | _ => KayoLift.kRefuse "invalid-dispatch")) | (Option.some byte) => (do let __k_lv_5 ← (do let __k_w0_4 ← (pure byte); pure (Int.ofNat __k_w0_4.toNat)); (let c := __k_lv_5; (do let __k_lv_6 ← (if (decide (c >= (97 : Int))) then (KayoLift.kLift (KayoInt.kSub c (87 : Int))) else (if (decide (c >= (65 : Int))) then (KayoLift.kLift (KayoInt.kSub c (55 : Int))) else (KayoLift.kLift (KayoInt.kSub c (48 : Int))))); (let digit := __k_lv_6; (do let __k_arg_7 ← (KayoLift.kLift (KayoInt.kAdd pos (1 : UInt64))); let __k_arg_9 ← (do let __k_a_8 ← (KayoLift.kLift (KayoInt.kMul acc (16 : Int))); KayoLift.kLift (KayoInt.kAdd __k_a_8 digit)); (do let __ans ← KayoBody.request (.call_hex_integer_loop text __k_arg_7 __k_arg_9); match __ans with | .ret_hex_integer_loop v => pure v | _ => KayoLift.kRefuse "invalid-dispatch"))))))))
 def kayo_hex_integer_loop_body : kayo_hex_integer_loopIn → KayoBody kayo_hex_integer_loopIn kayo_hex_integer_loopOut Empty kayo_hex_integer_loopOut
   | .call_hex_integer_loop text pos acc => do let v ← __kayo_body_hex_integer_loop text pos acc; pure (.ret_hex_integer_loop v)
 def kayo_hex_integer_loop_step (r : kayo_hex_integer_loopIn → Outcome kayo_hex_integer_loopOut) (s : kayo_hex_integer_loopIn) := (kayo_hex_integer_loop_body s).run r
@@ -357,9 +506,9 @@ def __kayo_fn_key_before_fuel (fuel : Nat) (a : KVal) (b : KVal) : Outcome Bool 
   | .ret_key_before v => pure v
   | _ => .refused "invalid-dispatch"
 def __kayo_fn_key_before (a : KVal) (b : KVal) : Outcome Bool := __kayo_fn_key_before_fuel defaultFuel a b
-def __kayo_fn_insert_entry {V : Type} [BEq V] [KayoCanon V] (pair : (KVal × V)) (entries : (List (KVal × V))) : Outcome (List (KVal × V)) :=
+def __kayo_fn_insert_entry {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] (pair : (KVal × V)) (entries : (List (KVal × V))) : Outcome (List (KVal × V)) :=
   ((match entries with | [] => (pure [pair]) | (head :: rest) => (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_key_before (pair).fst (head).fst)); if __k_if_0 then (do let __k_a_1 ← (pure [pair]); let __k_b_2 ← (pure entries); pure (__k_a_1 ++ __k_b_2)) else (do let __k_a_3 ← (pure [head]); let __k_b_4 ← (KayoBody.lift (__kayo_fn_insert_entry pair rest)); pure (__k_a_3 ++ __k_b_4)))) : KayoBody Unit Unit Empty (List (KVal × V))).run (fun _ => .timeout)
-def __kayo_fn_ordered_entries {V : Type} [BEq V] [KayoCanon V] (m : (KayoMap KVal V)) : Outcome (List (KVal × V)) :=
+def __kayo_fn_ordered_entries {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] (m : (KayoMap KVal V)) : Outcome (List (KVal × V)) :=
   ((do let __k_fl_0 ← (do let __k_m_2 ← (pure m); pure __k_m_2.entries); let __k_fi_1 ← (pure ([] : List (KVal × V))); __k_fl_0.foldlM (fun acc pair => (KayoBody.lift (__kayo_fn_insert_entry pair acc))) __k_fi_1) : KayoBody Unit Unit Empty (List (KVal × V))).run (fun _ => .timeout)
 inductive kayo_format_val_listIn where
   | call_format_val_list (xs : (List KVal))

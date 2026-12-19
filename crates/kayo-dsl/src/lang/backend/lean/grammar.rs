@@ -288,7 +288,7 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
                 format!(r#"(kayoParseIntTok (t.replace "_" "")).map (fun n => .t{i} n)"#)
             }
             TypeExpr::I64 => format!(
-                "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.t{i} n) else none)"
+                "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.t{i} (Int64.ofInt n)) else none)"
             ),
             _ => {
                 let n = match spec.ty {

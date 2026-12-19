@@ -25,6 +25,15 @@ def __kayo_eq_KEvent (x y : KEvent) : Bool :=
   | .Rewrote a0, .Rewrote b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KEvent := ⟨__kayo_eq_KEvent⟩
+def __kayo_tag_KEvent : KEvent → Nat
+  | .Compiled _ => 0
+  | .Rewrote _ => 1
+def __kayo_lt_KEvent (x y : KEvent) : Bool :=
+  match x, y with
+  | .Compiled a0, .Compiled b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Rewrote a0, .Rewrote b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KEvent x' < __kayo_tag_KEvent y'
+instance : KayoKeyOrd KEvent := ⟨__kayo_lt_KEvent⟩
 def __kayo_tok_dfa_MiniK_0_step (st : Nat) (b : UInt8) : Option Nat :=
   match st with
   | 0 => (if 9 ≤ b && b ≤ 10 then some 1 else (if b == 13 then some 1 else (if b == 32 then some 1 else none)))
@@ -207,6 +216,9 @@ structure MiniKCompilerTapes where
 instance : KayoCanon MiniKCompilerTapes where
   kCanon x := s!"struct(Tapes\{{String.intercalate ", " [s!"kore_out: {KayoCanon.kCanon x.kore_out}", s!"parsed_rules: {KayoCanon.kCanon x.parsed_rules}", s!"rewritten: {KayoCanon.kCanon x.rewritten}", s!"src_rules: {KayoCanon.kCanon x.src_rules}", s!"term: {KayoCanon.kCanon x.term}"]}})"
 
+instance : KayoKeyOrd MiniKCompilerTapes where
+  kLt a b := (if a.src_rules == b.src_rules then (if a.kore_out == b.kore_out then (if a.parsed_rules == b.parsed_rules then (if a.term == b.term then (KayoKeyOrd.kLt a.rewritten b.rewritten) else (KayoKeyOrd.kLt a.term b.term)) else (KayoKeyOrd.kLt a.parsed_rules b.parsed_rules)) else (KayoKeyOrd.kLt a.kore_out b.kore_out)) else (KayoKeyOrd.kLt a.src_rules b.src_rules))
+
 instance : HasKCompilerState MiniKCompilerTapes where
   get s := { src_rules := s.src_rules, kore_out := s.kore_out, parsed_rules := s.parsed_rules }
   set s g := { s with src_rules := g.src_rules, kore_out := g.kore_out, parsed_rules := g.parsed_rules }
@@ -218,6 +230,9 @@ structure MiniKCompilerCfg where
   state : MiniKCompilerState
   deriving Repr, BEq
 
+instance : KayoKeyOrd MiniKCompilerCfg where
+  kLt a b := if a.tapes == b.tapes then KayoKeyOrd.kLt a.state b.state else KayoKeyOrd.kLt a.tapes b.tapes
+
 structure MiniKCompilerStepRec where
   tapes : MiniKCompilerTapes
   state : MiniKCompilerState
@@ -226,6 +241,9 @@ structure MiniKCompilerStepRec where
 
 instance : KayoCanon MiniKCompilerStepRec where
   kCanon s := s!"step(MiniKCompiler, {KayoCanon.kCanon s.tapes}, {KayoCanon.kCanon s.state}, {KayoCanon.kCanon s.event})"
+
+instance : KayoKeyOrd MiniKCompilerStepRec where
+  kLt a b := if a.tapes == b.tapes then (if a.state == b.state then KayoKeyOrd.kLt a.event b.event else KayoKeyOrd.kLt a.state b.state) else KayoKeyOrd.kLt a.tapes b.tapes
 
 def MiniKCompiler_rule_compile_rule_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : MiniKCompilerCfg) : KayoRule (MiniKCompilerCfg × Option KEvent) :=
   (let src_rules := __kayo_cfg.tapes.src_rules; let kore_out := __kayo_cfg.tapes.kore_out; let parsed_rules := __kayo_cfg.tapes.parsed_rules; let term := __kayo_cfg.tapes.term; let rewritten := __kayo_cfg.tapes.rewritten; (match __kayo_cfg.tapes.src_rules with | __k_lh_11 :: __k_lt_12 => (let toks := __k_lh_11; (let rest := __k_lt_12; (let prs := __kayo_cfg.tapes.parsed_rules; (let ks := __kayo_cfg.tapes.kore_out; (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_MiniK_parse toks)); KayoRule.unwrap __k_tr_1); (let parsed := __k_wl_0; (do let __k_wev_2 ← (do let __k_cf_3 ← (pure (__kayo_fn_emit_kore_term parsed)); pure (KEvent.Compiled __k_cf_3)); (do let __k_nt_4 ← (pure rest); let __k_nt_5 ← (do let __k_l_6 ← (pure ks); let __k_e_7 ← (pure (__kayo_fn_emit_kore_term parsed)); pure (__k_l_6 ++ [__k_e_7])); let __k_nt_8 ← (do let __k_l_9 ← (pure prs); let __k_e_10 ← (pure parsed); pure (__k_l_9 ++ [__k_e_10])); pure ({ tapes := { __kayo_cfg.tapes with src_rules := __k_nt_4, kore_out := __k_nt_5, parsed_rules := __k_nt_8 }, state := __kayo_cfg.state }, (Option.some __k_wev_2)))))))))) | [] => KayoRule.propNone))

@@ -37,6 +37,22 @@ def __kayo_eq_KAst (x y : KAst) : Bool :=
 termination_by structural x
 end
 instance : BEq KAst := ⟨__kayo_eq_KAst⟩
+def __kayo_tag_KAst : KAst → Nat
+  | .Rule _ _ => 0
+  | .Add _ _ => 1
+  | .Lit _ => 2
+  | .Var _ => 3
+mutual
+def __kayo_lt_KAst (x y : KAst) : Bool :=
+  match x, y with
+  | .Rule a0 a1, .Rule b0 b1 => (if (a0 == b0) then (__kayo_lt_KAst a1 b1) else (__kayo_lt_KAst a0 b0))
+  | .Add a0 a1, .Add b0 b1 => (if (a0 == b0) then (__kayo_lt_KAst a1 b1) else (__kayo_lt_KAst a0 b0))
+  | .Lit a0, .Lit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Var a0, .Var b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KAst x' < __kayo_tag_KAst y'
+termination_by structural x
+end
+instance : KayoKeyOrd KAst := ⟨__kayo_lt_KAst⟩
 inductive KayoRule (α : Type) where
   | ok : α → KayoRule α
   | propNone : KayoRule α

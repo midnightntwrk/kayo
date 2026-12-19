@@ -32,7 +32,7 @@ fn encode_val_lean(val: &Val, ty: &TypeExpr) -> Option<String> {
         (Val::Unit, TypeExpr::Unit) => Some("()".to_owned()),
         (Val::Bool(b), TypeExpr::Bool) => Some(if *b { "true" } else { "false" }.to_owned()),
         (Val::Z(n), TypeExpr::Int) => Some(format!("({n} : Int)")),
-        (Val::Int(IntWidth::I64, n), TypeExpr::I64) => Some(format!("({n} : Int)")),
+        (Val::Int(IntWidth::I64, n), TypeExpr::I64) => Some(format!("(Int64.ofInt ({n}))")),
         (Val::Int(_, n), TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64) => {
             Some(format!("({n} : {})", lean_type(ty)))
         }

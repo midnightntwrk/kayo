@@ -104,6 +104,64 @@ termination_by structural x
 end
 instance : BEq KType := ⟨__kayo_eq_KType⟩
 instance : BEq KTypeList := ⟨__kayo_eq_KTypeList⟩
+def __kayo_tag_KType : KType → Nat
+  | .Unit => 0
+  | .Bool => 1
+  | .U8 => 2
+  | .U16 => 3
+  | .U32 => 4
+  | .U64 => 5
+  | .I64 => 6
+  | .U256 => 7
+  | .Int => 8
+  | .Str => 9
+  | .Bytes => 10
+  | .Named _ => 11
+  | .LiteralRange _ _ => 12
+  | .Any => 13
+  | .Conflict => 14
+  | .MachineStep _ => 15
+  | .MachineTapes _ => 16
+  | .Generic _ _ => 17
+  | .Tuple _ _ => 18
+def __kayo_tag_KTypeList : KTypeList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KType (x y : KType) : Bool :=
+  match x, y with
+  | .Unit, .Unit => false
+  | .Bool, .Bool => false
+  | .U8, .U8 => false
+  | .U16, .U16 => false
+  | .U32, .U32 => false
+  | .U64, .U64 => false
+  | .I64, .I64 => false
+  | .U256, .U256 => false
+  | .Int, .Int => false
+  | .Str, .Str => false
+  | .Bytes, .Bytes => false
+  | .Named a0, .Named b0 => (KayoKeyOrd.kLt a0 b0)
+  | .LiteralRange a0 a1, .LiteralRange b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Any, .Any => false
+  | .Conflict, .Conflict => false
+  | .MachineStep a0, .MachineStep b0 => (__kayo_lt_KType a0 b0)
+  | .MachineTapes a0, .MachineTapes b0 => (__kayo_lt_KType a0 b0)
+  | .Generic a0 a1, .Generic b0 b1 => (if (a0 == b0) then (__kayo_lt_KTypeList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (__kayo_lt_KTypeList a1 b1) else (__kayo_lt_KType a0 b0))
+  | x', y' => __kayo_tag_KType x' < __kayo_tag_KType y'
+termination_by structural x
+def __kayo_lt_KTypeList (x y : KTypeList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KType a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KTypeList a1 b1) else (__kayo_lt_KType a0 b0))
+  | x', y' => __kayo_tag_KTypeList x' < __kayo_tag_KTypeList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KType := ⟨__kayo_lt_KType⟩
+instance : KayoKeyOrd KTypeList := ⟨__kayo_lt_KTypeList⟩
 inductive KEffectBind where
   | Bind : String → String → KEffectBind
 def __kayo_canon_KEffectBind (x : KEffectBind) : String :=
@@ -115,6 +173,10 @@ def __kayo_eq_KEffectBind (x y : KEffectBind) : Bool :=
   match x, y with
   | .Bind a0 a1, .Bind b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq KEffectBind := ⟨__kayo_eq_KEffectBind⟩
+def __kayo_lt_KEffectBind (x y : KEffectBind) : Bool :=
+  match x, y with
+  | .Bind a0 a1, .Bind b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KEffectBind := ⟨__kayo_lt_KEffectBind⟩
 inductive KEffectBindList where
   | Nil : KEffectBindList
   | One : String → String → KEffectBindList
@@ -142,6 +204,22 @@ def __kayo_eq_KEffectBindList (x y : KEffectBindList) : Bool :=
 termination_by structural x
 end
 instance : BEq KEffectBindList := ⟨__kayo_eq_KEffectBindList⟩
+def __kayo_tag_KEffectBindList : KEffectBindList → Nat
+  | .Nil => 0
+  | .One _ _ => 1
+  | .Single _ => 2
+  | .Cons _ _ => 3
+mutual
+def __kayo_lt_KEffectBindList (x y : KEffectBindList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .One a0 a1, .One b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KEffectBindList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KEffectBindList x' < __kayo_tag_KEffectBindList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KEffectBindList := ⟨__kayo_lt_KEffectBindList⟩
 inductive KBitField where
   | Lit : Int → Int → KBitField
   | HexLit : String → Int → KBitField
@@ -160,6 +238,17 @@ def __kayo_eq_KBitField (x y : KBitField) : Bool :=
   | .Var a0 a1, .Var b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KBitField := ⟨__kayo_eq_KBitField⟩
+def __kayo_tag_KBitField : KBitField → Nat
+  | .Lit _ _ => 0
+  | .HexLit _ _ => 1
+  | .Var _ _ => 2
+def __kayo_lt_KBitField (x y : KBitField) : Bool :=
+  match x, y with
+  | .Lit a0 a1, .Lit b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .HexLit a0 a1, .HexLit b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Var a0 a1, .Var b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KBitField x' < __kayo_tag_KBitField y'
+instance : KayoKeyOrd KBitField := ⟨__kayo_lt_KBitField⟩
 inductive KBitFieldList where
   | Nil : KBitFieldList
   | Single : KBitField → KBitFieldList
@@ -184,6 +273,20 @@ def __kayo_eq_KBitFieldList (x y : KBitFieldList) : Bool :=
 termination_by structural x
 end
 instance : BEq KBitFieldList := ⟨__kayo_eq_KBitFieldList⟩
+def __kayo_tag_KBitFieldList : KBitFieldList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KBitFieldList (x y : KBitFieldList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KBitFieldList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KBitFieldList x' < __kayo_tag_KBitFieldList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KBitFieldList := ⟨__kayo_lt_KBitFieldList⟩
 mutual
 inductive KFieldPat where
   | Shorthand : String → KFieldPat
@@ -358,6 +461,112 @@ instance : BEq KListPatElem := ⟨__kayo_eq_KListPatElem⟩
 instance : BEq KListPatElemList := ⟨__kayo_eq_KListPatElemList⟩
 instance : BEq KPat := ⟨__kayo_eq_KPat⟩
 instance : BEq KPatList := ⟨__kayo_eq_KPatList⟩
+def __kayo_tag_KFieldPat : KFieldPat → Nat
+  | .Shorthand _ => 0
+  | .Field _ _ => 1
+def __kayo_tag_KFieldPatList : KFieldPatList → Nat
+  | .Nil => 0
+  | .Rest => 1
+  | .Single _ => 2
+  | .Cons _ _ => 3
+def __kayo_tag_KListPatElem : KListPatElem → Nat
+  | .Elem _ => 0
+  | .RestWild => 1
+  | .RestBind _ => 2
+def __kayo_tag_KListPatElemList : KListPatElemList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+def __kayo_tag_KPat : KPat → Nat
+  | .Wild => 0
+  | .Var _ => 1
+  | .IntLit _ => 2
+  | .DecLit _ => 3
+  | .HexLit _ => 4
+  | .BoolTrue => 5
+  | .BoolFalse => 6
+  | .StrLit _ => 7
+  | .Unit => 8
+  | .Tuple _ _ => 9
+  | .List _ => 10
+  | .CtorTuple _ _ _ => 11
+  | .CtorStruct _ _ _ => 12
+  | .CtorUnit _ _ => 13
+  | .Struct _ _ => 14
+  | .AnonStruct _ => 15
+  | .Bits _ => 16
+  | .At _ _ => 17
+  | .Or _ _ => 18
+def __kayo_tag_KPatList : KPatList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KFieldPat (x y : KFieldPat) : Bool :=
+  match x, y with
+  | .Shorthand a0, .Shorthand b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Field a0 a1, .Field b0 b1 => (if (a0 == b0) then (__kayo_lt_KPat a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KFieldPat x' < __kayo_tag_KFieldPat y'
+termination_by structural x
+def __kayo_lt_KFieldPatList (x y : KFieldPatList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Rest, .Rest => false
+  | .Single a0, .Single b0 => (__kayo_lt_KFieldPat a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KFieldPatList a1 b1) else (__kayo_lt_KFieldPat a0 b0))
+  | x', y' => __kayo_tag_KFieldPatList x' < __kayo_tag_KFieldPatList y'
+termination_by structural x
+def __kayo_lt_KListPatElem (x y : KListPatElem) : Bool :=
+  match x, y with
+  | .Elem a0, .Elem b0 => (__kayo_lt_KPat a0 b0)
+  | .RestWild, .RestWild => false
+  | .RestBind a0, .RestBind b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KListPatElem x' < __kayo_tag_KListPatElem y'
+termination_by structural x
+def __kayo_lt_KListPatElemList (x y : KListPatElemList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KListPatElem a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KListPatElemList a1 b1) else (__kayo_lt_KListPatElem a0 b0))
+  | x', y' => __kayo_tag_KListPatElemList x' < __kayo_tag_KListPatElemList y'
+termination_by structural x
+def __kayo_lt_KPat (x y : KPat) : Bool :=
+  match x, y with
+  | .Wild, .Wild => false
+  | .Var a0, .Var b0 => (KayoKeyOrd.kLt a0 b0)
+  | .IntLit a0, .IntLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .DecLit a0, .DecLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .HexLit a0, .HexLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .BoolTrue, .BoolTrue => false
+  | .BoolFalse, .BoolFalse => false
+  | .StrLit a0, .StrLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Unit, .Unit => false
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (__kayo_lt_KPatList a1 b1) else (__kayo_lt_KPat a0 b0))
+  | .List a0, .List b0 => (__kayo_lt_KListPatElemList a0 b0)
+  | .CtorTuple a0 a1 a2, .CtorTuple b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KPatList a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .CtorStruct a0 a1 a2, .CtorStruct b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KFieldPatList a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .CtorUnit a0 a1, .CtorUnit b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Struct a0 a1, .Struct b0 b1 => (if (a0 == b0) then (__kayo_lt_KFieldPatList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .AnonStruct a0, .AnonStruct b0 => (__kayo_lt_KFieldPatList a0 b0)
+  | .Bits a0, .Bits b0 => (KayoKeyOrd.kLt a0 b0)
+  | .At a0 a1, .At b0 b1 => (if (a0 == b0) then (__kayo_lt_KPat a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Or a0 a1, .Or b0 b1 => (if (a0 == b0) then (__kayo_lt_KPat a1 b1) else (__kayo_lt_KPat a0 b0))
+  | x', y' => __kayo_tag_KPat x' < __kayo_tag_KPat y'
+termination_by structural x
+def __kayo_lt_KPatList (x y : KPatList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KPat a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KPatList a1 b1) else (__kayo_lt_KPat a0 b0))
+  | x', y' => __kayo_tag_KPatList x' < __kayo_tag_KPatList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KFieldPat := ⟨__kayo_lt_KFieldPat⟩
+instance : KayoKeyOrd KFieldPatList := ⟨__kayo_lt_KFieldPatList⟩
+instance : KayoKeyOrd KListPatElem := ⟨__kayo_lt_KListPatElem⟩
+instance : KayoKeyOrd KListPatElemList := ⟨__kayo_lt_KListPatElemList⟩
+instance : KayoKeyOrd KPat := ⟨__kayo_lt_KPat⟩
+instance : KayoKeyOrd KPatList := ⟨__kayo_lt_KPatList⟩
 inductive KStatePat where
   | Unit : String → KStatePat
   | Tuple : String → KPatList → KStatePat
@@ -376,6 +585,17 @@ def __kayo_eq_KStatePat (x y : KStatePat) : Bool :=
   | .Struct a0 a1, .Struct b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KStatePat := ⟨__kayo_eq_KStatePat⟩
+def __kayo_tag_KStatePat : KStatePat → Nat
+  | .Unit _ => 0
+  | .Tuple _ _ => 1
+  | .Struct _ _ => 2
+def __kayo_lt_KStatePat (x y : KStatePat) : Bool :=
+  match x, y with
+  | .Unit a0, .Unit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Struct a0 a1, .Struct b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KStatePat x' < __kayo_tag_KStatePat y'
+instance : KayoKeyOrd KStatePat := ⟨__kayo_lt_KStatePat⟩
 mutual
 inductive KBlock where
   | Empty : KBlock
@@ -805,6 +1025,263 @@ instance : BEq KListElemList := ⟨__kayo_eq_KListElemList⟩
 instance : BEq KMatchArm := ⟨__kayo_eq_KMatchArm⟩
 instance : BEq KMatchArmList := ⟨__kayo_eq_KMatchArmList⟩
 instance : BEq KStmt := ⟨__kayo_eq_KStmt⟩
+def __kayo_tag_KBlock : KBlock → Nat
+  | .Empty => 0
+  | .Tail _ => 1
+  | .ExprSeq _ _ => 2
+  | .StmtSeq _ _ => 3
+def __kayo_tag_KExpr : KExpr → Nat
+  | .Unconstrained _ => 0
+  | .Unit => 1
+  | .IntLit _ => 2
+  | .FixedLit _ _ => 3
+  | .HexLit _ => 4
+  | .BoolTrue => 5
+  | .BoolFalse => 6
+  | .StrLit _ => 7
+  | .Var _ => 8
+  | .Block _ => 9
+  | .Tuple _ _ => 10
+  | .List _ => 11
+  | .StructLit _ _ => 12
+  | .Call _ _ => 13
+  | .QualPath _ _ => 14
+  | .QualCall _ _ _ => 15
+  | .QualStruct _ _ _ => 16
+  | .MachineInit _ _ => 17
+  | .MachineRun _ _ => 18
+  | .Field _ _ => 19
+  | .Index _ _ => 20
+  | .MethodCall _ _ _ => 21
+  | .Try _ => 22
+  | .Handle _ _ => 23
+  | .HandleEffect _ _ => 24
+  | .IsPat _ _ => 25
+  | .Neg _ => 26
+  | .Not _ => 27
+  | .Mul _ _ => 28
+  | .Div _ _ => 29
+  | .Rem _ _ => 30
+  | .Add _ _ => 31
+  | .Sub _ _ => 32
+  | .Concat _ _ => 33
+  | .Shl _ _ => 34
+  | .Shr _ _ => 35
+  | .BitAnd _ _ => 36
+  | .BitXor _ _ => 37
+  | .BitOr _ _ => 38
+  | .Eq _ _ => 39
+  | .Ne _ _ => 40
+  | .Lt _ _ => 41
+  | .Le _ _ => 42
+  | .Gt _ _ => 43
+  | .Ge _ _ => 44
+  | .And _ _ => 45
+  | .Or _ _ => 46
+  | .Implies _ _ => 47
+  | .Pipe _ _ => 48
+  | .If _ _ _ => 49
+  | .Match _ _ => 50
+  | .Lambda _ _ => 51
+  | .Forall _ _ _ => 52
+  | .Exists _ _ _ => 53
+  | .Let _ _ _ _ => 54
+def __kayo_tag_KExprList : KExprList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+def __kayo_tag_KFieldInit : KFieldInit → Nat
+  | .Shorthand _ => 0
+  | .Init _ _ => 1
+  | .Spread _ => 2
+def __kayo_tag_KFieldInitList : KFieldInitList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+def __kayo_tag_KHandleArmList : KHandleArmList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+def __kayo_tag_KListElem : KListElem → Nat
+  | .Expr _ => 0
+  | .Spread _ => 1
+def __kayo_tag_KListElemList : KListElemList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+def __kayo_tag_KMatchArmList : KMatchArmList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+def __kayo_tag_KStmt : KStmt → Nat
+  | .Let _ _ _ => 0
+  | .Requires _ => 1
+  | .Emit _ => 2
+  | .Discard _ => 3
+  | .Expr _ => 4
+mutual
+def __kayo_lt_KBlock (x y : KBlock) : Bool :=
+  match x, y with
+  | .Empty, .Empty => false
+  | .Tail a0, .Tail b0 => (__kayo_lt_KExpr a0 b0)
+  | .ExprSeq a0 a1, .ExprSeq b0 b1 => (if (a0 == b0) then (__kayo_lt_KBlock a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .StmtSeq a0 a1, .StmtSeq b0 b1 => (if (a0 == b0) then (__kayo_lt_KBlock a1 b1) else (__kayo_lt_KStmt a0 b0))
+  | x', y' => __kayo_tag_KBlock x' < __kayo_tag_KBlock y'
+termination_by structural x
+def __kayo_lt_KCondExpr (x y : KCondExpr) : Bool :=
+  match x, y with
+  | .Wrap a0, .Wrap b0 => (__kayo_lt_KExpr a0 b0)
+termination_by structural x
+def __kayo_lt_KExpr (x y : KExpr) : Bool :=
+  match x, y with
+  | .Unconstrained a0, .Unconstrained b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Unit, .Unit => false
+  | .IntLit a0, .IntLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .FixedLit a0 a1, .FixedLit b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .HexLit a0, .HexLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .BoolTrue, .BoolTrue => false
+  | .BoolFalse, .BoolFalse => false
+  | .StrLit a0, .StrLit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Var a0, .Var b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Block a0, .Block b0 => (__kayo_lt_KBlock a0 b0)
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (__kayo_lt_KExprList a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .List a0, .List b0 => (__kayo_lt_KListElemList a0 b0)
+  | .StructLit a0 a1, .StructLit b0 b1 => (if (a0 == b0) then (__kayo_lt_KFieldInitList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Call a0 a1, .Call b0 b1 => (if (a0 == b0) then (__kayo_lt_KExprList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .QualPath a0 a1, .QualPath b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .QualCall a0 a1 a2, .QualCall b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KExprList a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .QualStruct a0 a1 a2, .QualStruct b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KFieldInitList a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .MachineInit a0 a1, .MachineInit b0 b1 => (if (a0 == b0) then (__kayo_lt_KFieldInitList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .MachineRun a0 a1, .MachineRun b0 b1 => (if (a0 == b0) then (__kayo_lt_KFieldInitList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Field a0 a1, .Field b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Index a0 a1, .Index b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .MethodCall a0 a1 a2, .MethodCall b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KExprList a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (__kayo_lt_KExpr a0 b0))
+  | .Try a0, .Try b0 => (__kayo_lt_KExpr a0 b0)
+  | .Handle a0 a1, .Handle b0 b1 => (if (a0 == b0) then (__kayo_lt_KHandleArmList a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .HandleEffect a0 a1, .HandleEffect b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .IsPat a0 a1, .IsPat b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Neg a0, .Neg b0 => (__kayo_lt_KExpr a0 b0)
+  | .Not a0, .Not b0 => (__kayo_lt_KExpr a0 b0)
+  | .Mul a0 a1, .Mul b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Div a0 a1, .Div b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Rem a0 a1, .Rem b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Add a0 a1, .Add b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Sub a0 a1, .Sub b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Concat a0 a1, .Concat b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Shl a0 a1, .Shl b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Shr a0 a1, .Shr b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .BitAnd a0 a1, .BitAnd b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .BitXor a0 a1, .BitXor b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .BitOr a0 a1, .BitOr b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Eq a0 a1, .Eq b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Ne a0 a1, .Ne b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Lt a0 a1, .Lt b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Le a0 a1, .Le b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Gt a0 a1, .Gt b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Ge a0 a1, .Ge b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .And a0 a1, .And b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Or a0 a1, .Or b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Implies a0 a1, .Implies b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .Pipe a0 a1, .Pipe b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | .If a0 a1 a2, .If b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KBlock_nested0 a2 b2) else (__kayo_lt_KBlock a1 b1)) else (__kayo_lt_KCondExpr a0 b0))
+  | .Match a0 a1, .Match b0 b1 => (if (a0 == b0) then (__kayo_lt_KMatchArmList a1 b1) else (__kayo_lt_KCondExpr a0 b0))
+  | .Lambda a0 a1, .Lambda b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Forall a0 a1 a2, .Forall b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KExpr a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Exists a0 a1 a2, .Exists b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KExpr a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Let a0 a1 a2 a3, .Let b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (__kayo_lt_KExpr a3 b3) else (__kayo_lt_KExpr a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KExpr x' < __kayo_tag_KExpr y'
+termination_by structural x
+def __kayo_lt_KExprList (x y : KExprList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KExpr a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KExprList a1 b1) else (__kayo_lt_KExpr a0 b0))
+  | x', y' => __kayo_tag_KExprList x' < __kayo_tag_KExprList y'
+termination_by structural x
+def __kayo_lt_KFieldInit (x y : KFieldInit) : Bool :=
+  match x, y with
+  | .Shorthand a0, .Shorthand b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Init a0 a1, .Init b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Spread a0, .Spread b0 => (__kayo_lt_KExpr a0 b0)
+  | x', y' => __kayo_tag_KFieldInit x' < __kayo_tag_KFieldInit y'
+termination_by structural x
+def __kayo_lt_KFieldInitList (x y : KFieldInitList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KFieldInit a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KFieldInitList a1 b1) else (__kayo_lt_KFieldInit a0 b0))
+  | x', y' => __kayo_tag_KFieldInitList x' < __kayo_tag_KFieldInitList y'
+termination_by structural x
+def __kayo_lt_KHandleArm (x y : KHandleArm) : Bool :=
+  match x, y with
+  | .Arm a0 a1, .Arm b0 b1 => (if (a0 == b0) then (__kayo_lt_KExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+termination_by structural x
+def __kayo_lt_KHandleArmList (x y : KHandleArmList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KHandleArm a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KHandleArmList a1 b1) else (__kayo_lt_KHandleArm a0 b0))
+  | x', y' => __kayo_tag_KHandleArmList x' < __kayo_tag_KHandleArmList y'
+termination_by structural x
+def __kayo_lt_KListElem (x y : KListElem) : Bool :=
+  match x, y with
+  | .Expr a0, .Expr b0 => (__kayo_lt_KExpr a0 b0)
+  | .Spread a0, .Spread b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KListElem x' < __kayo_tag_KListElem y'
+termination_by structural x
+def __kayo_lt_KListElemList (x y : KListElemList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KListElem a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KListElemList a1 b1) else (__kayo_lt_KListElem a0 b0))
+  | x', y' => __kayo_tag_KListElemList x' < __kayo_tag_KListElemList y'
+termination_by structural x
+def __kayo_lt_KMatchArm (x y : KMatchArm) : Bool :=
+  match x, y with
+  | .Arm a0 a1 a2, .Arm b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KExpr a2 b2) else (__kayo_lt_KBlock_nested1 a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+termination_by structural x
+def __kayo_lt_KMatchArmList (x y : KMatchArmList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (__kayo_lt_KMatchArm a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KMatchArmList a1 b1) else (__kayo_lt_KMatchArm a0 b0))
+  | x', y' => __kayo_tag_KMatchArmList x' < __kayo_tag_KMatchArmList y'
+termination_by structural x
+def __kayo_lt_KStmt (x y : KStmt) : Bool :=
+  match x, y with
+  | .Let a0 a1 a2, .Let b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KExpr a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Requires a0, .Requires b0 => (__kayo_lt_KExpr a0 b0)
+  | .Emit a0, .Emit b0 => (__kayo_lt_KExpr a0 b0)
+  | .Discard a0, .Discard b0 => (__kayo_lt_KExpr a0 b0)
+  | .Expr a0, .Expr b0 => (__kayo_lt_KExpr a0 b0)
+  | x', y' => __kayo_tag_KStmt x' < __kayo_tag_KStmt y'
+termination_by structural x
+def __kayo_lt_KBlock_nested0 (x y : (Option KExpr)) : Bool :=
+  match x, y with
+  | some a, some b => (__kayo_lt_KExpr a b)
+  | some _, none => true
+  | none, _ => false
+termination_by structural x
+def __kayo_lt_KBlock_nested1 (x y : (Option KBlock)) : Bool :=
+  match x, y with
+  | some a, some b => (__kayo_lt_KBlock a b)
+  | some _, none => true
+  | none, _ => false
+termination_by structural x
+end
+instance : KayoKeyOrd KBlock := ⟨__kayo_lt_KBlock⟩
+instance : KayoKeyOrd KCondExpr := ⟨__kayo_lt_KCondExpr⟩
+instance : KayoKeyOrd KExpr := ⟨__kayo_lt_KExpr⟩
+instance : KayoKeyOrd KExprList := ⟨__kayo_lt_KExprList⟩
+instance : KayoKeyOrd KFieldInit := ⟨__kayo_lt_KFieldInit⟩
+instance : KayoKeyOrd KFieldInitList := ⟨__kayo_lt_KFieldInitList⟩
+instance : KayoKeyOrd KHandleArm := ⟨__kayo_lt_KHandleArm⟩
+instance : KayoKeyOrd KHandleArmList := ⟨__kayo_lt_KHandleArmList⟩
+instance : KayoKeyOrd KListElem := ⟨__kayo_lt_KListElem⟩
+instance : KayoKeyOrd KListElemList := ⟨__kayo_lt_KListElemList⟩
+instance : KayoKeyOrd KMatchArm := ⟨__kayo_lt_KMatchArm⟩
+instance : KayoKeyOrd KMatchArmList := ⟨__kayo_lt_KMatchArmList⟩
+instance : KayoKeyOrd KStmt := ⟨__kayo_lt_KStmt⟩
 inductive KParam where
   | Param : String → KType → KParam
 def __kayo_canon_KParam (x : KParam) : String :=
@@ -816,6 +1293,10 @@ def __kayo_eq_KParam (x y : KParam) : Bool :=
   match x, y with
   | .Param a0 a1, .Param b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq KParam := ⟨__kayo_eq_KParam⟩
+def __kayo_lt_KParam (x y : KParam) : Bool :=
+  match x, y with
+  | .Param a0 a1, .Param b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KParam := ⟨__kayo_lt_KParam⟩
 inductive KParamList where
   | Nil : KParamList
   | Single : KParam → KParamList
@@ -840,6 +1321,20 @@ def __kayo_eq_KParamList (x y : KParamList) : Bool :=
 termination_by structural x
 end
 instance : BEq KParamList := ⟨__kayo_eq_KParamList⟩
+def __kayo_tag_KParamList : KParamList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KParamList (x y : KParamList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KParamList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KParamList x' < __kayo_tag_KParamList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KParamList := ⟨__kayo_lt_KParamList⟩
 inductive KTapeDiff where
   | Read : String → KPat → KTapeDiff
   | Write : String → KPat → KExpr → KTapeDiff
@@ -855,6 +1350,15 @@ def __kayo_eq_KTapeDiff (x y : KTapeDiff) : Bool :=
   | .Write a0 a1 a2, .Write b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | _, _ => false
 instance : BEq KTapeDiff := ⟨__kayo_eq_KTapeDiff⟩
+def __kayo_tag_KTapeDiff : KTapeDiff → Nat
+  | .Read _ _ => 0
+  | .Write _ _ _ => 1
+def __kayo_lt_KTapeDiff (x y : KTapeDiff) : Bool :=
+  match x, y with
+  | .Read a0 a1, .Read b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Write a0 a1 a2, .Write b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KTapeDiff x' < __kayo_tag_KTapeDiff y'
+instance : KayoKeyOrd KTapeDiff := ⟨__kayo_lt_KTapeDiff⟩
 inductive KTapeDiffList where
   | Nil : KTapeDiffList
   | Single : KTapeDiff → KTapeDiffList
@@ -879,6 +1383,20 @@ def __kayo_eq_KTapeDiffList (x y : KTapeDiffList) : Bool :=
 termination_by structural x
 end
 instance : BEq KTapeDiffList := ⟨__kayo_eq_KTapeDiffList⟩
+def __kayo_tag_KTapeDiffList : KTapeDiffList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KTapeDiffList (x y : KTapeDiffList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KTapeDiffList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KTapeDiffList x' < __kayo_tag_KTapeDiffList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KTapeDiffList := ⟨__kayo_lt_KTapeDiffList⟩
 inductive KRuleSecondBrace where
   | None : KRuleSecondBrace
   | Diffs : KTapeDiffList → KRuleSecondBrace
@@ -894,6 +1412,15 @@ def __kayo_eq_KRuleSecondBrace (x y : KRuleSecondBrace) : Bool :=
   | .Diffs a0, .Diffs b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KRuleSecondBrace := ⟨__kayo_eq_KRuleSecondBrace⟩
+def __kayo_tag_KRuleSecondBrace : KRuleSecondBrace → Nat
+  | .None => 0
+  | .Diffs _ => 1
+def __kayo_lt_KRuleSecondBrace (x y : KRuleSecondBrace) : Bool :=
+  match x, y with
+  | .None, .None => false
+  | .Diffs a0, .Diffs b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KRuleSecondBrace x' < __kayo_tag_KRuleSecondBrace y'
+instance : KayoKeyOrd KRuleSecondBrace := ⟨__kayo_lt_KRuleSecondBrace⟩
 mutual
 inductive KStateExpr where
   | Unit : String → KStateExpr
@@ -956,6 +1483,39 @@ end
 instance : BEq KStateExpr := ⟨__kayo_eq_KStateExpr⟩
 instance : BEq KStateMatchArm := ⟨__kayo_eq_KStateMatchArm⟩
 instance : BEq KStateMatchArmList := ⟨__kayo_eq_KStateMatchArmList⟩
+def __kayo_tag_KStateExpr : KStateExpr → Nat
+  | .Unit _ => 0
+  | .Tuple _ _ => 1
+  | .Struct _ _ => 2
+  | .If _ _ _ => 3
+  | .Match _ _ => 4
+def __kayo_tag_KStateMatchArmList : KStateMatchArmList → Nat
+  | .Single _ => 0
+  | .Cons _ _ => 1
+mutual
+def __kayo_lt_KStateExpr (x y : KStateExpr) : Bool :=
+  match x, y with
+  | .Unit a0, .Unit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Struct a0 a1, .Struct b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .If a0 a1 a2, .If b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (__kayo_lt_KStateExpr a2 b2) else (__kayo_lt_KStateExpr a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Match a0 a1, .Match b0 b1 => (if (a0 == b0) then (__kayo_lt_KStateMatchArmList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KStateExpr x' < __kayo_tag_KStateExpr y'
+termination_by structural x
+def __kayo_lt_KStateMatchArm (x y : KStateMatchArm) : Bool :=
+  match x, y with
+  | .Arm a0 a1, .Arm b0 b1 => (if (a0 == b0) then (__kayo_lt_KStateExpr a1 b1) else (KayoKeyOrd.kLt a0 b0))
+termination_by structural x
+def __kayo_lt_KStateMatchArmList (x y : KStateMatchArmList) : Bool :=
+  match x, y with
+  | .Single a0, .Single b0 => (__kayo_lt_KStateMatchArm a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KStateMatchArmList a1 b1) else (__kayo_lt_KStateMatchArm a0 b0))
+  | x', y' => __kayo_tag_KStateMatchArmList x' < __kayo_tag_KStateMatchArmList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KStateExpr := ⟨__kayo_lt_KStateExpr⟩
+instance : KayoKeyOrd KStateMatchArm := ⟨__kayo_lt_KStateMatchArm⟩
+instance : KayoKeyOrd KStateMatchArmList := ⟨__kayo_lt_KStateMatchArmList⟩
 inductive KTapeOrInit where
   | ReadOrInit : String → KExpr → KTapeOrInit
   | ReadWild : String → KTapeOrInit
@@ -977,6 +1537,19 @@ def __kayo_eq_KTapeOrInit (x y : KTapeOrInit) : Bool :=
   | .WriteWild a0 a1, .WriteWild b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KTapeOrInit := ⟨__kayo_eq_KTapeOrInit⟩
+def __kayo_tag_KTapeOrInit : KTapeOrInit → Nat
+  | .ReadOrInit _ _ => 0
+  | .ReadWild _ => 1
+  | .WriteExpr _ _ _ => 2
+  | .WriteWild _ _ => 3
+def __kayo_lt_KTapeOrInit (x y : KTapeOrInit) : Bool :=
+  match x, y with
+  | .ReadOrInit a0 a1, .ReadOrInit b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .ReadWild a0, .ReadWild b0 => (KayoKeyOrd.kLt a0 b0)
+  | .WriteExpr a0 a1 a2, .WriteExpr b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .WriteWild a0 a1, .WriteWild b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KTapeOrInit x' < __kayo_tag_KTapeOrInit y'
+instance : KayoKeyOrd KTapeOrInit := ⟨__kayo_lt_KTapeOrInit⟩
 inductive KTapeOrInitList where
   | Nil : KTapeOrInitList
   | Single : KTapeOrInit → KTapeOrInitList
@@ -1001,6 +1574,20 @@ def __kayo_eq_KTapeOrInitList (x y : KTapeOrInitList) : Bool :=
 termination_by structural x
 end
 instance : BEq KTapeOrInitList := ⟨__kayo_eq_KTapeOrInitList⟩
+def __kayo_tag_KTapeOrInitList : KTapeOrInitList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KTapeOrInitList (x y : KTapeOrInitList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KTapeOrInitList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KTapeOrInitList x' < __kayo_tag_KTapeOrInitList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KTapeOrInitList := ⟨__kayo_lt_KTapeOrInitList⟩
 inductive KRuleBody where
   | Plain : KTapeDiffList → KRuleBody
   | TransTuple : KStatePat → String → KExprList → KTapeDiffList → KRuleBody
@@ -1025,6 +1612,21 @@ def __kayo_eq_KRuleBody (x y : KRuleBody) : Bool :=
   | .TransBrace a0 a1 a2 a3, .TransBrace b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | _, _ => false
 instance : BEq KRuleBody := ⟨__kayo_eq_KRuleBody⟩
+def __kayo_tag_KRuleBody : KRuleBody → Nat
+  | .Plain _ => 0
+  | .TransTuple _ _ _ _ => 1
+  | .TransIf _ _ _ _ _ => 2
+  | .TransMatch _ _ _ _ => 3
+  | .TransBrace _ _ _ _ => 4
+def __kayo_lt_KRuleBody (x y : KRuleBody) : Bool :=
+  match x, y with
+  | .Plain a0, .Plain b0 => (KayoKeyOrd.kLt a0 b0)
+  | .TransTuple a0 a1 a2 a3, .TransTuple b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TransIf a0 a1 a2 a3 a4, .TransIf b0 b1 b2 b3 b4 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (KayoKeyOrd.kLt a4 b4) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TransMatch a0 a1 a2 a3, .TransMatch b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TransBrace a0 a1 a2 a3, .TransBrace b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KRuleBody x' < __kayo_tag_KRuleBody y'
+instance : KayoKeyOrd KRuleBody := ⟨__kayo_lt_KRuleBody⟩
 inductive KRuleDecl where
   | Rule : String → (Option KParamList) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
   | OverrideRule : String → (Option KParamList) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
@@ -1040,6 +1642,15 @@ def __kayo_eq_KRuleDecl (x y : KRuleDecl) : Bool :=
   | .OverrideRule a0 a1 a2 a3 a4, .OverrideRule b0 b1 b2 b3 b4 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4)
   | _, _ => false
 instance : BEq KRuleDecl := ⟨__kayo_eq_KRuleDecl⟩
+def __kayo_tag_KRuleDecl : KRuleDecl → Nat
+  | .Rule _ _ _ _ _ => 0
+  | .OverrideRule _ _ _ _ _ => 1
+def __kayo_lt_KRuleDecl (x y : KRuleDecl) : Bool :=
+  match x, y with
+  | .Rule a0 a1 a2 a3 a4, .Rule b0 b1 b2 b3 b4 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (KayoKeyOrd.kLt a4 b4) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .OverrideRule a0 a1 a2 a3 a4, .OverrideRule b0 b1 b2 b3 b4 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (KayoKeyOrd.kLt a4 b4) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KRuleDecl x' < __kayo_tag_KRuleDecl y'
+instance : KayoKeyOrd KRuleDecl := ⟨__kayo_lt_KRuleDecl⟩
 inductive KFieldDecl where
   | Field : String → KType → KFieldDecl
 def __kayo_canon_KFieldDecl (x : KFieldDecl) : String :=
@@ -1051,6 +1662,10 @@ def __kayo_eq_KFieldDecl (x y : KFieldDecl) : Bool :=
   match x, y with
   | .Field a0 a1, .Field b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq KFieldDecl := ⟨__kayo_eq_KFieldDecl⟩
+def __kayo_lt_KFieldDecl (x y : KFieldDecl) : Bool :=
+  match x, y with
+  | .Field a0 a1, .Field b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KFieldDecl := ⟨__kayo_lt_KFieldDecl⟩
 inductive KTapeDecl where
   | Rw : String → KType → KTapeDecl
   | Ro : String → KType → KTapeDecl
@@ -1069,6 +1684,17 @@ def __kayo_eq_KTapeDecl (x y : KTapeDecl) : Bool :=
   | .Spread a0, .Spread b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KTapeDecl := ⟨__kayo_eq_KTapeDecl⟩
+def __kayo_tag_KTapeDecl : KTapeDecl → Nat
+  | .Rw _ _ => 0
+  | .Ro _ _ => 1
+  | .Spread _ => 2
+def __kayo_lt_KTapeDecl (x y : KTapeDecl) : Bool :=
+  match x, y with
+  | .Rw a0 a1, .Rw b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Ro a0 a1, .Ro b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Spread a0, .Spread b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KTapeDecl x' < __kayo_tag_KTapeDecl y'
+instance : KayoKeyOrd KTapeDecl := ⟨__kayo_lt_KTapeDecl⟩
 inductive KTapeDeclList where
   | Nil : KTapeDeclList
   | Single : KTapeDecl → KTapeDeclList
@@ -1093,6 +1719,20 @@ def __kayo_eq_KTapeDeclList (x y : KTapeDeclList) : Bool :=
 termination_by structural x
 end
 instance : BEq KTapeDeclList := ⟨__kayo_eq_KTapeDeclList⟩
+def __kayo_tag_KTapeDeclList : KTapeDeclList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KTapeDeclList (x y : KTapeDeclList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KTapeDeclList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KTapeDeclList x' < __kayo_tag_KTapeDeclList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KTapeDeclList := ⟨__kayo_lt_KTapeDeclList⟩
 inductive KFieldDeclList where
   | Nil : KFieldDeclList
   | Single : KFieldDecl → KFieldDeclList
@@ -1117,6 +1757,20 @@ def __kayo_eq_KFieldDeclList (x y : KFieldDeclList) : Bool :=
 termination_by structural x
 end
 instance : BEq KFieldDeclList := ⟨__kayo_eq_KFieldDeclList⟩
+def __kayo_tag_KFieldDeclList : KFieldDeclList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KFieldDeclList (x y : KFieldDeclList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KFieldDeclList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KFieldDeclList x' < __kayo_tag_KFieldDeclList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KFieldDeclList := ⟨__kayo_lt_KFieldDeclList⟩
 inductive KVariantDecl where
   | Unit : String → KVariantDecl
   | Tuple : String → KTypeList → KVariantDecl
@@ -1144,6 +1798,23 @@ def __kayo_eq_KVariantDecl (x y : KVariantDecl) : Bool :=
   | .TermStruct a0 a1, .TermStruct b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KVariantDecl := ⟨__kayo_eq_KVariantDecl⟩
+def __kayo_tag_KVariantDecl : KVariantDecl → Nat
+  | .Unit _ => 0
+  | .Tuple _ _ => 1
+  | .Struct _ _ => 2
+  | .TermUnit _ => 3
+  | .TermTuple _ _ => 4
+  | .TermStruct _ _ => 5
+def __kayo_lt_KVariantDecl (x y : KVariantDecl) : Bool :=
+  match x, y with
+  | .Unit a0, .Unit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Tuple a0 a1, .Tuple b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Struct a0 a1, .Struct b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .TermUnit a0, .TermUnit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .TermTuple a0 a1, .TermTuple b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .TermStruct a0 a1, .TermStruct b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KVariantDecl x' < __kayo_tag_KVariantDecl y'
+instance : KayoKeyOrd KVariantDecl := ⟨__kayo_lt_KVariantDecl⟩
 inductive KVariantList where
   | Nil : KVariantList
   | Single : KVariantDecl → KVariantList
@@ -1168,6 +1839,20 @@ def __kayo_eq_KVariantList (x y : KVariantList) : Bool :=
 termination_by structural x
 end
 instance : BEq KVariantList := ⟨__kayo_eq_KVariantList⟩
+def __kayo_tag_KVariantList : KVariantList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KVariantList (x y : KVariantList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KVariantList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KVariantList x' < __kayo_tag_KVariantList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KVariantList := ⟨__kayo_lt_KVariantList⟩
 inductive KMachineItem where
   | Tapes : KTapeDeclList → KMachineItem
   | States : KVariantList → KMachineItem
@@ -1189,6 +1874,19 @@ def __kayo_eq_KMachineItem (x y : KMachineItem) : Bool :=
   | .RemoveRule a0, .RemoveRule b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KMachineItem := ⟨__kayo_eq_KMachineItem⟩
+def __kayo_tag_KMachineItem : KMachineItem → Nat
+  | .Tapes _ => 0
+  | .States _ => 1
+  | .Rule _ => 2
+  | .RemoveRule _ => 3
+def __kayo_lt_KMachineItem (x y : KMachineItem) : Bool :=
+  match x, y with
+  | .Tapes a0, .Tapes b0 => (KayoKeyOrd.kLt a0 b0)
+  | .States a0, .States b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Rule a0, .Rule b0 => (KayoKeyOrd.kLt a0 b0)
+  | .RemoveRule a0, .RemoveRule b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KMachineItem x' < __kayo_tag_KMachineItem y'
+instance : KayoKeyOrd KMachineItem := ⟨__kayo_lt_KMachineItem⟩
 inductive KLawBody where
   | Expr : KExpr → KLawBody
   | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
@@ -1207,6 +1905,17 @@ def __kayo_eq_KLawBody (x y : KLawBody) : Bool :=
   | .ForallVals a0 a1, .ForallVals b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KLawBody := ⟨__kayo_eq_KLawBody⟩
+def __kayo_tag_KLawBody : KLawBody → Nat
+  | .Expr _ => 0
+  | .ForallSlice _ _ _ _ => 1
+  | .ForallVals _ _ => 2
+def __kayo_lt_KLawBody (x y : KLawBody) : Bool :=
+  match x, y with
+  | .Expr a0, .Expr b0 => (KayoKeyOrd.kLt a0 b0)
+  | .ForallSlice a0 a1 a2 a3, .ForallSlice b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .ForallVals a0 a1, .ForallVals b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KLawBody x' < __kayo_tag_KLawBody y'
+instance : KayoKeyOrd KLawBody := ⟨__kayo_lt_KLawBody⟩
 inductive KMappingArm where
   | Arm : KPat → KPat → KMappingArm
 def __kayo_canon_KMappingArm (x : KMappingArm) : String :=
@@ -1218,6 +1927,10 @@ def __kayo_eq_KMappingArm (x y : KMappingArm) : Bool :=
   match x, y with
   | .Arm a0 a1, .Arm b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq KMappingArm := ⟨__kayo_eq_KMappingArm⟩
+def __kayo_lt_KMappingArm (x y : KMappingArm) : Bool :=
+  match x, y with
+  | .Arm a0 a1, .Arm b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KMappingArm := ⟨__kayo_lt_KMappingArm⟩
 inductive KAttr where
   | Flag : String → KAttr
   | Arg : String → String → KAttr
@@ -1236,6 +1949,17 @@ def __kayo_eq_KAttr (x y : KAttr) : Bool :=
   | .Decreases a0, .Decreases b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KAttr := ⟨__kayo_eq_KAttr⟩
+def __kayo_tag_KAttr : KAttr → Nat
+  | .Flag _ => 0
+  | .Arg _ _ => 1
+  | .Decreases _ => 2
+def __kayo_lt_KAttr (x y : KAttr) : Bool :=
+  match x, y with
+  | .Flag a0, .Flag b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Arg a0 a1, .Arg b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Decreases a0, .Decreases b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KAttr x' < __kayo_tag_KAttr y'
+instance : KayoKeyOrd KAttr := ⟨__kayo_lt_KAttr⟩
 inductive KIdList where
   | Nil : KIdList
   | Single : String → KIdList
@@ -1260,6 +1984,20 @@ def __kayo_eq_KIdList (x y : KIdList) : Bool :=
 termination_by structural x
 end
 instance : BEq KIdList := ⟨__kayo_eq_KIdList⟩
+def __kayo_tag_KIdList : KIdList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KIdList (x y : KIdList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KIdList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KIdList x' < __kayo_tag_KIdList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KIdList := ⟨__kayo_lt_KIdList⟩
 inductive KOptTypeParams where
   | None : KOptTypeParams
   | Some : KIdList → KOptTypeParams
@@ -1275,6 +2013,15 @@ def __kayo_eq_KOptTypeParams (x y : KOptTypeParams) : Bool :=
   | .Some a0, .Some b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KOptTypeParams := ⟨__kayo_eq_KOptTypeParams⟩
+def __kayo_tag_KOptTypeParams : KOptTypeParams → Nat
+  | .None => 0
+  | .Some _ => 1
+def __kayo_lt_KOptTypeParams (x y : KOptTypeParams) : Bool :=
+  match x, y with
+  | .None, .None => false
+  | .Some a0, .Some b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KOptTypeParams x' < __kayo_tag_KOptTypeParams y'
+instance : KayoKeyOrd KOptTypeParams := ⟨__kayo_lt_KOptTypeParams⟩
 inductive KFnDecl where
   | Fn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
   | PartialFn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
@@ -1290,6 +2037,15 @@ def __kayo_eq_KFnDecl (x y : KFnDecl) : Bool :=
   | .PartialFn a0 a1 a2 a3 a4 a5 a6, .PartialFn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
   | _, _ => false
 instance : BEq KFnDecl := ⟨__kayo_eq_KFnDecl⟩
+def __kayo_tag_KFnDecl : KFnDecl → Nat
+  | .Fn _ _ _ _ _ _ _ => 0
+  | .PartialFn _ _ _ _ _ _ _ => 1
+def __kayo_lt_KFnDecl (x y : KFnDecl) : Bool :=
+  match x, y with
+  | .Fn a0 a1 a2 a3 a4 a5 a6, .Fn b0 b1 b2 b3 b4 b5 b6 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (if (a4 == b4) then (if (a5 == b5) then (KayoKeyOrd.kLt a6 b6) else (KayoKeyOrd.kLt a5 b5)) else (KayoKeyOrd.kLt a4 b4)) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .PartialFn a0 a1 a2 a3 a4 a5 a6, .PartialFn b0 b1 b2 b3 b4 b5 b6 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (if (a4 == b4) then (if (a5 == b5) then (KayoKeyOrd.kLt a6 b6) else (KayoKeyOrd.kLt a5 b5)) else (KayoKeyOrd.kLt a4 b4)) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KFnDecl x' < __kayo_tag_KFnDecl y'
+instance : KayoKeyOrd KFnDecl := ⟨__kayo_lt_KFnDecl⟩
 inductive KFormatTarget where
   | NonTerm : String → KFormatTarget
   | Ctor : String → String → KFormatTarget
@@ -1308,6 +2064,17 @@ def __kayo_eq_KFormatTarget (x y : KFormatTarget) : Bool :=
   | .CtorField a0 a1 a2, .CtorField b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | _, _ => false
 instance : BEq KFormatTarget := ⟨__kayo_eq_KFormatTarget⟩
+def __kayo_tag_KFormatTarget : KFormatTarget → Nat
+  | .NonTerm _ => 0
+  | .Ctor _ _ => 1
+  | .CtorField _ _ _ => 2
+def __kayo_lt_KFormatTarget (x y : KFormatTarget) : Bool :=
+  match x, y with
+  | .NonTerm a0, .NonTerm b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Ctor a0 a1, .Ctor b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .CtorField a0 a1 a2, .CtorField b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KFormatTarget x' < __kayo_tag_KFormatTarget y'
+instance : KayoKeyOrd KFormatTarget := ⟨__kayo_lt_KFormatTarget⟩
 inductive KFormatTargetList where
   | Single : KFormatTarget → KFormatTargetList
   | Cons : KFormatTarget → KFormatTargetList → KFormatTargetList
@@ -1329,6 +2096,18 @@ def __kayo_eq_KFormatTargetList (x y : KFormatTargetList) : Bool :=
 termination_by structural x
 end
 instance : BEq KFormatTargetList := ⟨__kayo_eq_KFormatTargetList⟩
+def __kayo_tag_KFormatTargetList : KFormatTargetList → Nat
+  | .Single _ => 0
+  | .Cons _ _ => 1
+mutual
+def __kayo_lt_KFormatTargetList (x y : KFormatTargetList) : Bool :=
+  match x, y with
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KFormatTargetList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KFormatTargetList x' < __kayo_tag_KFormatTargetList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KFormatTargetList := ⟨__kayo_lt_KFormatTargetList⟩
 inductive KStrLitList where
   | Single : String → KStrLitList
   | Cons : String → KStrLitList → KStrLitList
@@ -1350,6 +2129,18 @@ def __kayo_eq_KStrLitList (x y : KStrLitList) : Bool :=
 termination_by structural x
 end
 instance : BEq KStrLitList := ⟨__kayo_eq_KStrLitList⟩
+def __kayo_tag_KStrLitList : KStrLitList → Nat
+  | .Single _ => 0
+  | .Cons _ _ => 1
+mutual
+def __kayo_lt_KStrLitList (x y : KStrLitList) : Bool :=
+  match x, y with
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KStrLitList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KStrLitList x' < __kayo_tag_KStrLitList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KStrLitList := ⟨__kayo_lt_KStrLitList⟩
 inductive KFormatArgs where
   | Lits : KStrLitList → KFormatArgs
   | Inside : String → String → KFormatArgs
@@ -1368,6 +2159,17 @@ def __kayo_eq_KFormatArgs (x y : KFormatArgs) : Bool :=
   | .Targets a0, .Targets b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KFormatArgs := ⟨__kayo_eq_KFormatArgs⟩
+def __kayo_tag_KFormatArgs : KFormatArgs → Nat
+  | .Lits _ => 0
+  | .Inside _ _ => 1
+  | .Targets _ => 2
+def __kayo_lt_KFormatArgs (x y : KFormatArgs) : Bool :=
+  match x, y with
+  | .Lits a0, .Lits b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Inside a0 a1, .Inside b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Targets a0, .Targets b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KFormatArgs x' < __kayo_tag_KFormatArgs y'
+instance : KayoKeyOrd KFormatArgs := ⟨__kayo_lt_KFormatArgs⟩
 inductive KFormatDir where
   | Scoped : KFormatTargetList → (List KFormatDir) → KFormatDir
   | Rule : String → KFormatArgs → KFormatDir
@@ -1400,6 +2202,25 @@ def __kayo_eq_KFormatDir_nested0 (x y : (List KFormatDir)) : Bool :=
 termination_by structural x
 end
 instance : BEq KFormatDir := ⟨__kayo_eq_KFormatDir⟩
+def __kayo_tag_KFormatDir : KFormatDir → Nat
+  | .Scoped _ _ => 0
+  | .Rule _ _ => 1
+mutual
+def __kayo_lt_KFormatDir (x y : KFormatDir) : Bool :=
+  match x, y with
+  | .Scoped a0 a1, .Scoped b0 b1 => (if (a0 == b0) then (__kayo_lt_KFormatDir_nested0 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Rule a0 a1, .Rule b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KFormatDir x' < __kayo_tag_KFormatDir y'
+termination_by structural x
+def __kayo_lt_KFormatDir_nested0 (x y : (List KFormatDir)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_KFormatDir_nested0 xs ys else (__kayo_lt_KFormatDir a b)
+termination_by structural x
+end
+instance : KayoKeyOrd KFormatDir := ⟨__kayo_lt_KFormatDir⟩
 inductive KGrammarRhs where
   | Ctor : String → String → KIdList → KGrammarRhs
   | UnitCtor : String → String → KGrammarRhs
@@ -1418,6 +2239,17 @@ def __kayo_eq_KGrammarRhs (x y : KGrammarRhs) : Bool :=
   | .BracketVar a0, .BracketVar b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KGrammarRhs := ⟨__kayo_eq_KGrammarRhs⟩
+def __kayo_tag_KGrammarRhs : KGrammarRhs → Nat
+  | .Ctor _ _ _ => 0
+  | .UnitCtor _ _ => 1
+  | .BracketVar _ => 2
+def __kayo_lt_KGrammarRhs (x y : KGrammarRhs) : Bool :=
+  match x, y with
+  | .Ctor a0 a1 a2, .Ctor b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .UnitCtor a0 a1, .UnitCtor b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .BracketVar a0, .BracketVar b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KGrammarRhs x' < __kayo_tag_KGrammarRhs y'
+instance : KayoKeyOrd KGrammarRhs := ⟨__kayo_lt_KGrammarRhs⟩
 inductive KGrammarSym where
   | Lit : String → KGrammarSym
   | TokCap : String → String → KGrammarSym
@@ -1454,6 +2286,29 @@ def __kayo_eq_KGrammarSym (x y : KGrammarSym) : Bool :=
   | .TypedSep1 a0 a1 a2, .TypedSep1 b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | _, _ => false
 instance : BEq KGrammarSym := ⟨__kayo_eq_KGrammarSym⟩
+def __kayo_tag_KGrammarSym : KGrammarSym → Nat
+  | .Lit _ => 0
+  | .TokCap _ _ => 1
+  | .NonTerm _ => 2
+  | .TypedOne _ _ => 3
+  | .TypedOpt _ _ => 4
+  | .TypedMany0 _ _ => 5
+  | .TypedMany1 _ _ => 6
+  | .TypedSep0 _ _ _ => 7
+  | .TypedSep1 _ _ _ => 8
+def __kayo_lt_KGrammarSym (x y : KGrammarSym) : Bool :=
+  match x, y with
+  | .Lit a0, .Lit b0 => (KayoKeyOrd.kLt a0 b0)
+  | .TokCap a0 a1, .TokCap b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .NonTerm a0, .NonTerm b0 => (KayoKeyOrd.kLt a0 b0)
+  | .TypedOne a0 a1, .TypedOne b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedOpt a0 a1, .TypedOpt b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedMany0 a0 a1, .TypedMany0 b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedMany1 a0 a1, .TypedMany1 b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedSep0 a0 a1 a2, .TypedSep0 b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedSep1 a0 a1 a2, .TypedSep1 b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KGrammarSym x' < __kayo_tag_KGrammarSym y'
+instance : KayoKeyOrd KGrammarSym := ⟨__kayo_lt_KGrammarSym⟩
 inductive KQualCtor where
   | Ctor : String → String → KQualCtor
 def __kayo_canon_KQualCtor (x : KQualCtor) : String :=
@@ -1465,6 +2320,10 @@ def __kayo_eq_KQualCtor (x y : KQualCtor) : Bool :=
   match x, y with
   | .Ctor a0 a1, .Ctor b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq KQualCtor := ⟨__kayo_eq_KQualCtor⟩
+def __kayo_lt_KQualCtor (x y : KQualCtor) : Bool :=
+  match x, y with
+  | .Ctor a0 a1, .Ctor b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KQualCtor := ⟨__kayo_lt_KQualCtor⟩
 inductive KQualCtorList where
   | Single : KQualCtor → KQualCtorList
   | Cons : KQualCtor → KQualCtorList → KQualCtorList
@@ -1486,6 +2345,18 @@ def __kayo_eq_KQualCtorList (x y : KQualCtorList) : Bool :=
 termination_by structural x
 end
 instance : BEq KQualCtorList := ⟨__kayo_eq_KQualCtorList⟩
+def __kayo_tag_KQualCtorList : KQualCtorList → Nat
+  | .Single _ => 0
+  | .Cons _ _ => 1
+mutual
+def __kayo_lt_KQualCtorList (x y : KQualCtorList) : Bool :=
+  match x, y with
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KQualCtorList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KQualCtorList x' < __kayo_tag_KQualCtorList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KQualCtorList := ⟨__kayo_lt_KQualCtorList⟩
 inductive KPrecLevel where
   | Left : KQualCtorList → KPrecLevel
   | Right : KQualCtorList → KPrecLevel
@@ -1507,6 +2378,19 @@ def __kayo_eq_KPrecLevel (x y : KPrecLevel) : Bool :=
   | .Default a0, .Default b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KPrecLevel := ⟨__kayo_eq_KPrecLevel⟩
+def __kayo_tag_KPrecLevel : KPrecLevel → Nat
+  | .Left _ => 0
+  | .Right _ => 1
+  | .NonAssoc _ => 2
+  | .Default _ => 3
+def __kayo_lt_KPrecLevel (x y : KPrecLevel) : Bool :=
+  match x, y with
+  | .Left a0, .Left b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Right a0, .Right b0 => (KayoKeyOrd.kLt a0 b0)
+  | .NonAssoc a0, .NonAssoc b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Default a0, .Default b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KPrecLevel x' < __kayo_tag_KPrecLevel y'
+instance : KayoKeyOrd KPrecLevel := ⟨__kayo_lt_KPrecLevel⟩
 mutual
 inductive KGrammarIdentTail where
   | NonTermBlock : String → (List KGrammarItemDecl) → KGrammarIdentTail
@@ -1594,6 +2478,59 @@ termination_by structural x
 end
 instance : BEq KGrammarIdentTail := ⟨__kayo_eq_KGrammarIdentTail⟩
 instance : BEq KGrammarItemDecl := ⟨__kayo_eq_KGrammarItemDecl⟩
+def __kayo_tag_KGrammarIdentTail : KGrammarIdentTail → Nat
+  | .NonTermBlock _ _ => 0
+  | .NonTermBlockSelf _ => 1
+  | .TokCapRule _ _ _ => 2
+  | .TypedOneRule _ _ _ => 3
+  | .TypedOptRule _ _ _ => 4
+  | .TypedMany0Rule _ _ _ => 5
+  | .TypedMany1Rule _ _ _ => 6
+  | .TypedSep0Rule _ _ _ _ => 7
+  | .TypedSep1Rule _ _ _ _ => 8
+  | .NonTermRule _ _ => 9
+def __kayo_tag_KGrammarItemDecl : KGrammarItemDecl → Nat
+  | .InlineToken _ _ _ _ => 0
+  | .Precedence _ => 1
+  | .Format _ => 2
+  | .RuleEmpty _ => 3
+  | .RuleLead _ _ _ => 4
+  | .IdentRule _ _ => 5
+mutual
+def __kayo_lt_KGrammarIdentTail (x y : KGrammarIdentTail) : Bool :=
+  match x, y with
+  | .NonTermBlock a0 a1, .NonTermBlock b0 b1 => (if (a0 == b0) then (__kayo_lt_KGrammarIdentTail_nested0 a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .NonTermBlockSelf a0, .NonTermBlockSelf b0 => (__kayo_lt_KGrammarIdentTail_nested0 a0 b0)
+  | .TokCapRule a0 a1 a2, .TokCapRule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedOneRule a0 a1 a2, .TypedOneRule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedOptRule a0 a1 a2, .TypedOptRule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedMany0Rule a0 a1 a2, .TypedMany0Rule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedMany1Rule a0 a1 a2, .TypedMany1Rule b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedSep0Rule a0 a1 a2 a3, .TypedSep0Rule b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TypedSep1Rule a0 a1 a2 a3, .TypedSep1Rule b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .NonTermRule a0 a1, .NonTermRule b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KGrammarIdentTail x' < __kayo_tag_KGrammarIdentTail y'
+termination_by structural x
+def __kayo_lt_KGrammarItemDecl (x y : KGrammarItemDecl) : Bool :=
+  match x, y with
+  | .InlineToken a0 a1 a2 a3, .InlineToken b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Precedence a0, .Precedence b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Format a0, .Format b0 => (KayoKeyOrd.kLt a0 b0)
+  | .RuleEmpty a0, .RuleEmpty b0 => (KayoKeyOrd.kLt a0 b0)
+  | .RuleLead a0 a1 a2, .RuleLead b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .IdentRule a0 a1, .IdentRule b0 b1 => (if (a0 == b0) then (__kayo_lt_KGrammarIdentTail a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KGrammarItemDecl x' < __kayo_tag_KGrammarItemDecl y'
+termination_by structural x
+def __kayo_lt_KGrammarIdentTail_nested0 (x y : (List KGrammarItemDecl)) : Bool :=
+  match x, y with
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: xs, b :: ys => if a == b then __kayo_lt_KGrammarIdentTail_nested0 xs ys else (__kayo_lt_KGrammarItemDecl a b)
+termination_by structural x
+end
+instance : KayoKeyOrd KGrammarIdentTail := ⟨__kayo_lt_KGrammarIdentTail⟩
+instance : KayoKeyOrd KGrammarItemDecl := ⟨__kayo_lt_KGrammarItemDecl⟩
 inductive KHookBind where
   | Bind : String → String → KExprList → KExpr → KHookBind
 def __kayo_canon_KHookBind (x : KHookBind) : String :=
@@ -1605,6 +2542,10 @@ def __kayo_eq_KHookBind (x y : KHookBind) : Bool :=
   match x, y with
   | .Bind a0 a1 a2 a3, .Bind b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
 instance : BEq KHookBind := ⟨__kayo_eq_KHookBind⟩
+def __kayo_lt_KHookBind (x y : KHookBind) : Bool :=
+  match x, y with
+  | .Bind a0 a1 a2 a3, .Bind b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KHookBind := ⟨__kayo_lt_KHookBind⟩
 inductive KHookBindList where
   | Nil : KHookBindList
   | Single : KHookBind → KHookBindList
@@ -1629,6 +2570,20 @@ def __kayo_eq_KHookBindList (x y : KHookBindList) : Bool :=
 termination_by structural x
 end
 instance : BEq KHookBindList := ⟨__kayo_eq_KHookBindList⟩
+def __kayo_tag_KHookBindList : KHookBindList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KHookBindList (x y : KHookBindList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KHookBindList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KHookBindList x' < __kayo_tag_KHookBindList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KHookBindList := ⟨__kayo_lt_KHookBindList⟩
 inductive KLawDecl where
   | Law : String → KLawBody → KLawDecl
 def __kayo_canon_KLawDecl (x : KLawDecl) : String :=
@@ -1640,6 +2595,10 @@ def __kayo_eq_KLawDecl (x y : KLawDecl) : Bool :=
   match x, y with
   | .Law a0 a1, .Law b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq KLawDecl := ⟨__kayo_eq_KLawDecl⟩
+def __kayo_lt_KLawDecl (x y : KLawDecl) : Bool :=
+  match x, y with
+  | .Law a0 a1, .Law b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KLawDecl := ⟨__kayo_lt_KLawDecl⟩
 inductive KHookItem where
   | FnSig : String → KParamList → KType → KHookItem
   | Law : KLawDecl → KHookItem
@@ -1655,6 +2614,15 @@ def __kayo_eq_KHookItem (x y : KHookItem) : Bool :=
   | .Law a0, .Law b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KHookItem := ⟨__kayo_eq_KHookItem⟩
+def __kayo_tag_KHookItem : KHookItem → Nat
+  | .FnSig _ _ _ => 0
+  | .Law _ => 1
+def __kayo_lt_KHookItem (x y : KHookItem) : Bool :=
+  match x, y with
+  | .FnSig a0 a1 a2, .FnSig b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Law a0, .Law b0 => (KayoKeyOrd.kLt a0 b0)
+  | x', y' => __kayo_tag_KHookItem x' < __kayo_tag_KHookItem y'
+instance : KayoKeyOrd KHookItem := ⟨__kayo_lt_KHookItem⟩
 inductive KMachineDecl where
   | Machine : String → (Option KIdList) → (Option String) → (Option String) → (List KMachineItem) → KMachineDecl
 def __kayo_canon_KMachineDecl (x : KMachineDecl) : String :=
@@ -1666,6 +2634,10 @@ def __kayo_eq_KMachineDecl (x y : KMachineDecl) : Bool :=
   match x, y with
   | .Machine a0 a1 a2 a3 a4, .Machine b0 b1 b2 b3 b4 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4)
 instance : BEq KMachineDecl := ⟨__kayo_eq_KMachineDecl⟩
+def __kayo_lt_KMachineDecl (x y : KMachineDecl) : Bool :=
+  match x, y with
+  | .Machine a0 a1 a2 a3 a4, .Machine b0 b1 b2 b3 b4 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (if (a3 == b3) then (KayoKeyOrd.kLt a4 b4) else (KayoKeyOrd.kLt a3 b3)) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KMachineDecl := ⟨__kayo_lt_KMachineDecl⟩
 inductive KMappingArmList where
   | Nil : KMappingArmList
   | Single : KMappingArm → KMappingArmList
@@ -1690,6 +2662,20 @@ def __kayo_eq_KMappingArmList (x y : KMappingArmList) : Bool :=
 termination_by structural x
 end
 instance : BEq KMappingArmList := ⟨__kayo_eq_KMappingArmList⟩
+def __kayo_tag_KMappingArmList : KMappingArmList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KMappingArmList (x y : KMappingArmList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KMappingArmList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KMappingArmList x' < __kayo_tag_KMappingArmList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KMappingArmList := ⟨__kayo_lt_KMappingArmList⟩
 inductive KTestDecl where
   | Test : String → (Option KHookBindList) → KBlock → KTestDecl
 def __kayo_canon_KTestDecl (x : KTestDecl) : String :=
@@ -1701,6 +2687,10 @@ def __kayo_eq_KTestDecl (x y : KTestDecl) : Bool :=
   match x, y with
   | .Test a0 a1 a2, .Test b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
 instance : BEq KTestDecl := ⟨__kayo_eq_KTestDecl⟩
+def __kayo_lt_KTestDecl (x y : KTestDecl) : Bool :=
+  match x, y with
+  | .Test a0 a1 a2, .Test b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KTestDecl := ⟨__kayo_lt_KTestDecl⟩
 inductive KTokenDecl where
   | Spread : String → KTokenDecl
   | Token : (List KAttr) → String → (Option KType) → String → KTokenDecl
@@ -1716,6 +2706,15 @@ def __kayo_eq_KTokenDecl (x y : KTokenDecl) : Bool :=
   | .Token a0 a1 a2 a3, .Token b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | _, _ => false
 instance : BEq KTokenDecl := ⟨__kayo_eq_KTokenDecl⟩
+def __kayo_tag_KTokenDecl : KTokenDecl → Nat
+  | .Spread _ => 0
+  | .Token _ _ _ _ => 1
+def __kayo_lt_KTokenDecl (x y : KTokenDecl) : Bool :=
+  match x, y with
+  | .Spread a0, .Spread b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Token a0 a1 a2 a3, .Token b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KTokenDecl x' < __kayo_tag_KTokenDecl y'
+instance : KayoKeyOrd KTokenDecl := ⟨__kayo_lt_KTokenDecl⟩
 inductive KTokenDeclList where
   | Nil : KTokenDeclList
   | Single : KTokenDecl → KTokenDeclList
@@ -1740,6 +2739,20 @@ def __kayo_eq_KTokenDeclList (x y : KTokenDeclList) : Bool :=
 termination_by structural x
 end
 instance : BEq KTokenDeclList := ⟨__kayo_eq_KTokenDeclList⟩
+def __kayo_tag_KTokenDeclList : KTokenDeclList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_lt_KTokenDeclList (x y : KTokenDeclList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => false
+  | .Single a0, .Single b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (if (a0 == b0) then (__kayo_lt_KTokenDeclList a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | x', y' => __kayo_tag_KTokenDeclList x' < __kayo_tag_KTokenDeclList y'
+termination_by structural x
+end
+instance : KayoKeyOrd KTokenDeclList := ⟨__kayo_lt_KTokenDeclList⟩
 inductive KTopItem where
   | Import : String → KIdList → KTopItem
   | Const : String → KType → KExpr → KTopItem
@@ -1803,6 +2816,46 @@ def __kayo_eq_KTopItem (x y : KTopItem) : Bool :=
 termination_by structural x
 end
 instance : BEq KTopItem := ⟨__kayo_eq_KTopItem⟩
+def __kayo_tag_KTopItem : KTopItem → Nat
+  | .Import _ _ => 0
+  | .Const _ _ _ => 1
+  | .Struct _ _ _ => 2
+  | .LinearStruct _ _ _ => 3
+  | .AffineStruct _ _ _ => 4
+  | .Enum _ _ _ => 5
+  | .Fn _ => 6
+  | .TapesGroup _ _ => 7
+  | .Machine _ => 8
+  | .Effect _ _ => 9
+  | .Law _ => 10
+  | .Mapping _ _ _ _ => 11
+  | .TokensGroup _ _ => 12
+  | .Grammar _ _ _ _ => 13
+  | .Query _ _ _ _ => 14
+  | .Pub _ => 15
+mutual
+def __kayo_lt_KTopItem (x y : KTopItem) : Bool :=
+  match x, y with
+  | .Import a0 a1, .Import b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Const a0 a1 a2, .Const b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Struct a0 a1 a2, .Struct b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .LinearStruct a0 a1 a2, .LinearStruct b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .AffineStruct a0 a1 a2, .AffineStruct b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Enum a0 a1 a2, .Enum b0 b1 b2 => (if (a0 == b0) then (if (a1 == b1) then (KayoKeyOrd.kLt a2 b2) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Fn a0, .Fn b0 => (KayoKeyOrd.kLt a0 b0)
+  | .TapesGroup a0 a1, .TapesGroup b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Machine a0, .Machine b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Effect a0 a1, .Effect b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Law a0, .Law b0 => (KayoKeyOrd.kLt a0 b0)
+  | .Mapping a0 a1 a2 a3, .Mapping b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .TokensGroup a0 a1, .TokensGroup b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+  | .Grammar a0 a1 a2 a3, .Grammar b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Query a0 a1 a2 a3, .Query b0 b1 b2 b3 => (if (a0 == b0) then (if (a1 == b1) then (if (a2 == b2) then (KayoKeyOrd.kLt a3 b3) else (KayoKeyOrd.kLt a2 b2)) else (KayoKeyOrd.kLt a1 b1)) else (KayoKeyOrd.kLt a0 b0))
+  | .Pub a0, .Pub b0 => (__kayo_lt_KTopItem a0 b0)
+  | x', y' => __kayo_tag_KTopItem x' < __kayo_tag_KTopItem y'
+termination_by structural x
+end
+instance : KayoKeyOrd KTopItem := ⟨__kayo_lt_KTopItem⟩
 inductive KProgram where
   | Program : (List KTopItem) → (List KTestDecl) → KProgram
 def __kayo_canon_KProgram (x : KProgram) : String :=
@@ -1814,6 +2867,10 @@ def __kayo_eq_KProgram (x y : KProgram) : Bool :=
   match x, y with
   | .Program a0 a1, .Program b0 b1 => (a0 == b0) && (a1 == b1)
 instance : BEq KProgram := ⟨__kayo_eq_KProgram⟩
+def __kayo_lt_KProgram (x y : KProgram) : Bool :=
+  match x, y with
+  | .Program a0 a1, .Program b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
+instance : KayoKeyOrd KProgram := ⟨__kayo_lt_KProgram⟩
 
 end KayoSpec
 end

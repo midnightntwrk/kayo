@@ -78,11 +78,32 @@ pub(super) fn emit(
     if scc.len() > 1 {
         out.push_str("end\n");
     }
-    for equality in [false, true] {
+    for kind in [TraversalKind::Canon, TraversalKind::Eq, TraversalKind::KeyOrd] {
+        if kind == TraversalKind::KeyOrd {
+            for &name in scc {
+                if let DataItem::Enum(e) = items[name]
+                    && e.variants.len() > 1
+                {
+                    let ps = params(&items[name]);
+                    let app = lean_type_app(name, ps);
+                    let tps = lean_type_params(ps);
+                    let _ = writeln!(out, "def __kayo_tag_{name}{tps} : {app} → Nat");
+                    for (idx, v) in e.variants.iter().enumerate() {
+                        let arity = match &v.kind {
+                            VariantKind::Unit => 0,
+                            VariantKind::Tuple(ts) => ts.len(),
+                            VariantKind::Struct(fs) => fs.len(),
+                        };
+                        let wilds = " _".repeat(arity);
+                        let _ = writeln!(out, "  | .{}{wilds} => {idx}", v.name);
+                    }
+                }
+            }
+        }
         let mut gen_ctx = Traversal {
             scc,
             nested: vec![],
-            equality,
+            kind,
         };
         if recursive {
             out.push_str("mutual\n");
@@ -111,13 +132,17 @@ pub(super) fn emit(
             let ps = params(&items[name]);
             let app = lean_type_app(name, ps);
             let binders = gen_ctx.binders(ps);
-            let class = if equality { "BEq" } else { "KayoCanon" };
+            let class = match kind {
+                TraversalKind::Canon => "KayoCanon",
+                TraversalKind::Eq => "BEq",
+                TraversalKind::KeyOrd => "KayoKeyOrd",
+            };
             let _ = writeln!(
                 out,
                 "instance{binders} : {class} {app} := ⟨{}⟩",
                 gen_ctx.function(name)
             );
-            if !equality {
+            if kind == TraversalKind::Canon {
                 let _ = writeln!(
                     out,
                     "instance{binders} : Repr {app} where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)"
@@ -127,10 +152,17 @@ pub(super) fn emit(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TraversalKind {
+    Canon,
+    Eq,
+    KeyOrd,
+}
+
 struct Traversal<'a> {
     scc: &'a [&'a str],
     nested: Vec<TypeExpr>,
-    equality: bool,
+    kind: TraversalKind,
 }
 
 impl Traversal<'_> {
@@ -145,92 +177,132 @@ impl Traversal<'_> {
                 args
             };
             let _ = write!(out, "  | .{ctor}{}", args("a"));
-            if self.equality {
-                let _ = write!(out, ", .{ctor}{} => ", args("b"));
-                let checks = fields
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, t))| self.apply(t, &format!("a{i}"), &format!("b{i}")))
-                    .collect::<Vec<_>>();
-                out.push_str(&if checks.is_empty() {
-                    "true".to_owned()
-                } else {
-                    checks.join(" && ")
-                });
-            } else {
-                let mut parts = fields
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (k, t))| {
-                        let v = self.apply(t, &format!("a{i}"), "");
-                        (
-                            *k,
-                            k.map_or_else(|| v.clone(), |key| format!("(\"{key}: \" ++ {v})")),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                if parts.iter().any(|p| p.0.is_some()) {
-                    parts.sort_by_key(|p| p.0);
+            match self.kind {
+                TraversalKind::Eq => {
+                    let _ = write!(out, ", .{ctor}{} => ", args("b"));
+                    let checks = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, t))| self.apply(t, &format!("a{i}"), &format!("b{i}")))
+                        .collect::<Vec<_>>();
+                    out.push_str(&if checks.is_empty() {
+                        "true".to_owned()
+                    } else {
+                        checks.join(" && ")
+                    });
                 }
-                let body = parts
-                    .into_iter()
-                    .map(|p| p.1)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let (start, end) = if matches!(item, DataItem::Struct(_)) {
-                    (format!("struct({name}{{"), "})")
-                } else if fields.is_empty() {
-                    (format!("ctor({name}::{ctor}"), ")")
-                } else if fields[0].0.is_some() {
-                    (format!("ctor_struct({name}::{ctor}{{"), "})")
-                } else {
-                    (format!("ctor({name}::{ctor}("), "))")
-                };
-                let _ = write!(
-                    out,
-                    " => \"{start}\" ++ String.intercalate \", \" [{body}] ++ \"{end}\""
-                );
+                TraversalKind::KeyOrd => {
+                    let _ = write!(out, ", .{ctor}{} => ", args("b"));
+                    let mut expr = "false".to_owned();
+                    for (i, (_, t)) in fields.iter().enumerate().rev() {
+                        let ai = format!("a{i}");
+                        let bi = format!("b{i}");
+                        let lt = self.apply(t, &ai, &bi);
+                        if expr == "false" {
+                            expr = lt;
+                        } else {
+                            let eq = format!("({ai} == {bi})");
+                            expr = format!("(if {eq} then {expr} else {lt})");
+                        }
+                    }
+                    out.push_str(&expr);
+                }
+                TraversalKind::Canon => {
+                    let mut parts = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (k, t))| {
+                            let v = self.apply(t, &format!("a{i}"), "");
+                            (
+                                *k,
+                                k.map_or_else(|| v.clone(), |key| format!("(\"{key}: \" ++ {v})")),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if parts.iter().any(|p| p.0.is_some()) {
+                        parts.sort_by_key(|p| p.0);
+                    }
+                    let body = parts
+                        .into_iter()
+                        .map(|p| p.1)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let (start, end) = if matches!(item, DataItem::Struct(_)) {
+                        (format!("struct({name}{{"), "})")
+                    } else if fields.is_empty() {
+                        (format!("ctor({name}::{ctor}"), ")")
+                    } else if fields[0].0.is_some() {
+                        (format!("ctor_struct({name}::{ctor}{{"), "})")
+                    } else {
+                        (format!("ctor({name}::{ctor}("), "))")
+                    };
+                    let _ = write!(
+                        out,
+                        " => \"{start}\" ++ String.intercalate \", \" [{body}] ++ \"{end}\""
+                    );
+                }
             }
             out.push('\n');
         }
-        if self.equality && cases.len() > 1 {
-            out.push_str("  | _, _ => false\n");
+        if cases.len() > 1 {
+            match self.kind {
+                TraversalKind::Eq => out.push_str("  | _, _ => false\n"),
+                TraversalKind::KeyOrd => {
+                    let _ = writeln!(out, "  | x', y' => __kayo_tag_{name} x' < __kayo_tag_{name} y'");
+                }
+                TraversalKind::Canon => {}
+            }
         }
     }
     fn function(&self, name: &str) -> String {
-        let op = if self.equality { "eq" } else { "canon" };
+        let op = match self.kind {
+            TraversalKind::Canon => "canon",
+            TraversalKind::Eq => "eq",
+            TraversalKind::KeyOrd => "lt",
+        };
         format!("__kayo_{op}_{name}")
     }
     fn binders(&self, ps: &[String]) -> String {
-        let b = lean_canon_binders(ps);
-        if self.equality {
-            b.replace("KayoCanon", "BEq")
-        } else {
-            b
+        if ps.is_empty() {
+            return String::new();
+        }
+        match self.kind {
+            TraversalKind::Canon => lean_canon_binders(ps),
+            TraversalKind::Eq => lean_canon_binders(ps).replace("KayoCanon", "BEq"),
+            TraversalKind::KeyOrd => {
+                let mut s = String::new();
+                for tp in ps {
+                    let _ = write!(s, " {{{tp} : Type}} [BEq {tp}] [KayoKeyOrd {tp}]");
+                }
+                s
+            }
         }
     }
     fn header(&self, out: &mut String, name: &str, app: &str, binders: &str, ret: &str) {
         let fun = self.function(name);
-        if self.equality {
-            let _ = writeln!(
-                out,
-                "def {fun}{binders} (x y : {app}) : Bool :=\n  match x, y with"
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "def {fun}{binders} (x : {app}) : {ret} :=\n  match x with"
-            );
+        match self.kind {
+            TraversalKind::Eq | TraversalKind::KeyOrd => {
+                let _ = writeln!(
+                    out,
+                    "def {fun}{binders} (x y : {app}) : Bool :=\n  match x, y with"
+                );
+            }
+            TraversalKind::Canon => {
+                let _ = writeln!(
+                    out,
+                    "def {fun}{binders} (x : {app}) : {ret} :=\n  match x with"
+                );
+            }
         }
     }
     fn apply(&mut self, t: &TypeExpr, a: &str, b: &str) -> String {
         let mut deps = BTreeSet::new();
         collect_named_types(t, &mut deps);
         if !self.scc.iter().any(|n| deps.contains(*n)) {
-            return if self.equality {
-                format!("({a} == {b})")
-            } else {
-                format!("(KayoCanon.kCanon {a})")
+            return match self.kind {
+                TraversalKind::Eq => format!("({a} == {b})"),
+                TraversalKind::KeyOrd => format!("(KayoKeyOrd.kLt {a} {b})"),
+                TraversalKind::Canon => format!("(KayoCanon.kCanon {a})"),
             };
         }
         let name = if let TypeExpr::Named(n, _) = t {
@@ -243,14 +315,18 @@ impl Traversal<'_> {
             format!("{}_nested{i}", self.scc[0])
         };
         let f = self.function(&name);
-        if self.equality {
-            format!("({f} {a} {b})")
-        } else if matches!(t, TypeExpr::List(_)) {
-            format!("(\"list([\" ++ String.intercalate \", \" ({f} {a}) ++ \"])\" )")
-        } else {
-            format!("({f} {a})")
+        match self.kind {
+            TraversalKind::Eq | TraversalKind::KeyOrd => format!("({f} {a} {b})"),
+            TraversalKind::Canon if matches!(t, TypeExpr::List(_)) => {
+                format!("(\"list([\" ++ String.intercalate \", \" ({f} {a}) ++ \"])\" )")
+            }
+            TraversalKind::Canon => format!("({f} {a})"),
         }
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "emits Canon, BEq, and KayoKeyOrd structural container helpers in one match"
+    )]
     fn container(&mut self, out: &mut String, i: usize, t: &TypeExpr, ps: &[String]) {
         let name = format!("{}_nested{i}", self.scc[0]);
         let func = self.function(&name);
@@ -268,42 +344,66 @@ impl Traversal<'_> {
         match t {
             TypeExpr::List(e) => {
                 let hd = self.apply(e, "a", "b");
-                if self.equality {
-                    let _ = writeln!(
-                        out,
-                        "  | [], [] => true\n  | a :: xs, b :: ys => {hd} && {func} xs ys\n  | _, _ => false"
-                    );
-                } else {
-                    let _ = writeln!(out, "  | [] => []\n  | a :: xs => {hd} :: {func} xs");
+                match self.kind {
+                    TraversalKind::Eq => {
+                        let _ = writeln!(
+                            out,
+                            "  | [], [] => true\n  | a :: xs, b :: ys => {hd} && {func} xs ys\n  | _, _ => false"
+                        );
+                    }
+                    TraversalKind::KeyOrd => {
+                        let _ = writeln!(
+                            out,
+                            "  | [], [] => false\n  | [], _ :: _ => true\n  | _ :: _, [] => false\n  | a :: xs, b :: ys => if a == b then {func} xs ys else {hd}"
+                        );
+                    }
+                    TraversalKind::Canon => {
+                        let _ = writeln!(out, "  | [] => []\n  | a :: xs => {hd} :: {func} xs");
+                    }
                 }
             }
             TypeExpr::Option(e) => {
                 let v = self.apply(e, "a", "b");
-                if self.equality {
-                    let _ = writeln!(
-                        out,
-                        "  | none, none => true\n  | some a, some b => {v}\n  | _, _ => false"
-                    );
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "  | none => \"none\"\n  | some a => \"some(\" ++ {v} ++ \")\""
-                    );
+                match self.kind {
+                    TraversalKind::Eq => {
+                        let _ = writeln!(
+                            out,
+                            "  | none, none => true\n  | some a, some b => {v}\n  | _, _ => false"
+                        );
+                    }
+                    TraversalKind::KeyOrd => {
+                        let _ = writeln!(
+                            out,
+                            "  | some a, some b => {v}\n  | some _, none => true\n  | none, _ => false"
+                        );
+                    }
+                    TraversalKind::Canon => {
+                        let _ = writeln!(
+                            out,
+                            "  | none => \"none\"\n  | some a => \"some(\" ++ {v} ++ \")\""
+                        );
+                    }
                 }
             }
             TypeExpr::Tuple(l, r, ..) | TypeExpr::Result(l, r) => {
                 let left = self.apply(l, "a", "b");
                 let right = self.apply(r, "c", "d");
                 let pair = matches!(t, TypeExpr::Tuple(..));
-                let rhs = match (pair, self.equality) {
-                    (true, true) => format!("(a,c), (b,d) => {left} && {right}"),
-                    (true, false) => {
+                let rhs = match (pair, self.kind) {
+                    (true, TraversalKind::Eq) => format!("(a,c), (b,d) => {left} && {right}"),
+                    (true, TraversalKind::KeyOrd) => {
+                        format!("(a,c), (b,d) => if a == b then {right} else {left}")
+                    }
+                    (true, TraversalKind::Canon) => {
                         format!("(a,c) => \"tuple(\" ++ {left} ++ \", \" ++ {right} ++ \")\"")
                     }
-                    (false, true) => format!(
+                    (false, TraversalKind::Eq) => format!(
                         ".ok a, .ok b => {left}\n  | .error c, .error d => {right}\n  | _, _ => false"
                     ),
-                    (false, false) => format!(
+                    (false, TraversalKind::KeyOrd) => format!(
+                        ".ok a, .ok b => {left}\n  | .error c, .error d => {right}\n  | .ok _, .error _ => true\n  | .error _, .ok _ => false"
+                    ),
+                    (false, TraversalKind::Canon) => format!(
                         ".ok a => \"ok(\" ++ {left} ++ \")\"\n  | .error c => \"err(\" ++ {right} ++ \")\""
                     ),
                 };
@@ -315,29 +415,32 @@ impl Traversal<'_> {
                 } else {
                     ("set", l.clone())
                 };
-                if self.equality {
-                    let xs = self.apply(&TypeExpr::List(elem), "a", "b");
-                    let _ = writeln!(out, "  | ⟨a⟩, ⟨b⟩ => {xs}");
-                } else {
-                    let _ = writeln!(
-                        out,
-                        "  | ⟨a⟩ => \"{kind}({{\" ++ String.intercalate \", \" ({func}_entries a) ++ \"}})\"\ntermination_by structural x"
-                    );
-                    let binders = self.binders(ps);
-                    let _ = writeln!(
-                        out,
-                        "def {func}_entries{binders} (x : List {}) : List String :=\n  match x with\n  | [] => []",
-                        lean_type(&elem)
-                    );
-                    let key = self.apply(l, "a", "");
-                    if let TypeExpr::Map(_, r) = t {
-                        let val = self.apply(r, "b", "");
+                match self.kind {
+                    TraversalKind::Eq | TraversalKind::KeyOrd => {
+                        let xs = self.apply(&TypeExpr::List(elem), "a", "b");
+                        let _ = writeln!(out, "  | ⟨a⟩, ⟨b⟩ => {xs}");
+                    }
+                    TraversalKind::Canon => {
                         let _ = writeln!(
                             out,
-                            "  | (a,b) :: xs => ({key} ++ \" => \" ++ {val}) :: {func}_entries xs"
+                            "  | ⟨a⟩ => \"{kind}({{\" ++ String.intercalate \", \" ({func}_entries a) ++ \"}})\"\ntermination_by structural x"
                         );
-                    } else {
-                        let _ = writeln!(out, "  | a :: xs => {key} :: {func}_entries xs");
+                        let binders = self.binders(ps);
+                        let _ = writeln!(
+                            out,
+                            "def {func}_entries{binders} (x : List {}) : List String :=\n  match x with\n  | [] => []",
+                            lean_type(&elem)
+                        );
+                        let key = self.apply(l, "a", "");
+                        if let TypeExpr::Map(_, r) = t {
+                            let val = self.apply(r, "b", "");
+                            let _ = writeln!(
+                                out,
+                                "  | (a,b) :: xs => ({key} ++ \" => \" ++ {val}) :: {func}_entries xs"
+                            );
+                        } else {
+                            let _ = writeln!(out, "  | a :: xs => {key} :: {func}_entries xs");
+                        }
                     }
                 }
             }

@@ -2,7 +2,7 @@
 //! Live tests of the pinned modular and standalone Lean backends.
 use kayo_dsl::lang::{
     backend::lean::{LeanBackend, TOOLCHAIN, emit_batch_lean_spec},
-    compare::canonicalize_val,
+    compare::canonicalize_val_for,
     compile_project_or_path,
     core_eval::{EvalOutcome, eval_program},
     core_ir::CoreProgram,
@@ -118,7 +118,7 @@ impl Project {
     }
     fn parity(&self, core: &CoreProgram) -> String {
         let expected = match eval_program(core) {
-            EvalOutcome::Finished(v) => format!("finished:{}", canonicalize_val(&v)),
+            EvalOutcome::Finished(v) => format!("finished:{}", canonicalize_val_for(&v, Some(core))),
             EvalOutcome::Refused(e) => format!("refused:{e}"),
             EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
         };
@@ -561,9 +561,9 @@ test wide {
     assert!(result.starts_with("finished:"), "{result}");
     p.probe(
         r#"
-example : __kayo_fn_quotient 1 0 = .refused "div-by-zero" := rfl
-example : __kayo_fn_quotient (-9223372036854775808) (-1) = .refused "int-overflow" := rfl
-example : __kayo_fn_quotient (-7) 3 = .ok (-3) := rfl
+example : __kayo_fn_quotient (Int64.ofInt 1) (Int64.ofInt 0) = .refused "div-by-zero" := rfl
+example : __kayo_fn_quotient (Int64.ofInt (-9223372036854775808)) (Int64.ofInt (-1)) = .refused "int-overflow" := rfl
+example : __kayo_fn_quotient (Int64.ofInt (-7)) (Int64.ofInt 3) = .ok (Int64.ofInt (-3)) := rfl
 "#,
     );
 }
@@ -875,4 +875,59 @@ test t { Counter::run({ x: 0 }) }
     assert!(tv.failures.is_empty(), "trace validation failed: {:?}", tv.failures);
     assert_eq!(tv.checked, 1);
     assert_eq!(tv.transitions, 3);
+}
+
+#[test]
+fn exact_carriers_structural_keyord_wf_and_fuel_free_laws() {
+    let core = elaborate_spec(
+        r"
+enum DeclOrder { Zebra, Alpha }
+fn key_order() -> Map<DeclOrder, Int> {
+    let m0: Map<DeclOrder, Int> = Map::empty();
+    let m1 = Map::insert(m0, DeclOrder::Alpha, 2);
+    Map::insert(m1, DeclOrder::Zebra, 1)
+}
+partial fn countdown(n: Int) -> Int {
+    if n <= 0 { 0 } else { countdown(n - 1) }
+}
+law i64_upper_bound: forall x: I64. I64::to_int(x) < 9223372036854775808;
+law map_wf_law: forall m: Map<DeclOrder, Int>. Map::contains(Map::insert(m, DeclOrder::Zebra, 1), DeclOrder::Zebra);
+law partial_law: forall n: Int. countdown(n) == 0;
+test t { key_order() }
+",
+    )
+    .expect("elaborate");
+    let p = Project::new("w3t2_carriers");
+    p.emit(&core);
+    p.build();
+    let result = p.parity(&core);
+    assert_eq!(
+        result,
+        "finished:map({ctor(DeclOrder::Zebra) => int(1), ctor(DeclOrder::Alpha) => int(2)})"
+    );
+    let main_src = fs::read_to_string(p.0.join("Spec/Main.lean")).expect("Main.lean");
+    assert!(
+        main_src.contains("(x : Int64)"),
+        "I64 must emit as Int64: {main_src}"
+    );
+    assert!(
+        main_src.contains("m.WF →"),
+        "Map law parameter must carry unbundled WF hypothesis: {main_src}"
+    );
+    assert!(
+        main_src.contains("∀ (__kayo_fuel : Nat) (__res : Bool), __kayo_law_partial_law_fuel __kayo_fuel"),
+        "Law calling partial fn must emit fuel-independent statement: {main_src}"
+    );
+    p.probe(
+        r"
+example : KayoKeyOrd.kLt DeclOrder.Zebra DeclOrder.Alpha = true := rfl
+example : KayoKeyOrd.kLt DeclOrder.Alpha DeclOrder.Zebra = false := rfl
+theorem i64_bound_holds : law_i64_upper_bound := by
+  intro x
+  simp only [__kayo_law_i64_upper_bound, bind, pure, Outcome.bind, Outcome.ok.injEq, decide_eq_true_eq]
+  have h := BitVec.toInt_lt (x := x.toBitVec)
+  change x.toBitVec.toInt < 9223372036854775808
+  omega
+",
+    );
 }

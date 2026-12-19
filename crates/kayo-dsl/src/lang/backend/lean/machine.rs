@@ -84,6 +84,10 @@ def {n}Cfg.toInst (c : {n}Cfg) : {n}__Inst := ⟨{}⟩
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits machine Tapes, State, Cfg, StepRec, KayoCanon, and KayoKeyOrd instances"
+)]
 pub(super) fn emit_machine_types(
     out: &mut String,
     m: &CoreMachine,
@@ -122,6 +126,21 @@ pub(super) fn emit_machine_types(
         canon_parts.join(", ")
     );
 
+    let mut tapes_lt = "false".to_owned();
+    for t in m.tapes.iter().rev() {
+        let f = lean_ident(&t.name);
+        let lt = format!("(KayoKeyOrd.kLt a.{f} b.{f})");
+        if tapes_lt == "false" {
+            tapes_lt = lt;
+        } else {
+            tapes_lt = format!("(if a.{f} == b.{f} then {tapes_lt} else {lt})");
+        }
+    }
+    let _ = writeln!(
+        out,
+        "instance : KayoKeyOrd {mn}Tapes where\n  kLt a b := {tapes_lt}\n"
+    );
+
     // `Has<Group>` lens instances
     for (gname, gtapes) in tape_groups {
         if !gtapes.is_empty()
@@ -152,6 +171,53 @@ pub(super) fn emit_machine_types(
         }
         out.push_str("  deriving Repr, BEq\n\n");
         emit_state_canon(out, m);
+        if m.states.len() > 1 {
+            let _ = writeln!(out, "def __kayo_tag_{mn}State : {mn}State → Nat");
+            for (idx, s) in m.states.iter().enumerate() {
+                let arity = match &s.kind {
+                    VariantKind::Unit => 0,
+                    VariantKind::Tuple(ts) => ts.len(),
+                    VariantKind::Struct(fs) => fs.len(),
+                };
+                let _ = writeln!(out, "  | .{}{} => {idx}", s.name, " _".repeat(arity));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "instance : KayoKeyOrd {mn}State where\n  kLt x y := match x, y with"
+        );
+        for s in &m.states {
+            let arity = match &s.kind {
+                VariantKind::Unit => 0,
+                VariantKind::Tuple(ts) => ts.len(),
+                VariantKind::Struct(fs) => fs.len(),
+            };
+            let a_args: String = (0..arity).fold(String::new(), |mut acc, i| {
+                let _ = write!(acc, " a{i}");
+                acc
+            });
+            let b_args: String = (0..arity).fold(String::new(), |mut acc, i| {
+                let _ = write!(acc, " b{i}");
+                acc
+            });
+            let mut cmp = "false".to_owned();
+            for i in (0..arity).rev() {
+                let lt = format!("(KayoKeyOrd.kLt a{i} b{i})");
+                if cmp == "false" {
+                    cmp = lt;
+                } else {
+                    cmp = format!("(if a{i} == b{i} then {cmp} else {lt})");
+                }
+            }
+            let _ = writeln!(out, "    | .{}{a_args}, .{}{b_args} => {cmp}", s.name, s.name);
+        }
+        if m.states.len() > 1 {
+            let _ = writeln!(
+                out,
+                "    | x', y' => __kayo_tag_{mn}State x' < __kayo_tag_{mn}State y'"
+            );
+        }
+        out.push('\n');
     }
 
     let ev_ty = m
@@ -162,6 +228,10 @@ pub(super) fn emit_machine_types(
     let _ = writeln!(out, "  tapes : {mn}Tapes");
     let _ = writeln!(out, "  state : {mn}State");
     out.push_str("  deriving Repr, BEq\n\n");
+    let _ = writeln!(
+        out,
+        "instance : KayoKeyOrd {mn}Cfg where\n  kLt a b := if a.tapes == b.tapes then KayoKeyOrd.kLt a.state b.state else KayoKeyOrd.kLt a.tapes b.tapes\n"
+    );
 
     let _ = writeln!(out, "structure {mn}StepRec where");
     let _ = writeln!(out, "  tapes : {mn}Tapes");
@@ -173,6 +243,10 @@ pub(super) fn emit_machine_types(
     let _ = writeln!(
         out,
         "  kCanon s := s!\"step({mn}, {{KayoCanon.kCanon s.tapes}}, {{KayoCanon.kCanon s.state}}, {{KayoCanon.kCanon s.event}})\"\n"
+    );
+    let _ = writeln!(
+        out,
+        "instance : KayoKeyOrd {mn}StepRec where\n  kLt a b := if a.tapes == b.tapes then (if a.state == b.state then KayoKeyOrd.kLt a.event b.event else KayoKeyOrd.kLt a.state b.state) else KayoKeyOrd.kLt a.tapes b.tapes\n"
     );
 }
 

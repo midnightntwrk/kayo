@@ -25,19 +25,21 @@ example : KayoInt.kShr (65535 : UInt16) 16 = 0 := rfl
 example : KayoInt.kShl (1 : UInt32) 32 = 0 := rfl
 example : KayoInt.kShr (1 : UInt64) 64 = 0 := rfl
 example : KayoInt.kShl (1 : UInt8) 128 = 0 := rfl
-example : kayoI64CheckedAdd 9223372036854775807 1 = none := rfl
-example : kayoI64SaturatingAdd 9223372036854775807 1 = 9223372036854775807 := rfl
-example : kayoI64CheckedSub (-9223372036854775808) 1 = none := rfl
-example : kayoI64SaturatingSub (-9223372036854775808) 1 = -9223372036854775808 := rfl
-example : kayoI64CheckedMul (-9223372036854775808) (-1) = none := rfl
-example : kayoI64SaturatingMul (-9223372036854775808) (-1) = 9223372036854775807 := rfl
+example : kayoI64CheckedAdd (Int64.ofInt 9223372036854775807) 1 = none := rfl
+example : kayoI64SaturatingAdd (Int64.ofInt 9223372036854775807) 1 = Int64.ofInt 9223372036854775807 := rfl
+example : kayoI64CheckedSub (Int64.ofInt (-9223372036854775808)) 1 = none := rfl
+example : kayoI64SaturatingSub (Int64.ofInt (-9223372036854775808)) 1 = Int64.ofInt (-9223372036854775808) := rfl
+example : kayoI64CheckedMul (Int64.ofInt (-9223372036854775808)) (Int64.ofInt (-1)) = none := rfl
+example : kayoI64SaturatingMul (Int64.ofInt (-9223372036854775808)) (Int64.ofInt (-1)) = Int64.ofInt 9223372036854775807 := rfl
 example : KayoInt.kAdd (255 : UInt8) 1 = .refused "int-overflow" := rfl
 example : KayoInt.kSub (0 : UInt64) 1 = .refused "int-underflow" := rfl
-example : kayoCheckI64 (-9223372036854775808) = .ok (-9223372036854775808) :=
+example : kayoCheckI64 (-9223372036854775808) = .ok (Int64.ofInt (-9223372036854775808)) :=
   (kayoCheckI64_ok_iff _).mpr (by decide)
-example : kayoI64Neg (-9223372036854775808) = .refused "int-overflow" := rfl
-example : kayoWrapAddU256 ⟨KAYO_U256_MAX⟩ 1 = 0 := rfl
-example : kayoSatMulU256 ⟨KAYO_U256_MAX⟩ 2 = ⟨KAYO_U256_MAX⟩ := rfl
+example : kayoI64Neg (Int64.ofInt (-9223372036854775808)) = .refused "int-overflow" := rfl
+example : kayoWrapAddU256 (KayoU256.ofNat KAYO_U256_MAX) 1 = 0 := rfl
+example : kayoSatMulU256 (KayoU256.ofNat KAYO_U256_MAX) 2 = KayoU256.ofNat KAYO_U256_MAX := rfl
+example (a b : KayoU256) : kayoWrapSubU256 (kayoWrapAddU256 a b) b = a :=
+  kayoWrapSub_kayoWrapAdd_u256 a b
 example : kayoCheckedMul (16 : UInt8) 16 = none := rfl
 example : KayoInt.kRem (-7 : Int) 3 = .ok 2 ∧ KayoInt.kTruncRem (-7 : Int) 3 = .ok (-1) := ⟨rfl, rfl⟩
 example : KayoInt.kDiv (-7 : Int) 3 = .ok (-3) ∧ KayoInt.kTruncDiv (-7 : Int) 3 = .ok (-2) := ⟨rfl, rfl⟩
@@ -45,8 +47,8 @@ example : KayoInt.kDiv (42 : UInt8) 0 = .refused "div-by-zero" := rfl
 example : KayoInt.kRem (42 : UInt8) 0 = .refused "div-by-zero" := rfl
 example : kayoCheckedDiv (42 : UInt8) 0 = none := rfl
 example : kayoCheckedRem (42 : UInt8) 0 = none := rfl
-example : kayoI64CheckedDiv (-9223372036854775808) (-1) = none := rfl
-example : kayoI64CheckedRem (-9223372036854775808) (-1) = some 0 := rfl
+example : kayoI64CheckedDiv (Int64.ofInt (-9223372036854775808)) (Int64.ofInt (-1)) = none := rfl
+example : kayoI64CheckedRem (Int64.ofInt (-9223372036854775808)) (Int64.ofInt (-1)) = some 0 := rfl
 
 example : ((KayoMap.empty.insert none true).insert (some (2 : UInt8)) false).entries =
     [(some 2, false), (none, true)] := rfl

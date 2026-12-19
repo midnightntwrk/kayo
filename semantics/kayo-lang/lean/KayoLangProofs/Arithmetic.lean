@@ -1,4 +1,5 @@
 import Spec.Eval
+import Spec.Main
 
 open KayoSpec
 namespace KayoLangProofs
@@ -117,7 +118,7 @@ theorem checked_rem_nonneg (w : KWidth) (a b : Int) (hb : b ≠ 0) :
 theorem u256_checked_add (a b : KayoU256) :
     __kayo_fn_eval_u256_binop "+" a b =
       if a.val + b.val > KAYO_U256_MAX then .Refused "int-overflow"
-      else .Ok (.U256Val ⟨a.val + b.val⟩) := by
+      else .Ok (.U256Val (KayoU256.ofNat (a.val + b.val))) := by
   change (match kayoCheckedAdd a b with
     | some v => EvalFlow.Ok (.U256Val v)
     | none => .Refused "int-overflow") = _
@@ -127,7 +128,7 @@ theorem u256_checked_add (a b : KayoU256) :
 theorem u256_checked_sub (a b : KayoU256) :
     __kayo_fn_eval_u256_binop "-" a b =
       if a.val < b.val then .Refused "int-underflow"
-      else .Ok (.U256Val ⟨a.val - b.val⟩) := by
+      else .Ok (.U256Val (KayoU256.ofNat (a.val - b.val))) := by
   change (match kayoCheckedSub a b with
     | some v => EvalFlow.Ok (.U256Val v)
     | none => .Refused "int-underflow") = _
@@ -137,7 +138,7 @@ theorem u256_checked_sub (a b : KayoU256) :
 theorem u256_checked_mul (a b : KayoU256) :
     __kayo_fn_eval_u256_binop "*" a b =
       if a.val * b.val > KAYO_U256_MAX then .Refused "int-overflow"
-      else .Ok (.U256Val ⟨a.val * b.val⟩) := by
+      else .Ok (.U256Val (KayoU256.ofNat (a.val * b.val))) := by
   change (match kayoCheckedMul a b with
     | some v => EvalFlow.Ok (.U256Val v)
     | none => .Refused "int-overflow") = _
@@ -162,14 +163,13 @@ theorem u256_checked_bounds (n : Int) (u : KayoU256)
   rw [u256_checked_int] at ok
   split at ok <;> try contradiction
   split at ok
-  · simp only [Except.ok.injEq, KVal.U256Val.injEq] at ok
-    subst u
-    refine ⟨by assumption, by assumption, Nat.le_of_lt_succ ?_⟩
-    change ((n % (KAYO_U256_MOD : Int) + KAYO_U256_MOD) % KAYO_U256_MOD).toNat < KAYO_U256_MOD
-    have pos : (0 : Int) < KAYO_U256_MOD := by decide
-    have hi := Int.emod_lt_of_pos (n % (KAYO_U256_MOD : Int) + KAYO_U256_MOD) pos
-    omega
+  · exact ⟨by assumption, by assumption, u.val_le⟩
   · contradiction
+
+theorem kayo_u256_wrapping_add_sub_inverse : law_kayo_u256_wrapping_add_sub_inverse := by
+  intro a b
+  simp [__kayo_law_kayo_u256_wrapping_add_sub_inverse, bind, pure, Outcome.bind,
+    kayoWrapSub_kayoWrapAdd_u256]
 
 theorem u256_div_zero (a : KayoU256) :
     __kayo_fn_eval_u256_binop "/" a 0 = .Refused "div-by-zero" := by

@@ -288,7 +288,6 @@ fn record(core: &CoreProgram, fields: &BTreeMap<String, Val>) -> Result<String, 
 
 fn encoder(ty: &TypeExpr) -> String {
     match ty {
-        TypeExpr::I64 => "(valInt 4)".into(),
         TypeExpr::List(t) => format!("(valList ∘ encodeList {})", encoder(t)),
         TypeExpr::Option(t) => format!("(encodeOption {})", encoder(t)),
         TypeExpr::Result(ok, err) => format!("(encodeExcept {} {})", encoder(ok), encoder(err)),

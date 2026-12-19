@@ -38,6 +38,11 @@ instance : Arbitrary UInt8 := ⟨unsigned 8 UInt8.ofNat⟩
 instance : Arbitrary UInt16 := ⟨unsigned 16 UInt16.ofNat⟩
 instance : Arbitrary UInt32 := ⟨unsigned 32 UInt32.ofNat⟩
 instance : Arbitrary UInt64 := ⟨unsigned 64 UInt64.ofNat⟩
+instance : Arbitrary Int64 :=
+  ⟨Int64.ofInt <$> Gen.frequency (2, do
+      let n := Int.ofNat (← edge)
+      return if ← (arbitrary : Gen Bool) then n else -n)
+    [(1, Gen.chooseInt (-9223372036854775808) 9223372036854775807)]⟩
 
 instance : Arbitrary Char where
   arbitrary := Gen.frequency (4, Char.ofNat <$> Gen.chooseNat 32 126)

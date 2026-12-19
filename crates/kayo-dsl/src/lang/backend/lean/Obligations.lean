@@ -10,11 +10,11 @@ instance : Shrinkable Unit := ⟨fun _ => []⟩
 instance : Arbitrary KayoBytes := ⟨KayoBytes.mk <$> arbitrary⟩
 instance : Shrinkable KayoBytes := ⟨fun b => (shrink b.data).map KayoBytes.mk⟩
 instance : Arbitrary KayoU256 :=
-  ⟨KayoU256.mk <$> Gen.oneOf arbitrary [pure KAYO_U256_MAX, Gen.chooseNat 0 KAYO_U256_MAX]⟩
-instance : Shrinkable KayoU256 := ⟨fun n => (shrink n.val).map KayoU256.mk⟩
-instance {α : Type} [Arbitrary α] [KayoCanon α] [BEq α] : Arbitrary (KayoSet α) :=
+  ⟨KayoU256.ofNat <$> Gen.oneOf arbitrary [pure KAYO_U256_MAX, Gen.chooseNat 0 KAYO_U256_MAX]⟩
+instance : Shrinkable KayoU256 := ⟨fun n => (shrink n.val).map KayoU256.ofNat⟩
+instance {α : Type} [Arbitrary α] [KayoKeyOrd α] [BEq α] : Arbitrary (KayoSet α) :=
   ⟨(fun xs => List.foldl KayoSet.insert KayoSet.empty xs) <$> arbitrary⟩
-instance {α : Type} [Shrinkable α] [KayoCanon α] [BEq α] : Shrinkable (KayoSet α) :=
+instance {α : Type} [Shrinkable α] [KayoKeyOrd α] [BEq α] : Shrinkable (KayoSet α) :=
   ⟨fun xs => (shrink xs.elems).map (List.foldl KayoSet.insert KayoSet.empty)⟩
 instance {α β : Type} [Arbitrary α] [Arbitrary β] [KayoKeyOrd α] [BEq α] :
     Arbitrary (KayoMap α β) :=

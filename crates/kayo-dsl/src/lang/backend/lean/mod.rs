@@ -704,45 +704,99 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits Expr, ForallVal (with WF & fuel-free statements), Steps, and Runs laws"
+)]
 fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &LawDecl) {
     let lname = lean_ident(&law.name);
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
     match &law.body {
         LawBody::Expr(e) => {
-            let b = ectx.emit_expr(e, Some(&TypeExpr::Bool));
-            let _ = writeln!(
-                out,
-                "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) : Outcome Bool :=\n  {b}\n"
-            );
-            let _ = writeln!(
-                out,
-                "def law_{lname} : Prop :=\n  __kayo_law_{lname} __KayoHooks.empty = Outcome.ok true\n"
-            );
+            let mut callees = BTreeSet::new();
+            collect_expr_callees(e, &mut callees);
+            let uses_fuel = callees.iter().any(|c| types.fuel.contains_key(c));
+            if uses_fuel {
+                ectx.law_fuel_param = true;
+                let b = ectx.emit_expr(e, Some(&TypeExpr::Bool));
+                let _ = writeln!(
+                    out,
+                    "def __kayo_law_{lname}_fuel (__kayo_fuel : Nat) (__kayo_hooks : __KayoHooks) : Outcome Bool :=\n  {b}\n"
+                );
+                let _ = writeln!(
+                    out,
+                    "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) : Outcome Bool :=\n  __kayo_law_{lname}_fuel defaultFuel __kayo_hooks\n"
+                );
+                let _ = writeln!(
+                    out,
+                    "def law_{lname} : Prop :=\n  ∀ (__kayo_fuel : Nat) (__res : Bool), __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty = Outcome.ok __res → __res = true\n"
+                );
+            } else {
+                let b = ectx.emit_expr(e, Some(&TypeExpr::Bool));
+                let _ = writeln!(
+                    out,
+                    "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) : Outcome Bool :=\n  {b}\n"
+                );
+                let _ = writeln!(
+                    out,
+                    "def law_{lname} : Prop :=\n  __kayo_law_{lname} __KayoHooks.empty = Outcome.ok true\n"
+                );
+            }
         }
         LawBody::ForallVal { params, body } => {
             let mut ps = vec!["(__kayo_hooks : __KayoHooks)".to_owned()];
             let mut prop_ps = Vec::new();
             let mut arg_names = Vec::new();
+            let mut wf_hyps = Vec::new();
             for p in params {
                 ectx.locals.insert(p.name.clone(), p.ty.clone());
                 let pn = lean_ident(&p.name);
                 let pt = lean_type(&p.ty);
                 ps.push(format!("({pn} : {pt})"));
                 prop_ps.push(format!("({pn} : {pt})"));
-                arg_names.push(pn);
+                arg_names.push(pn.clone());
+                if matches!(p.ty, TypeExpr::Map(..) | TypeExpr::Set(..)) {
+                    wf_hyps.push(format!("{pn}.WF → "));
+                }
             }
-            let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
-            let _ = writeln!(
-                out,
-                "def __kayo_law_{lname} {} : Outcome Bool :=\n  {b}\n",
-                ps.join(" ")
-            );
-            let _ = writeln!(
-                out,
-                "def law_{lname} : Prop :=\n  ∀ {}, __kayo_law_{lname} __KayoHooks.empty {} = Outcome.ok true\n",
-                prop_ps.join(" "),
-                arg_names.join(" ")
-            );
+            let wf_prefix = wf_hyps.join("");
+            let mut callees = BTreeSet::new();
+            collect_expr_callees(body, &mut callees);
+            let uses_fuel = callees.iter().any(|c| types.fuel.contains_key(c));
+            if uses_fuel {
+                ectx.law_fuel_param = true;
+                let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
+                let _ = writeln!(
+                    out,
+                    "def __kayo_law_{lname}_fuel (__kayo_fuel : Nat) {} : Outcome Bool :=\n  {b}\n",
+                    ps.join(" ")
+                );
+                let _ = writeln!(
+                    out,
+                    "def __kayo_law_{lname} {} : Outcome Bool :=\n  __kayo_law_{lname}_fuel defaultFuel __kayo_hooks {}\n",
+                    ps.join(" "),
+                    arg_names.join(" ")
+                );
+                let _ = writeln!(
+                    out,
+                    "def law_{lname} : Prop :=\n  ∀ {}, {wf_prefix}∀ (__kayo_fuel : Nat) (__res : Bool), __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty {} = Outcome.ok __res → __res = true\n",
+                    prop_ps.join(" "),
+                    arg_names.join(" ")
+                );
+            } else {
+                let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
+                let _ = writeln!(
+                    out,
+                    "def __kayo_law_{lname} {} : Outcome Bool :=\n  {b}\n",
+                    ps.join(" ")
+                );
+                let _ = writeln!(
+                    out,
+                    "def law_{lname} : Prop :=\n  ∀ {}, {wf_prefix}__kayo_law_{lname} __KayoHooks.empty {} = Outcome.ok true\n",
+                    prop_ps.join(" "),
+                    arg_names.join(" ")
+                );
+            }
         }
         LawBody::Steps {
             s1,
@@ -904,7 +958,7 @@ fn lean_fn_type_params(tps: &[String]) -> String {
     } else {
         let mut s = format!(" {{{} : Type}}", tps.join(" "));
         for tp in tps {
-            let _ = write!(s, " [BEq {tp}] [KayoCanon {tp}]");
+            let _ = write!(s, " [BEq {tp}] [KayoCanon {tp}] [KayoKeyOrd {tp}]");
         }
         s
     }
@@ -938,7 +992,8 @@ pub(super) fn lean_type(ty: &TypeExpr) -> String {
         TypeExpr::U16 => "UInt16".to_owned(),
         TypeExpr::U32 => "UInt32".to_owned(),
         TypeExpr::U64 => "UInt64".to_owned(),
-        TypeExpr::I64 | TypeExpr::Int => "Int".to_owned(),
+        TypeExpr::I64 => "Int64".to_owned(),
+        TypeExpr::Int => "Int".to_owned(),
         TypeExpr::U256 => "KayoU256".to_owned(),
         TypeExpr::Str => "String".to_owned(),
         TypeExpr::Bytes => "KayoBytes".to_owned(),

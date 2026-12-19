@@ -15,16 +15,20 @@ instance : KayoCanon KayoBytes where
 class KayoKeyOrd (α : Type) where
   kLt : α → α → Bool
 
+instance : KayoKeyOrd Unit where kLt _ _ := false
 instance : KayoKeyOrd UInt8 where kLt a b := a < b
 instance : KayoKeyOrd UInt16 where kLt a b := a < b
 instance : KayoKeyOrd UInt32 where kLt a b := a < b
 instance : KayoKeyOrd UInt64 where kLt a b := a < b
+instance : KayoKeyOrd Int64 where kLt a b := a < b
 instance : KayoKeyOrd Nat where kLt a b := a < b
 instance : KayoKeyOrd Int where kLt a b := a < b
 instance : KayoKeyOrd KayoU256 where kLt a b := a.val < b.val
 instance : KayoKeyOrd String where kLt a b := a < b
 instance : KayoKeyOrd Bool where kLt a b := (!a) && b
 instance : KayoKeyOrd KayoBytes where kLt a b := a.data < b.data
+instance {α β : Type} [BEq α] [KayoKeyOrd α] [KayoKeyOrd β] : KayoKeyOrd (α × β) where
+  kLt a b := if a.1 == b.1 then KayoKeyOrd.kLt a.2 b.2 else KayoKeyOrd.kLt a.1 b.1
 instance {α : Type} [BEq α] [KayoKeyOrd α] : KayoKeyOrd (List α) where
   kLt a b := List.lex a b KayoKeyOrd.kLt
 instance {α : Type} [KayoKeyOrd α] : KayoKeyOrd (Option α) where
@@ -39,8 +43,6 @@ instance {ε α : Type} [KayoKeyOrd ε] [KayoKeyOrd α] : KayoKeyOrd (Except ε 
     | .error x, .error y => KayoKeyOrd.kLt x y
     | .ok _, .error _ => true
     | .error _, .ok _ => false
-instance (priority := low) {α : Type} [KayoCanon α] : KayoKeyOrd α where
-  kLt a b := KayoCanon.kCanon a < KayoCanon.kCanon b
 
 structure KayoMap (κ ν : Type) where
   entries : List (κ × ν)
@@ -80,6 +82,13 @@ instance {κ ν : Type} [KayoCanon κ] [KayoCanon ν] : KayoCanon (KayoMap κ ν
     let parts := m.entries.map (fun p => s!"{KayoCanon.kCanon p.1} => {KayoCanon.kCanon p.2}")
     s!"map(\{{String.intercalate ", " parts}})"
 
+instance {κ ν : Type} [BEq κ] [BEq ν] [KayoKeyOrd κ] [KayoKeyOrd ν] : KayoKeyOrd (KayoMap κ ν) where
+  kLt a b := KayoKeyOrd.kLt a.entries b.entries
+
+/-- Unbundled strict-sortedness invariant for `KayoMap` (keeps `KayoMap` usable in nested inductives). -/
+def KayoMap.WF {κ ν : Type} [KayoKeyOrd κ] (m : KayoMap κ ν) : Prop :=
+  List.Pairwise (fun a b => KayoKeyOrd.kLt a.1 b.1 = true) m.entries
+
 structure KayoSet (α : Type) where
   elems : List α
   deriving Repr, BEq
@@ -102,6 +111,13 @@ def KayoSet.len {α : Type} (s : KayoSet α) : UInt64 := UInt64.ofNat s.elems.le
 
 instance {α : Type} [KayoCanon α] : KayoCanon (KayoSet α) where
   kCanon s := s!"set(\{{String.intercalate ", " (s.elems.map KayoCanon.kCanon)}})"
+
+instance {α : Type} [BEq α] [KayoKeyOrd α] : KayoKeyOrd (KayoSet α) where
+  kLt a b := KayoKeyOrd.kLt a.elems b.elems
+
+/-- Unbundled strict-sortedness invariant for `KayoSet` (keeps `KayoSet` usable in nested inductives). -/
+def KayoSet.WF {α : Type} [KayoKeyOrd α] (s : KayoSet α) : Prop :=
+  List.Pairwise (fun a b => KayoKeyOrd.kLt a b = true) s.elems
 
 class KayoConcat (α : Type) where
   kConcat : α → α → α
@@ -135,7 +151,7 @@ def KayoBytes.getOr (b : KayoBytes) (idx : UInt64) (d : UInt8) : UInt8 := (b.dat
 def KayoBytes.slice (b : KayoBytes) (off len : UInt64) : KayoBytes := ⟨(b.data.drop off.toNat).take len.toNat⟩
 def KayoBytes.concat (a b : KayoBytes) : KayoBytes := ⟨a.data ++ b.data⟩
 def KayoBytes.toU256Be (b : KayoBytes) : KayoU256 :=
-  ⟨(b.data.foldl (fun acc x => acc * 256 + x.toNat) 0) % KAYO_U256_MOD⟩
+  KayoU256.ofNat (b.data.foldl (fun acc x => acc * 256 + x.toNat) 0)
 def KayoBytes.fromU256Be (w : KayoU256) : KayoBytes :=
   let rec go : Nat → Nat → List UInt8 → List UInt8
     | 0, _, acc => acc
@@ -277,6 +293,13 @@ variable [LawfulBEq κ] [KayoKeyOrd κ]
       · simp [insert.go, e, h]
         by_cases hx : x = q <;> simp [hx, ih]
 
+omit [BEq κ] [LawfulBEq κ] [KayoKeyOrd κ] in
+@[simp] theorem empty_wf [KayoKeyOrd κ] : (empty : KayoMap κ ν).WF := List.Pairwise.nil
+
+omit [LawfulBEq κ] [KayoKeyOrd κ] in
+theorem remove_wf [KayoKeyOrd κ] (m : KayoMap κ ν) (k : κ) (h : m.WF) : (m.remove k).WF :=
+  h.filter _
+
 end KayoMap
 
 namespace KayoSet
@@ -285,7 +308,10 @@ variable {α : Type} [BEq α]
 
 @[simp] theorem contains_empty (x : α) : empty.contains x = false := rfl
 
-@[simp] theorem contains_insert_self [LawfulBEq α] [KayoCanon α] (s : KayoSet α) (x : α) :
+omit [BEq α] in
+@[simp] theorem empty_wf [KayoKeyOrd α] : (empty : KayoSet α).WF := List.Pairwise.nil
+
+@[simp] theorem contains_insert_self [LawfulBEq α] [KayoKeyOrd α] (s : KayoSet α) (x : α) :
     (s.insert x).contains x = true := by
   obtain ⟨xs⟩ := s
   simp only [contains, insert]

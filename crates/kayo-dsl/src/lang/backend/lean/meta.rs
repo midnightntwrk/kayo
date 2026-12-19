@@ -228,7 +228,8 @@ fn predicate_term(
             let field = format!("c.tapes.{}", lean_ident(name));
             let term = match tape.ty {
                 TypeExpr::Bool => format!("({field} = true)"),
-                TypeExpr::Int | TypeExpr::I64 => field,
+                TypeExpr::Int => field,
+                TypeExpr::I64 => format!("{field}.toInt"),
                 TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
                     format!("(Int.ofNat {field}.toNat)")
                 }
@@ -358,8 +359,8 @@ fn sample_input_args(r: &RuleDecl) -> Option<Vec<(Vec<Expr>, String)>> {
                 (Expr::Int(1, T::Int(IntWidth::Int)), " (1 : Int)".to_owned()),
             ],
             TypeExpr::I64 => vec![
-                (Expr::Int(0, T::Int(IntWidth::I64)), " (0 : Int)".to_owned()),
-                (Expr::Int(1, T::Int(IntWidth::I64)), " (1 : Int)".to_owned()),
+                (Expr::Int(0, T::Int(IntWidth::I64)), " (Int64.ofInt 0)".to_owned()),
+                (Expr::Int(1, T::Int(IntWidth::I64)), " (Int64.ofInt 1)".to_owned()),
             ],
             TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
                 let lt = lean_type(ty);

@@ -34,6 +34,7 @@ pub(super) struct LeanEmitCtx<'a> {
     pub needs_res: bool,
     pub needs_coercion: bool,
     pub function: Option<&'a str>,
+    pub law_fuel_param: bool,
     pub next_id: usize,
     renamed: BTreeSet<u32>,
 }
@@ -72,6 +73,7 @@ impl<'a> LeanEmitCtx<'a> {
             monad,
             locals: BTreeMap::new(),
             function: None,
+            law_fuel_param: false,
             needs_res: false,
             needs_coercion: false,
             next_id: 0,
@@ -104,7 +106,7 @@ impl<'a> LeanEmitCtx<'a> {
     fn needs_conversion(actual: &TypeExpr, target: &TypeExpr) -> bool {
         match actual {
             TypeExpr::U256 => is_int_type(target) && target != actual,
-            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
+            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 => {
                 target == &TypeExpr::Int
             }
             _ => false,
@@ -146,8 +148,12 @@ impl<'a> LeanEmitCtx<'a> {
             let v = self.fresh("wide");
             let wide = self.emit_typed(expr, Some(&actual)).action();
             let narrow = match target {
-                TypeExpr::I64 => format!("kayoU64ToI64 (UInt64.ofNat {v}.val)"),
+                TypeExpr::I64 if actual == TypeExpr::U256 => {
+                    format!("kayoU64ToI64 (UInt64.ofNat {v}.val)")
+                }
+                TypeExpr::I64 => format!("Int64.ofInt {v}"),
                 TypeExpr::Int if actual == TypeExpr::U256 => signed_int(&v),
+                TypeExpr::Int if actual == TypeExpr::I64 => format!("{v}.toInt"),
                 TypeExpr::Int => format!("Int.ofNat (KayoInt.kToNat {v})"),
                 _ => format!("{}.ofNat {v}.val", lean_type(target)),
             };
@@ -171,7 +177,9 @@ impl<'a> LeanEmitCtx<'a> {
                 format!(r#"(KayoLift.kRefuse (α := {result}) "unconstrained")"#)
             }
             Expr::Unit(_) => return Term::Value("()".into()),
-            Expr::Int(n, _) => return Term::Value(lean_int_lit(*n, expected)),
+            Expr::Int(n, ty) => {
+                return Term::Value(lean_int_lit(*n, expected.or(ty.repr().as_ref())));
+            }
             Expr::BigInt(u, _) => {
                 return Term::Value(format!(
                     "(({u} : {}))",
@@ -396,14 +404,9 @@ impl<'a> LeanEmitCtx<'a> {
                         ),
                     ));
                 }
-                let func = if matches!(ty, Some(TypeExpr::I64)) {
-                    "kayoI64Neg"
-                } else {
-                    "KayoInt.kNeg"
-                };
                 Term::Action(wrap_call_lets(
                     &lets,
-                    &format!("KayoLift.kLift ({func} {v})"),
+                    &format!("KayoLift.kLift (KayoInt.kNeg {v})"),
                 ))
             }
         }
@@ -436,14 +439,9 @@ impl<'a> LeanEmitCtx<'a> {
                     return Term::finish(&lets, format!("(({l} : Int) {oper} {r})"));
                 }
                 self.needs_res = true;
-                let prefix = if ty == Some(TypeExpr::I64) {
-                    "kayoI64"
-                } else {
-                    "KayoInt.k"
-                };
                 Term::Action(wrap_call_lets(
                     &lets,
-                    &format!("KayoLift.kLift ({prefix}{name} {l} {r})"),
+                    &format!("KayoLift.kLift (KayoInt.k{name} {l} {r})"),
                 ))
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Concat => {
@@ -527,17 +525,14 @@ impl<'a> LeanEmitCtx<'a> {
         } else {
             "KayoInt.kShr"
         };
-        let shift = if ty == Some(TypeExpr::U256) && matches!(count, TypeExpr::Int | TypeExpr::I64)
-        {
+        let shift = if ty == Some(TypeExpr::U256) && count == TypeExpr::Int {
             format!("if {vr} < 0 then 256 else {vr}.toNat")
+        } else if ty == Some(TypeExpr::U256) && count == TypeExpr::I64 {
+            format!("if {vr}.toInt < 0 then 256 else {vr}.toInt.toNat")
         } else {
             format!("KayoInt.kToNat {vr}")
         };
-        let result = if ty == Some(TypeExpr::I64) && op == BinOp::Shl {
-            format!("(BitVec.ofInt 64 {vl} <<< kayoHostShift ({shift})).toInt")
-        } else {
-            format!("({func} {vl} ({shift}))")
-        };
+        let result = format!("({func} {vl} ({shift}))");
         Term::finish(&lets, result)
     }
 
@@ -1081,15 +1076,18 @@ impl<'a> LeanEmitCtx<'a> {
             B::IntCast(W::U8 | W::U64, W::U32) => format!("(UInt32.ofNat {v0}.toNat)"),
             B::IntCast(W::U8 | W::U16 | W::U32, W::U64) => format!("(UInt64.ofNat {v0}.toNat)"),
             B::IntCast(W::U8 | W::U64, W::U256) => {
-                format!("(⟨{v0}.toNat⟩ : KayoU256)")
+                format!("(KayoU256.ofNat {v0}.toNat)")
             }
             B::IntCast(W::U8 | W::U16 | W::U32 | W::U64, W::Int) => {
                 format!("(Int.ofNat {v0}.toNat)")
             }
+            B::IntCast(W::I64, W::Int) => format!("({v0}.toInt)"),
+            B::IntCast(W::Int, W::I64) => format!("(Int64.ofInt {v0})"),
             B::IntCast(W::U32 | W::U64, W::U8) => format!("(UInt8.ofNat {v0}.toNat)"),
             B::IntCast(W::U64, W::I64) => format!("(kayoU64ToI64 {v0})"),
             B::IntCast(W::I64, W::U64) => format!("(kayoI64ToU64 {v0})"),
-            B::IntToStr(W::U8 | W::U16 | W::U32 | W::U64 | W::I64) => {
+            B::IntToStr(W::I64) => format!("(toString {v0}.toInt)"),
+            B::IntToStr(W::U8 | W::U16 | W::U32 | W::U64) => {
                 format!("(toString ({v0} : {}))", lean_type(wty))
             }
             B::IntCast(W::Int, W::U256) => format!("(kayoIntToU256 {v0})"),
@@ -1144,11 +1142,11 @@ impl<'a> LeanEmitCtx<'a> {
             B::IntWrappingAdd(_) => format!("(kayoWrapAdd{ns} {v0} {v1})"),
             B::IntWrappingSub(_) => format!("(kayoWrapSub{ns} {v0} {v1})"),
             B::IntWrappingMul(_) => format!("(kayoWrapMul{ns} {v0} {v1})"),
-            B::IntCheckedAdd(_) if width == W::I64 => format!("(kayoI64CheckedAdd {v0} {v1})"),
-            B::IntCheckedSub(_) if width == W::I64 => format!("(kayoI64CheckedSub {v0} {v1})"),
-            B::IntCheckedMul(_) if width == W::I64 => format!("(kayoI64CheckedMul {v0} {v1})"),
-            B::IntCheckedDiv(_) if width == W::I64 => format!("(kayoI64CheckedDiv {v0} {v1})"),
-            B::IntCheckedRem(_) if width == W::I64 => format!("(kayoI64CheckedRem {v0} {v1})"),
+            B::IntCheckedAdd(_) => format!("(kayoCheckedAdd {v0} {v1})"),
+            B::IntCheckedSub(_) => format!("(kayoCheckedSub {v0} {v1})"),
+            B::IntCheckedMul(_) => format!("(kayoCheckedMul {v0} {v1})"),
+            B::IntCheckedDiv(_) => format!("(kayoCheckedDiv {v0} {v1})"),
+            B::IntCheckedRem(_) => format!("(kayoCheckedRem {v0} {v1})"),
             B::IntSaturatingAdd(_) if width == W::I64 => {
                 format!("(kayoI64SaturatingAdd {v0} {v1})")
             }
@@ -1158,18 +1156,12 @@ impl<'a> LeanEmitCtx<'a> {
             B::IntSaturatingMul(_) if width == W::I64 => {
                 format!("(kayoI64SaturatingMul {v0} {v1})")
             }
-            B::IntCheckedAdd(_) => format!("(kayoCheckedAdd {v0} {v1})"),
-            B::IntCheckedSub(_) => format!("(kayoCheckedSub {v0} {v1})"),
-            B::IntCheckedMul(_) => format!("(kayoCheckedMul {v0} {v1})"),
-            B::IntCheckedDiv(_) => format!("(kayoCheckedDiv {v0} {v1})"),
-            B::IntCheckedRem(_) => format!("(kayoCheckedRem {v0} {v1})"),
             B::IntTruncDiv(_) | B::IntTruncRem(_) => {
                 self.needs_res = true;
-                let func = match (op, width == W::I64) {
-                    (B::IntTruncDiv(_), true) => "kayoI64TruncDiv",
-                    (B::IntTruncRem(_), true) => "kayoI64TruncRem",
-                    (B::IntTruncDiv(_), false) => "KayoInt.kTruncDiv",
-                    _ => "KayoInt.kTruncRem",
+                let func = if matches!(op, B::IntTruncDiv(_)) {
+                    "KayoInt.kTruncDiv"
+                } else {
+                    "KayoInt.kTruncRem"
                 };
                 return format!(
                     "(do let {v0} ← {e0}; let {v1} ← {e1}; KayoLift.kLift ({func} {v0} {v1}))"
@@ -1200,8 +1192,8 @@ impl<'a> LeanEmitCtx<'a> {
             let v = self.fresh("arg");
             let cast = match ty {
                 TypeExpr::U256 => format!("kayoIntToU256 {v}"),
-                TypeExpr::I64 => format!("kayoU64ToI64 (kayoI64ToU64 {v})"),
-                _ => format!("{}.ofNat (kayoI64ToU64 {v}).toNat", lean_type(ty)),
+                TypeExpr::I64 => format!("Int64.ofInt {v}"),
+                _ => format!("{}.ofInt {v}", lean_type(ty)),
             };
             return format!("(do let {v} ← {raw}; pure ({cast}))");
         }
@@ -1532,7 +1524,7 @@ impl<'a> LeanEmitCtx<'a> {
             B::IntCast(W::Int, W::U64) => {
                 let vi = self.fresh("iv");
                 format!(
-                    "(do let {vi} ← {}; pure (kayoI64ToU64 {vi}))",
+                    "(do let {vi} ← {}; pure (UInt64.ofInt {vi}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::Int))
                 )
             }
@@ -1692,7 +1684,11 @@ impl<'a> LeanEmitCtx<'a> {
                 ""
             };
             let args = vars.join(" ");
-            let call = format!("{}{hooks} {args}", self.types.fn_ident(callee));
+            let call = if self.law_fuel_param && self.types.fuel.contains_key(callee) {
+                format!("__kayo_fn_{callee}_fuel __kayo_fuel{hooks} {args}")
+            } else {
+                format!("{}{hooks} {args}", self.types.fn_ident(callee))
+            };
             let here = self.function.unwrap_or_default();
             let mut tail = if self.types.pure.contains(callee) {
                 format!("pure ({call})")
@@ -1731,7 +1727,10 @@ impl<'a> LeanEmitCtx<'a> {
                     .iter()
                     .find(|f| f.name == here)
                     .expect("known recursive function");
-                let old = lean_ident(&f.params[i].name);
+                let old = self.var_name(&crate::lang::core_ir::VarId {
+                    id: f.params[i].id,
+                    name_hint: f.params[i].name.clone(),
+                });
                 tail = format!(
                     "(if KayoMeasure.kMeasure {0} < 0 then KayoLift.kRefuse \"decreases-negative\" else if __lt : 0 ≤ KayoMeasure.kMeasure {0} ∧ KayoMeasure.kMeasure {0} < KayoMeasure.kMeasure {old} then {tail} else KayoLift.kRefuse \"decreases-not-decreasing\")",
                     vars[i]
@@ -2310,7 +2309,7 @@ impl<'a> LeanEmitCtx<'a> {
             Pat::ListCons { head, tail, .. } => {
                 self.emit_list_cons_pat_cps(val_var, head, tail, ty, bound, ok_k, fail_k)
             }
-            Pat::Bits(bfs) => Self::emit_bits_pat_cps(val_var, bfs, bound, ok_k, fail_k),
+            Pat::Bits(bfs) => self.emit_bits_pat_cps(val_var, bfs, bound, ok_k, fail_k),
             Pat::Ctor {
                 enum_name,
                 variant,
@@ -2357,6 +2356,7 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     fn emit_bits_pat_cps(
+        &mut self,
         val_var: &str,
         bfs: &[BitField],
         bound: &mut BTreeSet<String>,
@@ -2380,17 +2380,19 @@ impl<'a> LeanEmitCtx<'a> {
                 matches!(bf, BitField::Var { name, .. } if bound.insert(name.name_hint.clone()));
             ops.push((bf, shift, w, fresh));
         }
-        let mut acc = ok_k.to_owned();
-        for (bf, sh, width, fresh) in ops.into_iter().rev() {
+        let mut extracted = Vec::with_capacity(ops.len());
+        let mut lets = Vec::new();
+        for (bf, sh, width, fresh) in ops {
             let extract = format!(
                 "(Nat.land (Nat.shiftRight (KayoInt.kToNat {val_var}) {sh}) (2^{width} - 1))"
             );
+            let tmp = self.fresh("bf");
             match bf {
                 BitField::Lit { value, .. } => {
-                    acc = format!("(if {extract} == {value} then {acc} else {fail_k})");
+                    lets.push(format!("let {tmp} := {extract}"));
+                    extracted.push((bf, tmp, *value, fresh));
                 }
-                BitField::Var { name, .. } => {
-                    let rx = lean_ident(name);
+                BitField::Var { .. } => {
                     let fv = match crate::lang::core_ir::IntWidth::for_bit_width(width) {
                         crate::lang::core_ir::IntWidth::U8 => format!("(UInt8.ofNat {extract})"),
                         crate::lang::core_ir::IntWidth::U16 => format!("(UInt16.ofNat {extract})"),
@@ -2399,18 +2401,32 @@ impl<'a> LeanEmitCtx<'a> {
                         crate::lang::core_ir::IntWidth::U256 => {
                             format!("(KayoU256.ofNat {extract})")
                         }
-                        crate::lang::core_ir::IntWidth::I64
-                        | crate::lang::core_ir::IntWidth::Int => {
-                            format!("(Int.ofNat {extract})")
-                        }
+                        crate::lang::core_ir::IntWidth::I64 => format!("(Int64.ofNat {extract})"),
+                        crate::lang::core_ir::IntWidth::Int => format!("(Int.ofNat {extract})"),
                     };
+                    lets.push(format!("let {tmp} := {fv}"));
+                    extracted.push((bf, tmp, 0, fresh));
+                }
+            }
+        }
+        let mut acc = ok_k.to_owned();
+        for (bf, tmp, lit_val, fresh) in extracted.into_iter().rev() {
+            match bf {
+                BitField::Lit { .. } => {
+                    acc = format!("(if {tmp} == {lit_val} then {acc} else {fail_k})");
+                }
+                BitField::Var { name, .. } => {
+                    let rx = self.var_name(name);
                     if fresh {
-                        acc = format!("(let {rx} := {fv}; {acc})");
+                        acc = format!("(let {rx} := {tmp}; {acc})");
                     } else {
-                        acc = format!("(if {fv} == {rx} then {acc} else {fail_k})");
+                        acc = format!("(if {tmp} == {rx} then {acc} else {fail_k})");
                     }
                 }
             }
+        }
+        for bind in lets.into_iter().rev() {
+            acc = format!("({bind}; {acc})");
         }
         acc
     }
@@ -2647,6 +2663,8 @@ pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
         crate::lang::core_eval::mask_width(crate::lang::core_ir::IntWidth::from_type(ty), n)
     });
     match ty {
+        Some(TypeExpr::I64) => format!("(Int64.ofInt ({n}))"),
+        Some(TypeExpr::U256) => format!("(KayoU256.ofNat {n})"),
         Some(t) if !matches!(t, TypeExpr::Int) => {
             if n < 0 {
                 format!("(({n}) : {})", lean_type(t))
@@ -2654,18 +2672,11 @@ pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
                 format!("({n} : {})", lean_type(t))
             }
         }
-        Some(TypeExpr::Int) => {
-            if n < 0 {
-                format!("(({n}) : Int)")
-            } else {
-                format!("({n} : Int)")
-            }
-        }
         _ => {
             if n < 0 {
                 format!("(({n}) : Int)")
             } else {
-                format!("{n}")
+                format!("({n} : Int)")
             }
         }
     }

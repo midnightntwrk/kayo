@@ -5,10 +5,8 @@ use super::{
     CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, Project, TypeExpr, collect_expr_callees,
     lean_fn_type_params, lean_ident, lean_type, tarjan_scc,
 };
-use crate::lang::core_ir::DeclNamespace as Ns;
-use crate::lang::{
-    backend::native::types::TypeCtx as Types, core_ir::Expr, core_ir::RecursionClass,
-};
+use crate::lang::core_ir::{BinOp, BuiltinOp as B, DeclNamespace as Ns, Expr, Pat, RecursionClass, UnOp};
+use crate::lang::backend::native::types::TypeCtx as Types;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -153,16 +151,358 @@ impl TypeCtx {
             let name = &group[0];
             if self.pure.contains(name) {
                 let f = by_name[name];
-                // Resolve conservative overflow effects with the actual operand types.
-                // Visit callees first so a checked operation also affects its callers.
-                let mut ctx = function_ctx(core, self, f, LeanMonad::Res);
-                ctx.emit_expr(&f.body, Some(&f.ret_ty));
-                if ctx.needs_res {
+                let (needs_res, needs_coercion) =
+                    analyze_core_purity(self, &f.body, Some(&f.ret_ty));
+                if needs_res {
                     self.pure.remove(name);
-                } else if ctx.needs_coercion {
+                } else if needs_coercion {
                     self.coerced.insert(name.clone());
                 }
             }
+        }
+    }
+}
+
+fn is_int_type(t: &TypeExpr) -> bool {
+    matches!(
+        t,
+        TypeExpr::U8
+            | TypeExpr::U16
+            | TypeExpr::U32
+            | TypeExpr::U64
+            | TypeExpr::I64
+            | TypeExpr::U256
+            | TypeExpr::Int
+    )
+}
+
+fn pick_arith_type_core(
+    types: &TypeCtx,
+    lhs: &Expr,
+    rhs: &Expr,
+    expected: Option<&TypeExpr>,
+) -> Option<TypeExpr> {
+    if let Some(t) = expected
+        && is_int_type(t)
+        && !matches!(t, TypeExpr::Int)
+    {
+        return Some(t.clone());
+    }
+    for t in [lhs.ty().repr(), rhs.ty().repr()].into_iter().flatten() {
+        if is_int_type(&t) && !matches!(t, TypeExpr::Int) {
+            return Some(t);
+        }
+    }
+    if matches!(expected, Some(TypeExpr::Int))
+        || [lhs, rhs]
+            .iter()
+            .all(|e| e.ty().repr() == Some(TypeExpr::Int))
+            && (!types.mathematical || !matches!((lhs, rhs), (Expr::Int(..), Expr::Int(..))))
+    {
+        return Some(TypeExpr::Int);
+    }
+    None
+}
+
+fn pat_is_irrefutable(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild | Pat::Bind(_) => true,
+        Pat::At(_, inner) => pat_is_irrefutable(inner),
+        Pat::Tuple(a, b) => pat_is_irrefutable(a) && pat_is_irrefutable(b),
+        _ => false,
+    }
+}
+
+/// Pure Core-IR refusal and coercion classifier (replaces trial Lean string emission).
+fn analyze_core_purity(
+    types: &TypeCtx,
+    expr: &Expr,
+    expected: Option<&TypeExpr>,
+) -> (bool, bool) {
+    let mut needs_res = false;
+    let mut needs_coercion = false;
+    walk_core_purity(
+        types,
+        expr,
+        expected,
+        &mut needs_res,
+        &mut needs_coercion,
+    );
+    (needs_res, needs_coercion)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive Core-IR refusal and coercion analysis"
+)]
+fn walk_core_purity(
+    types: &TypeCtx,
+    expr: &Expr,
+    expected: Option<&TypeExpr>,
+    needs_res: &mut bool,
+    needs_coercion: &mut bool,
+) {
+    if let Some(target) = expected
+        && is_int_type(target)
+        && let Some(actual) = expr.ty().repr()
+        && ((actual == TypeExpr::U256 && target != &actual)
+            || (matches!(
+                actual,
+                TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
+            ) && target == &TypeExpr::Int))
+    {
+        *needs_coercion = true;
+    }
+    match expr {
+        Expr::Unconstrained(_)
+        | Expr::Assert { .. }
+        | Expr::Try(..)
+        | Expr::MachineInit { .. }
+        | Expr::MachineRun { .. }
+        | Expr::MethodCall { .. }
+        | Expr::TemporalMatch { .. } => {
+            *needs_res = true;
+        }
+        Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::Var(..)
+        | Expr::Const(..)
+        | Expr::None(_) => {}
+        Expr::Some(e, _) | Expr::Ok(e, _) | Expr::Err(e, _) => {
+            let inner_exp = match (expr, expected) {
+                (Expr::Some(..), Some(TypeExpr::Option(t)))
+                | (Expr::Ok(..), Some(TypeExpr::Result(t, _)))
+                | (Expr::Err(..), Some(TypeExpr::Result(_, t))) => Some(t.as_ref()),
+                _ => None,
+            };
+            walk_core_purity(types, e, inner_exp, needs_res, needs_coercion);
+        }
+        Expr::Tuple(a, b, _) => {
+            let (ta, tb) = match expected {
+                Some(TypeExpr::Tuple(x, y, _)) => (Some(x.as_ref()), Some(y.as_ref())),
+                _ => (None, None),
+            };
+            walk_core_purity(types, a, ta, needs_res, needs_coercion);
+            walk_core_purity(types, b, tb, needs_res, needs_coercion);
+        }
+        Expr::List(xs, _) => {
+            let et = match expected {
+                Some(TypeExpr::List(t)) => Some(t.as_ref()),
+                _ => None,
+            };
+            for x in xs {
+                walk_core_purity(types, x, et, needs_res, needs_coercion);
+            }
+        }
+        Expr::ListCons { head, tail, .. } => {
+            let et = match expected {
+                Some(TypeExpr::List(t)) => Some(t.as_ref()),
+                _ => None,
+            };
+            walk_core_purity(types, head, et, needs_res, needs_coercion);
+            walk_core_purity(types, tail, expected, needs_res, needs_coercion);
+        }
+        Expr::Unary { op, expr: inner, .. } => {
+            if *op == UnOp::Neg {
+                let ty = pick_arith_type_core(types, inner, inner, expected)
+                    .or(Some(TypeExpr::Int));
+                if !(types.mathematical && matches!(ty, Some(TypeExpr::Int))) {
+                    *needs_res = true;
+                }
+                walk_core_purity(types, inner, ty.as_ref(), needs_res, needs_coercion);
+            } else {
+                walk_core_purity(types, inner, Some(&TypeExpr::Bool), needs_res, needs_coercion);
+            }
+        }
+        Expr::Binary { op, lhs, rhs, .. } => match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                let ty = pick_arith_type_core(types, lhs, rhs, expected);
+                if !(types.mathematical && ty == Some(TypeExpr::Int)) {
+                    *needs_res = true;
+                }
+                walk_core_purity(types, lhs, ty.as_ref(), needs_res, needs_coercion);
+                walk_core_purity(types, rhs, ty.as_ref(), needs_res, needs_coercion);
+            }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let (lt, rt) =
+                    crate::lang::backend::native::types::TypeCtx::comparison_types(lhs, rhs);
+                let ty = match (lt, rt) {
+                    (Some(ref l), Some(ref r)) if l != r && is_int_type(l) && is_int_type(r) => {
+                        Some(TypeExpr::Int)
+                    }
+                    (Some(TypeExpr::Int), Some(r)) if !matches!(r, TypeExpr::Int) => Some(r),
+                    (Some(l), _) if !matches!(l, TypeExpr::Int) => Some(l),
+                    (_, Some(r)) if !matches!(r, TypeExpr::Int) => Some(r),
+                    _ => None,
+                };
+                if ty == Some(TypeExpr::Int)
+                    && [lhs, rhs]
+                        .iter()
+                        .any(|x| x.ty().repr() == Some(TypeExpr::U256))
+                {
+                    *needs_coercion = true;
+                }
+                walk_core_purity(types, lhs, ty.as_ref(), needs_res, needs_coercion);
+                walk_core_purity(types, rhs, ty.as_ref(), needs_res, needs_coercion);
+            }
+            BinOp::And | BinOp::Or | BinOp::Implies => {
+                walk_core_purity(types, lhs, Some(&TypeExpr::Bool), needs_res, needs_coercion);
+                walk_core_purity(types, rhs, Some(&TypeExpr::Bool), needs_res, needs_coercion);
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                let ty = pick_arith_type_core(types, lhs, rhs, expected);
+                walk_core_purity(types, lhs, ty.as_ref(), needs_res, needs_coercion);
+                walk_core_purity(types, rhs, ty.as_ref(), needs_res, needs_coercion);
+            }
+            BinOp::Concat => {
+                walk_core_purity(types, lhs, expected, needs_res, needs_coercion);
+                walk_core_purity(types, rhs, expected, needs_res, needs_coercion);
+            }
+        },
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            walk_core_purity(types, cond, Some(&TypeExpr::Bool), needs_res, needs_coercion);
+            walk_core_purity(types, then_br, expected, needs_res, needs_coercion);
+            walk_core_purity(types, else_br, expected, needs_res, needs_coercion);
+        }
+        Expr::Let {
+            pat,
+            ty,
+            value,
+            body,
+            ..
+        } => {
+            if !pat_is_irrefutable(pat) {
+                *needs_res = true;
+            }
+            walk_core_purity(types, value, ty.as_deref(), needs_res, needs_coercion);
+            walk_core_purity(types, body, expected, needs_res, needs_coercion);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            walk_core_purity(
+                types,
+                scrutinee,
+                scrutinee.ty().repr().as_ref(),
+                needs_res,
+                needs_coercion,
+            );
+            if arms.is_empty() {
+                *needs_res = true;
+            }
+            for (_, body) in arms {
+                walk_core_purity(types, body, expected, needs_res, needs_coercion);
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            let ptys = types
+                .fns
+                .get(callee)
+                .map(|(ps, _, _)| ps.clone())
+                .unwrap_or_default();
+            for (i, a) in args.iter().enumerate() {
+                walk_core_purity(types, a, ptys.get(i), needs_res, needs_coercion);
+            }
+            if !types.pure.contains(callee)
+                && !callee.ends_with("_parse")
+                && !callee.ends_with("_parse_str")
+                && !callee.ends_with("_highlight")
+                && !callee.ends_with("_encode")
+                && !callee.ends_with("_decode")
+            {
+                *needs_res = true;
+            }
+        }
+        Expr::QualCall {
+            builtin, args, ..
+        } => {
+            if let Some(op) = builtin {
+                match op {
+                    B::IntTruncDiv(_) | B::IntTruncRem(_) => {
+                        if !(types.mathematical
+                            && matches!(
+                                op,
+                                B::IntTruncDiv(crate::lang::core_ir::IntWidth::Int)
+                                    | B::IntTruncRem(crate::lang::core_ir::IntWidth::Int)
+                            ))
+                        {
+                            *needs_res = true;
+                        }
+                    }
+                    B::IntWrappingAdd(w) | B::IntWrappingSub(w) | B::IntWrappingMul(w) => {
+                        let wty = w.repr();
+                        if matches!(
+                            wty,
+                            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64
+                        ) && let Some(as_) = args
+                        {
+                            for a in as_ {
+                                if matches!(a.ty().repr(), Some(TypeExpr::Int | TypeExpr::I64))
+                                    && !matches!(a, Expr::Int(0.., _))
+                                {
+                                    *needs_coercion = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(as_) = args {
+                for a in as_ {
+                    walk_core_purity(types, a, a.ty().repr().as_ref(), needs_res, needs_coercion);
+                }
+            }
+        }
+        Expr::Field { base, field, .. } => {
+            if matches!(field.as_str(), "first" | "last") {
+                *needs_res = true;
+            }
+            walk_core_purity(types, base, base.ty().repr().as_ref(), needs_res, needs_coercion);
+        }
+        Expr::Coerce { value, result_ty, .. } => {
+            *needs_coercion = true;
+            walk_core_purity(types, value, result_ty.repr().as_ref(), needs_res, needs_coercion);
+        }
+        Expr::Quantifier { pred, .. } => {
+            walk_core_purity(types, pred, Some(&TypeExpr::Bool), needs_res, needs_coercion);
+        }
+        Expr::IsPat { expr: inner, .. } => {
+            walk_core_purity(
+                types,
+                inner,
+                inner.ty().repr().as_ref(),
+                needs_res,
+                needs_coercion,
+            );
+        }
+        Expr::StructLit { base, fields, .. } => {
+            if let Some(b) = base {
+                walk_core_purity(types, b, expected, needs_res, needs_coercion);
+            }
+            for (_, v) in fields {
+                walk_core_purity(types, v, v.ty().repr().as_ref(), needs_res, needs_coercion);
+            }
+        }
+        Expr::CtorStruct { fields, .. } => {
+            for (_, v) in fields {
+                walk_core_purity(types, v, v.ty().repr().as_ref(), needs_res, needs_coercion);
+            }
+        }
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            walk_core_purity(types, list, list.ty().repr().as_ref(), needs_res, needs_coercion);
+            walk_core_purity(types, init, expected, needs_res, needs_coercion);
+            walk_core_purity(types, body, expected, needs_res, needs_coercion);
         }
     }
 }

@@ -24,6 +24,7 @@ instance : Shrinkable UInt8 := ⟨fun x => (shrinkNat x.toNat).map UInt8.ofNat�
 instance : Shrinkable UInt16 := ⟨fun x => (shrinkNat x.toNat).map UInt16.ofNat⟩
 instance : Shrinkable UInt32 := ⟨fun x => (shrinkNat x.toNat).map UInt32.ofNat⟩
 instance : Shrinkable UInt64 := ⟨fun x => (shrinkNat x.toNat).map UInt64.ofNat⟩
+instance : Shrinkable Int64 := ⟨fun x => (shrink x.toInt).map Int64.ofInt⟩
 instance : Shrinkable Char := ⟨fun x => (shrinkNat x.toNat).map Char.ofNat⟩
 
 instance [Shrinkable α] : Shrinkable (Option α) where
