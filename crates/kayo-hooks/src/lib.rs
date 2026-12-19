@@ -42,7 +42,7 @@ pub use small_int::SmallInt;
 #[cfg(feature = "wasm-components")]
 pub use wasm_component::{
     CoreWasmVal, WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
-    run_core_wasm_export, run_core_wasm_sequence, validate_wit_document,
+    run_core_wasm_export, run_core_wasm_sequence,
 };
 #[cfg(feature = "wasm-components")]
 pub use wast_oracle::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
@@ -50,8 +50,23 @@ pub use wast_oracle::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
 pub use wasm_disabled::{
     CoreWasmVal, WasmComponentDispatcher, WasmHookRuntime, WastActionOutcome, WastOracleVal,
     componentize_core_module, run_core_wasm_export, run_core_wasm_sequence,
-    run_wast_script_oracle, validate_wit_document,
+    run_wast_script_oracle,
 };
+
+/// Validates a WIT document string with `wit-parser` (available regardless of `wasm-hooks`).
+///
+/// # Errors
+///
+/// Returns [`HookError::InvalidEncoding`] if the WIT document fails parsing or type-checking.
+pub fn validate_wit_document(wit_source: &str) -> Result<(), HookError> {
+    let mut resolve = wit_parser::Resolve::new();
+    let group = wit_parser::UnresolvedPackageGroup::parse("hooks.wit", wit_source)
+        .map_err(|(_, err)| HookError::InvalidEncoding(format!("WIT parse error: {err}")))?;
+    let _ = resolve
+        .push_group(group)
+        .map_err(|err| HookError::InvalidEncoding(format!("WIT resolve error: {err}")))?;
+    Ok(())
+}
 #[cfg(feature = "wasm-hooks")]
 pub use wasm_guest::{
     GUEST_ALLOC_EXPORT, GUEST_HOOK_CALL_EXPORT, GUEST_MEMORY_EXPORT, WasmGuestDispatcher,

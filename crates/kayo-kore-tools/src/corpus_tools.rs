@@ -1,26 +1,24 @@
 //! Thin CLI argument definitions and dispatch wrappers for KORE-in-K corpus subcommands.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use kayo_kore_corpus::CorpusCoherenceReport;
 use kayo_kore_corpus::commands::{
     BoundaryCommandOptions, CoherenceCommandOptions, ExpectCommandOptions, RulingsCommandOptions,
 };
 
-use crate::CliError;
+use crate::ToolsError;
 
-/// Executes `kayo kore transform <file> --transform <name|all> [--seed N]`.
+/// Executes `kayo-kore-tools transform <file> --transform <name|all> [--seed N]`.
 ///
 /// # Errors
-/// Returns [`CliError`] on I/O, parse, transform, or JSON serialization failures.
+/// Returns [`ToolsError`] on I/O, parse, transform, or JSON serialization failures.
 pub fn run_kore_transform(
     file: &Path,
     transform: &str,
     seed: u64,
     json_output: bool,
-) -> Result<String, CliError> {
+) -> Result<String, ToolsError> {
     Ok(kayo_kore_corpus::commands::run_kore_transform(
         file,
         transform,
@@ -29,16 +27,16 @@ pub fn run_kore_transform(
     )?)
 }
 
-/// Executes `kayo kore census <file-or-dir> [--start <start.kore>] [--main-module <NAME>]`.
+/// Executes `kayo-kore-tools census <file-or-dir> [--start <start.kore>] [--main-module <NAME>]`.
 ///
 /// # Errors
-/// Returns [`CliError`] on I/O, KORE parsing, or JSON serialization failures.
+/// Returns [`ToolsError`] on I/O, KORE parsing, or JSON serialization failures.
 pub fn run_kore_census(
     file: &Path,
     start: Option<&Path>,
     main_module: Option<&str>,
     json_output: bool,
-) -> Result<String, CliError> {
+) -> Result<String, ToolsError> {
     Ok(kayo_kore_corpus::commands::run_kore_census(
         file,
         start,
@@ -78,8 +76,8 @@ pub struct BoundaryArgs {
 /// Executes `kayo kore corpus-boundary <corpus-root>`.
 ///
 /// # Errors
-/// Returns [`CliError`] on I/O, TOML/JSON decoding, or boundary computation failures.
-pub fn run_boundary(args: &BoundaryArgs, json_output: bool) -> Result<(bool, String), CliError> {
+/// Returns [`ToolsError`] on I/O, TOML/JSON decoding, or boundary computation failures.
+pub fn run_boundary(args: &BoundaryArgs, json_output: bool) -> Result<(bool, String), ToolsError> {
     let opts = BoundaryCommandOptions {
         corpus_root: args.corpus_root.clone(),
         cas_dir: args.cas_dir.clone(),
@@ -145,8 +143,8 @@ pub struct CoherenceArgs {
 /// Executes `kayo kore coherence <corpus-root>`.
 ///
 /// # Errors
-/// Returns [`CliError`] on I/O, policy parsing, or coherence evaluation failures.
-pub fn run_coherence(args: &CoherenceArgs, json_output: bool) -> Result<(bool, String), CliError> {
+/// Returns [`ToolsError`] on I/O, policy parsing, or coherence evaluation failures.
+pub fn run_coherence(args: &CoherenceArgs, json_output: bool) -> Result<(bool, String), ToolsError> {
     let opts = CoherenceCommandOptions {
         corpus_root: args.corpus_root.clone(),
         policy: args.policy.clone(),
@@ -231,8 +229,8 @@ pub struct RulingsArgs {
 /// Executes `kayo kore rulings <corpus-root>`.
 ///
 /// # Errors
-/// Returns [`CliError`] on I/O, JSON/TOML decode, or ruling index failures.
-pub fn run_rulings(args: &RulingsArgs, json_output: bool) -> Result<(bool, String), CliError> {
+/// Returns [`ToolsError`] on I/O, JSON/TOML decode, or ruling index failures.
+pub fn run_rulings(args: &RulingsArgs, json_output: bool) -> Result<(bool, String), ToolsError> {
     let opts = RulingsCommandOptions {
         corpus_root: args.corpus_root.clone(),
         citation_prefix: args.citation_prefix.clone(),
@@ -257,13 +255,7 @@ pub fn run_rulings(args: &RulingsArgs, json_output: bool) -> Result<(bool, Strin
     Ok(kayo_kore_corpus::commands::run_rulings(&opts, json_output)?)
 }
 
-/// Groups corpus coherence violations by rule identifier (useful for diagnostics and tests).
-#[must_use]
-pub fn group_coherence_violations(report: &CorpusCoherenceReport) -> BTreeMap<String, usize> {
-    kayo_kore_corpus::commands::group_coherence_violations(report)
-}
-
-/// Command-line arguments for `kayo kore expect`.
+/// Command-line arguments for `kayo-kore-tools expect`.
 #[derive(Debug, Args)]
 pub struct ExpectArgs {
     /// Control directory, `controls/` directory, corpus root, or `end.toml` / `kore-k*.toml` file.
@@ -277,10 +269,7 @@ pub struct ExpectArgs {
     pub create_missing: bool,
 }
 
-/// Executes `kayo kore expect <path> [--check]` via raw arguments, ready for 1-line dispatch from `main.rs`.
-///
-/// # Errors
-/// Returns a human-readable error string on I/O, TOML, KORE, or JSON formatting failures.
+#[cfg(test)]
 pub fn run_expect_command(
     path: &Path,
     check: bool,
@@ -297,8 +286,8 @@ pub fn run_expect_command(
 /// Executes `kayo kore expect` with parsed [`ExpectArgs`].
 ///
 /// # Errors
-/// Returns [`CliError`] on I/O, TOML, KORE derivation, or serialization failures.
-pub fn run_expect(args: &ExpectArgs, json_output: bool) -> Result<(bool, String), CliError> {
+/// Returns [`ToolsError`] on I/O, TOML, KORE derivation, or serialization failures.
+pub fn run_expect(args: &ExpectArgs, json_output: bool) -> Result<(bool, String), ToolsError> {
     let opts = ExpectCommandOptions {
         path: args.path.clone(),
         check: args.check,
@@ -316,14 +305,7 @@ mod tests {
     use serde_json::Value as JsonValue;
     use tempfile::TempDir;
 
-    use crate::{Cli, Command, KoreAction, run_kore};
-
-    fn kore_action(cli: Cli) -> KoreAction {
-        let Command::Kore(kore_args) = cli.command else {
-            panic!("expected `kayo kore`");
-        };
-        kore_args.action
-    }
+    use crate::{Cli, ToolsCommand, dispatch};
 
     use super::{run_boundary, run_coherence, run_kore_census, run_kore_transform, run_rulings};
 
@@ -347,9 +329,8 @@ endmodule []
     #[test]
     fn cli_parses_transform_boundary_and_coherence() {
         let cli_transform = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "transform",
             "sample.kore",
             "--transform",
@@ -361,15 +342,11 @@ endmodule []
         assert!(cli_transform.json);
         assert!(matches!(
             cli_transform.command,
-            Command::Kore(ref k) if matches!(
-                k.action,
-                KoreAction::Transform { ref transform, seed: 7, .. } if transform == "reorder-ac"
-            )
+            ToolsCommand::Transform { ref transform, seed: 7, .. } if transform == "reorder-ac"
         ));
 
         let cli_boundary = Cli::try_parse_from([
-            "kayo",
-            "kore",
+            "kayo-kore-tools",
             "corpus-boundary",
             "/tmp/corpus",
             "--cas-dir",
@@ -386,8 +363,8 @@ endmodule []
             "--fail-on-change",
         ])
         .expect("boundary parses");
-        match kore_action(cli_boundary) {
-            KoreAction::CorpusBoundary(args) => {
+        match cli_boundary.command {
+            ToolsCommand::CorpusBoundary(args) => {
                 assert_eq!(args.exclude_texts, vec!["alpha", "beta"]);
                 assert_eq!(args.inadmissible_ticket, "unsupported:readings-inadmissible");
                 assert!(args.no_cases);
@@ -397,8 +374,7 @@ endmodule []
         }
 
         let cli_coherence = Cli::try_parse_from([
-            "kayo",
-            "kore",
+            "kayo-kore-tools",
             "coherence",
             "/tmp/corpus",
             "--module-absent-id",
@@ -418,8 +394,8 @@ endmodule []
             "--naming-parts",
         ])
         .expect("coherence parses");
-        match kore_action(cli_coherence) {
-            KoreAction::Coherence(args) => {
+        match cli_coherence.command {
+            ToolsCommand::Coherence(args) => {
                 assert_eq!(args.module_absent_id.as_deref(), Some("spec:r1-absent"));
                 assert_eq!(args.exempt_controls, vec!["c1-exempt=reason"]);
                 assert!(args.naming_parts);
@@ -431,8 +407,7 @@ endmodule []
     #[test]
     fn cli_parses_rulings() {
         let cli_rulings = Cli::try_parse_from([
-            "kayo",
-            "kore",
+            "kayo-kore-tools",
             "rulings",
             "/tmp/corpus",
             "--citation-prefix",
@@ -448,8 +423,8 @@ endmodule []
             "--fail-on-stale",
         ])
         .expect("rulings parses");
-        match kore_action(cli_rulings) {
-            KoreAction::Rulings(args) => {
+        match cli_rulings.command {
+            ToolsCommand::Rulings(args) => {
                 assert_eq!(args.citation_prefix, "spec:");
                 assert_eq!(args.main_module.as_deref(), Some("MAIN"));
                 assert!(args.fail_on_stale);
@@ -475,9 +450,8 @@ endmodule []
         assert!(text_single.contains("endmodule"));
 
         let via_cli = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "transform",
             kore_path.to_str().expect("utf8 path"),
             "--transform",
@@ -486,10 +460,7 @@ endmodule []
             "2",
         ])
         .expect("parse");
-        let Command::Kore(kore_args) = via_cli.command else {
-            panic!("expected kore command");
-        };
-        let rendered = run_kore(&kore_args, true).expect("run_kore transform");
+        let (_, rendered) = dispatch(&via_cli.command, true).expect("dispatch transform");
         let single_json: JsonValue = serde_json::from_str(&rendered).expect("valid JSON");
         assert_eq!(
             single_json["transforms"][0]["transform"].as_str(),
@@ -528,16 +499,15 @@ finals = ["a{}()"]
 
         let snap_path = dir.path().join("snap.json");
         let cli1 = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "corpus-boundary",
             root.to_str().expect("utf8"),
             "--write-snapshot",
             snap_path.to_str().expect("utf8"),
         ])
         .expect("parse boundary");
-        let KoreAction::CorpusBoundary(args1) = kore_action(cli1) else {
+        let ToolsCommand::CorpusBoundary(args1) = cli1.command else {
             panic!("expected boundary");
         };
         let (clean1, out1) = run_boundary(&args1, true).expect("boundary run 1");
@@ -550,9 +520,8 @@ finals = ["a{}()"]
 
         // Same corpus against saved snapshot => empty diff, --fail-on-change passes.
         let cli2 = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "corpus-boundary",
             root.to_str().expect("utf8"),
             "--diff-against",
@@ -560,7 +529,7 @@ finals = ["a{}()"]
             "--fail-on-change",
         ])
         .expect("parse boundary diff");
-        let KoreAction::CorpusBoundary(args2) = kore_action(cli2) else {
+        let ToolsCommand::CorpusBoundary(args2) = cli2.command else {
             panic!("expected boundary");
         };
         let (clean2, out2) = run_boundary(&args2, true).expect("boundary diff unchanged");
@@ -633,16 +602,15 @@ refused = "spec:t01-syntax-error"
         );
 
         let cli = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "coherence",
             root.to_str().expect("utf8"),
             "--policy",
             policy_path.to_str().expect("utf8"),
         ])
         .expect("parse coherence");
-        let KoreAction::Coherence(args) = kore_action(cli) else {
+        let ToolsCommand::Coherence(args) = cli.command else {
             panic!("expected coherence");
         };
         let (clean, rendered) = run_coherence(&args, true).expect("coherence run");
@@ -710,9 +678,8 @@ quote = "Sort declarations introduce sorts."
 
         let digests_path = dir.path().join("digests.json");
         let cli1 = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "rulings",
             root.to_str().expect("utf8"),
             "--citation-prefix",
@@ -723,7 +690,7 @@ quote = "Sort declarations introduce sorts."
             digests_path.to_str().expect("utf8"),
         ])
         .expect("parse rulings");
-        let KoreAction::Rulings(args1) = kore_action(cli1) else {
+        let ToolsCommand::Rulings(args1) = cli1.command else {
             panic!("expected rulings");
         };
         let (clean1, out1) = run_rulings(&args1, true).expect("rulings run 1");
@@ -739,9 +706,8 @@ quote = "Sort declarations introduce sorts."
         );
 
         let cli2 = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "rulings",
             root.to_str().expect("utf8"),
             "--citation-prefix",
@@ -753,7 +719,7 @@ quote = "Sort declarations introduce sorts."
             "--fail-on-stale",
         ])
         .expect("parse rulings diff");
-        let KoreAction::Rulings(args2) = kore_action(cli2) else {
+        let ToolsCommand::Rulings(args2) = cli2.command else {
             panic!("expected rulings");
         };
         let (clean2, out2) = run_rulings(&args2, true).expect("rulings diff");
@@ -792,9 +758,8 @@ endmodule []
         write_file(&start_path, r#"absInt{}(\dv{SortInt{}}("-5"))"#);
 
         let cli = Cli::try_parse_from([
-            "kayo",
+            "kayo-kore-tools",
             "--json",
-            "kore",
             "census",
             def_path.to_str().expect("utf8"),
             "--start",
@@ -803,10 +768,7 @@ endmodule []
             "MAIN",
         ])
         .expect("kore census parses");
-        let Command::Kore(kore_args) = cli.command else {
-            panic!("expected kore command");
-        };
-        let rendered_json = run_kore(&kore_args, true).expect("kore census json succeeds");
+        let (_, rendered_json) = dispatch(&cli.command, true).expect("kore census json succeeds");
         let parsed: JsonValue = serde_json::from_str(&rendered_json).expect("valid JSON");
         let hooks: Vec<&str> = parsed["hooks"]
             .as_array()
@@ -847,9 +809,13 @@ refused = "spec:m-absent"
         );
 
         // Zero CLI flags: auto-loads coherence-policy.toml and passes.
-        let cli_auto = Cli::try_parse_from(["kayo", "kore", "coherence", root.to_str().expect("utf8")])
-            .expect("parse coherence zero flags");
-        let KoreAction::Coherence(args_auto) = kore_action(cli_auto) else {
+        let cli_auto = Cli::try_parse_from([
+            "kayo-kore-tools",
+            "coherence",
+            root.to_str().expect("utf8"),
+        ])
+        .expect("parse coherence zero flags");
+        let ToolsCommand::Coherence(args_auto) = cli_auto.command else {
             panic!("expected coherence");
         };
         let (clean_auto, out_auto) = run_coherence(&args_auto, false).expect("auto policy run");
@@ -857,15 +823,14 @@ refused = "spec:m-absent"
 
         // CLI flag overlay overrides module_absent_id from coherence-policy.toml.
         let cli_override = Cli::try_parse_from([
-            "kayo",
-            "kore",
+            "kayo-kore-tools",
             "coherence",
             root.to_str().expect("utf8"),
             "--module-absent-id",
             "spec:different-id",
         ])
         .expect("parse coherence override");
-        let KoreAction::Coherence(args_override) = kore_action(cli_override) else {
+        let ToolsCommand::Coherence(args_override) = cli_override.command else {
             panic!("expected coherence");
         };
         let (clean_override, out_override) =

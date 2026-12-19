@@ -391,10 +391,37 @@ pub struct KayoFlowReport {
 }
 
 impl KayoFlowReport {
+    /// Projects this `.kayo` flow report into the unified fail-closed [`kayo_verify::VerifyLedger`].
+    #[must_use]
+    pub fn verify_ledger(&self) -> kayo_verify::VerifyLedger {
+        let mut obligations = Vec::new();
+        if self.total == 0 {
+            obligations.push(kayo_verify::ObligationOutcome {
+                name: "non-empty-corpus".to_owned(),
+                determination: kayo_verify::Determination::DoesNotHold,
+                detail: Some("zero vector assertions evaluated".to_owned()),
+            });
+        }
+        kayo_verify::VerifyLedger::from_counts(
+            "kayo-lang-flow",
+            self.holds + self.waived,
+            self.does_not_hold,
+            0,
+            self.waived,
+            obligations,
+        )
+    }
+
+    /// Returns the unified fail-closed [`kayo_verify::Determination`] for this flow run.
+    #[must_use]
+    pub fn determination(&self) -> kayo_verify::Determination {
+        self.verify_ledger().determination
+    }
+
     /// Returns `true` when zero non-waived assertions failed.
     #[must_use]
-    pub const fn is_clean(&self) -> bool {
-        self.total > 0 && self.does_not_hold == 0
+    pub fn is_clean(&self) -> bool {
+        self.verify_ledger().is_clean()
     }
 
     /// Render a concise human-readable scoreboard.

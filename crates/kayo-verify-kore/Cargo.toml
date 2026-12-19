@@ -1,0 +1,34 @@
+[package]
+name = "kayo-verify-kore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "KORE verification adapter: kompile boundary classification, end-shape checking, boundary index, and end.toml FLOW derivation"
+
+[features]
+default = ["embedded-k-prelude"]
+embedded-k-prelude = ["kayo-k-frontend/embedded-k-prelude", "kayo-check/embedded-k-prelude"]
+
+[dependencies]
+blake3 = { workspace = true }
+kayo-bundle = { workspace = true }
+kayo-check = { workspace = true }
+kayo-k-frontend = { workspace = true }
+kayo-kore = { workspace = true }
+kayo-symbolic = { workspace = true }
+kayo-verify = { workspace = true }
+postcard = { workspace = true }
+rayon = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

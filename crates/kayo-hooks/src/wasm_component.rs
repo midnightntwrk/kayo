@@ -774,21 +774,6 @@ pub fn componentize_core_module(core_wasm: &[u8]) -> Result<Vec<u8>, HookError> 
         .map_err(|err| HookError::GuestTrap(format!("failed to encode wasm component: {err}")))
 }
 
-/// Validates a WIT document string with `wit-parser` (via `wit-component`'s parser).
-///
-/// # Errors
-///
-/// Returns [`HookError::InvalidEncoding`] if the WIT document fails parsing or type-checking.
-pub fn validate_wit_document(wit_source: &str) -> Result<(), HookError> {
-    let mut resolve = wit_parser::Resolve::new();
-    let group = wit_parser::UnresolvedPackageGroup::parse("hooks.wit", wit_source)
-        .map_err(|(_, err)| HookError::InvalidEncoding(format!("WIT parse error: {err}")))?;
-    let _ = resolve
-        .push_group(group)
-        .map_err(|err| HookError::InvalidEncoding(format!("WIT resolve error: {err}")))?;
-    Ok(())
-}
-
 /// Core WebAssembly scalar value exchanged with [`run_core_wasm_export`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoreWasmVal {

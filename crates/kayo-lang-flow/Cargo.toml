@@ -21,6 +21,7 @@ kayo-lang-eval = { workspace = true }
 kayo-lang-verify = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
+kayo-verify = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

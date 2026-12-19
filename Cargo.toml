@@ -26,6 +26,8 @@ kayo-lang-flow = { path = "crates/kayo-lang-flow" }
 kayo-dsl = { path = "crates/kayo-dsl" }
 kayo-native-rt = { path = "crates/kayo-native-rt" }
 kayo-check = { path = "crates/kayo-check" }
+kayo-verify = { path = "crates/kayo-verify" }
+kayo-verify-kore = { path = "crates/kayo-verify-kore" }
 kayo-kore-corpus = { path = "crates/kayo-kore-corpus" }
 
 blake3 = "1.8"
@@ -82,6 +84,7 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
+strip = "symbols"
 
 [profile.profiling]
 inherits = "release"

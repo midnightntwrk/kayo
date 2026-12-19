@@ -793,6 +793,7 @@ dependencies = [
  "kayo-kore",
  "kayo-process",
  "kayo-symbolic",
+ "kayo-verify",
  "postcard",
  "rayon",
  "regex-automata",
@@ -817,9 +818,10 @@ dependencies = [
  "kayo-hooks",
  "kayo-k-frontend",
  "kayo-kore",
- "kayo-kore-corpus",
  "kayo-process",
  "kayo-symbolic",
+ "kayo-verify",
+ "kayo-verify-kore",
  "postcard",
  "rustc-hash",
  "serde",
@@ -908,6 +910,7 @@ dependencies = [
  "kayo-k-frontend",
  "kayo-kore",
  "kayo-symbolic",
+ "kayo-verify-kore",
  "postcard",
  "rayon",
  "rustc-hash",
@@ -916,6 +919,17 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "kayo-kore-tools"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "kayo-kore-corpus",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -966,6 +980,7 @@ dependencies = [
  "kayo-lang-verify",
  "kayo-process",
  "kayo-symbolic",
+ "kayo-verify",
  "serde",
  "serde_json",
  "tempfile",
@@ -1023,6 +1038,37 @@ dependencies = [
  "serde",
  "smallvec",
  "thiserror",
+]
+
+[[package]]
+name = "kayo-verify"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "kayo-verify-kore"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kayo-bundle",
+ "kayo-check",
+ "kayo-k-frontend",
+ "kayo-kore",
+ "kayo-symbolic",
+ "kayo-verify",
+ "postcard",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,125 +66,13 @@ const FLOW_CACHE_SCHEMA_VERSION: u32 = 6;
 static NULL_TELEMETRY: NullTelemetrySink = NullTelemetrySink;
 
 // -------------------------------------------------------------------------------------------------
-// Core vocabulary (terminology.toml)
+// Core vocabulary (terminology.toml) — unified in `kayo-verify`
 // -------------------------------------------------------------------------------------------------
 
-/// Determination produced by checking a subject against an expectation (`terminology.toml`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Determination {
-    /// The check holds (the subject satisfies the expectation or waived ruling).
-    Holds,
-    /// The check does not hold (real refutation, kill, or mismatch).
-    DoesNotHold,
-    /// The check could not be decided (budget exhaustion, timeout, or unresolved prerequisite).
-    Inconclusive,
-}
-
-impl fmt::Display for Determination {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Holds => f.write_str("holds"),
-            Self::DoesNotHold => f.write_str("does_not_hold"),
-            Self::Inconclusive => f.write_str("inconclusive"),
-        }
-    }
-}
-
-/// Subject evaluated on a corpus case (`terminology.toml`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Subject {
-    /// The reference specification declared by `[spec]`.
-    Specification,
-    /// A mutant derived from `[spec]` by a `MUTATIONS.toml` edit.
-    Mutant {
-        /// Stable mutation identifier.
-        id: String,
-    },
-    /// An external implementation leg.
-    Implementation {
-        /// Implementation name.
-        name: String,
-    },
-}
-
-/// Projection deriving an observed value from a subject's run result (`terminology.toml`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlowProjection {
-    /// Observes the end cell(s) (for example `answer`) against argued end rulings.
-    End {
-        /// Projection name.
-        name: String,
-        /// Cell names compared by this projection.
-        compare: Vec<String>,
-        /// Optional domain selector.
-        domain: Option<String>,
-        /// Optional boundary ledger path.
-        boundary: Option<String>,
-    },
-    /// Observes whether the specification accepts (finished) or refuses a text.
-    Accepts {
-        /// Projection name.
-        name: String,
-        /// Optional domain selector.
-        domain: Option<String>,
-    },
-    /// Observes a single named cell (`kayo.toml` `kind = "cell"`).
-    Cell {
-        /// Projection name.
-        name: String,
-        /// Target cell name.
-        target: String,
-    },
-    /// Classifies an execution outcome into a finite bucket (`kayo.toml` `kind = "classify"`).
-    Classify {
-        /// Projection name.
-        name: String,
-        /// Classifier target description.
-        target: String,
-    },
-}
-
-impl FlowProjection {
-    /// Returns the projection's declared name.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        match self {
-            Self::End { name, .. }
-            | Self::Accepts { name, .. }
-            | Self::Cell { name, .. }
-            | Self::Classify { name, .. } => name,
-        }
-    }
-}
-
-/// Comparison relation applied by a check (`terminology.toml`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Relation {
-    /// Exact structural equality over parsed KORE/KAST terms (order-insensitive on sets).
-    StructuralEqual,
-    /// Membership in an admitted set of ruling ends (with optional side conditions).
-    SetMember,
-    /// Agreement on answer kind alone (used for non-final `same_theory` comparisons).
-    KindOnly,
-    /// Boundary-admitted incomplete answer (`unsupported(_)` on outside/unjudged cases).
-    BoundaryAdmitted,
-    /// Determinacy invariance between two presentations of the same KORE theory.
-    SameTheory,
-}
-
-/// Scope of a `[[waiver]]` entry (`terminology.toml`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaiverKind {
-    /// Waives a case expectation while recording what the specification currently reaches.
-    Expectation,
-    /// Waives a surviving or undecided mutation.
-    Mutation,
-}
+pub use kayo_verify::{
+    BoundaryStatus, Determination, FlowProjection, KillClass, Obligation, ObligationOutcome,
+    Relation, RuledWhy, Subject, VerifyLedger, WaiverKind,
+};
 
 /// Recorded, reasoned acceptance of one determination (`[[waiver]]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,140 +99,6 @@ pub struct Waiver {
     /// Optional linked expectation waiver identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub while_waived: Option<String>,
-}
-
-/// First-principles mutation kill classification.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KillClass {
-    /// Stuck leaf: mutant halts with work remaining in `<k>` and an empty/missing `<answer>`.
-    StuckLeaf,
-    /// Value diff: mutant produces a different answer value/kind (or regresses an owed value to a ticket).
-    ValueDiff,
-    /// Conditioned: mutant differs on a conditioned final answer.
-    Conditioned,
-    /// Residual: mutant differs on a residual/unnamed application final.
-    Residual,
-    /// Determinacy: mutant breaks agreement on a `[[same_theory]]` determinacy pair.
-    Determinacy,
-    /// Poll/step bound exceeded at an Inside, owed control whose baseline finished unwaived.
-    PollLimit,
-    /// Mutant survived all judged cases and determinacy pairs.
-    Survived,
-    /// Mutant was not killed and at least one case was inconclusive (budget/timeout).
-    Inconclusive,
-}
-
-impl KillClass {
-    /// Returns the concise canonical code used in reports (`stuck-leaf`, `value-diff`, `conditioned`, `residual`, `determinacy`, `poll-limit`, `survived`, `inconclusive`).
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::StuckLeaf => "stuck-leaf",
-            Self::ValueDiff => "value-diff",
-            Self::Conditioned => "conditioned",
-            Self::Residual => "residual",
-            Self::Determinacy => "determinacy",
-            Self::PollLimit => "poll-limit",
-            Self::Survived => "survived",
-            Self::Inconclusive => "inconclusive",
-        }
-    }
-
-    /// Returns `true` when this class represents a genuine kill.
-    #[must_use]
-    pub const fn is_kill(self) -> bool {
-        matches!(
-            self,
-            Self::StuckLeaf
-                | Self::ValueDiff
-                | Self::Conditioned
-                | Self::Residual
-                | Self::Determinacy
-                | Self::PollLimit
-        )
-    }
-}
-
-impl fmt::Display for KillClass {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code())
-    }
-}
-
-/// Corpus obligation checked by the gate (`terminology.toml`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Obligation {
-    /// Program inside the boundary that owes its argued finals value (`OWED.toml`).
-    OwedValue {
-        /// Case identifier.
-        program: String,
-    },
-    /// Program judged directly by its ruling document (`RULED.toml`).
-    RuledByDocument {
-        /// Case identifier.
-        program: String,
-        /// Tag explaining why it is judged by its document (`p3` or `ticket-value`).
-        why: RuledWhy,
-    },
-    /// Determinacy invariance pair (`[[same_theory]]`).
-    SameTheoryPair {
-        /// First case identifier.
-        left: String,
-        /// Second case identifier.
-        right: String,
-        /// Stated invariance relation (`reorder`, `reprint`, etc.).
-        relation: String,
-    },
-    /// Dense rule sentence index expected to be covered.
-    CoverageRule {
-        /// Dense sentence index in the compiled workspace.
-        sentence_index: u32,
-    },
-}
-
-/// Boundary classification from `BOUNDARY.toml`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BoundaryStatus {
-    /// Program is inside the boundary: owes its recorded end without accepting `unsupported(_)`.
-    Inside,
-    /// Program is outside the boundary: admits `unsupported(_)` beside non-refusal ends.
-    Outside,
-    /// Boundary checker left the program unjudged: admits `unsupported(_)` beside non-refusal ends.
-    Unjudged,
-}
-
-impl BoundaryStatus {
-    /// Returns `true` when boundary acceptance admits `unsupported(_)` beside non-refusal ends.
-    #[must_use]
-    pub const fn admits_unsupported(self) -> bool {
-        matches!(self, Self::Outside | Self::Unjudged)
-    }
-}
-
-/// Reason a case is listed in `RULED.toml`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RuledWhy {
-    /// `why = "p3"`: nomodel document beside a `[[p3]]` record.
-    P3,
-    /// `why = "ticket-value"`: outside/unjudged document with a value-bearing end.
-    TicketValue,
-    /// Any other tag string.
-    Other(String),
-}
-
-impl RuledWhy {
-    fn from_tag(tag: Option<&str>) -> Self {
-        match tag {
-            Some("p3") => Self::P3,
-            Some("ticket-value") => Self::TicketValue,
-            Some(other) => Self::Other(other.to_owned()),
-            None => Self::Other(String::new()),
-        }
-    }
 }
 
 /// Semantic kind of a `kore.k` `<answer>` cell.
@@ -4748,14 +4501,42 @@ pub struct FlowGateReport {
 }
 
 impl FlowGateReport {
+    /// Projects this KORE flow report into the unified fail-closed [`VerifyLedger`].
+    #[must_use]
+    pub fn verify_ledger(&self) -> VerifyLedger {
+        let mut obligations = Vec::new();
+        if self.total == 0 {
+            obligations.push(ObligationOutcome {
+                name: "non-empty-corpus".to_owned(),
+                determination: Determination::DoesNotHold,
+                detail: Some("zero cases evaluated".to_owned()),
+            });
+        }
+        if !self.same_theory_findings.is_empty() {
+            obligations.push(ObligationOutcome {
+                name: "same-theory-determinacy".to_owned(),
+                determination: Determination::DoesNotHold,
+                detail: Some(format!(
+                    "{} determinacy finding(s)",
+                    self.same_theory_findings.len()
+                )),
+            });
+        }
+        VerifyLedger::from_counts(
+            "kore-flow",
+            self.holds + self.waived,
+            self.does_not_hold,
+            self.inconclusive,
+            self.waived,
+            obligations,
+        )
+    }
+
     /// Returns `true` ONLY when at least one obligation was checked, zero cases failed, zero were
     /// inconclusive, and zero determinacy findings exist.
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.total > 0
-            && self.does_not_hold == 0
-            && self.inconclusive == 0
-            && self.same_theory_findings.is_empty()
+        self.verify_ledger().is_clean()
     }
 }
 

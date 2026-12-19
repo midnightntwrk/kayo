@@ -919,6 +919,51 @@ pub struct AuditReport {
     pub fuzz: Option<FuzzAuditSummary>,
 }
 
+impl AuditReport {
+    /// Projects this hillclimb/audit report into the unified fail-closed
+    /// [`kayo_verify::VerifyLedger`].
+    #[must_use]
+    pub fn verify_ledger(&self) -> kayo_verify::VerifyLedger {
+        let mut obligations = vec![
+            kayo_verify::ObligationOutcome {
+                name: "soundness".to_owned(),
+                determination: if self.soundness_ok {
+                    kayo_verify::Determination::Holds
+                } else {
+                    kayo_verify::Determination::DoesNotHold
+                },
+                detail: (!self.soundness_failures.is_empty())
+                    .then(|| self.soundness_failures.join("; ")),
+            },
+            kayo_verify::ObligationOutcome {
+                name: "gate".to_owned(),
+                determination: if self.gate_ok {
+                    kayo_verify::Determination::Holds
+                } else {
+                    kayo_verify::Determination::DoesNotHold
+                },
+                detail: (!self.gate_failures.is_empty()).then(|| self.gate_failures.join("; ")),
+            },
+        ];
+        for c in &self.cases {
+            if !c.parity_ok {
+                obligations.push(kayo_verify::ObligationOutcome {
+                    name: format!("case:{}", c.id),
+                    determination: kayo_verify::Determination::DoesNotHold,
+                    detail: Some(c.outcome_summary.clone()),
+                });
+            }
+        }
+        kayo_verify::VerifyLedger::from_obligations("kayo-lang-audit", obligations, 0)
+    }
+
+    /// Returns the unified fail-closed [`kayo_verify::Determination`] for this audit report.
+    #[must_use]
+    pub fn determination(&self) -> kayo_verify::Determination {
+        self.verify_ledger().determination
+    }
+}
+
 /// Systematic 5-axis formatter & lint completeness summary (`FMT-2`), derived uniformly from
 /// either `kayo-lang`'s exhaustive CST registries or any user DSL's `CoreGrammar` + `LR(1)` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

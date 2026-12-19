@@ -10,7 +10,7 @@ description = "KORE hook descriptor table, domain math primitives, and optional 
 [features]
 default = []
 wasm-hooks = ["dep:wasmtime"]
-wasm-components = ["wasm-hooks", "dep:wast", "dep:wit-component", "dep:wit-parser"]
+wasm-components = ["wasm-hooks", "dep:wast", "dep:wit-component"]
 
 [dependencies]
 num-bigint = { workspace = true }
@@ -20,7 +20,7 @@ thiserror = { workspace = true }
 wasmtime = { workspace = true, optional = true, features = ["component-model", "cranelift", "gc", "gc-drc", "runtime"] }
 wast = { workspace = true, optional = true }
 wit-component = { workspace = true, optional = true }
-wit-parser = { workspace = true, optional = true }
+wit-parser = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasmtime = { workspace = true, optional = true, features = ["pulley", "custom-virtual-memory"] }

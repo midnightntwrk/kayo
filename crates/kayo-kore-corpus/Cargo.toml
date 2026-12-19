@@ -9,7 +9,11 @@ description = "KORE-in-K corpus validation, ruling catalogue checking, expected-
 
 [features]
 default = ["embedded-k-prelude"]
-embedded-k-prelude = ["kayo-k-frontend/embedded-k-prelude", "kayo-check/embedded-k-prelude"]
+embedded-k-prelude = [
+  "kayo-k-frontend/embedded-k-prelude",
+  "kayo-check/embedded-k-prelude",
+  "kayo-verify-kore/embedded-k-prelude",
+]
 
 [dependencies]
 blake3 = { workspace = true }
@@ -18,6 +22,7 @@ kayo-check = { workspace = true }
 kayo-k-frontend = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-symbolic = { workspace = true }
+kayo-verify-kore = { workspace = true, default-features = false }
 postcard = { workspace = true }
 rayon = { workspace = true }
 rustc-hash = { workspace = true }

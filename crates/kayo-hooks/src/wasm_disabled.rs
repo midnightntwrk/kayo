@@ -350,14 +350,6 @@ pub fn componentize_core_module(_core_wasm: &[u8]) -> Result<Vec<u8>, HookError>
     Err(HookError::GuestTrap(DISABLED_MSG.to_owned()))
 }
 
-/// Rejects WIT validation when `wasm-components` is disabled.
-///
-/// # Errors
-/// Always returns [`HookError::InvalidEncoding`].
-pub fn validate_wit_document(_wit_source: &str) -> Result<(), HookError> {
-    Err(HookError::InvalidEncoding(DISABLED_MSG.to_owned()))
-}
-
 /// Rejects core wasm oracle execution when `wasm-components` is disabled.
 ///
 /// # Errors

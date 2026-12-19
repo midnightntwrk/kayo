@@ -197,14 +197,55 @@ impl EndTomlDerivationContext {
         .into_iter()
         .find(|p| p.is_file());
 
-        let readings = match readings_path {
+        let mut readings = match readings_path {
             Some(path) => load_derivation_readings(&path)?,
             None => BTreeMap::new(),
         };
-        let tickets = match tickets_path {
+        let mut tickets = match tickets_path {
             Some(path) => load_derivation_tickets(&path)?,
             None => BTreeSet::new(),
         };
+        // Also support typed `[readings]` / `[tickets]` tables embedded directly in `kayo.toml`.
+        let kayo_toml_path = corpus_root.join("kayo.toml");
+        if kayo_toml_path.is_file() {
+            let content = fs::read_to_string(&kayo_toml_path)?;
+            let tables = kayo_verify::KayoVerifyManifestTables::parse_from_kayo_toml(&content)
+                .map_err(|err| {
+                    CheckError::Serialization(format!(
+                        "kayo.toml `{}` decode: {err}",
+                        kayo_toml_path.display()
+                    ))
+                })?;
+            if readings.is_empty()
+                && let Some(rt) = tables.readings
+            {
+                for row in rt.hypothesis {
+                    let at = row
+                        .point
+                        .strip_prefix(&row.entry)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .map(str::to_owned);
+                    readings.insert(
+                        row.id,
+                        DerivedHypothesisRow {
+                            entry: row.entry,
+                            reading: row.reading,
+                            point: row.point,
+                            at,
+                        },
+                    );
+                }
+            }
+            if tickets.is_empty()
+                && let Some(tt) = tables.tickets
+            {
+                for row in tt.ticket {
+                    if !row.ticket.is_empty() {
+                        tickets.insert(row.ticket);
+                    }
+                }
+            }
+        }
 
         Ok(Self {
             readings,

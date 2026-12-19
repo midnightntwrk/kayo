@@ -16,7 +16,7 @@ default = ["embedded-k-prelude"]
 embedded-k-prelude = [
   "kayo-k-frontend/embedded-k-prelude",
   "kayo-check/embedded-k-prelude",
-  "kayo-kore-corpus/embedded-k-prelude",
+  "kayo-verify-kore/embedded-k-prelude",
 ]
 wasm-hooks = ["kayo-hooks/wasm-components", "kayo-symbolic/wasm-hooks", "kayo-dsl/wasm-hooks"]
 
@@ -29,9 +29,10 @@ kayo-dsl = { workspace = true }
 kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
-kayo-kore-corpus = { workspace = true, default-features = false }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
+kayo-verify = { workspace = true }
+kayo-verify-kore = { workspace = true, default-features = false }
 postcard = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }

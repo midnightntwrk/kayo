@@ -5,16 +5,14 @@
 //! coherence checking, `kore-k*.toml` control generation, KORE equivalence transforms, structural
 //! census, and `end.toml` case derivation outside `kayo`'s core engine crates.
 
-pub mod boundary;
-pub mod boundary_index;
 pub mod census;
 pub mod commands;
 pub mod control_gen;
 pub mod end_coherence;
-pub mod end_shape;
-pub mod flow_derivation;
 pub mod ruling_index;
 pub mod transforms;
+
+pub use kayo_verify_kore::{boundary, boundary_index, end_shape, flow_derivation};
 
 pub use boundary::{
     BoundaryClause, BoundaryConventions, BoundaryFact, BoundaryReason as CoreBoundaryReason,

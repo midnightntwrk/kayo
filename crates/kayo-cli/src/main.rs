@@ -5,7 +5,6 @@
 pub mod audit_cmd;
 pub mod cache_adapter;
 pub mod certify_cmd;
-pub mod corpus_tools;
 pub mod diff_cmd;
 pub mod explain_cmd;
 pub mod fmt_cmd;
@@ -62,9 +61,9 @@ use kayo_kore::{
     parse_definition_to_kast, parse_pattern, parse_pattern_to_kast, replace_kore_attributes,
     validate_definition, validate_pattern,
 };
-use kayo_kore_corpus::{
-    CorpusCommandError, RulingIndexError, end_shape_violation, end_shape_violation_kore,
-    kompile_boundary, load_kore_flow_with_cas, stated_fact_axioms,
+use kayo_verify_kore::{
+    end_shape_violation, end_shape_violation_kore, kompile_boundary, load_kore_flow_with_cas,
+    stated_fact_axioms,
 };
 #[cfg(feature = "wasm-hooks")]
 use kayo_symbolic::ExternalHookRegistry;
@@ -74,11 +73,6 @@ use kayo_symbolic::{
 };
 use serde::Serialize;
 use thiserror::Error;
-
-use crate::corpus_tools::{
-    BoundaryArgs, CoherenceArgs, ExpectArgs, RulingsArgs, run_boundary, run_coherence, run_expect,
-    run_kore_census, run_kore_transform, run_rulings,
-};
 
 /// Errors returned by unified CLI subcommands.
 #[derive(Debug, Error)]
@@ -104,12 +98,6 @@ pub enum CliError {
     /// Corpus checking, CAS, or lockfile error.
     #[error("check error: {0}")]
     Check(Box<CheckError>),
-    /// Ruling catalogue, citation, or digest error.
-    #[error("ruling index error: {0}")]
-    RulingIndex(Box<RulingIndexError>),
-    /// KORE-in-K corpus command error.
-    #[error("{0}")]
-    Corpus(Box<CorpusCommandError>),
     /// Standalone Kayo specification language compilation error.
     #[error("Kayo language error: {0}")]
     Lang(Box<LangError>),
@@ -151,18 +139,6 @@ impl From<KastBridgeError> for CliError {
 impl From<CheckError> for CliError {
     fn from(err: CheckError) -> Self {
         Self::Check(Box::new(err))
-    }
-}
-
-impl From<RulingIndexError> for CliError {
-    fn from(err: RulingIndexError) -> Self {
-        Self::RulingIndex(Box::new(err))
-    }
-}
-
-impl From<CorpusCommandError> for CliError {
-    fn from(err: CorpusCommandError) -> Self {
-        Self::Corpus(Box::new(err))
     }
 }
 
@@ -616,40 +592,6 @@ pub enum KoreAction {
         #[arg(long)]
         main_module: Option<String>,
     },
-    /// Apply one or all semantics-preserving equivalence transforms to a textual `.kore` definition.
-    Transform {
-        /// Path to the textual `.kore` definition file.
-        file: PathBuf,
-        /// Transform to apply (`reprint`, `alpha-rename`, `reorder-sentences`, `reorder-ac`,
-        /// `reorder-associative-commutative`, `insert-irrelevant-axiom`,
-        /// `commute-symmetric-predicates`, `commute-predicates`, `duplicate-operand`,
-        /// `alpha-equal-copy`, `reassociate`, `inert-attribute`,
-        /// `insert-unused-declarations`, `rename-sorts`, or `all`).
-        #[arg(long, default_value = "all")]
-        transform: String,
-        /// Deterministic seed controlling transform choices.
-        #[arg(long, default_value_t = 0)]
-        seed: u64,
-    },
-    /// Extract a structural feature census from a `.kore` definition file or corpus directory.
-    Census {
-        /// Path to a textual `.kore` definition file or corpus directory.
-        file: PathBuf,
-        /// Optional path to a start `.kore` pattern file (single-file mode only).
-        #[arg(long)]
-        start: Option<PathBuf>,
-        /// Optional main module name override for boundary repair extraction.
-        #[arg(long)]
-        main_module: Option<String>,
-    },
-    /// Derive KORE-in-K corpus boundary verdicts, owed/ruled indices, and snapshot diffs.
-    CorpusBoundary(Box<BoundaryArgs>),
-    /// Check KORE-in-K expected-end coherence across control and malformed documents.
-    Coherence(Box<CoherenceArgs>),
-    /// Validate KORE-in-K ruling catalogues, citations, mutation premises, stamps, and digests.
-    Rulings(Box<RulingsArgs>),
-    /// Regenerate or check KORE-in-K control `kore-k*.toml` documents.
-    Expect(Box<ExpectArgs>),
 }
 
 /// Command-line arguments for `kayo hillclimb`.
@@ -1905,13 +1847,7 @@ fn run_dsl_adapter(leg_name: &str) -> Result<(bool, String), CliError> {
 }
 
 fn dispatch_kore(args: &KoreArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    match &args.action {
-        KoreAction::CorpusBoundary(a) => run_boundary(a, json_output),
-        KoreAction::Coherence(a) => run_coherence(a, json_output),
-        KoreAction::Rulings(a) => run_rulings(a, json_output),
-        KoreAction::Expect(a) => run_expect(a, json_output),
-        _ => Ok((true, run_kore(args, json_output)?)),
-    }
+    Ok((true, run_kore(args, json_output)?))
 }
 
 fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
@@ -1965,20 +1901,6 @@ fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
         KoreAction::Boundary { file, main_module } => {
             run_kore_boundary(file, main_module.as_deref(), json_output)
         }
-        KoreAction::Transform {
-            file,
-            transform,
-            seed,
-        } => run_kore_transform(file, transform, *seed, json_output),
-        KoreAction::Census {
-            file,
-            start,
-            main_module,
-        } => run_kore_census(file, start.as_deref(), main_module.as_deref(), json_output),
-        KoreAction::CorpusBoundary(_)
-        | KoreAction::Coherence(_)
-        | KoreAction::Rulings(_)
-        | KoreAction::Expect(_) => unreachable!("handled in dispatch_kore"),
     }
 }
 
