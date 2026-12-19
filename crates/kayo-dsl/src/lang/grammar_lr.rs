@@ -1589,15 +1589,16 @@ pub fn try_skip_grammar_trivia_for_grammar(
         })
         .collect();
 
-    let skip_default_line_comment = !lits.contains("//")
-        && !grammar
-            .tokens
-            .iter()
-            .any(|t| !t.is_skip && t.scope != "comment" && t.pattern.starts_with("//"));
-    let skip_default_block_comment = !lits.contains("/*")
-        && !grammar.tokens.iter().any(|t| {
-            !t.is_skip && t.scope != "block_comment" && is_block_comment_pattern(&t.pattern)
-        });
+    let has_declared_line_comment = grammar
+        .tokens
+        .iter()
+        .any(|t| t.scope == "comment" || (!t.is_skip && t.pattern.starts_with("//")));
+    let has_declared_block_comment = grammar
+        .tokens
+        .iter()
+        .any(|t| t.scope == "block_comment" || (!t.is_skip && is_block_comment_pattern(&t.pattern)));
+    let skip_default_line_comment = !lits.contains("//") && !has_declared_line_comment;
+    let skip_default_block_comment = !lits.contains("/*") && !has_declared_block_comment;
 
     while pos < bytes.len() {
         let rest = &src[pos..];
@@ -1695,133 +1696,50 @@ pub fn skip_grammar_trivia(src: &str, pos: usize) -> usize {
     try_skip_grammar_trivia(src, pos).unwrap_or(src.len())
 }
 
-/// Match the longest prefix of `rest` accepted by `spec.pattern`, returning its byte length.
+/// Match the longest prefix of `rest` accepted by `spec.pattern` using a compiled anchored
+/// `regex-automata` hybrid DFA, returning its byte length.
 #[must_use]
 pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() {
+    use regex_automata::hybrid::dfa::{self, DFA};
+    use regex_automata::{Anchored, Input};
+    use std::cell::RefCell;
+
+    if rest.is_empty() {
         return None;
     }
     let pat = spec.pattern.as_str();
-    if is_whitespace_pattern(pat) {
-        return match_whitespace_pattern(pat, rest);
-    }
-    if let Some(prefix) = pat
-        .strip_suffix("[^\\n]*")
-        .or_else(|| pat.strip_suffix("[^\n]*"))
-        && !prefix.is_empty()
-    {
-        if rest.starts_with(prefix) {
-            let len = bytes.iter().position(|&b| b == b'\n').unwrap_or(bytes.len());
-            return Some(len);
-        }
+    if pat.is_empty() {
         return None;
     }
-    if pat.starts_with("//") {
-        if rest.starts_with("//") {
-            let len = bytes.iter().position(|&b| b == b'\n').unwrap_or(bytes.len());
-            return Some(len);
-        }
-        return None;
+
+    thread_local! {
+        static TOKEN_DFA_CACHE: RefCell<BTreeMap<String, Option<(DFA, dfa::Cache)>>> =
+            const { RefCell::new(BTreeMap::new()) };
     }
-    if pat.starts_with("/*") || pat.starts_with("/\\*") {
-        if rest.starts_with("/*") {
-            let mut i = 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+
+    TOKEN_DFA_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if map.len() > 256 && !map.contains_key(pat) {
+            map.clear();
+        }
+        let entry = map.entry(pat.to_owned()).or_insert_with(|| {
+            let dfa = DFA::builder()
+                .configure(DFA::config().unicode_word_boundary(true))
+                .build(pat)
+                .ok()?;
+            let cache = dfa.create_cache();
+            Some((dfa, cache))
+        });
+        if let Some((dfa, cache)) = entry.as_mut() {
+            let input = Input::new(rest).anchored(Anchored::Yes);
+            if let Ok(Some(hm)) = dfa.try_search_fwd(cache, &input) {
+                let end = hm.offset();
+                return (end > 0).then_some(end);
             }
-            return if i + 1 < bytes.len() { Some(i + 2) } else { None };
-        }
-        return None;
-    }
-    if pat.starts_with('"') {
-        if bytes[0] != b'"' {
             return None;
         }
-        let mut i = 1;
-        while i < bytes.len() {
-            if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'"' {
-                return Some(i + 1);
-            }
-            i += 1;
-        }
-        return None;
-    }
-    if pat.starts_with("0x") {
-        if bytes.len() > 2 && bytes[0] == b'0' && (bytes[1] == b'x' || bytes[1] == b'X') {
-            let mut i = 2;
-            while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
-                i += 1;
-            }
-            return (i > 2).then_some(i);
-        }
-        return None;
-    }
-    if pat.starts_with("[0-9]") {
-        if !bytes[0].is_ascii_digit() {
-            return None;
-        }
-        let mut i = 1;
-        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
-            i += 1;
-        }
-        return Some(i);
-    }
-    if pat.contains("[A-Z]") && !pat.contains("a-zA-Z") {
-        if !bytes[0].is_ascii_uppercase() {
-            return None;
-        }
-        let mut i = 1;
-        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-            i += 1;
-        }
-        return Some(i);
-    }
-    if pat.contains("a-zA-Z") {
-        if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
-            return None;
-        }
-        let mut i = 1;
-        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-            i += 1;
-        }
-        return Some(i);
-    }
-    // Single wildcard character `.` (any UTF-8 char except newline unless DOTALL; matches any char here)
-    if pat == "." {
-        return rest.chars().next().map(char::len_utf8);
-    }
-    // Negated character class `[^...]` or `[^...]+`
-    if let Some(inner) = pat.strip_prefix("[^") {
-        let (excluded, many) = if let Some(ex) = inner.strip_suffix("]+") {
-            (ex, true)
-        } else if let Some(ex) = inner.strip_suffix(']') {
-            (ex, false)
-        } else {
-            ("", false)
-        };
-        if !excluded.is_empty() {
-            let mut len = 0usize;
-            for ch in rest.chars() {
-                let forbidden = excluded.chars().any(|e| e == ch)
-                    || (excluded.contains("\\n") && ch == '\n')
-                    || (excluded.contains("\\\"") && ch == '"');
-                if forbidden {
-                    break;
-                }
-                len += ch.len_utf8();
-                if !many {
-                    break;
-                }
-            }
-            return (len > 0).then_some(len);
-        }
-    }
-    rest.starts_with(pat).then_some(pat.len())
+        rest.starts_with(pat).then_some(pat.len())
+    })
 }
 
 /// Van Wyk & Schwerdfeger (GPCE '07) Context-Aware `LR(1)` scanner:

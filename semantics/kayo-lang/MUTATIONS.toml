@@ -537,3 +537,59 @@ misunderstanding = "binding an effect handler machine missing a required effect 
   file = "check.kayo"
   find = "\n            Option::None => Result::Err(\"effect-handler-mismatch\"),"
   replace = "\n            Option::None => check_effect_ops_match(rest, hm),"
+
+[[mutation]]
+id = "syntax-token-hex-drops-af"
+misunderstanding = "`HexLit` token regex omits hex digits `a-fA-F`"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = 'HexLit: Str = "0x[0-9a-fA-F_]+",'
+  replace = 'HexLit: Str = "0x[0-9_]+",'
+
+[[mutation]]
+id = "syntax-token-comment-disabled"
+misunderstanding = "line comment token regex fails to match `//` comments"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = 'Comment: Str = "//[^\\n]*",'
+  replace = 'Comment: Str = "//NEVER_MATCH",'
+
+[[mutation]]
+id = "syntax-keyword-pub-renamed"
+misunderstanding = "`pub` item visibility keyword is not recognized by the grammar"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = '"pub" d:KPubDecl <-> KTopItem::Pub(d);'
+  replace = '"public" d:KPubDecl <-> KTopItem::Pub(d);'
+
+[[mutation]]
+id = "syntax-prec-add-above-mul"
+misunderstanding = "`+`/`-` binds tighter than `*`/`/`/`%` in `KExpr`"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "            left KExpr::Mul,\n            KExpr::Div,\n            KExpr::Rem;\n            left KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
+  replace = "            left KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Mul,\n            KExpr::Div,\n            KExpr::Rem;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
+
+[[mutation]]
+id = "syntax-assoc-sub-right"
+misunderstanding = "additive operators in `KExpr` associate right-to-left instead of left-to-right"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = "            left KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
+  replace = "            right KExpr::Add,\n            KExpr::Sub,\n            KExpr::Concat;\n            left KExpr::Shl,\n            KExpr::Shr;\n            left KExpr::BitAnd;\n            left KExpr::BitXor;\n            left KExpr::BitOr;\n            non_assoc KExpr::IsPat,\n            KExpr::Eq,\n            KExpr::Ne,\n            KExpr::Lt,\n            KExpr::Le,\n            KExpr::Gt,\n            KExpr::Ge;\n            left KExpr::And;\n            left KExpr::Or;\n            right KExpr::Implies;\n            left KExpr::Pipe;"
+
+[[mutation]]
+id = "syntax-pipe-swaps-operands"
+misunderstanding = "pipe operator `a |> b` swaps its receiver and callee operands"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = 'a "|>" b <-> KExpr::Pipe(a, b);'
+  replace = 'a "|>" b <-> KExpr::Pipe(b, a);'
+
+[[mutation]]
+id = "syntax-entry-test-keyword-broken"
+misunderstanding = "grammar entry point fails to accept `test` declarations"
+  [[mutation.edit]]
+  file = "syntax.kayo"
+  find = '"test" Ident(n) wh:KOptWith? "{" body:KBlock "}" <-> KTestDecl::Test(n, wh, body);'
+  replace = '"check_test" Ident(n) wh:KOptWith? "{" body:KBlock "}" <-> KTestDecl::Test(n, wh, body);'

@@ -101,12 +101,11 @@ pub(super) fn match_token_spec_contextual(
     tok: &str,
     block_ident_lit: bool,
 ) -> Option<Val> {
-    if spec.pattern.starts_with("//") {
-        return tok.starts_with("//").then(|| Val::Str(tok.to_owned()));
+    if block_ident_lit {
+        return None;
     }
-    if spec.pattern.starts_with('"') {
-        return (tok.len() >= 2 && tok.starts_with('"') && tok.ends_with('"'))
-            .then(|| Val::Str(tok.to_owned()));
+    if crate::lang::grammar_lr::match_token_prefix(spec, tok) != Some(tok.len()) {
+        return None;
     }
     if spec.pattern.starts_with("0x") {
         let hex = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X"))?;
@@ -131,12 +130,6 @@ pub(super) fn match_token_spec_contextual(
         | TypeExpr::U64
         | TypeExpr::I64
         | TypeExpr::U256 => {
-            if tok.is_empty()
-                || !tok.bytes().next().is_some_and(|b| b.is_ascii_digit())
-                || !tok.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-            {
-                return None;
-            }
             let clean: String = tok.chars().filter(|&c| c != '_').collect();
             if spec.ty == TypeExpr::Int {
                 return clean.parse().ok().map(Val::Z);
@@ -144,19 +137,7 @@ pub(super) fn match_token_spec_contextual(
             let raw = super::super::u256::KayoU256::from_str_radix(&clean, 10)?;
             Some(super::stdlib::coerce_type(&spec.ty, Val::U256(raw)))
         }
-        _ => {
-            if block_ident_lit {
-                return None;
-            }
-            let mut bs = tok.bytes();
-            let first = bs.next()?;
-            if !(first.is_ascii_alphabetic() || first == b'_')
-                || !bs.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return None;
-            }
-            Some(Val::Str(tok.to_owned()))
-        }
+        _ => Some(Val::Str(tok.to_owned())),
     }
 }
 

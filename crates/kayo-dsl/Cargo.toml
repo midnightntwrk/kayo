@@ -15,6 +15,7 @@ kayo-bundle = { workspace = true }
 kayo-hooks = { workspace = true, features = ["wasm-hooks", "wasm-components"] }
 kayo-kore = { workspace = true }
 kayo-symbolic = { workspace = true }
+regex-automata = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2.workspace = true

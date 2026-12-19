@@ -213,3 +213,43 @@ misunderstanding = "Canonical strings can include literal control characters, qu
 file = "spec/eval_core.kayo"
 find = "escape(s, 0, 0)"
 replace = "s"
+
+[[mutation]]
+id = "core-syntax-token-nat-single-digit"
+misunderstanding = "Core dump `Nat` token only matches single digits instead of multi-digit numbers"
+[[mutation.edit]]
+file = "spec/core_syntax.kayo"
+find = 'Nat: Int = "[0-9]+",'
+replace = 'Nat: Int = "[0-9]",'
+
+[[mutation]]
+id = "core-syntax-token-name-no-digits"
+misunderstanding = "Core dump `Name` token rejects digits in identifiers"
+[[mutation.edit]]
+file = "spec/core_syntax.kayo"
+find = 'Name: Str = "[a-zA-Z_][a-zA-Z0-9_]*",'
+replace = 'Name: Str = "[a-zA-Z_]+",'
+
+[[mutation]]
+id = "core-syntax-signed-drops-neg"
+misunderstanding = "Core dump signed integer production ignores leading `-`"
+[[mutation.edit]]
+file = "spec/core_syntax.kayo"
+find = '"-" Nat(n) <-> Signed::Negative(n);'
+replace = '"-" Nat(n) <-> Signed::Positive(n);'
+
+[[mutation]]
+id = "core-syntax-binary-swaps-operands"
+misunderstanding = "Core dump binary expression production swaps left and right operands"
+[[mutation.edit]]
+file = "spec/core_syntax.kayo"
+find = '"binary" Name(op) Name(m) a:CoreExpr b:CoreExpr <-> Node::Binary(op, m, a, b);'
+replace = '"binary" Name(op) Name(m) a:CoreExpr b:CoreExpr <-> Node::Binary(op, m, b, a);'
+
+[[mutation]]
+id = "core-syntax-entry-wrong-header"
+misunderstanding = "Core dump grammar entry expects the wrong format magic header"
+[[mutation.edit]]
+file = "spec/core_syntax.kayo"
+find = '"core1" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest*'
+replace = '"core2" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest*'

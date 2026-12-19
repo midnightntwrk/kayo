@@ -826,6 +826,7 @@ dependencies = [
  "kayo-kore",
  "kayo-native-rt",
  "kayo-symbolic",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2",
