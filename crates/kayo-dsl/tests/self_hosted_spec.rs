@@ -251,6 +251,50 @@ fn self_hosted_static_checker_matches_rust_oracle_on_all_corpus_files() {
 }
 
 #[test]
+fn flat_grammar_recursive_lists_agree_with_the_self_hosted_evaluator() {
+    use kayo_dsl::lang::{core_eval::eval_program, elaborate_spec};
+
+    let spec = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let project = load_project_with_overrides(&spec, &BTreeMap::new()).expect("load spec");
+    let hosted = check_and_elaborate(&project.program).expect("elaborate spec");
+    for (repeat, tokens, expected) in [
+        ("+", r#""[", "1", ",", "[", "2", ",", "3", "]", "]""#, true),
+        ("+", r#""[", "]""#, false),
+        ("*", r#""[", "]""#, true),
+        ("*", r#""[", "1", ",", "]""#, false),
+        ("+", r#""[", "[", "1", "]""#, false),
+    ] {
+        let src = format!(
+            r#"enum Tree {{ Leaf(Int), Branch(List<Tree>) }}
+tokens Lex {{ Num: Int = "[0-9]+", }}
+grammar Parse : Lex <-> Tree {{
+    Num(n) <-> Tree::Leaf(n);
+    "[" xs:{{Tree ","}}{repeat} "]" <-> Tree::Branch(xs);
+}}
+test t {{ Parse_parse([{tokens}]) is Option::Some(_) }}"#
+        );
+        let core = elaborate_spec(&src).expect("elaborate grammar");
+        assert_eq!(
+            eval_program(&core),
+            EvalOutcome::Finished(Val::Bool(expected)),
+            "{src}"
+        );
+        let got = eval_fn_with_coverage(
+            &hosted,
+            "eval_kayo_source",
+            vec![Val::Str(src.clone())],
+            &BTreeMap::new(),
+        )
+        .0;
+        assert_eq!(
+            got,
+            EvalOutcome::Finished(Val::Ok(Box::new(Val::Str(format!("bool({expected})"))))),
+            "{src}"
+        );
+    }
+}
+
+#[test]
 fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
     use kayo_dsl::lang::compare::canonicalize_val;
     use kayo_dsl::lang::core_eval::eval_program;

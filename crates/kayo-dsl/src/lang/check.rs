@@ -619,6 +619,22 @@ fn seal_grammar(
     }
 
     let (rules, nonterms) = if nt_blocks.is_empty() {
+        // A flat grammar has one implicit nonterminal. Resolve references by
+        // its AST type before lowering repetitions into synthetic productions.
+        if g.name != g.ast_ty
+            && !tokens.iter().any(|t| t.name == g.ast_ty)
+            && !pre.mapping_names.contains(&g.ast_ty)
+        {
+            for (items, _, _) in &mut top_rules {
+                for item in items {
+                    if let crate::lang::ast::GrammarItem::TypedNonTerm { nonterm, .. } = item
+                        && *nonterm == g.ast_ty
+                    {
+                        nonterm.clone_from(&g.name);
+                    }
+                }
+            }
+        }
         let resolved = seal_grammar_rules(&g.name, top_rules, top_precs)?;
         let nt = CoreNonTerm {
             name: g.name.clone(),
