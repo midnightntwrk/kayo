@@ -4,7 +4,7 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashSet, FxHasher};
 
@@ -135,16 +135,20 @@ impl Predicate {
         Self(Arc::new(PredicateData { hash, kind }))
     }
 
-    /// Constructs the tautological predicate `\top`.
+    /// Constructs the tautological predicate `\top` (cached in a process-wide singleton).
     #[must_use]
     pub fn truth() -> Self {
-        Self::new(PredicateKind::True)
+        static TRUTH: OnceLock<Predicate> = OnceLock::new();
+        TRUTH.get_or_init(|| Self::new(PredicateKind::True)).clone()
     }
 
-    /// Constructs the unsatisfiable predicate `\bottom`.
+    /// Constructs the unsatisfiable predicate `\bottom` (cached in a process-wide singleton).
     #[must_use]
     pub fn falsity() -> Self {
-        Self::new(PredicateKind::False)
+        static FALSITY: OnceLock<Predicate> = OnceLock::new();
+        FALSITY
+            .get_or_init(|| Self::new(PredicateKind::False))
+            .clone()
     }
 
     /// Constructs an equality predicate `\equals(left, right)`.

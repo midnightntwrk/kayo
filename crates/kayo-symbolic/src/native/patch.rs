@@ -503,19 +503,21 @@ fn hash_term_blake3(root: &Term, hasher: &mut Hasher) {
                 hasher.update(&sort.raw().to_le_bytes());
                 let len = u64::try_from(elements.len()).unwrap_or(u64::MAX);
                 hasher.update(&len.to_le_bytes());
-                for elem in elements.iter().rev() {
-                    stack.push(elem);
-                }
+                let start = stack.len();
+                stack.extend(elements.iter());
+                stack[start..].reverse();
             }
             TermKind::BuiltinMap { sort, entries } => {
                 hasher.update(&[9_u8]);
                 hasher.update(&sort.raw().to_le_bytes());
                 let len = u64::try_from(entries.len()).unwrap_or(u64::MAX);
                 hasher.update(&len.to_le_bytes());
-                for (key, value) in entries.iter().rev() {
-                    stack.push(value);
+                let start = stack.len();
+                for (key, value) in entries {
                     stack.push(key);
+                    stack.push(value);
                 }
+                stack[start..].reverse();
             }
             TermKind::Injection { from, to, child } => {
                 hasher.update(&[10_u8]);

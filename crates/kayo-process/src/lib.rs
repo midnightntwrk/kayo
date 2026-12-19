@@ -301,11 +301,11 @@ pub fn kill_process_group(pgid: u32) {
         let Ok(raw) = i32::try_from(pgid) else {
             return;
         };
-        let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+        let Some(group_id) = rustix::process::Pid::from_raw(raw) else {
             return;
         };
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        let _ = rustix::process::kill_process_group(group_id, rustix::process::Signal::TERM);
+        let _ = rustix::process::kill_process_group(group_id, rustix::process::Signal::KILL);
     }
     #[cfg(not(unix))]
     {
@@ -318,13 +318,13 @@ fn leader_exited_nowait(pgid: u32) -> std::io::Result<bool> {
     let Ok(raw) = i32::try_from(pgid) else {
         return Ok(false);
     };
-    let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+    let Some(leader_id) = rustix::process::Pid::from_raw(raw) else {
         return Ok(false);
     };
     let opts = rustix::process::WaitIdOptions::EXITED
         | rustix::process::WaitIdOptions::NOHANG
         | rustix::process::WaitIdOptions::NOWAIT;
-    match rustix::process::waitid(rustix::process::WaitId::Pid(pid), opts) {
+    match rustix::process::waitid(rustix::process::WaitId::Pid(leader_id), opts) {
         Ok(Some(_)) => Ok(true),
         Ok(None) => Ok(false),
         Err(err) => Err(std::io::Error::from_raw_os_error(err.raw_os_error())),
@@ -375,6 +375,10 @@ impl Drop for ProcessGroupGuard {
 ///
 /// # Errors
 /// Returns [`ProcessError`] if the binary is missing, fails to spawn, times out, or fails I/O.
+#[expect(
+    clippy::too_many_lines,
+    reason = "self-contained process lifecycle: spawn, pipe drain, WNOWAIT PGID pin, reap, timeout"
+)]
 pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
     let _permit = spec.use_semaphore.then(|| Semaphore::global().acquire());
     let program = spec.program_display();

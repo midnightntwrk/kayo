@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+use crate::native::collections::{PersistentMap, PersistentSet};
 use crate::native::predicate::{Predicate, PredicateKind};
 use crate::native::simplify::PollTracker;
 use crate::native::symbol::{CollectionRole, SortId, Symbol, SymbolTable};
@@ -884,7 +885,7 @@ impl<'a> MatchState<'a> {
         pargs: &'a [Term],
         subj: &Term,
         ss: SortId,
-        se: &[Term],
+        se: &PersistentSet,
     ) -> bool {
         let Some(role) = self.symbol_table.collection_role(psym.id()) else {
             return false;
@@ -895,8 +896,9 @@ impl<'a> MatchState<'a> {
                 if ps != ss || pargs.len() != 1 || se.len() != 1 {
                     return false;
                 }
+                let s0 = se.iter().next().expect("single set element");
                 self.work
-                    .push((&pargs[0], SubjRef::Owned(se[0].clone()), false));
+                    .push((&pargs[0], SubjRef::Owned(s0.clone()), false));
                 true
             }
             CollectionRole::SetConcat(ps) => {
@@ -906,8 +908,9 @@ impl<'a> MatchState<'a> {
                 let mut elem_pats = Vec::new();
                 let mut rest_pats = Vec::new();
                 flatten_set_pattern(pat, self.symbol_table, &mut elem_pats, &mut rest_pats);
+                let se_vec = se.to_vec();
                 if rest_pats.is_empty() {
-                    return self.match_set_elements(pat, subj, &elem_pats, None, ss, se);
+                    return self.match_set_elements(pat, subj, &elem_pats, None, ss, &se_vec);
                 }
                 if rest_pats.len() == 1 {
                     return self.match_set_elements(
@@ -916,7 +919,7 @@ impl<'a> MatchState<'a> {
                         &elem_pats,
                         Some(rest_pats[0]),
                         ss,
-                        se,
+                        &se_vec,
                     );
                 }
                 if rest_pats.len() == 2
@@ -961,6 +964,10 @@ impl<'a> MatchState<'a> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles MAP.unit, MAP.element, and MAP.concat O(log N) ground-key and AC-frame matching"
+    )]
     fn match_app_against_map(
         &mut self,
         pat: &'a Term,
@@ -968,7 +975,7 @@ impl<'a> MatchState<'a> {
         pargs: &'a [Term],
         subj: &Term,
         ss: SortId,
-        se: &[(Term, Term)],
+        se: &PersistentMap,
     ) -> bool {
         let Some(role) = self.symbol_table.collection_role(psym.id()) else {
             return false;
@@ -979,10 +986,11 @@ impl<'a> MatchState<'a> {
                 if ps != ss || pargs.len() != 2 || se.len() != 1 {
                     return false;
                 }
+                let (sk, sv) = se.iter().next().expect("single map entry");
                 self.work
-                    .push((&pargs[1], SubjRef::Owned(se[0].1.clone()), false));
+                    .push((&pargs[1], SubjRef::Owned(sv.clone()), false));
                 self.work
-                    .push((&pargs[0], SubjRef::Owned(se[0].0.clone()), false));
+                    .push((&pargs[0], SubjRef::Owned(sk.clone()), false));
                 true
             }
             CollectionRole::MapConcat(ps) => {
@@ -992,8 +1000,45 @@ impl<'a> MatchState<'a> {
                 let mut entry_pats = Vec::new();
                 let mut rest_pats = Vec::new();
                 flatten_map_pattern(pat, self.symbol_table, &mut entry_pats, &mut rest_pats);
+                // Fast O(log N) path for `(Key |-> Val) Rest` when `se` is a validated B-tree
+                // and all entry keys are ground canonical keys!
+                if se.is_validated_distinct()
+                    && rest_pats.len() <= 1
+                    && !entry_pats.is_empty()
+                    && entry_pats.iter().all(|(k, _)| {
+                        k.is_ground()
+                            && k.is_constructor_like()
+                            && k.is_ceil_free()
+                            && !k.contains_overloaded()
+                    })
+                {
+                    if rest_pats.is_empty() && entry_pats.len() != se.len() {
+                        return false;
+                    }
+                    let mut remaining = se.clone();
+                    let mut matched_vals: Vec<(&'a Term, Term)> = Vec::with_capacity(entry_pats.len());
+                    for (pk, pv) in &entry_pats {
+                        let Some((next_rem, val)) = remaining.tree_remove(pk) else {
+                            return false;
+                        };
+                        remaining = next_rem;
+                        matched_vals.push((pv, val));
+                    }
+                    if let Some(rest_pat) = rest_pats.first() {
+                        self.work.push((
+                            rest_pat,
+                            SubjRef::Owned(Term::builtin_map_persistent(ss, remaining)),
+                            false,
+                        ));
+                    }
+                    for (pv, sv) in matched_vals.into_iter().rev() {
+                        self.work.push((pv, SubjRef::Owned(sv), false));
+                    }
+                    return true;
+                }
+                let se_vec = se.to_vec();
                 if rest_pats.is_empty() {
-                    return self.match_map_entries(pat, subj, &entry_pats, None, ss, se);
+                    return self.match_map_entries(pat, subj, &entry_pats, None, ss, &se_vec);
                 }
                 if rest_pats.len() == 1 {
                     return self.match_map_entries(
@@ -1002,7 +1047,7 @@ impl<'a> MatchState<'a> {
                         &entry_pats,
                         Some(rest_pats[0]),
                         ss,
-                        se,
+                        &se_vec,
                     );
                 }
                 if rest_pats.len() == 2
@@ -1864,9 +1909,9 @@ impl<'a> MatchState<'a> {
         pat: &'a Term,
         subj: &Term,
         ps: SortId,
-        pe: &'a [Term],
+        pe: &'a PersistentSet,
         ss: SortId,
-        se: &[Term],
+        se: &PersistentSet,
         _borrowed: bool,
     ) -> bool {
         if ps != ss || pe.len() != se.len() {
@@ -1876,11 +1921,14 @@ impl<'a> MatchState<'a> {
             return true;
         }
         if pe.len() == 1 {
-            self.work.push((&pe[0], SubjRef::Owned(se[0].clone()), false));
+            let p0 = pe.iter().next().expect("single set pattern");
+            let s0 = se.iter().next().expect("single set subject");
+            self.work.push((p0, SubjRef::Owned(s0.clone()), false));
             return true;
         }
         let pats: Vec<&'a Term> = pe.iter().collect();
-        self.match_set_elements(pat, subj, &pats, None, ss, se)
+        let subj_vec = se.to_vec();
+        self.match_set_elements(pat, subj, &pats, None, ss, &subj_vec)
     }
 
     #[expect(
@@ -1892,9 +1940,9 @@ impl<'a> MatchState<'a> {
         pat: &'a Term,
         subj: &Term,
         ps: SortId,
-        pe: &'a [(Term, Term)],
+        pe: &'a PersistentMap,
         ss: SortId,
-        se: &[(Term, Term)],
+        se: &PersistentMap,
         _borrowed: bool,
     ) -> bool {
         if ps != ss || pe.len() != se.len() {
@@ -1904,14 +1952,15 @@ impl<'a> MatchState<'a> {
             return true;
         }
         if pe.len() == 1 {
-            self.work
-                .push((&pe[0].1, SubjRef::Owned(se[0].1.clone()), false));
-            self.work
-                .push((&pe[0].0, SubjRef::Owned(se[0].0.clone()), false));
+            let (pk, pv) = pe.iter().next().expect("single map pattern");
+            let (sk, sv) = se.iter().next().expect("single map subject");
+            self.work.push((pv, SubjRef::Owned(sv.clone()), false));
+            self.work.push((pk, SubjRef::Owned(sk.clone()), false));
             return true;
         }
         let pats: Vec<(&'a Term, &'a Term)> = pe.iter().map(|(k, v)| (k, v)).collect();
-        self.match_map_entries(pat, subj, &pats, None, ss, se)
+        let subj_vec = se.to_vec();
+        self.match_map_entries(pat, subj, &pats, None, ss, &subj_vec)
     }
 }
 
@@ -2643,7 +2692,7 @@ enum SubstTermFrame<'a> {
     BuiltinSet {
         original: &'a Term,
         sort: SortId,
-        elements: &'a [Term],
+        elements: Vec<&'a Term>,
         next_idx: usize,
         built: Vec<Term>,
         changed: bool,
@@ -2651,7 +2700,7 @@ enum SubstTermFrame<'a> {
     BuiltinMap {
         original: &'a Term,
         sort: SortId,
-        entries: &'a [(Term, Term)],
+        entries: Vec<&'a (Term, Term)>,
         next_idx: usize,
         pending_key: Option<Term>,
         built: Vec<(Term, Term)>,
@@ -2719,33 +2768,37 @@ fn descend_subst_term<'a>(node: &'a Term, substitution: &Substitution) -> Descen
             if elements.is_empty() {
                 return DescendTerm::Leaf(node.clone());
             }
+            let refs: Vec<&'a Term> = elements.iter().collect();
+            let first = refs[0];
             DescendTerm::Push(
                 SubstTermFrame::BuiltinSet {
                     original: node,
                     sort: *sort,
-                    elements,
+                    elements: refs,
                     next_idx: 1,
                     built: Vec::with_capacity(elements.len()),
                     changed: false,
                 },
-                &elements[0],
+                first,
             )
         }
         TermKind::BuiltinMap { sort, entries } => {
             if entries.is_empty() {
                 return DescendTerm::Leaf(node.clone());
             }
+            let refs: Vec<&'a (Term, Term)> = entries.iter().collect();
+            let first = &refs[0].0;
             DescendTerm::Push(
                 SubstTermFrame::BuiltinMap {
                     original: node,
                     sort: *sort,
-                    entries,
+                    entries: refs,
                     next_idx: 0,
                     pending_key: None,
                     built: Vec::with_capacity(entries.len()),
                     changed: false,
                 },
-                &entries[0].0,
+                first,
             )
         }
         TermKind::Injection { from, to, child } => DescendTerm::Push(
@@ -2843,6 +2896,10 @@ fn step_slice_frame<'a>(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "advances every iterative TermKind substitution frame without recursion"
+)]
 fn advance_subst_frame<'a>(frame: &mut SubstTermFrame<'a>, child_result: Term) -> FrameStep<'a> {
     match frame {
         SubstTermFrame::Application {
@@ -2889,8 +2946,11 @@ fn advance_subst_frame<'a>(frame: &mut SubstTermFrame<'a>, child_result: Term) -
             built,
             changed,
         } => {
-            if let Some(next) = step_slice_frame(elements, next_idx, built, changed, child_result)
-            {
+            *changed |= !child_result.ptr_eq(elements[*next_idx - 1]);
+            built.push(child_result);
+            if *next_idx < elements.len() {
+                let next = elements[*next_idx];
+                *next_idx += 1;
                 return FrameStep::NextChild(next);
             }
             let rebuilt = if *changed {
@@ -2909,14 +2969,13 @@ fn advance_subst_frame<'a>(frame: &mut SubstTermFrame<'a>, child_result: Term) -
             built,
             changed,
         } => {
-            let entries_slice: &'a [(Term, Term)] = entries;
             if let Some(key) = pending_key.take() {
-                let (orig_k, orig_v) = &entries_slice[*next_idx];
+                let (orig_k, orig_v) = entries[*next_idx];
                 *changed |= !key.ptr_eq(orig_k) || !child_result.ptr_eq(orig_v);
                 built.push((key, child_result));
                 *next_idx += 1;
-                if *next_idx < entries_slice.len() {
-                    FrameStep::NextChild(&entries_slice[*next_idx].0)
+                if *next_idx < entries.len() {
+                    FrameStep::NextChild(&entries[*next_idx].0)
                 } else {
                     let rebuilt = if *changed {
                         Term::builtin_map(*sort, std::mem::take(built))
@@ -2927,7 +2986,7 @@ fn advance_subst_frame<'a>(frame: &mut SubstTermFrame<'a>, child_result: Term) -
                 }
             } else {
                 *pending_key = Some(child_result);
-                FrameStep::NextChild(&entries_slice[*next_idx].1)
+                FrameStep::NextChild(&entries[*next_idx].1)
             }
         }
         SubstTermFrame::Injection { original, from, to } => {

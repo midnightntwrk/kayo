@@ -15,7 +15,9 @@ use crate::native::term::{Term, TermKind, cmp_term};
 pub(crate) fn eval_id_hook(name: &str, result_sort: SortId, args: &[Term]) -> HookEval {
     match (name, args) {
         ("ID.string2token", [a]) => match a.kind() {
-            TermKind::String(s) => HookEval::Result(Term::domain_value(result_sort, Arc::clone(s))),
+            TermKind::String(s) => {
+                HookEval::Result(Term::valid_domain_value(result_sort, Arc::clone(s)))
+            }
             _ => HookEval::Symbolic,
         },
         ("ID.token2string", [a]) => match a.kind() {

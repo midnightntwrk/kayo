@@ -1638,14 +1638,17 @@ impl<'a> Simplifier<'a> {
                 {
                     return DescendAction::Finished(Term::bottom(*sort));
                 }
-                let Some(first_dirty) = self.first_dirty_index(elements) else {
+                let Some(first_dirty) = elements
+                    .iter()
+                    .position(|child| self.term_needs_simplification(child))
+                else {
                     return DescendAction::Finished(current.with_evaluated());
                 };
-                let mut simplified = Vec::with_capacity(elements.len());
-                simplified.extend(elements[..first_dirty].iter().cloned());
-                let child = elements[first_dirty].clone();
+                let owned_elements: Box<[Term]> = elements.to_vec().into_boxed_slice();
+                let mut simplified = Vec::with_capacity(owned_elements.len());
+                simplified.extend(owned_elements[..first_dirty].iter().cloned());
+                let child = owned_elements[first_dirty].clone();
                 let set_sort = *sort;
-                let owned_elements = elements.clone();
                 let frame = SimplifyFrame::BuiltinSet {
                     sort: set_sort,
                     elements: owned_elements,
@@ -1663,14 +1666,16 @@ impl<'a> Simplifier<'a> {
                 }) {
                     return DescendAction::Finished(Term::bottom(*sort));
                 }
-                let Some(first_dirty) = self.first_dirty_map_index(entries) else {
+                let Some(first_dirty) = entries.iter().position(|(k, v)| {
+                    self.term_needs_simplification(k) || self.term_needs_simplification(v)
+                }) else {
                     return DescendAction::Finished(current.with_evaluated());
                 };
-                let mut simplified = Vec::with_capacity(entries.len());
-                simplified.extend(entries[..first_dirty].iter().cloned());
-                let child = entries[first_dirty].0.clone();
+                let owned_entries: Box<[(Term, Term)]> = entries.to_vec().into_boxed_slice();
+                let mut simplified = Vec::with_capacity(owned_entries.len());
+                simplified.extend(owned_entries[..first_dirty].iter().cloned());
+                let child = owned_entries[first_dirty].0.clone();
                 let map_sort = *sort;
-                let owned_entries = entries.clone();
                 let frame = SimplifyFrame::BuiltinMap {
                     sort: map_sort,
                     entries: owned_entries,
@@ -1758,12 +1763,6 @@ impl<'a> Simplifier<'a> {
         terms
             .iter()
             .position(|child| self.term_needs_simplification(child))
-    }
-
-    fn first_dirty_map_index(&self, entries: &[(Term, Term)]) -> Option<usize> {
-        entries.iter().position(|(k, v)| {
-            self.term_needs_simplification(k) || self.term_needs_simplification(v)
-        })
     }
 
     fn advance_slice_children(

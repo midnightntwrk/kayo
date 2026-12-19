@@ -1332,15 +1332,17 @@ fn collect_lhs_elem_vars(term: &Term) -> Vec<(u32, crate::native::symbol::SortId
                 }
             }
             TermKind::BuiltinSet { elements, .. } => {
-                for e in elements.iter().rev() {
-                    stack.push(e);
-                }
+                let start = stack.len();
+                stack.extend(elements.iter());
+                stack[start..].reverse();
             }
             TermKind::BuiltinMap { entries, .. } => {
-                for (k, v) in entries.iter().rev() {
-                    stack.push(v);
+                let start = stack.len();
+                for (k, v) in entries {
                     stack.push(k);
+                    stack.push(v);
                 }
+                stack[start..].reverse();
             }
             _ => {}
         }

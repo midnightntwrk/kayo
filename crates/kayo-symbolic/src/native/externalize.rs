@@ -10,6 +10,7 @@ use kayo_kore::{Identifier, Pattern, Sort as KoreSort, Variable};
 use rustc_hash::FxHashMap;
 use thiserror::Error;
 
+use crate::native::collections::PersistentMap;
 use crate::native::predicate::{PatternState, Predicate, PredicateKind};
 use crate::native::symbol::{CollectionSymbols, SortId, SortRef, SymbolTable};
 use crate::native::term::{Term, TermKind};
@@ -975,10 +976,12 @@ fn emit_term_op<'a>(
             Ok(())
         }
         TermKind::BuiltinList { sort, items } => {
-            emit_unary_collection(*sort, items, CollectionSymbols::default_list, table, sink, stack)
+            let refs: Vec<&Term> = items.iter().collect();
+            emit_unary_collection(*sort, &refs, CollectionSymbols::default_list, table, sink, stack)
         }
         TermKind::BuiltinSet { sort, elements } => {
-            emit_unary_collection(*sort, elements, CollectionSymbols::default_set, table, sink, stack)
+            let refs: Vec<&Term> = elements.iter().collect();
+            emit_unary_collection(*sort, &refs, CollectionSymbols::default_set, table, sink, stack)
         }
         TermKind::BuiltinMap { sort, entries } => {
             let syms = table
@@ -1040,7 +1043,7 @@ fn emit_domain_value(
 
 fn emit_unary_collection<'a>(
     sort: SortId,
-    items: &'a [Term],
+    items: &[&'a Term],
     default_syms: fn() -> CollectionSymbols,
     table: &SymbolTable,
     sink: &mut dyn KoreSink,
@@ -1055,7 +1058,7 @@ fn emit_unary_collection<'a>(
 
 fn enqueue_unary_collection<'a>(
     syms: &CollectionSymbols,
-    items: &'a [Term],
+    items: &[&'a Term],
     sink: &mut dyn KoreSink,
     stack: &mut Vec<EmitOp<'a>>,
 ) -> Result<(), ExternalizeError> {
@@ -1107,11 +1110,12 @@ fn enqueue_unary_collection<'a>(
 
 fn enqueue_map_collection<'a>(
     syms: &CollectionSymbols,
-    entries: &'a [(Term, Term)],
+    entries: &'a PersistentMap,
     sink: &mut dyn KoreSink,
     stack: &mut Vec<EmitOp<'a>>,
 ) -> Result<(), ExternalizeError> {
-    match entries {
+    let refs: Vec<&'a (Term, Term)> = entries.iter().collect();
+    match refs.as_slice() {
         [] => {
             sink.emit_pattern(KorePatternEvent::BeginApplication {
                 symbol: &syms.unit,

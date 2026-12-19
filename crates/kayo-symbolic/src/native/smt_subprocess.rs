@@ -926,16 +926,23 @@ impl SmtEncoderState {
                 TermKind::Injection { child, .. } | TermKind::As { pattern: child, .. } => {
                     work.push(child);
                 }
-                TermKind::BuiltinList { items, .. } | TermKind::BuiltinSet { elements: items, .. } => {
+                TermKind::BuiltinList { items, .. } => {
                     for item in items.iter().rev() {
                         work.push(item);
                     }
                 }
+                TermKind::BuiltinSet { elements, .. } => {
+                    let start = work.len();
+                    work.extend(elements.iter());
+                    work[start..].reverse();
+                }
                 TermKind::BuiltinMap { entries, .. } => {
-                    for (k, v) in entries.iter().rev() {
-                        work.push(v);
+                    let start = work.len();
+                    for (k, v) in entries {
                         work.push(k);
+                        work.push(v);
                     }
+                    work[start..].reverse();
                 }
                 _ => {}
             }
@@ -1069,11 +1076,18 @@ impl SmtEncoderState {
             }
             TermKind::BuiltinList { sort, items } => {
                 let coll_smt = self.resolve_sort(*sort, decls);
-                push_collection_items("list", *sort, coll_smt, items, stack);
+                push_collection_items("list", *sort, coll_smt, items.len(), items.iter(), stack);
             }
             TermKind::BuiltinSet { sort, elements } => {
                 let coll_smt = self.resolve_sort(*sort, decls);
-                push_collection_items("set", *sort, coll_smt, elements, stack);
+                push_collection_items(
+                    "set",
+                    *sort,
+                    coll_smt,
+                    elements.len(),
+                    elements.iter(),
+                    stack,
+                );
             }
             TermKind::BuiltinMap { sort, entries } => {
                 let coll_smt = self.resolve_sort(*sort, decls);
@@ -1083,10 +1097,12 @@ impl SmtEncoderState {
                     coll_smt,
                     arg_count: entries.len().saturating_mul(2),
                 });
-                for (key, value) in entries.iter().rev() {
-                    stack.push(TermFrame::Enter(value));
+                let start = stack.len();
+                for (key, value) in entries {
                     stack.push(TermFrame::Enter(key));
+                    stack.push(TermFrame::Enter(value));
                 }
+                stack[start..].reverse();
             }
         }
     }
@@ -1322,18 +1338,21 @@ fn push_collection_items<'a>(
     prefix: &'static str,
     sort_id: SortId,
     coll_smt: SmtSort,
-    items: &'a [Term],
+    len: usize,
+    items: impl IntoIterator<Item = &'a Term>,
     stack: &mut Vec<TermFrame<'a>>,
 ) {
     stack.push(TermFrame::ExitCollection {
         prefix,
         sort_id,
         coll_smt,
-        arg_count: items.len(),
+        arg_count: len,
     });
-    for item in items.iter().rev() {
+    let start = stack.len();
+    for item in items {
         stack.push(TermFrame::Enter(item));
     }
+    stack[start..].reverse();
 }
 
 fn try_encode_builtin_hook(

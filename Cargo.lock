@@ -916,6 +916,7 @@ version = "0.1.0"
 name = "kayo-process"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "thiserror",
 ]
 
@@ -932,6 +933,7 @@ dependencies = [
  "num-traits",
  "rustc-hash",
  "serde",
+ "smallvec",
  "thiserror",
 ]
 

@@ -2,6 +2,7 @@
 //! with single-pass bitfield attribute synthesis, DAG-safe predicates, and unified streaming
 //! `KoreSink` externalization.
 
+pub mod collections;
 pub mod confluence;
 pub mod definedness;
 pub mod externalize;
@@ -22,6 +23,7 @@ pub mod symbol;
 pub mod term;
 pub mod tls;
 
+pub use collections::{PersistentMap, PersistentSet};
 pub use externalize::{
     AstKoreSink, ExternalizeError, KorePatternEvent, KoreSink, TextKoreSink, externalize_predicate,
     externalize_state, externalize_term, predicate_to_kore_pattern, predicate_to_kore_string,

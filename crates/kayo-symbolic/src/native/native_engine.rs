@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kayo_bundle::{MonotonicClock, TelemetryEvent, TelemetrySink};
-use kayo_hooks::{FloatLiteral, MIntValue, SmallInt, lookup_hook};
+use kayo_hooks::lookup_hook;
 use kayo_kore::{
     Attributes, ContentDigest, Definition, Identifier, Module, Pattern, Sentence, Sort as KoreSort,
     Variable, digest_definition,
@@ -33,7 +33,7 @@ use crate::native::smt::ValidityDecider;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::native::smt_subprocess::{SubprocessSmtConfig, SubprocessSmtFactory};
 use crate::native::symbol::{
-    CollectionRole, CollectionSymbols, SortId, SortRef, Symbol, SymbolFlags, SymbolTable,
+    CollectionRole, CollectionSymbols, SortId, Symbol, SymbolFlags, SymbolTable,
 };
 use crate::native::term::Term;
 use crate::native::tls::{ExecutionTlsState, with_execution_scope};
@@ -3833,46 +3833,7 @@ fn fold_assoc_application(
 }
 
 fn internalize_domain_value(sort_id: SortId, value: &str, table: &SymbolTable) -> Term {
-    let domain_tag = table.sort_hook_name(sort_id).or_else(|| {
-        match table.sort(sort_id).map_or("", SortRef::name) {
-            "SortBool" => Some("BOOL.Bool"),
-            "SortInt" => Some("INT.Int"),
-            "SortString" => Some("STRING.String"),
-            "SortBytes" => Some("BYTES.Bytes"),
-            _ => None,
-        }
-    });
-    match domain_tag {
-        Some("BOOL.Bool") => match value {
-            "true" => Term::bool_literal(sort_id, true),
-            "false" => Term::bool_literal(sort_id, false),
-            _ => Term::domain_value(sort_id, value).without_ceil_free(),
-        },
-        Some("INT.Int") => match SmallInt::parse_radix(value, 10) {
-            Ok(parsed) => Term::int_literal(sort_id, parsed),
-            Err(_) => Term::domain_value(sort_id, value).without_ceil_free(),
-        },
-        Some("STRING.String") => Term::string_literal(sort_id, value),
-        Some("BYTES.Bytes") => {
-            let mut raw = Vec::with_capacity(value.len());
-            for ch in value.chars() {
-                let Ok(byte) = u8::try_from(u32::from(ch)) else {
-                    return Term::domain_value(sort_id, value).without_ceil_free();
-                };
-                raw.push(byte);
-            }
-            Term::bytes_literal(sort_id, raw)
-        }
-        Some("FLOAT.Float") => match FloatLiteral::parse(value) {
-            Ok(lit) => Term::domain_value(sort_id, lit.format_exact_decimal_preserving(value)),
-            Err(_) => Term::domain_value(sort_id, value).without_ceil_free(),
-        },
-        Some("MINT.MInt") => match MIntValue::parse_literal(value) {
-            Ok(mv) => Term::domain_value(sort_id, mv.format_canonical()),
-            Err(_) => Term::domain_value(sort_id, value).without_ceil_free(),
-        },
-        _ => Term::domain_value(sort_id, value),
-    }
+    Term::canonical_domain_value(sort_id, value, table)
 }
 
 fn normalize_lhs_pattern(

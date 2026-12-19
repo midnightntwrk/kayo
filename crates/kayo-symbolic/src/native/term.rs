@@ -6,19 +6,23 @@ use std::hash::{Hash, Hasher};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, ControlFlow};
 use std::sync::Arc;
 
-use kayo_hooks::SmallInt;
+use kayo_hooks::{FloatLiteral, MIntValue, SmallInt};
 use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
 
-use crate::native::symbol::{SortId, Symbol, SymbolFlags};
+use crate::native::collections::{
+    PersistentMap, PersistentSet, cmp_persistent_map, cmp_persistent_set,
+};
+use crate::native::symbol::{SortId, SortRef, Symbol, SymbolFlags, SymbolTable};
 
 const INHERITED_ALL_MASK: u32 = TermFlags::IS_GROUND.bits()
     | TermFlags::IS_CONSTRUCTOR_LIKE.bits()
     | TermFlags::IS_EVALUATED.bits()
     | TermFlags::IS_CEIL_FREE.bits();
 
-const INHERITED_ANY_MASK: u32 =
-    TermFlags::CONTAINS_OVERLOADED.bits() | TermFlags::HAS_BUILTIN_COLLECTION.bits();
+const INHERITED_ANY_MASK: u32 = TermFlags::CONTAINS_OVERLOADED.bits()
+    | TermFlags::HAS_BUILTIN_COLLECTION.bits()
+    | TermFlags::MAY_CONTAIN_HELD_INVALID_DV.bits();
 
 const VISITED_PAIR_THRESHOLD: usize = 16;
 
@@ -51,6 +55,8 @@ impl TermFlags {
     pub const HAS_BUILTIN_COLLECTION: Self = Self(1 << 6);
     /// Root node is a `BuiltinSet` or `BuiltinMap` whose keys/elements are sorted by [`cmp_term`].
     pub const IS_SORTED_COLLECTION: Self = Self(1 << 7);
+    /// Term or some descendant may contain a held invalid domain value.
+    pub const MAY_CONTAIN_HELD_INVALID_DV: Self = Self(1 << 8);
 
     /// Returns an empty flag mask.
     #[must_use]
@@ -168,15 +174,15 @@ pub enum TermKind {
     BuiltinSet {
         /// Concrete set sort.
         sort: SortId,
-        /// Set elements.
-        elements: Box<[Term]>,
+        /// Set elements (raw slice or O(log N) persistent B-tree).
+        elements: PersistentSet,
     },
     /// Builtin `Map` collection value.
     BuiltinMap {
         /// Concrete map sort.
         sort: SortId,
-        /// Key-value map entries.
-        entries: Box<[(Term, Term)]>,
+        /// Key-value map entries (raw slice or O(log N) persistent B-tree).
+        entries: PersistentMap,
     },
     /// Subsort injection `inj{from, to}(child)`.
     Injection {
@@ -204,7 +210,7 @@ pub enum TermKind {
 }
 
 impl TermKind {
-    const fn has_children(&self) -> bool {
+    fn has_children(&self) -> bool {
         match self {
             Self::Variable { .. }
             | Self::Bool(_)
@@ -229,13 +235,8 @@ impl TermKind {
         match taken {
             Self::Application { args, .. } => work.extend(Vec::from(args)),
             Self::BuiltinList { items, .. } => work.extend(Vec::from(items)),
-            Self::BuiltinSet { elements, .. } => work.extend(Vec::from(elements)),
-            Self::BuiltinMap { entries, .. } => {
-                for (key, value) in Vec::from(entries) {
-                    work.push(key);
-                    work.push(value);
-                }
-            }
+            Self::BuiltinSet { elements, .. } => drop(elements),
+            Self::BuiltinMap { entries, .. } => drop(entries),
             Self::Injection { child, .. } => work.push(child),
             Self::As { pattern, .. } => work.push(pattern),
             Self::Variable { .. }
@@ -273,6 +274,13 @@ impl Term {
             sort,
             kind,
         }))
+    }
+
+    /// Constructs a term from its sort and structural kind, always recomputing its cached hash
+    /// and synthesized [`TermFlags`].
+    #[must_use]
+    pub fn from_parts(sort: SortId, kind: TermKind) -> Self {
+        Self::allocate(sort, kind)
     }
 
     /// Constructs a symbolic element or set variable.
@@ -318,6 +326,10 @@ impl Term {
     }
 
     /// Constructs a general domain value `\dv{sort}("value")`.
+    ///
+    /// Conservatively sets [`TermFlags::MAY_CONTAIN_HELD_INVALID_DV`] because the sort's hook is
+    /// not checked here. Prefer [`Term::canonical_domain_value`] when a [`SymbolTable`] is
+    /// available, or [`Term::valid_domain_value`] when the payload is already known valid.
     #[must_use]
     pub fn domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
         Self::allocate(
@@ -327,6 +339,91 @@ impl Term {
                 value: value.into(),
             },
         )
+    }
+
+    /// Constructs a known-valid canonical domain value `\dv{sort}("value")` without
+    /// [`TermFlags::MAY_CONTAIN_HELD_INVALID_DV`].
+    #[must_use]
+    pub fn valid_domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
+        let kind = TermKind::DomainValue {
+            sort,
+            value: value.into(),
+        };
+        let (hash, flags) = compute_hash_and_flags(sort, &kind);
+        Self(Arc::new(TermData {
+            hash,
+            flags: flags.difference(TermFlags::MAY_CONTAIN_HELD_INVALID_DV),
+            sort,
+            kind,
+        }))
+    }
+
+    /// Constructs a held invalid domain value on a hooked sort (not ceil-free, marked with
+    /// [`TermFlags::MAY_CONTAIN_HELD_INVALID_DV`]).
+    #[must_use]
+    pub fn held_invalid_domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
+        let kind = TermKind::DomainValue {
+            sort,
+            value: value.into(),
+        };
+        let (hash, flags) = compute_hash_and_flags(sort, &kind);
+        Self(Arc::new(TermData {
+            hash,
+            flags: flags.difference(TermFlags::IS_CEIL_FREE) | TermFlags::MAY_CONTAIN_HELD_INVALID_DV,
+            sort,
+            kind,
+        }))
+    }
+
+    /// Single canonicalizer for constructing domain values `\dv{sort}("value")` against `table`.
+    ///
+    /// Normalizes hooked domains (`BOOL.Bool`, `INT.Int`, `STRING.String`, `BYTES.Bytes`,
+    /// `FLOAT.Float` including `1.50` vs `1.5p53x11`, `MINT.MInt`) into their canonical runtime
+    /// representation and marks invalid payloads on hooked sorts as held invalid domain values.
+    #[must_use]
+    pub fn canonical_domain_value(sort_id: SortId, value: &str, table: &SymbolTable) -> Self {
+        let domain_tag = table.sort_hook_name(sort_id).or_else(|| {
+            match table.sort(sort_id).map_or("", SortRef::name) {
+                "SortBool" => Some("BOOL.Bool"),
+                "SortInt" => Some("INT.Int"),
+                "SortString" => Some("STRING.String"),
+                "SortBytes" => Some("BYTES.Bytes"),
+                _ => None,
+            }
+        });
+        match domain_tag {
+            Some("BOOL.Bool") => match value {
+                "true" => Self::bool_literal(sort_id, true),
+                "false" => Self::bool_literal(sort_id, false),
+                _ => Self::held_invalid_domain_value(sort_id, value),
+            },
+            Some("INT.Int") => match SmallInt::parse_radix(value, 10) {
+                Ok(parsed) => Self::int_literal(sort_id, parsed),
+                Err(_) => Self::held_invalid_domain_value(sort_id, value),
+            },
+            Some("STRING.String") => Self::string_literal(sort_id, value),
+            Some("BYTES.Bytes") => {
+                let mut raw = Vec::with_capacity(value.len());
+                for ch in value.chars() {
+                    let Ok(byte) = u8::try_from(u32::from(ch)) else {
+                        return Self::held_invalid_domain_value(sort_id, value);
+                    };
+                    raw.push(byte);
+                }
+                Self::bytes_literal(sort_id, raw)
+            }
+            Some("FLOAT.Float") => match FloatLiteral::parse(value) {
+                Ok(lit) => {
+                    Self::valid_domain_value(sort_id, lit.format_exact_decimal_preserving(value))
+                }
+                Err(_) => Self::held_invalid_domain_value(sort_id, value),
+            },
+            Some("MINT.MInt") => match MIntValue::parse_literal(value) {
+                Ok(mv) => Self::valid_domain_value(sort_id, mv.format_canonical()),
+                Err(_) => Self::held_invalid_domain_value(sort_id, value),
+            },
+            _ => Self::valid_domain_value(sort_id, value),
+        }
     }
 
     /// Constructs a symbol application `symbol(args...)`.
@@ -354,28 +451,42 @@ impl Term {
         )
     }
 
-    /// Constructs a builtin set value of `sort`.
+    /// Constructs a builtin set value of `sort` (raw/unvalidated).
     #[must_use]
     pub fn builtin_set(sort: SortId, elements: impl Into<Box<[Self]>>) -> Self {
+        let vec: Vec<Self> = Vec::from(elements.into());
         Self::allocate(
             sort,
             TermKind::BuiltinSet {
                 sort,
-                elements: elements.into(),
+                elements: PersistentSet::from_raw(vec),
             },
         )
     }
 
-    /// Constructs a builtin map value of `sort`.
+    /// Constructs a builtin set value of `sort` directly from a [`PersistentSet`] in O(1) for trees.
+    #[must_use]
+    pub fn builtin_set_persistent(sort: SortId, elements: PersistentSet) -> Self {
+        Self::allocate(sort, TermKind::BuiltinSet { sort, elements })
+    }
+
+    /// Constructs a builtin map value of `sort` (raw/unvalidated).
     #[must_use]
     pub fn builtin_map(sort: SortId, entries: impl Into<Box<[(Self, Self)]>>) -> Self {
+        let vec: Vec<(Self, Self)> = Vec::from(entries.into());
         Self::allocate(
             sort,
             TermKind::BuiltinMap {
                 sort,
-                entries: entries.into(),
+                entries: PersistentMap::from_raw(vec),
             },
         )
+    }
+
+    /// Constructs a builtin map value of `sort` directly from a [`PersistentMap`] in O(1) for trees.
+    #[must_use]
+    pub fn builtin_map_persistent(sort: SortId, entries: PersistentMap) -> Self {
+        Self::allocate(sort, TermKind::BuiltinMap { sort, entries })
     }
 
     /// Constructs a subsort injection `inj{from, to}(child)`.
@@ -443,9 +554,20 @@ impl Term {
         self.with_extra_flags(TermFlags::IS_CEIL_FREE)
     }
 
-    /// Returns a term identical to `self` with `extra` flags set.
+    /// Returns a term identical to `self` with `extra` provenance flags set.
+    ///
+    /// Only provenance bits (`IS_EVALUATED`, `IS_CEIL_FREE`, `IS_SORTED_COLLECTION`) may be
+    /// added via this method; structural synthesized bits are always derived from `TermKind`.
     #[must_use]
     pub(crate) fn with_extra_flags(&self, extra: TermFlags) -> Self {
+        const ALLOWED_PROVENANCE_MASK: u32 = TermFlags::IS_EVALUATED.bits()
+            | TermFlags::IS_CEIL_FREE.bits()
+            | TermFlags::IS_SORTED_COLLECTION.bits();
+        debug_assert_eq!(
+            extra.bits() & !ALLOWED_PROVENANCE_MASK,
+            0,
+            "with_extra_flags may only set provenance flags"
+        );
         if self.0.flags.contains(extra) {
             return self.clone();
         }
@@ -534,6 +656,12 @@ impl Term {
     #[must_use]
     pub fn is_sorted_collection(&self) -> bool {
         self.0.flags.contains(TermFlags::IS_SORTED_COLLECTION)
+    }
+
+    /// Returns `true` when this term or any descendant may contain a held invalid domain value.
+    #[must_use]
+    pub fn may_contain_held_invalid_dv(&self) -> bool {
+        self.0.flags.contains(TermFlags::MAY_CONTAIN_HELD_INVALID_DV)
     }
 
     fn node_addr(&self) -> NodeAddr {
@@ -649,15 +777,17 @@ fn push_direct_children_rev<'a>(term: &'a Term, stack: &mut Vec<&'a Term>) {
             }
         }
         TermKind::BuiltinSet { elements, .. } => {
-            for elem in elements.iter().rev() {
-                stack.push(elem);
-            }
+            let start = stack.len();
+            stack.extend(elements.iter());
+            stack[start..].reverse();
         }
         TermKind::BuiltinMap { entries, .. } => {
-            for (key, value) in entries.iter().rev() {
-                stack.push(value);
+            let start = stack.len();
+            for (key, value) in entries {
                 stack.push(key);
+                stack.push(value);
             }
+            stack[start..].reverse();
         }
         TermKind::Injection { child, .. } => stack.push(child),
         TermKind::As { pattern, .. } => stack.push(pattern),
@@ -769,7 +899,17 @@ fn match_and_enqueue_pair<'a>(
                 sort: sb,
                 elements: eb,
             },
-        ) => sa == sb && enqueue_slice_pair(ea, eb, work),
+        ) => {
+            if sa != sb || ea.len() != eb.len() {
+                return false;
+            }
+            let start = work.len();
+            for (a, b) in ea.iter().zip(eb.iter()) {
+                work.push((a, b));
+            }
+            work[start..].reverse();
+            true
+        }
         (
             TermKind::BuiltinMap {
                 sort: sa,
@@ -783,10 +923,12 @@ fn match_and_enqueue_pair<'a>(
             if sa != sb || ea.len() != eb.len() {
                 return false;
             }
-            for ((ka, va), (kb, vb)) in ea.iter().zip(eb.iter()).rev() {
-                work.push((va, vb));
+            let start = work.len();
+            for ((ka, va), (kb, vb)) in ea.iter().zip(eb.iter()) {
                 work.push((ka, kb));
+                work.push((va, vb));
             }
+            work[start..].reverse();
             true
         }
         (
@@ -839,21 +981,6 @@ fn fold_slice_flags_and_hash(terms: &[Term], hasher: &mut FxHasher) -> (u32, u32
         let bits = term.flags().bits();
         and_bits &= bits;
         or_bits |= bits;
-    }
-    (and_bits, or_bits)
-}
-
-fn fold_map_flags_and_hash(entries: &[(Term, Term)], hasher: &mut FxHasher) -> (u32, u32) {
-    entries.len().hash(hasher);
-    let mut and_bits = INHERITED_ALL_MASK;
-    let mut or_bits = 0_u32;
-    for (key, value) in entries {
-        key.cached_hash().hash(hasher);
-        value.cached_hash().hash(hasher);
-        let kb = key.flags().bits();
-        let vb = value.flags().bits();
-        and_bits &= kb & vb;
-        or_bits |= kb | vb;
     }
     (and_bits, or_bits)
 }
@@ -913,7 +1040,7 @@ fn compute_hash_and_flags(sort: SortId, kind: &TermKind) -> (u64, TermFlags) {
             value,
         } => {
             (5_u8, dv_sort, value).hash(&mut hasher);
-            TermFlags::from_bits(INHERITED_ALL_MASK)
+            TermFlags::from_bits(INHERITED_ALL_MASK | TermFlags::MAY_CONTAIN_HELD_INVALID_DV.bits())
         }
         TermKind::Application { symbol, args } => {
             (6_u8, symbol.cached_hash()).hash(&mut hasher);
@@ -946,16 +1073,18 @@ fn compute_hash_and_flags(sort: SortId, kind: &TermKind) -> (u64, TermFlags) {
             sort: set_sort,
             elements,
         } => {
-            (8_u8, set_sort).hash(&mut hasher);
-            let (and_bits, or_bits) = fold_slice_flags_and_hash(elements, &mut hasher);
-            let mut f = synthesize_collection_flags(and_bits, or_bits, elements.len() > 1);
-            if elements.len() <= 1 {
+            let (monoid_hash, and_bits, or_bits, has_bottom) = elements.summary();
+            (8_u8, set_sort, elements.len(), monoid_hash).hash(&mut hasher);
+            let validated = elements.is_validated_distinct();
+            let mut f = synthesize_collection_flags(
+                and_bits,
+                or_bits,
+                !validated && elements.len() > 1,
+            );
+            if validated || elements.len() <= 1 {
                 f |= TermFlags::IS_SORTED_COLLECTION;
             }
-            if elements
-                .iter()
-                .any(|a| matches!(a.kind(), TermKind::Bottom { .. }))
-            {
+            if has_bottom {
                 f = f.difference(TermFlags::IS_EVALUATED);
             }
             f
@@ -964,16 +1093,18 @@ fn compute_hash_and_flags(sort: SortId, kind: &TermKind) -> (u64, TermFlags) {
             sort: map_sort,
             entries,
         } => {
-            (9_u8, map_sort).hash(&mut hasher);
-            let (and_bits, or_bits) = fold_map_flags_and_hash(entries, &mut hasher);
-            let mut f = synthesize_collection_flags(and_bits, or_bits, entries.len() > 1);
-            if entries.len() <= 1 {
+            let (monoid_hash, and_bits, or_bits, has_bottom) = entries.summary();
+            (9_u8, map_sort, entries.len(), monoid_hash).hash(&mut hasher);
+            let validated = entries.is_validated_distinct();
+            let mut f = synthesize_collection_flags(
+                and_bits,
+                or_bits,
+                !validated && entries.len() > 1,
+            );
+            if validated || entries.len() <= 1 {
                 f |= TermFlags::IS_SORTED_COLLECTION;
             }
-            if entries.iter().any(|(k, v)| {
-                matches!(k.kind(), TermKind::Bottom { .. })
-                    || matches!(v.kind(), TermKind::Bottom { .. })
-            }) {
+            if has_bottom {
                 f = f.difference(TermFlags::IS_EVALUATED);
             }
             f
@@ -1054,7 +1185,11 @@ const fn synthesize_application_flags(
 pub fn cmp_term(left: &Term, right: &Term) -> std::cmp::Ordering {
     use std::cmp::Ordering;
 
-    let mut stack = vec![(left, right)];
+    if left.ptr_eq(right) {
+        return Ordering::Equal;
+    }
+    let mut stack: smallvec::SmallVec<[(&Term, &Term); 16]> = smallvec::SmallVec::new();
+    stack.push((left, right));
     while let Some((lhs, rhs)) = stack.pop() {
         if lhs.ptr_eq(rhs) {
             continue;
@@ -1135,15 +1270,7 @@ pub fn cmp_term(left: &Term, right: &Term) -> std::cmp::Ordering {
                     sort: sb,
                     elements: eb,
                 },
-            ) => {
-                let head_ord = sa.cmp(sb).then_with(|| ea.len().cmp(&eb.len()));
-                if head_ord == Ordering::Equal {
-                    for (a, b) in ea.iter().zip(eb.iter()).rev() {
-                        stack.push((a, b));
-                    }
-                }
-                head_ord
-            }
+            ) => sa.cmp(sb).then_with(|| cmp_persistent_set(ea, eb)),
             (
                 TermKind::BuiltinMap {
                     sort: sa,
@@ -1153,16 +1280,7 @@ pub fn cmp_term(left: &Term, right: &Term) -> std::cmp::Ordering {
                     sort: sb,
                     entries: eb,
                 },
-            ) => {
-                let head_ord = sa.cmp(sb).then_with(|| ea.len().cmp(&eb.len()));
-                if head_ord == Ordering::Equal {
-                    for ((ka, va), (kb, vb)) in ea.iter().zip(eb.iter()).rev() {
-                        stack.push((va, vb));
-                        stack.push((ka, kb));
-                    }
-                }
-                head_ord
-            }
+            ) => sa.cmp(sb).then_with(|| cmp_persistent_map(ea, eb)),
             (
                 TermKind::Injection {
                     from: fa,

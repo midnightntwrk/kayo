@@ -8,6 +8,7 @@
 use kayo_hooks::{ExactFloat, FloatFormat, FloatLiteral, FloatValueKind, descriptor};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::native::collections::{PersistentMap, PersistentSet};
 use crate::native::predicate::Predicate;
 use crate::native::symbol::{Symbol, SymbolFlags, SymbolTable};
 use crate::native::term::{Term, TermFlags, TermKind};
@@ -435,7 +436,19 @@ fn check_terms_apart_opt_table(
             } else if ea.len() != eb.len() {
                 Apartness::Apart
             } else if left.is_sorted_collection() && right.is_sorted_collection() {
-                check_slices_apart(ea, eb, table, reading_policy)
+                let mut all_equal = true;
+                for (a, b) in ea.iter().zip(eb.iter()) {
+                    match check_terms_apart_opt_table(a, b, table, reading_policy) {
+                        Apartness::Apart => return Apartness::Apart,
+                        Apartness::Equal => {}
+                        Apartness::Unknown => all_equal = false,
+                    }
+                }
+                if all_equal {
+                    Apartness::Equal
+                } else {
+                    Apartness::Unknown
+                }
             } else {
                 let mut left_sorted: Vec<Term> = ea.to_vec();
                 let mut right_sorted: Vec<Term> = eb.to_vec();
@@ -576,6 +589,9 @@ fn check_slices_apart(
 /// definedness is not established (e.g. `\dv{SortInt}("x")` or `\dv{SortFloat}("0.0p0x8")`).
 #[must_use]
 pub(crate) fn contains_held_invalid_domain_value(term: &Term, table: &SymbolTable) -> bool {
+    if !term.may_contain_held_invalid_dv() {
+        return false;
+    }
     let mut stack = vec![term];
     while let Some(cur) = stack.pop() {
         match cur.kind() {
@@ -873,7 +889,7 @@ fn is_defined_hook_application(
 }
 
 fn check_set_definedness(
-    elements: &[Term],
+    elements: &PersistentSet,
     table: Option<&SymbolTable>,
     reading_policy: ReadingPolicy,
     next_depth: usize,
@@ -888,7 +904,7 @@ fn check_set_definedness(
         }
     }
 
-    if elements.len() > 1 {
+    if elements.len() > 1 && !elements.is_validated_distinct() {
         if let Some(has_duplicate) = try_linear_canonical_uniqueness(elements.iter()) {
             if has_duplicate {
                 return DefinednessResult::Bottom;
@@ -896,15 +912,16 @@ fn check_set_definedness(
             return combine_residuals(residuals);
         }
 
-        for (i, left) in elements.iter().enumerate() {
-            for right in &elements[i + 1..] {
+        let elem_vec: Vec<&Term> = elements.iter().collect();
+        for (i, left) in elem_vec.iter().enumerate() {
+            for right in &elem_vec[i + 1..] {
                 match check_terms_apart_opt_table(left, right, table, reading_policy) {
                     Apartness::Apart => {}
                     Apartness::Equal => return DefinednessResult::Bottom,
                     Apartness::Unknown => {
                         residuals.push(Predicate::not(Predicate::equals(
-                            left.clone(),
-                            right.clone(),
+                            (*left).clone(),
+                            (*right).clone(),
                         )));
                     }
                 }
@@ -916,7 +933,7 @@ fn check_set_definedness(
 }
 
 fn check_map_definedness(
-    entries: &[(Term, Term)],
+    entries: &PersistentMap,
     table: Option<&SymbolTable>,
     reading_policy: ReadingPolicy,
     next_depth: usize,
@@ -936,7 +953,7 @@ fn check_map_definedness(
         }
     }
 
-    if entries.len() > 1 {
+    if entries.len() > 1 && !entries.is_validated_distinct() {
         if let Some(has_duplicate) =
             try_linear_canonical_uniqueness(entries.iter().map(|(key, _)| key))
         {
@@ -946,8 +963,9 @@ fn check_map_definedness(
             return combine_residuals(residuals);
         }
 
-        for (i, (left_key, _)) in entries.iter().enumerate() {
-            for (right_key, _) in &entries[i + 1..] {
+        let entry_vec: Vec<&(Term, Term)> = entries.iter().collect();
+        for (i, (left_key, _)) in entry_vec.iter().enumerate() {
+            for (right_key, _) in &entry_vec[i + 1..] {
                 match check_terms_apart_opt_table(left_key, right_key, table, reading_policy) {
                     Apartness::Apart => {}
                     Apartness::Equal => return DefinednessResult::Bottom,
