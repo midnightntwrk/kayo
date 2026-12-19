@@ -390,27 +390,29 @@ machine SigmaProtocol {
 
 ## 4. Verification, Conformance & Bootstrap Architecture
 
-`kayo-lang` compiles a single `.kayo` / `kayo.toml` source of truth through one sealed `CoreProgram` IR into four sibling legs verified differentially against each other and against external reference oracles:
+`kayo-lang` compiles a single `.kayo` / `kayo.toml` source of truth through one sealed, span-free, structurally verified `CoreProgram` IR (with formatting-invariant World-1 BLAKE3 digests and per-declaration `fresh_counter = 0`) into **five canonical legs** verified differentially against each other and against external reference oracles:
 
 ```text
-  .kayo / kayo.toml  ──►  CoreProgram (World-1 BLAKE3 digest)
+  .kayo / kayo.toml  ──►  CoreProgram (span-free, verified, World-1 BLAKE3 digest)
                              │
-        ┌────────────────────┼────────────────────┬────────────────────┐
-        ▼                    ▼                    ▼                    ▼
-    CoreEval            NativeLayer         SymbolicLayer          LeanLayer
-  (reference IR)     (Rust / Wasm Comp.)   (KORE + Wasmtime)     (Lean 4.37.0)
-        │                    │                    │                    │
-        └────────────────────┴────────────────────┴────────────────────┘
-                                      │
-          kayo hillclimb <dir>    (unified parity, coverage, mutations, proofs, --next, --gate, --html/--serve)
-          kayo review <dir>       (content-hashed BLAKE3 sign-offs & waivers in REVIEW.toml)
-          kayo check <dir>        (fast inner-loop check + optional --mutations MUTATIONS.toml)
-          kayo build <spec>       (Native, Wasm Component, KORE, Lean 4, WIT, VS Code & Neovim bundles)
+    ┌────────────────┬───────┴─────────┬──────────────────┬──────────────────┐
+    ▼                ▼                 ▼                  ▼                  ▼
+ CoreEval       NativeLayer      SymbolicLayer        KoreLean           LeanLayer
+(ref. IR)    (Rust/Wasm +      (KORE + Z3 +        (certified KORE    (Lean 4.37.0 +
+              kayo-native-rt)   Wasmtime hooks)     in kore-in-lean)   kayo-bridge /
+    │                │                 │                  │            kayo-plausible)
+    └────────────────┴─────────────────┴──────────────────┴──────────────────┘
+                                       │
+      kayo hillclimb <dir>    (5-leg parity, static/modules-check, coverage, mutations, Z3, --next, --gate, --html/--serve)
+      kayo core dump <spec>   (canonical CoreProgram dump fed into the independent semantics/kayo-lang-ir oracle)
+      kayo review <dir>       (content-hashed BLAKE3 sign-offs & waivers in REVIEW.toml)
+      kayo check <dir>        (fast inner-loop check + optional --mutations MUTATIONS.toml)
+      kayo build <spec>       (Native, Wasm Component, KORE, Lean 4, WIT, VS Code & Neovim bundles)
 ```
 
-1. **Zero K compiler bloat in `kayo` (100% Self-Hosted)**: `kayo-lang` specifies itself in `semantics/kayo-lang/spec/` (`kayo.toml` + `ast.kayo`, `syntax.kayo`, `helpers.kayo`, `check.kayo`, `eval_base.kayo`, `eval.kayo`, `main.kayo`) with an `LR(1)`-unambiguous grammar, full static checker, and operational semantics verified against `crates/kayo-dsl` via `semantics/kayo-lang/hillclimb.toml` and `MUTATIONS.toml` — zero `.k` dependency.
-2. **The corpus *is* the contract**: `semantics/kayo-lang/corpus/` contains small, readable `.kayo` programs (101 positive + negative refusal cases covering core expressions, machines, `compose`, `Pool<M>`, `linear`/`affine`, `|>` SOACs, and multi-nonterminal grammars) covering every agreed construct and edge case, paired with 47 live `MUTATIONS.toml` misunderstandings. External language specifications use the exact same `hillclimb.toml` + `MUTATIONS.toml` workflow through `kayo hillclimb` and `kayo check` against live reference oracles (`wasmtime`, `rustc`, Ethereum JSON state tests, or any JSONL `--oracle` command).
-3. **Preserves `ARCHITECTURE.md` `C-01` & `C-06`**: `kayo-symbolic` remains strictly symbolic; in-repo tests check general language invariants and public specifications. Stage-2 certified KORE semantics lives in `kore-in-lean/`, with Stage-3 connecting `kayo-dsl` to `KoreLean.Bridge.Presentation`.
+1. **Self-Hosted Surface Spec + Independent Narrow Core IR Oracle (Zero K Compiler Bloat)**: `kayo-lang` specifies its surface syntax, static checker, and operational semantics in `semantics/kayo-lang/spec/` (`kayo.toml` + `ast.kayo`, `syntax.kayo`, `helpers.kayo`, `check.kayo`, `eval_base.kayo`, `eval.kayo`, `main.kayo`) with a strictly `LR(1)` grammar — zero `.k` dependency. In parallel, `semantics/kayo-lang-ir/` is a small, independent pure-core oracle that parses and executes serialized `kayo core dump` output across all 5 canonical legs, catching compiler/lowering blind spots without duplicating the full surface language.
+2. **The Corpus *Is* the Contract (Hillclimb 2.0 & Corpus-First TDD)**: `semantics/kayo-lang/corpus/` contains small, readable `.kayo` programs (positive cases, `refusal-matrix.toml` negative cases verified for compiler + self-hosted checker parity via `static-check`, and multi-module cases via `modules-check`) paired with curated `MUTATIONS.toml` misunderstandings, `[[obligation]]` / `[[property]]` checks, and Z3 law proofs (over closed `SmtIr` with vacuity checks and model replay). Every language, checker, or backend bug defaults to a corpus entry (and a `.core` entry when pure-core) rather than an isolated Rust unit test. Parallel `--object-legs` execution shares `kayo-check`'s content-addressed `ArtifactCache` + `ToolchainId`, and external language specifications use the exact same `hillclimb.toml` + `MUTATIONS.toml` workflow against live reference oracles (`wasmtime`, `rustc`, Ethereum JSON state tests, or any JSONL `--oracle` command).
+3. **Layered Lean 4 Proof Stack & `ARCHITECTURE.md` `C-01` / `C-06`**: `kayo-symbolic` remains strictly symbolic; in-repo tests check general language invariants and public specifications. Certified KORE semantics lives in `kore-in-lean/` (Stage 2), `lean/kayo-bridge/` connects `LeanLayer` to `KoreLean.Bridge.Presentation` (Stage 3) so user proof packages (`lean/kayo-lang-proofs/`) never import `KoreLean`, and `lean/kayo-plausible/` provides zero-dependency randomized pre-proof falsification.
 
 ---
 
@@ -432,18 +434,30 @@ Preserved so future contributors and agents understand **what we drew from** and
 | **Data-Dependent Grammars & Layout Parsing (Yakker POPL '10, Iguana OOPSLA '15, P4DDG GPCE '25, Adams POPL '13, Vasudevan SLE '13)** | Stratified honest-class parsing: World-1 scanner `machine`s (Tier B) + built-in parameterized nonterminals & trailing `where { requires ...; }` guards unifying text & length-prefixed binary wire formats (Tier C) + bounded ambiguity checking. | Hardcoded compiler lexer attributes (`#[layout]`, `#[balanced]`) and silently breaking `LR(1)` guarantees. |
 | **Rascal / SDF3 & Lossless CST Workbenches (Roslyn, Tree-sitter, Pombrio PLDI '14 Resugaring, Visser Scope Graphs)** | `{Ty ","}+` separated-list syntax, automatic lossless `Cst<T>` / `Span` provenance side-tables, and generic language workbench tooling (diagnostics/SARIF, `kayo fmt`, `kayo lsp`, resugared debugging, scope-graph rename/nav, fuzzing, `kayo agent-pack`) generated from any `.kayo` spec. | Polluting every AST constructor with manual `span: Span` fields or writing one-off IDE/formatter/fuzzer glue per language. |
 | **Starstream** | Lexically scoped `handle` expressions and stateful composition over encapsulated sub-machines. | Stateless-only coordination scripts and stray top-level handlers. |
-| **Céu (`pool`)** | `Pool<M>` dynamic spawning with automatic reclamation of `terminal` instances and lexical cleanup when an enclosing `compose` finishes `run`. | Imperative `par/or` + `await` trails (CPS/PC lowering hurts Lean 4 proofs & hillclimb mutations). |
+| **Céu (`pool`)** | `Pool<M>` dynamic spawning with automatic reclamation of `terminal` instances and lexical cleanup when an enclosing machine finishes `run`. | Imperative `par/or` + `await` trails (CPS/PC lowering hurts Lean 4 proofs & hillclimb mutations). |
 | **Linear / Affine Types & Typestate** | Finite-state typestate tracking on `states` (no dependent types) + opt-in type-level `linear struct` / `affine struct` + named `discard(x)`. | Borrow-checker lifetimes across ordinary pure functions. |
 | **Bytecode Alliance `wac` (Wasm Components)** | Unhandled yield bubbling (like `wac`'s `...`), WIT world generation, and plugging external polyglot Wasm Components via `wac-graph` / `wasm-encoder`. | Paying Canonical ABI copy overhead between internal `.kayo` sub-machines; raw `.wac`'s acyclic-only ceiling. |
+| **CompCert / CakeML / Lean 4 Kernel** | Single span-free, structurally verified `CoreProgram` IR as the sole backend boundary (zero `ast::Expr` or `Span` in backends), plus an independent narrow pure-core oracle (`semantics/kayo-lang-ir/` consuming `kayo core dump`). | Duplicated per-backend AST walking / type-inference side-tables (`CodegenTypes`), or maintaining two monolithic full-language specs. |
+| **Dafny / Lean / K Framework (Mathematical `Int`)** | Exact mathematical `Int = ℤ` across execution and proofs (small-inline + arbitrary-precision `#![no_std]` `kayo-native-rt`), separated cleanly from checked fixed-width machine integers (`U8`–`U256`, `I64`), Euclidean `/`/`%`, and homogeneous collections. | Checked `i128` silently approximating `ℤ`, implicit cross-width coercion, and heterogeneous numeric `Map`/`Set` keys. |
+| **Lean 4 `Plausible` / QuickChick** | Zero-dependency randomized pre-proof falsification (`lean/kayo-plausible/`) wired directly into extracted Lean specs to falsify broken conjectures in milliseconds before proving. | Heavy Mathlib/Batteries dependencies in extracted proof packages. |
+| **Grammar-Aware & Differential Fuzzing (STITCH++, Gramatron / Nautilus / LibAFL, Bolero, PerfFuzz, Csmith)** | `.kayo`-first differential fuzzing and seeded multi-backend + Z3 checking that feeds discovered witnesses directly back into `hillclimb.toml` corpora. | Disconnected per-language fuzzing DSLs or Rust-only fuzz targets that miss cross-backend divergence. |
 
 ### Rejected Alternatives (And Why)
+- **Arbitrary percentage threshold knobs (`min_*_pct`) in `hillclimb.toml`**: Magic-number gates (`min_mutation_kill_pct`, `min_rule_coverage_pct`, `min_grammar_coverage_pct`, `min_obligation_coverage_pct`) invite Goodharting and arbitrary cutoffs instead of first-principles hill-climbing. `kayo hillclimb` reports exact coverage, mutation, and obligation metrics plus `--next` gaps while gating strictly on soundness, multi-leg parity, proof expectations, grammar class, and reviewed sign-offs.
+- **Checked `i128` `Int`, implicit cross-width coercion & heterogeneous numeric `Map`/`Set` keys**: Neither Rust, Lean, nor K supports heterogeneous numeric map keys or silent mixed-width arithmetic, and `i128` broke mathematical `ℤ` parity between Lean/Z3 and runtime execution; replaced by exact `Int = ℤ` (`kayo-native-rt`), explicit width conversions, and strictly homogeneous `Map`/`Set`.
+- **Surface-AST side-tables (`CodegenTypes`) & duplicated backend AST walking**: Re-inferring types or walking raw `ast::Expr` independently in each backend caused recurring multi-leg drift; replaced by one sealed, span-free, structurally verified `CoreProgram` IR (`verify_core`) consumed by all 5 legs.
+- **Raw AST fallback in Z3 `prove.rs`**: Translating unlowered AST expressions directly in the prover diverged from lowered backend semantics; Z3 proving lowers exclusively through closed `SmtIr` derived from `CoreProgram`.
+- **Global `fresh_counter` & `Span` fields on Core IR**: Caused 1-line formatting or helper edits to churn thousands of emitted KORE/Lean lines and invalidate caches; replaced by span-free Core nodes and per-declaration `fresh_counter = 0`.
+- **Isolated Rust unit tests as the default for language/checker bugs**: Rust-only unit tests exercise a single leg and miss self-hosted, Lean, KORE, and Native divergence; language, checker, and backend bugs default to `semantics/kayo-lang/corpus/` (and `.core` when pure-core) entries verified across all 5 legs.
+- **Duplicating the full surface language in `semantics/kayo-lang-ir/`**: A second full-language specification would double maintenance churn; `semantics/kayo-lang-ir/` remains a narrow, independent pure-core oracle consuming serialized `kayo core dump` output.
+- **CI workflows (`ci_policy = "banned"`)**: CI encourages delayed whack-a-mole checks instead of fast, deterministic, content-addressed local gates (`kayo hillclimb --gate`, `kayo review`).
 - **Imperative `compose` keyword & `ComposeStmt` (`Assign` / `While` / `For` / mutable `step` / `run`)**: Split the language into two incompatible mental models (atomic Matching Logic `machine` vs. imperative `compose`), collapsed multi-step interactions into opaque steps for Z3/Lean/Trace/Whyline, and added ~5,600 LOC of parallel compiler code. Replaced by **unified hierarchical `machine` + pure value calls + one-shot `effect`s** (plus N-ary tuples).
 - **Separate `extern hook` vs. internal sub-machine `handle`**: Duplicated capability abstractions; unified under one-shot `effect` so an unhandled `effect` binds directly to a Wasm Component / Rust trait hook and a handled `effect` binds to another Kayo `machine`.
 - **Hardcoded lexer attributes (`#[layout]`, `#[balanced]`, `#[delimited]`)**: Whack-a-mole hacks that break on Lua `[==[...]==]`, Bash heredocs, and length-prefixed binary formats. Replaced by the Stratified Honest-Class Architecture (Context-Aware `LR(1)` + World-1 scanner `machine` + built-in data-dependent rules).
 - **Overloading World-2 `emits` for World-1 runtime scanners**: Violated the strict World-1/World-2 boundary (`emit` is observer-only); Tier B scanners use ordinary World-1 `machine` states (`Scanning -> Ready(Tok)`) + `take()` pull rule.
 - **Spreading `..Tokens;` inside `grammar` bodies & `args:Ty,+` punctuation**: Mixed lexical declarations into grammar blocks and looked visually ambiguous; replaced by unified `grammar Name : Source <-> Ast` (spreading `tokens` only inside `tokens`), no-space `var:NonTerm`, and Rascal/SDF3 `args:{Ty ","}+`.
 - **`hillclimb.toml` gating built-in language features**: Built-in grammar features (like data-dependent guards/parameters) work unconditionally; `hillclimb.toml` strictly enforces project-level class assertions (`grammar_class` lattice + `grammar_class_overrides`).
-- **General typeclasses / unrestricted closures / mutable refs**: High 4-backend complexity that undermines Z3 decidability, Lean positivity, and KORE simplicity; keep the core language disciplined (N-ary tuples + `pub` yes; Haskell/Rust typeclass machinery no).
+- **General typeclasses / unrestricted closures / mutable refs**: High 5-leg complexity that undermines Z3 decidability, Lean positivity, and KORE simplicity; keep the core language disciplined (N-ary tuples + `pub` yes; Haskell/Rust typeclass machinery no).
 - **Separate `schedule` / `choreography` / `protocol` keywords**: Overlapping top-level constructs; unified under hierarchical `machine` + `states` + `effect`.
 - **Floating participant fields outside `tapes { ... }`**: Redundant "global variable" state concept; placing sub-machines inside `tapes` unifies `..Group` spreads, `::init`, `law`, `query`, and Lean lenses.
 - **Event-wired `sync a.emits -> b.rule`**: Overloaded passive observation (`emit`) with control flow and couldn't return synchronous values.
