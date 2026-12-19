@@ -58,7 +58,7 @@ use kayo_dsl::lang::hillclimb::{
 use kayo_dsl::lang::project::load_project;
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
 use kayo_dsl::lang::{
-    LangError, build_spec_component_bytes, compile_project_or_path,
+    LangError, build_spec_component_bytes, compile_project_or_path, elaborate_project_or_path,
     emit_editor_bundles_for_path, emit_spec_path_to_dir, emit_wit_for_path, render_lang_error,
 };
 use kayo_frontend::{
@@ -1539,8 +1539,8 @@ fn main() -> ExitCode {
 fn dispatch(cli: &Cli) -> Result<bool, CliError> {
     match &cli.command {
         Command::Core(CoreCommand::Dump { file }) => {
-            let compiled = compile_project_or_path(file)?;
-            let dump = kayo_dsl::lang::core_dump::dump_pure_core(&compiled.core)
+            let core = elaborate_project_or_path(file)?;
+            let dump = kayo_dsl::lang::core_dump::dump_pure_core(&core)
                 .map_err(|reason| CliError::InvalidArgument(format!("pure core dump: {reason}")))?;
             print!("{dump}");
             Ok(true)
@@ -2158,14 +2158,14 @@ fn run_dsl_check(file: &Path, json_output: bool) -> Result<(bool, String), CliEr
 
 fn run_dsl_mutations(file: &Path, json_output: bool) -> Result<(bool, String), CliError> {
     let parse_start = Instant::now();
-    let compiled = compile_project_or_path(file)?;
+    let core = elaborate_project_or_path(file)?;
     let parse_micros = duration_micros_u64(parse_start.elapsed());
 
     let gen_start = Instant::now();
-    let generated = generate_core_mutants(&compiled.core, 256);
+    let generated = generate_core_mutants(&core, 256);
     let generation_micros = duration_micros_u64(gen_start.elapsed());
 
-    let rule_count: usize = compiled.core.machines.iter().map(|m| m.rules.len()).sum();
+    let rule_count: usize = core.machines.iter().map(|m| m.rules.len()).sum();
     let mutations: Vec<DslMutationEntry> = generated
         .into_iter()
         .map(|(id, mutated)| DslMutationEntry {
@@ -2176,7 +2176,7 @@ fn run_dsl_mutations(file: &Path, json_output: bool) -> Result<(bool, String), C
 
     let report = DslMutationsReport {
         file: file.to_path_buf(),
-        world1_digest: compiled.core.semantic_digest,
+        world1_digest: core.semantic_digest,
         rule_count,
         mutation_count: mutations.len(),
         parse_micros,
@@ -2398,12 +2398,12 @@ fn run_dsl_build_component(
         };
         (proj.core, pkg)
     } else {
-        let compiled = compile_project_or_path(target)?;
+        let core = elaborate_project_or_path(target)?;
         let stem = target
             .file_stem()
             .and_then(|s| s.to_str())
             .map(str::to_owned);
-        (compiled.core, stem)
+        (core, stem)
     };
     let bytes = build_spec_component_bytes(&core, pkg_name.as_deref(), test_name, strip_mocks)?;
     if let Some(parent) = out_path.parent()
@@ -2516,8 +2516,8 @@ fn run_dsl_run(
         let hooks = proj.load_wasm_hooks()?;
         (proj.core, hooks)
     } else {
-        let compiled = compile_project_or_path(target)?;
-        (compiled.core, BTreeMap::new())
+        let core = elaborate_project_or_path(target)?;
+        (core, BTreeMap::new())
     };
     let results = compare_core_all_tests_with_hooks(&core, &parsed_legs, &wasm_hooks);
     let mut clean = true;
@@ -2630,8 +2630,8 @@ fn run_dsl_compare(
 }
 
 fn run_dsl_prove(target: &Path, json_output: bool) -> Result<(bool, String), CliError> {
-    let compiled = compile_project_or_path(target)?;
-    let report = prove_core_laws_with_z3(&compiled.core)?;
+    let core = elaborate_project_or_path(target)?;
+    let report = prove_core_laws_with_z3(&core)?;
     let clean = report.is_clean();
     if json_output {
         let mut out = serde_json::to_string_pretty(&report)?;
@@ -4377,8 +4377,8 @@ fn load_theory_mutations(theory_path: Option<&Path>) -> Result<Vec<String>, CliE
     let Some(path) = theory_path else {
         return Ok(Vec::new());
     };
-    let compiled = compile_project_or_path(path)?;
-    Ok(generate_core_mutants(&compiled.core, 256)
+    let core = elaborate_project_or_path(path)?;
+    Ok(generate_core_mutants(&core, 256)
         .into_iter()
         .map(|(id, _)| id)
         .collect())

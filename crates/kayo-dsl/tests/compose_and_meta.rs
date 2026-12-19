@@ -84,23 +84,34 @@ impl Package {
         file
     }
     fn generate(&self, file: &Path, machine: &str, kind: &str, args: &[&str], expected: &str) {
-        checked(
-            &Command::new(cli())
-                .args(["lean", "meta"])
-                .arg(file)
-                .args(["--machine", machine, "--kind", kind, "--out"])
-                .arg(&self.0)
-                .args(args)
-                .output()
-                .expect("generate proof"),
+        let expect_counterexample = matches!(
+            expected,
+            "theorem overlap" | "theorem noncommuting" | "theorem violation" | "theorem interference"
         );
+        let out = Command::new(cli())
+            .args(["lean", "meta"])
+            .arg(file)
+            .args(["--machine", machine, "--kind", kind, "--out"])
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .expect("generate proof");
+        if expect_counterexample {
+            assert!(
+                !out.status.success(),
+                "counterexample meta generation must exit non-zero: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        } else {
+            checked(&out);
+        }
         let proof = fs::read_dir(&self.0)
             .expect("package")
             .flatten()
             .find(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with(&format!("{machine}Meta"))
+                let fname = e.file_name().to_string_lossy().into_owned();
+                fname.starts_with(&format!("{machine}Meta"))
+                    && (!expect_counterexample || fname.ends_with("Counterexample.lean"))
                     && fs::read_to_string(e.path()).is_ok_and(|s| s.contains(expected))
             })
             .expect("expected theorem")
@@ -457,4 +468,19 @@ machine Compact emits Int {
         };
         assert!(emit_meta(&core, "Compact", MetaKind::NonInterference, &cfg).is_err());
     }
+    let input_leak = r"
+machine InputLeak {
+    tapes { pub_out: Int, secret: Int, }
+    rule leak(x: Int) { pub_out: _ => s + x, secret: s, }
+}";
+    let leak_core = elaborate_spec(input_leak).expect("input leak");
+    let leak_cfg = MetaConfig {
+        public_tapes: vec!["pub_out".into()],
+        secret_tapes: vec!["secret".into()],
+        ..MetaConfig::default()
+    };
+    assert!(
+        emit_meta(&leak_core, "InputLeak", MetaKind::NonInterference, &leak_cfg).is_err(),
+        "autonomous noninterference proof must refuse machines with input rules"
+    );
 }

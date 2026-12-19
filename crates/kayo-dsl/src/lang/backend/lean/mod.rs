@@ -9,7 +9,7 @@ pub mod certify;
 pub mod meta;
 pub mod obligations;
 pub use certify::certify;
-pub use meta::{MetaConfig, MetaKind, emit_meta};
+pub use meta::{MetaConfig, MetaKind, emit_meta, is_counterexample_module};
 mod data;
 mod direct;
 mod expr;

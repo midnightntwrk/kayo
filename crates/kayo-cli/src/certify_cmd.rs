@@ -1,6 +1,7 @@
 //! Generate a trace bridge and check its proofs with the pinned Lake project.
 
-use crate::{CliError, compile_project_or_path};
+use crate::CliError;
+use kayo_dsl::lang::elaborate_project_or_path;
 use kayo_dsl::lang::backend::lean::{certify, certify::CertificateEvidence};
 use std::{path::PathBuf, process::Command, time::Instant};
 
@@ -28,7 +29,7 @@ pub struct CertifyArgs {
 
 pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
     let start = Instant::now();
-    let core = compile_project_or_path(&args.file)?.core;
+    let core = elaborate_project_or_path(&args.file)?;
     let bundle = certify(&core, &args.machine, None)?;
     let scope = match bundle.evidence {
         CertificateEvidence::TraceOnly => "concrete replay only",

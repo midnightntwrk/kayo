@@ -113,6 +113,7 @@ impl Analysis {
             && s.step_complexity_overrides.is_empty()
             && s.determinism == DeterminismRequirement::Any
             && s.determinism_overrides.is_empty()
+            && s.totality == super::TotalityRequirement::Any
         {
             return Self::default();
         }
@@ -158,6 +159,25 @@ impl Analysis {
             }
         }
         Self(known)
+    }
+
+    pub fn unmeasured_recursive_fns(&self, core: &CoreProgram) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in &core.fns {
+            if f.is_partial || f.decreases.is_some() {
+                continue;
+            }
+            let key = format!("fn {}", f.name);
+            let rec_marker = format!("recursive fn {}", f.name);
+            if self
+                .0
+                .get(&key)
+                .is_some_and(|issues| issues.unbounded.contains(&rec_marker))
+            {
+                out.push(format!("unmeasured recursive fn {}", f.name));
+            }
+        }
+        out
     }
 
     pub fn global_choices(&self, core: &CoreProgram) -> Vec<String> {

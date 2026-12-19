@@ -162,6 +162,14 @@ fn partiality_recursion_and_fold_are_independent() {
         "totality",
         "partial fn identity",
     );
+    let unmeasured_rec = "fn spin(n: Int) -> Int { spin(n) }";
+    fail(
+        &audit_spec(unmeasured_rec, "totality='total_fns'"),
+        "totality",
+        "unmeasured recursive fn spin",
+    );
+    let measured_rec = "#[decreases(n)] fn count(n: Int) -> Int { if n > 0 { count(n - 1) } else { n } }";
+    pass(&audit_spec(measured_rec, "totality='total_fns'"));
     let step = "step_complexity='o1'";
     pass(&audit_spec(CLEAN, step));
     let rec = r"

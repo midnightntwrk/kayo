@@ -1087,6 +1087,16 @@ theorem secure_events (h : __KayoHooks) :
     Ok(())
 }
 
+/// Returns `true` if `emit_meta` produced a counterexample witness rather than a proof candidate.
+#[must_use]
+pub fn is_counterexample_module(lean_source: &str) -> bool {
+    lean_source.contains("\ntheorem overlap ")
+        || lean_source.contains("\ntheorem conflict ")
+        || lean_source.contains("\ntheorem noncommuting ")
+        || lean_source.contains("\ntheorem violation ")
+        || lean_source.contains("\ntheorem interference ")
+}
+
 /// Generate a Lean proof candidate importing the modular `Spec` package.
 /// Ordered properties use automatic steps. Unordered relations include all nullary rules,
 /// including callable compose steps. Counterexample search probes up to 512 scalar tape
@@ -1095,7 +1105,8 @@ theorem secure_events (h : __KayoHooks) :
 /// and an unsuccessful proof attempt is a Lean build error.
 ///
 /// # Errors
-/// Returns an error for unknown machines, invalid predicates or invalid partitions.
+/// Returns an error for unknown machines, input-rule machines on autonomous properties,
+/// invalid predicates or invalid partitions.
 pub fn emit_meta(
     core: &CoreProgram,
     machine: &str,
@@ -1107,6 +1118,15 @@ pub fn emit_meta(
         .iter()
         .find(|m| m.name == machine)
         .ok_or_else(|| error(format!("unknown machine {machine}")))?;
+    if matches!(kind, MetaKind::InvariantProgress | MetaKind::NonInterference)
+        && m.rules
+            .iter()
+            .any(|r| r.input.is_some() || r.has_input_parens)
+    {
+        return Err(error(format!(
+            "machine `{machine}` declares input/callable rules, which are not modeled by autonomous Lean `{kind:?}` proofs"
+        )));
+    }
     let callable = matches!(kind, MetaKind::Confluence | MetaKind::Determinism);
     let rs = rules(m, callable);
     if rs.is_empty() && kind != MetaKind::Determinism {

@@ -624,13 +624,20 @@ impl ArtifactCache for MemoryCache {
 fn current_exe_digest() -> &'static str {
     use std::fs::File;
     use std::io::Read;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     CURRENT_EXE_DIGEST.get_or_init(|| {
+        let fallback = || {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!("unreadable-exe-pid-{}-{now}", std::process::id())
+        };
         let Ok(path) = std::env::current_exe() else {
-            return format!("pkg-{}", env!("CARGO_PKG_VERSION"));
+            return fallback();
         };
         let Ok(mut file) = File::open(path) else {
-            return format!("pkg-{}", env!("CARGO_PKG_VERSION"));
+            return fallback();
         };
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0_u8; 64 * 1024];
@@ -640,7 +647,7 @@ fn current_exe_digest() -> &'static str {
                 Ok(n) => {
                     hasher.update(&buf[..n]);
                 }
-                Err(_) => return format!("pkg-{}", env!("CARGO_PKG_VERSION")),
+                Err(_) => return fallback(),
             }
         }
         hasher.finalize().to_hex().to_string()

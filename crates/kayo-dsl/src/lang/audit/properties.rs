@@ -149,13 +149,15 @@ impl Assertions {
                 }
             }
         }
+        let analysis = structure::Analysis::new(core, s);
         if s.totality == TotalityRequirement::TotalFns {
-            let failures = core
+            let mut failures: Vec<String> = core
                 .fns
                 .iter()
                 .filter(|f| f.is_partial)
                 .map(|f| format!("partial fn {}", f.name))
                 .collect();
+            failures.extend(analysis.unmeasured_recursive_fns(core));
             self.rows
                 .push(SpecProperty::new("totality", s.totality, id, failures));
         }

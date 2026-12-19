@@ -982,6 +982,17 @@ end Bridge.{name}"
 fn audit(name: &str, evidence: &Evidence) -> String {
     let core_module = evidence.module(name);
     let extra = evidence.theorems(name);
+    let banner = match evidence {
+        Evidence::Trace => {
+            "Three-leg trace agreement passed (synthetic chart; not a definition.kore P2/P3/P4 proof)"
+        }
+        Evidence::Equations(_) => {
+            "Three-leg trace agreement and autonomous equation certificate passed"
+        }
+        Evidence::Effect(_) => {
+            "Three-leg trace agreement and effect-composition certificate passed"
+        }
+    };
     format!(
         r#"import KayoPrelude.Audit
 import Lean.Util.Path
@@ -1006,7 +1017,7 @@ def checkProofs : CoreM Unit := do
       throwError "missing theorem {{thm}}"
   let used ← checkAxioms names
   IO.println s!"{{names.size}} declarations, {{count}} exported theorems, axioms {{used}}"
-  IO.println "P3 hasStart passed, P4 reachability and P2 final-output replay passed"
+  IO.println "{banner}"
 
 def main : IO Unit := do
   Bridge.{name}.checkEmission

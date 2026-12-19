@@ -173,11 +173,17 @@ const _: () = {
 #[must_use]
 pub fn current_exe_digest() -> &'static str {
     CURRENT_EXE_DIGEST.get_or_init(|| {
+        let fallback = || {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!("unreadable-exe-pid-{}-{now}", std::process::id())
+        };
         let Ok(path) = std::env::current_exe() else {
-            return format!("pkg-{}", env!("CARGO_PKG_VERSION"));
+            return fallback();
         };
         let Ok(mut file) = File::open(path) else {
-            return format!("pkg-{}", env!("CARGO_PKG_VERSION"));
+            return fallback();
         };
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0_u8; 64 * 1024];
@@ -187,7 +193,7 @@ pub fn current_exe_digest() -> &'static str {
                 Ok(n) => {
                     hasher.update(&buf[..n]);
                 }
-                Err(_) => return format!("pkg-{}", env!("CARGO_PKG_VERSION")),
+                Err(_) => return fallback(),
             }
         }
         hasher.finalize().to_hex().to_string()
@@ -275,7 +281,11 @@ pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), CheckError> {
         .write(true)
         .create_new(true)
         .open(&tmp_path)?;
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
+    if let Err(err) = file
+        .write_all(bytes)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all())
+    {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
         return Err(CheckError::Io(err));
@@ -1017,6 +1027,9 @@ impl CasStore {
         let digest = compute_blob_digest_with_refs(kind, schema, refs, payload);
         let blob_path = self.blob_path(&digest);
         if blob_path.exists() {
+            if let Ok(file) = OpenOptions::new().write(true).open(&blob_path) {
+                let _ = file.set_modified(SystemTime::now());
+            }
             return Ok(digest);
         }
 
@@ -1458,7 +1471,16 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Result<Vec<Path
 
 #[cfg(target_os = "linux")]
 fn is_process_alive(pid: u32) -> bool {
-    pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
+    if pid == 0 {
+        return false;
+    }
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some(after_comm) = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start()) else {
+        return false;
+    };
+    !matches!(after_comm.as_bytes().first(), Some(b'Z' | b'X' | b'x'))
 }
 
 #[cfg(not(target_os = "linux"))]

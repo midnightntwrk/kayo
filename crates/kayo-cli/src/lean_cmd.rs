@@ -1,9 +1,12 @@
 //! Pinned Lean builds and proof auditing.
 
-use crate::{CliError, cache_adapter::CasArtifactCache, compile_project_or_path};
+use crate::{CliError, cache_adapter::CasArtifactCache};
 use kayo_dsl::lang::backend::lean::audit::{self, Mode};
-use kayo_dsl::lang::backend::lean::{LeanBackend, MetaConfig, MetaKind, emit_meta};
+use kayo_dsl::lang::backend::lean::{
+    LeanBackend, MetaConfig, MetaKind, emit_meta, is_counterexample_module,
+};
 use kayo_dsl::lang::cache::ArtifactCache;
+use kayo_dsl::lang::elaborate_project_or_path;
 use std::{
     path::{Path, PathBuf},
     time::Instant,
@@ -57,7 +60,7 @@ fn parse_kind(s: &str) -> Result<MetaKind, String> {
 }
 
 fn meta(args: &MetaArgs) -> Result<bool, CliError> {
-    let core = compile_project_or_path(&args.file)?.core;
+    let core = elaborate_project_or_path(&args.file)?;
     let cfg = MetaConfig {
         public_tapes: args.public.clone(),
         secret_tapes: args.secret.clone(),
@@ -66,25 +69,32 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
         final_predicate: args.final_predicate.clone(),
     };
     let proof = emit_meta(&core, &args.machine, args.kind, &cfg)?;
+    let is_counterexample = is_counterexample_module(&proof);
     let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
     LeanBackend::write_modular_project(&core, &args.out, &prelude)?;
+    let suffix = if is_counterexample {
+        "Counterexample"
+    } else {
+        ""
+    };
     let path = args
         .out
-        .join(format!("{}Meta{:?}.lean", args.machine, args.kind));
+        .join(format!("{}Meta{:?}{suffix}.lean", args.machine, args.kind));
     std::fs::write(&path, proof)?;
     println!("Wrote {}", path.display());
-    if args.audit {
+    let build_ok = if args.audit {
         run(&LeanCommand::Audit {
             dir: args.out.clone(),
-        })
+        })?
     } else if args.build {
         run(&LeanCommand::Build {
             dir: args.out.clone(),
             heartbeats: false,
-        })
+        })?
     } else {
-        Ok(true)
-    }
+        true
+    };
+    Ok(build_ok && !is_counterexample)
 }
 
 /// Operations on a generated Lake package.
@@ -161,7 +171,7 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
         }
         LeanCommand::Emit { file, out } => {
             let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
-            let core = compile_project_or_path(file)?.core;
+            let core = elaborate_project_or_path(file)?;
             let count = LeanBackend::write_modular_project(&core, out, &prelude)?;
             println!("Wrote {count} changed files in {}", out.display());
             return Ok(true);

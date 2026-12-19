@@ -155,8 +155,7 @@ impl Project {
 
     fn check_audit(report: &str) {
         for msg in [
-            "P3 hasStart passed",
-            "P4 reachability and P2 final-output replay passed",
+            "Three-leg trace agreement",
             "Logic-only isolation passed (72 KORE modules)",
             "0 forbidden tokens",
             "axioms #[propext, Classical.choice, Quot.sound]",
