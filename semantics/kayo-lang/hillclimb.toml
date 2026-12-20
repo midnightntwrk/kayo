@@ -1553,6 +1553,12 @@ entry = "main.kayo"
 expect = "ok:ok"
 
 [[program]]
+id = "packet-codecs"
+files = ["corpus/projects/packet-codecs/lib.kayo", "corpus/projects/packet-codecs/main.kayo"]
+entry = "main.kayo"
+expect = "ok:ok"
+
+[[program]]
 id = "diamond-import"
 project = "corpus/projects/diamond-import"
 expect = "ok:ok"

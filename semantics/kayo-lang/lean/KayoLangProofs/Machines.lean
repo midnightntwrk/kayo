@@ -36,7 +36,7 @@ theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (B
     | Read k p =>
       rw [__kayo_fn_check_rule_diffs] at ok
       simp only [KayoProg.run, KayoProg.eval_finish, KayoProg.eval_bind, KayoProg.eval_err,
-        KayoProg.eval_lift, KayoProg.eval, Bind.bind, pure] at ok
+        KayoProg.eval_lift, Bind.bind, pure] at ok
       cases h : decls.contains k <;> rw [h] at ok
       · cases ok
       apply ih
@@ -45,7 +45,7 @@ theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (B
     | Write k p rhs =>
       rw [__kayo_fn_check_rule_diffs] at ok
       simp only [KayoProg.run, KayoProg.eval_finish, KayoProg.eval_bind, KayoProg.eval_err,
-        KayoProg.eval_lift, KayoProg.eval, Bind.bind, pure] at ok
+        KayoProg.eval_lift, Bind.bind, pure] at ok
       cases h : decls.get k with
       | none =>
         rw [h] at ok
@@ -148,7 +148,7 @@ theorem writes_preserve (name : String) (tys : KayoMap String KType) (w : EvalWo
         cases resPair with
         | mk flow effs1 =>
           cases flow <;> try (cases cont)
-          simp only [run_bind, run_bind_fn, run_request, run_pure, ok_bind] at cont
+          simp only [run_bind, run_bind_fn, run_request] at cont
           obtain ⟨cv, _, next⟩ := bind_ok cont
           obtain ⟨pruned, _, next2⟩ := bind_ok next
           obtain ⟨out, call, ret⟩ := bind_ok next2
@@ -236,7 +236,7 @@ theorem guard_rollback (sm : SealedMachine) (r : SealedRule) (args : List KVal)
   rw [runFuel]
   simp only [kayo_eval_trace_method_call_step, kayo_eval_trace_method_call_body,
     __kayo_body_try_fire_rule_eff, __kayo_req_eval_rule_where_eff,
-    run_bind, run_bind_fn, run_pure, ok_bind, reads, bound,
+    run_bind, run_pure, ok_bind, reads, bound,
     KayoProg.run_lift, KayoProg.run_kLift]
   cases trans : r.trans with
   | none =>

@@ -67,8 +67,7 @@ theorem useful_nil (ok : useful fuel rs [] env = .ok b) :
     unfold useful __kayo_fn_match_useful_fuel at ok
     rw [runFuel] at ok
     simp only [kayo_match_useful_step, kayo_match_useful_body, __kayo_body_match_useful,
-      KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
-      KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure] at ok
+      KayoProg.run, KayoProg.eval_bind, KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure] at ok
     cases h : __kayo_fn_any_unguarded rs with
     | refused => rw [h] at ok; contradiction
     | ok v => rw [h] at ok; cases v <;> cases b <;> first | rfl | cases ok
@@ -83,7 +82,7 @@ theorem useful_wild (ok : useful fuel rs (.Wild :: qs) env = .ok b) :
     unfold useful __kayo_fn_match_useful_fuel at ok
     rw [runFuel] at ok
     simp only [kayo_match_useful_step, kayo_match_useful_body, __kayo_body_match_useful,
-      KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
+      KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift,
       KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure] at ok
     cases h : __kayo_fn_column_heads rs [] with
     | refused => rw [h] at ok; contradiction
@@ -92,8 +91,7 @@ theorem useful_wild (ok : useful fuel rs (.Wild :: qs) env = .ok b) :
       simp only [h] at ok
       cases sig : __kayo_fn_sig_complete hs env with
       | ok v =>
-        simp only [sig, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
-          KayoProg.eval_kLift, KayoProg.eval, pure] at ok
+        simp only [sig] at ok
         cases v
         · right
           cases d : __kayo_fn_default_rows rs with
@@ -102,16 +100,14 @@ theorem useful_wild (ok : useful fuel rs (.Wild :: qs) env = .ok b) :
             refine ⟨ds, rfl, ?_⟩
             simp only [d, Bool.false_eq_true, ↓reduceIte] at ok
             unfold useful __kayo_fn_match_useful_fuel
-            simp only [KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
-              KayoProg.eval_kLift, KayoProg.eval] at ok
+            simp only [KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_kLift] at ok
             cases r : runFuel kayo_match_useful_step k (.call_match_useful ds qs env) with
             | ok ans => rw [r] at ok; cases ans <;> first | exact ok | cases ok
             | _ => rw [r] at ok; contradiction
         · left
           refine ⟨rfl, ?_⟩
           unfold heads __kayo_fn_any_head_useful_fuel
-          simp only [KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
-            KayoProg.eval_kLift, KayoProg.eval, ↓reduceIte] at ok
+          simp only [KayoProg.eval_bind, KayoProg.eval_request, ↓reduceIte] at ok
           cases r : runFuel kayo_match_useful_step k (.call_any_head_useful hs rs qs env) with
           | ok ans => rw [r] at ok; cases ans <;> first | exact ok | cases ok
           | _ => rw [r] at ok; contradiction
@@ -140,13 +136,11 @@ theorem heads_step (ok : heads fuel (c :: hs) rs qs env = .ok b) :
       simp only [ha] at ok
       cases sp : __kayo_fn_specialize_rows rs c ar names with
       | ok ds =>
-        simp only [sp, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
-          KayoProg.eval_kLift, KayoProg.eval, pure] at ok
+        simp only [sp] at ok
         cases w : __kayo_fn_wilds ar with
         | ok ws =>
           refine ⟨k, ds, ws, rfl, ⟨ar, names, ha, sp, w⟩, ?_⟩
-          simp only [w, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
-            KayoProg.eval_kLift, KayoProg.eval] at ok
+          simp only [w] at ok
           cases r : runFuel kayo_match_useful_step k (.call_match_useful ds (ws ++ qs) env) with
           | ok ans =>
             rw [r] at ok
@@ -232,12 +226,10 @@ theorem specialize_rows_mem (ok : __kayo_fn_specialize_rows rs c ar names = .ok 
   | cons row rs ih =>
     obtain ⟨xs, flag⟩ := row
     rw [__kayo_fn_specialize_rows] at ok
-    simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift,
-      KayoProg.eval, Bind.bind, pure] at ok
+    simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, Bind.bind, pure] at ok
     cases p : __kayo_fn_specialize_pats xs c ar names with
     | ok opt =>
-      simp only [p, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift,
-        KayoProg.eval, pure] at ok
+      simp only [p] at ok
       cases r : __kayo_fn_specialize_rows rs c ar names with
       | ok rest =>
         rw [r] at ok
@@ -256,8 +248,7 @@ theorem wilds_shape (ok : __kayo_fn_wilds ar = .ok ws) :
   | succ n ih =>
     rw [runFuel] at ok
     simp only [kayo_wilds_step, kayo_wilds_body, __kayo_body_wilds, KayoProg.run,
-      KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift, KayoProg.eval_kLift,
-      KayoProg.eval, Bind.bind, pure, beq_iff_eq] at ok
+      KayoProg.eval_bind, KayoProg.eval, Bind.bind, pure, beq_iff_eq] at ok
     by_cases z : ar = 0
     · subst ar
       cases ok
@@ -266,7 +257,7 @@ theorem wilds_shape (ok : __kayo_fn_wilds ar = .ok ws) :
     have sub : KayoInt.kSub ar 1 = .ok (UInt64.ofNat (ar.toNat - 1)) := by
       simp [KayoInt.kSub, Nat.not_lt.mpr pos]
     simp only [z, ↓reduceIte, sub, KayoProg.eval_bind, KayoProg.eval_request,
-      KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval] at ok
+      KayoProg.eval_kLift, KayoProg.eval] at ok
     cases r : runFuel kayo_wilds_step n (.call_wilds (UInt64.ofNat (ar.toNat - 1))) with
     | ok ans =>
       rw [r] at ok
@@ -388,13 +379,12 @@ theorem sig_complete_sound (valid : InUniverse env c hs)
     rcases valid with rfl | ⟨plain, same⟩
     · exact List.mem_cons_self ..
     simp only [__kayo_fn_sig_complete, KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift,
-      KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure,
+      KayoProg.eval, Bind.bind, pure,
       plain, Bool.false_eq_true, ↓reduceIte] at sig
     cases f : __kayo_fn_ctor_family h env with
     | ok fam =>
       obtain ⟨multi, member⟩ := same fam f
-      simp only [f, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval,
-        pure, beq_iff_eq, multi, ↓reduceIte] at sig
+      simp only [f, beq_iff_eq, multi, ↓reduceIte] at sig
       cases hf : __kayo_fn_heads_in_family (h :: hs) fam env with
       | ok v =>
         rw [hf] at sig
@@ -405,7 +395,7 @@ theorem sig_complete_sound (valid : InUniverse env c hs)
         by_cases unk : fam = "unknown"
         · subst fam; cases sig
         simp only [lit, beq_eq_false_iff_ne.mpr unk, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-          KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval, pure] at sig
+          KayoProg.eval_bind, KayoProg.eval_kLift, KayoProg.eval] at sig
         cases cs : __kayo_fn_family_ctors fam env with
         | ok want =>
           simp only [cs] at sig
@@ -533,7 +523,7 @@ theorem specialize_rows_sound (layout : Layout rs c names args.length)
       · simp [e] at ha
     | Rec key fs =>
       cases comp : __kayo_fn_rec_compatible key c with
-      | false => simp [__kayo_fn_head_args, Bind.bind, pure, KayoRes.bind, comp] at ha
+      | false => simp [__kayo_fn_head_args, pure, comp] at ha
       | true =>
         refine .record comp ?_ width hit
         cases f : __kayo_fn_fields_in fs names with
@@ -595,8 +585,7 @@ theorem coverage_rows {arms : List KMatchArm} {i : UInt64} {red out : List UInt6
     refine ⟨[], .nil, ?_⟩
     rw [List.append_nil]
     rw [__kayo_fn_match_coverage_loop] at ok
-    simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift,
-      KayoProg.eval, Bind.bind, pure] at ok
+    simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval, Bind.bind, pure] at ok
     cases u : __kayo_fn_match_useful rs [.Wild] env with
     | ok v => rw [u] at ok; cases v <;> first | rfl | cases ok
     | _ => rw [u] at ok; contradiction
@@ -605,7 +594,7 @@ theorem coverage_rows {arms : List KMatchArm} {i : UInt64} {red out : List UInt6
     | Arm p wh body =>
       rw [__kayo_fn_match_coverage_loop] at ok
       simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift,
-        KayoProg.eval, Bind.bind, pure] at ok
+        Bind.bind, pure] at ok
       cases pat : __kayo_fn_normalize_pat p with
       | ok alts =>
         simp only [pat] at ok
@@ -642,7 +631,7 @@ theorem match_coverage_sound {arms : List KMatchArm} {out : List UInt64} {v : Va
   have loop : __kayo_fn_match_coverage_loop arms 0 [] [] env = .ok (true, out) := by
     change (KayoBody.lift (__kayo_fn_match_coverage_loop arms 0 [] [] env) :
       KayoBody Unit Unit Empty _).run (fun _ => .timeout) = .ok (true, out) at ok
-    simp only [KayoProg.run, KayoProg.eval_lift, KayoProg.eval] at ok
+    simp only [KayoProg.run, KayoProg.eval_lift] at ok
     cases r : __kayo_fn_match_coverage_loop arms 0 [] [] env with
     | ok pair => rw [r] at ok; exact ok
     | _ => rw [r] at ok; contradiction

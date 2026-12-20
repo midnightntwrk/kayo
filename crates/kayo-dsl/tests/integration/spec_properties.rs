@@ -160,13 +160,14 @@ fn partiality_recursion_and_fold_are_independent() {
         "totality",
         "partial fn identity",
     );
-    let unmeasured_rec = "fn spin(n: Int) -> Int { spin(n) }";
+    let unmeasured_rec = "fn length(xs: List<Int>) -> Int { match xs { [] => 0, [_, tail @ ..] => 1 + length(tail), } }";
     fail(
         &audit_spec(unmeasured_rec, "totality='total_fns'"),
         "totality",
-        "unmeasured recursive fn spin",
+        "unmeasured recursive fn length",
     );
-    let measured_rec = "#[decreases(n)] fn count(n: Int) -> Int { if n > 0 { count(n - 1) } else { n } }";
+    let measured_rec =
+        "#[decreases(n)] fn count(n: Int) -> Int { if n > 0 { count(n - 1) } else { n } }";
     pass(&audit_spec(measured_rec, "totality='total_fns'"));
     let step = "step_complexity='o1'";
     pass(&audit_spec(CLEAN, step));
@@ -470,8 +471,9 @@ fn guard_bindings_and_observable_constructors() {
 fn module_codec_checks_each_positive_member_independently() {
     let dir = tempdir().expect("scratch");
     let base = dir.path();
+    fs::create_dir(base.join("spec")).expect("spec directory");
     fs::write(
-        base.join("spec.kayo"),
+        base.join("spec/main.kayo"),
         r#"
 tokens Lex { #[skip] Ws = "[ \t\r\n]+", Num : Int = "[0-9]+", }
 enum Term { Lit(Int) }
@@ -484,7 +486,7 @@ fn check_files(files: List<(Str, Str)>) -> Result<Str, Str> { Result::Ok("ok") }
         base.join("hillclimb.toml"),
         r#"
 [spec]
-entry = "spec.kayo"
+entry = "spec/main.kayo"
 driver = "source"
 eval = "check_files"
 [[projection]]

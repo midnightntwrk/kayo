@@ -1,0 +1,14 @@
+import lib;
+
+fn is_default(value: F32, fallback: F64) -> Bool {
+    if 0.0f64 == fallback {
+        value is 0.0f32
+    } else {
+        match value {
+            1.0f32 => true,
+            _ => false,
+        }
+    }
+}
+
+test defaults { is_default(0.0f32, 0.0f64) }

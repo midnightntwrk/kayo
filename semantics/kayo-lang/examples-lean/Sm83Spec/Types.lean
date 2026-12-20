@@ -55,6 +55,80 @@ theorem kayoDispatch_refused {α : Type} {r : KayoRule α} {rest : Unit → Kayo
 theorem kayoDispatch_timeout {α : Type} {r : KayoRule α} {rest : Unit → KayoRule α} :
     kayoDispatch r rest = .timeout ↔ r = .timeout ∨ r = .propNone ∧ rest () = .timeout := by
   cases r <;> simp [kayoDispatch]
+
+@[simp] def KayoStepOut.toRule {α ε : Type} : KayoStepOut α ε → KayoRule (α × Option ε)
+  | .ok c' ev => .ok (c', ev)
+  | .refused code => .refused code
+  | .timeout => .timeout
+
+theorem kayoDispatch_toRule {α ε : Type} {r : KayoRule (α × Option ε)}
+    {rest : Unit → KayoRule (α × Option ε)} {out : KayoStepOut α ε} :
+    kayoDispatch r rest = (KayoStepOut.toRule out) ↔ r = (KayoStepOut.toRule out) ∨ r = .propNone ∧ rest () = (KayoStepOut.toRule out) := by
+  cases out <;> cases r <;> simp [kayoDispatch, KayoStepOut.toRule]
+
+theorem kayoRes_bind_ok {α β : Type} (a : α) (f : α → KayoRes β) :
+    KayoRes.bind (.ok a) f = f a := rfl
+
+theorem kayoRes_bind_refused {α β : Type} (e : String) (f : α → KayoRes β) :
+    KayoRes.bind (.refused e) f = .refused e := rfl
+
+theorem kayoRes_bind_assoc {α β γ : Type} (r : KayoRes α) (f : α → KayoRes β) (g : β → KayoRes γ) :
+    KayoRes.bind (KayoRes.bind r f) g = KayoRes.bind r (fun a => KayoRes.bind (f a) g) := by
+  cases r <;> rfl
+
+theorem kayoRes_bind_ite {α β : Type} (c : Prop) [Decidable c] (a b : KayoRes α) (f : α → KayoRes β) :
+    KayoRes.bind (if c then a else b) f = if c then KayoRes.bind a f else KayoRes.bind b f := by
+  split <;> rfl
+
+theorem outcome_bind_ok {α β : Type} (a : α) (f : α → Outcome β) :
+    Outcome.bind (.ok a) f = f a := rfl
+
+theorem outcome_bind_refused {α β : Type} (e : String) (f : α → Outcome β) :
+    Outcome.bind (.refused e) f = .refused e := rfl
+
+theorem outcome_bind_timeout {α β : Type} (f : α → Outcome β) :
+    Outcome.bind .timeout f = .timeout := rfl
+
+theorem outcome_bind_assoc {α β γ : Type} (r : Outcome α) (f : α → Outcome β) (g : β → Outcome γ) :
+    Outcome.bind (Outcome.bind r f) g = Outcome.bind r (fun a => Outcome.bind (f a) g) := by
+  cases r <;> rfl
+
+theorem outcome_bind_ite {α β : Type} (c : Prop) [Decidable c] (a b : Outcome α) (f : α → Outcome β) :
+    Outcome.bind (if c then a else b) f = if c then Outcome.bind a f else Outcome.bind b f := by
+  split <;> rfl
+
+theorem kayoRule_bind_ite {α β : Type} (c : Prop) [Decidable c] (a b : KayoRule α) (f : α → KayoRule β) :
+    (if c then a else b) >>= f = if c then a >>= f else b >>= f := by
+  split <;> rfl
+
+theorem kayoLift_kayoRule_ite {α : Type} (c : Prop) [Decidable c] (a b : KayoRes α) :
+    (KayoLift.kLift (if c then a else b) : KayoRule α) =
+      if c then KayoLift.kLift a else KayoLift.kLift b := by
+  split <;> rfl
+
+theorem kayoRes_bind_eq {α β : Type} (r : KayoRes α) (f : α → KayoRes β) :
+    KayoRes.bind r f = match r with | .ok a => f a | .refused e => .refused e := by
+  cases r <;> rfl
+
+theorem outcome_bind_eq {α β : Type} (r : Outcome α) (f : α → Outcome β) :
+    Outcome.bind r f = match r with | .ok a => f a | .refused e => .refused e | .timeout => .timeout := by
+  cases r <;> rfl
+
+theorem kayoLift_kayoRule_eq {α : Type} (r : KayoRes α) :
+    (KayoLift.kLift r : KayoRule α) = match r with | .ok a => .ok a | .refused e => .refused e := by
+  cases r <;> rfl
+
+theorem kayoLift_outcome_eq {α : Type} (r : KayoRes α) :
+    (KayoLift.kLift r : Outcome α) = match r with | .ok a => .ok a | .refused e => .refused e := by
+  cases r <;> rfl
+
+theorem kayoRule_lift_eq {α : Type} (r : Outcome α) :
+    KayoRule.lift r = match r with | .ok v => .ok v | .timeout => .timeout | .refused c => .refused c := by
+  cases r <;> rfl
+
+theorem kayoRule_unwrap_eq {α : Type} (r : Option α) :
+    KayoRule.unwrap r = match r with | some v => .ok v | none => .propNone := by
+  cases r <;> rfl
 structure GroupSm83Regs where
   a : UInt8
   b : UInt8

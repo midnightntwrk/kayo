@@ -1,0 +1,16 @@
+test float_builtins {
+    let a: F32 = 1.0f32;
+    let b: F32 = 2.0f32;
+    let c: F32 = 4.0f32;
+    let d: F64 = 4.0f64;
+    (
+        [F32::from_bits(1065353216), F32::neg(a), F32::abs(F32::neg(b)), F32::add(a, b), F32::sub(c, a), F32::mul(b, b), F32::div(c, b), F32::rem(c, b), F32::sqrt(c), F64::to_f32(d)],
+        (
+            [F32::is_nan(a), F32::is_infinite(a), F32::ieee_eq(a, a), F32::ieee_lt(a, b), F32::ieee_le(a, b), F32::ieee_gt(b, a), F32::ieee_ge(b, b)],
+            (
+                Set::insert(Set::insert(Set::empty(), b), a),
+                (F32::to_f64(b), (F32::to_bits(a), match a { 1.0f32 => true, _ => false, }))
+            )
+        )
+    )
+}

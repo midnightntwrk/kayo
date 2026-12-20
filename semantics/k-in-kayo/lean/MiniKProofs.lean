@@ -32,9 +32,15 @@ theorem minik_step (hooks : __KayoHooks) (a b : MiniKCompilerCfg)
     (a.tapes.kore_out = a.tapes.parsed_rules.map __kayo_fn_emit_kore_term →
      b.tapes.kore_out = b.tapes.parsed_rules.map __kayo_fn_emit_kore_term) := by
   obtain ⟨ev, fired⟩ := step
-  cases fired <;> rename_i hit
+  cases fired
+  rename_i ha
+  cases ha
+  case' skip_compile_rule_0 _ next =>
+    cases next
+    case skip_apply_k_rule_1 _ impossible => cases impossible
   all_goals
-    dsimp only [MiniKCompiler_rule_compile_rule_0, MiniKCompiler_rule_apply_k_rule_1,
+    rename_i hit
+    dsimp only [KayoStepOut.toRule, MiniKCompiler_rule_compile_rule_0, MiniKCompiler_rule_apply_k_rule_1,
       Bind.bind, pure, KayoRule.unwrap] at hit
     repeat split at hit
     all_goals cases hit <;> simp_all [minik_remaining, Nat.add_right_comm]

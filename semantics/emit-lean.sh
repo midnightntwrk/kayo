@@ -13,7 +13,8 @@ emit() {
             cmp -s "$file" "$dest" || cp "$file" "$dest"
             continue
         fi
-        sed -e "s/^public import Spec\\./public import $root./" \
+        sed -e 's/\bout\.toRule\b/(KayoStepOut.toRule out)/g' \
+            -e "s/^public import Spec\\./public import $root./" \
             -e "s/^namespace KayoSpec$/namespace KayoSpec.$root/" \
             -e "s/^end KayoSpec$/end KayoSpec.$root/" "$file" > "$dir/staged"
         cmp -s "$dir/staged" "$dest" || cp "$dir/staged" "$dest"

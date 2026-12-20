@@ -1,0 +1,35 @@
+enum Token { Begin, Name(Str) }
+
+machine Scanner {
+    tapes { src: Str, pos: U64, tokens: List<Token> }
+    states { Reading, terminal Eof }
+    rule finish: Reading -> Eof { src: s, tokens: ts => List::push(List::push(ts, Token::Begin), Token::Name(s)) }
+}
+
+enum Header { Name(Str) }
+
+grammar HeaderText : Scanner <-> Header {
+    Header {
+        Token::Begin Token::Name(name) <-> Header::Name(name);
+    }
+}
+
+enum Frame { Payload(U16, Bytes) }
+
+grammar Wire : Bytes <-> Frame {
+    Frame {
+        n:Bytes::u16_be data:Bytes::take(n) <-> Frame::Payload(n, data) where { requires n > 0; };
+    }
+}
+
+tokens Words { Word : Str = "[a-z]+" }
+enum WordPair { Pair(Header, Header) }
+
+grammar PairText : Words <-> WordPair {
+    WordPair {
+        first:Part(1) second:Part(2) <-> WordPair::Pair(first, second);
+    }
+    Part(position: U64) -> Header {
+        Word(name) <-> Header::Name(name);
+    }
+}

@@ -39,7 +39,7 @@ theorem cast_checked (w : String) (n : Int) (h : 0 < __kayo_fn_modulus w) :
 theorem saturate_bounds (w : String) (n : Int) (h : 0 < __kayo_fn_modulus w) :
     ∃ x, __kayo_fn_saturate w n = .Num w x ∧ InRange w x := by
   refine ⟨_, rfl, ?_⟩
-  simp only [InRange, bind, pure, decide_eq_true_eq]
+  simp only [InRange, pure, decide_eq_true_eq]
   split <;> try split
   all_goals omega
 

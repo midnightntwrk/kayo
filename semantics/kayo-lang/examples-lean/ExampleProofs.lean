@@ -39,13 +39,7 @@ theorem evm_terminal_unique (hooks : __KayoHooks) (a b c : MiniEvmCfg)
 theorem evm_schedule_step (hooks : __KayoHooks) (a b : MiniEvmCfg)
     (step : MiniEvmStepRel hooks a b) :
     (b.tapes.g_base, b.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash) := by
-  obtain ⟨ev, fired⟩ := step
-  cases fired <;> rename_i hit
-  all_goals
-    dsimp only [MiniEvm_rule_exec_push_0, MiniEvm_rule_exec_add_1, MiniEvm_rule_exec_hash_2,
-      Bind.bind, pure] at hit
-    repeat split at hit
-    all_goals cases hit <;> rfl
+  exact MiniEvm_readonly_step hooks a b step
 
 theorem evm_schedule_preserved (hooks : __KayoHooks) (a b : MiniEvmCfg)
     (steps : MiniEvmStar hooks a b) :
