@@ -1,0 +1,3 @@
+fn bad_illegal_token() -> Int {
+    @@@
+}

@@ -189,9 +189,7 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
             .or_else(|| compile_token_dfa(&spec.pattern).ok());
         if let Some(dfa) = dfa_opt {
             let is_block = spec.scope == "block_comment"
-                || spec.name.to_ascii_lowercase().contains("block")
-                || spec.pattern.contains("\\*")
-                || spec.pattern.contains("/*");
+                || spec.name.to_ascii_lowercase().contains("block");
             skip_entries.push((dfa, spec.name.clone(), spec.scope.clone(), is_block));
         }
     }

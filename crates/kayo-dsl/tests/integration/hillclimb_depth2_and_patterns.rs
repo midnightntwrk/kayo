@@ -2266,3 +2266,89 @@ expect = "ok:int(5)"
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn fmt30a_fmt_2d_gate_fails_when_require_fmt_completeness_has_uncovered_cells() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("kayo_fmt2d_gate_neg_{stamp}"));
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("corpus")).expect("mkdir corpus");
+    let spec = r#"
+enum E { Lit(Int), Add(E, E) }
+tokens L {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] #[highlight(comment)] LineComment: Str = "//[^\n]*",
+    #[skip] #[highlight(block_comment)] BlockComment: Str = "/\*(?:[^*]|\*+[^*/])*\*+/",
+    Num: Int = "[0-9]+",
+}
+grammar Mini: L <-> E {
+    E {
+        Num(n) <-> E::Lit(n);
+        a "+" b <-> E::Add(a, b);
+    }
+    format {
+        tight_before "+";
+    }
+}
+fn eval_src(src: Str) -> Int {
+    if src == "" { 0 } else { 1 }
+}
+"#;
+    std::fs::write(tmp.join("spec/mini.kayo"), spec).expect("write spec");
+    // Only a bare single-token program: zero comments -> misses comment trivia shapes & `//`/`/*` hazards!
+    std::fs::write(tmp.join("corpus/one.txt"), "1\n").expect("write corpus");
+    let manifest = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[hillclimb]
+require_fmt_completeness = true
+
+[[projection]]
+name = "result"
+kind = "end"
+eval = "eval_src"
+compare = ["result"]
+
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "Mini"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-one"
+file = "corpus/one.txt"
+expect = "ok:int(1)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest).expect("write manifest");
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: false,
+        run_prove: false,
+        gate: true,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit");
+    assert!(
+        !report.gate_ok,
+        "require_fmt_completeness = true with uncovered fmt-2d cells MUST set report.gate_ok = false"
+    );
+    assert!(
+        report
+            .gate_failures
+            .iter()
+            .any(|f| f.contains("formatter 2D completeness failed")),
+        "expected fmt-2d failure in gate_failures, got: {:?}",
+        report.gate_failures
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

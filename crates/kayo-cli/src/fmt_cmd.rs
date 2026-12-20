@@ -442,13 +442,13 @@ impl FmtBackend<'_> {
     fn format_with_lints(
         self,
         src: &str,
-    ) -> Result<(String, Vec<SmashedLineLint>), FmtErrorDetail> {
+    ) -> Result<(String, Vec<SmashedLineLint>, Vec<SmashedLineLint>), FmtErrorDetail> {
         match self {
             Self::KayoLang => format_source_with_lints(src)
-                .map(|d| (d.formatted, d.lints))
+                .map(|d| (d.formatted, d.before_lints, d.lints))
                 .map_err(|e| FmtErrorDetail::from_kayo_err(&e)),
             Self::Generic(g) => format_grammar_source_with_lints(g, src)
-                .map(|d| (d.formatted, d.lints))
+                .map(|d| (d.formatted, d.before_lints, d.lints))
                 .map_err(|msg| FmtErrorDetail::from_grammar_err(g, src, msg)),
         }
     }
@@ -668,9 +668,14 @@ impl WorkspaceRouter {
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
         };
         let start_dir = fs::canonicalize(&raw_dir).unwrap_or_else(|_| {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(&raw_dir))
-                .unwrap_or(raw_dir)
+            let abs = if raw_dir.is_absolute() {
+                raw_dir
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&raw_dir))
+                    .unwrap_or(raw_dir)
+            };
+            normalize_lexical_path(&abs)
         });
         if let Ok(guard) = dir_to_manifest.lock()
             && let Some(cached) = guard.get(&start_dir)
@@ -809,6 +814,18 @@ impl FmtArgs {
                     .to_owned(),
             ));
         }
+        if self.stdin && (self.scope.staged || self.scope.changed) {
+            return Err(CliError::InvalidArgument(
+                "`--stdin` cannot be combined with `--staged` or `--changed`".to_owned(),
+            ));
+        }
+        if self.spec.is_some() && (self.scope.staged || self.scope.changed) && self.paths.is_empty()
+        {
+            return Err(CliError::InvalidArgument(
+                "`--spec` with `--staged` or `--changed` requires explicit path filter(s) so non-DSL repository files are not formatted"
+                    .to_owned(),
+            ));
+        }
         if self.spec.is_some() && self.cleanups.sort_imports {
             return Err(CliError::InvalidArgument(
                 "`--sort-imports` is only supported for `.kayo` files (not `--spec`)".to_owned(),
@@ -816,6 +833,25 @@ impl FmtArgs {
         }
         Ok(())
     }
+}
+
+/// Lexically normalizes `.` and `..` path components without touching the filesystem
+/// (used when `fs::canonicalize` fails on non-existent virtual `--stdin-filepath` paths).
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Executes `kayo fmt` through ONE unified lazy `WorkspaceRouter` pipeline (`FMT-29d`) and
@@ -930,7 +966,7 @@ fn run_stdin_str(
     let working = backend
         .apply_cleanups(src, mode)
         .map_err(|err| CliError::InvalidArgument(format!("{label}: {}", err.message)))?;
-    let (formatted, post_lints) = backend
+    let (formatted, before_lints, post_lints) = backend
         .format_with_lints(&working)
         .map_err(|err| CliError::InvalidArgument(format!("{label}: {}", err.message)))?;
     if !mode.is_check() && !json_output {
@@ -938,7 +974,11 @@ fn run_stdin_str(
     }
     let unchanged = formatted == src;
     let lints = if mode.is_check() && !unchanged {
-        backend.lint_input(src)
+        if working.as_ref() == src {
+            before_lints
+        } else {
+            backend.lint_input(src)
+        }
     } else {
         post_lints
     };
@@ -1020,7 +1060,7 @@ fn run_stdout(
     let working = backend
         .apply_cleanups(&src, mode)
         .map_err(|err| CliError::InvalidArgument(format!("{}: {}", inputs[0].display(), err.message)))?;
-    let (formatted, _) = backend
+    let (formatted, _, _) = backend
         .format_with_lints(&working)
         .map_err(|err| CliError::InvalidArgument(format!("{}: {}", inputs[0].display(), err.message)))?;
     Ok((true, formatted))
@@ -1261,18 +1301,30 @@ fn process_single_file(path: &Path, ctx: FmtRunCtx<'_>) -> FileOutcome {
     };
 
     match ctx.backend.format_with_lints(&working) {
-        Ok((formatted, post_lints)) => {
-            finalize_file_outcome(path, &canon, &src, &formatted, post_lints, fstat, ctx)
+        Ok((formatted, before_lints, post_lints)) => {
+            let input_lints_opt = (working.as_ref() == src).then_some(before_lints);
+            finalize_file_outcome(
+                path,
+                &canon,
+                &src,
+                &formatted,
+                input_lints_opt,
+                post_lints,
+                fstat,
+                ctx,
+            )
         }
         Err(err) => FileOutcome::Error(err),
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal file finalizer avoiding redundant dirty --check re-parse")]
 fn finalize_file_outcome(
     display_path: &Path,
     canonical_path: &Path,
     src: &str,
     formatted: &str,
+    input_lints_opt: Option<Vec<SmashedLineLint>>,
     post_lints: Vec<SmashedLineLint>,
     orig_stat: Option<(u64, u32, u64)>,
     ctx: FmtRunCtx<'_>,
@@ -1307,8 +1359,9 @@ fn finalize_file_outcome(
             None
         };
         // Report lints in input `src` coordinates so `--check --json` `fix.{start,end}` edits
-        // apply cleanly against the unmodified file on disk!
-        let input_lints = ctx.backend.lint_input(src);
+        // apply cleanly against the unmodified file on disk (zero redundant re-parse when no
+        // pre-cleanup modified `src` — `FMT-30c`)!
+        let input_lints = input_lints_opt.unwrap_or_else(|| ctx.backend.lint_input(src));
         return FileOutcome::WouldChange {
             lints: input_lints,
             diff,
@@ -1945,5 +1998,238 @@ grammar MiniB: Lex <-> Expr {
             ev["errors"][0]["col"].as_u64().is_some_and(|c| c >= 1),
             "expected positive col in FmtFileError:\n{err_json}"
         );
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "covers all 12 FMT-30a CLI failure modes, cache recovery, racily-clean, and --expand-smashed combinations")]
+    fn fmt30a_cli_failure_modes_cache_recovery_racily_clean_and_expand_smashed() {
+        let root = tempdir().expect("tempdir");
+
+        // 1. `--grammar` without `--spec` errors.
+        let grammar_no_spec = FmtArgs {
+            grammar: Some("MiniA".to_owned()),
+            ..FmtArgs::default()
+        };
+        assert!(run(&grammar_no_spec, false).is_err());
+
+        // 2. 0-grammar `--spec` errors.
+        let no_gram_spec = root.path().join("no_grammar.kayo");
+        fs::write(&no_gram_spec, "fn f() -> Int { 1 }\n").expect("write no_grammar");
+        let target_file = root.path().join("t.txt");
+        fs::write(&target_file, "1\n").expect("write target");
+        let zero_gram = FmtArgs {
+            spec: Some(no_gram_spec),
+            paths: vec![target_file.clone()],
+            ..FmtArgs::default()
+        };
+        assert!(run(&zero_gram, false).is_err());
+
+        // 3. Unknown `--grammar` errors.
+        let one_gram_spec = root.path().join("one_grammar.kayo");
+        fs::write(
+            &one_gram_spec,
+            "enum E { Lit(Int), Add(E, E) }\ntokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Num: Int = \"[0-9]+\", }\ngrammar Mini: L <-> E {\n    Num(n) <-> E::Lit(n);\n    a \"+\" b <-> E::Add(a, b);\n}\n",
+        )
+        .expect("write one_grammar");
+        let bad_gram = FmtArgs {
+            spec: Some(one_gram_spec.clone()),
+            grammar: Some("DoesNotExist".to_owned()),
+            paths: vec![target_file.clone()],
+            ..FmtArgs::default()
+        };
+        assert!(run(&bad_gram, false).is_err());
+
+        // 4. `--stdout` with a directory or `--diff` errors.
+        let stdout_dir = FmtArgs {
+            stdout: true,
+            paths: vec![root.path().to_path_buf()],
+            ..FmtArgs::default()
+        };
+        assert!(run(&stdout_dir, false).is_err());
+        let stdout_diff = FmtArgs {
+            stdout: true,
+            diff: true,
+            paths: vec![target_file.clone()],
+            ..FmtArgs::default()
+        };
+        assert!(run(&stdout_diff, false).is_err());
+
+        // 5. `--stdin` with `--staged` or `--changed` errors.
+        let stdin_staged = FmtArgs {
+            stdin: true,
+            scope: GitScopeArgs {
+                staged: true,
+                ..GitScopeArgs::default()
+            },
+            ..FmtArgs::default()
+        };
+        assert!(run(&stdin_staged, false).is_err());
+
+        // 6. `--spec` with `--staged` without explicit path filter errors!
+        let spec_staged = FmtArgs {
+            spec: Some(one_gram_spec.clone()),
+            scope: GitScopeArgs {
+                staged: true,
+                ..GitScopeArgs::default()
+            },
+            ..FmtArgs::default()
+        };
+        assert!(run(&spec_staged, false).is_err());
+
+        // 7. Non-UTF-8 `.kayo` file reports an error cleanly instead of panicking.
+        let bad_utf8 = root.path().join("bad_utf8.kayo");
+        fs::write(&bad_utf8, [0xff_u8, 0xfe_u8, 0xfd_u8]).expect("write bad utf8");
+        let (ok_utf8, json_utf8) = run(
+            &FmtArgs {
+                paths: vec![bad_utf8],
+                check: true,
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            true,
+        )
+        .expect("non-utf8 returns report");
+        assert!(!ok_utf8);
+        let uv: serde_json::Value = serde_json::from_str(&json_utf8).expect("valid json");
+        assert_eq!(uv["errors"].as_array().map(Vec::len), Some(1));
+
+        // 8. Broken lazy `kayo.toml` errors ONLY when formatting a file with its matching extension.
+        let broken_dir = root.path().join("broken_ws");
+        fs::create_dir_all(&broken_dir).expect("mkdir broken_ws");
+        fs::write(
+            broken_dir.join("kayo.toml"),
+            "[package]\nname = \"b\"\nentry = \"missing.kayo\"\n\n[[grammar]]\nname = \"G\"\nextensions = [\"brk\"]\n",
+        )
+        .expect("write broken kayo.toml");
+        let brk_file = broken_dir.join("demo.brk");
+        fs::write(&brk_file, "1+2\n").expect("write demo.brk");
+        let (ok_brk, json_brk) = run(
+            &FmtArgs {
+                paths: vec![brk_file],
+                check: true,
+                cleanups: CleanupArgs {
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            true,
+        )
+        .expect("broken lazy manifest reports file error");
+        assert!(!ok_brk);
+        let bv: serde_json::Value = serde_json::from_str(&json_brk).expect("valid json");
+        assert_eq!(bv["errors"].as_array().map(Vec::len), Some(1));
+
+        // 9. Corrupt `fmt_clean_index_v2.json` recovers cleanly (empty index, no crash).
+        let cache_dir = root.path().join("corrupt_cache");
+        fs::create_dir_all(&cache_dir).expect("mkdir cache");
+        fs::write(cache_dir.join(super::CLEAN_INDEX_FILENAME), b"{not valid json!!!")
+            .expect("write corrupt index");
+        let recovered = CleanIndexStore::open(&cache_dir, "tc-v1".to_owned());
+        assert!(recovered.entries.is_empty());
+
+        // 10. Racily-clean guard: if entry mtime >= index_mtime, `lookup_by_stat` returns `None`
+        //     (forcing BLAKE3 verification instead of trusting mtime).
+        let racy_file = root.path().join("racy.kayo");
+        fs::write(&racy_file, "fn f() -> Int {\n    1\n}\n").expect("write racy");
+        let canon = fs::canonicalize(&racy_file).expect("canon");
+        let stat = file_stat_tuple(&canon);
+        let policy = kayo_dsl::lang::fmt::fmt_policy_blake3();
+        let store_racy = CleanIndexStore::open(&cache_dir, "tc-v1".to_owned());
+        store_racy.record_clean(
+            policy,
+            &canon,
+            b"fn f() -> Int {\n    1\n}\n",
+            &[],
+            stat,
+        );
+        store_racy.flush();
+        let mut reopened = CleanIndexStore::open(&cache_dir, "tc-v1".to_owned());
+        // Simulate file mtime == index_mtime (same-second write): stat shortcut must decline.
+        reopened.index_mtime = stat.map(|(s, n, _)| (s, n));
+        assert!(
+            reopened.lookup_by_stat(policy, &canon, stat).is_none(),
+            "racily-clean mtime >= index_mtime must fall back to BLAKE3"
+        );
+
+        // 11. Lexical `..` normalization in `nearest_lazy_manifest` for non-existent `--stdin-filepath`.
+        let sub_virtual = broken_dir.join("nested/../virtual_nonexistent.brk");
+        let router = super::WorkspaceRouter::for_args(&FmtArgs {
+            stdin: true,
+            stdin_filepath: Some(sub_virtual.clone()),
+            ..FmtArgs::default()
+        })
+        .expect("router");
+        assert!(
+            router.nearest_lazy_manifest(&sub_virtual).is_some(),
+            "lexical normalization must locate parent kayo.toml for non-existent path with `..`"
+        );
+
+        // 12. `--expand-smashed` works cleanly with `--check`, `--diff`, `--json`, and `--spec`.
+        let smashed_file = root.path().join("smashed.kayo");
+        fs::write(
+            &smashed_file,
+            "fn f() -> List<Int> {\n    [1000000000000000000, 2000000000000000000, 3000000000000000000, 4000000000000000000, 5000000000000000000, 6000000000000000000, 7000000000000000000]\n}\n",
+        )
+        .expect("write smashed");
+        let (expand_check_ok, json_ec) = run(
+            &FmtArgs {
+                paths: vec![smashed_file.clone()],
+                check: true,
+                cleanups: CleanupArgs {
+                    expand_smashed: true,
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            true,
+        )
+        .expect("--expand-smashed --check --json");
+        assert!(
+            !expand_check_ok,
+            "smashed file must need change under --expand-smashed --check"
+        );
+        let ecv: serde_json::Value = serde_json::from_str(&json_ec).expect("valid json");
+        assert_eq!(ecv["would_change"].as_array().map(Vec::len), Some(1));
+
+        let (expand_diff_ok, diff_out) = run(
+            &FmtArgs {
+                paths: vec![smashed_file],
+                diff: true,
+                cleanups: CleanupArgs {
+                    expand_smashed: true,
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("--expand-smashed --diff");
+        assert!(!expand_diff_ok);
+        assert!(diff_out.contains("+++ b/"), "expected unified diff:\n{diff_out}");
+
+        let dsl_smashed = root.path().join("smashed.mini");
+        fs::write(&dsl_smashed, "1+2\n").expect("write smashed.mini");
+        let (expand_spec_ok, _) = run(
+            &FmtArgs {
+                spec: Some(one_gram_spec),
+                paths: vec![dsl_smashed],
+                check: true,
+                cleanups: CleanupArgs {
+                    expand_smashed: true,
+                    no_cache: true,
+                    ..CleanupArgs::default()
+                },
+                ..FmtArgs::default()
+            },
+            false,
+        )
+        .expect("--expand-smashed --spec --check");
+        assert!(!expand_spec_ok);
     }
 }

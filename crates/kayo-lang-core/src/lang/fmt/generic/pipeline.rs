@@ -4,11 +4,12 @@
 use std::collections::BTreeSet;
 
 use super::coverage::{GenericFmtCoverage, GenericFmtMutantKind};
-use super::engine::{
-    DelimListMode, GenericCstFormatter, format_grammar_cst_once, lint_arena_smashed_lines,
+use super::lower::items_in_same_group_family;
+use super::policy::{CompiledFormatPolicy, cached_format_policy};
+use super::print::{
+    format_grammar_cst_once, format_node_ir, lint_arena_smashed_lines,
     verify_grammar_cst_idempotent,
 };
-use super::policy::{CompiledFormatPolicy, cached_format_policy};
 use crate::lang::core_ir::CoreGrammar;
 use crate::lang::cst::{
     GrammarCstResult, parse_grammar_cst_resilient, parse_grammar_cst_with_options,
@@ -32,7 +33,9 @@ pub struct GenericFormatDetailed {
     pub unchanged: bool,
     /// Coverage recorded across productions, `format { ... }` directives, and terminal pairs.
     pub coverage: GenericFmtCoverage,
-    /// Generic `smashed-line` lints emitted for crammed single-line steerable lists.
+    /// Generic `smashed-line` lints in original input `src` byte coordinates (from Pass 1).
+    pub before_lints: Vec<SmashedLineLint>,
+    /// Generic `smashed-line` lints emitted for crammed single-line steerable lists (in formatted coordinates).
     pub lints: Vec<SmashedLineLint>,
 }
 
@@ -138,14 +141,15 @@ pub(crate) fn format_parsed_with_runtime(
             .map_or_else(|| "parse failed".to_owned(), |d| d.message.clone());
         return Err(first);
     }
-    let (formatted, coverage, lints) =
+    let (formatted, coverage, before_lints) =
         format_grammar_cst_once(rt, before, policy, src, mutant, collect_coverage);
     if formatted == src && mutant.is_none() {
         return Ok(GenericFormatDetailed {
             formatted,
             unchanged: true,
             coverage,
-            lints,
+            lints: before_lints.clone(),
+            before_lints,
         });
     }
     let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &formatted, false);
@@ -185,6 +189,7 @@ pub(crate) fn format_parsed_with_runtime(
         formatted,
         unchanged: false,
         coverage,
+        before_lints,
         lints: after_lints,
     })
 }
@@ -315,21 +320,20 @@ pub(crate) fn format_range_from_parsed(
     let orig_slice = src.get(snap_start..snap_end).unwrap_or("");
     let mut out = String::new();
     for (idx, &(_, _, item)) in selected.iter().enumerate() {
-        let mut f = GenericCstFormatter::new(rt, parsed, policy, src, None, false, &off_ranges);
         if idx > 0 {
             let author_blank = parsed
                 .arena
                 .first_token(item)
                 .is_some_and(|t| parsed.arena.token(t).has_leading_blank_line());
-            let grouped = f.items_in_same_group_family(selected[idx - 1].2, item);
+            let grouped = items_in_same_group_family(&parsed.arena, policy, selected[idx - 1].2, item);
             if grouped && !author_blank {
                 out.push('\n');
             } else {
                 out.push_str("\n\n");
             }
         }
-        f.fmt_node(item, DelimListMode::Steerable);
-        let chunk = f.buf.out.trim_end_matches('\n');
+        let formatted_node = format_node_ir(rt, parsed, policy, src, item, &off_ranges);
+        let chunk = formatted_node.trim_end_matches('\n');
         out.push_str(chunk);
     }
     if out == orig_slice {

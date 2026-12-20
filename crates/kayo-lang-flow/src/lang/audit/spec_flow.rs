@@ -1876,6 +1876,13 @@ fn audit_prepared_driver<'scope>(
                     action: format!("Add a corpus case exercising multi-char hazard `{mh}`"),
                 });
             }
+            if gate_2d && uncovered_2d > 0 {
+                report.gate_ok = false;
+                report.gate_failures.push(format!(
+                    "formatter 2D completeness failed (`require_fmt_completeness = true`): \
+                     {uncovered_2d} uncovered cell(s) across trivia shapes, directive x trivia, and merge hazards"
+                ));
+            }
         }
 
         // Advisory Grammar LR(1) conflict coverage axis (separated from gated `fmt-2d`, with

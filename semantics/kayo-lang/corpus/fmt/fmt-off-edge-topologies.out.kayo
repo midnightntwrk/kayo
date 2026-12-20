@@ -1,0 +1,29 @@
+fn mid_body_off(x: Int) -> Int {
+    let a = x + 1;
+    // kayo-fmt: off
+    let   kept = a   +   10;
+    // kayo-fmt: on
+    let b = kept + 2;
+    b
+}
+
+fn interior_close_brace_off(x: Int) -> Int {
+    if x > 0 {
+        x + 1
+        // kayo-fmt: off
+    }else{
+        x   +   2
+    }
+}
+
+fn   stays_verbatim_after_close(x:Int)->Int{  x  +  3  }
+
+// kayo-fmt: on
+
+fn resumed_clean(x: Int) -> Int {
+    mid_body_off(x) + interior_close_brace_off(x) + stays_verbatim_after_close(x)
+}
+
+test fmt_off_edge_topologies {
+    resumed_clean(5)
+}

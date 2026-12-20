@@ -1,0 +1,33 @@
+/* Multi-line block comment
+   spanning two lines above machine */
+struct Empty {}
+
+machine Stepper {
+    states {
+        Idle,
+        Running { step: Int },
+        terminal Done { total: Int },
+    }
+
+    tapes {
+        acc: Int,
+    }
+
+    rule start: Idle -> Running { step: 1 } {
+        acc: a => a + 1,
+    }
+
+    rule advance: Running { step: s } -> if s >= 2 { Done { total: s } } else { Running { step: s + 1 } } {
+        acc: a => a + s,
+    }
+}
+
+test fmt_machine_init_and_multiline_delims {
+    let _e = new Empty { /* comment inside empty space_inside */};
+    let s1 = Stepper::init({ acc: 10 });
+    let s2 = Stepper::init({
+        acc: 20,
+    });
+    let r = Stepper::run({ acc: 5 });
+    s1.last.tapes.acc + s2.last.tapes.acc + r.last.tapes.acc
+}

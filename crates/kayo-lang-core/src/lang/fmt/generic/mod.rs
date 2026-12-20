@@ -1,16 +1,20 @@
 #![forbid(unsafe_code)]
 //! Topiary-inspired generic self-checking CST formatter for any user-defined [`CoreGrammar`].
 //!
-//! Organized into four cohesive submodules (`FMT-26`):
-//! - `policy`: precompiled integer-indexed formatting policy (`CompiledFormatPolicy`, `ProdFormatInfo`).
+//! Organized into six cohesive submodules (`FMT-30c`):
+//! - `policy`: Stage-0 precompiled formatting policy & static `ProdLayoutPlan`.
+//! - `ir`: flat 8-byte `Copy` `FmtOp` IR and packed `TokenEdges`.
+//! - `lower`: Stage-1 CST -> `FmtOp` lowering pass.
+//! - `print`: Stage-2 linear monomorphized (`Emit | Verify | LintOnly`) printer.
 //! - `coverage`: 2D formatter coverage accounting, `LR(1)` spacing boundaries, and mutant catalog.
-//! - `engine`: flat-arena single-pass formatting engine (`GenericCstFormatter`).
 //! - `pipeline`: self-checking, resilient, range, and cleanup entry points.
 
 pub(crate) mod coverage;
-pub(crate) mod engine;
+pub(crate) mod ir;
+pub(crate) mod lower;
 pub(crate) mod pipeline;
 pub(crate) mod policy;
+pub(crate) mod print;
 
 pub use coverage::{
     DirectiveMask, FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind,
@@ -23,7 +27,7 @@ pub use coverage::{
     scoped_node_directives, token_trivia_shapes,
 };
 pub(crate) use coverage::{observed_spacing_boundaries, reachable_lr_spacing_boundaries};
-pub(crate) use engine::{
+pub(crate) use print::{
     format_grammar_cst_once, lint_arena_smashed_lines, verify_grammar_cst_idempotent,
 };
 pub use pipeline::{

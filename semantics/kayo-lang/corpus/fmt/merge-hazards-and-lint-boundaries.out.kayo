@@ -1,0 +1,35 @@
+struct WideRow {
+    alpha_field_one: Int,
+    beta_field_two: Int,
+    gamma_field_three: Int,
+    delta_field_four: Int,
+    epsilon_field_five: Int,
+}
+
+fn merge_matrix(t: ((Int, Int), Int), opt: Option<Option<Int> >, flag: Bool, bits: U8) -> Int {
+    let chained = t.0 .1;
+    let neg = -chained;
+    let not_flag = !flag;
+    let unwrapped = match opt {
+        Option::Some(Option::Some(v)) => v,
+        _ => 0,
+    };
+    let cmp = if not_flag && (unwrapped <= 100) {
+        unwrapped + 1
+    } else {
+        unwrapped
+    };
+    let shifted = U8::to_int(bits >> 1);
+    let piped = [shifted]
+        |> List::map(|n| n + 10)
+        |> List::fold(0, |acc, n| acc + n * 2);
+    let ok_under_limit = new WideRow { alpha_field_one: 1, beta_field_two: 2, gamma_field_three: 3, delta_field_four: 4, epsilon_field_five: 5 };
+    // kayo-fmt: off
+    let   off_exempt = new WideRow { alpha_field_one: 1000000000, beta_field_two: 2000000000, gamma_field_three: 3000000000, delta_field_four: 4000000000, epsilon_field_five: 5000000000 };
+    // kayo-fmt: on
+    neg + cmp + piped + ok_under_limit.alpha_field_one + (off_exempt.alpha_field_one / 1000000000)
+}
+
+test fmt_merge_hazards_and_lint_boundaries {
+    merge_matrix(((1, 7), 9), Option::Some(Option::Some(20)), false, 16)
+}

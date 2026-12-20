@@ -20,7 +20,7 @@ pub mod lint;
 pub mod metamorphic;
 mod metrics;
 mod oracle;
-mod trivia_emit;
+pub(crate) mod purdom;
 
 #[cfg(test)]
 mod tests;
@@ -238,6 +238,8 @@ pub struct FormatDetailed {
     pub unchanged: bool,
     /// Generic production, directive, and terminal-pair coverage recorded when requested.
     pub coverage: GenericFmtCoverage,
+    /// Structural anti-smashing lint warnings in original input `src` byte coordinates (Pass 1).
+    pub before_lints: Vec<SmashedLineLint>,
     /// Structural anti-smashing lint warnings over the formatted CST.
     pub lints: Vec<SmashedLineLint>,
 }
@@ -300,6 +302,15 @@ pub fn format_parsed_detailed(
     before: &GrammarCstResult,
     collect_coverage: bool,
 ) -> Result<FormatDetailed, FormatError> {
+    format_parsed_detailed_with_mutant(src, before, None, collect_coverage)
+}
+
+fn format_parsed_detailed_with_mutant(
+    src: &str,
+    before: &GrammarCstResult,
+    mutant: Option<GenericFmtMutantKind>,
+    collect_coverage: bool,
+) -> Result<FormatDetailed, FormatError> {
     let eng = kayo_lang_engine();
     if !before.is_ok() {
         let err = parse_program(src).err().unwrap_or_else(|| {
@@ -320,16 +331,17 @@ pub fn format_parsed_detailed(
         return Err(FormatError::InputParse(err));
     }
 
-    let (formatted, coverage, lints) =
-        format_grammar_cst_once(&eng.runtime, before, &eng.policy, src, None, collect_coverage);
+    let (formatted, coverage, before_lints) =
+        format_grammar_cst_once(&eng.runtime, before, &eng.policy, src, mutant, collect_coverage);
 
-    // O(1) fast path: when already canonical, all 5 invariants hold trivially!
-    if formatted == src {
+    // O(1) fast path: when already canonical (and no mutant injected), all 5 invariants hold trivially!
+    if mutant.is_none() && formatted == src {
         return Ok(FormatDetailed {
             formatted,
             unchanged: true,
             coverage,
-            lints,
+            lints: before_lints.clone(),
+            before_lints,
         });
     }
 
@@ -372,13 +384,15 @@ pub fn format_parsed_detailed(
     }
 
     let after_lints =
-        verify_grammar_cst_idempotent(&eng.runtime, &after, &eng.policy, &formatted, None)
+        verify_grammar_cst_idempotent(&eng.runtime, &after, &eng.policy, &formatted, mutant)
             .map_err(|detail| FormatError::NotIdempotent { detail })?;
 
+    let unchanged = formatted == src;
     Ok(FormatDetailed {
         formatted,
-        unchanged: false,
+        unchanged,
         coverage,
+        before_lints,
         lints: after_lints,
     })
 }
@@ -389,6 +403,19 @@ pub fn format_parsed_detailed(
 pub fn format_source_resilient(src: &str) -> ResilientFormatResult {
     let parsed = parse_kayo_cst(src);
     format_kayo_resilient_from_parsed(src, &parsed)
+}
+
+/// Resilient formatting reusing an already-parsed `kayo-lang` CST (zero re-parse in `kayo lsp`!).
+///
+/// Verifies all 4 resilient invariants (lossless CST, non-gluing token preservation, comment
+/// preservation, and idempotence) on a `.kayo` source string (used by `kayo hillclimb` fuzzing
+/// of syntax-corrupted inputs — `FMT-30b`).
+///
+/// # Errors
+/// Returns a concise diagnostic if any resilient formatting invariant fails.
+pub fn verify_kayo_resilient_invariants(src: &str) -> Result<(), String> {
+    let eng = kayo_lang_engine();
+    metamorphic::check_resilient_invariants(&eng.runtime, &eng.policy, src)
 }
 
 /// Resilient formatting reusing an already-parsed `kayo-lang` CST (zero re-parse in `kayo lsp`!).
@@ -486,23 +513,5 @@ pub fn format_source_with_mutant(
 ) -> Result<String, FormatError> {
     let eng = kayo_lang_engine();
     let before = parse_grammar_cst_with_runtime(&eng.runtime, src, false);
-    if !before.is_ok() {
-        return Err(FormatError::InputParse(LangError::parse(
-            Span::new(0, 0, 1, 1),
-            "parse failed",
-        )));
-    }
-    let (formatted, _, _) =
-        format_grammar_cst_once(&eng.runtime, &before, &eng.policy, src, Some(mutant), false);
-    let after = parse_grammar_cst_with_runtime(&eng.runtime, &formatted, false);
-    if !after.is_ok() {
-        return Err(FormatError::ReparseFailed("mutant broke parse".to_owned()));
-    }
-    check_token_spelling_fidelity_arena(&before.arena, &after.arena, eng.policy.separators())
-        .map_err(|detail| FormatError::TokenSpellingMismatch { detail })?;
-    check_comment_attachment_fidelity_arena(&before.arena, &after.arena)
-        .map_err(|detail| FormatError::CommentMismatch { detail })?;
-    verify_grammar_cst_idempotent(&eng.runtime, &after, &eng.policy, &formatted, Some(mutant))
-        .map_err(|detail| FormatError::NotIdempotent { detail })?;
-    Ok(formatted)
+    format_parsed_detailed_with_mutant(src, &before, Some(mutant), false).map(|r| r.formatted)
 }

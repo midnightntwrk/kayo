@@ -549,13 +549,11 @@ fn run_fmt_fuzz_checks(cases: &[FuzzCase], case_failed: &mut [bool], failures: &
             }
             FuzzKind::Corrupted => {
                 let broken = make_syntax_corrupted_twin(&case.src, i);
-                let r1 = crate::lang::fmt::format_source_resilient(&broken);
-                let r2 = crate::lang::fmt::format_source_resilient(&r1.formatted);
-                if r2.formatted != r1.formatted {
+                if let Err(err) = crate::lang::fmt::verify_kayo_resilient_invariants(&broken) {
                     case_failed[i] = true;
                     push_failure(
                         failures,
-                        format!("{}: format_source_resilient was not idempotent", case.id),
+                        format!("{}: resilient formatter invariant failed: {err}", case.id),
                     );
                 }
             }

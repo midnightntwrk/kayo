@@ -1,0 +1,3 @@
+linear enum BadLinearEnum {
+    A,
+}

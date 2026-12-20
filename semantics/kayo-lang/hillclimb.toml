@@ -1663,6 +1663,36 @@ id = "fmt-trailing-comma-and-3tok-merge-out"
 file = "corpus/fmt/trailing-comma-and-3tok-merge.out.kayo"
 expect = "ok:tuple(int(33), tuple(int(7), bool(true)))"
 
+[[program]]
+id = "fmt-machine-init-and-multiline-delims-in"
+file = "corpus/fmt/machine-init-and-multiline-delims.in.kayo"
+expect = "ok:int(39)"
+
+[[program]]
+id = "fmt-machine-init-and-multiline-delims-out"
+file = "corpus/fmt/machine-init-and-multiline-delims.out.kayo"
+expect = "ok:int(39)"
+
+[[program]]
+id = "fmt-off-edge-topologies-in"
+file = "corpus/fmt/fmt-off-edge-topologies.in.kayo"
+expect = "ok:int(32)"
+
+[[program]]
+id = "fmt-off-edge-topologies-out"
+file = "corpus/fmt/fmt-off-edge-topologies.out.kayo"
+expect = "ok:int(32)"
+
+[[program]]
+id = "fmt-merge-hazards-and-lint-boundaries-in"
+file = "corpus/fmt/merge-hazards-and-lint-boundaries.in.kayo"
+expect = "ok:int(52)"
+
+[[program]]
+id = "fmt-merge-hazards-and-lint-boundaries-out"
+file = "corpus/fmt/merge-hazards-and-lint-boundaries.out.kayo"
+expect = "ok:int(52)"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -1707,6 +1737,18 @@ compiler_cases = [
     { file = "corpus/compiler/syntax-refusal-double-comma.kayo", action = "parse_error", expect = "parse-error" },
     { file = "corpus/compiler/syntax-refusal-unclosed-paren.kayo", action = "parse_error", expect = "parse-error" },
     { file = "corpus/compiler/syntax-refusal-missing-rhs.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-unclosed-brace.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-unclosed-bracket.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-unterminated-string.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-unterminated-block-comment.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-bad-hex-prefix.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-trailing-dot-float.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-illegal-token.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-pub-import.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-linear-enum.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-precedence-trailing-comma.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-format-lit-trailing-comma.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-format-target-trailing-comma.kayo", action = "parse_error", expect = "parse-error" },
 ]
 
 # User-declared cross-case metamorphic properties (same schema as kayo-check [[property]])
@@ -1777,6 +1819,9 @@ cases = [
   "fmt-2d-invariants-and-mutants-out",
   "fmt-precedence-and-tier-bc-out",
   "fmt-trailing-comma-and-3tok-merge-out",
+  "fmt-machine-init-and-multiline-delims-out",
+  "fmt-off-edge-topologies-out",
+  "fmt-merge-hazards-and-lint-boundaries-out",
 ]
 
 [[property]]
@@ -1811,6 +1856,13 @@ cases = ["fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out"]
 name = "fmt-converges-comments-attachments"
 description = "Messy comments (leading, trailing, inline block, EOF, blank lines) converge without teleportation"
 projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out"]
+
+[[property]]
+name = "fmt-eval-equiv-comments-attachments"
+description = "Messy and formatted comment-attachment programs execute identically"
+projection = "result"
 relation = "equivalent_outputs"
 cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out"]
 
@@ -1911,6 +1963,48 @@ description = "Messy and formatted precedence and Tier-B/C programs execute iden
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["fmt-precedence-and-tier-bc-in", "fmt-precedence-and-tier-bc-out"]
+
+[[property]]
+name = "fmt-converges-machine-init-and-multiline-delims"
+description = "Messy M::init/M::run multiline delimiters, TransBrace/TransIf, and multiline block comments converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-machine-init-and-multiline-delims-in", "fmt-machine-init-and-multiline-delims-out"]
+
+[[property]]
+name = "fmt-eval-equiv-machine-init-and-multiline-delims"
+description = "Messy and formatted M::init/M::run and multiline delimiter programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-machine-init-and-multiline-delims-in", "fmt-machine-init-and-multiline-delims-out"]
+
+[[property]]
+name = "fmt-converges-fmt-off-edge-topologies"
+description = "Interior-`}` kayo-fmt: off and mid-body kayo-fmt: off/on toggles converge canonically without leaking verbatim state"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out"]
+
+[[property]]
+name = "fmt-eval-equiv-fmt-off-edge-topologies"
+description = "Messy and formatted fmt-off edge topology programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out"]
+
+[[property]]
+name = "fmt-converges-merge-hazards-and-lint-boundaries"
+description = "Merge-hazard spacing matrix (`> >`, `.0 .1`, `-`, `!`, `<=`, `>>`, `|>`) and lint exemption boundaries converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-merge-hazards-and-lint-boundaries-in", "fmt-merge-hazards-and-lint-boundaries-out"]
+
+[[property]]
+name = "fmt-eval-equiv-merge-hazards-and-lint-boundaries"
+description = "Messy and formatted merge-hazard and lint-boundary programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-merge-hazards-and-lint-boundaries-in", "fmt-merge-hazards-and-lint-boundaries-out"]
 
 [[group]]
 key = "fmt"
@@ -2384,21 +2478,21 @@ cases = ["130-patterns-resources-guard-shadow", "131-trace-receivers-and-folds",
 id = "fmt:token-spelling-and-steering"
 category = "CST Formatter"
 description = "Formatter preserves raw hex literals, pipe chains, nested generics, right-shifts, bits!, and steerable trailing-comma / newline structs"
-cases = ["fmt-hex-and-pipes-in", "fmt-hex-and-pipes-out", "fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out"]
+cases = ["fmt-hex-and-pipes-in", "fmt-hex-and-pipes-out", "fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out", "fmt-trailing-comma-and-3tok-merge-in", "fmt-trailing-comma-and-3tok-merge-out", "fmt-machine-init-and-multiline-delims-in", "fmt-machine-init-and-multiline-delims-out", "fmt-merge-hazards-and-lint-boundaries-in", "fmt-merge-hazards-and-lint-boundaries-out"]
 rules = ["fmt::KExpr::HexLit", "fmt::KExpr::Pipe", "fmt::KType::Generic", "fmt::KExpr::Shr", "fmt::KPat::Bits", "fmt::KExpr::StructLit", "fmt_dir::chain:KExpr::Pipe", "fmt_dir::inline:KExpr::StructLit", "fmt_dir::steerable:KFieldInitList"]
 
 [[obligation]]
 id = "fmt:comments-and-surface"
 category = "CST Formatter"
 description = "Formatter preserves Roslyn/Biome leading, trailing, inline & newline block, EOF comments, blank lines, and grammar/machine surface"
-cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out", "fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out"]
+cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out", "fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-precedence-and-tier-bc-in", "fmt-precedence-and-tier-bc-out"]
 rules = ["fmt::KTopItem::Grammar", "fmt::KTopItem::Machine", "fmt::KTopItem::Law", "fmt::KGrammarSym::TypedSep1", "fmt_dir::block:KTopItem::Grammar", "fmt_dir::blank_line:KProgram::Program.items", "fmt_trivia::own_line_comment", "fmt_trivia::trailing_line_comment", "fmt_trivia::inline_block_comment", "fmt_trivia::newline_block_comment", "fmt_trivia::blank_line", "fmt_trivia::eof_comment", "fmt_2d::block::newline_block_comment", "fmt_2d::chain::own_line_comment", "fmt_2d::chain::trailing_line_comment"]
 
 [[obligation]]
 id = "fmt:grammar-format-fmt-off-and-lints"
 category = "CST Formatter"
 description = "Formatter covers co-located grammar format { ... }, own-line & trailing // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
-cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out"]
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out", "fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out"]
 rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KFieldDeclList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing", "fmt_2d::steerable::fmt_off_own_line", "fmt_2d::group::blank_line"]
 
 [coverage]

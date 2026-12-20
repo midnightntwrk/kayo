@@ -92,8 +92,55 @@ pub(crate) fn run_metamorphic_suite(
         op_format_range_boundary_sweep(rt, policy, &picked),
         op_steerable_multiline_sweep(rt, policy, &sweep_sample, verify_kayo_parser),
         op_adversarial_non_c_synthetic_suite(),
+        super::purdom::op_purdom_and_delim_break_sweep(rt, policy, &picked, verify_kayo_parser),
+        super::purdom::op_dfa_lr_merge_hazard_sweep(rt, policy, &picked, verify_kayo_parser),
+        super::purdom::op_negative_and_adversarial_trivia_sweep(rt, policy, &picked),
     ];
     MetamorphicSuiteResult { results }
+}
+
+/// Shared metamorphic oracle for Purdom-synthesized / delimiter-break candidates (`FMT-30b`):
+/// runs the full 5-part CST oracle + `lint_arena_smashed_lines` parity, and when
+/// `verify_kayo_parser == true` AND `parse_program(src).is_ok()`, asserts `parse_program(&formatted)`
+/// and `canon_surface` invariance (logging known `syntax.kayo \ parser/` reverse gaps without
+/// blocking on deferred `PARSE-1`).
+pub(crate) fn verify_metamorphic_candidate_purdom(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+    parsed: &GrammarCstResult,
+    verify_kayo_parser: bool,
+) -> Result<GenericFormatDetailed, String> {
+    let det = format_parsed_with_runtime(rt, policy, src, parsed, None, false)?;
+    let fast_lints = if det.unchanged {
+        lint_arena_smashed_lines(rt, parsed, policy, src)
+    } else {
+        let after = parse_grammar_cst_with_runtime(rt, &det.formatted, false);
+        lint_arena_smashed_lines(rt, &after, policy, &det.formatted)
+    };
+    if fast_lints != det.lints {
+        return Err(format!(
+            "lint_arena_smashed_lines drifted from format_grammar_cst_once ({} vs {} lints)",
+            fast_lints.len(),
+            det.lints.len()
+        ));
+    }
+    if verify_kayo_parser
+        && let Ok(prog_before) = crate::lang::parser::parse_program(src)
+    {
+        let prog_after = crate::lang::parser::parse_program(&det.formatted).map_err(|e| {
+            format!(
+                "formatted output rejected by rust parser: {e}\n{}",
+                det.formatted
+            )
+        })?;
+        let d_before = crate::lang::hash::canon_surface(&prog_before);
+        let d_after = crate::lang::hash::canon_surface(&prog_after);
+        if d_before != d_after {
+            return Err(format!("canon_surface drifted ({d_before} != {d_after})"));
+        }
+    }
+    Ok(det)
 }
 
 /// Shared metamorphic oracle: verifies all 5 generic invariants, exact `lint_arena_smashed_lines`
@@ -237,7 +284,7 @@ fn op_prefix_and_deletion_sweep(
     }
 }
 
-fn check_resilient_invariants(
+pub(crate) fn check_resilient_invariants(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
     snippet: &str,
@@ -256,6 +303,29 @@ fn check_resilient_invariants(
     {
         return Err(format!(
             "resilient formatter altered or glued tokens: {detail}"
+        ));
+    }
+    // 4th invariant (`FMT-30b`): comment preservation across resilient formatting (every comment
+    // trivia in `p1` must survive in `p2` in exact order without loss or duplication).
+    let comments_before: Vec<&str> = p1
+        .arena
+        .trivia
+        .iter()
+        .filter(|tr| tr.is_comment())
+        .map(|tr| p1.arena.trivia_text(*tr).trim_end())
+        .collect();
+    let comments_after: Vec<&str> = p2
+        .arena
+        .trivia
+        .iter()
+        .filter(|tr| tr.is_comment())
+        .map(|tr| p2.arena.trivia_text(*tr).trim_end())
+        .collect();
+    if comments_before != comments_after {
+        return Err(format!(
+            "resilient formatter altered comments (before {} vs after {})",
+            comments_before.len(),
+            comments_after.len()
         ));
     }
     let r2 = format_resilient_from_parsed(rt, policy, &r1.formatted, &p2);
@@ -280,7 +350,7 @@ fn detect_all_line_comment_prefixes(rt: &CompiledGrammarRuntime) -> Vec<&'static
     out
 }
 
-fn detect_line_comment_prefix(rt: &CompiledGrammarRuntime) -> Option<&'static str> {
+pub(crate) fn detect_line_comment_prefix(rt: &CompiledGrammarRuntime) -> Option<&'static str> {
     detect_all_line_comment_prefixes(rt).into_iter().next()
 }
 
@@ -299,7 +369,9 @@ fn detect_all_block_comment_delims(rt: &CompiledGrammarRuntime) -> Vec<(&'static
     out
 }
 
-fn detect_block_comment_delims(rt: &CompiledGrammarRuntime) -> Option<(&'static str, &'static str)> {
+pub(crate) fn detect_block_comment_delims(
+    rt: &CompiledGrammarRuntime,
+) -> Option<(&'static str, &'static str)> {
     detect_all_block_comment_delims(rt).into_iter().next()
 }
 
@@ -823,11 +895,10 @@ fn op_steerable_multiline_sweep(
             let new_head = single_head.as_ref().is_some_and(|h| {
                 !h.is_empty() && seen_single_heads.len() < 16 && !seen_single_heads.contains(h)
             });
+            // Uncapped across all distinct `(parent_kind, list_kind, is_single)` contexts
+            // (`FMT-30b`), with `new_head` separately bounded to 16 extra probes!
             if !new_ctx && !new_head {
                 continue;
-            }
-            if probes >= 32 {
-                break;
             }
 
             let mut candidate = String::with_capacity(src.len() + 2);
@@ -868,6 +939,7 @@ fn op_steerable_multiline_sweep(
 }
 
 /// Operator 4: `format_range` boundary sweep over valid, `fmt: off`, and broken inputs.
+#[expect(clippy::too_many_lines, reason = "sweeps full, empty, and partial sub-file ranges with prefix/suffix preservation checks")]
 fn op_format_range_boundary_sweep(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
@@ -903,6 +975,8 @@ fn op_format_range_boundary_sweep(
                 .unwrap_or(0);
             let ranges = [
                 (0usize, 0usize),
+                (0, mid),
+                (mid, text.len()),
                 (0, text.len()),
                 (mid, mid),
                 (text.len(), text.len()),
@@ -938,6 +1012,15 @@ fn op_format_range_boundary_sweep(
                         edited.push_str(&text[..s]);
                         edited.push_str(&repl);
                         edited.push_str(&text[e..]);
+                        if !edited.starts_with(&text[..s]) || !edited.ends_with(&text[e..]) {
+                            return MetamorphicOpResult {
+                                id: ID,
+                                probes,
+                                failure: Some(format!(
+                                    "format_range failed prefix/suffix byte preservation for ({rs}..{re}) in `{label}`"
+                                )),
+                            };
+                        }
                         let after = parse_grammar_cst_with_runtime(rt, &edited, false);
                         if !after.is_ok() {
                             return MetamorphicOpResult {
@@ -1162,7 +1245,15 @@ grammar HLang: HLex <-> HExpr {
                 )),
             };
         }
-        let _ = format_grammar_range(g, &formatted, 0, formatted.len());
+        if let Err(err) = format_grammar_range(g, &formatted, 0, formatted.len()) {
+            return MetamorphicOpResult {
+                id: ID,
+                probes,
+                failure: Some(format!(
+                    "synthetic DSL `{label}` format_grammar_range failed: {err}"
+                )),
+            };
+        }
     }
 
     MetamorphicOpResult {

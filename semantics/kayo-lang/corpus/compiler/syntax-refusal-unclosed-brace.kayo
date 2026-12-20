@@ -1,0 +1,2 @@
+fn bad_unclosed_brace() -> Int {
+    1

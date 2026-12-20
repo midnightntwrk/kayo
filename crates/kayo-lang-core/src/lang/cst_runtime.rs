@@ -124,14 +124,117 @@ impl FastDfa {
         best
     }
 
-    /// Returns `true` iff any non-dead DFA state has a live transition on byte `b`
-    /// (used to classify multi-line block comments like `/* */`, `(* *)`, `{- -}`, `<!-- -->`
-    /// purely from the compiled DFA without hardcoding comment delimiters — `FMT-29c`).
+    /// Returns `true` iff any non-dead DFA state transitions on `b'\n'` into a live state that
+    /// still has at least one outgoing transition (distinguishing multi-line block comments like
+    /// `/* */`, `(* *)`, `{- -}`, `<!-- -->` from newline-consuming line comments like
+    /// `//[^\n]*\n?` where `\n` enters a sink accepting state with no outgoing transitions —
+    /// `FMT-30a`).
     #[inline]
-    pub(crate) fn accepts_byte_anywhere(&self, b: u8) -> bool {
+    pub(crate) fn accepts_interior_newline(&self) -> bool {
         let num_states = self.accept.len();
-        let bi = usize::from(b);
-        (0..num_states).any(|st| self.trans[st * 256 + bi] != u16::MAX)
+        let bi = usize::from(b'\n');
+        (0..num_states).any(|st| {
+            let next = self.trans[st * 256 + bi];
+            if next == u16::MAX {
+                return false;
+            }
+            let row = usize::from(next) * 256;
+            self.trans[row..row + 256].iter().any(|&t| t != u16::MAX)
+        })
+    }
+
+    /// Synthesizes a short, readable, valid UTF-8 token accepted by this DFA that is NOT in
+    /// `forbidden` (used by Purdom '72 grammar-driven sentence generation — `FMT-30b`).
+    pub(crate) fn find_shortest_accepted(
+        &self,
+        forbidden: &BTreeSet<String>,
+    ) -> Option<String> {
+        use std::collections::VecDeque;
+
+        const PREFERRED_BYTES: &[u8] = b"a0_\"x1b2c3A9-+.!#$%&'()*,/:;<=>?@[\\]^`{|}~BCDEFGHIJKLMNOPQRSTUVWXYZdefghijklmnopqrstuvwyz45678 ";
+        if self.accept.is_empty() {
+            return None;
+        }
+        // Prefer readable lowercase/digit/quote/punctuation ASCII bytes so generated sentences
+        // are human-readable and avoid control characters.
+        let mut queue: VecDeque<(u16, Vec<u8>)> = VecDeque::new();
+        let mut visits = vec![0u8; self.accept.len()];
+        queue.push_back((self.start, Vec::new()));
+
+        let mut expansions = 0usize;
+        while let Some((st, bytes)) = queue.pop_front() {
+            if expansions >= 512 {
+                break;
+            }
+            expansions += 1;
+            if !bytes.is_empty()
+                && self.accept[usize::from(st)]
+                && let Ok(s) = std::str::from_utf8(&bytes)
+                && !forbidden.contains(s)
+                && self.longest_prefix(s.as_bytes()) == Some(s.len())
+            {
+                return Some(s.to_owned());
+            }
+            if bytes.len() >= 16 {
+                continue;
+            }
+            let row = usize::from(st) * 256;
+            // First try preferred readable ASCII bytes, then any remaining printable ASCII.
+            for &b in PREFERRED_BYTES {
+                let next = self.trans[row + usize::from(b)];
+                if next != u16::MAX && visits[usize::from(next)] < 4 {
+                    visits[usize::from(next)] += 1;
+                    let mut nb = bytes.clone();
+                    nb.push(b);
+                    queue.push_back((next, nb));
+                }
+            }
+        }
+        None
+    }
+
+    /// Synthesizes a short non-empty printable ASCII prefix that enters a live, NON-accepting
+    /// DFA state (e.g. `"\"a"`, `"/*"`, `"0x"`, `"1."`), for universal negative lexer testing
+    /// (`FMT-30b`).
+    pub(crate) fn find_non_accepting_prefix(&self) -> Option<String> {
+        use std::collections::VecDeque;
+
+        const PREFERRED_BYTES: &[u8] = b"\"/*01x.a-({<!#$%&'+=:;?@\\^_|~";
+        if self.accept.is_empty() {
+            return None;
+        }
+        let mut queue: VecDeque<(u16, Vec<u8>)> = VecDeque::new();
+        let mut seen = vec![false; self.accept.len()];
+        seen[usize::from(self.start)] = true;
+        queue.push_back((self.start, Vec::new()));
+
+        let mut expansions = 0usize;
+        while let Some((st, bytes)) = queue.pop_front() {
+            if expansions >= 256 {
+                break;
+            }
+            expansions += 1;
+            if !bytes.is_empty()
+                && !self.accept[usize::from(st)]
+                && let Ok(s) = std::str::from_utf8(&bytes)
+            {
+                return Some(s.to_owned());
+            }
+            if bytes.len() >= 8 {
+                continue;
+            }
+            let row = usize::from(st) * 256;
+            for b in PREFERRED_BYTES.iter().copied().chain(0x21u8..=0x7Eu8) {
+                let next = self.trans[row + usize::from(b)];
+                if next != u16::MAX && !seen[usize::from(next)] {
+                    seen[usize::from(next)] = true;
+                    let mut nb = bytes.clone();
+                    nb.push(b);
+                    queue.push_back((next, nb));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -326,7 +429,7 @@ impl CompiledGrammarRuntime {
                 let is_block = is_block_hint
                     || scope == "block_comment"
                     || name.to_ascii_lowercase().contains("block")
-                    || fast.accepts_byte_anywhere(b'\n');
+                    || fast.accepts_interior_newline();
                 for (b, flag) in fast.start_bytes.iter().enumerate() {
                     if *flag {
                         comment_start_bytes[b] = true;
@@ -1414,9 +1517,7 @@ fn build_skip_classifiers(
         } else {
             let is_block = spec.scope == "block_comment"
                 || spec.name.to_ascii_lowercase().contains("block")
-                || spec.pattern.contains("\\*")
-                || spec.pattern.contains("/*")
-                || fast.accepts_byte_anywhere(b'\n');
+                || fast.accepts_interior_newline();
             for (b, flag) in fast.start_bytes.iter().enumerate() {
                 if *flag {
                     comment_start_bytes[b] = true;

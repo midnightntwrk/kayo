@@ -1,0 +1,3 @@
+fn bad_hex_prefix() -> Int {
+    0x
+}

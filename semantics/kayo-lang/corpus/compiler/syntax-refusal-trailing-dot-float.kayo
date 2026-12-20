@@ -1,0 +1,3 @@
+fn bad_trailing_dot_float() -> F64 {
+    1.
+}

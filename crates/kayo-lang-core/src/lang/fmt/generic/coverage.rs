@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::engine::collect_separated_items_fast;
+use super::lower::collect_separated_items_fast;
 use super::policy::{
     ChildBindingAction, CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP, PF_INLINE,
     PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE, PF_STEERABLE_NO_TRAIL, PF_TIGHT, cached_format_policy,
@@ -1196,10 +1196,10 @@ fn record_token_2d_coverage(
     {
         if tr.is_comment() {
             let tr_text = arena.trivia_text(*tr);
-            if tr_text.starts_with("//") && policy.merge_hazards.contains("//") {
-                cov.merge_hazards_hit.insert("//".to_owned());
-            } else if tr_text.starts_with("/*") && policy.merge_hazards.contains("/*") {
-                cov.merge_hazards_hit.insert("/*".to_owned());
+            for haz in &policy.merge_hazards {
+                if tr_text.starts_with(haz.as_str()) {
+                    cov.merge_hazards_hit.insert(haz.clone());
+                }
             }
         }
     }

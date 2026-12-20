@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::lang::core_ir::{CoreFormatDirective, CoreGrammar, FormatTarget};
 use crate::lang::cst::{EbnfListKind, GRAMMAR_NT_BASE, PrecArity};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::grammar_lr::CfgTerm;
+use crate::lang::grammar_lr::{CfgSym, CfgTerm};
 use crate::lang::syntax_tree::SyntaxKind;
 
 #[doc(hidden)]
@@ -88,6 +88,58 @@ pub(super) enum ChildBindingAction {
     Indent,
 }
 
+/// Static classification of a balanced `{ ... }` pair in a production's RHS (`FMT-30c` Stage 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BracePlanKind {
+    /// Always formats as a multiline block (collapsing `{}` if empty and comment-free).
+    AlwaysBlock,
+    /// Formats as a block UNLESS a later sibling child starts with `{` at runtime
+    /// (e.g. `KRuleBody::TransBrace`).
+    BlockUnlessFollowedByBrace,
+    /// Formats as a block ONLY when author-steered multiline (`open` trailing `\n` or `close`
+    /// leading `\n`), e.g. non-last `{}` in `KRuleBody::TransIf` or `inline` without `space_inside`.
+    SteeredBrace,
+    /// Never promoted to a block by brace analysis (e.g. `inline` with `space_inside "{" "}"`
+    /// or `tight_inside "{" "}"`); may still be a [`DelimSteerablePlan`].
+    InlineOnly,
+}
+
+/// One precompiled `{ ... }` pair in a production's RHS (`FMT-30c` Stage 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BracePairPlan {
+    pub(crate) open_idx: u16,
+    pub(crate) close_idx: u16,
+    pub(crate) kind: BracePlanKind,
+}
+
+/// One statically verified delimited steerable span `(open_idx..=close_idx)` whose inner RHS
+/// is strictly `[SteerableList]` or `[Head, SepLit, SteerableList]` with zero nested delimiters
+/// (`FMT-30c` Stage 0 — makes P0-1 nested-delimiter corruption structurally unrepresentable!).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "compact Stage-0 plan flags precompiled once per grammar production")]
+pub(crate) struct DelimSteerablePlan {
+    pub(crate) open_idx: u16,
+    pub(crate) close_idx: u16,
+    pub(crate) is_brace: bool,
+    pub(crate) is_head_tail: bool,
+    pub(crate) list_child_idx: u16,
+    pub(crate) list_nt: u16,
+    pub(crate) sep_id: u16,
+    pub(crate) sep_str: String,
+    pub(crate) no_trailing_sep: bool,
+    pub(crate) scope_cov_key: Option<String>,
+    pub(crate) list_nonterm: String,
+    pub(crate) is_ebnf_sep: bool,
+}
+
+/// Precompiled per-production layout plan computed ONCE from `prod.rhs` + format directives
+/// (`FMT-30c` Stage 0).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProdLayoutPlan {
+    pub(crate) brace_plans: Vec<BracePairPlan>,
+    pub(crate) delim_steerables: Vec<DelimSteerablePlan>,
+}
+
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
 pub struct ProdFormatInfo {
@@ -132,6 +184,12 @@ pub struct CompiledFormatPolicy {
     pub(super) merge_hazards: BTreeSet<String>,
     /// All separator literals used by grammar list rules (for token-spelling fidelity oracle).
     pub(super) separators: BTreeSet<String>,
+    /// Interned separator string table indexed by `sep_id: u16` (index `0` is always `","`).
+    pub(crate) sep_table: Vec<String>,
+    /// Precompiled per-production layout plans indexed by `prod_idx` (`FMT-30c` Stage 0).
+    pub(crate) prod_plans: Vec<ProdLayoutPlan>,
+    /// Static `can_derive_empty[nt]` fixed-point over `cfg.prods` (valid even on `KLT3` tables).
+    pub(crate) nt_can_derive_empty: Vec<bool>,
     /// L1-resident packed bitmatrix (`prev_tid * root_space_stride + next_tid`) caching the exact
     /// root-scope + default spacing decision (`true` = insert space) in 1 load + 1 shift (`FMT-27`).
     root_space_bits: Vec<u64>,
@@ -581,6 +639,9 @@ impl CompiledFormatPolicy {
             if matches!(m.ebnf_list, EbnfListKind::Sep(_)) {
                 flags |= PF_EBNF_SEP;
             }
+            if (flags & PF_MAYBE_STEERABLE) != 0 && m.default_sep.is_none() {
+                separators.insert(",".to_owned());
+            }
 
             let mut group_mask = 0u64;
             let group_key = m
@@ -702,6 +763,20 @@ impl CompiledFormatPolicy {
             }
         }
 
+        let mut sep_table: Vec<String> = vec![",".to_owned()];
+        for s in &separators {
+            if !sep_table.contains(s) {
+                sep_table.push(s.clone());
+            }
+        }
+        let (nt_can_derive_empty, prod_plans) = compile_prod_layout_plans(
+            rt,
+            &scopes,
+            &prod_info,
+            &scoped_steerable,
+            &mut sep_table,
+        );
+
         Self {
             scopes,
             prod_info,
@@ -713,9 +788,36 @@ impl CompiledFormatPolicy {
             declared_keys: raw.declared_keys,
             merge_hazards: rt.merge_hazards.clone(),
             separators,
+            sep_table,
+            prod_plans,
+            nt_can_derive_empty,
             root_space_bits,
             root_space_stride,
         }
+    }
+
+    /// Returns the interned `sep_id` for `sep`, falling back to `0` (`","`).
+    #[inline]
+    pub(crate) fn sep_id_of(&self, sep: &str) -> u16 {
+        self.sep_table
+            .iter()
+            .position(|s| s == sep)
+            .and_then(|i| u16::try_from(i).ok())
+            .unwrap_or(0)
+    }
+
+    /// Returns the interned separator text for `sep_id`.
+    #[inline]
+    pub(crate) fn sep_text(&self, sep_id: u16) -> &str {
+        self.sep_table
+            .get(usize::from(sep_id))
+            .map_or(",", String::as_str)
+    }
+
+    /// Returns the precompiled Stage-0 [`ProdLayoutPlan`] for `prod_idx`.
+    #[inline]
+    pub(crate) fn layout_plan(&self, prod_idx: usize) -> Option<&ProdLayoutPlan> {
+        self.prod_plans.get(prod_idx)
     }
 
     /// `O(1)` L1-resident lookup for root-scope + default spacing (`None` if either terminal ID is
@@ -762,4 +864,364 @@ impl CompiledFormatPolicy {
         }
         false
     }
+}
+
+/// Computes `can_derive_empty[nt]` and `can_start_with_brace[nt]` via fixed-point iteration over
+/// `cfg.prods` (independent of `cfg.nullable`/`cfg.first`, which `KLT3` does not serialize), then
+/// compiles one [`ProdLayoutPlan`] per production (`FMT-30c` Stage 0).
+#[expect(
+    clippy::too_many_lines,
+    reason = "single-pass Stage-0 static layout plan compiler over CFG productions"
+)]
+fn compile_prod_layout_plans(
+    rt: &CompiledGrammarRuntime,
+    scopes: &[CompiledSpaceScope],
+    prod_info: &[ProdFormatInfo],
+    scoped_steerable: &[Option<Vec<Option<bool>>>],
+    sep_table: &mut Vec<String>,
+) -> (Vec<bool>, Vec<ProdLayoutPlan>) {
+    let cfg = &rt.table.cfg;
+    let terms = &cfg.terms;
+    let num_nt = cfg.nonterms.len();
+
+    // 1. Fixed-point `can_derive_empty[nt]`
+    let mut can_derive_empty = vec![false; num_nt];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for prod in &cfg.prods {
+            if prod.lhs < num_nt && !can_derive_empty[prod.lhs] {
+                let nullable = prod.rhs.iter().all(|sym| match *sym {
+                    CfgSym::Term(_) => false,
+                    CfgSym::NonTerm(nt) => can_derive_empty.get(nt).copied().unwrap_or(false),
+                });
+                if nullable {
+                    can_derive_empty[prod.lhs] = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    // 2. Fixed-point `can_start_with_brace[nt]`
+    let open_brace_tid = terms
+        .iter()
+        .position(|t| matches!(t, CfgTerm::Lit(s) if s == "{"));
+    let mut can_start_with_brace = vec![false; num_nt];
+    if let Some(btid) = open_brace_tid {
+        let mut changed_b = true;
+        while changed_b {
+            changed_b = false;
+            for prod in &cfg.prods {
+                if prod.lhs >= num_nt || can_start_with_brace[prod.lhs] {
+                    continue;
+                }
+                for sym in &prod.rhs {
+                    match *sym {
+                        CfgSym::Term(tid) => {
+                            if tid == btid {
+                                can_start_with_brace[prod.lhs] = true;
+                                changed_b = true;
+                            }
+                            break;
+                        }
+                        CfgSym::NonTerm(nt) => {
+                            if can_start_with_brace.get(nt).copied().unwrap_or(false) {
+                                can_start_with_brace[prod.lhs] = true;
+                                changed_b = true;
+                                break;
+                            }
+                            if !can_derive_empty.get(nt).copied().unwrap_or(false) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Index productions per LHS nonterminal for O(1) steerable lookup on child NTs.
+    let mut prods_by_lhs: Vec<Vec<usize>> = vec![Vec::new(); num_nt];
+    for (pi, prod) in cfg.prods.iter().enumerate() {
+        if prod.lhs < num_nt {
+            prods_by_lhs[prod.lhs].push(pi);
+        }
+    }
+
+    let term_lit = |sym: CfgSym| -> Option<&str> {
+        match sym {
+            CfgSym::Term(tid) => match terms.get(tid) {
+                Some(CfgTerm::Lit(s)) => Some(s.as_str()),
+                _ => None,
+            },
+            CfgSym::NonTerm(_) => None,
+        }
+    };
+
+    let intern_sep = |sep_table: &mut Vec<String>, sep: &str| -> u16 {
+        if let Some(i) = sep_table.iter().position(|s| s == sep) {
+            u16::try_from(i).unwrap_or(0)
+        } else {
+            let idx = u16::try_from(sep_table.len()).unwrap_or(0);
+            sep_table.push(sep.to_owned());
+            idx
+        }
+    };
+
+    let can_accept_trailing_sep = |list_nt: usize, sep: &str| -> bool {
+        if can_derive_empty.get(list_nt).copied().unwrap_or(false) {
+            return true;
+        }
+        prods_by_lhs.get(list_nt).is_some_and(|pids| {
+            pids.iter().any(|&pi| {
+                cfg.prods
+                    .get(pi)
+                    .and_then(|p| p.rhs.last().copied())
+                    .and_then(term_lit)
+                    == Some(sep)
+            })
+        })
+    };
+
+    let mut plans = Vec::with_capacity(prod_info.len());
+    for (prod_idx, pf) in prod_info.iter().enumerate() {
+        let Some(prod) = cfg.prods.get(prod_idx) else {
+            plans.push(ProdLayoutPlan::default());
+            continue;
+        };
+
+        // Scope brace flags matching `scope_has_{tight,space}_inside_brace`.
+        let scope_tight_brace = pf
+            .scope_ids
+            .iter()
+            .any(|&sid| sid != NO_SCOPE && scopes[usize::from(sid)].tight_inside_brace)
+            || scopes.first().is_some_and(|s| s.tight_inside_brace);
+        let scope_space_brace = pf
+            .scope_ids
+            .iter()
+            .any(|&sid| sid != NO_SCOPE && scopes[usize::from(sid)].space_inside_brace)
+            || scopes.first().is_some_and(|s| s.space_inside_brace);
+
+        let is_block_node = (pf.flags & PF_BLOCK) != 0;
+        let is_inline_node = (pf.flags & PF_INLINE) != 0;
+
+        // A. Balanced delimiter matching via stack (`()`, `[]`, `{}`).
+        let mut stack: Vec<(usize, &'static str)> = Vec::new();
+        let mut balanced_delims: Vec<(usize, usize, bool)> = Vec::new();
+        let mut raw_braces: Vec<(usize, usize)> = Vec::new();
+        let mut brace_open: Option<usize> = None;
+
+        for (i, &sym) in prod.rhs.iter().enumerate() {
+            let Some(lit) = term_lit(sym) else {
+                continue;
+            };
+            match lit {
+                "(" => stack.push((i, ")")),
+                "[" => stack.push((i, "]")),
+                "{" => {
+                    stack.push((i, "}"));
+                    if brace_open.is_none() {
+                        brace_open = Some(i);
+                    }
+                }
+                ")" | "]" | "}" => {
+                    if lit == "}"
+                        && let Some(oi) = brace_open.take()
+                    {
+                        raw_braces.push((oi, i));
+                    }
+                    if let Some(pos) = stack.iter().rposition(|&(_, exp)| exp == lit) {
+                        let (oi, _) = stack.remove(pos);
+                        stack.truncate(pos);
+                        balanced_delims.push((oi, i, lit == "}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        balanced_delims.sort_by_key(|&(oi, ci, _)| (oi, ci));
+
+        // B. Compile `brace_plans` with exact 1:1 equivalence to `analyze_brace_layout`.
+        let raw_count = raw_braces.len();
+        let mut brace_plans = Vec::with_capacity(raw_count);
+        for (p_idx, &(oi, ci)) in raw_braces.iter().enumerate() {
+            let is_last = p_idx + 1 == raw_count;
+            let kind = if is_block_node {
+                BracePlanKind::AlwaysBlock
+            } else if is_last {
+                if is_inline_node {
+                    if scope_space_brace {
+                        BracePlanKind::InlineOnly
+                    } else {
+                        BracePlanKind::SteeredBrace
+                    }
+                } else if scope_tight_brace || scope_space_brace {
+                    BracePlanKind::InlineOnly
+                } else {
+                    let tail_can_brace = raw_count == 1
+                        && prod.rhs[ci + 1..].iter().any(|&sym| match sym {
+                            CfgSym::Term(tid) => Some(tid) == open_brace_tid,
+                            CfgSym::NonTerm(nt) => {
+                                can_start_with_brace.get(nt).copied().unwrap_or(false)
+                            }
+                        });
+                    if tail_can_brace {
+                        BracePlanKind::BlockUnlessFollowedByBrace
+                    } else {
+                        BracePlanKind::AlwaysBlock
+                    }
+                }
+            } else {
+                BracePlanKind::SteeredBrace
+            };
+            brace_plans.push(BracePairPlan {
+                open_idx: u16::try_from(oi).unwrap_or(u16::MAX),
+                close_idx: u16::try_from(ci).unwrap_or(u16::MAX),
+                kind,
+            });
+        }
+
+        // C. Compile statically verified `delim_steerables` (strictly `[SteerableList]` or
+        //    `[Head, SepLit, SteerableList]` with zero nested delimiters in `inner`).
+        let mut delim_steerables = Vec::new();
+        for &(oi, ci, is_brace) in &balanced_delims {
+            let inner = &prod.rhs[oi + 1..ci];
+            let (is_head_tail, list_child_idx, list_nt, head_sep_lit) = match inner {
+                [CfgSym::NonTerm(nt)] => (false, oi + 1, *nt, None),
+                [head, sep_sym, CfgSym::NonTerm(nt)] => {
+                    if let Some(hlit) = term_lit(*head)
+                        && matches!(hlit, "{" | "}" | "(" | ")" | "[" | "]")
+                    {
+                        continue;
+                    }
+                    let Some(slit) = term_lit(*sep_sym) else {
+                        continue;
+                    };
+                    (true, oi + 3, *nt, Some(slit))
+                }
+                _ => continue,
+            };
+
+            let Some(list_prods) = prods_by_lhs.get(list_nt) else {
+                continue;
+            };
+            // Resolve steerable policy for `list_nt` inside this production's `scope_ids`.
+            let mut resolved: Option<(String, bool, Option<String>, String, bool)> = None;
+            // First check scoped `steerable` overrides on `pf.scope_ids`.
+            'scope_loop: for &sid in &pf.scope_ids {
+                if sid == NO_SCOPE {
+                    continue;
+                }
+                if let Some(Some(tbl)) = scoped_steerable.get(usize::from(sid)) {
+                    for &lpi in list_prods {
+                        if let Some(Some(no_trail)) = tbl.get(lpi) {
+                            let lpf = &prod_info[lpi];
+                            let sep = lpf
+                                .sep_str
+                                .clone()
+                                .or_else(|| {
+                                    list_prods
+                                        .iter()
+                                        .find_map(|&p| prod_info[p].sep_str.clone())
+                                })
+                                .unwrap_or_else(|| ",".to_owned());
+                            let nonterm = rt
+                                .prod_meta
+                                .get(lpi)
+                                .map_or_else(String::new, |m| m.nonterm.clone());
+                            resolved = Some((
+                                sep,
+                                *no_trail,
+                                scopes[usize::from(sid)].key.clone(),
+                                nonterm,
+                                false,
+                            ));
+                            break 'scope_loop;
+                        }
+                    }
+                }
+            }
+            if resolved.is_none() {
+                for &lpi in list_prods {
+                    let lpf = &prod_info[lpi];
+                    if (lpf.flags & PF_STEERABLE) != 0 {
+                        let sep = lpf
+                            .sep_str
+                            .clone()
+                            .or_else(|| {
+                                list_prods
+                                    .iter()
+                                    .find_map(|&p| prod_info[p].sep_str.clone())
+                            })
+                            .unwrap_or_else(|| ",".to_owned());
+                        let no_trail = (lpf.flags & PF_STEERABLE_NO_TRAIL) != 0;
+                        let nonterm = rt
+                            .prod_meta
+                            .get(lpi)
+                            .map_or_else(String::new, |m| m.nonterm.clone());
+                        resolved = Some((sep, no_trail, None, nonterm, false));
+                        break;
+                    }
+                }
+            }
+            if resolved.is_none() {
+                for &lpi in list_prods {
+                    let lpf = &prod_info[lpi];
+                    if (lpf.flags & PF_EBNF_SEP) != 0 {
+                        let sep = lpf
+                            .sep_str
+                            .clone()
+                            .or_else(|| {
+                                list_prods
+                                    .iter()
+                                    .find_map(|&p| prod_info[p].sep_str.clone())
+                            })
+                            .unwrap_or_else(|| ",".to_owned());
+                        let nonterm = rt
+                            .prod_meta
+                            .get(lpi)
+                            .map_or_else(String::new, |m| m.nonterm.clone());
+                        resolved = Some((sep, true, None, nonterm, true));
+                        break;
+                    }
+                }
+            }
+
+            let Some((sep_str, explicit_no_trail, scope_cov_key, list_nonterm, is_ebnf_sep)) =
+                resolved
+            else {
+                continue;
+            };
+            if let Some(slit) = head_sep_lit
+                && slit != sep_str
+            {
+                continue;
+            }
+            let no_trailing_sep =
+                explicit_no_trail || !can_accept_trailing_sep(list_nt, &sep_str);
+            let sep_id = intern_sep(sep_table, &sep_str);
+            delim_steerables.push(DelimSteerablePlan {
+                open_idx: u16::try_from(oi).unwrap_or(u16::MAX),
+                close_idx: u16::try_from(ci).unwrap_or(u16::MAX),
+                is_brace,
+                is_head_tail,
+                list_child_idx: u16::try_from(list_child_idx).unwrap_or(u16::MAX),
+                list_nt: u16::try_from(list_nt).unwrap_or(u16::MAX),
+                sep_id,
+                sep_str,
+                no_trailing_sep,
+                scope_cov_key,
+                list_nonterm,
+                is_ebnf_sep,
+            });
+        }
+
+        plans.push(ProdLayoutPlan {
+            brace_plans,
+            delim_steerables,
+        });
+    }
+
+    (can_derive_empty, plans)
 }

@@ -509,6 +509,21 @@ id = "fmt-core-dump-spacing-out"
 file = "corpus/fmt/core-dump-spacing.out.core"
 expect = "ok:int(8)"
 
+[[program]]
+id = "syntax-refusal-missing-var"
+file = "syntax-refusals/syntax-refusal-missing-var.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-unclosed-paren"
+file = "syntax-refusals/syntax-refusal-unclosed-paren.core"
+expect = "refused:parse-error"
+
+[[program]]
+id = "syntax-refusal-bad-header"
+file = "syntax-refusals/syntax-refusal-bad-header.core"
+expect = "refused:parse-error"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"

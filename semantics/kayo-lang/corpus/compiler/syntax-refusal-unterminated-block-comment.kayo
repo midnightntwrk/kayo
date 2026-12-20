@@ -1,0 +1,4 @@
+/* unterminated block comment
+fn bad_block_comment() -> Int {
+    1
+}

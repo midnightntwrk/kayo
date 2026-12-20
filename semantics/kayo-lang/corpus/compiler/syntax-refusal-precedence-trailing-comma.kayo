@@ -1,0 +1,15 @@
+enum E {
+    A,
+}
+
+tokens L {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+}
+
+grammar G: L <-> E {
+    "a" <-> E::A;
+    precedence {
+        left E::A, ;
+    }
+}

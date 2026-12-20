@@ -1045,3 +1045,305 @@ fn fmt29_lint_parity_3tok_merge_trailing_comma_and_sort_imports() {
         "mid-import fmt-off import must not be duplicated:\n{sorted}"
     );
 }
+
+#[test]
+fn fmt30a_p0_machine_init_newline_dfa_block_comment_and_sep_oracle() {
+    // 1. P0-1 regression: newline after `(` in `M::init(\n { a: 1, b: 2 }\n)` and `M::run(...)`
+    //    must NEVER splice `,` after `{` or `}`, while `M::init({\n a: 1,\n b: 2,\n})` still
+    //    formats as a multiline steerable field-init list!
+    let p0_cases = [
+        (
+            "M::init newline after open paren",
+            "fn f() -> Int {\n    M::init(\n        { a: 1, b: 2 }\n    )\n}\n",
+            "fn f() -> Int {\n    M::init({ a: 1, b: 2 })\n}\n",
+        ),
+        (
+            "M::run newline after open paren",
+            "fn f() -> Int {\n    M::run(\n        { a: 1, b: 2 }\n    )\n}\n",
+            "fn f() -> Int {\n    M::run({ a: 1, b: 2 })\n}\n",
+        ),
+        (
+            "M::init multiline brace list",
+            "fn f() -> Int {\n    M::init({\n        a: 1,\n        b: 2,\n    })\n}\n",
+            "fn f() -> Int {\n    M::init({\n        a: 1,\n        b: 2,\n    })\n}\n",
+        ),
+    ];
+    for (label, input, expected) in p0_cases {
+        let got = format_source(input)
+            .unwrap_or_else(|e| panic!("P0-1 case `{label}` failed: {e}"));
+        assert_eq!(got, expected, "unexpected output for `{label}`");
+        assert_eq!(
+            format_source(&got).expect("idempotent"),
+            got,
+            "not idempotent for `{label}`"
+        );
+    }
+
+    // 2. FastDfa::accepts_interior_newline(): `//[^\n]*\n?` is a line comment (NOT block!),
+    //    while `/* ... */`, `(* ... *)`, and `{- ... -}` ARE block comments.
+    let dfa_cases = [
+        ("newline-consuming line comment", "//[^\\n]*\\n?", false),
+        ("standard line comment", "//[^\\n]*", false),
+        ("C block comment", "/\\*(?:[^*]|\\*+[^*/])*\\*+/", true),
+        ("ML block comment", "\\(\\*(?:[^*]|\\*+[^*)])*\\*+\\)", true),
+        ("Haskell block comment", "\\{-(?:[^-]|-+[^-}])*-+\\}", true),
+    ];
+    for (label, pat, expect_block) in dfa_cases {
+        let dfa = crate::lang::grammar_lr::compile_token_dfa(pat)
+            .unwrap_or_else(|e| panic!("compile_token_dfa `{label}`: {e}"));
+        let fast = crate::lang::cst_runtime::FastDfa::from_token_dfa(&dfa);
+        assert_eq!(
+            fast.accepts_interior_newline(),
+            expect_block,
+            "wrong interior-newline classification for `{label}`"
+        );
+    }
+
+    // 3. Non-`,` steerable separator oracle: a semicolon-separated DSL must reject stray `,`
+    //    even if a bug injected `,` (no hardcoded `tok == ","` bypass in `oracle.rs`!).
+    let semi_spec = r#"
+enum Prog { List(ItemList) }
+enum ItemList { Nil, Single(Int), Cons(Int, ItemList) }
+tokens SemiLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar SemiLang: SemiLex <-> Prog {
+    Prog {
+        "[" xs:ItemList "]" <-> Prog::List(xs);
+    }
+    ItemList {
+        <-> ItemList::Nil;
+        Num(n) <-> ItemList::Single(n);
+        Num(n) ";" rest:ItemList <-> ItemList::Cons(n, rest);
+    }
+    format {
+        steerable ItemList;
+    }
+}
+"#;
+    let core = crate::lang::elaborate_spec(semi_spec).expect("elaborate SemiLang");
+    let g = &core.grammars[0];
+    let rt = crate::lang::cst_runtime::CompiledGrammarRuntime::build(g);
+    let pol = super::generic::CompiledFormatPolicy::from_grammar(g, &rt);
+    assert!(
+        pol.separators().contains(";") && !pol.separators().contains(","),
+        "SemiLang policy.separators() should contain `;` only, got {:?}",
+        pol.separators()
+    );
+    let formatted = super::format_grammar_source(g, "[\n1;\n2\n]\n").expect("format SemiLang");
+    assert_eq!(formatted, "[\n    1;\n    2;\n]\n");
+}
+
+#[test]
+fn fmt30b_purdom_synthesis_coverage_and_universal_delim_sweep() {
+    let eng = super::kayo_lang_engine();
+    let rep = super::purdom::synthesize_purdom_report(&eng.runtime);
+    assert!(
+        rep.reachable_prods >= 200,
+        "expected >=200 reachable productions in syntax.kayo KLT3, got {}",
+        rep.reachable_prods
+    );
+    assert!(
+        rep.fired_prods.len() * 100 >= rep.reachable_prods * 80,
+        "Purdom fired {}/{} reachable productions (<80%)",
+        rep.fired_prods.len(),
+        rep.reachable_prods
+    );
+    assert!(
+        !rep.sentences.is_empty(),
+        "Purdom must synthesize concrete sentences"
+    );
+
+    let sample = [
+        "fn f(x: Int) -> Int {\n    M::init({ a: x, b: 1 })\n}\n",
+        "struct Pair { a: Int, b: Int }\n",
+    ];
+    let op_p = super::purdom::op_purdom_and_delim_break_sweep(
+        &eng.runtime,
+        &eng.policy,
+        &sample,
+        true,
+    );
+    assert!(
+        op_p.failure.is_none(),
+        "Purdom + delim-break sweep failed: {:?}",
+        op_p.failure
+    );
+    assert!(
+        op_p.probes >= 200,
+        "expected >=200 Purdom + delim-break probes, got {}",
+        op_p.probes
+    );
+
+    let op_h = super::purdom::op_dfa_lr_merge_hazard_sweep(&eng.runtime, &eng.policy, &sample, true);
+    assert!(
+        op_h.failure.is_none(),
+        "DFA+LR merge-hazard sweep failed: {:?}",
+        op_h.failure
+    );
+
+    let op_n = super::purdom::op_negative_and_adversarial_trivia_sweep(
+        &eng.runtime,
+        &eng.policy,
+        &sample,
+    );
+    assert!(
+        op_n.failure.is_none(),
+        "Negative & adversarial trivia sweep failed: {:?}",
+        op_n.failure
+    );
+    assert!(op_n.probes >= 8, "expected >=8 negative/adversarial probes");
+}
+
+#[test]
+fn fmt30c_stage0_prod_layout_plan_invariants() {
+    use super::generic::policy::BracePlanKind;
+
+    let eng = super::kayo_lang_engine();
+    let find_plan = |ctor: &str| {
+        let idx = eng
+            .runtime
+            .prod_meta
+            .iter()
+            .position(|m| m.ctor.as_deref() == Some(ctor))
+            .unwrap_or_else(|| panic!("missing prod `{ctor}`"));
+        eng.policy
+            .layout_plan(idx)
+            .unwrap_or_else(|| panic!("missing layout_plan for `{ctor}`"))
+    };
+
+    // 1. KExpr::MachineInit / MachineRun: ONLY inner `{ fs }` (4..6) is steerable; outer `( { ... } )`
+    //    (3..7) is statically rejected at grammar-compile time!
+    for ctor in ["KExpr::MachineInit", "KExpr::MachineRun"] {
+        let p = find_plan(ctor);
+        assert_eq!(p.delim_steerables.len(), 1, "{ctor} delim_steerables: {:?}", p.delim_steerables);
+        assert!(p.delim_steerables[0].is_brace);
+        assert_eq!((p.delim_steerables[0].open_idx, p.delim_steerables[0].close_idx), (4, 6));
+        assert_eq!(p.brace_plans.len(), 1);
+        assert_eq!(p.brace_plans[0].kind, BracePlanKind::InlineOnly);
+    }
+
+    // 2. KFnDecl::Fn: coexists with BOTH AlwaysBlock `{ body }` AND inline `DelimSteerable` `( ps )`!
+    let fn_plan = find_plan("KFnDecl::Fn");
+    assert_eq!(fn_plan.brace_plans.len(), 1);
+    assert_eq!(fn_plan.brace_plans[0].kind, BracePlanKind::AlwaysBlock);
+    assert_eq!(fn_plan.delim_steerables.len(), 1);
+    assert!(!fn_plan.delim_steerables[0].is_brace);
+
+    // 3. KExpr::Tuple: `[Head, ",", KExprList]` is statically compiled as `is_head_tail = true`!
+    let tup_plan = find_plan("KExpr::Tuple");
+    assert_eq!(tup_plan.delim_steerables.len(), 1);
+    assert!(tup_plan.delim_steerables[0].is_head_tail);
+    assert_eq!(tup_plan.delim_steerables[0].sep_str, ",");
+
+    // 4. KRuleBody::TransBrace: single `{ ... }` followed by `KRuleSecondBrace` -> `BlockUnlessFollowedByBrace`!
+    let trans_brace_plan = find_plan("KRuleBody::TransBrace");
+    assert_eq!(trans_brace_plan.brace_plans.len(), 1);
+    assert_eq!(
+        trans_brace_plan.brace_plans[0].kind,
+        BracePlanKind::BlockUnlessFollowedByBrace
+    );
+
+    // 5. KRuleBody::TransIf: 3 `{ ... }` pairs -> `[SteeredBrace, SteeredBrace, AlwaysBlock]`!
+    let trans_if_plan = find_plan("KRuleBody::TransIf");
+    assert_eq!(trans_if_plan.brace_plans.len(), 3);
+    assert_eq!(trans_if_plan.brace_plans[0].kind, BracePlanKind::SteeredBrace);
+    assert_eq!(trans_if_plan.brace_plans[1].kind, BracePlanKind::SteeredBrace);
+    assert_eq!(trans_if_plan.brace_plans[2].kind, BracePlanKind::AlwaysBlock);
+
+    // 6. KStateExpr::Match & KPat::Struct: `no_trailing_sep` preserved (static safety floor + explicit)!
+    let sm_plan = find_plan("KStateExpr::Match");
+    assert!(sm_plan.delim_steerables[0].no_trailing_sep);
+    assert!(
+        !eng.policy.nt_can_derive_empty[usize::from(sm_plan.delim_steerables[0].list_nt)],
+        "KStateMatchArmList cannot derive empty"
+    );
+    let ps_plan = find_plan("KPat::Struct");
+    assert!(ps_plan.delim_steerables[0].no_trailing_sep);
+    assert!(
+        eng.policy.nt_can_derive_empty[usize::from(ps_plan.delim_steerables[0].list_nt)],
+        "KFieldPatList can derive empty (so explicit steerable(no_trailing_sep) is load-bearing)"
+    );
+}
+
+#[test]
+fn fmt30c_ir_size_lint_only_parity_verify_sink_and_before_lints() {
+    fn collect_kayo(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    collect_kayo(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("kayo") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        std::mem::size_of::<super::generic::ir::FmtOp>(),
+        8,
+        "FmtOp MUST stay strictly 8 bytes"
+    );
+
+    // `FormatDetailed.before_lints` on a dirty crammed file points directly into original `src`!
+    let dirty_crammed = "fn   f()  ->  S {\n    new S { alpha_field_one: 1000000000, beta_field_two: 2000000000, gamma_field_three: 3000000000, delta_field_four: 4000000000, epsilon_field_five: 5000000000 }\n}\n";
+    let det = super::format_source_with_lints(dirty_crammed).expect("format dirty crammed");
+    assert!(!det.unchanged);
+    assert_eq!(det.before_lints.len(), 1);
+    assert_eq!(det.lints.len(), 1);
+    let fix = det.before_lints[0].fix.as_ref().expect("before_lints.fix");
+    assert!(
+        dirty_crammed[fix.start..].trim_start().starts_with("beta_field_two"),
+        "before_lints.fix must point into original dirty `src`"
+    );
+
+    // LintOnlySink == EmitSink parity & VerifySink exact match across all 300+ corpus/spec files!
+    let eng = super::kayo_lang_engine();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/kayo-lang");
+    let mut files = Vec::new();
+    collect_kayo(&root, &mut files);
+    files.sort();
+    for path in &files {
+        let Ok(src) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parsed = super::parse_kayo_cst(&src);
+        if !parsed.is_ok() {
+            continue;
+        }
+        let (out, _, full_lints) = super::generic::format_grammar_cst_once(
+            &eng.runtime,
+            &parsed,
+            &eng.policy,
+            &src,
+            None,
+            false,
+        );
+        let fast_lints = super::generic::lint_arena_smashed_lines(
+            &eng.runtime,
+            &parsed,
+            &eng.policy,
+            &src,
+        );
+        assert_eq!(
+            fast_lints,
+            full_lints,
+            "LintOnlySink drifted from EmitSink in {}",
+            path.display()
+        );
+        let parsed_out = super::parse_kayo_cst(&out);
+        assert!(parsed_out.is_ok());
+        super::generic::verify_grammar_cst_idempotent(
+            &eng.runtime,
+            &parsed_out,
+            &eng.policy,
+            &out,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("VerifySink failed in {}: {e}", path.display()));
+    }
+}

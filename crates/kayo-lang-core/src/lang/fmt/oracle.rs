@@ -33,7 +33,7 @@ pub(crate) fn check_token_spelling_fidelity_arena(
     after: &SyntaxArena,
     allowed_seps: &BTreeSet<String>,
 ) -> Result<bool, String> {
-    let is_allowed_sep = |tok: &str| tok == "," || allowed_seps.contains(tok);
+    let is_allowed_sep = |tok: &str| allowed_seps.contains(tok);
     let mut bi = 0usize;
     let mut ai = 0usize;
     let mut cur_b = next_non_trivia_tok(before, &mut bi);

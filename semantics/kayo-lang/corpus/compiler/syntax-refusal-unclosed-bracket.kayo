@@ -1,0 +1,3 @@
+fn bad_unclosed_bracket() -> List<Int> {
+    [1, 2
+}
