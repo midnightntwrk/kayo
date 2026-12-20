@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::native::predicate::Predicate;
 use crate::native::symbol::{SortId, SymbolId};
 use crate::native::term::{Term, TermKind};
+use crate::native::vm::RuleProgram;
 use crate::request::{ConsultedBucket, TheoryKind};
 
 /// Default numeric priority assigned to rules without an explicit priority attribute.
@@ -131,6 +132,8 @@ pub struct CompiledRule {
     pub is_self_equation: bool,
     /// Optional K rule label attribute (for diagnostics and poll profiling).
     pub label: Option<Arc<str>>,
+    /// Optional compiled strictly-symbolic register bytecode program (`WB-01`).
+    pub bytecode: Option<Arc<RuleProgram>>,
 }
 
 impl CompiledRule {
@@ -151,7 +154,13 @@ impl CompiledRule {
             is_otherwise: false,
             is_self_equation: false,
             label: None,
+            bytecode: None,
         }
+    }
+
+    /// Compiles and attaches a [`RuleProgram`] when this rule is eligible for register VM execution.
+    pub fn compile_bytecode(&mut self) {
+        self.bytecode = RuleProgram::compile(self).map(Arc::new);
     }
 
     /// Attaches an optional K rule label attribute.

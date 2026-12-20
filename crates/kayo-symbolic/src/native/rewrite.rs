@@ -31,6 +31,7 @@ use crate::native::simplify::{
 use crate::native::smt::ValidityDecider;
 use crate::native::symbol::SymbolTable;
 use crate::native::term::{Term, TermKind};
+use crate::native::vm::VmExec;
 use crate::request::{
     ConsultedBucket, CoverageConfig, EvalTrace, ExecutionBudget, PollProfile, ReadingPolicy,
     RunOutcome, SearchMode, StopReason, SymbolicError, TheoryKind,
@@ -79,13 +80,14 @@ impl NativeTheory {
     #[must_use]
     pub fn with_unsupported_axioms(
         symbol_table: Arc<SymbolTable>,
-        rules: Vec<CompiledRule>,
+        mut rules: Vec<CompiledRule>,
         definition_digest: ContentDigest,
         unsupported_axioms: Vec<UnsupportedAxiom>,
     ) -> Self {
         let mut equation_rules = Vec::new();
         let mut rewrite_rules = Vec::new();
-        for rule in &rules {
+        for rule in &mut rules {
+            rule.compile_bytecode();
             if rule.theory == TheoryKind::Rewrite {
                 rewrite_rules.push(rule.clone());
             } else {
@@ -1105,6 +1107,44 @@ impl RewriteEngine {
         next_fresh_var_id: &mut u32,
         ctx: &mut SimplifyContext<'_>,
     ) -> Result<Vec<RuleStepOutcome>, SimplifyHalt> {
+        if let Some(prog) = &raw_rule.bytecode {
+            match prog.try_execute(
+                &state.term,
+                true,
+                &self.theory.symbol_table,
+                self.external_hooks.as_deref(),
+                ctx.polls,
+                ctx.coverage,
+            ) {
+                VmExec::NoMatch => return Ok(Vec::new()),
+                VmExec::Matched { term: rhs, guards } => {
+                    ctx.coverage.record_hit(raw_rule.id);
+                    ctx.coverage.record_rewrite_fire(raw_rule.id);
+                    let next_pred = if guards.is_empty() {
+                        remaining_predicate.clone()
+                    } else {
+                        let mut parts = Vec::with_capacity(guards.len() + 1);
+                        parts.push(remaining_predicate.clone());
+                        parts.extend(guards);
+                        conjoin_predicates(parts)
+                    };
+                    let next_state = PatternState::new(rhs, next_pred, state.substitution.clone());
+                    return Ok(vec![RuleStepOutcome::Unconditional(next_state)]);
+                }
+                VmExec::Bottom(sort) => {
+                    ctx.coverage.record_hit(raw_rule.id);
+                    ctx.coverage.record_rewrite_fire(raw_rule.id);
+                    let next_state = PatternState::new(
+                        Term::bottom(sort),
+                        remaining_predicate.clone(),
+                        state.substitution.clone(),
+                    );
+                    return Ok(vec![RuleStepOutcome::Unconditional(next_state)]);
+                }
+                VmExec::Halt(halt) => return Err(halt),
+                VmExec::Fallback => {}
+            }
+        }
         let (rule_cow, fresh_rule_vars) =
             freshen_rule_for_application(raw_rule, next_fresh_var_id);
         let rule = rule_cow.as_ref();

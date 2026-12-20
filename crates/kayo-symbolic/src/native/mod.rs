@@ -2,6 +2,7 @@
 //! with single-pass bitfield attribute synthesis, DAG-safe predicates, and unified streaming
 //! `KoreSink` externalization.
 
+pub mod arena;
 pub mod collections;
 pub mod confluence;
 pub mod definedness;
@@ -22,7 +23,9 @@ pub mod smt_subprocess;
 pub mod symbol;
 pub mod term;
 pub mod tls;
+pub mod vm;
 
+pub use arena::{TermArena, TermId};
 pub use collections::{PersistentMap, PersistentSet};
 pub use externalize::{
     AstKoreSink, ExternalizeError, KorePatternEvent, KoreSink, TextKoreSink, externalize_predicate,
@@ -46,6 +49,7 @@ pub use symbol::{
     SymbolId, SymbolTable,
 };
 pub use term::{Term, TermData, TermFlags, TermKind};
+pub use vm::{RuleProgram, VmExec};
 
 #[cfg(test)]
 mod tests {

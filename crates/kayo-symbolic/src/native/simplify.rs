@@ -28,6 +28,7 @@ use crate::native::predicate::{PatternState, Predicate, PredicateKind};
 use crate::native::smt::{GuardDecision, ValidityDecider};
 use crate::native::symbol::{SortId, Symbol, SymbolId, SymbolTable};
 use crate::native::term::{Term, TermKind};
+use crate::native::vm::VmExec;
 use crate::request::{
     ConsultedBucket, CoverageConfig, ExecutionBudget, PollProfile, ReadingPolicy, RulePollProfile,
     StopReason, SymbolPollProfile, SymbolicError, TheoryKind,
@@ -2426,6 +2427,70 @@ impl<'a> Simplifier<'a> {
                         ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
                         continue;
                     };
+                    if let Some(prog) = &rule.bytecode {
+                        match prog.try_execute(
+                            app_term,
+                            true,
+                            self.symbol_table,
+                            self.external_hooks,
+                            ctx.polls,
+                            ctx.coverage,
+                        ) {
+                            VmExec::NoMatch => {
+                                ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
+                                continue;
+                            }
+                            VmExec::Bottom(sort) => {
+                                ctx.coverage.record_hit(rule.id);
+                                ctx.coverage.record_equation_fire(symbol.id(), rule.id);
+                                fired = Some((Term::bottom(sort), rule_scope));
+                                return ControlFlow::Break(());
+                            }
+                            VmExec::Matched { term: rhs, guards } => {
+                                ctx.coverage.record_hit(rule.id);
+                                ctx.coverage.record_equation_fire(symbol.id(), rule.id);
+                                for guard in guards {
+                                    let simplified_guard =
+                                        if ctx.side_depth < MAX_SIDE_CONDITION_DEPTH {
+                                            let mut nested = SimplifyContext {
+                                                knowledge: ctx.knowledge,
+                                                policy: ctx.policy,
+                                                polls: ctx.polls,
+                                                coverage: ctx.coverage,
+                                                side_depth: ctx.side_depth + 1,
+                                            };
+                                            match self.simplify_predicate_terms(&guard, &mut nested)
+                                            {
+                                                Ok(p) => p,
+                                                Err(halt) => {
+                                                    ctx.coverage
+                                                        .exit_rule(rule_scope, ctx.polls.polls());
+                                                    stopped = Some(halt);
+                                                    return ControlFlow::Break(());
+                                                }
+                                            }
+                                        } else {
+                                            guard
+                                        };
+                                    if simplified_guard.is_false() {
+                                        fired = Some((Term::bottom(app_term.sort()), rule_scope));
+                                        return ControlFlow::Break(());
+                                    }
+                                    if !simplified_guard.is_true() {
+                                        ctx.knowledge.conjoin(simplified_guard);
+                                    }
+                                }
+                                fired = Some((rhs, rule_scope));
+                                return ControlFlow::Break(());
+                            }
+                            VmExec::Halt(halt) => {
+                                ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
+                                stopped = Some(halt);
+                                return ControlFlow::Break(());
+                            }
+                            VmExec::Fallback => {}
+                        }
+                    }
                     let match_res =
                         match match_term_tracked(&rule.lhs, app_term, self.symbol_table, ctx.polls)
                         {

@@ -331,6 +331,7 @@ fn freshen_rule(
         is_otherwise: rule_b.is_otherwise,
         is_self_equation: rule_b.is_self_equation,
         label: rule_b.label.clone(),
+        bytecode: None,
     }
 }
 
