@@ -23,6 +23,30 @@ pub(super) const RUNTIME_FLAGS: &[&str] = &[
     "-O",
     "-o",
 ];
+const LIB_FLAGS: &[&str] = &["--crate-name=spec", "--crate-type=rlib", "-o"];
+const DRIVER_FLAGS: &[&str] = &[
+    "--crate-name=spec_runner",
+    "--extern",
+    "spec={dir}/libspec.rlib",
+    "-o",
+];
+pub(super) const LINK_FLAGS: &[&str] = &[
+    "--extern",
+    "kayo_native_rt={dir}/libkayo_native_rt.rlib",
+    "-L",
+    "dependency={dir}",
+];
+const COMPILE_FLAGS: &[&[&str]] = &[RUNTIME_FLAGS, LINK_FLAGS, PROFILE, LIB_FLAGS, DRIVER_FLAGS];
+
+pub(super) fn resolve_flags<'a>(
+    flags: &'a [&str],
+    dir: &'a Path,
+) -> impl Iterator<Item = String> + 'a {
+    flags
+        .iter()
+        .map(move |flag| flag.replace("{dir}", &dir.to_string_lossy()))
+}
+
 const PROFILE: &[&str] = &[
     "--edition=2024",
     "-C",
@@ -137,7 +161,7 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
             .iter()
             .map(|a| format!("Decode::decode({a})?"))
             .collect();
-        args.push("&spec::__KayoHooks::default()".into());
+        args.push("&spec::__KayoHooks::__evaluation()".into());
         if f.decreases.is_some() {
             args.push("None".into());
         }
@@ -155,7 +179,7 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
 }
 
 fn key(world: &str, version: &str, runtime: &str, lib: &str, driver: &str) -> String {
-    key_with_flags(world, version, runtime, lib, driver, RUNTIME_FLAGS)
+    key_with_flags(world, version, runtime, lib, driver, COMPILE_FLAGS)
 }
 
 fn key_with_flags(
@@ -164,7 +188,7 @@ fn key_with_flags(
     runtime: &str,
     lib: &str,
     driver: &str,
-    flags: &[&str],
+    flags: &[&[&str]],
 ) -> String {
     let mut hash = blake3::Hasher::new();
     for field in [
@@ -176,11 +200,14 @@ fn key_with_flags(
         lib,
         driver,
     ]
-    .into_iter()
-    .chain(PROFILE.iter().copied())
-    .chain(flags.iter().copied())
     {
         kayo_cas_core::update_len_prefixed(&mut hash, field.as_bytes());
+    }
+    for group in flags {
+        hash.update(&(group.len() as u64).to_le_bytes());
+        for flag in *group {
+            kayo_cas_core::update_len_prefixed(&mut hash, flag.as_bytes());
+        }
     }
     hash.finalize().to_hex().to_string()
 }
@@ -193,22 +220,15 @@ fn cache_dir() -> Result<PathBuf, String> {
 }
 
 fn compile(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
-    let rlib = dir.join("libspec.rlib");
-    for (name, src, output) in [
-        ("libspec.rs", lib, rlib.clone()),
-        ("driver.rs", driver, dir.join("runner")),
+    for (name, src, output, flags) in [
+        ("libspec.rs", lib, dir.join("libspec.rlib"), LIB_FLAGS),
+        ("driver.rs", driver, dir.join("runner"), DRIVER_FLAGS),
     ] {
         let path = dir.join(name);
         fs::write(&path, src).map_err(|e| e.to_string())?;
-        let cmd = native_rustc(dir)?.args(PROFILE);
-        let cmd = if name == "libspec.rs" {
-            cmd.args(["--crate-name=spec", "--crate-type=rlib"])
-        } else {
-            cmd.args(["--crate-name=spec_runner", "--extern"])
-                .arg(format!("spec={}", rlib.display()))
-        };
-        let out = cmd
-            .arg("-o")
+        let out = native_rustc(dir)?
+            .args(PROFILE)
+            .args(resolve_flags(flags, dir))
             .arg(output)
             .arg(path)
             .run()

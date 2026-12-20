@@ -6,7 +6,7 @@ use super::{
 };
 use crate::lang::{
     backend::lean::{LeanBackend, audit, obligations},
-    cache::{ArtifactCache, CacheArtifactKind, CacheKey},
+    cache::{ArtifactCache, CacheKey, load_outcome_record, store_outcome_record},
     core_ir::{CoreMachine, CoreProgram},
     prove,
 };
@@ -858,13 +858,8 @@ impl<'a> ProofCache<'a> {
     }
 
     fn load(&self) -> Option<(audit::AuditSummary, BTreeMap<String, String>)> {
-        let digest = self.cache.get_ref(self.key.domain, &self.key).ok()??;
-        let blob = self.cache.get_blob(&digest).ok()??;
-        if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != self.key.schema_version {
-            return None;
-        }
         let (summary, discharged): (audit::AuditSummary, _) =
-            serde_json::from_slice(&blob.payload).ok()?;
+            load_outcome_record(self.cache, &self.key)?;
         if self.sandboxed && !summary.sandboxed {
             return None;
         }
@@ -872,16 +867,7 @@ impl<'a> ProofCache<'a> {
     }
 
     fn store(&self, summary: &audit::AuditSummary, discharged: &BTreeMap<String, String>) {
-        if let Ok(bytes) = serde_json::to_vec(&(summary, discharged))
-            && let Ok(digest) = self.cache.put_blob(
-                CacheArtifactKind::OutcomeRecord,
-                self.key.schema_version,
-                &[],
-                &bytes,
-            )
-        {
-            let _ = self.cache.put_ref(self.key.domain, &self.key, digest);
-        }
+        store_outcome_record(self.cache, &self.key, &(summary, discharged));
     }
 }
 
@@ -988,6 +974,8 @@ mod tests {
             theorem_names: vec!["Proof".into()],
             summary_line: String::new(),
         };
+        store_outcome_record(&cache, &opt_out.key, &false);
+        assert!(opt_out.load().is_none());
         opt_out.store(&summary, &BTreeMap::new());
         assert!(opt_out.load().is_some());
         assert_ne!(opt_out.key.digest(), required.key.digest());

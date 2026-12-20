@@ -23,6 +23,7 @@ use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct PrePass {
+    source_fns: BTreeSet<String>,
     world2_names: BTreeSet<String>,
     decl_hooks: BTreeSet<String>,
     machine_names: BTreeSet<String>,
@@ -33,6 +34,7 @@ struct PrePass {
 
 fn collect_prepass(program: &Program) -> PrePass {
     let mut pre = PrePass {
+        source_fns: BTreeSet::new(),
         world2_names: BTreeSet::new(),
         decl_hooks: BTreeSet::new(),
         machine_names: BTreeSet::new(),
@@ -42,6 +44,9 @@ fn collect_prepass(program: &Program) -> PrePass {
     };
     for item in &program.items {
         match item {
+            TopItem::Fn(f) => {
+                pre.source_fns.insert(f.name.clone());
+            }
             TopItem::Law(l) => {
                 pre.world2_names.insert(l.name.clone());
             }
@@ -397,6 +402,7 @@ pub(crate) fn check_and_elaborate_with_options(
             &signatures,
             &grammars,
             &mappings,
+            &pre.source_fns,
             tape_groups,
             modules,
         )?
@@ -456,6 +462,7 @@ pub(crate) fn check_and_elaborate_with_options(
             &signatures,
             &grammars,
             &mappings,
+            &pre.source_fns,
             tape_groups,
             modules,
         )?

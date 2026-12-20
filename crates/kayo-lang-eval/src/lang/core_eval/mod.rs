@@ -134,7 +134,7 @@ impl World<'_> {
 pub(super) const MAX_CALL_DEPTH: u32 = 512;
 
 /// Deterministic function-call / tail-call fuel budget per test or top-level evaluation.
-pub(super) const DEFAULT_CALL_FUEL: u64 = 100_000;
+pub const DEFAULT_CALL_FUEL: u64 = 100_000;
 
 pub(super) struct CallDepthGuard(pub(super) Rc<Cell<u32>>);
 
@@ -281,11 +281,15 @@ pub fn eval_tests_batch_with_wasm_hooks(
 
 fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'_>) -> EvalOutcome {
     world.mode = 2;
-    world.hooks = match eval_hook_binds(&test.hook_binds, world, &Env::new()) {
-        Ok(h) => h,
-        Err(r) => return EvalOutcome::Refused(r),
+    let env = Env::new();
+    let result = match eval_hook_binds(&test.hook_binds, world, &env) {
+        Ok(hooks) => {
+            world.hooks = hooks;
+            eval_expr(&test.body, world, &env)
+        }
+        Err(flow) => flow,
     };
-    match eval_expr(&test.body, world, &Env::new()) {
+    match result {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),
         EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
@@ -298,22 +302,19 @@ pub(super) fn eval_hook_binds(
     binds: &[HookBind],
     w: &World<'_>,
     env: &Env,
-) -> Result<Vec<HookEntry>, String> {
+) -> Result<Vec<HookEntry>, EvalFlow> {
+    let value = |expr, error: &str| match eval_expr(expr, w, env) {
+        EvalFlow::Ok(v) => Ok(v),
+        EvalFlow::PropNone | EvalFlow::PropErr(_) => Err(EvalFlow::Refused(error.to_owned())),
+        flow => Err(flow),
+    };
     let mut out = Vec::new();
     for b in binds {
         let mut args = Vec::with_capacity(b.args.len());
         for a in &b.args {
-            match eval_expr(a, w, env) {
-                EvalFlow::Ok(v) => args.push(v),
-                EvalFlow::Refused(r) => return Err(r),
-                _ => return Err("hook-arg-error".to_owned()),
-            }
+            args.push(value(a, "hook-arg-error")?);
         }
-        let res = match eval_expr(&b.result, w, env) {
-            EvalFlow::Ok(v) => v,
-            EvalFlow::Refused(r) => return Err(r),
-            _ => return Err("hook-res-error".to_owned()),
-        };
+        let res = value(&b.result, "hook-res-error")?;
         out.push(HookEntry {
             hook: b.hook.clone(),
             op: b.op.clone(),
@@ -651,4 +652,35 @@ pub fn grammar_roundtrip(
         return Err("CST roundtrip mismatch".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_hook_arguments_and_results_preserve_depth_limit() {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024 * 1024)
+        .spawn(|| {
+            let core = crate::lang::elaborate_spec(
+                "
+                effect Io { fn ping(n: Int) -> Int; }
+                partial fn deep() -> Int { 1 + deep() }
+                test arg with { Io::ping(deep()) => 1 } { 1 }
+                test res with { Io::ping(1) => deep() } { 1 }
+            ",
+            )
+            .expect("hook bindings");
+            let outcomes = eval_program_all_tests(&core);
+            assert_eq!(outcomes.len(), 2);
+            for (_, outcome) in outcomes {
+                assert_eq!(
+                    outcome,
+                    EvalOutcome::Incomplete {
+                        reason: "call-depth-limit:512".into()
+                    }
+                );
+            }
+        })
+        .expect("spawn")
+        .join()
+        .expect("depth test");
 }

@@ -722,22 +722,6 @@ pub fn run_kayo_flow(
     )
 }
 
-fn compute_hooks_digest(
-    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
-) -> String {
-    let mut h = blake3::Hasher::new();
-    for (name, rt) in wasm_hooks {
-        crate::lang::cache::update_len_prefixed(&mut h, name.as_bytes());
-        crate::lang::cache::update_len_prefixed(&mut h, rt.engine_identity().as_bytes());
-        let cfg = rt.pool_config();
-        h.update(&cfg.fuel_per_call.to_le_bytes());
-        let mem = u64::try_from(cfg.max_memory_bytes).unwrap_or(u64::MAX);
-        h.update(&mem.to_le_bytes());
-        crate::lang::cache::update_len_prefixed(&mut h, rt.wasm_bytes());
-    }
-    h.finalize().to_hex().to_string()
-}
-
 pub(crate) type NativeCoverage =
     BTreeMap<String, (CanonicalOutcome, crate::lang::coverage::RichCaseCoverage)>;
 
@@ -787,7 +771,7 @@ pub(crate) fn joint_native_batch(
     Some(results)
 }
 
-fn resolved_batch_digest(
+pub(crate) fn resolved_batch_digest(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> blake3::Hash {
@@ -880,7 +864,7 @@ pub(crate) fn run_prepared(
     }
 
     let mut per_leg_outputs = BTreeMap::new();
-    let hooks_digest = compute_hooks_digest(&loaded.wasm_hooks);
+    let hooks_digest = crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks);
     let timeout_tag = manifest
         .oracle
         .kore_lean_timeout_secs
@@ -2370,6 +2354,10 @@ pub(crate) fn collect_case_witnesses(
     let mut per_slot: Vec<Option<(crate::lang::coverage::RichCaseCoverage, CaseDepSet)>> =
         vec![None; resolved.len()];
     let mut miss_indices: Vec<usize> = Vec::new();
+    let hooks_digest = cache
+        .map(|_| crate::lang::cache::compute_hooks_digest(hooks))
+        .unwrap_or_default();
+    let scoped = |case_id: &str| format!("{hooks_digest}::{case_id}");
     for (idx, (_, cache_id, test_decl)) in resolved.iter().enumerate() {
         if let Some(c) = cache
             && let Ok(Some((witness, ds))) = crate::lang::depset::lookup_test_rich_coverage_cached(
@@ -2378,7 +2366,7 @@ pub(crate) fn collect_case_witnesses(
                 test_decl,
                 c,
                 tc,
-                cache_id,
+                &scoped(cache_id),
             )
             .inspect_err(|err| {
                 eprintln!("coverage cache lookup failed for {cache_id}, recomputing: {err}");
@@ -2492,7 +2480,7 @@ pub(crate) fn collect_case_witnesses(
                     rc.clone(),
                     c,
                     tc,
-                    cache_id,
+                    &scoped(cache_id),
                 )
             {
                 eprintln!("coverage cache write failed for {cache_id}: {err}");

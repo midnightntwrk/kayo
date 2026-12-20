@@ -51,7 +51,7 @@ pub const CASE_WITNESS_SCHEMA: u16 = 2;
 
 /// Blob schema version for serialized [`CaseRichCoverageWitness`] blobs
 /// (`CacheArtifactKind::CaseCoverage`).
-pub const CASE_COVERAGE_SCHEMA: u16 = 2;
+pub const CASE_COVERAGE_SCHEMA: u16 = 3;
 
 /// Blob schema version for serialized [`Fmt2dCacheEntry`] blobs (`CacheArtifactKind::CaseCoverage`).
 pub const FMT_2D_CACHE_SCHEMA: u16 = 3;
@@ -866,6 +866,8 @@ pub fn eval_test_rich_coverage_cached(
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet, bool), CacheError> {
+    let hooks = crate::lang::cache::compute_hooks_digest(wasm_hooks);
+    let case_id = &format!("{hooks}::{case_id}");
     if let Some((witness, dep_set)) =
         lookup_test_rich_coverage_cached(base_program, table, test, cache, toolchain, case_id)?
     {

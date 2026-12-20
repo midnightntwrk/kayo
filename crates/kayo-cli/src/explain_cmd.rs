@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use kayo_dsl::lang::audit::load_flow_audit_metadata;
+use kayo_dsl::lang::compare::parse_refusal;
 use kayo_dsl::lang::diagnostics::{
     DiagnosticCategory, DiagnosticDoc, DiagnosticPhase, all_diagnostics, lookup_diagnostic,
     suggest_similar_codes,
@@ -96,7 +97,7 @@ pub fn run(args: &ExplainArgs, json_output: bool) -> Result<(bool, String), CliE
     }
 
     let raw_code = args.code.as_deref().unwrap_or_default().trim();
-    let code = raw_code.strip_prefix("refused:").unwrap_or(raw_code);
+    let code = parse_refusal(raw_code).map_or(raw_code, |(code, _)| code);
     let doc = lookup_diagnostic(code);
 
     let (manifest_display, examples, obligation_desc) = match &args.manifest {
@@ -209,7 +210,7 @@ fn load_manifest_examples(
     for prog in &manifest.program {
         let abs = base_dir.join(&prog.file);
         let matches = if let Some(exp) = prog.expect.as_deref() {
-            exp == expected_tag
+            parse_refusal(exp).is_some_and(|(c, _)| c == code)
         } else if abs
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("kayo"))

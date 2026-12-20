@@ -1448,6 +1448,7 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
         let _ = writeln!(extra_body, "    let __cov_call = __cov::enter({id});");
     }
 
+    extra_body.push_str("    __kayo_hooks.__charge_call()?;\n");
     if let Some(req) = &f.requires {
         let r_expr = ectx.emit_expr(req, Some(&TypeExpr::Bool));
         let _ = writeln!(
@@ -1664,7 +1665,9 @@ impl PartialOrd for __KayoConstants { fn partial_cmp(&self, other: &Self) -> Opt
 ");
     }
     out.push_str("#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]\n");
-    out.push_str("pub struct __KayoHooks {\n");
+    out.push_str(
+        "pub struct __KayoHooks {\n    __fuel: Option<alloc::rc::Rc<core::cell::Cell<u64>>>,\n",
+    );
     if !ctx.lazy.is_empty() {
         out.push_str("    __constants: alloc::rc::Rc<__KayoConstants>,\n");
     }
@@ -1676,7 +1679,23 @@ impl PartialOrd for __KayoConstants { fn partial_cmp(&self, other: &Self) -> Opt
             h.name
         );
     }
-    out.push_str("}\n\n");
+    out.push_str("}\n");
+    let _ = writeln!(
+        out,
+        r#"impl __KayoHooks {{
+    pub fn __evaluation() -> Self {{
+        Self {{ __fuel: Some(alloc::rc::Rc::new(core::cell::Cell::new({}))), ..Self::default() }}
+    }}
+    fn __charge_call(&self) -> Result<(), &'static str> {{
+        if let Some(fuel) = &self.__fuel {{
+            fuel.set(fuel.get().checked_sub(1).ok_or("call-fuel-exhausted")?);
+        }}
+        Ok(())
+    }}
+}}
+"#,
+        crate::lang::core_eval::DEFAULT_CALL_FUEL
+    );
 }
 
 fn emit_single_test_body(
@@ -1688,7 +1707,7 @@ fn emit_single_test_body(
 ) {
     let mut ectx = EmitCtx::new(ctx, TryMode::None);
     let mut hook_init = String::from(
-        "    let __kayo_hooks = &__KayoHooks::default();\n    let mut __kayo_hooks_owned = __kayo_hooks.clone();\n",
+        "    let __kayo_hooks = &__KayoHooks::__evaluation();\n    let mut __kayo_hooks_owned = __kayo_hooks.clone();\n",
     );
     for hb in &test.hook_binds {
         if let Some((ptys, rty)) = ctx.hooks.get(&(hb.hook.clone(), hb.op.clone())).cloned() {

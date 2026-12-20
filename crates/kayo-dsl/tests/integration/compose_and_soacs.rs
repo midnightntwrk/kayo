@@ -535,3 +535,74 @@ fn hierarchical_corpus_lean_bridge_soundness() {
         assert_eq!(lean_res, core_res, "[{name}] Lean disagreed with CoreEval");
     }
 }
+
+#[cfg(feature = "wasm-hooks")]
+#[test]
+fn coverage_cache_tracks_wasm_hook_binary_and_limits() {
+    use kayo_dsl::lang::cache::{MemoryCache, ToolchainId};
+    use kayo_dsl::lang::flow::{collect_flow_spec_coverage_for_holds_cached, prepare_kayo_flow};
+    let src = "
+        effect BusMem { fn read(addr: U16) -> U8; }
+        fn first() -> U8 { 7 }
+        fn second() -> U8 { 9 }
+        machine Cpu [BusMem] {
+            tapes { x: U8 }
+            rule step() {
+                x: a => if op == 1 { first() } else { second() }
+            } where { let op = BusMem::read(0); }
+        }
+        test t { Cpu::init({ x: 0 }).step().last.tapes.x }
+    ";
+    let tmp = tempfile::tempdir().expect("tempdir");
+    fs::write(tmp.path().join("main.kayo"), src).expect("spec");
+    let path = tmp.path().join("FLOW.toml");
+    fs::write(
+        &path,
+        r#"
+        [spec]
+        entry = "main.kayo"
+        driver = "kayo-tests"
+        [oracle]
+        kind = "none"
+        [[program]]
+        id = "t"
+        file = "t"
+    "#,
+    )
+    .expect("manifest");
+    let (_, mut loaded) = prepare_kayo_flow(&path, None).expect("flow");
+    let core = elaborate_spec(src).expect("spec");
+    let cache = MemoryCache::new();
+    let tc = ToolchainId::dev();
+    let mut collect = |op, cfg| {
+        let wat = format!(
+            r#"(component
+            (core module $m (func (export "read") (param i32) (result i32) i32.const {op}))
+            (core instance $i (instantiate $m))
+            (func $read (param "addr" u16) (result u8) (canon lift (core func $i "read")))
+            (instance $bus (export "read" (func $read)))
+            (export "kayo:spec/bus-mem@0.1.0" (instance $bus)))"#
+        );
+        let buf = wast::parser::ParseBuffer::new(&wat).expect("parse");
+        let bytes = wast::parser::parse::<wast::Wat>(&buf)
+            .expect("component")
+            .encode()
+            .expect("wasm");
+        let hook = WasmHookRuntime::from_wasm_bytes(&bytes, cfg).expect("runtime");
+        loaded.wasm_hooks.insert("BusMem".into(), Arc::new(hook));
+        collect_flow_spec_coverage_for_holds_cached(&core, &loaded, None, Some(&cache), Some(&tc))
+    };
+    let one = collect(1, GuestPoolConfig::default());
+    let two = collect(2, GuestPoolConfig::default());
+    assert_eq!(one.per_case_rich["t"].fn_hits["first"], 1);
+    assert_eq!(two.per_case_rich["t"].fn_hits["second"], 1);
+    assert_ne!(one.case_dep_sets["t"], two.case_dep_sets["t"]);
+    let limited = collect(
+        2,
+        GuestPoolConfig {
+            fuel_per_call: 1,
+            ..GuestPoolConfig::default()
+        },
+    );
+    assert!(!limited.per_case_rich["t"].fn_hits.contains_key("second"));
+}

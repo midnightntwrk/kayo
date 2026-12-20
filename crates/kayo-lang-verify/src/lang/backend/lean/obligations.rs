@@ -5,7 +5,9 @@ use super::{
     collect_named_types, data, data_items, expr::lean_str_lit, lean_fn_type_params, lean_ident,
     lean_type, lean_type_app, project::backend_error, tarjan_scc,
 };
-use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey, detect_external_tools};
+use crate::lang::cache::{
+    ArtifactCache, CacheKey, detect_external_tools, load_outcome_record, store_outcome_record,
+};
 use crate::lang::core_ir::{LawBody, LawDecl, TypeExpr};
 use crate::lang::prove::{LawProofStatus, ProveReport};
 use serde::{Deserialize, Serialize};
@@ -629,25 +631,11 @@ fn cached_checks(
         detect_external_tools(),
         &[executable_key.as_bytes()],
     );
-    if let Ok(Some(digest)) = cache.get_ref(key.domain, &key)
-        && let Ok(Some(blob)) = cache.get_blob(&digest)
-        && blob.kind == CacheArtifactKind::OutcomeRecord
-        && blob.schema == key.schema_version
-        && let Ok(cached) = serde_json::from_slice(&blob.payload)
-    {
+    if let Some(cached) = load_outcome_record(cache, &key) {
         return Ok(cached);
     }
     let checks = run()?;
-    if let Ok(bytes) = serde_json::to_vec(&checks)
-        && let Ok(digest) = cache.put_blob(
-            CacheArtifactKind::OutcomeRecord,
-            key.schema_version,
-            &[],
-            &bytes,
-        )
-    {
-        let _ = cache.put_ref(key.domain, &key, digest);
-    }
+    store_outcome_record(cache, &key, &checks);
     Ok(checks)
 }
 
@@ -711,6 +699,53 @@ fn run_package(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_obligations_cache_reports_decode_failure_and_recovers() {
+        const CHILD: &str = "KAYO_TEST_CORRUPT_OBLIGATIONS_CACHE";
+        if std::env::var_os(CHILD).is_none() {
+            let output =
+                kayo_process::ProcessSpec::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "corrupt_obligations_cache_reports_decode_failure_and_recovers",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, "1")
+                    .run()
+                    .expect("test process");
+            let stderr = output.stderr_lossy();
+            assert!(output.success(), "{stderr}");
+            for failure in ["read blob", "decode", "write reference"] {
+                assert!(
+                    stderr.contains(&format!("cache {failure} failed")),
+                    "{stderr}"
+                );
+            }
+            return;
+        }
+        let cache = crate::lang::cache::MemoryCache::new();
+        let key = CacheKey::from_parts(
+            "hillclimb-lean-obligations",
+            2,
+            detect_external_tools(),
+            &[b"test"],
+        );
+        cache
+            .put_ref(
+                key.domain,
+                &key,
+                kayo_kore::ContentDigest::from_bytes([0; 32]),
+            )
+            .expect("dangling reference");
+        assert!(load_outcome_record::<bool>(&cache, &key).is_none());
+        let invalid = CacheKey::from_parts("invalid namespace", 2, detect_external_tools(), &[]);
+        store_outcome_record(&cache, &invalid, &false);
+        store_outcome_record(&cache, &key, &false);
+        let checks =
+            cached_checks(Some(&cache), "test", || Ok(BTreeMap::new())).expect("recompute");
+        assert!(checks.is_empty());
+        cached_checks(Some(&cache), "test", || panic!("expected repaired cache")).expect("warm");
+    }
 
     #[test]
     fn outer_cache_tracks_both_libraries_and_their_dependencies()

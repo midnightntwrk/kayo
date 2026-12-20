@@ -31,6 +31,30 @@ use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
 use crate::lang::prove::z3_available;
 
+fn record_refusal(
+    outcome: &str,
+    oracle_phase: Option<RefusalPhase>,
+    case: &str,
+    static_codes: &mut BTreeMap<String, Vec<String>>,
+    runtime_codes: &mut BTreeMap<String, Vec<String>>,
+) {
+    if let Some((code, phase)) = crate::lang::compare::parse_refusal(outcome) {
+        let codes = if phase.or(oracle_phase) == Some(RefusalPhase::Static) {
+            static_codes
+        } else {
+            runtime_codes
+        };
+        codes
+            .entry(code.to_owned())
+            .or_default()
+            .push(case.to_owned());
+    }
+}
+
+fn lean_live_digest(core: &crate::lang::core_ir::CoreProgram) -> blake3::Hash {
+    crate::lang::flow::resolved_batch_digest(core, core.tests.first().as_slice())
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -700,16 +724,14 @@ fn audit_prepared_driver<'scope>(
             .oracle
             .as_deref()
             .or_else(|| fc.legs.get("core-eval").map(String::as_str));
-        if let Some(code) = observed_out.and_then(|s| s.strip_prefix("refused:")) {
-            let codes = if vector.oracle_phase == Some(RefusalPhase::Static) {
-                &mut static_refusals
-            } else {
-                &mut runtime_refusals
-            };
-            codes
-                .entry(code.to_owned())
-                .or_default()
-                .push(fc.id.clone());
+        if let Some(outcome) = observed_out {
+            record_refusal(
+                outcome,
+                vector.oracle_phase,
+                &fc.id,
+                &mut static_refusals,
+                &mut runtime_refusals,
+            );
         }
         let outcome_kind = if fc.waived {
             "waived".to_owned()
@@ -835,7 +857,7 @@ fn audit_prepared_driver<'scope>(
         }
     }
     for f in &base_core.fns {
-        if f.name.contains("__") {
+        if f.origin == crate::lang::core_ir::FnOrigin::Synthesized {
             continue;
         }
         let fq = format!("fn::{}", f.name);
@@ -949,7 +971,11 @@ fn audit_prepared_driver<'scope>(
             .batch(
                 "hillclimb-spec-lean-live",
                 CompareLeg::Lean,
-                &[base_core.semantic_digest.as_bytes()],
+                &[
+                    base_core.semantic_digest.as_bytes(),
+                    lean_live_digest(base_core).as_bytes(),
+                    crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks).as_bytes(),
+                ],
                 || {
                     vec![crate::lang::compare::evaluate_core_leg_with_hooks(
                         CompareLeg::Lean,
@@ -2978,15 +3004,15 @@ pub(super) fn evaluate_obligations_extended(
             }
         }
         for code in &spec.refusals {
-            if let Some(list) = static_refusals
+            let mut witnesses = static_refusals
                 .get(code)
-                .or_else(|| runtime_refusals.get(code))
-                && !list.is_empty()
-            {
-                matched.push(format!("refusal:{code} ({})", list[0]));
-                for cid in list {
-                    witness_set.insert(cid.clone());
-                }
+                .into_iter()
+                .chain(runtime_refusals.get(code))
+                .flatten()
+                .peekable();
+            if let Some(first) = witnesses.peek() {
+                matched.push(format!("refusal:{code} ({first})"));
+                witness_set.extend(witnesses.cloned());
             } else {
                 missing.push(format!("refusal:{code}"));
             }
@@ -3058,15 +3084,15 @@ pub(super) fn evaluate_obligations(
             }
         }
         for code in &spec.refusals {
-            if let Some(list) = static_refusals
+            let mut witnesses = static_refusals
                 .get(code)
-                .or_else(|| runtime_refusals.get(code))
-                && !list.is_empty()
-            {
-                matched.push(format!("refusal:{code} ({})", list[0]));
-                for cid in list {
-                    witness_set.insert(cid.clone());
-                }
+                .into_iter()
+                .chain(runtime_refusals.get(code))
+                .flatten()
+                .peekable();
+            if let Some(first) = witnesses.peek() {
+                matched.push(format!("refusal:{code} ({first})"));
+                witness_set.extend(witnesses.cloned());
             } else {
                 missing.push(format!("refusal:{code}"));
             }
@@ -3189,6 +3215,77 @@ pub(super) fn rel_display(path: &Path, repo_root: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::PhaseClock;
+    use super::*;
+
+    #[test]
+    fn refusal_obligations_use_clean_codes_for_both_phases() {
+        let mut statics = BTreeMap::new();
+        let mut runtimes = BTreeMap::new();
+        record_refusal(
+            "refused:static:code",
+            None,
+            "a",
+            &mut statics,
+            &mut runtimes,
+        );
+        record_refusal(
+            "refused:runtime:code",
+            Some(RefusalPhase::Static),
+            "b",
+            &mut statics,
+            &mut runtimes,
+        );
+        record_refusal(
+            "refused:legacy:detail",
+            Some(RefusalPhase::Static),
+            "c",
+            &mut statics,
+            &mut runtimes,
+        );
+        assert_eq!(statics["code"], ["a"]);
+        assert_eq!(runtimes["code"], ["b"]);
+        assert_eq!(statics["legacy:detail"], ["c"]);
+        let spec: ObligationSpec = toml::from_str(
+            r#"id="o"
+category="refusals"
+refusals=["code"]"#,
+        )
+        .expect("obligation");
+        let rows = evaluate_obligations_extended(
+            &[spec],
+            &[],
+            &statics,
+            &runtimes,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &crate::lang::elaborate_spec("test t { 1 }").expect("core"),
+            &BTreeMap::new(),
+        );
+        assert!(rows[0].reached);
+        assert_eq!(rows[0].witness_cases, ["a", "b"]);
+    }
+
+    #[test]
+    fn lean_live_key_tracks_first_test_and_reachable_helpers() {
+        let compile = |inner, first, second| {
+            crate::lang::elaborate_spec(&format!(
+                "
+                query inner() -> Int {{ {inner} }}
+                query outer() -> Int {{ inner() }}
+                test a {{ outer() + {first} }}
+                test b {{ {second} }}
+            "
+            ))
+            .expect("core")
+        };
+        let base = compile(1, 2, 3);
+        for changed in [compile(9, 2, 3), compile(1, 9, 3)] {
+            assert_eq!(base.semantic_digest, changed.semantic_digest);
+            assert_ne!(lean_live_digest(&base), lean_live_digest(&changed));
+        }
+        assert_eq!(lean_live_digest(&base), lean_live_digest(&compile(1, 2, 9)));
+    }
 
     #[test]
     fn proof_worker_time_serializes_without_charging_overlap_to_the_main_thread() {

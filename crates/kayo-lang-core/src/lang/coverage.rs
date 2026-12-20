@@ -15,8 +15,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::core_ir::{
-    CalleeTarget, CoreMachine, CoreProgram, Expr, FnDecl, FnOrigin, GrammarItem, GrammarRhs, Pat,
-    QualTarget, StatePat, TypeExpr, WhereClause,
+    CalleeTarget, CoreMachine, CoreProgram, Expr, FnOrigin, GrammarItem, GrammarRhs, MappingDir,
+    Pat, QualTarget, StatePat, TypeExpr, WhereClause,
 };
 
 /// Controls whether intra-function `match` arms & `if` branches are advisory, strict, or disabled.
@@ -258,12 +258,24 @@ impl CoverageSchema {
         let mut bits_pairs_set = BTreeSet::new();
 
         for f in &program.fns {
-            if is_excluded_fn(f) {
+            if f.origin == FnOrigin::Synthesized {
                 continue;
             }
             let id = u32::try_from(fns.len()).unwrap_or(u32::MAX);
-            let is_mapping_decode = f.origin == FnOrigin::Synthesized && f.name.ends_with("_decode");
-            let is_mapping_encode = f.origin == FnOrigin::Synthesized && f.name.ends_with("_encode");
+            let is_mapping_decode = matches!(
+                f.origin,
+                FnOrigin::Mapping {
+                    dir: MappingDir::Decode,
+                    ..
+                }
+            );
+            let is_mapping_encode = matches!(
+                f.origin,
+                FnOrigin::Mapping {
+                    dir: MappingDir::Encode,
+                    ..
+                }
+            );
             fn_index.insert(f.name.clone(), id);
             fns.push(FnSchemaEntry {
                 id,
@@ -1045,19 +1057,6 @@ impl RichCaseCoverage {
             .filter(|id| !hits.contains(id))
             .collect()
     }
-}
-
-fn is_excluded_fn(f: &FnDecl) -> bool {
-    if f.name.contains("__") {
-        return true;
-    }
-    if f.origin == FnOrigin::Synthesized
-        && !f.name.ends_with("_decode")
-        && !f.name.ends_with("_encode")
-    {
-        return true;
-    }
-    false
 }
 
 fn state_pat_name(sp: &StatePat) -> String {

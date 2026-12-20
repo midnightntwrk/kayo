@@ -406,3 +406,39 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
         Err("not_run")
     );
 }
+
+#[test]
+fn inline_double_underscore_function_is_covered_and_killed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "fn f__x() -> Int { 7 } test t { f__x() + 1 }";
+    let path = named_flow(dir.path(), src, &["t"]);
+    let (_, loaded, baseline) = run_kayo_flow(&path, None, None).expect("flow");
+    let core = check_and_elaborate(&loaded.base_program).expect("base");
+    let coverage = collect_flow_spec_coverage(&core, &loaded);
+    assert_eq!(coverage.per_case_rich["t"].fn_hits["f__x"], 1);
+    let mutant = crate::lang::elaborate_spec(&src.replace('7', "9")).expect("mutant");
+    assert!(coverage.case_dep_sets["t"].is_affected_by_world1(&mutant, &mutant.digest_table()));
+    let campaign =
+        schemata::Campaign::prepare(None, &loaded, &[], 1, vec![("edit".into(), mutant)]);
+    let report = grade_auto(&loaded, &baseline, Some(&coverage), &campaign);
+    assert_eq!(report.killed_by, [Some("t".to_owned())]);
+}
+
+#[test]
+fn repeated_automatic_edits_keep_distinct_inconclusive_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "fn f(x: Int) -> Int { x + x + x } test t { f(1) }";
+    let path = named_flow(dir.path(), src, &["t"]);
+    let (_, loaded, mut baseline) = run_kayo_flow(&path, None, None).expect("baseline");
+    let core = check_and_elaborate(&loaded.base_program).expect("core");
+    let auto = generate_auto(&core, &loaded, 10);
+    for edits in [&auto, &generate_core_mutants(&core, 10)] {
+        assert_eq!(edits.len(), 2);
+        assert_ne!(edits[0].0, edits[1].0);
+    }
+    baseline.cases[0].legs.clear();
+    let campaign = schemata::Campaign::prepare(None, &loaded, &[], 1, auto);
+    let report = grade_auto(&loaded, &baseline, None, &campaign);
+    assert_eq!(report.total, 2);
+    assert_eq!(report.inconclusive.len(), 2, "{report:?}");
+}

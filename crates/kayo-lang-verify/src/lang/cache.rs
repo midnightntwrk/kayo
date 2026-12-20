@@ -53,6 +53,90 @@ pub fn detect_external_tools() -> ToolchainId {
     id
 }
 
+/// Fingerprint the configured hook providers and their execution limits.
+#[must_use]
+pub fn compute_hooks_digest(
+    wasm_hooks: &std::collections::BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+) -> String {
+    let mut h = blake3::Hasher::new();
+    for (name, rt) in wasm_hooks {
+        update_len_prefixed(&mut h, name.as_bytes());
+        update_len_prefixed(&mut h, rt.engine_identity().as_bytes());
+        let cfg = rt.pool_config();
+        h.update(&cfg.max_instances.to_le_bytes());
+        h.update(&[u8::from(cfg.fallback_to_ondemand)]);
+        h.update(&cfg.fuel_per_call.to_le_bytes());
+        let mem = u64::try_from(cfg.max_memory_bytes).unwrap_or(u64::MAX);
+        h.update(&mem.to_le_bytes());
+        update_len_prefixed(&mut h, rt.wasm_bytes());
+    }
+    h.finalize().to_hex().to_string()
+}
+
+fn cache_result<T>(
+    key: &CacheKey,
+    operation: &str,
+    result: Result<T, impl std::fmt::Display>,
+) -> Option<T> {
+    result
+        .inspect_err(|err| {
+            eprintln!(
+                "{} cache {operation} failed for {}: {err}",
+                key.domain,
+                key.digest()
+            );
+        })
+        .ok()
+}
+
+/// Read a JSON outcome record. Report broken references and malformed records before recomputation.
+pub fn load_outcome_record<T: serde::de::DeserializeOwned>(
+    cache: &dyn ArtifactCache,
+    key: &CacheKey,
+) -> Option<T> {
+    let digest = cache_result(key, "read reference", cache.get_ref(key.domain, key))??;
+    let blob = cache_result(key, "read blob", cache.get_blob(&digest))?;
+    let blob = cache_result(
+        key,
+        "read blob",
+        blob.ok_or_else(|| format!("missing blob {digest}")),
+    )?;
+    if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != key.schema_version {
+        eprintln!(
+            "{} cache invalid envelope for {}: {:?} schema {}, expected outcome schema {}",
+            key.domain,
+            key.digest(),
+            blob.kind,
+            blob.schema,
+            key.schema_version
+        );
+        return None;
+    }
+    cache_result(key, "decode", serde_json::from_slice(&blob.payload))
+}
+
+/// Publish a JSON outcome record. Cache failures are diagnostic and leave the computed result usable.
+pub fn store_outcome_record<T: Serialize>(cache: &dyn ArtifactCache, key: &CacheKey, value: &T) {
+    if let Some(bytes) = cache_result(key, "encode", serde_json::to_vec(value))
+        && let Some(digest) = cache_result(
+            key,
+            "write blob",
+            cache.put_blob(
+                CacheArtifactKind::OutcomeRecord,
+                key.schema_version,
+                &[],
+                &bytes,
+            ),
+        )
+    {
+        cache_result(
+            key,
+            "write reference",
+            cache.put_ref(key.domain, key, digest),
+        );
+    }
+}
+
 /// Deterministically persistable backend outcome.
 ///
 /// Structurally excludes `Incomplete` (fuel/timeout/OOM/signal), `Error` (tool/environment

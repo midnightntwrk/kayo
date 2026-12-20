@@ -458,9 +458,11 @@ fn runtime_optimization_is_fingerprinted() {
         .copied()
         .filter(|&f| f != "-O")
         .collect();
+    let mut flags = COMPILE_FLAGS.to_vec();
+    flags[0] = &without_opt;
     assert_ne!(
         key("w", "v", "rt", "lib", "driver"),
-        key_with_flags("w", "v", "rt", "lib", "driver", &without_opt)
+        key_with_flags("w", "v", "rt", "lib", "driver", &flags)
     );
 }
 
@@ -615,6 +617,76 @@ fn public_lexer_does_not_extend_decimal_tokens() {
         native_parity(&core)[0].0,
         CanonicalOutcome::Finished {
             value: r#"list([str("1"), str("."), str("2")])"#.into()
+        }
+    );
+}
+
+#[test]
+fn runner_key_binds_every_compile_flag_and_its_stage() {
+    let original = key("w", "v", "rt", "lib", "driver");
+    for (i, group) in COMPILE_FLAGS.iter().enumerate() {
+        for j in 0..group.len() {
+            let mut changed = group.to_vec();
+            changed.remove(j);
+            let mut stages = COMPILE_FLAGS.to_vec();
+            stages[i] = &changed;
+            assert_ne!(
+                original,
+                key_with_flags("w", "v", "rt", "lib", "driver", &stages)
+            );
+        }
+    }
+}
+
+#[test]
+fn native_call_fuel_stops_before_lazy_initializer_and_resets_per_case() {
+    let src = "
+        fn initialize() -> Int { 7 }
+        const LATE: Int = initialize();
+        partial fn tree(n: Int) -> Int {
+            if n == 0 { 1 } else { tree(n - 1) + tree(n - 1) }
+        }
+        fn run(n: Int) -> Int { tree(n) + LATE }
+        test exhausted { run(16) }
+        test fresh { run(1) }";
+    let core = elaborate_spec(src).expect("binary recursion");
+    let rows = native_parity(&core);
+    let exhausted = CanonicalOutcome::Refused {
+        phase: RefusalPhase::Runtime,
+        code: "call-fuel-exhausted".into(),
+    };
+    assert_eq!(rows[0].0, exhausted);
+    assert!(!rows[0].1.fn_hits.contains_key("initialize"));
+    assert_eq!(rows[1].1.fn_hits["initialize"], 1);
+    let mutant = elaborate_spec(&src.replace("{ 7 }", "{ 9 }")).expect("mutant");
+    let runner = MutantSchemata::build(&core, &[&mutant])
+        .expect("build")
+        .expect("supported");
+    let id = runner.id(0).expect("mutation id");
+    assert_eq!(
+        runner.batch(&core, &[(id, &core.tests[0])]).expect("run"),
+        [exhausted]
+    );
+}
+
+#[test]
+fn public_lexer_prioritizes_exact_declared_comment_literals() {
+    let core = elaborate_spec(
+        r#"
+        tokens Lex { Word: Str = "[a-z]+", }
+        enum Tree { Line, Block }
+        grammar G: Lex <-> Tree {
+            Tree { "//" <-> Tree::Line; "/*" <-> Tree::Block; }
+        }
+        fn lex(s: Str) -> List<Str> { G_lex(s) }
+        test t { lex("// a /* b") }
+    "#,
+    )
+    .expect("comment literals");
+    assert_eq!(
+        native_parity(&core)[0].0,
+        CanonicalOutcome::Finished {
+            value: r#"list([str("//"), str("a"), str("/*"), str("b")])"#.into()
         }
     );
 }

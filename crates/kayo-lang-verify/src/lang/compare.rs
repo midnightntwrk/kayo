@@ -2097,11 +2097,12 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
     if !lib.exists() {
         fs::write(&lib, bytes).map_err(|e| e.to_string())?;
     }
-    Ok(kayo_process::ProcessSpec::new("rustc")
-        .arg("--extern")
-        .arg(format!("kayo_native_rt={}", lib.display()))
-        .arg("-L")
-        .arg(format!("dependency={}", dir.display())))
+    Ok(
+        kayo_process::ProcessSpec::new("rustc").args(super::native_runner::resolve_flags(
+            super::native_runner::LINK_FLAGS,
+            dir,
+        )),
+    )
 }
 
 fn compile_and_exec_native(
@@ -3140,6 +3141,17 @@ fn build_symbolic_external_hooks(
     })
 }
 
+/// Extract the code and any explicit phase from a projected refusal.
+#[must_use]
+pub fn parse_refusal(line: &str) -> Option<(&str, Option<RefusalPhase>)> {
+    let body = line.strip_prefix("refused:")?.trim();
+    Some(match body.split_once(':') {
+        Some(("static", code)) => (code, Some(RefusalPhase::Static)),
+        Some(("runtime", code)) => (code, Some(RefusalPhase::Runtime)),
+        _ => (body, None),
+    })
+}
+
 /// Parse a `finished:<val>` or `refused:<code>` line emitted by an external leg.
 #[must_use]
 pub fn parse_canonical_line(line: &str) -> CanonicalOutcome {
@@ -3147,10 +3159,10 @@ pub fn parse_canonical_line(line: &str) -> CanonicalOutcome {
         CanonicalOutcome::Finished {
             value: val.trim().to_owned(),
         }
-    } else if let Some(code) = line.strip_prefix("refused:") {
+    } else if let Some((code, phase)) = parse_refusal(line) {
         CanonicalOutcome::Refused {
-            code: code.trim().to_owned(),
-            phase: RefusalPhase::Runtime,
+            code: code.to_owned(),
+            phase: phase.unwrap_or(RefusalPhase::Runtime),
         }
     } else if let Some(reason) = line.strip_prefix("incomplete:") {
         CanonicalOutcome::Incomplete {

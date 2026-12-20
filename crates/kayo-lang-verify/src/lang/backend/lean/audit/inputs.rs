@@ -88,10 +88,14 @@ fn dependencies(
 }
 
 pub(super) fn collect_inputs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    collect_tree(dir, true, out)
+}
+
+fn collect_tree(dir: &Path, package_root: bool, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".lake" || name == ".git" || name == "tools" {
+        if name == ".lake" || name == ".git" || (package_root && name == "tools") {
             continue;
         }
         let path = entry.path();
@@ -108,7 +112,7 @@ pub(super) fn collect_inputs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<(
                     path.display()
                 )));
             }
-            collect_inputs(&path, out)?;
+            collect_tree(&path, false, out)?;
         } else if path.extension().is_some_and(|e| e == "lean" || e == "toml")
             || name == "lean-toolchain"
             || name == "lake-manifest.json"
@@ -178,6 +182,22 @@ fn at(path: &Path, error: &Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_root_tools_are_excluded_from_package_digest() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::create_dir(root.join("tools"))?;
+        fs::create_dir_all(root.join("Proofs/tools"))?;
+        let extra = root.join("Proofs/tools/Extra.lean");
+        fs::write(&extra, "def x := 1")?;
+        let before = package_digest(root)?;
+        fs::write(root.join("tools/Extra.lean"), "def x := 2")?;
+        assert_eq!(before, package_digest(root)?);
+        fs::write(extra, "def x := 3")?;
+        assert_ne!(before, package_digest(root)?);
+        Ok(())
+    }
 
     #[test]
     fn transitive_lake_sources_invalidate_an_unchanged_manifest() -> io::Result<()> {

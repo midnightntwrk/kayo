@@ -277,7 +277,7 @@ pub(super) fn eval_machine_init(
     };
     let extra = match eval_hook_binds(hook_binds, w, env) {
         Ok(h) => h,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(flow) => return flow,
     };
     let w2 = with_hooks(w, extra);
     let init_tapes = match eval_init_tapes(fields, m, &w2, env) {
@@ -309,7 +309,7 @@ pub(super) fn eval_machine_run_last(
     };
     let extra = match eval_hook_binds(hook_binds, w, env) {
         Ok(h) => h,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(flow) => return flow,
     };
     let w2 = with_hooks(w, extra);
     let mut tapes = match eval_init_tapes(fields, m, &w2, env) {
@@ -390,7 +390,7 @@ pub(super) fn eval_machine_run(
     };
     let extra = match eval_hook_binds(hook_binds, w, env) {
         Ok(h) => h,
-        Err(r) => return EvalFlow::Refused(r),
+        Err(flow) => return flow,
     };
     let w2 = with_hooks(w, extra);
     let init_tapes = match eval_init_tapes(fields, m, &w2, env) {

@@ -66,38 +66,9 @@ pub(super) fn emit_wrappers(out: &mut String, g: &CoreGrammar) {
     );
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "self-contained generated maximal-munch lexer source"
-)]
 fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
     let gname = &g.name;
-    let mut sym_lits: Vec<String> = Vec::new();
-    let mut seen = BTreeSet::new();
-    for nt in &g.nonterms {
-        for r in &nt.rules {
-            for it in &r.items {
-                match it {
-                    GrammarItem::Lit(lit) => {
-                        if !lit.is_empty()
-                            && !lit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && seen.insert(lit.clone())
-                        {
-                            sym_lits.push(lit.clone());
-                        }
-                    }
-                    GrammarItem::TypedNonTerm {
-                        repeat: GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep),
-                        ..
-                    } if !sep.is_empty() && seen.insert(sep.clone()) => {
-                        sym_lits.push(sep.clone());
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    sym_lits.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    let sym_lits = crate::lang::grammar_lr::symbolic_literals(g);
     let lits_arr: Vec<String> = sym_lits.iter().map(|s| format!("{s:?}")).collect();
     let _ = writeln!(
         out,
@@ -140,12 +111,12 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
     out.push_str(
         r#"        } else {
         if b.is_ascii_whitespace() { i += 1; continue; }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        if bytes[i..].starts_with(b"//") && !SYM_LITS.contains(&"//") {
             i += 2;
             while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
             continue;
         }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if bytes[i..].starts_with(b"/*") && !SYM_LITS.contains(&"/*") {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
             i = (i + 2).min(bytes.len());

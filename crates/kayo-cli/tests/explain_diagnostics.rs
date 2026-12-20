@@ -21,6 +21,14 @@ fn repo_root() -> PathBuf {
 fn explain_single_code_text_and_json() {
     let out = run_kayo(&["explain", "readonly-tape-mutation"]);
     assert!(out.success(), "stderr: {}", out.stderr_lossy());
+    for phase in ["static", "runtime"] {
+        let phased = run_kayo(&[
+            "explain",
+            &format!("refused:{phase}:readonly-tape-mutation"),
+        ]);
+        assert!(phased.success(), "{}", phased.stderr_lossy());
+        assert_eq!(phased.stdout, out.stdout);
+    }
     let stdout = out.stdout_lossy();
     assert!(stdout.contains("readonly-tape-mutation"));
     assert!(stdout.contains("Explanation:"));

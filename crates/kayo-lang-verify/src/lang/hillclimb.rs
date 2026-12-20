@@ -436,6 +436,17 @@ pub fn mutate_program(
     }
 }
 
+fn distinguish_mutants(mutants: &mut [(String, CoreProgram)]) {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for (label, _) in mutants {
+        let count = counts.entry(label.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            let _ = write!(label, "#{count}");
+        }
+    }
+}
+
 fn push_surface_mut(
     out: &mut Vec<(String, CoreProgram)>,
     cap: usize,
@@ -594,12 +605,19 @@ pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, Core
             _ => {}
         }
     }
+    distinguish_mutants(&mut out);
     out
 }
 
 /// Generate up to `cap` semantic Core-IR mutants for `core`.
 #[must_use]
 pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
+    let mut out = core_mutants(core, cap);
+    distinguish_mutants(&mut out);
+    out
+}
+
+fn core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
     use super::core_ir::{Expr, WhereClause};
     let mut out = Vec::new();
 
@@ -617,12 +635,12 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
         }
     }
 
-    // 2. Function body mutations (skipping compiler-synthesized `__` helpers)
+    // 2. Function body mutations (skipping compiler-synthesized helpers)
     for (idx, f) in core.fns.iter().enumerate() {
         if out.len() >= cap {
             return out;
         }
-        if f.name.contains("__") {
+        if f.origin == crate::lang::core_ir::FnOrigin::Synthesized {
             continue;
         }
         let mut expr_muts = Vec::new();

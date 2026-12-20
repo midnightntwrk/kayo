@@ -1818,14 +1818,9 @@ fn enumerate_cfg_splits(
     }
 }
 
-/// Pure-Rust maximal-munch lexer for any [`CoreGrammar`] (`G_lex(src: Str) -> List<Str>`).
-///
-/// Automatically skips whitespace (`#[skip]`) and line/block comments (`//...`, `/*...*/`),
-/// recognizes string literals, hex literals, decimal numbers, identifiers, and longest-match
-/// literal punctuation/operators declared in `grammar.rules`.
+/// Longest-first literal punctuation and separators shared by public grammar lexers.
 #[must_use]
-pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
-    // Collect all literal punctuation/operator tokens (non-ident literals) sorted longest-first
+pub fn symbolic_literals(grammar: &CoreGrammar) -> Vec<String> {
     let mut sym_lits: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
     for nt in &grammar.nonterms {
@@ -1852,7 +1847,19 @@ pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
         }
     }
     sym_lits.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    sym_lits
+}
 
+/// Pure-Rust maximal-munch lexer for any [`CoreGrammar`] (`G_lex(src: Str) -> List<Str>`).
+///
+/// Automatically skips whitespace (`#[skip]`) and line/block comments (`//...`, `/*...*/`),
+/// recognizes string literals, hex literals, decimal numbers, identifiers, and longest-match
+/// literal punctuation/operators declared in `grammar.rules`.
+#[must_use]
+pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
+    let sym_lits = symbolic_literals(grammar);
+    let line_comments = !sym_lits.iter().any(|lit| lit == "//");
+    let block_comments = !sym_lits.iter().any(|lit| lit == "/*");
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
@@ -1865,7 +1872,7 @@ pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
             continue;
         }
         // Line comment `// ...` (only when `"//"` is not a declared grammar literal)
-        if !seen.contains("//") && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        if line_comments && bytes[i..].starts_with(b"//") {
             i += 2;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
@@ -1873,7 +1880,7 @@ pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
             continue;
         }
         // Block comment `/* ... */` (only when `"/*"` is not a declared grammar literal)
-        if !seen.contains("/*") && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if block_comments && bytes[i..].starts_with(b"/*") {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;

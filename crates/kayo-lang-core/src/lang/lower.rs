@@ -1408,6 +1408,7 @@ pub(super) fn lower_to_core(
     enums: &EnumSigs,
     grammars: &[StageGrammar],
     mappings: &[a::MappingDecl],
+    source_fns: &BTreeSet<String>,
     tape_groups: BTreeMap<String, Vec<CoreTape>>,
     modules: Vec<CoreModule>,
 ) -> Result<CoreProgramData, LangError> {
@@ -1463,7 +1464,7 @@ pub(super) fn lower_to_core(
                 mapping: base.to_owned(),
                 dir: MappingDir::Decode,
             }
-        } else if f.name.contains("__") {
+        } else if !source_fns.contains(&f.name) {
             FnOrigin::Synthesized
         } else {
             FnOrigin::Source
