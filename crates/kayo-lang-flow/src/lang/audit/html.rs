@@ -1575,6 +1575,13 @@ fn render_assertions(out: &mut String, report: &AuditReport) {
 fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     out.push_str("<section class=\"panel hidden\" id=\"panel-proofs\">\n");
     render_assertions(out, report);
+    if let Some(t) = &report.phase_timings_ms {
+        let _ = writeln!(
+            out,
+            "<p class=\"muted\">Main-thread proof work (including residual wait and post-checks) {} ms · Concurrent Lean audit worker {} ms (overlaps audit phases, excluded from the phase sum)</p>",
+            t.proofs_ms, t.proof_worker_ms
+        );
+    }
     let show_case = report.mode == "kayo-corpus";
     let case_hdr = if show_case { "<th>Case</th>" } else { "" };
 

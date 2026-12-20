@@ -9,6 +9,9 @@
 //! - A streaming Rust NDJSON pass over `leanexport` enforces Kayo's totality and isolation policy
 //!   (no user-defined `opaque`, `partial`, `unsafe`, or `KoreLean` imports in user proof packages).
 
+mod inputs;
+pub use inputs::package_digest;
+
 use super::TOOLCHAIN;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,8 +163,10 @@ impl StepOutcome {
     }
 }
 
-fn no_sandbox_requested() -> bool {
-    std::env::var(KAYO_LEAN_NO_SANDBOX_ENV)
+/// Whether the current verification request requires Lake sandbox evidence.
+#[must_use]
+pub fn sandbox_required() -> bool {
+    !std::env::var(KAYO_LEAN_NO_SANDBOX_ENV)
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
@@ -619,20 +624,10 @@ fn declares_reserved_namespace(src: &str) -> bool {
 }
 
 fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == ".lake" || name == ".git" || name == "lakefile.lean" || name == "tools" {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            collect_lean_files(&path, out)?;
-        } else if path.extension().and_then(|e| e.to_str()) == Some("lean") {
-            out.push(path);
-        }
-    }
+    inputs::collect_inputs(dir, out)?;
+    out.retain(|path| {
+        path.extension().is_some_and(|e| e == "lean") && !path.ends_with("lakefile.lean")
+    });
     Ok(())
 }
 
@@ -953,11 +948,21 @@ fn verify_kernel_reports(
     Ok(kernels)
 }
 
+fn validate_sandbox(sandboxed: bool, label: &str) -> io::Result<()> {
+    if sandbox_required() && !sandboxed {
+        return Err(Error::other(format!(
+            "{label} ran without the required sandbox"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_lake_check_json(
     parsed: &LakeCheckJson,
     paranoid: bool,
     from_export: bool,
 ) -> io::Result<(Vec<String>, Vec<String>)> {
+    validate_sandbox(parsed.sandboxed, "lake check")?;
     if parsed.judgement != "accepted" {
         return Err(Error::other(format!(
             "lake check rejected package: judgement={}",
@@ -1030,7 +1035,7 @@ fn run_lake_check(
     if paranoid {
         spec = spec.arg("--paranoid");
     }
-    if no_sandbox_requested() {
+    if !sandbox_required() {
         spec = spec.arg("--inadvisably-no-sandbox");
     }
     let output = spec.arg("--json").run().map_err(proc_err)?;
@@ -1064,34 +1069,11 @@ fn run_lake_check(
     })
 }
 
-fn run_lake_comparator(
-    dir: &Path,
-    config: &Path,
-    modules: &[String],
+fn validate_lake_comparator_json(
+    parsed: &LakeComparatorJson,
     paranoid: bool,
-    policy: AuditPolicy,
-) -> io::Result<AuditSummary> {
-    ensure_lake_manifest(dir, modules)?;
-    scan_implemented_by(dir)?;
-
-    let mut spec = kayo_process::ProcessSpec::new("lake")
-        .current_dir(dir)
-        .arg("comparator")
-        .arg("--config")
-        .arg(config)
-        .timeout(std::time::Duration::from_secs(600));
-    if paranoid {
-        spec = spec.arg("--paranoid");
-    }
-    if no_sandbox_requested() {
-        spec = spec.arg("--inadvisably-no-sandbox");
-    }
-    let output = spec.arg("--json").run().map_err(proc_err)?;
-    if !output.success() {
-        return Err(format_sandbox_hint(&output, "lake comparator"));
-    }
-    let parsed: LakeComparatorJson =
-        parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")?;
+) -> io::Result<Vec<String>> {
+    validate_sandbox(parsed.sandboxed, "lake comparator")?;
     if parsed.judgement != "accepted" {
         return Err(Error::other(format!(
             "lake comparator rejected package: judgement={}",
@@ -1113,11 +1095,38 @@ fn run_lake_comparator(
             )));
         }
     }
-    let kernels = verify_kernel_reports(
-        &parsed.report.kernel_reports,
-        paranoid,
-        "lake comparator",
-    )?;
+    verify_kernel_reports(&parsed.report.kernel_reports, paranoid, "lake comparator")
+}
+
+fn run_lake_comparator(
+    dir: &Path,
+    config: &Path,
+    modules: &[String],
+    paranoid: bool,
+    policy: AuditPolicy,
+) -> io::Result<AuditSummary> {
+    ensure_lake_manifest(dir, modules)?;
+    scan_implemented_by(dir)?;
+
+    let mut spec = kayo_process::ProcessSpec::new("lake")
+        .current_dir(dir)
+        .arg("comparator")
+        .arg("--config")
+        .arg(config)
+        .timeout(std::time::Duration::from_secs(600));
+    if paranoid {
+        spec = spec.arg("--paranoid");
+    }
+    if !sandbox_required() {
+        spec = spec.arg("--inadvisably-no-sandbox");
+    }
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
+        return Err(format_sandbox_hint(&output, "lake comparator"));
+    }
+    let parsed: LakeComparatorJson =
+        parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")?;
+    let kernels = validate_lake_comparator_json(&parsed, paranoid)?;
     let solution_modules = vec![parsed.report.config.solution_module.clone()];
     let theorems = verify_leanexport_policy(dir, &solution_modules, policy)?;
     let axioms = PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -1339,7 +1348,7 @@ pub fn verify_law_statements(
     if paranoid {
         spec = spec.arg("--paranoid");
     }
-    if no_sandbox_requested() {
+    if !sandbox_required() {
         spec = spec.arg("--inadvisably-no-sandbox");
     }
     let output = spec.arg("--json").run().map_err(proc_err)?;
@@ -1348,33 +1357,7 @@ pub fn verify_law_statements(
     }
     let parsed: LakeComparatorJson =
         parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")?;
-    if parsed.judgement != "accepted" {
-        return Err(Error::other(format!(
-            "lake comparator rejected law proofs: judgement={}",
-            parsed.judgement
-        )));
-    }
-    for (step_name, step) in [
-        ("compare_statements", &parsed.report.compare_statements),
-        ("check_axioms", &parsed.report.check_axioms),
-    ] {
-        if step.judgement != "success" {
-            return Err(Error::other(format!(
-                "lake comparator `{step_name}` failed: {}",
-                step.detail()
-            )));
-        }
-    }
-    let mut kernels = Vec::new();
-    for (name, step) in &parsed.report.kernel_reports {
-        if step.judgement != "success" {
-            return Err(Error::other(format!(
-                "comparator kernel `{name}` rejected law proofs: {}",
-                step.detail()
-            )));
-        }
-        kernels.push(name.clone());
-    }
+    let kernels = validate_lake_comparator_json(&parsed, paranoid)?;
     let theorems = verify_leanexport_policy(&pkg_abs, &modules, AuditPolicy::default())?;
     Ok(AuditSummary {
         judgement: parsed.judgement,
@@ -1531,6 +1514,39 @@ def s : String := "implemented_by"
         let summary =
             verify_law_statements(&pkg, &obligations, false).expect("lake comparator on CoreIrProofs");
         assert_eq!(summary.judgement, "accepted");
+    }
+
+    #[test]
+    fn comparator_requires_complete_kernel_evidence() {
+        let success = serde_json::json!({"judgement": "success"});
+        let mut json = serde_json::json!({
+            "version": "0.1.0",
+            "sandboxed": true,
+            "judgement": "accepted",
+            "report": {
+                "resolve_dependencies": success,
+                "build_challenge": success,
+                "build_solution": success,
+                "compare_statements": success,
+                "check_axioms": success,
+                "config": {"solution_module": "Proofs"}
+            }
+        });
+        assert!(serde_json::from_value::<LakeComparatorJson>(json.clone()).is_err());
+        json["report"]["kernel_reports"] = serde_json::json!({});
+        let mut parsed: LakeComparatorJson = serde_json::from_value(json).expect("empty reports");
+        assert!(validate_lake_comparator_json(&parsed, false).is_err());
+        for name in PARANOID_CHECKERS.into_iter().rev() {
+            assert!(validate_lake_comparator_json(&parsed, false).is_err());
+            parsed.report.kernel_reports.insert(
+                name.to_owned(),
+                serde_json::from_value(success.clone()).expect("success"),
+            );
+        }
+        assert!(validate_lake_comparator_json(&parsed, true).is_ok());
+        parsed.report.kernel_reports.remove("nanoda");
+        assert!(validate_lake_comparator_json(&parsed, false).is_ok());
+        assert!(validate_lake_comparator_json(&parsed, true).is_err());
     }
 
     #[test]

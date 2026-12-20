@@ -6,7 +6,7 @@ use super::{
 };
 use crate::lang::{
     backend::lean::{LeanBackend, audit, obligations},
-    cache::ArtifactCache,
+    cache::{ArtifactCache, CacheArtifactKind, CacheKey},
     core_ir::{CoreMachine, CoreProgram},
     prove,
 };
@@ -169,7 +169,7 @@ fn audit_package(dir: &Path) -> Result<audit::AuditSummary, String> {
 }
 
 pub(super) fn live_audit(dir: &Path, core: &CoreProgram) -> Result<LiveAudit, String> {
-    let digest = hash_lean_package_closure(dir);
+    let digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
     let generated = generated_package(core)?;
     check_sources(dir, &generated)?;
     let result = audit_package(dir);
@@ -685,8 +685,6 @@ impl Assertions {
         dir: Option<&Path>,
         cache: Option<&dyn ArtifactCache>,
     ) -> Result<(audit::AuditSummary, BTreeMap<String, String>), String> {
-        const DOMAIN: &str = "hillclimb-lean-package-audit";
-        const SCHEMA: u16 = 2;
         let dir = dir.ok_or("missing Lean proof package (lean/)")?;
         let [(_, _digest, package)] = self.packages.as_slice() else {
             return Err("expected one sealed specification per Lean package".into());
@@ -697,7 +695,7 @@ impl Assertions {
             audit::initialize_manifest(dir).map_err(|e| e.to_string())?;
             check_sources(dir, generated)?;
         }
-        let pkg_digest = hash_lean_package_closure(dir);
+        let pkg_digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
 
         let mut target_leaves = BTreeSet::new();
         for id in self.statements.keys() {
@@ -705,29 +703,10 @@ impl Assertions {
                 target_leaves.insert(format!("law_{law}"));
             }
         }
-        let cache_key = cache.map(|_| {
-            let mut parts: Vec<&[u8]> = vec![pkg_digest.as_bytes()];
-            for leaf in &target_leaves {
-                parts.push(leaf.as_bytes());
-            }
-            crate::lang::cache::CacheKey::from_parts(
-                DOMAIN,
-                SCHEMA,
-                crate::lang::cache::detect_external_tools(),
-                &parts,
-            )
-        });
-        if let (Some(c), Some(key)) = (cache, &cache_key)
-            && let Ok(Some(digest)) = c.get_ref(DOMAIN, key)
-            && let Ok(Some(blob)) = c.get_blob(&digest)
-            && blob.kind == crate::lang::cache::CacheArtifactKind::OutcomeRecord
-            && blob.schema == SCHEMA
-            && let Ok((summary, discharged)) = serde_json::from_slice::<(
-                audit::AuditSummary,
-                BTreeMap<String, String>,
-            )>(&blob.payload)
-        {
-            return Ok((summary, discharged));
+        let cache = cache
+            .map(|c| ProofCache::new(c, &pkg_digest, &self.statements, audit::sandbox_required()));
+        if let Some(hit) = cache.as_ref().and_then(ProofCache::load) {
+            return Ok(hit);
         }
 
         let summary = if let Some(live) = &self.live {
@@ -764,19 +743,11 @@ impl Assertions {
             drop(timer);
         }
         check_sources(dir, generated)?;
-        if pkg_digest != hash_lean_package_closure(dir) {
+        if pkg_digest != audit::package_digest(dir).map_err(|e| e.to_string())? {
             return Err("Lean package changed during verification".into());
         }
-        if let (Some(c), Some(key)) = (cache, &cache_key)
-            && let Ok(bytes) = serde_json::to_vec(&(&summary, &discharged))
-            && let Ok(digest) = c.put_blob(
-                crate::lang::cache::CacheArtifactKind::OutcomeRecord,
-                SCHEMA,
-                &[],
-                &bytes,
-            )
-        {
-            let _ = c.put_ref(DOMAIN, key, digest);
+        if let Some(cache) = cache {
+            cache.store(&summary, &discharged);
         }
         Ok((summary, discharged))
     }
@@ -855,61 +826,61 @@ fn machine_determinism(
     }
 }
 
-fn hash_lean_package_closure(dir: &Path) -> kayo_kore::ContentDigest {
-    let mut files = Vec::new();
-    let mut roots = vec![dir.to_path_buf()];
-    for anc in dir.ancestors() {
-        let candidate = anc.join("lean").join("kayo-prelude");
-        if candidate.is_dir() {
-            roots.push(candidate);
-            break;
-        }
-        let sibling = anc.join("kayo-prelude");
-        if sibling.is_dir() && sibling != dir {
-            roots.push(sibling);
-            break;
-        }
-    }
-    for root in roots {
-        collect_lean_closure_files(&root, &root, &mut files);
-    }
-    files.sort();
-    let mut hasher = blake3::Hasher::new();
-    for (label, path) in files {
-        crate::lang::cache::update_len_prefixed(&mut hasher, label.as_bytes());
-        if let Ok(bytes) = std::fs::read(&path) {
-            crate::lang::cache::update_len_prefixed(&mut hasher, &bytes);
-        }
-    }
-    kayo_kore::ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+struct ProofCache<'a> {
+    cache: &'a dyn ArtifactCache,
+    key: CacheKey,
+    sandboxed: bool,
 }
 
-fn collect_lean_closure_files(
-    root: &Path,
-    cur: &Path,
-    out: &mut Vec<(String, std::path::PathBuf)>,
-) {
-    let Ok(entries) = std::fs::read_dir(cur) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if path.is_dir() {
-            if name_str == ".lake" || name_str == "target" || name_str.starts_with('.') {
-                continue;
-            }
-            collect_lean_closure_files(root, &path, out);
-        } else if path.extension().is_some_and(|e| e == "lean" || e == "toml")
-            || name_str == "lean-toolchain"
-            || name_str == "lake-manifest.json"
+impl<'a> ProofCache<'a> {
+    fn new(
+        cache: &'a dyn ArtifactCache,
+        digest: &kayo_kore::ContentDigest,
+        statements: &BTreeMap<String, String>,
+        sandboxed: bool,
+    ) -> Self {
+        let policy = [u8::from(sandboxed)];
+        let mut parts: Vec<&[u8]> = vec![digest.as_bytes(), &policy];
+        for (id, statement) in statements {
+            parts.extend([id.as_bytes(), statement.as_bytes()]);
+        }
+        let key = CacheKey::from_parts(
+            "hillclimb-lean-package-audit",
+            3,
+            crate::lang::cache::detect_external_tools(),
+            &parts,
+        );
+        Self {
+            cache,
+            key,
+            sandboxed,
+        }
+    }
+
+    fn load(&self) -> Option<(audit::AuditSummary, BTreeMap<String, String>)> {
+        let digest = self.cache.get_ref(self.key.domain, &self.key).ok()??;
+        let blob = self.cache.get_blob(&digest).ok()??;
+        if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != self.key.schema_version {
+            return None;
+        }
+        let (summary, discharged): (audit::AuditSummary, _) =
+            serde_json::from_slice(&blob.payload).ok()?;
+        if self.sandboxed && !summary.sandboxed {
+            return None;
+        }
+        Some((summary, discharged))
+    }
+
+    fn store(&self, summary: &audit::AuditSummary, discharged: &BTreeMap<String, String>) {
+        if let Ok(bytes) = serde_json::to_vec(&(summary, discharged))
+            && let Ok(digest) = self.cache.put_blob(
+                CacheArtifactKind::OutcomeRecord,
+                self.key.schema_version,
+                &[],
+                &bytes,
+            )
         {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let root_name = root
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            out.push((format!("{root_name}/{}", rel.display()), path));
+            let _ = self.cache.put_ref(self.key.domain, &self.key, digest);
         }
     }
 }
@@ -993,4 +964,40 @@ pub(super) fn reconcile(
         0,
         "proofs",
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsandboxed_evidence_cannot_satisfy_a_sandboxed_request() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let digest = kayo_kore::ContentDigest::from_bytes([1; 32]);
+        let statements = BTreeMap::new();
+        let opt_out = ProofCache::new(&cache, &digest, &statements, false);
+        let required = ProofCache::new(&cache, &digest, &statements, true);
+        let mut summary = audit::AuditSummary {
+            judgement: "accepted".into(),
+            sandboxed: false,
+            paranoid: false,
+            axioms: vec![],
+            kernels: vec!["Lean default".into()],
+            modules: 1,
+            theorems: 1,
+            theorem_names: vec!["Proof".into()],
+            summary_line: String::new(),
+        };
+        opt_out.store(&summary, &BTreeMap::new());
+        assert!(opt_out.load().is_some());
+        assert_ne!(opt_out.key.digest(), required.key.digest());
+        assert!(required.load().is_none());
+
+        // Even a misplaced record under the correct key must supply sandbox evidence.
+        required.store(&summary, &BTreeMap::new());
+        assert!(required.load().is_none());
+        summary.sandboxed = true;
+        required.store(&summary, &BTreeMap::new());
+        assert!(required.load().is_some());
+    }
 }

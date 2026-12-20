@@ -5,6 +5,7 @@ use super::{
     collect_named_types, data, data_items, expr::lean_str_lit, lean_fn_type_params, lean_ident,
     lean_type, lean_type_app, project::backend_error, tarjan_scc,
 };
+use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey, detect_external_tools};
 use crate::lang::core_ir::{LawBody, LawDecl, TypeExpr};
 use crate::lang::prove::{LawProofStatus, ProveReport};
 use serde::{Deserialize, Serialize};
@@ -449,43 +450,6 @@ def {n}_check (cfg : Config) : Diagnostic :=
     )
 }
 
-fn hash_lean_dir(hasher: &mut blake3::Hasher, dir: &Path) -> Result<(), LangError> {
-    let mut paths = Vec::new();
-    collect_lean_inputs(dir, &mut paths)?;
-    paths.sort();
-    for path in paths {
-        let rel = path.strip_prefix(dir).unwrap_or(&path);
-        let rel_bytes = rel.to_string_lossy();
-        kayo_cas_core::update_len_prefixed(hasher, rel_bytes.as_bytes());
-        let bytes = std::fs::read(&path).map_err(|e| backend_error(&e))?;
-        kayo_cas_core::update_len_prefixed(hasher, &bytes);
-    }
-    Ok(())
-}
-
-fn collect_lean_inputs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), LangError> {
-    for entry in std::fs::read_dir(dir).map_err(|e| backend_error(&e))? {
-        let entry = entry.map_err(|e| backend_error(&e))?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == ".lake" || name == ".git" {
-            continue;
-        }
-        let ftype = entry.file_type().map_err(|e| backend_error(&e))?;
-        if ftype.is_dir() {
-            collect_lean_inputs(&path, out)?;
-        } else if matches!(
-            name.as_ref(),
-            "lakefile.lean" | "lakefile.toml" | "lean-toolchain"
-        ) || path.extension().and_then(|e| e.to_str()) == Some("lean")
-        {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
 fn obligations_cache_root() -> std::path::PathBuf {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
         && !xdg.is_empty()
@@ -511,7 +475,7 @@ fn obligations_cache_key(
     plausible_dir: &Path,
 ) -> Result<String, LangError> {
     let mut h = blake3::Hasher::new();
-    kayo_cas_core::update_len_prefixed(&mut h, b"kayo-obligations-v1");
+    kayo_cas_core::update_len_prefixed(&mut h, b"kayo-obligations-v2");
     kayo_cas_core::update_len_prefixed(&mut h, super::TOOLCHAIN.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut h, core.semantic_digest.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut h, &(expected.len() as u64).to_le_bytes());
@@ -522,8 +486,10 @@ fn obligations_cache_key(
         kayo_cas_core::update_len_prefixed(&mut h, file.path.as_bytes());
         kayo_cas_core::update_len_prefixed(&mut h, file.contents.as_bytes());
     }
-    hash_lean_dir(&mut h, prelude_dir)?;
-    hash_lean_dir(&mut h, plausible_dir)?;
+    for dir in [prelude_dir, plausible_dir] {
+        let digest = super::audit::package_digest(dir).map_err(|e| backend_error(&e))?;
+        kayo_cas_core::update_len_prefixed(&mut h, digest.as_bytes());
+    }
     Ok(h.finalize().to_hex().to_string())
 }
 
@@ -625,6 +591,18 @@ pub fn run(
     core: &CoreProgram,
     report: &ProveReport,
 ) -> Result<BTreeMap<String, Check>, LangError> {
+    run_cached(core, report, None)
+}
+
+/// Run the pending checks, caching diagnostics under the same inputs as the executable.
+///
+/// # Errors
+/// Returns package generation, dependency resolution, build or runner errors.
+pub fn run_cached(
+    core: &CoreProgram,
+    report: &ProveReport,
+    cache: Option<&dyn ArtifactCache>,
+) -> Result<BTreeMap<String, Check>, LangError> {
     let expected: Vec<&str> = report
         .laws
         .iter()
@@ -634,6 +612,50 @@ pub fn run(
         .collect();
     let (package, prelude, plausible) = build_package(core, report)?;
     let key = obligations_cache_key(core, &expected, &package.files, &prelude, &plausible)?;
+    cached_checks(cache, &key, || run_package(package, &key, &expected))
+}
+
+fn cached_checks(
+    cache: Option<&dyn ArtifactCache>,
+    executable_key: &str,
+    run: impl FnOnce() -> Result<BTreeMap<String, Check>, LangError>,
+) -> Result<BTreeMap<String, Check>, LangError> {
+    let Some(cache) = cache else {
+        return run();
+    };
+    let key = CacheKey::from_parts(
+        "hillclimb-lean-obligations",
+        2,
+        detect_external_tools(),
+        &[executable_key.as_bytes()],
+    );
+    if let Ok(Some(digest)) = cache.get_ref(key.domain, &key)
+        && let Ok(Some(blob)) = cache.get_blob(&digest)
+        && blob.kind == CacheArtifactKind::OutcomeRecord
+        && blob.schema == key.schema_version
+        && let Ok(cached) = serde_json::from_slice(&blob.payload)
+    {
+        return Ok(cached);
+    }
+    let checks = run()?;
+    if let Ok(bytes) = serde_json::to_vec(&checks)
+        && let Ok(digest) = cache.put_blob(
+            CacheArtifactKind::OutcomeRecord,
+            key.schema_version,
+            &[],
+            &bytes,
+        )
+    {
+        let _ = cache.put_ref(key.domain, &key, digest);
+    }
+    Ok(checks)
+}
+
+fn run_package(
+    package: super::BackendOutput,
+    key: &str,
+    expected: &[&str],
+) -> Result<BTreeMap<String, Check>, LangError> {
     let cache_root = obligations_cache_root();
     let cache_dir = cache_root.join(&key[..32]);
     let cached_bin = cache_dir
@@ -683,12 +705,53 @@ pub fn run(
             String::from_utf8_lossy(&out.stderr)
         )));
     }
-    parse_jsonl_diagnostics(&String::from_utf8_lossy(&out.stdout), &expected)
+    parse_jsonl_diagnostics(&String::from_utf8_lossy(&out.stdout), expected)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outer_cache_tracks_both_libraries_and_their_dependencies()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+
+        let tmp = tempfile::tempdir()?;
+        let prelude = tmp.path().join("kayo-prelude");
+        let plausible = tmp.path().join("kayo-plausible");
+        let helper = tmp.path().join("helper");
+        for dir in [&prelude, &plausible, &helper] {
+            fs::create_dir(dir)?;
+            fs::write(dir.join("Proof.lean"), "def n := 0")?;
+        }
+        fs::write(
+            plausible.join("lakefile.toml"),
+            "[[require]]\nname='helper'\npath='../helper'",
+        )?;
+        let cache = crate::lang::cache::MemoryCache::new();
+        let core = crate::lang::elaborate_spec("law identity: forall n: Int. n == n;")?;
+        let check = |tests| {
+            let key = obligations_cache_key(&core, &["identity"], &[], &prelude, &plausible)?;
+            cached_checks(Some(&cache), &key, || {
+                Ok(BTreeMap::from([(
+                    "identity".into(),
+                    Check::Passed { tests },
+                )]))
+            })
+        };
+        let initial = check(1)?;
+        assert_eq!(initial, check(99)?);
+        for (i, dir) in [&prelude, &plausible, &helper].into_iter().enumerate() {
+            fs::write(dir.join("Proof.lean"), "def n := 1")?;
+            let tests = i + 2;
+            assert_eq!(check(tests)?["identity"], Check::Passed { tests });
+            assert_eq!(check(99)?["identity"], Check::Passed { tests });
+        }
+        fs::remove_dir_all(helper)?;
+        assert!(check(99).is_err());
+        Ok(())
+    }
 
     #[test]
     fn jsonl_roundtrip_handles_escaped_witnesses_and_rejects_omitted_laws() {

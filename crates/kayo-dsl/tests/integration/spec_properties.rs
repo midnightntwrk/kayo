@@ -495,7 +495,29 @@ fn live_frozen_lean_package_discharges_unknown_only_while_verified() {
     fs::write(&module, theorem).expect("theorem");
     let ok = check();
     pass(&ok);
-    assert!(render_audit_html(&ok, false).contains("0 sorry (kernel audit passed)"));
+    let timings = ok.phase_timings_ms.as_ref().expect("timed live audit");
+    assert!(timings.proof_worker_ms > 0 && timings.proof_worker_ms <= timings.total_ms);
+    assert_eq!(
+        timings.total_ms,
+        timings.flow_ms
+            + timings.coverage_ms
+            + timings.curated_mutations_ms
+            + timings.auto_mutations_ms
+            + timings.fuzz_ms
+            + timings.proofs_ms
+            + timings.fmt_ms
+    );
+    let json = serde_json::to_value(&ok).expect("serialize live audit");
+    assert_eq!(
+        json["phase_timings_ms"]["proof_worker_ms"],
+        timings.proof_worker_ms
+    );
+    let html = render_audit_html(&ok, false);
+    assert!(html.contains(&format!(
+        "Concurrent Lean audit worker {} ms",
+        timings.proof_worker_ms
+    )));
+    assert!(html.contains("0 sorry (kernel audit passed)"));
     assert!(!render_audit_html(&negative, false).contains("0 sorry (kernel audit passed)"));
     assert_eq!(ok.proofs.laws_unknown, 1);
     assert!(ok.proofs.lean_pending_laws.is_empty());

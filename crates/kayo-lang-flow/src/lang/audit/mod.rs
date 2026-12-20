@@ -866,7 +866,7 @@ pub struct TransformAuditSummary {
     pub failures: Vec<String>,
 }
 
-/// Non-overlapping wall times measured at audit phase boundaries.
+/// Main-thread phase times sum to `total_ms`. Concurrent worker time overlaps these phases.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PhaseTimingsMs {
@@ -880,8 +880,11 @@ pub struct PhaseTimingsMs {
     pub auto_mutations_ms: u64,
     /// Generated differential fuzzing.
     pub fuzz_ms: u64,
-    /// Spec proofs, reachability and proof packages.
+    /// Main-thread proof work, including residual wait and post-checks after concurrent execution.
     pub proofs_ms: u64,
+    /// Elapsed time inside the concurrent Lean audit worker, zero when absent.
+    /// This overlaps the main-thread phases and must be excluded from their sum.
+    pub proof_worker_ms: u64,
     /// Formatter projections, patterns and lint checks.
     pub fmt_ms: u64,
     /// Elapsed audit time including setup and finalization.
@@ -899,6 +902,10 @@ impl PhaseClock {
             start: std::time::Instant::now(),
             times: PhaseTimingsMs::default(),
         }
+    }
+
+    fn record_proof_worker(&mut self, elapsed: std::time::Duration) {
+        self.times.proof_worker_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     }
 
     fn record(&mut self, phase: impl FnOnce(&mut PhaseTimingsMs) -> &mut u64) {

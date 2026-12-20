@@ -546,7 +546,13 @@ fn audit_prepared_driver<'scope>(
                 && objects.cache.is_none()
                 && flow_meta.audit.lean_proofs == super::LeanProofsRequirement::Verified
         })
-        .map(|dir| scope.spawn(move || super::properties::live_audit(&dir, base_core)));
+        .map(|dir| {
+            scope.spawn(move || {
+                let start = std::time::Instant::now();
+                let result = super::properties::live_audit(&dir, base_core);
+                (result, start.elapsed())
+            })
+        });
     let run_self = move || {
         let _timer = crate::lang::Profile::start("flow.self");
         spec_self_tests(base_core, loaded, ledger, repo_root)
@@ -1358,7 +1364,11 @@ fn audit_prepared_driver<'scope>(
     clock.record(|t| &mut t.flow_ms);
     let mut assertions = Assertions::default();
     let timer = crate::lang::Profile::start("proof.assert");
-    assertions.live = live.map(|job| job.join().expect("Lean audit worker"));
+    if let Some(job) = live {
+        let (result, elapsed) = job.join().expect("Lean audit worker");
+        clock.record_proof_worker(elapsed);
+        assertions.live = Some(result);
+    }
     assertions.inspect(&spec_label, base_core, &flow_meta.audit, &proofs, &sources);
     let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
     let properties_checked = assertions.finish(
@@ -3086,4 +3096,23 @@ pub(super) fn rel_display(path: &Path, repo_root: Option<&Path>) -> String {
         }
     }
     path.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::PhaseClock;
+
+    #[test]
+    fn proof_worker_time_serializes_without_charging_overlap_to_the_main_thread() {
+        let mut clock = PhaseClock::new();
+        clock.times = serde_json::from_str(r#"{"flow_ms":90,"proofs_ms":2,"total_ms":92}"#)
+            .expect("legacy phase timings");
+        assert_eq!(clock.times.proof_worker_ms, 0);
+        clock.record_proof_worker(std::time::Duration::from_millis(85));
+        let timings = serde_json::to_value(&clock.times).expect("serialize timings");
+        assert_eq!(timings["proof_worker_ms"], 85);
+        assert_eq!(timings["proofs_ms"], 2);
+        assert_eq!(timings["flow_ms"], 90);
+        assert_eq!(timings["total_ms"], 92);
+    }
 }

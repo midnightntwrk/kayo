@@ -8,8 +8,8 @@ use std::path::Path;
 use super::grammar_analysis::{GrammarClassRequirement, analyze_grammar};
 use super::{ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
 use crate::lang::backend::Backend as _;
-use crate::lang::backend::lean::LeanBackend;
-use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey};
+use crate::lang::backend::lean::{LeanBackend, obligations};
+use crate::lang::cache::ArtifactCache;
 use crate::lang::prove::{
     LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3,
     prove_core_laws_with_z3_cached, z3_available,
@@ -68,7 +68,7 @@ pub(super) fn collect_core_proofs(
             .collect();
         if !expected_unknown.is_empty() {
             let timer = crate::lang::Profile::start("proof.obligations");
-            let checks = run_obligations_cached(core, &rep, cache);
+            let checks = obligations::run_cached(core, &rep, cache);
             drop(timer);
             record_obligation_checks(id, &expected_unknown, checks, summary);
         }
@@ -151,36 +151,6 @@ fn record_obligation_checks(
             }
         }
     }
-}
-
-fn run_obligations_cached(
-    core: &crate::lang::core_ir::CoreProgram,
-    rep: &ProveReport,
-    cache: Option<&dyn ArtifactCache>,
-) -> Result<BTreeMap<String, crate::lang::backend::lean::obligations::Check>, crate::lang::LangError>
-{
-    const DOMAIN: &str = "hillclimb-lean-obligations";
-    const SCHEMA: u16 = 1;
-    let Some(c) = cache else {
-        return crate::lang::backend::lean::obligations::run(core, rep);
-    };
-    let tc = crate::lang::cache::detect_external_tools();
-    let key = CacheKey::from_parts(DOMAIN, SCHEMA, tc, &[core.semantic_digest.as_bytes()]);
-    if let Ok(Some(digest)) = c.get_ref(DOMAIN, &key)
-        && let Ok(Some(blob)) = c.get_blob(&digest)
-        && blob.kind == CacheArtifactKind::OutcomeRecord
-        && blob.schema == SCHEMA
-        && let Ok(cached) = serde_json::from_slice(&blob.payload)
-    {
-        return Ok(cached);
-    }
-    let checks = crate::lang::backend::lean::obligations::run(core, rep)?;
-    if let Ok(bytes) = serde_json::to_vec(&checks)
-        && let Ok(digest) = c.put_blob(CacheArtifactKind::OutcomeRecord, SCHEMA, &[], &bytes)
-    {
-        let _ = c.put_ref(DOMAIN, &key, digest);
-    }
-    Ok(checks)
 }
 
 pub(super) fn run_single_core_proof(
