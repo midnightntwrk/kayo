@@ -149,6 +149,7 @@ fn external_semantics_flow_manifests_hold() {
         return;
     }
 
+    kayo_flow_adapters::register_builtin_adapters();
     for (spec, min_cases) in [
         ("evm", 19_usize),
         ("mir", 12_usize),

@@ -28,22 +28,36 @@ use crate::guest::{
     DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES,
 };
 
+// Core modules linked by a script share a store. Allow two tables per
+// instance across the script, retaining the per-module table cap.
+const SCRIPT_TABLES: usize = 2 * DEFAULT_MAX_COMPONENT_INSTANCES;
+
 struct OracleStoreState {
     limits: StoreLimits,
 }
 
-fn new_oracle_store(engine: &Engine) -> Store<OracleStoreState> {
+fn new_oracle_store(engine: &Engine, tables: usize) -> Store<OracleStoreState> {
     let limits = StoreLimitsBuilder::new()
         .memory_size(DEFAULT_MAX_MEMORY_BYTES)
         .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
-        .tables(DEFAULT_MAX_TABLES)
+        .tables(tables)
         .memories(DEFAULT_MAX_MEMORIES)
         .instances(DEFAULT_MAX_COMPONENT_INSTANCES)
-        .trap_on_grow_failure(true)
+        // Wasm grow instructions return -1 when the declared maximum is exceeded.
+        .trap_on_grow_failure(false)
         .build();
     let mut store = Store::new(engine, OracleStoreState { limits });
     store.limiter(|state| &mut state.limits);
     store
+}
+
+fn check_module_tables(module: &Module) -> Result<(), HookError> {
+    if module.resources_required().num_tables as usize > DEFAULT_MAX_TABLES {
+        return Err(HookError::GuestTrap(
+            "core module table limit exceeded".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Canonical value produced by `wasmtime 51` for a Core Wasm or Component Model `.wast` action.
@@ -160,7 +174,7 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
         .map_err(|e| HookError::GuestTrap(format!("wast parse error: {e}")))?;
 
     let engine = build_wast_oracle_engine()?;
-    let mut core_store = new_oracle_store(&engine);
+    let mut core_store = new_oracle_store(&engine, SCRIPT_TABLES);
     let mut core_linker: CoreLinker<OracleStoreState> = CoreLinker::new(&engine);
     let mut registered_core: BTreeMap<String, wasmtime::Instance> = BTreeMap::new();
     let mut comp_linker: CompLinker<OracleStoreState> = CompLinker::new(&engine);
@@ -186,7 +200,7 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                 if is_comp {
                     let comp = Component::new(&engine, &bytes)
                         .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
-                    let mut store = new_oracle_store(&engine);
+                    let mut store = new_oracle_store(&engine, DEFAULT_MAX_TABLES);
                     let inst = comp_linker
                         .instantiate(&mut store, &comp)
                         .map_err(|e| HookError::GuestTrap(format!("component instantiate: {e}")))?;
@@ -203,6 +217,16 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                 } else {
                     let module = Module::new(&engine, &bytes)
                         .map_err(|e| HookError::GuestTrap(format!("core module compile: {e}")))?;
+                    check_module_tables(&module)?;
+                    // Wasmtime retains anonymous instances until the store is dropped.
+                    if active.is_some()
+                        && registered_core.is_empty()
+                        && !named
+                            .values()
+                            .any(|inst| matches!(inst, ActiveInst::Core(_)))
+                    {
+                        core_store = new_oracle_store(&engine, SCRIPT_TABLES);
+                    }
                     let inst = core_linker
                         .instantiate(&mut core_store, &module)
                         .map_err(|e| HookError::GuestTrap(format!("core instantiate: {e}")))?;
@@ -431,13 +455,14 @@ fn run_execute(
             if is_comp {
                 let comp = Component::new(engine, &bytes)
                     .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
-                let mut store = new_oracle_store(engine);
+                let mut store = new_oracle_store(engine, DEFAULT_MAX_TABLES);
                 if comp_linker.instantiate(&mut store, &comp).is_err() {
                     return Ok(WastActionOutcome::Trap);
                 }
             } else {
                 let module = Module::new(engine, &bytes)
                     .map_err(|e| HookError::GuestTrap(format!("module compile: {e}")))?;
+                check_module_tables(&module)?;
                 if core_linker.instantiate(core_store, &module).is_err() {
                     return Ok(WastActionOutcome::Trap);
                 }
@@ -740,4 +765,66 @@ fn comp_val_to_oracle(v: &CompVal) -> Result<WastOracleVal, HookError> {
             )));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn independent_modules_do_not_accumulate_store_limits() {
+        let script = "(module (memory 1) (func (export \"f\"))) (invoke \"f\")\n"
+            .repeat(DEFAULT_MAX_MEMORIES + 1);
+        let outcomes = run_wast_script_oracle(&script).expect("independent modules");
+        assert_eq!(
+            outcomes,
+            vec![WastActionOutcome::Return(vec![]); DEFAULT_MAX_MEMORIES + 1]
+        );
+    }
+
+    #[test]
+    fn linked_modules_share_the_script_table_allowance() {
+        let provider = r#"(module (func (export "f"))) (register "a")"#;
+        let consumer = r#"(module (import "a" "f" (func)) (table 1 funcref))"#;
+        let script = format!("{provider}{}", consumer.repeat(DEFAULT_MAX_TABLES + 1));
+        run_wast_script_oracle(&script).expect("linked script");
+        let tables = "(table 1 funcref)".repeat(DEFAULT_MAX_TABLES + 1);
+        let err = run_wast_script_oracle(&format!("(module {tables})")).expect_err("module cap");
+        assert!(err.to_string().contains("table limit"));
+    }
+
+    #[test]
+    fn failed_growth_returns_minus_one_without_trapping() {
+        let script = r#"
+            (module (memory 1 1) (table 1 1 funcref)
+              (func (export "grow") (result i32 i32)
+                i32.const 1 memory.grow
+                ref.null func i32.const 1 table.grow))
+            (invoke "grow")"#;
+        assert_eq!(
+            run_wast_script_oracle(script).expect("grow"),
+            [WastActionOutcome::Return(vec![
+                WastOracleVal::I32(u32::MAX);
+                2
+            ])]
+        );
+    }
+
+    #[test]
+    fn replacing_the_active_module_preserves_reachable_instances() {
+        for script in [
+            r#"(module $m (func (export "f") (result i32) i32.const 7))
+               (module)
+               (invoke $m "f")"#,
+            r#"(module (func (export "f") (result i32) i32.const 7))
+               (register "m")
+               (module (import "m" "f" (func (result i32))) (export "g" (func 0)))
+               (invoke "g")"#,
+        ] {
+            assert_eq!(
+                run_wast_script_oracle(script).expect("reachable module"),
+                [WastActionOutcome::Return(vec![WastOracleVal::I32(7)])]
+            );
+        }
+    }
 }

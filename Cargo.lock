@@ -840,6 +840,7 @@ dependencies = [
  "blake3",
  "kayo-bundle",
  "kayo-cas-core",
+ "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-kore",
  "kayo-lang-core",
