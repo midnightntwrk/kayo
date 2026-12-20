@@ -422,7 +422,7 @@ machine SigmaProtocol {
       kayo inspect <file>     (1-shot structured human/agent query CLI: diagnostics, symbols, hover, blast-radius, Z3)
       kayo diff <a> <b>       (semantic declaration diff over DefDigest{I,S,T} and reverse-cone blast radius)
       kayo explain <KY####>   (compiler-owned diagnostic code registry + corpus-exercised refusal examples)
-      kayo lean freeze-check  (per-root Kosaraju Lean freeze closures + CAS-backed LeanFreezeReceipt skip keys)
+      kayo lean audit <dir>   (Lean kernel replay, axiom and declaration checks)
       kayo build <spec>       (Native, Wasm Component, KORE, Lean 4, WIT, VS Code & Neovim bundles)
 ```
 
@@ -438,7 +438,7 @@ machine SigmaProtocol {
    - **Sound dependency cones, Spec-EMI, conic mutation filtering & 1-eval re-verification**: `CaseDepSet` tracks positive declaration dependencies plus *negative* machine-rule dependencies (guard-failing rules whose edits can alter execution), validated via Spec-EMI dead-branch verification. Mutation testing filters unaffected cases by each mutant's dependency cone, persists `MutantKillWitness` records for deterministic 1-eval re-verification (sorting killers deterministically without wall-clock `wall_ms` nondeterminism), and binds `REVIEW.toml` v2 approvals/waivers to `outcome_blake3` + `semantic_blake3` with orphan detection and atomic saves. When a semantic diff breaks a case, in-memory `ddmin` semantic bisection (`audit::bisect`) isolates the minimal culpable declaration subset in one shot without `git bisect`, and `TransformAuditSummary` records transform-stability accounting in CLI/HTML audit reports.
    - **Hardened Z3 prover & Z3 CAS**: `kayo dsl prove` lowers strictly through closed `SmtIr` with `smt.random_seed 0`, deterministic `rlimit`, explicit `LawProofStatus::ToolError` separation, premises-only vacuity detection (refusing vacuously true laws), and `core_eval` counterexample model replay; Z3 CAS keys include `z3_version()` and cache strictly `Proved` and replayed `Refuted` verdicts (never `Unknown` or `ToolError`).
    - External language specifications use the exact same `hillclimb.toml` + `MUTATIONS.toml` workflow against live reference oracles (`wasmtime`, `rustc`, Ethereum JSON state tests, or any JSONL `--oracle` command).
-3. **Lean packages** separate shared libraries under [lean/](../lean/) from the generated modules, proofs and `freeze.txt` owned by each `semantics/<spec>/lean/` package.
+3. **Lean packages** separate shared libraries under [lean/](../lean/) from the generated modules and proofs owned by each `semantics/<spec>/lean/` package.
    The shared prelude defines machine relations and proof combinators.
    `lean/kayo-plausible/` supplies randomized falsification.
    Only the shared `lean/kayo-bridge/` adapter connects generated code to `KoreLean.Bridge.Presentation` and supplies `KayoBridge.Trace.replayTrace_steps`.
@@ -446,7 +446,28 @@ machine SigmaProtocol {
    Run Lake and Lean from the package containing its `lean-toolchain`, pinned to `leanprover/lean4:v4.37.0`.
    The audit permits only `propext`, `Classical.choice` and `Quot.sound` as axioms.
    The emitter splits declarations into `Spec/<Module>.lean` by source owner.
-   `kayo lean freeze-check` checks per-root dependency closures and caches verified receipts.
+   `kayo lean audit <dir>` checks the exported declarations and replays the same export through the kernel.
+   Hillclimb also uses `lake comparator` to compare law theorem statements with generated propositions.
+
+### NativeLayer batch execution
+
+The [NativeLayer runner](../crates/kayo-lang-verify/src/lang/native_runner.rs) compiles the sealed World 1 library and a JSONL driver with `rustc -C opt-level=2`.
+The executable persists in `~/.cache/kayo/native-runners` (override with `KAYO_NATIVE_RUNNER_CACHE`).
+Its BLAKE3 key covers the semantic digest, generated library and driver, runtime sources, compiler version and build flags.
+Supported literal calls arrive as data, so `result`, `static-check`, `modules-check` and fuzz batches can reuse a runner across processes.
+Warm runs of both the surface and Core IR specifications spent **0 s recompiling** the runner.
+
+Coverage collection opts into a separate instrumented build whose key also includes the coverage slot layout.
+Each worker drains its thread-local counters and edges after each request, returning the case outcome and sparse hits together.
+CoreEval supplies coverage for unsupported cases, including scanner machines and data-dependent grammars.
+Native outcomes and coverage matched CoreEval exactly on all 634 supported cases (244 results, 244 static checks, 50 module checks and 96 Core IR cases).
+
+[Native mutant schemata](../crates/kayo-lang-flow/src/lang/flow/schemata.rs) compile the baseline and compatible mutants once per campaign.
+Each JSONL request selects a variant by ID, with zero reserved for the baseline.
+Native workers propose a killing case and CoreEval replays it before recording a kill.
+If no proposal checks out, CoreEval searches the affected cases.
+Native and CoreEval identified the same killing case for each of 119 mutants.
+The remaining mutant failed static checking.
 
 ### Certificate scope
 
@@ -516,7 +537,7 @@ The default is `any` except for `lean_proofs` (`advisory`), `laws` (`no_refutati
 | `codec_policy` | `roundtrip` requires decoding each encoded value to recover that value. `bijective` also requires canonical encoding of each accepted raw input. For grammars both policies require at least one positive source file, AST equality after unparsing and reparsing, and byte-for-byte CST recovery of every file in each positive source case. |
 | `allowed_effects` | Every external hook namespace and machine effect header must appear in the list. An empty list requires a self-contained specification. |
 | `bounds` | `strict` or the legacy `fail_on_bounds_warnings = true` rejects checked-arithmetic warnings, unsupported checked operations and inconclusive solver results. |
-| `lean_proofs`, `laws` | `verified` requires a live declaration and axiom audit and a matching theorem freeze. Generated modules must match the sealed spec. Receipt reuse requires unchanged local dependencies. Refuted laws fail, including effect-local laws. Under `all_proved`, a Z3 unknown requires a frozen theorem checked against the generated law proposition including callable transitions, or an explicit law waiver. |
+| `lean_proofs`, `laws` | `verified` requires a kernel, declaration and axiom audit. Generated modules must match the sealed spec. Reusing an audit requires unchanged local dependencies. Refuted laws fail, including effect-local laws. Under `all_proved`, a Z3 unknown requires a theorem checked against the generated law proposition including callable transitions, or an explicit law waiver. |
 | `noninterference` | `strict` compares two copies of each configured rule with shared public tapes, state and arguments. Each configured secret set must be nonempty. Independent secrets must preserve ordered dispatch, refusal codes, successful execution, public updates, emitted events, return values and control state. |
 
 For multi-file inputs the codec checks each member separately.
@@ -532,7 +553,6 @@ The default action elaborates the file with imports.
 `duplicate_function` and `mistype_integer` inject a defect into a valid in-memory core and invoke the core verifier.
 Success or a different refusal fails the check.
 
-The relational check covers one step of the specification.
 The solver reports unsupported expressions as inconclusive and fails the required progress or noninterference assertion.
 Mapping checks use the synthesized encoder and decoder on finite domains, with structural handling of identity mappings and literal or bitfield wire patterns.
 When the checker cannot establish a complete domain it reports the obligation as unproved.
@@ -544,6 +564,22 @@ Each waiver requires a nonempty reason.
 [law_waivers]
 "spec::identity_list" = "Reviewed pending the list induction proof"
 ```
+
+### From one step to constant-time runs
+
+Z3 checks `noninterference = "strict"` one step at a time.
+To lift that contract in [Lean](../lean/kayo-prelude/KayoPrelude/Machine.lean), prove `StepNonInterferent R Obs EqPub` for the chosen machine relation.
+Publicly related states must agree on `Obs`, and every step on either side must have a matching step on the other side that preserves `EqPub`.
+The solver verdict alone does not supply this Lean proof.
+
+`StepNonInterferent.terminal_iff` shows that related states agree on whether they can step.
+`StepNonInterferent.stepsN` matches every finite run with one of exactly the same length, so a terminating run has a terminating match.
+Given `Deterministic R`, `StepNonInterferent.same_steps` proves that any two terminal runs from related inputs take the same number of transitions and end in related states with equal observations.
+`StepNonInterferent.to_noninterferent` forgets the counts and yields the existing `NonInterferent` property over `Star`.
+For labeled transitions that determine both the event and successor, `StepEventNonInterferent.same_trace` proves equality of the entire event lists when matching steps preserve labels.
+Constant time here measures machine transitions.
+It gives no bound on the hardware time of a transition.
+The [countdown example](../lean/kayo-prelude/KayoPrelude/Tests.lean) keeps a private bit and proves that either value takes exactly two steps from a public count of two.
 
 ## 5. Design Lineage, Inspirations & Rejected Alternatives
 

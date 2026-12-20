@@ -31,6 +31,13 @@ theorem StepsN.star {n : Nat} (h : StepsN R n a b) : Star R a b := by
   | zero => exact .refl
   | succ h _ ih => exact .step h ih
 
+theorem Star.exists_stepsN (h : Star R a b) : ∃ n, StepsN R n a b := by
+  induction h with
+  | refl => exact ⟨0, .zero⟩
+  | step h _ ih =>
+    obtain ⟨n, rest⟩ := ih
+    exact ⟨n + 1, .succ h rest⟩
+
 theorem Terminal.eq_of_star (ha : Terminal R a) (ab : Star R a b) : a = b := by
   cases ab with
   | refl => rfl
@@ -128,6 +135,94 @@ theorem Deterministic.terminal_unique (det : Deterministic R) (ab : Star R a b) 
 def NonInterferent {ω : Type v} (R : σ → σ → Prop) (Obs : σ → ω) (EqPub : σ → σ → Prop) : Prop :=
   ∀ ⦃a b x y⦄, EqPub a b → Star R a x → Star R b y →
     Terminal R x → Terminal R y → Obs x = Obs y
+
+structure StepNonInterferent {ω : Type v}
+    (R : σ → σ → Prop) (Obs : σ → ω) (EqPub : σ → σ → Prop) : Prop where
+  obs_eq : ∀ {a b}, EqPub a b → Obs a = Obs b
+  forward : ∀ {a b a'}, EqPub a b → R a a' → ∃ b', R b b' ∧ EqPub a' b'
+  backward : ∀ {a b b'}, EqPub a b → R b b' → ∃ a', R a a' ∧ EqPub a' b'
+
+namespace StepNonInterferent
+variable {ω : Type v} {Obs : σ → ω} {EqPub : σ → σ → Prop}
+
+theorem terminal_iff (sim : StepNonInterferent R Obs EqPub) (ab : EqPub a b) :
+    Terminal R a ↔ Terminal R b := by
+  constructor
+  · intro ha _ step
+    obtain ⟨_, h, _⟩ := sim.backward ab step
+    exact ha h
+  · intro hb _ step
+    obtain ⟨_, h, _⟩ := sim.forward ab step
+    exact hb h
+
+theorem stepsN (sim : StepNonInterferent R Obs EqPub) {n : Nat} {a' : σ}
+    (ab : EqPub a b) (path : StepsN R n a a') : ∃ b', StepsN R n b b' ∧ EqPub a' b' := by
+  induction path generalizing b with
+  | zero => exact ⟨_, .zero, ab⟩
+  | succ h _ ih =>
+    obtain ⟨_, first, mid⟩ := sim.forward ab h
+    obtain ⟨_, rest, last⟩ := ih mid
+    exact ⟨_, .succ first rest, last⟩
+
+theorem same_steps (sim : StepNonInterferent R Obs EqPub) (det : Deterministic R)
+    {m n : Nat} {x y : σ} (ab : EqPub a b) (ax : StepsN R m a x) (tx : Terminal R x)
+    (by' : StepsN R n b y) (ty : Terminal R y) : m = n ∧ EqPub x y ∧ Obs x = Obs y := by
+  induction ax generalizing b n with
+  | zero =>
+    cases by' with
+    | zero => exact ⟨rfl, ab, sim.obs_eq ab⟩
+    | succ h _ => exact False.elim ((sim.terminal_iff ab).mp tx h)
+  | succ h _ ih =>
+    obtain ⟨_, first, mid⟩ := sim.forward ab h
+    cases by' with
+    | zero => exact False.elim (ty first)
+    | succ k rest =>
+      cases det first k
+      obtain ⟨count, last⟩ := ih mid tx rest
+      exact ⟨congrArg Nat.succ count, last⟩
+
+theorem to_noninterferent (sim : StepNonInterferent R Obs EqPub) (det : Deterministic R) :
+    NonInterferent R Obs EqPub := by
+  intro a b x y ab ax by' tx ty
+  obtain ⟨_, left⟩ := ax.exists_stepsN
+  obtain ⟨_, right⟩ := by'.exists_stepsN
+  exact (sim.same_steps det ab left tx right ty).2.2
+
+end StepNonInterferent
+
+section
+variable {ev : Type v} {L : σ → ev → σ → Prop} {EqPub : σ → σ → Prop}
+
+inductive EventSteps (L : σ → ev → σ → Prop) : σ → List ev → σ → Prop where
+  | nil {a : σ} : EventSteps L a [] a
+  | cons {a b c : σ} {e es} : L a e b → EventSteps L b es c → EventSteps L a (e :: es) c
+
+structure StepEventNonInterferent (L : σ → ev → σ → Prop) (EqPub : σ → σ → Prop) : Prop where
+  forward : ∀ {a b e a'}, EqPub a b → L a e a' → ∃ b', L b e b' ∧ EqPub a' b'
+  backward : ∀ {a b e b'}, EqPub a b → L b e b' → ∃ a', L a e a' ∧ EqPub a' b'
+
+theorem StepEventNonInterferent.same_trace (sim : StepEventNonInterferent L EqPub)
+    (det : ∀ {s e t f u}, L s e t → L s f u → e = f ∧ t = u)
+    {xs ys : List ev} {x y : σ} (ab : EqPub a b)
+    (ax : EventSteps L a xs x) (tx : ∀ {e s}, ¬L x e s)
+    (by' : EventSteps L b ys y) (ty : ∀ {e s}, ¬L y e s) : xs = ys ∧ EqPub x y := by
+  induction ax generalizing b ys with
+  | nil =>
+    cases by' with
+    | nil => exact ⟨rfl, ab⟩
+    | cons k _ =>
+      obtain ⟨_, h, _⟩ := sim.backward ab k
+      exact False.elim (tx h)
+  | cons h _ ih =>
+    obtain ⟨_, first, mid⟩ := sim.forward ab h
+    cases by' with
+    | nil => exact False.elim (ty first)
+    | cons k rest =>
+      obtain ⟨rfl, rfl⟩ := det first k
+      obtain ⟨rfl, last⟩ := ih mid tx rest
+      exact ⟨rfl, last⟩
+
+end
 
 def TerminatesBy (R : σ → σ → Prop) (measure : σ → Nat) : Prop :=
   ∀ ⦃a b⦄, R a b → measure b < measure a

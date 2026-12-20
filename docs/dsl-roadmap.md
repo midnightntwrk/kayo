@@ -56,17 +56,26 @@ Pure inputs have matching serialized Core IR cases.
 The compiler tests retain checks on internal representations, prover behavior and backend emission.
 
 Shared libraries live in [lean/](../lean/).
-The [surface](../semantics/kayo-lang/lean/), [Core IR](../semantics/kayo-lang-ir/lean/) and [MiniK](../semantics/k-in-kayo/lean/) packages own their generated declarations, proofs and freezes under `semantics/<spec>/lean/`.
+The [surface](../semantics/kayo-lang/lean/), [Core IR](../semantics/kayo-lang-ir/lean/) and [MiniK](../semantics/k-in-kayo/lean/) packages own their generated declarations and proofs under `semantics/<spec>/lean/`.
 Lean 4.37.0 checks [generated codec and preservation theorems](dsl-design.md#generated-lean-statements) including `*_encode_decode_canonical`, `*_decode_encode_roundtrip`, `*_readonly_step` and `*_readonly_star`.
 Refinement declarations specialize the shared `KayoRefinement` simulation obligation.
 User proofs have no `KoreLean` imports.
+
+### Stage 7 — Native verification and constant-time machine proofs *(Shipped)*
+
+| Milestone | Verified result |
+| --- | --- |
+| [Persistent NativeLayer runner](dsl-design.md#nativelayer-batch-execution) | The content-addressed JSONL executable in `~/.cache/kayo/native-runners` uses `-C opt-level=2` and serves `result`, `static-check`, `modules-check` and fuzz batches. Warm runs spent 0 s recompiling on both specifications. |
+| Opt-in Native coverage | Per-thread counters reset after each case. All 634 supported cases matched CoreEval outcomes and coverage exactly (100%). |
+| Native mutant schemata | One compilation dispatches compatible mutants by ID. CoreEval confirms proposed kills. All 120 campaign verdicts matched CoreEval (100%). |
+| [Termination-sensitive noninterference](dsl-design.md#from-one-step-to-constant-time-runs) | For a deterministic machine with a Lean proof of the lockstep contract behind Z3’s one-step `noninterference = "strict"` check, `StepNonInterferent.same_steps` gives equal terminal step counts and observations. `StepNonInterferent.to_noninterferent` recovers the existing multi-step property. |
 
 ### Content-Addressable Kayo & Formatter (`CA-01..CA-36`, `kayo fmt`) *(Shipped)*
 - **Stratified Canonical Hashing & `kayo fmt`**: Exhaustive `CanonSink` (`#[deny(clippy::wildcard_enum_match_arm)]`, `Span: !CanonEncode`), `canon_surface` powering self-checking `kayo fmt [--check]` (applied across all 11 spec `.kayo` files and `MUTATIONS.toml`, excluding `driver = "source"` corpora), nominal alpha-invariant Tarjan-SCC `DefDigest { interface, semantic, transitive }`, order-independent World-1 project digest, and sidecar `manifest.json` + write-if-changed emission (stripping `kayoDigest` and embedded digests from emitted KORE, Cargo, and Lake outputs).
 - **Witness-Backed `ArtifactCache`, `kayo-check` CAS Overhaul & Manifest Strictness**: `wasm32`-clean `ArtifactCache` trait + `ToolchainId` backed by $O(1)$ content-addressed `kayo-check` blobs with ref-table GC roots and RAII eviction leases; typed `hillclimb.toml` / `MUTATIONS.toml` validation (`deny_unknown_fields`).
 - **Dependency Cones, Spec-EMI, Fast Mutation Re-Verification, `REVIEW.toml` v2 & Semantic Bisection**: `CaseDepSet` (including negative machine-rule dependencies) verified by Spec-EMI dead-branch checks; conic mutation filtering + 1-eval `MutantKillWitness` re-verification with deterministic non-`wall_ms` killer ordering; `REVIEW.toml` v2 (`outcome_blake3` + `semantic_blake3` + orphan detection + atomic save); 1-shot in-memory `ddmin` semantic bisection (`audit::bisect`); and `TransformAuditSummary` in audit/HTML reports.
 - **Hardened Z3 Prover & Z3 CAS**: `z3_version()`, `smt.random_seed 0`, deterministic `rlimit`, `LawProofStatus::ToolError`, premises-only vacuity refusal, `core_eval` model replay, and Z3 CAS caching strictly `Proved` and replayed `Refuted` verdicts.
-- **Modular Lean Incrementalism & $O(1)$ Bridge Trace Proofs**: Owner-split `Spec/<Module>.lean` types, per-root Kosaraju freeze closures with CAS-backed `LeanFreezeReceipt` skip keys in `kayo lean freeze-check`, and generic $O(1)$ `KayoBridge.Trace.replayTrace_steps` replacing $O(n)$ `Fin.cases` scripts.
+- **Modular Lean builds and bridge trace proofs** split declarations by owner in `Spec/<Module>.lean`. Hillclimb caches kernel audits and law comparisons by package dependency closure and law targets. The generic $O(1)$ `KayoBridge.Trace.replayTrace_steps` replaces $O(n)$ `Fin.cases` scripts.
 
 ### Lossless CST Spine, Unified Self-Hosted `kayo fmt`, Wave B Arena Engine, `kayo lsp` & `kayo diff` *(Shipped)*
 - **Flat Index-Based Lossless `SyntaxArena` (`syntax_tree.rs`) & Unified Compiled `syntax.kayo` Engine (`FMT-19`–`FMT-21`)**: Flat index-based lossless CST (`NodeId`/`TokenId`, packed 4B `ArenaChild`, 12B `ArenaTrivia`, 32B `ArenaToken`, 32B `ArenaNode` with bottom-up flags, `O(1)` `first_tok`/`last_tok`, `O(log N)` `token_at_offset`, and read-only `CstView`) with Roslyn/Biome trivia ownership, dense `u16` `FastDfa` + packed `u32` `LALR(1)` tables (`cst_runtime.rs`), and embedded row-deduplicated AOT static tables for `syntax.kayo` (`fmt/kayo_lang_tables.bin`, 138 KB, `wasm32`-clean, byte-for-byte freshness-checked against `syntax.kayo`). Retired the duplicate hand-written `kayo-lang` parser/formatter (`parser/cst.rs`, `fmt/kayo.rs`, `fmt/spacing.rs` — **3,283 LOC deleted**) so `kayo-lang` and every user-defined DSL (`--spec`) run on the exact same compiled engine.

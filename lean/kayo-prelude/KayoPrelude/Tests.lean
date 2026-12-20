@@ -66,6 +66,35 @@ example {σ : Type} {R : σ → σ → Prop} {a b c : σ} (h : Diamond R)
     (ab : StepsN R 2 a b) (ac : Star R a c) (hb : Terminal R b) (hc : Terminal R c) : b = c :=
   h.confluent.terminal_unique ab.star ac hb hc
 
+namespace Countdown
+
+def step (s t : Nat × Bool) : Prop := s.1 ≠ 0 ∧ t = (s.1.pred, s.2)
+def eqPub (s t : Nat × Bool) : Prop := s.1 = t.1
+
+theorem deterministic : Deterministic step :=
+  fun _ _ _ h k => h.2.trans k.2.symm
+
+theorem lockstep : StepNonInterferent step Prod.fst eqPub where
+  obs_eq h := h
+  forward := by
+    rintro a b _ (h : a.1 = b.1) ⟨pos, rfl⟩
+    exact ⟨_, ⟨h ▸ pos, rfl⟩, congrArg Nat.pred h⟩
+  backward := by
+    rintro a b _ (h : a.1 = b.1) ⟨pos, rfl⟩
+    exact ⟨_, ⟨h.symm ▸ pos, rfl⟩, congrArg Nat.pred h⟩
+
+theorem two_steps {n : Nat} {y : Nat × Bool} (run : StepsN step n (2, true) y)
+    (done : Terminal step y) : 2 = n ∧ eqPub (0, false) y ∧ 0 = y.1 := by
+  have left : StepsN step 2 (2, false) (0, false) :=
+    .succ ⟨by decide, rfl⟩ (.succ ⟨by decide, rfl⟩ .zero)
+  exact lockstep.same_steps deterministic (a := (2, false)) (b := (2, true)) rfl left
+    (fun _ h => h.1 rfl) run done
+
+theorem noninterferent : NonInterferent step Prod.fst eqPub :=
+  lockstep.to_noninterferent deterministic
+
+end Countdown
+
 example : kayoTemporalScan [1, 2, 3] (fun _ _ _ => .refused "halt") =
     (.refused "halt" : KayoRes (Option Nat)) := rfl
 
