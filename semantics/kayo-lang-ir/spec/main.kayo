@@ -1,6 +1,11 @@
-import core_ast::{CoreProgram};
+import core_ast::{
+    CoreProgram, CoreProgramFull, CoreConst, CoreTestFull, CoreExpr, CoreTy, Node, Signed,
+    CoreMachine, CoreTape, CoreRule, CoreTapeDiff, CoreWhere, CoreStateTrans, CorePat, VarId,
+    MaybeExpr, Variant, CoreVal, CoreHookBind,
+};
 import core_syntax::{CoreDump};
-import eval_core::{eval_program, residue};
+import eval_core::{eval_program, residue, make_world, render_core_val};
+import eval_full::{eval_full_program, run_core_machine, eval_hook_binds, lookup_hook_bind};
 
 pub fn eval_core_dump(dump: Str) -> Result<Str, Str> {
     match CoreDump_parse_str(dump) {
@@ -30,5 +35,143 @@ test invalid {
     assert(match out {
         Result::Err(s) => s == "parse-error",
         _ => false,
+    })
+}
+
+test full_surface_eager_consts_machine_and_hooks {
+    let bad_const = CoreConst::Const(
+        "BAD",
+        CoreTy::Atom("Int"),
+        CoreExpr::Typed(
+            CoreTy::Atom("Int"),
+            Node::Binary(
+                "Div",
+                "Int",
+                CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(1))),
+                CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(0))),
+            ),
+        ),
+    );
+    let bad_prog = new CoreProgramFull {
+        semantic_digest: "",
+        structs: [],
+        enums: [],
+        consts: [bad_const],
+        hooks: [],
+        fns: [],
+        mappings: [],
+        grammars: [],
+        machines: [],
+        laws: [],
+        queries: [],
+        tests: [new CoreTestFull {
+            name: "t",
+            hook_binds: [],
+            body: CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(42))),
+        }],
+        tape_groups: [],
+        overlaps: [],
+        modules: [],
+        decl_modules: [],
+    };
+    assert(match eval_full_program(bad_prog) {
+        Result::Err(code) => code == "div-by-zero",
+        _ => false,
+    });
+
+    // Machine with readonly limit tape, counter tape, where requires + emit, and Done terminal state.
+    let inc_rule = new CoreRule {
+        name: "inc",
+        is_input: false,
+        params: [],
+        ret_ty: Option::None,
+        trans: Option::None,
+        diffs: [
+            new CoreTapeDiff {
+                tape: "x",
+                pat: CorePat::Bind(VarId::Id(1)),
+                after: MaybeExpr::Present(CoreExpr::Typed(
+                    CoreTy::Atom("Int"),
+                    Node::Binary(
+                        "Add",
+                        "Int",
+                        CoreExpr::Typed(CoreTy::Atom("Int"), Node::Var(VarId::Id(1))),
+                        CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(1))),
+                    ),
+                )),
+            },
+            new CoreTapeDiff {
+                tape: "limit",
+                pat: CorePat::Bind(VarId::Id(2)),
+                after: MaybeExpr::Absent,
+            },
+        ],
+        wheres: [
+            CoreWhere::Requires(CoreExpr::Typed(
+                CoreTy::Atom("Bool"),
+                Node::Binary(
+                    "Lt",
+                    "Int",
+                    CoreExpr::Typed(CoreTy::Atom("Int"), Node::Var(VarId::Id(1))),
+                    CoreExpr::Typed(CoreTy::Atom("Int"), Node::Var(VarId::Id(2))),
+                ),
+            )),
+            CoreWhere::Emit(CoreExpr::Typed(CoreTy::Atom("Int"), Node::Var(VarId::Id(1)))),
+        ],
+    };
+    let finish_rule = new CoreRule {
+        name: "finish",
+        is_input: false,
+        params: [],
+        ret_ty: Option::None,
+        trans: Option::Some(new CoreStateTrans {
+            from_ctor: "Run",
+            from_pats: [],
+            to_ctor: "Done",
+            to_exprs: [],
+        }),
+        diffs: [],
+        wheres: [],
+    };
+    let m = new CoreMachine {
+        name: "Counter",
+        emits_ty: Option::Some(CoreTy::Atom("Int")),
+        refines_base: Option::None,
+        tape_decls: [
+            new CoreTape { name: "x", ty: CoreTy::Atom("Int"), is_readonly: false },
+            new CoreTape { name: "limit", ty: CoreTy::Atom("Int"), is_readonly: true },
+        ],
+        state_decls: [Variant::Unit("Run"), Variant::Unit("Done")],
+        terminals: ["Done"],
+        rules: [inc_rule, finish_rule],
+    };
+    let w = make_world([], Map::empty());
+    let init_tapes = Map::insert(
+        Map::insert(Map::empty(), "x", CoreVal::Num("Int", 0)),
+        "limit",
+        CoreVal::Num("Int", 3),
+    );
+    let trace = run_core_machine(m, init_tapes, w);
+    assert(match trace {
+        Result::Ok(steps) => List::len(steps) == 5,
+        Result::Err(_) => false,
+    });
+
+    // Hook mock binding resolution.
+    let binds = eval_hook_binds(
+        [new CoreHookBind {
+            hook_ns: "Oracle",
+            op_name: "read",
+            args: [CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(7)))],
+            result: CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(99))),
+        }],
+        w,
+    );
+    assert(match binds {
+        Result::Ok(entries) => match lookup_hook_bind(entries, "Oracle", "read", [CoreVal::Num("Int", 7)]) {
+            Option::Some(v) => render_core_val(v) == "int(99)",
+            Option::None => false,
+        },
+        Result::Err(_) => false,
     })
 }

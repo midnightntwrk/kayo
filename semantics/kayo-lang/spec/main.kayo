@@ -13,6 +13,7 @@ import helpers::{format_val};
 import check::{check_program, check_module_imports};
 import eval_base::{checked_int, euclid_mod, clamp_int};
 import eval::{eval_program_ast};
+import lower_to_core::{lower_program_to_core_dump};
 
 pub fn parse_kayo_ok(src: Str) -> Bool {
     match KayoLang_parse_str(src) {
@@ -38,6 +39,16 @@ pub fn eval_kayo_source(src: Str) -> Result<Str, Str> {
             let checked = check_program(prog)?;
             let val = eval_program_ast(checked)?;
             Result::Ok(format_val(val))
+        },
+    }
+}
+
+pub fn lower_kayo_to_core(src: Str) -> Result<Str, Str> {
+    match KayoLang_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(prog) => {
+            let checked = check_program(prog)?;
+            lower_program_to_core_dump(checked)
         },
     }
 }

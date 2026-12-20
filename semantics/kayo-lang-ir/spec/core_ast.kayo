@@ -233,3 +233,170 @@ pub enum CoreVal {
     Ctor(Str, Str, List<CoreVal>),
     Variant(Str, Str, Map<Str, CoreVal>),
 }
+
+// --- Full 15-field CoreProgramData Surface Extensions ---
+
+pub struct CoreHookFn {
+    name: Str,
+    params: List<CoreTy>,
+    ret_ty: CoreTy,
+}
+
+pub struct CoreHook {
+    name: Str,
+    fns: List<CoreHookFn>,
+}
+
+pub struct CoreHookBind {
+    hook_ns: Str,
+    op_name: Str,
+    args: List<CoreExpr>,
+    result: CoreExpr,
+}
+
+pub struct CoreTape {
+    name: Str,
+    ty: CoreTy,
+    is_readonly: Bool,
+}
+
+pub struct CoreTapeGroup {
+    name: Str,
+    tape_decls: List<CoreTape>,
+}
+
+pub struct CoreTapeDiff {
+    tape: Str,
+    pat: CorePat,
+    after: MaybeExpr,
+}
+
+pub struct CoreStateTrans {
+    from_ctor: Str,
+    from_pats: List<CorePat>,
+    to_ctor: Str,
+    to_exprs: List<CoreExpr>,
+}
+
+pub enum CoreWhere {
+    Requires(CoreExpr),
+    Let(CorePat, CoreTy, CoreExpr),
+    Emit(CoreExpr),
+}
+
+pub struct CoreRule {
+    name: Str,
+    is_input: Bool,
+    params: List<Param>,
+    ret_ty: Option<CoreTy>,
+    trans: Option<CoreStateTrans>,
+    diffs: List<CoreTapeDiff>,
+    wheres: List<CoreWhere>,
+}
+
+pub struct CoreMachine {
+    name: Str,
+    emits_ty: Option<CoreTy>,
+    refines_base: Option<Str>,
+    tape_decls: List<CoreTape>,
+    state_decls: List<Variant>,
+    terminals: List<Str>,
+    rules: List<CoreRule>,
+}
+
+pub struct CoreMappingArm {
+    src_pat: CorePat,
+    dst_pat: CorePat,
+    src_expr: CoreExpr,
+    dst_expr: CoreExpr,
+}
+
+pub struct CoreMapping {
+    name: Str,
+    src_ty: CoreTy,
+    dst_ty: CoreTy,
+    arms: List<CoreMappingArm>,
+}
+
+pub struct CoreTokenSpec {
+    name: Str,
+    pattern: Str,
+    skip: Bool,
+}
+
+pub struct CoreGrammarRule {
+    lhs: Str,
+    ctor: Str,
+    rhs: List<Str>,
+}
+
+pub struct CoreGrammar {
+    name: Str,
+    ast_ty: Str,
+    tok_specs: List<CoreTokenSpec>,
+    rules: List<CoreGrammarRule>,
+}
+
+pub enum CoreLaw {
+    Expr(Str, CoreExpr),
+    Steps(Str, Str, VarId, VarId, CoreExpr),
+    Runs(Str, Str, VarId, CoreExpr),
+}
+
+pub struct CoreQuery {
+    name: Str,
+    params: List<Param>,
+    ret_ty: CoreTy,
+    body: CoreExpr,
+}
+
+pub struct CoreModule {
+    id: Str,
+    digest: Str,
+}
+
+pub struct CoreDeclMod {
+    ns: Str,
+    name: Str,
+    module_id: Str,
+}
+
+pub struct CoreOverlap {
+    machine_name: Str,
+    rule_a: Str,
+    rule_b: Str,
+    status: Str,
+}
+
+pub struct CoreTestFull {
+    name: Str,
+    hook_binds: List<CoreHookBind>,
+    body: CoreExpr,
+}
+
+pub struct CoreStep {
+    machine_name: Str,
+    tape_vals: Map<Str, CoreVal>,
+    cur_state: CoreVal,
+    event: Option<CoreVal>,
+}
+
+/// Complete 15-field `CoreProgramData` surface mirroring `crates/kayo-lang-core/src/lang/core_ir.rs`.
+pub struct CoreProgramFull {
+    semantic_digest: Str,
+    structs: List<DataDecl>,
+    enums: List<DataDecl>,
+    consts: List<CoreConst>,
+    hooks: List<CoreHook>,
+    fns: List<CoreFn>,
+    mappings: List<CoreMapping>,
+    grammars: List<CoreGrammar>,
+    machines: List<CoreMachine>,
+    laws: List<CoreLaw>,
+    queries: List<CoreQuery>,
+    tests: List<CoreTestFull>,
+    tape_groups: List<CoreTapeGroup>,
+    overlaps: List<CoreOverlap>,
+    modules: List<CoreModule>,
+    decl_modules: List<CoreDeclMod>,
+}

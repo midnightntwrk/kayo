@@ -10,7 +10,7 @@ struct Env {
     measure: Option<(Str, Int)>,
 }
 
-struct World {
+pub struct World {
     constants: Map<Str, CoreVal>,
     functions: Map<Str, CoreFn>,
 }
@@ -901,4 +901,46 @@ pub fn eval_program(program: CoreProgram) -> Result<Str, Str> {
         Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(render(v)),
         Result::Err(Exit::Fault(code)) => Result::Err(code),
     }
+}
+
+pub fn make_world(fs: List<CoreFn>, cs: Map<Str, CoreVal>) -> World {
+    let fns: Map<Str, CoreFn> = List::fold(fs, Map::empty(), |m, f| {
+        let CoreFn::Fn(n, _, _, _, _, _, _, _) = f;
+        Map::insert(m, n, f)
+    });
+    new World { constants: cs, functions: fns }
+}
+
+pub fn eval_core_expr_with_locals(x: CoreExpr, locals: Map<Int, CoreVal>, w: World) -> Result<CoreVal, Str> {
+    let e = new Env { locals: locals, measure: Option::None };
+    match eval(x, e, w) {
+        Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(v),
+        Result::Err(Exit::Fault(code)) => Result::Err(code),
+    }
+}
+
+pub fn eval_core_consts(cs: List<CoreConst>, w: World) -> Result<World, Str> {
+    match cs {
+        [] => Result::Ok(w),
+        [CoreConst::Const(n, t, a), rest @ ..] => {
+            let v = eval_core_expr_with_locals(a, Map::empty(), w)?;
+            let av = annotate(t, v);
+            eval_core_consts(rest, new World { ..w, constants: Map::insert(w.constants, n, av) })
+        },
+    }
+}
+
+pub fn match_core_pat(p: CorePat, v: CoreVal, locals: Map<Int, CoreVal>) -> Option<Map<Int, CoreVal>> {
+    match accepts(p, v, new Env { locals: locals, measure: Option::None }) {
+        Option::Some(e) => Option::Some(e.locals),
+        Option::None => Option::None,
+    }
+}
+
+pub fn annotate_core_val(t: CoreTy, v: CoreVal) -> CoreVal {
+    annotate(t, v)
+}
+
+pub fn render_core_val(v: CoreVal) -> Str {
+    render(v)
 }

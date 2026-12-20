@@ -31,6 +31,7 @@ mod production_features;
 mod redteam_fixes_lean_compose;
 mod redteam_fixes_sym_lang;
 mod seeded_differential;
+mod self_hosted_lowering;
 mod self_hosted_spec;
 mod self_hosting;
 mod smt_soundness;

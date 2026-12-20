@@ -171,25 +171,138 @@ inductive Node where
 end
 inductive CoreConst where
   | Const : String → CoreTy → CoreExpr → CoreConst
+structure CoreDeclMod where
+  ns : String
+  name : String
+  module_id : String
 inductive Param where
   | Arg : VarId → CoreTy → Param
 inductive ParamName where
   | Name : String → ParamName
 inductive CoreFn where
   | Fn : String → String → (List ParamName) → (List Param) → CoreTy → MaybeExpr → MaybeExpr → CoreExpr → CoreFn
-inductive CoreTest where
-  | Test : String → CoreExpr → CoreTest
+structure CoreGrammarRule where
+  lhs : String
+  ctor : String
+  rhs : (List String)
+structure CoreTokenSpec where
+  name : String
+  pattern : String
+  skip : Bool
+structure CoreGrammar where
+  name : String
+  ast_ty : String
+  tok_specs : (List CoreTokenSpec)
+  rules : (List CoreGrammarRule)
+structure CoreHookFn where
+  name : String
+  params : (List CoreTy)
+  ret_ty : CoreTy
+structure CoreHook where
+  name : String
+  fns : (List CoreHookFn)
+structure CoreHookBind where
+  hook_ns : String
+  op_name : String
+  args : (List CoreExpr)
+  result : CoreExpr
+inductive CoreLaw where
+  | Expr : String → CoreExpr → CoreLaw
+  | Steps : String → String → VarId → VarId → CoreExpr → CoreLaw
+  | Runs : String → String → VarId → CoreExpr → CoreLaw
+structure CoreStateTrans where
+  from_ctor : String
+  from_pats : (List CorePat)
+  to_ctor : String
+  to_exprs : (List CoreExpr)
+structure CoreTapeDiff where
+  tape : String
+  pat : CorePat
+  after : MaybeExpr
+inductive CoreWhere where
+  | Requires : CoreExpr → CoreWhere
+  | Let : CorePat → CoreTy → CoreExpr → CoreWhere
+  | Emit : CoreExpr → CoreWhere
+structure CoreRule where
+  name : String
+  is_input : Bool
+  params : (List Param)
+  ret_ty : (Option CoreTy)
+  trans : (Option CoreStateTrans)
+  diffs : (List CoreTapeDiff)
+  wheres : (List CoreWhere)
+structure CoreTape where
+  name : String
+  ty : CoreTy
+  is_readonly : Bool
 inductive FieldTy where
   | Field : String → CoreTy → FieldTy
 inductive Variant where
   | Unit : String → Variant
   | Tuple : String → (List CoreTy) → Variant
   | Record : String → (List FieldTy) → Variant
+structure CoreMachine where
+  name : String
+  emits_ty : (Option CoreTy)
+  refines_base : (Option String)
+  tape_decls : (List CoreTape)
+  state_decls : (List Variant)
+  terminals : (List String)
+  rules : (List CoreRule)
+structure CoreMappingArm where
+  src_pat : CorePat
+  dst_pat : CorePat
+  src_expr : CoreExpr
+  dst_expr : CoreExpr
+structure CoreMapping where
+  name : String
+  src_ty : CoreTy
+  dst_ty : CoreTy
+  arms : (List CoreMappingArm)
+structure CoreModule where
+  id : String
+  digest : String
+structure CoreOverlap where
+  machine_name : String
+  rule_a : String
+  rule_b : String
+  status : String
+inductive CoreTest where
+  | Test : String → CoreExpr → CoreTest
 inductive DataDecl where
   | Struct : String → (List ParamName) → (List FieldTy) → DataDecl
   | Enum : String → (List ParamName) → (List Variant) → DataDecl
 inductive CoreProgram where
   | Program : (List DataDecl) → (List CoreConst) → (List CoreFn) → (List CoreTest) → CoreProgram
+structure CoreQuery where
+  name : String
+  params : (List Param)
+  ret_ty : CoreTy
+  body : CoreExpr
+structure CoreTapeGroup where
+  name : String
+  tape_decls : (List CoreTape)
+structure CoreTestFull where
+  name : String
+  hook_binds : (List CoreHookBind)
+  body : CoreExpr
+structure CoreProgramFull where
+  semantic_digest : String
+  structs : (List DataDecl)
+  enums : (List DataDecl)
+  consts : (List CoreConst)
+  hooks : (List CoreHook)
+  fns : (List CoreFn)
+  mappings : (List CoreMapping)
+  grammars : (List CoreGrammar)
+  machines : (List CoreMachine)
+  laws : (List CoreLaw)
+  queries : (List CoreQuery)
+  tests : (List CoreTestFull)
+  tape_groups : (List CoreTapeGroup)
+  overlaps : (List CoreOverlap)
+  modules : (List CoreModule)
+  decl_modules : (List CoreDeclMod)
 inductive CoreVal where
   | Unit : CoreVal
   | Num : String → Int → CoreVal
@@ -206,6 +319,11 @@ inductive CoreVal where
   | Record : String → (KayoMap String CoreVal) → CoreVal
   | Ctor : String → String → (List CoreVal) → CoreVal
   | Variant : String → String → (KayoMap String CoreVal) → CoreVal
+structure CoreStep where
+  machine_name : String
+  tape_vals : (KayoMap String CoreVal)
+  cur_state : CoreVal
+  event : (Option CoreVal)
 
 end KayoSpec
 end
@@ -871,6 +989,17 @@ def __kayo_cmp_CoreConst (x y : CoreConst) : Ordering :=
 instance : KayoCmp CoreConst := ⟨__kayo_cmp_CoreConst⟩
 instance : BEq CoreConst := ⟨fun x y => __kayo_cmp_CoreConst x y == .eq⟩
 instance : KayoKeyOrd CoreConst := ⟨fun x y => __kayo_cmp_CoreConst x y == .lt⟩
+def __kayo_canon_CoreDeclMod (x : CoreDeclMod) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreDeclMod{" ++ String.intercalate ", " [("module_id: " ++ (KayoCanon.kCanon a2)), ("name: " ++ (KayoCanon.kCanon a1)), ("ns: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CoreDeclMod := ⟨__kayo_canon_CoreDeclMod⟩
+instance : Repr CoreDeclMod where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreDeclMod (x y : CoreDeclMod) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreDeclMod := ⟨__kayo_cmp_CoreDeclMod⟩
+instance : BEq CoreDeclMod := ⟨fun x y => __kayo_cmp_CoreDeclMod x y == .eq⟩
+instance : KayoKeyOrd CoreDeclMod := ⟨fun x y => __kayo_cmp_CoreDeclMod x y == .lt⟩
 def __kayo_canon_Param (x : Param) : String :=
   match x with
   | .Arg a0 a1 => "ctor(Param::Arg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
@@ -904,17 +1033,154 @@ def __kayo_cmp_CoreFn (x y : CoreFn) : Ordering :=
 instance : KayoCmp CoreFn := ⟨__kayo_cmp_CoreFn⟩
 instance : BEq CoreFn := ⟨fun x y => __kayo_cmp_CoreFn x y == .eq⟩
 instance : KayoKeyOrd CoreFn := ⟨fun x y => __kayo_cmp_CoreFn x y == .lt⟩
-def __kayo_canon_CoreTest (x : CoreTest) : String :=
+def __kayo_canon_CoreGrammarRule (x : CoreGrammarRule) : String :=
   match x with
-  | .Test a0 a1 => "ctor(CoreTest::Test(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-instance : KayoCanon CoreTest := ⟨__kayo_canon_CoreTest⟩
-instance : Repr CoreTest where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_CoreTest (x y : CoreTest) : Ordering :=
+  | .mk a0 a1 a2 => "struct(CoreGrammarRule{" ++ String.intercalate ", " [("ctor: " ++ (KayoCanon.kCanon a1)), ("lhs: " ++ (KayoCanon.kCanon a0)), ("rhs: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreGrammarRule := ⟨__kayo_canon_CoreGrammarRule⟩
+instance : Repr CoreGrammarRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreGrammarRule (x y : CoreGrammarRule) : Ordering :=
   match x with
-  | .Test a0 a1 => match y with | .Test b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
-instance : KayoCmp CoreTest := ⟨__kayo_cmp_CoreTest⟩
-instance : BEq CoreTest := ⟨fun x y => __kayo_cmp_CoreTest x y == .eq⟩
-instance : KayoKeyOrd CoreTest := ⟨fun x y => __kayo_cmp_CoreTest x y == .lt⟩
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreGrammarRule := ⟨__kayo_cmp_CoreGrammarRule⟩
+instance : BEq CoreGrammarRule := ⟨fun x y => __kayo_cmp_CoreGrammarRule x y == .eq⟩
+instance : KayoKeyOrd CoreGrammarRule := ⟨fun x y => __kayo_cmp_CoreGrammarRule x y == .lt⟩
+def __kayo_canon_CoreTokenSpec (x : CoreTokenSpec) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreTokenSpec{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("pattern: " ++ (KayoCanon.kCanon a1)), ("skip: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreTokenSpec := ⟨__kayo_canon_CoreTokenSpec⟩
+instance : Repr CoreTokenSpec where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreTokenSpec (x y : CoreTokenSpec) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreTokenSpec := ⟨__kayo_cmp_CoreTokenSpec⟩
+instance : BEq CoreTokenSpec := ⟨fun x y => __kayo_cmp_CoreTokenSpec x y == .eq⟩
+instance : KayoKeyOrd CoreTokenSpec := ⟨fun x y => __kayo_cmp_CoreTokenSpec x y == .lt⟩
+def __kayo_canon_CoreGrammar (x : CoreGrammar) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreGrammar{" ++ String.intercalate ", " [("ast_ty: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("rules: " ++ (KayoCanon.kCanon a3)), ("tok_specs: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreGrammar := ⟨__kayo_canon_CoreGrammar⟩
+instance : Repr CoreGrammar where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreGrammar (x y : CoreGrammar) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreGrammar := ⟨__kayo_cmp_CoreGrammar⟩
+instance : BEq CoreGrammar := ⟨fun x y => __kayo_cmp_CoreGrammar x y == .eq⟩
+instance : KayoKeyOrd CoreGrammar := ⟨fun x y => __kayo_cmp_CoreGrammar x y == .lt⟩
+def __kayo_canon_CoreHookFn (x : CoreHookFn) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreHookFn{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1)), ("ret_ty: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreHookFn := ⟨__kayo_canon_CoreHookFn⟩
+instance : Repr CoreHookFn where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreHookFn (x y : CoreHookFn) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreHookFn := ⟨__kayo_cmp_CoreHookFn⟩
+instance : BEq CoreHookFn := ⟨fun x y => __kayo_cmp_CoreHookFn x y == .eq⟩
+instance : KayoKeyOrd CoreHookFn := ⟨fun x y => __kayo_cmp_CoreHookFn x y == .lt⟩
+def __kayo_canon_CoreHook (x : CoreHook) : String :=
+  match x with
+  | .mk a0 a1 => "struct(CoreHook{" ++ String.intercalate ", " [("fns: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CoreHook := ⟨__kayo_canon_CoreHook⟩
+instance : Repr CoreHook where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreHook (x y : CoreHook) : Ordering :=
+  match x with
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp CoreHook := ⟨__kayo_cmp_CoreHook⟩
+instance : BEq CoreHook := ⟨fun x y => __kayo_cmp_CoreHook x y == .eq⟩
+instance : KayoKeyOrd CoreHook := ⟨fun x y => __kayo_cmp_CoreHook x y == .lt⟩
+def __kayo_canon_CoreHookBind (x : CoreHookBind) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreHookBind{" ++ String.intercalate ", " [("args: " ++ (KayoCanon.kCanon a2)), ("hook_ns: " ++ (KayoCanon.kCanon a0)), ("op_name: " ++ (KayoCanon.kCanon a1)), ("result: " ++ (KayoCanon.kCanon a3))] ++ "})"
+instance : KayoCanon CoreHookBind := ⟨__kayo_canon_CoreHookBind⟩
+instance : Repr CoreHookBind where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreHookBind (x y : CoreHookBind) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreHookBind := ⟨__kayo_cmp_CoreHookBind⟩
+instance : BEq CoreHookBind := ⟨fun x y => __kayo_cmp_CoreHookBind x y == .eq⟩
+instance : KayoKeyOrd CoreHookBind := ⟨fun x y => __kayo_cmp_CoreHookBind x y == .lt⟩
+def __kayo_canon_CoreLaw (x : CoreLaw) : String :=
+  match x with
+  | .Expr a0 a1 => "ctor(CoreLaw::Expr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Steps a0 a1 a2 a3 a4 => "ctor(CoreLaw::Steps(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4)] ++ "))"
+  | .Runs a0 a1 a2 a3 => "ctor(CoreLaw::Runs(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
+instance : KayoCanon CoreLaw := ⟨__kayo_canon_CoreLaw⟩
+instance : Repr CoreLaw where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_tag_CoreLaw : CoreLaw → Nat
+  | .Expr _ _ => 0
+  | .Steps _ _ _ _ _ => 1
+  | .Runs _ _ _ _ => 2
+def __kayo_cmp_CoreLaw (x y : CoreLaw) : Ordering :=
+  match x with
+  | .Expr a0 a1 => match y with | .Expr b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 0 (__kayo_tag_CoreLaw y)
+  | .Steps a0 a1 a2 a3 a4 => match y with | .Steps b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o) | _ => compare 1 (__kayo_tag_CoreLaw y)
+  | .Runs a0 a1 a2 a3 => match y with | .Runs b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o) | _ => compare 2 (__kayo_tag_CoreLaw y)
+instance : KayoCmp CoreLaw := ⟨__kayo_cmp_CoreLaw⟩
+instance : BEq CoreLaw := ⟨fun x y => __kayo_cmp_CoreLaw x y == .eq⟩
+instance : KayoKeyOrd CoreLaw := ⟨fun x y => __kayo_cmp_CoreLaw x y == .lt⟩
+def __kayo_canon_CoreStateTrans (x : CoreStateTrans) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreStateTrans{" ++ String.intercalate ", " [("from_ctor: " ++ (KayoCanon.kCanon a0)), ("from_pats: " ++ (KayoCanon.kCanon a1)), ("to_ctor: " ++ (KayoCanon.kCanon a2)), ("to_exprs: " ++ (KayoCanon.kCanon a3))] ++ "})"
+instance : KayoCanon CoreStateTrans := ⟨__kayo_canon_CoreStateTrans⟩
+instance : Repr CoreStateTrans where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreStateTrans (x y : CoreStateTrans) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreStateTrans := ⟨__kayo_cmp_CoreStateTrans⟩
+instance : BEq CoreStateTrans := ⟨fun x y => __kayo_cmp_CoreStateTrans x y == .eq⟩
+instance : KayoKeyOrd CoreStateTrans := ⟨fun x y => __kayo_cmp_CoreStateTrans x y == .lt⟩
+def __kayo_canon_CoreTapeDiff (x : CoreTapeDiff) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreTapeDiff{" ++ String.intercalate ", " [("after: " ++ (KayoCanon.kCanon a2)), ("pat: " ++ (KayoCanon.kCanon a1)), ("tape: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CoreTapeDiff := ⟨__kayo_canon_CoreTapeDiff⟩
+instance : Repr CoreTapeDiff where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreTapeDiff (x y : CoreTapeDiff) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreTapeDiff := ⟨__kayo_cmp_CoreTapeDiff⟩
+instance : BEq CoreTapeDiff := ⟨fun x y => __kayo_cmp_CoreTapeDiff x y == .eq⟩
+instance : KayoKeyOrd CoreTapeDiff := ⟨fun x y => __kayo_cmp_CoreTapeDiff x y == .lt⟩
+def __kayo_canon_CoreWhere (x : CoreWhere) : String :=
+  match x with
+  | .Requires a0 => "ctor(CoreWhere::Requires(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Let a0 a1 a2 => "ctor(CoreWhere::Let(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .Emit a0 => "ctor(CoreWhere::Emit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon CoreWhere := ⟨__kayo_canon_CoreWhere⟩
+instance : Repr CoreWhere where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_tag_CoreWhere : CoreWhere → Nat
+  | .Requires _ => 0
+  | .Let _ _ _ => 1
+  | .Emit _ => 2
+def __kayo_cmp_CoreWhere (x y : CoreWhere) : Ordering :=
+  match x with
+  | .Requires a0 => match y with | .Requires b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_CoreWhere y)
+  | .Let a0 a1 a2 => match y with | .Let b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 1 (__kayo_tag_CoreWhere y)
+  | .Emit a0 => match y with | .Emit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_CoreWhere y)
+instance : KayoCmp CoreWhere := ⟨__kayo_cmp_CoreWhere⟩
+instance : BEq CoreWhere := ⟨fun x y => __kayo_cmp_CoreWhere x y == .eq⟩
+instance : KayoKeyOrd CoreWhere := ⟨fun x y => __kayo_cmp_CoreWhere x y == .lt⟩
+def __kayo_canon_CoreRule (x : CoreRule) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(CoreRule{" ++ String.intercalate ", " [("diffs: " ++ (KayoCanon.kCanon a5)), ("is_input: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a2)), ("ret_ty: " ++ (KayoCanon.kCanon a3)), ("trans: " ++ (KayoCanon.kCanon a4)), ("wheres: " ++ (KayoCanon.kCanon a6))] ++ "})"
+instance : KayoCanon CoreRule := ⟨__kayo_canon_CoreRule⟩
+instance : Repr CoreRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreRule (x y : CoreRule) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (KayoCmp.kCmp a6 b6) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreRule := ⟨__kayo_cmp_CoreRule⟩
+instance : BEq CoreRule := ⟨fun x y => __kayo_cmp_CoreRule x y == .eq⟩
+instance : KayoKeyOrd CoreRule := ⟨fun x y => __kayo_cmp_CoreRule x y == .lt⟩
+def __kayo_canon_CoreTape (x : CoreTape) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreTape{" ++ String.intercalate ", " [("is_readonly: " ++ (KayoCanon.kCanon a2)), ("name: " ++ (KayoCanon.kCanon a0)), ("ty: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon CoreTape := ⟨__kayo_canon_CoreTape⟩
+instance : Repr CoreTape where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreTape (x y : CoreTape) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreTape := ⟨__kayo_cmp_CoreTape⟩
+instance : BEq CoreTape := ⟨fun x y => __kayo_cmp_CoreTape x y == .eq⟩
+instance : KayoKeyOrd CoreTape := ⟨fun x y => __kayo_cmp_CoreTape x y == .lt⟩
 def __kayo_canon_FieldTy (x : FieldTy) : String :=
   match x with
   | .Field a0 a1 => "ctor(FieldTy::Field(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
@@ -945,6 +1211,72 @@ def __kayo_cmp_Variant (x y : Variant) : Ordering :=
 instance : KayoCmp Variant := ⟨__kayo_cmp_Variant⟩
 instance : BEq Variant := ⟨fun x y => __kayo_cmp_Variant x y == .eq⟩
 instance : KayoKeyOrd Variant := ⟨fun x y => __kayo_cmp_Variant x y == .lt⟩
+def __kayo_canon_CoreMachine (x : CoreMachine) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(CoreMachine{" ++ String.intercalate ", " [("emits_ty: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("refines_base: " ++ (KayoCanon.kCanon a2)), ("rules: " ++ (KayoCanon.kCanon a6)), ("state_decls: " ++ (KayoCanon.kCanon a4)), ("tape_decls: " ++ (KayoCanon.kCanon a3)), ("terminals: " ++ (KayoCanon.kCanon a5))] ++ "})"
+instance : KayoCanon CoreMachine := ⟨__kayo_canon_CoreMachine⟩
+instance : Repr CoreMachine where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreMachine (x y : CoreMachine) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (KayoCmp.kCmp a6 b6) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreMachine := ⟨__kayo_cmp_CoreMachine⟩
+instance : BEq CoreMachine := ⟨fun x y => __kayo_cmp_CoreMachine x y == .eq⟩
+instance : KayoKeyOrd CoreMachine := ⟨fun x y => __kayo_cmp_CoreMachine x y == .lt⟩
+def __kayo_canon_CoreMappingArm (x : CoreMappingArm) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreMappingArm{" ++ String.intercalate ", " [("dst_expr: " ++ (KayoCanon.kCanon a3)), ("dst_pat: " ++ (KayoCanon.kCanon a1)), ("src_expr: " ++ (KayoCanon.kCanon a2)), ("src_pat: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CoreMappingArm := ⟨__kayo_canon_CoreMappingArm⟩
+instance : Repr CoreMappingArm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreMappingArm (x y : CoreMappingArm) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreMappingArm := ⟨__kayo_cmp_CoreMappingArm⟩
+instance : BEq CoreMappingArm := ⟨fun x y => __kayo_cmp_CoreMappingArm x y == .eq⟩
+instance : KayoKeyOrd CoreMappingArm := ⟨fun x y => __kayo_cmp_CoreMappingArm x y == .lt⟩
+def __kayo_canon_CoreMapping (x : CoreMapping) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreMapping{" ++ String.intercalate ", " [("arms: " ++ (KayoCanon.kCanon a3)), ("dst_ty: " ++ (KayoCanon.kCanon a2)), ("name: " ++ (KayoCanon.kCanon a0)), ("src_ty: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon CoreMapping := ⟨__kayo_canon_CoreMapping⟩
+instance : Repr CoreMapping where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreMapping (x y : CoreMapping) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreMapping := ⟨__kayo_cmp_CoreMapping⟩
+instance : BEq CoreMapping := ⟨fun x y => __kayo_cmp_CoreMapping x y == .eq⟩
+instance : KayoKeyOrd CoreMapping := ⟨fun x y => __kayo_cmp_CoreMapping x y == .lt⟩
+def __kayo_canon_CoreModule (x : CoreModule) : String :=
+  match x with
+  | .mk a0 a1 => "struct(CoreModule{" ++ String.intercalate ", " [("digest: " ++ (KayoCanon.kCanon a1)), ("id: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CoreModule := ⟨__kayo_canon_CoreModule⟩
+instance : Repr CoreModule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreModule (x y : CoreModule) : Ordering :=
+  match x with
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp CoreModule := ⟨__kayo_cmp_CoreModule⟩
+instance : BEq CoreModule := ⟨fun x y => __kayo_cmp_CoreModule x y == .eq⟩
+instance : KayoKeyOrd CoreModule := ⟨fun x y => __kayo_cmp_CoreModule x y == .lt⟩
+def __kayo_canon_CoreOverlap (x : CoreOverlap) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreOverlap{" ++ String.intercalate ", " [("machine_name: " ++ (KayoCanon.kCanon a0)), ("rule_a: " ++ (KayoCanon.kCanon a1)), ("rule_b: " ++ (KayoCanon.kCanon a2)), ("status: " ++ (KayoCanon.kCanon a3))] ++ "})"
+instance : KayoCanon CoreOverlap := ⟨__kayo_canon_CoreOverlap⟩
+instance : Repr CoreOverlap where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreOverlap (x y : CoreOverlap) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreOverlap := ⟨__kayo_cmp_CoreOverlap⟩
+instance : BEq CoreOverlap := ⟨fun x y => __kayo_cmp_CoreOverlap x y == .eq⟩
+instance : KayoKeyOrd CoreOverlap := ⟨fun x y => __kayo_cmp_CoreOverlap x y == .lt⟩
+def __kayo_canon_CoreTest (x : CoreTest) : String :=
+  match x with
+  | .Test a0 a1 => "ctor(CoreTest::Test(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+instance : KayoCanon CoreTest := ⟨__kayo_canon_CoreTest⟩
+instance : Repr CoreTest where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreTest (x y : CoreTest) : Ordering :=
+  match x with
+  | .Test a0 a1 => match y with | .Test b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp CoreTest := ⟨__kayo_cmp_CoreTest⟩
+instance : BEq CoreTest := ⟨fun x y => __kayo_cmp_CoreTest x y == .eq⟩
+instance : KayoKeyOrd CoreTest := ⟨fun x y => __kayo_cmp_CoreTest x y == .lt⟩
 def __kayo_canon_DataDecl (x : DataDecl) : String :=
   match x with
   | .Struct a0 a1 a2 => "ctor(DataDecl::Struct(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
@@ -972,6 +1304,50 @@ def __kayo_cmp_CoreProgram (x y : CoreProgram) : Ordering :=
 instance : KayoCmp CoreProgram := ⟨__kayo_cmp_CoreProgram⟩
 instance : BEq CoreProgram := ⟨fun x y => __kayo_cmp_CoreProgram x y == .eq⟩
 instance : KayoKeyOrd CoreProgram := ⟨fun x y => __kayo_cmp_CoreProgram x y == .lt⟩
+def __kayo_canon_CoreQuery (x : CoreQuery) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreQuery{" ++ String.intercalate ", " [("body: " ++ (KayoCanon.kCanon a3)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1)), ("ret_ty: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreQuery := ⟨__kayo_canon_CoreQuery⟩
+instance : Repr CoreQuery where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreQuery (x y : CoreQuery) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreQuery := ⟨__kayo_cmp_CoreQuery⟩
+instance : BEq CoreQuery := ⟨fun x y => __kayo_cmp_CoreQuery x y == .eq⟩
+instance : KayoKeyOrd CoreQuery := ⟨fun x y => __kayo_cmp_CoreQuery x y == .lt⟩
+def __kayo_canon_CoreTapeGroup (x : CoreTapeGroup) : String :=
+  match x with
+  | .mk a0 a1 => "struct(CoreTapeGroup{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("tape_decls: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon CoreTapeGroup := ⟨__kayo_canon_CoreTapeGroup⟩
+instance : Repr CoreTapeGroup where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreTapeGroup (x y : CoreTapeGroup) : Ordering :=
+  match x with
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp CoreTapeGroup := ⟨__kayo_cmp_CoreTapeGroup⟩
+instance : BEq CoreTapeGroup := ⟨fun x y => __kayo_cmp_CoreTapeGroup x y == .eq⟩
+instance : KayoKeyOrd CoreTapeGroup := ⟨fun x y => __kayo_cmp_CoreTapeGroup x y == .lt⟩
+def __kayo_canon_CoreTestFull (x : CoreTestFull) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreTestFull{" ++ String.intercalate ", " [("body: " ++ (KayoCanon.kCanon a2)), ("hook_binds: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CoreTestFull := ⟨__kayo_canon_CoreTestFull⟩
+instance : Repr CoreTestFull where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreTestFull (x y : CoreTestFull) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreTestFull := ⟨__kayo_cmp_CoreTestFull⟩
+instance : BEq CoreTestFull := ⟨fun x y => __kayo_cmp_CoreTestFull x y == .eq⟩
+instance : KayoKeyOrd CoreTestFull := ⟨fun x y => __kayo_cmp_CoreTestFull x y == .lt⟩
+def __kayo_canon_CoreProgramFull (x : CoreProgramFull) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 => "struct(CoreProgramFull{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a3)), ("decl_modules: " ++ (KayoCanon.kCanon a15)), ("enums: " ++ (KayoCanon.kCanon a2)), ("fns: " ++ (KayoCanon.kCanon a5)), ("grammars: " ++ (KayoCanon.kCanon a7)), ("hooks: " ++ (KayoCanon.kCanon a4)), ("laws: " ++ (KayoCanon.kCanon a9)), ("machines: " ++ (KayoCanon.kCanon a8)), ("mappings: " ++ (KayoCanon.kCanon a6)), ("modules: " ++ (KayoCanon.kCanon a14)), ("overlaps: " ++ (KayoCanon.kCanon a13)), ("queries: " ++ (KayoCanon.kCanon a10)), ("semantic_digest: " ++ (KayoCanon.kCanon a0)), ("structs: " ++ (KayoCanon.kCanon a1)), ("tape_groups: " ++ (KayoCanon.kCanon a12)), ("tests: " ++ (KayoCanon.kCanon a11))] ++ "})"
+instance : KayoCanon CoreProgramFull := ⟨__kayo_canon_CoreProgramFull⟩
+instance : Repr CoreProgramFull where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreProgramFull (x y : CoreProgramFull) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (match (KayoCmp.kCmp a10 b10) with | .eq => (match (KayoCmp.kCmp a11 b11) with | .eq => (match (KayoCmp.kCmp a12 b12) with | .eq => (match (KayoCmp.kCmp a13 b13) with | .eq => (match (KayoCmp.kCmp a14 b14) with | .eq => (KayoCmp.kCmp a15 b15) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreProgramFull := ⟨__kayo_cmp_CoreProgramFull⟩
+instance : BEq CoreProgramFull := ⟨fun x y => __kayo_cmp_CoreProgramFull x y == .eq⟩
+instance : KayoKeyOrd CoreProgramFull := ⟨fun x y => __kayo_cmp_CoreProgramFull x y == .lt⟩
 mutual
 def __kayo_canon_CoreVal (x : CoreVal) : String :=
   match x with
@@ -1117,6 +1493,17 @@ end
 instance : KayoCmp CoreVal := ⟨__kayo_cmp_CoreVal⟩
 instance : BEq CoreVal := ⟨fun x y => __kayo_cmp_CoreVal x y == .eq⟩
 instance : KayoKeyOrd CoreVal := ⟨fun x y => __kayo_cmp_CoreVal x y == .lt⟩
+def __kayo_canon_CoreStep (x : CoreStep) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreStep{" ++ String.intercalate ", " [("cur_state: " ++ (KayoCanon.kCanon a2)), ("event: " ++ (KayoCanon.kCanon a3)), ("machine_name: " ++ (KayoCanon.kCanon a0)), ("tape_vals: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon CoreStep := ⟨__kayo_canon_CoreStep⟩
+instance : Repr CoreStep where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_cmp_CoreStep (x y : CoreStep) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreStep := ⟨__kayo_cmp_CoreStep⟩
+instance : BEq CoreStep := ⟨fun x y => __kayo_cmp_CoreStep x y == .eq⟩
+instance : KayoKeyOrd CoreStep := ⟨fun x y => __kayo_cmp_CoreStep x y == .lt⟩
 
 end KayoSpec
 end
