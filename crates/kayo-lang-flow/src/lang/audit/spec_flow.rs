@@ -2313,9 +2313,16 @@ pub(super) fn evaluate_flow_properties(
                     .or_else(|| {
                         entry
                             .legs
-                            .get(&format!("{prefix}kayo-dsl-fmt"))?
-                            .output
-                            .as_deref()
+                            .get(&format!("{prefix}kayo-dsl-fmt"))
+                            .and_then(|c| c.output.as_deref())
+                    })
+                    .or_else(|| {
+                        let gprefix = format!("{prefix}grammar:");
+                        entry
+                            .legs
+                            .iter()
+                            .find(|(k, _)| k.starts_with(&gprefix))
+                            .and_then(|(_, c)| c.output.as_deref())
                     });
                 if let Some(value) = value {
                     resolved.push((cid.as_str(), value));

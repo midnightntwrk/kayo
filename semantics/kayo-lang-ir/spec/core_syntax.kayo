@@ -225,4 +225,11 @@ grammar CoreDump: CoreLex <-> CoreProgram {
         "FloatIeeeGe" Name(w) <-> BuiltinOp::FloatIeeeGe(w);
         "FloatCast" Name(a) Name(b) <-> BuiltinOp::FloatCast(a, b);
     }
+
+    format {
+        line CoreProgram::Program.ss, CoreProgram::Program.cs, CoreProgram::Program.fs, CoreProgram::Program.ts;
+        tight_inside "(" ")";
+        tight_inside "[" "]";
+        tight Signed::Negative;
+    }
 }

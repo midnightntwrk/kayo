@@ -782,9 +782,6 @@ grammar KayoLang: KayoLex <-> KProgram {
         in KExpr::Not {
             tight_after "!";
         }
-        in KExpr::Try {
-            tight_before "?";
-        }
         in KAttr::Decreases {
             tight_inside "[" "]";
             tight_before "(";
@@ -792,7 +789,7 @@ grammar KayoLang: KayoLex <-> KProgram {
         in KStmt::Discard {
             tight_after "discard";
         }
-        in KFnDecl::Fn, KFnDecl::PartialFn, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::ParamNonTermBlock, KGrammarSym::TypedCall, KGrammarIdentTail::TypedCallRule, KOptVarList, KOptCallArgs, KGrammarRhs::Ctor, KAttr::Arg, KFormatArgs::OptTargets {
+        in KFnDecl::Fn, KFnDecl::PartialFn, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::ParamNonTermBlock, KGrammarSym::TypedCall, KGrammarIdentTail::TypedCallRule, KOptVarList, KOptCallArgs, KGrammarRhs::Ctor, KFormatArgs::OptTargets {
             tight_before "(";
         }
         in KExpr::Unconstrained {

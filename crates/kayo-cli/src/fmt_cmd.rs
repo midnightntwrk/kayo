@@ -806,16 +806,40 @@ fn finalize_file_outcome(
     FileOutcome::Formatted(lints)
 }
 
+fn load_spec_core(spec_path: &Path) -> Result<Box<kayo_dsl::lang::core_ir::CoreProgram>, CliError> {
+    if spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"))
+    {
+        let manifest_path = if spec_path.is_dir() {
+            spec_path.join("kayo.toml")
+        } else {
+            spec_path.to_path_buf()
+        };
+        let loaded = Box::new(
+            kayo_dsl::lang::project::load_project(&manifest_path).map_err(|e| {
+                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+            })?,
+        );
+        return kayo_dsl::lang::check::check_and_elaborate(&loaded.program)
+            .map(Box::new)
+            .map_err(|e| {
+                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+            });
+    }
+    kayo_dsl::lang::load_and_elaborate_with_overrides(spec_path, &std::collections::BTreeMap::new())
+        .map(|(_, core)| Box::new(core))
+        .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))
+}
+
 fn run_generic_dsl_fmt(
     spec_path: &Path,
     args: &FmtArgs,
     json_output: bool,
 ) -> Result<(bool, String), CliError> {
-    let (_, core) = kayo_dsl::lang::load_and_elaborate_with_overrides(
-        spec_path,
-        &std::collections::BTreeMap::new(),
-    )
-    .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
+    let core = load_spec_core(spec_path)?;
     let Some(grammar) = core.grammars.first() else {
         return Err(CliError::InvalidArgument(format!(
             "spec `{}` defines no `grammar` declarations",

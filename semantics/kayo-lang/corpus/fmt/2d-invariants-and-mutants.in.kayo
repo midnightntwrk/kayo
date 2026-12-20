@@ -1,0 +1,72 @@
+struct   Empty{}
+
+struct   Boxed{
+    a:Int /* inline in steerable */,
+    b:Int,
+}
+
+struct   SteerOff{
+    // kayo-fmt: off
+    a:   Int,
+    // kayo-fmt: on
+    b:Int // trailing comment without comma
+}
+
+enum   MiniTok{A,B,C}
+
+tokens   MiniLex{
+    #[skip] // tight trailing comment
+    Ws="[ \t\r\n]+",
+}
+
+grammar   MiniGroup:MiniLex<->MiniTok{
+    "a" // trailing in group
+    <->MiniTok::A;
+    "b"<->MiniTok::B;
+
+    "c"<->MiniTok::C;
+}
+
+#[decreases(n)] // soft_line trailing comment
+fn   countdown(n:Int)->Int{
+    if   n<=0{
+        // kayo-fmt: off
+        let   kept = 0  +  0;
+        // kayo-fmt: on
+        kept
+    }else{
+        countdown(n-1)
+    }
+}
+
+fn   bit_nibble(b:U8)->U8{
+    match   b{
+        bits![hi /* tight inline */:4,lo:4]=>hi+lo,
+        _=>0,
+    }
+}
+
+fn   edge_invariants(x:U8,y:U8,opt:Option<Option<Int> >)->Int{
+    let   e=new Empty{};
+    let   bx=new Boxed{a:1,b:2};
+    let   so=new SteerOff{
+        a:1,
+        b:2 // trailing comment without comma
+    };
+    let   masked=x
+        // own-line comment before bitwise or
+        |y
+        /* newline block comment before semicolon */ ;
+    let   f:F64=1.5;
+    let   nested=match   opt{
+        Option::Some(Option::Some(v))=>v,
+        _=>0,
+    };
+    let   _=(e,f);
+    bx.a+so.b+U8::to_int(masked)+U8::to_int(bit_nibble(0x34))+countdown(2)+nested
+    // own-line comment before closing brace
+}
+
+test   fmt_2d_invariants{
+    edge_invariants(3,4,Option::Some(Option::Some(10)))
+}

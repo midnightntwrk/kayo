@@ -1432,6 +1432,26 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
     let mut seen_conflicts = BTreeSet::new();
     let mut resolved_conflicts = Vec::new();
 
+    // Dense rank per nonterminal's declared precedence levels so adjacent-tier checks work even
+    // if a grammar uses non-contiguous level integers.
+    let mut nt_level_ranks: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
+    {
+        let mut by_nt: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for p in &cfg.prods {
+            if p.level > 0 {
+                by_nt.entry(p.lhs).or_default().insert(p.level);
+            }
+        }
+        for (nt, lvls) in by_nt {
+            let ranks = lvls
+                .into_iter()
+                .enumerate()
+                .map(|(rank, lvl)| (lvl, rank))
+                .collect();
+            nt_level_ranks.insert(nt, ranks);
+        }
+    }
+
     for sid in 0..states.len() {
         // Fill shifts and gotos
         for (&sym, &target) in &transitions[sid] {
@@ -1493,26 +1513,35 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
                         && let Some((s_lvl, s_assoc)) = shift_prec
                         && (r_lvl != s_lvl || r_assoc == s_assoc)
                     {
+                        let load_bearing = nt_level_ranks
+                            .get(&cfg.prods[rp].lhs)
+                            .and_then(|ranks| Some(ranks.get(&r_lvl)?.abs_diff(*ranks.get(&s_lvl)?)))
+                            .unwrap_or_else(|| r_lvl.abs_diff(s_lvl))
+                            <= 1;
                         match r_lvl.cmp(&s_lvl) {
                             std::cmp::Ordering::Less => {
                                 // Tighter reduce level wins
                                 actions[sid].insert(la, LrAction::Reduce(rp));
-                                resolved_conflicts.push(ResolvedConflictCell {
-                                    state: sid,
-                                    lookahead_term: la,
-                                    reduce_prod: rp,
-                                    kind: ResolvedConflictKind::ReduceWins,
-                                });
+                                if load_bearing {
+                                    resolved_conflicts.push(ResolvedConflictCell {
+                                        state: sid,
+                                        lookahead_term: la,
+                                        reduce_prod: rp,
+                                        kind: ResolvedConflictKind::ReduceWins,
+                                    });
+                                }
                             }
                             std::cmp::Ordering::Greater => {
                                 // Tighter shift level wins
                                 actions[sid].insert(la, LrAction::Shift(shift_target));
-                                resolved_conflicts.push(ResolvedConflictCell {
-                                    state: sid,
-                                    lookahead_term: la,
-                                    reduce_prod: rp,
-                                    kind: ResolvedConflictKind::ShiftWins,
-                                });
+                                if load_bearing {
+                                    resolved_conflicts.push(ResolvedConflictCell {
+                                        state: sid,
+                                        lookahead_term: la,
+                                        reduce_prod: rp,
+                                        kind: ResolvedConflictKind::ShiftWins,
+                                    });
+                                }
                             }
                             std::cmp::Ordering::Equal => {
                                 // Equal precedence level: resolve by associativity

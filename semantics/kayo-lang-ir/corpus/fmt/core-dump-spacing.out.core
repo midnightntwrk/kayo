@@ -1,0 +1,5 @@
+core1
+struct Pair [] [(x Int) (y Int)]
+const NEG Int (Int num -42)
+fn add_neg false [] [(0 Int)] Int _ _ (Int binary Add exact (Int var 0) (Int const NEG))
+test fmt_core_dump (Int call add_neg (Int num 50))

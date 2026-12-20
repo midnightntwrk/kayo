@@ -148,6 +148,21 @@ impl FmtTriviaShape {
             Self::MultiLine => "multi_line",
         }
     }
+
+    /// Returns `true` for trivia shapes that require at least one comment token in the grammar.
+    #[must_use]
+    pub const fn is_comment_shape(self) -> bool {
+        matches!(
+            self,
+            Self::OwnLineComment
+                | Self::TrailingLineComment
+                | Self::InlineBlockComment
+                | Self::NewlineBlockComment
+                | Self::FmtOffOwnLine
+                | Self::FmtOffTrailing
+                | Self::EofComment
+        )
+    }
 }
 
 /// Enumerates genuinely achievable `(FmtDirectiveKind, FmtTriviaShape)` 2D coverage cells for a
@@ -521,6 +536,16 @@ pub enum GenericFmtMutantKind {
     DropTrailingComment,
     /// Insert spurious space on tight pairs (`tight` / `tight_before` / `tight_inside`).
     BreakTightPair,
+    /// Disable the lexer-aware maximal-munch guard (`| |` glues to `||`).
+    DropMaximalMunchGuard,
+    /// Ignore `// kayo-fmt: off` inside multi-line steerable lists.
+    DropFmtOffInSteerable,
+    /// Collapse author blank lines between consecutive `group`-family items.
+    DropGroupBlankLineSplit,
+    /// Expand empty `{}` blocks onto two lines instead of collapsing them.
+    DropEmptyBraceCollapse,
+    /// Append synthesized trailing separators after trailing line comments instead of before.
+    DropTrailingSepBeforeComment,
 }
 
 impl GenericFmtMutantKind {
@@ -531,6 +556,11 @@ impl GenericFmtMutantKind {
         Self::CollapseMultilineSteerable,
         Self::DropTrailingComment,
         Self::BreakTightPair,
+        Self::DropMaximalMunchGuard,
+        Self::DropFmtOffInSteerable,
+        Self::DropGroupBlankLineSplit,
+        Self::DropEmptyBraceCollapse,
+        Self::DropTrailingSepBeforeComment,
     ];
 
     /// Stable mutant identifier for `hillclimb` reports.
@@ -542,8 +572,83 @@ impl GenericFmtMutantKind {
             Self::CollapseMultilineSteerable => "generic-fmt-mut::collapse-multiline-steerable",
             Self::DropTrailingComment => "generic-fmt-mut::drop-trailing-comment",
             Self::BreakTightPair => "generic-fmt-mut::break-tight-pair",
+            Self::DropMaximalMunchGuard => "generic-fmt-mut::drop-maximal-munch-guard",
+            Self::DropFmtOffInSteerable => "generic-fmt-mut::drop-fmt-off-in-steerable",
+            Self::DropGroupBlankLineSplit => "generic-fmt-mut::drop-group-blank-line-split",
+            Self::DropEmptyBraceCollapse => "generic-fmt-mut::drop-empty-brace-collapse",
+            Self::DropTrailingSepBeforeComment => {
+                "generic-fmt-mut::drop-trailing-sep-before-comment"
+            }
         }
     }
+}
+
+/// Returns the subset of [`GenericFmtMutantKind`] faults applicable to `g` based strictly on its
+/// compiled tokens, `format { ... }` directives, and grammar merge hazards (so non-C DSLs without
+/// comments, braces, or `group` directives never get impossible mutants).
+#[must_use]
+pub fn grammar_applicable_fmt_mutants(g: &CoreGrammar) -> Vec<GenericFmtMutantKind> {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    let has_comments = !rt.comment_skips.is_empty();
+    let has_steerable = policy
+        .prod_info
+        .iter()
+        .any(|pf| (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0);
+    let has_steerable_trail = policy
+        .prod_info
+        .iter()
+        .any(|pf| (pf.flags & PF_STEERABLE) != 0 && (pf.flags & PF_STEERABLE_NO_TRAIL) == 0);
+    let has_block = policy
+        .prod_info
+        .iter()
+        .any(|pf| (pf.flags & PF_BLOCK) != 0);
+    let has_indent = has_block
+        || policy.prod_child_actions.iter().any(|row| {
+            row.iter()
+                .any(|(act, _)| *act == ChildBindingAction::Indent)
+        });
+    let has_group = policy.prod_info.iter().any(|pf| pf.group_mask != 0);
+    let has_tight = policy.prod_info.iter().any(|pf| (pf.flags & PF_TIGHT) != 0)
+        || policy.scopes.iter().any(|sc| {
+            !sc.raw.tight_before.is_empty()
+                || !sc.raw.tight_after.is_empty()
+                || !sc.raw.tight_inside.is_empty()
+        });
+    let has_hazards = !grammar_formable_merge_hazards(g).is_empty();
+
+    let mut out = Vec::new();
+    if has_steerable_trail {
+        out.push(GenericFmtMutantKind::DropSteerableTrailingSep);
+    }
+    if has_indent {
+        out.push(GenericFmtMutantKind::DropBlockIndent);
+    }
+    if has_steerable {
+        out.push(GenericFmtMutantKind::CollapseMultilineSteerable);
+    }
+    if has_comments {
+        out.push(GenericFmtMutantKind::DropTrailingComment);
+    }
+    if has_tight {
+        out.push(GenericFmtMutantKind::BreakTightPair);
+    }
+    if has_hazards {
+        out.push(GenericFmtMutantKind::DropMaximalMunchGuard);
+    }
+    if has_comments && has_steerable {
+        out.push(GenericFmtMutantKind::DropFmtOffInSteerable);
+    }
+    if has_group {
+        out.push(GenericFmtMutantKind::DropGroupBlankLineSplit);
+    }
+    if has_block {
+        out.push(GenericFmtMutantKind::DropEmptyBraceCollapse);
+    }
+    if has_comments && has_steerable_trail {
+        out.push(GenericFmtMutantKind::DropTrailingSepBeforeComment);
+    }
+    out
 }
 
 /// Enumerates all user-declared production labels in `g` (used by `FMT-2` generic completeness).
@@ -602,11 +707,47 @@ pub fn grammar_formable_merge_hazards(g: &CoreGrammar) -> Vec<String> {
     rt.formable_merge_hazards()
 }
 
-/// Enumerates all applicable `(FmtDirectiveKind, FmtTriviaShape)` 2D obligations for `g`.
+/// Enumerates all applicable [`FmtTriviaShape`] obligations for `g`, excluding comment-dependent
+/// shapes when `g` declares no comment `#[skip]` tokens (e.g. `CoreDump` / JSON).
+#[must_use]
+pub fn grammar_applicable_trivia_shapes(g: &CoreGrammar) -> Vec<FmtTriviaShape> {
+    let rt = g.runtime_cache.runtime(g);
+    let has_comments = !rt.comment_skips.is_empty();
+    let policy = cached_format_policy(g);
+    let has_container = policy
+        .prod_info
+        .iter()
+        .any(|pf| (pf.flags & (PF_BLOCK | PF_INLINE | PF_STEERABLE | PF_EBNF_SEP)) != 0);
+    FmtTriviaShape::ALL
+        .iter()
+        .copied()
+        .filter(|sh| {
+            if sh.is_comment_shape() && !has_comments {
+                return false;
+            }
+            if matches!(
+                sh,
+                FmtTriviaShape::Empty | FmtTriviaShape::SingleElem | FmtTriviaShape::MultiLine
+            ) && !has_container
+            {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+/// Enumerates all applicable `(FmtDirectiveKind, FmtTriviaShape)` 2D obligations for `g`,
+/// excluding comment-dependent cells when `g` declares no comment `#[skip]` tokens.
 #[must_use]
 pub fn grammar_directive_trivia_pairs(g: &CoreGrammar) -> Vec<(FmtDirectiveKind, FmtTriviaShape)> {
+    let rt = g.runtime_cache.runtime(g);
+    let has_comments = !rt.comment_skips.is_empty();
     let policy = cached_format_policy(g);
     applicable_directive_trivia_pairs(&policy.declared_keys)
+        .into_iter()
+        .filter(|(_, sh)| has_comments || !sh.is_comment_shape())
+        .collect()
 }
 
 /// Enumerates `LR(1)`-reachable 2D spacing boundaries for every spacing-directive literal in `g`.
@@ -2402,6 +2543,9 @@ impl<'a> GenericCstFormatter<'a> {
         if raw_decision {
             return true;
         }
+        if self.mutant == Some(GenericFmtMutantKind::DropMaximalMunchGuard) {
+            return false;
+        }
         tokens_would_merge(prev, next, adjacent_raw, &self.policy.merge_hazards)
     }
 
@@ -2866,6 +3010,18 @@ impl<'a> GenericCstFormatter<'a> {
         (is_block, is_inline, is_line_nt)
     }
 
+    #[inline]
+    fn is_list_child(&self, el: ArenaChild) -> bool {
+        el.as_node().is_some_and(|cid| {
+            self.policy
+                .prod_info_for(self.arena.node(cid).kind)
+                .is_some_and(|(pi, pf)| {
+                    (pf.flags & (PF_STEERABLE | PF_EBNF_SEP | PF_LINE_NT | PF_RECURSIVE_LIST)) != 0
+                        || self.lookup_steerable_prod(pi, pf).is_some()
+                })
+        })
+    }
+
     fn fmt_node_children(
         &mut self,
         node: NodeId,
@@ -2883,8 +3039,9 @@ impl<'a> GenericCstFormatter<'a> {
 
         while idx < child_len {
             let el = self.arena.children[child_start + idx];
-            if inside_block_braces
+            if (inside_block_braces || is_line_nt)
                 && brace_info.block_close(idx).is_none()
+                && !self.is_list_child(el)
                 && self.try_emit_fmt_off_child(el)
             {
                 idx += 1;
@@ -2947,15 +3104,19 @@ impl<'a> GenericCstFormatter<'a> {
                 }
             } else if let Some(tok) = el.as_token() {
                 if let Some((_, _, is_empty)) = brace_info.block_open(idx) {
+                    let collapse_empty =
+                        is_empty && self.mutant != Some(GenericFmtMutantKind::DropEmptyBraceCollapse);
                     self.emit_token(tok);
-                    if !is_empty {
+                    if !collapse_empty {
                         self.ensure_newline();
                         self.buf.indent += 1;
                         inside_block_braces = true;
                     }
                 } else if let Some((_, _, is_empty)) = brace_info.block_close(idx) {
+                    let collapse_empty =
+                        is_empty && self.mutant != Some(GenericFmtMutantKind::DropEmptyBraceCollapse);
                     inside_block_braces = false;
-                    if is_empty {
+                    if collapse_empty {
                         self.prev_text = None;
                         self.prev_tid = u16::MAX;
                         self.emit_token(tok);
@@ -3263,7 +3424,9 @@ impl<'a> GenericCstFormatter<'a> {
         let len = items.len();
         for (idx, &item) in items.iter().enumerate() {
             if self.try_emit_fmt_off_child(item) {
-                if let Some(&sep_tok) = seps.get(idx) {
+                if self.mutant != Some(GenericFmtMutantKind::DropFmtOffInSteerable)
+                    && let Some(&sep_tok) = seps.get(idx)
+                {
                     self.buf.push_verbatim(self.arena.token_full_text(sep_tok));
                     if let Some(t) = arena_token_trailing_fmt_toggle(self.arena, sep_tok) {
                         self.fmt_toggle = if t {
@@ -3293,6 +3456,8 @@ impl<'a> GenericCstFormatter<'a> {
             if !is_last || synthesize_trailing {
                 if let Some(&sep_tok) = seps.get(idx) {
                     self.emit_token(sep_tok);
+                } else if self.mutant == Some(GenericFmtMutantKind::DropTrailingSepBeforeComment) {
+                    self.buf.out.push_str(sep);
                 } else {
                     self.buf.insert_sep_at_last_token(sep);
                 }
@@ -3391,7 +3556,9 @@ impl<'a> GenericCstFormatter<'a> {
                     .arena
                     .first_token(item)
                     .is_some_and(|t| self.arena.token(t).has_leading_blank_line());
-                if grouped && !author_blank {
+                let split_blank = author_blank
+                    && self.mutant != Some(GenericFmtMutantKind::DropGroupBlankLineSplit);
+                if grouped && !split_blank {
                     if self.collect_coverage
                         && let Some(gk) = cur_info.and_then(|ci| ci.group_key.as_deref())
                     {

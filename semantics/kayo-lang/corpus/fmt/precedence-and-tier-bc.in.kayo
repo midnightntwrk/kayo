@@ -1,0 +1,130 @@
+struct   Rec{val:Int}
+
+fn   wrap_opt(n:Int)->Option<Int>{Option::Some(n)}
+fn   wrap_bool(b:Bool)->Option<Bool>{Option::Some(b)}
+
+fn   prec_unary_mul_add(r:Rec,a:Int,b:Int,c:Int)->Option<Int>{
+    let   x1=-r.val;
+    let   x2=-wrap_opt(a)?;
+    let   x3=-a*b;
+    let   x3d=-a/c;
+    let   x3r=-a%3;
+    let   x4=-a+b-c;
+    let   x5=a*b+c/2-a%2;
+    let   x6=a+b*c-a/2+b%3;
+    let   x7=a*b/c%3+b/c*a%2;
+    let   s1="hi"++" "++"there";
+    let   ok0=!wrap_bool(false)?;
+    let   ok1=!(a==b)&&!false||true;
+    let   ok2=!(a<b)&&a<=b&&a>c&&a>=c&&a!=b;
+    let   _=(x1,x2,x3,x3d,x3r,x4,x5,x6,x7,s1,ok0,ok1,ok2);
+    Option::Some(x5+x6)
+}
+
+fn   prec_bits_cmp_logic(a:U32,b:U32,c:U32)->Bool{
+    let   sh1=a+1<<2>>1;
+    let   sh2=a-1>>1<<2;
+    let   sh3=a<<1+1;
+    let   sh4=a>>1-0;
+    let   ba1=a<<1&b>>1;
+    let   ba2=a&b<<1&c>>1;
+    let   bx1=a&b^c&a;
+    let   bx2=a^b&c^a;
+    let   bo1=a^b|c^a;
+    let   bo2=a|b^c|a;
+    let   c1=a|b==c;
+    let   c2=a|b!=c;
+    let   c3=a|b<c;
+    let   c4=a|b<=c;
+    let   c5=a|b>c;
+    let   c6=a|b>=c;
+    let   c7=a==b|c;
+    let   c8=a!=b|c;
+    let   c9=a<b|c;
+    let   c10=a<=b|c;
+    let   c11=a>b|c;
+    let   c12=a>=b|c;
+    let   is1=Option::Some(1) is Option::Some(_)&&c1||c2&&c7;
+    let   imp=is1||c3&&c4==>c5||c6==>c8&&c9||c10&&c11||c12;
+    let   _=(sh1,sh2,sh3,sh4,ba1,ba2,bx1,bx2,bo1,bo2);
+    imp
+}
+
+fn   prec_pipe_and_quant(xs:List<Int>)->Bool{
+    let   sum=xs|>List::push(1)|>List::fold(0,|acc,n|acc+n);
+    sum>0
+}
+
+law   prec_law:forall   i:Int.i==i==>true;
+law   prec_quant_law:forall   xs:List<Int>.(forall   i in xs.i==i==>true)||(exists   j in xs.j==1&&true);
+
+enum   MiniWire{Tag(U8),Frame(U8,Bytes)}
+
+grammar   MiniWireG:Bytes<->MiniWire{
+    MiniWire{
+        "b" tag:Bytes::u8<->MiniWire::Tag(tag);
+        tag:Bytes::u8 len:Bytes::u16_be payload:Bytes::take(len)<->MiniWire::Frame(tag,payload);
+    }
+}
+
+tokens   TagLex{
+    #[skip] Ws="[ \t\r\n]+",
+    Id:Str="[a-z]+",
+}
+
+enum   TagNode{
+    Empty,
+    Elem(Str),
+    Pair(Str,Str),
+    Opt(Option<Str>),
+    Many(List<Str>),
+}
+
+grammar   TagG:TagLex<->TagNode{
+    TagNode{
+        "<" open:Id ">" close:Id<->TagNode::Elem(open) where{requires close==open;};
+        <->TagNode::Empty;
+        "@" x:TagRest(1)<->x;
+        x:TagRest(1)<->x;
+        o:Id? ";"<->TagNode::Opt(o);
+        ms:Id+ "!"<->TagNode::Many(ms);
+        s0:{Id ","}* "$"<->TagNode::Many(s0);
+        s1:{Id ";"}+ "%"<->TagNode::Many(s1);
+    }
+    TagRest(n:U64)->TagNode{
+        a:Id b:Id<->TagNode::Pair(a,b) where{requires n>0;};
+    }
+}
+
+enum   ScanTok{Kw,Id(Str)}
+
+machine   MiniScan{
+    states{Scanning,terminal Eof}
+    tapes{src:Str,tokens:List<ScanTok>}
+    rule   finish:Scanning->Eof{src:s,tokens:ts=>ts}
+}
+
+enum   ScanAst{Item(Str),Empty}
+
+grammar   ScanG:MiniScan<->ScanAst{
+    ScanAst{
+        ScanTok::Kw<->ScanAst::Empty;
+        ScanTok::Kw ScanTok::Id(name)<->ScanAst::Item(name);
+    }
+}
+
+enum   TokInline{Val(Str)}
+
+grammar   InlineTokG:TagLex<->TokInline{
+    token   Extra:Str="[0-9]+";
+    token   Extra2:Str="[A-Z]+";
+    Extra(s)<->TokInline::Val(s);
+    Extra2(s)<->TokInline::Val(s);
+}
+
+test   fmt_prec_and_tier_bc{
+    let   r=prec_unary_mul_add(new Rec{val:3},4,5,2);
+    let   b=prec_bits_cmp_logic(1,2,3);
+    let   p=prec_pipe_and_quant([1,2]);
+    (r,b,p)
+}

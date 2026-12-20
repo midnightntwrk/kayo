@@ -594,11 +594,13 @@ fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
         }
     }
     let mut term_pairs_hit = BTreeSet::new();
+    let mut dirs_hit = BTreeSet::new();
     let mut trivia_hit = BTreeSet::new();
     let mut dir_trivia_hit = BTreeSet::new();
     let mut lr_hits = BTreeSet::new();
     let mut hazards_hit = BTreeSet::new();
     let mut valid_sources = Vec::new();
+    let mut fmt_mutant_corpus = Vec::new();
     for src in &sources {
         let mut c_lr = BTreeSet::new();
         let parsed = super::parse_kayo_cst_with_lr_hits(src, &mut c_lr);
@@ -606,13 +608,32 @@ fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
             && let Ok(det) = super::format_parsed_detailed(src, &parsed, true)
         {
             valid_sources.push(src.clone());
+            if !det.unchanged {
+                fmt_mutant_corpus.push((src.clone(), det.formatted.clone()));
+            }
             lr_hits.extend(c_lr);
+            dirs_hit.extend(det.coverage.directives_hit.iter().cloned());
             term_pairs_hit.extend(det.coverage.token_term_pairs_hit.iter().copied());
             trivia_hit.extend(det.coverage.trivia_shapes_hit.iter().copied());
             dir_trivia_hit.extend(det.coverage.directive_trivia_hits.iter().copied());
             hazards_hit.extend(det.coverage.merge_hazards_hit.iter().cloned());
         }
     }
+    let all_dirs = super::kayo_lang_directive_keys();
+    let miss_dirs: Vec<_> = all_dirs.iter().filter(|d| !dirs_hit.contains(*d)).collect();
+    let survived_mutants: Vec<_> = super::GenericFmtMutantKind::ALL
+        .iter()
+        .copied()
+        .filter(|&m| {
+            !fmt_mutant_corpus.iter().any(|(src, canon)| {
+                match super::format_source_with_mutant(src, m) {
+                    Err(_) => true,
+                    Ok(out) => out != *canon,
+                }
+            })
+        })
+        .map(super::GenericFmtMutantKind::id)
+        .collect();
     let lr_bounds = super::kayo_lang_lr_spacing_boundaries();
     let obs_bounds = super::kayo_lang_observed_spacing_boundaries(&term_pairs_hit);
     let miss_bounds: Vec<_> = lr_bounds.iter().filter(|b| !obs_bounds.contains(*b)).collect();
@@ -626,7 +647,9 @@ fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
     let miss_mh: Vec<_> = all_mh.iter().filter(|h| !hazards_hit.contains(*h)).collect();
     let meta = super::run_kayo_metamorphic_suite(&valid_sources);
     eprintln!(
-        "2D summary: bounds={}/{} (miss={:?})\ntrivia={}/{} (miss={:?})\ndir_trivia={}/{} (miss={:?})\nlr_conflicts={}/{} (miss_first10={:?})\nhazards={}/{} (miss={:?})\nmetamorphic={}/{} (fails={:?})",
+        "2D summary: slots={}/{} (miss={:?})\nmutants={}/{} (survived={:?})\nbounds={}/{} (miss={:?})\ntrivia={}/{} (miss={:?})\ndir_trivia={}/{} (miss={:?})\nlr_conflicts={}/{} (miss_first10={:?})\nhazards={}/{} (miss={:?})\nmetamorphic={}/{} (fails={:?})",
+        all_dirs.len() - miss_dirs.len(), all_dirs.len(), miss_dirs,
+        super::GenericFmtMutantKind::ALL.len() - survived_mutants.len(), super::GenericFmtMutantKind::ALL.len(), survived_mutants,
         lr_bounds.len() - miss_bounds.len(), lr_bounds.len(), &miss_bounds[..miss_bounds.len().min(10)],
         all_trivia.len() - miss_trivia.len(), all_trivia.len(), miss_trivia,
         all_dt.len() - miss_dt.len(), all_dt.len(), miss_dt,
@@ -634,6 +657,8 @@ fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
         all_mh.len() - miss_mh.len(), all_mh.len(), miss_mh,
         meta.passed(), meta.total(), meta.failures(),
     );
+    assert!(survived_mutants.is_empty(), "surviving fmt mutants: {survived_mutants:?}");
+    assert!(miss_dt.is_empty(), "missing 2D dir x trivia cells: {miss_dt:?}");
     assert_eq!(meta.passed(), meta.total(), "metamorphic failures: {:?}", meta.failures());
 }
 

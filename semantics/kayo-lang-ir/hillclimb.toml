@@ -14,6 +14,11 @@ kind = "end"
 eval = "eval_core_dump"
 compare = ["result"]
 
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "CoreDump"
+
 [hillclimb]
 title = "Pure Core IR"
 grammar_class = "lr1"
@@ -494,6 +499,16 @@ id = "float-builtins"
 file = "corpus/float-builtins.core"
 expect = "ok:tuple(list([f32(0x3f800000), f32(0xbf800000), f32(0x40000000), f32(0x40400000), f32(0x40400000), f32(0x40800000), f32(0x40000000), f32(0x00000000), f32(0x40000000), f32(0x40800000)]), tuple(list([bool(false), bool(false), bool(true), bool(true), bool(true), bool(true), bool(true)]), tuple(set({f32(0x3f800000), f32(0x40000000)}), tuple(f64(0x4000000000000000), tuple(int(1065353216), bool(true))))))"
 
+[[program]]
+id = "fmt-core-dump-spacing-in"
+file = "corpus/fmt/core-dump-spacing.in.core"
+expect = "ok:int(8)"
+
+[[program]]
+id = "fmt-core-dump-spacing-out"
+file = "corpus/fmt/core-dump-spacing.out.core"
+expect = "ok:int(8)"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
@@ -535,6 +550,27 @@ name = "negative-initial-measures"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["158-refuse-negative-measure", "168-refuse-negative-measure-expression"]
+
+[[property]]
+name = "fmt-core-dump-fixed-point"
+description = "Canonical CoreDump `.out.core` file must be a byte-for-byte formatting fixed point"
+projection = "fmt"
+relation = "fixed_point"
+cases = ["fmt-core-dump-spacing-out"]
+
+[[property]]
+name = "fmt-core-dump-converges"
+description = "Messy CoreDump S-expression input converges byte-for-byte to its canonical partner"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-core-dump-spacing-in", "fmt-core-dump-spacing-out"]
+
+[[property]]
+name = "fmt-core-dump-eval-equiv"
+description = "Messy and formatted CoreDump programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-core-dump-spacing-in", "fmt-core-dump-spacing-out"]
 
 [[obligation]]
 id = "binders"
@@ -609,3 +645,11 @@ category = "Values"
 description = "Render canonical nested values with ordered fields, decimal bytes and escaped strings"
 cases = ["values", "ordered-keys", "129-widths-bytes-wide-calls"]
 rules = ["fn::render", "fn::render_fields", "fn::render_list", "fn::render_bytes", "fn::escape", "fn::join"]
+
+[[fmt_pattern]]
+id = "fmt-pat:coredump-tight-negative"
+description = "CoreDump negative integer literal formats tight without inner space"
+grammar = "CoreDump"
+directive = "tight"
+node = "Signed::Negative"
+token = { text = "-" }

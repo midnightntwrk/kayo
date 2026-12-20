@@ -358,8 +358,9 @@ fn run_generic_grammar_fmt_audit(
     if !acc.lint_neg_exemptions.contains(smashed) {
         missing_lint_checks.push(format!("negative-exemption:{smashed}"));
     }
+    let applicable_mutants = crate::lang::cst::grammar_applicable_fmt_mutants(grammar);
     let mut survived_mutants = Vec::new();
-    for &m in crate::lang::cst::GenericFmtMutantKind::ALL {
+    for &m in &applicable_mutants {
         let killed = dirty_cases.iter().any(|(src, canon)| {
             match crate::lang::cst::format_grammar_source_with_mutant(grammar, src, m) {
                 Err(_) => true,
@@ -370,7 +371,7 @@ fn run_generic_grammar_fmt_audit(
             survived_mutants.push(m.id().to_owned());
         }
     }
-    let all_trivia_shapes = FmtTriviaShape::ALL;
+    let all_trivia_shapes = crate::lang::cst::grammar_applicable_trivia_shapes(grammar);
     let missing_trivia_shapes: Vec<String> = all_trivia_shapes
         .iter()
         .filter(|sh| !acc.trivia_shapes_hit.contains(sh))
@@ -413,10 +414,10 @@ fn run_generic_grammar_fmt_audit(
         lint_checks_passed: 2 - missing_lint_checks.len(),
         lint_checks_total: 2,
         missing_lint_checks,
-        mutants_killed: crate::lang::cst::GenericFmtMutantKind::ALL
+        mutants_killed: applicable_mutants
             .len()
             .saturating_sub(survived_mutants.len()),
-        mutants_total: crate::lang::cst::GenericFmtMutantKind::ALL.len(),
+        mutants_total: applicable_mutants.len(),
         survived_mutants,
         trivia_shapes_hit: all_trivia_shapes
             .len()

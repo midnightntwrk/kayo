@@ -1635,6 +1635,26 @@ id = "fmt-2d-trivia-and-boundaries-out"
 file = "corpus/fmt/2d-trivia-and-boundaries.out.kayo"
 expect = "ok:some(int(15))"
 
+[[program]]
+id = "fmt-2d-invariants-and-mutants-in"
+file = "corpus/fmt/2d-invariants-and-mutants.in.kayo"
+expect = "ok:int(27)"
+
+[[program]]
+id = "fmt-2d-invariants-and-mutants-out"
+file = "corpus/fmt/2d-invariants-and-mutants.out.kayo"
+expect = "ok:int(27)"
+
+[[program]]
+id = "fmt-precedence-and-tier-bc-in"
+file = "corpus/fmt/precedence-and-tier-bc.in.kayo"
+expect = "ok:tuple(some(int(35)), tuple(bool(true), bool(true)))"
+
+[[program]]
+id = "fmt-precedence-and-tier-bc-out"
+file = "corpus/fmt/precedence-and-tier-bc.out.kayo"
+expect = "ok:tuple(some(int(35)), tuple(bool(true), bool(true)))"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -1741,6 +1761,8 @@ cases = [
   "fmt-grammar-format-and-fmt-off-out",
   "fmt-lint-smashed-and-exemptions-out",
   "fmt-2d-trivia-and-boundaries-out",
+  "fmt-2d-invariants-and-mutants-out",
+  "fmt-precedence-and-tier-bc-out",
 ]
 
 [[property]]
@@ -1833,6 +1855,34 @@ description = "Messy and formatted smashed-line lint programs execute identicall
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out"]
+
+[[property]]
+name = "fmt-converges-2d-invariants-and-mutants"
+description = "Messy 2D invariant probes (empty braces, group blank-line split, steerable fmt-off & inline block, maximal-munch guard, trailing sep before comment) converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out"]
+
+[[property]]
+name = "fmt-eval-equiv-2d-invariants-and-mutants"
+description = "Messy and formatted 2D invariant probe programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out"]
+
+[[property]]
+name = "fmt-converges-precedence-and-tier-bc"
+description = "Messy adjacent-tier precedence matrix and Tier-B/C grammar syntax converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-precedence-and-tier-bc-in", "fmt-precedence-and-tier-bc-out"]
+
+[[property]]
+name = "fmt-eval-equiv-precedence-and-tier-bc"
+description = "Messy and formatted precedence and Tier-B/C programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-precedence-and-tier-bc-in", "fmt-precedence-and-tier-bc-out"]
 
 [[group]]
 key = "fmt"
@@ -2320,5 +2370,73 @@ rules = ["fmt::KTopItem::Grammar", "fmt::KTopItem::Machine", "fmt::KTopItem::Law
 id = "fmt:grammar-format-fmt-off-and-lints"
 category = "CST Formatter"
 description = "Formatter covers co-located grammar format { ... }, own-line & trailing // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
-cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out"]
-rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KFieldDeclList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing"]
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out"]
+rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KFieldDeclList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing", "fmt_2d::steerable::fmt_off_own_line", "fmt_2d::group::blank_line"]
+
+[coverage]
+depth = 1
+fn_branches = "advisory"
+
+[coverage.syntax_paths]
+depth = 2
+
+# --- Host-Side CST Formatter Patterns (`[[fmt_pattern]]`) ---
+
+[[fmt_pattern]]
+id = "fmt-pat:merge-hazard-nested-generic"
+description = "Spaced nested generic close `> >` exercising the lexer-aware maximal-munch guard"
+prev_token = { text = ">" }
+token = { text = ">" }
+
+[[fmt_pattern]]
+id = "fmt-pat:newline-block-before-semi"
+description = "Newline block comment immediately before `;` (pins idempotence Bug #5)"
+token = { text = ";", leading = ["newline_block_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:trailing-fmt-off-on-semi"
+description = "Trailing `// kayo-fmt: off` on statement terminator `;` (pins Bug #8)"
+token = { text = ";", trailing = ["fmt_off_trailing"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-off-inside-steerable"
+description = "Own-line `// kayo-fmt: off` inside a steerable list (pins separator preservation Bug #3)"
+directive = "steerable"
+token = { leading = ["fmt_off_own_line"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:comment-before-close-brace"
+description = "Own-line comment directly before closing `}` (pins dangling-comment indent Bug #12)"
+token = { text = "}", leading = ["own_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:comment-before-bitwise-or"
+description = "Own-line comment directly before bitwise `|` (pins cross-decl lambda-state leak Bug #7)"
+node = "KExpr::BitOr"
+direct = true
+token = { text = "|", leading = ["own_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:group-blank-line-split"
+description = "Author blank line preserved between same-family `group` items (pins Bug #15)"
+directive = "group"
+token = { leading = ["blank_line"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:empty-brace-block"
+description = "Empty `{}` brace block collapsed canonically"
+directive = "block"
+node = "KTopItem::Struct"
+contains = "{}"
+
+[[fmt_pattern]]
+id = "fmt-pat:steerable-inline-block-comment"
+description = "Inline block comment inside a steerable list"
+directive = "steerable"
+token = { trailing = ["inline_block_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:pipe-chain-comments"
+description = "Own-line comment attached before `|>` inside a `chain` expression"
+directive = "chain"
+token = { text = "|>", leading = ["own_line_comment"] }
