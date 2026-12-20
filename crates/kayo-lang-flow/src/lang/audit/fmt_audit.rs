@@ -167,12 +167,12 @@ pub(super) fn evaluate_fmt_projections(
     let fmt_tc = ToolchainId::current();
 
     for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
-        if let Some(grammar_name) = proj.grammar.as_deref() {
+        let summary = if let Some(grammar_name) = proj.grammar.as_deref() {
             let Some(grammar) = base_core.grammars.iter().find(|g| g.name == grammar_name) else {
                 continue;
             };
             let leg_key = format!("{}:grammar:{grammar_name}", proj.name);
-            fmt_completeness = Some(run_generic_grammar_fmt_audit(
+            run_generic_grammar_fmt_audit(
                 grammar,
                 &leg_key,
                 &fmt_property_cases,
@@ -180,11 +180,11 @@ pub(super) fn evaluate_fmt_projections(
                 &mut fmt_fired_rules,
                 cache,
                 &fmt_tc,
-            ));
+            )
         } else {
             let leg_key = format!("{}:kayo-dsl-fmt", proj.name);
             let spec_root = resolve_spec_root_dir(target, manifest);
-            fmt_completeness = Some(run_kayo_lang_fmt_audit(
+            run_kayo_lang_fmt_audit(
                 &spec_root,
                 &leg_key,
                 &fmt_property_cases,
@@ -192,11 +192,59 @@ pub(super) fn evaluate_fmt_projections(
                 &mut fmt_fired_rules,
                 cache,
                 &fmt_tc,
-            ));
+            )
+        };
+        if let Some(existing) = fmt_completeness.as_mut() {
+            merge_fmt_completeness(existing, summary);
+        } else {
+            fmt_completeness = Some(summary);
         }
     }
 
     (fmt_fired_rules, fmt_completeness)
+}
+
+fn merge_fmt_completeness(into: &mut FmtCompletenessSummary, other: FmtCompletenessSummary) {
+    if !into.mode.contains(&other.mode) {
+        into.mode.push('+');
+        into.mode.push_str(&other.mode);
+    }
+    into.dirty_transform_cases += other.dirty_transform_cases;
+    into.constructs_hit += other.constructs_hit;
+    into.constructs_total += other.constructs_total;
+    into.missing_constructs.extend(other.missing_constructs);
+    into.slots_hit += other.slots_hit;
+    into.slots_total += other.slots_total;
+    into.missing_slots.extend(other.missing_slots);
+    into.pairs_hit += other.pairs_hit;
+    into.pairs_total += other.pairs_total;
+    into.missing_pairs.extend(other.missing_pairs);
+    into.lint_checks_passed += other.lint_checks_passed;
+    into.lint_checks_total += other.lint_checks_total;
+    into.missing_lint_checks.extend(other.missing_lint_checks);
+    into.mutants_killed += other.mutants_killed;
+    into.mutants_total += other.mutants_total;
+    into.survived_mutants.extend(other.survived_mutants);
+    into.trivia_shapes_hit += other.trivia_shapes_hit;
+    into.trivia_shapes_total += other.trivia_shapes_total;
+    into.missing_trivia_shapes
+        .extend(other.missing_trivia_shapes);
+    into.directive_trivia_hit += other.directive_trivia_hit;
+    into.directive_trivia_total += other.directive_trivia_total;
+    into.missing_directive_trivia
+        .extend(other.missing_directive_trivia);
+    into.lr_conflicts_hit += other.lr_conflicts_hit;
+    into.lr_conflicts_total += other.lr_conflicts_total;
+    into.missing_lr_conflicts.extend(other.missing_lr_conflicts);
+    into.lr_conflict_skeletons
+        .extend(other.lr_conflict_skeletons);
+    into.merge_hazards_hit += other.merge_hazards_hit;
+    into.merge_hazards_total += other.merge_hazards_total;
+    into.missing_merge_hazards
+        .extend(other.missing_merge_hazards);
+    into.metamorphic_passed += other.metamorphic_passed;
+    into.metamorphic_total += other.metamorphic_total;
+    into.metamorphic_failures.extend(other.metamorphic_failures);
 }
 
 #[expect(clippy::too_many_lines, reason = "evaluates generic grammar formatting, CAS caching, 2D axes, mutants, and metamorphic checks")]

@@ -13,8 +13,8 @@ use crate::lang::coverage::{CoverageConfig, CoverageSchema, RichCaseCoverage};
 use crate::lang::cst::GrammarCstResult;
 use crate::lang::fmt::FmtTriviaShape;
 use crate::lang::fmt::generic::{
-    CompiledFormatPolicy, FmtDirectiveKind, child_binding_directive, push_scoped_node_directives,
-    token_trivia_shapes,
+    CompiledFormatPolicy, DirectiveMask, FmtDirectiveKind, child_binding_directive,
+    scoped_node_directives, token_trivia_shapes,
 };
 use crate::lang::prove::is_law_proved_for_waiver_target;
 use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
@@ -550,7 +550,6 @@ pub(crate) fn match_fmt_pattern_in_cst(
     policy: &CompiledFormatPolicy,
     pat: &FmtPatternSpec,
 ) -> bool {
-    let mut active_dirs = Vec::with_capacity(16);
     walk_fmt_pattern(
         cst,
         policy,
@@ -558,7 +557,7 @@ pub(crate) fn match_fmt_pattern_in_cst(
         pat,
         false,
         false,
-        &mut active_dirs,
+        DirectiveMask::EMPTY,
     )
 }
 
@@ -594,12 +593,12 @@ fn walk_fmt_pattern(
     pat: &FmtPatternSpec,
     in_matching_node: bool,
     inherited_contains_ok: bool,
-    active_dirs: &mut Vec<FmtDirectiveKind>,
+    parent_dirs: DirectiveMask,
 ) -> bool {
     let arena = &cst.arena;
     let n = *arena.node(node);
-    // Single source of truth: identical scoped directives & child-binding actions as 2D coverage!
-    let saved_dirs = push_scoped_node_directives(policy, n.kind, active_dirs);
+    // Single source of truth: identical zero-alloc scoped directives & child-binding actions as 2D coverage!
+    let active_dirs = scoped_node_directives(policy, n.kind, parent_dirs);
 
     let mut matched_here = false;
     if let Some((prod_idx, _)) = policy.prod_info_for(n.kind)
@@ -642,22 +641,17 @@ fn walk_fmt_pattern(
         inherited_contains_ok
     };
 
-    let dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
+    let dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(d));
 
     if pat.token.is_none() && dir_ok && node_ok_for_tokens && contains_ok_here {
-        if let Some(saved) = saved_dirs {
-            *active_dirs = saved;
-        }
         return true;
     }
 
     let children = arena.node_children(node);
     for (ci, &ch) in children.iter().enumerate() {
         let extra_dir = child_binding_directive(policy, n.kind, ci);
-        if let Some(ed) = extra_dir {
-            active_dirs.push(ed);
-        }
-        let child_dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
+        let child_dirs = extra_dir.map_or(active_dirs, |ed| active_dirs.with(ed));
+        let child_dir_ok = pat.directive.is_none_or(|d| child_dirs.contains(d));
         let hit = if let Some(cid) = ch.as_node() {
             walk_fmt_pattern(
                 cst,
@@ -666,7 +660,7 @@ fn walk_fmt_pattern(
                 pat,
                 node_matches_descendant,
                 contains_for_descendants,
-                active_dirs,
+                child_dirs,
             )
         } else if let Some(tid) = ch.as_token() {
             if pat.token.is_none() {
@@ -683,20 +677,11 @@ fn walk_fmt_pattern(
         } else {
             false
         };
-        if extra_dir.is_some() {
-            active_dirs.pop();
-        }
         if hit {
-            if let Some(saved) = saved_dirs {
-                *active_dirs = saved;
-            }
             return true;
         }
     }
 
-    if let Some(saved) = saved_dirs {
-        *active_dirs = saved;
-    }
     false
 }
 

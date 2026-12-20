@@ -2033,4 +2033,38 @@ fn demo(
         missing.is_empty(),
         "unreachable or uncovered 2D formatter denominator cells in kayo-lang: {missing:?}\ncovered={covered:?}"
     );
+
+    // Line-comment-only grammar MUST exclude block-comment shapes from both 1D and 2D denominators
+    // while retaining line-comment & EOF comment shapes!
+    let line_only_spec = r#"
+enum E { Block(Str) }
+tokens LineLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Id: Str = "[a-z]+",
+}
+grammar LineOnly: LineLex <-> E {
+    "{" Id(x) "}" <-> E::Block(x);
+    format { block E::Block; }
+}
+"#;
+    let line_core = elaborate_spec(line_only_spec).expect("elaborate line-only grammar");
+    let g = &line_core.grammars[0];
+    let shapes_1d = kayo_dsl::lang::cst::grammar_applicable_trivia_shapes(g);
+    assert!(shapes_1d.contains(&FmtTriviaShape::OwnLineComment));
+    assert!(shapes_1d.contains(&FmtTriviaShape::EofComment));
+    assert!(
+        !shapes_1d.contains(&FmtTriviaShape::InlineBlockComment)
+            && !shapes_1d.contains(&FmtTriviaShape::NewlineBlockComment),
+        "line-comment-only grammar must exclude block-comment 1D shapes: {shapes_1d:?}"
+    );
+    let pairs_2d = kayo_dsl::lang::cst::grammar_directive_trivia_pairs(g);
+    assert!(pairs_2d.contains(&(FmtDirectiveKind::Block, FmtTriviaShape::OwnLineComment)));
+    assert!(
+        !pairs_2d.iter().any(|(_, sh)| matches!(
+            sh,
+            FmtTriviaShape::InlineBlockComment | FmtTriviaShape::NewlineBlockComment
+        )),
+        "line-comment-only grammar must exclude block-comment 2D cells: {pairs_2d:?}"
+    );
 }

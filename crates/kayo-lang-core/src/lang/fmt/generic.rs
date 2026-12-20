@@ -85,6 +85,62 @@ impl FmtDirectiveKind {
             Self::Tight => "tight",
         }
     }
+
+    #[must_use]
+    const fn bit(self) -> u16 {
+        match self {
+            Self::Block => 1 << 0,
+            Self::Inline => 1 << 1,
+            Self::Line => 1 << 2,
+            Self::SoftLine => 1 << 3,
+            Self::BlankLine => 1 << 4,
+            Self::Chain => 1 << 5,
+            Self::Group => 1 << 6,
+            Self::Steerable => 1 << 7,
+            Self::Tight => 1 << 8,
+        }
+    }
+}
+
+/// Zero-allocation `Copy` bitset of active enclosing [`FmtDirectiveKind`]s during CST walks
+/// (shared by 2D formatter coverage and `[[fmt_pattern]]` matching).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirectiveMask(u16);
+
+impl DirectiveMask {
+    /// Empty directive set.
+    pub const EMPTY: Self = Self(0);
+
+    const INLINE_SCOPED_BITS: u16 = FmtDirectiveKind::Chain.bit()
+        | FmtDirectiveKind::Tight.bit()
+        | FmtDirectiveKind::Steerable.bit()
+        | FmtDirectiveKind::Group.bit();
+
+    /// Returns a new mask with `d` enabled.
+    #[must_use]
+    pub const fn with(self, d: FmtDirectiveKind) -> Self {
+        Self(self.0 | d.bit())
+    }
+
+    /// Returns `true` if `d` is active in this mask.
+    #[must_use]
+    pub const fn contains(self, d: FmtDirectiveKind) -> bool {
+        (self.0 & d.bit()) != 0
+    }
+
+    /// Strips outer inline/chain/steerable/group directives when entering a nested `Block`/`Inline`.
+    #[must_use]
+    pub const fn scope_at_block_boundary(self) -> Self {
+        Self(self.0 & !Self::INLINE_SCOPED_BITS)
+    }
+
+    /// Iterates every active [`FmtDirectiveKind`] in canonical order without duplicates.
+    pub fn iter(self) -> impl Iterator<Item = FmtDirectiveKind> {
+        FmtDirectiveKind::ALL
+            .iter()
+            .copied()
+            .filter(move |&d| self.contains(d))
+    }
 }
 
 /// Concrete Roslyn/Biome trivia and structural shape classification for 2D formatter coverage.
@@ -710,9 +766,35 @@ pub fn grammar_formable_merge_hazards(g: &CoreGrammar) -> Vec<String> {
 /// Enumerates all applicable [`FmtTriviaShape`] obligations for `g`, excluding comment-dependent
 /// shapes when `g` declares no comment `#[skip]` tokens (e.g. `CoreDump` / JSON).
 #[must_use]
+fn shape_supported_by_lexer(
+    sh: FmtTriviaShape,
+    has_line_comments: bool,
+    has_block_comments: bool,
+) -> bool {
+    match sh {
+        FmtTriviaShape::OwnLineComment
+        | FmtTriviaShape::TrailingLineComment
+        | FmtTriviaShape::FmtOffOwnLine
+        | FmtTriviaShape::FmtOffTrailing => has_line_comments,
+        FmtTriviaShape::InlineBlockComment | FmtTriviaShape::NewlineBlockComment => {
+            has_block_comments
+        }
+        FmtTriviaShape::EofComment => has_line_comments || has_block_comments,
+        FmtTriviaShape::BlankLine
+        | FmtTriviaShape::Empty
+        | FmtTriviaShape::SingleElem
+        | FmtTriviaShape::MultiLine => true,
+    }
+}
+
+/// Enumerates all applicable 1D [`FmtTriviaShape`] obligations for `g`, excluding line/block
+/// comment shapes when `g`'s lexer cannot lex them and container shapes when `g` declares no
+/// container directives.
+#[must_use]
 pub fn grammar_applicable_trivia_shapes(g: &CoreGrammar) -> Vec<FmtTriviaShape> {
     let rt = g.runtime_cache.runtime(g);
-    let has_comments = !rt.comment_skips.is_empty();
+    let has_line_comments = rt.comment_skips.iter().any(|c| !c.is_block);
+    let has_block_comments = rt.comment_skips.iter().any(|c| c.is_block);
     let policy = cached_format_policy(g);
     let has_container = policy
         .prod_info
@@ -721,8 +803,8 @@ pub fn grammar_applicable_trivia_shapes(g: &CoreGrammar) -> Vec<FmtTriviaShape> 
     FmtTriviaShape::ALL
         .iter()
         .copied()
-        .filter(|sh| {
-            if sh.is_comment_shape() && !has_comments {
+        .filter(|&sh| {
+            if !shape_supported_by_lexer(sh, has_line_comments, has_block_comments) {
                 return false;
             }
             if matches!(
@@ -738,15 +820,16 @@ pub fn grammar_applicable_trivia_shapes(g: &CoreGrammar) -> Vec<FmtTriviaShape> 
 }
 
 /// Enumerates all applicable `(FmtDirectiveKind, FmtTriviaShape)` 2D obligations for `g`,
-/// excluding comment-dependent cells when `g` declares no comment `#[skip]` tokens.
+/// excluding line/block comment cells that `g`'s lexer cannot lex.
 #[must_use]
 pub fn grammar_directive_trivia_pairs(g: &CoreGrammar) -> Vec<(FmtDirectiveKind, FmtTriviaShape)> {
     let rt = g.runtime_cache.runtime(g);
-    let has_comments = !rt.comment_skips.is_empty();
+    let has_line_comments = rt.comment_skips.iter().any(|c| !c.is_block);
+    let has_block_comments = rt.comment_skips.iter().any(|c| c.is_block);
     let policy = cached_format_policy(g);
     applicable_directive_trivia_pairs(&policy.declared_keys)
         .into_iter()
-        .filter(|(_, sh)| has_comments || !sh.is_comment_shape())
+        .filter(|&(_, sh)| shape_supported_by_lexer(sh, has_line_comments, has_block_comments))
         .collect()
 }
 
@@ -1879,8 +1962,7 @@ fn collect_arena_2d_coverage(
         }
         prev_tid = tok.term_id;
     }
-    let mut active_dirs: Vec<FmtDirectiveKind> = Vec::with_capacity(16);
-    walk_arena_2d_coverage(arena, policy, arena.root, &mut active_dirs, cov);
+    walk_arena_2d_coverage(arena, policy, arena.root, DirectiveMask::EMPTY, cov);
 }
 
 /// Single source of truth for classifying a token's leading and trailing [`FmtTriviaShape`]s
@@ -1970,57 +2052,49 @@ pub fn token_trivia_shapes(
     (lead, trail)
 }
 
-/// Single source of truth for pushing a node's active [`FmtDirectiveKind`]s onto `active_dirs`,
+/// Single source of truth for computing the active [`DirectiveMask`] upon entering `node_kind`,
 /// scoping outer non-block directives (`Chain`, `Tight`, `Steerable`, `Group`) at inner
-/// `Block`/`Inline` boundaries so nested block trivia never bleeds into outer inline directives!
-///
-/// Returns `Some(saved_active_dirs)` to restore upon exiting the node.
-pub fn push_scoped_node_directives(
+/// `Block`/`Inline` boundaries so nested block trivia never bleeds into outer inline directives.
+#[must_use]
+pub fn scoped_node_directives(
     policy: &CompiledFormatPolicy,
     node_kind: SyntaxKind,
-    active_dirs: &mut Vec<FmtDirectiveKind>,
-) -> Option<Vec<FmtDirectiveKind>> {
-    let (_, pf) = policy.prod_info_for(node_kind)?;
+    parent: DirectiveMask,
+) -> DirectiveMask {
+    let Some((_, pf)) = policy.prod_info_for(node_kind) else {
+        return parent;
+    };
     let flags = pf.flags;
-    let is_block_boundary = (flags & (PF_BLOCK | PF_INLINE)) != 0;
-    let saved = active_dirs.clone();
-    if is_block_boundary {
-        // Prevent outer inline/chain/steerable/group directives from bleeding into nested `{ ... }`.
-        active_dirs.retain(|d| {
-            !matches!(
-                d,
-                FmtDirectiveKind::Chain
-                    | FmtDirectiveKind::Tight
-                    | FmtDirectiveKind::Steerable
-                    | FmtDirectiveKind::Group
-            )
-        });
-    }
+    let mut active = if (flags & (PF_BLOCK | PF_INLINE)) != 0 {
+        parent.scope_at_block_boundary()
+    } else {
+        parent
+    };
     if (flags & PF_BLOCK) != 0 {
-        active_dirs.push(FmtDirectiveKind::Block);
+        active = active.with(FmtDirectiveKind::Block);
     }
     if (flags & PF_INLINE) != 0 {
-        active_dirs.push(FmtDirectiveKind::Inline);
+        active = active.with(FmtDirectiveKind::Inline);
     }
     if (flags & PF_LINE_NT) != 0 {
-        active_dirs.push(FmtDirectiveKind::Line);
+        active = active.with(FmtDirectiveKind::Line);
     }
     if (flags & PF_SOFT_LINE) != 0 {
-        active_dirs.push(FmtDirectiveKind::SoftLine);
+        active = active.with(FmtDirectiveKind::SoftLine);
     }
     if (flags & PF_CHAIN) != 0 {
-        active_dirs.push(FmtDirectiveKind::Chain);
+        active = active.with(FmtDirectiveKind::Chain);
     }
     if pf.group_mask != 0 {
-        active_dirs.push(FmtDirectiveKind::Group);
+        active = active.with(FmtDirectiveKind::Group);
     }
     if (flags & PF_TIGHT) != 0 {
-        active_dirs.push(FmtDirectiveKind::Tight);
+        active = active.with(FmtDirectiveKind::Tight);
     }
     if (flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
-        active_dirs.push(FmtDirectiveKind::Steerable);
+        active = active.with(FmtDirectiveKind::Steerable);
     }
-    Some(saved)
+    active
 }
 
 /// Single source of truth for child-level `line` / `blank_line` / `indent` binding directives
@@ -2108,11 +2182,11 @@ fn walk_arena_2d_coverage(
     arena: &SyntaxArena,
     policy: &CompiledFormatPolicy,
     node: NodeId,
-    active_dirs: &mut Vec<FmtDirectiveKind>,
+    parent_dirs: DirectiveMask,
     cov: &mut GenericFmtCoverage,
 ) {
     let n = *arena.node(node);
-    let saved_dirs = push_scoped_node_directives(policy, n.kind, active_dirs);
+    let active_dirs = scoped_node_directives(policy, n.kind, parent_dirs);
 
     if let Some((_, pf)) = policy.prod_info_for(n.kind) {
         let flags = pf.flags;
@@ -2166,21 +2240,13 @@ fn walk_arena_2d_coverage(
 
     let children = arena.node_children(node);
     for (ci, &ch) in children.iter().enumerate() {
-        let extra_dir = child_binding_directive(policy, n.kind, ci);
-        if let Some(ed) = extra_dir {
-            active_dirs.push(ed);
-        }
+        let child_dirs = child_binding_directive(policy, n.kind, ci)
+            .map_or(active_dirs, |ed| active_dirs.with(ed));
         if let Some(cid) = ch.as_node() {
-            walk_arena_2d_coverage(arena, policy, cid, active_dirs, cov);
+            walk_arena_2d_coverage(arena, policy, cid, child_dirs, cov);
         } else if let Some(tid) = ch.as_token() {
-            record_token_2d_coverage(arena, policy, tid, active_dirs, cov);
+            record_token_2d_coverage(arena, policy, tid, child_dirs, cov);
         }
-        if extra_dir.is_some() {
-            active_dirs.pop();
-        }
-    }
-    if let Some(saved) = saved_dirs {
-        *active_dirs = saved;
     }
 }
 
@@ -2188,7 +2254,7 @@ fn record_token_2d_coverage(
     arena: &SyntaxArena,
     policy: &CompiledFormatPolicy,
     tok: TokenId,
-    active_dirs: &[FmtDirectiveKind],
+    active_dirs: DirectiveMask,
     cov: &mut GenericFmtCoverage,
 ) {
     let t = *arena.token(tok);
@@ -2210,7 +2276,7 @@ fn record_token_2d_coverage(
     let (lead_shapes, trail_shapes) = token_trivia_shapes(arena, tok);
     for shape in lead_shapes.into_iter().chain(trail_shapes) {
         cov.trivia_shapes_hit.insert(shape);
-        for &d in active_dirs {
+        for d in active_dirs.iter() {
             cov.directive_trivia_hits.insert((d, shape));
         }
     }
