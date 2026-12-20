@@ -34,6 +34,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
     out.push_str("}\n");
     // `KayoCanon` for tapes
     let _ = writeln!(out, "impl KayoCanon for {mn}Tapes {{");
+    super::emit_field_order(out, m.tapes.iter().map(|t| rust_ident(&t.name)));
     out.push_str("    fn kayo_canon(&self) -> String {\n");
     let mut sorted_tapes: Vec<&crate::lang::core_ir::CoreTape> = m.tapes.iter().collect();
     sorted_tapes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -91,6 +92,7 @@ fn emit_state_variant(out: &mut String, v: &VariantDecl) {
 
 fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
     let _ = writeln!(out, "impl KayoCanon for {mn}State {{");
+    super::emit_variant_order(out, states);
     out.push_str("    fn kayo_canon(&self) -> String {\n        match self {\n");
     for s in states {
         match &s.kind {
@@ -157,6 +159,10 @@ fn emit_step_struct(out: &mut String, m: &CoreMachine) {
     let _ = writeln!(out, "    pub event: Option<{ev_ty}>,");
     out.push_str("}\n");
     let _ = writeln!(out, "impl KayoCanon for {mn}Step {{");
+    super::emit_field_order(
+        out,
+        ["tapes", "state", "event"].into_iter().map(str::to_owned),
+    );
     out.push_str("    fn kayo_canon(&self) -> String {\n");
     let mut sorted_tapes: Vec<&crate::lang::core_ir::CoreTape> = m.tapes.iter().collect();
     sorted_tapes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -550,6 +556,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     out.push_str("    hooks: __KayoHooks,\n");
     out.push_str("}\n");
     let _ = writeln!(out, "impl KayoCanon for {mn}Trace {{");
+    super::emit_field_order(out, std::iter::once("steps".to_owned()));
     out.push_str("    fn kayo_canon(&self) -> String { self.steps.kayo_canon() }\n}\n");
 
     let _ = writeln!(out, "impl {mn}Trace {{");

@@ -474,6 +474,41 @@ pub(crate) fn canon_module_digest(
     sink.finish()
 }
 
+/// Collects the queries, laws and World-1 roots reachable through test bodies and hook bindings.
+/// Include query and law names in the filter to follow their outgoing references.
+#[must_use]
+pub fn collect_observer_refs<'a>(
+    core: &CoreProgram,
+    tests: impl IntoIterator<Item = &'a TestDecl>,
+    known: &BTreeSet<DeclKey>,
+) -> BTreeSet<DeclKey> {
+    let mut pending = BTreeSet::new();
+    for test in tests {
+        pending.extend(collect_test_direct_refs(test, known));
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(key) = pending.pop_first() {
+        if seen.contains(&key) {
+            continue;
+        }
+        match key.0 {
+            DeclNamespace::Query => {
+                if let Some(query) = core.queries.iter().find(|q| q.name == key.1) {
+                    pending.extend(collect_query_direct_refs(query, known));
+                }
+            }
+            DeclNamespace::Law => {
+                if let Some(law) = core.laws.iter().find(|l| l.name == key.1) {
+                    collect_law_deps(law, known, &mut pending);
+                }
+            }
+            _ => {}
+        }
+        seen.insert(key);
+    }
+    seen
+}
+
 /// Collects direct declaration references from a World-2 [`TestDecl`] filtered to `known_keys`.
 #[must_use]
 pub fn collect_test_direct_refs(

@@ -51,6 +51,9 @@ pub struct MutationKillReport {
     pub killed_by: Vec<Option<String>>,
     /// Mutants that survived (potential corpus coverage blind spots).
     pub survived: Vec<String>,
+    /// Mutants without a confirmed kill whose replay did not complete.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub inconclusive: std::collections::BTreeMap<String, String>,
     /// Subset of surviving mutants provably unreached by any `Holds` corpus case (`CaseDepSet`-pruned).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreached: Vec<String>,
@@ -406,11 +409,29 @@ pub fn mutate_program(
     for (label, mutated) in mutants {
         report.total += 1;
         let got = crate::lang::core_eval::eval_program_all_tests(&mutated);
-        if got == baseline {
-            report.survived.push(format!("{id}::{label}"));
-        } else {
+        let tag = format!("{id}::{label}");
+        let mut issue = None;
+        let changed = baseline
+            .iter()
+            .zip(&got)
+            .any(|((name, before), (_, after))| {
+                if let EvalOutcome::Incomplete { reason } = before {
+                    issue = Some(format!("incomplete baseline on {name}: {reason}"));
+                    return false;
+                }
+                if let EvalOutcome::Incomplete { reason } = after {
+                    issue = Some(format!("incomplete mutant on {name}: {reason}"));
+                    return false;
+                }
+                before != after
+            });
+        if changed {
             report.killed += 1;
-            report.killed_tags.push(format!("{id}::{label}"));
+            report.killed_tags.push(tag);
+        } else if let Some(detail) = issue {
+            report.inconclusive.insert(tag, detail);
+        } else {
+            report.survived.push(tag);
         }
     }
 }

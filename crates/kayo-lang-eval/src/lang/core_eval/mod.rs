@@ -204,50 +204,34 @@ pub type EvalAllCoverageResult = (
     BTreeMap<String, usize>,
 );
 
-/// Evaluate every `test` block in a sealed [`CoreProgram`] (sharing constants and LR(1) tables
-/// once) and return `(per_test_outcomes, rule_hits, fn_hits, grammar_hits)`.
+/// Evaluate every test independently and aggregate the hit counts.
 #[must_use]
 pub fn eval_program_all_tests_with_grammar_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalAllCoverageResult {
-    let mut world = function_world(program, wasm_hooks);
-
-    if program.tests.is_empty() {
-        return (
-            vec![(String::new(), EvalOutcome::Finished(Val::Unit))],
-            world.rule_hits.borrow().clone(),
-            world.fn_hits.borrow().clone(),
-            world.grammar_hits.borrow().clone(),
-        );
-    }
-
-    world.mode = 2;
+    let mut rules = BTreeMap::new();
+    let mut functions = BTreeMap::new();
+    let mut grammars = BTreeMap::new();
     let mut outcomes = Vec::with_capacity(program.tests.len());
-    for test in &program.tests {
-        world.call_depth.set(0);
-        world.call_fuel.set(DEFAULT_CALL_FUEL);
-        let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
-            Ok(h) => h,
-            Err(r) => {
-                outcomes.push((test.name.clone(), EvalOutcome::Refused(r)));
-                continue;
-            }
-        };
-        world.hooks = hooks;
-        let outcome = match eval_expr(&test.body, &world, &Env::new()) {
-            EvalFlow::Ok(v) => EvalOutcome::Finished(v),
-            EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-            EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-            EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-            EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
-        };
-        outcomes.push((test.name.clone(), outcome));
+    if program.tests.is_empty() {
+        outcomes.push((String::new(), EvalOutcome::Finished(Val::Unit)));
     }
-    let hits = world.rule_hits.borrow().clone();
-    let fn_hits = world.fn_hits.borrow().clone();
-    let grammar_hits = world.grammar_hits.borrow().clone();
-    (outcomes, hits, fn_hits, grammar_hits)
+    for test in &program.tests {
+        let mut world = function_world(program, wasm_hooks);
+        let outcome = eval_test_in_world(test, &mut world);
+        outcomes.push((test.name.clone(), outcome));
+        for (total, hits) in [
+            (&mut rules, &world.rule_hits),
+            (&mut functions, &world.fn_hits),
+            (&mut grammars, &world.grammar_hits),
+        ] {
+            for (key, count) in hits.borrow().iter() {
+                *total.entry(key.clone()).or_default() += count;
+            }
+        }
+    }
+    (outcomes, rules, functions, grammars)
 }
 
 /// Evaluate every `test` block in a sealed [`CoreProgram`] and return `(test_name, outcome)` in
@@ -275,66 +259,39 @@ pub fn eval_program_with_grammar_coverage(
         );
     };
 
-    world.mode = 2;
-    let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
-        Ok(h) => h,
-        Err(r) => {
-            return (
-                EvalOutcome::Refused(r),
-                world.rule_hits.borrow().clone(),
-                world.fn_hits.borrow().clone(),
-                world.grammar_hits.borrow().clone(),
-            );
-        }
-    };
-    world.hooks = hooks;
-
-    let outcome = match eval_expr(&test.body, &world, &Env::new()) {
-        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
-        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
-    };
+    let outcome = eval_test_in_world(test, &mut world);
     let hits = world.rule_hits.borrow().clone();
     let fn_hits = world.fn_hits.borrow().clone();
     let grammar_hits = world.grammar_hits.borrow().clone();
     (outcome, hits, fn_hits, grammar_hits)
 }
 
-/// Evaluate a batch of `TestDecl`s against a single sealed [`CoreProgram`], building `World`,
-/// lazily evaluating constants on demand, and caching LR(1) parser tables ONCE across all tests
-/// (zero `CoreProgram::clone()` overhead).
+/// Evaluate each test in an independent world against the same sealed program.
 #[must_use]
 pub fn eval_tests_batch_with_wasm_hooks(
     program: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<EvalOutcome> {
-    let mut world = function_world(program, wasm_hooks);
+    tests
+        .iter()
+        .map(|test| eval_test_in_world(test, &mut function_world(program, wasm_hooks)))
+        .collect()
+}
 
+fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'_>) -> EvalOutcome {
     world.mode = 2;
-    let mut out = Vec::with_capacity(tests.len());
-    for test in tests {
-        world.call_depth.set(0);
-        world.call_fuel.set(DEFAULT_CALL_FUEL);
-        world.hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
-            Ok(h) => h,
-            Err(r) => {
-                out.push(EvalOutcome::Refused(r));
-                continue;
-            }
-        };
-        let res = match eval_expr(&test.body, &world, &Env::new()) {
-            EvalFlow::Ok(v) => EvalOutcome::Finished(v),
-            EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-            EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-            EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-            EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
-        };
-        out.push(res);
+    world.hooks = match eval_hook_binds(&test.hook_binds, world, &Env::new()) {
+        Ok(h) => h,
+        Err(r) => return EvalOutcome::Refused(r),
+    };
+    match eval_expr(&test.body, world, &Env::new()) {
+        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
+        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
+        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
     }
-    out
 }
 
 pub(super) fn eval_hook_binds(
@@ -540,22 +497,7 @@ pub fn eval_test_with_shared_schema(
     ));
     let mut world = function_world(base_program, wasm_hooks);
     world.rich_cov = Some(Rc::clone(&collector));
-    world.mode = 2;
-    let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
-        Ok(h) => h,
-        Err(r) => {
-            let cov = collector.borrow().into_summary();
-            return (EvalOutcome::Refused(r), cov);
-        }
-    };
-    world.hooks = hooks;
-    let outcome = match eval_expr(&test.body, &world, &Env::new()) {
-        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
-        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
-        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
-        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
-        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
-    };
+    let outcome = eval_test_in_world(test, &mut world);
     let mut cov = collector.borrow().into_summary();
     for (k, v) in world.grammar_hits.borrow().iter() {
         cov.grammar_label_hits

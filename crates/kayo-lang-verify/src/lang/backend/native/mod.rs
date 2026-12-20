@@ -322,7 +322,10 @@ std::thread_local! { pub static MUTANT_ID: core::cell::Cell<usize> = const { cor
         if ctx.lazy.contains(&c.name) {
             let _ = writeln!(
                 out,
-                "pub fn __kayo_const_{}() -> Result<{ty}, &'static str> {{ let __kayo_hooks = &__KayoHooks::default(); Ok({val}) }}",
+                "pub fn __kayo_const_{0}() -> Result<{ty}, &'static str> {{ __kayo_lazy_{0}(&__KayoHooks::default()) }}
+fn __kayo_lazy_{0}(__kayo_hooks: &__KayoHooks) -> Result<{ty}, &'static str> {{
+    __kayo_hooks.__constants.slot_{0}.resolve(\"const-cycle:{0}\", || Ok({val}))
+}}",
                 c.name
             );
             continue;
@@ -346,7 +349,7 @@ std::thread_local! { pub static MUTANT_ID: core::cell::Cell<usize> = const { cor
     for h in &core.hooks {
         emit_hook(out, h, core, ctx);
     }
-    emit_global_hooks_struct(out, &core.hooks);
+    emit_global_hooks_struct(out, &core.hooks, ctx);
     if !core.grammars.is_empty() {
         if !core.structs.iter().any(|s| s.name == "Span") {
             out.push_str(
@@ -482,9 +485,18 @@ fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
     out.push_str(PRELUDE_INT_AND_HELPERS);
 }
 
-const PRELUDE_CANON_AND_MEASURE: &str = r#"pub trait KayoCanon {
+const PRELUDE_CANON_AND_MEASURE: &str = r#"pub trait KayoCanon: Ord {
     fn kayo_canon(&self) -> String;
-    fn kayo_is_none(&self) -> bool { false }
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering { self.cmp(rhs) }
+}
+
+#[derive(PartialEq, Eq)]
+struct __KayoOrdered<'a, T>(&'a T);
+impl<T: KayoCanon> Ord for __KayoOrdered<'_, T> {
+    fn cmp(&self, rhs: &Self) -> core::cmp::Ordering { self.0.kayo_cmp(rhs.0) }
+}
+impl<T: KayoCanon> PartialOrd for __KayoOrdered<'_, T> {
+    fn partial_cmp(&self, rhs: &Self) -> Option<core::cmp::Ordering> { Some(self.cmp(rhs)) }
 }
 impl KayoCanon for () { fn kayo_canon(&self) -> String { String::from("unit") } }
 impl KayoCanon for bool { fn kayo_canon(&self) -> String { format!("bool({self})") } }
@@ -516,9 +528,17 @@ fn __kayo_escape_str(s: &str) -> String {
     out
 }
 impl KayoCanon for String { fn kayo_canon(&self) -> String { format!("str(\"{}\")", __kayo_escape_str(self)) } }
-impl<T: KayoCanon> KayoCanon for Box<T> { fn kayo_canon(&self) -> String { (**self).kayo_canon() } }
+impl<T: KayoCanon> KayoCanon for Box<T> {
+    fn kayo_canon(&self) -> String { (**self).kayo_canon() }
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering { (**self).kayo_cmp(rhs) }
+}
 impl<T: KayoCanon> KayoCanon for Option<T> {
-    fn kayo_is_none(&self) -> bool { self.is_none() }
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {
+        match (self, rhs) {
+            (Some(a), Some(b)) => a.kayo_cmp(b),
+            _ => self.is_none().cmp(&rhs.is_none()),
+        }
+    }
     fn kayo_canon(&self) -> String {
         match self {
             Some(v) => format!("some({})", v.kayo_canon()),
@@ -527,6 +547,13 @@ impl<T: KayoCanon> KayoCanon for Option<T> {
     }
 }
 impl<T: KayoCanon, E: KayoCanon> KayoCanon for Result<T, E> {
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {
+        match (self, rhs) {
+            (Ok(a), Ok(b)) => a.kayo_cmp(b),
+            (Err(a), Err(b)) => a.kayo_cmp(b),
+            _ => self.is_err().cmp(&rhs.is_err()),
+        }
+    }
     fn kayo_canon(&self) -> String {
         match self {
             Ok(v) => format!("ok({})", v.kayo_canon()),
@@ -535,33 +562,48 @@ impl<T: KayoCanon, E: KayoCanon> KayoCanon for Result<T, E> {
     }
 }
 impl<A: KayoCanon, B: KayoCanon> KayoCanon for (A, B) {
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {
+        self.0.kayo_cmp(&rhs.0).then_with(|| self.1.kayo_cmp(&rhs.1))
+    }
     fn kayo_canon(&self) -> String {
         format!("tuple({}, {})", self.0.kayo_canon(), self.1.kayo_canon())
     }
 }
 impl<T: KayoCanon> KayoCanon for Vec<T> {
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {
+        self.iter().map(__KayoOrdered).cmp(rhs.iter().map(__KayoOrdered))
+    }
     fn kayo_canon(&self) -> String {
         let parts: Vec<String> = self.iter().map(KayoCanon::kayo_canon).collect();
         format!("list([{}])", parts.join(", "))
     }
 }
-// Rust puts None first. Kayo compares Some payloads first and None last.
 fn __kayo_map_entries<K: KayoCanon, V>(m: &BTreeMap<K, V>) -> impl Iterator<Item = (&K, &V)> {
-    let mut entries = m.iter().peekable();
-    let none = entries.next_if(|(k, _)| k.kayo_is_none());
-    entries.chain(none)
+    let mut entries: Vec<_> = m.iter().collect();
+    entries.sort_unstable_by(|(a, _), (b, _)| a.kayo_cmp(b));
+    entries.into_iter()
+}
+fn __kayo_set_elements<T: KayoCanon>(s: &BTreeSet<T>) -> impl Iterator<Item = &T> {
+    let mut keys: Vec<_> = s.iter().collect();
+    keys.sort_unstable_by(|a, b| a.kayo_cmp(b));
+    keys.into_iter()
 }
 impl<K: KayoCanon, V: KayoCanon> KayoCanon for BTreeMap<K, V> {
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {
+        __kayo_map_entries(self).map(|(k,v)| (__KayoOrdered(k), __KayoOrdered(v)))
+            .cmp(__kayo_map_entries(rhs).map(|(k,v)| (__KayoOrdered(k), __KayoOrdered(v))))
+    }
     fn kayo_canon(&self) -> String {
         let parts: Vec<String> = __kayo_map_entries(self).map(|(k, v)| format!("{} => {}", k.kayo_canon(), v.kayo_canon())).collect();
         format!("map({{{}}})", parts.join(", "))
     }
 }
 impl<T: KayoCanon> KayoCanon for BTreeSet<T> {
+    fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {
+        __kayo_set_elements(self).map(__KayoOrdered).cmp(__kayo_set_elements(rhs).map(__KayoOrdered))
+    }
     fn kayo_canon(&self) -> String {
-        let mut keys = self.iter().peekable();
-        let none = keys.next_if(|k| k.kayo_is_none());
-        let parts: Vec<String> = keys.chain(none).map(KayoCanon::kayo_canon).collect();
+        let parts: Vec<String> = __kayo_set_elements(self).map(KayoCanon::kayo_canon).collect();
         format!("set({{{}}})", parts.join(", "))
     }
 }
@@ -1037,6 +1079,69 @@ impl KayoHookWire for KayoBytes {
 
 "#;
 
+fn emit_field_order(out: &mut String, fields: impl Iterator<Item = String>) {
+    out.push_str(
+        "fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering { core::cmp::Ordering::Equal",
+    );
+    for field in fields {
+        let _ = write!(out, ".then_with(|| self.{field}.kayo_cmp(&rhs.{field}))");
+    }
+    out.push_str(" }\n");
+}
+
+fn emit_variant_order(out: &mut String, variants: &[VariantDecl]) {
+    out.push_str("fn kayo_cmp(&self, rhs: &Self) -> core::cmp::Ordering {\n");
+    let records: Vec<_> = variants
+        .iter()
+        .filter(|v| matches!(v.kind, VariantKind::Struct(_)))
+        .map(|v| format!("Self::{} {{ .. }}", v.name))
+        .collect();
+    if !records.is_empty() && records.len() != variants.len() {
+        // Core Val ranks Ctor before CtorStruct, then compares declaration indices.
+        let _ = writeln!(
+            out,
+            "let record = |x: &Self| matches!(x, {});\nlet kind = record(self).cmp(&record(rhs)); if !kind.is_eq() {{ return kind; }}",
+            records.join(" | ")
+        );
+    }
+    out.push_str("match (self, rhs) {\n");
+    for v in variants {
+        let count = match &v.kind {
+            VariantKind::Unit => continue,
+            VariantKind::Tuple(ts) => ts.len(),
+            VariantKind::Struct(fs) => fs.len(),
+        };
+        let pattern = |prefix: char| {
+            let fields = (0..count)
+                .map(|i| match &v.kind {
+                    VariantKind::Struct(fs) => format!("{}: {prefix}{i}", rust_ident(&fs[i].name)),
+                    _ => format!("{prefix}{i}"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if matches!(v.kind, VariantKind::Struct(_)) {
+                format!("Self::{} {{ {fields} }}", v.name)
+            } else {
+                format!("Self::{}({fields})", v.name)
+            }
+        };
+        let _ = write!(
+            out,
+            "({}, {}) => core::cmp::Ordering::Equal",
+            pattern('a'),
+            pattern('b')
+        );
+        for i in 0..count {
+            let _ = write!(out, ".then_with(|| a{i}.kayo_cmp(b{i}))");
+        }
+        out.push_str(",\n");
+    }
+    if variants.len() != 1 || matches!(variants[0].kind, VariantKind::Unit) {
+        out.push_str("_ => self.cmp(rhs),\n");
+    }
+    out.push_str("}\n}\n");
+}
+
 fn emit_struct(out: &mut String, s: &StructDecl) {
     let tps = format_type_params(&s.type_params);
     let tps_b = format_type_params_bounded(&s.type_params);
@@ -1065,6 +1170,7 @@ fn emit_struct(out: &mut String, s: &StructDecl) {
         })
         .collect();
     let _ = writeln!(out, "impl{tps_b} KayoCanon for {}{tps} {{", s.name);
+    emit_field_order(out, s.fields.iter().map(|f| rust_ident(&f.name)));
     let fields = if parts.is_empty() {
         "String::new()".to_owned()
     } else {
@@ -1088,6 +1194,7 @@ fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
     out.push_str("}\n");
 
     let _ = writeln!(out, "impl{tps_b} KayoCanon for {}{tps} {{", e.name);
+    emit_variant_order(out, &e.variants);
     out.push_str("    fn kayo_canon(&self) -> String {\n        match self {\n");
     for v in &e.variants {
         match &v.kind {
@@ -1341,6 +1448,13 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
         let _ = writeln!(extra_body, "    let __cov_call = __cov::enter({id});");
     }
 
+    if let Some(req) = &f.requires {
+        let r_expr = ectx.emit_expr(req, Some(&TypeExpr::Bool));
+        let _ = writeln!(
+            extra_body,
+            "    if !({r_expr}) {{ return Err(\"fn-requires-failed\"); }}"
+        );
+    }
     if let Some(dec) = &f.decreases {
         let d_expr = ectx.emit_expr(dec, None);
         let _ = writeln!(
@@ -1348,13 +1462,6 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
             "    let __kayo_cur_dec: KayoInt = ({d_expr}).kayo_measure();\n    if __kayo_cur_dec.negative() {{ return Err(\"decreases-negative\"); }}\n    if __kayo_prev_dec.is_some_and(|prev| __kayo_cur_dec >= prev) {{ return Err(\"decreases-not-decreasing\"); }}"
         );
         ectx.self_decreases = Some((f.name.clone(), "__kayo_cur_dec".to_owned()));
-    }
-    if let Some(req) = &f.requires {
-        let r_expr = ectx.emit_expr(req, Some(&TypeExpr::Bool));
-        let _ = writeln!(
-            extra_body,
-            "    if !({r_expr}) {{ return Err(\"fn-requires-failed\"); }}"
-        );
     }
 
     let body = ectx.emit_expr(&f.body, Some(&f.ret_ty));
@@ -1519,9 +1626,48 @@ fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
     }
 }
 
-fn emit_global_hooks_struct(out: &mut String, hooks: &[HookDecl]) {
+fn emit_global_hooks_struct(out: &mut String, hooks: &[HookDecl], ctx: &TypeCtx) {
+    if !ctx.lazy.is_empty() {
+        out.push_str(r"#[derive(Debug)]
+struct __KayoSlot<T> {
+    value: core::cell::OnceCell<T>,
+    active: core::cell::Cell<bool>,
+}
+impl<T> Default for __KayoSlot<T> {
+    fn default() -> Self { Self { value: Default::default(), active: Default::default() } }
+}
+impl<T: Clone> __KayoSlot<T> {
+    fn resolve(&self, cycle: &'static str, init: impl FnOnce() -> Result<T, &'static str>) -> Result<T, &'static str> {
+        if let Some(v) = self.value.get() { return Ok(v.clone()); }
+        if self.active.replace(true) { return Err(cycle); }
+        let result = init();
+        self.active.set(false);
+        if let Ok(v) = &result { let _ = self.value.set(v.clone()); }
+        result
+    }
+}
+#[derive(Debug, Default)]
+struct __KayoConstants {
+");
+        for name in &ctx.lazy {
+            let _ = writeln!(
+                out,
+                "slot_{name}: __KayoSlot<{}>,",
+                rust_type(&ctx.consts[name])
+            );
+        }
+        out.push_str(r"}
+impl PartialEq for __KayoConstants { fn eq(&self, _: &Self) -> bool { true } }
+impl Eq for __KayoConstants {}
+impl Ord for __KayoConstants { fn cmp(&self, _: &Self) -> core::cmp::Ordering { core::cmp::Ordering::Equal } }
+impl PartialOrd for __KayoConstants { fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> { Some(self.cmp(other)) } }
+");
+    }
     out.push_str("#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]\n");
     out.push_str("pub struct __KayoHooks {\n");
+    if !ctx.lazy.is_empty() {
+        out.push_str("    __constants: alloc::rc::Rc<__KayoConstants>,\n");
+    }
     for h in hooks {
         let _ = writeln!(
             out,
@@ -1541,7 +1687,9 @@ fn emit_single_test_body(
     ctx: &TypeCtx,
 ) {
     let mut ectx = EmitCtx::new(ctx, TryMode::None);
-    let mut hook_init = String::from("    let mut __kayo_hooks_owned = __KayoHooks::default();\n");
+    let mut hook_init = String::from(
+        "    let __kayo_hooks = &__KayoHooks::default();\n    let mut __kayo_hooks_owned = __kayo_hooks.clone();\n",
+    );
     for hb in &test.hook_binds {
         if let Some((ptys, rty)) = ctx.hooks.get(&(hb.hook.clone(), hb.op.clone())).cloned() {
             let key = match hb.args.as_slice() {

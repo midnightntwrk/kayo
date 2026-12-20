@@ -450,3 +450,171 @@ fn schemata_reuse_only_matching_variants_and_leave_production_clean() {
         assert!(!lib.contains(forbidden), "{forbidden}");
     }
 }
+
+#[test]
+fn runtime_optimization_is_fingerprinted() {
+    let without_opt: Vec<_> = RUNTIME_FLAGS
+        .iter()
+        .copied()
+        .filter(|&f| f != "-O")
+        .collect();
+    assert_ne!(
+        key("w", "v", "rt", "lib", "driver"),
+        key_with_flags("w", "v", "rt", "lib", "driver", &without_opt)
+    );
+}
+
+#[test]
+fn jsonl_rejects_signed_escapes_and_non_json_whitespace() {
+    let core = elaborate_spec("fn echo(s: Str) -> Str { s } test t { echo(\"1\") }").expect("echo");
+    let root = scratch();
+    compile(root.path(), &emit_runner_lib(&core), &driver(&core)).expect("compile");
+    let input = [
+        r#"["echo","\u+031"]"#,
+        "\u{a0}[\"echo\",\"1\"]",
+        "[\"echo\",\u{b}\"1\"]",
+        "[\"echo\",\"1\"]\u{2003}",
+        " \t[\"echo\",\r\"\\u0031\"]\t",
+    ]
+    .join("\n");
+    let out = ProcessSpec::new(root.path().join("runner"))
+        .stdin_bytes(input.as_bytes())
+        .run()
+        .expect("JSONL");
+    assert!(out.success());
+    let rows: Vec<CanonicalOutcome> = out
+        .stdout_lossy()
+        .lines()
+        .map(|s| serde_json::from_str(s).expect("response"))
+        .collect();
+    assert_eq!(rows.len(), 5);
+    assert!(
+        rows[..4]
+            .iter()
+            .all(|r| matches!(r, CanonicalOutcome::Error { .. }))
+    );
+    assert_eq!(
+        rows[4],
+        CanonicalOutcome::Finished {
+            value: "str(\"1\")".into()
+        }
+    );
+}
+
+fn native_parity(core: &CoreProgram) -> Vec<(CanonicalOutcome, RichCaseCoverage)> {
+    let tests: Vec<_> = core.tests.iter().collect();
+    let hooks = BTreeMap::new();
+    let schema = std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(core));
+    let expected = evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, core, &tests, &hooks);
+    assert_eq!(evaluate(core, &tests).expect("ordinary runner"), expected);
+    let rows = evaluate_native_coverage(core, &tests, &hooks)
+        .expect("runner")
+        .expect("coverage");
+    assert_eq!(rows.len(), tests.len());
+    for (i, test) in tests.iter().enumerate() {
+        assert_eq!(rows[i].0, expected[i], "{}", test.name);
+        assert_eq!(
+            rows[i].1,
+            crate::lang::core_eval::eval_test_with_shared_schema(core, test, &schema, &hooks).1,
+            "{}",
+            test.name
+        );
+    }
+    rows
+}
+
+#[test]
+fn recursive_key_order_matches_core_in_all_emitters() {
+    let src = r"
+        enum Key { K(Option<Int>) }
+        struct Record { z: List<Key>, a: Int }
+        fn enums() -> List<(Key, Int)> {
+            let a = Map::insert(Map::empty(), Key::K(Option::None), 0);
+            Map::entries(Map::insert(a, Key::K(Option::Some(1)), 1))
+        }
+        fn tuples() -> List<((Int, Option<Int>), Int)> {
+            let a: Map<(Int, Option<Int>), Int> = Map::insert(Map::empty(), (1, Option::None), 0);
+            Map::entries(Map::insert(a, (1, Option::Some(1)), 1))
+        }
+        fn nested() -> Set<Map<Set<Record>, Int>> {
+            let a = Set::insert(Set::empty(), new Record { z: [Key::K(Option::None)], a: 0 });
+            let b = Set::insert(Set::empty(), new Record { z: [Key::K(Option::Some(1))], a: 1 });
+            let s = Set::insert(Set::empty(), Map::insert(Map::empty(), a, 0));
+            Set::insert(s, Map::insert(Map::empty(), b, 1))
+        }
+        test a { enums() }
+        test b { tuples() }
+        test c { nested() }
+    ";
+    let core = elaborate_spec(src).expect("keys");
+    let rows = native_parity(&core);
+    let mutant = elaborate_spec(&src.replace("None), 0", "None), 9")).expect("mutant");
+    let runner = MutantSchemata::build(&core, &[&mutant])
+        .expect("build")
+        .expect("schemata");
+    let calls: Vec<_> = core.tests.iter().map(|test| (0, test)).collect();
+    assert_eq!(
+        runner.batch(&core, &calls).expect("batch"),
+        rows.into_iter().map(|r| r.0).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn requires_precedes_negative_decreases() {
+    let core = elaborate_spec(
+        "#[decreases(n - 1)] fn check(n: Int) -> Int requires n > 0 { n } test t { check(0) }",
+    )
+    .expect("check");
+    assert_eq!(
+        native_parity(&core)[0].0,
+        CanonicalOutcome::Refused {
+            phase: RefusalPhase::Runtime,
+            code: "fn-requires-failed".into()
+        }
+    );
+}
+
+#[test]
+fn lazy_constants_share_only_the_first_call_edge_per_case() {
+    let core = elaborate_spec(
+        "
+        fn initialize() -> Int { 7 }
+        const SHARED: Int = initialize();
+        fn first() -> Int { SHARED }
+        fn second() -> Int { SHARED }
+        fn both() -> Int { first() + second() }
+        test a { both() } test b { both() }",
+    )
+    .expect("lazy constant");
+    let expected = native_parity(&core);
+    assert_eq!(expected[0].1.fn_hits["initialize"], 1);
+    assert_eq!(expected[0].1.call_edges_hit.len(), 3);
+    let tests: Vec<_> = core.tests.iter().cycle().take(32).collect();
+    let rows = evaluate_native_coverage(&core, &tests, &BTreeMap::new())
+        .expect("runner")
+        .expect("coverage");
+    assert_eq!(
+        rows,
+        expected.into_iter().cycle().take(32).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn public_lexer_does_not_extend_decimal_tokens() {
+    let core = elaborate_spec(
+        r#"
+        tokens Lex { Decimal: Str = "[0-9]+[.][0-9]+", }
+        enum Tree { Number(Str) }
+        grammar G: Lex <-> Tree { Tree { Decimal(n) <-> Tree::Number(n); } }
+        fn lex(s: Str) -> List<Str> { G_lex(s) }
+        test t { lex("1.2") }
+    "#,
+    )
+    .expect("decimal");
+    assert_eq!(
+        native_parity(&core)[0].0,
+        CanonicalOutcome::Finished {
+            value: r#"list([str("1"), str("."), str("2")])"#.into()
+        }
+    );
+}

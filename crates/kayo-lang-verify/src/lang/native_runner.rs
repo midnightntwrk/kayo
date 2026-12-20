@@ -16,6 +16,13 @@ use std::sync::OnceLock;
 pub(super) const RUNTIME: &str = include_str!("../../../kayo-native-rt/src/lib.rs");
 pub(super) const FLOAT: &str = include_str!("../../../kayo-native-rt/src/float.rs");
 const DRIVER: &str = include_str!("native_runner/driver.rs");
+pub(super) const RUNTIME_FLAGS: &[&str] = &[
+    "--edition=2024",
+    "--crate-type=rlib",
+    "--crate-name=kayo_native_rt",
+    "-O",
+    "-o",
+];
 const PROFILE: &[&str] = &[
     "--edition=2024",
     "-C",
@@ -148,6 +155,17 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
 }
 
 fn key(world: &str, version: &str, runtime: &str, lib: &str, driver: &str) -> String {
+    key_with_flags(world, version, runtime, lib, driver, RUNTIME_FLAGS)
+}
+
+fn key_with_flags(
+    world: &str,
+    version: &str,
+    runtime: &str,
+    lib: &str,
+    driver: &str,
+    flags: &[&str],
+) -> String {
     let mut hash = blake3::Hasher::new();
     for field in [
         "kayo-native-runner/1",
@@ -160,6 +178,7 @@ fn key(world: &str, version: &str, runtime: &str, lib: &str, driver: &str) -> St
     ]
     .into_iter()
     .chain(PROFILE.iter().copied())
+    .chain(flags.iter().copied())
     {
         kayo_cas_core::update_len_prefixed(&mut hash, field.as_bytes());
     }
@@ -266,7 +285,10 @@ pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<Ca
     let driver = driver(core);
     let key = key(
         &core.semantic_digest,
-        rustc_version()?,
+        rustc_version().or_else(|| {
+            eprintln!("rustc version unavailable, falling back to the baked Native driver");
+            None
+        })?,
         RUNTIME,
         &lib,
         &driver,

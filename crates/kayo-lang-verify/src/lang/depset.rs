@@ -25,8 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId};
 use crate::lang::core_eval::{EvalOutcome, eval_program_all_tests_with_grammar_coverage};
 use crate::lang::core_hash::{
-    CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test,
-    collect_query_direct_refs, collect_test_direct_refs,
+    CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test, collect_observer_refs,
 };
 use crate::lang::core_ir::{CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::hash::{CanonEncode as _, CanonSink};
@@ -44,7 +43,7 @@ pub const FMT_2D_REF_NAMESPACE: &str = "fmt-2d-coverage";
 pub const MUTANT_KILL_REF_NAMESPACE: &str = "mutant-kill-witness";
 
 /// Blob schema version for serialized [`CaseDepSet`] blobs (`CacheArtifactKind::DepSet`).
-pub const CASE_DEPSET_SCHEMA: u16 = 2;
+pub const CASE_DEPSET_SCHEMA: u16 = 3;
 
 /// Blob schema version for serialized [`CaseOutcomeWitness`] blobs
 /// (`CacheArtifactKind::OutcomeRecord`).
@@ -164,37 +163,21 @@ impl CaseDepSet {
             known_keys.insert((DeclNamespace::Query, q.name.clone()));
         }
 
-        let query_map: BTreeMap<&str, &crate::lang::core_ir::QueryDecl> = program
-            .queries
-            .iter()
-            .map(|q| (q.name.as_str(), q))
-            .collect();
-
         let mut semantic_deps: BTreeMap<DeclKey, ContentDigest> = BTreeMap::new();
         let mut transitive_deps: BTreeMap<DeclKey, ContentDigest> = BTreeMap::new();
         let mut query_digests: BTreeMap<String, ContentDigest> = BTreeMap::new();
 
         let mut non_fn_queue: Vec<DeclKey> = Vec::new();
         let mut struct_queue: Vec<DeclKey> = Vec::new();
-        let mut query_queue: Vec<String> = Vec::new();
-
-        // 1. All executed World-2 test blocks.
-        let mut test_digests: BTreeMap<String, ContentDigest> = BTreeMap::new();
-        for test in tests {
-            let direct = collect_test_direct_refs(test, &known_keys);
-            classify_dep_refs(&direct, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
-            test_digests.insert(test.name.clone(), canon_core_test(test));
-        }
-
-        // 2. All World-2 queries transitively reachable from the test.
-        while let Some(qname) = query_queue.pop() {
-            if query_digests.contains_key(&qname) {
-                continue;
-            }
-            if let Some(&q) = query_map.get(qname.as_str()) {
-                query_digests.insert(qname, canon_core_query(q));
-                let direct = collect_query_direct_refs(q, &known_keys);
-                classify_dep_refs(&direct, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+        let test_digests = tests
+            .iter()
+            .map(|test| (test.name.clone(), canon_core_test(test)))
+            .collect();
+        let refs = collect_observer_refs(program, tests, &known_keys);
+        classify_dep_refs(&refs, &mut non_fn_queue, &mut struct_queue);
+        for q in &program.queries {
+            if refs.contains(&(DeclNamespace::Query, q.name.clone())) {
+                query_digests.insert(q.name.clone(), canon_core_query(q));
             }
         }
 
@@ -203,7 +186,7 @@ impl CaseDepSet {
         for c in &program.consts {
             let key = (DeclNamespace::Constant, c.name.clone());
             if let Some(deps) = table.direct_deps.get(&key) {
-                classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+                classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue);
             }
         }
 
@@ -213,7 +196,7 @@ impl CaseDepSet {
             if let Some(def) = table.defs.get(&key) {
                 semantic_deps.insert(key.clone(), def.semantic);
                 if let Some(deps) = table.direct_deps.get(&key) {
-                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue);
                 }
             }
         }
@@ -242,7 +225,7 @@ impl CaseDepSet {
             if let Some(def) = table.defs.get(&key) {
                 semantic_deps.insert(key.clone(), def.semantic);
                 if let Some(deps) = table.direct_deps.get(&key) {
-                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue);
                 }
             }
         }
@@ -788,7 +771,6 @@ pub fn store_coverage_summary(
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
-    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
     let rule_hits_usize: BTreeMap<String, usize> = coverage
         .rule_fired
         .iter()
@@ -815,6 +797,29 @@ pub fn store_coverage_summary(
         &fn_hits_usize,
         &grammar_hits_usize,
     );
+    store_coverage_witness(
+        dep_set,
+        outcome_summary,
+        coverage,
+        cache,
+        toolchain,
+        case_id,
+    )
+}
+
+/// Store a coverage witness with dependencies chosen for the producing evaluator.
+///
+/// # Errors
+/// Returns storage or serialization errors from the artifact cache.
+pub fn store_coverage_witness(
+    dep_set: CaseDepSet,
+    outcome_summary: String,
+    coverage: crate::lang::coverage::RichCaseCoverage,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
     let dep_bytes =
         serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
 
@@ -1134,7 +1139,6 @@ fn classify_dep_refs(
     refs: &BTreeSet<DeclKey>,
     non_fn_q: &mut Vec<DeclKey>,
     struct_q: &mut Vec<DeclKey>,
-    query_q: &mut Vec<String>,
 ) {
     for dep in refs {
         match dep.0 {
@@ -1148,13 +1152,10 @@ fn classify_dep_refs(
             DeclNamespace::Type | DeclNamespace::Effect | DeclNamespace::Mapping => {
                 struct_q.push(dep.clone());
             }
-            DeclNamespace::Query => {
-                query_q.push(dep.1.clone());
-            }
             // Functions are added ONLY when dynamically executed (`fn_hits`), enabling
             // Spec-EMI cache hits across dead-branch mutations. Constants are covered in
             // full by `consts_digest`.
-            DeclNamespace::Value | DeclNamespace::Constant => {}
+            DeclNamespace::Value | DeclNamespace::Constant | DeclNamespace::Query => {}
         }
     }
 }

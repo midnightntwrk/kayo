@@ -618,7 +618,7 @@ pub struct CuratedMutationRow {
     /// Human-readable description of the semantic misunderstanding.
     #[serde(default)]
     pub description: String,
-    /// `"killed"`, `"survived"`, or `"static_refused"`.
+    /// `killed`, `survived`, `static_refused`, `incomplete`, `error`, or `not_run`.
     pub status: String,
     /// Whether the observed result matched expectation.
     pub holds: bool,
@@ -954,7 +954,7 @@ pub struct AuditReport {
     /// Dynamic rule/step obligations, declared `[[obligation]]` entries, and observed refusals.
     pub coverage: SpecCoverageReport,
     /// Surface AST + Core-IR semantic mutation report (kills measure corpus strength).
-    pub mutations: MutationKillReport,
+    pub mutations: Box<MutationKillReport>,
     /// Optional sibling curated `MUTATIONS.toml` catalog summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curated_mutations: Option<CuratedMutationSummary>,

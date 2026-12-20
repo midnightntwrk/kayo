@@ -363,21 +363,21 @@ fn main() {
 
     // 38-machine-states-typestate session-typed coroutine API
     let running = sm83::Sm83CoroutineRunning::init(sm83::Sm83CoroutineTapes {
-        ops: Vec::new(),
-        a: 0,
-        b: 0,
+        ops: Vec::new().into(),
+        a: 0.into(),
+        b: 0.into(),
     });
     match running.resume() {
-        sm83::Sm83CoroutineYield::Running(r) => assert_eq!(r.tapes.a, 0),
+        sm83::Sm83CoroutineYield::Running(r) => assert_eq!(*r.tapes.a, 0),
         _ => panic!(),
     }
     let waiting = sm83::Sm83CoroutineWaitingJoypad {
-        tapes: sm83::Sm83CoroutineTapes { ops: Vec::new(), a: 7, b: 2 },
+        tapes: sm83::Sm83CoroutineTapes { ops: Vec::new().into(), a: 7.into(), b: 2.into() },
         dst_reg: sm83::Reg::A,
     };
     let resumed: sm83::Sm83CoroutineRunning = waiting.recv_joypad(40);
-    assert_eq!(resumed.tapes.a, 40);
-    assert_eq!(resumed.tapes.b, 2);
+    assert_eq!(*resumed.tapes.a, 40);
+    assert_eq!(*resumed.tapes.b, 2);
 }
 ",
     )

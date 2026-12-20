@@ -479,7 +479,7 @@ pub struct KayoFlowMutationEntry {
     /// Human-readable description of the semantic misunderstanding.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub misunderstanding: String,
-    /// `"killed"`, `"survived"`, or `"static_refused"`.
+    /// `killed`, `survived`, `static_refused`, `incomplete`, `error`, or `not_run`.
     pub status: String,
     /// Whether the observed status matched `expect = "kill"` vs `expect = "survive"`.
     pub holds: bool,
@@ -741,6 +741,18 @@ fn compute_hooks_digest(
 pub(crate) type NativeCoverage =
     BTreeMap<String, (CanonicalOutcome, crate::lang::coverage::RichCaseCoverage)>;
 
+pub(crate) fn native_coverage_or_fallback(
+    core: &CoreProgram,
+    tests: &[&crate::lang::core_ir::TestDecl],
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    fallback: &str,
+) -> Option<Vec<(CanonicalOutcome, crate::lang::coverage::RichCaseCoverage)>> {
+    evaluate_native_coverage(core, tests, hooks).unwrap_or_else(|err| {
+        eprintln!("Native coverage failed, falling back to {fallback}: {err}");
+        None
+    })
+}
+
 /// Run literal calls once for both the Native leg and the coverage witness.
 /// Keep inline tests on the baked Native leg and restore the original order.
 pub(crate) fn joint_native_batch(
@@ -759,7 +771,7 @@ pub(crate) fn joint_native_batch(
         return None;
     }
     let refs: Vec<_> = calls.iter().map(|&(_, t)| t).collect();
-    let rows = evaluate_native_coverage(core, &refs, hooks).ok()??;
+    let rows = native_coverage_or_fallback(core, &refs, hooks, "ordinary Native")?;
     let mut results = vec![CanonicalOutcome::NotApplicable; tests.len()];
     for ((i, _), (outcome, rc)) in calls.into_iter().zip(rows) {
         hits.insert(case_id(i), (outcome.clone(), rc));
@@ -773,6 +785,36 @@ pub(crate) fn joint_native_batch(
         }
     }
     Some(results)
+}
+
+fn resolved_batch_digest(
+    core: &CoreProgram,
+    tests: &[&crate::lang::core_ir::TestDecl],
+) -> blake3::Hash {
+    use crate::lang::core_hash::{canon_core_query, canon_core_test, collect_observer_refs};
+    use crate::lang::core_ir::DeclNamespace;
+    let mut hash = blake3::Hasher::new();
+    hash.update(&(tests.len() as u64).to_le_bytes());
+    for test in tests {
+        hash.update(canon_core_test(test).as_bytes());
+    }
+    let known = core
+        .queries
+        .iter()
+        .map(|q| (DeclNamespace::Query, q.name.clone()))
+        .chain(
+            core.laws
+                .iter()
+                .map(|l| (DeclNamespace::Law, l.name.clone())),
+        )
+        .collect();
+    let refs = collect_observer_refs(core, tests.iter().copied(), &known);
+    for query in &core.queries {
+        if refs.contains(&(DeclNamespace::Query, query.name.clone())) {
+            hash.update(canon_core_query(query).as_bytes());
+        }
+    }
+    hash.finalize()
 }
 
 pub(crate) fn run_cached(
@@ -884,8 +926,10 @@ pub(crate) fn run_prepared(
         let label = format!("spec.{}", leg.as_str());
         let timer = crate::lang::Profile::start(&label);
         let results = if cache.cache.is_some() {
+            let resolved = resolved_batch_digest(base_core, &tests);
             let mut inputs: Vec<&[u8]> = vec![
                 base_core.semantic_digest.as_bytes(),
+                resolved.as_bytes(),
                 manifest.spec.driver.as_bytes(),
                 hooks_digest.as_bytes(),
                 &timeout_tag,
@@ -1111,7 +1155,8 @@ pub(crate) fn grade_curated(
     for entry in results {
         match entry.status.as_str() {
             "killed" | "static_refused" => killed += 1,
-            _ => survived += 1,
+            "survived" => survived += 1,
+            _ => {}
         }
         if !entry.holds {
             does_not_hold += 1;
@@ -1179,6 +1224,31 @@ fn curated_candidates(
     candidates
 }
 
+fn mutation_changed(
+    baseline: &KayoFlowCaseReport,
+    mutant: &KayoFlowCaseReport,
+    leg: CompareLeg,
+) -> Result<bool, &'static str> {
+    let name = leg.as_str();
+    let completed = |verdict: &LegVerdict| match verdict {
+        LegVerdict::Agree | LegVerdict::StaticRefusalAgree | LegVerdict::Disagree { .. } => Ok(()),
+        LegVerdict::Incomplete { .. } => Err("incomplete"),
+        LegVerdict::Error { .. } => Err("error"),
+        LegVerdict::NotRun { .. } | LegVerdict::NotApplicable => Err("not_run"),
+    };
+    completed(mutant.leg_verdicts.get(name).ok_or("error")?)?;
+    if let Some(verdict) = baseline.leg_verdicts.get(name) {
+        completed(verdict)?;
+    }
+    let before = baseline
+        .legs
+        .get(name)
+        .or(baseline.oracle.as_ref())
+        .ok_or("not_run")?;
+    let after = mutant.legs.get(name).ok_or("error")?;
+    Ok(before != after)
+}
+
 fn mutation_priority(
     m: &KayoFlowMutationInput,
     entry: &KayoFlowProgramEntry,
@@ -1216,9 +1286,20 @@ fn eval_single_mutation(
     patched: &Result<CoreProgram, LangError>,
     suggested: Option<(usize, usize)>,
 ) -> KayoFlowMutationEntry {
+    let inconclusive = |status: &str, detail: String| KayoFlowMutationEntry {
+        id: m.id.clone(),
+        misunderstanding: m.misunderstanding.clone(),
+        status: status.to_owned(),
+        holds: false,
+        killer_case: None,
+        detail: Some(detail),
+    };
     let patched_core = match patched {
         Ok(core) => core,
-        Err(err) => {
+        Err(err @ (LangError::Io { .. } | LangError::Backend { .. })) => {
+            return inconclusive("error", err.to_string());
+        }
+        Err(err @ (LangError::Parse { .. } | LangError::Refusal { .. })) => {
             return KayoFlowMutationEntry {
                 id: m.id.clone(),
                 misunderstanding: m.misunderstanding.clone(),
@@ -1238,15 +1319,14 @@ fn eval_single_mutation(
     if !full
         && let (Some(c), Some(tc), Some(bt), Some(pt)) =
             (cache, toolchain, base_table, patched_table.as_ref())
-        && let Ok(Some(witness)) = MutantKillWitness::lookup(
-            c,
-            tc,
-            bt.world1_digest,
-            pt.world1_digest,
-            mut_leg.as_str(),
-        )
+        && let Ok(Some(witness)) =
+            MutantKillWitness::lookup(c, tc, bt.world1_digest, pt.world1_digest, mut_leg.as_str())
+                .inspect_err(|err| {
+                    eprintln!("mutant witness lookup failed, replaying candidates: {err}");
+                })
         && let Some(base_case) = baseline_by_id.get(witness.killer_case_id.as_str())
         && base_case.holds
+        && !base_case.waived
         && let Some(v) = loaded
             .vectors
             .iter()
@@ -1267,7 +1347,7 @@ fn eval_single_mutation(
             false,
         );
         let got_val = res.legs.get(mut_leg.as_str());
-        if !res.holds || (base_val.is_some() && got_val != base_val) {
+        if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
             return KayoFlowMutationEntry {
                 id: m.id.clone(),
                 misunderstanding: m.misunderstanding.clone(),
@@ -1296,6 +1376,7 @@ fn eval_single_mutation(
         candidates[..=pos].rotate_right(1);
     }
 
+    let mut issue = None;
     let mut killing_hit: Option<(String, String, Option<String>, Option<String>)> = None;
     for (_, vi, si) in candidates {
         let (_, vecs) = &loaded.vectors[si];
@@ -1317,16 +1398,24 @@ fn eval_single_mutation(
             false,
         );
         let got_val = res.legs.get(mut_leg.as_str());
-        if !res.holds || (base_val.is_some() && got_val != base_val) {
-            killing_hit = Some((
-                v.id.clone(),
-                format!("baseline={base_val:?} vs mutant={got_val:?}"),
-                base_val.cloned(),
-                got_val.cloned(),
-            ));
-            if !full {
-                break;
+        match mutation_changed(base_case, &res, mut_leg) {
+            Err(status) => {
+                issue.get_or_insert_with(|| {
+                    inconclusive(status, format!("{}: {:?}", v.id, res.detail))
+                });
+                continue;
             }
+            Ok(false) => continue,
+            Ok(true) => {}
+        }
+        killing_hit = Some((
+            v.id.clone(),
+            format!("baseline={base_val:?} vs mutant={got_val:?}"),
+            base_val.cloned(),
+            got_val.cloned(),
+        ));
+        if !full {
+            break;
         }
     }
 
@@ -1345,7 +1434,9 @@ fn eval_single_mutation(
                 mutant_outcome: mu,
                 killer_dep_set_digest: None,
             };
-            let _ = witness.store(c, tc);
+            if let Err(err) = witness.store(c, tc) {
+                eprintln!("mutant witness cache write failed: {err}");
+            }
         }
         KayoFlowMutationEntry {
             id: m.id.clone(),
@@ -1355,6 +1446,8 @@ fn eval_single_mutation(
             killer_case: Some(kcase),
             detail: Some(detail),
         }
+    } else if let Some(entry) = issue {
+        entry
     } else {
         KayoFlowMutationEntry {
             id: m.id.clone(),
@@ -1464,7 +1557,14 @@ fn resolve_vector_test(
     } else {
         if let Some(test) = loaded
             .vector_tests
-            .get_or_init(|| loaded.lower_vectors().unwrap_or_default())
+            .get_or_init(|| {
+                loaded.lower_vectors().unwrap_or_else(|err| {
+                    eprintln!(
+                        "vector batch lowering failed, falling back to single vectors: {err}"
+                    );
+                    BTreeMap::new()
+                })
+            })
             .get(&vec.id)
         {
             return Ok(test.clone());
@@ -1564,7 +1664,10 @@ fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
     match proj {
         VectorProjection::Raw => match out {
             CanonicalOutcome::Finished { value } => format!("finished:{value}"),
-            CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
+            CanonicalOutcome::Refused { code, phase } => match phase {
+                RefusalPhase::Static => format!("refused:static:{code}"),
+                RefusalPhase::Runtime => format!("refused:runtime:{code}"),
+            },
             CanonicalOutcome::Error { message } => format!("error:{message}"),
             CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
@@ -2277,6 +2380,9 @@ pub(crate) fn collect_case_witnesses(
                 tc,
                 cache_id,
             )
+            .inspect_err(|err| {
+                eprintln!("coverage cache lookup failed for {cache_id}, recomputing: {err}");
+            })
         {
             per_slot[idx] = Some((witness.coverage, ds));
         } else {
@@ -2300,7 +2406,7 @@ pub(crate) fn collect_case_witnesses(
             .collect();
         let calls: Vec<_> = missing.iter().map(|&idx| resolved[idx].2).collect();
         if !calls.is_empty()
-            && let Ok(Some(rows)) = evaluate_native_coverage(base_core, &calls, hooks)
+            && let Some(rows) = native_coverage_or_fallback(base_core, &calls, hooks, "CoreEval")
         {
             joint.extend(missing.into_iter().zip(rows));
         }
@@ -2315,7 +2421,7 @@ pub(crate) fn collect_case_witnesses(
                 CanonicalOutcome::Incomplete { reason } => format!("Incomplete({reason})"),
                 _ => return true,
             };
-            ready.push((idx, summary, rc));
+            ready.push((idx, summary, rc, true));
             false
         });
         let shared_schema = std::sync::OnceLock::new();
@@ -2335,10 +2441,11 @@ pub(crate) fn collect_case_witnesses(
                 idx,
                 crate::lang::depset::format_outcome_summary(&outcome),
                 rc,
+                false,
             )
         };
 
-        let computed: Vec<(usize, String, crate::lang::coverage::RichCaseCoverage)> = {
+        let computed: Vec<_> = {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let workers = std::thread::available_parallelism()
@@ -2372,29 +2479,56 @@ pub(crate) fn collect_case_witnesses(
             }
         };
 
-        for (idx, outcome, rc) in ready.into_iter().chain(computed) {
+        for (idx, outcome, rc, from_native) in ready.into_iter().chain(computed) {
             let (_, cache_id, test_decl) = &resolved[idx];
-            let pair = if let Some(c) = cache
-                && let Ok((witness, ds)) = crate::lang::depset::store_coverage_summary(
-                    base_core,
-                    &base_table,
-                    test_decl,
+            let mut ds = build_dep_set_from_rich(base_core, test_decl, &base_table, &rc);
+            if from_native {
+                retain_static_dependencies(base_core, test_decl, &base_table, &mut ds);
+            }
+            if let Some(c) = cache
+                && let Err(err) = crate::lang::depset::store_coverage_witness(
+                    ds.clone(),
                     outcome,
                     rc.clone(),
                     c,
                     tc,
                     cache_id,
-                ) {
-                (witness.coverage, ds)
-            } else {
-                let ds = build_dep_set_from_rich(base_core, test_decl, &base_table, &rc);
-                (rc, ds)
-            };
-            per_slot[idx] = Some(pair);
+                )
+            {
+                eprintln!("coverage cache write failed for {cache_id}: {err}");
+            }
+            per_slot[idx] = Some((rc, ds));
         }
     }
 
     per_slot
+}
+
+// Native counters cannot prove that a CoreEval call was unreachable.
+// Each root digest includes the full World-1 dependency graph, including recursive SCCs.
+fn retain_static_dependencies(
+    core: &CoreProgram,
+    test: &crate::lang::core_ir::TestDecl,
+    table: &CoreDigestTable,
+    deps: &mut CaseDepSet,
+) {
+    use crate::lang::core_hash::collect_observer_refs;
+    use crate::lang::core_ir::DeclNamespace;
+    let known = table
+        .defs
+        .keys()
+        .cloned()
+        .chain(
+            core.queries
+                .iter()
+                .map(|q| (DeclNamespace::Query, q.name.clone())),
+        )
+        .collect();
+    for key in collect_observer_refs(core, [test], &known) {
+        if let Some(def) = table.defs.get(&key) {
+            deps.transitive_deps.insert(key, def.transitive);
+        }
+    }
 }
 
 fn build_dep_set_from_rich(
@@ -2517,6 +2651,8 @@ pub(crate) fn grade_auto(
         let (tag, mutated_core) = &campaign.auto[index];
         let full_tag = format!("{spec_label}::{tag}");
         let mut killed_by_case: Option<String> = None;
+        let mut issue = None;
+        let mut any_replayed = false;
         let mut any_reached = false;
         let mutated_table = spec_cov.map(|_| mutated_core.digest_table());
         let first = campaign.killers[campaign.curated.len() + index];
@@ -2531,13 +2667,17 @@ pub(crate) fn grade_auto(
             };
             if let (Some(sc), Some(mt)) = (spec_cov, mutated_table.as_ref())
                 && let Some(dep_set) = sc.case_dep_sets.get(&v.id)
-                && !dep_set.is_affected_by_world1(mutated_core, mt)
             {
-                // Sound conic pruning: mutant cannot affect this case's execution!
-                continue;
+                if !dep_set.is_affected_by_world1(mutated_core, mt) {
+                    continue;
+                }
+                // A transitive dependency alone justifies replay, not a coverage hit.
+                any_reached = any_reached
+                    || dep_set.semantic_deps.iter().any(|(key, digest)| {
+                        mt.defs.get(key).is_none_or(|def| def.semantic != *digest)
+                    });
             }
-            any_reached = true;
-            let base_val = bc.legs.get("core-eval").or(bc.oracle.as_ref());
+            any_replayed = true;
             let res = eval_single_vector(
                 loaded,
                 mutated_core,
@@ -2547,26 +2687,33 @@ pub(crate) fn grade_auto(
                 v.pinned_expect.as_deref(),
                 false,
             );
-            let got_val = res.legs.get("core-eval");
-            if !res.holds || (base_val.is_some() && got_val != base_val) {
-                killed_by_case = Some(v.id.clone());
-                break;
+            match mutation_changed(bc, &res, CompareLeg::CoreEval) {
+                Ok(true) => {
+                    killed_by_case = Some(v.id.clone());
+                    break;
+                }
+                Ok(false) => {}
+                Err(status) => {
+                    issue.get_or_insert_with(|| format!("{status} on {}: {:?}", v.id, res.detail));
+                }
             }
         }
-        (full_tag, killed_by_case, any_reached)
+        (full_tag, killed_by_case, any_replayed, any_reached, issue)
     });
-    for (full_tag, killed_by_case, any_reached) in results {
+    for (full_tag, killed_by_case, any_replayed, any_reached, issue) in results {
         report.total += 1;
         if let Some(killer) = killed_by_case {
             report.killed += 1;
             report.killed_tags.push(full_tag);
             report.killed_by.push(Some(killer));
+        } else if let Some(detail) = issue {
+            report.inconclusive.insert(full_tag, detail);
         } else {
             report.survived.push(full_tag.clone());
             if spec_cov.is_some() {
                 if any_reached {
                     report.coverage_lies.push(full_tag);
-                } else {
+                } else if !any_replayed {
                     report.unreached.push(full_tag);
                 }
             }

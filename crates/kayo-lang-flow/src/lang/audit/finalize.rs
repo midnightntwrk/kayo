@@ -368,11 +368,25 @@ pub(super) fn finalize_audit_report(
             "Spec Misunderstandings (MUTATIONS.toml)",
             false,
             cur.killed,
-            0,
+            cur.total.saturating_sub(cur.killed + cur.survived.len()),
             0,
             cur.survived.len(),
             "mutations",
         ));
+        for row in cur
+            .entries
+            .iter()
+            .filter(|r| matches!(r.status.as_str(), "incomplete" | "error" | "not_run"))
+        {
+            gaps.push(GapItem {
+                severity: GapSeverity::Mutation,
+                axis: "curated-mutations".to_owned(),
+                id: row.id.clone(),
+                file: Some(cur.path.clone()),
+                summary: format!("Mutation {} was inconclusive ({})", row.id, row.status),
+                action: "Check the replay diagnostic and rerun the campaign".to_owned(),
+            });
+        }
         for mid in &cur.survived {
             gaps.push(GapItem {
                 severity: GapSeverity::Mutation,
@@ -391,11 +405,21 @@ pub(super) fn finalize_audit_report(
             "Mutant Kills (surface AST + Core-IR)",
             false,
             mutations.killed,
-            0,
+            mutations.inconclusive.len(),
             0,
             mutations.survived.len(),
             "mutations",
         ));
+        for (id, detail) in &mutations.inconclusive {
+            gaps.push(GapItem {
+                severity: GapSeverity::Mutation,
+                axis: "mutations".to_owned(),
+                id: id.clone(),
+                file: None,
+                summary: detail.clone(),
+                action: "Check the replay diagnostic and rerun the campaign".to_owned(),
+            });
+        }
         for s in &mutations.survived {
             let (cid, mtag) = s.split_once("::").unwrap_or((s.as_str(), ""));
             let is_lie = mutations.coverage_lies.contains(s);
@@ -902,7 +926,7 @@ pub(super) fn finalize_audit_report(
         axes,
         gaps,
         coverage,
-        mutations,
+        mutations: Box::new(mutations),
         curated_mutations,
         properties,
         spec_properties,

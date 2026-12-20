@@ -1289,7 +1289,10 @@ pub fn evaluate_core_leg_with_hooks(
     let executable = if matches!(leg, CompareLeg::CoreEval | CompareLeg::Tooling) {
         None
     } else {
-        comparison_program(core, None).ok().flatten()
+        comparison_program(core, None).unwrap_or_else(|err| {
+            eprintln!("comparison reduction failed, using the full program: {err}");
+            None
+        })
     };
     let core = executable.as_ref().unwrap_or(core);
     let outcome = match leg {
@@ -1393,10 +1396,18 @@ fn core_batch(
     tests: &[&TestDecl],
     hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<EvalOutcome> {
+    core_batch_with_jobs(core, tests, hooks, batch_jobs())
+}
+
+fn core_batch_with_jobs(
+    core: &CoreProgram,
+    tests: &[&TestDecl],
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    jobs: usize,
+) -> Vec<EvalOutcome> {
     if !hooks.is_empty() || tests.len() < 2 {
         return eval_tests_batch_with_wasm_hooks(core, tests, hooks);
     }
-    let jobs = batch_jobs();
     let size = tests.len().div_ceil(jobs * 4);
     ordered_workers(tests.len().div_ceil(size), jobs, |i| {
         let start = i * size;
@@ -1600,7 +1611,9 @@ fn symbolic_batch(base: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutco
         )
         .map_err(|e| e.to_string())
     };
-    let compiled = prepare();
+    let compiled = prepare().inspect_err(|err| {
+        eprintln!("symbolic batch preparation failed, falling back to individual tests: {err}");
+    });
     ordered_workers(tests.len(), batch_jobs(), |i| {
         let Ok(engine) = &compiled else {
             return match base.with_tests(vec![tests[i].clone()]) {
@@ -2068,13 +2081,7 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
             fs::write(build.path().join("float.rs"), super::native_runner::FLOAT)
                 .map_err(|e| e.to_string())?;
             let result = kayo_process::ProcessSpec::new("rustc")
-                .args([
-                    "--edition=2024",
-                    "--crate-type=rlib",
-                    "--crate-name=kayo_native_rt",
-                    "-O",
-                    "-o",
-                ])
+                .args(super::native_runner::RUNTIME_FLAGS)
                 .arg(&output)
                 .arg(&input)
                 .run()
@@ -2587,35 +2594,43 @@ fn parse_batch_framed_outputs(bytes: &[u8], count: usize) -> Vec<CanonicalOutcom
 
 // Only comparison code is imported. Live proof audits still build, export
 // and replay the package independently. Never cache test results here.
-fn lean_module(source: &str) -> Option<PathBuf> {
-    static VERSION: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+fn lean_module(source: &str) -> std::io::Result<PathBuf> {
+    static VERSION: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
     let version = VERSION
         .get_or_init(|| {
-            let result = lean_spec().arg("--version").run().ok()?;
-            result.success().then_some(result.stdout)
+            let result = lean_spec()
+                .arg("--version")
+                .run()
+                .map_err(|err| err.to_string())?;
+            if !result.success() {
+                return Err(result.stderr_lossy());
+            }
+            Ok(result.stdout)
         })
-        .as_ref()?;
+        .as_ref()
+        .map_err(|e| std::io::Error::other(e.clone()))?;
     let mut hash = blake3::Hasher::new();
     for field in [version.as_slice(), source.as_bytes()] {
         kayo_cas_core::update_len_prefixed(&mut hash, field);
     }
-    let root = std::env::home_dir()?.join(".cache/kayo/lean-compare");
+    let root = std::env::home_dir()
+        .ok_or_else(|| std::io::Error::other("no Lean comparison cache directory"))?
+        .join(".cache/kayo/lean-compare");
     let dir = root.join(hash.finalize().to_hex().as_str());
     let name = "KayoCompare.olean";
     if !dir.join(name).is_file() {
-        fs::create_dir_all(&root).ok()?;
+        fs::create_dir_all(&root)?;
         let lock = fs::File::options()
             .create(true)
             .append(true)
-            .open(dir.with_extension("lock"))
-            .ok()?;
-        lock.lock().ok()?;
+            .open(dir.with_extension("lock"))?;
+        lock.lock()?;
         if dir.join(name).is_file() {
-            return Some(dir);
+            return Ok(dir);
         }
-        let temp = tempfile::tempdir_in(&root).ok()?;
+        let temp = tempfile::tempdir_in(&root)?;
         let src = temp.path().join("KayoCompare.lean");
-        fs::write(&src, source).ok()?;
+        fs::write(&src, source)?;
         let built = lean_spec()
             .arg(format!("--root={}", temp.path().display()))
             .arg("-o")
@@ -2623,15 +2638,21 @@ fn lean_module(source: &str) -> Option<PathBuf> {
             .arg(src)
             .timeout(std::time::Duration::from_secs(300))
             .run()
-            .ok()?;
+            .map_err(std::io::Error::other)?;
         if !built.success() {
-            return None;
+            return Err(std::io::Error::other(format!(
+                "Lean module build failed: {}{}",
+                built.stdout_lossy(),
+                built.stderr_lossy()
+            )));
         }
-        if fs::rename(temp.path(), &dir).is_err() && !dir.join(name).is_file() {
-            return None;
+        if let Err(err) = fs::rename(temp.path(), &dir)
+            && !dir.join(name).is_file()
+        {
+            return Err(err);
         }
     }
-    Some(dir)
+    Ok(dir)
 }
 
 fn lean_driver_source(
@@ -2642,7 +2663,9 @@ fn lean_driver_source(
     static PREFIX: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
     if let Some(boundary) = boundary {
         let (world, tests) = source.split_at(boundary);
-        if let Some(dir) = lean_module(&format!("{world}end KayoSpec\n")) {
+        if let Ok(dir) = lean_module(&format!("{world}end KayoSpec\n")).inspect_err(|err| {
+            eprintln!("Lean comparison cache failed, falling back to the shared prelude: {err}");
+        }) {
             let body = format!(
                 "import KayoCompare\n{}namespace KayoSpec\n{tests}",
                 prelude::OPTIONS
@@ -2653,7 +2676,11 @@ fn lean_driver_source(
     let prepared = PREFIX.get_or_init(|| {
         let mut common = String::new();
         prelude::common(&mut common);
-        let dir = lean_module(&common)?;
+        let dir = lean_module(&common)
+            .inspect_err(|err| {
+                eprintln!("Lean prelude cache failed, falling back to full source: {err}");
+            })
+            .ok()?;
         Some((common, dir))
     });
     if let Some((prefix, dir)) = prepared
@@ -2661,6 +2688,9 @@ fn lean_driver_source(
     {
         let body = format!("import KayoCompare\n{}{rest}", prelude::OPTIONS);
         return (lean_spec().env("LEAN_PATH", dir), body.into());
+    }
+    if prepared.is_some() {
+        eprintln!("Lean comparison prelude mismatch, falling back to full source");
     }
     (lean_spec(), source.into())
 }
@@ -3825,4 +3855,29 @@ pub fn handle_adapter_request(leg: CompareLeg, req: &AdapterFrameRequest) -> Ada
             message: Some(message),
         },
     }
+}
+
+#[cfg(test)]
+#[test]
+fn core_batch_fuel_is_independent_of_chunk_boundaries() {
+    let core = crate::lang::elaborate_spec(
+        "
+        fn init() -> Int { 1 }
+        const SHARED: Int = init();
+        partial fn count(n: Int) -> Int { if n == 0 { SHARED } else { count(n - 1) } }
+        test warm { SHARED }
+        test limit { count(99999) }
+    ",
+    )
+    .expect("fuel boundary");
+    let mut tests = vec![&core.tests[0]; 8];
+    tests[1] = &core.tests[1];
+    let run = |jobs| core_batch_with_jobs(&core, &tests, &BTreeMap::new(), jobs);
+    let one = run(1);
+    assert_eq!(one, run(4));
+    assert_eq!(one[1], EvalOutcome::Refused("call-fuel-exhausted".into()));
+    assert_eq!(
+        crate::lang::core_eval::eval_program_all_tests(&core)[1].1,
+        one[1]
+    );
 }

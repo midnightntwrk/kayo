@@ -123,3 +123,286 @@ fn mixed_batch_preserves_order_and_reuses_cached_witnesses() {
     native.get_mut("a").expect("a").1.fn_hits.clear();
     assert_eq!(cold, collect(native));
 }
+
+fn named_flow(root: &Path, src: &str, names: &[&str]) -> PathBuf {
+    fs::write(root.join("main.kayo"), src).expect("spec");
+    let path = root.join("FLOW.toml");
+    let mut manifest = String::from(
+        "[spec]\nentry = \"main.kayo\"\ndriver = \"kayo-tests\"\n[oracle]\nkind = \"none\"\n",
+    );
+    for name in names {
+        writeln!(manifest, "[[program]]\nid = \"{name}\"\nfile = \"{name}\"").expect("program");
+    }
+    fs::write(&path, manifest).expect("manifest");
+    path
+}
+
+#[test]
+fn named_case_cache_tracks_order_bodies_and_observer_closure() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = crate::lang::cache::MemoryCache::new();
+    let outcomes = artifacts::Outcomes::new(Some(&cache));
+    let run = |inner, offset, names: &[&str]| {
+        let source = format!(
+            "query inner() -> Bool {{ {inner} }}
+            law bridge: inner();
+            query outer() -> Bool {{ bridge() }}
+            test a {{ if outer() {{ 1 }} else {{ 2 }} }}
+            test b {{ {offset} }}"
+        );
+        let path = named_flow(dir.path(), &source, names);
+        let (_, _, report) = run_cached(&path, None, None, &outcomes, None).expect("cached flow");
+        report
+            .cases
+            .into_iter()
+            .map(|c| c.legs["core-eval"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run(true, 3, &["a"]), ["finished:int(1)"]);
+    assert_eq!(run(true, 3, &["b"]), ["finished:int(3)"]);
+    assert_eq!(run(true, 4, &["b"]), ["finished:int(4)"]);
+    assert_eq!(run(false, 4, &["a"]), ["finished:int(2)"]);
+    assert_eq!(
+        run(true, 4, &["a", "b"]),
+        ["finished:int(1)", "finished:int(4)"]
+    );
+    assert_eq!(
+        run(true, 4, &["b", "a"]),
+        ["finished:int(4)", "finished:int(1)"]
+    );
+    assert_eq!(
+        run(true, 4, &["a", "b"]),
+        ["finished:int(1)", "finished:int(4)"]
+    );
+    assert_eq!(outcomes.hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn missing_native_hit_cannot_prune_tuple_key_killer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "
+        fn hit() -> Int { 7 }
+        fn miss() -> Int { 7 }
+        fn pick() -> Int {
+            let a: Map<(Int, Option<Int>), Int> = Map::insert(Map::empty(), (1, Option::None), 0);
+            let b = Map::insert(a, (1, Option::Some(1)), 1);
+            match Map::entries(b) {
+                [p, ..] => if p.1 == 1 { hit() } else { miss() },
+                _ => 0,
+            }
+        }
+        test t { pick() }";
+    let path = named_flow(dir.path(), src, &["t"]);
+    let (manifest, loaded, baseline) = run_kayo_flow(&path, None, None).expect("flow");
+    assert_eq!(baseline.cases[0].legs["core-eval"], "finished:int(7)");
+    let core = check_and_elaborate(&loaded.base_program).expect("base");
+    let test = &core.tests[0];
+    let hooks = BTreeMap::new();
+    let mut row = evaluate_native_coverage(&core, &[test], &hooks)
+        .expect("runner")
+        .expect("supported")
+        .remove(0);
+    let observed = collect_flow_spec_coverage(&core, &loaded);
+    let missed = src.replace("miss() -> Int { 7 }", "miss() -> Int { 9 }");
+    let untouched = schemata::Campaign::prepare(
+        None,
+        &loaded,
+        &[],
+        1,
+        vec![(
+            "miss".into(),
+            crate::lang::elaborate_spec(&missed).expect("miss mutant"),
+        )],
+    );
+    let survivors = grade_auto(&loaded, &baseline, Some(&observed), &untouched);
+    assert_eq!(survivors.survived.len(), 1);
+    assert!(survivors.coverage_lies.is_empty());
+    assert_eq!(row.1.fn_hits.remove("hit"), Some(1));
+    row.1.fn_hits.insert("miss".into(), 1);
+    let cache = crate::lang::cache::MemoryCache::new();
+    let tc = ToolchainId::dev();
+    let collect = |native| {
+        collect_case_witnesses(
+            &core,
+            &[("t", "case", test)],
+            &hooks,
+            Some(&cache),
+            Some(&tc),
+            native,
+        )
+    };
+    let cold = collect(BTreeMap::from([("t".to_owned(), row)]));
+    let warm = collect(BTreeMap::new());
+    assert_eq!(cold, warm);
+    let deps = BTreeMap::from([("t".to_owned(), warm[0].as_ref().expect("witness").1.clone())]);
+    let changed = src.replacen("{ 7 }", "{ 9 }", 1);
+    let edit = KayoFlowMutationInput {
+        id: "hit".into(),
+        misunderstanding: String::new(),
+        expect_survive: false,
+        overrides: BTreeMap::from([(loaded.entry_path.clone(), changed.clone())]),
+    };
+    let report = run_kayo_flow_mutations_cached(
+        &manifest,
+        &loaded,
+        &baseline,
+        &[edit],
+        None,
+        true,
+        None,
+        Some(&deps),
+        None,
+        None,
+    )
+    .expect("grade");
+    assert_eq!(report.killed, 1, "{report:?}");
+    assert_eq!(report.entries[0].killer_case.as_deref(), Some("t"));
+    let campaign = schemata::Campaign::prepare(
+        None,
+        &loaded,
+        &[],
+        1,
+        vec![(
+            "hit".into(),
+            crate::lang::elaborate_spec(&changed).expect("mutant"),
+        )],
+    );
+    let coverage = FlowSpecCoverage {
+        case_dep_sets: deps,
+        ..Default::default()
+    };
+    assert_eq!(
+        grade_auto(&loaded, &baseline, Some(&coverage), &campaign).killed,
+        1
+    );
+}
+
+#[test]
+fn inconclusive_mutants_never_earn_a_kill_or_survival() {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024 * 1024)
+        .spawn(|| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = named_flow(dir.path(), "fn f() -> Int { 1 } test t { f() }", &["t"]);
+            let (manifest, loaded, baseline) = run_kayo_flow(&path, None, None).expect("baseline");
+            let edit = KayoFlowMutationInput {
+                id: "depth".into(),
+                misunderstanding: String::new(),
+                expect_survive: false,
+                overrides: BTreeMap::new(),
+            };
+            let deep =
+                crate::lang::elaborate_spec("partial fn f() -> Int { 1 + f() } test t { f() }")
+                    .expect("deep");
+            let mut campaign = schemata::Campaign::prepare(
+                None,
+                &loaded,
+                &[],
+                1,
+                vec![("depth".into(), deep.clone())],
+            );
+            campaign.curated = vec![
+                Ok(deep),
+                Err(LangError::Io {
+                    context: "read".into(),
+                    detail: "unavailable".into(),
+                }),
+                Err(LangError::parse(
+                    crate::lang::span::Span::default(),
+                    "invalid",
+                )),
+            ];
+            campaign.killers = vec![None; 4];
+            let report = grade_curated(
+                &manifest,
+                &loaded,
+                &baseline,
+                &vec![edit; 3],
+                CompareLeg::CoreEval,
+                false,
+                None,
+                None,
+                None,
+                None,
+                &campaign,
+            );
+            assert_eq!(
+                (report.killed, report.survived, report.does_not_hold),
+                (1, 0, 2),
+                "{report:?}"
+            );
+            assert_eq!(report.entries[0].status, "incomplete");
+            assert!(
+                report.entries[0]
+                    .detail
+                    .as_deref()
+                    .expect("reason")
+                    .contains("call-depth-limit")
+            );
+            assert_eq!(report.entries[1].status, "error");
+            assert_eq!(report.entries[2].status, "static_refused");
+            let auto = grade_auto(&loaded, &baseline, None, &campaign);
+            assert_eq!(
+                (auto.killed, auto.survived.len(), auto.inconclusive.len()),
+                (0, 0, 1)
+            );
+        })
+        .expect("spawn")
+        .join()
+        .expect("depth test");
+}
+
+#[test]
+fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
+    let leg = CompareLeg::CoreEval;
+    let vector = PreparedVector {
+        id: "t".into(),
+        kayo_test_src: String::new(),
+        test_name: "t".into(),
+        oracle_outcome: None,
+        oracle_phase: None,
+        pinned_expect: None,
+        projection: VectorProjection::Raw,
+    };
+    let grade = |out| {
+        grade_vector_leg_outcomes(
+            &vector,
+            None,
+            false,
+            &[leg],
+            &BTreeMap::from([(leg, vec![out])]),
+            0,
+        )
+    };
+    let refused = |phase| {
+        grade(CanonicalOutcome::Refused {
+            code: "same".into(),
+            phase,
+        })
+    };
+    let base = refused(RefusalPhase::Runtime);
+    assert_eq!(
+        mutation_changed(&base, &refused(RefusalPhase::Static), leg),
+        Ok(true)
+    );
+    assert_eq!(
+        mutation_changed(
+            &base,
+            &grade(CanonicalOutcome::Error {
+                message: "host".into()
+            }),
+            leg
+        ),
+        Err("error")
+    );
+    assert_eq!(
+        mutation_changed(
+            &base,
+            &grade(CanonicalOutcome::NotRun {
+                reason: crate::lang::compare::NotRunReason::NoCases
+            }),
+            leg
+        ),
+        Err("not_run")
+    );
+}

@@ -878,7 +878,21 @@ mod tests {
         let prog = load_program_with_imports(&entry).expect("load kayo-lang/spec");
         let core = check_and_elaborate(&prog).expect("elaborate kayo-lang/spec");
 
-        assert_eq!(core.modules.len(), 7, "expected 7 kayo-lang spec modules");
+        let mut modules: Vec<_> = core.modules.iter().map(|m| m.id.as_str()).collect();
+        modules.sort_unstable();
+        assert_eq!(
+            modules,
+            [
+                "ast",
+                "check",
+                "eval",
+                "eval_base",
+                "helpers",
+                "lower_to_core",
+                "main",
+                "syntax"
+            ]
+        );
         assert!(core.modules.iter().all(|m| !m.digest.is_empty()));
         assert_eq!(
             core.decl_modules

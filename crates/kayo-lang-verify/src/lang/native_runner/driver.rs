@@ -71,6 +71,9 @@ impl<A: Decode, B: Decode> Decode for (A, B) {
 
 fn hex(input: &mut &str) -> Option<u16> {
     let (digits, rest) = input.split_at_checked(4)?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     *input = rest;
     u16::from_str_radix(digits, 16).ok()
 }
@@ -111,8 +114,10 @@ fn string(input: &mut &str) -> Option<String> {
     }
 }
 
+const JSON_WS: [char; 4] = [' ', '\t', '\r', '\n'];
+
 fn take(input: &mut &str, token: &str) -> bool {
-    if let Some(rest) = input.trim_start().strip_prefix(token) {
+    if let Some(rest) = input.trim_start_matches(JSON_WS).strip_prefix(token) {
         *input = rest;
         true
     } else {
@@ -215,7 +220,9 @@ fn main() -> io::Result<()> {
         let line = line?;
         let mut rest = line.as_str();
         match parse(&mut rest, 0) {
-            Some(ref call @ Arg::Array(ref items)) if rest.trim().is_empty() => {
+            Some(ref call @ Arg::Array(ref items))
+                if rest.trim_start_matches(JSON_WS).is_empty() =>
+            {
                 let calls = if matches!(items.first(), Some(Arg::Text(_))) {
                     std::slice::from_ref(call)
                 } else {

@@ -896,7 +896,7 @@ fn audit_prepared_driver<'scope>(
             cur.survived = mrep
                 .entries
                 .iter()
-                .filter(|e| !e.holds || e.status == "survived")
+                .filter(|e| e.status == "survived")
                 .map(|e| e.id.clone())
                 .collect();
             cur.entries = mrep

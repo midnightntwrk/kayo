@@ -31,7 +31,7 @@ use crate::lang::parser::parse_program;
 pub const DEFAULT_FUZZ_SEED: u64 = 0x4B41_594F_0001_2026;
 
 const FUZZ_SUMMARY_REF_NAMESPACE: &str = "hillclimb-fuzz-summary";
-const FUZZ_SUMMARY_SCHEMA: u16 = 1;
+const FUZZ_SUMMARY_SCHEMA: u16 = 2;
 const DOMAIN_FUZZ_SUMMARY_KEY: &[u8] = b"kayo-dsl:v1:fuzz-summary-key\0";
 
 const WELL_TYPED_COUNT: usize = 700;
@@ -581,6 +581,77 @@ fn make_syntax_corrupted_twin(src: &str, idx: usize) -> String {
     }
 }
 
+fn summary_error(err: impl std::fmt::Display) -> LangError {
+    LangError::Backend {
+        backend: "fuzz",
+        detail: format!("fuzz summary cache failure: {err}"),
+    }
+}
+
+fn check_batch_length(leg: &str, expected: usize, actual: usize) -> Result<(), LangError> {
+    if expected != actual {
+        return Err(LangError::Backend {
+            backend: "fuzz",
+            detail: format!("{leg} batch length mismatch (expected {expected}, got {actual})"),
+        });
+    }
+    Ok(())
+}
+
+fn read_summary(
+    cache: &dyn crate::lang::cache::ArtifactCache,
+    key: &crate::lang::cache::CacheKey,
+) -> Result<Option<FuzzAuditSummary>, LangError> {
+    if let Some(digest) = cache
+        .get_ref(FUZZ_SUMMARY_REF_NAMESPACE, key)
+        .map_err(summary_error)?
+    {
+        let blob = cache
+            .get_blob(&digest)
+            .map_err(summary_error)?
+            .ok_or_else(|| summary_error("missing blob"))?;
+        if blob.kind != crate::lang::cache::CacheArtifactKind::OutcomeRecord
+            || blob.schema != FUZZ_SUMMARY_SCHEMA
+        {
+            return Err(summary_error("invalid summary envelope"));
+        }
+        let cached: FuzzAuditSummary =
+            serde_json::from_slice(&blob.payload).map_err(summary_error)?;
+        check_batch_length(
+            "cached fuzz",
+            WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2,
+            cached.total_programs,
+        )?;
+        return Ok(Some(cached));
+    }
+
+    Ok(None)
+}
+
+fn store_summary(
+    cache: &dyn crate::lang::cache::ArtifactCache,
+    key: &crate::lang::cache::CacheKey,
+    summary: &FuzzAuditSummary,
+) -> Result<(), LangError> {
+    let bytes = serde_json::to_vec(summary).map_err(summary_error)?;
+    let lease = cache
+        .acquire_lease(FUZZ_SUMMARY_REF_NAMESPACE)
+        .map_err(summary_error)?;
+    let digest = cache
+        .put_blob(
+            crate::lang::cache::CacheArtifactKind::OutcomeRecord,
+            FUZZ_SUMMARY_SCHEMA,
+            &[],
+            &bytes,
+        )
+        .map_err(summary_error)?;
+    cache
+        .put_ref(FUZZ_SUMMARY_REF_NAMESPACE, key, digest)
+        .map_err(summary_error)?;
+    drop(lease);
+    Ok(())
+}
+
 /// Run the 1,024-program deterministic Generated Differential Fuzzing axis against the
 /// self-hosted `[spec]` (`base_core`) and Rust `{core-eval, native, lean}`.
 ///
@@ -622,11 +693,7 @@ pub(super) fn run_generated_differential_fuzz(
     };
 
     if let (Some(cache), Some(key)) = (artifact_cache, summary_cache_key.as_ref())
-        && let Ok(Some(digest)) = cache.get_ref(FUZZ_SUMMARY_REF_NAMESPACE, key)
-        && let Ok(Some(blob)) = cache.get_blob(&digest)
-        && blob.kind == crate::lang::cache::CacheArtifactKind::OutcomeRecord
-        && blob.schema == FUZZ_SUMMARY_SCHEMA
-        && let Ok(cached) = serde_json::from_slice::<FuzzAuditSummary>(&blob.payload)
+        && let Some(cached) = read_summary(cache, key)?
     {
         return Ok(cached);
     }
@@ -717,10 +784,11 @@ pub(super) fn run_generated_differential_fuzz(
             &count_bytes,
         ],
         || {
-            if let Ok(Some(rows)) = crate::lang::compare::evaluate_native_coverage(
+            if let Some(rows) = crate::lang::flow::native_coverage_or_fallback(
                 base_core,
                 &spec_test_refs,
                 wasm_hooks,
+                "ordinary Native fuzz execution",
             ) {
                 return rows.into_iter().map(|(out, _)| out).collect();
             }
@@ -734,6 +802,7 @@ pub(super) fn run_generated_differential_fuzz(
     )?;
 
     drop(timer);
+    check_batch_length("spec-native", cases.len(), spec_outcomes.len())?;
     for (i, (case, spec_raw)) in cases.iter().zip(&spec_outcomes).enumerate() {
         let spec_proj = project_spec_source_outcome(spec_raw);
         if let Some(rust_out) = &rust_outcomes[i]
@@ -855,12 +924,7 @@ pub(super) fn run_generated_differential_fuzz(
             let (native, compiled) = result?;
             for (leg, outputs) in [("rust-native", Some(native)), ("rust-lean", compiled)] {
                 let Some(outputs) = outputs else { continue };
-                if outputs.len() != chunk.len() {
-                    return Err(LangError::Backend {
-                        backend: "fuzz",
-                        detail: format!("{leg} batch length mismatch"),
-                    });
-                }
+                check_batch_length(leg, chunk.len(), outputs.len())?;
                 for (&idx, out) in chunk.iter().zip(&outputs) {
                     let got = canonical_outcome_to_oracle_str(out);
                     if let Some(expected) = &rust_outcomes[idx]
@@ -901,18 +965,8 @@ pub(super) fn run_generated_differential_fuzz(
 
     if summary.failed == 0
         && let (Some(cache), Some(key)) = (artifact_cache, summary_cache_key.as_ref())
-        && let Ok(bytes) = serde_json::to_vec(&summary)
-        && let Ok(lease) = cache.acquire_lease(FUZZ_SUMMARY_REF_NAMESPACE)
     {
-        if let Ok(digest) = cache.put_blob(
-            crate::lang::cache::CacheArtifactKind::OutcomeRecord,
-            FUZZ_SUMMARY_SCHEMA,
-            &[],
-            &bytes,
-        ) {
-            let _ = cache.put_ref(FUZZ_SUMMARY_REF_NAMESPACE, key, digest);
-        }
-        drop(lease);
+        store_summary(cache, key, &summary)?;
     }
 
     Ok(summary)
@@ -932,6 +986,37 @@ fn canonical_outcome_to_oracle_str(out: &CanonicalOutcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spec_batch_rejects_short_and_extra_responses() {
+        for actual in [1, 3] {
+            let err = check_batch_length("spec-native", 2, actual).expect_err("mismatched batch");
+            assert!(
+                err.to_string()
+                    .contains("spec-native batch length mismatch")
+            );
+        }
+        check_batch_length("spec-native", 2, 2).expect("exact batch");
+    }
+
+    #[test]
+    fn cached_fuzz_summary_must_account_for_the_entire_batch() {
+        use crate::lang::cache::{CacheKey, MemoryCache, ToolchainId};
+        let cache = MemoryCache::new();
+        let key = CacheKey::from_parts(
+            FUZZ_SUMMARY_REF_NAMESPACE,
+            FUZZ_SUMMARY_SCHEMA,
+            ToolchainId::dev(),
+            &[b"test"],
+        );
+        assert!(read_summary(&cache, &key).expect("miss").is_none());
+        store_summary(&cache, &key, &FuzzAuditSummary::default()).expect("write");
+        let err = read_summary(&cache, &key).expect_err("partial summary");
+        assert!(
+            err.to_string()
+                .contains("cached fuzz batch length mismatch")
+        );
+    }
 
     #[test]
     fn generated_fuzz_corpus_elaborates_and_evaluates_soundly_in_rust() {

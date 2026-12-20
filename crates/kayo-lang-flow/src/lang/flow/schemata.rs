@@ -47,9 +47,7 @@ impl Campaign {
             campaign.runner = match MutantSchemata::build(core, &programs) {
                 Ok(result) => result,
                 Err(e) => {
-                    if std::env::var_os("KAYO_PROFILE").is_some() {
-                        eprintln!("schemata fallback: {e}");
-                    }
+                    eprintln!("schemata compilation failed, falling back to CoreEval: {e}");
                     None
                 }
             };
@@ -164,8 +162,12 @@ impl Campaign {
                 break;
             }
             let batch: Vec<_> = active.iter().map(|(_, id, k)| (*id, &tests[k])).collect();
-            let Ok(results) = runner.batch(base, &batch) else {
-                return;
+            let results = match runner.batch(base, &batch) {
+                Ok(results) => results,
+                Err(err) => {
+                    eprintln!("schemata batch failed, falling back to CoreEval: {err}");
+                    return;
+                }
             };
             for ((index, _, (si, vi)), outcome) in active.into_iter().zip(results) {
                 if self.killers[index].is_some()
@@ -187,11 +189,7 @@ impl Campaign {
                     0,
                 );
                 let reference = rows[v.id.as_str()];
-                let expected = reference
-                    .legs
-                    .get(leg.as_str())
-                    .or(reference.oracle.as_ref());
-                if !row.holds || (expected.is_some() && row.legs.get(leg.as_str()) != expected) {
+                if super::mutation_changed(reference, &row, leg) == Ok(true) {
                     self.killers[index] = Some((si, vi));
                 }
             }
@@ -235,7 +233,7 @@ mod tests {
                         manifest.oracle.jobs.unwrap_or(1),
                         auto,
                     );
-                    let grade = |c: &Campaign| {
+                    let grade = |c: &Campaign, optimized: bool| {
                         (
                             grade_curated(
                                 &manifest,
@@ -245,16 +243,16 @@ mod tests {
                                 CompareLeg::CoreEval,
                                 false,
                                 None,
-                                deps,
+                                if optimized { deps } else { None },
                                 None,
                                 None,
                                 c,
                             )
                             .entries,
-                            grade_auto(&loaded, &baseline, Some(&coverage), c),
+                            grade_auto(&loaded, &baseline, optimized.then_some(&coverage), c),
                         )
                     };
-                    let expected = grade(&campaign);
+                    let expected = grade(&campaign, false);
                     assert_eq!(expected.0.len(), count);
                     assert!(expected.0.iter().all(|entry| entry.holds
                         && matches!(entry.status.as_str(), "killed" | "static_refused")));
@@ -279,7 +277,7 @@ mod tests {
                             .expect("killed mutant");
                         assert_eq!(expected.1.killed_by[pos].as_ref(), *native, "{spec} {tag}");
                     }
-                    assert_eq!(expected, grade(&campaign));
+                    assert_eq!(expected, grade(&campaign, true));
                 }
             })
             .expect("spawn")

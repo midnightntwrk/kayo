@@ -1355,7 +1355,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
         } else {
             let _ = writeln!(
                 out,
-                "  <div class=\"warn-box\">\n    <div class=\"warn-hdr\">&#9888; Surviving Spec Misunderstandings <span class=\"mono sm\">({})</span></div>\n    <table class=\"data-tbl tbl-warn\"><thead><tr><th class=\"num\">#</th><th>Mutation ID</th><th>Description</th><th>Status</th></tr></thead><tbody>",
+                "  <div class=\"warn-box\">\n    <div class=\"warn-hdr\">&#9888; Survivors and expectation failures <span class=\"mono sm\">({})</span></div>\n    <table class=\"data-tbl tbl-warn\"><thead><tr><th class=\"num\">#</th><th>Mutation ID</th><th>Description</th><th>Status</th></tr></thead><tbody>",
                 survived.len()
             );
             for (i, e) in survived.iter().enumerate() {
@@ -1414,6 +1414,14 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
         report.mutations.total,
         report.mutations.survived.len()
     );
+    for (id, detail) in &report.mutations.inconclusive {
+        let _ = writeln!(
+            out,
+            "  <p>Inconclusive mutation <code>{}</code> {}</p>",
+            esc(id),
+            esc(detail)
+        );
+    }
     if report.mutations.survived.is_empty() {
         out.push_str("  <p class=\"muted\">0 surviving semantic mutants.</p>\n");
     } else {

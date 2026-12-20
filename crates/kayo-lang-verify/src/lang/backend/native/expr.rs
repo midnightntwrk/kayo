@@ -246,7 +246,7 @@ impl<'a> EmitCtx<'a> {
     fn emit_var(&self, name: &str) -> String {
         if !self.locals.contains_key(name) && self.types.consts.contains_key(name) {
             if self.types.lazy.contains(name) {
-                return format!("__kayo_const_{name}()?");
+                return format!("__kayo_lazy_{name}(__kayo_hooks)?");
             }
             return format!("(__kayo_const_{name}).clone()");
         }
@@ -807,12 +807,6 @@ impl<'a> EmitCtx<'a> {
             }
             B::MapEntries => {
                 let m = self.emit_expr(&as_[0], None);
-                if self.types.coverage.is_some()
-                    && let Some(entries) =
-                        super::coverage::map_entries(self.types, &m, as_[0].ty().repr())
-                {
-                    return Some(entries);
-                }
                 format!(
                     "__kayo_map_entries(&({m})).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()"
                 )

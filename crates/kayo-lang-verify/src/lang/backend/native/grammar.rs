@@ -177,7 +177,10 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
     );
     for (idx, token) in g.tokens.iter().enumerate() {
         if !token.is_skip && token.pattern.starts_with("[0-9]") {
-            let _ = writeln!(out, "            i = i.max(start + __kayo_prefix_{gname}_{idx}(&src[start..]));");
+            let _ = writeln!(
+                out,
+                "            if parsing {{ i = i.max(start + __kayo_prefix_{gname}_{idx}(&src[start..])); }}"
+            );
         }
     }
     out.push_str(
