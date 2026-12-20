@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kayo_dsl::lang::audit::patterns::{
     FmtPatternSpec, FmtTokenMatcher, HubEdges, WaiverScope, WaiverSpec, WaiverStanding,
-    build_obligation_leg_matrix, evaluate_query_obligation, match_fmt_pattern_in_kayo_source,
-    reconcile_waivers, uncovered_obligations_for_fuzzing, validate_obligation_query_for_driver,
+    build_obligation_leg_matrix, evaluate_query_obligation, find_obligation_leg_blind_spots,
+    match_fmt_pattern_in_kayo_source, reconcile_waivers, reconcile_waivers_with_cases,
+    uncovered_obligations_for_fuzzing, validate_obligation_query_for_driver,
 };
 use kayo_dsl::lang::audit::review::{CaseReviewInfo, CaseReviewStatus};
 use kayo_dsl::lang::audit::{
@@ -18,11 +19,14 @@ use kayo_dsl::lang::compare::CompareLeg;
 use kayo_dsl::lang::core_eval::{EvalOutcome, eval_program_with_rich_coverage};
 use kayo_dsl::lang::core_hash::hub_interface_digest;
 use kayo_dsl::lang::coverage::{CoverageConfig, CoverageSchema, FnBranchMode, RichCaseCoverage};
-use kayo_dsl::lang::depset::{Fmt2dCacheEntry, eval_program_rich_coverage_cached};
+use kayo_dsl::lang::depset::{
+    Fmt2dCacheEntry, eval_program_rich_coverage_cached, eval_test_rich_coverage_cached,
+};
 use kayo_dsl::lang::elaborate_spec;
 use kayo_dsl::lang::prove::{
-    RuleWindowProofStatus, check_rule_window_reachability, is_law_proved_for_waiver,
-    prove_core_laws_with_z3, z3_available,
+    RuleWindowProofStatus, check_rule_window_reachability, check_rule_window_reachability_cached,
+    is_law_proved_for_waiver, is_law_proved_for_waiver_target, prove_core_laws_with_z3,
+    z3_available,
 };
 
 #[test]
@@ -484,6 +488,9 @@ grammar G: L <-> E {
         directive_trivia_hits: BTreeSet::new(),
         lr_conflicts_hit: BTreeSet::new(),
         merge_hazards_hit: BTreeSet::new(),
+        token_term_pairs_hit: Vec::new(),
+        has_lints: false,
+        has_long_line_no_lint: false,
     };
     entry.store(&cache, &tc, "c1", "src_hash").expect("store fmt2d");
     assert!(
@@ -670,17 +677,24 @@ machine M {
     states { Done }
     tapes { x: Int }
 }
+query always_ok() -> Bool { true }
 query has_let(src: Str) -> Bool { Str::starts_with(src, "let ") }
+query src_and_out(src: Str, out: Str) -> Bool { Str::starts_with(src, "let ") && out == "ok" }
 query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
 "#;
     let q_core = elaborate_spec(q_spec).expect("elaborate query spec");
 
+    assert!(validate_obligation_query_for_driver(&q_core, "always_ok", "source").is_ok());
     assert!(validate_obligation_query_for_driver(&q_core, "has_let", "source").is_ok());
+    assert!(validate_obligation_query_for_driver(&q_core, "src_and_out", "source").is_ok());
     assert!(
         validate_obligation_query_for_driver(&q_core, "trace_only", "source").is_err(),
         "Trace<M> query must be statically rejected on outcome-only driver `source`"
     );
-    assert!(validate_obligation_query_for_driver(&q_core, "trace_only", "kayo-tests").is_ok());
+    assert!(
+        validate_obligation_query_for_driver(&q_core, "trace_only", "kayo-tests").is_err(),
+        "Trace<M> query must also be statically rejected until runtime Trace<M> binding is implemented"
+    );
 
     let mk_case = |id: &str, src: &str, ok: bool, native_ok: bool| {
         let mut legs = BTreeMap::new();
@@ -881,6 +895,454 @@ expect = "ok:int(10)"
         report.gaps.iter().any(|g| g.axis == "coverage-lies"),
         "expected --next gaps to surface coverage-lies axis"
     );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn z3_rule_window_soundness_state_payloads_callable_self_windows_and_cache() {
+    if !z3_available() {
+        return;
+    }
+    // 1. State payload transition: S0(x) -> S1(x + 1) where x == 0 followed by S1(y) -> S2(y):
+    //    - when rule_b requires y == 1: REACHABLE (must NEVER report false Unsat!)
+    //    - when rule_b requires y == 0: UNREACHABLE (proved Unsat via state payload threading!)
+    let stateful_spec = r"
+machine StatePayload {
+    states { S0(Int), S1(Int), S2(Int) }
+    tapes { dummy: Int }
+    rule step_a: S0(x) -> S1(x + 1) {
+        dummy: d => d
+    } where {
+        requires x == 0;
+    }
+    rule step_b_ok: S1(y) -> S2(y) {
+        dummy: d => d
+    } where {
+        requires y == 1;
+    }
+    rule step_b_impossible: S1(y) -> S2(y) {
+        dummy: d => d
+    } where {
+        requires y == 0;
+    }
+}
+";
+    let st_core = elaborate_spec(stateful_spec).expect("elaborate stateful_spec");
+    let (st_ok, d_ok) =
+        check_rule_window_reachability(&st_core, "StatePayload", "step_a", "step_b_ok");
+    assert_ne!(
+        st_ok,
+        RuleWindowProofStatus::Unreachable,
+        "step_a -> step_b_ok is reachable (0 + 1 == 1), must NOT be false Unsat: {d_ok}"
+    );
+    let (st_bad, d_bad) =
+        check_rule_window_reachability(&st_core, "StatePayload", "step_a", "step_b_impossible");
+    assert_eq!(
+        st_bad,
+        RuleWindowProofStatus::Unreachable,
+        "step_a -> step_b_impossible is unreachable (0 + 1 != 0), expected Unreachable: {d_bad}"
+    );
+
+    // 2. Callable self-window (r -> r) taking DIFFERENT inputs across two consecutive calls,
+    //    AND an earlier autonomous rule that must NOT falsely shadow a callable rule!
+    let callable_spec = r"
+machine CallableSelf {
+    states { Run }
+    tapes { flag: Int }
+    rule auto_noop: Run -> Run {
+        flag: f => f
+    } where {
+        requires f == 0;
+    }
+    rule step(x: Int): Run -> Run {
+        flag: f => if f == 0 { 1 } else { 0 }
+    } where {
+        requires (f == 0 && x == 0) || (f == 1 && x == 1);
+    }
+}
+";
+    let call_core = elaborate_spec(callable_spec).expect("elaborate callable_spec");
+    let (st_self, d_self) =
+        check_rule_window_reachability(&call_core, "CallableSelf", "step", "step");
+    assert_ne!(
+        st_self,
+        RuleWindowProofStatus::Unreachable,
+        "callable self-window step(0) -> step(1) is reachable (must NOT reuse step-1 arg or be shadowed by auto_noop!): {d_self}"
+    );
+
+    // 3. Cached Z3 rule-window lookup returns identical Unreachable verdict on warm hit.
+    let cache = MemoryCache::new();
+    let tc = ToolchainId::dev();
+    let tbl = st_core.digest_table();
+    let (c1, _) = check_rule_window_reachability_cached(
+        &st_core,
+        &tbl,
+        "StatePayload",
+        "step_a",
+        "step_b_impossible",
+        Some(&cache),
+        &tc,
+    );
+    let (c2, _) = check_rule_window_reachability_cached(
+        &st_core,
+        &tbl,
+        "StatePayload",
+        "step_a",
+        "step_b_impossible",
+        Some(&cache),
+        &tc,
+    );
+    assert_eq!(c1, RuleWindowProofStatus::Unreachable);
+    assert_eq!(c2, RuleWindowProofStatus::Unreachable);
+}
+
+#[test]
+fn bits_pairs_runtime_recording_and_shared_schema_cas_early_cutoff() {
+    let spec = r"
+fn decode_byte(b: U8) -> U8 {
+    match b {
+        bits![hi: 4, lo: 4] => hi + lo,
+        _ => 0,
+    }
+}
+fn cold_fn(x: Int) -> Int { x + 1 }
+test t { decode_byte(18) }
+";
+    let core = elaborate_spec(spec).expect("elaborate bits spec");
+    let schema = std::sync::Arc::new(CoverageSchema::from_program(&core));
+    assert!(
+        !schema.static_bits_pairs.is_empty(),
+        "expected static_bits_pairs for multi-field Pat::Bits"
+    );
+
+    let cfg = CoverageConfig {
+        depth: 2,
+        ..CoverageConfig::default()
+    };
+    let universe = schema.obligations_for_config(&cfg);
+    assert!(universe.iter().any(|id| id.starts_with("bits::decode_byte#")));
+
+    // Shared-schema cached evaluation hits `bits::decode_byte#...` and hits CAS after editing `cold_fn`!
+    let cache = MemoryCache::new();
+    let tc = ToolchainId::dev();
+    let table = core.digest_table();
+    let (w1, _ds1, hit1) = eval_test_rich_coverage_cached(
+        &core,
+        &table,
+        &core.tests[0],
+        &schema,
+        &BTreeMap::new(),
+        &cache,
+        &tc,
+        "bits-case",
+    )
+    .expect("cold cached eval");
+    assert!(!hit1);
+    let hit_ids = w1.coverage.hit_obligation_ids();
+    assert!(
+        hit_ids.iter().any(|id| id.starts_with("bits::decode_byte#")),
+        "Pat::Bits match arm must record runtime `bits::...` hit, got {hit_ids:?}"
+    );
+
+    // Edit unrelated `cold_fn`: early-cutoff CAS MUST hit without re-evaluating!
+    let core2 = elaborate_spec(&spec.replace("x + 1", "x * 99")).expect("elaborate v2");
+    let table2 = core2.digest_table();
+    let schema2 = std::sync::Arc::new(CoverageSchema::from_program(&core2));
+    let (w2, _ds2, hit2) = eval_test_rich_coverage_cached(
+        &core2,
+        &table2,
+        &core2.tests[0],
+        &schema2,
+        &BTreeMap::new(),
+        &cache,
+        &tc,
+        "bits-case",
+    )
+    .expect("warm early-cutoff eval");
+    assert!(hit2, "editing unrelated cold_fn must hit CaseRichCoverageWitness CAS");
+    assert_eq!(w1.coverage, w2.coverage);
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "covers unrelated-law rejection, cross-machine isolation, typos, CheckedOnRuns, and hub validation")]
+fn waiver_hardening_target_relevance_typos_hub_evidence_and_checked_on_runs() {
+    let spec = r#"
+machine M1 {
+    states { A }
+    tapes { x: Int }
+    rule inc: A -> A { x: n => n + 1 }
+}
+machine M2 {
+    states { A }
+    tapes { x: Int }
+    rule inc: A -> A { x: n => n + 1 }
+}
+law trivial: forall x: Int . x == x;
+law m2_step: forall [s1, s2] in M2::steps . s2.tapes.x >= s1.tapes.x;
+law m2_step_init: true;
+law m1_runs: forall [first, .., last] in M1::runs . last.tapes.x >= first.tapes.x;
+query bad_q(src: Str) -> Bool { src == "never-matches" }
+"#;
+    let core = elaborate_spec(spec).expect("elaborate waiver hardening spec");
+    let z3_rows = vec![
+        ProofLawRow {
+            case_id: "spec".to_owned(),
+            law_name: "trivial".to_owned(),
+            discharge: None,
+            status: "proved".to_owned(),
+            detail: String::new(),
+        },
+        ProofLawRow {
+            case_id: "spec".to_owned(),
+            law_name: "m2_step".to_owned(),
+            discharge: None,
+            status: "proved".to_owned(),
+            detail: String::new(),
+        },
+        ProofLawRow {
+            case_id: "spec".to_owned(),
+            law_name: "m2_step_init".to_owned(),
+            discharge: None,
+            status: "proved".to_owned(),
+            detail: String::new(),
+        },
+    ];
+
+    // 1. Unrelated `law trivial` MUST NOT grant `standing = "proved"` for machine M1!
+    assert!(
+        !is_law_proved_for_waiver_target(&core, "trivial", Some("M1"), None, &z3_rows, &[]),
+        "unrelated law trivial must not prove an M1 waiver"
+    );
+    // 2. Cross-machine `M2::steps` law MUST NOT grant `standing = "proved"` for machine M1!
+    assert!(
+        !is_law_proved_for_waiver_target(&core, "m2_step", Some("M1"), None, &z3_rows, &[]),
+        "M2::steps law must not prove an M1 waiver"
+    );
+    // 3. Matching `M2::steps` + `m2_step_init` DOES grant `standing = "proved"` for M2!
+    assert!(is_law_proved_for_waiver_target(
+        &core,
+        "m2_step",
+        Some("M2"),
+        None,
+        &z3_rows,
+        &[]
+    ));
+
+    let universe: BTreeSet<String> = ["rule::M1::inc".to_owned(), "rule_win::M1::inc->inc".to_owned()]
+        .into_iter()
+        .collect();
+    let hits = BTreeSet::new();
+
+    // 4. Typo item waiver MUST fail gate (never silently succeed with matched=0!).
+    let w_typo = WaiverSpec {
+        scope: WaiverScope::Item,
+        item: Some("rule::Typo::nope".to_owned()),
+        reason: "typo".to_owned(),
+        ..WaiverSpec::default()
+    };
+    let (_, _, fails_typo) = reconcile_waivers(&core, &[w_typo], &universe, &hits, &z3_rows, &[]);
+    assert!(
+        fails_typo.iter().any(|f| f.contains("does not match")),
+        "typo item waiver must fail gate: {fails_typo:?}"
+    );
+
+    // 5. LawBody::Runs yields `WaiverStanding::CheckedOnRuns` (never `Proved`).
+    let w_runs = WaiverSpec {
+        scope: WaiverScope::Item,
+        item: Some("rule::M1::inc".to_owned()),
+        law: Some("m1_runs".to_owned()),
+        reason: "runs check".to_owned(),
+        ..WaiverSpec::default()
+    };
+    let (_, rows_runs, fails_runs) =
+        reconcile_waivers(&core, &[w_runs], &universe, &hits, &z3_rows, &[]);
+    assert!(fails_runs.is_empty(), "{fails_runs:?}");
+    assert_eq!(rows_runs[0].standing, WaiverStanding::CheckedOnRuns);
+
+    // 6. Unknown hub target fails gate even if digest matches empty hash.
+    let bad_digest = hub_interface_digest(&core, "rule_windows", "NoSuchMachine");
+    let w_bad_hub = WaiverSpec {
+        scope: WaiverScope::Hub,
+        family: Some("rule_windows".to_owned()),
+        target: Some("NoSuchMachine".to_owned()),
+        edges: HubEdges::Both,
+        digest: Some(bad_digest),
+        reason: "typo hub".to_owned(),
+        ..WaiverSpec::default()
+    };
+    let (waived_bad, _, fails_bad_hub) = reconcile_waivers_with_cases(
+        &core,
+        &[w_bad_hub],
+        &universe,
+        &hits,
+        &z3_rows,
+        &[],
+        &[],
+        &BTreeMap::new(),
+    );
+    assert!(waived_bad.is_empty());
+    assert!(
+        fails_bad_hub.iter().any(|f| f.contains("unknown rule_windows target")),
+        "unknown hub target must fail gate: {fails_bad_hub:?}"
+    );
+}
+
+#[test]
+fn lalr1_bfs_conflict_skeletons_blind_spots_and_fmt_off_close_delim() {
+    // 1. LALR(1) BFS conflict skeleton synthesizer produces concrete `<prefix> · <lookahead>` recipes.
+    let all_conflicts = kayo_dsl::lang::fmt::kayo_lang_positive_resolved_conflicts();
+    assert!(!all_conflicts.is_empty());
+    let sample: BTreeSet<String> = all_conflicts.iter().take(12).cloned().collect();
+    let skels = kayo_dsl::lang::fmt::kayo_lang_lr_conflict_skeletons(&sample);
+    assert!(
+        !skels.is_empty(),
+        "expected BFS to synthesize token skeletons for kayo-lang LR(1) conflicts"
+    );
+    for (k, v) in &skels {
+        assert!(
+            v.contains('·'),
+            "skeleton for `{k}` should contain lookahead separator `·`, got `{v}`"
+        );
+    }
+
+    // 2. `Obligation × Leg` differential blind-spot detector flags legs with 0 Agree hits.
+    let rows = vec![kayo_dsl::lang::audit::patterns::ObligationLegRow {
+        obligation_id: "rule::Cpu::add".to_owned(),
+        covered_by: vec!["c1".to_owned()],
+        leg_covered: BTreeMap::from([
+            ("core-eval".to_owned(), true),
+            ("native".to_owned(), true),
+            ("lean".to_owned(), false),
+        ]),
+    }];
+    let spots = find_obligation_leg_blind_spots(
+        &rows,
+        &["core-eval".to_owned(), "native".to_owned(), "lean".to_owned()],
+    );
+    assert_eq!(spots.len(), 1);
+    assert_eq!(spots[0].obligation_id, "rule::Cpu::add");
+    assert_eq!(spots[0].uncovered_legs, vec!["lean".to_owned()]);
+
+    // 3. `// kayo-fmt: off` spanning across a closing `}` preserves raw indentation verbatim
+    //    and remains idempotent!
+    let src = "fn f() -> Int {\n    // kayo-fmt: off\n    let   x = 1;\n        }\n";
+    let once = kayo_dsl::lang::fmt::format_source(src).expect("format once");
+    assert!(
+        once.contains("        }"),
+        "closing `}}` inside kayo-fmt: off must preserve verbatim indentation:\n{once}"
+    );
+    let twice = kayo_dsl::lang::fmt::format_source(&once).expect("format twice");
+    assert_eq!(once, twice, "formatting must remain idempotent");
+}
+
+#[test]
+fn end_to_end_strict_fn_branches_z3_pruning_and_html_tables() {
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-e2e-d2-prune-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+
+    let spec = r#"
+machine PruneM {
+    states { Run }
+    tapes { x: Int }
+    rule set_pos: Run -> Run {
+        x: n => 10
+    } where {
+        requires n < 0;
+    }
+    rule need_neg: Run -> Run {
+        x: n => n - 1
+    } where {
+        requires n < 0;
+    }
+}
+fn eval_src(s: Str) -> Int {
+    if s == "a" { 1 } else { 2 }
+}
+"#;
+    std::fs::write(tmp.join("spec/prune.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.join("cases/a.txt"), "a").expect("write a");
+    let manifest = r#"
+[spec]
+entry = "spec/prune.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[oracle]
+kind = "none"
+
+[coverage]
+depth = 2
+fn_branches = "strict"
+
+[[program]]
+id = "case-a"
+file = "cases/a.txt"
+expect = "ok:int(1)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest).expect("write manifest");
+
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: false,
+        run_prove: true,
+        gate: true,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit");
+
+    // 1. `fn_branches = "strict"` MUST fail `--gate` because `else` branch of `eval_src` is uncovered!
+    assert!(
+        !report.gate_ok,
+        "fn_branches = strict must block --gate when else branch is uncovered"
+    );
+    assert!(
+        report
+            .gate_failures
+            .iter()
+            .any(|f| f.contains("Strict fn_branches")),
+        "expected Strict fn_branches gate failure, got {:?}",
+        report.gate_failures
+    );
+
+    // 2. Z3 `Unsat` pruning MUST prove `rule_win::PruneM::set_pos->need_neg` unreachable and
+    //    record it with `standing == Proved` (never shrinking `total`!).
+    if z3_available() {
+        let z3_row = report
+            .coverage
+            .waivers
+            .iter()
+            .find(|w| w.id == "rule_win::PruneM::set_pos->need_neg")
+            .expect("expected Z3-pruned waiver row for set_pos->need_neg");
+        assert_eq!(z3_row.standing, WaiverStanding::Proved);
+
+        let sem_axis = report
+            .axes
+            .iter()
+            .find(|a| a.key == "semantic-depth-coverage")
+            .expect("expected semantic-depth-coverage axis");
+        assert!(
+            sem_axis.waived >= 1,
+            "Z3-pruned rule window must appear in `waived` bucket (Invariant I-1), got {sem_axis:?}"
+        );
+    }
+
+    // 3. HTML & summary text render the new waiver standing table cleanly.
+    let html = kayo_dsl::lang::audit::html::render_audit_html(&report, false);
+    if z3_available() {
+        assert!(html.contains("Obligation Waivers &amp; Z3-Pruned Windows"));
+        assert!(html.contains("rule_win::PruneM::set_pos-&gt;need_neg"));
+    }
+    let summary = kayo_dsl::lang::audit::render_summary_text(&report);
+    if z3_available() {
+        assert!(summary.contains("Obligation waivers:"));
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

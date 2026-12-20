@@ -54,6 +54,19 @@ pub enum FmtDirectiveKind {
 }
 
 impl FmtDirectiveKind {
+    /// All canonical directive kinds in deterministic order.
+    pub const ALL: &'static [Self] = &[
+        Self::Block,
+        Self::Inline,
+        Self::Line,
+        Self::SoftLine,
+        Self::BlankLine,
+        Self::Chain,
+        Self::Group,
+        Self::Steerable,
+        Self::Tight,
+    ];
+
     /// Stable lowercase identifier for coverage keys (`fmt_2d::<dir>::<trivia>`).
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -565,6 +578,17 @@ pub fn reachable_terminal_pairs(g: &CoreGrammar) -> Vec<(String, String)> {
 pub fn grammar_positive_resolved_conflicts(g: &CoreGrammar) -> Vec<String> {
     let rt = g.runtime_cache.runtime(g);
     rt.positive_resolved_conflict_keys()
+}
+
+/// Synthesizes shortest LALR(1) BFS token skeletons (`<prefix> · <lookahead>`) for a set of
+/// uncovered positive resolved `LR(1)` conflict keys in `g`.
+#[must_use]
+pub fn grammar_lr_conflict_skeletons(
+    g: &CoreGrammar,
+    wanted_keys: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let rt = g.runtime_cache.runtime(g);
+    rt.synthesize_lr_conflict_skeletons(wanted_keys)
 }
 
 /// Enumerates all formable multi-character token merge hazards in `g`.
@@ -2914,6 +2938,13 @@ impl<'a> GenericCstFormatter<'a> {
         self.buf.indent += 1;
         self.emit_steerable_multiline_items(&items, &seps, sep_str, no_trailing_sep);
 
+        if self.fmt_toggle == GenericFmtToggle::VerbatimOff
+            && arena_token_leading_fmt_toggle(self.arena, close_tok) != Some(false)
+        {
+            self.buf.indent = self.buf.indent.saturating_sub(1);
+            let _ = self.try_emit_token_verbatim(close_tok);
+            return Some(close_idx);
+        }
         if arena_token_leading_fmt_toggle(self.arena, close_tok) == Some(false) {
             self.fmt_toggle = GenericFmtToggle::Active;
         }
@@ -3070,14 +3101,24 @@ impl<'a> GenericCstFormatter<'a> {
 
         self.emit_steerable_multiline_items(&items, &seps, sep_str, no_trailing_sep);
 
-        if arena_token_leading_fmt_toggle(self.arena, close_tok) == Some(false) {
-            self.fmt_toggle = GenericFmtToggle::Active;
+        if self.fmt_toggle == GenericFmtToggle::VerbatimOff
+            && arena_token_leading_fmt_toggle(self.arena, close_tok) != Some(false)
+        {
+            self.buf.indent = self.buf.indent.saturating_sub(1);
+            let _ = self.try_emit_token_verbatim(close_tok);
+        } else {
+            if arena_token_leading_fmt_toggle(self.arena, close_tok) == Some(false) {
+                self.fmt_toggle = GenericFmtToggle::Active;
+            }
+            self.buf.emit_dangling_leading_comments_arena(
+                self.arena,
+                close_tok,
+                self.effective_indent(),
+            );
+            self.buf.indent = self.buf.indent.saturating_sub(1);
+            self.ensure_newline();
+            self.emit_token_skip_leading_comments(close_tok);
         }
-        self.buf
-            .emit_dangling_leading_comments_arena(self.arena, close_tok, self.effective_indent());
-        self.buf.indent = self.buf.indent.saturating_sub(1);
-        self.ensure_newline();
-        self.emit_token_skip_leading_comments(close_tok);
 
         for i in (close_idx + 1)..child_len {
             let el = self.arena.children[child_start + i];
@@ -3091,6 +3132,13 @@ impl<'a> GenericCstFormatter<'a> {
     }
 
     fn emit_block_close_token(&mut self, close_tok: TokenId) {
+        if self.fmt_toggle == GenericFmtToggle::VerbatimOff
+            && arena_token_leading_fmt_toggle(self.arena, close_tok) != Some(false)
+        {
+            self.buf.indent = self.buf.indent.saturating_sub(1);
+            let _ = self.try_emit_token_verbatim(close_tok);
+            return;
+        }
         if arena_token_leading_fmt_toggle(self.arena, close_tok) == Some(false) {
             self.fmt_toggle = GenericFmtToggle::Active;
         }

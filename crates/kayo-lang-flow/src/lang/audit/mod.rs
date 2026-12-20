@@ -662,6 +662,9 @@ pub struct SpecCoverageReport {
     /// `Obligation × Leg` differential coverage parity matrix.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub obligation_leg_matrix: Vec<patterns::ObligationLegRow>,
+    /// Differential blind spots: obligations covered on `core-eval` with 0 `Agree` hits on another active leg.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obligation_leg_blind_spots: Vec<patterns::ObligationLegBlindSpot>,
 }
 
 pub use crate::lang::prove::{ProofLawRow, ProofLeanRow};
@@ -1034,6 +1037,9 @@ pub struct FmtCompletenessSummary {
     /// Uncovered positive resolved `LR(1)` conflict keys.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_lr_conflicts: Vec<String>,
+    /// LALR(1) BFS shortest token-sequence skeletons (`<prefix> · <lookahead>`) for uncovered conflicts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lr_conflict_skeletons: BTreeMap<String, String>,
     /// 2D Axis 9: Formable multi-character token merge hazards exercised.
     #[serde(default)]
     pub merge_hazards_hit: usize,
@@ -1267,6 +1273,72 @@ pub fn render_next_text(report: &AuditReport, limit: usize) -> String {
 #[must_use]
 pub fn render_summary_text(report: &AuditReport) -> String {
     let mut out = render_next_text(report, 10);
+    if let Some(fc) = &report.fmt_completeness {
+        let total_2d = fc.trivia_shapes_total
+            + fc.directive_trivia_total
+            + fc.lr_conflicts_total
+            + fc.merge_hazards_total;
+        if total_2d > 0 {
+            let _ = writeln!(
+                out,
+                "\nFormatter 2D ({}): trivia={}/{} | dir×trivia={}/{} | lr-conflicts={}/{} | hazards={}/{} | metamorphic={}/{}",
+                fc.mode,
+                fc.trivia_shapes_hit,
+                fc.trivia_shapes_total,
+                fc.directive_trivia_hit,
+                fc.directive_trivia_total,
+                fc.lr_conflicts_hit,
+                fc.lr_conflicts_total,
+                fc.merge_hazards_hit,
+                fc.merge_hazards_total,
+                fc.metamorphic_passed,
+                fc.metamorphic_total,
+            );
+        }
+    }
+    if !report.coverage.waivers.is_empty() {
+        let proved = report
+            .coverage
+            .waivers
+            .iter()
+            .filter(|w| w.standing == patterns::WaiverStanding::Proved)
+            .count();
+        let text_only = report
+            .coverage
+            .waivers
+            .iter()
+            .filter(|w| w.standing == patterns::WaiverStanding::Text)
+            .count();
+        let invalid = report
+            .coverage
+            .waivers
+            .iter()
+            .filter(|w| w.auto_lapsed || w.stale_digest)
+            .count();
+        let _ = writeln!(
+            out,
+            "Obligation waivers: total={} | proved={} | text={} | invalid={}",
+            report.coverage.waivers.len(),
+            proved,
+            text_only,
+            invalid
+        );
+    }
+    if !report.coverage.obligation_leg_blind_spots.is_empty() {
+        let _ = writeln!(
+            out,
+            "Differential blind spots (Obligation × Leg): {}",
+            report.coverage.obligation_leg_blind_spots.len()
+        );
+    }
+    if !report.mutations.coverage_lies.is_empty() || !report.mutations.unreached.is_empty() {
+        let _ = writeln!(
+            out,
+            "Mutation triage: coverage_lies={} | unreached={}",
+            report.mutations.coverage_lies.len(),
+            report.mutations.unreached.len()
+        );
+    }
     if !report.gate_failures.is_empty() {
         out.push_str("\nGate failures:\n");
         for f in &report.gate_failures {

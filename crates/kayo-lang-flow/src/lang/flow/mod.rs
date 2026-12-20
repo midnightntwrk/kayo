@@ -179,6 +179,9 @@ const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
     "group",
     "obligation",
     "property",
+    "coverage",
+    "waiver",
+    "fmt_pattern",
 ];
 
 /// Parsed `.kayo`-backed `FLOW.toml` manifest.
@@ -1982,8 +1985,36 @@ pub fn collect_flow_spec_coverage_for_holds(
     loaded: &LoadedFlowSpec,
     holds_case_ids: Option<&std::collections::BTreeSet<String>>,
 ) -> FlowSpecCoverage {
+    collect_flow_spec_coverage_for_holds_cached(base_core, loaded, holds_case_ids, None, None)
+}
+
+/// Content-addressed version of [`collect_flow_spec_coverage_for_holds`]:
+/// - Builds `Arc<CoverageSchema>` **once** per `base_core` (eliminating `O(N_cases * N_AST)` rebuilds).
+/// - Evaluates each vector's `TestDecl` directly against pinned `base_core` (zero World-1 cloning).
+/// - When `cache` is `Some`, reuses `CaseRichCoverageWitness` + `CaseDepSet` from CAS so warm runs
+///   and unrelated-function edits execute **0** coverage re-evaluations!
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "iterates corpus vectors and spec self-tests with shared CoverageSchema and optional CAS")]
+pub fn collect_flow_spec_coverage_for_holds_cached(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    holds_case_ids: Option<&std::collections::BTreeSet<String>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+) -> FlowSpecCoverage {
     let mut cov = FlowSpecCoverage::default();
     let base_table = base_core.digest_table();
+    let shared_schema =
+        std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(base_core));
+    let owned_tc;
+    let tc = if let Some(t) = toolchain {
+        t
+    } else {
+        owned_tc = ToolchainId::dev();
+        &owned_tc
+    };
+    let spec_scope = loaded.entry_path.to_string_lossy();
+
     for (_, vecs) in &loaded.vectors {
         for v in vecs {
             if let Some(allowed) = holds_case_ids
@@ -1991,67 +2022,129 @@ pub fn collect_flow_spec_coverage_for_holds(
             {
                 continue;
             }
-            if let Ok(core) = build_vector_core(loaded, base_core, v) {
-                let (_, rich_cov) =
-                    crate::lang::core_eval::eval_program_with_rich_coverage(
-                        &core,
+            if let Ok(test_decl) = resolve_vector_test(loaded, base_core, v) {
+                let (rich_cov, dep_set) = if let Some(c) = cache {
+                    let cache_id = format!("flow-cov::{spec_scope}::{}", v.id);
+                    if let Ok((witness, ds, _hit)) =
+                        crate::lang::depset::eval_test_rich_coverage_cached(
+                            base_core,
+                            &base_table,
+                            &test_decl,
+                            &shared_schema,
+                            &loaded.wasm_hooks,
+                            c,
+                            tc,
+                            &cache_id,
+                        )
+                    {
+                        (witness.coverage, ds)
+                    } else {
+                        let (_, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
+                            base_core,
+                            &test_decl,
+                            &shared_schema,
+                            &loaded.wasm_hooks,
+                        );
+                        let ds = build_dep_set_from_rich(base_core, &test_decl, &base_table, &rc);
+                        (rc, ds)
+                    }
+                } else {
+                    let (_, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
+                        base_core,
+                        &test_decl,
+                        &shared_schema,
                         &loaded.wasm_hooks,
                     );
-                let r_hits: BTreeMap<String, usize> = rich_cov
-                    .rule_fired
-                    .iter()
-                    .map(|(k, &n)| (k.clone(), n as usize))
-                    .collect();
-                let f_hits: BTreeMap<String, usize> = rich_cov
-                    .fn_hits
-                    .iter()
-                    .map(|(k, &n)| (k.clone(), n as usize))
-                    .collect();
-                let g_hits: BTreeMap<String, usize> = rich_cov
-                    .grammar_label_hits
-                    .iter()
-                    .map(|(k, &n)| (k.clone(), n as usize))
-                    .collect();
-                let dep_set = CaseDepSet::from_eval(&core, &base_table, &r_hits, &f_hits, &g_hits);
+                    let ds = build_dep_set_from_rich(base_core, &test_decl, &base_table, &rc);
+                    (rc, ds)
+                };
+
                 cov.case_dep_sets.insert(v.id.clone(), dep_set);
-                for (k, n) in r_hits {
-                    *cov.rules.entry(k).or_default() += n;
+                for (k, &n) in &rich_cov.rule_fired {
+                    *cov.rules.entry(k.clone()).or_default() += n as usize;
                 }
-                for (k, n) in f_hits {
-                    *cov.fns.entry(k).or_default() += n;
+                for (k, &n) in &rich_cov.fn_hits {
+                    *cov.fns.entry(k.clone()).or_default() += n as usize;
                 }
-                for (k, n) in g_hits {
-                    *cov.grammar_prods.entry(k).or_default() += n;
+                for (k, &n) in &rich_cov.grammar_label_hits {
+                    *cov.grammar_prods.entry(k.clone()).or_default() += n as usize;
                 }
                 cov.rich.merge(&rich_cov);
                 cov.per_case_rich.insert(v.id.clone(), rich_cov);
             }
         }
     }
-    for idx in 0..base_core.tests.len() {
-        let core = if idx > 0 {
-            let mut tests = base_core.tests.clone();
-            tests.swap(0, idx);
-            base_core
-                .with_tests(tests)
-                .unwrap_or_else(|_| base_core.clone())
+    for (idx, test_decl) in base_core.tests.iter().enumerate() {
+        let rich_cov = if let Some(c) = cache {
+            let cache_id = format!("flow-selftest::{spec_scope}::{idx}::{}", test_decl.name);
+            if let Ok((witness, _, _)) = crate::lang::depset::eval_test_rich_coverage_cached(
+                base_core,
+                &base_table,
+                test_decl,
+                &shared_schema,
+                &loaded.wasm_hooks,
+                c,
+                tc,
+                &cache_id,
+            ) {
+                witness.coverage
+            } else {
+                crate::lang::core_eval::eval_test_with_shared_schema(
+                    base_core,
+                    test_decl,
+                    &shared_schema,
+                    &loaded.wasm_hooks,
+                )
+                .1
+            }
         } else {
-            base_core.clone()
+            crate::lang::core_eval::eval_test_with_shared_schema(
+                base_core,
+                test_decl,
+                &shared_schema,
+                &loaded.wasm_hooks,
+            )
+            .1
         };
-        let (_, rich_cov) =
-            crate::lang::core_eval::eval_program_with_rich_coverage(&core, &loaded.wasm_hooks);
-        for (k, n) in &rich_cov.rule_fired {
-            *cov.rules.entry(k.clone()).or_default() += *n as usize;
+        for (k, &n) in &rich_cov.rule_fired {
+            *cov.rules.entry(k.clone()).or_default() += n as usize;
         }
-        for (k, n) in &rich_cov.fn_hits {
-            *cov.fns.entry(k.clone()).or_default() += *n as usize;
+        for (k, &n) in &rich_cov.fn_hits {
+            *cov.fns.entry(k.clone()).or_default() += n as usize;
         }
-        for (k, n) in &rich_cov.grammar_label_hits {
-            *cov.grammar_prods.entry(k.clone()).or_default() += *n as usize;
+        for (k, &n) in &rich_cov.grammar_label_hits {
+            *cov.grammar_prods.entry(k.clone()).or_default() += n as usize;
         }
         cov.rich.merge(&rich_cov);
     }
     cov
+}
+
+fn build_dep_set_from_rich(
+    base_core: &CoreProgram,
+    test_decl: &crate::lang::core_ir::TestDecl,
+    base_table: &crate::lang::core_hash::CoreDigestTable,
+    rich_cov: &crate::lang::coverage::RichCaseCoverage,
+) -> CaseDepSet {
+    let r_hits: BTreeMap<String, usize> = rich_cov
+        .rule_fired
+        .iter()
+        .map(|(k, &n)| (k.clone(), n as usize))
+        .collect();
+    let f_hits: BTreeMap<String, usize> = rich_cov
+        .fn_hits
+        .iter()
+        .map(|(k, &n)| (k.clone(), n as usize))
+        .collect();
+    let mut g_hits: BTreeMap<String, usize> = rich_cov
+        .grammar_label_hits
+        .iter()
+        .map(|(k, &n)| (k.clone(), n as usize))
+        .collect();
+    for (k, &n) in &rich_cov.grammar_parse_hits {
+        g_hits.entry(k.clone()).or_insert(n as usize);
+    }
+    CaseDepSet::from_eval_for_test(base_core, test_decl, base_table, &r_hits, &f_hits, &g_hits)
 }
 
 /// Generate automatic surface-AST + Core-IR mutations of `[spec]` (`loaded.base_program`) and

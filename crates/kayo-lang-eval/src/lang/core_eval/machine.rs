@@ -552,7 +552,14 @@ pub(super) fn try_one_rule(
                     }
                 }
                 if pre_len >= 2 && post_len > 0 && post_len < pre_len {
-                    cov.record_pool_event(pm, "mixed_fate");
+                    let removed = pre_m.keys().filter(|k| !post_m.contains_key(*k)).count();
+                    let changed = pre_m
+                        .iter()
+                        .filter(|(k, v)| post_m.get(*k).is_some_and(|pv| pv != *v))
+                        .count();
+                    if removed > 0 && changed > 0 {
+                        cov.record_pool_event(pm, "mixed_fate");
+                    }
                 }
             }
         }
