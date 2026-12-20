@@ -1,0 +1,56 @@
+core1
+test float_builtins
+(F32 let (bind 1) F32 (F32 float F32 1065353216)
+  (F32 let (bind 2) F32 (F32 float F32 1073741824)
+    (F32 let (bind 3) F32 (F32 float F32 1082130432)
+      (F64 let (bind 4) F64 (F64 float F64 4616189618054758400)
+        ([Tuple [List F32] [Tuple [List Bool] [Tuple [Set F32] [Tuple F64 [Tuple U32 Bool]]]]]
+          pair
+          ([List F32] list
+            (F32 builtin FloatFromBits F32 (U32 num 1065353216))
+            (F32 builtin FloatNeg F32 (F32 var 1))
+            (F32 builtin FloatAbs F32 (F32 builtin FloatNeg F32 (F32 var 2)))
+            (F32 builtin FloatAdd F32 (F32 var 1) (F32 var 2))
+            (F32 builtin FloatSub F32 (F32 var 3) (F32 var 1))
+            (F32 builtin FloatMul F32 (F32 var 2) (F32 var 2))
+            (F32 builtin FloatDiv F32 (F32 var 3) (F32 var 2))
+            (F32 builtin FloatRem F32 (F32 var 3) (F32 var 2))
+            (F32 builtin FloatSqrt F32 (F32 var 3))
+            (F32 builtin FloatCast F64 F32 (F64 var 4))
+          )
+          ([Tuple [List Bool] [Tuple [Set F32] [Tuple F64 [Tuple U32 Bool]]]]
+            pair
+            ([List Bool] list
+              (Bool builtin FloatIsNaN F32 (F32 var 1))
+              (Bool builtin FloatIsInfinite F32 (F32 var 1))
+              (Bool builtin FloatIeeeEq F32 (F32 var 1) (F32 var 1))
+              (Bool builtin FloatIeeeLt F32 (F32 var 1) (F32 var 2))
+              (Bool builtin FloatIeeeLe F32 (F32 var 1) (F32 var 2))
+              (Bool builtin FloatIeeeGt F32 (F32 var 2) (F32 var 1))
+              (Bool builtin FloatIeeeGe F32 (F32 var 2) (F32 var 2))
+            )
+            ([Tuple [Set F32] [Tuple F64 [Tuple U32 Bool]]]
+              pair
+              ([Set F32] builtin SetInsert
+                ([Set F32] builtin SetInsert ([Set F32] builtin SetEmpty) (F32 var 2))
+                (F32 var 1)
+              )
+              ([Tuple F64 [Tuple U32 Bool]]
+                pair
+                (F64 builtin FloatCast F32 F64 (F32 var 2))
+                ([Tuple U32 Bool]
+                  pair
+                  (U32 builtin FloatToBits F32 (F32 var 1))
+                  (Bool match (F32 var 1)
+                    (float F32 1065353216) (Bool true)
+                    (wild) (Bool false)
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+)

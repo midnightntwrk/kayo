@@ -1,11 +1,37 @@
 import core_ast::{
-    CoreProgram, CoreProgramFull, CoreConst, CoreTestFull, CoreExpr, CoreTy, Node, Signed,
-    CoreMachine, CoreTape, CoreRule, CoreTapeDiff, CoreWhere, CoreStateTrans, CorePat, VarId,
-    MaybeExpr, Variant, CoreVal, CoreHookBind,
+    CoreProgram,
+    CoreProgramFull,
+    CoreConst,
+    CoreTestFull,
+    CoreExpr,
+    CoreTy,
+    Node,
+    Signed,
+    CoreMachine,
+    CoreTape,
+    CoreRule,
+    CoreTapeDiff,
+    CoreWhere,
+    CoreStateTrans,
+    CorePat,
+    VarId,
+    MaybeExpr,
+    Variant,
+    CoreVal,
+    CoreHookBind,
+    CoreMapping,
+    CoreMappingArm,
 };
 import core_syntax::{CoreDump};
 import eval_core::{eval_program, residue, make_world, render_core_val};
-import eval_full::{eval_full_program, run_core_machine, eval_hook_binds, lookup_hook_bind};
+import eval_full::{
+    eval_full_program,
+    run_core_machine,
+    eval_hook_binds,
+    lookup_hook_bind,
+    eval_core_mapping_decode,
+    eval_core_mapping_encode,
+};
 
 pub fn eval_core_dump(dump: Str) -> Result<Str, Str> {
     match CoreDump_parse_str(dump) {
@@ -138,8 +164,8 @@ test full_surface_eager_consts_machine_and_hooks {
         emits_ty: Option::Some(CoreTy::Atom("Int")),
         refines_base: Option::None,
         tape_decls: [
-            new CoreTape { name: "x", ty: CoreTy::Atom("Int"), is_readonly: false },
-            new CoreTape { name: "limit", ty: CoreTy::Atom("Int"), is_readonly: true },
+            new CoreTape { name: "x", ty: CoreTy::Atom("Int"), is_readonly: false},
+            new CoreTape { name: "limit", ty: CoreTy::Atom("Int"), is_readonly: true},
         ],
         state_decls: [Variant::Unit("Run"), Variant::Unit("Done")],
         terminals: ["Done"],
@@ -173,5 +199,33 @@ test full_surface_eager_consts_machine_and_hooks {
             Option::None => false,
         },
         Result::Err(_) => false,
+    });
+
+    // Bidirectional mapping decode/encode roundtrip.
+    let mp = new CoreMapping {
+        name: "Flag",
+        src_ty: CoreTy::Atom("Int"),
+        dst_ty: CoreTy::Atom("Bool"),
+        arms: [
+            new CoreMappingArm {
+                src_pat: CorePat::Num(Signed::Positive(0)),
+                dst_pat: CorePat::False,
+                src_expr: CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(0))),
+                dst_expr: CoreExpr::Typed(CoreTy::Atom("Bool"), Node::False),
+            },
+            new CoreMappingArm {
+                src_pat: CorePat::Num(Signed::Positive(1)),
+                dst_pat: CorePat::True,
+                src_expr: CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(1))),
+                dst_expr: CoreExpr::Typed(CoreTy::Atom("Bool"), Node::True),
+            },
+        ],
+    };
+    assert(match eval_core_mapping_decode(mp, CoreVal::Num("Int", 1), w) {
+        Result::Ok(Option::Some(v)) => match eval_core_mapping_encode(mp, v, w) {
+            Result::Ok(Option::Some(back)) => render_core_val(back) == "int(1)",
+            _ => false,
+        },
+        _ => false,
     })
 }

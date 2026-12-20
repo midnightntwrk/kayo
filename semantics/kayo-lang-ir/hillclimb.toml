@@ -489,6 +489,11 @@ id = "218-refuse-map-get-or-overflow"
 file = "corpus/218-refuse-map-get-or-overflow.core"
 expect = "refused:int-overflow"
 
+[[program]]
+id = "float-builtins"
+file = "corpus/float-builtins.core"
+expect = "ok:tuple(list([f32(0x3f800000), f32(0xbf800000), f32(0x40000000), f32(0x40400000), f32(0x40400000), f32(0x40800000), f32(0x40000000), f32(0x00000000), f32(0x40000000), f32(0x40800000)]), tuple(list([bool(false), bool(false), bool(true), bool(true), bool(true), bool(true), bool(true)]), tuple(set({f32(0x3f800000), f32(0x40000000)}), tuple(f64(0x4000000000000000), tuple(int(1065353216), bool(true))))))"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
