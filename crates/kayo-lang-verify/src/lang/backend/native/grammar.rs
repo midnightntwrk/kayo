@@ -142,7 +142,15 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
         if b.is_ascii_digit() {
             let start = i;
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') { i += 1; }
-            out.push(String::from(&src[start..i]));
+"#,
+    );
+    for (idx, token) in g.tokens.iter().enumerate() {
+        if !token.is_skip && token.pattern.starts_with("[0-9]") {
+            let _ = writeln!(out, "            i = i.max(start + __kayo_prefix_{gname}_{idx}(&src[start..]));");
+        }
+    }
+    out.push_str(
+        r"            out.push(String::from(&src[start..i]));
             continue;
         }
         if b.is_ascii_alphabetic() || b == b'_' {
@@ -171,7 +179,7 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
     }
     Ok(out)
 }
-"#,
+",
     );
 }
 
@@ -184,9 +192,11 @@ fn emit_token_matcher_helpers(out: &mut String, g: &CoreGrammar) {
             .cloned()
             .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
         let _ = writeln!(out, "fn __kayo_tok_dfa_{gname}_{idx}(s: &str) -> bool {{");
+        let _ = writeln!(out, "    !s.is_empty() && __kayo_prefix_{gname}_{idx}(s) == s.len()\n}}");
+        let _ = writeln!(out, "fn __kayo_prefix_{gname}_{idx}(s: &str) -> usize {{");
         if let Some(dfa) = dfa {
             let _ = writeln!(out, "    let mut st: u32 = {};", dfa.start);
-            out.push_str("    for &b in s.as_bytes() {\n        st = match (st, b) {\n");
+            out.push_str("    let mut end = 0;\n    for (i, b) in s.bytes().enumerate() {\n        st = match (st, b) {\n");
             for (sid, st) in dfa.states.iter().enumerate() {
                 for &(lo, hi, next) in &st.transitions {
                     if lo == hi {
@@ -196,7 +206,7 @@ fn emit_token_matcher_helpers(out: &mut String, g: &CoreGrammar) {
                     }
                 }
             }
-            out.push_str("            _ => return false,\n        };\n    }\n");
+            out.push_str("            _ => break,\n        };\n");
             let accepts: Vec<String> = dfa
                 .states
                 .iter()
@@ -204,13 +214,12 @@ fn emit_token_matcher_helpers(out: &mut String, g: &CoreGrammar) {
                 .filter(|(_, s)| s.accept)
                 .map(|(i, _)| i.to_string())
                 .collect();
-            if accepts.is_empty() {
-                out.push_str("    false\n}\n\n");
-            } else {
-                let _ = writeln!(out, "    matches!(st, {})\n}}\n", accepts.join(" | "));
+            if !accepts.is_empty() {
+                let _ = writeln!(out, "        if matches!(st, {}) {{ end = i + 1; }}", accepts.join(" | "));
             }
+            out.push_str("    }\n    end\n}\n\n");
         } else {
-            let _ = writeln!(out, "    s == {:?}\n}}\n", spec.pattern);
+            let _ = writeln!(out, "    if s.starts_with({:?}) {{ {} }} else {{ 0 }}\n}}\n", spec.pattern, spec.pattern.len());
         }
     }
 }

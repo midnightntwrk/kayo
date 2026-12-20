@@ -82,7 +82,16 @@ fn pinned_dumps_are_live() {
     );
     for case in manifest.program {
         assert!(case.expect.is_some(), "unpinned {}", case.id);
-        let file = format!("{}.kayo", case.id);
+        let fixture = case
+            .file
+            .strip_prefix("corpus/fmt/")
+            .ok()
+            .and_then(Path::to_str)
+            .and_then(|name| {
+                name.strip_suffix(".in.core")
+                    .or_else(|| name.strip_suffix(".out.core"))
+            });
+        let file = format!("{}.kayo", fixture.unwrap_or(&case.id));
         let original = root.join("../kayo-lang/corpus").join(&file);
         let path = if original.is_file() {
             original
@@ -103,11 +112,62 @@ fn pinned_dumps_are_live() {
             );
         }
         let dump = compare(&ir, &surface, &src);
-        assert_eq!(
-            dump,
-            fs::read_to_string(root.join(case.file)).expect("dump"),
-            "stale {}",
-            case.id
+        let pinned = fs::read_to_string(root.join(&case.file)).expect("dump");
+        if let Some(name) = fixture {
+            assert_eq!(
+                hosted(&ir, "eval_core_dump", &pinned),
+                hosted(&ir, "eval_core_dump", &dump)
+            );
+            let formatted = kayo_dsl::lang::cst::format_grammar_source(&ir.grammars[0], &pinned)
+                .expect("format pinned dump");
+            let golden = root.join(case.file.with_file_name(format!("{name}.out.core")));
+            assert_eq!(
+                formatted,
+                fs::read_to_string(golden).expect("golden"),
+                "{}",
+                case.id
+            );
+        } else {
+            assert_eq!(dump, pinned, "stale {}", case.id);
+        }
+    }
+}
+
+#[test]
+fn native_matches_core_and_oracle_on_all_source_projections_and_dumps() {
+    let legs = [CompareLeg::CoreEval, CompareLeg::Native];
+    for spec in ["kayo-lang", "kayo-lang-ir"] {
+        let path = Path::new(SEMANTICS).join(spec).join("hillclimb.toml");
+        let (manifest, _, report) =
+            kayo_dsl::lang::flow::run_kayo_flow(&path, Some(&legs), None).expect("flow");
+        let modules = manifest.program.iter().filter(|p| p.modules()).count();
+        let singles = manifest.program.len() - modules;
+        let checks = if spec == "kayo-lang" { singles } else { 0 };
+        assert_eq!(report.total, singles + checks + modules);
+        assert_eq!(report.waived, 0);
+        for case in &report.cases {
+            assert!(case.holds, "{}: {:?}", case.id, case.detail);
+            let oracle = case.oracle.as_ref().expect("oracle or pinned expectation");
+            assert_eq!(&case.legs["core-eval"], oracle, "{}", case.id);
+            assert_eq!(&case.legs["native"], oracle, "{}", case.id);
+        }
+    }
+}
+
+#[test]
+fn comparison_never_discards_a_referenced_grammar() {
+    use kayo_dsl::lang::compare::{CanonicalOutcome, evaluate_core_leg};
+    let src = include_str!("../../../../semantics/kayo-lang/corpus/grammar-tiers/tier-c.kayo");
+    let core = elaborate_spec(src).expect("dependent grammar");
+    for leg in [CompareLeg::Native, CompareLeg::Lean] {
+        let outcome = evaluate_core_leg(leg, &core);
+        if leg == CompareLeg::Lean && !kayo_dsl::lang::compare::lean_toolchain_available() {
+            continue;
+        }
+        assert!(
+            matches!(&outcome, CanonicalOutcome::Error { message }
+            if message.contains("Tier B/C")),
+            "{outcome:?}"
         );
     }
 }

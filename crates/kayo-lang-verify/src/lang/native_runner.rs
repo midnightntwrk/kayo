@@ -1,0 +1,269 @@
+//! Compile once per sealed specification. Each JSONL request is an array
+//! `[entry, arg, ...]` or a batch of such arrays. Pairs and lists are arrays,
+//! integers are decimal strings (including unbounded values).
+
+use super::backend::native::{emit_runner_lib, types::rust_ident};
+use super::compare::{CanonicalOutcome, native_rustc, validate_native_lib};
+use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl, TypeExpr};
+use kayo_process::ProcessSpec;
+use serde_json::Value;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub(super) const RUNTIME: &str = include_str!("../../../kayo-native-rt/src/lib.rs");
+pub(super) const FLOAT: &str = include_str!("../../../kayo-native-rt/src/float.rs");
+const DRIVER: &str = include_str!("native_runner/driver.rs");
+const PROFILE: &[&str] = &[
+    "--edition=2024",
+    "-C",
+    "opt-level=2",
+    "-C",
+    "codegen-units=16",
+    "-C",
+    "overflow-checks=off",
+    "-C",
+    "debug-assertions=off",
+    "-D",
+    "warnings",
+    "-F",
+    "unsafe-code",
+];
+
+pub(super) fn rustc_version() -> Option<&'static str> {
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let out = ProcessSpec::new("rustc")
+                .arg("-vV")
+                .timeout(std::time::Duration::from_secs(15))
+                .without_concurrency_limit()
+                .run()
+                .ok()?;
+            out.success().then(|| out.stdout_lossy())
+        })
+        .as_deref()
+}
+
+fn supported(ty: &TypeExpr) -> bool {
+    use TypeExpr as T;
+    match ty {
+        T::List(t) => supported(t),
+        T::Tuple(a, b, _) => supported(a) && supported(b),
+        T::Str | T::Bool | T::Int | T::U8 | T::U16 | T::U32 | T::U64 | T::I64 | T::U256 => true,
+        _ => false,
+    }
+}
+
+fn entry(f: &FnDecl) -> bool {
+    f.type_params.is_empty() && f.params.iter().all(|p| supported(&p.ty))
+}
+
+fn literal(expr: &Expr, ty: &TypeExpr) -> Option<Value> {
+    use TypeExpr as T;
+    match (expr, ty) {
+        (Expr::Str(s, _), T::Str) => Some(Value::String(s.clone())),
+        (Expr::Bool(b, _), T::Bool) => Some(Value::Bool(*b)),
+        (Expr::Int(n, _), T::U256) => Some(Value::String(
+            super::u256::KayoU256::from_i128_mod(*n).to_string(),
+        )),
+        (Expr::Int(n, _), T::Int | T::U8 | T::U16 | T::U32 | T::U64 | T::I64) => Some(
+            Value::String(super::val::mask_width(IntWidth::from_type(ty), *n).to_string()),
+        ),
+        (Expr::BigInt(n, _), T::Int | T::U256) => Some(Value::String(n.clone())),
+        (Expr::List(xs, _), T::List(t)) => xs
+            .iter()
+            .map(|x| literal(x, t))
+            .collect::<Option<_>>()
+            .map(Value::Array),
+        (Expr::Tuple(x, y, _), T::Tuple(a, b, _)) => {
+            Some(Value::Array(vec![literal(x, a)?, literal(y, b)?]))
+        }
+        _ => None,
+    }
+}
+
+fn request(core: &CoreProgram, test: &TestDecl) -> Option<Value> {
+    let Expr::Call {
+        builtin: None,
+        target: CalleeTarget::Fn(name),
+        callee,
+        args,
+        ..
+    } = &test.body
+    else {
+        return None;
+    };
+    if !test.hook_binds.is_empty() || name != callee {
+        return None;
+    }
+    let f = core.fns.iter().find(|f| &f.name == name)?;
+    if !entry(f) || f.params.len() != args.len() {
+        return None;
+    }
+    let mut call = vec![Value::String(name.clone())];
+    for (arg, param) in args.iter().zip(&f.params) {
+        call.push(literal(arg, &param.ty)?);
+    }
+    Some(Value::Array(call))
+}
+
+fn driver(core: &CoreProgram) -> String {
+    let mut src = DRIVER.to_owned();
+    src.push_str("\nfn dispatch(name: &str, args: &[Arg]) -> Option<Result<String, &'static str>> {\nuse spec::KayoCanon;\nmatch (name, args) {\n");
+    for f in core.fns.iter().filter(|f| entry(f)) {
+        let params: Vec<_> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
+        let mut args: Vec<_> = params
+            .iter()
+            .map(|a| format!("Decode::decode({a})?"))
+            .collect();
+        args.push("&spec::__KayoHooks::default()".into());
+        if f.decreases.is_some() {
+            args.push("None".into());
+        }
+        let _ = writeln!(
+            src,
+            "({:?}, [{}]) => Some(spec::__kayo_fn_{}({}).map(|v| v.kayo_canon())),",
+            f.name,
+            params.join(", "),
+            rust_ident(&f.name),
+            args.join(", ")
+        );
+    }
+    src.push_str("_ => None,\n}\n}\n");
+    src
+}
+
+fn key(world: &str, version: &str, runtime: &str, lib: &str, driver: &str) -> String {
+    let mut hash = blake3::Hasher::new();
+    for field in [
+        "kayo-native-runner/1",
+        world,
+        version,
+        runtime,
+        FLOAT,
+        lib,
+        driver,
+    ]
+    .into_iter()
+    .chain(PROFILE.iter().copied())
+    {
+        kayo_cas_core::update_len_prefixed(&mut hash, field.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+fn cache_dir() -> Result<PathBuf, String> {
+    std::env::var_os("KAYO_NATIVE_RUNNER_CACHE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cache/kayo/native-runners")))
+        .ok_or_else(|| "no native runner cache directory".to_owned())
+}
+
+fn compile(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
+    let rlib = dir.join("libspec.rlib");
+    for (name, src, output) in [
+        ("libspec.rs", lib, rlib.clone()),
+        ("driver.rs", driver, dir.join("runner")),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, src).map_err(|e| e.to_string())?;
+        let cmd = native_rustc(dir)?.args(PROFILE);
+        let cmd = if name == "libspec.rs" {
+            cmd.args(["--crate-name=spec", "--crate-type=rlib"])
+        } else {
+            cmd.args(["--crate-name=spec_runner", "--extern"])
+                .arg(format!("spec={}", rlib.display()))
+        };
+        let out = cmd
+            .arg("-o")
+            .arg(output)
+            .arg(path)
+            .run()
+            .map_err(|e| e.to_string())?;
+        if !out.success() {
+            return Err(format!("rustc {name}: {}", out.stderr_lossy()));
+        }
+    }
+    Ok(())
+}
+
+fn cached(
+    root: &Path,
+    key: &str,
+    build: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let dest = root.join(key);
+    let runner = dest.join("runner");
+    if !runner.is_file() {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let tmp = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
+        let publish = tmp.path().join("publish");
+        fs::create_dir(&publish).map_err(|e| e.to_string())?;
+        build(tmp.path())?;
+        fs::rename(tmp.path().join("runner"), publish.join("runner")).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(&publish, &dest)
+            && !runner.is_file()
+        {
+            return Err(format!("publish native runner: {e}"));
+        }
+    }
+    Ok(runner)
+}
+
+fn run(path: &Path, calls: &[Value]) -> Result<Vec<CanonicalOutcome>, String> {
+    let mut input = serde_json::to_vec(calls).map_err(|e| e.to_string())?;
+    input.push(b'\n');
+    let out = ProcessSpec::new(path)
+        .stdin_bytes(input)
+        .run()
+        .map_err(|e| e.to_string())?;
+    if !out.success() {
+        return Err(format!(
+            "native runner {}: {}",
+            out.status,
+            out.stderr_lossy()
+        ));
+    }
+    let stdout = std::str::from_utf8(&out.stdout).map_err(|e| e.to_string())?;
+    let results: Vec<_> = stdout
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("native runner output: {e}"))?;
+    if results.len() != calls.len() {
+        return Err(format!(
+            "native runner returned {} outcomes for {} calls",
+            results.len(),
+            calls.len()
+        ));
+    }
+    Ok(results)
+}
+
+pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<CanonicalOutcome>> {
+    let calls = tests
+        .iter()
+        .map(|t| request(core, t))
+        .collect::<Option<Vec<_>>>()?;
+    let lib = emit_runner_lib(core);
+    if let Err(outcome) = validate_native_lib(core, &lib) {
+        return Some(vec![outcome; tests.len()]);
+    }
+    let driver = driver(core);
+    let key = key(
+        &core.semantic_digest,
+        rustc_version()?,
+        RUNTIME,
+        &lib,
+        &driver,
+    );
+    let result = cache_dir()
+        .and_then(|root| cached(&root, &key, |dir| compile(dir, &lib, &driver)))
+        .and_then(|path| run(&path, &calls));
+    Some(result.unwrap_or_else(|message| vec![CanonicalOutcome::Error { message }; tests.len()]))
+}
+
+#[cfg(test)]
+mod tests;

@@ -302,7 +302,7 @@ fn emit_wit_hook_bridge_arm(
     let _ = writeln!(out, "            Some({ret_conv})\n        }}");
 }
 
-fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
+fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visibility: &str) {
     emit_prelude(out, &core.semantic_digest, !core.consts.is_empty());
 
     for c in &core.consts {
@@ -356,11 +356,23 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
         emit_grammar_native(out, g, ctx);
     }
     for f in &core.fns {
-        emit_fn(out, f, ctx);
+        emit_fn(out, f, ctx, visibility);
     }
     for m in &core.machines {
         emit_machine_native(out, m, ctx);
     }
+}
+
+pub(crate) fn emit_runner_lib(core: &CoreProgram) -> String {
+    let ctx = TypeCtx::from_core(core);
+    let mut out = String::new();
+    emit_lib_rs_world1(&mut out, core, &ctx, "pub ");
+    export_constants(&mut out, core);
+    out
+}
+
+fn emit_with_observers(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
+    emit_lib_rs_world1(out, core, ctx, "");
     for q in &core.queries {
         emit_query(out, q, ctx);
     }
@@ -372,7 +384,7 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
 fn emit_lib_rs(core: &CoreProgram) -> String {
     let ctx = TypeCtx::from_core(core);
     let mut out = String::with_capacity(8192);
-    emit_lib_rs_world1(&mut out, core, &ctx);
+    emit_with_observers(&mut out, core, &ctx);
     emit_test_main(&mut out, core, &ctx);
     export_constants(&mut out, core);
     out
@@ -388,7 +400,7 @@ pub fn emit_batch_native_lib(
 ) -> String {
     let ctx = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
-    emit_lib_rs_world1(&mut out, core, &ctx);
+    emit_with_observers(&mut out, core, &ctx);
     for (idx, test) in tests.iter().enumerate() {
         emit_single_test_body(&mut out, &format!("__kayo_vec_{idx}"), test, core, &ctx);
     }
@@ -1026,11 +1038,15 @@ fn emit_struct(out: &mut String, s: &StructDecl) {
         })
         .collect();
     let _ = writeln!(out, "impl{tps_b} KayoCanon for {}{tps} {{", s.name);
+    let fields = if parts.is_empty() {
+        "String::new()".to_owned()
+    } else {
+        format!("[{}].join(\", \")", parts.join(", "))
+    };
     let _ = writeln!(
         out,
-        "    fn kayo_canon(&self) -> String {{ format!(\"struct({}{{{{{{}}}}}})\", [{}].join(\", \")) }}\n}}\n",
+        "    fn kayo_canon(&self) -> String {{ format!(\"struct({}{{{{{{}}}}}})\", {fields}) }}\n}}\n",
         s.name,
-        parts.join(", ")
     );
 }
 
@@ -1274,7 +1290,7 @@ fn hook_key_expr(params: &[crate::lang::core_ir::Param]) -> String {
     }
 }
 
-fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx) {
+fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     let tps = format_type_params_bounded(&f.type_params);
     let mut params: Vec<String> = f
         .params
@@ -1317,7 +1333,7 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx) {
     let fn_id = rust_ident(&f.name);
     let _ = writeln!(
         out,
-        "fn __kayo_fn_{fn_id}{tps}({}) -> Result<{ret}, &'static str> {{\n{extra_body}    Ok({body})\n}}",
+        "{visibility}fn __kayo_fn_{fn_id}{tps}({}) -> Result<{ret}, &'static str> {{\n{extra_body}    Ok({body})\n}}",
         params.join(", ")
     );
 

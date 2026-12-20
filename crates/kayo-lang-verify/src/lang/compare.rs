@@ -15,7 +15,7 @@ use crate::lang::backend::tooling::ToolingBackend;
 use crate::lang::backend::Backend as _;
 use crate::lang::check::check_and_elaborate;
 use crate::lang::core_eval::{
-    EvalOutcome, Val, component_val_to_val, eval_program, eval_program_with_wasm_hooks,
+    EvalOutcome, Val, component_val_to_val, eval_program_with_wasm_hooks,
     eval_tests_batch_with_wasm_hooks, val_to_component_val,
 };
 use crate::lang::core_ir::{CoreProgram, CoreTy, IntWidth};
@@ -1242,16 +1242,9 @@ pub fn evaluate_leg(leg: CompareLeg, source: &str) -> CanonicalOutcome {
     if let Some(reason) = unavailable_reason(leg) {
         return CanonicalOutcome::NotRun { reason };
     }
-    match leg {
-        CompareLeg::CoreEval => eval_leg_core(source),
-        CompareLeg::Symbolic => eval_leg_symbolic(source),
-        CompareLeg::Native => eval_leg_native(source),
-        CompareLeg::Lean => eval_leg_lean(source),
-        CompareLeg::Tooling => eval_leg_tooling(source),
-        CompareLeg::KoreLean => match elaborate_or_refusal(source) {
-            Ok(core) => eval_core_kore_lean(&core),
-            Err(outcome) => outcome,
-        },
+    match elaborate_or_refusal(source) {
+        Ok(core) => evaluate_core_leg(leg, &core),
+        Err(outcome) => outcome,
     }
 }
 
@@ -1291,6 +1284,12 @@ pub fn evaluate_core_leg_with_hooks(
     if let Some(reason) = unavailable_reason(leg) {
         return CanonicalOutcome::NotRun { reason };
     }
+    let executable = if matches!(leg, CompareLeg::CoreEval | CompareLeg::Tooling) {
+        None
+    } else {
+        comparison_program(core, None).ok().flatten()
+    };
+    let core = executable.as_ref().unwrap_or(core);
     let outcome = match leg {
         CompareLeg::CoreEval => eval_core_program_with_hooks(core, wasm_hooks),
         CompareLeg::Symbolic => eval_core_symbolic_with_hooks(core, wasm_hooks),
@@ -1300,6 +1299,27 @@ pub fn evaluate_core_leg_with_hooks(
         CompareLeg::KoreLean => eval_core_kore_lean(core),
     };
     validate_leg_outcome(leg, outcome, core.tests.first())
+}
+
+// Full backend exports must support every grammar. A comparison only needs
+// executable declarations. Resealing rejects removal of any referenced grammar.
+fn comparison_program(
+    core: &CoreProgram,
+    batch: Option<&[&TestDecl]>,
+) -> Result<Option<CoreProgram>, LangError> {
+    let unsupported = |g: &super::core_ir::CoreGrammar| {
+        g.scanner_machine().is_some() || g.is_data_dependent()
+    };
+    if (batch.is_none() && core.tests.is_empty()) || !core.grammars.iter().any(unsupported) {
+        return Ok(None);
+    }
+    core.try_reseal(|draft| {
+        if let Some(tests) = batch {
+            draft.tests = tests.iter().copied().cloned().collect();
+        }
+        draft.grammars.retain(|g| !unsupported(g));
+    })
+    .map(Some)
 }
 
 /// Evaluate every `test` block in a sealed [`CoreProgram`] across `legs`, returning
@@ -1343,7 +1363,9 @@ fn evaluate_batch(
                 }];
             }
         };
-        return vec![evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)];
+        if leg != CompareLeg::Native || !wasm_hooks.is_empty() {
+            return vec![evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)];
+        }
     }
     if let Some(reason) = unavailable_reason(leg) {
         return vec![CanonicalOutcome::NotRun { reason }; tests.len()];
@@ -1433,36 +1455,6 @@ pub fn compare_tests_with_timeout(
     reports
 }
 
-fn eval_leg_core(source: &str) -> CanonicalOutcome {
-    let program = match elaborate_or_refusal(source) {
-        Ok(c) => c,
-        Err(outcome) => return outcome,
-    };
-    eval_core_program(&program)
-}
-
-fn eval_core_program(program: &CoreProgram) -> CanonicalOutcome {
-    match eval_program(program) {
-        EvalOutcome::Finished(val) => {
-            if let Some(test) = program.tests.first()
-                && let Err(why) = check_val_against_ty(&val, test.body.ty())
-            {
-                return CanonicalOutcome::Error {
-                    message: format!("output-type-mismatch(core-eval): {why}"),
-                };
-            }
-            CanonicalOutcome::Finished {
-                value: canonicalize_val_for(&val, Some(program)),
-            }
-        }
-        EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
-            code,
-            phase: RefusalPhase::Runtime,
-        },
-        EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
-    }
-}
-
 fn eval_core_program_with_hooks(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
@@ -1486,18 +1478,6 @@ fn eval_core_program_with_hooks(
         },
         EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
     }
-}
-
-fn eval_leg_symbolic(source: &str) -> CanonicalOutcome {
-    let core = match elaborate_or_refusal(source) {
-        Ok(c) => c,
-        Err(outcome) => return outcome,
-    };
-    eval_core_symbolic(&core)
-}
-
-fn eval_core_symbolic(core: &CoreProgram) -> CanonicalOutcome {
-    eval_core_symbolic_with_hooks(core, &BTreeMap::new())
 }
 
 #[expect(clippy::too_many_lines, reason = "symbolic KORE leg evaluation and StopReason mapping")]
@@ -1869,18 +1849,6 @@ fn eval_core_kore_lean_batch(
     out
 }
 
-fn eval_leg_native(source: &str) -> CanonicalOutcome {
-    let core = match elaborate_or_refusal(source) {
-        Ok(c) => c,
-        Err(outcome) => return outcome,
-    };
-    eval_core_native(&core)
-}
-
-fn eval_core_native(core: &CoreProgram) -> CanonicalOutcome {
-    eval_core_native_with_hooks(core, &BTreeMap::new())
-}
-
 fn eval_core_native_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
@@ -1899,30 +1867,8 @@ fn eval_core_native_with_hooks(
         };
     };
 
-    // Anti-shortcut Gate 1: must be pure `#![no_std]` with zero `unsafe`, zero interpreter imports
-    if !lib_rs.contents.contains("#![no_std]") || lib_rs.contents.contains("unsafe ") {
-        return CanonicalOutcome::Error {
-            message: "NativeLayer violated #![no_std] / zero-unsafe contract".to_owned(),
-        };
-    }
-    if lib_rs.contents.contains("kayo_dsl") || lib_rs.contents.contains("core_eval") {
-        return CanonicalOutcome::Error {
-            message: "NativeLayer anti-shortcut violation: imported interpreter!".to_owned(),
-        };
-    }
-
-    // Anti-shortcut Gate 2: reject `unimplemented!` / `todo!` stubs honestly as `Incomplete`
-    if lib_rs.contents.contains("unimplemented!") || lib_rs.contents.contains("todo!") {
-        return CanonicalOutcome::Incomplete {
-            reason: "native-contains-unimplemented".to_owned(),
-        };
-    }
-
-    // Anti-shortcut Gate 3: reject stubbed machine `resume()` returning initial state unchanged
-    if !core.machines.is_empty() && !lib_rs.contents.contains("__kayo_step_") {
-        return CanonicalOutcome::Incomplete {
-            reason: "native-stubbed-machine".to_owned(),
-        };
+    if let Err(outcome) = validate_native_lib(core, &lib_rs.contents) {
+        return outcome;
     }
 
     // Anti-shortcut Gate 4: must emit executable `__kayo_test_main`
@@ -1965,13 +1911,9 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
             let build = tempfile::tempdir().map_err(|e| e.to_string())?;
             let input = build.path().join("lib.rs");
             let output = build.path().join("libkayo_native_rt.rlib");
-            fs::write(&input, include_str!("../../../kayo-native-rt/src/lib.rs"))
+            fs::write(&input, super::native_runner::RUNTIME).map_err(|e| e.to_string())?;
+            fs::write(build.path().join("float.rs"), super::native_runner::FLOAT)
                 .map_err(|e| e.to_string())?;
-            fs::write(
-                build.path().join("float.rs"),
-                include_str!("../../../kayo-native-rt/src/float.rs"),
-            )
-            .map_err(|e| e.to_string())?;
             let result = kayo_process::ProcessSpec::new("rustc")
                 .args([
                     "--edition=2024",
@@ -2167,44 +2109,55 @@ fn main() {
 }
 "#;
 
+pub(super) fn validate_native_lib(core: &CoreProgram, src: &str) -> Result<(), CanonicalOutcome> {
+    if !src.starts_with("#![no_std]") || src.contains("unsafe ") {
+        return Err(CanonicalOutcome::Error {
+            message: "NativeLayer violated #![no_std] / zero-unsafe contract".to_owned(),
+        });
+    }
+    if src.contains("kayo_dsl") || src.contains("core_eval") {
+        return Err(CanonicalOutcome::Error {
+            message: "NativeLayer anti-shortcut violation: imported interpreter!".to_owned(),
+        });
+    }
+    if src.contains("unimplemented!") || src.contains("todo!") {
+        return Err(CanonicalOutcome::Incomplete {
+            reason: "native-contains-unimplemented".to_owned(),
+        });
+    }
+    for machine in &core.machines {
+        let step = format!("pub fn __kayo_step_{}(", machine.name);
+        if !src.lines().any(|line| line.starts_with(&step)) {
+            return Err(CanonicalOutcome::Incomplete {
+                reason: "native-stubbed-machine".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn eval_core_native_batch_with_hooks(
     base_core: &CoreProgram,
     tests: &[&TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<CanonicalOutcome> {
+    let executable = match comparison_program(base_core, Some(tests)) {
+        Ok(core) => core,
+        Err(error) => {
+            let message = format!("native batch requires unsupported grammar: {error}");
+            return vec![CanonicalOutcome::Error { message }; tests.len()];
+        }
+    };
+    let base_core = executable.as_ref().unwrap_or(base_core);
+    if wasm_hooks.is_empty()
+        && let Some(results) = super::native_runner::evaluate(base_core, tests)
+    {
+        return results;
+    }
     let count = tests.len();
     let lib_src = emit_batch_native_lib(base_core, tests);
-    if !lib_src.contains("#![no_std]") || lib_src.contains("unsafe ") {
-        return vec![
-            CanonicalOutcome::Error {
-                message: "NativeLayer violated #![no_std] / zero-unsafe contract".to_owned(),
-            };
-            count
-        ];
-    }
-    if lib_src.contains("kayo_dsl") || lib_src.contains("core_eval") {
-        return vec![
-            CanonicalOutcome::Error {
-                message: "NativeLayer anti-shortcut violation: imported interpreter!".to_owned(),
-            };
-            count
-        ];
-    }
-    if lib_src.contains("unimplemented!") || lib_src.contains("todo!") {
-        return vec![
-            CanonicalOutcome::Incomplete {
-                reason: "native-contains-unimplemented".to_owned(),
-            };
-            count
-        ];
-    }
-    if !base_core.machines.is_empty() && !lib_src.contains("__kayo_step_") {
-        return vec![
-            CanonicalOutcome::Incomplete {
-                reason: "native-stubbed-machine".to_owned(),
-            };
-            count
-        ];
+    if let Err(outcome) = validate_native_lib(base_core, &lib_src) {
+        return vec![outcome; count];
     }
 
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -3020,16 +2973,9 @@ fn missing_tool(tool: &str) -> NotRunReason {
 #[must_use]
 pub fn unavailable_reason(leg: CompareLeg) -> Option<NotRunReason> {
     if leg == CompareLeg::Native {
-        static RUSTC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let found = RUSTC.get_or_init(|| {
-            kayo_process::ProcessSpec::new("rustc")
-                .arg("--version")
-                .timeout(std::time::Duration::from_secs(15))
-                .without_concurrency_limit()
-                .run()
-                .is_ok_and(|out| out.success())
-        });
-        return (!found).then(|| missing_tool("rustc"));
+        return super::native_runner::rustc_version()
+            .is_none()
+            .then(|| missing_tool("rustc"));
     }
     if leg == CompareLeg::KoreLean && kore_lean_binary().is_none() {
         return Some(missing_tool("kore-lean"));
@@ -3048,14 +2994,6 @@ pub fn unavailable_reason(leg: CompareLeg) -> Option<NotRunReason> {
 #[must_use]
 pub fn lean_toolchain_available() -> bool {
     unavailable_reason(CompareLeg::Lean).is_none()
-}
-
-fn eval_leg_lean(source: &str) -> CanonicalOutcome {
-    let core = match elaborate_or_refusal(source) {
-        Ok(c) => c,
-        Err(outcome) => return outcome,
-    };
-    eval_core_lean(&core)
 }
 
 fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
@@ -3163,14 +3101,6 @@ fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
         .find(|l| !l.is_empty())
         .unwrap_or("");
     parse_canonical_line(last_line)
-}
-
-fn eval_leg_tooling(source: &str) -> CanonicalOutcome {
-    let core = match elaborate_or_refusal(source) {
-        Ok(c) => c,
-        Err(outcome) => return outcome,
-    };
-    eval_core_tooling(&core)
 }
 
 fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {

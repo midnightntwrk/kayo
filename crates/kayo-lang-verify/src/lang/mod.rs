@@ -10,6 +10,7 @@ pub mod cache;
 pub mod compare;
 pub mod depset;
 pub mod hillclimb;
+mod native_runner;
 pub mod prove;
 
 use backend::lean::LeanBackend;

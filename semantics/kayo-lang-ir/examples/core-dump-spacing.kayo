@@ -1,0 +1,14 @@
+struct Pair {
+    x: Int,
+    y: Int,
+}
+
+const NEG: Int = -42;
+
+fn add_neg(x: Int) -> Int {
+    x + NEG
+}
+
+test fmt_core_dump {
+    add_neg(50)
+}

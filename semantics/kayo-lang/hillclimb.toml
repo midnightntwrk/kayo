@@ -45,7 +45,6 @@ kind = "check"
 eval = "check_kayo_source"
 oracle = "kayo-dsl-check"
 applies_to = "single"
-legs = ["core-eval"]
 compare = ["result"]
 
 [[projection]]
@@ -54,7 +53,6 @@ kind = "check"
 eval = "check_kayo_modules"
 oracle = "kayo-dsl-modules"
 applies_to = "modules"
-legs = ["core-eval"]
 compare = ["result"]
 
 [[projection]]
