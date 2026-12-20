@@ -79,6 +79,9 @@ pub struct AuditSummary {
     pub modules: usize,
     /// Number of exported package theorems counted from `leanexport`.
     pub theorems: usize,
+    /// Package declarations present in the export replayed by `lake check`.
+    #[serde(default)]
+    pub theorem_names: Vec<String>,
     /// Human-readable one-line summary for CLI/test logs.
     pub summary_line: String,
 }
@@ -420,7 +423,7 @@ fn check_export_record(
     init_opaques: &BTreeSet<String>,
     policy: AuditPolicy,
     violations: &mut Vec<String>,
-    package_theorems: &mut usize,
+    mut record_theorem: impl FnMut(&str),
 ) {
     let resolve = |obj: &serde_json::Value| {
         obj.get("name")
@@ -478,7 +481,7 @@ fn check_export_record(
             violations.push(format!("forbidden KoreLean import `{name}`"));
         }
         if !is_stdlib_namespace(name) && !name.contains("._") {
-            *package_theorems += 1;
+            record_theorem(name);
         }
     }
 }
@@ -539,7 +542,7 @@ fn verify_leanexport_policy(
             init_opaques,
             policy,
             &mut violations,
-            &mut package_theorems,
+            |_| package_theorems += 1,
         );
     }
 
@@ -662,8 +665,9 @@ fn strip_comments_and_strings(src: &str) -> String {
             }
             continue;
         }
-        code.push(char::from(bytes[i]));
-        i += 1;
+        let ch = src[i..].chars().next().expect("remaining source");
+        code.push(ch);
+        i += ch.len_utf8();
     }
     code
 }
@@ -792,7 +796,7 @@ fn export_and_verify_policy(
     modules: &[String],
     policy: AuditPolicy,
     export_out: &Path,
-) -> io::Result<usize> {
+) -> io::Result<Vec<String>> {
     use std::io::Write as _;
     if modules.is_empty() {
         return Err(Error::other("no Lean modules found to audit"));
@@ -820,7 +824,8 @@ fn export_and_verify_policy(
     let mut names = BTreeMap::<u64, String>::new();
     names.insert(0, String::new());
     let mut violations = Vec::new();
-    let mut package_theorems = 0_usize;
+    let declared = discover_package_theorems(dir)?;
+    let mut package_theorems = BTreeSet::new();
 
     for line in BufReader::new(stdout).lines() {
         let line = line?;
@@ -838,7 +843,11 @@ fn export_and_verify_policy(
             init_opaques,
             policy,
             &mut violations,
-            &mut package_theorems,
+            |name| {
+                if declared.contains(name) {
+                    package_theorems.insert(name.to_owned());
+                }
+            },
         );
     }
     writer.flush()?;
@@ -857,7 +866,7 @@ fn export_and_verify_policy(
             violations.join("\n  - ")
         )));
     }
-    Ok(package_theorems)
+    Ok(package_theorems.into_iter().collect())
 }
 
 fn verify_kernel_reports(
@@ -970,7 +979,8 @@ fn run_lake_check(
         .prefix("kayo-lean-export-")
         .suffix(".ndjson")
         .tempfile()?;
-    let theorems = export_and_verify_policy(dir, modules, policy, export_tmp.path())?;
+    let theorem_names = export_and_verify_policy(dir, modules, policy, export_tmp.path())?;
+    let theorems = theorem_names.len();
 
     let mut spec = kayo_process::ProcessSpec::new("lake")
         .current_dir(dir)
@@ -1010,6 +1020,7 @@ fn run_lake_check(
         kernels,
         modules: modules.len(),
         theorems,
+        theorem_names,
         summary_line,
     })
 }
@@ -1086,6 +1097,7 @@ fn run_lake_comparator(
         kernels,
         modules: modules.len(),
         theorems,
+        theorem_names: Vec::new(),
         summary_line,
     })
 }
@@ -1136,6 +1148,7 @@ pub fn run_with_policy(
                 kernels: Vec::new(),
                 modules: modules.len(),
                 theorems: 0,
+                theorem_names: Vec::new(),
                 summary_line: log,
             })
         }
@@ -1332,6 +1345,7 @@ pub fn verify_law_statements(
         kernels,
         modules: modules.len(),
         theorems,
+        theorem_names: Vec::new(),
         summary_line: format!(
             "lake comparator verified {} law theorem(s) ({} modules, sandboxed={})",
             obligations.len(),
@@ -1347,19 +1361,45 @@ pub fn discover_law_theorems(
     dir: &Path,
     target_leaves: &BTreeSet<String>,
 ) -> io::Result<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    visit_theorems(dir, false, |leaf, fq| {
+        if target_leaves.contains(leaf) {
+            found.entry(leaf.to_owned()).or_insert(fq);
+        }
+    })?;
+    Ok(found)
+}
+
+/// Discover candidate names only. Verification requires the kernel-checked export.
+#[doc(hidden)]
+pub fn discover_package_theorems(dir: &Path) -> io::Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    visit_theorems(dir, true, |_, fq| {
+        names.insert(fq);
+    })?;
+    Ok(names)
+}
+
+fn visit_theorems(
+    dir: &Path,
+    include_generated: bool,
+    mut visit: impl FnMut(&str, String),
+) -> io::Result<()> {
     let mut files = Vec::new();
     collect_lean_files(dir, &mut files)?;
     files.sort();
-    let mut found = BTreeMap::new();
     for path in files {
         let rel = path.strip_prefix(dir).unwrap_or(&path);
-        if rel.starts_with("Spec") || rel == Path::new("Spec.lean") {
+        if !include_generated && (rel.starts_with("Spec") || rel == Path::new("Spec.lean")) {
             continue;
         }
-        let src = fs::read_to_string(&path)?;
+        let src = strip_comments_and_strings(&fs::read_to_string(&path)?);
         let mut ns_stack: Vec<String> = Vec::new();
         for raw in src.lines() {
-            let line = raw.trim();
+            let mut line = raw.trim();
+            while let Some((_, rest)) = line.strip_prefix("@[").and_then(|s| s.split_once(']')) {
+                line = rest.trim_start();
+            }
             if let Some(rest) = line.strip_prefix("namespace ") {
                 if let Some(ns) = rest.split_whitespace().next() {
                     ns_stack.push(ns.to_owned());
@@ -1372,22 +1412,22 @@ pub fn discover_law_theorems(
             } else if let Some(rest) = line
                 .strip_prefix("theorem ")
                 .or_else(|| line.strip_prefix("public theorem "))
+                .or_else(|| line.strip_prefix("protected theorem "))
+                .or_else(|| line.strip_prefix("lemma "))
                 && let Some(ident) = rest.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '\''))).next()
                 && !ident.is_empty()
             {
                 let leaf = ident.rsplit('.').next().unwrap_or(ident);
-                if target_leaves.contains(leaf) {
-                    let fq = if ns_stack.is_empty() {
-                        ident.to_owned()
-                    } else {
-                        format!("{}.{ident}", ns_stack.join("."))
-                    };
-                    found.entry(leaf.to_owned()).or_insert(fq);
-                }
+                let fq = if ns_stack.is_empty() {
+                    ident.to_owned()
+                } else {
+                    format!("{}.{ident}", ns_stack.join("."))
+                };
+                visit(leaf, fq);
             }
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 #[cfg(test)]

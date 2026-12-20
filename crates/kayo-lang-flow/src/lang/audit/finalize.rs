@@ -455,6 +455,25 @@ pub(super) fn finalize_audit_report(
     }
 
     // --- Section 4: Formal Proofs (organized by Proof Obligation Kind + Prover) ---
+    let require_lean = flow_meta.audit.lean_proofs == super::LeanProofsRequirement::Verified;
+    if let Some(pkg) = &proofs.lean_proof_package {
+        let (passed, failed, uncovered) = match pkg.audit_passed {
+            Some(true) => (pkg.verified_theorems.unwrap_or(pkg.theorem_names.len()), 0, 0),
+            Some(false) => (0, 1, 0),
+            None => (0, 0, pkg.theorem_names.len()),
+        };
+        axes.push(AxisScore::build(
+            "proofs",
+            "lean-proof-package",
+            "Lean Proof Package [Lean 4]",
+            require_lean,
+            passed,
+            failed,
+            0,
+            uncovered,
+            "proofs",
+        ));
+    }
     if opts.run_prove {
         if proofs.laws_total > 0 {
             axes.push(AxisScore::build(
@@ -557,6 +576,7 @@ pub(super) fn finalize_audit_report(
                 "Step Completeness",
             ),
             ("determinism", "lean-determinism", "Determinism"),
+            ("fuel-monotonicity", "lean-fuel-mono", "Fuel Monotonicity"),
         ] {
             let rows: Vec<_> = proofs
                 .lean_theorems
@@ -582,7 +602,7 @@ pub(super) fn finalize_audit_report(
                 rows.len() - proved - bad,
                 "proofs",
             ));
-            if bad > 0 {
+            if bad > 0 && require_lean {
                 soundness_failures.push(format!("Lean 4 {kind} has {bad} unverified theorem(s)"));
             }
         }

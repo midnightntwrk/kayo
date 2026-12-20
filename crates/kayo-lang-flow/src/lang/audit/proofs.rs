@@ -220,7 +220,7 @@ pub(super) fn collect_lean_and_grammar_proofs(
         out.grammars.push(analyze_grammar(case_id, g, eff_req));
     }
 
-    if core.mappings.is_empty() && core.machines.is_empty() {
+    if core.mappings.is_empty() && core.machines.is_empty() && core.fns.is_empty() {
         return;
     }
     if let Ok(lean_out) = LeanBackend.emit(core) {
@@ -245,6 +245,7 @@ pub(super) fn collect_lean_and_grammar_proofs(
                     ("_step_sound", "step-soundness"),
                     ("_step_complete", "step-completeness"),
                     ("_deterministic", "determinism"),
+                    ("_fuel_mono", "fuel-monotonicity"),
                 ]
                 .into_iter()
                 .find(|(suffix, _)| name.ends_with(suffix)) else {
@@ -385,6 +386,31 @@ pub(super) fn package_dir(target: &Path, configured: Option<&Path>) -> Option<st
     Some(dir)
 }
 
+fn advisory_theorems(dir: &Path) -> Vec<String> {
+    if let Ok(freeze) = std::fs::read_to_string(dir.join("freeze.txt"))
+        && let Some(roots) = freeze.lines().find_map(|line| line.strip_prefix("roots "))
+    {
+        let names = roots
+            .split('/')
+            .filter(|root| !root.is_empty())
+            .filter_map(|root| {
+                let parts = serde_json::Deserializer::from_str(root)
+                    .into_iter::<String>()
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                (!parts.is_empty()).then(|| parts.join("."))
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        if !names.is_empty() {
+            return names.into_iter().collect();
+        }
+    }
+    crate::lang::backend::lean::audit::discover_package_theorems(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
 pub(super) fn proof_package(
     target: &Path,
     configured: Option<&Path>,
@@ -404,6 +430,8 @@ pub(super) fn proof_package(
         theorems: latest.theorems,
         verified_theorems: None,
         audit_passed: None,
+        theorem_names: advisory_theorems(&dir),
+        audit_detail: None,
         sandboxed: None,
         axioms: Vec::new(),
         warm_ms: latest.warm_ms,

@@ -16,16 +16,40 @@ pub(super) fn inspect(
             .get(name)
             .unwrap_or(&s.codec_policy)
     };
+    let mappings = core
+        .mappings
+        .iter()
+        .filter(|m| policy(&m.name) == Policy::Any)
+        .count();
+    let grammars = core
+        .grammars
+        .iter()
+        .filter(|g| policy(&g.name) == Policy::Any)
+        .count();
+    let empty = core.mappings.is_empty() && core.grammars.is_empty();
+    if empty || mappings + grammars > 0 {
+        rows.push(SpecProperty::measured(
+            "codec_policy",
+            if empty { s.codec_policy } else { Policy::Any },
+            id,
+            empty && s.codec_policy != Policy::Any,
+            format!("{mappings} mappings, {grammars} grammar(s)"),
+        ));
+    }
     for mapping in &core.mappings {
         let p = policy(&mapping.name);
         if p != Policy::Any {
             let failures = check(core, mapping, p).err().into_iter().collect();
-            rows.push(SpecProperty::new(
+            let mut row = SpecProperty::new(
                 "codec_policy",
                 p,
                 &format!("{id}::{}", mapping.name),
                 failures,
-            ));
+            );
+            if row.holds {
+                row.evidence.push("mapping roundtrip checked".into());
+            }
+            rows.push(row);
         }
     }
     for g in &core.grammars {

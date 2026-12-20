@@ -705,6 +705,12 @@ pub struct LeanProofPackageAudit {
     pub verified_theorems: Option<usize>,
     /// Whether live `lake check` / `lake comparator` passed.
     pub audit_passed: Option<bool>,
+    /// Sorted package theorem names, verified only when the kernel audit passed.
+    #[serde(default)]
+    pub theorem_names: Vec<String>,
+    /// Exact diagnostic from a failed package audit.
+    #[serde(default)]
+    pub audit_detail: Option<String>,
     /// Whether `lake check` executed inside its `bwrap` sandbox.
     pub sandboxed: Option<bool>,
     /// Live axiom dependencies reported by `lake check`.
@@ -898,7 +904,7 @@ pub struct AuditReport {
     /// User-declared metamorphic `[[property]]` determinations from `FLOW.toml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<FlowPropertyResult>,
-    /// Policy assertions on the sealed specification.
+    /// Gated assertions and advisory measurements on the sealed specification.
     #[serde(default)]
     pub spec_properties: Vec<SpecProperty>,
     /// Live Z3 proofs (laws, rule disjointness, arithmetic bounds).

@@ -107,6 +107,102 @@ law reflexive: forall n: U8. n == n;
 ";
 
 #[test]
+fn advisory_measurements_are_visible_and_never_count_as_gates() {
+    let spec = "partial fn pick() -> Int { unconstrained<Int>() }";
+    let report = audit_spec(spec, "allowed_effects=[]");
+    pass(&report);
+    assert!(report.soundness_ok);
+    let axis = report
+        .axes
+        .iter()
+        .find(|a| a.key == "spec-properties")
+        .expect("axis");
+    assert_eq!(
+        (axis.total, axis.passed, axis.waived, axis.failed),
+        (1, 1, 0, 0)
+    );
+    let json = serde_json::to_value(&report).expect("json");
+    let rows = json["spec_properties"].as_array().expect("properties");
+    assert_eq!(rows.len(), 10);
+    let html = render_audit_html(&report, false);
+    let table = html
+        .split_once("Spec Property Assertions</h2>")
+        .expect("panel")
+        .1
+        .split_once("</table>")
+        .expect("table")
+        .0;
+    assert_eq!(table.matches("ADVISORY").count(), 9);
+    assert!(table.find("GATED: PASS").expect("gate") < table.find("ADVISORY").expect("advisory"));
+    for (key, evidence) in [
+        ("allowed_effects", "0 external effect(s)"),
+        ("totality", "1 partial fn(s): pick"),
+        ("determinism", "1 unconstrained<T>(), 0 machines"),
+        ("progress", "not applicable (0 machines)"),
+        ("step_complexity", "not applicable (0 machines)"),
+        ("codec_policy", "0 mappings, 0 grammar(s)"),
+        ("lean_proofs", "no lean/ proof package found"),
+        ("laws", "0 laws declared"),
+        ("bounds", "0 checked fixed-width ops"),
+        ("noninterference", "no secret_tapes configured"),
+    ] {
+        let row = rows.iter().find(|r| r["policy"] == key).expect("property");
+        assert_eq!(row["gated"], key == "allowed_effects");
+        assert_eq!(row["holds"], true);
+        assert_eq!(row["failures"], serde_json::json!([]));
+        assert!(
+            row["evidence"][0]
+                .as_str()
+                .expect("measurement")
+                .contains(evidence),
+            "{row}"
+        );
+        assert!(table.contains(&format!("<code>{key} = ")));
+        assert!(!report.gaps.iter().any(|g| g.axis == key));
+    }
+    let mut legacy = rows[0].clone();
+    legacy.as_object_mut().expect("row").remove("gated");
+    assert!(
+        serde_json::from_value::<kayo_dsl::lang::audit::SpecProperty>(legacy)
+            .expect("legacy")
+            .gated
+    );
+    let default = audit_spec(spec, "");
+    pass(&default);
+    assert!(default.spec_properties.iter().all(|p| !p.gated));
+    assert!(!default.axes.iter().any(|a| a.key == "spec-properties"));
+}
+
+#[test]
+fn advisory_machine_findings_stay_in_evidence() {
+    let source = PRIVATE.replace("emit c", "emit k");
+    let report = audit_spec(&source, "secret_tapes={Isolated=['key']}");
+    pass(&report);
+    let evidence = |key| {
+        report
+            .spec_properties
+            .iter()
+            .find(|p| p.policy == key)
+            .expect("row")
+            .evidence
+            .join(" ")
+    };
+    assert!(evidence("noninterference").contains("event leak"));
+    assert!(evidence("progress").contains("states reachable"));
+    assert!(evidence("step_complexity").contains("O(1)"));
+    let source =
+        "machine Work { tapes { xs: List<Int> } rule reverse() { xs: ys => List::reverse(ys) } }";
+    let report = audit_spec(source, "");
+    pass(&report);
+    assert!(
+        report
+            .spec_properties
+            .iter()
+            .any(|p| p.policy == "step_complexity" && p.evidence[0].contains("List::reverse"))
+    );
+}
+
+#[test]
 fn strict_and_ordered_dispatch() {
     let strict = "determinism='strict'";
     pass(&audit_spec(CLEAN, strict));
@@ -340,6 +436,13 @@ fn law_waiver_is_explicit_and_scoped() {
     let waived = check();
     pass(&waived);
     assert!(!waived.spec_properties[0].waivers.is_empty());
+    let axis = waived
+        .axes
+        .iter()
+        .find(|a| a.key == "spec-properties")
+        .expect("axis");
+    assert_eq!((axis.total, axis.waived, axis.passed), (1, 1, 0));
+    assert!(render_audit_html(&waived, false).contains("GATED: WAIVED"));
     assert!(waived.proofs.lean_pending_laws.is_empty());
     fail(
         &run(
@@ -401,10 +504,22 @@ fn live_frozen_lean_package_discharges_unknown_only_while_verified() {
             .iter()
             .any(|r| r.evidence.iter().any(|e| e.contains("law_identity_list")))
     );
-    fail(
-        &run(dir.path(), CLEAN, "lean_proofs='verified'", ""),
-        "lean_proofs",
-        "stale generated module",
+    let stale = run(dir.path(), CLEAN, "lean_proofs='verified'", "");
+    fail(&stale, "lean_proofs", "stale generated module");
+    let package = stale.proofs.lean_proof_package.as_ref().expect("package");
+    let detail = package.audit_detail.as_deref().expect("diagnostic");
+    assert!(detail.starts_with("missing or stale generated module "));
+    let html = render_audit_html(&stale, false);
+    let panel = html
+        .split_once("<h2>Proof package</h2>")
+        .expect("package panel")
+        .1;
+    assert!(panel.contains("fail-box") && panel.contains(detail));
+    assert!(
+        stale
+            .axes
+            .iter()
+            .any(|a| a.key == "lean-proof-package" && a.strict && a.failed == 1)
     );
     fs::write(
         &module,

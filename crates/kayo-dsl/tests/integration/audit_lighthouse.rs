@@ -1194,6 +1194,7 @@ fn round4_zero_test_static_refusals() {
             (0, 0, AxisStatus::Warn)
         );
         assert!(!report.gate_ok && report.cases.is_empty());
+        assert_eq!(report.spec_properties.len(), 10);
         assert!(report.gaps.iter().any(|g| g.id == "no-tests"));
         assert!(
             report
@@ -1930,4 +1931,136 @@ fn showcase_specs_mini_python_and_wire_ddg_pass_full_hillclimb_gate() {
     assert!(wire_gcov.total >= 9);
     let wire_html = render_audit_html(&wire_rep, false);
     assert!(wire_html.contains("TlvWire") && wire_html.contains("HeaderExpr"));
+}
+
+#[test]
+fn pure_functions_emit_fuel_monotonicity_and_list_advisory_roots() {
+    let dir = tempfile::tempdir().expect("project");
+    let path = dir.path().join("pure.kayo");
+    std::fs::write(
+        &path,
+        "partial fn count(n: Int) -> Int { if n > 0 { count(n - 1) } else { n } } test t { count(1) }",
+    )
+    .expect("source");
+    let lean = dir.path().join("lean");
+    std::fs::create_dir(&lean).expect("package");
+    std::fs::write(lean.join("lakefile.lean"), "").expect("lakefile");
+    std::fs::write(
+        lean.join("freeze.txt"),
+        "kayo-freeze/v3\nroots /\"Proofs\"\"count_ok\"/\"KayoSpec\"\"kayo_count_fuel_mono\"\n",
+    )
+    .expect("legacy roots");
+    let report = run_audit(
+        &path,
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            legs_source: LegsSource::Fast,
+            run_mutations: false,
+            run_prove: true,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("audit");
+    assert!(
+        report.gate_ok && report.soundness_ok,
+        "{:?}",
+        report.gate_failures
+    );
+    assert!(report.proofs.lean_theorems.iter().any(|t| {
+        t.kind == "fuel-monotonicity" && t.theorem_name.ends_with("_fuel_mono") && !t.zero_sorry
+    }));
+    assert!(
+        report
+            .axes
+            .iter()
+            .any(|a| a.key == "lean-fuel-mono" && a.uncovered > 0)
+    );
+    let package = report.proofs.lean_proof_package.as_ref().expect("package");
+    assert_eq!(package.audit_passed, None);
+    assert_eq!(
+        package.theorem_names,
+        ["KayoSpec.kayo_count_fuel_mono", "Proofs.count_ok"]
+    );
+    assert!(report.axes.iter().any(|a| a.key == "lean-proof-package"
+        && !a.strict
+        && a.uncovered == 2
+        && a.failed == 0
+        && a.passed == 0));
+    let html = render_audit_html(&report, false);
+    assert!(html.contains("Advisory · unverified · 2 theorems"));
+    assert!(html.contains("1 handwritten · 1 auto-generated"));
+}
+
+#[test]
+fn kernel_checked_package_lists_every_theorem_and_its_origin() {
+    let report = default_flow_audit();
+    let package = report.proofs.lean_proof_package.as_ref().expect("package");
+    assert_eq!(
+        package.audit_passed,
+        Some(true),
+        "{:?}",
+        package.audit_detail
+    );
+    assert_eq!(package.verified_theorems, Some(package.theorem_names.len()));
+    assert!(
+        package
+            .theorem_names
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
+    let axis = report
+        .axes
+        .iter()
+        .find(|a| a.key == "lean-proof-package")
+        .expect("package axis");
+    assert!(axis.strict && axis.failed == 0 && axis.passed == package.theorem_names.len());
+    assert!(
+        report
+            .axes
+            .iter()
+            .any(|a| a.key == "lean-fuel-mono" && a.passed > 0)
+    );
+    let html = render_audit_html(report, false);
+    assert!(html.contains("Lean Proof Package [Lean 4]"));
+    let fold = html
+        .split_once("<h2>Proof package</h2>")
+        .expect("package panel")
+        .1
+        .split_once("<details class=\"fold-bar fold-ok\">")
+        .expect("verified fold")
+        .1
+        .split_once("</details>")
+        .expect("end fold")
+        .0;
+    assert!(fold.contains("KayoLangProofs.") && fold.contains("KayoSpec."));
+    for name in &package.theorem_names {
+        let origin = if name.starts_with("KayoSpec.") {
+            "Auto-generated"
+        } else {
+            "Handwritten"
+        };
+        assert!(
+            fold.contains(&format!("<code>{name}</code></td><td>{origin}</td>")),
+            "{name}"
+        );
+    }
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path().join("report.js");
+    let js = html
+        .split_once("<script>")
+        .expect("script")
+        .1
+        .split_once("</script>")
+        .expect("end")
+        .0;
+    std::fs::write(&path, js).expect("script file");
+    assert!(
+        kayo_process::ProcessSpec::new("node")
+            .arg("--check")
+            .arg(path)
+            .run()
+            .expect("node")
+            .success()
+    );
 }

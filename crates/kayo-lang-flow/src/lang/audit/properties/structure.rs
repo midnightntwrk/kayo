@@ -1,7 +1,4 @@
-use super::{
-    AuditSettings, BTreeMap, BTreeSet, CoreMachine, CoreProgram, DeterminismRequirement,
-    StepComplexityRequirement,
-};
+use super::{BTreeMap, BTreeSet, CoreMachine, CoreProgram};
 use crate::lang::{
     analyze::tarjan_scc,
     core_ir::{
@@ -56,6 +53,7 @@ fn dependencies(e: &Expr, out: &mut BTreeSet<String>) {
 
 #[derive(Default, Clone)]
 struct Issues {
+    direct_choices: usize,
     choices: BTreeSet<String>,
     unbounded: BTreeSet<String>,
 }
@@ -64,6 +62,7 @@ impl Issues {
     fn scan(&mut self, expr: &Expr, known: &BTreeMap<String, Self>) {
         match expr {
             Expr::Unconstrained(_) => {
+                self.direct_choices += 1;
                 self.choices.insert("unconstrained<T>()".into());
             }
             Expr::ListFold { .. } => {
@@ -104,19 +103,14 @@ impl Issues {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Analysis(BTreeMap<String, Issues>);
+pub(super) struct Analysis {
+    known: BTreeMap<String, Issues>,
+    choices: usize,
+}
 
 impl Analysis {
-    pub fn new(core: &CoreProgram, s: &AuditSettings) -> Self {
-        if s.step_complexity == StepComplexityRequirement::Any
-            && s.step_complexity_overrides.is_empty()
-            && s.determinism == DeterminismRequirement::Any
-            && s.determinism_overrides.is_empty()
-            && s.totality == super::TotalityRequirement::Any
-        {
-            return Self::default();
-        }
+    pub fn new(core: &CoreProgram) -> Self {
+        let mut choices = 0;
         let mut known = BTreeMap::new();
         let mut declarations = BTreeMap::new();
         for f in &core.fns {
@@ -154,11 +148,12 @@ impl Analysis {
                     issues.scan(e, &known);
                 }
             }
+            choices += issues.direct_choices;
             for name in group {
                 known.insert(name, issues.clone());
             }
         }
-        Self(known)
+        Self { known, choices }
     }
 
     pub fn unmeasured_recursive_fns(&self, core: &CoreProgram) -> Vec<String> {
@@ -170,7 +165,7 @@ impl Analysis {
             let key = format!("fn {}", f.name);
             let rec_marker = format!("recursive fn {}", f.name);
             if self
-                .0
+                .known
                 .get(&key)
                 .is_some_and(|issues| issues.unbounded.contains(&rec_marker))
             {
@@ -180,21 +175,23 @@ impl Analysis {
         out
     }
 
-    pub fn global_choices(&self, core: &CoreProgram) -> Vec<String> {
+    pub fn global_choices(&self, core: &CoreProgram) -> (usize, Vec<String>) {
+        let mut count = self.choices;
         let mut failures = BTreeSet::new();
         for c in &core.consts {
-            if !self.0[&format!("const {}", c.name)].choices.is_empty() {
+            if !self.known[&format!("const {}", c.name)].choices.is_empty() {
                 failures.insert(format!("unconstrained choice in const {}", c.name));
             }
         }
         for f in &core.fns {
-            if !self.0[&format!("fn {}", f.name)].choices.is_empty() {
+            if !self.known[&format!("fn {}", f.name)].choices.is_empty() {
                 failures.insert(format!("unconstrained choice in fn {}", f.name));
             }
         }
         let mut inspect = |kind: &str, name: &str, e: &Expr| {
             let mut issues = Issues::default();
-            issues.scan(e, &self.0);
+            issues.scan(e, &self.known);
+            count += issues.direct_choices;
             if !issues.choices.is_empty() {
                 failures.insert(format!("unconstrained choice in {kind} {name}"));
             }
@@ -238,25 +235,24 @@ impl Analysis {
                 }
             }
         }
-        failures.into_iter().collect()
+        (count, failures.into_iter().collect())
     }
 
-    pub fn rule_issues(&self, m: &CoreMachine, choices: bool) -> Vec<String> {
-        let mut failures = vec![];
+    pub fn rule_issues(&self, m: &CoreMachine) -> (usize, Vec<String>, Vec<String>) {
+        let mut count = 0;
+        let mut choices = vec![];
+        let mut costs = vec![];
         for r in &m.rules {
             let mut issues = Issues::default();
             for e in expressions(r) {
-                issues.scan(e, &self.0);
+                issues.scan(e, &self.known);
             }
-            for issue in if choices {
-                issues.choices
-            } else {
-                issues.unbounded
-            } {
-                failures.push(format!("rule {} calls {issue}", r.name));
-            }
+            count += issues.direct_choices;
+            let describe = |issue| format!("rule {} calls {issue}", r.name);
+            choices.extend(issues.choices.into_iter().map(describe));
+            costs.extend(issues.unbounded.into_iter().map(describe));
         }
-        failures
+        (count, choices, costs)
     }
 }
 

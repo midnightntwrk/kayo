@@ -39,6 +39,10 @@ policy!(LeanProofsRequirement, Advisory, Verified);
 policy!(LawsRequirement, NoRefutations, AllProved);
 policy!(NoninterferenceRequirement, Any, Strict);
 
+fn default_true() -> bool {
+    true
+}
+
 /// Evidence for a single effective property requirement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpecProperty {
@@ -48,7 +52,10 @@ pub struct SpecProperty {
     pub requirement: String,
     /// Specification or declaration under test.
     pub subject: String,
-    /// True when all obligations were met or explicitly waived.
+    /// Whether this assertion participates in gate accounting.
+    #[serde(default = "default_true")]
+    pub gated: bool,
+    /// True for advisory measurements and for met or explicitly waived obligations.
     pub holds: bool,
     /// Counterexamples and inconclusive checks.
     pub failures: Vec<String>,
@@ -59,6 +66,27 @@ pub struct SpecProperty {
 }
 
 impl SpecProperty {
+    fn advisory(mut self) -> Self {
+        self.gated = false;
+        self.holds = true;
+        self.evidence.append(&mut self.failures);
+        self
+    }
+
+    fn measured(
+        policy: &str,
+        requirement: impl Serialize,
+        subject: &str,
+        gated: bool,
+        evidence: String,
+    ) -> Self {
+        Self {
+            gated,
+            evidence: vec![evidence],
+            ..Self::new(policy, requirement, subject, vec![])
+        }
+    }
+
     fn new(
         policy: &str,
         requirement: impl Serialize,
@@ -73,6 +101,7 @@ impl SpecProperty {
             policy: policy.into(),
             requirement,
             subject: subject.into(),
+            gated: true,
             holds: failures.is_empty(),
             failures,
             evidence: vec![],
@@ -102,6 +131,9 @@ impl AuditSettings {
 #[derive(Default)]
 pub(super) struct Assertions {
     rows: Vec<SpecProperty>,
+    unchecked_laws: usize,
+    unchecked_bounds: bool,
+    unsupported_bounds: usize,
     machines: BTreeSet<String>,
     codecs: BTreeSet<String>,
     grammars: BTreeSet<String>,
@@ -125,15 +157,15 @@ impl Assertions {
         if s.lean_proofs == LeanProofsRequirement::Verified
             || (s.laws == LawsRequirement::AllProved && proofs.laws_unknown > 0)
         {
-            let generated = kayo_process::find_repo_resource(
-                Some("KAYO_PRELUDE_DIR"),
-                "lean/kayo-prelude",
-            )
-            .ok_or_else(|| {
-                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)"
-                    .to_owned()
-            })
-            .and_then(|prelude| LeanBackend::emit_modular(core, &prelude).map_err(|e| e.to_string()));
+            let generated =
+                kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+                    .ok_or_else(|| {
+                        "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)"
+                            .to_owned()
+                    })
+                    .and_then(|prelude| {
+                        LeanBackend::emit_modular(core, &prelude).map_err(|e| e.to_string())
+                    });
             self.packages
                 .push((id.to_owned(), core.semantic_digest.clone(), generated));
             for law in &core.laws {
@@ -149,30 +181,22 @@ impl Assertions {
                 }
             }
         }
-        let analysis = structure::Analysis::new(core, s);
-        if s.totality == TotalityRequirement::TotalFns {
-            let mut failures: Vec<String> = core
-                .fns
-                .iter()
-                .filter(|f| f.is_partial)
-                .map(|f| format!("partial fn {}", f.name))
-                .collect();
-            failures.extend(analysis.unmeasured_recursive_fns(core));
-            self.rows
-                .push(SpecProperty::new("totality", s.totality, id, failures));
+        let analysis = structure::Analysis::new(core);
+        self.declarations(id, core, s, &analysis);
+        self.machine_assertions(id, core, s, proofs, &analysis);
+        self.grammars
+            .extend(core.grammars.iter().map(|g| g.name.clone()));
+        self.codecs
+            .extend(core.mappings.iter().map(|g| g.name.clone()));
+        self.codecs.extend(self.grammars.iter().cloned());
+        codec::inspect(&mut self.rows, id, core, s, sources);
+
+        if !proofs.checked_specs.contains(id) {
+            self.unchecked_laws +=
+                core.laws.len() + core.hooks.iter().map(|h| h.laws.len()).sum::<usize>();
+            self.unchecked_bounds |= !core.smt.bounds.is_empty();
         }
-        if let Some(allowed) = &s.allowed_effects {
-            let failures = core
-                .hooks
-                .iter()
-                .map(|h| &h.name)
-                .chain(core.machines.iter().flat_map(|m| &m.hooks))
-                .filter(|h| !allowed.contains(h))
-                .map(|h| format!("unexpected external effect {h}"))
-                .collect();
-            self.rows
-                .push(SpecProperty::new("allowed_effects", allowed, id, failures));
-        }
+        self.unsupported_bounds += core.smt.unsupported_bounds.len();
         if s.strict_bounds() {
             let mut failures: Vec<_> = proofs
                 .bounds_warnings
@@ -212,13 +236,82 @@ impl Assertions {
                 vec!["Z3 law report unavailable".into()],
             ));
         }
-        self.grammars
-            .extend(core.grammars.iter().map(|g| g.name.clone()));
-        self.codecs
-            .extend(core.mappings.iter().map(|g| g.name.clone()));
-        self.codecs.extend(self.grammars.iter().cloned());
-        codec::inspect(&mut self.rows, id, core, s, sources);
-        self.machine_assertions(id, core, s, proofs);
+    }
+
+    fn declarations(
+        &mut self,
+        id: &str,
+        core: &CoreProgram,
+        s: &AuditSettings,
+        analysis: &structure::Analysis,
+    ) {
+        let partial = core
+            .fns
+            .iter()
+            .filter(|f| f.is_partial)
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>();
+        let unmeasured = analysis.unmeasured_recursive_fns(core);
+        let summary = if partial.is_empty() && unmeasured.is_empty() {
+            format!("0 partial fn(s) (all {} fns total)", core.fns.len())
+        } else if partial.is_empty() {
+            "0 partial fn(s)".into()
+        } else {
+            format!("{} partial fn(s): {}", partial.len(), partial.join(", "))
+        };
+        if s.totality == TotalityRequirement::TotalFns {
+            let failures = partial
+                .iter()
+                .map(|name| format!("partial fn {name}"))
+                .chain(unmeasured)
+                .collect();
+            let mut row = SpecProperty::new("totality", s.totality, id, failures);
+            row.evidence.push(summary);
+            self.rows.push(row);
+        } else {
+            let mut row = SpecProperty::measured("totality", s.totality, id, false, summary);
+            if !unmeasured.is_empty() {
+                row.evidence.push(unmeasured.join(", "));
+            }
+            self.rows.push(row);
+        }
+
+        let effects = core
+            .hooks
+            .iter()
+            .map(|h| &h.name)
+            .chain(core.machines.iter().flat_map(|m| &m.hooks))
+            .collect::<BTreeSet<_>>();
+        let summary = if effects.is_empty() {
+            "0 external effect(s) declared".into()
+        } else {
+            format!(
+                "external effect(s): {}",
+                effects
+                    .iter()
+                    .map(|name| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        if let Some(allowed) = &s.allowed_effects {
+            let failures = effects
+                .into_iter()
+                .filter(|h| !allowed.contains(h))
+                .map(|h| format!("unexpected external effect {h}"))
+                .collect();
+            let mut row = SpecProperty::new("allowed_effects", allowed, id, failures);
+            row.evidence.push(summary);
+            self.rows.push(row);
+        } else {
+            self.rows.push(SpecProperty::measured(
+                "allowed_effects",
+                "any",
+                id,
+                false,
+                summary,
+            ));
+        }
     }
 
     fn machine_assertions(
@@ -227,68 +320,85 @@ impl Assertions {
         core: &CoreProgram,
         s: &AuditSettings,
         proofs: &ProofAuditSummary,
+        checks: &structure::Analysis,
     ) {
-        let checks = structure::Analysis::new(core, s);
-        if s.determinism != DeterminismRequirement::Any {
-            let failures = checks.global_choices(core);
-            if !failures.is_empty() || core.machines.is_empty() {
-                self.rows.push(SpecProperty::new(
+        let (global_count, failures) = checks.global_choices(core);
+        if s.determinism != DeterminismRequirement::Any
+            && (!failures.is_empty() || core.machines.is_empty())
+        {
+            self.rows.push(SpecProperty::new(
+                "determinism",
+                s.determinism,
+                id,
+                failures,
+            ));
+        }
+        if core.machines.is_empty() {
+            if s.determinism == DeterminismRequirement::Any {
+                self.rows.push(SpecProperty::measured(
                     "determinism",
                     s.determinism,
                     id,
-                    failures,
+                    false,
+                    format!("{global_count} unconstrained<T>(), 0 machines"),
                 ));
             }
+            self.rows.push(SpecProperty::measured(
+                "progress",
+                s.progress,
+                id,
+                s.progress != ProgressRequirement::Any,
+                "not applicable (0 machines)".into(),
+            ));
+            self.rows.push(SpecProperty::measured(
+                "step_complexity",
+                s.step_complexity,
+                id,
+                s.step_complexity != StepComplexityRequirement::Any,
+                "not applicable (0 machines)".into(),
+            ));
         }
         for m in &core.machines {
+            let (local_count, failures, costs) = checks.rule_issues(m);
             self.machines.insert(m.name.clone());
             let subject = format!("{id}::{}", m.name);
-            let d = *s
+            let policy = *s
                 .determinism_overrides
                 .get(&m.name)
                 .unwrap_or(&s.determinism);
-            if d != DeterminismRequirement::Any {
-                let mut failures = checks.rule_issues(m, true);
-                if d == DeterminismRequirement::Strict {
-                    if !proofs.checked_specs.contains(id) {
-                        failures.push("Z3 overlap report unavailable".into());
-                    }
-                    for p in &proofs.overlaps {
-                        if p.case_id == id && p.machine == m.name && p.status != "disjoint" {
-                            failures.push(format!("{} rules {} {}", p.status, p.pair, p.detail));
-                        }
-                    }
-                }
-                self.rows
-                    .push(SpecProperty::new("determinism", d, &subject, failures));
-            }
-            let progress = *s.progress_overrides.get(&m.name).unwrap_or(&s.progress);
-            if progress != ProgressRequirement::Any {
-                let mut failures = structure::unreachable(m);
-                failures.extend(prove::progress(
-                    core,
-                    m,
-                    progress == ProgressRequirement::DeadlockFree,
-                ));
-                self.rows
-                    .push(SpecProperty::new("progress", progress, &subject, failures));
-            }
+            self.rows.push(machine_determinism(
+                id,
+                core,
+                m,
+                proofs,
+                policy,
+                global_count + local_count,
+                failures,
+            ));
+            self.rows.push(machine_progress(core, m, s, &subject));
             let cost = *s
                 .step_complexity_overrides
                 .get(&m.name)
                 .unwrap_or(&s.step_complexity);
             if cost == StepComplexityRequirement::O1 {
-                self.rows.push(SpecProperty::new(
+                self.rows
+                    .push(SpecProperty::new("step_complexity", cost, &subject, costs));
+            } else {
+                let summary = if costs.is_empty() {
+                    format!("all {} rule(s) O(1)", m.rules.len())
+                } else {
+                    costs.join(", ")
+                };
+                self.rows.push(SpecProperty::measured(
                     "step_complexity",
                     cost,
                     &subject,
-                    checks.rule_issues(m, false),
+                    false,
+                    summary,
                 ));
             }
-            if s.noninterference == NoninterferenceRequirement::Strict
-                && let Some(secrets) = s.secret_tapes.get(&m.name)
-            {
-                self.isolation(core, m, secrets, &subject);
+            if let Some(secrets) = s.secret_tapes.get(&m.name) {
+                self.isolation(core, m, secrets, &subject, s.noninterference);
             }
         }
     }
@@ -299,6 +409,7 @@ impl Assertions {
         m: &CoreMachine,
         secrets: &[String],
         subject: &str,
+        policy: NoninterferenceRequirement,
     ) {
         let mut failures: Vec<_> = secrets
             .iter()
@@ -311,20 +422,19 @@ impl Assertions {
         if failures.is_empty() {
             failures = prove::noninterference(core, m, secrets);
         }
-        let mut row = SpecProperty::new("noninterference", "strict", subject, failures);
+        let mut row = SpecProperty::new("noninterference", policy, subject, failures);
+        if policy == NoninterferenceRequirement::Any {
+            if row.failures.is_empty() {
+                row.evidence.push("no observable interference found".into());
+            }
+            row = row.advisory();
+        }
         row.evidence
             .push(format!("secret tapes [{}]", secrets.join(", ")));
         self.rows.push(row);
     }
 
-    pub fn finish(
-        mut self,
-        s: &AuditSettings,
-        proofs: &mut ProofAuditSummary,
-        ledger: &ReviewLedger,
-        dir: Option<&Path>,
-        cache: Option<&dyn ArtifactCache>,
-    ) -> Vec<SpecProperty> {
+    fn validate_targets(&mut self, s: &AuditSettings) {
         let mut validate = |key: &str, name: &str, known: &BTreeSet<String>| {
             if !known.contains(name) {
                 self.rows.push(SpecProperty::new(
@@ -350,41 +460,128 @@ impl Assertions {
         for n in s.grammar_class_overrides.keys() {
             validate("grammar_class", n, &self.grammars);
         }
-        if s.noninterference == NoninterferenceRequirement::Strict {
-            for name in s
-                .secret_tapes
-                .keys()
-                .filter(|n| !self.machines.contains(*n))
-            {
-                self.rows.push(SpecProperty::new(
-                    "noninterference",
-                    "strict",
-                    name,
-                    vec![format!("unknown machine {name}")],
-                ));
-            }
-            if s.secret_tapes.is_empty() {
-                self.rows.push(SpecProperty::new(
-                    "noninterference",
-                    "strict",
-                    "spec",
-                    vec!["no secret_tapes configured".into()],
-                ));
-            }
+        for name in s
+            .secret_tapes
+            .keys()
+            .filter(|n| !self.machines.contains(*n))
+        {
+            self.rows.push(Self::secret_issue(
+                s,
+                name,
+                format!("unknown machine {name}"),
+            ));
         }
+        if s.secret_tapes.is_empty() {
+            self.rows.push(Self::secret_issue(
+                s,
+                "spec",
+                "no secret_tapes configured".into(),
+            ));
+        }
+    }
+
+    fn secret_issue(s: &AuditSettings, name: &str, message: String) -> SpecProperty {
+        let row = SpecProperty::new("noninterference", s.noninterference, name, vec![message]);
+        if s.noninterference == NoninterferenceRequirement::Strict {
+            row
+        } else {
+            row.advisory()
+        }
+    }
+
+    fn unavailable_properties(&mut self, s: &AuditSettings) {
+        for policy in [
+            "totality",
+            "allowed_effects",
+            "determinism",
+            "progress",
+            "step_complexity",
+            "codec_policy",
+        ] {
+            self.rows.push(SpecProperty::measured(
+                policy,
+                "unavailable",
+                "spec",
+                false,
+                "no compiled specification".into(),
+            ));
+        }
+        if s.strict_bounds() {
+            self.rows.push(SpecProperty::measured(
+                "bounds",
+                s.bounds,
+                "spec",
+                false,
+                "no compiled specification".into(),
+            ));
+        }
+    }
+
+    fn advisory_bounds(&mut self, s: &AuditSettings, proofs: &ProofAuditSummary) {
+        if !s.strict_bounds() {
+            let mut summary = if proofs.bounds_safe == 0 && proofs.bounds_warnings.is_empty() {
+                "0 checked fixed-width ops in rules".into()
+            } else {
+                format!(
+                    "{} safe, {} possible overflow warning(s)",
+                    proofs.bounds_safe,
+                    proofs.bounds_warnings.len()
+                )
+            };
+            if self.unchecked_bounds {
+                summary.push_str(" (Z3 report unavailable)");
+            }
+            if self.unsupported_bounds > 0 {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    summary,
+                    ", {} unsupported location(s)",
+                    self.unsupported_bounds
+                );
+            }
+            self.rows.push(SpecProperty::measured(
+                "bounds", s.bounds, "spec", false, summary,
+            ));
+        }
+    }
+
+    pub fn finish(
+        mut self,
+        s: &AuditSettings,
+        proofs: &mut ProofAuditSummary,
+        ledger: &ReviewLedger,
+        dir: Option<&Path>,
+        cache: Option<&dyn ArtifactCache>,
+    ) -> Vec<SpecProperty> {
+        if self.rows.is_empty() {
+            self.unavailable_properties(s);
+        }
+        self.validate_targets(s);
+        self.advisory_bounds(s, proofs);
         let verified = s.lean_proofs == LeanProofsRequirement::Verified;
         let all = s.laws == LawsRequirement::AllProved;
         let mut roots = BTreeMap::new();
+        let mut lean_row = SpecProperty::new("lean_proofs", s.lean_proofs, "spec", vec![]);
         if verified || (all && proofs.laws_unknown > 0 && dir.is_some()) {
             let result = self.verify(dir, cache);
             for theorem in &mut proofs.lean_theorems {
-                theorem.zero_sorry = result.is_ok();
-                theorem.status = if result.is_ok() { "proved" } else { "unverified" }.into();
+                theorem.zero_sorry = result.as_ref().is_ok_and(|(summary, _)| {
+                    let name = format!("KayoSpec.{}", theorem.theorem_name);
+                    summary.theorem_names.binary_search(&name).is_ok()
+                });
+                theorem.status = if theorem.zero_sorry {
+                    "proved"
+                } else {
+                    "unverified"
+                }
+                .into();
             }
             if let Some(pkg) = &mut proofs.lean_proof_package {
                 pkg.audit_passed = Some(result.is_ok());
+                pkg.audit_detail = result.as_ref().err().cloned();
                 if let Ok((ref summary, _)) = result {
                     pkg.verified_theorems = Some(summary.theorems);
+                    pkg.theorem_names.clone_from(&summary.theorem_names);
                     pkg.sandboxed = Some(summary.sandboxed);
                     pkg.axioms.clone_from(&summary.axioms);
                 } else {
@@ -393,35 +590,59 @@ impl Assertions {
                     pkg.axioms.clear();
                 }
             }
-            let mut row = SpecProperty::new(
-                "lean_proofs",
-                "verified",
-                "spec",
-                result.as_ref().err().cloned().into_iter().collect(),
-            );
-            if let Ok((summary, names)) = result {
-                roots = names;
-                row.evidence.push(format!(
-                    "{} verified theorem(s) (lake check, sandboxed={})",
-                    summary.theorems, summary.sandboxed
+            match result {
+                Ok((summary, names)) => {
+                    roots = names;
+                    if let Some(pkg) = &proofs.lean_proof_package {
+                        lean_row.evidence.push(format!(
+                            "verified {} theorems in {} (lake check, sandboxed={})",
+                            summary.theorems, pkg.path, summary.sandboxed
+                        ));
+                    }
+                }
+                Err(detail) => {
+                    lean_row.holds = false;
+                    lean_row.failures.push(detail);
+                }
+            }
+        } else {
+            lean_row
+                .evidence
+                .push(proofs.lean_proof_package.as_ref().map_or_else(
+                    || "no lean/ proof package found".into(),
+                    |pkg| format!("found {} (advisory, not gated)", pkg.path),
                 ));
-            }
-            if verified {
-                self.rows.push(row);
-            }
         }
-        if all || proofs.laws_total > 0 {
-            self.rows.push(laws(s, proofs, ledger, &roots));
-        }
+        self.rows.push(if verified {
+            lean_row
+        } else {
+            lean_row.advisory()
+        });
+        let mut law_row = laws(s, proofs, ledger, &roots);
+        let summary = if proofs.laws_total == 0 && self.unchecked_laws == 0 {
+            "0 laws declared".into()
+        } else {
+            format!(
+                "{} proved, {} unknown, {} refuted",
+                proofs.laws_proved,
+                proofs.laws_unknown + self.unchecked_laws,
+                proofs.laws_refuted
+            )
+        };
+        law_row.evidence.insert(0, summary);
+        self.rows
+            .push(if all { law_row } else { law_row.advisory() });
+        self.rows.sort_by_key(|row| !row.gated);
         self.rows
     }
+
     fn verify(
         &self,
         dir: Option<&Path>,
         cache: Option<&dyn ArtifactCache>,
     ) -> Result<(audit::AuditSummary, BTreeMap<String, String>), String> {
         const DOMAIN: &str = "hillclimb-lean-package-audit";
-        const SCHEMA: u16 = 1;
+        const SCHEMA: u16 = 2;
         let dir = dir.ok_or("missing Lean proof package (lean/)")?;
         let [(_, _digest, package)] = self.packages.as_slice() else {
             return Err("expected one sealed specification per Lean package".into());
@@ -482,8 +703,8 @@ impl Assertions {
         )
         .map_err(|e| e.to_string())?;
 
-        let discovered = audit::discover_law_theorems(dir, &target_leaves)
-            .map_err(|e| e.to_string())?;
+        let discovered =
+            audit::discover_law_theorems(dir, &target_leaves).map_err(|e| e.to_string())?;
         let mut obligations_to_check = Vec::new();
         let mut discharged = BTreeMap::new();
         for id in self.statements.keys() {
@@ -517,6 +738,79 @@ impl Assertions {
     }
 }
 
+fn machine_progress(
+    core: &CoreProgram,
+    m: &CoreMachine,
+    s: &AuditSettings,
+    subject: &str,
+) -> SpecProperty {
+    let progress = *s.progress_overrides.get(&m.name).unwrap_or(&s.progress);
+    let mut failures = structure::unreachable(m);
+    if progress == ProgressRequirement::Any {
+        return SpecProperty::measured(
+            "progress",
+            progress,
+            subject,
+            false,
+            format!(
+                "{} states reachable, {} rules (static)",
+                m.states.len() - failures.len(),
+                m.rules.len()
+            ),
+        );
+    }
+    failures.extend(prove::progress(
+        core,
+        m,
+        progress == ProgressRequirement::DeadlockFree,
+    ));
+    SpecProperty::new("progress", progress, subject, failures)
+}
+
+fn machine_determinism(
+    id: &str,
+    core: &CoreProgram,
+    machine: &CoreMachine,
+    proofs: &ProofAuditSummary,
+    policy: DeterminismRequirement,
+    choices: usize,
+    mut failures: Vec<String>,
+) -> SpecProperty {
+    let subject = format!("{id}::{}", machine.name);
+    let pairs = proofs
+        .overlaps
+        .iter()
+        .filter(|p| p.case_id == id && p.machine == machine.name);
+    let summary = if proofs.checked_specs.contains(id) {
+        let disjoint = pairs.clone().filter(|p| p.status == "disjoint").count();
+        format!("{disjoint}/{} rule pairs disjoint", pairs.clone().count())
+    } else {
+        let count = core
+            .smt
+            .pairs
+            .iter()
+            .filter(|p| p.machine == machine.name)
+            .count();
+        format!("{count} rule pairs (Z3 not run)")
+    };
+    if policy == DeterminismRequirement::Strict {
+        if !proofs.checked_specs.contains(id) {
+            failures.push("Z3 overlap report unavailable".into());
+        }
+        for p in pairs.filter(|p| p.status != "disjoint") {
+            failures.push(format!("{} rules {} {}", p.status, p.pair, p.detail));
+        }
+    }
+    let mut row = SpecProperty::new("determinism", policy, &subject, failures);
+    row.evidence
+        .push(format!("{summary}, {choices} unconstrained<T>()"));
+    if policy == DeterminismRequirement::Any {
+        row.advisory()
+    } else {
+        row
+    }
+}
+
 fn hash_lean_package_closure(dir: &Path) -> kayo_kore::ContentDigest {
     let mut files = Vec::new();
     let mut roots = vec![dir.to_path_buf()];
@@ -546,7 +840,11 @@ fn hash_lean_package_closure(dir: &Path) -> kayo_kore::ContentDigest {
     kayo_kore::ContentDigest::from_bytes(*hasher.finalize().as_bytes())
 }
 
-fn collect_lean_closure_files(root: &Path, cur: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
+fn collect_lean_closure_files(
+    root: &Path,
+    cur: &Path,
+    out: &mut Vec<(String, std::path::PathBuf)>,
+) {
     let Ok(entries) = std::fs::read_dir(cur) else {
         return;
     };
@@ -564,7 +862,9 @@ fn collect_lean_closure_files(root: &Path, cur: &Path, out: &mut Vec<(String, st
             || name_str == "lake-manifest.json"
         {
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            let root_name = root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let root_name = root
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             out.push((format!("{root_name}/{}", rel.display()), path));
         }
     }
@@ -606,18 +906,18 @@ pub(super) fn reconcile(
     gaps: &mut Vec<GapItem>,
     failures: &mut Vec<String>,
 ) {
-    if rows.is_empty() {
-        return;
-    }
+    let mut failed = 0;
     let mut passed = 0;
     let mut waived = 0;
-    for row in rows {
+    for row in rows.iter().filter(|row| row.gated) {
         if row.holds {
             if row.waivers.is_empty() {
                 passed += 1;
             } else {
                 waived += 1;
             }
+        } else {
+            failed += 1;
         }
         for detail in &row.failures {
             let summary = format!(
@@ -635,13 +935,16 @@ pub(super) fn reconcile(
             });
         }
     }
+    if passed + waived + failed == 0 {
+        return;
+    }
     axes.push(AxisScore::build(
         "proofs",
         "spec-properties",
         "Spec Property Assertions",
         true,
         passed,
-        rows.len() - passed - waived,
+        failed,
         waived,
         0,
         "proofs",

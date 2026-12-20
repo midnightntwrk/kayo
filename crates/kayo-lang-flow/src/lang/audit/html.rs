@@ -396,6 +396,7 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
     if ax.failed > 0 {
         let lbl = match ax.key.as_str() {
             "z3-laws" => "refuted",
+            "lean-proof-package" => "failed audit",
             "z3-overlaps" => "overlapping",
             "review" => "stale waivers",
             "transforms" => "invariant failures",
@@ -432,6 +433,7 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
                 "rule-obligations" | "grammar-obligations" => "unreached (0 hits)",
                 "declared-obligations" => "unreached",
                 "z3-laws" | "z3-overlaps" => "inconclusive",
+                "lean-proof-package" => "advisory / unverified",
                 key if key.starts_with("lean-") => "pending kernel audit",
                 "grammar-unambiguity" => "conflicts / advisory",
                 "z3-bounds" => "possible overflow",
@@ -440,7 +442,9 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
             parts.push(format!("<span class=\"c-warn\">{} {lbl}</span>", ax.uncovered));
         }
     }
-    let breakdown = if parts.is_empty() {
+    let breakdown = if ax.key == "lean-proof-package" && ax.total == 0 {
+        "<span class=\"muted\">No package theorems reported</span>".to_owned()
+    } else if parts.is_empty() {
         "<span class=\"muted\">Holds · 0 deficits</span>".to_owned()
     } else {
         parts.join(" &middot; ")
@@ -500,6 +504,9 @@ fn axis_help(key: &str) -> &'static str {
         "z3-laws" => "Translates every `law name: forall ...` in your `.kayo` files to SMT-LIB2 and asks Z3 for a counterexample across ALL inputs. `proved` = `unsat`; `refuted` = concrete counterexample (hard soundness failure); `inconclusive` = outside QF_LIA/QF_NIA fragment (needs Lean 4).",
         "z3-overlaps" => "Checks pairs of autonomous `machine` rules whose guards aren't syntactically disjoint by asking Z3 whether `guard_A ∧ guard_B` is satisfiable (preventing non-deterministic ambiguity).",
         "lean-roundtrips" => "Generated mapping theorems check decoding after encoding within the stated domain.",
+        "spec-properties" => "Only gated specification assertions contribute to this score. The proof panel also lists advisory measurements.",
+        "lean-proof-package" => "Named package theorems checked by the Lean kernel. Advisory names have no verification credit.",
+        "lean-fuel-mono" => "Increasing the fuel budget preserves a completed evaluation.",
         "lean-step-sound" => "Generated step soundness theorems relate successful autonomous execution to the step relation.",
         "grammar-unambiguity" => "Formal grammar class check on every `grammar` block: `LL(1)` and precedence-resolved `LR(1)` mathematically prove unambiguity. When conflicts exist, bounded search looks for a concrete shortest ambiguous token sequence. Advisory by default; set `[hillclimb] grammar_class = \"lr1\"` or `\"ll1\"` in `hillclimb.toml` to enforce.",
         "z3-bounds" => "Advisory check on every checked fixed-width `+`/`-`/`*` inside `machine` rules: `safe` means Z3 proved overflow/underflow unreachable under the rule's guards; warnings show extreme inputs that trigger runtime overflow refusal.",
@@ -1317,24 +1324,41 @@ fn render_assertions(out: &mut String, report: &AuditReport) {
         out.push_str("<p class=\"muted\">No policies asserted.</p>");
         return;
     }
-    out.push_str("<table class=\"data-tbl\"><thead><tr><th>Policy</th><th>Subject</th><th>Status</th><th>Evidence and counterexamples</th></tr></thead><tbody>");
+    out.push_str("<table class=\"data-tbl\"><thead><tr><th>Policy</th><th>Subject</th><th>Enforcement</th><th>Evidence and counterexamples</th></tr></thead><tbody>");
     for row in &report.spec_properties {
-        let (class, status) = if !row.holds {
-            ("c-fail", "FAIL")
+        let (class, status) = if !row.gated {
+            ("rev-info", "ADVISORY")
+        } else if !row.holds {
+            ("rev-fail", "GATED: FAIL")
         } else if !row.waivers.is_empty() {
-            ("c-warn", "WAIVED")
+            ("rev-warn", "GATED: WAIVED")
         } else {
-            ("c-ok", "PASS")
+            ("rev-ok", "GATED: PASS")
         };
         let _ = write!(
             out,
-            "<tr><td><code>{} = {}</code></td><td>{}</td><td class=\"{class}\">{status}</td><td>",
+            "<tr><td><code>{} = {}</code></td><td>{}</td><td><span class=\"rev-tag {class}\">{status}</span></td><td>",
             esc(&row.policy),
             esc(&row.requirement),
             esc(&row.subject)
         );
-        for msg in row.failures.iter().chain(&row.waivers).chain(&row.evidence) {
+        // Keep long declaration lists from pushing the other policies off screen.
+        let (summary, evidence) = match row.evidence.as_slice() {
+            [first, ..] if !row.gated && first.len() > 120 => (
+                Some(first.split_once(": ").map_or("Show evidence", |(label, _)| label)),
+                row.evidence.as_slice(),
+            ),
+            [first, rest @ ..] if !row.gated && !rest.is_empty() => (Some(first.as_str()), rest),
+            all => (None, all),
+        };
+        if let Some(label) = summary {
+            let _ = write!(out, "<details><summary><code>{}</code></summary>", esc(label));
+        }
+        for msg in row.failures.iter().chain(&row.waivers).chain(evidence) {
             let _ = write!(out, "<div><code>{}</code></div>", esc(msg));
+        }
+        if summary.is_some() {
+            out.push_str("</details>");
         }
         out.push_str("</td></tr>");
     }
@@ -1500,7 +1524,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     let _ = writeln!(
         out,
         "  <h2>Arithmetic Bounds [Z3, {}] — {} safe · {} possible overflow</h2>",
-        if report.spec_properties.iter().any(|r| r.policy == "bounds") {
+        if report.spec_properties.iter().any(|r| r.gated && r.policy == "bounds") {
             "strict"
         } else {
             "advisory"
@@ -1579,7 +1603,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
         let status = |ok: Option<bool>| match ok {
             Some(true) => "passed",
             Some(false) => "failed",
-            None => "unreported",
+            None => "advisory (not verified)",
         };
         let count = |n: Option<usize>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
         let warm = pkg
@@ -1606,10 +1630,59 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             let _ = write!(out, "<tr><th>{label}</th><td>{}</td></tr>", esc(&value));
         }
         out.push_str("</tbody></table>");
+        if let (Some(false), Some(detail)) = (pkg.audit_passed, &pkg.audit_detail) {
+            let _ = write!(
+                out,
+                "<div class=\"fail-box\"><div class=\"fail-hdr\">Kernel audit failed</div><pre>{}</pre></div>",
+                esc(detail)
+            );
+        }
+        render_package_theorems(out, pkg);
     }
     out.push_str("</section></div>\n");
     render_grammar_proofs_table(out, report);
     out.push_str("</section>\n");
+}
+
+fn render_package_theorems(out: &mut String, pkg: &super::LeanProofPackageAudit) {
+    let total = pkg.theorem_names.len();
+    if total == 0 {
+        return;
+    }
+    let (tone, status) = match pkg.audit_passed {
+        Some(true) => (FoldTone::Ok, "Verified"),
+        Some(false) => (FoldTone::Warn, "Unverified"),
+        None => (FoldTone::Info, "Advisory · unverified"),
+    };
+    let mut table = String::from(
+        "<table class=\"data-tbl\"><thead><tr><th>Theorem</th><th>Origin</th></tr></thead><tbody>",
+    );
+    let mut generated = 0;
+    for name in &pkg.theorem_names {
+        let origin = if name.starts_with("KayoSpec.") {
+            generated += 1;
+            "Auto-generated"
+        } else {
+            "Handwritten"
+        };
+        let _ = write!(
+            table,
+            "<tr><td><code>{}</code></td><td>{origin}</td></tr>",
+            esc(name)
+        );
+    }
+    table.push_str("</tbody></table>");
+    render_fold_bar(
+        out,
+        tone,
+        total,
+        &format!(
+            "{status} · {total} theorems in {} ({} handwritten · {generated} auto-generated)",
+            esc(&pkg.path),
+            total - generated
+        ),
+        &table,
+    );
 }
 
 fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
@@ -1621,7 +1694,7 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
         );
     }
     if report.proofs.lean_theorems.is_empty() {
-        out.push_str("<p class=\"muted\">No mapping or machine obligations reported.</p>");
+        out.push_str("<p class=\"muted\">No generated theorem obligations reported.</p>");
         return;
     }
     let show_case = report.mode == "kayo-corpus";
@@ -1638,7 +1711,7 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
     };
     let _ = writeln!(
         out,
-        "  <h2>Lean 4 Theorems (Mappings &amp; Machines) — {} / {} proved, {audit}</h2>",
+        "  <h2>Lean 4 Theorems (Functions, Mappings &amp; Machines) — {} / {} proved, {audit}</h2>",
         ok.len(),
         report.proofs.lean_theorems.len()
     );
@@ -2083,6 +2156,7 @@ pre.code { margin: 0; padding: 11px 14px; background: #0a0d12; overflow-x: auto;
 .warn-box { border: 1px solid rgba(224,168,56,0.42); border-left: 3px solid var(--warn); border-radius: 5px; background: rgba(224,168,56,0.05); margin-bottom: 16px; overflow: hidden; }
 .warn-hdr { padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--warn); background: rgba(224,168,56,0.10); border-bottom: 1px solid rgba(224,168,56,0.28); }
 .fail-box { border: 1px solid rgba(240,96,96,0.45); border-left: 3px solid var(--fail); border-radius: 5px; background: rgba(240,96,96,0.05); margin-bottom: 16px; overflow: hidden; }
+.fail-box pre { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fail-hdr { padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--fail); background: rgba(240,96,96,0.10); border-bottom: 1px solid rgba(240,96,96,0.28); }
 .warn-box .data-tbl, .fail-box .data-tbl { margin-bottom: 0; border: none; background: transparent; }
 .tbl-warn { border-left: 3px solid var(--warn); }
