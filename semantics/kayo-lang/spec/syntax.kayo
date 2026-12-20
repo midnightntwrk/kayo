@@ -771,8 +771,8 @@ grammar KayoLang: KayoLex <-> KProgram {
         group KTopItem::Import;
         group KGrammarItemDecl::InlineToken, KGrammarItemDecl::RuleEmpty, KGrammarItemDecl::RuleLead, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::TokVariantRule, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::TypedCallRule, KGrammarIdentTail::ByteReadRule, KGrammarIdentTail::NonTermRule;
 
-        steerable KFieldDeclList, KParamList, KVariantList, KTypeList, KFieldInitList, KExprList, KMatchArmList, KHandleArmList, KPatList, KTapeDeclList, KMappingArmList, KTokenDeclList, KListElemList, KListPatElemList, KBitFieldList, KHookBindList, KEffectBindList, KTapeDiffList, KTapeOrInitList, KFieldPatList;
-        steerable(no_trailing_sep) KStateMatchArmList;
+        steerable KFieldDeclList, KParamList, KVariantList, KTypeList, KFieldInitList, KExprList, KMatchArmList, KHandleArmList, KPatList, KTapeDeclList, KMappingArmList, KTokenDeclList, KListElemList, KListPatElemList, KBitFieldList, KHookBindList, KEffectBindList, KTapeDiffList, KTapeOrInitList;
+        steerable(no_trailing_sep) KStateMatchArmList, KFieldPatList;
 
         tight KAttr::Flag, KAttr::Arg, KBitField::Lit, KBitField::HexLit, KBitField::Var;
 
@@ -800,11 +800,20 @@ grammar KayoLang: KayoLex <-> KProgram {
             tight_before "<";
             tight_inside "<" ">";
         }
+        in KType::Generic {
+            steerable(no_trailing_sep) KTypeList;
+        }
         in KExpr::Lambda {
             tight_inside "|" "|";
         }
         in KExpr::Forall, KExpr::Exists, KLawBody::ForallSlice, KLawBody::ForallVals {
             space_after ".";
+        }
+        in KLawBody::ForallSlice {
+            steerable(no_trailing_sep) KListPatElemList;
+        }
+        in KLawBody::ForallVals {
+            steerable(no_trailing_sep) KParamList;
         }
         in KOptImportList {
             tight_before "{";

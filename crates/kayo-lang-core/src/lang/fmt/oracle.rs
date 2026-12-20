@@ -7,69 +7,181 @@ use std::collections::BTreeSet;
 use crate::lang::syntax_tree::{SyntaxArena, TokenId};
 use crate::lang::trivia::TriviaKind;
 
-/// Zero-recursion flat-arena token spelling fidelity check (`FMT-20`).
+/// Advances `idx` to the next non-empty, non-trivia token in `arena.tokens`.
+#[inline]
+fn next_non_trivia_tok<'a>(arena: &'a SyntaxArena, idx: &mut usize) -> Option<&'a str> {
+    while *idx < arena.tokens.len() {
+        let i = *idx;
+        *idx += 1;
+        let t = arena.tokens[i];
+        if t.text_len > 0 {
+            let s = t.text_start as usize;
+            return Some(&arena.source()[s..s + t.text_len as usize]);
+        }
+    }
+    None
+}
+
+/// Zero-allocation two-pointer flat-arena token spelling fidelity check (`FMT-20`, `FMT-25`, `FMT-27`).
 ///
 /// Returns `Ok(true)` when non-trivia token sequences are strictly identical (enabling the
-/// Parser-Determinism Fast Oracle to skip AST re-parsing), `Ok(false)` when only allowed trailing
-/// separators changed before closing delimiters (`}`, `)`, `]`).
+/// Parser-Determinism Fast Oracle to skip AST re-parsing), or `Ok(false)` when only allowed
+/// steerable trailing separators from `allowed_seps` were inserted/removed (regardless of closing
+/// token — handling `}`, `)`, `]`, `>`, `.`, etc.).
 pub(crate) fn check_token_spelling_fidelity_arena(
     before: &SyntaxArena,
     after: &SyntaxArena,
     allowed_seps: &BTreeSet<String>,
 ) -> Result<bool, String> {
-    let a = before.non_trivia_token_texts();
-    let b = after.non_trivia_token_texts();
-    if a == b {
-        return Ok(true);
-    }
     let is_allowed_sep = |tok: &str| tok == "," || allowed_seps.contains(tok);
-    let mut i = 0usize;
-    let mut j = 0usize;
-    while i < a.len() && j < b.len() {
-        if a[i] == b[j] {
-            i += 1;
-            j += 1;
-            continue;
+    let mut bi = 0usize;
+    let mut ai = 0usize;
+    let mut cur_b = next_non_trivia_tok(before, &mut bi);
+    let mut cur_a = next_non_trivia_tok(after, &mut ai);
+    let mut identical = true;
+    let mut b_pos = 0usize;
+    let mut a_pos = 0usize;
+
+    loop {
+        match (cur_b, cur_a) {
+            (Some(bt), Some(at)) if bt == at => {
+                cur_b = next_non_trivia_tok(before, &mut bi);
+                cur_a = next_non_trivia_tok(after, &mut ai);
+                b_pos += 1;
+                a_pos += 1;
+            }
+            (Some(bt), Some(at)) => {
+                // Allow a single inserted/removed steerable trailing separator (`allowed_seps`)
+                // whenever the immediately following token realigns cleanly.
+                if is_allowed_sep(at) {
+                    let mut peek_ai = ai;
+                    if next_non_trivia_tok(after, &mut peek_ai) == Some(bt) {
+                        identical = false;
+                        cur_a = next_non_trivia_tok(after, &mut ai);
+                        a_pos += 1;
+                        continue;
+                    }
+                }
+                if is_allowed_sep(bt) {
+                    let mut peek_bi = bi;
+                    if next_non_trivia_tok(before, &mut peek_bi) == Some(at) {
+                        identical = false;
+                        cur_b = next_non_trivia_tok(before, &mut bi);
+                        b_pos += 1;
+                        continue;
+                    }
+                }
+                return Err(format!(
+                    "token mismatch at ({b_pos}, {a_pos}): before=`{bt}` vs after=`{at}`"
+                ));
+            }
+            (Some(bt), None) => {
+                if is_allowed_sep(bt) {
+                    let mut peek_bi = bi;
+                    if next_non_trivia_tok(before, &mut peek_bi).is_none() {
+                        return Ok(false);
+                    }
+                }
+                return Err(format!("dropped trailing token `{bt}`"));
+            }
+            (None, Some(at)) => {
+                if is_allowed_sep(at) {
+                    let mut peek_ai = ai;
+                    if next_non_trivia_tok(after, &mut peek_ai).is_none() {
+                        return Ok(false);
+                    }
+                }
+                return Err(format!("inserted unexpected token `{at}`"));
+            }
+            (None, None) => return Ok(identical),
         }
-        if is_allowed_sep(b[j])
-            && b.get(j + 1).is_some_and(|n| matches!(*n, "}" | ")" | "]"))
-        {
-            j += 1;
-            continue;
-        }
-        if is_allowed_sep(a[i])
-            && a.get(i + 1).is_some_and(|n| matches!(*n, "}" | ")" | "]"))
-        {
-            i += 1;
-            continue;
-        }
-        return Err(format!(
-            "token mismatch at ({i}, {j}): before=`{}` vs after=`{}`",
-            a[i], b[j]
-        ));
     }
-    while i < a.len() {
-        if is_allowed_sep(a[i])
-            && a.get(i + 1).is_some_and(|n| matches!(*n, "}" | ")" | "]"))
-        {
-            i += 1;
-        } else {
-            return Err(format!("dropped trailing token `{}`", a[i]));
-        }
-    }
-    while j < b.len() {
-        if is_allowed_sep(b[j])
-            && b.get(j + 1).is_some_and(|n| matches!(*n, "}" | ")" | "]"))
-        {
-            j += 1;
-        } else {
-            return Err(format!("inserted unexpected token `{}`", b[j]));
-        }
-    }
-    Ok(false)
 }
 
-/// Zero-recursion flat-arena comment attachment fidelity check (`FMT-20`).
+/// Zero-allocation resilient token-preservation contract (`FMT-25` Law 3): verifies that
+/// formatting a syntax-broken file NEVER glues or drops tokens (e.g. `fn foo bar()` -> `foobar`).
+pub(crate) fn check_resilient_token_preservation_arena(
+    before: &SyntaxArena,
+    after: &SyntaxArena,
+    allowed_seps: &BTreeSet<String>,
+) -> Result<(), String> {
+    check_token_spelling_fidelity_arena(before, after, allowed_seps).map(|_| ())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StreamCommentSlot {
+    Leading,
+    Trailing,
+    Eof,
+}
+
+struct ArenaCommentIter<'a> {
+    arena: &'a SyntaxArena,
+    tok_idx: usize,
+    in_trailing: bool,
+    tr_idx: usize,
+}
+
+impl<'a> ArenaCommentIter<'a> {
+    const fn new(arena: &'a SyntaxArena) -> Self {
+        Self {
+            arena,
+            tok_idx: 0,
+            in_trailing: false,
+            tr_idx: 0,
+        }
+    }
+}
+
+impl<'a> Iterator for ArenaCommentIter<'a> {
+    type Item = (StreamCommentSlot, TriviaKind, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let src = self.arena.source();
+        let n_toks = self.arena.tokens.len();
+        while self.tok_idx < n_toks {
+            let tid = TokenId(u32::try_from(self.tok_idx).unwrap_or(u32::MAX));
+            let t = self.arena.tokens[self.tok_idx];
+            if !t.has_comments() {
+                self.tok_idx += 1;
+                self.in_trailing = false;
+                self.tr_idx = 0;
+                continue;
+            }
+            if !self.in_trailing {
+                let slice = self.arena.token_leading(tid);
+                while self.tr_idx < slice.len() {
+                    let tr = slice[self.tr_idx];
+                    self.tr_idx += 1;
+                    if tr.is_comment() {
+                        let slot = if t.text_len == 0 && self.tok_idx + 1 == n_toks {
+                            StreamCommentSlot::Eof
+                        } else {
+                            StreamCommentSlot::Leading
+                        };
+                        return Some((slot, tr.kind, tr.text(src)));
+                    }
+                }
+                self.in_trailing = true;
+                self.tr_idx = 0;
+            }
+            let slice = self.arena.token_trailing(tid);
+            while self.tr_idx < slice.len() {
+                let tr = slice[self.tr_idx];
+                self.tr_idx += 1;
+                if tr.is_comment() {
+                    return Some((StreamCommentSlot::Trailing, tr.kind, tr.text(src)));
+                }
+            }
+            self.tok_idx += 1;
+            self.in_trailing = false;
+            self.tr_idx = 0;
+        }
+        None
+    }
+}
+
+/// Zero-allocation two-pointer flat-arena comment attachment fidelity check (`FMT-20`, `FMT-25`, `FMT-27`).
 pub(crate) fn check_comment_attachment_fidelity_arena(
     before: &SyntaxArena,
     after: &SyntaxArena,
@@ -77,26 +189,44 @@ pub(crate) fn check_comment_attachment_fidelity_arena(
     if !before.node(before.root).has_comments() && !after.node(after.root).has_comments() {
         return Ok(());
     }
-    let cb = before.comment_attachments();
-    let ca = after.comment_attachments();
-    if cb.len() != ca.len() {
-        return Err(format!("comment count changed: {} -> {}", cb.len(), ca.len()));
-    }
-    for (idx, (b, a)) in cb.iter().zip(ca.iter()).enumerate() {
-        if b.text != a.text {
-            return Err(format!(
-                "comment #{idx} text drifted: `{}` -> `{}`",
-                b.text, a.text
-            ));
+    let mut ib = ArenaCommentIter::new(before);
+    let mut ia = ArenaCommentIter::new(after);
+    let mut idx = 0usize;
+    loop {
+        match (ib.next(), ia.next()) {
+            (Some((bslot, bkind, btext)), Some((aslot, _akind, atext))) => {
+                if btext != atext {
+                    return Err(format!(
+                        "comment #{idx} text drifted: `{btext}` -> `{atext}`"
+                    ));
+                }
+                if bslot != aslot
+                    && bkind != TriviaKind::BlockComment
+                    && !btext.contains('\n')
+                {
+                    return Err(format!(
+                        "line comment #{idx} `{btext}` changed slot: {bslot:?} -> {aslot:?}"
+                    ));
+                }
+                idx += 1;
+            }
+            (Some(_), None) => {
+                let rem = 1 + ib.count();
+                return Err(format!(
+                    "comment count changed: {} -> {idx}",
+                    idx + rem
+                ));
+            }
+            (None, Some(_)) => {
+                let rem = 1 + ia.count();
+                return Err(format!(
+                    "comment count changed: {idx} -> {}",
+                    idx + rem
+                ));
+            }
+            (None, None) => return Ok(()),
         }
-        if b.slot != a.slot && !b.text.starts_with("/*") && !b.text.contains('\n') {
-            return Err(format!(
-                "line comment #{idx} `{}` changed slot: {:?} -> {:?}",
-                b.text, b.slot, a.slot
-            ));
-        }
     }
-    Ok(())
 }
 
 /// Formats a concise first-differing-line diagnostic when two formatted outputs disagree.

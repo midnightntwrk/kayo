@@ -1,0 +1,755 @@
+#![forbid(unsafe_code)]
+//! Precompiled integer-indexed formatting policy (`CompiledFormatPolicy`, `FMT-20`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::lang::core_ir::{CoreFormatDirective, CoreGrammar, FormatTarget};
+use crate::lang::cst::{EbnfListKind, GRAMMAR_NT_BASE, PrecArity};
+use crate::lang::cst_runtime::CompiledGrammarRuntime;
+use crate::lang::grammar_lr::CfgTerm;
+use crate::lang::syntax_tree::SyntaxKind;
+
+#[doc(hidden)]
+#[must_use]
+pub fn cached_format_policy_for(g: &CoreGrammar) -> Arc<CompiledFormatPolicy> {
+    cached_format_policy(g)
+}
+
+// ---------------------------------------------------------------------------
+// Precompiled integer-indexed formatting policy (`FMT-20`)
+// ---------------------------------------------------------------------------
+
+pub(super) const TF_SPACE_BEFORE: u8 = 1 << 0;
+pub(super) const TF_SPACE_AFTER: u8 = 1 << 1;
+pub(super) const TF_TIGHT_BEFORE: u8 = 1 << 2;
+pub(super) const TF_TIGHT_AFTER: u8 = 1 << 3;
+pub(super) const TF_TIGHT_INSIDE_OPEN: u8 = 1 << 4;
+pub(super) const TF_SPACE_INSIDE_OPEN: u8 = 1 << 5;
+pub(super) const TF_DEFAULT_NO_SPACE_BEFORE: u8 = 1 << 6;
+pub(super) const TF_DEFAULT_NO_SPACE_AFTER: u8 = 1 << 7;
+
+#[doc(hidden)]
+pub const PF_TIGHT: u16 = 1 << 0;
+#[doc(hidden)]
+pub const PF_BLOCK: u16 = 1 << 1;
+#[doc(hidden)]
+pub const PF_INLINE: u16 = 1 << 2;
+#[doc(hidden)]
+pub const PF_LINE_NT: u16 = 1 << 3;
+#[doc(hidden)]
+pub const PF_SOFT_LINE: u16 = 1 << 4;
+pub(super) const PF_VERBATIM: u16 = 1 << 5;
+#[doc(hidden)]
+pub const PF_CHAIN: u16 = 1 << 6;
+pub(super) const PF_RECURSIVE_LIST: u16 = 1 << 7;
+#[doc(hidden)]
+pub const PF_STEERABLE: u16 = 1 << 8;
+pub(super) const PF_STEERABLE_NO_TRAIL: u16 = 1 << 9;
+#[doc(hidden)]
+pub const PF_EBNF_SEP: u16 = 1 << 10;
+/// Production RHS contains literal `"{"` and `"}"` (eliminates child scans in `analyze_brace_layout`).
+pub(super) const PF_HAS_BRACE: u16 = 1 << 11;
+/// Production RHS contains a matched literal delimiter pair `( )`, `[ ]`, or `{ }`
+/// (eliminates child scans in `try_fmt_delimited_steerable_container`).
+pub(super) const PF_HAS_DELIM_PAIR: u16 = 1 << 12;
+/// Production is steerable in root scope, any named `in` scope, or is an EBNF separated list
+/// (enables `O(N)` zero-alloc arena-flag fast path for `smashed-line` linting).
+pub(super) const PF_MAYBE_STEERABLE: u16 = 1 << 13;
+
+pub(super) const NO_SCOPE: u16 = u16::MAX;
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct SpaceScope {
+    pub(super) tight_before: BTreeSet<String>,
+    pub(super) tight_after: BTreeSet<String>,
+    pub(super) space_before: BTreeSet<String>,
+    pub(super) space_after: BTreeSet<String>,
+    pub(super) tight_inside: Vec<(String, String)>,
+    pub(super) space_inside: Vec<(String, String)>,
+    pub(super) steerable_targets: BTreeMap<String, bool>,
+}
+
+/// Dense integer-indexed scope compiled once per grammar (`term_flags[term_id]`: 1-byte `O(1)` lookup!).
+#[derive(Debug, Default, Clone)]
+pub(super) struct CompiledSpaceScope {
+    pub(super) key: Option<String>,
+    pub(super) term_flags: Vec<u8>,
+    pub(super) tight_inside_brace: bool,
+    pub(super) space_inside_brace: bool,
+    pub(super) raw: SpaceScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildBindingAction {
+    None,
+    BlankLine,
+    Line,
+    Indent,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct ProdFormatInfo {
+    pub flags: u16,
+    pub(super) scope_ids: [u16; 2],
+    /// Bitmask of `group` equivalence families (bit `k` set iff member of family `k`; up to 64
+    /// families, falling back to `group_families` if > 64).
+    pub group_mask: u64,
+    pub(super) group_key: Option<String>,
+    /// Index into `prod_steerable_seps` (or `u16::MAX` for default `","`).
+    pub(crate) sep_str: Option<String>,
+    /// Coverage directive keys cached when `collect_coverage == true`.
+    pub(super) tight_cov_key: Option<String>,
+    pub(super) block_cov_key: Option<String>,
+    pub(super) inline_cov_key: Option<String>,
+    pub(super) soft_line_cov_key: Option<String>,
+    pub(super) verbatim_cov_key: Option<String>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Default, Clone)]
+pub struct CompiledFormatPolicy {
+    /// Compiled scopes: index `0` is ALWAYS the root scope; `1..` are named `in <target> { ... }` scopes.
+    pub(super) scopes: Vec<CompiledSpaceScope>,
+    /// Precomputed per-production integer flags indexed by `prod_idx = kind.0 - GRAMMAR_NT_BASE`.
+    pub(super) prod_info: Vec<ProdFormatInfo>,
+    /// Precomputed per-production child binding actions indexed by `[prod_idx][child_idx]`.
+    pub(super) prod_child_actions: Vec<Vec<(ChildBindingAction, Option<String>)>>,
+    /// Per-scope steerable lookup (`scope_idx -> prod_idx -> Option<bool>` only for scopes that
+    /// actually declare scoped `steerable`).
+    pub(super) scoped_steerable: Vec<Option<Vec<Option<bool>>>>,
+    /// Per-terminal default no-space flags (`TF_DEFAULT_NO_SPACE_{BEFORE,AFTER}`).
+    pub(super) default_term_flags: Vec<u8>,
+    /// Group targets & families (fallback when > 64 group families exist).
+    pub(super) group_targets: BTreeSet<String>,
+    pub(super) group_families: Vec<BTreeSet<String>>,
+    /// Declared directive keys (for `FMT-2` hillclimb completeness).
+    pub(super) declared_keys: Vec<String>,
+    /// Multi-character lexer merge hazards (`||`, `==`, `->`, ...).
+    pub(super) merge_hazards: BTreeSet<String>,
+    /// All separator literals used by grammar list rules (for token-spelling fidelity oracle).
+    pub(super) separators: BTreeSet<String>,
+    /// L1-resident packed bitmatrix (`prev_tid * root_space_stride + next_tid`) caching the exact
+    /// root-scope + default spacing decision (`true` = insert space) in 1 load + 1 shift (`FMT-27`).
+    root_space_bits: Vec<u64>,
+    root_space_stride: usize,
+}
+
+pub(super) fn cached_format_policy(g: &CoreGrammar) -> Arc<CompiledFormatPolicy> {
+    g.runtime_cache
+        .format_policy(g, CompiledFormatPolicy::from_grammar)
+}
+
+fn format_target_key(t: &FormatTarget) -> String {
+    match t {
+        FormatTarget::Ctor { enum_name, variant } => format!("{enum_name}::{variant}"),
+        FormatTarget::CtorField {
+            enum_name,
+            variant,
+            field,
+        } => format!("{enum_name}::{variant}.{field}"),
+        FormatTarget::NonTerm(nt) => nt.clone(),
+    }
+}
+
+#[derive(Default)]
+struct RawPolicyBuilder {
+    root_scope: SpaceScope,
+    scoped: BTreeMap<String, SpaceScope>,
+    tight_targets: BTreeSet<String>,
+    block_targets: BTreeSet<String>,
+    inline_targets: BTreeSet<String>,
+    indent_targets: BTreeSet<String>,
+    line_targets: BTreeSet<String>,
+    soft_line_targets: BTreeSet<String>,
+    blank_line_targets: BTreeSet<String>,
+    chain_targets: BTreeSet<String>,
+    group_targets: BTreeSet<String>,
+    group_families: Vec<BTreeSet<String>>,
+    steerable_targets: BTreeMap<String, bool>,
+    verbatim_targets: BTreeSet<String>,
+    declared_keys: Vec<String>,
+}
+
+impl RawPolicyBuilder {
+    fn scope_mut(&mut self, scope: Option<&str>) -> &mut SpaceScope {
+        match scope {
+            Some(k) => self.scoped.entry(k.to_owned()).or_default(),
+            None => &mut self.root_scope,
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "dispatches all declarative format directives")]
+    fn apply_directive(&mut self, scope: Option<&str>, dir: &CoreFormatDirective) {
+        let prefix = scope.map_or_else(String::new, |s| format!("in:{s}:"));
+        match dir {
+            CoreFormatDirective::TightBefore(lits) => {
+                for l in lits {
+                    self.declared_keys.push(format!("{prefix}tight_before:{l}"));
+                    self.scope_mut(scope).tight_before.insert(l.clone());
+                }
+            }
+            CoreFormatDirective::TightAfter(lits) => {
+                for l in lits {
+                    self.declared_keys.push(format!("{prefix}tight_after:{l}"));
+                    self.scope_mut(scope).tight_after.insert(l.clone());
+                }
+            }
+            CoreFormatDirective::TightAround(lits) => {
+                for l in lits {
+                    self.declared_keys.push(format!("{prefix}tight_around:{l}"));
+                    let sc = self.scope_mut(scope);
+                    sc.tight_before.insert(l.clone());
+                    sc.tight_after.insert(l.clone());
+                }
+            }
+            CoreFormatDirective::SpaceBefore(lits) => {
+                for l in lits {
+                    self.declared_keys.push(format!("{prefix}space_before:{l}"));
+                    self.scope_mut(scope).space_before.insert(l.clone());
+                }
+            }
+            CoreFormatDirective::SpaceAfter(lits) => {
+                for l in lits {
+                    self.declared_keys.push(format!("{prefix}space_after:{l}"));
+                    self.scope_mut(scope).space_after.insert(l.clone());
+                }
+            }
+            CoreFormatDirective::TightInside { open, close } => {
+                self.declared_keys
+                    .push(format!("{prefix}tight_inside:{open}:{close}"));
+                self.scope_mut(scope)
+                    .tight_inside
+                    .push((open.clone(), close.clone()));
+            }
+            CoreFormatDirective::SpaceInside { open, close } => {
+                self.declared_keys
+                    .push(format!("{prefix}space_inside:{open}:{close}"));
+                self.scope_mut(scope)
+                    .space_inside
+                    .push((open.clone(), close.clone()));
+            }
+            CoreFormatDirective::Scoped { scopes, directives } => {
+                for sc in scopes {
+                    let sk = format_target_key(sc);
+                    for inner in directives {
+                        self.apply_directive(Some(&sk), inner);
+                    }
+                }
+            }
+            CoreFormatDirective::Tight(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}tight:{k}"));
+                    self.tight_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::Line(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}line:{k}"));
+                    self.line_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::SoftLine(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}soft_line:{k}"));
+                    self.soft_line_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::BlankLine(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}blank_line:{k}"));
+                    self.blank_line_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::Chain(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}chain:{k}"));
+                    self.chain_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::Group(ts) => {
+                let mut fam = BTreeSet::new();
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}group:{k}"));
+                    self.group_targets.insert(k.clone());
+                    fam.insert(k);
+                }
+                if !fam.is_empty() {
+                    self.group_families.push(fam);
+                }
+            }
+            CoreFormatDirective::Block(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}block:{k}"));
+                    self.block_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::Inline(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}inline:{k}"));
+                    self.inline_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::Indent(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}indent:{k}"));
+                    self.indent_targets.insert(k);
+                }
+            }
+            CoreFormatDirective::Steerable {
+                no_trailing_sep,
+                targets,
+            } => {
+                for t in targets {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}steerable:{k}"));
+                    if scope.is_some() {
+                        self.scope_mut(scope)
+                            .steerable_targets
+                            .insert(k, *no_trailing_sep);
+                    } else {
+                        self.steerable_targets.insert(k, *no_trailing_sep);
+                    }
+                }
+            }
+            CoreFormatDirective::Verbatim(ts) => {
+                for t in ts {
+                    let k = format_target_key(t);
+                    self.declared_keys.push(format!("{prefix}verbatim:{k}"));
+                    self.verbatim_targets.insert(k);
+                }
+            }
+        }
+    }
+}
+
+fn compile_space_scope(
+    key: Option<String>,
+    raw: SpaceScope,
+    terms: &[CfgTerm],
+) -> CompiledSpaceScope {
+    let mut term_flags = vec![0u8; terms.len()];
+    for (tid, term) in terms.iter().enumerate() {
+        let lit_opt = match term {
+            CfgTerm::Lit(s) => Some(s.as_str()),
+            CfgTerm::Tok(_) | CfgTerm::Eof => None,
+        };
+        let Some(lit) = lit_opt else {
+            continue;
+        };
+        let mut f = 0u8;
+        if raw.space_before.contains(lit) {
+            f |= TF_SPACE_BEFORE;
+        }
+        if raw.space_after.contains(lit) {
+            f |= TF_SPACE_AFTER;
+        }
+        if raw.tight_before.contains(lit) {
+            f |= TF_TIGHT_BEFORE;
+        }
+        if raw.tight_after.contains(lit) {
+            f |= TF_TIGHT_AFTER;
+        }
+        if raw.tight_inside.iter().any(|(o, _)| o == lit) {
+            f |= TF_TIGHT_INSIDE_OPEN;
+        }
+        if raw.space_inside.iter().any(|(o, _)| o == lit) {
+            f |= TF_SPACE_INSIDE_OPEN;
+        }
+        term_flags[tid] = f;
+    }
+    let tight_inside_brace = raw.tight_inside.iter().any(|(o, _)| o == "{");
+    let space_inside_brace = raw.space_inside.iter().any(|(o, _)| o == "{");
+    CompiledSpaceScope {
+        key,
+        term_flags,
+        tight_inside_brace,
+        space_inside_brace,
+        raw,
+    }
+}
+
+impl CompiledFormatPolicy {
+    pub(crate) fn declared_keys_cloned(&self) -> Vec<String> {
+        self.declared_keys.clone()
+    }
+
+    pub(crate) const fn separators(&self) -> &BTreeSet<String> {
+        &self.separators
+    }
+
+    pub(crate) fn from_grammar(g: &CoreGrammar, rt: &CompiledGrammarRuntime) -> Self {
+        Self::from_spec_and_runtime(g.format.as_ref(), rt)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "precompiles per-production and per-terminal format tables")]
+    pub(crate) fn from_spec_and_runtime(
+        spec: Option<&crate::lang::core_ir::CoreFormatSpec>,
+        rt: &CompiledGrammarRuntime,
+    ) -> Self {
+        let mut raw = RawPolicyBuilder::default();
+        if let Some(spec) = spec {
+            for dir in &spec.directives {
+                raw.apply_directive(None, dir);
+            }
+        }
+        raw.declared_keys.sort();
+        raw.declared_keys.dedup();
+
+        let terms = &rt.table.cfg.terms;
+        let mut default_term_flags = vec![0u8; terms.len()];
+        for (tid, term) in terms.iter().enumerate() {
+            if let CfgTerm::Lit(s) = term {
+                let mut f = 0u8;
+                if matches!(s.as_str(), "," | ";" | ")" | "]") {
+                    f |= TF_DEFAULT_NO_SPACE_BEFORE;
+                }
+                if matches!(s.as_str(), "(" | "[") {
+                    f |= TF_DEFAULT_NO_SPACE_AFTER;
+                }
+                default_term_flags[tid] = f;
+            }
+        }
+
+        // Index 0 = root scope; 1.. = named scopes.
+        let mut scopes = Vec::with_capacity(1 + raw.scoped.len());
+        scopes.push(compile_space_scope(None, raw.root_scope, terms));
+        let mut scope_name_to_id: BTreeMap<String, u16> = BTreeMap::new();
+        for (name, sc) in raw.scoped {
+            let sid = u16::try_from(scopes.len()).unwrap_or(NO_SCOPE);
+            scope_name_to_id.insert(name.clone(), sid);
+            scopes.push(compile_space_scope(Some(name), sc, terms));
+        }
+
+        let mut separators = BTreeSet::new();
+        let mut prod_info = Vec::with_capacity(rt.prod_meta.len());
+        let mut prod_child_actions = Vec::with_capacity(rt.prod_meta.len());
+
+        for (prod_idx, m) in rt.prod_meta.iter().enumerate() {
+            if let Some(sep) = &m.default_sep {
+                separators.insert(sep.clone());
+            }
+            let mut flags = 0u16;
+            if m.is_recursive_list {
+                flags |= PF_RECURSIVE_LIST;
+            }
+            // Precompute static RHS delimiter flags once per grammar (`FMT-27`).
+            if let Some(prod) = rt.table.cfg.prods.get(prod_idx) {
+                let mut open_brace = false;
+                let mut close_brace = false;
+                let mut open_paren = false;
+                let mut close_paren = false;
+                let mut open_square = false;
+                let mut close_square = false;
+                for sym in &prod.rhs {
+                    if let crate::lang::grammar_lr::CfgSym::Term(tid) = *sym
+                        && let Some(CfgTerm::Lit(lit)) = terms.get(tid)
+                    {
+                        match lit.as_str() {
+                            "{" => open_brace = true,
+                            "}" => close_brace = true,
+                            "(" => open_paren = true,
+                            ")" => close_paren = true,
+                            "[" => open_square = true,
+                            "]" => close_square = true,
+                            _ => {}
+                        }
+                    }
+                }
+                if open_brace && close_brace {
+                    flags |= PF_HAS_BRACE | PF_HAS_DELIM_PAIR;
+                }
+                if (open_paren && close_paren) || (open_square && close_square) {
+                    flags |= PF_HAS_DELIM_PAIR;
+                }
+            }
+            let mut scope_ids = [NO_SCOPE; 2];
+            let mut slot = 0usize;
+            if let Some(ctor) = &m.ctor
+                && let Some(&sid) = scope_name_to_id.get(ctor)
+            {
+                scope_ids[slot] = sid;
+                slot += 1;
+            }
+            if let Some(&sid) = scope_name_to_id.get(&m.nonterm)
+                && slot < 2
+            {
+                scope_ids[slot] = sid;
+            }
+
+            let tight_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.tight_targets.contains(*c))
+                .map(str::to_owned);
+            if tight_cov_key.is_some()
+                || raw.tight_targets.contains(&m.nonterm)
+                || m.prec_arity == PrecArity::Unary
+            {
+                flags |= PF_TIGHT;
+            }
+
+            let block_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.block_targets.contains(*c))
+                .or_else(|| {
+                    raw.block_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if block_cov_key.is_some() {
+                flags |= PF_BLOCK;
+            }
+
+            let inline_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.inline_targets.contains(*c))
+                .or_else(|| {
+                    raw.inline_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if inline_cov_key.is_some() {
+                flags |= PF_INLINE;
+            }
+
+            if raw.line_targets.contains(&m.nonterm) {
+                flags |= PF_LINE_NT;
+            }
+
+            let soft_line_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.soft_line_targets.contains(*c))
+                .or_else(|| {
+                    raw.soft_line_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if soft_line_cov_key.is_some() {
+                flags |= PF_SOFT_LINE;
+            }
+
+            let verbatim_cov_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.verbatim_targets.contains(*c))
+                .or_else(|| {
+                    raw.verbatim_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
+                .map(str::to_owned);
+            if verbatim_cov_key.is_some() {
+                flags |= PF_VERBATIM;
+            }
+
+            if m.ctor
+                .as_deref()
+                .is_some_and(|c| raw.chain_targets.contains(c))
+            {
+                flags |= PF_CHAIN;
+            }
+
+            if let Some(&no_trail) = raw
+                .steerable_targets
+                .get(&m.nonterm)
+                .or_else(|| m.ctor.as_deref().and_then(|c| raw.steerable_targets.get(c)))
+            {
+                flags |= PF_STEERABLE;
+                if no_trail {
+                    flags |= PF_STEERABLE_NO_TRAIL;
+                }
+            }
+            if matches!(m.ebnf_list, EbnfListKind::Sep(_)) {
+                flags |= PF_EBNF_SEP;
+            }
+
+            let mut group_mask = 0u64;
+            let group_key = m
+                .ctor
+                .as_deref()
+                .filter(|c| raw.group_targets.contains(*c))
+                .map(str::to_owned);
+            if let Some(gk) = &group_key {
+                for (fidx, fam) in raw.group_families.iter().enumerate() {
+                    if fidx < 64 && fam.contains(gk) {
+                        group_mask |= 1u64 << fidx;
+                    }
+                }
+            }
+
+            prod_info.push(ProdFormatInfo {
+                flags,
+                scope_ids,
+                group_mask,
+                group_key,
+                sep_str: m.default_sep.clone(),
+                tight_cov_key,
+                block_cov_key,
+                inline_cov_key,
+                soft_line_cov_key,
+                verbatim_cov_key,
+            });
+
+            let mut row = Vec::with_capacity(m.child_bindings.len());
+            for field_opt in &m.child_bindings {
+                let mut act = (ChildBindingAction::None, None);
+                if let (Some(ctor), Some(field)) = (&m.ctor, field_opt) {
+                    let bk = format!("{ctor}.{field}");
+                    if raw.blank_line_targets.contains(&bk) {
+                        act = (ChildBindingAction::BlankLine, Some(bk));
+                    } else if raw.line_targets.contains(&bk) {
+                        act = (ChildBindingAction::Line, Some(bk));
+                    } else if raw.indent_targets.contains(&bk) {
+                        act = (ChildBindingAction::Indent, Some(bk));
+                    }
+                }
+                row.push(act);
+            }
+            prod_child_actions.push(row);
+        }
+
+        // Precompute per-scope steerable flags indexed by `prod_idx` and mark `PF_MAYBE_STEERABLE`.
+        let scoped_steerable: Vec<Option<Vec<Option<bool>>>> = scopes
+            .iter()
+            .map(|sc| {
+                if sc.raw.steerable_targets.is_empty() {
+                    return None;
+                }
+                let table = rt
+                    .prod_meta
+                    .iter()
+                    .enumerate()
+                    .map(|(pidx, m)| {
+                        let found = sc
+                            .raw
+                            .steerable_targets
+                            .get(&m.nonterm)
+                            .copied()
+                            .or_else(|| {
+                                m.ctor
+                                    .as_deref()
+                                    .and_then(|c| sc.raw.steerable_targets.get(c).copied())
+                            });
+                        if found.is_some()
+                            && let Some(pf) = prod_info.get_mut(pidx)
+                        {
+                            pf.flags |= PF_MAYBE_STEERABLE;
+                        }
+                        found
+                    })
+                    .collect();
+                Some(table)
+            })
+            .collect();
+        for pf in &mut prod_info {
+            if (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
+                pf.flags |= PF_MAYBE_STEERABLE;
+            }
+        }
+
+        // Precompute L1-resident bitmatrix for root-scope + default spacing (`FMT-27`).
+        let root_space_stride = terms.len();
+        let total_bits = root_space_stride.saturating_mul(root_space_stride);
+        let mut root_space_bits = vec![0u64; total_bits.div_ceil(64)];
+        let root_tf = &scopes[0].term_flags;
+        for p in 0..root_space_stride {
+            let pf_root = root_tf[p];
+            let pf_def = default_term_flags[p];
+            let row_base = p * root_space_stride;
+            for n in 0..root_space_stride {
+                let nf_root = root_tf[n];
+                let nf_def = default_term_flags[n];
+                let want_space = if (nf_root & TF_SPACE_BEFORE) != 0 || (pf_root & TF_SPACE_AFTER) != 0
+                {
+                    true
+                } else if (nf_root & TF_TIGHT_BEFORE) != 0 || (pf_root & TF_TIGHT_AFTER) != 0 {
+                    false
+                } else {
+                    !((nf_def & TF_DEFAULT_NO_SPACE_BEFORE) != 0
+                        || (pf_def & TF_DEFAULT_NO_SPACE_AFTER) != 0)
+                };
+                if want_space {
+                    let bit_idx = row_base + n;
+                    root_space_bits[bit_idx >> 6] |= 1u64 << (bit_idx & 63);
+                }
+            }
+        }
+
+        Self {
+            scopes,
+            prod_info,
+            prod_child_actions,
+            scoped_steerable,
+            default_term_flags,
+            group_targets: raw.group_targets,
+            group_families: raw.group_families,
+            declared_keys: raw.declared_keys,
+            merge_hazards: rt.merge_hazards.clone(),
+            separators,
+            root_space_bits,
+            root_space_stride,
+        }
+    }
+
+    /// `O(1)` L1-resident lookup for root-scope + default spacing (`None` if either terminal ID is
+    /// synthetic `u16::MAX` / out of bounds).
+    #[inline]
+    pub(super) fn root_space_raw(&self, prev_tid: u16, next_tid: u16) -> Option<bool> {
+        let p = usize::from(prev_tid);
+        let n = usize::from(next_tid);
+        let stride = self.root_space_stride;
+        if p < stride && n < stride {
+            let bit_idx = p * stride + n;
+            Some((self.root_space_bits[bit_idx >> 6] & (1u64 << (bit_idx & 63))) != 0)
+        } else {
+            None
+        }
+    }
+
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn prod_info_for(&self, kind: SyntaxKind) -> Option<(usize, &ProdFormatInfo)> {
+        if kind.0 < GRAMMAR_NT_BASE {
+            return None;
+        }
+        let idx = usize::from(kind.0 - GRAMMAR_NT_BASE);
+        self.prod_info.get(idx).map(|p| (idx, p))
+    }
+
+    #[inline]
+    pub(super) fn same_group_family(&self, a: &ProdFormatInfo, b: &ProdFormatInfo) -> bool {
+        if (a.group_mask & b.group_mask) != 0 {
+            return true;
+        }
+        if self.group_families.len() > 64
+            && let (Some(ka), Some(kb)) = (&a.group_key, &b.group_key)
+        {
+            if ka == kb {
+                return self.group_targets.contains(ka);
+            }
+            return self
+                .group_families
+                .iter()
+                .any(|fam| fam.contains(ka) && fam.contains(kb));
+        }
+        false
+    }
+}
