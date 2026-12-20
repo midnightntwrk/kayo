@@ -712,26 +712,20 @@ impl CaseRichCoverageWitness {
     }
 }
 
-/// Evaluates a single borrowed [`crate::lang::core_ir::TestDecl`] against a pinned
-/// `base_program` using a prebuilt `Arc<CoverageSchema>` and `table` (ZERO World-1 cloning and
-/// ZERO per-case `CoverageSchema` rebuilds!), reusing a cached [`CaseRichCoverageWitness`] +
-/// [`CaseDepSet`] whenever its [`CaseDepSet`] remains valid (early cutoff!).
+/// Looks up a cached [`CaseRichCoverageWitness`] + [`CaseDepSet`] for a single borrowed
+/// [`crate::lang::core_ir::TestDecl`] against `base_program` without evaluating on miss.
 ///
 /// # Errors
-/// Returns [`CacheError`] on storage, integrity, or serialization failure.
-#[expect(clippy::too_many_arguments, reason = "takes pinned program, table, test, shared schema, hooks, cache, toolchain, and case_id")]
-pub fn eval_test_rich_coverage_cached(
+/// Returns [`CacheError`] on storage or integrity failure.
+pub fn lookup_test_rich_coverage_cached(
     base_program: &CoreProgram,
     table: &CoreDigestTable,
     test: &crate::lang::core_ir::TestDecl,
-    schema: &std::sync::Arc<crate::lang::coverage::CoverageSchema>,
-    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
-) -> Result<(CaseRichCoverageWitness, CaseDepSet, bool), CacheError> {
+) -> Result<Option<(CaseRichCoverageWitness, CaseDepSet)>, CacheError> {
     let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
-
     if let Some(cov_digest) = cache.get_ref(CASE_COVERAGE_REF_NAMESPACE, &key)?
         && let Some(cov_blob) = cache.get_blob(&cov_digest)?
         && cov_blob.kind == CacheArtifactKind::CaseCoverage
@@ -743,15 +737,28 @@ pub fn eval_test_rich_coverage_cached(
         && let Ok(dep_set) = serde_json::from_slice::<CaseDepSet>(&dep_blob.payload)
         && dep_set.is_valid_against_test(base_program, test, table)
     {
-        return Ok((witness, dep_set, true));
+        return Ok(Some((witness, dep_set)));
     }
+    Ok(None)
+}
 
-    let (outcome, coverage) = crate::lang::core_eval::eval_test_with_shared_schema(
-        base_program,
-        test,
-        schema,
-        wasm_hooks,
-    );
+/// Persists a freshly evaluated `(outcome, coverage)` pair for a single borrowed `test` into CAS
+/// as a [`CaseRichCoverageWitness`] linked to its [`CaseDepSet`].
+///
+/// # Errors
+/// Returns [`CacheError`] on storage or serialization failure.
+#[expect(clippy::too_many_arguments, reason = "persists pinned test evaluation witness and depset into CAS")]
+pub fn store_test_rich_coverage_cached(
+    base_program: &CoreProgram,
+    table: &CoreDigestTable,
+    test: &crate::lang::core_ir::TestDecl,
+    outcome: &crate::lang::core_eval::EvalOutcome,
+    coverage: crate::lang::coverage::RichCaseCoverage,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
     let rule_hits_usize: BTreeMap<String, usize> = coverage
         .rule_fired
         .iter()
@@ -790,7 +797,7 @@ pub fn eval_test_rich_coverage_cached(
     )?;
     let witness = CaseRichCoverageWitness {
         dep_set_digest,
-        outcome_summary: format_outcome_summary(&outcome),
+        outcome_summary: format_outcome_summary(outcome),
         coverage,
     };
     let witness_bytes =
@@ -803,6 +810,49 @@ pub fn eval_test_rich_coverage_cached(
     )?;
     cache.put_ref(CASE_COVERAGE_REF_NAMESPACE, &key, cov_digest)?;
     drop(lease);
+    Ok((witness, dep_set))
+}
+
+/// Evaluates a single borrowed [`crate::lang::core_ir::TestDecl`] against a pinned
+/// `base_program` using a prebuilt `Arc<CoverageSchema>` and `table` (ZERO World-1 cloning and
+/// ZERO per-case `CoverageSchema` rebuilds!), reusing a cached [`CaseRichCoverageWitness`] +
+/// [`CaseDepSet`] whenever its [`CaseDepSet`] remains valid (early cutoff!).
+///
+/// # Errors
+/// Returns [`CacheError`] on storage, integrity, or serialization failure.
+#[expect(clippy::too_many_arguments, reason = "takes pinned program, table, test, shared schema, hooks, cache, toolchain, and case_id")]
+pub fn eval_test_rich_coverage_cached(
+    base_program: &CoreProgram,
+    table: &CoreDigestTable,
+    test: &crate::lang::core_ir::TestDecl,
+    schema: &std::sync::Arc<crate::lang::coverage::CoverageSchema>,
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<(CaseRichCoverageWitness, CaseDepSet, bool), CacheError> {
+    if let Some((witness, dep_set)) =
+        lookup_test_rich_coverage_cached(base_program, table, test, cache, toolchain, case_id)?
+    {
+        return Ok((witness, dep_set, true));
+    }
+
+    let (outcome, coverage) = crate::lang::core_eval::eval_test_with_shared_schema(
+        base_program,
+        test,
+        schema,
+        wasm_hooks,
+    );
+    let (witness, dep_set) = store_test_rich_coverage_cached(
+        base_program,
+        table,
+        test,
+        &outcome,
+        coverage,
+        cache,
+        toolchain,
+        case_id,
+    )?;
     Ok((witness, dep_set, false))
 }
 

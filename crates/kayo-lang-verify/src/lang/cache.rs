@@ -29,6 +29,7 @@ struct ExternalToolVersions {
 /// `lean --version`, and `kore-lean` binary digests on native hosts.
 #[must_use]
 pub fn detect_external_tools() -> ToolchainId {
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut id = ToolchainId::current();
     #[cfg(not(target_arch = "wasm32"))]
     {

@@ -2480,12 +2480,17 @@ pub fn lower_rule_window(
             c.observations = saved_obs;
             c.projected_pattern = saved_proj;
             let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
-            if lowered_earlier && !added.is_empty() {
-                let mut conj = added[0].clone();
-                for g in added.into_iter().skip(1) {
-                    conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+            if lowered_earlier {
+                if added.is_empty() {
+                    // Unconditionally enabled earlier rule in the same state completely shadows `r_a`.
+                    c.query.guards.push(E::BoolLit(false));
+                } else {
+                    let mut conj = added[0].clone();
+                    for g in added.into_iter().skip(1) {
+                        conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+                    }
+                    c.query.guards.push(E::Not(Box::new(conj)));
                 }
-                c.query.guards.push(E::Not(Box::new(conj)));
             }
         }
     }
@@ -2647,12 +2652,17 @@ pub fn lower_rule_window(
             c.observations = saved_obs;
             c.projected_pattern = saved_proj;
             let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
-            if lowered_earlier && !added.is_empty() {
-                let mut conj = added[0].clone();
-                for g in added.into_iter().skip(1) {
-                    conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+            if lowered_earlier {
+                if added.is_empty() {
+                    // Unconditionally enabled earlier rule in the same state completely shadows `r_b`.
+                    c.query.guards.push(E::BoolLit(false));
+                } else {
+                    let mut conj = added[0].clone();
+                    for g in added.into_iter().skip(1) {
+                        conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+                    }
+                    c.query.guards.push(E::Not(Box::new(conj)));
                 }
-                c.query.guards.push(E::Not(Box::new(conj)));
             }
         }
     }

@@ -162,6 +162,23 @@ pub fn reconcile_waivers_with_cases(
     let mut failures = Vec::new();
 
     for w in waivers {
+        if let Some(law_name) = w.law.as_deref() {
+            let law_exists = program.laws.iter().any(|l| l.name == law_name)
+                || lean_theorems.iter().any(|t| t.theorem_name == law_name);
+            if !law_exists {
+                let wid = match w.scope {
+                    WaiverScope::Item => w.item.clone().unwrap_or_default(),
+                    WaiverScope::Hub => format!(
+                        "hub:{}:{}",
+                        w.family.as_deref().unwrap_or(""),
+                        w.target.as_deref().unwrap_or("")
+                    ),
+                };
+                failures.push(format!(
+                    "Waiver `{wid}` references unknown law/theorem `{law_name}` (typo or removed law)"
+                ));
+            }
+        }
         match w.scope {
             WaiverScope::Item => {
                 let item = w.item.clone().unwrap_or_default();

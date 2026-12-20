@@ -398,7 +398,16 @@ impl CompiledGrammarRuntime {
             }
         };
 
-        // 1. Shortest terminal expansion per nonterminal (Bellman-Ford fixpoint).
+        // 1. Shortest readable terminal expansion per nonterminal (Bellman-Ford fixpoint).
+        //    Penalize literal `"$"` slightly so `<Ident>` / `<IntLit>` win over `"$"` when tied!
+        let seq_cost = |toks: &[String]| -> usize {
+            toks.len() * 10
+                + toks
+                    .iter()
+                    .filter(|t| t.as_str() == "$" || t.as_str() == "_")
+                    .count()
+                    * 5
+        };
         let mut min_nt: Vec<Option<Vec<String>>> = vec![None; num_nts];
         for _ in 0..num_nts.clamp(1, 32) {
             let mut changed = false;
@@ -425,7 +434,7 @@ impl CompiledGrammarRuntime {
                 if possible {
                     let better = min_nt[prod.lhs]
                         .as_ref()
-                        .is_none_or(|cur| seq.len() < cur.len());
+                        .is_none_or(|cur| seq_cost(&seq) < seq_cost(cur));
                     if better {
                         min_nt[prod.lhs] = Some(seq);
                         changed = true;

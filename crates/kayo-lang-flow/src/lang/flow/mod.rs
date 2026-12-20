@@ -1988,13 +1988,19 @@ pub fn collect_flow_spec_coverage_for_holds(
     collect_flow_spec_coverage_for_holds_cached(base_core, loaded, holds_case_ids, None, None)
 }
 
-/// Content-addressed version of [`collect_flow_spec_coverage_for_holds`]:
+/// Content-addressed, parallel-cold version of [`collect_flow_spec_coverage_for_holds`]:
 /// - Builds `Arc<CoverageSchema>` **once** per `base_core` (eliminating `O(N_cases * N_AST)` rebuilds).
 /// - Evaluates each vector's `TestDecl` directly against pinned `base_core` (zero World-1 cloning).
 /// - When `cache` is `Some`, reuses `CaseRichCoverageWitness` + `CaseDepSet` from CAS so warm runs
-///   and unrelated-function edits execute **0** coverage re-evaluations!
+///   and unrelated-function edits execute **0** coverage re-evaluations.
+/// - Evaluates cold cache misses in parallel across CPU cores (on native hosts) and merges results
+///   in deterministic order (Invariant I-5).
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "iterates corpus vectors and spec self-tests with shared CoverageSchema and optional CAS")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "partitions CAS hits vs parallel cold misses and merges deterministically"
+)]
 pub fn collect_flow_spec_coverage_for_holds_cached(
     base_core: &CoreProgram,
     loaded: &LoadedFlowSpec,
@@ -2010,11 +2016,13 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
     let tc = if let Some(t) = toolchain {
         t
     } else {
-        owned_tc = ToolchainId::dev();
+        owned_tc = ToolchainId::current();
         &owned_tc
     };
     let spec_scope = loaded.entry_path.to_string_lossy();
 
+    // 1. Resolve tests and check CAS hits first (zero threads spawned on warm cache!).
+    let mut resolved: Vec<(String, String, crate::lang::core_ir::TestDecl)> = Vec::new();
     for (_, vecs) in &loaded.vectors {
         for v in vecs {
             if let Some(allowed) = holds_case_ids
@@ -2023,57 +2031,126 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
                 continue;
             }
             if let Ok(test_decl) = resolve_vector_test(loaded, base_core, v) {
-                let (rich_cov, dep_set) = if let Some(c) = cache {
-                    let cache_id = format!("flow-cov::{spec_scope}::{}", v.id);
-                    if let Ok((witness, ds, _hit)) =
-                        crate::lang::depset::eval_test_rich_coverage_cached(
-                            base_core,
-                            &base_table,
-                            &test_decl,
-                            &shared_schema,
-                            &loaded.wasm_hooks,
-                            c,
-                            tc,
-                            &cache_id,
-                        )
-                    {
-                        (witness.coverage, ds)
-                    } else {
-                        let (_, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
-                            base_core,
-                            &test_decl,
-                            &shared_schema,
-                            &loaded.wasm_hooks,
-                        );
-                        let ds = build_dep_set_from_rich(base_core, &test_decl, &base_table, &rc);
-                        (rc, ds)
-                    }
-                } else {
-                    let (_, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
-                        base_core,
-                        &test_decl,
-                        &shared_schema,
-                        &loaded.wasm_hooks,
-                    );
-                    let ds = build_dep_set_from_rich(base_core, &test_decl, &base_table, &rc);
-                    (rc, ds)
-                };
-
-                cov.case_dep_sets.insert(v.id.clone(), dep_set);
-                for (k, &n) in &rich_cov.rule_fired {
-                    *cov.rules.entry(k.clone()).or_default() += n as usize;
-                }
-                for (k, &n) in &rich_cov.fn_hits {
-                    *cov.fns.entry(k.clone()).or_default() += n as usize;
-                }
-                for (k, &n) in &rich_cov.grammar_label_hits {
-                    *cov.grammar_prods.entry(k.clone()).or_default() += n as usize;
-                }
-                cov.rich.merge(&rich_cov);
-                cov.per_case_rich.insert(v.id.clone(), rich_cov);
+                let cache_id = format!("flow-cov::{spec_scope}::{}", v.id);
+                resolved.push((v.id.clone(), cache_id, test_decl));
             }
         }
     }
+
+    let mut per_slot: Vec<Option<(crate::lang::coverage::RichCaseCoverage, CaseDepSet)>> =
+        vec![None; resolved.len()];
+    let mut miss_indices: Vec<usize> = Vec::new();
+    for (idx, (_, cache_id, test_decl)) in resolved.iter().enumerate() {
+        if let Some(c) = cache
+            && let Ok(Some((witness, ds))) = crate::lang::depset::lookup_test_rich_coverage_cached(
+                base_core,
+                &base_table,
+                test_decl,
+                c,
+                tc,
+                cache_id,
+            )
+        {
+            per_slot[idx] = Some((witness.coverage, ds));
+        } else {
+            miss_indices.push(idx);
+        }
+    }
+
+    // 2. Evaluate cold misses in parallel across native CPU cores (fallback sequential on wasm32).
+    if !miss_indices.is_empty() {
+        let eval_miss = |idx: usize| {
+            let (_, _, test_decl) = &resolved[idx];
+            let (outcome, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
+                base_core,
+                test_decl,
+                &shared_schema,
+                &loaded.wasm_hooks,
+            );
+            (idx, outcome, rc)
+        };
+
+        let computed: Vec<(
+            usize,
+            crate::lang::core_eval::EvalOutcome,
+            crate::lang::coverage::RichCaseCoverage,
+        )> = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let workers = std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(8)
+                    .min(miss_indices.len());
+                if workers >= 2 && miss_indices.len() >= 4 {
+                    let chunk_size = miss_indices.len().div_ceil(workers);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = miss_indices
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                scope.spawn(move || {
+                                    chunk.iter().map(|&idx| eval_miss(idx)).collect::<Vec<_>>()
+                                })
+                            })
+                            .collect();
+                        let mut out = Vec::with_capacity(miss_indices.len());
+                        for h in handles {
+                            if let Ok(part) = h.join() {
+                                out.extend(part);
+                            }
+                        }
+                        out
+                    })
+                } else {
+                    miss_indices.iter().map(|&idx| eval_miss(idx)).collect()
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                miss_indices.iter().map(|&idx| eval_miss(idx)).collect()
+            }
+        };
+
+        for (idx, outcome, rc) in computed {
+            let (_, cache_id, test_decl) = &resolved[idx];
+            let pair = if let Some(c) = cache
+                && let Ok((witness, ds)) = crate::lang::depset::store_test_rich_coverage_cached(
+                    base_core,
+                    &base_table,
+                    test_decl,
+                    &outcome,
+                    rc.clone(),
+                    c,
+                    tc,
+                    cache_id,
+                ) {
+                (witness.coverage, ds)
+            } else {
+                let ds = build_dep_set_from_rich(base_core, test_decl, &base_table, &rc);
+                (rc, ds)
+            };
+            per_slot[idx] = Some(pair);
+        }
+    }
+
+    // 3. Merge into FlowSpecCoverage in deterministic vector order.
+    for ((vid, _, _), slot) in resolved.into_iter().zip(per_slot) {
+        if let Some((rich_cov, dep_set)) = slot {
+            cov.case_dep_sets.insert(vid.clone(), dep_set);
+            for (k, &n) in &rich_cov.rule_fired {
+                *cov.rules.entry(k.clone()).or_default() += n as usize;
+            }
+            for (k, &n) in &rich_cov.fn_hits {
+                *cov.fns.entry(k.clone()).or_default() += n as usize;
+            }
+            for (k, &n) in &rich_cov.grammar_label_hits {
+                *cov.grammar_prods.entry(k.clone()).or_default() += n as usize;
+            }
+            cov.rich.merge(&rich_cov);
+            cov.per_case_rich.insert(vid, rich_cov);
+        }
+    }
+
+    // 4. Fold spec self-tests (CAS-cached).
     for (idx, test_decl) in base_core.tests.iter().enumerate() {
         let rich_cov = if let Some(c) = cache {
             let cache_id = format!("flow-selftest::{spec_scope}::{idx}::{}", test_decl.name);

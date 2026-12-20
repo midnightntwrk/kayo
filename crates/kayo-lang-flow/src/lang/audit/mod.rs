@@ -13,6 +13,7 @@
 pub mod compiler_cases;
 pub use compiler_cases::CompilerCase;
 mod finalize;
+mod fmt_audit;
 mod fuzz;
 pub use fuzz::FuzzAuditSummary;
 mod object;

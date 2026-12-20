@@ -30,6 +30,10 @@ use crate::lang::parser::parse_program;
 /// Default deterministic seed for the hillclimb generated differential fuzzer.
 pub const DEFAULT_FUZZ_SEED: u64 = 0x4B41_594F_0001_2026;
 
+const FUZZ_SUMMARY_REF_NAMESPACE: &str = "hillclimb-fuzz-summary";
+const FUZZ_SUMMARY_SCHEMA: u16 = 1;
+const DOMAIN_FUZZ_SUMMARY_KEY: &[u8] = b"kayo-dsl:v1:fuzz-summary-key\0";
+
 const WELL_TYPED_COUNT: usize = 700;
 const CORRUPTED_COUNT: usize = 200;
 const ALPHA_PAIR_COUNT: usize = 62; // 62 * 2 = 124 programs -> 1,024 total
@@ -584,15 +588,50 @@ fn make_syntax_corrupted_twin(src: &str, idx: usize) -> String {
 /// Returns [`LangError`] if artifact caching fails unexpectedly.
 #[expect(
     clippy::too_many_lines,
-    reason = "orchestrates deterministic generation, spec-Native batch, and Rust core/native/lean cross-checking"
+    clippy::large_stack_frames,
+    reason = "orchestrates deterministic generation, CAS summary lookup, spec-Native batch, and Rust core/native/lean cross-checking"
 )]
 pub(super) fn run_generated_differential_fuzz(
     base_core: &CoreProgram,
     eval_fn: &str,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     outcomes_cache: &Outcomes<'_>,
+    artifact_cache: Option<&dyn crate::lang::cache::ArtifactCache>,
 ) -> Result<FuzzAuditSummary, LangError> {
     let seed = active_seed();
+    let lean_avail = u8::from(crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none());
+    let summary_cache_key = if wasm_hooks.is_empty() && artifact_cache.is_some() {
+        let tc = crate::lang::cache::detect_external_tools();
+        let tables_digest = crate::lang::fmt::kayo_lang_tables_digest();
+        let seed_bytes = seed.to_le_bytes();
+        let lean_bytes = [lean_avail];
+        Some(crate::lang::cache::CacheKey::from_parts(
+            FUZZ_SUMMARY_REF_NAMESPACE,
+            FUZZ_SUMMARY_SCHEMA,
+            tc,
+            &[
+                DOMAIN_FUZZ_SUMMARY_KEY,
+                base_core.semantic_digest.as_bytes(),
+                eval_fn.as_bytes(),
+                &seed_bytes,
+                &tables_digest,
+                &lean_bytes,
+            ],
+        ))
+    } else {
+        None
+    };
+
+    if let (Some(cache), Some(key)) = (artifact_cache, summary_cache_key.as_ref())
+        && let Ok(Some(digest)) = cache.get_ref(FUZZ_SUMMARY_REF_NAMESPACE, key)
+        && let Ok(Some(blob)) = cache.get_blob(&digest)
+        && blob.kind == crate::lang::cache::CacheArtifactKind::OutcomeRecord
+        && blob.schema == FUZZ_SUMMARY_SCHEMA
+        && let Ok(cached) = serde_json::from_slice::<FuzzAuditSummary>(&blob.payload)
+    {
+        return Ok(cached);
+    }
+
     let mut rng = Rng::new(seed);
 
     let mut cases = Vec::with_capacity(WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2);
@@ -853,7 +892,7 @@ pub(super) fn run_generated_differential_fuzz(
     let failed = case_failed.iter().filter(|&&f| f).count();
     let passed = total_programs - failed;
 
-    Ok(FuzzAuditSummary {
+    let summary = FuzzAuditSummary {
         seed,
         total_programs,
         well_typed_programs: WELL_TYPED_COUNT,
@@ -863,7 +902,25 @@ pub(super) fn run_generated_differential_fuzz(
         failed,
         legs_checked,
         failures,
-    })
+    };
+
+    if summary.failed == 0
+        && let (Some(cache), Some(key)) = (artifact_cache, summary_cache_key.as_ref())
+        && let Ok(bytes) = serde_json::to_vec(&summary)
+        && let Ok(lease) = cache.acquire_lease(FUZZ_SUMMARY_REF_NAMESPACE)
+    {
+        if let Ok(digest) = cache.put_blob(
+            crate::lang::cache::CacheArtifactKind::OutcomeRecord,
+            FUZZ_SUMMARY_SCHEMA,
+            &[],
+            &bytes,
+        ) {
+            let _ = cache.put_ref(FUZZ_SUMMARY_REF_NAMESPACE, key, digest);
+        }
+        drop(lease);
+    }
+
+    Ok(summary)
 }
 
 fn canonical_outcome_to_oracle_str(out: &CanonicalOutcome) -> String {

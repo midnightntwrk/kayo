@@ -900,6 +900,7 @@ expect = "ok:int(10)"
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "tests state payload threading, callable self-windows, CAS caching, and unconditional shadowing")]
 fn z3_rule_window_soundness_state_payloads_callable_self_windows_and_cache() {
     if !z3_available() {
         return;
@@ -995,6 +996,24 @@ machine CallableSelf {
     );
     assert_eq!(c1, RuleWindowProofStatus::Unreachable);
     assert_eq!(c2, RuleWindowProofStatus::Unreachable);
+
+    // 4. Unconditionally enabled earlier autonomous rule completely shadows later same-state rule.
+    let shadow_spec = r"
+machine UncondShadow {
+    states { Run }
+    tapes { x: Int }
+    rule always_fires: Run -> Run { x: n => n + 1 }
+    rule dead_later: Run -> Run { x: n => n - 1 }
+}
+";
+    let shadow_core = elaborate_spec(shadow_spec).expect("elaborate shadow_spec");
+    let (sh_st, sh_detail) =
+        check_rule_window_reachability(&shadow_core, "UncondShadow", "dead_later", "always_fires");
+    assert_eq!(
+        sh_st,
+        RuleWindowProofStatus::Unreachable,
+        "unconditionally shadowed rule must be proved Unreachable: {sh_detail}"
+    );
 }
 
 #[test]
@@ -1185,6 +1204,21 @@ query bad_q(src: Str) -> Bool { src == "never-matches" }
     assert!(
         fails_bad_hub.iter().any(|f| f.contains("unknown rule_windows target")),
         "unknown hub target must fail gate: {fails_bad_hub:?}"
+    );
+
+    // 7. Unknown `law = "no_such_law"` fails gate (never silently degrades to Text!).
+    let w_bad_law = WaiverSpec {
+        scope: WaiverScope::Item,
+        item: Some("rule::M1::inc".to_owned()),
+        law: Some("no_such_law".to_owned()),
+        reason: "typo law".to_owned(),
+        ..WaiverSpec::default()
+    };
+    let (_, _, fails_bad_law) =
+        reconcile_waivers(&core, &[w_bad_law], &universe, &hits, &z3_rows, &[]);
+    assert!(
+        fails_bad_law.iter().any(|f| f.contains("unknown law/theorem")),
+        "typo law name on waiver must fail gate: {fails_bad_law:?}"
     );
 }
 
