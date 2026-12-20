@@ -1900,28 +1900,67 @@ pub fn child_binding_directive(
     })
 }
 
-fn check_brace_container_empty(arena: &SyntaxArena, node: NodeId) -> bool {
+/// Inspects the immediate `{ ... }` brace body of `node` and returns:
+/// - `Some(FmtTriviaShape::Empty)` if there are zero non-empty children (or an empty steerable list) between `{` and `}`,
+/// - `Some(FmtTriviaShape::SingleElem)` if there is exactly one element between `{` and `}` (handling nested steerable/EBNF lists accurately so `{ x: 1, y: 2 }` is NOT misclassified as single-element),
+/// - `None` otherwise.
+fn brace_container_cardinality(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+) -> Option<FmtTriviaShape> {
     let children = arena.node_children(node);
     let mut saw_open = false;
-    let mut inner_non_empty = false;
+    let mut inner_count = 0usize;
+    let mut only_node: Option<NodeId> = None;
     for &ch in children {
         if let Some(tid) = ch.as_token() {
             let txt = arena.token_text(tid);
             if txt == "{" {
                 saw_open = true;
             } else if txt == "}" && saw_open {
-                return !inner_non_empty;
+                return match inner_count {
+                    0 => Some(FmtTriviaShape::Empty),
+                    1 => {
+                        if let Some(cid) = only_node
+                            && let Some((_, cpf)) = policy.prod_info_for(arena.node(cid).kind)
+                            && (cpf.flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0
+                        {
+                            let sep = cpf.sep_str.as_deref().unwrap_or(",");
+                            let mut items = Vec::new();
+                            let mut seps = Vec::new();
+                            collect_separated_items_fast(
+                                arena,
+                                policy,
+                                cid,
+                                sep,
+                                &mut items,
+                                &mut seps,
+                            );
+                            match items.len() {
+                                0 => Some(FmtTriviaShape::Empty),
+                                1 => Some(FmtTriviaShape::SingleElem),
+                                _ => None,
+                            }
+                        } else {
+                            Some(FmtTriviaShape::SingleElem)
+                        }
+                    }
+                    _ => None,
+                };
             } else if saw_open {
-                inner_non_empty = true;
+                inner_count += 1;
+                only_node = None;
             }
         } else if saw_open
             && let Some(cid) = ch.as_node()
             && arena.first_token(cid).is_some()
         {
-            inner_non_empty = true;
+            inner_count += 1;
+            only_node = if inner_count == 1 { Some(cid) } else { None };
         }
     }
-    false
+    None
 }
 
 fn walk_arena_2d_coverage(
@@ -1942,16 +1981,18 @@ fn walk_arena_2d_coverage(
                 cov.directive_trivia_hits
                     .insert((FmtDirectiveKind::Block, FmtTriviaShape::MultiLine));
             }
-            if check_brace_container_empty(arena, node) {
+            if brace_container_cardinality(arena, policy, node) == Some(FmtTriviaShape::Empty) {
                 cov.trivia_shapes_hit.insert(FmtTriviaShape::Empty);
                 cov.directive_trivia_hits
                     .insert((FmtDirectiveKind::Block, FmtTriviaShape::Empty));
             }
         }
-        if (flags & PF_INLINE) != 0 && check_brace_container_empty(arena, node) {
-            cov.trivia_shapes_hit.insert(FmtTriviaShape::Empty);
+        if (flags & PF_INLINE) != 0
+            && let Some(sh) = brace_container_cardinality(arena, policy, node)
+        {
+            cov.trivia_shapes_hit.insert(sh);
             cov.directive_trivia_hits
-                .insert((FmtDirectiveKind::Inline, FmtTriviaShape::Empty));
+                .insert((FmtDirectiveKind::Inline, sh));
         }
         if (flags & PF_CHAIN) != 0 && n.has_any_newline() {
             cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);

@@ -1507,6 +1507,32 @@ fn fmt_2d_negative_precision_no_ancestor_bleed_and_bof_inline_comment() {
         !hits3.contains(&(FmtDirectiveKind::Tight, FmtTriviaShape::OwnLineComment)),
         "comment inside inner Block must NOT bleed into outer Tight: {hits3:?}"
     );
+
+    // 5. Inline brace container cardinality: `{ x: 1 }` hits `(Inline, SingleElem)` and NOT
+    //    `(Inline, Empty)`; `{ x: 1, y: 2 }` hits NEITHER!
+    let det_inline_one =
+        format_source_detailed("fn f() -> S { new S { x: 1 } }\n").expect("fmt inline 1");
+    let hits_i1 = &det_inline_one.coverage.directive_trivia_hits;
+    assert!(
+        hits_i1.contains(&(FmtDirectiveKind::Inline, FmtTriviaShape::SingleElem)),
+        "single-field inline struct must hit (Inline, SingleElem): {hits_i1:?}"
+    );
+    assert!(
+        !hits_i1.contains(&(FmtDirectiveKind::Inline, FmtTriviaShape::Empty)),
+        "single-field inline struct must NOT hit (Inline, Empty): {hits_i1:?}"
+    );
+
+    let det_inline_two =
+        format_source_detailed("fn f() -> S { new S { x: 1, y: 2 } }\n").expect("fmt inline 2");
+    let hits_i2 = &det_inline_two.coverage.directive_trivia_hits;
+    assert!(
+        !hits_i2.contains(&(FmtDirectiveKind::Inline, FmtTriviaShape::SingleElem)),
+        "two-field inline struct must NOT hit (Inline, SingleElem): {hits_i2:?}"
+    );
+    assert!(
+        !hits_i2.contains(&(FmtDirectiveKind::Inline, FmtTriviaShape::Empty)),
+        "two-field inline struct must NOT hit (Inline, Empty): {hits_i2:?}"
+    );
 }
 
 #[test]
