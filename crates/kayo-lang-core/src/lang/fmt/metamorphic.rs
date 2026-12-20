@@ -302,13 +302,27 @@ fn op_trivia_product_injection(
             if !injected_interior_fmt_off
                 && matches!(text, ";" | ",")
                 && let Some(lp) = line_prefix
-                && src[e..].starts_with('\n')
             {
-                injected_interior_fmt_off = true;
-                variants.push((
-                    "interior-trailing-fmt-off",
-                    format!("{} {lp} kayo-fmt: off\n{}", &src[..e], &src[e + 1..]),
-                ));
+                let rest = &src[e..];
+                let ws_len = rest
+                    .bytes()
+                    .take_while(|&b| b == b' ' || b == b'\t')
+                    .count();
+                let after_ws = &rest[ws_len..];
+                let nl_len = if after_ws.starts_with("\r\n") {
+                    2
+                } else {
+                    usize::from(after_ws.starts_with('\n'))
+                };
+                if nl_len > 0 {
+                    injected_interior_fmt_off = true;
+                    let nl = &after_ws[..nl_len];
+                    let tail = &after_ws[nl_len..];
+                    variants.push((
+                        "interior-trailing-fmt-off",
+                        format!("{} {lp} kayo-fmt: off{nl}{tail}", &src[..e]),
+                    ));
+                }
             }
             if injected_before_sep && injected_before_close && injected_interior_fmt_off {
                 break;
@@ -423,7 +437,9 @@ fn op_decl_isolation_monotonicity(
                         && let Ok(det) =
                             format_parsed_with_runtime(rt, policy, &commented, &pc, None, false)
                     {
-                        decls.push(det.formatted);
+                        // Insert at index 0 so the interior-commented decl is tested in position A
+                        // (before clean decl B) — catching forward cross-declaration state leaks!
+                        decls.insert(0, det.formatted);
                     }
                     break;
                 }

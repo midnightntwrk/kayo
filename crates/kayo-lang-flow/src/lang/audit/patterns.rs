@@ -524,6 +524,22 @@ pub fn validate_fmt_pattern_for_program(
             pat.id
         ));
     }
+    if pat.direct && pat.node.is_none() {
+        return Err(format!(
+            "[[fmt_pattern]] `{}` sets `direct = true` without `node`",
+            pat.id
+        ));
+    }
+    if pat.directive.is_none()
+        && pat.node.is_none()
+        && pat.token.is_none()
+        && pat.contains.is_none()
+    {
+        return Err(format!(
+            "[[fmt_pattern]] `{}` must specify at least one matcher (`directive`, `node`, `token`, or `contains`)",
+            pat.id
+        ));
+    }
     Ok(())
 }
 
@@ -540,6 +556,7 @@ pub(crate) fn match_fmt_pattern_in_cst(
         policy,
         cst.arena.root,
         pat,
+        false,
         false,
         &mut active_dirs,
     )
@@ -576,6 +593,7 @@ fn walk_fmt_pattern(
     node: NodeId,
     pat: &FmtPatternSpec,
     in_matching_node: bool,
+    inherited_contains_ok: bool,
     active_dirs: &mut Vec<FmtDirectiveKind>,
 ) -> bool {
     let arena = &cst.arena;
@@ -602,13 +620,31 @@ fn walk_fmt_pattern(
         node_matches_descendant
     };
 
-    let dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
-    let contains_ok = pat
+    // Evaluate `contains` against the matched `node` (or current node when `pat.node.is_none()`),
+    // and latch it downward into descendants so `node + contains + token` matches tokens in any
+    // child/sibling subtree of the matched `node`!
+    let contains_here = pat
         .contains
         .as_deref()
         .is_none_or(|needle| arena.node_full_text(node).contains(needle));
+    let contains_ok_here = if pat.node.is_none() {
+        contains_here
+    } else if pat.direct {
+        matched_here && contains_here
+    } else if matched_here {
+        inherited_contains_ok || contains_here
+    } else {
+        inherited_contains_ok
+    };
+    let contains_for_descendants = if pat.node.is_none() || matched_here {
+        inherited_contains_ok || contains_here
+    } else {
+        inherited_contains_ok
+    };
 
-    if pat.token.is_none() && dir_ok && node_ok_for_tokens && contains_ok {
+    let dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
+
+    if pat.token.is_none() && dir_ok && node_ok_for_tokens && contains_ok_here {
         if let Some(saved) = saved_dirs {
             *active_dirs = saved;
         }
@@ -623,15 +659,27 @@ fn walk_fmt_pattern(
         }
         let child_dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
         let hit = if let Some(cid) = ch.as_node() {
-            walk_fmt_pattern(cst, policy, cid, pat, node_matches_descendant, active_dirs)
+            walk_fmt_pattern(
+                cst,
+                policy,
+                cid,
+                pat,
+                node_matches_descendant,
+                contains_for_descendants,
+                active_dirs,
+            )
         } else if let Some(tid) = ch.as_token() {
-            child_dir_ok
-                && node_ok_for_tokens
-                && contains_ok
-                && pat
-                    .token
-                    .as_ref()
-                    .is_some_and(|tm| token_matches_fmt_pattern(arena, tid, tm, pat.prev_token.as_ref()))
+            if pat.token.is_none() {
+                // Token child under a child-binding directive (e.g. `blank_line`/`line`).
+                extra_dir.is_some() && child_dir_ok && node_ok_for_tokens && contains_ok_here
+            } else {
+                child_dir_ok
+                    && node_ok_for_tokens
+                    && contains_ok_here
+                    && pat.token.as_ref().is_some_and(|tm| {
+                        token_matches_fmt_pattern(arena, tid, tm, pat.prev_token.as_ref())
+                    })
+            }
         } else {
             false
         };
@@ -994,6 +1042,16 @@ pub fn find_obligation_leg_blind_spots(
     let mut out = Vec::new();
     for row in matrix {
         if row.covered_by.is_empty() {
+            continue;
+        }
+        // Only flag a differential blind spot when at least one reference/active leg actually
+        // witnessed the obligation on a corpus case (prevents false positives for non-corpus
+        // witnesses like `spec:syntax.kayo` from `[[fmt_pattern]] include_spec = true`).
+        let has_ref_hit = row.leg_covered.get("core-eval").copied().unwrap_or(false)
+            || dedup_legs
+                .iter()
+                .any(|&leg| row.leg_covered.get(leg).copied().unwrap_or(false));
+        if !has_ref_hit {
             continue;
         }
         let uncovered_legs: Vec<String> = dedup_legs

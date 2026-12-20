@@ -1654,7 +1654,8 @@ leading = ["own-line-comment"]
         "unknown trivia shape typo must fail TOML deserialization"
     );
 
-    // 5. Static validation rejects unknown `grammar = "TypoGrammar"`!
+    // 5. Static validation rejects unknown `grammar = "TypoGrammar"`, `direct` without `node`,
+    //    and completely empty patterns!
     let core = elaborate_spec("fn id(x: Int) -> Int { x }").expect("elaborate");
     let bad_grammar = FmtPatternSpec {
         id: "bad-g".to_owned(),
@@ -1668,6 +1669,54 @@ leading = ["own-line-comment"]
     assert!(
         validate_fmt_pattern_for_program(&core, &bad_grammar).is_err(),
         "unknown grammar name must fail static fmt_pattern validation"
+    );
+    let bad_direct = FmtPatternSpec {
+        id: "bad-direct".to_owned(),
+        direct: true,
+        token: Some(FmtTokenMatcher {
+            text: Some("x".to_owned()),
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(
+        validate_fmt_pattern_for_program(&core, &bad_direct).is_err(),
+        "`direct = true` without `node` must fail static validation"
+    );
+    let empty_pat = FmtPatternSpec {
+        id: "empty-pat".to_owned(),
+        ..FmtPatternSpec::default()
+    };
+    assert!(
+        validate_fmt_pattern_for_program(&core, &empty_pat).is_err(),
+        "empty [[fmt_pattern]] must fail static validation"
+    );
+
+    // 6. `node` + `contains` + descendant `token` latches `contains` on the matched `node` so
+    //    tokens in nested subnodes (whose own text does not contain the needle) still match!
+    let pat_node_contains_tok = FmtPatternSpec {
+        id: "node-contains-tok".to_owned(),
+        node: Some("KFnDecl::Fn".to_owned()),
+        contains: Some("let x".to_owned()),
+        token: Some(FmtTokenMatcher {
+            text: Some("42".to_owned()),
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(
+        match_fmt_pattern_in_kayo_source(
+            "fn f() -> Int { let x = 1; 42 }\n",
+            &pat_node_contains_tok
+        ),
+        "`node + contains + token` must match token `42` in sibling subtree of matching KFnDecl::Fn"
+    );
+    assert!(
+        !match_fmt_pattern_in_kayo_source(
+            "fn f() -> Int { 42 }\n",
+            &pat_node_contains_tok
+        ),
+        "`node + contains + token` must NOT match when matched KFnDecl::Fn lacks `let x`"
     );
 }
 
@@ -1739,6 +1788,17 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
             missing: Vec::new(),
             witness_cases: Vec::new(),
         },
+        // Non-corpus `spec:*` witness (e.g. `[[fmt_pattern]] include_spec = true`) MUST NOT
+        // produce a false-positive differential blind spot when no corpus leg is `true`!
+        ObligationRow {
+            id: "ob-spec-only-fmt-pat".to_owned(),
+            category: "Formatter Patterns".to_owned(),
+            description: String::new(),
+            reached: true,
+            matched: vec!["fmt_pattern:p@spec:syntax.kayo".to_owned()],
+            missing: Vec::new(),
+            witness_cases: vec!["spec:syntax.kayo".to_owned()],
+        },
     ];
     let matrix = build_obligation_leg_matrix(
         &obls,
@@ -1753,7 +1813,7 @@ fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses
     assert_eq!(
         blind.len(),
         2,
-        "both `rules` (via witness_cases) and `refusals` (via legacy fallback) must be tracked in blind spots: {blind:?}"
+        "both `rules` (via witness_cases) and `refusals` (via legacy fallback) must be tracked in blind spots, while `spec:*`-only patterns must NOT be falsely flagged: {blind:?}"
     );
 
     // Part B: End-to-end `run_audit` with a formatter `[[waiver]]` on an uncovered `fmt-trivia:*`
@@ -1896,5 +1956,81 @@ fn flow_audit_metadata_keys_synced_with_manifest_parser() {
         parsed.is_ok(),
         "FlowAuditMetadata serialized a top-level key rejected by KayoFlowManifest::parse_str: {:?}\n--- TOML ---\n{full_manifest}",
         parsed.err()
+    );
+}
+
+#[test]
+fn fmt_2d_every_kayo_lang_cell_is_reachable() {
+    use kayo_dsl::lang::fmt::{format_source_detailed, kayo_lang_directive_trivia_pairs};
+
+    // Minimal synthetic witness corpus exercising EVERY `(FmtDirectiveKind, FmtTriviaShape)` cell
+    // in `kayo_lang_directive_trivia_pairs()`. If `walk_arena_2d_coverage` is ever tightened in a
+    // way that makes any denominator cell unreachable (like `(Inline, SingleElem)`), this test
+    // catches it immediately!
+    let witnesses: &[&str] = &[
+        // Group (imports: own-line, trailing, blank-line), BlankLine/Line (top-level decls with
+        // own-line, trailing, blank-line, fmt-off-own-line), Block (empty, multiline, comments,
+        // blank-line, fmt-off-own-line), Steerable (empty, single, multiline, comments, fmt-off),
+        // Inline (empty, single, trailing, inline-block), Chain (own-line, trailing, multiline),
+        // Tight (trailing, inline-block on `#[flag]` / `-x` / `bits![...]`).
+        r"// top own-line comment
+import Foo; // group trailing comment
+
+// group own-line comment
+import Bar;
+
+// kayo-fmt: off
+struct Empty {}
+// kayo-fmt: on
+
+struct S {
+    x: Int,
+    y: Int,
+}
+
+// soft-line own-line comment
+#[flag /* tight inline block */] // tight trailing comment
+fn demo(
+    // steerable own-line
+    /* steerable newline block */
+    a: Int, // steerable trailing
+    // kayo-fmt: off
+    b: Int,
+    // kayo-fmt: on
+    c: Int /* steerable inline block */,
+) -> Int {
+    // block own-line
+    /* block newline block */
+    let e0 = g(); // block trailing
+
+    // kayo-fmt: off
+    let e1 = g(a);
+    // kayo-fmt: on
+    let i0 = new S {};
+    let i1 = new S { x: 1 /* inline block */ }; // inline trailing
+    let ch = true // chain trailing
+        // chain own-line
+        && false
+        && true;
+    let bl = 1 /* block inline block */;
+    if ch { e0 + e1 + bl + b + c } else { 0 }
+}
+",
+    ];
+
+    let mut covered = BTreeSet::new();
+    for src in witnesses {
+        let det = format_source_detailed(src).expect("witness must format cleanly");
+        covered.extend(det.coverage.directive_trivia_hits);
+    }
+
+    let expected = kayo_lang_directive_trivia_pairs();
+    let missing: Vec<_> = expected
+        .iter()
+        .filter(|pair| !covered.contains(pair))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "unreachable or uncovered 2D formatter denominator cells in kayo-lang: {missing:?}\ncovered={covered:?}"
     );
 }
