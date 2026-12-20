@@ -600,10 +600,14 @@ pub struct ObligationRow {
     pub description: String,
     /// Whether every criterion (cases / refusals / rules) is reached.
     pub reached: bool,
-    /// Exact witnesses reaching this obligation.
+    /// Exact witnesses reaching this obligation (display strings).
     pub matched: Vec<String>,
     /// Exact missing items when `reached == false`.
     pub missing: Vec<String>,
+    /// Structured corpus witness case IDs (populated directly during evaluation so
+    /// `Obligation × Leg` never string-parses formatted display strings!).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub witness_cases: Vec<String>,
 }
 
 /// One graded entry from a sibling `MUTATIONS.toml` catalog.

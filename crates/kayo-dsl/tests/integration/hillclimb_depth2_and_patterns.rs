@@ -7,8 +7,10 @@ use kayo_dsl::lang::audit::patterns::{
     FmtPatternSpec, FmtTokenMatcher, HubEdges, WaiverScope, WaiverSpec, WaiverStanding,
     build_obligation_leg_matrix, evaluate_query_obligation, find_obligation_leg_blind_spots,
     match_fmt_pattern_in_kayo_source, reconcile_waivers, reconcile_waivers_with_cases,
-    uncovered_obligations_for_fuzzing, validate_obligation_query_for_driver,
+    uncovered_obligations_for_fuzzing, validate_fmt_pattern_for_program,
+    validate_obligation_query_for_driver,
 };
+use kayo_dsl::lang::fmt::{FmtDirectiveKind, FmtTriviaShape};
 use kayo_dsl::lang::audit::review::{CaseReviewInfo, CaseReviewStatus};
 use kayo_dsl::lang::audit::{
     AuditOptions, AxisScore, CaseAuditEntry, LegCell, LegCellStatus,
@@ -651,9 +653,9 @@ fn f(n: Int) -> Int {
 ";
     let pat_newline_block = FmtPatternSpec {
         id: "pat-newline-block".to_owned(),
-        directive: Some("block".to_owned()),
+        directive: Some(FmtDirectiveKind::Block),
         token: Some(FmtTokenMatcher {
-            leading: vec!["newline_block_comment".to_owned()],
+            leading: vec![FmtTriviaShape::NewlineBlockComment],
             ..FmtTokenMatcher::default()
         }),
         ..FmtPatternSpec::default()
@@ -664,7 +666,7 @@ fn f(n: Int) -> Int {
         id: "pat-trailing-off".to_owned(),
         token: Some(FmtTokenMatcher {
             text: Some(";".to_owned()),
-            trailing: vec!["fmt_off_trailing".to_owned()],
+            trailing: vec![FmtTriviaShape::FmtOffTrailing],
             ..FmtTokenMatcher::default()
         }),
         ..FmtPatternSpec::default()
@@ -788,6 +790,7 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             reached: true,
             matched: vec!["query:has_let@c1".to_owned()],
             missing: Vec::new(),
+            witness_cases: vec!["c1".to_owned()],
         },
         ObligationRow {
             id: "ob-c2".to_owned(),
@@ -796,6 +799,7 @@ query trace_only(tr: Trace<M>) -> Bool { tr.last.tapes.x == 0 }
             reached: true,
             matched: vec!["case:c2".to_owned()],
             missing: Vec::new(),
+            witness_cases: vec!["c2".to_owned()],
         },
     ];
     let matrix = build_obligation_leg_matrix(
@@ -1379,4 +1383,492 @@ expect = "ok:int(1)"
     }
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn runtime_vs_z3_rule_window_soundness_oracle() {
+    if !z3_available() {
+        return;
+    }
+    // Diverse machine shapes: guarded autonomous rules, state payloads, callable rules with
+    // arguments, emit clauses, and branching transitions. Every dynamically observed rule window
+    // MUST NEVER be declared `Unreachable` by Z3!
+    let spec = r"
+enum Ev { Tick(Int) }
+machine OracleM emits Ev {
+    states { Init, Mid(Int), terminal Done }
+    tapes { x: Int, count: Int }
+    rule start: Init -> Mid(1) { x: n => n + 1 }
+    rule bump_mid: Mid(k) -> Mid(k + 1) {
+        x: n => n + k,
+        count: c => c + 1
+    } where {
+        requires k < 3;
+        emit Ev::Tick(k);
+    }
+    rule finish: Mid(k) -> Done {
+        x: n => n
+    } where {
+        requires k >= 3;
+    }
+}
+machine CallM {
+    states { S }
+    tapes { acc: Int }
+    rule add(v: Int): S -> S { acc: a => a + v }
+    rule auto_cap: S -> S { acc: _ => 100 } where { requires acc > 100; }
+}
+test run_oracle {
+    let tr = OracleM::run({ x: 0, count: 0 });
+    let c2 = CallM::init({ acc: 0 }).add(10).add(20);
+    tr.last.tapes.x + c2.last.tapes.acc
+}
+";
+    let core = elaborate_spec(spec).expect("elaborate soundness oracle spec");
+    let (_, cov) = eval_program_with_rich_coverage(&core, &BTreeMap::new());
+    assert!(
+        !cov.rule_windows_hit.is_empty(),
+        "expected dynamically observed rule windows from OracleM/CallM"
+    );
+    for win in &cov.rule_windows_hit {
+        let rest = win
+            .strip_prefix("rule_win::")
+            .expect("rule_win prefix");
+        let (machine, pair) = rest.split_once("::").expect("machine::pair");
+        let (r1, r2) = pair.split_once("->").expect("r1->r2");
+        let (status, detail) = check_rule_window_reachability(&core, machine, r1, r2);
+        assert_ne!(
+            status,
+            RuleWindowProofStatus::Unreachable,
+            "Z3 SOUNDNESS VIOLATION: dynamically observed rule window `{win}` was falsely proved Unreachable ({detail})!"
+        );
+    }
+}
+
+#[test]
+fn fmt_2d_negative_precision_no_ancestor_bleed_and_bof_inline_comment() {
+    use kayo_dsl::lang::fmt::format_source_detailed;
+
+    // 1. `fn f() -> Int { g() }` has an empty steerable call `g()`, NOT an empty block!
+    //    Must hit `(Steerable, Empty)` and MUST NOT falsely credit `(Block, Empty)` or `(Line, Empty)`.
+    let det1 = format_source_detailed("fn f() -> Int {\n    g()\n}\n").expect("fmt1");
+    let hits1 = &det1.coverage.directive_trivia_hits;
+    assert!(
+        hits1.contains(&(FmtDirectiveKind::Steerable, FmtTriviaShape::Empty)),
+        "g() should hit (Steerable, Empty): {hits1:?}"
+    );
+    assert!(
+        !hits1.contains(&(FmtDirectiveKind::Block, FmtTriviaShape::Empty)),
+        "non-empty block containing g() must NOT falsely hit (Block, Empty): {hits1:?}"
+    );
+    assert!(
+        !hits1.contains(&(FmtDirectiveKind::Line, FmtTriviaShape::Empty)),
+        "Line directive must NOT inherit (Steerable, Empty): {hits1:?}"
+    );
+
+    // 2. Truly empty block `struct Empty {}` DOES hit `(Block, Empty)`.
+    let det_empty = format_source_detailed("struct Empty {}\n").expect("fmt_empty");
+    let dt_e = &det_empty.coverage.directive_trivia_hits;
+    assert!(
+        dt_e.contains(&(FmtDirectiveKind::Block, FmtTriviaShape::Empty)),
+        "empty block `{{}}` must hit (Block, Empty): {dt_e:?}"
+    );
+
+    // 3. BOF inline block comment `/* inline */ fn f() -> Int { 1 }` has NO preceding newline:
+    //    MUST hit `InlineBlockComment` and MUST NOT falsely hit `NewlineBlockComment`.
+    let det2 = format_source_detailed("/* inline */ fn f() -> Int { 1 }\n").expect("fmt2");
+    let t2 = &det2.coverage.trivia_shapes_hit;
+    assert!(
+        t2.contains(&FmtTriviaShape::InlineBlockComment),
+        "BOF `/* inline */ fn` must hit InlineBlockComment: {t2:?}"
+    );
+    assert!(
+        !t2.contains(&FmtTriviaShape::NewlineBlockComment),
+        "BOF `/* inline */ fn` with no newline must NOT hit NewlineBlockComment: {t2:?}"
+    );
+
+    // 4. Scoped nesting: an own-line comment inside a `{ ... }` block nested inside a method
+    //    call chain MUST hit `(Block, OwnLineComment)` and MUST NOT bleed `(Chain, OwnLineComment)`
+    //    or `(Tight, OwnLineComment)`!
+    let det3 = format_source_detailed(
+        "fn f(x: Int) -> Int {\n    x.a({\n        // nested comment\n        1\n    }).b\n}\n",
+    )
+    .expect("fmt3");
+    let hits3 = &det3.coverage.directive_trivia_hits;
+    assert!(
+        hits3.contains(&(FmtDirectiveKind::Block, FmtTriviaShape::OwnLineComment)),
+        "comment inside block must hit (Block, OwnLineComment): {hits3:?}"
+    );
+    assert!(
+        !hits3.contains(&(FmtDirectiveKind::Chain, FmtTriviaShape::OwnLineComment)),
+        "comment inside inner Block must NOT bleed into outer Chain: {hits3:?}"
+    );
+    assert!(
+        !hits3.contains(&(FmtDirectiveKind::Tight, FmtTriviaShape::OwnLineComment)),
+        "comment inside inner Block must NOT bleed into outer Tight: {hits3:?}"
+    );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "covers blank_line, prev_token, direct, serde typo rejection, and grammar validation")]
+fn typed_fmt_pattern_blank_line_direct_prev_token_and_manifest_validation() {
+    // 1. `directive = "blank_line"` via SSoT `child_binding_directive` (previously broken!).
+    let pat_blank = FmtPatternSpec {
+        id: "top-blank".to_owned(),
+        directive: Some(FmtDirectiveKind::BlankLine),
+        token: Some(FmtTokenMatcher {
+            leading: vec![FmtTriviaShape::BlankLine],
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(
+        match_fmt_pattern_in_kayo_source(
+            "fn a() -> Int { 1 }\n\nfn b() -> Int { 2 }\n",
+            &pat_blank
+        ),
+        "blank_line directive must match top-level items separated by a blank line"
+    );
+    assert!(
+        !match_fmt_pattern_in_kayo_source(
+            "fn a() -> Int { 1 }\nfn b() -> Int { 2 }\n",
+            &pat_blank
+        ),
+        "blank_line directive must NOT match when no blank line exists"
+    );
+
+    // 2. `prev_token` + `token` matches adjacent token pairs cleanly (both same-line trailing
+    //    inline block comment under Roslyn ownership AND newline block comment on `;`).
+    let pat_adj_inline = FmtPatternSpec {
+        id: "inline-comment-before-semi".to_owned(),
+        prev_token: Some(FmtTokenMatcher {
+            text: Some("1".to_owned()),
+            trailing: vec![FmtTriviaShape::InlineBlockComment],
+            ..FmtTokenMatcher::default()
+        }),
+        token: Some(FmtTokenMatcher {
+            text: Some(";".to_owned()),
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(match_fmt_pattern_in_kayo_source(
+        "fn f() -> Int { let x = 1 /* c */; x }\n",
+        &pat_adj_inline
+    ));
+    assert!(!match_fmt_pattern_in_kayo_source(
+        "fn f() -> Int { let x = 2 /* c */; x }\n",
+        &pat_adj_inline
+    ));
+
+    let pat_adj_nl = FmtPatternSpec {
+        id: "nl-comment-before-semi".to_owned(),
+        prev_token: Some(FmtTokenMatcher {
+            text: Some("1".to_owned()),
+            ..FmtTokenMatcher::default()
+        }),
+        token: Some(FmtTokenMatcher {
+            text: Some(";".to_owned()),
+            leading: vec![FmtTriviaShape::NewlineBlockComment],
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(match_fmt_pattern_in_kayo_source(
+        "fn f() -> Int { let x = 1\n/* c */; x }\n",
+        &pat_adj_nl
+    ));
+
+    // 3. `direct = true` restricts matching to direct child tokens of `node`, not deep descendants.
+    let pat_direct_fn_brace = FmtPatternSpec {
+        id: "direct-fn-kw".to_owned(),
+        node: Some("KFnDecl::Fn".to_owned()),
+        direct: true,
+        token: Some(FmtTokenMatcher {
+            text: Some("fn".to_owned()),
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(match_fmt_pattern_in_kayo_source(
+        "fn f() -> Int { 1 }\n",
+        &pat_direct_fn_brace
+    ));
+    let pat_direct_deep_tok = FmtPatternSpec {
+        id: "direct-deep-tok".to_owned(),
+        node: Some("KFnDecl::Fn".to_owned()),
+        direct: true,
+        token: Some(FmtTokenMatcher {
+            text: Some("1".to_owned()),
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(
+        !match_fmt_pattern_in_kayo_source("fn f() -> Int { 1 }\n", &pat_direct_deep_tok),
+        "`direct = true` on KFnDecl::Fn must NOT match token `1` nested inside body block"
+    );
+
+    // 4. Serde rejects typo'd `directive` and `leading` trivia shape names at TOML parse time!
+    let bad_dir_toml = r#"
+id = "typo-dir"
+directive = "blok"
+"#;
+    assert!(
+        toml::from_str::<FmtPatternSpec>(bad_dir_toml).is_err(),
+        "unknown directive typo must fail TOML deserialization"
+    );
+    let bad_trivia_toml = r#"
+id = "typo-trivia"
+[token]
+leading = ["own-line-comment"]
+"#;
+    assert!(
+        toml::from_str::<FmtPatternSpec>(bad_trivia_toml).is_err(),
+        "unknown trivia shape typo must fail TOML deserialization"
+    );
+
+    // 5. Static validation rejects unknown `grammar = "TypoGrammar"`!
+    let core = elaborate_spec("fn id(x: Int) -> Int { x }").expect("elaborate");
+    let bad_grammar = FmtPatternSpec {
+        id: "bad-g".to_owned(),
+        grammar: Some("TypoGrammar".to_owned()),
+        token: Some(FmtTokenMatcher {
+            text: Some("x".to_owned()),
+            ..FmtTokenMatcher::default()
+        }),
+        ..FmtPatternSpec::default()
+    };
+    assert!(
+        validate_fmt_pattern_for_program(&core, &bad_grammar).is_err(),
+        "unknown grammar name must fail static fmt_pattern validation"
+    );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "covers structured ObligationRow witnesses plus end-to-end formatter waiver and auto-lapse")]
+fn unified_fmt_waiver_four_bucket_auto_lapse_and_structured_obligation_witnesses() {
+    // Part A: `Obligation × Leg` matrix picks up `rules` & `refusals` via structured `witness_cases`
+    // AND legacy `refusal:CODE (cid)` fallback (never silently dropping classic obligations!).
+    let mut legs_only_core = BTreeMap::new();
+    legs_only_core.insert(
+        "core-eval".to_owned(),
+        LegCell {
+            status: LegCellStatus::Agree,
+            output: None,
+            detail: None,
+        },
+    );
+    legs_only_core.insert(
+        "native".to_owned(),
+        LegCell {
+            status: LegCellStatus::NotRun,
+            output: None,
+            detail: None,
+        },
+    );
+    let case = CaseAuditEntry {
+        id: "refusal-case".to_owned(),
+        path: "refusal-case.kayo".to_owned(),
+        group_key: "g".to_owned(),
+        group_label: "g".to_owned(),
+        description: String::new(),
+        outcome_kind: "refused:KY0001".to_owned(),
+        outcome_summary: "refused".to_owned(),
+        parity_ok: true,
+        legs: legs_only_core,
+        mutants_killed: Vec::new(),
+        mutants_survived: Vec::new(),
+        rule_hits: BTreeMap::new(),
+        review: CaseReviewInfo {
+            blake3: String::new(),
+            short_hash: String::new(),
+            status: CaseReviewStatus::New,
+            approved_commit: None,
+            reviewer: None,
+            reason: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff: None,
+            outcome_drifted: false,
+        },
+        source: String::new(),
+    };
+    let obls = vec![
+        ObligationRow {
+            id: "ob-rule".to_owned(),
+            category: "rules".to_owned(),
+            description: String::new(),
+            reached: true,
+            matched: vec!["rule:M::step".to_owned()],
+            missing: Vec::new(),
+            witness_cases: vec!["refusal-case".to_owned()],
+        },
+        ObligationRow {
+            id: "ob-refusal-legacy".to_owned(),
+            category: "refusals".to_owned(),
+            description: String::new(),
+            reached: true,
+            matched: vec!["refusal:KY0001 (refusal-case)".to_owned()],
+            missing: Vec::new(),
+            witness_cases: Vec::new(),
+        },
+    ];
+    let matrix = build_obligation_leg_matrix(
+        &obls,
+        &BTreeMap::new(),
+        &[case],
+        &["core-eval".to_owned(), "native".to_owned()],
+    );
+    let blind = find_obligation_leg_blind_spots(
+        &matrix,
+        &["core-eval".to_owned(), "native".to_owned()],
+    );
+    assert_eq!(
+        blind.len(),
+        2,
+        "both `rules` (via witness_cases) and `refusals` (via legacy fallback) must be tracked in blind spots: {blind:?}"
+    );
+
+    // Part B: End-to-end `run_audit` with a formatter `[[waiver]]` on an uncovered `fmt-trivia:*`
+    // item moves it into `fmt-2d` `waived` bucket, and auto-lapses when a corpus case covers it!
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("kayo_fmt_waiver_test_{stamp}"));
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+    let spec = r#"
+enum Expr { Num(Str) }
+tokens TinyLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Num: Str = "[0-9]+",
+}
+grammar Tiny: TinyLex <-> Expr {
+    Num(n) <-> Expr::Num(n);
+}
+fn eval_src(src: Str) -> Int { 1 }
+"#;
+    std::fs::write(tmp.join("spec/tiny.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.join("cases/plain.txt"), "42").expect("write plain");
+
+    let manifest_with_waiver = r#"
+[spec]
+entry = "spec/tiny.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[oracle]
+kind = "none"
+
+[[projection]]
+name = "result"
+kind = "end"
+eval = "eval_src"
+oracle = "none"
+applies_to = "single"
+legs = ["core-eval"]
+compare = ["result"]
+
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "Tiny"
+oracle = "kayo-dsl-fmt"
+applies_to = "single"
+compare = ["result"]
+
+[[waiver]]
+check = "fmt-2d"
+scope = "item"
+item = "fmt-trivia:eof_comment"
+reason = "Tiny corpus does not include EOF comments yet"
+
+[[program]]
+id = "plain"
+file = "cases/plain.txt"
+expect = "ok:int(1)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_with_waiver).expect("write manifest");
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: false,
+        run_prove: false,
+        gate: true,
+        ..AuditOptions::default()
+    };
+    let r1 = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit with waiver");
+    let fmt2d = r1
+        .axes
+        .iter()
+        .find(|a| a.key == "fmt-2d")
+        .expect("expected fmt-2d axis");
+    assert_eq!(
+        fmt2d.waived, 1,
+        "waived fmt-trivia:eof_comment must appear in fmt-2d `waived` bucket: {fmt2d:?}"
+    );
+    assert!(
+        r1.gate_ok,
+        "valid formatter waiver must not fail gate: {:?}",
+        r1.gate_failures
+    );
+
+    // Now add an EOF comment (on its own line before EOF) to the corpus case -> the formatter waiver MUST auto-lapse!
+    std::fs::write(tmp.join("cases/plain.txt"), "42\n// trailing eof\n").expect("write eof comment");
+    let r2 = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit auto-lapse");
+    assert!(
+        !r2.gate_ok
+            && r2
+                .gate_failures
+                .iter()
+                .any(|f| f.contains("auto-lapsed") && f.contains("fmt-trivia:eof_comment")),
+        "covering fmt-trivia:eof_comment must auto-lapse its [[waiver]]: {:?}",
+        r2.gate_failures
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn flow_audit_metadata_keys_synced_with_manifest_parser() {
+    use kayo_dsl::lang::audit::FlowAuditMetadata;
+    use kayo_dsl::lang::flow::KayoFlowManifest;
+
+    // Serialize a populated `FlowAuditMetadata` (every field/section) alongside minimal flow
+    // sections and assert `KayoFlowManifest::parse_str` accepts every key without rejecting it
+    // as unknown — preventing schema drift between `FlowAuditMetadata` and `KNOWN_FLOW_TOP_LEVEL_KEYS`.
+    let meta = FlowAuditMetadata {
+        fmt_pattern: vec![FmtPatternSpec {
+            id: "p1".to_owned(),
+            directive: Some(FmtDirectiveKind::Block),
+            ..FmtPatternSpec::default()
+        }],
+        waiver: vec![WaiverSpec {
+            check: "coverage".to_owned(),
+            scope: WaiverScope::Item,
+            item: Some("rule::M::r".to_owned()),
+            law: None,
+            family: None,
+            target: None,
+            edges: HubEdges::Both,
+            digest: None,
+            queries: Vec::new(),
+            cases: Vec::new(),
+            reason: "sync test".to_owned(),
+        }],
+        ..FlowAuditMetadata::default()
+    };
+    let meta_toml = toml::to_string(&meta).expect("serialize FlowAuditMetadata");
+    let full_manifest = format!(
+        "{meta_toml}\n[spec]\nentry = \"spec.kayo\"\n\n[oracle]\nkind = \"none\"\n\n[[program]]\nid = \"p\"\nfile = \"p.txt\"\n"
+    );
+    let parsed = KayoFlowManifest::parse_str(&full_manifest, "sync-test.toml");
+    assert!(
+        parsed.is_ok(),
+        "FlowAuditMetadata serialized a top-level key rejected by KayoFlowManifest::parse_str: {:?}\n--- TOML ---\n{full_manifest}",
+        parsed.err()
+    );
 }

@@ -940,8 +940,46 @@ pub fn eval_program_rich_coverage_cached(
     Ok((witness, false))
 }
 
+/// Type-safe combined `(grammar_digest, fmt_policy_blake3)` fingerprint for [`Fmt2dCacheEntry`].
+///
+/// Constructible only from `kayo-lang`'s compiled static tables or a `&CoreGrammar`, making it
+/// impossible to forget the grammar/LR-table digest when caching formatter 2D coverage!
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FmtCacheFingerprint(String);
+
+impl FmtCacheFingerprint {
+    /// Fingerprint for the built-in `kayo-lang` formatter (combines `kayo_lang_tables_digest`
+    /// with `fmt_policy_blake3`).
+    #[must_use]
+    pub fn for_kayo_lang() -> Self {
+        use std::fmt::Write as _;
+        let mut hex = String::with_capacity(64);
+        for b in crate::lang::fmt::kayo_lang_tables_digest() {
+            let _ = write!(hex, "{b:02x}");
+        }
+        Self(format!("{hex}:{}", crate::lang::fmt::fmt_policy_blake3()))
+    }
+
+    /// Fingerprint for any user-defined [`crate::lang::core_ir::CoreGrammar`] (combines
+    /// `canon_core_grammar` with `grammar.fmt_policy_blake3()`).
+    #[must_use]
+    pub fn for_grammar(grammar: &crate::lang::core_ir::CoreGrammar) -> Self {
+        Self(format!(
+            "{}:{}",
+            crate::lang::core_hash::canon_core_grammar(grammar),
+            grammar.fmt_policy_blake3()
+        ))
+    }
+
+    /// Underlying deterministic digest string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Formatter 2D coverage CAS entry keyed explicitly by `(toolchain, case_id, source_blake3,
-/// fmt_policy_blake3)` — strictly stratified from World-1 `world1_digest` (Invariant I-7).
+/// FmtCacheFingerprint)` — strictly stratified from World-1 `world1_digest` (Invariant I-7).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fmt2dCacheEntry {
     /// Policy digest of the active `format { ... }` specification.

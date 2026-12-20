@@ -11,9 +11,8 @@ use super::{
 };
 use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::compare::{CanonicalOutcome, LegVerdict};
-use crate::lang::core_hash::canon_core_grammar;
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
-use crate::lang::depset::Fmt2dCacheEntry;
+use crate::lang::depset::{Fmt2dCacheEntry, FmtCacheFingerprint};
 use crate::lang::flow::{KayoFlowManifest, resolve_spec_root_dir};
 use crate::lang::fmt::{FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, LintRule};
 
@@ -49,15 +48,6 @@ fn parse_dir_trivia(key: &str) -> Option<(FmtDirectiveKind, FmtTriviaShape)> {
         .find(|d| d.name() == dk_name)?;
     let sh = parse_trivia_shape(sh_name)?;
     Some((dk, sh))
-}
-
-fn hex_32(bytes: &[u8; 32]) -> String {
-    use std::fmt::Write as _;
-    let mut s = String::with_capacity(64);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }
 
 impl Fmt2dAccumulator {
@@ -222,12 +212,9 @@ fn run_generic_grammar_fmt_audit(
     let mut acc = Fmt2dAccumulator::default();
     let mut dirty_cases: Vec<(String, String)> = Vec::new();
     let mut valid_sources: Vec<String> = Vec::new();
-    // Combine grammar semantic digest + format policy digest so ANY grammar or policy change invalidates CAS.
-    let combined_key = format!(
-        "{}:{}",
-        canon_core_grammar(grammar),
-        grammar.fmt_policy_blake3()
-    );
+    // Typed combined grammar + policy fingerprint (impossible to omit grammar digest!).
+    let combined_fp = FmtCacheFingerprint::for_grammar(grammar);
+    let combined_key = combined_fp.as_str();
 
     for case in case_entries.iter_mut() {
         if case.source.trim().is_empty()
@@ -239,7 +226,7 @@ fn run_generic_grammar_fmt_audit(
         let src_b3 = super::review::blake3_hex(&case.source);
         let cache_id = format!("generic-fmt-2d::{}::{}", grammar.name, case.id);
         let cached = cache.and_then(|c| {
-            Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, &combined_key)
+            Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
                 .ok()
                 .flatten()
         });
@@ -282,7 +269,7 @@ fn run_generic_grammar_fmt_audit(
             Ok(det) => {
                 valid_sources.push(case.source.clone());
                 let entry = Fmt2dAccumulator::from_parts(
-                    &combined_key,
+                    combined_key,
                     &det.formatted,
                     det.unchanged,
                     &det.coverage,
@@ -340,6 +327,9 @@ fn run_generic_grammar_fmt_audit(
     let (pairs_total, missing_pairs) = if all_exact_pairs.len() <= 250 {
         let observed =
             crate::lang::cst::grammar_observed_terminal_pairs(grammar, &acc.term_pairs_hit);
+        for (a, b) in &observed {
+            fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
+        }
         let missing: Vec<String> = all_exact_pairs
             .iter()
             .filter(|pair| !observed.contains(*pair))
@@ -350,6 +340,9 @@ fn run_generic_grammar_fmt_audit(
         let boundaries = crate::lang::cst::grammar_lr_spacing_boundaries(grammar);
         let observed =
             crate::lang::cst::grammar_observed_spacing_boundaries(grammar, &acc.term_pairs_hit);
+        for (a, b) in &observed {
+            fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
+        }
         let missing: Vec<String> = boundaries
             .iter()
             .filter(|pair| !observed.contains(*pair))
@@ -465,13 +458,9 @@ fn run_kayo_lang_fmt_audit(
     let mut acc = Fmt2dAccumulator::default();
     let mut fmt_mutant_corpus: Vec<(String, String)> = Vec::new();
     let mut valid_sources: Vec<String> = Vec::new();
-    // Combine static LR tables digest (grammar + policy) with `fmt_policy_blake3` so ANY edit to
-    // `syntax.kayo` productions, tokens, precedence, or `format { ... }` invalidates CAS!
-    let combined_key = format!(
-        "{}:{}",
-        hex_32(&crate::lang::fmt::kayo_lang_tables_digest()),
-        crate::lang::fmt::fmt_policy_blake3()
-    );
+    // Typed combined static-tables + policy fingerprint (impossible to omit grammar digest!).
+    let combined_fp = FmtCacheFingerprint::for_kayo_lang();
+    let combined_key = combined_fp.as_str();
 
     for case in case_entries.iter_mut() {
         if !Path::new(&case.path)
@@ -483,7 +472,7 @@ fn run_kayo_lang_fmt_audit(
         let src_b3 = super::review::blake3_hex(&case.source);
         let cache_id = format!("kayo-fmt-2d::{}", case.id);
         let cached = cache.and_then(|c| {
-            Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, &combined_key)
+            Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
                 .ok()
                 .flatten()
         });
@@ -522,7 +511,7 @@ fn run_kayo_lang_fmt_audit(
             Ok(det) => {
                 valid_sources.push(case.source.clone());
                 let entry = Fmt2dAccumulator::from_parts(
-                    &combined_key,
+                    combined_key,
                     &det.formatted,
                     det.unchanged,
                     &det.coverage,
@@ -583,7 +572,7 @@ fn run_kayo_lang_fmt_audit(
                 let src_b3 = super::review::blake3_hex(&src);
                 let cache_id = format!("kayo-fmt-2d-spec::{}", sp.to_string_lossy());
                 if let Some(entry) = cache.and_then(|c| {
-                    Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, &combined_key)
+                    Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
                         .ok()
                         .flatten()
                 }) {
@@ -596,7 +585,7 @@ fn run_kayo_lang_fmt_audit(
                     && let Ok(det) = crate::lang::fmt::format_parsed_detailed(&src, &parsed, true)
                 {
                     let entry = Fmt2dAccumulator::from_parts(
-                        &combined_key,
+                        combined_key,
                         &det.formatted,
                         det.unchanged,
                         &det.coverage,
@@ -627,6 +616,9 @@ fn run_kayo_lang_fmt_audit(
     let lr_boundaries = crate::lang::fmt::kayo_lang_lr_spacing_boundaries();
     let observed_boundaries =
         crate::lang::fmt::kayo_lang_observed_spacing_boundaries(&acc.term_pairs_hit);
+    for (a, b) in &observed_boundaries {
+        fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
+    }
     let missing_pairs: Vec<String> = lr_boundaries
         .iter()
         .filter(|pair| !observed_boundaries.contains(*pair))
@@ -727,3 +719,75 @@ fn run_kayo_lang_fmt_audit(
         metamorphic_failures: meta_suite.failures(),
     }
 }
+
+/// Extracts the unified formatter obligation `(universe, hits)` from [`FmtCompletenessSummary`]
+/// so unified `[[waiver]]` reconciliation (with auto-lapse & 4-bucket accounting) applies to
+/// `fmt_2d::*`, `fmt-lr:*`, `fmt-hazard:*`, `fmt-trivia:*`, `fmt-construct:*`, `fmt-slot:*`,
+/// and `fmt-pair:*` identically to World-1 obligations.
+#[must_use]
+pub(super) fn fmt_obligation_universe_and_hits(
+    fc: &FmtCompletenessSummary,
+    fmt_fired_rules: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut universe = BTreeSet::new();
+    let mut hits = BTreeSet::new();
+
+    for sh in &fc.missing_trivia_shapes {
+        universe.insert(format!("fmt-trivia:{sh}"));
+    }
+    for dt in &fc.missing_directive_trivia {
+        universe.insert(dt.clone());
+    }
+    for lr in &fc.missing_lr_conflicts {
+        universe.insert(format!("fmt-lr:{lr}"));
+    }
+    for mh in &fc.missing_merge_hazards {
+        universe.insert(format!("fmt-hazard:{mh}"));
+    }
+    for c in &fc.missing_constructs {
+        universe.insert(format!("fmt-construct:{c}"));
+    }
+    for s in &fc.missing_slots {
+        universe.insert(format!("fmt-slot:{s}"));
+    }
+    for p in &fc.missing_pairs {
+        universe.insert(format!("fmt-pair:{p}"));
+    }
+
+    for rule in fmt_fired_rules {
+        if let Some(sh) = rule.strip_prefix("fmt_trivia::") {
+            let id = format!("fmt-trivia:{sh}");
+            universe.insert(id.clone());
+            hits.insert(id);
+        } else if rule.starts_with("fmt_2d::") {
+            universe.insert(rule.clone());
+            hits.insert(rule.clone());
+        } else if let Some(lr) = rule.strip_prefix("fmt_lr_conflict::") {
+            let id = format!("fmt-lr:{lr}");
+            universe.insert(id.clone());
+            hits.insert(id);
+        } else if let Some(mh) = rule.strip_prefix("fmt_hazard::") {
+            let id = format!("fmt-hazard:{mh}");
+            universe.insert(id.clone());
+            hits.insert(id);
+        } else if let Some(c) = rule
+            .strip_prefix("fmt::")
+            .or_else(|| rule.strip_prefix("fmt_prod::"))
+        {
+            let id = format!("fmt-construct:{c}");
+            universe.insert(id.clone());
+            hits.insert(id);
+        } else if let Some(s) = rule.strip_prefix("fmt_dir::") {
+            let id = format!("fmt-slot:{s}");
+            universe.insert(id.clone());
+            hits.insert(id);
+        } else if let Some(p) = rule.strip_prefix("fmt_pair::") {
+            let id = format!("fmt-pair:{p}");
+            universe.insert(id.clone());
+            hits.insert(id);
+        }
+    }
+
+    (universe, hits)
+}
+

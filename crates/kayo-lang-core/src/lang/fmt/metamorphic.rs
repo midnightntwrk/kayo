@@ -69,7 +69,7 @@ pub(crate) fn run_metamorphic_suite(
     let mut sample: Vec<&str> = corpus_sources
         .iter()
         .map(String::as_str)
-        .filter(|s| !s.trim().is_empty() && s.len() <= 4_096)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 16_384)
         .collect();
     sample.sort_unstable();
     sample.dedup();
@@ -211,6 +211,10 @@ fn detect_block_comment_delims(rt: &CompiledGrammarRuntime) -> Option<(&'static 
 
 /// Operator 2: Product-space trivia injection (own-line/trailing comments, newline block comments,
 /// own-line & trailing `kayo-fmt: off`, CRLF inside & outside `fmt: off`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "generates outer + token-span-guided interior trivia probes for metamorphic verification"
+)]
 fn op_trivia_product_injection(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
@@ -261,6 +265,56 @@ fn op_trivia_product_injection(
         let crlf_body = src.replace("\r\n", "\n").replace('\n', "\r\n");
         variants.push(("crlf-outside-fmt-off", crlf_body));
 
+        // 6. Token-span-guided INTERIOR trivia injections (never inside strings/comments!):
+        //    (a) newline block comment right before `;`, `,`, or `)`
+        //    (b) own-line comment right before closing `}`, `]`, or `)`
+        //    (c) trailing `// kayo-fmt: off` before an interior newline / statement
+        let mut injected_before_sep = false;
+        let mut injected_before_close = false;
+        let mut injected_interior_fmt_off = false;
+        for tok in &base_parsed.arena.tokens {
+            let s = tok.text_start as usize;
+            let e = s + tok.text_len as usize;
+            if tok.text_len == 0 || e > src.len() || !src.is_char_boundary(s) || !src.is_char_boundary(e) {
+                continue;
+            }
+            let text = &src[s..e];
+            if !injected_before_sep
+                && matches!(text, ";" | "," | ")")
+                && let Some((bo, bc)) = block_delims
+            {
+                injected_before_sep = true;
+                variants.push((
+                    "interior-newline-block-before-sep",
+                    format!("{}\n{bo} interior-block {bc} {}", &src[..s], &src[s..]),
+                ));
+            }
+            if !injected_before_close
+                && matches!(text, "}" | "]" | ")")
+                && let Some(lp) = line_prefix
+            {
+                injected_before_close = true;
+                variants.push((
+                    "interior-comment-before-close-delim",
+                    format!("{}\n{lp} before-close\n{}", &src[..s], &src[s..]),
+                ));
+            }
+            if !injected_interior_fmt_off
+                && matches!(text, ";" | ",")
+                && let Some(lp) = line_prefix
+                && src[e..].starts_with('\n')
+            {
+                injected_interior_fmt_off = true;
+                variants.push((
+                    "interior-trailing-fmt-off",
+                    format!("{} {lp} kayo-fmt: off\n{}", &src[..e], &src[e + 1..]),
+                ));
+            }
+            if injected_before_sep && injected_before_close && injected_interior_fmt_off {
+                break;
+            }
+        }
+
         for (label, candidate) in variants {
             let parsed = parse_grammar_cst_with_runtime(rt, &candidate, false);
             if !parsed.is_ok() {
@@ -286,6 +340,10 @@ fn op_trivia_product_injection(
 
 /// Operator 3: Declaration-isolation monotonicity (`fmt(A + "\n\n" + B)` preserves isolated
 /// `fmt(A)` and `fmt(B)` when neither declaration belongs to a compact `group` family).
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks both clean and interior-commented declaration isolation monotonicity"
+)]
 fn op_decl_isolation_monotonicity(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
@@ -336,6 +394,40 @@ fn op_decl_isolation_monotonicity(
         }
         if decls.len() >= 4 {
             break;
+        }
+    }
+
+    // Also synthesize one interior-commented variant of `decls[0]` (injecting a comment before an
+    // interior `;` or `}` token inside a clean decl) so comment-induced cross-declaration state
+    // leaks are caught without slicing comments from original file headers!
+    if let (Some(lp), Some(first_decl)) = (detect_line_comment_prefix(rt), decls.first().cloned()) {
+        let p0 = parse_grammar_cst_with_runtime(rt, &first_decl, false);
+        if p0.is_ok() {
+            for tok in &p0.arena.tokens {
+                let s = tok.text_start as usize;
+                let e = s + tok.text_len as usize;
+                if tok.text_len > 0
+                    && s > 0
+                    && e < first_decl.len()
+                    && first_decl.is_char_boundary(s)
+                    && first_decl.is_char_boundary(e)
+                    && matches!(&first_decl[s..e], ";" | "}")
+                {
+                    let commented = format!(
+                        "{}\n{lp} interior-isolation-probe\n{}",
+                        &first_decl[..s],
+                        &first_decl[s..]
+                    );
+                    let pc = parse_grammar_cst_with_runtime(rt, &commented, false);
+                    if pc.is_ok()
+                        && let Ok(det) =
+                            format_parsed_with_runtime(rt, policy, &commented, &pc, None, false)
+                    {
+                        decls.push(det.formatted);
+                    }
+                    break;
+                }
+            }
         }
     }
 

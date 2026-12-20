@@ -10,16 +10,14 @@ use crate::lang::core_eval::{EvalOutcome, Val, eval_query_by_name};
 use crate::lang::core_hash::hub_interface_digest;
 use crate::lang::core_ir::{CoreProgram, LawBody, TypeExpr};
 use crate::lang::coverage::{CoverageConfig, CoverageSchema, RichCaseCoverage};
-use crate::lang::cst::{GRAMMAR_EOF_KIND, GrammarCstResult};
+use crate::lang::cst::GrammarCstResult;
 use crate::lang::fmt::FmtTriviaShape;
 use crate::lang::fmt::generic::{
-    CompiledFormatPolicy, FmtDirectiveKind, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP, PF_INLINE,
-    PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE, PF_TIGHT,
+    CompiledFormatPolicy, FmtDirectiveKind, child_binding_directive, push_scoped_node_directives,
+    token_trivia_shapes,
 };
-use crate::lang::fmt::lint::{arena_token_leading_fmt_toggle, arena_token_trailing_fmt_toggle};
 use crate::lang::prove::is_law_proved_for_waiver_target;
 use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
-use crate::lang::trivia::TriviaKind;
 
 use super::{CaseAuditEntry, LegCellStatus, ObligationRow, ProofLawRow, ProofLeanRow};
 
@@ -370,6 +368,12 @@ fn hub_target_exists(program: &CoreProgram, family: &str, target: &str) -> bool 
         }),
         "call_edges" => program.fns.iter().any(|f| f.name == target),
         "rule_windows" | "effect_edges" => program.machines.iter().any(|m| m.name == target),
+        "fmt_2d" => crate::lang::fmt::FmtDirectiveKind::ALL
+            .iter()
+            .any(|dk| dk.name() == target),
+        "fmt_lr" => {
+            target == "kayo-lang" || program.grammars.iter().any(|g| g.name == target)
+        }
         _ => false,
     }
 }
@@ -415,6 +419,15 @@ fn hub_waiver_matches_obligation(
     if target.is_empty() {
         return false;
     }
+    if family == "fmt_2d" {
+        return obligation_id
+            .strip_prefix("fmt_2d::")
+            .and_then(|r| r.split_once("::"))
+            .is_some_and(|(dir, _)| dir == target);
+    }
+    if family == "fmt_lr" {
+        return obligation_id.starts_with("fmt-lr:");
+    }
     let Some((prefix, rest)) = obligation_id.split_once("::") else {
         return false;
     };
@@ -441,19 +454,22 @@ fn hub_waiver_matches_obligation(
     }
 }
 
-/// Token-level matcher for a host-side `[[fmt_pattern]]` rule over [`SyntaxArena`].
+/// Type-safe token-level matcher for a host-side `[[fmt_pattern]]` rule over [`SyntaxArena`].
+///
+/// Uses typed [`FmtTriviaShape`] enums so Serde rejects typos at manifest parse time!
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FmtTokenMatcher {
     /// Required exact non-trivia token text (optional).
     pub text: Option<String>,
-    /// Required leading trivia shapes (e.g. `"own_line_comment"`, `"newline_block_comment"`, `"fmt_off_own_line"`, `"blank_line"`, `"eof_comment"`).
-    pub leading: Vec<String>,
-    /// Required trailing trivia shapes (e.g. `"trailing_line_comment"`, `"inline_block_comment"`, `"fmt_off_trailing"`).
-    pub trailing: Vec<String>,
+    /// Required leading trivia shapes (typed enum; e.g. `"own_line_comment"`, `"newline_block_comment"`, `"fmt_off_own_line"`, `"blank_line"`, `"eof_comment"`).
+    pub leading: Vec<FmtTriviaShape>,
+    /// Required trailing trivia shapes (typed enum; e.g. `"trailing_line_comment"`, `"inline_block_comment"`, `"fmt_off_trailing"`).
+    pub trailing: Vec<FmtTriviaShape>,
 }
 
-/// Host-side `[[fmt_pattern]]` declaration in `hillclimb.toml` (zero new `.kayo` syntax!).
+/// Host-side `[[fmt_pattern]]` declaration in `hillclimb.toml` (zero new `.kayo` syntax, typed
+/// enums so manifest typos fail fast at parse time!).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FmtPatternSpec {
@@ -461,18 +477,54 @@ pub struct FmtPatternSpec {
     pub id: String,
     /// Optional human description.
     pub description: String,
-    /// Optional grammar name filter (defaults to active formatter grammar).
+    /// Optional grammar name filter (defaults to active formatter grammar; validated statically).
     pub grammar: Option<String>,
-    /// Optional enclosing `format { ... }` directive filter (`"block"`, `"steerable"`, `"chain"`, ...).
-    pub directive: Option<String>,
+    /// Optional enclosing `format { ... }` directive filter (typed [`FmtDirectiveKind`]).
+    pub directive: Option<FmtDirectiveKind>,
     /// Optional enclosing production label filter (e.g. `"KExpr::Pipe"`).
     pub node: Option<String>,
+    /// When `true`, `token` must be a **direct** child token of the matched `node` (not nested).
+    pub direct: bool,
+    /// When `true`, also evaluate this pattern against `[spec]`'s own `.kayo` files.
+    pub include_spec: bool,
+    /// Optional adjacent preceding token matcher (must match the immediately preceding token in the arena).
+    pub prev_token: Option<FmtTokenMatcher>,
     /// Optional token + trivia matcher inside the matched node/directive.
     pub token: Option<FmtTokenMatcher>,
     /// Optional literal substring that must appear inside the matched node's full text.
     pub contains: Option<String>,
     /// Minimum distinct `Holds` corpus cases matching this pattern (default `1`).
     pub min_hits: Option<usize>,
+}
+
+/// Validates statically that a `[[fmt_pattern]]` declaration has a non-empty `id` and, if
+/// `grammar` is specified, references a grammar declared in `program` (preventing silent
+/// fallback to `kayo-lang` on typos!).
+///
+/// # Errors
+/// Returns a concise diagnostic if `id` is empty or `grammar` is unknown.
+pub fn validate_fmt_pattern_for_program(
+    program: &CoreProgram,
+    pat: &FmtPatternSpec,
+) -> Result<(), String> {
+    if pat.id.trim().is_empty() {
+        return Err("[[fmt_pattern]] requires a non-empty `id`".to_owned());
+    }
+    if let Some(gn) = pat.grammar.as_deref()
+        && !program.grammars.iter().any(|g| g.name == gn)
+    {
+        return Err(format!(
+            "[[fmt_pattern]] `{}` references unknown grammar `{gn}` (not declared in [spec])",
+            pat.id
+        ));
+    }
+    if pat.prev_token.is_some() && pat.token.is_none() {
+        return Err(format!(
+            "[[fmt_pattern]] `{}` sets `prev_token` without `token`",
+            pat.id
+        ));
+    }
+    Ok(())
 }
 
 /// Evaluates whether a single parsed [`GrammarCstResult`] matches `pat` over its [`SyntaxArena`].
@@ -482,17 +534,12 @@ pub(crate) fn match_fmt_pattern_in_cst(
     policy: &CompiledFormatPolicy,
     pat: &FmtPatternSpec,
 ) -> bool {
-    let target_dir = pat.directive.as_deref().and_then(parse_directive_kind);
-    if pat.directive.is_some() && target_dir.is_none() {
-        return false;
-    }
     let mut active_dirs = Vec::with_capacity(16);
     walk_fmt_pattern(
         cst,
         policy,
         cst.arena.root,
         pat,
-        target_dir,
         false,
         &mut active_dirs,
     )
@@ -523,169 +570,123 @@ pub fn match_fmt_pattern_in_grammar_source(
     match_fmt_pattern_in_cst(&cst, &policy, pat)
 }
 
-fn parse_directive_kind(name: &str) -> Option<FmtDirectiveKind> {
-    match name {
-        "block" => Some(FmtDirectiveKind::Block),
-        "inline" => Some(FmtDirectiveKind::Inline),
-        "line" => Some(FmtDirectiveKind::Line),
-        "soft_line" => Some(FmtDirectiveKind::SoftLine),
-        "blank_line" => Some(FmtDirectiveKind::BlankLine),
-        "chain" => Some(FmtDirectiveKind::Chain),
-        "group" => Some(FmtDirectiveKind::Group),
-        "steerable" => Some(FmtDirectiveKind::Steerable),
-        "tight" => Some(FmtDirectiveKind::Tight),
-        _ => None,
-    }
-}
-
 fn walk_fmt_pattern(
     cst: &GrammarCstResult,
     policy: &CompiledFormatPolicy,
     node: NodeId,
     pat: &FmtPatternSpec,
-    target_dir: Option<FmtDirectiveKind>,
     in_matching_node: bool,
     active_dirs: &mut Vec<FmtDirectiveKind>,
 ) -> bool {
     let arena = &cst.arena;
     let n = *arena.node(node);
-    let saved_len = active_dirs.len();
-    let mut node_matches = in_matching_node;
+    // Single source of truth: identical scoped directives & child-binding actions as 2D coverage!
+    let saved_dirs = push_scoped_node_directives(policy, n.kind, active_dirs);
 
-    if let Some((prod_idx, pf)) = policy.prod_info_for(n.kind) {
-        let flags = pf.flags;
-        if (flags & PF_BLOCK) != 0 {
-            active_dirs.push(FmtDirectiveKind::Block);
-        }
-        if (flags & PF_INLINE) != 0 {
-            active_dirs.push(FmtDirectiveKind::Inline);
-        }
-        if (flags & PF_LINE_NT) != 0 {
-            active_dirs.push(FmtDirectiveKind::Line);
-        }
-        if (flags & PF_SOFT_LINE) != 0 {
-            active_dirs.push(FmtDirectiveKind::SoftLine);
-        }
-        if (flags & PF_CHAIN) != 0 {
-            active_dirs.push(FmtDirectiveKind::Chain);
-        }
-        if pf.group_mask != 0 {
-            active_dirs.push(FmtDirectiveKind::Group);
-        }
-        if (flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
-            active_dirs.push(FmtDirectiveKind::Steerable);
-        }
-        if (flags & PF_TIGHT) != 0 {
-            active_dirs.push(FmtDirectiveKind::Tight);
-        }
-        if let Some(want_node) = pat.node.as_deref()
-            && let Some(meta) = cst.prod_meta.get(prod_idx)
-            && (meta.label == want_node
-                || meta.nonterm == want_node
-                || meta.ctor.as_deref() == Some(want_node))
-        {
-            node_matches = true;
-        }
+    let mut matched_here = false;
+    if let Some((prod_idx, _)) = policy.prod_info_for(n.kind)
+        && let Some(want_node) = pat.node.as_deref()
+        && let Some(meta) = cst.prod_meta.get(prod_idx)
+        && (meta.label == want_node
+            || meta.nonterm == want_node
+            || meta.ctor.as_deref() == Some(want_node))
+    {
+        matched_here = true;
     }
+    let node_matches_descendant = in_matching_node || matched_here;
+    let node_ok_for_tokens = if pat.node.is_none() {
+        true
+    } else if pat.direct {
+        matched_here
+    } else {
+        node_matches_descendant
+    };
 
-    let dir_ok = target_dir.is_none_or(|d| active_dirs.contains(&d));
-    let node_ok = pat.node.is_none() || node_matches;
+    let dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
     let contains_ok = pat
         .contains
         .as_deref()
         .is_none_or(|needle| arena.node_full_text(node).contains(needle));
 
-    if pat.token.is_none() && dir_ok && node_ok && contains_ok {
-        active_dirs.truncate(saved_len);
+    if pat.token.is_none() && dir_ok && node_ok_for_tokens && contains_ok {
+        if let Some(saved) = saved_dirs {
+            *active_dirs = saved;
+        }
         return true;
     }
 
-    for &ch in arena.node_children(node) {
-        if let Some(cid) = ch.as_node() {
-            if walk_fmt_pattern(cst, policy, cid, pat, target_dir, node_matches, active_dirs) {
-                active_dirs.truncate(saved_len);
-                return true;
+    let children = arena.node_children(node);
+    for (ci, &ch) in children.iter().enumerate() {
+        let extra_dir = child_binding_directive(policy, n.kind, ci);
+        if let Some(ed) = extra_dir {
+            active_dirs.push(ed);
+        }
+        let child_dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
+        let hit = if let Some(cid) = ch.as_node() {
+            walk_fmt_pattern(cst, policy, cid, pat, node_matches_descendant, active_dirs)
+        } else if let Some(tid) = ch.as_token() {
+            child_dir_ok
+                && node_ok_for_tokens
+                && contains_ok
+                && pat
+                    .token
+                    .as_ref()
+                    .is_some_and(|tm| token_matches_fmt_pattern(arena, tid, tm, pat.prev_token.as_ref()))
+        } else {
+            false
+        };
+        if extra_dir.is_some() {
+            active_dirs.pop();
+        }
+        if hit {
+            if let Some(saved) = saved_dirs {
+                *active_dirs = saved;
             }
-        } else if let Some(tid) = ch.as_token()
-            && dir_ok
-            && node_ok
-            && contains_ok
-            && let Some(tm) = &pat.token
-            && token_matches_fmt_pattern(arena, tid, tm)
-        {
-            active_dirs.truncate(saved_len);
             return true;
         }
     }
 
-    active_dirs.truncate(saved_len);
+    if let Some(saved) = saved_dirs {
+        *active_dirs = saved;
+    }
     false
 }
 
-fn token_matches_fmt_pattern(arena: &SyntaxArena, tok: TokenId, tm: &FmtTokenMatcher) -> bool {
-    let t = *arena.token(tok);
+fn token_matches_single(arena: &SyntaxArena, tok: TokenId, tm: &FmtTokenMatcher) -> bool {
     if let Some(want_text) = tm.text.as_deref()
         && arena.token_text(tok) != want_text
     {
         return false;
     }
-    if !tm.leading.is_empty() {
-        let mut lead_shapes = BTreeSet::new();
-        if t.kind == GRAMMAR_EOF_KIND {
-            if arena.token_leading(tok).iter().any(|tr| tr.is_comment()) {
-                lead_shapes.insert(FmtTriviaShape::EofComment.name());
-            }
-            if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
-                lead_shapes.insert(FmtTriviaShape::FmtOffOwnLine.name());
-            }
-        } else {
-            if t.has_leading_blank_line() {
-                lead_shapes.insert(FmtTriviaShape::BlankLine.name());
-            }
-            if t.has_leading_comment() {
-                if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
-                    lead_shapes.insert(FmtTriviaShape::FmtOffOwnLine.name());
-                }
-                for tr in arena.token_leading(tok) {
-                    match tr.kind {
-                        TriviaKind::LineComment => {
-                            lead_shapes.insert(FmtTriviaShape::OwnLineComment.name());
-                        }
-                        TriviaKind::BlockComment => {
-                            lead_shapes.insert(FmtTriviaShape::NewlineBlockComment.name());
-                        }
-                        TriviaKind::Whitespace | TriviaKind::Newline => {}
-                    }
-                }
-            }
-        }
-        if !tm.leading.iter().all(|req| lead_shapes.contains(req.as_str())) {
+    if tm.leading.is_empty() && tm.trailing.is_empty() {
+        return true;
+    }
+    // Single source of truth: identical trivia classification as `record_token_2d_coverage`!
+    let (lead_shapes, trail_shapes) = token_trivia_shapes(arena, tok);
+    if !tm.leading.iter().all(|req| lead_shapes.contains(req)) {
+        return false;
+    }
+    if !tm.trailing.iter().all(|req| trail_shapes.contains(req)) {
+        return false;
+    }
+    true
+}
+
+fn token_matches_fmt_pattern(
+    arena: &SyntaxArena,
+    tok: TokenId,
+    tm: &FmtTokenMatcher,
+    prev_tm: Option<&FmtTokenMatcher>,
+) -> bool {
+    if !token_matches_single(arena, tok, tm) {
+        return false;
+    }
+    if let Some(ptm) = prev_tm {
+        if tok.0 == 0 {
             return false;
         }
-    }
-    if !tm.trailing.is_empty() {
-        let mut trail_shapes = BTreeSet::new();
-        if t.has_trailing_comment() {
-            if arena_token_trailing_fmt_toggle(arena, tok) == Some(true) {
-                trail_shapes.insert(FmtTriviaShape::FmtOffTrailing.name());
-            }
-            for tr in arena.token_trailing(tok) {
-                match tr.kind {
-                    TriviaKind::LineComment => {
-                        trail_shapes.insert(FmtTriviaShape::TrailingLineComment.name());
-                    }
-                    TriviaKind::BlockComment => {
-                        trail_shapes.insert(FmtTriviaShape::InlineBlockComment.name());
-                    }
-                    TriviaKind::Whitespace | TriviaKind::Newline => {}
-                }
-            }
-        }
-        if !tm
-            .trailing
-            .iter()
-            .all(|req| trail_shapes.contains(req.as_str()))
-        {
+        let prev_tok = TokenId(tok.0 - 1);
+        if !token_matches_single(arena, prev_tok, ptm) {
             return false;
         }
     }
@@ -886,17 +887,26 @@ pub fn build_obligation_leg_matrix(
         cases.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut rows = Vec::new();
 
-    // 1. Declared `[[obligation]]` rows.
+    // 1. Declared `[[obligation]]` rows (prefer structured `witness_cases`, fallback to legacy `matched`).
     for ob in obligations {
-        let mut witnesses: BTreeSet<String> = BTreeSet::new();
-        for m in &ob.matched {
-            if let Some(cid) = m.strip_prefix("case:") {
-                witnesses.insert(cid.to_owned());
-            } else if let Some((_, cid)) = m.rsplit_once('@') {
-                witnesses.insert(cid.to_owned());
+        let covered_by: Vec<String> = if ob.witness_cases.is_empty() {
+            let mut witnesses: BTreeSet<String> = BTreeSet::new();
+            for m in &ob.matched {
+                if let Some(cid) = m.strip_prefix("case:") {
+                    witnesses.insert(cid.to_owned());
+                } else if let Some((_, cid)) = m.rsplit_once('@') {
+                    witnesses.insert(cid.to_owned());
+                } else if let Some(rest) = m.strip_prefix("refusal:")
+                    && let Some((_, paren)) = rest.split_once('(')
+                    && let Some(cid) = paren.strip_suffix(')')
+                {
+                    witnesses.insert(cid.to_owned());
+                }
             }
-        }
-        let covered_by: Vec<String> = witnesses.into_iter().collect();
+            witnesses.into_iter().collect()
+        } else {
+            ob.witness_cases.clone()
+        };
         let leg_covered = compute_leg_join(&covered_by, &case_by_id, leg_names);
         rows.push(ObligationLegRow {
             obligation_id: ob.id.clone(),

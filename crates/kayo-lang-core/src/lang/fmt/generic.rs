@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::lint::{
     GIANT_ATOM_MIN_LEN, LintTextEdit, SMASHED_LINE_MAX_CHARS, SMASHED_LIST_MIN_ITEMS,
     SmashedLineLint, arena_token_leading_fmt_toggle, arena_token_trailing_fmt_toggle,
@@ -31,7 +33,8 @@ use crate::lang::syntax_tree::{
 use crate::lang::trivia::TriviaKind;
 
 /// High-level declarative `format { ... }` directive category for 2D formatter coverage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FmtDirectiveKind {
     /// `block` multi-line brace layout.
     Block,
@@ -85,7 +88,8 @@ impl FmtDirectiveKind {
 }
 
 /// Concrete Roslyn/Biome trivia and structural shape classification for 2D formatter coverage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FmtTriviaShape {
     /// Leading `//` comment on its own line.
     OwnLineComment,
@@ -1738,10 +1742,188 @@ fn collect_arena_2d_coverage(
     walk_arena_2d_coverage(arena, policy, arena.root, &mut active_dirs, cov);
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single pure post-walk pass over SyntaxArena classifying exact 1D/2D trivia, directive, and hazard coverage"
-)]
+/// Single source of truth for classifying a token's leading and trailing [`FmtTriviaShape`]s
+/// over a [`SyntaxArena`] (shared by both 2D coverage accounting and `[[fmt_pattern]]` matching!).
+#[must_use]
+pub fn token_trivia_shapes(
+    arena: &SyntaxArena,
+    tok: TokenId,
+) -> (Vec<FmtTriviaShape>, Vec<FmtTriviaShape>) {
+    let t = *arena.token(tok);
+    let mut lead = Vec::new();
+    let mut trail = Vec::new();
+
+    if t.kind == GRAMMAR_EOF_KIND {
+        if arena.token_leading(tok).iter().any(|tr| tr.is_comment()) {
+            lead.push(FmtTriviaShape::EofComment);
+        }
+        if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
+            lead.push(FmtTriviaShape::FmtOffOwnLine);
+        }
+        return (lead, trail);
+    }
+
+    if t.has_leading_blank_line() {
+        lead.push(FmtTriviaShape::BlankLine);
+    }
+    if t.has_leading_comment() {
+        if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
+            lead.push(FmtTriviaShape::FmtOffOwnLine);
+        }
+        let leading_slice = arena.token_leading(tok);
+        let has_leading_nl = leading_slice
+            .iter()
+            .any(|tr| tr.kind == TriviaKind::Newline);
+        let mut saw_line = false;
+        let mut saw_nl_block = false;
+        let mut saw_inline_block = false;
+        for tr in leading_slice {
+            match tr.kind {
+                TriviaKind::LineComment => saw_line = true,
+                TriviaKind::BlockComment => {
+                    // Under Roslyn ownership, leading trivia on any token after token 0 starts
+                    // after the previous token's terminating newline. On token 0 (BOF), only
+                    // classify as `NewlineBlockComment` if a newline exists in leading trivia or
+                    // inside the block comment text; otherwise it is `InlineBlockComment`!
+                    if tok.0 > 0 || has_leading_nl || arena.trivia_text(*tr).contains('\n') {
+                        saw_nl_block = true;
+                    } else {
+                        saw_inline_block = true;
+                    }
+                }
+                TriviaKind::Whitespace | TriviaKind::Newline => {}
+            }
+        }
+        if saw_line {
+            lead.push(FmtTriviaShape::OwnLineComment);
+        }
+        if saw_nl_block {
+            lead.push(FmtTriviaShape::NewlineBlockComment);
+        }
+        if saw_inline_block {
+            lead.push(FmtTriviaShape::InlineBlockComment);
+        }
+    }
+
+    if t.has_trailing_comment() {
+        if arena_token_trailing_fmt_toggle(arena, tok) == Some(true) {
+            trail.push(FmtTriviaShape::FmtOffTrailing);
+        }
+        let mut saw_line = false;
+        let mut saw_block = false;
+        for tr in arena.token_trailing(tok) {
+            match tr.kind {
+                TriviaKind::LineComment => saw_line = true,
+                TriviaKind::BlockComment => saw_block = true,
+                TriviaKind::Whitespace | TriviaKind::Newline => {}
+            }
+        }
+        if saw_line {
+            trail.push(FmtTriviaShape::TrailingLineComment);
+        }
+        if saw_block {
+            trail.push(FmtTriviaShape::InlineBlockComment);
+        }
+    }
+
+    (lead, trail)
+}
+
+/// Single source of truth for pushing a node's active [`FmtDirectiveKind`]s onto `active_dirs`,
+/// scoping outer non-block directives (`Chain`, `Tight`, `Steerable`, `Group`) at inner
+/// `Block`/`Inline` boundaries so nested block trivia never bleeds into outer inline directives!
+///
+/// Returns `Some(saved_active_dirs)` to restore upon exiting the node.
+pub fn push_scoped_node_directives(
+    policy: &CompiledFormatPolicy,
+    node_kind: SyntaxKind,
+    active_dirs: &mut Vec<FmtDirectiveKind>,
+) -> Option<Vec<FmtDirectiveKind>> {
+    let (_, pf) = policy.prod_info_for(node_kind)?;
+    let flags = pf.flags;
+    let is_block_boundary = (flags & (PF_BLOCK | PF_INLINE)) != 0;
+    let saved = active_dirs.clone();
+    if is_block_boundary {
+        // Prevent outer inline/chain/steerable/group directives from bleeding into nested `{ ... }`.
+        active_dirs.retain(|d| {
+            !matches!(
+                d,
+                FmtDirectiveKind::Chain
+                    | FmtDirectiveKind::Tight
+                    | FmtDirectiveKind::Steerable
+                    | FmtDirectiveKind::Group
+            )
+        });
+    }
+    if (flags & PF_BLOCK) != 0 {
+        active_dirs.push(FmtDirectiveKind::Block);
+    }
+    if (flags & PF_INLINE) != 0 {
+        active_dirs.push(FmtDirectiveKind::Inline);
+    }
+    if (flags & PF_LINE_NT) != 0 {
+        active_dirs.push(FmtDirectiveKind::Line);
+    }
+    if (flags & PF_SOFT_LINE) != 0 {
+        active_dirs.push(FmtDirectiveKind::SoftLine);
+    }
+    if (flags & PF_CHAIN) != 0 {
+        active_dirs.push(FmtDirectiveKind::Chain);
+    }
+    if pf.group_mask != 0 {
+        active_dirs.push(FmtDirectiveKind::Group);
+    }
+    if (flags & PF_TIGHT) != 0 {
+        active_dirs.push(FmtDirectiveKind::Tight);
+    }
+    if (flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
+        active_dirs.push(FmtDirectiveKind::Steerable);
+    }
+    Some(saved)
+}
+
+/// Single source of truth for child-level `line` / `blank_line` / `indent` binding directives
+/// on `(node_kind, child_idx)` (shared by 2D coverage AND `[[fmt_pattern]]` matching!).
+#[must_use]
+pub fn child_binding_directive(
+    policy: &CompiledFormatPolicy,
+    node_kind: SyntaxKind,
+    child_idx: usize,
+) -> Option<FmtDirectiveKind> {
+    let prod_idx = usize::from(node_kind.0.saturating_sub(GRAMMAR_NT_BASE));
+    let child_acts = policy.prod_child_actions.get(prod_idx)?;
+    child_acts.get(child_idx).and_then(|(act, _)| match act {
+        ChildBindingAction::Line => Some(FmtDirectiveKind::Line),
+        ChildBindingAction::BlankLine => Some(FmtDirectiveKind::BlankLine),
+        ChildBindingAction::Indent => Some(FmtDirectiveKind::Block),
+        ChildBindingAction::None => None,
+    })
+}
+
+fn check_brace_container_empty(arena: &SyntaxArena, node: NodeId) -> bool {
+    let children = arena.node_children(node);
+    let mut saw_open = false;
+    let mut inner_non_empty = false;
+    for &ch in children {
+        if let Some(tid) = ch.as_token() {
+            let txt = arena.token_text(tid);
+            if txt == "{" {
+                saw_open = true;
+            } else if txt == "}" && saw_open {
+                return !inner_non_empty;
+            } else if saw_open {
+                inner_non_empty = true;
+            }
+        } else if saw_open
+            && let Some(cid) = ch.as_node()
+            && arena.first_token(cid).is_some()
+        {
+            inner_non_empty = true;
+        }
+    }
+    false
+}
+
 fn walk_arena_2d_coverage(
     arena: &SyntaxArena,
     policy: &CompiledFormatPolicy,
@@ -1750,69 +1932,33 @@ fn walk_arena_2d_coverage(
     cov: &mut GenericFmtCoverage,
 ) {
     let n = *arena.node(node);
-    let saved_len = active_dirs.len();
+    let saved_dirs = push_scoped_node_directives(policy, n.kind, active_dirs);
 
     if let Some((_, pf)) = policy.prod_info_for(n.kind) {
         let flags = pf.flags;
         if (flags & PF_BLOCK) != 0 {
-            active_dirs.push(FmtDirectiveKind::Block);
             if n.has_any_newline() {
                 cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);
                 cov.directive_trivia_hits
                     .insert((FmtDirectiveKind::Block, FmtTriviaShape::MultiLine));
             }
-            // Detect empty `{ }` block directly from direct children.
-            let children = arena.node_children(node);
-            let mut saw_open = false;
-            let mut inner_non_empty = false;
-            for &ch in children {
-                if let Some(tid) = ch.as_token() {
-                    let txt = arena.token_text(tid);
-                    if txt == "{" {
-                        saw_open = true;
-                    } else if txt == "}" && saw_open {
-                        if !inner_non_empty {
-                            cov.trivia_shapes_hit.insert(FmtTriviaShape::Empty);
-                            cov.directive_trivia_hits
-                                .insert((FmtDirectiveKind::Block, FmtTriviaShape::Empty));
-                        }
-                        break;
-                    } else if saw_open {
-                        inner_non_empty = true;
-                    }
-                } else if saw_open
-                    && let Some(cid) = ch.as_node()
-                    && arena.first_token(cid).is_some()
-                {
-                    inner_non_empty = true;
-                }
-            }
-        }
-        if (flags & PF_INLINE) != 0 {
-            active_dirs.push(FmtDirectiveKind::Inline);
-        }
-        if (flags & PF_LINE_NT) != 0 {
-            active_dirs.push(FmtDirectiveKind::Line);
-        }
-        if (flags & PF_SOFT_LINE) != 0 {
-            active_dirs.push(FmtDirectiveKind::SoftLine);
-        }
-        if (flags & PF_CHAIN) != 0 {
-            active_dirs.push(FmtDirectiveKind::Chain);
-            if n.has_any_newline() {
-                cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);
+            if check_brace_container_empty(arena, node) {
+                cov.trivia_shapes_hit.insert(FmtTriviaShape::Empty);
                 cov.directive_trivia_hits
-                    .insert((FmtDirectiveKind::Chain, FmtTriviaShape::MultiLine));
+                    .insert((FmtDirectiveKind::Block, FmtTriviaShape::Empty));
             }
         }
-        if pf.group_mask != 0 {
-            active_dirs.push(FmtDirectiveKind::Group);
+        if (flags & PF_INLINE) != 0 && check_brace_container_empty(arena, node) {
+            cov.trivia_shapes_hit.insert(FmtTriviaShape::Empty);
+            cov.directive_trivia_hits
+                .insert((FmtDirectiveKind::Inline, FmtTriviaShape::Empty));
         }
-        if (flags & PF_TIGHT) != 0 {
-            active_dirs.push(FmtDirectiveKind::Tight);
+        if (flags & PF_CHAIN) != 0 && n.has_any_newline() {
+            cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);
+            cov.directive_trivia_hits
+                .insert((FmtDirectiveKind::Chain, FmtTriviaShape::MultiLine));
         }
         if (flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
-            active_dirs.push(FmtDirectiveKind::Steerable);
             let sep = pf.sep_str.as_deref().unwrap_or(",");
             let mut items = Vec::new();
             let mut seps = Vec::new();
@@ -1822,11 +1968,11 @@ fn walk_arena_2d_coverage(
                 1 => Some(FmtTriviaShape::SingleElem),
                 _ => None,
             };
+            // Credit ONLY the owning `Steerable` directive (NEVER ancestor `Block`/`Line`!).
             if let Some(sh) = shape {
                 cov.trivia_shapes_hit.insert(sh);
-                for &d in active_dirs.iter() {
-                    cov.directive_trivia_hits.insert((d, sh));
-                }
+                cov.directive_trivia_hits
+                    .insert((FmtDirectiveKind::Steerable, sh));
             }
             if n.has_any_newline() && !items.is_empty() {
                 cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);
@@ -1834,43 +1980,26 @@ fn walk_arena_2d_coverage(
                     .insert((FmtDirectiveKind::Steerable, FmtTriviaShape::MultiLine));
             }
         }
-        // Check child-level `line` / `blank_line` binding actions (e.g. `KProgram::Program.items`).
-        let prod_idx = usize::from(n.kind.0.saturating_sub(GRAMMAR_NT_BASE));
-        if let Some(child_acts) = policy.prod_child_actions.get(prod_idx) {
-            let children = arena.node_children(node);
-            for (ci, &ch) in children.iter().enumerate() {
-                let extra_dir = child_acts.get(ci).and_then(|(act, _)| match act {
-                    ChildBindingAction::Line => Some(FmtDirectiveKind::Line),
-                    ChildBindingAction::BlankLine => Some(FmtDirectiveKind::BlankLine),
-                    ChildBindingAction::Indent => Some(FmtDirectiveKind::Block),
-                    ChildBindingAction::None => None,
-                });
-                if let Some(ed) = extra_dir {
-                    active_dirs.push(ed);
-                }
-                if let Some(cid) = ch.as_node() {
-                    walk_arena_2d_coverage(arena, policy, cid, active_dirs, cov);
-                } else if let Some(tid) = ch.as_token() {
-                    record_token_2d_coverage(arena, policy, tid, active_dirs, cov);
-                }
-                if extra_dir.is_some() {
-                    active_dirs.pop();
-                }
-            }
-            active_dirs.truncate(saved_len);
-            return;
-        }
     }
 
     let children = arena.node_children(node);
-    for &ch in children {
+    for (ci, &ch) in children.iter().enumerate() {
+        let extra_dir = child_binding_directive(policy, n.kind, ci);
+        if let Some(ed) = extra_dir {
+            active_dirs.push(ed);
+        }
         if let Some(cid) = ch.as_node() {
             walk_arena_2d_coverage(arena, policy, cid, active_dirs, cov);
         } else if let Some(tid) = ch.as_token() {
             record_token_2d_coverage(arena, policy, tid, active_dirs, cov);
         }
+        if extra_dir.is_some() {
+            active_dirs.pop();
+        }
     }
-    active_dirs.truncate(saved_len);
+    if let Some(saved) = saved_dirs {
+        *active_dirs = saved;
+    }
 }
 
 fn record_token_2d_coverage(
@@ -1896,93 +2025,25 @@ fn record_token_2d_coverage(
         return;
     }
 
-    let mut record = |shape: FmtTriviaShape| {
+    let (lead_shapes, trail_shapes) = token_trivia_shapes(arena, tok);
+    for shape in lead_shapes.into_iter().chain(trail_shapes) {
         cov.trivia_shapes_hit.insert(shape);
         for &d in active_dirs {
             cov.directive_trivia_hits.insert((d, shape));
         }
-    };
-
-    if t.kind == GRAMMAR_EOF_KIND {
-        let mut saw_comment = false;
-        for tr in arena.token_leading(tok) {
-            if tr.is_comment() {
-                saw_comment = true;
-                let tr_text = arena.trivia_text(*tr);
-                if tr_text.starts_with("//") && policy.merge_hazards.contains("//") {
-                    cov.merge_hazards_hit.insert("//".to_owned());
-                } else if tr_text.starts_with("/*") && policy.merge_hazards.contains("/*") {
-                    cov.merge_hazards_hit.insert("/*".to_owned());
-                }
-            }
-        }
-        if saw_comment {
-            record(FmtTriviaShape::EofComment);
-        }
-        if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
-            record(FmtTriviaShape::FmtOffOwnLine);
-        }
-        return;
     }
 
-    if t.has_leading_blank_line() {
-        record(FmtTriviaShape::BlankLine);
-    }
-
-    if t.has_leading_comment() {
-        let is_fmt_off = arena_token_leading_fmt_toggle(arena, tok) == Some(true);
-        if is_fmt_off {
-            record(FmtTriviaShape::FmtOffOwnLine);
-        }
-        for tr in arena.token_leading(tok) {
-            match tr.kind {
-                TriviaKind::LineComment => {
-                    record(FmtTriviaShape::OwnLineComment);
-                    if arena.trivia_text(*tr).starts_with("//")
-                        && policy.merge_hazards.contains("//")
-                    {
-                        cov.merge_hazards_hit.insert("//".to_owned());
-                    }
-                }
-                TriviaKind::BlockComment => {
-                    // Leading trivia always starts after the preceding token's terminating `\n`,
-                    // so any leading BlockComment is a NewlineBlockComment!
-                    record(FmtTriviaShape::NewlineBlockComment);
-                    if arena.trivia_text(*tr).starts_with("/*")
-                        && policy.merge_hazards.contains("/*")
-                    {
-                        cov.merge_hazards_hit.insert("/*".to_owned());
-                    }
-                }
-                TriviaKind::Whitespace | TriviaKind::Newline => {}
-            }
-        }
-    }
-
-    if t.has_trailing_comment() {
-        let is_fmt_off = arena_token_trailing_fmt_toggle(arena, tok) == Some(true);
-        if is_fmt_off {
-            record(FmtTriviaShape::FmtOffTrailing);
-        }
-        for tr in arena.token_trailing(tok) {
-            match tr.kind {
-                TriviaKind::LineComment => {
-                    record(FmtTriviaShape::TrailingLineComment);
-                    if arena.trivia_text(*tr).starts_with("//")
-                        && policy.merge_hazards.contains("//")
-                    {
-                        cov.merge_hazards_hit.insert("//".to_owned());
-                    }
-                }
-                TriviaKind::BlockComment => {
-                    record(FmtTriviaShape::InlineBlockComment);
-                    if arena.trivia_text(*tr).starts_with("/*")
-                        && policy.merge_hazards.contains("/*")
-                    {
-                        cov.merge_hazards_hit.insert("/*".to_owned());
-                    }
-                }
-                TriviaKind::Whitespace | TriviaKind::Newline => {}
+    for tr in arena
+        .token_leading(tok)
+        .iter()
+        .chain(arena.token_trailing(tok))
+    {
+        if tr.is_comment() {
+            let tr_text = arena.trivia_text(*tr);
+            if tr_text.starts_with("//") && policy.merge_hazards.contains("//") {
+                cov.merge_hazards_hit.insert("//".to_owned());
+            } else if tr_text.starts_with("/*") && policy.merge_hazards.contains("/*") {
+                cov.merge_hazards_hit.insert("/*".to_owned());
             }
         }
     }

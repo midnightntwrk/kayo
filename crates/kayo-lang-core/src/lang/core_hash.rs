@@ -3377,6 +3377,25 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
                 }
             }
         }
+        "fmt_2d" => {
+            if program.grammars.is_empty() {
+                h.update(&crate::lang::fmt::kayo_lang_tables_digest());
+                h.update(crate::lang::fmt::fmt_policy_blake3().as_bytes());
+            } else {
+                for g in &program.grammars {
+                    h.update(canon_core_grammar(g).as_bytes());
+                    h.update(g.fmt_policy_blake3().as_bytes());
+                    h.update(b"\0");
+                }
+            }
+        }
+        "fmt_lr" => {
+            if target == "kayo-lang" {
+                h.update(&crate::lang::fmt::kayo_lang_tables_digest());
+            } else if let Some(g) = program.grammars.iter().find(|g| g.name == target) {
+                h.update(canon_core_grammar(g).as_bytes());
+            }
+        }
         _ => {}
     }
 
