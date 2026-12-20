@@ -280,8 +280,13 @@ def Signature.guardOfCondition (sig : Signature) (left : Pat) : Guard :=
     if cs.any (fun c => !predicateCondition c) && cs.any sig.atBool then .conjunct
     else .elsewhere
 
+/-- Preserve a written requirement even if simplification removes it.
+    Propositional units can also expose a conjunct, as in implies(top, Q). -/
 def Signature.guard (sig : Signature) (left : Pat) : Guard :=
-  sig.guardOfCondition left
+  let written := sig.guardOfCondition left
+  if written == .conjunct || sig.guardOfCondition (sig.condition left) == .conjunct then
+    .conjunct
+  else written
 
 def meetTrue (sig : Signature) : Pat → Pat
   | .bin .conj s p q => .bin .conj s (meetTrue sig p) (meetTrue sig q)
@@ -289,10 +294,9 @@ def meetTrue (sig : Signature) : Pat → Pat
   | p => p
 
 /-- t307 interprets a predicate requirement by intersection with true.
-    Read the guard shape on the written left side before normalization so
-    Plain.normalize rewrites cannot alter whether t307 applies. -/
+    Use the same classification for selection and execution. -/
 def requirement (sig : Signature) (left : Pat) : Option Pat :=
-  if sig.predicateRequires == some true && sig.guardOfCondition left == .conjunct then
+  if sig.predicateRequires == some true && sig.guard left == .conjunct then
     some (meetTrue sig (sig.condition left))
   else none
 
