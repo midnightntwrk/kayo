@@ -2022,15 +2022,22 @@ fn compile_and_exec_native(
             reason: missing_tool("rustc"),
         };
     };
+    let incr_dir = dir.join(format!("incr-{}", &core.semantic_digest[..16.min(core.semantic_digest.len())]));
     let build_lib = command
         .args([
             "--edition=2024",
             "--crate-type=lib",
             "--crate-name=spec",
-            "-D",
-            "warnings",
-            "-o",
+            "-C",
+            "opt-level=0",
+            "-C",
+            "overflow-checks=off",
+            "-C",
+            "debug-assertions=off",
+            "-C",
         ])
+        .arg(format!("incremental={}", incr_dir.display()))
+        .args(["-D", "warnings", "-o"])
         .arg(&rlib_path)
         .arg(&lib_path)
         .run();
@@ -2045,7 +2052,7 @@ fn compile_and_exec_native(
         };
     }
     let driver_src = if wasm_hooks.is_empty() {
-        "fn main() { println!(\"{}\", spec::__kayo_test_main()); }\n".to_owned()
+        "fn main() {\n    let out = std::thread::Builder::new()\n        .stack_size(256 * 1024 * 1024)\n        .spawn(|| spec::__kayo_test_main())\n        .expect(\"spawn native worker\")\n        .join()\n        .expect(\"native worker panicked\");\n    println!(\"{out}\");\n}\n".to_owned()
     } else {
         NATIVE_HOOK_DRIVER_SRC.to_owned()
     };
@@ -2060,7 +2067,16 @@ fn compile_and_exec_native(
         };
     };
     let build_bin = command
-        .args(["--edition=2024", "-o"])
+        .args([
+            "--edition=2024",
+            "-C",
+            "opt-level=0",
+            "-C",
+            "overflow-checks=off",
+            "-C",
+            "debug-assertions=off",
+            "-o",
+        ])
         .arg(&bin_path)
         .arg("--extern")
         .arg(format!("spec={}", rlib_path.display()))
@@ -2096,14 +2112,21 @@ fn compile_and_exec_native(
 const NATIVE_BATCH_DRIVER_SRC: &str = r#"use std::io::Write;
 
 fn main() {
-    let mut out = std::io::stdout().lock();
-    for idx in 0..spec::__kayo_batch_len() {
-        let res = spec::__kayo_batch_run(idx, None);
-        writeln!(out, "@@@KAYO_VEC {idx} {}", res.len()).unwrap();
-        out.write_all(res.as_bytes()).unwrap();
-        writeln!(out).unwrap();
-    }
-    out.flush().unwrap();
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(|| {
+            let mut out = std::io::stdout().lock();
+            for idx in 0..spec::__kayo_batch_len() {
+                let res = spec::__kayo_batch_run(idx, None);
+                writeln!(out, "@@@KAYO_VEC {idx} {}", res.len()).unwrap();
+                out.write_all(res.as_bytes()).unwrap();
+                writeln!(out).unwrap();
+            }
+            out.flush().unwrap();
+        })
+        .expect("spawn native batch worker")
+        .join()
+        .expect("native batch worker panicked");
 }
 "#;
 
@@ -2126,14 +2149,21 @@ fn dispatch_via_stdio(hook: &str, op: &str, args: &[String]) -> Option<String> {
 }
 
 fn main() {
-    for idx in 0..spec::__kayo_batch_len() {
-        let res = spec::__kayo_batch_run(idx, Some(dispatch_via_stdio));
-        let mut out = std::io::stdout().lock();
-        writeln!(out, "@@@KAYO_VEC {idx} {}", res.len()).unwrap();
-        out.write_all(res.as_bytes()).unwrap();
-        writeln!(out).unwrap();
-        out.flush().unwrap();
-    }
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(|| {
+            for idx in 0..spec::__kayo_batch_len() {
+                let res = spec::__kayo_batch_run(idx, Some(dispatch_via_stdio));
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "@@@KAYO_VEC {idx} {}", res.len()).unwrap();
+                out.write_all(res.as_bytes()).unwrap();
+                writeln!(out).unwrap();
+                out.flush().unwrap();
+            }
+        })
+        .expect("spawn native batch hook worker")
+        .join()
+        .expect("native batch hook worker panicked");
 }
 "#;
 
@@ -2199,23 +2229,32 @@ fn eval_core_native_batch_with_hooks(
 fn compile_native_batch_binary(
     dir: &Path,
     lib_src: &str,
-    optimize: bool,
+    world1_digest: &str,
     has_hooks: bool,
 ) -> Result<PathBuf, CanonicalOutcome> {
     let lib_path = dir.join("spec.rs");
     let rlib_path = dir.join("libspec.rlib");
     let driver_path = dir.join("driver.rs");
     let bin_path = dir.join("driver");
+    let incr_dir = dir.join(format!("incr-{}", &world1_digest[..16.min(world1_digest.len())]));
     fs::write(&lib_path, lib_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write spec.rs: {e}"),
     })?;
-    let mut lib_cmd = native_rustc(dir)
+    let lib_out = native_rustc(dir)
         .map_err(|message| CanonicalOutcome::Error { message })?
-        .args(["--edition=2024", "--crate-type=lib", "--crate-name=spec"]);
-    if optimize {
-        lib_cmd = lib_cmd.arg("-O");
-    }
-    let lib_out = lib_cmd
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "--crate-name=spec",
+            "-C",
+            "opt-level=0",
+            "-C",
+            "overflow-checks=off",
+            "-C",
+            "debug-assertions=off",
+            "-C",
+        ])
+        .arg(format!("incremental={}", incr_dir.display()))
         .args(["-D", "warnings", "-o"])
         .arg(&rlib_path)
         .arg(&lib_path)
@@ -2236,14 +2275,18 @@ fn compile_native_batch_binary(
     fs::write(&driver_path, driver_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write driver.rs: {e}"),
     })?;
-    let mut bin_cmd = native_rustc(dir)
+    let bin_out = native_rustc(dir)
         .map_err(|message| CanonicalOutcome::Error { message })?
-        .arg("--edition=2024");
-    if optimize {
-        bin_cmd = bin_cmd.arg("-O");
-    }
-    let bin_out = bin_cmd
-        .arg("-o")
+        .args([
+            "--edition=2024",
+            "-C",
+            "opt-level=0",
+            "-C",
+            "overflow-checks=off",
+            "-C",
+            "debug-assertions=off",
+            "-o",
+        ])
         .arg(&bin_path)
         .arg("--extern")
         .arg(format!("spec={}", rlib_path.display()))
@@ -2270,9 +2313,12 @@ fn compile_and_exec_native_batch(
     count: usize,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<CanonicalOutcome> {
-    let optimize = core.fns.len() >= 30 || count >= 20;
-    let bin_path = match compile_native_batch_binary(dir, lib_src, optimize, !wasm_hooks.is_empty())
-    {
+    let bin_path = match compile_native_batch_binary(
+        dir,
+        lib_src,
+        &core.semantic_digest,
+        !wasm_hooks.is_empty(),
+    ) {
         Ok(p) => p,
         Err(outcome) => return vec![outcome; count],
     };
@@ -2511,7 +2557,13 @@ fn dispatch_via_stdio(hook: &str, op: &str, args: &[String]) -> Option<String> {
 }
 
 fn main() {
-    println!("{}", spec::__kayo_test_main_with_ext(Some(dispatch_via_stdio)));
+    let out = std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(|| spec::__kayo_test_main_with_ext(Some(dispatch_via_stdio)))
+        .expect("spawn native hook worker")
+        .join()
+        .expect("native hook worker panicked");
+    println!("{out}");
 }
 "#;
 

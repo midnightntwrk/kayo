@@ -104,9 +104,12 @@ impl<'a> EmitCtx<'a> {
                 };
                 format!("Some({})", self.emit_expr(e, inner))
             }
-            Expr::None(_) => match expected {
-                Some(TypeExpr::Option(t)) => format!("None::<{}>", rust_type(t)),
-                _ => "None".to_owned(),
+            Expr::None(t) => match expected {
+                Some(TypeExpr::Option(inner)) => format!("None::<{}>", rust_type(inner)),
+                _ => match t.repr() {
+                    Some(TypeExpr::Option(inner)) => format!("None::<{}>", rust_type(&inner)),
+                    _ => "None".to_owned(),
+                },
             },
             Expr::Ok(e, _) => {
                 let inner = match expected {
@@ -470,6 +473,9 @@ impl<'a> EmitCtx<'a> {
                 "first" => format!("({b}).first().cloned().ok_or(\"missing-field\")?"),
                 _ => format!("({b}).{}.clone()", rust_ident(field)),
             };
+        }
+        if matches!(base.ty(), crate::lang::core_ir::CoreTy::Tapes(_)) {
+            return format!("(*({b}).{}).clone()", rust_ident(field));
         }
         format!("({b}).{}.clone()", rust_ident(field))
     }
@@ -1501,10 +1507,10 @@ impl<'a> EmitCtx<'a> {
         for t in &m.tapes {
             if let Some((_, expr)) = fields.iter().find(|(k, _)| k == &t.name) {
                 let val = self.emit_expr(expr, Some(&t.ty));
-                parts.push(format!("{}: {val}", rust_ident(&t.name)));
+                parts.push(format!("{}: alloc::sync::Arc::new({val})", rust_ident(&t.name)));
             } else {
                 parts.push(format!(
-                    "{}: {}",
+                    "{}: alloc::sync::Arc::new({})",
                     rust_ident(&t.name),
                     default_for_type(&t.ty)
                 ));
@@ -1997,14 +2003,26 @@ impl<'a> EmitCtx<'a> {
         bound: &mut BTreeSet<String>,
         fail_stmt: &str,
     ) {
+        let is_tapes = name
+            .or(match ty {
+                Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
+                _ => None,
+            })
+            .and_then(|n| n.strip_suffix("Tapes"))
+            .is_some_and(|m| self.types.machines.contains_key(m));
         for fp in fields {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
                     let fty = self.types.struct_field_type(name, ty, &f.name_hint);
+                    let access = if is_tapes {
+                        format!("(*({val_var}).{})", rust_ident(f))
+                    } else {
+                        format!("({val_var}).{}", rust_ident(f))
+                    };
                     self.emit_pat_check(
                         out,
-                        &format!("({val_var}).{}", rust_ident(f)),
+                        &access,
                         &Pat::Bind(f.clone()),
                         fty.as_ref(),
                         bound,
@@ -2013,9 +2031,14 @@ impl<'a> EmitCtx<'a> {
                 }
                 FieldPat::Named(f, p) => {
                     let fty = self.types.struct_field_type(name, ty, f);
+                    let access = if is_tapes {
+                        format!("(*({val_var}).{})", rust_ident(f))
+                    } else {
+                        format!("({val_var}).{}", rust_ident(f))
+                    };
                     self.emit_pat_check(
                         out,
-                        &format!("({val_var}).{}", rust_ident(f)),
+                        &access,
                         p,
                         fty.as_ref(),
                         bound,

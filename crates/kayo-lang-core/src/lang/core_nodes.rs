@@ -1082,11 +1082,35 @@ pub(crate) fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
     false
 }
 
-fn pats_disjoint(a: &Pat, b: &Pat) -> bool {
-    match (a, b) {
+fn struct_fields_disjoint(f1: &[FieldPat], f2: &[FieldPat]) -> bool {
+    for a in f1 {
+        let FieldPat::Named(k1, p1) = a else {
+            continue;
+        };
+        if f2
+            .iter()
+            .any(|b| matches!(b, FieldPat::Named(k2, p2) if k2 == k1 && pats_disjoint(p1, p2)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[expect(clippy::too_many_lines, reason = "exhaustive structural pattern disjointness check")]
+fn pats_disjoint(lhs: &Pat, rhs: &Pat) -> bool {
+    match (lhs, rhs) {
+        (Pat::At(_, inner), other) | (other, Pat::At(_, inner)) => pats_disjoint(inner, other),
+        (Pat::Or(left, right), other) => {
+            pats_disjoint(left, other) && pats_disjoint(right, other)
+        }
+        (other, Pat::Or(left, right)) => {
+            pats_disjoint(other, left) && pats_disjoint(other, right)
+        }
         (Pat::Int(x), Pat::Int(y)) => x != y,
         (Pat::BigInt(x), Pat::BigInt(y)) | (Pat::Str(x), Pat::Str(y)) => x != y,
         (Pat::Int(x), Pat::BigInt(y)) | (Pat::BigInt(y), Pat::Int(x)) => x.to_string() != *y,
+        (Pat::Float(w1, b1), Pat::Float(w2, b2)) => w1 == w2 && b1 != b2,
         (Pat::Bool(x), Pat::Bool(y)) => x != y,
         (Pat::Some(_), Pat::None)
         | (Pat::None, Pat::Some(_))
@@ -1094,13 +1118,51 @@ fn pats_disjoint(a: &Pat, b: &Pat) -> bool {
         | (Pat::Err(_), Pat::Ok(_))
         | (Pat::ListEmpty, Pat::ListSingle(_) | Pat::ListCons { .. })
         | (Pat::ListSingle(_) | Pat::ListCons { .. }, Pat::ListEmpty) => true,
+        (Pat::Some(x), Pat::Some(y))
+        | (Pat::Ok(x), Pat::Ok(y))
+        | (Pat::Err(x), Pat::Err(y))
+        | (Pat::ListSingle(x), Pat::ListSingle(y)) => pats_disjoint(x, y),
+        (Pat::Tuple(a1, b1), Pat::Tuple(a2, b2)) => pats_disjoint(a1, a2) || pats_disjoint(b1, b2),
+        (
+            Pat::Ctor {
+                enum_name: e1,
+                variant: v1,
+                args: a1,
+                ..
+            },
+            Pat::Ctor {
+                enum_name: e2,
+                variant: v2,
+                args: a2,
+                ..
+            },
+        ) => {
+            e1 == e2
+                && (v1 != v2
+                    || a1.len() != a2.len()
+                    || a1.iter().zip(a2).any(|(x, y)| pats_disjoint(x, y)))
+        }
+        (
+            Pat::CtorStruct {
+                enum_name: e1,
+                variant: v1,
+                fields: f1,
+                ..
+            },
+            Pat::CtorStruct {
+                enum_name: e2,
+                variant: v2,
+                fields: f2,
+                ..
+            },
+        ) => e1 == e2 && (v1 != v2 || struct_fields_disjoint(f1, f2)),
         (
             Pat::Ctor {
                 enum_name: e1,
                 variant: v1,
                 ..
             },
-            Pat::Ctor {
+            Pat::CtorStruct {
                 enum_name: e2,
                 variant: v2,
                 ..
@@ -1112,18 +1174,34 @@ fn pats_disjoint(a: &Pat, b: &Pat) -> bool {
                 variant: v1,
                 ..
             },
-            Pat::CtorStruct {
+            Pat::Ctor {
                 enum_name: e2,
                 variant: v2,
                 ..
             },
         ) => e1 == e2 && v1 != v2,
         (
+            Pat::Struct {
+                name: n1,
+                fields: f1,
+            },
+            Pat::Struct {
+                name: n2,
+                fields: f2,
+            },
+        ) => (n1.is_none() || n2.is_none() || n1 == n2) && struct_fields_disjoint(f1, f2),
+        (Pat::ListSingle(x), Pat::ListCons { head, tail })
+        | (Pat::ListCons { head, tail }, Pat::ListSingle(x)) => {
+            pats_disjoint(x, head) || pats_disjoint(tail, &Pat::ListEmpty)
+        }
+        (
             Pat::ListCons {
-                head: h1, tail: t1, ..
+                head: h1,
+                tail: t1,
             },
             Pat::ListCons {
-                head: h2, tail: t2, ..
+                head: h2,
+                tail: t2,
             },
         ) => pats_disjoint(h1, h2) || pats_disjoint(t1, t2),
         _ => false,

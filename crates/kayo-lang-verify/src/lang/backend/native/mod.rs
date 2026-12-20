@@ -308,19 +308,19 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
     for c in &core.consts {
         let mut ectx = EmitCtx::new(ctx, TryMode::None);
         let val = ectx.emit_expr(&c.value, Some(&c.ty));
+        let ty = rust_type(&c.ty);
         if ctx.lazy.contains(&c.name) {
             let _ = writeln!(
                 out,
-                "pub fn __kayo_const_{}()->Result<KayoInt,&'static str>{{Ok({val})}}",
+                "pub fn __kayo_const_{}() -> Result<{ty}, &'static str> {{ let __kayo_hooks = &__KayoHooks::default(); Ok({val}) }}",
                 c.name
             );
             continue;
         }
         let _ = writeln!(
             out,
-            "pub const __kayo_const_{}: {} = {val};",
-            c.name,
-            rust_type(&c.ty)
+            "pub const __kayo_const_{}: {ty} = {val};",
+            c.name
         );
     }
     if !core.consts.is_empty() {

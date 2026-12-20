@@ -48,11 +48,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
         }),
         Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
         Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
-        Expr::Const(n, _) => w
-            .consts
-            .get(n)
-            .cloned()
-            .map_or_else(|| EvalFlow::Refused("unbound-var".into()), EvalFlow::Ok),
+        Expr::Const(n, _) => w.resolve_const(n),
         Expr::Coerce {
             value,
             src,
@@ -230,8 +226,11 @@ pub(super) fn eval_quantifier(
 ) -> EvalFlow {
     let list_v = if let Some(v) = env.get(list_id.id) {
         v.clone()
-    } else if let Some(v) = w.consts.get(&list_id.name_hint) {
-        v.clone()
+    } else if w.const_index.contains_key(&list_id.name_hint) {
+        match w.resolve_const(&list_id.name_hint) {
+            EvalFlow::Ok(v) => v,
+            other => return other,
+        }
     } else {
         return EvalFlow::Refused(format!("unbound-var:{}", list_id.name_hint));
     };
@@ -1129,6 +1128,82 @@ fn record_ast_unparse_hits(
     }
 }
 
+enum TailStep {
+    Done(EvalFlow),
+    SelfTailCall(Vec<Val>),
+}
+
+/// Evaluate `expr` in tail position of `self_name`, returning `TailStep::SelfTailCall(args)`
+/// whenever a direct self-recursive call is reached through `If` / `Let` / `Match` without
+/// growing the Rust stack.
+fn eval_tail_body(expr: &Expr, self_name: &str, w: &World<'_>, env: &Env) -> TailStep {
+    match expr {
+        Expr::Call {
+            target: crate::lang::core_ir::CalleeTarget::Fn(name),
+            args,
+            ..
+        } if name == self_name => {
+            let mut vals = Vec::with_capacity(args.len());
+            for a in args {
+                match eval_expr(a, w, env) {
+                    EvalFlow::Ok(v) => vals.push(v),
+                    other => return TailStep::Done(other),
+                }
+            }
+            TailStep::SelfTailCall(vals)
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => match eval_expr(cond, w, env) {
+            EvalFlow::Ok(Val::Bool(true)) => eval_tail_body(then_br, self_name, w, env),
+            EvalFlow::Ok(Val::Bool(false)) => eval_tail_body(else_br, self_name, w, env),
+            EvalFlow::Ok(_) => TailStep::Done(EvalFlow::Refused("non-bool-cond".to_owned())),
+            other => TailStep::Done(other),
+        },
+        Expr::Let {
+            pat,
+            ty,
+            value,
+            body,
+            ..
+        } => {
+            w.last_node_id.set(None);
+            let v = match eval_expr(value, w, env) {
+                EvalFlow::Ok(v) => match ty {
+                    Some(t) => coerce_type(t, v),
+                    None => v,
+                },
+                other => return TailStep::Done(other),
+            };
+            let src_node_id = w.last_node_id.get();
+            let Some(e2) = match_pat_with_node(pat, &v, env, src_node_id, w) else {
+                return TailStep::Done(EvalFlow::Refused("let-pat-mismatch".to_owned()));
+            };
+            eval_tail_body(body, self_name, w, &e2)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            w.last_node_id.set(None);
+            let sv = match eval_expr(scrutinee, w, env) {
+                EvalFlow::Ok(v) => v,
+                other => return TailStep::Done(other),
+            };
+            let src_node_id = w.last_node_id.get();
+            for (pat, arm) in arms {
+                if let Some(e2) = match_pat_with_node(pat, &sv, env, src_node_id, w) {
+                    return eval_tail_body(arm, self_name, w, &e2);
+                }
+            }
+            TailStep::Done(EvalFlow::Refused("non-exhaustive-match".to_owned()))
+        }
+        _ => TailStep::Done(eval_expr(expr, w, env)),
+    }
+}
+
 pub(super) fn eval_call_fn(
     f: &FnDecl,
     args: Vec<Val>,
@@ -1150,10 +1225,6 @@ pub(super) fn eval_call_fn(
         fid,
     };
 
-    let mut fenv = Env::new();
-    for (p, v) in f.params.iter().zip(args) {
-        fenv.insert(p.id, coerce_type(&p.ty, v));
-    }
     let owned_world;
     let fn_world: &World<'_> = if w.mode == 0 {
         w
@@ -1161,40 +1232,73 @@ pub(super) fn eval_call_fn(
         owned_world = with_mode(w, 0);
         &owned_world
     };
-    if let Some(req) = &f.requires {
-        match eval_expr(req, fn_world, &fenv) {
-            EvalFlow::Ok(Val::Bool(true)) => {}
-            EvalFlow::Ok(Val::Bool(false)) => {
-                return EvalFlow::Refused("fn-requires-failed".to_owned());
-            }
-            other => return other,
-        }
-    }
-    if let Some(meas_expr) = &f.decreases {
-        let mval = match eval_expr(meas_expr, fn_world, &fenv) {
-            EvalFlow::Ok(v) => v,
-            other => return other,
-        };
-        let m = match mval {
-            Val::Z(n) => n,
-            Val::Int(_, n) => n.into(),
-            Val::U256(n) => kayo_native_rt::KayoInt::from_words(n.0),
-            Val::List(vs) => (vs.len() as i128).into(),
-            _ => (-1).into(),
-        };
-        if m.negative() {
-            return EvalFlow::Refused("decreases-negative".to_owned());
-        }
 
-        if let Some((name, prev_m)) = &caller_env.measure
-            && name == &f.name
-            && m >= *prev_m
-        {
-            return EvalFlow::Refused("decreases-not-decreasing".to_owned());
+    let mut cur_args = args;
+    let mut prev_measure = caller_env
+        .measure
+        .as_ref()
+        .filter(|(name, _)| name == &f.name)
+        .map(|(_, m)| m.clone());
+    let mut iter = 0u64;
+
+    loop {
+        let rem = fn_world.call_fuel.get();
+        if rem == 0 {
+            return EvalFlow::Refused("call-fuel-exhausted".to_owned());
         }
-        fenv.measure = Some((f.name.clone(), m));
+        fn_world.call_fuel.set(rem - 1);
+        if iter > 0 {
+            *fn_world
+                .fn_hits
+                .borrow_mut()
+                .entry(f.name.clone())
+                .or_default() += 1;
+        }
+        iter += 1;
+
+        let mut fenv = Env::new();
+        for (p, v) in f.params.iter().zip(cur_args) {
+            fenv.insert(p.id, coerce_type(&p.ty, v));
+        }
+        if let Some(req) = &f.requires {
+            match eval_expr(req, fn_world, &fenv) {
+                EvalFlow::Ok(Val::Bool(true)) => {}
+                EvalFlow::Ok(Val::Bool(false)) => {
+                    return EvalFlow::Refused("fn-requires-failed".to_owned());
+                }
+                other => return other,
+            }
+        }
+        if let Some(meas_expr) = &f.decreases {
+            let mval = match eval_expr(meas_expr, fn_world, &fenv) {
+                EvalFlow::Ok(v) => v,
+                other => return other,
+            };
+            let m = match mval {
+                Val::Z(n) => n,
+                Val::Int(_, n) => n.into(),
+                Val::U256(n) => kayo_native_rt::KayoInt::from_words(n.0),
+                Val::List(vs) => (vs.len() as i128).into(),
+                _ => (-1).into(),
+            };
+            if m.negative() {
+                return EvalFlow::Refused("decreases-negative".to_owned());
+            }
+            if let Some(ref prev_m) = prev_measure
+                && m >= *prev_m
+            {
+                return EvalFlow::Refused("decreases-not-decreasing".to_owned());
+            }
+            prev_measure = Some(m.clone());
+            fenv.measure = Some((f.name.clone(), m));
+        }
+        match eval_tail_body(&f.body, &f.name, fn_world, &fenv) {
+            TailStep::SelfTailCall(next_args) => {
+                cur_args = next_args;
+            }
+            TailStep::Done(res) => return finish_fn_call(&f.ret_ty, res),
+        }
     }
-    finish_fn_call(&f.ret_ty, eval_expr(&f.body, fn_world, &fenv))
 }
 
 pub(super) fn finish_fn_call(ret_ty: &TypeExpr, res: EvalFlow) -> EvalFlow {

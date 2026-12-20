@@ -700,7 +700,14 @@ impl<'a> LeanEmitCtx<'a> {
             };
             (inferred != TypeExpr::Int || !default_literal).then_some(inferred)
         });
-        let ev = self.term(value, ann_ty);
+        let ev = if matches!(value, Expr::None(_))
+            && ann_ty.is_none()
+            && let Some(TypeExpr::Option(inner)) = vty.as_ref()
+        {
+            Term::Value(format!("(@Option.none {})", lean_type(inner)))
+        } else {
+            self.term(value, ann_ty)
+        };
         // Preserve the spelling of ordinary shadowing. Only a live outer
         // reference across this binder makes alpha-renaming necessary.
         if let Pat::Bind(v) = pat

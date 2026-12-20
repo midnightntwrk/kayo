@@ -372,7 +372,12 @@ fn prove_core_laws_impl(
     }
 
     for pair in &core.smt.pairs {
-        let (status, detail) = if let Some(query) = &pair.query {
+        let (status, detail) = if pair.syntactic_disjoint {
+            (
+                OverlapZ3Status::Disjoint,
+                "syntactic guard contradiction".into(),
+            )
+        } else if let Some(query) = &pair.query {
             match run_z3(&query.script())? {
                 Z3Outcome::Unsat => (
                     OverlapZ3Status::Disjoint,

@@ -16,6 +16,7 @@ mod corpus_oracle;
 mod diagnostics_explain;
 mod dogfood_proofs;
 mod editor_and_composition;
+mod external_spec_canary;
 mod float_parity;
 mod flow_oracles_and_prove;
 mod fmt_throughput_bench;

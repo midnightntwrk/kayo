@@ -135,7 +135,7 @@ expect = "ok:struct(Tapes{acc: int(10), gas: int(0), pc: int(5), step_size: int(
 [[program]]
 id = "13-atomic-where-rollback"
 file = "corpus/13-atomic-where-rollback.kayo"
-expected_overlaps = { "Guarded::bad_branch:good_branch" = "unknown" }
+expected_overlaps = { "Guarded::bad_branch:good_branch" = "disjoint" }
 expect = "ok:struct(Counts{committed: int(1), leaked: int(0)})"
 
 [[program]]
@@ -600,7 +600,6 @@ expect = "ok:tuple(map({str(\"alpha\") => int(1), str(\"zeta\") => int(2)}), tup
 [[program]]
 id = "99-mapping-multi-arg-and-grammar-ident"
 file = "corpus/99-mapping-multi-arg-and-grammar-ident.kayo"
-expected_overlaps = { "WireStep::step_pair:step_tagged" = "unknown" }
 expect = "ok:tuple(some(ctor(Ir::Bin(int(10), str(\"hi\")))), tuple(some(ctor_struct(Ir::Meta{k: int(42), name: str(\"meta\")})), tuple(some(ctor(IdentExpr::Add(ctor(IdentExpr::Var(str(\"x1_ok\"))), ctor(IdentExpr::Var(str(\"y2_z\")))))), list([tuple(str(\"x1_ok\"), str(\"ident\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"y2_z\"), str(\"ident\"))]))))"
 
 [[program]]
@@ -1496,7 +1495,7 @@ expect = "ok:tuple(int(3), int(7))"
 [[program]]
 id = "z3-uf"
 file = "corpus/z3-laws/uf.kayo"
-expected_overlaps = { "UfDisjointScanner::bol_indent:bol_dedent" = "disjoint", "UfDisjointScanner::bol_indent:bol_blank" = "disjoint", "UfDisjointScanner::bol_dedent:bol_blank" = "disjoint", "UfDisjointScanner::colon:word" = "disjoint", "UfDisjointScanner::colon:eof_done" = "disjoint", "UfDisjointScanner::word:eof_done" = "disjoint", "UfNonDisjoint::r1:r2" = "unknown", "ExactOverlap::a:b" = "overlapping" }
+expected_overlaps = { "UfDisjointScanner::bol_indent:bol_dedent" = "disjoint", "UfDisjointScanner::bol_indent:bol_blank" = "disjoint", "UfDisjointScanner::bol_indent:eof_done" = "disjoint", "UfDisjointScanner::bol_dedent:bol_blank" = "disjoint", "UfDisjointScanner::bol_dedent:eof_done" = "disjoint", "UfDisjointScanner::bol_blank:eof_done" = "disjoint", "UfDisjointScanner::colon:word" = "disjoint", "UfDisjointScanner::colon:eof_done" = "disjoint", "UfDisjointScanner::word:eof_done" = "disjoint", "UfNonDisjoint::r1:r2" = "unknown", "ExactOverlap::a:b" = "overlapping" }
 expect = "ok:int(0)"
 
 [[program]]

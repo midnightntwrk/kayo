@@ -26,7 +26,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
     for t in &m.tapes {
         let _ = writeln!(
             out,
-            "    pub {}: {},",
+            "    pub {}: alloc::sync::Arc<{}>,",
             rust_ident(&t.name),
             rust_type(&t.ty)
         );
@@ -41,7 +41,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
         .iter()
         .map(|t| {
             format!(
-                "format!(\"{}: {{}}\", self.{}.kayo_canon())",
+                "format!(\"{}: {{}}\", (*self.{}).kayo_canon())",
                 t.name,
                 rust_ident(&t.name)
             )
@@ -164,7 +164,7 @@ fn emit_step_struct(out: &mut String, m: &CoreMachine) {
         .iter()
         .map(|t| {
             format!(
-                "format!(\"{}: {{}}\", self.tapes.{}.kayo_canon())",
+                "format!(\"{}: {{}}\", (*self.tapes.{}).kayo_canon())",
                 t.name,
                 rust_ident(&t.name)
             )
@@ -238,32 +238,7 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     let fail_stmt = format!("break '__rule_{idx}");
     let mut body = String::new();
 
-    for t in &m.tapes {
-        let rt = rust_ident(&t.name);
-        let _ = write!(body, "let {rt} = __tapes.{rt}.clone(); ");
-        ectx.locals.insert(t.name.clone(), t.ty.clone());
-    }
-    // 1. Match all tape `before` patterns simultaneously
-    for diff in &rule.diffs {
-        let t_ty = m
-            .tapes
-            .iter()
-            .find(|t| t.name == diff.tape)
-            .map(|t| t.ty.clone());
-        if let Some(ref ty) = t_ty {
-            ctx.bind_pat_types(&diff.pat, ty, &mut ectx.locals);
-        }
-        ectx.emit_pat_check(
-            &mut body,
-            &format!("__tapes.{}", rust_ident(&diff.tape)),
-            &diff.pat,
-            t_ty.as_ref(),
-            &mut bound,
-            &fail_stmt,
-        );
-    }
-
-    bound.clear();
+    // 1. Check state pattern FIRST (O(1) tag check; zero tape clones on mismatch!)
     if let Some(st) = &rule.state_trans {
         let sname = state_pat_name(&st.from);
         let pat = state_pat_to_pat(mn, &st.from);
@@ -281,16 +256,46 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
         );
     }
 
+    // 2. Match all tape `before` patterns directly through `&*__tapes.<t>` (zero full-tape clones!)
+    bound.clear();
+    for diff in &rule.diffs {
+        let t_ty = m
+            .tapes
+            .iter()
+            .find(|t| t.name == diff.tape)
+            .map(|t| t.ty.clone());
+        if let Some(ref ty) = t_ty {
+            ctx.bind_pat_types(&diff.pat, ty, &mut ectx.locals);
+        }
+        ectx.emit_pat_check(
+            &mut body,
+            &format!("(*__tapes.{})", rust_ident(&diff.tape)),
+            &diff.pat,
+            t_ty.as_ref(),
+            &mut bound,
+            &fail_stmt,
+        );
+    }
+
+    // Bind un-shadowed tape names only AFTER all head/state patterns matched.
+    for t in &m.tapes {
+        let rt = rust_ident(&t.name);
+        if !ectx.locals.contains_key(&t.name) {
+            let _ = write!(body, "let {rt} = (*__tapes.{rt}).clone(); ");
+            ectx.locals.insert(t.name.clone(), t.ty.clone());
+        }
+    }
+
     let prefix = super::super::rule_arg_prefix(m, rule);
     for (name, ty) in rule.input.iter().chain(&rule.extra_inputs) {
         let arg = rust_ident(name);
         let _ = write!(body, "let {arg} = {prefix}{name}.clone(); ");
         ectx.locals.insert(name.clone(), ty.clone());
     }
-    // 2. Evaluate all `where` clauses atomically
+    // 3. Evaluate all `where` clauses atomically
     let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &fail_stmt);
 
-    // 3. Compute next state + ALL `after` tape expressions against pre-step bindings
+    // 4. Compute next state + ALL `after` tape expressions against pre-step bindings (CoW `Arc::clone` for unchanged tapes!)
     let next_st = if let Some(st) = &rule.state_trans {
         emit_state_expr(mn, m, &st.to, &mut ectx)
     } else {
@@ -306,10 +311,10 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
             && let Some(after) = &diff.after
         {
             let rhs = ectx.emit_expr(after, Some(&t.ty));
-            next_fields.push(format!("{}: {rhs}", rust_ident(&t.name)));
+            next_fields.push(format!("{}: alloc::sync::Arc::new({rhs})", rust_ident(&t.name)));
         } else {
             next_fields.push(format!(
-                "{}: __tapes.{}.clone()",
+                "{}: alloc::sync::Arc::clone(&__tapes.{})",
                 rust_ident(&t.name),
                 rust_ident(&t.name)
             ));

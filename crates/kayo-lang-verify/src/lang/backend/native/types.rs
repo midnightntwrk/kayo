@@ -49,7 +49,7 @@ impl TypeCtx {
             lazy: core
                 .consts
                 .iter()
-                .filter(|c| c.ty == TypeExpr::Int && !matches!(c.value, Expr::Int(..)))
+                .filter(|c| !is_rust_const_init(&c.ty, &c.value))
                 .map(|c| c.name.clone())
                 .collect(),
             consts: BTreeMap::new(),
@@ -250,6 +250,12 @@ impl TypeCtx {
             Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
             _ => None,
         })?;
+        if let Some(mname) = name.strip_suffix("Tapes")
+            && let Some(m) = self.machines.get(mname)
+            && let Some(t) = m.tapes.iter().find(|t| t.name == field)
+        {
+            return Some(t.ty.clone());
+        }
         Some(self.member_type(owner, self.structs.get(name)?.get(field)?))
     }
 
@@ -390,6 +396,24 @@ pub fn width_ns_type(ns: &str) -> Option<TypeExpr> {
         "U256" => Some(TypeExpr::U256),
         _ => None,
     }
+}
+
+fn is_rust_const_init(ty: &TypeExpr, value: &Expr) -> bool {
+    matches!(
+        (ty, value),
+        (TypeExpr::Bool, Expr::Bool(..))
+            | (TypeExpr::Unit, Expr::Unit(..))
+            | (
+                TypeExpr::U8
+                    | TypeExpr::U16
+                    | TypeExpr::U32
+                    | TypeExpr::U64
+                    | TypeExpr::I64
+                    | TypeExpr::U256
+                    | TypeExpr::Int,
+                Expr::Int(..)
+            )
+    )
 }
 
 fn ty_references_named(ty: &TypeExpr, target: &str) -> bool {

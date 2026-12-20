@@ -1249,6 +1249,10 @@ fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "single end-to-end dsl check pipeline including overlap policy and JSON/text output"
+)]
 fn run_dsl_check(file: &Path, fast: bool, json_output: bool) -> Result<(bool, String), CliError> {
     let start = Instant::now();
     let core = elaborate_project_or_path_for_check(file)?;
@@ -1268,8 +1272,36 @@ fn run_dsl_check(file: &Path, fast: bool, json_output: bool) -> Result<(bool, St
         (module, Some(kore_digest), Some(sentence_count))
     };
 
+    let ordered_rules: BTreeSet<String> = if file.is_dir()
+        || file.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        kayo_dsl::lang::manifest::KayoManifest::load(file)
+            .map(|m| m.ordered_rules.into_iter().collect())
+            .unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
+    let unresolved_overlaps: Vec<String> = core
+        .overlaps
+        .unresolved
+        .iter()
+        .filter(|entry| {
+            if ordered_rules.is_empty() {
+                return true;
+            }
+            let Some((machine, pair)) = entry.split_once(": ") else {
+                return true;
+            };
+            let Some((a, b)) = pair.split_once(" <-> ") else {
+                return true;
+            };
+            !ordered_rules.contains(&format!("{machine}::{a}"))
+                && !ordered_rules.contains(&format!("{machine}::{b}"))
+        })
+        .cloned()
+        .collect();
     let rule_count: usize = core.machines.iter().map(|m| m.rules.len()).sum();
-    let clean = core.overlaps.unresolved.is_empty();
+    let clean = unresolved_overlaps.is_empty();
 
     let report = DslCheckReport {
         file: file.to_path_buf(),
@@ -1282,7 +1314,7 @@ fn run_dsl_check(file: &Path, fast: bool, json_output: bool) -> Result<(bool, St
         rule_count,
         sentence_count,
         clean,
-        unresolved_overlaps: core.overlaps.unresolved.clone(),
+        unresolved_overlaps,
         proven_disjoint_count: core.overlaps.proven_disjoint,
         total_micros: duration_micros_u64(start.elapsed()),
     };

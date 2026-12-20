@@ -23,7 +23,7 @@ pub use crate::lang::val::{
 use crate::lang::val::{Env, EvalFlow};
 use expr::{eval_call_fn, eval_expr};
 use kayo_hooks::WasmHookRuntime;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -59,12 +59,14 @@ pub(super) struct HookEntry {
 
 pub(super) struct World<'a> {
     pub(super) program: &'a CoreProgram,
-    pub(super) consts: BTreeMap<String, Val>,
-    pub(super) fns: BTreeMap<String, &'a FnDecl>,
-    pub(super) grammars: BTreeMap<String, &'a CoreGrammar>,
-    pub(super) machines: BTreeMap<String, &'a CoreMachine>,
-    pub(super) queries: BTreeMap<String, &'a QueryDecl>,
-    pub(super) laws: BTreeMap<String, &'a LawDecl>,
+    pub(super) const_slots: Rc<[OnceCell<Val>]>,
+    pub(super) const_index: Rc<BTreeMap<String, usize>>,
+    pub(super) const_active: Rc<RefCell<Vec<bool>>>,
+    pub(super) fns: Rc<BTreeMap<String, &'a FnDecl>>,
+    pub(super) grammars: Rc<BTreeMap<String, &'a CoreGrammar>>,
+    pub(super) machines: Rc<BTreeMap<String, &'a CoreMachine>>,
+    pub(super) queries: Rc<BTreeMap<String, &'a QueryDecl>>,
+    pub(super) laws: Rc<BTreeMap<String, &'a LawDecl>>,
     pub(super) hooks: Vec<HookEntry>,
     pub(super) wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
     /// `0` = World-1 fn, `1` = World-1 rule, `2` = World-2 query/test
@@ -83,15 +85,56 @@ pub(super) struct World<'a> {
     pub(super) next_cst_id: Rc<Cell<u64>>,
     /// Side-channel CST node ID of the most recently evaluated variable/field/parse result.
     pub(super) last_node_id: Rc<Cell<Option<u64>>>,
-    /// Active function call recursion depth guard (prevents native stack overflow on non-terminating mutants).
+    /// Active non-tail function call recursion depth guard.
     pub(super) call_depth: Rc<Cell<u32>>,
+    /// Deterministic fuel budget across function calls and tail-call iterations.
+    pub(super) call_fuel: Rc<Cell<u64>>,
     /// Opt-in dense semantic coverage collector (`None` during normal evaluation = zero overhead).
     pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
 }
 
-/// Host stack-safety guard on nested function call depth in `core_eval` (yields `Incomplete`,
-/// never a semantic `Refused`).
+impl World<'_> {
+    /// Lazily evaluate and memoize a top-level `const` in `mode = 0` (`World-1` purity).
+    pub(super) fn resolve_const(&self, name: &str) -> EvalFlow {
+        let Some(&idx) = self.const_index.get(name) else {
+            return EvalFlow::Refused("unbound-var".into());
+        };
+        if let Some(v) = self.const_slots[idx].get() {
+            return EvalFlow::Ok(v.clone());
+        }
+        {
+            let mut active = self.const_active.borrow_mut();
+            if active[idx] {
+                return EvalFlow::Refused(format!("const-cycle:{name}"));
+            }
+            active[idx] = true;
+        }
+        let c = &self.program.consts[idx];
+        let owned_world;
+        let eval_world = if self.mode == 0 {
+            self
+        } else {
+            owned_world = with_mode(self, 0);
+            &owned_world
+        };
+        let res = eval_expr(&c.value, eval_world, &Env::new());
+        self.const_active.borrow_mut()[idx] = false;
+        match res {
+            EvalFlow::Ok(v) => {
+                let coerced = coerce_type(&c.ty, v);
+                let _ = self.const_slots[idx].set(coerced.clone());
+                EvalFlow::Ok(coerced)
+            }
+            other => other,
+        }
+    }
+}
+
+/// Host stack-safety guard on nested non-tail function call depth in `core_eval`.
 pub(super) const MAX_CALL_DEPTH: u32 = 512;
+
+/// Deterministic function-call / tail-call fuel budget per test or top-level evaluation.
+pub(super) const DEFAULT_CALL_FUEL: u64 = 100_000;
 
 pub(super) struct CallDepthGuard(pub(super) Rc<Cell<u32>>);
 
@@ -164,135 +207,11 @@ pub type EvalAllCoverageResult = (
 /// Evaluate every `test` block in a sealed [`CoreProgram`] (sharing constants and LR(1) tables
 /// once) and return `(per_test_outcomes, rule_hits, fn_hits, grammar_hits)`.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "evaluates consts once and executes every test block with coverage tracking"
-)]
 pub fn eval_program_all_tests_with_grammar_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalAllCoverageResult {
-    let mut world = World {
-        program,
-        consts: BTreeMap::new(),
-        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
-        grammars: program
-            .grammars
-            .iter()
-            .map(|g| (g.name.clone(), g))
-            .collect(),
-        machines: program
-            .machines
-            .iter()
-            .map(|m| (m.name.clone(), m))
-            .collect(),
-        queries: program
-            .queries
-            .iter()
-            .map(|q| (q.name.clone(), q))
-            .collect(),
-        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
-        hooks: Vec::new(),
-        wasm_hooks: wasm_hooks.clone(),
-        mode: 0,
-        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
-        next_cst_id: Rc::new(Cell::new(1)),
-        last_node_id: Rc::new(Cell::new(None)),
-        call_depth: Rc::new(Cell::new(0)),
-        rich_cov: None,
-    };
-
-    for c in &program.consts {
-        match eval_expr(&c.value, &world, &Env::new()) {
-            EvalFlow::Ok(v) => {
-                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
-            }
-            EvalFlow::Refused(r) => {
-                let outcomes = if program.tests.is_empty() {
-                    vec![(String::new(), EvalOutcome::Refused(r))]
-                } else {
-                    program
-                        .tests
-                        .iter()
-                        .map(|t| (t.name.clone(), EvalOutcome::Refused(r.clone())))
-                        .collect()
-                };
-                return (
-                    outcomes,
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::Incomplete(reason) => {
-                let outcomes = if program.tests.is_empty() {
-                    vec![(String::new(), EvalOutcome::Incomplete { reason })]
-                } else {
-                    program
-                        .tests
-                        .iter()
-                        .map(|t| {
-                            (
-                                t.name.clone(),
-                                EvalOutcome::Incomplete {
-                                    reason: reason.clone(),
-                                },
-                            )
-                        })
-                        .collect()
-                };
-                return (
-                    outcomes,
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::PropNone => {
-                let outcomes = if program.tests.is_empty() {
-                    vec![(String::new(), EvalOutcome::Finished(Val::None))]
-                } else {
-                    program
-                        .tests
-                        .iter()
-                        .map(|t| (t.name.clone(), EvalOutcome::Finished(Val::None)))
-                        .collect()
-                };
-                return (
-                    outcomes,
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::PropErr(e) => {
-                let outcomes = if program.tests.is_empty() {
-                    vec![(String::new(), EvalOutcome::Finished(Val::Err(Box::new(e))))]
-                } else {
-                    program
-                        .tests
-                        .iter()
-                        .map(|t| {
-                            (
-                                t.name.clone(),
-                                EvalOutcome::Finished(Val::Err(Box::new(e.clone()))),
-                            )
-                        })
-                        .collect()
-                };
-                return (
-                    outcomes,
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-        }
-    }
+    let mut world = function_world(program, wasm_hooks);
 
     if program.tests.is_empty() {
         return (
@@ -306,6 +225,8 @@ pub fn eval_program_all_tests_with_grammar_coverage(
     world.mode = 2;
     let mut outcomes = Vec::with_capacity(program.tests.len());
     for test in &program.tests {
+        world.call_depth.set(0);
+        world.call_fuel.set(DEFAULT_CALL_FUEL);
         let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
             Ok(h) => h,
             Err(r) => {
@@ -339,84 +260,11 @@ pub fn eval_program_all_tests(program: &CoreProgram) -> Vec<(String, EvalOutcome
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,
 /// dynamic machine rule/step hit counts, function call hit counts, and grammar production hit counts.
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "evaluates consts once and runs first test with full coverage")]
 pub fn eval_program_with_grammar_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalCoverageResult {
-    let mut world = World {
-        program,
-        consts: BTreeMap::new(),
-        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
-        grammars: program
-            .grammars
-            .iter()
-            .map(|g| (g.name.clone(), g))
-            .collect(),
-        machines: program
-            .machines
-            .iter()
-            .map(|m| (m.name.clone(), m))
-            .collect(),
-        queries: program
-            .queries
-            .iter()
-            .map(|q| (q.name.clone(), q))
-            .collect(),
-        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
-        hooks: Vec::new(),
-        wasm_hooks: wasm_hooks.clone(),
-        mode: 0,
-        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
-        next_cst_id: Rc::new(Cell::new(1)),
-        last_node_id: Rc::new(Cell::new(None)),
-        call_depth: Rc::new(Cell::new(0)),
-        rich_cov: None,
-    };
-
-    for c in &program.consts {
-        match eval_expr(&c.value, &world, &Env::new()) {
-            EvalFlow::Ok(v) => {
-                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
-            }
-            EvalFlow::Refused(r) => {
-                return (
-                    EvalOutcome::Refused(r),
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::Incomplete(reason) => {
-                return (
-                    EvalOutcome::Incomplete { reason },
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::PropNone => {
-                return (
-                    EvalOutcome::Finished(Val::None),
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::PropErr(e) => {
-                return (
-                    EvalOutcome::Finished(Val::Err(Box::new(e))),
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                    world.grammar_hits.borrow().clone(),
-                );
-            }
-        }
-    }
+    let mut world = function_world(program, wasm_hooks);
 
     let Some(test) = program.tests.first() else {
         return (
@@ -455,68 +303,21 @@ pub fn eval_program_with_grammar_coverage(
 }
 
 /// Evaluate a batch of `TestDecl`s against a single sealed [`CoreProgram`], building `World`,
-/// evaluating constants, and caching LR(1) parser tables ONCE across all tests (zero
-/// `CoreProgram::clone()` overhead).
+/// lazily evaluating constants on demand, and caching LR(1) parser tables ONCE across all tests
+/// (zero `CoreProgram::clone()` overhead).
 #[must_use]
 pub fn eval_tests_batch_with_wasm_hooks(
     program: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<EvalOutcome> {
-    let mut world = World {
-        program,
-        consts: BTreeMap::new(),
-        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
-        grammars: program
-            .grammars
-            .iter()
-            .map(|g| (g.name.clone(), g))
-            .collect(),
-        machines: program
-            .machines
-            .iter()
-            .map(|m| (m.name.clone(), m))
-            .collect(),
-        queries: program
-            .queries
-            .iter()
-            .map(|q| (q.name.clone(), q))
-            .collect(),
-        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
-        hooks: Vec::new(),
-        wasm_hooks: wasm_hooks.clone(),
-        mode: 0,
-        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
-        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
-        next_cst_id: Rc::new(Cell::new(1)),
-        last_node_id: Rc::new(Cell::new(None)),
-        call_depth: Rc::new(Cell::new(0)),
-        rich_cov: None,
-    };
-
-    for c in &program.consts {
-        match eval_expr(&c.value, &world, &Env::new()) {
-            EvalFlow::Ok(v) => {
-                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
-            }
-            EvalFlow::Refused(r) => return vec![EvalOutcome::Refused(r); tests.len()],
-            EvalFlow::Incomplete(reason) => {
-                return vec![EvalOutcome::Incomplete { reason }; tests.len()];
-            }
-            EvalFlow::PropNone => return vec![EvalOutcome::Finished(Val::None); tests.len()],
-            EvalFlow::PropErr(e) => {
-                return vec![EvalOutcome::Finished(Val::Err(Box::new(e))); tests.len()];
-            }
-        }
-    }
+    let mut world = function_world(program, wasm_hooks);
 
     world.mode = 2;
     let mut out = Vec::with_capacity(tests.len());
     for test in tests {
         world.call_depth.set(0);
+        world.call_fuel.set(DEFAULT_CALL_FUEL);
         world.hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
             Ok(h) => h,
             Err(r) => {
@@ -581,43 +382,7 @@ pub fn eval_fn_with_coverage(
     BTreeMap<String, usize>,
     BTreeMap<String, usize>,
 ) {
-    let mut world = function_world(program, wasm_hooks);
-
-    for c in &program.consts {
-        match eval_expr(&c.value, &world, &Env::new()) {
-            EvalFlow::Ok(v) => {
-                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
-            }
-            EvalFlow::Refused(r) => {
-                return (
-                    EvalOutcome::Refused(r),
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::Incomplete(reason) => {
-                return (
-                    EvalOutcome::Incomplete { reason },
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::PropNone => {
-                return (
-                    EvalOutcome::Finished(Val::None),
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                );
-            }
-            EvalFlow::PropErr(e) => {
-                return (
-                    EvalOutcome::Finished(Val::Err(Box::new(e))),
-                    world.rule_hits.borrow().clone(),
-                    world.fn_hits.borrow().clone(),
-                );
-            }
-        }
-    }
+    let world = function_world(program, wasm_hooks);
 
     let Some(&func) = world.fns.get(fn_name) else {
         return (
@@ -648,12 +413,14 @@ pub fn eval_fn_with_coverage(
 pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
     World {
         program: w.program,
-        consts: w.consts.clone(),
-        fns: w.fns.clone(),
-        grammars: w.grammars.clone(),
-        machines: w.machines.clone(),
-        queries: w.queries.clone(),
-        laws: w.laws.clone(),
+        const_slots: Rc::clone(&w.const_slots),
+        const_index: Rc::clone(&w.const_index),
+        const_active: Rc::clone(&w.const_active),
+        fns: Rc::clone(&w.fns),
+        grammars: Rc::clone(&w.grammars),
+        machines: Rc::clone(&w.machines),
+        queries: Rc::clone(&w.queries),
+        laws: Rc::clone(&w.laws),
         hooks: w.hooks.clone(),
         wasm_hooks: w.wasm_hooks.clone(),
         mode,
@@ -665,6 +432,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         next_cst_id: Rc::clone(&w.next_cst_id),
         last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
+        call_fuel: Rc::clone(&w.call_fuel),
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
     }
 }
@@ -673,12 +441,14 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
     extra.extend(w.hooks.iter().cloned());
     World {
         program: w.program,
-        consts: w.consts.clone(),
-        fns: w.fns.clone(),
-        grammars: w.grammars.clone(),
-        machines: w.machines.clone(),
-        queries: w.queries.clone(),
-        laws: w.laws.clone(),
+        const_slots: Rc::clone(&w.const_slots),
+        const_index: Rc::clone(&w.const_index),
+        const_active: Rc::clone(&w.const_active),
+        fns: Rc::clone(&w.fns),
+        grammars: Rc::clone(&w.grammars),
+        machines: Rc::clone(&w.machines),
+        queries: Rc::clone(&w.queries),
+        laws: Rc::clone(&w.laws),
         hooks: extra,
         wasm_hooks: w.wasm_hooks.clone(),
         mode: w.mode,
@@ -690,6 +460,7 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         next_cst_id: Rc::clone(&w.next_cst_id),
         last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
+        call_fuel: Rc::clone(&w.call_fuel),
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
     }
 }
@@ -698,26 +469,46 @@ fn function_world<'a>(
     program: &'a CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> World<'a> {
+    let const_slots: Rc<[OnceCell<Val>]> = (0..program.consts.len())
+        .map(|_| OnceCell::new())
+        .collect::<Vec<_>>()
+        .into();
+    let const_index: Rc<BTreeMap<String, usize>> = Rc::new(
+        program
+            .consts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.name.clone(), i))
+            .collect(),
+    );
     World {
         program,
-        consts: BTreeMap::new(),
-        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
-        grammars: program
-            .grammars
-            .iter()
-            .map(|g| (g.name.clone(), g))
-            .collect(),
-        machines: program
-            .machines
-            .iter()
-            .map(|m| (m.name.clone(), m))
-            .collect(),
-        queries: program
-            .queries
-            .iter()
-            .map(|q| (q.name.clone(), q))
-            .collect(),
-        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
+        const_slots,
+        const_index,
+        const_active: Rc::new(RefCell::new(vec![false; program.consts.len()])),
+        fns: Rc::new(program.fns.iter().map(|f| (f.name.clone(), f)).collect()),
+        grammars: Rc::new(
+            program
+                .grammars
+                .iter()
+                .map(|g| (g.name.clone(), g))
+                .collect(),
+        ),
+        machines: Rc::new(
+            program
+                .machines
+                .iter()
+                .map(|m| (m.name.clone(), m))
+                .collect(),
+        ),
+        queries: Rc::new(
+            program
+                .queries
+                .iter()
+                .map(|q| (q.name.clone(), q))
+                .collect(),
+        ),
+        laws: Rc::new(program.laws.iter().map(|l| (l.name.clone(), l)).collect()),
         hooks: Vec::new(),
         wasm_hooks: wasm_hooks.clone(),
         mode: 0,
@@ -729,6 +520,7 @@ fn function_world<'a>(
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
+        call_fuel: Rc::new(Cell::new(DEFAULT_CALL_FUEL)),
         rich_cov: None,
     }
 }
@@ -746,29 +538,6 @@ pub fn eval_program_with_rich_coverage(
     ));
     let mut world = function_world(program, wasm_hooks);
     world.rich_cov = Some(Rc::clone(&collector));
-    for c in &program.consts {
-        match eval_expr(&c.value, &world, &Env::new()) {
-            EvalFlow::Ok(v) => {
-                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
-            }
-            EvalFlow::Refused(r) => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Refused(r), cov);
-            }
-            EvalFlow::Incomplete(reason) => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Incomplete { reason }, cov);
-            }
-            EvalFlow::PropNone => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Finished(Val::None), cov);
-            }
-            EvalFlow::PropErr(e) => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Finished(Val::Err(Box::new(e))), cov);
-            }
-        }
-    }
     let Some(test) = program.tests.first() else {
         let cov = collector.borrow().into_summary();
         return (EvalOutcome::Finished(Val::Unit), cov);
@@ -812,29 +581,6 @@ pub fn eval_fn_with_rich_coverage(
     ));
     let mut world = function_world(program, wasm_hooks);
     world.rich_cov = Some(Rc::clone(&collector));
-    for c in &program.consts {
-        match eval_expr(&c.value, &world, &Env::new()) {
-            EvalFlow::Ok(v) => {
-                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
-            }
-            EvalFlow::Refused(r) => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Refused(r), cov);
-            }
-            EvalFlow::Incomplete(reason) => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Incomplete { reason }, cov);
-            }
-            EvalFlow::PropNone => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Finished(Val::None), cov);
-            }
-            EvalFlow::PropErr(e) => {
-                let cov = collector.borrow().into_summary();
-                return (EvalOutcome::Finished(Val::Err(Box::new(e))), cov);
-            }
-        }
-    }
     let Some(&func) = world.fns.get(fn_name) else {
         let cov = collector.borrow().into_summary();
         return (EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")), cov);
@@ -865,9 +611,6 @@ pub fn eval_query_by_name(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> EvalOutcome {
     let mut world = function_world(program, wasm_hooks);
-    if let Err(reason) = initialize_constants(&mut world) {
-        return EvalOutcome::Refused(reason);
-    }
     world.mode = 2;
     let Some(&q) = world.queries.get(query_name) else {
         return EvalOutcome::Refused(format!("unknown-query:{query_name}"));
@@ -892,23 +635,22 @@ pub fn eval_query_by_name(
     }
 }
 
-fn initialize_constants(world: &mut World<'_>) -> Result<(), String> {
+fn initialize_constants(world: &World<'_>) -> Result<(), String> {
     for c in &world.program.consts {
-        let v = match eval_expr(&c.value, world, &Env::new()) {
-            EvalFlow::Ok(v) => v,
+        match world.resolve_const(&c.name) {
+            EvalFlow::Ok(_) => {}
             EvalFlow::Refused(reason) => {
                 return Err(format!("cannot initialize {} ({reason})", c.name));
             }
             _ => return Err(format!("cannot initialize {}", c.name)),
-        };
-        world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+        }
     }
     Ok(())
 }
 
 #[doc(hidden)]
 pub fn check_constants(program: &CoreProgram) -> Result<(), String> {
-    initialize_constants(&mut function_world(program, &BTreeMap::new()))
+    initialize_constants(&function_world(program, &BTreeMap::new()))
 }
 
 #[doc(hidden)]
@@ -917,8 +659,8 @@ pub fn grammar_roundtrip(
     g: &CoreGrammar,
     source: &str,
 ) -> Result<(), String> {
-    let mut world = function_world(program, &BTreeMap::new());
-    initialize_constants(&mut world)?;
+    let world = function_world(program, &BTreeMap::new());
+    initialize_constants(&world)?;
     let Val::Some(ast) = grammar::grammar_parse_str(g, source, &world) else {
         return Err("AST parse refused".into());
     };

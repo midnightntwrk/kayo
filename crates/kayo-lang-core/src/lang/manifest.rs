@@ -12,6 +12,17 @@ struct RawKayoManifest {
     package: RawKayoPackage,
     #[serde(default)]
     hooks: BTreeMap<String, RawHookLinkSpec>,
+    #[serde(default)]
+    check: RawKayoCheckSection,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKayoCheckSection {
+    /// Rules intentionally resolved by declaration order (e.g. catch-all fallback or guard rules),
+    /// written as `"Machine::rule"`.
+    #[serde(default)]
+    ordered_rules: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +73,8 @@ pub struct KayoManifest {
     pub root_dir: PathBuf,
     /// External hook bindings (`[hooks.<Name>]`).
     pub hooks: BTreeMap<String, HookLinkSpec>,
+    /// Rules explicitly declared as priority-ordered (`[check] ordered_rules = ["Machine::rule"]`).
+    pub ordered_rules: Vec<String>,
 }
 
 impl KayoManifest {
@@ -117,6 +130,7 @@ impl KayoManifest {
             entry: raw.package.entry,
             root_dir,
             hooks,
+            ordered_rules: raw.check.ordered_rules,
         })
     }
 

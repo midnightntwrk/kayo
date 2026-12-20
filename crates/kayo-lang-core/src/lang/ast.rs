@@ -1940,10 +1940,10 @@ pub(crate) fn assign_node_ids(program: &mut Program) {
     stamp_program_node_ids(program, 1, false);
 }
 
-/// Stamps unique [`Span::node_id`] values ONLY onto synthesized [`Expr`] and [`Pat`] nodes whose
-/// `node_id` is `0`, preserving existing IDs so cloned nodes match external slices (e.g. grammars).
-pub(crate) fn assign_missing_node_ids(program: &mut Program, start_id: u32) {
-    stamp_program_node_ids(program, start_id, true);
+/// Stamps unique monotonic [`Span::node_id`] values starting at `start_id` onto every [`Expr`] and
+/// [`Pat`] in `program`, ensuring cloned or synthesized subtrees never alias another node's ID.
+pub(crate) fn assign_node_ids_from(program: &mut Program, start_id: u32) {
+    stamp_program_node_ids(program, start_id, false);
 }
 
 fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bool) {

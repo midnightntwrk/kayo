@@ -335,6 +335,7 @@ pub struct Pair {
     pub b: String,
     pub query: Option<Query>,
     pub abstracted: bool,
+    pub syntactic_disjoint: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -367,6 +368,7 @@ struct Lower<'a> {
     shared: Option<BTreeMap<String, E>>,
     projected_pattern: bool,
     ignore_emit: bool,
+    abstract_non_scalar: bool,
     observations: Option<Observations<'a>>,
 }
 
@@ -381,6 +383,7 @@ impl<'a> Lower<'a> {
             shared: None,
             projected_pattern: false,
             ignore_emit: false,
+            abstract_non_scalar: false,
         }
     }
     fn fresh(&mut self) -> SmtVarId {
@@ -424,7 +427,11 @@ impl<'a> Lower<'a> {
             .iter()
             .map(|arg| self.lower_to_smt_ir(arg, env, depth + 1))
             .collect::<Option<Vec<_>>>()?;
-        let width = scalar(ret).ok()?;
+        let width = match scalar(ret) {
+            Ok(w) => w,
+            Err(()) if self.abstract_non_scalar => SmtSort::Int(W::Int),
+            Err(()) => return None,
+        };
         self.application(name, inputs, width)
     }
 
@@ -601,6 +608,9 @@ impl<'a> Lower<'a> {
                 }
                 E::Optional(SmtOption::Some(self.lower_to_smt_ir(x, env, depth)?.into()))
             }
+            Expr::None(_) if self.abstract_non_scalar => {
+                return self.application("opt:none".to_owned(), vec![], SmtSort::Int(W::Int));
+            }
             Expr::None(_) => {
                 let Ty::Option(inner) = ty else { return None };
                 let Ty::Int(w) = **inner else { return None };
@@ -625,22 +635,26 @@ impl<'a> Lower<'a> {
                 .coerce(&src.repr())?
                 .coerce(&ty.repr()?)?,
             Expr::Field { base, field, .. } => {
-                let Expr::Field {
-                    base, field: mid, ..
+                if let Expr::Field {
+                    base: inner_base,
+                    field: mid,
+                    ..
                 } = base.as_ref()
-                else {
-                    return None;
-                };
-                let Expr::Var(name, _) = base.as_ref() else {
-                    return None;
-                };
-                let Binding::Snapshot(tapes) = env.get(&name.id)? else {
-                    return None;
-                };
-                if mid != "tapes" {
+                    && let Expr::Var(name, _) = inner_base.as_ref()
+                    && let Some(Binding::Snapshot(tapes)) = env.get(&name.id)
+                    && mid == "tapes"
+                {
+                    tapes.get(field)?.clone()
+                } else if self.abstract_non_scalar {
+                    let b = self.lower_to_smt_ir(base, env, depth)?;
+                    let sort = ty
+                        .repr()
+                        .and_then(|t| scalar(&t).ok())
+                        .unwrap_or(SmtSort::Int(W::Int));
+                    return self.application(format!("field:{field}"), vec![b], sort);
+                } else {
                     return None;
                 }
-                tapes.get(field)?.clone()
             }
             Expr::Unary { op, expr, .. } => {
                 let a = self.lower_to_smt_ir(expr, env, depth)?;
@@ -657,6 +671,28 @@ impl<'a> Lower<'a> {
                         }
                     }
                 }
+            }
+            Expr::Binary {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                lhs,
+                rhs,
+                ..
+            } if self.abstract_non_scalar
+                && (matches!(lhs.as_ref(), Expr::None(_))
+                    || matches!(rhs.as_ref(), Expr::None(_))) =>
+            {
+                let other = if matches!(lhs.as_ref(), Expr::None(_)) {
+                    rhs
+                } else {
+                    lhs
+                };
+                let ov = self.lower_to_smt_ir(other, env, depth)?;
+                let is_some = self.application("opt:some".to_owned(), vec![ov], SmtSort::Bool)?;
+                return Some(if *op == BinOp::Eq {
+                    E::Not(is_some.into())
+                } else {
+                    is_some
+                });
             }
             Expr::Binary {
                 op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
@@ -701,6 +737,11 @@ impl<'a> Lower<'a> {
             Expr::Match {
                 scrutinee, arms, ..
             } => {
+                if self.abstract_non_scalar
+                    && let Some(e) = self.lower_abstract_match(scrutinee, arms, ty, env, depth)
+                {
+                    return Some(e);
+                }
                 let value = self.lower_to_smt_ir(scrutinee, env, depth)?;
                 let id = self.fresh();
                 let var = Binding::Scalar(E::variable(id, value.sort()));
@@ -757,11 +798,17 @@ impl<'a> Lower<'a> {
             }
             Expr::Call { callee, args, .. } => {
                 let f = self.core.fns.iter().find(|f| &f.name == callee)?;
-                if f.params.len() != args.len() || f.is_partial {
+                if f.params.len() != args.len() {
                     return None;
                 }
-                if let Some(body) = self.inline(f, ty, args, env, depth) {
+                if !f.is_partial
+                    && !self.abstract_non_scalar
+                    && let Some(body) = self.inline(f, ty, args, env, depth)
+                {
                     return Some(body);
+                }
+                if f.is_partial && !self.abstract_non_scalar {
+                    return None;
                 }
                 if self.observations.as_ref()?.effects.get(callee)?.uses_hooks {
                     return None;
@@ -802,7 +849,21 @@ impl<'a> Lower<'a> {
                 args,
                 ..
             } => {
-                let code = (*builtin)?;
+                let Some(code) = *builtin else {
+                    if self.abstract_non_scalar {
+                        let es = args.as_deref().unwrap_or(&[]);
+                        let inputs = es
+                            .iter()
+                            .map(|arg| self.lower_to_smt_ir(arg, env, depth + 1))
+                            .collect::<Option<Vec<_>>>()?;
+                        return self.application(
+                            format!("ctor:{ns}::{op}"),
+                            inputs,
+                            SmtSort::Int(W::Int),
+                        );
+                    }
+                    return None;
+                };
                 let args = args.as_deref()?;
                 if matches!(
                     code,
@@ -818,7 +879,22 @@ impl<'a> Lower<'a> {
                         | B::SetContains
                         | B::BytesGet
                         | B::BytesGetOr
-                ) {
+                ) || (self.abstract_non_scalar
+                    && matches!(
+                        code,
+                        B::BytesEmpty
+                            | B::MapGet
+                            | B::MapGetOr
+                            | B::ListGet
+                            | B::ListGetOr
+                            | B::ListTake
+                            | B::ListDrop
+                            | B::ListReverse
+                            | B::ListConcat
+                            | B::BytesSlice
+                            | B::BytesConcat
+                    ))
+                {
                     return self.observe(format!("std:{ns}::{op}"), args, &ty.repr()?, env, depth);
                 }
                 if let B::IntCast(src, dst) = code
@@ -830,6 +906,17 @@ impl<'a> Lower<'a> {
                         .coerce(&dst.repr());
                 }
                 self.width_op(code, args, env, depth)?
+            }
+            Expr::List(es, _) if self.abstract_non_scalar && es.is_empty() => {
+                return self.application("list:empty".to_owned(), vec![], SmtSort::Int(W::Int));
+            }
+            Expr::Try(inner, _, _) if self.abstract_non_scalar => {
+                return self.lower_abstract_try(inner, ty, env, depth);
+            }
+            Expr::Tuple(a, b, _) if self.abstract_non_scalar => {
+                let la = self.lower_to_smt_ir(a, env, depth)?;
+                let lb = self.lower_to_smt_ir(b, env, depth)?;
+                return self.application("tuple2".to_owned(), vec![la, lb], SmtSort::Int(W::Int));
             }
             Expr::Unconstrained(_)
             | Expr::Unit(..)
@@ -960,6 +1047,577 @@ impl<'a> Lower<'a> {
         Some(scope)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive projection of structured core patterns into uninterpreted SMT terms"
+    )]
+    fn bind_projected_pattern(
+        &mut self,
+        pat: &Pat,
+        ty: &TypeExpr,
+        path: &str,
+        bindings: &mut Scope,
+    ) {
+        match pat {
+            Pat::Bind(v) => {
+                let sort = scalar(ty).unwrap_or(SmtSort::Int(W::Int));
+                if let Some(e) = self.application(path.to_owned(), vec![], sort) {
+                    bindings.insert(v.id, Binding::Scalar(e));
+                }
+            }
+            Pat::At(v, inner) => {
+                let sort = scalar(ty).unwrap_or(SmtSort::Int(W::Int));
+                if let Some(e) = self.application(path.to_owned(), vec![], sort) {
+                    bindings.insert(v.id, Binding::Scalar(e));
+                }
+                self.bind_projected_pattern(inner, ty, path, bindings);
+            }
+            Pat::Bool(b) => {
+                if let Some(e) = self.application(path.to_owned(), vec![], SmtSort::Bool) {
+                    self.query.guards.push(e.equal(E::BoolLit(*b)));
+                }
+            }
+            Pat::Int(n) => {
+                if let Ok(sort) = scalar(ty)
+                    && let Some(w) = sort.int_width()
+                    && let Some(e) = self.application(path.to_owned(), vec![], sort)
+                {
+                    self.query.guards.push(e.equal(E::IntLit(n.to_string(), w)));
+                }
+            }
+            Pat::BigInt(s) => {
+                if let Ok(sort) = scalar(ty)
+                    && let Some(w) = sort.int_width()
+                    && let Some(e) = self.application(path.to_owned(), vec![], sort)
+                {
+                    self.query.guards.push(e.equal(E::IntLit(s.clone(), w)));
+                }
+            }
+            Pat::Some(inner) => {
+                if let TypeExpr::Option(t) = ty {
+                    self.bind_projected_pattern(inner, t, &format!("{path}.some"), bindings);
+                }
+            }
+            Pat::Ok(inner) => {
+                if let TypeExpr::Result(t, _) = ty {
+                    self.bind_projected_pattern(inner, t, &format!("{path}.ok"), bindings);
+                }
+            }
+            Pat::Err(inner) => {
+                if let TypeExpr::Result(_, t) = ty {
+                    self.bind_projected_pattern(inner, t, &format!("{path}.err"), bindings);
+                }
+            }
+            Pat::Tuple(a, b) => {
+                if let TypeExpr::Tuple(ta, tb, _) = ty {
+                    self.bind_projected_pattern(a, ta, &format!("{path}.0"), bindings);
+                    self.bind_projected_pattern(b, tb, &format!("{path}.1"), bindings);
+                }
+            }
+            Pat::ListSingle(el) => {
+                if let TypeExpr::List(t) = ty {
+                    self.bind_projected_pattern(el, t, &format!("{path}.0"), bindings);
+                }
+            }
+            Pat::ListCons { head, tail } => {
+                if let TypeExpr::List(t) = ty {
+                    self.bind_projected_pattern(head, t, &format!("{path}.0"), bindings);
+                    self.bind_projected_pattern(tail, ty, &format!("{path}.tl"), bindings);
+                }
+            }
+            Pat::Struct { name, fields } => {
+                let sname = name.as_deref().or(match ty {
+                    TypeExpr::Named(n, _) => Some(n.as_str()),
+                    _ => None,
+                });
+                if let Some(sn) = sname
+                    && let Some(sdecl) = self.core.structs.iter().find(|s| s.name == sn)
+                {
+                    for fp in fields {
+                        match fp {
+                            FieldPat::Named(k, p) => {
+                                if let Some(fd) = sdecl.fields.iter().find(|f| f.name == *k) {
+                                    self.bind_projected_pattern(
+                                        p,
+                                        &fd.ty,
+                                        &format!("{path}.{k}"),
+                                        bindings,
+                                    );
+                                }
+                            }
+                            FieldPat::Shorthand(v) => {
+                                if let Some(fd) =
+                                    sdecl.fields.iter().find(|f| f.name == v.name_hint)
+                                {
+                                    let sort = scalar(&fd.ty).unwrap_or(SmtSort::Int(W::Int));
+                                    if let Some(e) = self.application(
+                                        format!("{path}.{}", v.name_hint),
+                                        vec![],
+                                        sort,
+                                    ) {
+                                        bindings.insert(v.id, Binding::Scalar(e));
+                                    }
+                                }
+                            }
+                            FieldPat::Rest => {}
+                        }
+                    }
+                }
+            }
+            Pat::Ctor {
+                enum_name,
+                variant,
+                args,
+                ..
+            } => {
+                if args.is_empty()
+                    && let (Some(lhs), Some(rhs)) = (
+                        self.application(path.to_owned(), vec![], SmtSort::Int(W::Int)),
+                        self.application(
+                            format!("ctor:{enum_name}::{variant}"),
+                            vec![],
+                            SmtSort::Int(W::Int),
+                        ),
+                    )
+                {
+                    self.query.guards.push(lhs.equal(rhs));
+                }
+                if let Some(edecl) = self.core.enums.iter().find(|e| e.name == *enum_name)
+                    && let Some(vdecl) = edecl.variants.iter().find(|v| v.name == *variant)
+                    && let super::core_ir::VariantKind::Tuple(ts) = &vdecl.kind
+                {
+                    for (i, (a, t)) in args.iter().zip(ts).enumerate() {
+                        self.bind_projected_pattern(a, t, &format!("{path}.{i}"), bindings);
+                    }
+                }
+            }
+            Pat::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+                ..
+            } => {
+                if let Some(edecl) = self.core.enums.iter().find(|e| e.name == *enum_name)
+                    && let Some(vdecl) = edecl.variants.iter().find(|v| v.name == *variant)
+                    && let super::core_ir::VariantKind::Struct(fs) = &vdecl.kind
+                {
+                    for fp in fields {
+                        match fp {
+                            FieldPat::Named(k, p) => {
+                                if let Some(fd) = fs.iter().find(|f| f.name == *k) {
+                                    self.bind_projected_pattern(
+                                        p,
+                                        &fd.ty,
+                                        &format!("{path}.{k}"),
+                                        bindings,
+                                    );
+                                }
+                            }
+                            FieldPat::Shorthand(v) => {
+                                if let Some(fd) = fs.iter().find(|f| f.name == v.name_hint) {
+                                    let sort = scalar(&fd.ty).unwrap_or(SmtSort::Int(W::Int));
+                                    if let Some(e) = self.application(
+                                        format!("{path}.{}", v.name_hint),
+                                        vec![],
+                                        sort,
+                                    ) {
+                                        bindings.insert(v.id, Binding::Scalar(e));
+                                    }
+                                }
+                            }
+                            FieldPat::Rest => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive projection of structured value patterns into uninterpreted SMT terms"
+    )]
+    fn bind_projected_val_pat(
+        &mut self,
+        pat: &Pat,
+        ty: &TypeExpr,
+        val: &E,
+        bindings: &mut Scope,
+    ) -> bool {
+        match pat {
+            Pat::Wild => true,
+            Pat::Bind(v) => {
+                bindings.insert(v.id, Binding::Scalar(val.clone()));
+                true
+            }
+            Pat::At(v, inner) => {
+                bindings.insert(v.id, Binding::Scalar(val.clone()));
+                self.bind_projected_val_pat(inner, ty, val, bindings)
+            }
+            Pat::Tuple(a, b) => {
+                let (ta, tb) = match ty {
+                    TypeExpr::Tuple(x, y, _) => (x.as_ref(), y.as_ref()),
+                    _ => (&TypeExpr::Int, &TypeExpr::Int),
+                };
+                let sa = scalar(ta).unwrap_or(SmtSort::Int(W::Int));
+                let sb = scalar(tb).unwrap_or(SmtSort::Int(W::Int));
+                let Some(ea) = self.application("proj:0".to_owned(), vec![val.clone()], sa) else {
+                    return false;
+                };
+                let Some(eb) = self.application("proj:1".to_owned(), vec![val.clone()], sb) else {
+                    return false;
+                };
+                self.bind_projected_val_pat(a, ta, &ea, bindings)
+                    && self.bind_projected_val_pat(b, tb, &eb, bindings)
+            }
+            Pat::Bool(b) => {
+                self.query.guards.push(val.clone().equal(E::BoolLit(*b)));
+                true
+            }
+            Pat::Int(n) => {
+                if let Some(w) = val.width() {
+                    self.query
+                        .guards
+                        .push(val.clone().equal(E::IntLit(n.to_string(), w)));
+                    true
+                } else {
+                    false
+                }
+            }
+            Pat::Ctor {
+                enum_name,
+                variant,
+                args,
+                ..
+            } => {
+                if let Some(edecl) = self.core.enums.iter().find(|e| e.name == *enum_name)
+                    && let Some((vidx, vdecl)) = edecl
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| v.name == *variant)
+                {
+                    if let Some(tag) = self.application(
+                        format!("tag:{enum_name}"),
+                        vec![val.clone()],
+                        SmtSort::Int(W::Int),
+                    ) {
+                        self.query
+                            .guards
+                            .push(tag.equal(E::IntLit(vidx.to_string(), W::Int)));
+                    }
+                    if let super::core_ir::VariantKind::Tuple(ts) = &vdecl.kind {
+                        for (i, (a, t)) in args.iter().zip(ts).enumerate() {
+                            let s = scalar(t).unwrap_or(SmtSort::Int(W::Int));
+                            if let Some(proj) = self.application(
+                                format!("ctor:{enum_name}::{variant}.{i}"),
+                                vec![val.clone()],
+                                s,
+                            ) {
+                                let _ = self.bind_projected_val_pat(a, t, &proj, bindings);
+                            }
+                        }
+                    }
+                    return true;
+                }
+                false
+            }
+            Pat::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+                ..
+            } => {
+                if let Some(edecl) = self.core.enums.iter().find(|e| e.name == *enum_name)
+                    && let Some((vidx, vdecl)) = edecl
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| v.name == *variant)
+                {
+                    if let Some(tag) = self.application(
+                        format!("tag:{enum_name}"),
+                        vec![val.clone()],
+                        SmtSort::Int(W::Int),
+                    ) {
+                        self.query
+                            .guards
+                            .push(tag.equal(E::IntLit(vidx.to_string(), W::Int)));
+                    }
+                    if let super::core_ir::VariantKind::Struct(fs) = &vdecl.kind {
+                        for fp in fields {
+                            match fp {
+                                FieldPat::Named(k, p) => {
+                                    if let Some(fd) = fs.iter().find(|f| f.name == *k) {
+                                        let s = scalar(&fd.ty).unwrap_or(SmtSort::Int(W::Int));
+                                        if let Some(proj) = self.application(
+                                            format!("ctor:{enum_name}::{variant}.{k}"),
+                                            vec![val.clone()],
+                                            s,
+                                        ) {
+                                            let _ = self.bind_projected_val_pat(
+                                                p, &fd.ty, &proj, bindings,
+                                            );
+                                        }
+                                    }
+                                }
+                                FieldPat::Shorthand(v) => {
+                                    if let Some(fd) =
+                                        fs.iter().find(|f| f.name == v.name_hint)
+                                    {
+                                        let s = scalar(&fd.ty).unwrap_or(SmtSort::Int(W::Int));
+                                        if let Some(proj) = self.application(
+                                            format!("ctor:{enum_name}::{variant}.{}", v.name_hint),
+                                            vec![val.clone()],
+                                            s,
+                                        ) {
+                                            bindings.insert(v.id, Binding::Scalar(proj));
+                                        }
+                                    }
+                                }
+                                FieldPat::Rest => {}
+                            }
+                        }
+                    }
+                    return true;
+                }
+                false
+            }
+            Pat::Struct { name, fields } => {
+                let sname = name.as_deref().or(match ty {
+                    TypeExpr::Named(n, _) => Some(n.as_str()),
+                    _ => None,
+                });
+                if let Some(sn) = sname
+                    && let Some(sdecl) = self.core.structs.iter().find(|s| s.name == sn)
+                {
+                    for fp in fields {
+                        match fp {
+                            FieldPat::Named(k, p) => {
+                                if let Some(fd) = sdecl.fields.iter().find(|f| f.name == *k) {
+                                    let s = scalar(&fd.ty).unwrap_or(SmtSort::Int(W::Int));
+                                    if let Some(proj) = self.application(
+                                        format!("field:{k}"),
+                                        vec![val.clone()],
+                                        s,
+                                    ) {
+                                        let _ = self.bind_projected_val_pat(
+                                            p, &fd.ty, &proj, bindings,
+                                        );
+                                    }
+                                }
+                            }
+                            FieldPat::Shorthand(v) => {
+                                if let Some(fd) =
+                                    sdecl.fields.iter().find(|f| f.name == v.name_hint)
+                                {
+                                    let s = scalar(&fd.ty).unwrap_or(SmtSort::Int(W::Int));
+                                    if let Some(proj) = self.application(
+                                        format!("field:{}", v.name_hint),
+                                        vec![val.clone()],
+                                        s,
+                                    ) {
+                                        bindings.insert(v.id, Binding::Scalar(proj));
+                                    }
+                                }
+                            }
+                            FieldPat::Rest => {}
+                        }
+                    }
+                    return true;
+                }
+                false
+            }
+            Pat::Some(inner) => {
+                if let Some(guard) =
+                    self.application("opt:some".to_owned(), vec![val.clone()], SmtSort::Bool)
+                {
+                    self.query.guards.push(guard);
+                }
+                let inner_ty = match ty {
+                    TypeExpr::Option(t) => t.as_ref(),
+                    _ => &TypeExpr::Int,
+                };
+                let s = scalar(inner_ty).unwrap_or(SmtSort::Int(W::Int));
+                if let Some(proj) = self.application("opt:val".to_owned(), vec![val.clone()], s) {
+                    return self.bind_projected_val_pat(inner, inner_ty, &proj, bindings);
+                }
+                true
+            }
+            Pat::None => {
+                if let Some(guard) =
+                    self.application("opt:some".to_owned(), vec![val.clone()], SmtSort::Bool)
+                {
+                    self.query.guards.push(E::Not(guard.into()));
+                }
+                true
+            }
+            _ => self.pattern(pat, &Binding::Scalar(val.clone()), bindings).is_some(),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "abstract overlap lowering handles match-on-Result, List::get, and generic Option/Result try forms"
+    )]
+    fn lower_abstract_try(
+        &mut self,
+        inner: &Expr,
+        result_ty: &Ty,
+        env: &Scope,
+        depth: usize,
+    ) -> Option<E> {
+        let sort = result_ty
+            .repr()
+            .and_then(|t| scalar(&t).ok())
+            .unwrap_or(SmtSort::Int(W::Int));
+        // Recognize `match res { Result::Ok(x) => Some(x), Result::Err(_) => None }?`
+        // and `match res { Result::Err(e) => Some(e), Result::Ok(_) => ... }?`.
+        if let Expr::Match {
+            scrutinee, arms, ..
+        } = inner
+            && arms.len() == 2
+        {
+            let sv = self.lower_to_smt_ir(scrutinee, env, depth + 1)?;
+            let is_ok = self.application("res:ok".to_owned(), vec![sv.clone()], SmtSort::Bool)?;
+            match (&arms[0], &arms[1]) {
+                ((Pat::Ok(_), Expr::Some(..)), (Pat::Err(_) | Pat::Wild, Expr::None(_)))
+                | ((Pat::Err(_) | Pat::Wild, Expr::None(_)), (Pat::Ok(_), Expr::Some(..))) => {
+                    self.query.guards.push(is_ok);
+                    return self.application("res:val".to_owned(), vec![sv], sort);
+                }
+                ((Pat::Err(_), Expr::Some(..)), (Pat::Ok(_) | Pat::Wild, Expr::None(_)))
+                | ((Pat::Ok(_) | Pat::Wild, Expr::None(_)), (Pat::Err(_), Expr::Some(..))) => {
+                    self.query.guards.push(E::Not(is_ok.into()));
+                    return self.application("res:err".to_owned(), vec![sv], sort);
+                }
+                (
+                    (Pat::Err(_), Expr::Some(..)),
+                    (
+                        Pat::Ok(ok_pat),
+                        Expr::Match {
+                            scrutinee: inner_scrut,
+                            arms: inner_arms,
+                            ..
+                        },
+                    ),
+                ) if inner_arms.len() == 2 => {
+                    let ok_ty = match scrutinee.ty().repr() {
+                        Some(TypeExpr::Result(t, _)) => *t,
+                        _ => TypeExpr::Int,
+                    };
+                    let ok_val = self.application(
+                        "res:val".to_owned(),
+                        vec![sv],
+                        scalar(&ok_ty).unwrap_or(SmtSort::Int(W::Int)),
+                    )?;
+                    let mut env2 = env.clone();
+                    let mut bindings = Scope::new();
+                    if self.bind_projected_val_pat(ok_pat, &ok_ty, &ok_val, &mut bindings) {
+                        env2.extend(bindings);
+                        if let Some(sv2) = self.lower_to_smt_ir(inner_scrut, &env2, depth + 2)
+                            && matches!(
+                                (&inner_arms[0], &inner_arms[1]),
+                                (
+                                    (Pat::Err(_), Expr::Some(..)),
+                                    (Pat::Ok(_) | Pat::Wild, Expr::None(_))
+                                ) | (
+                                    (Pat::Ok(_) | Pat::Wild, Expr::None(_)),
+                                    (Pat::Err(_), Expr::Some(..))
+                                )
+                            )
+                        {
+                            let is_ok2 = self.application(
+                                "res:ok".to_owned(),
+                                vec![sv2.clone()],
+                                SmtSort::Bool,
+                            )?;
+                            self.query.guards.push(E::Not(
+                                E::BoolBin(SmtBoolOp::And, is_ok.into(), is_ok2.into()).into(),
+                            ));
+                            return self.application("res:err2".to_owned(), vec![sv2], sort);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Expr::QualCall {
+            builtin: Some(B::ListGet),
+            args: Some(args),
+            ..
+        } = inner
+            && let [list_e, idx_e] = args.as_slice()
+            && let (Some(lv), Some(iv)) = (
+                self.lower_to_smt_ir(list_e, env, depth + 1),
+                self.lower_to_smt_ir(idx_e, env, depth + 1),
+            )
+            && let Some(len_e) =
+                self.application("std:List::len".to_owned(), vec![lv], SmtSort::Int(W::U64))
+            && let Some(lt) = E::binary(BinOp::Lt, iv, len_e)
+        {
+            self.query.guards.push(lt);
+        }
+        let v = self.lower_to_smt_ir(inner, env, depth + 1)?;
+        let pred_name = if matches!(inner.ty(), Ty::Result(..)) {
+            "res:ok"
+        } else {
+            "opt:some"
+        };
+        let guard = self.application(pred_name.to_owned(), vec![v.clone()], SmtSort::Bool)?;
+        self.query.guards.push(guard);
+        let val_name = if matches!(inner.ty(), Ty::Result(..)) {
+            "res:val"
+        } else {
+            "opt:val"
+        };
+        self.application(val_name.to_owned(), vec![v], sort)
+    }
+
+    fn lower_abstract_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[(Pat, Expr)],
+        ty: &Ty,
+        env: &Scope,
+        depth: usize,
+    ) -> Option<E> {
+        if !matches!(ty, Ty::Bool) || arms.len() != 2 {
+            return None;
+        }
+        let sv = self.lower_to_smt_ir(scrutinee, env, depth + 1)?;
+        match (&arms[0], &arms[1]) {
+            ((Pat::Some(_), Expr::Bool(true, _)), (Pat::None | Pat::Wild, Expr::Bool(false, _)))
+            | (
+                (Pat::None | Pat::Wild, Expr::Bool(false, _)),
+                (Pat::Some(_), Expr::Bool(true, _)),
+            ) => self.application("opt:some".to_owned(), vec![sv], SmtSort::Bool),
+            ((Pat::None, Expr::Bool(true, _)), (Pat::Some(_) | Pat::Wild, Expr::Bool(false, _)))
+            | (
+                (Pat::Some(_) | Pat::Wild, Expr::Bool(false, _)),
+                (Pat::None, Expr::Bool(true, _)),
+            ) => Some(E::Not(
+                self.application("opt:some".to_owned(), vec![sv], SmtSort::Bool)?
+                    .into(),
+            )),
+            ((Pat::Ok(_), Expr::Bool(true, _)), (Pat::Err(_) | Pat::Wild, Expr::Bool(false, _)))
+            | (
+                (Pat::Err(_) | Pat::Wild, Expr::Bool(false, _)),
+                (Pat::Ok(_), Expr::Bool(true, _)),
+            ) => self.application("res:ok".to_owned(), vec![sv], SmtSort::Bool),
+            ((Pat::Err(_), Expr::Bool(true, _)), (Pat::Ok(_) | Pat::Wild, Expr::Bool(false, _)))
+            | (
+                (Pat::Ok(_) | Pat::Wild, Expr::Bool(false, _)),
+                (Pat::Err(_), Expr::Bool(true, _)),
+            ) => Some(E::Not(
+                self.application("res:ok".to_owned(), vec![sv], SmtSort::Bool)?
+                    .into(),
+            )),
+            _ => None,
+        }
+    }
+
     fn head(&mut self, m: &CoreMachine, r: &RuleDecl, pre: &Tapes) -> Option<Scope> {
         let mut scope = Scope::new();
         for (name, tape) in pre {
@@ -970,6 +1628,12 @@ impl<'a> Lower<'a> {
             let tape = pre.get(&diff.tape)?;
             if matches!(tape, Binding::Tape(_)) && !matches!(diff.pat, Pat::Bind(..) | Pat::Wild) {
                 self.projected_pattern = true;
+                if self.abstract_non_scalar
+                    && let Some(tdecl) = m.tapes.iter().find(|t| t.name == diff.tape)
+                {
+                    let base = format!("tape:{}", diff.tape);
+                    self.bind_projected_pattern(&diff.pat, &tdecl.ty, &base, &mut pats);
+                }
             } else {
                 self.pattern(&diff.pat, tape, &mut pats)?;
             }
@@ -1021,14 +1685,115 @@ impl<'a> Lower<'a> {
                     self.pattern(p, &Binding::Scalar(bound), &mut bindings)?;
                     scope.extend(bindings);
                 }
-                WhereClause::Emit(..) => {
+                WhereClause::Emit(ev) => {
                     if !self.ignore_emit {
-                        return None;
+                        self.lower_emit_expr(ev, &scope)?;
                     }
                 }
             }
         }
         Some(scope)
+    }
+
+    fn lower_emit_expr(&mut self, ev: &Expr, env: &Scope) -> Option<()> {
+        if matches!(
+            ev.ty(),
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool
+        ) || matches!(ev.ty(), Ty::Option(inner) if matches!(**inner, Ty::Int(_)))
+        {
+            let val = self.lower_to_smt_ir(ev, env, 0)?;
+            self.query.updates.push((None, val));
+            return Some(());
+        }
+        match ev {
+            Expr::QualCall { args: None, .. } | Expr::Unit(_) => Some(()),
+            Expr::QualCall { args: Some(es), .. } => {
+                for e in es {
+                    self.lower_emit_expr(e, env)?;
+                }
+                Some(())
+            }
+            Expr::CtorStruct { fields, .. } | Expr::StructLit { fields, .. } => {
+                for (_, e) in fields {
+                    self.lower_emit_expr(e, env)?;
+                }
+                Some(())
+            }
+            Expr::Tuple(a, b, _) => {
+                self.lower_emit_expr(a, env)?;
+                self.lower_emit_expr(b, env)
+            }
+            Expr::Some(inner, _) | Expr::Ok(inner, _) | Expr::Err(inner, _) => {
+                self.lower_emit_expr(inner, env)
+            }
+            Expr::Try(inner, _, _) => self.lower_emit_expr(inner, env),
+            _ if !has_checked_arithmetic(ev) => Some(()),
+            _ => None,
+        }
+    }
+
+    /// Best-effort guard lowering for overlap disjointness: skips unlowerable clauses without
+    /// adding bogus bindings, returning `true` iff every clause lowered completely.
+    fn guards_for_overlap(&mut self, m: &CoreMachine, r: &RuleDecl, pre: &Tapes) -> Option<bool> {
+        let mut scope = self.head(m, r, pre)?;
+        let mut complete = true;
+        for c in &r.where_clauses {
+            match c {
+                WhereClause::Requires(e) => {
+                    if let Some(g) = self.lower_to_smt_ir(e, &scope, 0) {
+                        self.query.guards.push(g);
+                    } else {
+                        complete = false;
+                    }
+                }
+                WhereClause::Let(p, e) => {
+                    let Some(value) = self.lower_to_smt_ir(e, &scope, 0) else {
+                        complete = false;
+                        continue;
+                    };
+                    let mut bindings = Scope::new();
+                    if self.abstract_non_scalar {
+                        let ty = e.ty().repr().unwrap_or(TypeExpr::Int);
+                        if self.bind_projected_val_pat(p, &ty, &value, &mut bindings) {
+                            scope.extend(bindings);
+                        } else {
+                            complete = false;
+                        }
+                        continue;
+                    }
+                    if e.ty().repr().is_none_or(|t| scalar(&t).is_err()) {
+                        if matches!(e.ty(), Ty::Option(_)) {
+                            let id = self.fresh();
+                            self.query
+                                .guards
+                                .push(value.clone().bind(id, E::BoolLit(true)));
+                        }
+                        if self.pattern(p, &Binding::Scalar(value), &mut bindings).is_some() {
+                            scope.extend(bindings);
+                        } else {
+                            complete = false;
+                        }
+                        continue;
+                    }
+                    let id = self.fresh();
+                    self.query.inputs.push((id, value.sort()));
+                    let var = E::variable(id, value.sort());
+                    self.query.guards.push(var.clone().equal(value.clone()));
+                    let bound = if self.observations.is_some() && matches!(value, E::Var(..)) {
+                        value
+                    } else {
+                        var
+                    };
+                    if self.pattern(p, &Binding::Scalar(bound), &mut bindings).is_some() {
+                        scope.extend(bindings);
+                    } else {
+                        complete = false;
+                    }
+                }
+                WhereClause::Emit(..) => {}
+            }
+        }
+        Some(complete)
     }
 
     fn payload(&mut self, m: &CoreMachine, st: &Expr, env: &Scope) -> Option<()> {
@@ -1144,27 +1909,199 @@ impl<'a> Lower<'a> {
     }
 }
 
+fn flatten_conjuncts(expr: &E, out: &mut Vec<E>) {
+    match expr {
+        E::BoolBin(SmtBoolOp::And, lhs, rhs) => {
+            flatten_conjuncts(lhs, out);
+            flatten_conjuncts(rhs, out);
+        }
+        E::Not(inner) => match inner.as_ref() {
+            E::Not(inner2) => flatten_conjuncts(inner2, out),
+            E::BoolBin(SmtBoolOp::Or, lhs, rhs) => {
+                flatten_conjuncts(&E::Not(lhs.clone()), out);
+                flatten_conjuncts(&E::Not(rhs.clone()), out);
+            }
+            E::Cmp(op, lhs, rhs) => {
+                out.push(E::Cmp(cmp_complement(*op), lhs.clone(), rhs.clone()));
+            }
+            E::BoolLit(true) => out.push(E::BoolLit(false)),
+            E::BoolLit(false) => out.push(E::BoolLit(true)),
+            _ => out.push(expr.clone()),
+        },
+        E::Cmp(SmtCmpOp::Eq, lhs, rhs) => {
+            out.push(expr.clone());
+            if matches!(rhs.as_ref(), E::BoolLit(true)) {
+                flatten_conjuncts(lhs, out);
+            } else if matches!(rhs.as_ref(), E::BoolLit(false)) {
+                flatten_conjuncts(&E::Not(lhs.clone()), out);
+            } else if matches!(lhs.as_ref(), E::BoolLit(true)) {
+                flatten_conjuncts(rhs, out);
+            } else if matches!(lhs.as_ref(), E::BoolLit(false)) {
+                flatten_conjuncts(&E::Not(rhs.clone()), out);
+            }
+        }
+        E::Cmp(SmtCmpOp::Ne, lhs, rhs) => {
+            out.push(expr.clone());
+            if matches!(rhs.as_ref(), E::BoolLit(true)) {
+                flatten_conjuncts(&E::Not(lhs.clone()), out);
+            } else if matches!(rhs.as_ref(), E::BoolLit(false)) {
+                flatten_conjuncts(lhs, out);
+            }
+        }
+        _ => out.push(expr.clone()),
+    }
+}
+
+const fn cmp_complement(op: SmtCmpOp) -> SmtCmpOp {
+    use SmtCmpOp::{Eq, Ge, Gt, Le, Lt, Ne};
+    match op {
+        Eq => Ne,
+        Ne => Eq,
+        Lt => Ge,
+        Ge => Lt,
+        Gt => Le,
+        Le => Gt,
+    }
+}
+
+const fn cmp_flip(op: SmtCmpOp) -> SmtCmpOp {
+    use SmtCmpOp::{Eq, Ge, Gt, Le, Lt, Ne};
+    match op {
+        Eq => Eq,
+        Ne => Ne,
+        Lt => Gt,
+        Gt => Lt,
+        Le => Ge,
+        Ge => Le,
+    }
+}
+
+const fn is_distinct_smt_lit(a: &E, b: &E) -> bool {
+    match (a, b) {
+        (E::BoolLit(x), E::BoolLit(y)) => *x != *y,
+        (E::FloatLit(w1, x), E::FloatLit(w2, y)) => *w1 as u8 == *w2 as u8 && *x != *y,
+        _ => false,
+    }
+}
+
+fn distinct_int_lit(a: &E, b: &E) -> bool {
+    matches!((a, b), (E::IntLit(x, _), E::IntLit(y, _)) if x != y)
+}
+
+fn flatten_disjuncts(expr: &E, out: &mut Vec<E>) {
+    match expr {
+        E::BoolBin(SmtBoolOp::Or, lhs, rhs) => {
+            flatten_disjuncts(lhs, out);
+            flatten_disjuncts(rhs, out);
+        }
+        _ => out.push(expr.clone()),
+    }
+}
+
+fn atoms_contradict_atom(atoms: &[E], candidate: &E) -> bool {
+    if atoms.iter().any(|b| pair_contradicts(candidate, b)) {
+        return true;
+    }
+    let mut extra = Vec::new();
+    flatten_conjuncts(candidate, &mut extra);
+    if extra.iter().any(|a| matches!(a, E::BoolLit(false))) {
+        return true;
+    }
+    for a in &extra {
+        for b in atoms {
+            if pair_contradicts(a, b) {
+                return true;
+            }
+        }
+    }
+    // Check `Not(And(p, q))` in `atoms` where every conjunct of `And(p, q)` is in `atoms ∪ extra`.
+    for b in atoms {
+        if let E::Not(inner) = b
+            && matches!(inner.as_ref(), E::BoolBin(SmtBoolOp::And, _, _))
+        {
+            let mut need = Vec::new();
+            flatten_conjuncts(inner, &mut need);
+            if !need.is_empty()
+                && need
+                    .iter()
+                    .all(|n| atoms.contains(n) || extra.contains(n))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn pair_contradicts(a: &E, b: &E) -> bool {
+    if matches!(a, E::Not(x) if x.as_ref() == b) || matches!(b, E::Not(x) if x.as_ref() == a) {
+        return true;
+    }
+    if let (E::Cmp(op1, l1, r1), E::Cmp(op2, l2, r2)) = (a, b) {
+        let comp = cmp_complement(*op1);
+        if (*op2 == comp && l1 == l2 && r1 == r2)
+            || (*op2 == cmp_flip(comp) && l1 == r2 && r1 == l2)
+        {
+            return true;
+        }
+        // `x == y` contradicts `x < y` and `x > y` (and symmetrically `y < x`, `y > x`).
+        if (*op1 == SmtCmpOp::Eq && matches!(*op2, SmtCmpOp::Lt | SmtCmpOp::Gt)
+            || *op2 == SmtCmpOp::Eq && matches!(*op1, SmtCmpOp::Lt | SmtCmpOp::Gt))
+            && ((l1 == l2 && r1 == r2) || (l1 == r2 && r1 == l2))
+        {
+            return true;
+        }
+        if *op1 == SmtCmpOp::Eq && *op2 == SmtCmpOp::Eq {
+            if l1 == l2 && (is_distinct_smt_lit(r1, r2) || distinct_int_lit(r1, r2)) {
+                return true;
+            }
+            if r1 == r2 && (is_distinct_smt_lit(l1, l2) || distinct_int_lit(l1, l2)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl Query {
     #[doc(hidden)]
     #[must_use]
     pub fn contradictory(&self) -> bool {
-        use SmtCmpOp::{Eq, Ge, Gt, Le, Lt, Ne};
-        self.guards.iter().enumerate().any(|(i, a)| {
-            let E::Cmp(op, lhs, rhs) = a else {
-                return false;
-            };
-            let complement = match op {
-                Eq => Ne,
-                Ne => Eq,
-                Lt => Ge,
-                Ge => Lt,
-                Gt => Le,
-                Le => Gt,
-            };
-            self.guards[i+1..].iter().any(|b|
-                matches!(b, E::Cmp(other, x, y) if *other == complement && lhs == x && rhs == y)
-            )
-        })
+        let mut atoms = Vec::with_capacity(self.guards.len());
+        for g in &self.guards {
+            flatten_conjuncts(g, &mut atoms);
+        }
+        if atoms.iter().any(|a| matches!(a, E::BoolLit(false))) {
+            return true;
+        }
+        for (i, a) in atoms.iter().enumerate() {
+            // Check `!(p && q)` when all conjuncts of `p && q` are already asserted.
+            if let E::Not(inner) = a
+                && matches!(inner.as_ref(), E::BoolBin(SmtBoolOp::And, _, _))
+            {
+                let mut need = Vec::new();
+                flatten_conjuncts(inner, &mut need);
+                if !need.is_empty() && need.iter().all(|n| atoms.contains(n)) {
+                    return true;
+                }
+            }
+            // Check `p || q` when every disjunct contradicts the asserted atoms.
+            if matches!(a, E::BoolBin(SmtBoolOp::Or, _, _)) {
+                let mut disjuncts = Vec::new();
+                flatten_disjuncts(a, &mut disjuncts);
+                if !disjuncts.is_empty()
+                    && disjuncts.iter().all(|d| atoms_contradict_atom(&atoms, d))
+                {
+                    return true;
+                }
+            }
+            for b in &atoms[i + 1..] {
+                if pair_contradicts(a, b) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -1257,16 +2194,18 @@ impl Plan {
                         continue;
                     }
                     let mut c = Lower::new(core);
+                    c.ignore_emit = true;
+                    c.abstract_non_scalar = true;
                     c.observations = Some(Observations {
                         effects: &core.fn_effects,
                     });
-                    let result = (|| {
+                    let complete = (|| {
                         let pre = c.tapes(m)?;
-                        c.guards(m, r, &pre)?;
-                        c.guards(m, s, &pre)?;
-                        Some(())
+                        let cr = c.guards_for_overlap(m, r, &pre)?;
+                        let cs = c.guards_for_overlap(m, s, &pre)?;
+                        Some(cr && cs)
                     })();
-                    if result.is_some() && c.query.contradictory() {
+                    if complete.is_some() && c.query.contradictory() {
                         overlaps.proven_disjoint += 1;
                         continue;
                     }
@@ -1279,6 +2218,10 @@ impl Plan {
         (plan, overlaps)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "lowers laws, function bounds, rule bounds, and rule-pair overlaps into one SMT plan"
+    )]
     pub fn lower(core: &CoreProgram) -> (Self, OverlapSummary) {
         let machines = &core.machines;
         let mut overlaps = OverlapSummary::default();
@@ -1337,30 +2280,55 @@ impl Plan {
                         overlaps.proven_disjoint += 1;
                         continue;
                     }
-                    let mut c = Lower::new(core);
-                    c.observations = Some(Observations {
+                    let mut c_syn = Lower::new(core);
+                    c_syn.ignore_emit = true;
+                    c_syn.abstract_non_scalar = true;
+                    c_syn.observations = Some(Observations {
                         effects: &core.fn_effects,
                     });
-                    let result = (|| {
-                        let pre = c.tapes(m)?;
-                        c.guards(m, r, &pre)?;
-                        c.guards(m, s, &pre)?;
-                        Some(())
+                    let syn_complete = (|| {
+                        let pre = c_syn.tapes(m)?;
+                        let cr = c_syn.guards_for_overlap(m, r, &pre)?;
+                        let cs = c_syn.guards_for_overlap(m, s, &pre)?;
+                        Some(cr && cs)
                     })();
-                    if result.is_some() && c.query.contradictory() {
+                    if syn_complete.is_some() && c_syn.query.contradictory() {
                         overlaps.proven_disjoint += 1;
+                        plan.pairs.push(Pair {
+                            machine: m.name.clone(),
+                            a: r.name.clone(),
+                            b: s.name.clone(),
+                            query: None,
+                            abstracted: false,
+                            syntactic_disjoint: true,
+                        });
                         continue;
                     }
                     overlaps
                         .unresolved
                         .push(format!("{}: {} <-> {}", m.name, r.name, s.name));
-                    let abstracted = !c.query.functions.is_empty();
+                    let mut c = Lower::new(core);
+                    c.ignore_emit = true;
+                    c.observations = Some(Observations {
+                        effects: &core.fn_effects,
+                    });
+                    let complete = (|| {
+                        let pre = c.tapes(m)?;
+                        c.guards(m, r, &pre)?;
+                        c.guards(m, s, &pre)?;
+                        Some(true)
+                    })();
+                    let is_complete = complete == Some(true);
+                    let abstracted = !is_complete || !c.query.functions.is_empty();
                     plan.pairs.push(Pair {
                         machine: m.name.clone(),
                         a: r.name.clone(),
                         b: s.name.clone(),
-                        query: result.filter(|()| !c.projected_pattern).map(|()| c.query),
+                        query: complete
+                            .filter(|_| !c.projected_pattern)
+                            .map(|_| c.query),
                         abstracted,
+                        syntactic_disjoint: false,
                     });
                 }
             }
