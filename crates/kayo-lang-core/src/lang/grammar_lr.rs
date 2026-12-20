@@ -2233,8 +2233,8 @@ pub fn token_matches_spec(spec: &CoreTokenSpec, tok: &str) -> bool {
                 .all(|b| b.is_ascii_hexdigit() || b == b'_');
     }
     if pat.starts_with("[0-9]") {
-        return tok.bytes().next().is_some_and(|b| b.is_ascii_digit())
-            && tok.bytes().all(|b| b.is_ascii_digit() || b == b'_');
+        // Digit-led patterns include decimal points, exponents and suffixes.
+        return match_token_prefix(spec, tok) == Some(tok.len());
     }
     if pat.contains("[A-Z]") && !pat.contains("a-zA-Z") {
         let mut bs = tok.bytes();
@@ -2282,6 +2282,24 @@ mod tests {
     use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreNonTerm, CoreTokenSpec, GrammarSourceKind};
 
     use crate::lang::elaborate_spec;
+
+    #[test]
+    fn numeric_token_unparsing_requires_a_full_pattern_match() {
+        let mut token = CoreTokenSpec {
+            name: "Number".to_owned(),
+            ty: TypeExpr::Str,
+            pattern: r"[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?(?:f32|f64)?".to_owned(),
+            scope: "number".to_owned(),
+            is_skip: false,
+        };
+        assert!(super::token_matches_spec(&token, "0.0f32"));
+        assert!(super::token_matches_spec(&token, "1.2e-3f64"));
+        assert!(!super::token_matches_spec(&token, "0.0f32x"));
+        assert!(!super::token_matches_spec(&token, "123"));
+        token.pattern = "[0-9]+".to_owned();
+        assert!(super::token_matches_spec(&token, "123"));
+        assert!(!super::token_matches_spec(&token, "1.0"));
+    }
 
     #[test]
     fn grammar_honors_skip_tokens_so_double_slash_operator_is_not_eaten_as_comment() {
