@@ -178,6 +178,149 @@ fn named_case_cache_tracks_order_bodies_and_observer_closure() {
 }
 
 #[test]
+fn warm_native_batch_replays_witness_without_deferred_search() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "fn f() -> Int { 1 } fn g() -> Int { 3 } test t { f() } test other { g() }";
+    let path = named_flow(dir.path(), src, &["t", "other"]);
+    let store = crate::lang::cache::MemoryCache::new();
+    let cache = artifacts::Outcomes::new(Some(&store));
+    let tc = ToolchainId::dev();
+    let run = |warm| {
+        let mut native = NativeBatch::default();
+        let (manifest, loaded, baseline) = run_cached(
+            &path,
+            Some(&[CompareLeg::CoreEval, CompareLeg::Native]),
+            None,
+            &cache,
+            Some(&mut native),
+        )
+        .expect("baseline");
+        assert_eq!(native.cache_hit, warm);
+        assert_eq!(native.coverage.is_empty(), warm);
+        assert!(!native.needs_deferred_search());
+        let core = check_and_elaborate(&loaded.base_program).expect("base");
+        let edits = [KayoFlowMutationInput {
+            id: "edit".into(),
+            misunderstanding: String::new(),
+            expect_survive: false,
+            overrides: BTreeMap::from([(loaded.entry_path.clone(), src.replace("{ 1 }", "{ 2 }"))]),
+        }];
+        let mut campaign = schemata::Campaign::prepare(None, &loaded, &edits, 1, Vec::new());
+        campaign.propose(&core, &loaded, &baseline, &edits, &native);
+        if warm {
+            assert_eq!(campaign.killers, [None]);
+        }
+        let coverage = collect_with_native(
+            &core,
+            &loaded,
+            None,
+            Some(&store),
+            Some(&tc),
+            native.coverage,
+        );
+        assert_eq!(coverage.per_case_rich["t"].fn_hits["f"], 1);
+        let base = core.digest_table();
+        let grade = || {
+            grade_curated(
+                &manifest,
+                &loaded,
+                &baseline,
+                &edits,
+                CompareLeg::CoreEval,
+                false,
+                Some(&base),
+                Some(&coverage.case_dep_sets),
+                Some(&store),
+                Some(&tc),
+                &campaign,
+            )
+            .entries
+            .remove(0)
+        };
+        let entry = grade();
+        assert_eq!(entry.status, "killed");
+        assert_eq!(entry.killer_case.as_deref(), Some("t"));
+        assert_eq!(
+            entry
+                .detail
+                .expect("detail")
+                .starts_with("witness-reverified"),
+            warm
+        );
+        if warm {
+            let mutant = campaign.curated[0].as_ref().expect("mutant").digest_table();
+            let mut witness = MutantKillWitness::lookup(
+                &store,
+                &tc,
+                base.world1_digest,
+                mutant.world1_digest,
+                CompareLeg::CoreEval.as_str(),
+            )
+            .expect("lookup")
+            .expect("witness");
+            witness.killer_case_id = "other".into();
+            witness.store(&store, &tc).expect("stale witness");
+            assert_eq!(grade().killer_case.as_deref(), Some("t"));
+        }
+        coverage.case_dep_sets
+    };
+    assert_eq!(run(false), run(true));
+}
+
+#[test]
+fn automatic_kill_witness_is_only_a_candidate_for_core_replay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "fn f(x: Int) -> Int { x } test a { f(0) } test b { f(1) }";
+    let path = named_flow(dir.path(), src, &["a", "b"]);
+    let (_, loaded, baseline) = run_kayo_flow(&path, None, None).expect("flow");
+    let core = check_and_elaborate(&loaded.base_program).expect("base");
+    let mutant = crate::lang::elaborate_spec(&src.replace("{ x }", "{ x + x }")).expect("edit");
+    let table = mutant.digest_table();
+    let coverage = collect_flow_spec_coverage(&core, &loaded);
+    let campaign =
+        schemata::Campaign::prepare(None, &loaded, &[], 1, vec![("edit".into(), mutant)]);
+    let store = crate::lang::cache::MemoryCache::new();
+    let tc = ToolchainId::dev();
+    let base = core.digest_table();
+    let grade = |baseline: &KayoFlowReport| {
+        grade_auto(
+            &loaded,
+            baseline,
+            Some(&coverage),
+            &campaign,
+            Some(&AutoWitnesses {
+                cache: &store,
+                toolchain: &tc,
+                base: &base,
+            }),
+        )
+    };
+    let cold = grade(&baseline);
+    assert_eq!(cold.killed_by, [Some("b".into())]);
+    let witness = || {
+        MutantKillWitness::lookup(
+            &store,
+            &tc,
+            base.world1_digest,
+            table.world1_digest,
+            CompareLeg::CoreEval.as_str(),
+        )
+        .expect("lookup")
+        .expect("witness")
+    };
+    assert_eq!(witness().killer_case_id, "b");
+    assert_eq!(grade(&baseline), cold);
+    let mut stale = witness();
+    stale.killer_case_id = "a".into();
+    stale.store(&store, &tc).expect("stale");
+    assert_eq!(grade(&baseline), cold);
+    assert_eq!(witness().killer_case_id, "b");
+    let mut changed = baseline;
+    changed.cases[1].holds = false;
+    assert_eq!(grade(&changed).killed, 0);
+}
+
+#[test]
 fn missing_native_hit_cannot_prune_tuple_key_killer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let src = "
@@ -214,7 +357,7 @@ fn missing_native_hit_cannot_prune_tuple_key_killer() {
             crate::lang::elaborate_spec(&missed).expect("miss mutant"),
         )],
     );
-    let survivors = grade_auto(&loaded, &baseline, Some(&observed), &untouched);
+    let survivors = grade_auto(&loaded, &baseline, Some(&observed), &untouched, None);
     assert_eq!(survivors.survived.len(), 1);
     assert!(survivors.coverage_lies.is_empty());
     assert_eq!(row.1.fn_hits.remove("hit"), Some(1));
@@ -272,7 +415,7 @@ fn missing_native_hit_cannot_prune_tuple_key_killer() {
         ..Default::default()
     };
     assert_eq!(
-        grade_auto(&loaded, &baseline, Some(&coverage), &campaign).killed,
+        grade_auto(&loaded, &baseline, Some(&coverage), &campaign, None).killed,
         1
     );
 }
@@ -341,7 +484,7 @@ fn inconclusive_mutants_never_earn_a_kill_or_survival() {
             );
             assert_eq!(report.entries[1].status, "error");
             assert_eq!(report.entries[2].status, "static_refused");
-            let auto = grade_auto(&loaded, &baseline, None, &campaign);
+            let auto = grade_auto(&loaded, &baseline, None, &campaign, None);
             assert_eq!(
                 (auto.killed, auto.survived.len(), auto.inconclusive.len()),
                 (0, 0, 1)
@@ -420,7 +563,7 @@ fn inline_double_underscore_function_is_covered_and_killed() {
     assert!(coverage.case_dep_sets["t"].is_affected_by_world1(&mutant, &mutant.digest_table()));
     let campaign =
         schemata::Campaign::prepare(None, &loaded, &[], 1, vec![("edit".into(), mutant)]);
-    let report = grade_auto(&loaded, &baseline, Some(&coverage), &campaign);
+    let report = grade_auto(&loaded, &baseline, Some(&coverage), &campaign, None);
     assert_eq!(report.killed_by, [Some("t".to_owned())]);
 }
 
@@ -438,7 +581,7 @@ fn repeated_automatic_edits_keep_distinct_inconclusive_entries() {
     }
     baseline.cases[0].legs.clear();
     let campaign = schemata::Campaign::prepare(None, &loaded, &[], 1, auto);
-    let report = grade_auto(&loaded, &baseline, None, &campaign);
+    let report = grade_auto(&loaded, &baseline, None, &campaign, None);
     assert_eq!(report.total, 2);
     assert_eq!(report.inconclusive.len(), 2, "{report:?}");
 }

@@ -8,7 +8,7 @@
    "inherited": false,
    "dir": "../../../lean/kayo-prelude",
    "copy": false,
-   "configFile": "lakefile.lean"}],
+   "configFile": "lakefile.toml"}],
  "name": "«kayo-lang-proofs»",
  "lakeDir": ".lake",
  "fixedToolchain": false}

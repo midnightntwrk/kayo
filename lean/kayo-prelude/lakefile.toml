@@ -1,0 +1,9 @@
+name = "«kayo-prelude»"
+defaultTargets = ["KayoPrelude"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "KayoPrelude"
+roots = ["KayoPrelude", "KayoPrelude.Tests"]

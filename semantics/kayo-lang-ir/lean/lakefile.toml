@@ -1,0 +1,13 @@
+name = "«core-ir-proofs»"
+defaultTargets = ["Spec", "CoreIrProofs"]
+
+[[require]]
+name = "«kayo-prelude»"
+path = "../../../lean/kayo-prelude"
+
+[[lean_lib]]
+name = "Spec"
+
+[[lean_lib]]
+name = "CoreIrProofs"
+globs = ["CoreIrProofs.+"]

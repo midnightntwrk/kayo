@@ -1,0 +1,13 @@
+name = "«kayo-lang-proofs»"
+defaultTargets = ["Spec", "KayoLangProofs"]
+
+[[require]]
+name = "«kayo-prelude»"
+path = "../../../lean/kayo-prelude"
+
+[[lean_lib]]
+name = "Spec"
+
+[[lean_lib]]
+name = "KayoLangProofs"
+globs = ["KayoLangProofs.*"]

@@ -103,7 +103,7 @@ pub struct KayoFlowOracleSection {
     pub prove: bool,
     /// Object worker limit.
     pub jobs: Option<usize>,
-    /// Per-object KORE timeout.
+    /// KORE timeout for objects and specification self-tests.
     pub kore_lean_timeout_secs: Option<u64>,
 }
 
@@ -725,6 +725,18 @@ pub fn run_kayo_flow(
 pub(crate) type NativeCoverage =
     BTreeMap<String, (CanonicalOutcome, crate::lang::coverage::RichCaseCoverage)>;
 
+#[derive(Default)]
+pub(crate) struct NativeBatch {
+    pub coverage: NativeCoverage,
+    pub cache_hit: bool,
+}
+
+impl NativeBatch {
+    pub fn needs_deferred_search(&self) -> bool {
+        !self.cache_hit && self.coverage.is_empty()
+    }
+}
+
 pub(crate) fn native_coverage_or_fallback(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
@@ -806,7 +818,7 @@ pub(crate) fn run_cached(
     legs_override: Option<&[CompareLeg]>,
     oracle_cmd_override: Option<&[String]>,
     cache: &artifacts::Outcomes<'_>,
-    coverage: Option<&mut NativeCoverage>,
+    coverage: Option<&mut NativeBatch>,
 ) -> Result<(KayoFlowManifest, LoadedFlowSpec, KayoFlowReport), LangError> {
     let started = Instant::now();
     let (manifest, loaded) = prepare_kayo_flow(manifest_path, oracle_cmd_override)?;
@@ -838,7 +850,7 @@ pub(crate) fn run_prepared(
     legs_override: Option<&[CompareLeg]>,
     command_oracle: bool,
     cache: &artifacts::Outcomes<'_>,
-    coverage: Option<&mut NativeCoverage>,
+    coverage: Option<&mut NativeBatch>,
     started: Instant,
 ) -> Result<KayoFlowReport, LangError> {
     let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
@@ -883,7 +895,10 @@ pub(crate) fn run_prepared(
     let joint = coverage.is_some();
     let results = crate::lang::compare::ordered_workers(active.len(), jobs, |i| {
         let leg = active[i];
-        let mut hits = NativeCoverage::new();
+        let mut native = NativeBatch {
+            cache_hit: true,
+            ..Default::default()
+        };
         let selected: Vec<_> = resolved_tests
             .iter()
             .enumerate()
@@ -893,6 +908,7 @@ pub(crate) fn run_prepared(
         let tests: Vec<_> = selected.iter().map(|(_, t)| *t).collect();
         let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
         let mut run = || {
+            native.cache_hit = false;
             if leg == CompareLeg::Native
                 && joint
                 && let Some(rows) = joint_native_batch(
@@ -900,7 +916,7 @@ pub(crate) fn run_prepared(
                     &tests,
                     &loaded.wasm_hooks,
                     |idx| flat_meta[selected[idx].0].0.id.clone(),
-                    &mut hits,
+                    &mut native.coverage,
                 )
             {
                 return rows;
@@ -937,15 +953,15 @@ pub(crate) fn run_prepared(
         for ((index, _), value) in selected.into_iter().zip(results) {
             outputs[index] = value;
         }
-        Ok((leg, outputs, hits))
+        Ok((leg, outputs, native))
     });
     let mut coverage = coverage;
     for result in results {
-        let (leg, outputs, hits) = result?;
+        let (leg, outputs, native) = result?;
         if leg == CompareLeg::Native
-            && let Some(map) = coverage.take()
+            && let Some(batch) = coverage.take()
         {
-            map.extend(hits);
+            *batch = native;
         }
         per_leg_outputs.insert(leg, outputs);
     }
@@ -2577,7 +2593,7 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
         &[],
         spec_cov.map(|c| &c.case_dep_sets),
     );
-    grade_auto(loaded, baseline, spec_cov, &campaign)
+    grade_auto(loaded, baseline, spec_cov, &campaign, None)
 }
 
 pub(crate) fn generate_auto(
@@ -2602,21 +2618,60 @@ pub(crate) fn generate_auto(
     mutants
 }
 
-pub(crate) fn grade_auto(
-    loaded: &LoadedFlowSpec,
-    baseline: &KayoFlowReport,
-    spec_cov: Option<&FlowSpecCoverage>,
-    campaign: &schemata::Campaign,
-) -> MutationKillReport {
-    let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
-        baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
-    let spec_label = loaded
-        .entry_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("spec")
-        .to_owned();
+pub(crate) struct AutoWitnesses<'a> {
+    pub cache: &'a dyn ArtifactCache,
+    pub toolchain: &'a ToolchainId,
+    pub base: &'a CoreDigestTable,
+}
 
+impl AutoWitnesses<'_> {
+    fn killer(&self, mutant: &CoreDigestTable) -> Option<String> {
+        MutantKillWitness::lookup(
+            self.cache,
+            self.toolchain,
+            self.base.world1_digest,
+            mutant.world1_digest,
+            CompareLeg::CoreEval.as_str(),
+        )
+        .inspect_err(|err| eprintln!("automatic witness lookup failed: {err}"))
+        .ok()?
+        .map(|w| w.killer_case_id)
+    }
+
+    fn record(
+        &self,
+        mutant: &CoreDigestTable,
+        tag: &str,
+        before: &KayoFlowCaseReport,
+        after: &KayoFlowCaseReport,
+    ) {
+        let leg = CompareLeg::CoreEval.as_str();
+        let (Some(baseline), Some(outcome)) = (
+            before.legs.get(leg).or(before.oracle.as_ref()),
+            after.legs.get(leg),
+        ) else {
+            return;
+        };
+        let witness = MutantKillWitness {
+            mutant_id: tag.to_owned(),
+            baseline_world1_digest: self.base.world1_digest,
+            mutant_world1_digest: mutant.world1_digest,
+            killer_case_id: before.id.clone(),
+            leg: leg.to_owned(),
+            baseline_outcome: baseline.clone(),
+            mutant_outcome: outcome.clone(),
+            killer_dep_set_digest: None,
+        };
+        if let Err(err) = witness.store(self.cache, self.toolchain) {
+            eprintln!("automatic witness write failed: {err}");
+        }
+    }
+}
+
+fn auto_candidates(
+    loaded: &LoadedFlowSpec,
+    baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
+) -> Vec<(usize, usize)> {
     // Order baseline vectors deterministically (never sort by wall_ms).
     let mut candidates: Vec<(usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
@@ -2633,6 +2688,26 @@ pub(crate) fn grade_auto(
     }
     candidates.sort_unstable();
 
+    candidates
+}
+
+pub(crate) fn grade_auto(
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    spec_cov: Option<&FlowSpecCoverage>,
+    campaign: &schemata::Campaign,
+    witnesses: Option<&AutoWitnesses<'_>>,
+) -> MutationKillReport {
+    let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
+        baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let spec_label = loaded
+        .entry_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("spec")
+        .to_owned();
+
+    let candidates = auto_candidates(loaded, &baseline_by_id);
     let mut report = MutationKillReport::default();
     let jobs = if loaded.wasm_hooks.is_empty() { 8 } else { 1 };
     let results = crate::lang::compare::ordered_workers(campaign.auto.len(), jobs, |index| {
@@ -2643,7 +2718,15 @@ pub(crate) fn grade_auto(
         let mut any_replayed = false;
         let mut any_reached = false;
         let mutated_table = spec_cov.map(|_| mutated_core.digest_table());
-        let first = campaign.killers[campaign.curated.len() + index];
+        let cache = witnesses.zip(mutated_table.as_ref());
+        let cached = cache.and_then(|(store, table)| store.killer(table));
+        let first = campaign.killers[campaign.curated.len() + index].or_else(|| {
+            let killer = cached.as_ref()?;
+            candidates
+                .iter()
+                .copied()
+                .find(|&(si, vi)| loaded.vectors[si].1[vi].id == *killer)
+        });
         for (si, vi) in first
             .into_iter()
             .chain(candidates.iter().copied().filter(|c| Some(*c) != first))
@@ -2677,6 +2760,11 @@ pub(crate) fn grade_auto(
             );
             match mutation_changed(bc, &res, CompareLeg::CoreEval) {
                 Ok(true) => {
+                    if let Some((store, table)) = cache
+                        && cached.as_ref() != Some(&v.id)
+                    {
+                        store.record(table, &full_tag, bc, &res);
+                    }
                     killed_by_case = Some(v.id.clone());
                     break;
                 }

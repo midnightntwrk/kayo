@@ -1346,7 +1346,13 @@ pub fn evaluate_core_leg_batch_with_hooks(
     tests: &[&TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<CanonicalOutcome> {
-    evaluate_batch(leg, base_core, tests, wasm_hooks, KORE_LEAN_TIMEOUT_SECS)
+    evaluate_batch_with_timeout(
+        leg,
+        base_core,
+        tests,
+        wasm_hooks,
+        kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS),
+    )
 }
 
 /// Run bounded, independent evaluations with large stacks and deterministic ordering.
@@ -1422,12 +1428,14 @@ fn core_batch_with_jobs(
     .collect()
 }
 
-fn evaluate_batch(
+/// Evaluate a batch with the already resolved KORE wall-clock limit.
+#[must_use]
+pub fn evaluate_batch_with_timeout(
     leg: CompareLeg,
     base_core: &CoreProgram,
     tests: &[&TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-    kore_timeout_secs: u64,
+    kore_timeout: std::time::Duration,
 ) -> Vec<CanonicalOutcome> {
     if tests.is_empty() {
         return Vec::new();
@@ -1456,9 +1464,7 @@ fn evaluate_batch(
             .collect(),
         CompareLeg::Native => eval_core_native_batch_with_hooks(base_core, tests, wasm_hooks),
         CompareLeg::Lean => eval_core_lean_batch(base_core, tests),
-        CompareLeg::KoreLean => {
-            eval_core_kore_lean_batch(base_core, tests, kore_lean_timeout(kore_timeout_secs))
-        }
+        CompareLeg::KoreLean => eval_core_kore_lean_batch(base_core, tests, kore_timeout),
         CompareLeg::Symbolic if wasm_hooks.is_empty() => symbolic_batch(base_core, tests),
         CompareLeg::Symbolic | CompareLeg::Tooling => tests
             .iter()
@@ -1496,6 +1502,7 @@ pub fn compare_tests_with_timeout(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     kore_timeout_secs: u64,
 ) -> Vec<(String, BTreeMap<CompareLeg, CanonicalOutcome>)> {
+    let timeout = kore_lean_timeout(kore_timeout_secs);
     let test_refs: Vec<&TestDecl> = core.tests.iter().collect();
     let jobs = if wasm_hooks.is_empty() {
         batch_jobs()
@@ -1505,7 +1512,7 @@ pub fn compare_tests_with_timeout(
     let per_leg: BTreeMap<_, _> = ordered_workers(legs.len(), jobs, |i| {
         let leg = legs[i];
         let started = std::time::Instant::now();
-        let results = evaluate_batch(leg, core, &test_refs, wasm_hooks, kore_timeout_secs);
+        let results = evaluate_batch_with_timeout(leg, core, &test_refs, wasm_hooks, timeout);
         if std::env::var_os("KAYO_PROFILE").is_some() {
             eprintln!(
                 "profile tests.{} {}",
@@ -1815,7 +1822,9 @@ pub fn kore_lean_binary() -> Option<PathBuf> {
     resolve_kore_lean_binary()
 }
 
-fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
+/// Resolve the environment override before keying or executing a KORE batch.
+#[must_use]
+pub fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
     let secs = std::env::var("KAYO_KORE_LEAN_TIMEOUT_SECS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())

@@ -29,6 +29,7 @@ thiserror = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+wast = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

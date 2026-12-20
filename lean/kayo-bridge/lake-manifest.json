@@ -16,7 +16,7 @@
    "inherited": false,
    "dir": "../kayo-prelude",
    "copy": false,
-   "configFile": "lakefile.lean"}],
+   "configFile": "lakefile.toml"}],
  "name": "«kayo-bridge»",
  "lakeDir": ".lake",
  "fixedToolchain": false}

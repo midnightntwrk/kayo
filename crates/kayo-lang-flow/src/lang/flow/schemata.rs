@@ -34,8 +34,14 @@ impl Campaign {
             auto,
             killers: vec![None; count],
         };
-        if let Some(core) = base
-            && count > 0
+        if let Some(core) = base {
+            campaign.compile(core, loaded);
+        }
+        campaign
+    }
+
+    fn compile(&mut self, core: &CoreProgram, loaded: &LoadedFlowSpec) {
+        if !self.killers.is_empty()
             && loaded.wasm_hooks.is_empty()
             && loaded.vectors.iter().flat_map(|(_, vs)| vs).any(|v| {
                 resolve_vector_test(loaded, core, v)
@@ -43,8 +49,8 @@ impl Campaign {
             })
         {
             let _timer = crate::lang::Profile::start("mutation.compile");
-            let programs: Vec<_> = campaign.programs().map(|(_, p)| p).collect();
-            campaign.runner = match MutantSchemata::build(core, &programs) {
+            let programs: Vec<_> = self.programs().map(|(_, p)| p).collect();
+            self.runner = match MutantSchemata::build(core, &programs) {
                 Ok(result) => result,
                 Err(e) => {
                     eprintln!("schemata compilation failed, falling back to CoreEval: {e}");
@@ -52,7 +58,6 @@ impl Campaign {
                 }
             };
         }
-        campaign
     }
 
     fn programs(&self) -> impl Iterator<Item = (usize, &CoreProgram)> {
@@ -72,9 +77,13 @@ impl Campaign {
         loaded: &LoadedFlowSpec,
         baseline: &KayoFlowReport,
         edits: &[KayoFlowMutationInput],
-        native: &super::NativeCoverage,
+        native: &super::NativeBatch,
     ) {
-        if self.runner.is_none() || native.is_empty() {
+        if native.cache_hit {
+            return;
+        }
+        self.compile(base, loaded);
+        if self.runner.is_none() || native.coverage.is_empty() {
             return;
         }
         let _timer = crate::lang::Profile::start("mutation.propose");
@@ -84,7 +93,7 @@ impl Campaign {
             .iter()
             .flat_map(|(_, vs)| vs)
             .filter_map(|v| {
-                let (_, coverage) = native.get(&v.id)?;
+                let (_, coverage) = native.coverage.get(&v.id)?;
                 let test = resolve_vector_test(loaded, base, v).ok()?;
                 let deps = super::build_dep_set_from_rich(base, &test, &table, coverage);
                 Some((v.id.clone(), deps))
@@ -249,7 +258,7 @@ mod tests {
                                 c,
                             )
                             .entries,
-                            grade_auto(&loaded, &baseline, optimized.then_some(&coverage), c),
+                            grade_auto(&loaded, &baseline, optimized.then_some(&coverage), c, None),
                         )
                     };
                     let expected = grade(&campaign, false);

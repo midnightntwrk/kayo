@@ -18,9 +18,10 @@ use crate::lang::LangError;
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, LegVerdict, NotRunReason, RefusalPhase, compare_core_all_tests,
-    compare_tests_with_timeout, evaluate_core_leg, judge_leg, lang_error_to_outcome,
-    load_kayo_cases, unavailable_reason,
+    evaluate_batch_with_timeout, evaluate_core_leg, judge_leg, kore_lean_timeout,
+    lang_error_to_outcome, load_kayo_cases, unavailable_reason,
 };
+use crate::lang::flow::artifacts::Outcomes;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_with_native,
     find_sibling_mutations_toml, generate_auto, grade_auto, grade_curated, load_mutations_toml,
@@ -477,7 +478,8 @@ pub(super) fn run_kayo_corpus_audit(
     ))
 }
 
-struct PreparedDriver {
+struct PreparedDriver<'a> {
+    cache: Outcomes<'a>,
     manifest: KayoFlowManifest,
     loaded: LoadedFlowSpec,
     base_core: crate::lang::core_ir::CoreProgram,
@@ -510,6 +512,7 @@ pub(super) fn run_external_driver_audit(
     let (manifest, loaded) = prepare_kayo_flow(target, None)?;
     let base_core = check_and_elaborate(&loaded.base_program)?;
     let prepared = PreparedDriver {
+        cache: Outcomes::new(objects.cache),
         manifest,
         loaded,
         base_core,
@@ -540,7 +543,7 @@ pub(super) fn run_external_driver_audit(
 )]
 fn audit_prepared_driver<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
-    prepared: &'scope PreparedDriver,
+    prepared: &'scope PreparedDriver<'_>,
     target: &'scope Path,
     ledger_path: &Path,
     clock: &mut super::PhaseClock,
@@ -553,6 +556,7 @@ fn audit_prepared_driver<'scope>(
     objects: &super::ObjectOptions<'_>,
 ) -> Result<AuditReport, LangError> {
     let PreparedDriver {
+        cache,
         manifest,
         loaded,
         base_core,
@@ -563,7 +567,6 @@ fn audit_prepared_driver<'scope>(
         LegsSource::Cli | LegsSource::Fast => opts.legs.clone(),
     };
     let disabled = disabled_reason(opts.legs_source, true);
-    let cache = crate::lang::flow::artifacts::Outcomes::new(objects.cache);
     let live = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref())
         .filter(|dir| {
             dir.join("lake-manifest.json").is_file()
@@ -579,7 +582,7 @@ fn audit_prepared_driver<'scope>(
         });
     let run_self = move || {
         let _timer = crate::lang::Profile::start("flow.self");
-        spec_self_tests(base_core, loaded, ledger, repo_root)
+        spec_self_tests(prepared, ledger, repo_root)
     };
     let self_tests = loaded.wasm_hooks.is_empty().then(|| scope.spawn(run_self));
     let preparation = std::thread::Builder::new()
@@ -601,7 +604,7 @@ fn audit_prepared_driver<'scope>(
                 Vec::new()
             };
             let campaign = Campaign::prepare(
-                Some(base_core),
+                None,
                 loaded,
                 &mut_inputs,
                 manifest.oracle.jobs.unwrap_or(1),
@@ -610,7 +613,7 @@ fn audit_prepared_driver<'scope>(
             Ok::<_, LangError>((catalog, mut_inputs, campaign))
         })
         .expect("spawn mutation preparation");
-    let mut native = BTreeMap::new();
+    let mut native = crate::lang::flow::NativeBatch::default();
     let timer = crate::lang::Profile::start("flow.spec");
     let flow_report = run_prepared(
         target,
@@ -619,7 +622,7 @@ fn audit_prepared_driver<'scope>(
         base_core,
         Some(&eff),
         false,
-        &cache,
+        cache,
         Some(&mut native),
         started,
     )?;
@@ -800,13 +803,13 @@ fn audit_prepared_driver<'scope>(
             })
             .expect("spawn native proposals");
         let timer = crate::lang::Profile::start("flow.objects");
-        super::object::compare(manifest, &mut case_entries, objects, &cache, opts.run_prove)?;
+        super::object::compare(manifest, &mut case_entries, objects, cache, opts.run_prove)?;
         drop(timer);
         clock.record(|t| &mut t.flow_ms);
         proposals.join().expect("native proposals")
     })?;
     clock.record(|t| &mut t.curated_mutations_ms);
-    let deferred = native.is_empty();
+    let deferred = native.needs_deferred_search();
     let corpus_len = case_entries.len();
     // Dynamic rule, function, depth-2 & grammar-production coverage of `[spec]` accumulated
     // ONLY from `Holds` corpus vectors (Invariant I-4; preserves intentional `expect = "refused:*"`!).
@@ -834,7 +837,7 @@ fn audit_prepared_driver<'scope>(
         Some(&holds_case_ids),
         objects.cache,
         Some(&cov_toolchain),
-        native,
+        native.coverage,
     );
     for oid in spec_cov.rich.hit_obligation_ids() {
         fired_rules.insert(oid);
@@ -947,7 +950,21 @@ fn audit_prepared_driver<'scope>(
     // Automatic surface-AST + Core-IR mutations of `[spec]` checked against the corpus
     // with `CaseDepSet`-guided `unreached` pruning & "Coverage Lies" detection.
     let timer = crate::lang::Profile::start("mutation.auto");
-    let mutations = grade_auto(loaded, &flow_report, Some(&spec_cov), &campaign);
+    let witnesses = objects
+        .cache
+        .zip(base_core.digest_table_cached())
+        .map(|(cache, base)| crate::lang::flow::AutoWitnesses {
+            cache,
+            toolchain: &cov_toolchain,
+            base,
+        });
+    let mutations = grade_auto(
+        loaded,
+        &flow_report,
+        Some(&spec_cov),
+        &campaign,
+        witnesses.as_ref(),
+    );
     drop(timer);
     // The graded reports own their witnesses. Release the independent IR trees
     // while proofs run, and charge any outstanding wait to the campaign.
@@ -1066,7 +1083,7 @@ fn audit_prepared_driver<'scope>(
         subjects.push(row);
     }
     case_entries
-        .extend(self_tests.map_or_else(run_self, |job| job.join().expect("self-test worker")));
+        .extend(self_tests.map_or_else(run_self, |job| job.join().expect("self-test worker"))?);
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, manifest);
 
     clock.record(|t| &mut t.flow_ms);
@@ -1568,7 +1585,7 @@ fn audit_prepared_driver<'scope>(
             base_core,
             eval_fn,
             &loaded.wasm_hooks,
-            &cache,
+            cache,
             objects.cache,
         )?;
         report.axes.push(super::AxisScore::build(
@@ -2882,23 +2899,79 @@ fn subject_rows(
         .collect()
 }
 
-fn spec_self_tests(
+fn self_test_batches(
     core: &crate::lang::core_ir::CoreProgram,
-    loaded: &LoadedFlowSpec,
+    legs: &[CompareLeg],
+    hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+    timeout: std::time::Duration,
+    cache: &Outcomes<'_>,
+) -> Result<BTreeMap<CompareLeg, Vec<CanonicalOutcome>>, LangError> {
+    if core.tests.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let tests: Vec<_> = core.tests.iter().collect();
+    let digest = crate::lang::flow::resolved_batch_digest(core, &tests);
+    let hooks_digest = crate::lang::cache::compute_hooks_digest(hooks);
+    let jobs = if hooks.is_empty() { legs.len() } else { 1 };
+    crate::lang::compare::ordered_workers(legs.len(), jobs, |i| {
+        let leg = legs[i];
+        let label = format!("tests.{}", leg.as_str());
+        let _timer = crate::lang::Profile::start(&label);
+        let results = cache.batch(
+            "hillclimb-self-tests",
+            leg,
+            &[
+                core.semantic_digest.as_bytes(),
+                digest.as_bytes(),
+                hooks_digest.as_bytes(),
+                &timeout.as_secs().to_le_bytes(),
+                &crate::lang::compare::KORE_LEAN_BUDGET.to_le_bytes(),
+            ],
+            || evaluate_batch_with_timeout(leg, core, &tests, hooks, timeout),
+        )?;
+        if results.len() != tests.len() {
+            return Err(LangError::Backend {
+                backend: "spec-self-tests",
+                detail: format!("{} batch length mismatch", leg.as_str()),
+            });
+        }
+        Ok((leg, results))
+    })
+    .into_iter()
+    .collect()
+}
+
+fn spec_self_tests(
+    prepared: &PreparedDriver<'_>,
     ledger: &ReviewLedger,
     root: Option<&Path>,
-) -> Vec<CaseAuditEntry> {
-    let results =
-        compare_tests_with_timeout(core, &CompareLeg::CANONICAL, &loaded.wasm_hooks, 30);
-    results
-        .into_iter()
+) -> Result<Vec<CaseAuditEntry>, LangError> {
+    let PreparedDriver {
+        manifest,
+        loaded,
+        base_core,
+        cache,
+    } = prepared;
+    let timeout = kore_lean_timeout(manifest.oracle.kore_lean_timeout_secs.unwrap_or(30));
+    let outcomes = self_test_batches(
+        base_core,
+        &CompareLeg::CANONICAL,
+        &loaded.wasm_hooks,
+        timeout,
+        cache,
+    )?;
+    Ok(base_core
+        .tests
+        .iter()
         .zip(loaded.self_test_sources())
-        .map(|((name, outcomes), (id, path, source))| {
-            let reference = &outcomes[&CompareLeg::CoreEval];
+        .enumerate()
+        .map(|(idx, (test, (id, path, source)))| {
+            let reference = &outcomes[&CompareLeg::CoreEval][idx];
             let (outcome_kind, outcome_summary) = describe_canonical_outcome(reference);
             let legs: BTreeMap<_, _> = outcomes
                 .iter()
-                .map(|(&leg, out)| {
+                .map(|(&leg, batch)| {
+                    let out = &batch[idx];
                     let verdict = judge_leg(leg, reference, out);
                     let output = describe_canonical_outcome(out).1;
                     (
@@ -2913,7 +2986,7 @@ fn spec_self_tests(
                 path: rel_display(&path, root),
                 group_key: "spec-self-tests".to_owned(),
                 group_label: "Specification self-tests".to_owned(),
-                description: name,
+                description: test.name.clone(),
                 outcome_kind,
                 outcome_summary,
                 parity_ok: !legs.values().any(LegCell::failed),
@@ -2924,7 +2997,7 @@ fn spec_self_tests(
                 source,
             }
         })
-        .collect()
+        .collect())
 }
 
 #[expect(
@@ -3264,6 +3337,155 @@ refusals=["code"]"#,
         );
         assert!(rows[0].reached);
         assert_eq!(rows[0].witness_cases, ["a", "b"]);
+    }
+
+    #[test]
+    fn self_test_cache_tracks_order_bodies_observer_closure_and_timeout() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let store = crate::lang::cache::MemoryCache::new();
+        let cache = Outcomes::new(Some(&store));
+        let run = |source: &str, seconds, cache: &Outcomes<'_>| {
+            let core = crate::lang::elaborate_spec(source).expect("spec");
+            self_test_batches(
+                &core,
+                &[CompareLeg::CoreEval],
+                &BTreeMap::new(),
+                std::time::Duration::from_secs(seconds),
+                cache,
+            )
+            .expect("batch")
+            .remove(&CompareLeg::CoreEval)
+            .expect("core")
+        };
+        let source = "fn f() -> Int { 1 }
+            query inner() -> Bool { true }
+            law bridge: inner();
+            query outer() -> Bool { bridge() }
+            test a { if outer() { f() } else { 2 } } test b { 3 }";
+        let cold = run(source, 30, &cache);
+        assert_eq!(cold, run(source, 30, &cache));
+        assert_eq!(
+            (cache.hits.load(Relaxed), cache.misses.load(Relaxed)),
+            (1, 1)
+        );
+        for changed in [
+            source.replace("{ 3 }", "{ 4 }"),
+            source.replace("true", "false"),
+            source.replace("{ 1 }", "{ 5 }"),
+        ] {
+            assert_ne!(cold, run(&changed, 30, &cache));
+        }
+        let reordered = format!(
+            "test b {{ 3 }} {}",
+            source.trim_end_matches(" test b { 3 }")
+        );
+        assert_eq!(
+            run(&reordered, 30, &cache),
+            [cold[1].clone(), cold[0].clone()]
+        );
+        assert_eq!(cold, run(source, 31, &cache));
+        assert_eq!(
+            (cache.hits.load(Relaxed), cache.misses.load(Relaxed)),
+            (1, 6)
+        );
+        let disabled = Outcomes::default();
+        assert_eq!(cold, run(source, 30, &disabled));
+        assert_eq!(
+            (disabled.hits.load(Relaxed), disabled.misses.load(Relaxed)),
+            (0, 0)
+        );
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn self_test_cache_tracks_hook_code_and_fuel() {
+        use kayo_hooks::{GuestPoolConfig, WasmHookRuntime};
+        use std::sync::atomic::Ordering::Relaxed;
+        let core = crate::lang::elaborate_spec(
+            "
+            effect BusMem { fn read(addr: U16) -> U8; }
+            machine Cpu [BusMem] {
+                tapes { x: U8 }
+                rule step() { x: a => op } where { let op = BusMem::read(0); }
+            }
+            test t { Cpu::init({ x: 0 }).step().last.tapes.x }
+        ",
+        )
+        .expect("spec");
+        let store = crate::lang::cache::MemoryCache::new();
+        let cache = Outcomes::new(Some(&store));
+        let run = |op, fuel_per_call| {
+            let wat = format!(
+                r#"(component
+                (core module $m (func (export "read") (param i32) (result i32) i32.const {op}))
+                (core instance $i (instantiate $m))
+                (func $read (param "addr" u16) (result u8) (canon lift (core func $i "read")))
+                (instance $bus (export "read" (func $read)))
+                (export "kayo:spec/bus-mem@0.1.0" (instance $bus)))"#
+            );
+            let buf = wast::parser::ParseBuffer::new(&wat).expect("parse");
+            let bytes = wast::parser::parse::<wast::Wat>(&buf)
+                .expect("component")
+                .encode()
+                .expect("wasm");
+            let cfg = GuestPoolConfig {
+                fuel_per_call,
+                ..Default::default()
+            };
+            let hook = WasmHookRuntime::from_wasm_bytes(&bytes, cfg).expect("hook");
+            self_test_batches(
+                &core,
+                &[CompareLeg::CoreEval],
+                &BTreeMap::from([("BusMem".into(), std::sync::Arc::new(hook))]),
+                std::time::Duration::from_secs(30),
+                &cache,
+            )
+            .expect("batch")
+        };
+        let cold = run(1, 1000);
+        assert_eq!(cold, run(1, 1000));
+        assert_ne!(cold, run(2, 1000));
+        assert_eq!(cold, run(1, 2000));
+        assert_eq!(
+            (cache.hits.load(Relaxed), cache.misses.load(Relaxed)),
+            (1, 3)
+        );
+    }
+
+    #[test]
+    fn self_test_cache_rejects_entire_transient_batches() {
+        let store = crate::lang::cache::MemoryCache::new();
+        let cache = Outcomes::new(Some(&store));
+        for transient in [
+            CanonicalOutcome::Incomplete {
+                reason: "timeout".into(),
+            },
+            CanonicalOutcome::Error {
+                message: "error".into(),
+            },
+            CanonicalOutcome::NotRun {
+                reason: NotRunReason::DisabledByCli,
+            },
+            CanonicalOutcome::NotApplicable,
+        ] {
+            let results = cache
+                .batch(
+                    "hillclimb-self-tests",
+                    CompareLeg::Native,
+                    &[b"batch"],
+                    || {
+                        vec![
+                            CanonicalOutcome::Finished {
+                                value: "int(1)".into(),
+                            },
+                            transient.clone(),
+                        ]
+                    },
+                )
+                .expect("batch");
+            assert_eq!(results[1], transient);
+            assert_eq!(store.blob_count(), 0);
+        }
     }
 
     #[test]
