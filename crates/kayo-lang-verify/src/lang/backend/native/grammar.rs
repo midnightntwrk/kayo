@@ -19,11 +19,16 @@ pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     emit_multi_nonterm_lr_parser(out, g, ctx);
     let _ = writeln!(
         out,
-        "fn __kayo_fn_{gname}_parse_str(src: String) -> Result<Option<{ast}>, &'static str> {{\n    let toks = __kayo_fn_{gname}_lex(src)?;\n    __kayo_fn_{gname}_parse(toks)\n}}\n"
+        "fn __kayo_fn_{gname}_parse_str(src: String) -> Result<Option<{ast}>, &'static str> {{\n    let toks = __kayo_tokenize_{gname}(src, true)?;\n    __kayo_fn_{gname}_parse(toks)\n}}\n"
     );
     emit_cst_and_unparse_fns(out, g, ctx);
 
-    // Public ergonomic wrappers matching `kayo-lang` naming
+    emit_wrappers(out, g);
+}
+
+pub(super) fn emit_wrappers(out: &mut String, g: &CoreGrammar) {
+    let gname = &g.name;
+    let ast = &g.ast_ty;
     let _ = writeln!(
         out,
         "pub fn {}_lex(src: String) -> Vec<String> {{ __kayo_fn_{gname}_lex(src).expect(\"kayo refusal\") }}",
@@ -96,7 +101,7 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
     let lits_arr: Vec<String> = sym_lits.iter().map(|s| format!("{s:?}")).collect();
     let _ = writeln!(
         out,
-        "fn __kayo_fn_{gname}_lex(src: String) -> Result<Vec<String>, &'static str> {{"
+        "fn __kayo_fn_{gname}_lex(src: String) -> Result<Vec<String>, &'static str> {{ __kayo_tokenize_{gname}(src, false) }}\nfn __kayo_tokenize_{gname}(src: String, parsing: bool) -> Result<Vec<String>, &'static str> {{"
     );
     let _ = writeln!(
         out,
@@ -104,11 +109,36 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
         lits_arr.join(", ")
     );
     out.push_str(
-        r#"    let bytes = src.as_bytes();
+        r"    let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
     while i < bytes.len() {
         let b = bytes[i];
+        if parsing {
+",
+    );
+    let mut skips = g
+        .tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_skip)
+        .peekable();
+    if skips.peek().is_some() {
+        out.push_str("            let mut skip = 0usize;\n");
+        for (idx, _) in skips {
+            let _ = writeln!(
+                out,
+                "            skip = skip.max(__kayo_prefix_{gname}_{idx}(&src[i..]));"
+            );
+        }
+        out.push_str(
+            "            if skip > 0 && src.is_char_boundary(i + skip) { i += skip; continue; }\n",
+        );
+    } else {
+        out.push_str("            if b.is_ascii_whitespace() { i += 1; continue; }\n");
+    }
+    out.push_str(
+        r#"        } else {
         if b.is_ascii_whitespace() { i += 1; continue; }
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
@@ -120,6 +150,7 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
             i = (i + 2).min(bytes.len());
             continue;
+        }
         }
         if b == b'"' {
             let start = i;

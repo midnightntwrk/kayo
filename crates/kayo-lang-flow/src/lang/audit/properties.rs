@@ -128,8 +128,58 @@ impl AuditSettings {
     }
 }
 
+fn check_sources(
+    dir: &Path,
+    generated: &crate::lang::backend::BackendOutput,
+) -> Result<(), String> {
+    for file in &generated.files {
+        if Path::new(&file.path)
+            .extension()
+            .is_some_and(|ext| ext == "lean")
+            && file.path != "lakefile.lean"
+            && std::fs::read_to_string(dir.join(&file.path)).as_ref().ok() != Some(&file.contents)
+        {
+            return Err(format!("missing or stale generated module {}", file.path));
+        }
+    }
+    Ok(())
+}
+
+fn generated_package(core: &CoreProgram) -> Result<crate::lang::backend::BackendOutput, String> {
+    kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+        .ok_or_else(|| {
+            "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".to_owned()
+        })
+        .and_then(|prelude| LeanBackend::emit_modular(core, &prelude).map_err(|e| e.to_string()))
+}
+
+pub(super) struct LiveAudit {
+    digest: kayo_kore::ContentDigest,
+    result: Result<audit::AuditSummary, String>,
+}
+
+fn audit_package(dir: &Path) -> Result<audit::AuditSummary, String> {
+    let _timer = crate::lang::Profile::start("proof.audit");
+    audit::run_with_policy(
+        dir,
+        audit::Mode::Audit { paranoid: false },
+        audit::AuditPolicy::default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub(super) fn live_audit(dir: &Path, core: &CoreProgram) -> Result<LiveAudit, String> {
+    let digest = hash_lean_package_closure(dir);
+    let generated = generated_package(core)?;
+    check_sources(dir, &generated)?;
+    let result = audit_package(dir);
+    check_sources(dir, &generated)?;
+    Ok(LiveAudit { digest, result })
+}
+
 #[derive(Default)]
 pub(super) struct Assertions {
+    pub(super) live: Option<Result<LiveAudit, String>>,
     rows: Vec<SpecProperty>,
     unchecked_laws: usize,
     unchecked_bounds: bool,
@@ -157,15 +207,7 @@ impl Assertions {
         if s.lean_proofs == LeanProofsRequirement::Verified
             || (s.laws == LawsRequirement::AllProved && proofs.laws_unknown > 0)
         {
-            let generated =
-                kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
-                    .ok_or_else(|| {
-                        "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)"
-                            .to_owned()
-                    })
-                    .and_then(|prelude| {
-                        LeanBackend::emit_modular(core, &prelude).map_err(|e| e.to_string())
-                    });
+            let generated = generated_package(core);
             self.packages
                 .push((id.to_owned(), core.semantic_digest.clone(), generated));
             for law in &core.laws {
@@ -189,7 +231,9 @@ impl Assertions {
         self.codecs
             .extend(core.mappings.iter().map(|g| g.name.clone()));
         self.codecs.extend(self.grammars.iter().cloned());
+        let timer = crate::lang::Profile::start("proof.codec");
         codec::inspect(&mut self.rows, id, core, s, sources);
+        drop(timer);
 
         if !proofs.checked_specs.contains(id) {
             self.unchecked_laws +=
@@ -648,21 +692,12 @@ impl Assertions {
             return Err("expected one sealed specification per Lean package".into());
         };
         let generated = package.as_ref().map_err(Clone::clone)?;
-        let check_sources = || {
-            for file in &generated.files {
-                if Path::new(&file.path)
-                    .extension()
-                    .is_some_and(|ext| ext == "lean")
-                    && file.path != "lakefile.lean"
-                    && std::fs::read_to_string(dir.join(&file.path)).as_ref().ok()
-                        != Some(&file.contents)
-                {
-                    return Err(format!("missing or stale generated module {}", file.path));
-                }
-            }
-            Ok(())
-        };
-        check_sources()?;
+        check_sources(dir, generated)?;
+        if self.live.is_none() {
+            audit::initialize_manifest(dir).map_err(|e| e.to_string())?;
+            check_sources(dir, generated)?;
+        }
+        let pkg_digest = hash_lean_package_closure(dir);
 
         let mut target_leaves = BTreeSet::new();
         for id in self.statements.keys() {
@@ -671,7 +706,6 @@ impl Assertions {
             }
         }
         let cache_key = cache.map(|_| {
-            let pkg_digest = hash_lean_package_closure(dir);
             let mut parts: Vec<&[u8]> = vec![pkg_digest.as_bytes()];
             for leaf in &target_leaves {
                 parts.push(leaf.as_bytes());
@@ -696,15 +730,20 @@ impl Assertions {
             return Ok((summary, discharged));
         }
 
-        let summary = audit::run_with_policy(
-            dir,
-            audit::Mode::Audit { paranoid: false },
-            audit::AuditPolicy::default(),
-        )
-        .map_err(|e| e.to_string())?;
+        let summary = if let Some(live) = &self.live {
+            let checked = live.as_ref().map_err(Clone::clone)?;
+            if checked.digest != pkg_digest {
+                return Err("Lean package changed during verification".into());
+            }
+            checked.result.clone()?
+        } else {
+            audit_package(dir)?
+        };
 
+        let timer = crate::lang::Profile::start("proof.discover");
         let discovered =
             audit::discover_law_theorems(dir, &target_leaves).map_err(|e| e.to_string())?;
+        drop(timer);
         let mut obligations_to_check = Vec::new();
         let mut discharged = BTreeMap::new();
         for id in self.statements.keys() {
@@ -719,10 +758,15 @@ impl Assertions {
             discharged.insert(id.clone(), root.clone());
         }
         if !obligations_to_check.is_empty() {
+            let timer = crate::lang::Profile::start("proof.statements");
             audit::verify_law_statements(dir, &obligations_to_check, false)
                 .map_err(|e| e.to_string())?;
+            drop(timer);
         }
-        check_sources()?;
+        check_sources(dir, generated)?;
+        if pkg_digest != hash_lean_package_closure(dir) {
+            return Err("Lean package changed during verification".into());
+        }
         if let (Some(c), Some(key)) = (cache, &cache_key)
             && let Ok(bytes) = serde_json::to_vec(&(&summary, &discharged))
             && let Ok(digest) = c.put_blob(

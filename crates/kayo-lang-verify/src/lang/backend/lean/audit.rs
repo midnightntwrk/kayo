@@ -237,6 +237,22 @@ fn proc_err(err: kayo_process::ProcessError) -> io::Error {
     Error::other(err)
 }
 
+/// Initialize a fresh Lake package before sealing its source and dependency fingerprint.
+///
+/// # Errors
+/// Returns the same toolchain, target coverage and build errors as a live audit.
+pub fn initialize_manifest(dir: &Path) -> io::Result<()> {
+    if dir.join("lake-manifest.json").try_exists()? {
+        return Ok(());
+    }
+    check_toolchain(dir)?;
+    let mut modules = Vec::new();
+    collect_modules(dir, "", &mut modules)?;
+    modules.sort();
+    verify_all_modules_are_default_targets(dir, &modules)?;
+    ensure_lake_manifest(dir, &modules)
+}
+
 fn ensure_lake_manifest(dir: &Path, modules: &[String]) -> io::Result<()> {
     if dir.join("lake-manifest.json").try_exists()? {
         return Ok(());
@@ -420,7 +436,7 @@ fn is_stdlib_namespace(name: &str) -> bool {
 fn check_export_record(
     val: &serde_json::Value,
     names: &BTreeMap<u64, String>,
-    init_opaques: &BTreeSet<String>,
+    mut check_opaque: impl FnMut(&str, &mut Vec<String>),
     policy: AuditPolicy,
     violations: &mut Vec<String>,
     mut record_theorem: impl FnMut(&str),
@@ -448,11 +464,8 @@ fn check_export_record(
             violations.push(format!("forbidden KoreLean import `{name}`"));
         }
         let allowed_kore_repr = policy.allow_kore_lean && name.starts_with("KoreLean.instRepr");
-        if !init_opaques.contains(name)
-            && !is_stdlib_std_or_lean_opaque(name)
-            && !allowed_kore_repr
-        {
-            violations.push(format!("non-total opaque/partial declaration `{name}`"));
+        if !is_stdlib_std_or_lean_opaque(name) && !allowed_kore_repr {
+            check_opaque(name, violations);
         }
     } else if let Some(ind) = val.get("inductive") {
         for field in ["types", "ctors", "recs"] {
@@ -539,7 +552,11 @@ fn verify_leanexport_policy(
         check_export_record(
             &val,
             &names,
-            init_opaques,
+            |name, violations| {
+                if !init_opaques.contains(name) {
+                    violations.push(format!("non-total opaque/partial declaration `{name}`"));
+                }
+            },
             policy,
             &mut violations,
             |_| package_theorems += 1,
@@ -797,11 +814,33 @@ fn export_and_verify_policy(
     policy: AuditPolicy,
     export_out: &Path,
 ) -> io::Result<Vec<String>> {
-    use std::io::Write as _;
     if modules.is_empty() {
         return Err(Error::other("no Lean modules found to audit"));
     }
-    let init_opaques = stdlib_init_opaques(dir)?;
+    std::thread::scope(|scope| {
+        let init = scope.spawn(|| stdlib_init_opaques(dir));
+        let mut opaques = Vec::new();
+        let names = export_package(dir, modules, policy, export_out, &mut opaques)?;
+        let init = init
+            .join()
+            .map_err(|_| Error::other("Init export panicked"))??;
+        if let Some(name) = opaques.iter().find(|name| !init.contains(*name)) {
+            return Err(Error::other(format!(
+                "Lean totality/isolation policy rejected package:\n  - non-total opaque/partial declaration `{name}`"
+            )));
+        }
+        Ok(names)
+    })
+}
+
+fn export_package(
+    dir: &Path,
+    modules: &[String],
+    policy: AuditPolicy,
+    export_out: &Path,
+    opaques: &mut Vec<String>,
+) -> io::Result<Vec<String>> {
+    use std::io::Write as _;
     let mut child = kayo_process::StreamingChild::spawn(
         &kayo_process::ProcessSpec::new("lake")
             .current_dir(dir)
@@ -840,7 +879,7 @@ fn export_and_verify_policy(
         check_export_record(
             &val,
             &names,
-            init_opaques,
+            |name, _| opaques.push(name.to_owned()),
             policy,
             &mut violations,
             |name| {

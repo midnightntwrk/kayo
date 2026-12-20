@@ -13,6 +13,7 @@ pub mod adapter;
 pub(crate) mod artifacts;
 #[cfg(test)]
 mod native_coverage_tests;
+pub(crate) mod schemata;
 mod source;
 pub use adapter::{VectorDriver, lookup_vector_driver, register_vector_driver};
 pub use source::source_corpus_files;
@@ -774,23 +775,47 @@ pub(crate) fn joint_native_batch(
     Some(results)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "collects per-projection batches and restores source order"
-)]
 pub(crate) fn run_cached(
     manifest_path: &Path,
     legs_override: Option<&[CompareLeg]>,
     oracle_cmd_override: Option<&[String]>,
     cache: &artifacts::Outcomes<'_>,
-    mut coverage: Option<&mut NativeCoverage>,
+    coverage: Option<&mut NativeCoverage>,
 ) -> Result<(KayoFlowManifest, LoadedFlowSpec, KayoFlowReport), LangError> {
     let started = Instant::now();
     let (manifest, loaded) = prepare_kayo_flow(manifest_path, oracle_cmd_override)?;
-    let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
-
     let base_core = check_and_elaborate(&loaded.base_program)?;
+    let report = run_prepared(
+        manifest_path,
+        &manifest,
+        &loaded,
+        &base_core,
+        legs_override,
+        oracle_cmd_override.is_some(),
+        cache,
+        coverage,
+        started,
+    )?;
+    Ok((manifest, loaded, report))
+}
 
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "evaluate resolved projections against one shared program and restore source order"
+)]
+pub(crate) fn run_prepared(
+    manifest_path: &Path,
+    manifest: &KayoFlowManifest,
+    loaded: &LoadedFlowSpec,
+    base_core: &CoreProgram,
+    legs_override: Option<&[CompareLeg]>,
+    command_oracle: bool,
+    cache: &artifacts::Outcomes<'_>,
+    coverage: Option<&mut NativeCoverage>,
+    started: Instant,
+) -> Result<KayoFlowReport, LangError> {
+    let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
     // Flatten vectors and resolve each vector's `TestDecl` ONCE up front, then evaluate each leg
     // in single-compile batch mode (compiling `[spec]` ONCE per leg instead of N times!).
     let mut flat_meta = Vec::new();
@@ -808,7 +833,7 @@ pub(crate) fn run_cached(
                 selected,
             ));
             resolved_tests
-                .push(resolve_vector_test(&loaded, &base_core, v).map_err(|e| e.to_string()));
+                .push(resolve_vector_test(loaded, base_core, v).map_err(|e| e.to_string()));
         }
     }
 
@@ -819,11 +844,20 @@ pub(crate) fn run_cached(
         .kore_lean_timeout_secs
         .unwrap_or(0)
         .to_le_bytes();
-    for leg in CompareLeg::CANONICAL
+    let active: Vec<_> = CompareLeg::CANONICAL
         .into_iter()
         .chain([CompareLeg::Tooling])
         .filter(|l| flat_meta.iter().any(|m| m.3.contains(l)))
-    {
+        .collect();
+    let jobs = if loaded.wasm_hooks.is_empty() {
+        active.len()
+    } else {
+        1
+    };
+    let joint = coverage.is_some();
+    let results = crate::lang::compare::ordered_workers(active.len(), jobs, |i| {
+        let leg = active[i];
+        let mut hits = NativeCoverage::new();
         let selected: Vec<_> = resolved_tests
             .iter()
             .enumerate()
@@ -834,19 +868,21 @@ pub(crate) fn run_cached(
         let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
         let mut run = || {
             if leg == CompareLeg::Native
-                && let Some(hits) = coverage.as_deref_mut()
+                && joint
                 && let Some(rows) = joint_native_batch(
-                    &base_core,
+                    base_core,
                     &tests,
                     &loaded.wasm_hooks,
                     |idx| flat_meta[selected[idx].0].0.id.clone(),
-                    hits,
+                    &mut hits,
                 )
             {
                 return rows;
             }
-            evaluate_core_leg_batch_with_hooks(leg, &base_core, &tests, &loaded.wasm_hooks)
+            evaluate_core_leg_batch_with_hooks(leg, base_core, &tests, &loaded.wasm_hooks)
         };
+        let label = format!("spec.{}", leg.as_str());
+        let timer = crate::lang::Profile::start(&label);
         let results = if cache.cache.is_some() {
             let mut inputs: Vec<&[u8]> = vec![
                 base_core.semantic_digest.as_bytes(),
@@ -863,6 +899,7 @@ pub(crate) fn run_cached(
         } else {
             run()
         };
+        drop(timer);
         if results.len() != selected.len() {
             return Err(source::error(format!(
                 "{} batch length mismatch",
@@ -871,6 +908,16 @@ pub(crate) fn run_cached(
         }
         for ((index, _), value) in selected.into_iter().zip(results) {
             outputs[index] = value;
+        }
+        Ok((leg, outputs, hits))
+    });
+    let mut coverage = coverage;
+    for result in results {
+        let (leg, outputs, hits) = result?;
+        if leg == CompareLeg::Native
+            && let Some(map) = coverage.take()
+        {
+            map.extend(hits);
         }
         per_leg_outputs.insert(leg, outputs);
     }
@@ -910,7 +957,7 @@ pub(crate) fn run_cached(
         manifest: manifest_path.to_path_buf(),
         spec_entry: loaded.entry_path.clone(),
         driver: manifest.spec.driver.clone(),
-        oracle: if oracle_cmd_override.is_some() {
+        oracle: if command_oracle {
             "command".to_owned()
         } else {
             manifest.oracle.kind.clone()
@@ -923,7 +970,7 @@ pub(crate) fn run_cached(
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         cases,
     };
-    Ok((manifest, loaded, report))
+    Ok(report)
 }
 
 /// Execute a `MUTATIONS.toml` campaign over a `.kayo` `FLOW.toml` specification.
@@ -987,53 +1034,81 @@ pub fn run_kayo_flow_mutations_cached(
         legs.first().copied().unwrap_or(CompareLeg::CoreEval)
     };
 
+    let base = (!full && mut_leg == CompareLeg::CoreEval)
+        .then(|| check_and_elaborate(&loaded.base_program))
+        .transpose()?;
+    let mut campaign = schemata::Campaign::prepare(
+        base.as_ref(),
+        loaded,
+        mutations,
+        manifest.oracle.jobs.unwrap_or(1),
+        Vec::new(),
+    );
+    if let Some(base) = base {
+        campaign.hunt(&base, loaded, baseline, mutations, case_dep_sets);
+    }
+    let mut report = grade_curated(
+        manifest,
+        loaded,
+        baseline,
+        mutations,
+        mut_leg,
+        full,
+        base_table,
+        case_dep_sets,
+        cache,
+        toolchain,
+        &campaign,
+    );
+    report.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(report)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "campaign shares witness, coverage and grading context"
+)]
+pub(crate) fn grade_curated(
+    manifest: &KayoFlowManifest,
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    mutations: &[KayoFlowMutationInput],
+    mut_leg: CompareLeg,
+    full: bool,
+    base_table: Option<&CoreDigestTable>,
+    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+    campaign: &schemata::Campaign,
+) -> KayoFlowMutationReport {
+    let started = Instant::now();
     let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
         baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
-
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<_> = mutations
-        .iter()
-        .map(|_| std::sync::OnceLock::new())
-        .collect();
-    let jobs = manifest
-        .oracle
-        .jobs
-        .unwrap_or(1)
-        .max(1)
-        .min(mutations.len());
-    std::thread::scope(|scope| {
-        for _ in 0..jobs {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(slot) = slots.get(i) else { break };
-                    slot.get_or_init(|| {
-                        eval_single_mutation(
-                            &mutations[i],
-                            loaded,
-                            &baseline_by_id,
-                            mut_leg,
-                            full,
-                            base_table,
-                            case_dep_sets,
-                            cache,
-                            toolchain,
-                        )
-                    });
-                }
-            });
-        }
-    });
+    let results = crate::lang::compare::ordered_workers(
+        mutations.len(),
+        manifest.oracle.jobs.unwrap_or(1),
+        |i| {
+            eval_single_mutation(
+                &mutations[i],
+                loaded,
+                &baseline_by_id,
+                mut_leg,
+                full,
+                base_table,
+                case_dep_sets,
+                cache,
+                toolchain,
+                &campaign.curated[i],
+                campaign.killers[i],
+            )
+        },
+    );
     let mut entries = Vec::with_capacity(mutations.len());
     let mut killed = 0_usize;
     let mut survived = 0_usize;
     let mut does_not_hold = 0_usize;
 
-    for slot in slots {
-        let entry = slot
-            .into_inner()
-            .ok_or_else(|| source::error("missing mutation outcome".into()))?;
-
+    for entry in results {
         match entry.status.as_str() {
             "killed" | "static_refused" => killed += 1,
             _ => survived += 1,
@@ -1044,14 +1119,64 @@ pub fn run_kayo_flow_mutations_cached(
         entries.push(entry);
     }
 
-    Ok(KayoFlowMutationReport {
+    KayoFlowMutationReport {
         total: mutations.len(),
         killed,
         survived,
         does_not_hold,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         entries,
-    })
+    }
+}
+
+fn curated_candidates(
+    m: &KayoFlowMutationInput,
+    loaded: &LoadedFlowSpec,
+    baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
+    mut_leg: CompareLeg,
+    case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
+    patched_core: &CoreProgram,
+    patched_table: Option<&CoreDigestTable>,
+) -> Vec<(usize, usize, usize)> {
+    // Deterministic candidate ordering: never sort by wall-clock `wall_ms` so killer
+    // case identity is 100% reproducible across machines and runs.
+    let prefer_comp = m.id.contains("comp")
+        || m.overrides.keys().any(|p| {
+            let s = p.to_string_lossy();
+            s.contains("canon_abi") || s.contains("component") || s.contains("cabi_")
+        });
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
+    for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
+        if entry.waive.is_some() {
+            continue;
+        }
+        let is_comp_suite = entry.id.contains("comp")
+            || entry.id.contains("resource")
+            || entry.id.contains("indirect-option");
+        let prio = usize::from(is_comp_suite != prefer_comp);
+        for (vi, v) in vecs.iter().enumerate() {
+            let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
+                continue;
+            };
+            if !base_case.holds {
+                continue;
+            }
+            // Conic mutation filter: skip cases provably outside the mutant's reverse
+            // dependency cone when `CaseDepSet`s are available on `CoreEval`.
+            if mut_leg == CompareLeg::CoreEval
+                && let (Some(deps), Some(pt)) = (case_dep_sets, patched_table)
+                && let Some(dep_set) = deps.get(&v.id)
+                && !dep_set.is_affected_by_world1(patched_core, pt)
+            {
+                continue;
+            }
+            let affinity = mutation_priority(m, entry, v);
+            candidates.push((affinity * 2 + prio, vi, si));
+        }
+    }
+    candidates.sort_unstable();
+
+    candidates
 }
 
 fn mutation_priority(
@@ -1088,10 +1213,10 @@ fn eval_single_mutation(
     case_dep_sets: Option<&BTreeMap<String, CaseDepSet>>,
     cache: Option<&dyn ArtifactCache>,
     toolchain: Option<&ToolchainId>,
+    patched: &Result<CoreProgram, LangError>,
+    suggested: Option<(usize, usize)>,
 ) -> KayoFlowMutationEntry {
-    let patched_core = match load_spec_and_hooks(&loaded.entry_path, &m.overrides)
-        .and_then(|(prog, _)| check_and_elaborate(&prog))
-    {
+    let patched_core = match patched {
         Ok(core) => core,
         Err(err) => {
             return KayoFlowMutationEntry {
@@ -1134,7 +1259,7 @@ fn eval_single_mutation(
             .or(base_case.oracle.as_ref());
         let res = eval_single_vector(
             loaded,
-            &patched_core,
+            patched_core,
             &loaded.wasm_hooks,
             &[mut_leg],
             v,
@@ -1156,43 +1281,20 @@ fn eval_single_mutation(
         }
     }
 
-    // Deterministic candidate ordering: never sort by wall-clock `wall_ms` so killer
-    // case identity is 100% reproducible across machines and runs.
-    let prefer_comp = m.id.contains("comp")
-        || m.overrides.keys().any(|p| {
-            let s = p.to_string_lossy();
-            s.contains("canon_abi") || s.contains("component") || s.contains("cabi_")
-        });
-    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
-    for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
-        if entry.waive.is_some() {
-            continue;
-        }
-        let is_comp_suite = entry.id.contains("comp")
-            || entry.id.contains("resource")
-            || entry.id.contains("indirect-option");
-        let prio = usize::from(is_comp_suite != prefer_comp);
-        for (vi, v) in vecs.iter().enumerate() {
-            let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
-                continue;
-            };
-            if !base_case.holds {
-                continue;
-            }
-            // Conic mutation filter: skip cases provably outside the mutant's reverse
-            // dependency cone when `CaseDepSet`s are available on `CoreEval`.
-            if mut_leg == CompareLeg::CoreEval
-                && let (Some(deps), Some(pt)) = (case_dep_sets, patched_table.as_ref())
-                && let Some(dep_set) = deps.get(&v.id)
-                && !dep_set.is_affected_by_world1(&patched_core, pt)
-            {
-                continue;
-            }
-            let affinity = mutation_priority(m, entry, v);
-            candidates.push((affinity * 2 + prio, vi, si));
-        }
+    let mut candidates = curated_candidates(
+        m,
+        loaded,
+        baseline_by_id,
+        mut_leg,
+        case_dep_sets,
+        patched_core,
+        patched_table.as_ref(),
+    );
+    if let Some((si, vi)) = suggested
+        && let Some(pos) = candidates.iter().position(|&(_, v, s)| (s, v) == (si, vi))
+    {
+        candidates[..=pos].rotate_right(1);
     }
-    candidates.sort_unstable();
 
     let mut killing_hit: Option<(String, String, Option<String>, Option<String>)> = None;
     for (_, vi, si) in candidates {
@@ -1207,7 +1309,7 @@ fn eval_single_mutation(
             .or(base_case.oracle.as_ref());
         let res = eval_single_vector(
             loaded,
-            &patched_core,
+            patched_core,
             &loaded.wasm_hooks,
             &[mut_leg],
             v,
@@ -1304,8 +1406,27 @@ fn eval_single_vector(
     waived: bool,
 ) -> KayoFlowCaseReport {
     let started = Instant::now();
-    let core = match build_vector_core(loaded, base_core, vec) {
-        Ok(c) => c,
+    let evaluate = || {
+        let test = resolve_vector_test(loaded, base_core, vec)?;
+        if legs == [CompareLeg::CoreEval] {
+            let outcomes = vec![crate::lang::compare::evaluate_core_test(
+                base_core, &test, wasm_hooks,
+            )?];
+            return Ok::<_, LangError>(BTreeMap::from([(CompareLeg::CoreEval, outcomes)]));
+        }
+        let core = base_core.with_tests(vec![test])?;
+        Ok(legs
+            .iter()
+            .map(|&leg| {
+                (
+                    leg,
+                    vec![evaluate_core_leg_with_hooks(leg, &core, wasm_hooks)],
+                )
+            })
+            .collect())
+    };
+    let outputs = match evaluate() {
+        Ok(outputs) => outputs,
         Err(err) => {
             return KayoFlowCaseReport {
                 id: vec.id.clone(),
@@ -1320,15 +1441,6 @@ fn eval_single_vector(
         }
     };
 
-    let outputs = legs
-        .iter()
-        .map(|&leg| {
-            (
-                leg,
-                vec![evaluate_core_leg_with_hooks(leg, &core, wasm_hooks)],
-            )
-        })
-        .collect();
     let mut report = grade_vector_leg_outcomes(vec, explicit_expect, waived, legs, &outputs, 0);
     report.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     report
@@ -1446,14 +1558,6 @@ pub fn grade_vector_leg_outcomes(
         detail: disagreement,
         wall_ms: 0,
     }
-}
-
-fn build_vector_core(
-    loaded: &LoadedFlowSpec,
-    base_core: &CoreProgram,
-    vec: &PreparedVector,
-) -> Result<CoreProgram, LangError> {
-    base_core.with_tests(vec![resolve_vector_test(loaded, base_core, vec)?])
 }
 
 fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
@@ -2342,6 +2446,23 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
     spec_cov: Option<&FlowSpecCoverage>,
     cap: usize,
 ) -> MutationKillReport {
+    let auto = generate_auto(base_core, loaded, cap);
+    let mut campaign = schemata::Campaign::prepare(Some(base_core), loaded, &[], 1, auto);
+    campaign.hunt(
+        base_core,
+        loaded,
+        baseline,
+        &[],
+        spec_cov.map(|c| &c.case_dep_sets),
+    );
+    grade_auto(loaded, baseline, spec_cov, &campaign)
+}
+
+pub(crate) fn generate_auto(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    cap: usize,
+) -> Vec<(String, CoreProgram)> {
     let mut mutants = generate_surface_mutants(&loaded.base_program, cap);
     if mutants.len() < cap {
         let mut seen: std::collections::BTreeSet<String> =
@@ -2356,6 +2477,15 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
         }
     }
 
+    mutants
+}
+
+pub(crate) fn grade_auto(
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    spec_cov: Option<&FlowSpecCoverage>,
+    campaign: &schemata::Campaign,
+) -> MutationKillReport {
     let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
         baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
     let spec_label = loaded
@@ -2382,13 +2512,18 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
     candidates.sort_unstable();
 
     let mut report = MutationKillReport::default();
-    for (tag, mutated_core) in mutants {
-        report.total += 1;
+    let jobs = if loaded.wasm_hooks.is_empty() { 8 } else { 1 };
+    let results = crate::lang::compare::ordered_workers(campaign.auto.len(), jobs, |index| {
+        let (tag, mutated_core) = &campaign.auto[index];
         let full_tag = format!("{spec_label}::{tag}");
         let mut killed_by_case: Option<String> = None;
         let mut any_reached = false;
         let mutated_table = spec_cov.map(|_| mutated_core.digest_table());
-        for &(si, vi) in &candidates {
+        let first = campaign.killers[campaign.curated.len() + index];
+        for (si, vi) in first
+            .into_iter()
+            .chain(candidates.iter().copied().filter(|c| Some(*c) != first))
+        {
             let (_, vecs) = &loaded.vectors[si];
             let v = &vecs[vi];
             let Some(bc) = baseline_by_id.get(v.id.as_str()) else {
@@ -2396,7 +2531,7 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
             };
             if let (Some(sc), Some(mt)) = (spec_cov, mutated_table.as_ref())
                 && let Some(dep_set) = sc.case_dep_sets.get(&v.id)
-                && !dep_set.is_affected_by_world1(&mutated_core, mt)
+                && !dep_set.is_affected_by_world1(mutated_core, mt)
             {
                 // Sound conic pruning: mutant cannot affect this case's execution!
                 continue;
@@ -2405,7 +2540,7 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
             let base_val = bc.legs.get("core-eval").or(bc.oracle.as_ref());
             let res = eval_single_vector(
                 loaded,
-                &mutated_core,
+                mutated_core,
                 &loaded.wasm_hooks,
                 &[CompareLeg::CoreEval],
                 v,
@@ -2418,6 +2553,10 @@ pub fn run_spec_ast_mutations_against_flow_with_coverage(
                 break;
             }
         }
+        (full_tag, killed_by_case, any_reached)
+    });
+    for (full_tag, killed_by_case, any_reached) in results {
+        report.total += 1;
         if let Some(killer) = killed_by_case {
             report.killed += 1;
             report.killed_tags.push(full_tag);

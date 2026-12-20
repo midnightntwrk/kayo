@@ -185,7 +185,7 @@ fn coverage_cache_reuses_binary_and_invalidates_world_and_slot_changes() {
             Some(&key),
             coverage_key(&core, &lib, &driver, "changed").as_ref()
         );
-        let path = cached_coverage(cache.path(), &key, |dir| {
+        let path = cached_locked(cache.path(), &key, |dir| {
             builds += 1;
             compile(dir, &lib, &driver)
         })
@@ -383,4 +383,70 @@ fn coverage_for_machine_rollbacks_effects_and_distinct_runs() {
         .map(|s| serde_json::from_str(s).expect("hit"))
         .collect();
     assert_eq!(slots.decode(hits).expect("slots"), expected);
+}
+
+#[test]
+fn schemata_reuse_only_matching_variants_and_leave_production_clean() {
+    use crate::lang::backend::{Backend as _, native::NativeBackend};
+
+    let cache = scratch();
+    let spec = |n| {
+        elaborate_spec(&format!(
+            "fn add(x: Int) -> Int {{ x + {n} }} test t {{ add(7) }}"
+        ))
+        .expect("program")
+    };
+    let base = spec(1);
+    let mutant = spec(2);
+    let cold = MutantSchemata::build_in(&base, &[&mutant], cache.path(), compile)
+        .expect("compile")
+        .expect("compatible");
+    let warm = MutantSchemata::build_in(&base, &[&mutant], cache.path(), |_, _, _| {
+        panic!("schemata cache hit invoked the compiler")
+    })
+    .expect("reuse")
+    .expect("compatible");
+    assert_eq!(cold.path, warm.path);
+    assert!(warm.path.ends_with("runner"));
+    assert!(
+        warm.path
+            .parent()
+            .expect("cache directory")
+            .file_name()
+            .expect("key")
+            .to_string_lossy()
+            .ends_with("-schemata")
+    );
+    let changed = MutantSchemata::build_in(&base, &[&spec(3)], cache.path(), compile)
+        .expect("rebuild")
+        .expect("compatible");
+    assert_ne!(warm.path, changed.path);
+    let test = &base.tests[0];
+    let outputs = warm
+        .batch(&base, &[(1, test), (0, test), (1, test)])
+        .expect("dispatch");
+    for (actual, program) in outputs.iter().zip([&mutant, &base, &mutant]) {
+        assert_eq!(
+            actual,
+            &crate::lang::compare::evaluate_core_leg(CompareLeg::CoreEval, program)
+        );
+    }
+    let output = NativeBackend.emit(&base).expect("production");
+    let lib = &output
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .expect("library")
+        .contents;
+    validate_native_lib(&base, lib).expect("no_std and safe");
+    assert!(lib.starts_with("#![no_std]"));
+    for forbidden in [
+        "MUTANT_ID",
+        "__mutant_",
+        "extern crate std",
+        "thread_local!",
+        "unsafe ",
+    ] {
+        assert!(!lib.contains(forbidden), "{forbidden}");
+    }
 }

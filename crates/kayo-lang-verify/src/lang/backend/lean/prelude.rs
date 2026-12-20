@@ -1,4 +1,4 @@
-pub(super) const OPTIONS: &str = "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option linter.constructorNameAsVariable false\nset_option match.ignoreUnusedAlts true\nset_option maxRecDepth 16384\nset_option maxHeartbeats 8000000\n";
+pub(crate) const OPTIONS: &str = "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option linter.constructorNameAsVariable false\nset_option match.ignoreUnusedAlts true\nset_option maxRecDepth 16384\nset_option maxHeartbeats 8000000\n";
 
 macro_rules! library {
     ($name:literal) => {
@@ -10,7 +10,12 @@ macro_rules! library {
     };
 }
 
-pub(super) fn standalone(out: &mut String) {
+pub(crate) fn standalone(out: &mut String) {
+    common(out);
+    out.push_str("namespace KayoSpec\n");
+}
+
+pub(crate) fn common(out: &mut String) {
     out.push_str(OPTIONS);
     for src in [
         library!("Effects"),
@@ -29,5 +34,4 @@ pub(super) fn standalone(out: &mut String) {
             }
         }
     }
-    out.push_str("namespace KayoSpec\n");
 }

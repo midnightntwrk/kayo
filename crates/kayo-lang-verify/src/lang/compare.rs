@@ -7,7 +7,7 @@
 //! never masquerade as passing tests.
 
 use crate::lang::core_ir::{TestDecl, TypeExpr};
-use crate::lang::backend::lean::{LeanBackend, emit_batch_lean_spec};
+use crate::lang::backend::lean::{LeanBackend, batch_source};
 use crate::lang::backend::native::{NativeBackend, emit_batch_native_lib};
 use crate::lang::backend::symbolic::decode::{Decoded, decode_final};
 use crate::lang::backend::symbolic::{KoreProfile, SymbolicBackend, emit_validated_kore};
@@ -1215,7 +1215,7 @@ pub fn check_canonical_output_against_ty(canon: &str, ty: &CoreTy) -> Result<(),
     check_canon_val_against_ty(&parsed, ty)
 }
 
-pub use super::native_runner::{evaluate_native_coverage, supports_native_request};
+pub use super::native_runner::{MutantSchemata, evaluate_native_coverage, supports_native_request};
 
 pub(super) fn validate_leg_outcome(
     leg: CompareLeg,
@@ -1346,6 +1346,71 @@ pub fn evaluate_core_leg_batch_with_hooks(
     evaluate_batch(leg, base_core, tests, wasm_hooks, KORE_LEAN_TIMEOUT_SECS)
 }
 
+/// Run bounded, independent evaluations with large stacks and deterministic ordering.
+///
+/// # Panics
+/// Propagates worker panics and thread creation failures.
+#[doc(hidden)]
+pub fn ordered_workers<T: Send + Sync>(
+    count: usize,
+    jobs: usize,
+    run: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    use std::sync::{OnceLock, atomic::AtomicUsize};
+    if count <= 1 || jobs <= 1 {
+        return (0..count).map(run).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let slots: Vec<_> = (0..count).map(|_| OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1).min(count) {
+            std::thread::Builder::new()
+                .stack_size(128 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(slot) = slots.get(i) else { break };
+                        slot.get_or_init(|| run(i));
+                    }
+                })
+                .expect("spawn comparison worker");
+        }
+    });
+    slots
+        .into_iter()
+        .map(|s| s.into_inner().expect("work assigned"))
+        .collect()
+}
+
+fn batch_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8)
+}
+
+fn core_batch(
+    core: &CoreProgram,
+    tests: &[&TestDecl],
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Vec<EvalOutcome> {
+    if !hooks.is_empty() || tests.len() < 2 {
+        return eval_tests_batch_with_wasm_hooks(core, tests, hooks);
+    }
+    let jobs = batch_jobs();
+    let size = tests.len().div_ceil(jobs * 4);
+    ordered_workers(tests.len().div_ceil(size), jobs, |i| {
+        let start = i * size;
+        eval_tests_batch_with_wasm_hooks(
+            core,
+            &tests[start..(start + size).min(tests.len())],
+            hooks,
+        )
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 fn evaluate_batch(
     leg: CompareLeg,
     base_core: &CoreProgram,
@@ -1373,33 +1438,17 @@ fn evaluate_batch(
         return vec![CanonicalOutcome::NotRun { reason }; tests.len()];
     }
     let outcomes = match leg {
-        CompareLeg::CoreEval => eval_tests_batch_with_wasm_hooks(base_core, tests, wasm_hooks)
+        CompareLeg::CoreEval => core_batch(base_core, tests, wasm_hooks)
             .into_iter()
             .zip(tests.iter())
-            .map(|(out, test)| match out {
-                EvalOutcome::Finished(val) => {
-                    if let Err(why) = check_val_against_ty(&val, test.body.ty()) {
-                        CanonicalOutcome::Error {
-                            message: format!("output-type-mismatch(core-eval): {why}"),
-                        }
-                    } else {
-                        CanonicalOutcome::Finished {
-                            value: canonicalize_val_for(&val, Some(base_core)),
-                        }
-                    }
-                }
-                EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
-                    code,
-                    phase: RefusalPhase::Runtime,
-                },
-                EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
-            })
+            .map(|(out, test)| core_outcome(base_core, Some(test), out))
             .collect(),
         CompareLeg::Native => eval_core_native_batch_with_hooks(base_core, tests, wasm_hooks),
         CompareLeg::Lean => eval_core_lean_batch(base_core, tests),
         CompareLeg::KoreLean => {
             eval_core_kore_lean_batch(base_core, tests, kore_lean_timeout(kore_timeout_secs))
         }
+        CompareLeg::Symbolic if wasm_hooks.is_empty() => symbolic_batch(base_core, tests),
         CompareLeg::Symbolic | CompareLeg::Tooling => tests
             .iter()
             .map(|t| match base_core.with_tests(vec![(*t).clone()]) {
@@ -1437,13 +1486,26 @@ pub fn compare_tests_with_timeout(
     kore_timeout_secs: u64,
 ) -> Vec<(String, BTreeMap<CompareLeg, CanonicalOutcome>)> {
     let test_refs: Vec<&TestDecl> = core.tests.iter().collect();
-    let mut per_leg: BTreeMap<CompareLeg, Vec<CanonicalOutcome>> = BTreeMap::new();
-    for &leg in legs {
-        per_leg.insert(
-            leg,
-            evaluate_batch(leg, core, &test_refs, wasm_hooks, kore_timeout_secs),
-        );
-    }
+    let jobs = if wasm_hooks.is_empty() {
+        batch_jobs()
+    } else {
+        1
+    };
+    let per_leg: BTreeMap<_, _> = ordered_workers(legs.len(), jobs, |i| {
+        let leg = legs[i];
+        let started = std::time::Instant::now();
+        let results = evaluate_batch(leg, core, &test_refs, wasm_hooks, kore_timeout_secs);
+        if std::env::var_os("KAYO_PROFILE").is_some() {
+            eprintln!(
+                "profile tests.{} {}",
+                leg.as_str(),
+                started.elapsed().as_micros()
+            );
+        }
+        (leg, results)
+    })
+    .into_iter()
+    .collect();
     let mut reports = Vec::with_capacity(core.tests.len());
     for (idx, test) in core.tests.iter().enumerate() {
         let mut outcomes = BTreeMap::new();
@@ -1457,13 +1519,51 @@ pub fn compare_tests_with_timeout(
     reports
 }
 
+/// Verify a replacement test against the entire mutant and evaluate it without
+/// cloning the sealed world. Keep both value and canonical type checks.
+///
+/// # Errors
+/// Returns a verification error if the replacement program is invalid.
+pub fn evaluate_core_test(
+    program: &CoreProgram,
+    test: &TestDecl,
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Result<CanonicalOutcome, LangError> {
+    crate::lang::lower::verify_core_with_tests(program, std::slice::from_ref(test))?;
+    let mut results = eval_tests_batch_with_wasm_hooks(program, &[test], hooks);
+    let Some(result) = results.pop() else {
+        return Err(LangError::Backend {
+            backend: "core-eval",
+            detail: "missing test outcome".to_owned(),
+        });
+    };
+    let outcome = core_outcome(program, Some(test), result);
+    Ok(validate_leg_outcome(
+        CompareLeg::CoreEval,
+        outcome,
+        Some(test),
+    ))
+}
+
 fn eval_core_program_with_hooks(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
-    match eval_program_with_wasm_hooks(program, wasm_hooks) {
+    core_outcome(
+        program,
+        program.tests.first(),
+        eval_program_with_wasm_hooks(program, wasm_hooks),
+    )
+}
+
+fn core_outcome(
+    program: &CoreProgram,
+    test: Option<&TestDecl>,
+    outcome: EvalOutcome,
+) -> CanonicalOutcome {
+    match outcome {
         EvalOutcome::Finished(val) => {
-            if let Some(test) = program.tests.first()
+            if let Some(test) = test
                 && let Err(why) = check_val_against_ty(&val, test.body.ty())
             {
                 return CanonicalOutcome::Error {
@@ -1482,7 +1582,50 @@ fn eval_core_program_with_hooks(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "symbolic KORE leg evaluation and StopReason mapping")]
+fn symbolic_batch(base: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutcome> {
+    let prepare = || -> Result<_, String> {
+        let all = base
+            .with_tests(tests.iter().copied().cloned().collect())
+            .map_err(|e| e.to_string())?;
+        let reduced = comparison_program(&all, None).map_err(|e| e.to_string())?;
+        let core = reduced.as_ref().unwrap_or(&all);
+        let text = super::backend::symbolic::validated_text(core, KoreProfile::Default, true)
+            .map_err(|e| e.to_string())?;
+        let def = parse_definition(&text).map_err(|e| e.to_string())?;
+        validate_definition(&def).map_err(|e| e.to_string())?;
+        NativeSymbolicEngine::from_kore_definition(
+            &def,
+            "KAYO-SPEC",
+            RuntimeConfig::new().into_arc(),
+        )
+        .map_err(|e| e.to_string())
+    };
+    let compiled = prepare();
+    ordered_workers(tests.len(), batch_jobs(), |i| {
+        let Ok(engine) = &compiled else {
+            return match base.with_tests(vec![tests[i].clone()]) {
+                Ok(single) => evaluate_core_leg(CompareLeg::Symbolic, &single),
+                Err(e) => CanonicalOutcome::Error {
+                    message: e.to_string(),
+                },
+            };
+        };
+        let Ok(start) = parse_pattern(&format!("LblTest{i}{{}}()")) else {
+            return CanonicalOutcome::Error {
+                message: "invalid symbolic batch entry".into(),
+            };
+        };
+        if let Err(e) = validate_pattern(&start) {
+            return CanonicalOutcome::Error {
+                message: e.to_string(),
+            };
+        }
+        let budget = symbolic_budget(Some(tests[i]));
+        let isolated = engine.isolated(RuntimeConfig::new().with_budget(budget).into_arc());
+        run_symbolic(&isolated, start, budget)
+    })
+}
+
 fn eval_core_symbolic_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
@@ -1534,15 +1677,7 @@ fn eval_core_symbolic_with_hooks(
         };
     }
 
-    // Source drivers put an entire program in the test argument. Parsing it
-    // costs simplifier polls proportional to its size, even for a single step.
-    let input_bytes = core.tests.first().map_or(0, |test| {
-        serde_json::to_vec(test).map_or(0, |bytes|bytes.len().min(16_384) as u64)
-    });
-    let budget = ExecutionBudget::default()
-        .with_max_steps(20_000)
-        .with_max_polls(500_000 + 2048 * input_bytes)
-        .with_wall_deadline(std::time::Duration::from_secs(30));
+    let budget = symbolic_budget(core.tests.first());
     let mut rt_cfg = RuntimeConfig::new().with_budget(budget);
     let ext_registry = if wasm_hooks.is_empty() {
         None
@@ -1563,6 +1698,26 @@ fn eval_core_symbolic_with_hooks(
     if let Some(reg) = ext_registry {
         engine = engine.with_external_hooks(reg);
     }
+    run_symbolic(&engine, init_pat, budget)
+}
+
+fn symbolic_budget(test: Option<&TestDecl>) -> ExecutionBudget {
+    // Source drivers put an entire program in the test argument. Parsing it
+    // costs simplifier polls proportional to its size, even for a single step.
+    let input_bytes = test.map_or(0, |test| {
+        serde_json::to_vec(test).map_or(0, |bytes| bytes.len().min(16_384) as u64)
+    });
+    ExecutionBudget::default()
+        .with_max_steps(20_000)
+        .with_max_polls(500_000 + 2048 * input_bytes)
+        .with_wall_deadline(std::time::Duration::from_secs(30))
+}
+
+fn run_symbolic(
+    engine: &NativeSymbolicEngine,
+    init_pat: Pattern,
+    budget: ExecutionBudget,
+) -> CanonicalOutcome {
     let req = RunRequest::single_path(init_pat).with_budget(budget);
     let res = match engine.run(&req, &NullTelemetrySink) {
         Ok(r) => r,
@@ -1826,27 +1981,23 @@ fn eval_core_kore_lean_batch(
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .clamp(1, 8);
     let run = |i| run_kore_lean(&bin, &def, &format!("LblTest{i}{{}}()"), &dir, timeout);
-    // Let idle workers pick up the next case even when a large case is still
-    // running. Collect in declaration order so reports remain deterministic.
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<_> = (0..tests.len())
-        .map(|_| std::sync::OnceLock::new())
-        .collect();
-    std::thread::scope(|scope| {
-        for _ in 0..jobs.min(tests.len()) {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(slot) = slots.get(i) else { break };
-                    slot.get_or_init(|| run(i));
-                }
-            });
-        }
+    // Large source literals dominate verified CBV runs. Start those first and
+    // restore the original order without changing any entry, budget or replay.
+    let mut order: Vec<_> = (0..tests.len()).collect();
+    order.sort_by_cached_key(|&i| {
+        std::cmp::Reverse(serde_json::to_vec(tests[i]).map_or(0, |bytes| bytes.len()))
     });
-    let out = slots
-        .into_iter()
-        .map(|slot| slot.into_inner().expect("every case assigned"))
-        .collect();
+    let mut out = ordered_workers(order.len(), jobs, |slot| {
+        let i = order[slot];
+        let started = std::time::Instant::now();
+        let outcome = run(i);
+        if std::env::var_os("KAYO_PROFILE").is_some() {
+            eprintln!("profile kore.case.{i} {}", started.elapsed().as_micros());
+        }
+        (i, outcome)
+    });
+    out.sort_unstable_by_key(|(i, _)| *i);
+    let out = out.into_iter().map(|(_, outcome)| outcome).collect();
     let _ = fs::remove_dir_all(&dir);
     out
 }
@@ -2434,9 +2585,89 @@ fn parse_batch_framed_outputs(bytes: &[u8], count: usize) -> Vec<CanonicalOutcom
     results
 }
 
+// Only comparison code is imported. Live proof audits still build, export
+// and replay the package independently. Never cache test results here.
+fn lean_module(source: &str) -> Option<PathBuf> {
+    static VERSION: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    let version = VERSION
+        .get_or_init(|| {
+            let result = lean_spec().arg("--version").run().ok()?;
+            result.success().then_some(result.stdout)
+        })
+        .as_ref()?;
+    let mut hash = blake3::Hasher::new();
+    for field in [version.as_slice(), source.as_bytes()] {
+        kayo_cas_core::update_len_prefixed(&mut hash, field);
+    }
+    let root = std::env::home_dir()?.join(".cache/kayo/lean-compare");
+    let dir = root.join(hash.finalize().to_hex().as_str());
+    let name = "KayoCompare.olean";
+    if !dir.join(name).is_file() {
+        fs::create_dir_all(&root).ok()?;
+        let lock = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(dir.with_extension("lock"))
+            .ok()?;
+        lock.lock().ok()?;
+        if dir.join(name).is_file() {
+            return Some(dir);
+        }
+        let temp = tempfile::tempdir_in(&root).ok()?;
+        let src = temp.path().join("KayoCompare.lean");
+        fs::write(&src, source).ok()?;
+        let built = lean_spec()
+            .arg(format!("--root={}", temp.path().display()))
+            .arg("-o")
+            .arg(temp.path().join(name))
+            .arg(src)
+            .timeout(std::time::Duration::from_secs(300))
+            .run()
+            .ok()?;
+        if !built.success() {
+            return None;
+        }
+        if fs::rename(temp.path(), &dir).is_err() && !dir.join(name).is_file() {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+fn lean_driver_source(
+    source: &str,
+    boundary: Option<usize>,
+) -> (kayo_process::ProcessSpec, std::borrow::Cow<'_, str>) {
+    use super::backend::lean::prelude;
+    static PREFIX: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
+    if let Some(boundary) = boundary {
+        let (world, tests) = source.split_at(boundary);
+        if let Some(dir) = lean_module(&format!("{world}end KayoSpec\n")) {
+            let body = format!(
+                "import KayoCompare\n{}namespace KayoSpec\n{tests}",
+                prelude::OPTIONS
+            );
+            return (lean_spec().env("LEAN_PATH", dir), body.into());
+        }
+    }
+    let prepared = PREFIX.get_or_init(|| {
+        let mut common = String::new();
+        prelude::common(&mut common);
+        let dir = lean_module(&common)?;
+        Some((common, dir))
+    });
+    if let Some((prefix, dir)) = prepared
+        && let Some(rest) = source.strip_prefix(prefix)
+    {
+        let body = format!("import KayoCompare\n{}{rest}", prelude::OPTIONS);
+        return (lean_spec().env("LEAN_PATH", dir), body.into());
+    }
+    (lean_spec(), source.into())
+}
+
 fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutcome> {
     let count = tests.len();
-    let lean_src = match emit_batch_lean_spec(base_core, tests) {
+    let (lean_src, boundary) = match batch_source(base_core, tests) {
         Ok(s) => s,
         Err(e) => {
             return vec![
@@ -2459,7 +2690,8 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
         ];
     }
     let file_path = dir.join("Spec.lean");
-    if let Err(e) = fs::write(&file_path, &lean_src) {
+    let (command, lean_src) = lean_driver_source(&lean_src, Some(boundary));
+    if let Err(e) = fs::write(&file_path, lean_src.as_bytes()) {
         let _ = fs::remove_dir_all(&dir);
         return vec![
             CanonicalOutcome::Error {
@@ -2468,7 +2700,7 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
             count
         ];
     }
-    let run = lean_spec()
+    let run = command
         .arg("--run")
         .arg(&file_path)
         .timeout(std::time::Duration::from_secs(300))
@@ -3068,12 +3300,13 @@ fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
     let mut driver = String::with_capacity(spec_src.len() + 96);
     driver.push_str(spec_src);
     driver.push_str("\ndef main : IO Unit := IO.println KayoSpec.__kayo_test_main\n");
-    if let Err(e) = fs::write(&lean_path, driver) {
+    let (command, driver) = lean_driver_source(&driver, None);
+    if let Err(e) = fs::write(&lean_path, driver.as_bytes()) {
         return CanonicalOutcome::Error {
             message: format!("write Driver.lean: {e}"),
         };
     }
-    let Ok(out) = lean_spec()
+    let Ok(out) = command
         .arg("--run")
         .arg(&lean_path)
         .timeout(std::time::Duration::from_secs(300))

@@ -126,6 +126,7 @@ impl Driver<'_> {
         let expected = entry.expected_laws.is_some()
             || entry.expected_overlaps.is_some()
             || entry.expected_bounds.is_some();
+        let timer = crate::lang::Profile::start("object.core-eval");
         let reference = match &core {
             Ok(c) => evaluate_core_leg(CompareLeg::CoreEval, c),
             Err(e) => {
@@ -139,6 +140,7 @@ impl Driver<'_> {
                 }
             }
         };
+        drop(timer);
         let is_static = matches!(
             reference,
             CanonicalOutcome::Refused {
@@ -148,6 +150,8 @@ impl Driver<'_> {
         );
         let timeout_tag = self.timeout.unwrap_or(0).to_le_bytes();
         for &leg in &self.legs {
+            let label = format!("object.{}", leg.as_str());
+            let timer = crate::lang::Profile::start(&label);
             let actual = if let Ok(c) = &core {
                 let mut out = self.outcomes.batch(
                     "hillclimb-object",
@@ -165,6 +169,7 @@ impl Driver<'_> {
             } else {
                 reference.clone()
             };
+            drop(timer);
             let verdict = judge_leg(leg, &reference, &actual);
             let cell = LegCell::from_verdict(
                 &verdict,
@@ -176,12 +181,14 @@ impl Driver<'_> {
         if self.prove && (!is_static || expected) {
             let proof = match &core {
                 Ok(c) => {
+                    let timer = crate::lang::Profile::start("object.z3");
                     let rep = if let Some(cache) = self.outcomes.cache {
                         let tc = crate::lang::cache::detect_external_tools();
                         prove_core_laws_with_z3_cached(c, cache, &tc)?
                     } else {
                         prove_core_laws_with_z3(c)?
                     };
+                    drop(timer);
                     if !expected
                         && rep.total == 0
                         && rep.overlaps.is_empty()

@@ -22,7 +22,7 @@ mod functions;
 mod grammar;
 mod machine;
 mod mapping;
-mod prelude;
+pub(crate) mod prelude;
 mod project;
 pub use project::TOOLCHAIN;
 
@@ -191,9 +191,17 @@ pub fn emit_batch_lean_spec(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<String, LangError> {
+    batch_source(core, tests).map(|(source, _)| source)
+}
+
+pub(crate) fn batch_source(
+    core: &CoreProgram,
+    tests: &[&crate::lang::core_ir::TestDecl],
+) -> Result<(String, usize), LangError> {
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
     emit_lean_spec_world1(&mut out, core, &types)?;
+    let boundary = out.len();
     for (idx, test) in tests.iter().enumerate() {
         let mut ectx = LeanEmitCtx::new(core, &types, LeanMonad::Res);
         let hooks_e = ectx.emit_hooks_override(&test.hook_binds);
@@ -221,7 +229,7 @@ pub fn emit_batch_lean_spec(
                 .to_owned(),
         });
     }
-    Ok(out)
+    Ok((out, boundary))
 }
 
 enum DataItem<'a> {

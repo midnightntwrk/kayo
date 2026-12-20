@@ -588,7 +588,6 @@ fn make_syntax_corrupted_twin(src: &str, idx: usize) -> String {
 /// Returns [`LangError`] if artifact caching fails unexpectedly.
 #[expect(
     clippy::too_many_lines,
-    clippy::large_stack_frames,
     reason = "orchestrates deterministic generation, CAS summary lookup, spec-Native batch, and Rust core/native/lean cross-checking"
 )]
 pub(super) fn run_generated_differential_fuzz(
@@ -632,6 +631,7 @@ pub(super) fn run_generated_differential_fuzz(
         return Ok(cached);
     }
 
+    let timer = crate::lang::Profile::start("fuzz.gen");
     let mut rng = Rng::new(seed);
 
     let mut cases = Vec::with_capacity(WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2);
@@ -661,11 +661,13 @@ pub(super) fn run_generated_differential_fuzz(
         alpha_pair_indices.push((base_idx, ren_idx));
     }
 
+    drop(timer);
     let total_programs = cases.len();
     let mut failures = Vec::new();
     let mut case_failed = vec![false; total_programs];
 
     // 1. Rust `core-eval` + type soundness + panic check across all 1,024 programs.
+    let timer = crate::lang::Profile::start("fuzz.core");
     let mut rust_outcomes: Vec<Option<String>> = Vec::with_capacity(total_programs);
     let mut rust_digests: Vec<Option<String>> = Vec::with_capacity(total_programs);
     for (i, case) in cases.iter().enumerate() {
@@ -694,6 +696,7 @@ pub(super) fn run_generated_differential_fuzz(
     run_fmt_fuzz_checks(&cases, &mut case_failed, &mut failures);
 
     // 2. Self-hosted `[spec]` compiled via `Native` in ONE single batch for all 1,024 programs!
+    drop(timer);
     let mut legs_checked = vec!["rust-core-eval".to_owned(), "spec-native".to_owned()];
     let spec_tests: Vec<TestDecl> = cases
         .iter()
@@ -703,6 +706,7 @@ pub(super) fn run_generated_differential_fuzz(
     let spec_test_refs: Vec<&TestDecl> = spec_tests.iter().collect();
     let seed_bytes = seed.to_le_bytes();
     let count_bytes = (total_programs as u64).to_le_bytes();
+    let timer = crate::lang::Profile::start("fuzz.spec");
     let spec_outcomes = outcomes_cache.batch(
         "hillclimb-fuzz-spec",
         CompareLeg::Native,
@@ -729,6 +733,7 @@ pub(super) fn run_generated_differential_fuzz(
         },
     )?;
 
+    drop(timer);
     for (i, (case, spec_raw)) in cases.iter().zip(&spec_outcomes).enumerate() {
         let spec_proj = project_spec_source_outcome(spec_raw);
         if let Some(rust_out) = &rust_outcomes[i]
@@ -796,9 +801,10 @@ pub(super) fn run_generated_differential_fuzz(
 
     if !bundle_indices.is_empty() {
         let chunk_size = 100;
-        let mut ran_native = false;
-        let mut ran_lean = false;
-        for (chunk_id, chunk) in bundle_indices.chunks(chunk_size).enumerate() {
+        let lean = crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none();
+        let chunks: Vec<_> = bundle_indices.chunks(chunk_size).collect();
+        let results = crate::lang::compare::ordered_workers(chunks.len(), 8, |chunk_id| {
+            let chunk = chunks[chunk_id];
             let mut combined_src = String::new();
             for &idx in chunk {
                 if let Some(decls) = &cases[idx].bundle_decls {
@@ -815,47 +821,11 @@ pub(super) fn run_generated_differential_fuzz(
             let test_refs: Vec<&TestDecl> = bundled_core.tests.iter().collect();
             let chunk_id_bytes = (chunk_id as u64).to_le_bytes();
 
-            // Rust Native batch
-            let native_outs = outcomes_cache.batch(
-                "hillclimb-fuzz-rust-native",
-                CompareLeg::Native,
-                &[
-                    bundled_core.semantic_digest.as_bytes(),
-                    &seed_bytes,
-                    &chunk_id_bytes,
-                ],
-                || {
-                    evaluate_core_leg_batch_with_hooks(
-                        CompareLeg::Native,
-                        &bundled_core,
-                        &test_refs,
-                        &BTreeMap::new(),
-                    )
-                },
-            )?;
-            ran_native = true;
-
-            for (&idx, out) in chunk.iter().zip(&native_outs) {
-                let got = canonical_outcome_to_oracle_str(out);
-                if let Some(expected) = &rust_outcomes[idx]
-                    && got != *expected
-                {
-                    case_failed[idx] = true;
-                    push_failure(
-                        &mut failures,
-                        format!(
-                            "{}: rust-native disagreed with rust-core-eval (core=`{expected}`, native=`{got}`)",
-                            cases[idx].id
-                        ),
-                    );
-                }
-            }
-
-            // Rust Lean batch (when `lean` is available on host)
-            if crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none() {
-                let lean_outs = outcomes_cache.batch(
-                    "hillclimb-fuzz-rust-lean",
-                    CompareLeg::Lean,
+            let run = |leg, domain, label| {
+                let _timer = crate::lang::Profile::start(label);
+                outcomes_cache.batch(
+                    domain,
+                    leg,
                     &[
                         bundled_core.semantic_digest.as_bytes(),
                         &seed_bytes,
@@ -863,15 +833,35 @@ pub(super) fn run_generated_differential_fuzz(
                     ],
                     || {
                         evaluate_core_leg_batch_with_hooks(
-                            CompareLeg::Lean,
+                            leg,
                             &bundled_core,
                             &test_refs,
                             &BTreeMap::new(),
                         )
                     },
-                )?;
-                ran_lean = true;
-                for (&idx, out) in chunk.iter().zip(&lean_outs) {
+                )
+            };
+            let native = run(
+                CompareLeg::Native,
+                "hillclimb-fuzz-rust-native",
+                "fuzz.native",
+            )?;
+            let compiled = lean
+                .then(|| run(CompareLeg::Lean, "hillclimb-fuzz-rust-lean", "fuzz.lean"))
+                .transpose()?;
+            Ok::<_, LangError>((native, compiled))
+        });
+        for (chunk, result) in chunks.into_iter().zip(results) {
+            let (native, compiled) = result?;
+            for (leg, outputs) in [("rust-native", Some(native)), ("rust-lean", compiled)] {
+                let Some(outputs) = outputs else { continue };
+                if outputs.len() != chunk.len() {
+                    return Err(LangError::Backend {
+                        backend: "fuzz",
+                        detail: format!("{leg} batch length mismatch"),
+                    });
+                }
+                for (&idx, out) in chunk.iter().zip(&outputs) {
                     let got = canonical_outcome_to_oracle_str(out);
                     if let Some(expected) = &rust_outcomes[idx]
                         && got != *expected
@@ -880,7 +870,7 @@ pub(super) fn run_generated_differential_fuzz(
                         push_failure(
                             &mut failures,
                             format!(
-                                "{}: rust-lean disagreed with rust-core-eval (core=`{expected}`, lean=`{got}`)",
+                                "{}: {leg} disagreed with rust-core-eval (core=`{expected}`, {leg}=`{got}`)",
                                 cases[idx].id
                             ),
                         );
@@ -888,10 +878,8 @@ pub(super) fn run_generated_differential_fuzz(
                 }
             }
         }
-        if ran_native {
-            legs_checked.push("rust-native".to_owned());
-        }
-        if ran_lean {
+        legs_checked.push("rust-native".to_owned());
+        if lean {
             legs_checked.push("rust-lean".to_owned());
         }
     }

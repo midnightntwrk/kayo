@@ -8,6 +8,7 @@ pub(crate) mod coverage;
 pub mod expr;
 pub mod grammar;
 pub mod machine;
+pub(crate) mod schemata;
 pub mod types;
 
 use crate::lang::backend::native::expr::{EmitCtx, TryMode};
@@ -306,6 +307,11 @@ fn emit_wit_hook_bridge_arm(
 fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visibility: &str) {
     emit_prelude(out, &core.semantic_digest, !core.consts.is_empty());
 
+    if ctx.alternatives.is_some() {
+        out.push_str("extern crate std;
+std::thread_local! { pub static MUTANT_ID: core::cell::Cell<usize> = const { core::cell::Cell::new(0) }; }
+");
+    }
     if let Some(slots) = &ctx.coverage {
         slots.emit(out);
     }
@@ -357,7 +363,15 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visib
         );
     }
     for g in &core.grammars {
-        emit_grammar_native(out, g, ctx);
+        if let Some(variants) = ctx
+            .alternatives
+            .as_ref()
+            .and_then(|a| a.grammars.get(&g.name))
+        {
+            schemata::emit_grammar(out, g, variants, ctx);
+        } else {
+            emit_grammar_native(out, g, ctx);
+        }
     }
     for f in &core.fns {
         emit_fn(out, f, ctx, visibility);
@@ -1307,15 +1321,7 @@ fn hook_key_expr(params: &[crate::lang::core_ir::Param]) -> String {
     }
 }
 
-fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
-    let tps = format_type_params_bounded(&f.type_params);
-    let mut params: Vec<String> = f
-        .params
-        .iter()
-        .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
-        .collect();
-    let pnames: Vec<String> = f.params.iter().map(|p| rust_ident(&p.name)).collect();
-    let ret = rust_type(&f.ret_ty);
+fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
     let try_mode = match &f.ret_ty {
         TypeExpr::Option(_) => TryMode::OptionFn,
         TypeExpr::Result(_, _) => TryMode::ResultFn,
@@ -1334,9 +1340,8 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
         let id = slots.id(&format!("fn::{}", f.name));
         let _ = writeln!(extra_body, "    let __cov_call = __cov::enter({id});");
     }
-    params.push("__kayo_hooks: &__KayoHooks".to_owned());
+
     if let Some(dec) = &f.decreases {
-        params.push("__kayo_prev_dec: Option<KayoInt>".to_owned());
         let d_expr = ectx.emit_expr(dec, None);
         let _ = writeln!(
             extra_body,
@@ -1353,11 +1358,48 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     }
 
     let body = ectx.emit_expr(&f.body, Some(&f.ret_ty));
+    format!("{extra_body}    Ok({body})")
+}
+
+fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
+    let tps = format_type_params_bounded(&f.type_params);
+    let mut params: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
+        .collect();
+    let pnames: Vec<String> = f.params.iter().map(|p| rust_ident(&p.name)).collect();
+    let ret = rust_type(&f.ret_ty);
+    params.push("__kayo_hooks: &__KayoHooks".to_owned());
+    if f.decreases.is_some() {
+        params.push("__kayo_prev_dec: Option<KayoInt>".to_owned());
+    }
     let fn_id = rust_ident(&f.name);
     let _ = writeln!(
         out,
-        "{visibility}fn __kayo_fn_{fn_id}{tps}({}) -> Result<{ret}, &'static str> {{\n{extra_body}    Ok({body})\n}}",
+        "{visibility}fn __kayo_fn_{fn_id}{tps}({}) -> Result<{ret}, &'static str> {{",
         params.join(", ")
+    );
+    if let Some(variants) = ctx
+        .alternatives
+        .as_ref()
+        .and_then(|a| a.functions.get(&f.name))
+    {
+        for (id, variant) in variants {
+            let _ = writeln!(
+                out,
+                "    if MUTANT_ID.get() == {id} {{ return {{
+{}
+    }}; }}",
+                fn_body(variant, ctx)
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{}
+}}",
+        fn_body(f, ctx)
     );
 
     // Ergonomic public Rust wrapper

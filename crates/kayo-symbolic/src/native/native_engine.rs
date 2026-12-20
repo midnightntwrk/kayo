@@ -2276,6 +2276,14 @@ impl NativeSymbolicEngine {
         })
     }
 
+    /// Reuse the compiled theory and aliases with independent per-request state.
+    #[must_use]
+    pub fn isolated(&self, config: Arc<RuntimeConfig>) -> Self {
+        let mut engine = Self::new(Arc::clone(&self.theory), config);
+        engine.aliases = Arc::clone(&self.aliases);
+        engine
+    }
+
     /// Creates a native engine sharing an existing [`BucketTaggedNormalFormCache`].
     #[must_use]
     pub fn with_normal_form_cache(

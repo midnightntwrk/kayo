@@ -2653,7 +2653,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lower tests into `Test<i>()` (every test in the strict profile, the first test otherwise,
     /// so adding tests leaves the default definition unchanged) and `TestMain()`.
-    pub fn lower_tests(&mut self) {
+    pub fn lower_tests(&mut self, batch: bool) {
         let consts: Vec<String> = self
             .core
             .consts
@@ -2662,7 +2662,7 @@ impl<'a> Lowerer<'a> {
             .collect();
         let force = wl(&consts);
         let mut tests = self.core.tests.clone();
-        if self.profile == KoreProfile::Default {
+        if self.profile == KoreProfile::Default && !batch {
             tests.truncate(1);
         }
         let mut entries: Vec<(String, String, String)> = Vec::new();

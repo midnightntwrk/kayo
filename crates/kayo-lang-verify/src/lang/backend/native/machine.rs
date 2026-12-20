@@ -197,7 +197,7 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         if rule.has_input_parens || rule.input.is_some() {
             continue;
         }
-        emit_rule_block(out, m, rule, idx, ctx);
+        emit_rule_variants(out, m, rule, idx, ctx);
     }
     out.push_str("    Ok(None)\n}\n\n");
 
@@ -225,8 +225,39 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
             rust_ident(&rule.name),
         );
         out.push_str("    let _ = (__tapes, __cur_st, __kayo_hooks);\n");
-        emit_rule_block(out, m, rule, idx, ctx);
+        emit_rule_variants(out, m, rule, idx, ctx);
         out.push_str("    Ok(None)\n}\n\n");
+    }
+}
+
+fn emit_rule_variants(
+    out: &mut String,
+    m: &CoreMachine,
+    rule: &RuleDecl,
+    idx: usize,
+    ctx: &TypeCtx,
+) {
+    if let Some(variants) = ctx
+        .alternatives
+        .as_ref()
+        .and_then(|a| a.rules.get(&(m.name.clone(), idx)))
+    {
+        for (id, variant) in variants {
+            let _ = writeln!(out, "    if MUTANT_ID.get() == {id} {{");
+            emit_rule_block(out, m, variant, idx, ctx);
+            out.push_str("    } else ");
+        }
+        out.push_str(
+            "{
+",
+        );
+        emit_rule_block(out, m, rule, idx, ctx);
+        out.push_str(
+            "    }
+",
+        );
+    } else {
+        emit_rule_block(out, m, rule, idx, ctx);
     }
 }
 

@@ -311,7 +311,7 @@ fn coverage_key(core: &CoreProgram, lib: &str, driver: &str, digest: &str) -> Op
     Some(format!("{}-cov", hash.finalize().to_hex()))
 }
 
-fn cached_coverage(
+fn cached_locked(
     root: &Path,
     key: &str,
     build: impl FnOnce(&Path) -> Result<(), String>,
@@ -362,7 +362,7 @@ pub fn evaluate_native_coverage(
     validate_native_lib(core, &lib).map_err(|e| format!("{e:?}"))?;
     let driver = driver_source(core, COVERAGE_RESPONSE);
     let key = coverage_key(core, &lib, &driver, &slots.digest()).ok_or("rustc unavailable")?;
-    let path = cached_coverage(&cache_dir()?, &key, |dir| compile(dir, &lib, &driver))?;
+    let path = cached_locked(&cache_dir()?, &key, |dir| compile(dir, &lib, &driver))?;
     let rows = run::<Response>(&path, &calls)?;
     rows.into_iter()
         .zip(tests)
@@ -386,3 +386,102 @@ pub fn evaluate_native_coverage(
 
 #[cfg(test)]
 mod tests;
+
+/// A content-addressed, test-only mutation runner. Index zero selects the baseline.
+pub struct MutantSchemata {
+    path: PathBuf,
+    ids: Vec<Option<usize>>,
+}
+
+impl MutantSchemata {
+    /// Compile all mergeable alternatives together, leaving incompatible slots unassigned.
+    ///
+    /// # Errors
+    /// Returns native policy, compiler and cache diagnostics.
+    pub fn build(base: &CoreProgram, mutants: &[&CoreProgram]) -> Result<Option<Self>, String> {
+        Self::build_in(base, mutants, &cache_dir()?, compile)
+    }
+
+    fn build_in(
+        base: &CoreProgram,
+        mutants: &[&CoreProgram],
+        root: &Path,
+        build: impl FnOnce(&Path, &str, &str) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        if base
+            .grammars
+            .iter()
+            .any(|g| g.scanner_machine().is_some() || g.is_data_dependent())
+        {
+            return Ok(None);
+        }
+        let Some((lib, ids)) = super::backend::native::schemata::emit(base, mutants) else {
+            return Ok(None);
+        };
+        validate_native_lib(base, &lib).map_err(|e| format!("{e:?}"))?;
+        let count = ids.iter().flatten().count();
+        let response = format!(
+            r"
+fn response(request: &Arg) -> String {{
+    let Arg::Array(items) = request else {{ return INVALID.into() }};
+    let [Arg::Text(id), call] = items.as_slice() else {{ return INVALID.into() }};
+    let Ok(id) = id.parse::<usize>() else {{ return INVALID.into() }};
+    if id > {count} {{ return INVALID.into() }}
+    spec::MUTANT_ID.set(id);
+    evaluate(call)
+}}
+"
+        );
+        let driver = driver_source(base, &response);
+        let hash = key(
+            &base.semantic_digest,
+            rustc_version().ok_or("rustc unavailable")?,
+            RUNTIME,
+            &lib,
+            &driver,
+        );
+        let path = cached_locked(root, &format!("{hash}-schemata"), |dir| {
+            build(dir, &lib, &driver)
+        })?;
+        Ok(Some(Self { path, ids }))
+    }
+
+    /// Dispatch ID for a zero-based index in the original campaign.
+    #[must_use]
+    pub fn id(&self, index: usize) -> Option<usize> {
+        self.ids.get(index).copied().flatten()
+    }
+
+    /// Run one frontier of a campaign in parallel, preserving input order.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for unsupported calls, invalid output or worker failures.
+    pub fn batch(
+        &self,
+        base: &CoreProgram,
+        tests: &[(usize, &TestDecl)],
+    ) -> Result<Vec<CanonicalOutcome>, String> {
+        let calls = tests
+            .iter()
+            .map(|(id, t)| {
+                let call = request(base, t).ok_or("unsupported mutation vector")?;
+                Ok(Value::Array(vec![Value::String(id.to_string()), call]))
+            })
+            .collect::<Result<Vec<_>, &str>>()?;
+        let outputs = run::<CanonicalOutcome>(&self.path, &calls)?;
+        outputs
+            .into_iter()
+            .zip(tests)
+            .map(|(out, (_, t))| {
+                match super::compare::validate_leg_outcome(
+                    super::compare::CompareLeg::Native,
+                    out,
+                    Some(t),
+                ) {
+                    CanonicalOutcome::Error { message } => Err(message),
+                    outcome => Ok(outcome),
+                }
+            })
+            .collect()
+    }
+}

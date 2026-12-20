@@ -115,8 +115,16 @@ pub fn emit_validated_kore_definition(
 ///
 /// Returns [`LangError::Backend`] when lowering fails or the emitted definition is not valid KORE.
 pub fn emit_validated_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, LangError> {
+    validated_text(core, profile, false)
+}
+
+pub(crate) fn validated_text(
+    core: &CoreProgram,
+    profile: KoreProfile,
+    batch: bool,
+) -> Result<String, LangError> {
     let (def, kore) =
-        emit_kore_both(core, profile, true).map_err(|detail| LangError::Backend {
+        emit_kore_both(core, profile, true, batch).map_err(|detail| LangError::Backend {
             backend: "symbolic",
             detail,
         })?;
@@ -202,7 +210,7 @@ fn prelude_sort_sentences() -> Vec<Sentence> {
 ///
 /// Returns a description of the first internal lowering error.
 pub fn emit_kore_definition(core: &CoreProgram, profile: KoreProfile) -> Result<Definition, String> {
-    let (def, _) = emit_kore_both(core, profile, false)?;
+    let (def, _) = emit_kore_both(core, profile, false, false)?;
     Ok(def)
 }
 
@@ -234,7 +242,7 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     for l in &core.laws {
         lw.lower_law(l);
     }
-    lw.lower_tests();
+    lw.lower_tests(false);
     lw.lower_qmiss();
     let mu = lw.machine_unit();
     let shaken;
@@ -272,6 +280,7 @@ fn emit_kore_both(
     core: &CoreProgram,
     profile: KoreProfile,
     render_text: bool,
+    batch: bool,
 ) -> Result<(Definition, String), String> {
     for g in &core.grammars {
         if g.scanner_machine().is_some() || g.is_data_dependent() {
@@ -296,7 +305,7 @@ fn emit_kore_both(
         for l in &core.laws {
             lw.lower_law(l);
         }
-        lw.lower_tests();
+        lw.lower_tests(batch);
         lw.lower_qmiss();
         let mu = lw.machine_unit();
         if let Some(e) = lw.error() {

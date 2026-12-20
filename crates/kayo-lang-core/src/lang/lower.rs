@@ -1809,8 +1809,14 @@ struct VerifyCtx<'a> {
 
 /// Check the contracts relied on by all consumers before computing a digest.
 #[doc(hidden)]
-#[expect(clippy::too_many_lines, reason = "exhaustive core invariant verifier")]
 pub fn verify_core(core: &CoreProgramData) -> Result<(), LangError> {
+    verify_core_with_tests(core, &core.tests)
+}
+
+/// Perform the same complete verification as replacing the test vector in a clone.
+#[doc(hidden)]
+#[expect(clippy::too_many_lines, reason = "exhaustive core invariant verifier")]
+pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Result<(), LangError> {
     let mut fn_arities = BTreeMap::new();
     for f in &core.fns {
         if fn_arities.insert(f.name.as_str(), f.params.len()).is_some() {
@@ -1931,7 +1937,7 @@ pub fn verify_core(core: &CoreProgramData) -> Result<(), LangError> {
         }
         verify_expr(&q.body, &[], &scope, &ctx)?;
     }
-    for t in &core.tests {
+    for t in tests {
         let empty = BTreeSet::new();
         for h in &t.hook_binds {
             for e in h.args.iter().chain([&h.result]) {

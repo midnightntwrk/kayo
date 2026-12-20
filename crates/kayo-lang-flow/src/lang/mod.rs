@@ -14,3 +14,29 @@ pub use kayo_lang_verify::lang::{
 pub mod audit;
 pub mod core_dump;
 pub mod flow;
+
+struct Profile<'a> {
+    label: &'a str,
+    start: std::time::Instant,
+}
+
+impl<'a> Profile<'a> {
+    fn start(label: &'a str) -> Self {
+        Self {
+            label,
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for Profile<'_> {
+    fn drop(&mut self) {
+        if std::env::var_os("KAYO_PROFILE").is_some() {
+            eprintln!(
+                "profile {} {}",
+                self.label,
+                self.start.elapsed().as_micros()
+            );
+        }
+    }
+}

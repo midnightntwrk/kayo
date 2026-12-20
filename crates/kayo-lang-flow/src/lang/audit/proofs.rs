@@ -34,12 +34,14 @@ pub(super) fn collect_core_proofs(
         summary,
     );
     if summary.z3_available {
+        let timer = crate::lang::Profile::start("proof.z3");
         let prove_res = if let Some(c) = cache {
             let tc = crate::lang::cache::detect_external_tools();
             prove_core_laws_with_z3_cached(core, c, &tc)
         } else {
             prove_core_laws_with_z3(core)
         };
+        drop(timer);
         let rep = match prove_res {
             Ok(rep) => rep,
             Err(err) => {
@@ -65,7 +67,9 @@ pub(super) fn collect_core_proofs(
             .map(|law| law.name.as_str())
             .collect();
         if !expected_unknown.is_empty() {
+            let timer = crate::lang::Profile::start("proof.obligations");
             let checks = run_obligations_cached(core, &rep, cache);
+            drop(timer);
             record_obligation_checks(id, &expected_unknown, checks, summary);
         }
     }
@@ -212,6 +216,7 @@ pub(super) fn collect_lean_and_grammar_proofs(
     out: &mut ProofAuditSummary,
 ) {
     // 1. Formal grammar class & unambiguity analysis for every `grammar` block
+    let timer = crate::lang::Profile::start("proof.grammar");
     for g in &core.grammars {
         let eff_req = grammar_overrides
             .get(&g.name)
@@ -220,9 +225,11 @@ pub(super) fn collect_lean_and_grammar_proofs(
         out.grammars.push(analyze_grammar(case_id, g, eff_req));
     }
 
+    drop(timer);
     if core.mappings.is_empty() && core.machines.is_empty() && core.fns.is_empty() {
         return;
     }
+    let timer = crate::lang::Profile::start("proof.emit");
     if let Ok(lean_out) = LeanBackend.emit(core) {
         let combined: String = lean_out
             .files
@@ -287,6 +294,7 @@ pub(super) fn collect_lean_and_grammar_proofs(
             }
         }
     }
+    drop(timer);
 }
 
 pub(super) fn fold_prove_report(case_id: &str, rep: &ProveReport, out: &mut ProofAuditSummary) {
