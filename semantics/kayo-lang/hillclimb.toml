@@ -1679,6 +1679,8 @@ compiler_cases = [
     { file = "corpus/compiler/unknown-method.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-str-op.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-trace-method.kayo", expect = "type-mismatch" },
+    { file = "compiler-refusals/invalid-float-literal.kayo", expect = "invalid-float-literal" },
+    { file = "compiler-refusals/linear-generic-violation.kayo", expect = "linear-generic-violation" },
     { file = "compiler-refusals/invalid-scanner-machine.kayo", expect = "invalid-scanner-machine" },
     { file = "compiler-refusals/linear-shadowing.kayo", expect = "linear-shadowing" },
     { file = "corpus/compiler/unbound-quantifier-list.kayo", expect = "unbound-quantifier-list" },

@@ -35,12 +35,20 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Extract every static refusal code emitted via `LangError::refusal("...")` across `kayo-dsl` and
-/// `kayo-cli`.
+/// Extract every static refusal code emitted via `LangError::refusal("...")` across the compiler and CLI.
 fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
     let mut files = Vec::new();
-    collect_rs_files(&repo_root().join("crates/kayo-dsl/src/lang"), &mut files);
-    collect_rs_files(&repo_root().join("crates/kayo-cli/src"), &mut files);
+    let crates = repo_root().join("crates");
+    for name in [
+        "kayo-lang-core",
+        "kayo-lang-eval",
+        "kayo-lang-verify",
+        "kayo-lang-flow",
+        "kayo-dsl",
+        "kayo-cli",
+    ] {
+        collect_rs_files(&crates.join(name).join("src"), &mut files);
+    }
 
     let mut codes = BTreeSet::new();
     for path in files {
@@ -71,6 +79,10 @@ fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
             }
         }
     }
+    let pattern =
+        include_str!("../../../../semantics/kayo-lang/corpus/148-refuse-invalid-ctor-pattern.kayo");
+    let err = elaborate_spec(pattern).expect_err("constructor pattern mismatch");
+    codes.insert(err.refusal_code().expect("pattern refusal").to_owned());
     // Dynamic linear/affine scope-exit codes computed from `Linearity` enum in `compose/linearity.rs`
     codes.insert("linear-unconsumed".to_owned());
     codes.insert("affine-unconsumed".to_owned());

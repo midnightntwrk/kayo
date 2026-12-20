@@ -98,6 +98,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Check for a declaration that conflicts with a generated helper. If both names were generated, report the conflicting declarations as a compiler bug.",
     },
     DiagnosticDoc {
+        code: "invalid-float-literal",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "The compiler could not convert a decimal floating-point literal",
+        explanation: "Lowering converts each decimal literal to the exact bits of its F32 or F64 type. An exponent outside the decimal parser's supported range prevents conversion.",
+        how_to_fix: "Check the digits and exponent, then rewrite the value with a smaller exponent.",
+    },
+    DiagnosticDoc {
         code: "invalid-core",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
@@ -299,6 +307,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         summary: "A new binding shadows an unconsumed `linear` or `affine` variable",
         explanation: "Shadowing an active linear or affine binding would make the original resource unreachable without consuming it.",
         how_to_fix: "Consume (or for `affine`, `discard`) the existing resource before rebinding the name, or choose a distinct variable name.",
+    },
+    DiagnosticDoc {
+        code: "linear-generic-violation",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "A generic function violates the resource rules of its argument type",
+        explanation: "The compiler checks the generic body again when a type parameter receives a linear or affine type. Duplicating the argument or dropping a linear argument violates its ownership rules.",
+        how_to_fix: "Use each linear argument exactly once on every path and each affine argument at most once.",
     },
     DiagnosticDoc {
         code: "linear-unconsumed",

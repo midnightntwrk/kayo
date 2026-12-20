@@ -1,0 +1,3 @@
+linear struct Token { id: U64 }
+fn dup<T>(x: T) -> (T, T) { (x, x) }
+fn bad(t: Token) -> (Token, Token) { dup(t) }
