@@ -645,11 +645,14 @@ theorem sim (hooks : __KayoHooks) : Fast_refines_Base hooks related := by
   constructor
   rintro a a' b ⟨ev, step⟩ ⟨limit, done⟩
   cases step with
-  | rule_finish_0 hit =>
-    dsimp only [Fast_rule_finish_0, Bind.bind, pure] at hit
-    split at hit <;> cases hit
-    refine ⟨⟨⟨b.tapes.limit, true⟩, ()⟩, .step ⟨none, .rule_finish_0 ?_⟩ .refl, limit, rfl⟩
-    simp_all [Base_rule_finish_0, Bind.bind, pure]
+  | auto ha =>
+    cases ha with
+    | rule_finish_0 hit =>
+      dsimp only [Fast_rule_finish_0, Bind.bind, pure] at hit
+      split at hit <;> cases hit
+      refine ⟨⟨⟨b.tapes.limit, true⟩, ()⟩, .step ⟨none, .auto (.rule_finish_0 ?_)⟩ .refl, limit, rfl⟩
+      simp_all [Base_rule_finish_0, Bind.bind, pure, KayoStepOut.toRule]
+    | skip_finish_0 _ next => cases next
 
 example (hooks : __KayoHooks) (a a' : FastCfg) (b : BaseCfg)
     (path : FastStar hooks a a') (r : related a b) :
@@ -923,7 +926,7 @@ example : KayoKeyOrd.kLt DeclOrder.Zebra DeclOrder.Alpha = true := rfl
 example : KayoKeyOrd.kLt DeclOrder.Alpha DeclOrder.Zebra = false := rfl
 theorem i64_bound_holds : law_i64_upper_bound := by
   intro x
-  simp only [__kayo_law_i64_upper_bound, bind, pure, Outcome.bind, Outcome.ok.injEq, decide_eq_true_eq]
+  simp only [__kayo_law_i64_upper_bound, pure, Outcome.ok.injEq, decide_eq_true_eq]
   have h := BitVec.toInt_lt (x := x.toBitVec)
   change x.toBitVec.toInt < 9223372036854775808
   omega

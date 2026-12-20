@@ -44,6 +44,16 @@ theorem kayoDispatch_timeout {α : Type} {r : KayoRule α} {rest : Unit → Kayo
     kayoDispatch r rest = .timeout ↔ r = .timeout ∨ r = .propNone ∧ rest () = .timeout := by
   cases r <;> simp [kayoDispatch]
 
+@[simp] def KayoStepOut.toRule {α ε : Type} : KayoStepOut α ε → KayoRule (α × Option ε)
+  | .ok c' ev => .ok (c', ev)
+  | .refused code => .refused code
+  | .timeout => .timeout
+
+theorem kayoDispatch_toRule {α ε : Type} {r : KayoRule (α × Option ε)}
+    {rest : Unit → KayoRule (α × Option ε)} {out : KayoStepOut α ε} :
+    kayoDispatch r rest = out.toRule ↔ r = out.toRule ∨ r = .propNone ∧ rest () = out.toRule := by
+  cases out <;> cases r <;> simp [kayoDispatch, KayoStepOut.toRule]
+
 theorem kayoRes_bind_ok {α β : Type} (a : α) (f : α → KayoRes β) :
     KayoRes.bind (.ok a) f = f a := rfl
 

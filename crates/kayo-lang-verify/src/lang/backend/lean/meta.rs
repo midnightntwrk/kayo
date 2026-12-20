@@ -681,7 +681,7 @@ fn overlap(search: &mut Search, rs: &[Rule<'_>], conflict: bool) -> Option<(Stri
     None
 }
 
-const REDUCE: &str = "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, KayoInt.kDiv, KayoInt.kRem, KayoInt.kTruncDiv, KayoInt.kTruncRem, KayoInt.kNeg, kayoCheckInt, KayoRes.bind";
+const REDUCE: &str = "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, KayoInt.kDiv, KayoInt.kRem, KayoInt.kTruncDiv, KayoInt.kTruncRem, KayoInt.kNeg, kayoCheckInt, KayoRes.bind, KayoStepOut.toRule";
 
 fn unordered(out: &mut String, n: &str, rs: &[Rule<'_>]) {
     for (i, r) in rs.iter().enumerate() {
@@ -855,7 +855,7 @@ theorem commute_{i}_{j} (h : __KayoHooks) : Commutes (R{i} h) (R{j} h) := by
 }
 
 fn ordered_simp(n: &str, rs: &[Rule<'_>]) -> String {
-    let mut names = format!("{n}_step_fn, kayoDispatch, {REDUCE}");
+    let mut names = format!("{n}_step_fn, {n}_step_from, kayoDispatch, {REDUCE}");
     for r in rs {
         let _ = write!(names, ", {}", r.name);
     }

@@ -80,7 +80,7 @@ theorem cycle_iff (h : __KayoHooks) (s u : {name}Cfg) :
     simp [resume, __kayo_fn_{client}__call_{method}, __kayo_hook_{hook_field}, Bind.bind,
       Pure.pure, KayoRes.bind, KayoLift.kLift]
     rfl
-  simp only [{name}_step_fn, {name}_rule_{cycle}_0, Bind.bind, Pure.pure, KayoLift.kLift,
+  simp only [{name}_step_fn, {name}_step_from, {name}_rule_{cycle}_0, Bind.bind, Pure.pure, KayoLift.kLift,
     handle, kayoDispatch, HandledStep, child, handler, splitCfg, KayoInt.kSub, UInt64.lt_iff_toNat_lt]
   by_cases pos : 0 < f.toNat
   · simp [pos, Nat.ne_of_gt pos]

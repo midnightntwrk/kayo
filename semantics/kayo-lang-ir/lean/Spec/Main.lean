@@ -14,7 +14,7 @@ set_option maxHeartbeats 8000000
 
 namespace KayoSpec
 @[expose] def __kayo_fn_eval_core_dump (dump : String) : Outcome (Except String String) :=
-  ((do let __k_scrut_0 ← (pure (__kayo_fn_CoreDump_parse_str dump)); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some p) => (KayoBody.lift (__kayo_fn_eval_program p)))) : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
+  ((let __k_scrut_0 := (__kayo_fn_CoreDump_parse_str dump); (match __k_scrut_0 with | Option.none => (pure (Except.error "parse-error")) | (Option.some p) => (KayoBody.lift (__kayo_fn_eval_program p)))) : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
 def __kayo_law_mask_u8_range (__kayo_hooks : __KayoHooks) (x : Int) : Outcome Bool :=
   (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (256 : Int))); pure (decide (__k_cmp_0 >= (0 : Int)))); if __k_sc_1 then (do let __k_cmp_2 ← (KayoLift.kLift (__kayo_checked_residue x (0 : Int) (256 : Int))); pure (decide (__k_cmp_2 < (256 : Int)))) else pure false)
 

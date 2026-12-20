@@ -12,6 +12,50 @@ structure KayoBytes where
 instance : KayoCanon KayoBytes where
   kCanon b := s!"bytes([{String.intercalate ", " (b.data.map (fun x => toString x.toNat))}])"
 
+class KayoCmp (α : Type) where
+  kCmp : α → α → Ordering
+
+def kayoCmpList {α : Type} [KayoCmp α] : List α → List α → Ordering
+  | [], [] => .eq
+  | [], _ :: _ => .lt
+  | _ :: _, [] => .gt
+  | a :: xs, b :: ys =>
+    match KayoCmp.kCmp a b with
+    | .eq => kayoCmpList xs ys
+    | o => o
+
+instance : KayoCmp Unit where kCmp _ _ := .eq
+instance : KayoCmp UInt8 where kCmp a b := compare a b
+instance : KayoCmp UInt16 where kCmp a b := compare a b
+instance : KayoCmp UInt32 where kCmp a b := compare a b
+instance : KayoCmp UInt64 where kCmp a b := compare a b
+instance : KayoCmp Int64 where kCmp a b := compare a b
+instance : KayoCmp Nat where kCmp a b := compare a b
+instance : KayoCmp Int where kCmp a b := compare a b
+instance : KayoCmp KayoU256 where kCmp a b := compare a.val b.val
+instance : KayoCmp String where kCmp a b := compare a b
+instance : KayoCmp Bool where kCmp a b := compare a b
+instance : KayoCmp KayoBytes where kCmp a b := kayoCmpList a.data b.data
+instance {α β : Type} [KayoCmp α] [KayoCmp β] : KayoCmp (α × β) where
+  kCmp a b :=
+    match KayoCmp.kCmp a.1 b.1 with
+    | .eq => KayoCmp.kCmp a.2 b.2
+    | o => o
+instance {α : Type} [KayoCmp α] : KayoCmp (List α) where
+  kCmp := kayoCmpList
+instance {α : Type} [KayoCmp α] : KayoCmp (Option α) where
+  kCmp
+    | some x, some y => KayoCmp.kCmp x y
+    | some _, none => .lt
+    | none, some _ => .gt
+    | none, none => .eq
+instance {ε α : Type} [KayoCmp ε] [KayoCmp α] : KayoCmp (Except ε α) where
+  kCmp
+    | .ok x, .ok y => KayoCmp.kCmp x y
+    | .error x, .error y => KayoCmp.kCmp x y
+    | .ok _, .error _ => .lt
+    | .error _, .ok _ => .gt
+
 class KayoKeyOrd (α : Type) where
   kLt : α → α → Bool
 
@@ -82,6 +126,9 @@ instance {κ ν : Type} [KayoCanon κ] [KayoCanon ν] : KayoCanon (KayoMap κ ν
     let parts := m.entries.map (fun p => s!"{KayoCanon.kCanon p.1} => {KayoCanon.kCanon p.2}")
     s!"map(\{{String.intercalate ", " parts}})"
 
+instance {κ ν : Type} [KayoCmp κ] [KayoCmp ν] : KayoCmp (KayoMap κ ν) where
+  kCmp a b := KayoCmp.kCmp a.entries b.entries
+
 instance {κ ν : Type} [BEq κ] [BEq ν] [KayoKeyOrd κ] [KayoKeyOrd ν] : KayoKeyOrd (KayoMap κ ν) where
   kLt a b := KayoKeyOrd.kLt a.entries b.entries
 
@@ -111,6 +158,9 @@ def KayoSet.len {α : Type} (s : KayoSet α) : UInt64 := UInt64.ofNat s.elems.le
 
 instance {α : Type} [KayoCanon α] : KayoCanon (KayoSet α) where
   kCanon s := s!"set(\{{String.intercalate ", " (s.elems.map KayoCanon.kCanon)}})"
+
+instance {α : Type} [KayoCmp α] : KayoCmp (KayoSet α) where
+  kCmp a b := KayoCmp.kCmp a.elems b.elems
 
 instance {α : Type} [BEq α] [KayoKeyOrd α] : KayoKeyOrd (KayoSet α) where
   kLt a b := KayoKeyOrd.kLt a.elems b.elems

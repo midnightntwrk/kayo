@@ -113,6 +113,7 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
         project.shared.push_str(include_str!("Fuel.lean"));
     }
     let deferred = emit_data_decls_topo(project, core);
+    project.flush_shared_types();
     let early_types = !deferred.is_empty();
     if !core.machines.is_empty() {
         project.shared.push_str(include_str!("Rule.lean"));
@@ -494,7 +495,9 @@ fn emit_data_decls_topo<'a>(
             for &name in &scc {
                 placed_owner.insert(name, owner);
             }
-            data::emit(project.type_target(owner), &scc, &items, recursive);
+            let (type_out, impl_out) = project.type_targets(owner);
+            data::emit_decls(type_out, &scc, &items);
+            data::emit_traversals(impl_out, &scc, &items, recursive);
         }
     }
     deferred
@@ -958,7 +961,7 @@ fn lean_fn_type_params(tps: &[String]) -> String {
     } else {
         let mut s = format!(" {{{} : Type}}", tps.join(" "));
         for tp in tps {
-            let _ = write!(s, " [BEq {tp}] [KayoCanon {tp}] [KayoKeyOrd {tp}]");
+            let _ = write!(s, " [BEq {tp}] [KayoCanon {tp}] [KayoKeyOrd {tp}] [KayoCmp {tp}]");
         }
         s
     }

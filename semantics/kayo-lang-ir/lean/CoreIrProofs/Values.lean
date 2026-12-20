@@ -15,9 +15,10 @@ theorem insert_numeric (fuel : Nat) (u v : String) (a b : Int) (x y : CoreVal) :
       .ok (if a < b then [p, q] else [q, p]) := by
   intro p q
   simp only [__kayo_fn_insert_entry_fuel, runFuel, kayo_lex_before_step, kayo_lex_before_body,
-    __kayo_body_insert_entry, __kayo_body_before, KayoBody.run, KayoBody.bind, KayoBody.request,
-    KayoBody.constVal, KayoBody.lift, Outcome.bind, bind, pure, p, q, decide_eq_true_eq]
-  by_cases h : a < b <;> simp only [h, ↓reduceIte] <;> rfl
+    __kayo_body_insert_entry, __kayo_body_before, __kayo_req_before, __kayo_req_insert_entry,
+    KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval,
+    Outcome.bind, bind, pure, p, q, decide_eq_true_eq]
+  by_cases h : a < b <;> simp only [h, ↓reduceIte, KayoProg.eval] <;> rfl
 
 theorem render_number (fuel : Nat) (w : String) (a : Int) :
     __kayo_fn_render_fuel (fuel + 1) (.Num w a) = .ok ("int(" ++ toString a ++ ")") := by

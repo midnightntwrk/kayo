@@ -95,8 +95,9 @@ macro "match_step" : tactic => `(tactic|
    rw [runFuel]
    simp only [kayo_match_tuple_pat_step, kayo_match_tuple_pat_body, __kayo_body_match_pat,
      __kayo_body_match_tuple_pat, __kayo_body_match_pat_list, __kayo_body_match_list_pat_elems,
-     __kayo_body_match_field_pats, KayoBody.run, KayoBody.finish, KayoBody.opt,
-     KayoBody.request, KayoBody.lift, Bind.bind, KayoBody.bind, pure, KayoBody.constVal, List.cons_append,
+     __kayo_body_match_field_pats, KayoProg.run, KayoProg.eval_finish, KayoProg.eval_bind,
+     KayoProg.eval_opt, KayoProg.eval_request, KayoProg.eval_lift, KayoProg.eval_kLift,
+     KayoProg.eval, Bind.bind, pure, List.cons_append,
      List.nil_append, beq_self_eq_true, ↓reduceIte, *]
    try rfl))
 

@@ -25,6 +25,16 @@ pub const KAYO_LEAN_NO_SANDBOX_ENV: &str = "KAYO_LEAN_NO_SANDBOX";
 /// Permitted standard Lean 4 kernel axioms.
 pub const PERMITTED_AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 
+/// All 6 pinned kernel checkers required when `lake check --paranoid` runs.
+pub const PARANOID_CHECKERS: [&str; 6] = [
+    "Lean default",
+    "Lean paranoid",
+    "lean4lean",
+    "nanoda",
+    "con-leche",
+    "con-ron",
+];
+
 /// Operation on a pinned Lake package.
 #[derive(Clone, Copy, Debug)]
 pub enum Mode<'a> {
@@ -775,40 +785,142 @@ fn lakefile_toml_covers_root(src: &str, root: &str) -> bool {
     false
 }
 
-fn run_lake_check(
+/// Stream `leanexport` once into an immutable file `export_out` while simultaneously enforcing
+/// Kayo's totality and isolation policy on those exact bytes.
+fn export_and_verify_policy(
     dir: &Path,
     modules: &[String],
-    paranoid: bool,
     policy: AuditPolicy,
-) -> io::Result<AuditSummary> {
-    verify_all_modules_are_default_targets(dir, modules)?;
-    ensure_lake_manifest(dir, modules)?;
-    scan_implemented_by(dir)?;
+    export_out: &Path,
+) -> io::Result<usize> {
+    use std::io::Write as _;
+    if modules.is_empty() {
+        return Err(Error::other("no Lean modules found to audit"));
+    }
+    let init_opaques = stdlib_init_opaques(dir)?;
+    let mut child = kayo_process::StreamingChild::spawn(
+        &kayo_process::ProcessSpec::new("lake")
+            .current_dir(dir)
+            .args(["env", "leanexport"])
+            .args(modules),
+    )
+    .map_err(proc_err)?;
+    let stdout = child
+        .take_stdout()
+        .ok_or_else(|| Error::other("missing leanexport stdout pipe"))?;
+    let stderr = child.take_stderr();
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut s) = stderr {
+            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
+        }
+        buf
+    });
+    let mut writer = io::BufWriter::new(fs::File::create(export_out)?);
+    let mut names = BTreeMap::<u64, String>::new();
+    names.insert(0, String::new());
+    let mut violations = Vec::new();
+    let mut package_theorems = 0_usize;
 
-    let mut spec = kayo_process::ProcessSpec::new("lake")
-        .current_dir(dir)
-        .arg("check")
-        .timeout(std::time::Duration::from_secs(600));
-    if paranoid {
-        spec = spec.arg("--paranoid");
+    for line in BufReader::new(stdout).lines() {
+        let line = line?;
+        writer.write_all(line.as_bytes())?;
+        writer.write_all(b"\n")?;
+        if line.is_empty() || line.starts_with("{\"ie\":") || line.starts_with("{\"il\":") {
+            continue;
+        }
+        let val: serde_json::Value = serde_json::from_str(&line)
+            .map_err(|e| Error::other(format!("malformed leanexport NDJSON: {e}")))?;
+        record_export_name(&val, &mut names);
+        check_export_record(
+            &val,
+            &names,
+            init_opaques,
+            policy,
+            &mut violations,
+            &mut package_theorems,
+        );
     }
-    if no_sandbox_requested() {
-        spec = spec.arg("--inadvisably-no-sandbox");
+    writer.flush()?;
+
+    let status = child.wait()?;
+    let stderr_text = err_thread.join().unwrap_or_default();
+    if !status.success() {
+        return Err(Error::other(format!(
+            "leanexport policy pass failed ({status}): {stderr_text}"
+        )));
     }
-    let output = spec.arg("--json").run().map_err(proc_err)?;
-    if !output.success() {
-        return Err(format_sandbox_hint(&output, "lake check"));
+    if !violations.is_empty() {
+        violations.truncate(10);
+        return Err(Error::other(format!(
+            "Lean totality/isolation policy rejected package:\n  - {}",
+            violations.join("\n  - ")
+        )));
     }
-    let parsed: LakeCheckJson =
-        parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake check")?;
+    Ok(package_theorems)
+}
+
+fn verify_kernel_reports(
+    reports: &BTreeMap<String, StepOutcome>,
+    paranoid: bool,
+    label: &str,
+) -> io::Result<Vec<String>> {
+    if reports.is_empty() {
+        return Err(Error::other(format!("{label} ran zero kernel checkers")));
+    }
+    let required: &[&str] = if paranoid {
+        &PARANOID_CHECKERS
+    } else {
+        &["Lean default"]
+    };
+    for req in required {
+        match reports.get(*req) {
+            Some(step) if step.judgement == "success" => {}
+            Some(step) => {
+                return Err(Error::other(format!(
+                    "{label} required kernel `{req}` rejected package ({}): {}",
+                    step.judgement,
+                    step.detail()
+                )));
+            }
+            None => {
+                return Err(Error::other(format!(
+                    "{label} omitted required kernel checker `{req}` (saw: {:?})",
+                    reports.keys().collect::<Vec<_>>()
+                )));
+            }
+        }
+    }
+    let mut kernels = Vec::with_capacity(reports.len());
+    for (name, step) in reports {
+        if step.judgement != "success" {
+            return Err(Error::other(format!(
+                "{label} kernel `{name}` rejected package ({}): {}",
+                step.judgement,
+                step.detail()
+            )));
+        }
+        kernels.push(name.clone());
+    }
+    Ok(kernels)
+}
+
+fn validate_lake_check_json(
+    parsed: &LakeCheckJson,
+    paranoid: bool,
+    from_export: bool,
+) -> io::Result<(Vec<String>, Vec<String>)> {
     if parsed.judgement != "accepted" {
         return Err(Error::other(format!(
             "lake check rejected package: judgement={}",
             parsed.judgement
         )));
     }
-    if parsed.report.resolve_dependencies.judgement != "success"
-        || parsed.report.build_report.judgement != "success"
+    let step_ok = |s: &StepOutcome| {
+        s.judgement == "success" || (from_export && s.judgement == "skipped")
+    };
+    if !step_ok(&parsed.report.resolve_dependencies)
+        || !step_ok(&parsed.report.build_report)
         || parsed.report.check_axioms.judgement != "success"
     {
         return Err(Error::other(format!(
@@ -819,20 +931,7 @@ fn run_lake_check(
             parsed.report.check_axioms.detail()
         )));
     }
-    if parsed.report.kernel_reports.is_empty() {
-        return Err(Error::other("lake check ran zero kernel checkers"));
-    }
-    let mut kernels = Vec::new();
-    for (name, step) in &parsed.report.kernel_reports {
-        if step.judgement != "success" {
-            return Err(Error::other(format!(
-                "kernel checker `{name}` rejected package ({}): {}",
-                step.judgement,
-                step.detail()
-            )));
-        }
-        kernels.push(name.clone());
-    }
+    let kernels = verify_kernel_reports(&parsed.report.kernel_reports, paranoid, "lake check")?;
     let axioms = parse_axioms_string(&parsed.report.check_axioms.detail());
     for ax in &axioms {
         if !PERMITTED_AXIOMS.contains(&ax.as_str()) {
@@ -841,18 +940,60 @@ fn run_lake_check(
             )));
         }
     }
+    Ok((kernels, axioms))
+}
 
-    // Ensure `.olean`s exist locally for the streaming `leanexport` policy pass (when `lake check`
-    // ran inside a read-only `bwrap` sandbox, `.lake` may not yet contain fresh `.olean`s).
-    let build_out = kayo_process::ProcessSpec::new("lake")
+fn run_lake_check(
+    dir: &Path,
+    modules: &[String],
+    paranoid: bool,
+    policy: AuditPolicy,
+) -> io::Result<AuditSummary> {
+    verify_all_modules_are_default_targets(dir, modules)?;
+    ensure_lake_manifest(dir, modules)?;
+    scan_implemented_by(dir)?;
+
+    // Build once, export once to an immutable file (simultaneously enforcing the Rust policy pass),
+    // and replay that exact immutable export through `lake check --from-export [--paranoid] --json`.
+    let mut build_spec = kayo_process::ProcessSpec::new("lake")
         .current_dir(dir)
-        .arg("build")
-        .timeout(std::time::Duration::from_secs(600))
-        .run()
-        .map_err(proc_err)?;
-    checked_output(&build_out, "lake build (for leanexport policy pass)")?;
+        .timeout(std::time::Duration::from_secs(600));
+    if uses_sources_config(dir) && !modules.is_empty() {
+        build_spec = build_spec
+            .arg("-R")
+            .arg(format!("-Ksources={}", modules.join(",")));
+    }
+    let build_out = build_spec.arg("build").run().map_err(proc_err)?;
+    checked_output(&build_out, "lake build (for single-export audit)")?;
 
-    let theorems = verify_leanexport_policy(dir, modules, policy)?;
+    let export_tmp = tempfile::Builder::new()
+        .prefix("kayo-lean-export-")
+        .suffix(".ndjson")
+        .tempfile()?;
+    let theorems = export_and_verify_policy(dir, modules, policy, export_tmp.path())?;
+
+    let mut spec = kayo_process::ProcessSpec::new("lake")
+        .current_dir(dir)
+        .arg("check")
+        .arg("--from-export")
+        .arg(export_tmp.path())
+        .timeout(std::time::Duration::from_secs(600));
+    if paranoid {
+        spec = spec.arg("--paranoid");
+    }
+    if no_sandbox_requested() {
+        spec = spec.arg("--inadvisably-no-sandbox");
+    }
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
+        return Err(format_sandbox_hint(&output, "lake check --from-export"));
+    }
+    let parsed: LakeCheckJson = parse_lake_json(
+        &String::from_utf8_lossy(&output.stdout),
+        "lake check --from-export",
+    )?;
+    let (kernels, axioms) = validate_lake_check_json(&parsed, paranoid, true)?;
+
     let summary_line = format!(
         "lake check accepted ({} modules, {} theorems, kernels=[{}], axioms=[{}], sandboxed={})",
         modules.len(),
@@ -922,20 +1063,11 @@ fn run_lake_comparator(
             )));
         }
     }
-    if parsed.report.kernel_reports.is_empty() {
-        return Err(Error::other("lake comparator ran zero kernel checkers"));
-    }
-    let mut kernels = Vec::new();
-    for (name, step) in &parsed.report.kernel_reports {
-        if step.judgement != "success" {
-            return Err(Error::other(format!(
-                "comparator kernel `{name}` rejected solution ({}): {}",
-                step.judgement,
-                step.detail()
-            )));
-        }
-        kernels.push(name.clone());
-    }
+    let kernels = verify_kernel_reports(
+        &parsed.report.kernel_reports,
+        paranoid,
+        "lake comparator",
+    )?;
     let solution_modules = vec![parsed.report.config.solution_module.clone()];
     let theorems = verify_leanexport_policy(dir, &solution_modules, policy)?;
     let axioms = PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -1014,6 +1146,26 @@ pub fn run_with_policy(
     }
 }
 
+fn stage_pkg_tree(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            stage_pkg_tree(&from, &to)?;
+        } else if ty.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
 fn write_comparator_workspace(
     ws: &Path,
     pkg_abs: &Path,
@@ -1021,8 +1173,26 @@ fn write_comparator_workspace(
     obligations: &[(String, String)],
 ) -> io::Result<PathBuf> {
     fs::write(ws.join("lean-toolchain"), format!("{TOOLCHAIN}\n"))?;
-    let pkg_lit = serde_json::to_string(&pkg_abs.to_string_lossy().into_owned())
-        .map_err(Error::other)?;
+    // `lake comparator`'s bwrap sandbox mounts a fresh tmpfs over `/tmp`, which hides external
+    // `/tmp/...` dependencies; stage temp packages (including prebuilt `.lake/build`) inside `ws`
+    // under a relative path and ensure it is built before sandboxed read-only replay.
+    let pkg_ref = if pkg_abs.starts_with(std::env::temp_dir()) || pkg_abs.starts_with("/tmp") {
+        let staged = ws.join("kayo-target");
+        stage_pkg_tree(pkg_abs, &staged)?;
+        if !staged.join(".lake/build").is_dir() {
+            let build = kayo_process::ProcessSpec::new("lake")
+                .current_dir(&staged)
+                .arg("build")
+                .timeout(std::time::Duration::from_secs(600))
+                .run()
+                .map_err(proc_err)?;
+            checked_output(&build, "lake build (staged comparator target)")?;
+        }
+        "kayo-target".to_owned()
+    } else {
+        pkg_abs.to_string_lossy().into_owned()
+    };
+    let pkg_lit = serde_json::to_string(&pkg_ref).map_err(Error::other)?;
     fs::write(
         ws.join("lakefile.lean"),
         format!(
@@ -1282,5 +1452,44 @@ def s : String := "implemented_by"
         let summary =
             verify_law_statements(&pkg, &obligations, false).expect("lake comparator on CoreIrProofs");
         assert_eq!(summary.judgement, "accepted");
+    }
+
+    #[test]
+    fn validate_lake_check_json_handles_replay_mode_and_enforces_all_paranoid_checkers() {
+        let replay_json = r#"{
+            "version": "0.1.0",
+            "sandboxed": true,
+            "judgement": "accepted",
+            "report": {
+                "resolve_dependencies": {"judgement": "skipped", "output": {}},
+                "build_report": {"judgement": "skipped", "output": {}},
+                "check_axioms": {"judgement": "success", "output": {"str": {"string": "Uses axioms: propext, Classical.choice, Quot.sound"}}},
+                "kernel_reports": {
+                    "Lean default": {"judgement": "success", "output": {}},
+                    "Lean paranoid": {"judgement": "success", "output": {}},
+                    "lean4lean": {"judgement": "success", "output": {}},
+                    "nanoda": {"judgement": "success", "output": {}},
+                    "con-leche": {"judgement": "success", "output": {}},
+                    "con-ron": {"judgement": "success", "output": {}}
+                }
+            }
+        }"#;
+        let parsed: LakeCheckJson = serde_json::from_str(replay_json).expect("parse replay json");
+        let (kernels, axioms) =
+            validate_lake_check_json(&parsed, true, true).expect("valid paranoid replay");
+        assert_eq!(kernels.len(), 6);
+        assert_eq!(axioms.len(), 3);
+
+        // Skipped build_report must be rejected when not in `--from-export` replay mode.
+        let err = validate_lake_check_json(&parsed, true, false)
+            .expect_err("non-replay mode must reject skipped build_report");
+        assert!(err.to_string().contains("build=skipped"), "{err}");
+
+        // Omitting any pinned paranoid checker must fail closed.
+        let mut missing_one: LakeCheckJson = serde_json::from_str(replay_json).expect("reparse");
+        missing_one.report.kernel_reports.remove("nanoda");
+        let err = validate_lake_check_json(&missing_one, true, true)
+            .expect_err("omitted paranoid checker must fail closed");
+        assert!(err.to_string().contains("nanoda"), "{err}");
     }
 }

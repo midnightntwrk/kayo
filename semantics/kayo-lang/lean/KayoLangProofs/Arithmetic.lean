@@ -168,8 +168,7 @@ theorem u256_checked_bounds (n : Int) (u : KayoU256)
 
 theorem kayo_u256_wrapping_add_sub_inverse : law_kayo_u256_wrapping_add_sub_inverse := by
   intro a b
-  simp [__kayo_law_kayo_u256_wrapping_add_sub_inverse, bind, pure, Outcome.bind,
-    kayoWrapSub_kayoWrapAdd_u256]
+  simp [__kayo_law_kayo_u256_wrapping_add_sub_inverse, pure, kayoWrapSub_kayoWrapAdd_u256]
 
 theorem u256_div_zero (a : KayoU256) :
     __kayo_fn_eval_u256_binop "/" a 0 = .Refused "div-by-zero" := by
@@ -184,8 +183,9 @@ theorem u256_ne_negative (a : KayoU256) (w : KWidth) (n : Int) (h : n < 0) :
     __kayo_fn_vals_eq (.Int w n) (.U256Val a) = .ok false := by
   unfold __kayo_fn_vals_eq __kayo_fn_vals_eq_fuel
   rw [show defaultFuel = 4095 + 1 from rfl, runFuel]
-  simp only [kayo_val_lists_eq_step, kayo_val_lists_eq_body, __kayo_body_vals_eq, KayoBody.run,
-    Bind.bind, KayoBody.bind, pure, KayoBody.constVal, decide_eq_true_eq, ite_eq_right (show ¬ n ≥ 0 by omega)]
+  simp only [kayo_val_lists_eq_step, kayo_val_lists_eq_body, __kayo_body_vals_eq,
+    KayoProg.run, KayoProg.eval_bind, KayoProg.eval, Bind.bind, pure,
+    decide_eq_true_eq, ite_eq_right (show ¬ n ≥ 0 by omega)]
   exact ⟨rfl, rfl⟩
 
 end KayoLangProofs

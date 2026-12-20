@@ -708,6 +708,21 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         );
     }
     for f in fs {
+        let (ps, vs) = signature(f, t);
+        let prev = if f.decreases.is_some() {
+            " (__prev : Option Int)"
+        } else {
+            ""
+        };
+        let prev_arg = if f.decreases.is_some() { " __prev" } else { "" };
+        let n = &f.name;
+        let ty = lean_type(&f.ret_ty);
+        let _ = writeln!(
+            out,
+            "abbrev __kayo_req_{n} {{ε : Type}}{ps}{prev} : KayoBody {tag}In {tag}Out ε {ty} :=\n  KayoBody.bind (KayoBody.request (.call_{n}{vs}{prev_arg})) fun\n    | .ret_{n} v => pure v\n    | _ => KayoLift.kRefuse \"invalid-dispatch\""
+        );
+    }
+    for f in fs {
         let (ps, _) = signature(f, t);
         let prev = if f.decreases.is_some() {
             " (__prev : Option Int)"

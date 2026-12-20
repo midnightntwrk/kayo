@@ -39,6 +39,7 @@ pub(super) struct Project {
     names: BTreeMap<String, String>,
     owners: crate::lang::core_ir::DeclModules,
     type_files: BTreeMap<String, String>,
+    type_impl_files: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
     main: String,
 }
@@ -55,15 +56,34 @@ impl Project {
         self.files.entry(id.clone()).or_default()
     }
 
-    pub fn type_target(&mut self, owner_module: Option<&str>) -> &mut String {
+    pub fn type_targets(&mut self, owner_module: Option<&str>) -> (&mut String, &mut String) {
         if self.names.is_empty() {
-            return &mut self.shared;
+            // Non-modular standalone output puts both declarations and traversals in `shared`.
+            // Callers write decls then traversals sequentially; return `shared` via split path
+            // below when modular, otherwise use `shared` via `type_impl_files` sentinel.
+            return (
+                self.type_files.entry(String::new()).or_default(),
+                self.type_impl_files.entry(String::new()).or_default(),
+            );
         }
         match owner_module {
-            Some(id) if self.names.contains_key(id) => {
-                self.type_files.entry(id.to_owned()).or_default()
-            }
-            _ => &mut self.shared,
+            Some(id) if self.names.contains_key(id) => (
+                self.type_files.entry(id.to_owned()).or_default(),
+                self.type_impl_files.entry(id.to_owned()).or_default(),
+            ),
+            _ => (
+                self.type_files.entry(String::new()).or_default(),
+                self.type_impl_files.entry(String::new()).or_default(),
+            ),
+        }
+    }
+
+    pub fn flush_shared_types(&mut self) {
+        if let Some(decls) = self.type_files.remove("") {
+            self.shared.push_str(&decls);
+        }
+        if let Some(impls) = self.type_impl_files.remove("") {
+            self.shared.push_str(&impls);
         }
     }
     fn new(core: &CoreProgram) -> Self {
@@ -98,20 +118,31 @@ impl Project {
     }
 }
 
-fn module(imports: &str, type_body: &str, body: &str, expose: bool) -> String {
-    if expose || type_body.is_empty() {
-        let attr = if expose { "@[expose] " } else { "" };
-        format!(
-            "module\n{imports}\n{attr}public section\n{}\nnamespace KayoSpec\n{type_body}{body}\nend KayoSpec\n",
-            prelude::OPTIONS,
-        )
-    } else {
-        format!(
-            "module\n{imports}\n@[expose] public section\n{}\nnamespace KayoSpec\n{type_body}\nend KayoSpec\nend\n\npublic section\n{}\nnamespace KayoSpec\n{body}\nend KayoSpec\n",
-            prelude::OPTIONS,
-            prelude::OPTIONS,
-        )
+fn module(imports: &str, type_body: &str, type_impls: &str, body: &str, expose: bool) -> String {
+    let mut out = format!("module\n{imports}\n");
+    if !type_body.is_empty() {
+        let _ = writeln!(
+            out,
+            "@[expose] public section\n{}\nnamespace KayoSpec\n{type_body}\nend KayoSpec\nend\n",
+            prelude::OPTIONS
+        );
     }
+    if !type_impls.is_empty() {
+        let _ = writeln!(
+            out,
+            "public section\n{}\nnamespace KayoSpec\n{type_impls}\nend KayoSpec\nend\n",
+            prelude::OPTIONS
+        );
+    }
+    if !body.is_empty() || (type_body.is_empty() && type_impls.is_empty()) {
+        let attr = if expose { "@[expose] " } else { "" };
+        let _ = writeln!(
+            out,
+            "{attr}public section\n{}\nnamespace KayoSpec\n{body}\nend KayoSpec",
+            prelude::OPTIONS
+        );
+    }
+    out
 }
 
 impl LeanBackend {
@@ -162,7 +193,7 @@ require «kayo-prelude» from {dep}
         );
         add(
             "Spec/Types.lean",
-            module("public import KayoPrelude\n", "", &project.shared, true),
+            module("public import KayoPrelude\n", "", "", &project.shared, true),
         );
         let mut facade = "module\npublic import Spec.Types\n".to_owned();
         for (id, name) in &project.names {
@@ -175,14 +206,20 @@ require «kayo-prelude» from {dep}
                 }
             }
             let type_body = project.type_files.remove(id).unwrap_or_default();
+            let type_impls = project.type_impl_files.remove(id).unwrap_or_default();
             let body = project.files.remove(id).unwrap_or_default();
-            let expose = !core
-                .pub_decls
+            let has_grammar = core
+                .grammars
                 .iter()
-                .any(|(ns, n)| core.decl_modules.get(*ns, n) == Some(id));
+                .any(|g| core.decl_modules.get(Ns::Grammar, &g.name) == Some(id));
+            let expose = !has_grammar
+                && !core
+                    .pub_decls
+                    .iter()
+                    .any(|(ns, n)| core.decl_modules.get(*ns, n) == Some(id));
             add(
                 &format!("Spec/{name}.lean"),
-                module(&imports, &type_body, &body, expose),
+                module(&imports, &type_body, &type_impls, &body, expose),
             );
             let _ = writeln!(facade, "public import Spec.{name}");
         }

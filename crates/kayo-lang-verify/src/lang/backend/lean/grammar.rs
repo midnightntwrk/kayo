@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! Total LALR(1) parser, token matcher, and syntax highlighter emission for `LeanLayer` (`A4`).
+//! Total LALR(1) parser, table-driven token DFA matcher, and syntax highlighter emission for
+//! `LeanLayer` (`A4`).
 
 use super::lean_type;
 use crate::lang::backend::lean::expr::lean_str_lit;
@@ -9,16 +10,15 @@ use crate::lang::grammar_lr::{
     CfgAction, CfgGrammar, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
     cached_lalr1_table,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub(super) fn emit_lean_grammar(out: &mut String, g: &CoreGrammar) {
-    emit_lean_tok_matcher(out, g);
-    emit_lean_highlight_fn(out, g);
     emit_lr(out, g);
+    emit_lean_highlight_fn(out, g);
 }
 
-fn emit_lean_tok_matcher(out: &mut String, g: &CoreGrammar) {
+fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) {
     let gn = &g.name;
     for (idx, spec) in g.tokens.iter().enumerate() {
         let dfa = g
@@ -27,52 +27,35 @@ fn emit_lean_tok_matcher(out: &mut String, g: &CoreGrammar) {
             .cloned()
             .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
         if let Some(dfa) = dfa {
-            let _ = writeln!(
-                out,
-                "def __kayo_tok_dfa_{gn}_{idx}_step (st : Nat) (b : UInt8) : Option Nat :="
-            );
-            out.push_str("  match st with\n");
-            for (sid, st) in dfa.states.iter().enumerate() {
-                if st.transitions.is_empty() {
-                    continue;
+            let mut state_off = String::with_capacity((dfa.states.len() + 1) * 4);
+            let mut trans = String::new();
+            let mut accept = String::with_capacity(dfa.states.len());
+            let mut count = 0usize;
+            push_b64_u24(&mut state_off, 0);
+            for st in &dfa.states {
+                accept.push(if st.accept { '1' } else { '0' });
+                for &(lo, hi, next) in &st.transitions {
+                    let range = usize::from(lo) + 256 * usize::from(hi);
+                    push_b64_u16(&mut trans, range);
+                    push_b64_u16(&mut trans, usize::try_from(next).expect("dfa state index"));
+                    count += 1;
                 }
-                let mut rhs = "none".to_owned();
-                for &(lo, hi, next) in st.transitions.iter().rev() {
-                    let cond = if lo == hi {
-                        format!("b == {lo}")
-                    } else {
-                        format!("{lo} ≤ b && b ≤ {hi}")
-                    };
-                    rhs = format!("(if {cond} then some {next} else {rhs})");
-                }
-                let _ = writeln!(out, "  | {sid} => {rhs}");
+                push_b64_u24(&mut state_off, count);
             }
-            out.push_str("  | _ => none\n\n");
-            let accepts: Vec<String> = dfa
-                .states
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.accept)
-                .map(|(i, _)| format!("st == {i}"))
-                .collect();
-            let accept_expr = if accepts.is_empty() {
-                "false".to_owned()
-            } else {
-                accepts.join(" || ")
-            };
             let _ = writeln!(
                 out,
-                "def __kayo_tok_dfa_{gn}_{idx} (tok : String) : Bool :=\n  match tok.toUTF8.toList.foldlM __kayo_tok_dfa_{gn}_{idx}_step {} with\n  | some st => {accept_expr}\n  | none => false\n",
+                "def tokDfa_{idx} (tok : String) : Bool :=\n  runDfa {} \"{state_off}\".toUTF8 \"{trans}\".toUTF8 \"{accept}\".toUTF8 tok",
                 dfa.start
             );
         } else {
             let _ = writeln!(
                 out,
-                "def __kayo_tok_dfa_{gn}_{idx} (tok : String) : Bool := tok == {}\n",
+                "def tokDfa_{idx} (tok : String) : Bool := tok == {}",
                 lean_str_lit(&spec.pattern)
             );
         }
     }
+    let _ = gn;
 }
 
 fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
@@ -128,19 +111,12 @@ fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
     for (idx, spec) in g.tokens.iter().enumerate() {
         let _ = writeln!(
             out,
-            "      else if __kayo_tok_dfa_{gn}_{idx} t then {}",
+            "      else if {gn}LR.tokDfa_{idx} t then {}",
             lean_str_lit(&spec.scope)
         );
     }
     out.push_str("      else \"unknown\"\n");
     out.push_str("    (t, cls))\n\n");
-}
-
-fn tag(sym: CfgSym) -> String {
-    match sym {
-        CfgSym::Term(i) => format!("t{i}"),
-        CfgSym::NonTerm(i) => format!("n{i}"),
-    }
 }
 
 fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
@@ -176,24 +152,101 @@ fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
     }
 }
 
-fn emit_reduction(out: &mut String, i: usize, p: &CfgProd) {
-    let _ = writeln!(out, "def reduce{i} (xs : List Value) : Option Value := do");
-    let (mut slots, term) = match &p.action {
-        CfgAction::Accept => {
-            out.push_str("  xs.head?\n");
-            return;
+fn is_reversed_list_nt(cfg: &CfgGrammar, nt: usize) -> bool {
+    matches!(
+        cfg.nonterms[nt].ebnf_kind,
+        EbnfNtKind::Many0(_) | EbnfNtKind::Many1(_) | EbnfNtKind::Sep1(_, _)
+    )
+}
+
+fn sym_is_reversed_list(cfg: &CfgGrammar, sym: CfgSym) -> bool {
+    matches!(sym, CfgSym::NonTerm(nt) if is_reversed_list_nt(cfg, nt))
+}
+
+fn b64_char(v: usize) -> char {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char::from(TABLE[v & 63])
+}
+
+fn push_b64_u16(out: &mut String, v: usize) {
+    debug_assert!(v < (1 << 18), "b64 u16 value out of 18-bit range: {v}");
+    out.push(b64_char(v & 63));
+    out.push(b64_char((v >> 6) & 63));
+    out.push(b64_char((v >> 12) & 63));
+}
+
+fn push_b64_u24(out: &mut String, v: usize) {
+    debug_assert!(v < (1 << 24), "b64 u24 value out of 24-bit range: {v}");
+    out.push(b64_char(v & 63));
+    out.push(b64_char((v >> 6) & 63));
+    out.push(b64_char((v >> 12) & 63));
+    out.push(b64_char((v >> 18) & 63));
+}
+
+struct ValueTypePool {
+    types: Vec<String>,
+    by_type: BTreeMap<String, usize>,
+    sym_ctor: BTreeMap<CfgSym, usize>,
+}
+
+impl ValueTypePool {
+    fn build(cfg: &CfgGrammar, g: &CoreGrammar) -> Self {
+        let mut pool = Self {
+            types: Vec::new(),
+            by_type: BTreeMap::new(),
+            sym_ctor: BTreeMap::new(),
+        };
+        for sym in (1..cfg.nonterms.len())
+            .map(CfgSym::NonTerm)
+            .chain(cfg.tok_to_term.values().copied().map(CfgSym::Term))
+        {
+            let ty = value_type(cfg, g, sym);
+            let id = if let Some(&existing) = pool.by_type.get(&ty) {
+                existing
+            } else {
+                let id = pool.types.len();
+                pool.types.push(ty.clone());
+                pool.by_type.insert(ty, id);
+                id
+            };
+            pool.sym_ctor.insert(sym, id);
         }
+        pool
+    }
+
+    fn ctor(&self, sym: CfgSym) -> usize {
+        self.sym_ctor[&sym]
+    }
+}
+
+fn emit_reduction_lambda(cfg: &CfgGrammar, pool: &ValueTypePool, p: &CfgProd) -> String {
+    let slot_val = |slot: usize| -> String {
+        if sym_is_reversed_list(cfg, p.rhs[slot]) {
+            format!("v{slot}.reverse")
+        } else {
+            format!("v{slot}")
+        }
+    };
+    let (mut slots, term) = match &p.action {
+        CfgAction::Accept => return "fun xs => xs.head?".to_owned(),
         CfgAction::OptNone => (vec![], "none".into()),
-        CfgAction::OptSome => (vec![0], "some v0".into()),
+        CfgAction::OptSome => (vec![0], format!("some {}", slot_val(0))),
         CfgAction::ListEmpty => (vec![], "[]".into()),
-        CfgAction::ListSingle => (vec![0], "[v0]".into()),
-        CfgAction::ListPush => (vec![0, 1], "v0 ++ [v1]".into()),
-        CfgAction::ListSepPush => (vec![0, 2], "v0 ++ [v2]".into()),
-        CfgAction::PassThrough => (vec![0], "v0".into()),
+        CfgAction::ListSingle => (vec![0], format!("[{}]", slot_val(0))),
+        CfgAction::ListPush => (vec![0, 1], format!("{} :: v0", slot_val(1))),
+        CfgAction::ListSepPush => (vec![0, 2], format!("{} :: v0", slot_val(2))),
+        CfgAction::PassThrough => {
+            let rhs = if sym_is_reversed_list(cfg, p.rhs[0]) && !is_reversed_list_nt(cfg, p.lhs) {
+                "v0.reverse".to_owned()
+            } else {
+                "v0".to_owned()
+            };
+            (vec![0], rhs)
+        }
         CfgAction::UserRule { rhs, arg_slots } => {
             let args = arg_slots
                 .iter()
-                .map(|n| format!("v{n}"))
+                .map(|n| slot_val(*n))
                 .collect::<Vec<_>>()
                 .join(" ");
             let term = match rhs {
@@ -208,50 +261,63 @@ fn emit_reduction(out: &mut String, i: usize, p: &CfgProd) {
     };
     slots.sort_unstable();
     slots.dedup();
-    for slot in slots {
-        let _ = writeln!(
-            out,
-            "  let .{} v{slot} ← xs[{slot}]? | none",
-            tag(p.rhs[slot])
-        );
+    let lhs_ctor = pool.ctor(CfgSym::NonTerm(p.lhs));
+    if slots.is_empty() {
+        return format!("fun _ => some (.v{lhs_ctor} ({term}))");
     }
-    let _ = writeln!(out, "  return .n{} ({term})", p.lhs);
+    let mut body = String::from("fun xs => do ");
+    for slot in slots {
+        let c = pool.ctor(p.rhs[slot]);
+        let _ = write!(body, "let v{slot} ← xs[{slot}]?.bind as_v{c}; ");
+    }
+    let _ = write!(body, "return .v{lhs_ctor} ({term})");
+    body
 }
 
-// Encode the row-major action and goto tables as one literal to avoid
-// elaborating a Lean term for every cell. Parser.lean decodes fixed-width
-// decimal cells, with 0 for missing entries, odd reductions and even shifts.
+// Encode the action and goto tables as a sparse CSR byte stream (base-64 packed UInt16 pairs
+// sorted by column per row, with UInt24 row offsets). Action columns `[0, termCount)` and goto
+// columns `[termCount, cols)` stay strictly disjoint so Accept/NonAssocError/Shift/Reduce never
+// collide with goto states.
 fn emit_table(out: &mut String, t: &LrTable) {
     let terms = t.cfg.terms.len();
-    let cols = terms + t.cfg.nonterms.len();
-    let digits = (2 * t.state_count.max(t.cfg.prods.len()) + 4)
-        .to_string()
-        .len();
-    let mut data = String::new();
+    let mut row_offsets = String::with_capacity((t.actions.len() + 1) * 4);
+    let mut entries = String::new();
+    let mut nnz = 0usize;
+    push_b64_u24(&mut row_offsets, 0);
     for (actions, gotos) in t.actions.iter().zip(&t.gotos) {
-        let mut row = vec![0; cols];
+        let mut row: Vec<(usize, usize)> = Vec::with_capacity(actions.len() + gotos.len());
         for (&i, a) in actions {
-            row[i] = match a {
+            let val = match a {
                 LrAction::Accept => 1,
                 LrAction::NonAssocError => 2,
                 LrAction::Shift(s) => 2 * s + 4,
                 LrAction::Reduce(p) => 2 * p + 3,
             };
+            row.push((i, val));
         }
         for (&i, &s) in gotos {
-            row[terms + i] = s + 1;
+            row.push((terms + i, s + 1));
         }
-        for value in row {
-            let _ = write!(data, "{value:0digits$}");
+        row.sort_unstable_by_key(|&(col, _)| col);
+        for (col, val) in row {
+            push_b64_u16(&mut entries, col);
+            push_b64_u16(&mut entries, val);
+            nnz += 1;
         }
+        push_b64_u24(&mut row_offsets, nnz);
+    }
+    let mut prod_meta = String::with_capacity(t.cfg.prods.len() * 6);
+    for p in &t.cfg.prods {
+        push_b64_u16(&mut prod_meta, p.lhs);
+        push_b64_u16(&mut prod_meta, p.rhs.len());
     }
     let _ = writeln!(
         out,
-        "def cols : Nat := {cols}\ndef digits : Nat := {digits}\ndef termCount : Nat := {terms}\ndef table : ByteArray := \"{data}\".toUTF8"
+        "def termCount : Nat := {terms}\ndef rowOffsets : ByteArray := \"{row_offsets}\".toUTF8\ndef entries : ByteArray := \"{entries}\".toUTF8\ndef prodMeta : ByteArray := \"{prod_meta}\".toUTF8"
     );
 }
 
-fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
+fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &ValueTypePool) {
     let literals = cfg
         .lit_to_term
         .iter()
@@ -275,20 +341,21 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
     );
     let mut tokens = vec![];
     for (idx, spec) in g.tokens.iter().enumerate() {
-        let Some(i) = cfg.tok_to_term.get(&spec.name) else {
+        let Some(&i) = cfg.tok_to_term.get(&spec.name) else {
             continue;
         };
         if spec.is_skip {
             continue;
         }
+        let c = pool.ctor(CfgSym::Term(i));
         let read = match spec.ty {
-            TypeExpr::Str => format!("some (.t{i} t)"),
-            TypeExpr::Unit => format!("some (.t{i} ())"),
+            TypeExpr::Str => format!("some (.v{c} t)"),
+            TypeExpr::Unit => format!("some (.v{c} ())"),
             TypeExpr::Int => {
-                format!(r#"(kayoParseIntTok (t.replace "_" "")).map (fun n => .t{i} n)"#)
+                format!(r#"(kayoParseIntTok (t.replace "_" "")).map (fun n => .v{c} n)"#)
             }
             TypeExpr::I64 => format!(
-                "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.t{i} (Int64.ofInt n)) else none)"
+                "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.v{c} (Int64.ofInt n)) else none)"
             ),
             _ => {
                 let n = match spec.ty {
@@ -304,13 +371,12 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
                     _ => "2^64",
                 };
                 format!(
-                    "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if 0 ≤ n && n < {bound} then some (.t{i} ({n})) else none)"
+                    "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if 0 ≤ n && n < {bound} then some (.v{c} ({n})) else none)"
                 )
             }
         };
         tokens.push(format!(
-            "({i}, fun t => if __kayo_tok_dfa_{}_{idx} t then {read} else none)",
-            g.name
+            "({i}, fun t => if tokDfa_{idx} t then {read} else none)"
         ));
     }
     let _ = writeln!(
@@ -323,38 +389,48 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
 fn emit_lr(out: &mut String, g: &CoreGrammar) {
     let t = cached_lalr1_table(g);
     let cfg = &t.cfg;
+    let pool = ValueTypePool::build(cfg, g);
     let n = &g.name;
     let ast = &g.ast_ty;
     let _ = writeln!(out, "namespace {n}LR");
     out.push_str(include_str!("Lexer.lean"));
     out.push_str("inductive Value where\n  | literal : String → Value\n");
-    for sym in (1..cfg.nonterms.len())
-        .map(CfgSym::NonTerm)
-        .chain(cfg.tok_to_term.values().copied().map(CfgSym::Term))
-    {
+    for (id, ty) in pool.types.iter().enumerate() {
+        let _ = writeln!(out, "  | v{id} : {ty} → Value");
+    }
+    for (id, ty) in pool.types.iter().enumerate() {
         let _ = writeln!(
             out,
-            "  | {} : {} → Value",
-            tag(sym),
-            value_type(cfg, g, sym)
+            "def as_v{id} : Value → Option {ty} | .v{id} x => some x | _ => none"
         );
     }
     emit_table(out, &t);
-    emit_tokens(out, g, cfg);
-    let mut rules = Vec::new();
-    for (i, p) in cfg.prods.iter().enumerate() {
-        emit_reduction(out, i, p);
-        rules.push(format!("({}, {}, reduce{i})", p.lhs, p.rhs.len()));
-    }
+    let rules: Vec<String> = cfg
+        .prods
+        .iter()
+        .map(|p| emit_reduction_lambda(cfg, &pool, p))
+        .collect();
     let _ = writeln!(
         out,
-        "def reductions : Array (Nat × Nat × (List Value → Option Value)) := #[{}]",
+        "def reductions : Array (List Value → Option Value) := #[\n  {}\n]",
         rules.join(",\n  ")
     );
-    out.push_str(include_str!("Parser.lean"));
+    // Split Parser.lean around token DFAs: b64/readU16/readU24/runDfa come first, then token DFAs,
+    // then tokens list, then parseLoop.
+    let parser_src = include_str!("Parser.lean");
+    let (parser_head, parser_tail) = parser_src
+        .split_once("\ndef choose ")
+        .expect("Parser.lean must contain `def choose`");
+    out.push_str(parser_head);
+    out.push('\n');
+    emit_lean_tok_matcher_in_lr(out, g);
+    emit_tokens(out, g, cfg, &pool);
+    out.push_str("\ndef choose ");
+    out.push_str(parser_tail);
+    let start_ctor = pool.ctor(CfgSym::NonTerm(1));
     let _ = writeln!(
         out,
-        "def parse (ts : List String) : Option {ast} := do\n  let .n1 v ← parseLoop ((ts.length + 1) * {}) [0] [] ts | none\n  return v\nend {n}LR",
+        "def parse (ts : List String) : Option {ast} := do\n  let v ← parseLoop ((ts.length + 1) * {}) [0] [] ts\n  as_v{start_ctor} v\nend {n}LR",
         2 * t.state_count + cfg.prods.len()
     );
     let skip_line_comment = g.tokens.iter().any(|t| {

@@ -138,8 +138,8 @@ macro "dispatch_step" : tactic => `(tactic|
   (unfold __kayo_fn_eval_match_arms_eff_fuel
    rw [runFuel]
    simp only [kayo_eval_trace_method_call_step, kayo_eval_trace_method_call_body,
-     __kayo_body_eval_match_arms_eff, KayoBody.run, Bind.bind, KayoBody.bind,
-     KayoBody.request, KayoBody.lift, KayoLift.kLift, pure, KayoBody.constVal, *]))
+     __kayo_body_eval_match_arms_eff, KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request,
+     KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure, *]))
 
 theorem dispatch_choice {result} {effs : Bindings} (regular : __kayo_fn_is_temporal_pat p = none)
     (choice : Choice k p v w e wh result) :

@@ -14,7 +14,8 @@ theorem fresh_var (x : String) (v : KVal) (env : Bindings) (fresh : env.get x = 
   unfold __kayo_fn_match_pat __kayo_fn_match_pat_fuel
   rw [show defaultFuel = 4095 + 1 from rfl, runFuel]
   simp only [kayo_match_tuple_pat_step, kayo_match_tuple_pat_body, __kayo_body_match_pat,
-    KayoBody.run, KayoBody.finish, Bind.bind, KayoBody.bind, pure, KayoBody.constVal, fresh]
+    KayoProg.run, KayoProg.eval_bind, KayoProg.eval_finish, KayoProg.eval,
+    Bind.bind, pure, fresh]
   rfl
 
 theorem get_insert (x : String) (v : KVal) (env : Bindings) : (env.insert x v).get x = some v := by
@@ -40,10 +41,10 @@ theorem repeated_var (x : String) (a b : KVal) (env : Bindings) (fresh : env.get
       (kayo_match_tuple_pat_body p).run (runFuel kayo_match_tuple_pat_step i) := rfl
   simp only [↓step, ↓kayo_match_tuple_pat_body, ↓__kayo_body_match_pat,
     __kayo_body_match_tuple_pat, __kayo_fn_pat_list_vec, List.nil_append, List.cons_append,
-    KayoBody.run, KayoBody.finish, KayoBody.request, KayoBody.opt, Bind.bind, KayoBody.bind,
-    pure, KayoBody.constVal, fresh, get_insert, KayoBody.lift]
+    KayoProg.run, KayoProg.eval_bind, KayoProg.eval_finish, KayoProg.eval_request,
+    KayoProg.eval_opt, KayoProg.eval_lift, KayoProg.eval, Bind.bind, pure, fresh, get_insert]
   cases __kayo_fn_vals_eq a b with
-  | ok v => cases v <;> simp [Outcome.bind]
+  | ok v => cases v <;> simp [Outcome.bind, KayoProg.eval]
   | _ => simp [Outcome.bind]
 
 end KayoLangProofs

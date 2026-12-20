@@ -143,18 +143,21 @@ macro "norm_step " h:ident : tactic => `(tactic|
    rw [runFuel] at $h:ident
    simp only [kayo_tuple_malts_step, kayo_tuple_malts_body, __kayo_body_normalize_pat,
      __kayo_body_tuple_malts, __kayo_body_pats_malts, __kayo_body_list_malts,
-     __kayo_body_entry_pat_malts, __kayo_body_rec_malts, KayoBody.run, KayoBody.request,
-     Bind.bind, KayoBody.bind, pure, KayoBody.constVal, List.cons_append, List.nil_append] at $h:ident))
+     __kayo_body_entry_pat_malts, __kayo_body_rec_malts, KayoProg.run, KayoProg.eval_bind,
+     KayoProg.eval_request, KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval,
+     Bind.bind, pure, List.cons_append, List.nil_append] at $h:ident))
 
 macro "extract_call " k:ident h:ident " via " e:ident " : " s:term : tactic => `(tactic|
   (cases $e:ident : runFuel kayo_tuple_malts_step $k $s
    case' ok ans _ => cases ans
    all_goals rw [($e)] at $h:ident <;> try contradiction
-   all_goals simp only [KayoBody.lift, pure, KayoBody.constVal, List.cons_append, List.nil_append] at $h:ident))
+   all_goals simp only [KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval_lift,
+     KayoProg.eval_kLift, KayoProg.eval, pure, List.cons_append, List.nil_append] at $h:ident))
 
 macro "extract_res " h:ident " via " e:ident " : " s:term : tactic => `(tactic|
   (cases $e:ident : $s <;> rw [($e)] at $h:ident <;> try contradiction
-   simp only [KayoLift.kLift, KayoBody.lift, pure, KayoBody.constVal] at $h:ident))
+   simp only [KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval,
+     pure] at $h:ident))
 
 theorem or_hit {l r v} (h : Hit (.Or l r) v) : Hit l v ∨ Hit r v := by
   obtain ⟨m, ⟨_ | k, a, eq, i, mem⟩, hit⟩ := h

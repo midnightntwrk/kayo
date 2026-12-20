@@ -78,7 +78,8 @@ theorem zip_exact {ns ps fs} (eq : __kayo_fn_zip_fields ns ps = .ok fs) :
       | cons p ps =>
         rw [runFuel] at eq
         simp only [kayo_zip_fields_step, kayo_zip_fields_body, __kayo_body_zip_fields,
-          KayoBody.run, Bind.bind, KayoBody.bind, pure, KayoBody.constVal, KayoBody.request] at eq
+          KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request, KayoProg.eval,
+          Bind.bind, pure] at eq
         cases r : runFuel kayo_zip_fields_step k (.call_zip_fields ns ps) with
         | ok ans =>
           rw [r] at eq
@@ -96,7 +97,8 @@ theorem rec_pick {key ns cs a m} (eq : __kayo_fn_rec_malts_wrap key ns cs = .ok 
   | cons t ts ih =>
     obtain ⟨ps, info⟩ := t
     rw [__kayo_fn_rec_malts_wrap] at eq
-    simp only [KayoBody.run, Bind.bind, KayoBody.bind, pure, KayoBody.constVal] at eq
+    simp only [KayoProg.run, KayoProg.eval_bind, KayoProg.eval_lift, KayoProg.eval,
+      Bind.bind, pure] at eq
     extract_res eq via z : (__kayo_fn_zip_fields ns ps)
     extract_res eq via tail : (__kayo_fn_rec_malts_wrap key ns ts)
     cases eq

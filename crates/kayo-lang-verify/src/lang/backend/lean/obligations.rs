@@ -449,13 +449,94 @@ def {n}_check (cfg : Config) : Diagnostic :=
     )
 }
 
-/// Write a pinned Lake project with a check-obligations executable.
-///
-/// # Errors
-/// Returns generation or filesystem errors.
-pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
+fn hash_lean_dir(hasher: &mut blake3::Hasher, dir: &Path) -> Result<(), LangError> {
+    let mut paths = Vec::new();
+    collect_lean_inputs(dir, &mut paths)?;
+    paths.sort();
+    for path in paths {
+        let rel = path.strip_prefix(dir).unwrap_or(&path);
+        let rel_bytes = rel.to_string_lossy();
+        kayo_cas_core::update_len_prefixed(hasher, rel_bytes.as_bytes());
+        let bytes = std::fs::read(&path).map_err(|e| backend_error(&e))?;
+        kayo_cas_core::update_len_prefixed(hasher, &bytes);
+    }
+    Ok(())
+}
+
+fn collect_lean_inputs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), LangError> {
+    for entry in std::fs::read_dir(dir).map_err(|e| backend_error(&e))? {
+        let entry = entry.map_err(|e| backend_error(&e))?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == ".lake" || name == ".git" {
+            continue;
+        }
+        let ftype = entry.file_type().map_err(|e| backend_error(&e))?;
+        if ftype.is_dir() {
+            collect_lean_inputs(&path, out)?;
+        } else if matches!(
+            name.as_ref(),
+            "lakefile.lean" | "lakefile.toml" | "lean-toolchain"
+        ) || path.extension().and_then(|e| e.to_str()) == Some("lean")
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn obligations_cache_root() -> std::path::PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.is_empty()
+    {
+        return std::path::PathBuf::from(xdg).join("kayo").join("obligations");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return std::path::PathBuf::from(home)
+            .join(".cache")
+            .join("kayo")
+            .join("obligations");
+    }
+    std::env::temp_dir().join("kayo-obligations-cache")
+}
+
+fn obligations_cache_key(
+    core: &CoreProgram,
+    expected: &[&str],
+    package_files: &[EmittedFile],
+    prelude_dir: &Path,
+    plausible_dir: &Path,
+) -> Result<String, LangError> {
+    let mut h = blake3::Hasher::new();
+    kayo_cas_core::update_len_prefixed(&mut h, b"kayo-obligations-v1");
+    kayo_cas_core::update_len_prefixed(&mut h, super::TOOLCHAIN.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut h, core.semantic_digest.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut h, &(expected.len() as u64).to_le_bytes());
+    for law in expected {
+        kayo_cas_core::update_len_prefixed(&mut h, law.as_bytes());
+    }
+    for file in package_files {
+        kayo_cas_core::update_len_prefixed(&mut h, file.path.as_bytes());
+        kayo_cas_core::update_len_prefixed(&mut h, file.contents.as_bytes());
+    }
+    hash_lean_dir(&mut h, prelude_dir)?;
+    hash_lean_dir(&mut h, plausible_dir)?;
+    Ok(h.finalize().to_hex().to_string())
+}
+
+fn build_package(
+    core: &CoreProgram,
+    report: &ProveReport,
+) -> Result<(super::BackendOutput, std::path::PathBuf, std::path::PathBuf), LangError> {
     let root = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean")
         .ok_or_else(|| backend_error(&"cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)"))?;
+    let prelude = root
+        .join("kayo-prelude")
+        .canonicalize()
+        .map_err(|e| backend_error(&e))?;
     let plausible = root
         .join("kayo-plausible")
         .canonicalize()
@@ -472,7 +553,7 @@ pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(),
     }
     // Proved and refuted laws may still be executable dependencies of pending checks.
     let world = core.with_tests(Vec::new())?;
-    let mut package = LeanBackend::emit_modular(&world, &root.join("kayo-prelude"))?;
+    let mut package = LeanBackend::emit_modular(&world, &prelude)?;
     for file in &mut package.files {
         if file.path == "lakefile.lean" {
             let _ = writeln!(
@@ -494,6 +575,15 @@ require «kayo-plausible» from {path}
         path: "CheckObligations.lean".into(),
         contents: include_str!("CheckObligations.lean").into(),
     });
+    Ok((package, prelude, plausible))
+}
+
+/// Write a pinned Lake project with a check-obligations executable.
+///
+/// # Errors
+/// Returns generation or filesystem errors.
+pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
+    let (package, _, _) = build_package(core, report)?;
     LeanBackend::write_project(package, dir)?;
     Ok(())
 }
@@ -542,12 +632,47 @@ pub fn run(
         .filter(|law| law.status == LawProofStatus::Unknown)
         .map(|law| law.name.as_str())
         .collect();
-    let dir = tempfile::tempdir().map_err(|e| backend_error(&e))?;
-    write(core, report, dir.path())?;
+    let (package, prelude, plausible) = build_package(core, report)?;
+    let key = obligations_cache_key(core, &expected, &package.files, &prelude, &plausible)?;
+    let cache_root = obligations_cache_root();
+    let cache_dir = cache_root.join(&key[..32]);
+    let cached_bin = cache_dir
+        .join(".lake")
+        .join("build")
+        .join("bin")
+        .join("check-obligations");
+
+    if !cached_bin.is_file() {
+        std::fs::create_dir_all(&cache_root).map_err(|e| backend_error(&e))?;
+        let stage = tempfile::Builder::new()
+            .prefix("kayo-obligations-stage-")
+            .tempdir_in(&cache_root)
+            .map_err(|e| backend_error(&e))?;
+        LeanBackend::write_project(package, stage.path())?;
+        let build_out = kayo_process::run(
+            &kayo_process::ProcessSpec::new("lake")
+                .current_dir(stage.path())
+                .args(["build", "check-obligations"])
+                .timeout(std::time::Duration::from_secs(300)),
+        )
+        .map_err(|e| backend_error(&e))?;
+        if !build_out.success() {
+            return Err(backend_error(&format!(
+                "lake build check-obligations failed ({:?}): {}",
+                build_out.status.code(),
+                String::from_utf8_lossy(&build_out.stderr)
+            )));
+        }
+        let stage_path = stage.keep();
+        if std::fs::rename(&stage_path, &cache_dir).is_err() {
+            let _ = std::fs::remove_dir_all(&stage_path);
+        }
+    }
+
     let out = kayo_process::run(
-        &kayo_process::ProcessSpec::new("lake")
-            .current_dir(dir.path())
-            .args(["exe", "check-obligations", "--json"])
+        &kayo_process::ProcessSpec::new(&cached_bin)
+            .current_dir(&cache_dir)
+            .arg("--json")
             .timeout(std::time::Duration::from_secs(300)),
     )
     .map_err(|e| backend_error(&e))?;

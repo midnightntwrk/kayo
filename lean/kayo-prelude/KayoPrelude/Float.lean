@@ -375,6 +375,12 @@ instance : KayoCanon KayoF32 where
 instance : KayoCanon KayoF64 where
   kCanon x := s!"f64(0x{ieeeToFixedHex x.bits.toNat 16})"
 
+instance : KayoCmp KayoF32 where
+  kCmp a b := compare a.totalOrderKey b.totalOrderKey
+
+instance : KayoCmp KayoF64 where
+  kCmp a b := compare a.totalOrderKey b.totalOrderKey
+
 instance : KayoKeyOrd KayoF32 where
   kLt a b := a.totalOrderKey < b.totalOrderKey
 

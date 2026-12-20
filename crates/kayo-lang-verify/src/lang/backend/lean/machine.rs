@@ -198,7 +198,7 @@ fn emit_instance_step_bridge(
             )
         } else if auto_rules.len() == 1 {
             format!(
-                "  suffices ∃ ev, {rule_goal} by\n    rcases this with ⟨ev, hit⟩\n    exact ⟨ev, .rule_{rn} hit⟩\n"
+                "  suffices ∃ ev, {rule_goal} by\n    rcases this with ⟨ev, hit⟩\n    exact ⟨ev, .auto (.rule_{rn} hit)⟩\n"
             )
         } else {
             String::new()
@@ -252,7 +252,7 @@ theorem {n}__step_once_sound (hooks : __KayoHooks) (i i' : {n}__Inst)
     rcases this with ⟨ev, hit⟩
     exact ⟨ev, {n}_step_sound hit⟩
 {destruct_inst}  all_goals
-    simp only [{step_fn_id}, {n}_step_fn{rule_unfolds}, {n}__Inst.toCfg, kayoDispatch,
+    simp only [{step_fn_id}, {n}_step_fn, {n}_step_from{rule_unfolds}, {n}__Inst.toCfg, kayoDispatch,
       Bind.bind, Pure.pure, Id.run, KayoLift.kLift, kayoRes_bind_ok, kayoRes_bind_refused,
       kayoRes_bind_assoc, kayoRes_bind_ite, outcome_bind_ok, outcome_bind_refused,
       outcome_bind_timeout, outcome_bind_assoc, outcome_bind_ite, kayoRule_bind_ite,
@@ -309,19 +309,23 @@ pub(super) fn emit_machine_types(
         canon_parts.join(", ")
     );
 
-    let mut tapes_lt = "false".to_owned();
+    let mut tapes_cmp = "Ordering.eq".to_owned();
     for t in m.tapes.iter().rev() {
         let f = lean_ident(&t.name);
-        let lt = format!("(KayoKeyOrd.kLt a.{f} b.{f})");
-        if tapes_lt == "false" {
-            tapes_lt = lt;
+        let cmp = format!("(KayoCmp.kCmp a.{f} b.{f})");
+        if tapes_cmp == "Ordering.eq" {
+            tapes_cmp = cmp;
         } else {
-            tapes_lt = format!("(if a.{f} == b.{f} then {tapes_lt} else {lt})");
+            tapes_cmp = format!("(match {cmp} with | .eq => {tapes_cmp} | o => o)");
         }
     }
     let _ = writeln!(
         out,
-        "instance : KayoKeyOrd {mn}Tapes where\n  kLt a b := {tapes_lt}\n"
+        "instance : KayoCmp {mn}Tapes where\n  kCmp a b := {tapes_cmp}\n"
+    );
+    let _ = writeln!(
+        out,
+        "instance : KayoKeyOrd {mn}Tapes where\n  kLt a b := KayoCmp.kCmp a b == .lt\n"
     );
 
     // `Has<Group>` lens instances
@@ -365,11 +369,12 @@ pub(super) fn emit_machine_types(
                 let _ = writeln!(out, "  | .{}{} => {idx}", s.name, " _".repeat(arity));
             }
         }
+        let multi_state = m.states.len() > 1;
         let _ = writeln!(
             out,
-            "instance : KayoKeyOrd {mn}State where\n  kLt x y := match x, y with"
+            "instance : KayoCmp {mn}State where\n  kCmp x y := match x with"
         );
-        for s in &m.states {
+        for (idx, s) in m.states.iter().enumerate() {
             let arity = match &s.kind {
                 VariantKind::Unit => 0,
                 VariantKind::Tuple(ts) => ts.len(),
@@ -383,24 +388,33 @@ pub(super) fn emit_machine_types(
                 let _ = write!(acc, " b{i}");
                 acc
             });
-            let mut cmp = "false".to_owned();
+            let mut cmp = "Ordering.eq".to_owned();
             for i in (0..arity).rev() {
-                let lt = format!("(KayoKeyOrd.kLt a{i} b{i})");
-                if cmp == "false" {
-                    cmp = lt;
+                let c = format!("(KayoCmp.kCmp a{i} b{i})");
+                if cmp == "Ordering.eq" {
+                    cmp = c;
                 } else {
-                    cmp = format!("(if a{i} == b{i} then {cmp} else {lt})");
+                    cmp = format!("(match {c} with | .eq => {cmp} | o => o)");
                 }
             }
-            let _ = writeln!(out, "    | .{}{a_args}, .{}{b_args} => {cmp}", s.name, s.name);
+            if multi_state {
+                let _ = writeln!(
+                    out,
+                    "    | .{}{a_args} => match y with | .{}{b_args} => {cmp} | _ => compare {idx} (__kayo_tag_{mn}State y)",
+                    s.name, s.name
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    | .{}{a_args} => match y with | .{}{b_args} => {cmp}",
+                    s.name, s.name
+                );
+            }
         }
-        if m.states.len() > 1 {
-            let _ = writeln!(
-                out,
-                "    | x', y' => __kayo_tag_{mn}State x' < __kayo_tag_{mn}State y'"
-            );
-        }
-        out.push('\n');
+        let _ = writeln!(
+            out,
+            "\ninstance : KayoKeyOrd {mn}State where\n  kLt a b := KayoCmp.kCmp a b == .lt\n"
+        );
     }
 
     let ev_ty = m
@@ -413,7 +427,11 @@ pub(super) fn emit_machine_types(
     out.push_str("  deriving Repr, BEq\n\n");
     let _ = writeln!(
         out,
-        "instance : KayoKeyOrd {mn}Cfg where\n  kLt a b := if a.tapes == b.tapes then KayoKeyOrd.kLt a.state b.state else KayoKeyOrd.kLt a.tapes b.tapes\n"
+        "instance : KayoCmp {mn}Cfg where\n  kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => KayoCmp.kCmp a.state b.state | o => o\n"
+    );
+    let _ = writeln!(
+        out,
+        "instance : KayoKeyOrd {mn}Cfg where\n  kLt a b := KayoCmp.kCmp a b == .lt\n"
     );
 
     let _ = writeln!(out, "structure {mn}StepRec where");
@@ -429,7 +447,11 @@ pub(super) fn emit_machine_types(
     );
     let _ = writeln!(
         out,
-        "instance : KayoKeyOrd {mn}StepRec where\n  kLt a b := if a.tapes == b.tapes then (if a.state == b.state then KayoKeyOrd.kLt a.event b.event else KayoKeyOrd.kLt a.state b.state) else KayoKeyOrd.kLt a.tapes b.tapes\n"
+        "instance : KayoCmp {mn}StepRec where\n  kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => (match KayoCmp.kCmp a.state b.state with | .eq => KayoCmp.kCmp a.event b.event | o => o) | o => o\n"
+    );
+    let _ = writeln!(
+        out,
+        "instance : KayoKeyOrd {mn}StepRec where\n  kLt a b := KayoCmp.kCmp a b == .lt\n"
     );
 }
 
@@ -743,88 +765,62 @@ fn emit_machine_step_and_proof(out: &mut String, m: &CoreMachine) {
     }
     let _ = writeln!(out);
 
+    let rule_count = auto_rules.len();
+    let _ = writeln!(
+        out,
+        "inductive {n}AutoFrom (hooks : __KayoHooks) (c : {n}Cfg) : Nat → KayoStepOut {n}Cfg {ev} → Prop where"
+    );
+    let mut step_from_arms = String::new();
+    let mut sound_steps = String::new();
+    let mut complete_arms = String::new();
+    for (i, rn) in auto_rules.iter().enumerate() {
+        let rem = rule_count - i;
+        let next_rem = rem - 1;
+        let call = format!("{n}_rule_{rn} hooks c");
+        let _ = writeln!(
+            out,
+            "  | rule_{rn} {{out : KayoStepOut {n}Cfg {ev}}} (hit : {call} = out.toRule) : {n}AutoFrom hooks c {rem} out"
+        );
+        let _ = writeln!(
+            out,
+            "  | skip_{rn} {{out : KayoStepOut {n}Cfg {ev}}} (skip : {call} = .propNone) (next : {n}AutoFrom hooks c {next_rem} out) : {n}AutoFrom hooks c {rem} out"
+        );
+        let _ = writeln!(
+            step_from_arms,
+            "      | {next_rem} => kayoDispatch ({call}) rest"
+        );
+        let _ = writeln!(
+            sound_steps,
+            "  unfold {n}_step_from at h\n  dsimp only at h\n  rcases kayoDispatch_toRule.mp h with hit | ⟨skip, h⟩\n  · exact .rule_{rn} hit\n  refine .skip_{rn} skip ?_"
+        );
+        let _ = writeln!(
+            complete_arms,
+            "  | rule_{rn} hit => rw [{n}_step_from]; exact kayoDispatch_toRule.mpr (.inl hit)\n  | skip_{rn} skip _ ih => rw [{n}_step_from]; exact kayoDispatch_toRule.mpr (.inr ⟨skip, ih⟩)"
+        );
+    }
+    let step_from_def = if auto_rules.is_empty() {
+        format!(
+            "def {n}_step_from (_ : __KayoHooks) (_ : {n}Cfg) : Nat → KayoRule ({n}Cfg × Option {ev})\n  | _ => .propNone\n"
+        )
+    } else {
+        format!(
+            "def {n}_step_from (hooks : __KayoHooks) (c : {n}Cfg) : Nat → KayoRule ({n}Cfg × Option {ev})\n  | 0 => .propNone\n  | k + 1 =>\n    let rest := fun _ : Unit => {n}_step_from hooks c k\n    match k with\n{step_from_arms}      | _ => .propNone\n"
+        )
+    };
+    let _ = writeln!(out);
+
     let _ = writeln!(
         out,
         "inductive {n}Step (hooks : __KayoHooks) : {n}Cfg → {n}Label → KayoStepOut {n}Cfg {ev} → Prop where"
     );
-    let mut prior = String::new();
-    let mut chain = "KayoRule.propNone".to_owned();
-    let mut sound_ok = String::new();
-    let mut sound_refused = String::new();
-    let mut sound_timeout = String::new();
-    let mut complete_ok = String::new();
-    let mut complete_refused = String::new();
-    let mut complete_timeout = String::new();
-    let mut complete_labeled = String::new();
-    let mut args = String::new();
-    let mut proof_ok = String::new();
-    let mut proof_refused = String::new();
-    let mut proof_timeout = String::new();
-    for rn in auto_rules.iter().rev() {
-        chain = format!("(kayoDispatch ({n}_rule_{rn} hooks c) (fun _ => {chain}))");
-    }
-    for (i, rn) in auto_rules.iter().enumerate() {
-        let call = format!("{n}_rule_{rn} hooks c");
-        let _ = writeln!(
-            out,
-            "  | rule_{rn} {{c c' : {n}Cfg}} {{ev : Option {ev}}}{prior} (hit : {call} = .ok (c', ev)) : {n}Step hooks c .auto (.ok c' ev)"
-        );
-        let _ = writeln!(
-            out,
-            "  | rule_{rn}_refused {{c : {n}Cfg}} {{code : String}}{prior} (hit : {call} = .refused code) : {n}Step hooks c .auto (.refused code)"
-        );
-        let _ = writeln!(
-            out,
-            "  | rule_{rn}_timeout {{c : {n}Cfg}}{prior} (hit : {call} = .timeout) : {n}Step hooks c .auto .timeout"
-        );
-        let _ = writeln!(
-            sound_ok,
-            "  rcases kayoDispatch_ok.mp h with hit | ⟨skip{i}, h⟩\n  · exact .rule_{rn}{args} hit"
-        );
-        let _ = writeln!(
-            sound_refused,
-            "  rcases kayoDispatch_refused.mp h with hit | ⟨skip{i}, h⟩\n  · exact .rule_{rn}_refused{args} hit"
-        );
-        let _ = writeln!(
-            sound_timeout,
-            "  rcases kayoDispatch_timeout.mp h with hit | ⟨skip{i}, h⟩\n  · exact .rule_{rn}_timeout{args} hit"
-        );
-        let close = "⟩))".repeat(i);
-        let _ = writeln!(
-            complete_ok,
-            "  | rule_{rn}{args} hit => exact {proof_ok}(kayoDispatch_ok.mpr (.inl hit)){close}"
-        );
-        let _ = writeln!(
-            complete_refused,
-            "  | rule_{rn}_refused{args} hit => exact {proof_refused}(kayoDispatch_refused.mpr (.inl hit)){close}"
-        );
-        let _ = writeln!(
-            complete_timeout,
-            "  | rule_{rn}_timeout{args} hit => exact {proof_timeout}(kayoDispatch_timeout.mpr (.inl hit)){close}"
-        );
-        let _ = writeln!(
-            complete_labeled,
-            "  | rule_{rn}{args} hit => exact {proof_ok}(kayoDispatch_ok.mpr (.inl hit)){close}"
-        );
-        let _ = writeln!(
-            complete_labeled,
-            "  | rule_{rn}_refused{args} hit => exact {proof_refused}(kayoDispatch_refused.mpr (.inl hit)){close}"
-        );
-        let _ = writeln!(
-            complete_labeled,
-            "  | rule_{rn}_timeout{args} hit => exact {proof_timeout}(kayoDispatch_timeout.mpr (.inl hit)){close}"
-        );
-        let _ = write!(prior, " (skip{i} : {call} = .propNone)");
-        let _ = write!(args, " skip{i}");
-        let _ = write!(proof_ok, "(kayoDispatch_ok.mpr (.inr ⟨skip{i}, ");
-        let _ = write!(proof_refused, "(kayoDispatch_refused.mpr (.inr ⟨skip{i}, ");
-        let _ = write!(proof_timeout, "(kayoDispatch_timeout.mpr (.inr ⟨skip{i}, ");
-    }
+    let _ = writeln!(
+        out,
+        "  | auto {{c : {n}Cfg}} {{out : KayoStepOut {n}Cfg {ev}}} (h : {n}AutoFrom hooks c {rule_count} out) : {n}Step hooks c .auto out"
+    );
 
     let mut eval_label_arms = format!("  | .auto => {n}_step_fn hooks c\n");
-    let mut labeled_sound_arms = format!(
-        "  | auto =>\n    cases out with\n    | ok c' ev => exact {n}_step_sound h\n    | refused code => exact {n}_step_refused_sound h\n    | timeout => exact {n}_step_timeout_sound h\n"
-    );
+    let mut labeled_sound_arms = format!("  | auto => exact .auto ({n}_auto_from_sound h)\n");
+    let mut complete_labeled = format!("  | auto h => exact {n}_auto_from_complete h\n");
     for (rn, tys) in &input_rules {
         let mut params = String::new();
         let mut iargs = String::new();
@@ -861,22 +857,18 @@ fn emit_machine_step_and_proof(out: &mut String, m: &CoreMachine) {
         );
     }
 
-    let auto_cases = if auto_rules.is_empty() {
-        "cases h"
+    let auto_complete_body = if auto_rules.is_empty() {
+        "  cases h".to_owned()
     } else {
-        "cases h with"
-    };
-    let all_cases = if auto_rules.is_empty() && input_rules.is_empty() {
-        "cases h"
-    } else {
-        "cases h with"
+        format!("  induction h with\n{complete_arms}")
     };
 
     let _ = writeln!(
         out,
         r"
+{step_from_def}
 def {n}_step_fn (hooks : __KayoHooks) (c : {n}Cfg) : KayoRule ({n}Cfg × Option {ev}) :=
-  {chain}
+  {n}_step_from hooks c {rule_count}
 
 def {n}_eval_label (hooks : __KayoHooks) (c : {n}Cfg) : {n}Label → KayoRule ({n}Cfg × Option {ev})
 {eval_label_arms}
@@ -889,45 +881,46 @@ def {n}HandledStep (hooks : __KayoHooks) (c : {n}Cfg) (ev : Option {ev}) (c' : {
 section
 variable {{hooks : __KayoHooks}} {{c c' c₁ c₂ : {n}Cfg}} {{ev ev₁ ev₂ : Option {ev}}} {{code : String}}
 
-theorem {n}_step_sound (h : {n}_step_fn hooks c = .ok (c', ev)) : {n}AutoStep hooks c ev c' := by
+theorem {n}_auto_from_sound {{out : KayoStepOut {n}Cfg {ev}}}
+    (h : {n}_step_fn hooks c = out.toRule) : {n}AutoFrom hooks c {rule_count} out := by
   unfold {n}_step_fn at h
-{sound_ok}  cases h
+{sound_steps}  unfold {n}_step_from at h
+  cases out <;> cases h
+
+theorem {n}_auto_from_complete {{k : Nat}} {{out : KayoStepOut {n}Cfg {ev}}}
+    (h : {n}AutoFrom hooks c k out) : {n}_step_from hooks c k = out.toRule := by
+{auto_complete_body}
+
+theorem {n}_step_sound (h : {n}_step_fn hooks c = .ok (c', ev)) : {n}AutoStep hooks c ev c' :=
+  .auto ({n}_auto_from_sound (out := .ok c' ev) h)
 
 theorem {n}_step_complete (h : {n}AutoStep hooks c ev c') : {n}_step_fn hooks c = .ok (c', ev) := by
-  unfold {n}_step_fn
-  {auto_cases}
-{complete_ok}
-theorem {n}_step_refused_sound (h : {n}_step_fn hooks c = .refused code) : {n}Step hooks c .auto (.refused code) := by
-  unfold {n}_step_fn at h
-{sound_refused}  cases h
+  cases h with
+  | auto ha => exact {n}_auto_from_complete ha
+
+theorem {n}_step_refused_sound (h : {n}_step_fn hooks c = .refused code) : {n}Step hooks c .auto (.refused code) :=
+  .auto ({n}_auto_from_sound (out := .refused code) h)
 
 theorem {n}_step_refused_complete (h : {n}Step hooks c .auto (.refused code)) : {n}_step_fn hooks c = .refused code := by
-  unfold {n}_step_fn
-  {auto_cases}
-{complete_refused}
-theorem {n}_step_timeout_sound (h : {n}_step_fn hooks c = .timeout) : {n}Step hooks c .auto .timeout := by
-  unfold {n}_step_fn at h
-{sound_timeout}  cases h
+  cases h with
+  | auto ha => exact {n}_auto_from_complete ha
+
+theorem {n}_step_timeout_sound (h : {n}_step_fn hooks c = .timeout) : {n}Step hooks c .auto .timeout :=
+  .auto ({n}_auto_from_sound (out := .timeout) h)
 
 theorem {n}_step_timeout_complete (h : {n}Step hooks c .auto .timeout) : {n}_step_fn hooks c = .timeout := by
-  unfold {n}_step_fn
-  {auto_cases}
-{complete_timeout}
+  cases h with
+  | auto ha => exact {n}_auto_from_complete ha
+
 theorem {n}_labeled_step_sound {{lbl : {n}Label}} {{out : KayoStepOut {n}Cfg {ev}}}
-    (h : {n}_eval_label hooks c lbl = match out with
-      | .ok c' ev => .ok (c', ev)
-      | .refused code => .refused code
-      | .timeout => .timeout) : {n}Step hooks c lbl out := by
+    (h : {n}_eval_label hooks c lbl = out.toRule) : {n}Step hooks c lbl out := by
   cases lbl with
 {labeled_sound_arms}
 theorem {n}_labeled_step_complete {{lbl : {n}Label}} {{out : KayoStepOut {n}Cfg {ev}}}
     (h : {n}Step hooks c lbl out) :
-    {n}_eval_label hooks c lbl = match out with
-      | .ok c' ev => .ok (c', ev)
-      | .refused code => .refused code
-      | .timeout => .timeout := by
+    {n}_eval_label hooks c lbl = out.toRule := by
   unfold {n}_eval_label
-  {all_cases}
+  cases h with
 {complete_labeled}
 theorem {n}_step_deterministic (a : {n}AutoStep hooks c ev₁ c₁) (b : {n}AutoStep hooks c ev₂ c₂) :
     c₁ = c₂ ∧ ev₁ = ev₂ :=
@@ -936,7 +929,7 @@ theorem {n}_step_deterministic (a : {n}AutoStep hooks c ev₁ c₁) (b : {n}Auto
 theorem {n}_labeled_deterministic {{lbl : {n}Label}} {{out₁ out₂ : KayoStepOut {n}Cfg {ev}}}
     (a : {n}Step hooks c lbl out₁) (b : {n}Step hooks c lbl out₂) : out₁ = out₂ := by
   have eq := ({n}_labeled_step_complete a).symm.trans ({n}_labeled_step_complete b)
-  cases out₁ <;> cases out₂ <;> simp_all
+  cases out₁ <;> cases out₂ <;> simp_all [KayoStepOut.toRule]
 
 def {n}StepRel (hooks : __KayoHooks) (c c' : {n}Cfg) : Prop := ∃ ev, {n}AutoStep hooks c ev c'
 
@@ -1012,41 +1005,46 @@ theorem {n}_{rn}_readonly_input (hooks : __KayoHooks) (a b : {n}Cfg){params} (ev
   all_goals cases hit <;> rfl"
         );
     }
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type);
+    let auto_ro_body = if auto_rules.is_empty() {
+        "  cases ha".to_owned()
+    } else {
+        let mut body = String::from("  induction ha with\n");
+        for rn in auto_rules {
+            let _ = writeln!(
+                body,
+                r"  | rule_{rn} hit =>
+    cases hout
+    dsimp only [{n}_rule_{rn}, Bind.bind, pure] at hit
+    repeat' split at hit
+    all_goals cases hit <;> rfl
+  | skip_{rn} _ _ ih => exact ih hout"
+            );
+        }
+        body
+    };
     let _ = writeln!(
         out,
         r"
+theorem {n}_auto_from_readonly (hooks : __KayoHooks) (a b : {n}Cfg) (ev : Option {ev_ty})
+    {{k : Nat}} {{out : KayoStepOut {n}Cfg {ev_ty}}} (ha : {n}AutoFrom hooks a k out)
+    (hout : out = .ok b ev) : {after} = {before} := by
+{auto_ro_body}
+
 theorem {n}_readonly_step (hooks : __KayoHooks) (a b : {n}Cfg) (h : {n}StepRel hooks a b) :
     {after} = {before} := by
-  obtain ⟨_, fired⟩ := h
-  cases fired"
-    );
-    for (i, rn) in auto_rules.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            r"  case rule_{rn}{} hit =>
-    dsimp only [{n}_rule_{rn}, Bind.bind, pure] at hit
-    repeat' split at hit
-    all_goals cases hit <;> rfl",
-            " _".repeat(i)
-        );
-    }
-    let _ = writeln!(
-        out,
-        r"
+  obtain ⟨ev, fired⟩ := h
+  cases fired with
+  | auto ha => exact {n}_auto_from_readonly hooks a b ev ha rfl
+
 theorem {n}_readonly_labeled_step (hooks : __KayoHooks) (a b : {n}Cfg) (lbl : {n}Label) (ev)
     (fired : {n}Step hooks a lbl (.ok b ev)) : {after} = {before} := by
-  cases fired"
+  cases fired with
+  | auto ha => exact {n}_auto_from_readonly hooks a b ev ha rfl"
     );
-    for (i, rn) in auto_rules.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            r"  case rule_{rn}{} hit =>
-    dsimp only [{n}_rule_{rn}, Bind.bind, pure] at hit
-    repeat' split at hit
-    all_goals cases hit <;> rfl",
-            " _".repeat(i)
-        );
-    }
     for (rn, tys) in input_rules {
         let mut iargs = String::new();
         for k in 0..tys.len() {
@@ -1054,7 +1052,7 @@ theorem {n}_readonly_labeled_step (hooks : __KayoHooks) (a b : {n}Cfg) (lbl : {n
         }
         let _ = writeln!(
             out,
-            "  case input_{rn}{iargs} hit =>\n    exact {n}_{rn}_readonly_input hooks a b{iargs} ev hit"
+            "  | input_{rn}{iargs} hit =>\n    exact {n}_{rn}_readonly_input hooks a b{iargs} ev hit"
         );
     }
     let _ = writeln!(
