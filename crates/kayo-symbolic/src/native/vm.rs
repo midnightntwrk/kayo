@@ -707,6 +707,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "constructs full Collatz-300 and storage-loop-256 symbolic theories for VM throughput check"
+    )]
     fn collatz_300_and_storage_loop_256_vm_throughput() {
         use crate::native::predicate::PatternState;
         use crate::native::rewrite::{NativeTheory, RewriteEngine};
@@ -799,55 +803,55 @@ mod tests {
             None,
         );
 
-        let n = Term::element_variable(1, s_int);
-        let k = Term::element_variable(2, s_int);
-        let a = Term::element_variable(3, s_int);
-        let b = Term::element_variable(4, s_int);
-        let m = Term::element_variable(5, s_map);
+        let var_n = Term::element_variable(1, s_int);
+        let var_k = Term::element_variable(2, s_int);
+        let var_a = Term::element_variable(3, s_int);
+        let var_b = Term::element_variable(4, s_int);
+        let var_m = Term::element_variable(5, s_map);
 
         let r_ite_t = CompiledRule::new(
             RuleId::new(0),
             TheoryKind::Function,
-            Term::application(ite_sym.clone(), vec![Term::bool_literal(s_bool, true), a.clone(), b.clone()]),
-            a.clone(),
+            Term::application(ite_sym.clone(), vec![Term::bool_literal(s_bool, true), var_a.clone(), var_b.clone()]),
+            var_a.clone(),
         );
         let r_ite_f = CompiledRule::new(
             RuleId::new(1),
             TheoryKind::Function,
-            Term::application(ite_sym.clone(), vec![Term::bool_literal(s_bool, false), a, b.clone()]),
-            b,
+            Term::application(ite_sym.clone(), vec![Term::bool_literal(s_bool, false), var_a, var_b.clone()]),
+            var_b,
         );
         let is_even = Term::application(
             eq_int,
             vec![
-                Term::application(mod_int, vec![n.clone(), Term::int_literal(s_int, 2)]),
+                Term::application(mod_int, vec![var_n.clone(), Term::int_literal(s_int, 2)]),
                 Term::int_literal(s_int, 0),
             ],
         );
-        let even_val = Term::application(div_int, vec![n.clone(), Term::int_literal(s_int, 2)]);
+        let even_val = Term::application(div_int, vec![var_n.clone(), Term::int_literal(s_int, 2)]);
         let odd_val = Term::application(
             add_int.clone(),
             vec![
-                Term::application(mul_int, vec![Term::int_literal(s_int, 3), n.clone()]),
+                Term::application(mul_int, vec![Term::int_literal(s_int, 3), var_n.clone()]),
                 Term::int_literal(s_int, 1),
             ],
         );
         let r_step_eq = CompiledRule::new(
             RuleId::new(2),
             TheoryKind::Function,
-            Term::application(step_fn.clone(), vec![n.clone()]),
+            Term::application(step_fn.clone(), vec![var_n.clone()]),
             Term::application(ite_sym, vec![is_even, even_val, odd_val]),
         );
         // Collatz rewrite: Collatz(N, 0) stops; Collatz(N, K) => Collatz(Step(N), K - 1) [owise]
         let r_collatz_step = CompiledRule::new(
             RuleId::new(3),
             TheoryKind::Rewrite,
-            Term::application(cfg_collatz.clone(), vec![n.clone(), k.clone()]),
+            Term::application(cfg_collatz.clone(), vec![var_n.clone(), var_k.clone()]),
             Term::application(
                 cfg_collatz.clone(),
                 vec![
-                    Term::application(step_fn, vec![n.clone()]),
-                    Term::application(sub_int.clone(), vec![k.clone(), Term::int_literal(s_int, 1)]),
+                    Term::application(step_fn, vec![var_n.clone()]),
+                    Term::application(sub_int.clone(), vec![var_k.clone(), Term::int_literal(s_int, 1)]),
                 ],
             ),
         )
@@ -855,24 +859,24 @@ mod tests {
         let r_collatz_done = CompiledRule::new(
             RuleId::new(4),
             TheoryKind::Rewrite,
-            Term::application(cfg_collatz.clone(), vec![n.clone(), Term::int_literal(s_int, 0)]),
-            Term::application(cfg_collatz.clone(), vec![n.clone(), Term::int_literal(s_int, 0)]),
+            Term::application(cfg_collatz.clone(), vec![var_n.clone(), Term::int_literal(s_int, 0)]),
+            Term::application(cfg_collatz.clone(), vec![var_n, Term::int_literal(s_int, 0)]),
         );
         // Storage loop rewrite: StoreLoop(K, M) => StoreLoop(K - 1, Map::update(M, K, K + 1)) [owise]
         let r_store_step = CompiledRule::new(
             RuleId::new(5),
             TheoryKind::Rewrite,
-            Term::application(storage_cfg.clone(), vec![k.clone(), m.clone()]),
+            Term::application(storage_cfg.clone(), vec![var_k.clone(), var_m.clone()]),
             Term::application(
                 storage_cfg.clone(),
                 vec![
-                    Term::application(sub_int, vec![k.clone(), Term::int_literal(s_int, 1)]),
+                    Term::application(sub_int, vec![var_k.clone(), Term::int_literal(s_int, 1)]),
                     Term::application(
                         map_upd,
                         vec![
-                            m,
-                            k.clone(),
-                            Term::application(add_int, vec![k, Term::int_literal(s_int, 1)]),
+                            var_m,
+                            var_k.clone(),
+                            Term::application(add_int, vec![var_k, Term::int_literal(s_int, 1)]),
                         ],
                     ),
                 ],
