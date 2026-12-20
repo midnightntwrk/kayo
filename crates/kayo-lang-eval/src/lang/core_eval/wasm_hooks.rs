@@ -64,7 +64,17 @@ pub(super) fn encode_wasm_guest_args(args: &[Val]) -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
-pub(super) fn eval_wasm_hook_runtime(
+fn dispatch_error(prefix: &str, error: &kayo_hooks::HookError) -> EvalFlow {
+    let reason = format!("{prefix}:{error}");
+    match error {
+        kayo_hooks::HookError::GuestResourceExhausted(_) => EvalFlow::Incomplete(reason),
+        _ => EvalFlow::Refused(reason),
+    }
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn eval_wasm_hook_runtime(
     runtime: &WasmHookRuntime,
     hook_name: &str,
     op_name: &str,
@@ -104,7 +114,7 @@ pub(super) fn eval_wasm_component_hook(
             Ok(v) => EvalFlow::Ok(v),
             Err(msg) => EvalFlow::Refused(msg),
         },
-        Err(e) => EvalFlow::Refused(format!("wasm-component-error:{e}")),
+        Err(e) => dispatch_error("wasm-component-error", &e),
     }
 }
 
@@ -416,7 +426,7 @@ pub(super) fn eval_wasm_guest_hook(
     };
     let resp = match dispatcher.invoke(EntryIndex(entry_index), &payload) {
         Ok(r) => r,
-        Err(e) => return EvalFlow::Refused(format!("wasm-hook-error:{e}")),
+        Err(e) => return dispatch_error("wasm-hook-error", &e),
     };
     decode_wasm_guest_resp(&resp.payload, ret_ty)
 }
@@ -477,5 +487,33 @@ pub(super) fn decode_wasm_guest_resp(out: &[u8], ret_ty: &TypeExpr) -> EvalFlow 
             }
         }
         _ => EvalFlow::Refused(format!("wasm-hook-unknown-tag:{tag}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kayo_hooks::{GuestPoolConfig, HookError};
+
+    #[test]
+    fn pool_saturation_is_incomplete_but_guest_traps_are_refusals() {
+        let config = GuestPoolConfig {
+            fallback_to_ondemand: false,
+            ..Default::default()
+        };
+        let saturated = config
+            .select_strategy(config.max_instances)
+            .expect_err("pool full");
+        for prefix in ["wasm-component-error", "wasm-hook-error"] {
+            assert!(matches!(
+                dispatch_error(prefix, &saturated),
+                EvalFlow::Incomplete(_)
+            ));
+            let trap = HookError::GuestTrap("unreachable".into());
+            assert!(matches!(
+                dispatch_error(prefix, &trap),
+                EvalFlow::Refused(_)
+            ));
+        }
     }
 }

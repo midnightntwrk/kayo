@@ -24,16 +24,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use wasmtime::{
-    Config, Engine, ExternType, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
-    Trap, ValType,
-};
+use wasmtime::{Config, Engine, ExternType, Linker, Memory, Module, Store, ValType};
 
 use crate::HookError;
-use crate::guest::{
-    DEFAULT_MAX_TABLE_ELEMENTS, EntryIndex, GUEST_ENGINE_ID, GuestCallResponse, GuestHookDispatch,
-    GuestPoolConfig,
-};
+use crate::guest::{EntryIndex, GUEST_ENGINE_ID, GuestCallResponse, GuestHookDispatch, GuestPoolConfig};
+use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
 
 /// Required linear memory export name for guest hook modules.
 pub const GUEST_MEMORY_EXPORT: &str = "memory";
@@ -47,7 +42,7 @@ pub const GUEST_HOOK_CALL_EXPORT: &str = "kayo_hook_call";
 const ABI_V1_NONE_RESPONSE: [u8; 2] = [1, 0];
 
 struct GuestStoreState {
-    limits: StoreLimits,
+    limits: GuestLimits,
 }
 
 struct ActiveCallGuard<'a> {
@@ -208,24 +203,18 @@ impl GuestHookDispatch for WasmGuestDispatcher {
 
         self.invocations.fetch_add(1, Ordering::Relaxed);
 
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(memory_limit)
-            .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
-            .instances(1)
-            .memories(1)
-            .tables(16)
-            .trap_on_grow_failure(true)
-            .build();
-        let mut store = Store::new(&self.engine, GuestStoreState { limits });
+        let limits = GuestLimits::single(memory_limit);
+        let mut store = Store::try_new(&self.engine, GuestStoreState { limits })
+            .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
         store
             .set_fuel(self.config.fuel_per_call)
-            .map_err(|err| map_wasmtime_core_error(&err))?;
+            .map_err(|err| classify_wasmtime_error(&err))?;
 
         let linker = Linker::<GuestStoreState>::new(&self.engine);
         let instance = linker
             .instantiate(&mut store, &self.module)
-            .map_err(|err| map_wasmtime_core_error(&err))?;
+            .map_err(|err| classify_wasmtime_error(&err))?;
 
         let memory = instance
             .get_memory(&mut store, GUEST_MEMORY_EXPORT)
@@ -236,14 +225,14 @@ impl GuestHookDispatch for WasmGuestDispatcher {
             })?;
         let alloc_fn = instance
             .get_typed_func::<i32, i32>(&mut store, GUEST_ALLOC_EXPORT)
-            .map_err(|err| map_wasmtime_core_error(&err))?;
+            .map_err(|err| classify_wasmtime_error(&err))?;
         let call_fn = instance
             .get_typed_func::<(i32, i32, i32), i64>(&mut store, GUEST_HOOK_CALL_EXPORT)
-            .map_err(|err| map_wasmtime_core_error(&err))?;
+            .map_err(|err| classify_wasmtime_error(&err))?;
 
         let req_ptr_i32 = alloc_fn
             .call(&mut store, req_len_i32)
-            .map_err(|err| map_wasmtime_core_error(&err))?;
+            .map_err(|err| classify_wasmtime_error(&err))?;
         let req_ptr = usize::try_from(req_ptr_i32).map_err(|_| {
             HookError::GuestResourceExhausted(format!(
                 "guest `{GUEST_ALLOC_EXPORT}({req_len_i32})` failed with code {req_ptr_i32}"
@@ -262,7 +251,7 @@ impl GuestHookDispatch for WasmGuestDispatcher {
 
         let packed = call_fn
             .call(&mut store, (entry_i32, req_ptr_i32, req_len_i32))
-            .map_err(|err| map_wasmtime_core_error(&err))?;
+            .map_err(|err| classify_wasmtime_error(&err))?;
 
         let payload = read_packed_guest_response(&store, memory, packed, memory_limit)?;
         Ok(GuestCallResponse {
@@ -400,35 +389,9 @@ fn build_pure_core_engine() -> Result<Engine, HookError> {
     })
 }
 
-fn map_wasmtime_core_error(err: &wasmtime::Error) -> HookError {
-    for cause in err.chain() {
-        if let Some(trap) = cause.downcast_ref::<Trap>()
-            && matches!(trap, Trap::OutOfFuel)
-        {
-            return HookError::GuestResourceExhausted("guest fuel exhausted".to_owned());
-        }
-    }
-    let full = format!("{err:#}");
-    let lower = full.to_ascii_lowercase();
-    if lower.contains("out of fuel")
-        || lower.contains("fuel exhausted")
-        || lower.contains("guest resource exhausted")
-        || lower.contains("resource limiter")
-        || ((lower.contains("memory") || lower.contains("table") || lower.contains("instance"))
-            && (lower.contains("limit")
-                || lower.contains("grow")
-                || lower.contains("maximum")
-                || lower.contains("denied")))
-    {
-        HookError::GuestResourceExhausted(full)
-    } else {
-        HookError::GuestTrap(full)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{WasmGuestDispatcher, map_wasmtime_core_error};
+    use super::{WasmGuestDispatcher, classify_wasmtime_error};
     use crate::HookError;
     use crate::guest::{EntryIndex, GuestAllocationStrategy, GuestHookDispatch, GuestPoolConfig, WASM_PAGE_BYTES};
 
@@ -725,7 +688,7 @@ mod tests {
         assert!(matches!(missing_exports, Err(HookError::GuestTrap(_))));
 
         // Ensure error helper maps generic trap cleanly
-        let generic = map_wasmtime_core_error(&wasmtime::format_err!("synthetic"));
+        let generic = classify_wasmtime_error(&wasmtime::format_err!("synthetic"));
         assert!(matches!(generic, HookError::GuestTrap(_)));
     }
 

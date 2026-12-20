@@ -16,6 +16,8 @@ pub mod wasm_disabled;
 pub mod wast_oracle;
 #[cfg(feature = "wasm-hooks")]
 pub mod wasm_guest;
+#[cfg(feature = "wasm-hooks")]
+mod wasm_limits;
 
 use thiserror::Error;
 

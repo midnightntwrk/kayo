@@ -37,9 +37,7 @@ pub fn detect_external_tools() -> ToolchainId {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let probed = DETECTED_EXTERNAL_TOOLS.get_or_init(|| ExternalToolVersions {
-            rustc: Some(kayo_cas_core::rustc_version_verbose().to_owned())
-                .filter(|s| !s.is_empty())
-                .or_else(|| probe_command_stdout("rustc", &["-vV"])),
+            rustc: runtime_rustc_version(probe_command_stdout("rustc", &["-vV"])),
             z3: probe_command_stdout("z3", &["--version"]),
             lean: probe_command_stdout("lean", &["--version"]),
         });
@@ -191,6 +189,14 @@ impl From<PersistableOutcome> for super::compare::CanonicalOutcome {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn runtime_rustc_version(live: Option<String>) -> Option<String> {
+    live.or_else(|| {
+        let built = kayo_cas_core::rustc_version_verbose();
+        (!built.is_empty()).then(|| built.to_owned())
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn probe_command_stdout(program: &str, args: &[&str]) -> Option<String> {
     let mut spec = kayo_process::ProcessSpec::new(program)
         .args(args)
@@ -223,6 +229,20 @@ mod tests {
         ArtifactCache, CacheArtifactKind, CacheKey, MemoryCache, NoopCache, ToolchainId,
         compute_cache_blob_digest,
     };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn toolchain_prefers_live_rustc_and_falls_back_on_probe_failure() {
+        let live = "live rustc".to_owned();
+        assert_eq!(super::runtime_rustc_version(Some(live.clone())), Some(live));
+        assert_eq!(
+            super::runtime_rustc_version(None).as_deref(),
+            Some(kayo_cas_core::rustc_version_verbose())
+        );
+        if let Some(version) = super::probe_command_stdout("rustc", &["-vV"]) {
+            assert_eq!(super::detect_external_tools().rustc_version, Some(version));
+        }
+    }
 
     #[test]
     fn toolchain_id_digest_is_deterministic_and_sensitive_to_every_tool() {

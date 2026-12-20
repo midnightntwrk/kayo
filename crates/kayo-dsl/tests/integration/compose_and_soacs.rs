@@ -597,12 +597,19 @@ fn coverage_cache_tracks_wasm_hook_binary_and_limits() {
     assert_eq!(one.per_case_rich["t"].fn_hits["first"], 1);
     assert_eq!(two.per_case_rich["t"].fn_hits["second"], 1);
     assert_ne!(one.case_dep_sets["t"], two.case_dep_sets["t"]);
-    let limited = collect(
-        2,
-        GuestPoolConfig {
-            fuel_per_call: 1,
-            ..GuestPoolConfig::default()
-        },
-    );
-    assert!(!limited.per_case_rich["t"].fn_hits.contains_key("second"));
+    let before = cache.blob_count();
+    for _ in 0..2 {
+        let limited = collect(
+            2,
+            GuestPoolConfig {
+                fuel_per_call: 1,
+                ..GuestPoolConfig::default()
+            },
+        );
+        assert!(!limited.per_case_rich.contains_key("t"));
+        assert!(!limited.case_dep_sets.contains_key("t"));
+        assert_eq!(cache.blob_count(), before);
+    }
+    let recovered = collect(2, GuestPoolConfig::default());
+    assert_eq!(recovered.per_case_rich, two.per_case_rich);
 }

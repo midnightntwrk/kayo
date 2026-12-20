@@ -1121,7 +1121,7 @@ fn is_forwarding_or_prop_arm(pat: &Pat, body: &Expr) -> bool {
 fn pat_short_label(pat: &Pat, idx: usize) -> String {
     match pat {
         Pat::Wild => "wild".to_owned(),
-        Pat::Bind(v) => format!("bind_{}", v.name_hint),
+        Pat::Bind(_) => "bind".to_owned(),
         Pat::Bool(b) => b.to_string(),
         Pat::Int(n) => n.to_string(),
         Pat::Str(_) => format!("str_{idx}"),

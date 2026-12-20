@@ -17,19 +17,19 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, Linker, Val};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use wasmtime::{Config, Engine, Store};
 
 use crate::HookError;
 use crate::guest::{
-    COMPONENT_ENGINE_ID, ComponentVal, DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_MEMORIES,
-    DEFAULT_MAX_MEMORY_BYTES, DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES, GUEST_ENGINE_ID,
-    GuestPoolConfig, WasmBinaryKind, to_wit_kebab,
+    COMPONENT_ENGINE_ID, ComponentVal, GUEST_ENGINE_ID, GuestPoolConfig, WasmBinaryKind,
+    to_wit_kebab,
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
+use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
 
 struct ComponentStoreState {
-    limits: StoreLimits,
+    limits: GuestLimits,
 }
 
 struct ActiveCallGuard<'a> {
@@ -174,7 +174,7 @@ impl WasmComponentDispatcher {
                                             results,
                                             caller_fuel,
                                         )
-                                        .map_err(|e| wasmtime::format_err!("{e}"))?;
+                                        .map_err(wasmtime::Error::new)?;
                                     store
                                         .set_fuel(remaining)
                                         .map_err(|e| wasmtime::format_err!("{e}"))?;
@@ -336,8 +336,12 @@ impl WasmComponentDispatcher {
         let _strategy = self.config.select_strategy(prev_active)?;
         self.invocations.fetch_add(1, Ordering::Relaxed);
 
-        let limits = build_component_store_limits(self.config.per_instance_memory_bytes());
-        let mut store = Store::new(&self.engine, ComponentStoreState { limits });
+        let limits = GuestLimits {
+            memory_bytes: self.config.per_instance_memory_bytes(),
+            ..Default::default()
+        };
+        let mut store = Store::try_new(&self.engine, ComponentStoreState { limits })
+            .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
         store
             .set_fuel(fuel_budget)
@@ -505,17 +509,6 @@ impl WasmHookRuntime {
     }
 }
 
-fn build_component_store_limits(memory_bytes: usize) -> StoreLimits {
-    StoreLimitsBuilder::new()
-        .memory_size(memory_bytes)
-        .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
-        .tables(DEFAULT_MAX_TABLES)
-        .memories(DEFAULT_MAX_MEMORIES)
-        .instances(DEFAULT_MAX_COMPONENT_INSTANCES)
-        .trap_on_grow_failure(true)
-        .build()
-}
-
 fn build_pure_component_engine() -> Result<Engine, HookError> {
     let mut cfg = Config::new();
     cfg.wasm_component_model(true);
@@ -613,32 +606,6 @@ fn interface_matches(exported: &str, raw: &str, kebab: &str) -> bool {
         .rsplit_once('/')
         .map_or(without_ver, |(_, tail)| tail);
     short == raw || short == kebab
-}
-
-fn classify_wasmtime_error(err: &wasmtime::Error) -> HookError {
-    for cause in err.chain() {
-        if let Some(trap) = cause.downcast_ref::<Trap>()
-            && matches!(trap, Trap::OutOfFuel)
-        {
-            return HookError::GuestResourceExhausted("component fuel exhausted".to_owned());
-        }
-    }
-    let full = format!("{err:#}");
-    let lower = full.to_ascii_lowercase();
-    if lower.contains("out of fuel")
-        || lower.contains("fuel exhausted")
-        || lower.contains("guest resource exhausted")
-        || lower.contains("resource limiter")
-        || ((lower.contains("memory") || lower.contains("table") || lower.contains("instance"))
-            && (lower.contains("limit")
-                || lower.contains("grow")
-                || lower.contains("maximum")
-                || lower.contains("denied")))
-    {
-        HookError::GuestResourceExhausted(full)
-    } else {
-        HookError::GuestTrap(full)
-    }
 }
 
 fn component_val_to_wasmtime(v: &ComponentVal) -> Val {
@@ -792,7 +759,7 @@ pub enum CoreWasmVal {
 ///
 /// # Errors
 ///
-/// Returns [`HookError::GuestTrap`] on compilation, instantiation, trap, or fuel exhaustion.
+/// Returns [`HookError::GuestResourceExhausted`] on host limits and [`HookError::GuestTrap`] on guest errors.
 pub fn run_core_wasm_export(
     wasm_bytes: &[u8],
     export_name: &str,
@@ -807,7 +774,7 @@ pub fn run_core_wasm_export(
 ///
 /// # Errors
 ///
-/// Returns [`HookError::GuestTrap`] on compilation, instantiation, trap, or fuel exhaustion.
+/// Returns [`HookError::GuestResourceExhausted`] on host limits and [`HookError::GuestTrap`] on guest errors.
 pub fn run_core_wasm_sequence(
     wasm_bytes: &[u8],
     calls: &[(&str, &[CoreWasmVal])],
@@ -831,8 +798,9 @@ pub fn run_core_wasm_sequence(
         .map_err(|e| HookError::GuestTrap(format!("wasmtime engine init: {e}")))?;
     let module = wasmtime::Module::from_binary(&engine, wasm_bytes)
         .map_err(|e| HookError::GuestTrap(format!("core wasm compile: {e:#}")))?;
-    let limits = build_component_store_limits(DEFAULT_MAX_MEMORY_BYTES);
-    let mut store = Store::new(&engine, ComponentStoreState { limits });
+    let limits = GuestLimits::default();
+    let mut store = Store::try_new(&engine, ComponentStoreState { limits })
+        .map_err(|e| classify_wasmtime_error(&e))?;
     store.limiter(|state| &mut state.limits);
     store
         .set_fuel(fuel)

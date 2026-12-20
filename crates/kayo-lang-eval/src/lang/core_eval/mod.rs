@@ -11,7 +11,7 @@ mod stdlib;
 mod wasm_hooks;
 
 #[doc(hidden)]
-pub use wasm_hooks::{component_val_to_val, val_to_component_val};
+pub use wasm_hooks::{component_val_to_val, eval_wasm_hook_runtime, val_to_component_val};
 
 use crate::lang::core_ir::{CoreGrammar, CoreMachine, CoreProgram, IntWidth};
 use crate::lang::core_ir::{FnDecl, HookBind, LawDecl, QueryDecl};

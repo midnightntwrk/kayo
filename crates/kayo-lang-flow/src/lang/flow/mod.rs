@@ -788,28 +788,15 @@ pub(crate) fn resolved_batch_digest(
     core: &CoreProgram,
     tests: &[&crate::lang::core_ir::TestDecl],
 ) -> blake3::Hash {
-    use crate::lang::core_hash::{canon_core_query, canon_core_test, collect_observer_refs};
-    use crate::lang::core_ir::DeclNamespace;
+    use crate::lang::core_hash::{canon_core_query, canon_core_test};
     let mut hash = blake3::Hasher::new();
     hash.update(&(tests.len() as u64).to_le_bytes());
     for test in tests {
         hash.update(canon_core_test(test).as_bytes());
     }
-    let known = core
-        .queries
-        .iter()
-        .map(|q| (DeclNamespace::Query, q.name.clone()))
-        .chain(
-            core.laws
-                .iter()
-                .map(|l| (DeclNamespace::Law, l.name.clone())),
-        )
-        .collect();
-    let refs = collect_observer_refs(core, tests.iter().copied(), &known);
+    hash.update(&(core.queries.len() as u64).to_le_bytes());
     for query in &core.queries {
-        if refs.contains(&(DeclNamespace::Query, query.name.clone())) {
-            hash.update(canon_core_query(query).as_bytes());
-        }
+        hash.update(canon_core_query(query).as_bytes());
     }
     hash.finalize()
 }
@@ -2423,7 +2410,6 @@ pub(crate) fn collect_case_witnesses(
             let summary = match out {
                 CanonicalOutcome::Finished { value } => format!("Finished({value})"),
                 CanonicalOutcome::Refused { code, .. } => format!("Refused({code})"),
-                CanonicalOutcome::Incomplete { reason } => format!("Incomplete({reason})"),
                 _ => return true,
             };
             ready.push((idx, summary, rc, true));
@@ -2442,12 +2428,18 @@ pub(crate) fn collect_case_witnesses(
                 }),
                 hooks,
             );
-            (
+            if matches!(
+                outcome,
+                crate::lang::core_eval::EvalOutcome::Incomplete { .. }
+            ) {
+                return None;
+            }
+            Some((
                 idx,
                 crate::lang::depset::format_outcome_summary(&outcome),
                 rc,
                 false,
-            )
+            ))
         };
 
         let computed: Vec<_> = {
@@ -2484,7 +2476,9 @@ pub(crate) fn collect_case_witnesses(
             }
         };
 
-        for (idx, outcome, rc, from_native) in ready.into_iter().chain(computed) {
+        for (idx, outcome, rc, from_native) in
+            ready.into_iter().chain(computed.into_iter().flatten())
+        {
             let (_, cache_id, test_decl) = &resolved[idx];
             let mut ds = build_dep_set_from_rich(base_core, test_decl, &base_table, &rc);
             if from_native {
@@ -2807,23 +2801,126 @@ mod tests {
     };
 
     fn graded(oracle: &str, pin: Option<&str>, spec_value: &str) -> super::KayoFlowCaseReport {
+        grade_outcome(
+            Some(oracle),
+            pin,
+            CanonicalOutcome::Finished {
+                value: spec_value.to_owned(),
+            },
+        )
+    }
+
+    fn grade_outcome(
+        oracle: Option<&str>,
+        pin: Option<&str>,
+        outcome: CanonicalOutcome,
+    ) -> super::KayoFlowCaseReport {
         let vec = PreparedVector {
             id: "pin".to_owned(),
             kayo_test_src: String::new(),
             test_name: "t".to_owned(),
-            oracle_outcome: Some(oracle.to_owned()),
+            oracle_outcome: oracle.map(str::to_owned),
             oracle_phase: None,
             pinned_expect: pin.map(str::to_owned),
             projection: VectorProjection::Raw,
         };
-        let mut outs = BTreeMap::new();
-        outs.insert(
-            CompareLeg::CoreEval,
-            vec![CanonicalOutcome::Finished {
-                value: spec_value.to_owned(),
-            }],
-        );
+        let outs = BTreeMap::from([(CompareLeg::CoreEval, vec![outcome])]);
         grade_vector_leg_outcomes(&vec, pin, false, &[CompareLeg::CoreEval], &outs, 0)
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn exhausted_wasm_never_persists_or_kills() {
+        use crate::lang::cache::{MemoryCache, ToolchainId};
+        use crate::lang::compare::evaluate_core_leg_with_hooks;
+        use crate::lang::depset::eval_test_rich_coverage_cached;
+        use kayo_hooks::{GuestPoolConfig, WasmHookRuntime};
+        use std::sync::Arc;
+
+        let program = crate::lang::elaborate_spec(
+            "
+            effect BusMem { fn read(addr: U16) -> U8; }
+            machine Cpu [BusMem] {
+                tapes { x: U8 }
+                rule step() { x: a => op } where { let op = BusMem::read(0); }
+            }
+            test t { Cpu::init({ x: 0 }).step().last.tapes.x }
+        ",
+        )
+        .expect("spec");
+        let schema = Arc::new(crate::lang::coverage::CoverageSchema::from_program(
+            &program,
+        ));
+        let base = graded("finished:int(1)", None, "int(1)");
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::dev();
+        let leg = CompareLeg::CoreEval;
+        for wat in [
+            r#"(component
+                (core module $m (func (export "read") (param i32) (result i32)
+                    (loop br 0) unreachable))
+                (core instance $i (instantiate $m))
+                (func $read (param "addr" u16) (result u8) (canon lift (core func $i "read")))
+                (instance $bus (export "read" (func $read)))
+                (export "kayo:spec/bus-mem@0.1.0" (instance $bus)))"#,
+            r#"(module (memory (export "memory") 2)
+                (func (export "kayo_alloc") (param i32) (result i32) i32.const 0)
+                (func (export "kayo_hook_call") (param i32 i32 i32) (result i64) i64.const 0))"#,
+        ] {
+            let buf = wast::parser::ParseBuffer::new(wat).expect("lex");
+            let bytes = wast::parser::parse::<wast::Wat>(&buf)
+                .expect("wat")
+                .encode()
+                .expect("encode");
+            let cfg = GuestPoolConfig {
+                fuel_per_call: 100,
+                max_memory_bytes: kayo_hooks::WASM_PAGE_BYTES,
+                ..Default::default()
+            };
+            let runtime = WasmHookRuntime::from_wasm_bytes(&bytes, cfg).expect("hook");
+            let hooks = BTreeMap::from([("BusMem".into(), Arc::new(runtime))]);
+            for backend in [CompareLeg::Native, CompareLeg::Symbolic] {
+                let result = evaluate_core_leg_with_hooks(backend, &program, &hooks);
+                assert!(
+                    matches!(result, CanonicalOutcome::Incomplete { .. }),
+                    "{backend:?}: {result:?}"
+                );
+            }
+            let out = evaluate_core_leg_with_hooks(leg, &program, &hooks);
+            assert!(
+                matches!(out, CanonicalOutcome::Incomplete { .. }),
+                "{out:?}"
+            );
+            assert_eq!(
+                super::mutation_changed(&base, &grade_outcome(None, None, out), leg),
+                Err("incomplete")
+            );
+            for _ in 0..2 {
+                let (witness, _, hit) = eval_test_rich_coverage_cached(
+                    &program,
+                    &program.digest_table(),
+                    &program.tests[0],
+                    &schema,
+                    &hooks,
+                    &cache,
+                    &tc,
+                    "limit",
+                )
+                .expect("coverage");
+                assert!(!hit);
+                assert!(witness.outcome_summary.starts_with("Incomplete("));
+                let rows = super::collect_case_witnesses(
+                    &program,
+                    &[("t", "limit", &program.tests[0])],
+                    &hooks,
+                    Some(&cache),
+                    Some(&tc),
+                    BTreeMap::new(),
+                );
+                assert!(rows[0].is_none());
+                assert_eq!(cache.blob_count(), 0);
+            }
+        }
     }
 
     #[test]

@@ -321,6 +321,67 @@ fn automatic_kill_witness_is_only_a_candidate_for_core_replay() {
 }
 
 #[test]
+fn cached_composed_helper_preserves_child_rule_kill() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = include_str!("../../../../../semantics/kayo-lang/corpus/69-compose-law-and-z3.kayo");
+    let name = "compose_law_and_z3";
+    let path = named_flow(dir.path(), src, &[name]);
+    let (manifest, loaded, baseline) =
+        run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None).expect("flow");
+    let base = check_and_elaborate(&loaded.base_program).expect("base");
+    let schema = Arc::new(CoverageSchema::from_program(&base));
+    let cache = crate::lang::cache::MemoryCache::new();
+    let tc = ToolchainId::dev();
+    let collect = || {
+        crate::lang::depset::eval_test_rich_coverage_cached(
+            &base,
+            &base.digest_table(),
+            &base.tests[0],
+            &schema,
+            &loaded.wasm_hooks,
+            &cache,
+            &tc,
+            name,
+        )
+        .expect("CoreEval coverage")
+    };
+    let (_, cold, hit) = collect();
+    assert!(!hit);
+    let (_, warm, hit) = collect();
+    assert!(hit);
+    assert_eq!(cold, warm);
+    let changed = src.replace("t + delta", "t + 1");
+    let mutant = crate::lang::elaborate_spec(&changed).expect("mutant");
+    assert!(warm.is_affected_by_world1(&mutant, &mutant.digest_table()));
+    let edit = KayoFlowMutationInput {
+        id: "child".into(),
+        misunderstanding: String::new(),
+        expect_survive: false,
+        overrides: BTreeMap::from([(loaded.entry_path.clone(), changed)]),
+    };
+    let grade = |deps| {
+        run_kayo_flow_mutations_cached(
+            &manifest,
+            &loaded,
+            &baseline,
+            std::slice::from_ref(&edit),
+            None,
+            true,
+            None,
+            deps,
+            None,
+            None,
+        )
+        .expect("grade")
+    };
+    let unpruned = grade(None);
+    let cached = grade(Some(&BTreeMap::from([(name.to_owned(), warm)])));
+    assert_eq!(unpruned.killed, 1, "{unpruned:?}");
+    assert_eq!(cached.killed, unpruned.killed);
+    assert_eq!(cached.entries[0].killer_case.as_deref(), Some(name));
+}
+
+#[test]
 fn missing_native_hit_cannot_prune_tuple_key_killer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let src = "

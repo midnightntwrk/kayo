@@ -46,7 +46,7 @@ pub const FMT_2D_REF_NAMESPACE: &str = Fmt2dCoverageKey::DOMAIN;
 pub const MUTANT_KILL_REF_NAMESPACE: &str = MutantKillWitnessKey::DOMAIN;
 
 /// Blob schema version for serialized [`CaseDepSet`] blobs (`CacheArtifactKind::DepSet`).
-pub const CASE_DEPSET_SCHEMA: u16 = 3;
+pub const CASE_DEPSET_SCHEMA: u16 = 4;
 
 /// Blob schema version for serialized [`CaseOutcomeWitness`] blobs
 /// (`CacheArtifactKind::OutcomeRecord`).
@@ -69,7 +69,7 @@ const DOMAIN_CONSTS_SNAPSHOT: &[u8] = b"kayo-dsl:v1:consts-snapshot\0";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseDepSet {
     /// Canonical digests of all executed World-2 `test` blocks (empty when program has no tests).
-    pub test_digests: BTreeMap<String, ContentDigest>,
+    pub test_digests: Vec<(String, ContentDigest)>,
     /// Canonical digests of all World-2 `query` declarations reachable from the tests.
     pub query_digests: BTreeMap<String, ContentDigest>,
     /// Canonical digest over all eagerly-evaluated World-1 `const` declarations.
@@ -80,7 +80,7 @@ pub struct CaseDepSet {
     #[serde(with = "decl_digest_map")]
     pub semantic_deps: BTreeMap<DeclKey, ContentDigest>,
     /// Transitive closure digests of referenced structural declarations (`Type`, `Effect`,
-    /// `Mapping`).
+    /// `Mapping`) and synthesized helpers omitted by source coverage.
     #[serde(with = "decl_digest_map")]
     pub transitive_deps: BTreeMap<DeclKey, ContentDigest>,
 }
@@ -168,13 +168,13 @@ impl CaseDepSet {
         let mut query_digests: BTreeMap<String, ContentDigest> = BTreeMap::new();
 
         let mut non_fn_queue: Vec<DeclKey> = Vec::new();
-        let mut struct_queue: Vec<DeclKey> = Vec::new();
+        let mut transitive_queue: Vec<DeclKey> = Vec::new();
         let test_digests = tests
             .iter()
             .map(|test| (test.name.clone(), canon_core_test(test)))
             .collect();
         let refs = collect_observer_refs(program, tests, &known_keys);
-        classify_dep_refs(&refs, &mut non_fn_queue, &mut struct_queue);
+        classify_dep_refs(table, &refs, &mut non_fn_queue, &mut transitive_queue);
         for q in &program.queries {
             if refs.contains(&(DeclNamespace::Query, q.name.clone())) {
                 query_digests.insert(q.name.clone(), canon_core_query(q));
@@ -186,7 +186,7 @@ impl CaseDepSet {
         for c in &program.consts {
             let key = (DeclNamespace::Constant, c.name.clone());
             if let Some(deps) = table.direct_deps.get(&key) {
-                classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue);
+                classify_dep_refs(table, deps, &mut non_fn_queue, &mut transitive_queue);
             }
         }
 
@@ -196,7 +196,7 @@ impl CaseDepSet {
             if let Some(def) = table.defs.get(&key) {
                 semantic_deps.insert(key.clone(), def.semantic);
                 if let Some(deps) = table.direct_deps.get(&key) {
-                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue);
+                    classify_dep_refs(table, deps, &mut non_fn_queue, &mut transitive_queue);
                 }
             }
         }
@@ -225,14 +225,14 @@ impl CaseDepSet {
             if let Some(def) = table.defs.get(&key) {
                 semantic_deps.insert(key.clone(), def.semantic);
                 if let Some(deps) = table.direct_deps.get(&key) {
-                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue);
+                    classify_dep_refs(table, deps, &mut non_fn_queue, &mut transitive_queue);
                 }
             }
         }
 
         // 8. Record transitive digests for all referenced structural declarations (`Type`,
-        //    `Effect`, `Mapping`).
-        for key in struct_queue {
+        //    `Effect`, `Mapping`) and synthesized helpers.
+        for key in transitive_queue {
             if let Some(def) = table.defs.get(&key) {
                 transitive_deps.insert(key, def.transitive);
             }
@@ -272,11 +272,15 @@ impl CaseDepSet {
         tests: &[crate::lang::core_ir::TestDecl],
         table: &CoreDigestTable,
     ) -> bool {
-        let current_tests: BTreeMap<String, ContentDigest> = tests
-            .iter()
-            .map(|t| (t.name.clone(), canon_core_test(t)))
-            .collect();
-        if self.test_digests != current_tests {
+        if self.test_digests.len() != tests.len()
+            || self
+                .test_digests
+                .iter()
+                .zip(tests)
+                .any(|((name, digest), test)| {
+                    name != &test.name || *digest != canon_core_test(test)
+                })
+        {
             return false;
         }
         if self.consts_digest != compute_consts_digest(program, table) {
@@ -601,6 +605,14 @@ pub fn eval_program_cached(
         eval_program_all_tests_with_grammar_coverage(program, &BTreeMap::new());
     let dep_set = CaseDepSet::from_eval(program, &table, &rule_hits, &fn_hits, &grammar_hits);
 
+    let cache: &dyn ArtifactCache = if outcomes
+        .iter()
+        .any(|(_, outcome)| matches!(outcome, EvalOutcome::Incomplete { .. }))
+    {
+        &crate::lang::cache::NoopCache
+    } else {
+        cache
+    };
     let first_refusal = outcomes.iter().find_map(|(_, o)| match o {
         EvalOutcome::Refused(reason) => Some(reason.clone()),
         EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. } => None,
@@ -726,6 +738,7 @@ pub fn store_test_rich_coverage_cached(
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
+    let cache = coverage_cache(cache, outcome);
     store_coverage_summary(
         base_program,
         table,
@@ -736,6 +749,16 @@ pub fn store_test_rich_coverage_cached(
         toolchain,
         case_id,
     )
+}
+
+fn coverage_cache<'a>(
+    cache: &'a dyn ArtifactCache,
+    outcome: &EvalOutcome,
+) -> &'a dyn ArtifactCache {
+    match outcome {
+        EvalOutcome::Incomplete { .. } => &crate::lang::cache::NoopCache,
+        _ => cache,
+    }
 }
 
 /// Stores a rich witness together with the evaluator's formatted outcome.
@@ -934,31 +957,14 @@ pub fn eval_program_rich_coverage_cached(
         &fn_hits_usize,
         &grammar_hits_usize,
     );
-    let dep_bytes =
-        serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
-
-    let lease = cache.acquire_lease(CASE_COVERAGE_REF_NAMESPACE)?;
-    let dep_set_digest = cache.put_blob(
-        CacheArtifactKind::DepSet,
-        CASE_DEPSET_SCHEMA,
-        &[],
-        &dep_bytes,
-    )?;
-    let witness = CaseRichCoverageWitness {
-        dep_set_digest,
-        outcome_summary: format_outcome_summary(&outcome),
+    let (witness, _) = store_coverage_witness(
+        dep_set,
+        format_outcome_summary(&outcome),
         coverage,
-    };
-    let witness_bytes =
-        serde_json::to_vec(&witness).map_err(|e| CacheError::Serialization(e.to_string()))?;
-    let cov_digest = cache.put_blob(
-        CacheArtifactKind::CaseCoverage,
-        CASE_COVERAGE_SCHEMA,
-        &[dep_set_digest],
-        &witness_bytes,
+        coverage_cache(cache, &outcome),
+        toolchain,
+        case_id,
     )?;
-    cache.put_ref(CASE_COVERAGE_REF_NAMESPACE, &key, cov_digest)?;
-    drop(lease);
     Ok((witness, false))
 }
 
@@ -1118,9 +1124,10 @@ impl Fmt2dCacheEntry {
 }
 
 fn classify_dep_refs(
+    table: &CoreDigestTable,
     refs: &BTreeSet<DeclKey>,
     non_fn_q: &mut Vec<DeclKey>,
-    struct_q: &mut Vec<DeclKey>,
+    transitive_q: &mut Vec<DeclKey>,
 ) {
     for dep in refs {
         match dep.0 {
@@ -1132,9 +1139,12 @@ fn classify_dep_refs(
                 non_fn_q.push(dep.clone());
             }
             DeclNamespace::Type | DeclNamespace::Effect | DeclNamespace::Mapping => {
-                struct_q.push(dep.clone());
+                transitive_q.push(dep.clone());
             }
-            // Functions are added ONLY when dynamically executed (`fn_hits`), enabling
+            DeclNamespace::Value if table.synthesized_fns.contains(&dep.1) => {
+                transitive_q.push(dep.clone());
+            }
+            // Source functions are added only when dynamically executed, enabling
             // Spec-EMI cache hits across dead-branch mutations. Constants are covered in
             // full by `consts_digest`.
             DeclNamespace::Value | DeclNamespace::Constant | DeclNamespace::Query => {}
@@ -1184,6 +1194,48 @@ test run_positive {
     dispatch(5)
 }
 ";
+
+    #[test]
+    fn whole_program_witnesses_preserve_test_order() {
+        let first = elaborate_spec("test a { 1 } test b { 2 }").expect("first");
+        let reversed = elaborate_spec("test b { 2 } test a { 1 }").expect("reversed");
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::dev();
+        let run = |p, store: &MemoryCache| {
+            let result = eval_program_cached(p, store, &tc, "order").expect("outcome");
+            let (rich, hit) =
+                eval_program_rich_coverage_cached(p, store, &tc, "order").expect("rich");
+            assert_eq!(hit, result.cache_hit);
+            (result.witness.outcome_summary, rich.outcome_summary, hit)
+        };
+        let initial = run(&first, &cache);
+        assert!(!initial.2);
+        assert!(run(&first, &cache).2);
+        let cold = run(&reversed, &MemoryCache::new());
+        assert_ne!(initial.0, cold.0);
+        assert_ne!(initial.1, cold.1);
+        assert_eq!(cold, run(&reversed, &cache));
+        assert!(run(&reversed, &cache).2);
+    }
+
+    #[test]
+    fn cached_match_obligations_survive_binder_renaming() {
+        let src = "fn f(x: Int) -> Int { match x { 0 => 1, other => other + 2 } } test t { f(3) }";
+        let base = elaborate_spec(src).expect("base");
+        let renamed = elaborate_spec(&src.replace("other", "value")).expect("renamed");
+        assert_eq!(base.semantic_digest, renamed.semantic_digest);
+        let run = |p, store: &MemoryCache| {
+            eval_program_rich_coverage_cached(p, store, &ToolchainId::dev(), "binder")
+                .expect("rich")
+        };
+        let cache = MemoryCache::new();
+        assert!(!run(&base, &cache).1);
+        let (warm, hit) = run(&renamed, &cache);
+        assert!(hit);
+        let (cold, _) = run(&renamed, &MemoryCache::new());
+        assert_eq!(cold.coverage.branch_hits.len(), 1);
+        assert_eq!(warm.coverage.branch_hits, cold.coverage.branch_hits);
+    }
 
     #[test]
     fn spec_emi_hits_cache_on_unused_and_dead_branch_mutations_and_matches_direct_eval() {

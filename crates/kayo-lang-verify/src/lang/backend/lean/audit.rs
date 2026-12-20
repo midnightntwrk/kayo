@@ -181,14 +181,31 @@ fn check_toolchain(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Discover all `.lean` modules under `dir` (skipping `.lake`, `.git`, `lakefile.lean`, and `tools/`).
+/// Discover Lean modules, including declared source roots under the package tools directory.
 pub(crate) fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
+    collect_module_tree(dir, prefix, true, out)?;
+    for root in inputs::tools_roots(dir)? {
+        collect_module_tree(&root, "", false, out)?;
+    }
+    Ok(())
+}
+
+fn collect_module_tree(
+    dir: &Path,
+    prefix: &str,
+    skip_tools: bool,
+    out: &mut Vec<String>,
+) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name == ".lake" || name == ".git" || name == "lakefile.lean" || (prefix.is_empty() && name == "tools") {
+        if name == ".lake"
+            || name == ".git"
+            || name == "lakefile.lean"
+            || (skip_tools && name == "tools")
+        {
             continue;
         }
         if entry.file_type()?.is_symlink() && path.is_dir() {
@@ -201,7 +218,7 @@ pub(crate) fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -
             if path.join("lakefile.lean").is_file() || path.join("lakefile.toml").is_file() {
                 continue;
             }
-            collect_modules(&path, &format!("{prefix}{name}."), out)?;
+            collect_module_tree(&path, &format!("{prefix}{name}."), false, out)?;
         } else if let Some(stem) = name.strip_suffix(".lean") {
             let module = format!("{prefix}{stem}");
             if module.split('.').any(|s| {

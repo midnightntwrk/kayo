@@ -15,15 +15,16 @@ use crate::lang::backend::tooling::ToolingBackend;
 use crate::lang::backend::Backend as _;
 use crate::lang::check::check_and_elaborate;
 use crate::lang::core_eval::{
-    EvalOutcome, Val, component_val_to_val, eval_program_with_wasm_hooks,
-    eval_tests_batch_with_wasm_hooks, val_to_component_val,
+    EvalOutcome, Val, eval_program_with_wasm_hooks, eval_tests_batch_with_wasm_hooks,
+    eval_wasm_hook_runtime,
 };
 use crate::lang::core_ir::{CoreProgram, CoreTy, IntWidth};
 use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
 use crate::lang::u256::KayoU256;
+use crate::lang::val::EvalFlow;
 use kayo_bundle::NullTelemetrySink;
-use kayo_hooks::{EntryIndex, GuestHookDispatch, SmallInt, WasmHookRuntime};
+use kayo_hooks::{SmallInt, WasmHookRuntime};
 use kayo_kore::{Pattern, parse_definition, parse_pattern, validate_definition, validate_pattern};
 use kayo_symbolic::{
     ExecutionBudget, ExternalHookRegistry, ExternalHookValue, NativeSymbolicEngine, RunRequest,
@@ -1712,10 +1713,11 @@ fn eval_core_symbolic_with_hooks(
 
     let budget = symbolic_budget(core.tests.first());
     let mut rt_cfg = RuntimeConfig::new().with_budget(budget);
+    let exhausted = Arc::new(std::sync::OnceLock::new());
     let ext_registry = if wasm_hooks.is_empty() {
         None
     } else {
-        let reg = Arc::new(build_symbolic_external_hooks(core, wasm_hooks));
+        let reg = Arc::new(build_symbolic_external_hooks(core, wasm_hooks, &exhausted));
         rt_cfg = rt_cfg.with_external_hooks_registry(&reg);
         Some(reg)
     };
@@ -1731,7 +1733,12 @@ fn eval_core_symbolic_with_hooks(
     if let Some(reg) = ext_registry {
         engine = engine.with_external_hooks(reg);
     }
-    run_symbolic(&engine, init_pat, budget)
+    let outcome = run_symbolic(&engine, init_pat, budget);
+    exhausted
+        .get()
+        .map_or(outcome, |reason| CanonicalOutcome::Incomplete {
+            reason: reason.clone(),
+        })
 }
 
 fn symbolic_budget(test: Option<&TestDecl>) -> ExecutionBudget {
@@ -2536,6 +2543,7 @@ fn run_native_batch_driver_with_hooks(
         };
         count
     ];
+    let mut exhausted = None;
     let mut reader = BufReader::new(child_stdout);
     let mut line = String::new();
     loop {
@@ -2548,15 +2556,7 @@ fn run_native_batch_driver_with_hooks(
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if let Some(rest) = trimmed.strip_prefix("__KAYO_HOOK__|") {
-            let mut parts = rest.split('|');
-            let hook_name = parts.next().unwrap_or("");
-            let op_name = parts.next().unwrap_or("");
-            let raw_args: Vec<&str> = parts.collect();
-            let reply = dispatch_wire_hook_call(core, wasm_hooks, hook_name, op_name, &raw_args);
-            let msg = reply.map_or_else(
-                || "__KAYO_HOOK_ERR__\n".to_owned(),
-                |v| format!("__KAYO_HOOK_OK__|{v}\n"),
-            );
+            let msg = wire_hook_reply(core, wasm_hooks, rest, &mut exhausted);
             if child_stdin.write_all(msg.as_bytes()).is_err() || child_stdin.flush().is_err() {
                 break;
             }
@@ -2573,7 +2573,10 @@ fn run_native_batch_driver_with_hooks(
                 let _ = reader.read_line(&mut nl);
                 if i < count {
                     let payload = String::from_utf8_lossy(&buf);
-                    results[i] = parse_canonical_line(payload.trim());
+                    results[i] = exhausted.take().map_or_else(
+                        || parse_canonical_line(payload.trim()),
+                        |reason| CanonicalOutcome::Incomplete { reason },
+                    );
                 }
             }
         }
@@ -2839,6 +2842,7 @@ fn run_native_driver_with_hooks(
         };
     };
 
+    let mut exhausted = None;
     let mut reader = BufReader::new(child_stdout);
     let mut final_line = String::new();
     let mut line = String::new();
@@ -2852,15 +2856,7 @@ fn run_native_driver_with_hooks(
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if let Some(rest) = trimmed.strip_prefix("__KAYO_HOOK__|") {
-            let mut parts = rest.split('|');
-            let hook_name = parts.next().unwrap_or("");
-            let op_name = parts.next().unwrap_or("");
-            let raw_args: Vec<&str> = parts.collect();
-            let reply = dispatch_wire_hook_call(core, wasm_hooks, hook_name, op_name, &raw_args);
-            let msg = reply.map_or_else(
-                || "__KAYO_HOOK_ERR__\n".to_owned(),
-                |v| format!("__KAYO_HOOK_OK__|{v}\n"),
-            );
+            let msg = wire_hook_reply(core, wasm_hooks, rest, &mut exhausted);
             if child_stdin.write_all(msg.as_bytes()).is_err() || child_stdin.flush().is_err() {
                 break;
             }
@@ -2879,7 +2875,30 @@ fn run_native_driver_with_hooks(
             message: format!("native driver exited with {status}"),
         };
     }
-    parse_canonical_line(&final_line)
+    exhausted.map_or_else(
+        || parse_canonical_line(&final_line),
+        |reason| CanonicalOutcome::Incomplete { reason },
+    )
+}
+
+fn wire_hook_reply(
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    request: &str,
+    exhausted: &mut Option<String>,
+) -> String {
+    let mut parts = request.split('|');
+    let hook = parts.next().unwrap_or("");
+    let op = parts.next().unwrap_or("");
+    let args: Vec<_> = parts.collect();
+    match dispatch_wire_hook_call(core, wasm_hooks, hook, op, &args) {
+        Some(EvalFlow::Ok(value)) => {
+            return format!("__KAYO_HOOK_OK__|{}\n", format_wire_val(&value));
+        }
+        Some(EvalFlow::Incomplete(reason)) => *exhausted = Some(reason),
+        _ => {}
+    }
+    "__KAYO_HOOK_ERR__\n".to_owned()
 }
 
 fn dispatch_wire_hook_call(
@@ -2888,7 +2907,7 @@ fn dispatch_wire_hook_call(
     hook_name: &str,
     op_name: &str,
     raw_args: &[&str],
-) -> Option<String> {
+) -> Option<EvalFlow> {
     let runtime = wasm_hooks.get(hook_name)?;
     let hook_decl = core.hooks.iter().find(|h| h.name == hook_name)?;
     let (entry_idx, fn_sig) = hook_decl
@@ -2903,7 +2922,7 @@ fn dispatch_wire_hook_call(
     for (raw, p) in raw_args.iter().zip(&fn_sig.params) {
         vals.push(parse_wire_val(raw, &p.ty)?);
     }
-    let res_val = invoke_runtime_val(
+    Some(eval_wasm_hook_runtime(
         runtime,
         hook_name,
         op_name,
@@ -2911,8 +2930,7 @@ fn dispatch_wire_hook_call(
         &fn_sig.params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>(),
         &fn_sig.ret_ty,
         &vals,
-    )?;
-    Some(format_wire_val(&res_val))
+    ))
 }
 
 fn parse_wire_val(raw: &str, ty: &TypeExpr) -> Option<Val> {
@@ -2980,93 +2998,34 @@ fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn invoke_runtime_val(
-    runtime: &WasmHookRuntime,
-    hook_name: &str,
-    op_name: &str,
-    entry_idx: u32,
-    param_tys: &[TypeExpr],
-    ret_ty: &TypeExpr,
-    args: &[Val],
-) -> Option<Val> {
-    match runtime {
-        WasmHookRuntime::Component(comp) => {
-            let mut cargs = Vec::with_capacity(args.len());
-            for (i, a) in args.iter().enumerate() {
-                cargs.push(val_to_component_val(a, param_tys.get(i)).ok()?);
-            }
-            let cres = comp.invoke_typed(Some(hook_name), op_name, &cargs).ok()?;
-            component_val_to_val(&cres, ret_ty).ok()
+fn symbolic_hook_result(res: Val) -> Result<Option<ExternalHookValue>, String> {
+    let ext_res = match res {
+        Val::Bool(b) => ExternalHookValue::Bool(b),
+        Val::Str(s) => ExternalHookValue::String(s),
+        Val::U256(u) => {
+            let dec = u.to_dec_string();
+            let si = SmallInt::parse_radix(&dec, 10)
+                .map_err(|e| format!("u256 to SmallInt failed: {e}"))?;
+            ExternalHookValue::Int(si)
         }
-        WasmHookRuntime::CoreModule(core_mod) => {
-            let mut payload = Vec::new();
-            payload.push(1u8);
-            payload.extend_from_slice(&u32::try_from(args.len()).ok()?.to_le_bytes());
-            for a in args {
-                match a {
-                    Val::Z(_) | Val::Int(_, _) => {
-                        let d = format_wire_val(a);
-                        payload.push(1u8);
-                        payload.extend_from_slice(&u32::try_from(d.len()).ok()?.to_le_bytes());
-                        payload.extend_from_slice(d.as_bytes());
-                    }
-                    Val::U256(u) => {
-                        let d = u.to_dec_string();
-                        payload.push(1u8);
-                        payload.extend_from_slice(&u32::try_from(d.len()).ok()?.to_le_bytes());
-                        payload.extend_from_slice(d.as_bytes());
-                    }
-                    Val::Bool(b) => {
-                        payload.push(2u8);
-                        payload.push(u8::from(*b));
-                    }
-                    Val::Str(s) => {
-                        payload.push(3u8);
-                        payload.extend_from_slice(&u32::try_from(s.len()).ok()?.to_le_bytes());
-                        payload.extend_from_slice(s.as_bytes());
-                    }
-                    Val::Bytes(bs) => {
-                        payload.push(4u8);
-                        payload.extend_from_slice(&u32::try_from(bs.len()).ok()?.to_le_bytes());
-                        payload.extend_from_slice(bs);
-                    }
-                    _ => return None,
-                }
-            }
-            let resp = core_mod.invoke(EntryIndex(entry_idx), &payload).ok()?;
-            let out = &resp.payload;
-            if out.len() < 3 || out[0] != 1 || out[1] == 0 {
-                return None;
-            }
-            match out[2] {
-                1 if out.len() >= 7 => {
-                    let dlen = u32::from_le_bytes([out[3], out[4], out[5], out[6]]) as usize;
-                    let dec = std::str::from_utf8(out.get(7..7 + dlen)?).ok()?;
-                    parse_wire_val(dec, ret_ty)
-                }
-                2 if out.len() >= 4 => Some(Val::Bool(out[3] != 0)),
-                3 if out.len() >= 7 => {
-                    let slen = u32::from_le_bytes([out[3], out[4], out[5], out[6]]) as usize;
-                    let s = std::str::from_utf8(out.get(7..7 + slen)?).ok()?;
-                    Some(Val::Str(s.to_owned()))
-                }
-                4 if out.len() >= 7 => {
-                    let blen = u32::from_le_bytes([out[3], out[4], out[5], out[6]]) as usize;
-                    let bs = out.get(7..7 + blen)?.to_vec();
-                    match ret_ty {
-                        TypeExpr::U256 => Some(Val::U256(KayoU256::from_be_bytes(&bs))),
-                        _ => Some(Val::Bytes(Arc::new(bs))),
-                    }
-                }
-                _ => None,
-            }
+        Val::Z(n) => ExternalHookValue::Int(
+            SmallInt::parse_radix(&n.to_string(), 10)
+                .map_err(|e| format!("int to SmallInt failed: {e}"))?,
+        ),
+        Val::Int(_, n) => {
+            let si = SmallInt::parse_radix(&n.to_string(), 10)
+                .map_err(|e| format!("int to SmallInt failed: {e}"))?;
+            ExternalHookValue::Int(si)
         }
-    }
+        _ => return Ok(None),
+    };
+    Ok(Some(ext_res))
 }
 
 fn build_symbolic_external_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    exhausted: &Arc<std::sync::OnceLock<String>>,
 ) -> ExternalHookRegistry {
     let mut enabled_pairs = std::collections::BTreeSet::new();
     let mut reg = ExternalHookRegistry::new();
@@ -3085,6 +3044,7 @@ fn build_symbolic_external_hooks(
             let ret_ty = f.ret_ty.clone();
             let entry_idx = u32::try_from(idx).unwrap_or(0);
 
+            let exhausted = Arc::clone(exhausted);
             reg = reg.with_hook(hook_key, move |ext_args| {
                 if ext_args.len() != param_tys.len() {
                     return Ok(None);
@@ -3126,7 +3086,7 @@ fn build_symbolic_external_hooks(
                     };
                     vals.push(v);
                 }
-                let Some(res) = invoke_runtime_val(
+                let res = match eval_wasm_hook_runtime(
                     &runtime_c,
                     &hname,
                     &opname,
@@ -3134,30 +3094,15 @@ fn build_symbolic_external_hooks(
                     &param_tys,
                     &ret_ty,
                     &vals,
-                ) else {
-                    return Ok(None);
-                };
-                let ext_res = match res {
-                    Val::Bool(b) => ExternalHookValue::Bool(b),
-                    Val::Str(s) => ExternalHookValue::String(s),
-                    Val::U256(u) => {
-                        let dec = u.to_dec_string();
-                        let si = SmallInt::parse_radix(&dec, 10)
-                            .map_err(|e| format!("u256 to SmallInt failed: {e}"))?;
-                        ExternalHookValue::Int(si)
-                    }
-                    Val::Z(n) => ExternalHookValue::Int(
-                        SmallInt::parse_radix(&n.to_string(), 10)
-                            .map_err(|e| format!("int to SmallInt failed: {e}"))?,
-                    ),
-                    Val::Int(_, n) => {
-                        let si = SmallInt::parse_radix(&n.to_string(), 10)
-                            .map_err(|e| format!("int to SmallInt failed: {e}"))?;
-                        ExternalHookValue::Int(si)
+                ) {
+                    EvalFlow::Ok(value) => value,
+                    EvalFlow::Incomplete(reason) => {
+                        let _ = exhausted.set(reason.clone());
+                        return Err(reason);
                     }
                     _ => return Ok(None),
                 };
-                Ok(Some(ext_res))
+                symbolic_hook_result(res)
             });
         }
     }

@@ -36,7 +36,7 @@ const TOOLCHAIN_ID_DOMAIN: &[u8] = b"kayo-dsl:v1:toolchain-id\0";
 const CACHE_KEY_DOMAIN: &[u8] = b"kayo-dsl:v1:cache-key\0";
 
 /// Returns the deterministic compile-time `BLAKE3` hex fingerprint computed across all workspace
-/// crate sources (`crates/*/src`), `Cargo.toml`, `Cargo.lock`, target triple, profile, and
+/// crate sources (`crates/*/src`), embedded Lean prelude sources, `Cargo.toml`, `Cargo.lock`, target triple, profile, and
 /// `rustc -vV`.
 ///
 /// Works identically on native hosts and `wasm32` browser targets with zero runtime `/proc/self/exe`
@@ -729,6 +729,10 @@ pub fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
 }
 
 #[cfg(test)]
+#[path = "../prelude_inputs.rs"]
+mod prelude_inputs;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -753,16 +757,14 @@ mod tests {
     #[test]
     fn memory_cache_and_atomic_replace_roundtrip() {
         let cache = MemoryCache::new();
-        let key = CacheKey::from_parts("test", 1, ToolchainId::current(), &[b"input"]);
         let digest = cache
             .put_blob(ArtifactKind::OutcomeRecord, 1, &[], b"hello")
             .expect("put_blob");
-        cache.put_ref("test", &key, digest).expect("put_ref");
-        assert_eq!(cache.get_ref("test", &key).expect("get_ref"), Some(digest));
-        let blob = cache
-            .get_blob(&digest)
-            .expect("get_blob")
-            .expect("present");
+        assert_eq!(
+            digest,
+            compute_blob_digest(ArtifactKind::OutcomeRecord, b"hello")
+        );
+        let blob = cache.get_blob(&digest).expect("get_blob").expect("present");
         assert_eq!(blob.payload, b"hello");
 
         let dir = std::env::temp_dir().join(format!("kayo-cas-core-test-{}", std::process::id()));

@@ -10,8 +10,18 @@ use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 struct Lakefile {
+    #[serde(rename = "srcDir", default)]
+    src_dir: PathBuf,
+    #[serde(rename = "lean_lib", default)]
+    libraries: Vec<Library>,
     #[serde(default)]
     require: Vec<Requirement>,
+}
+
+#[derive(Deserialize)]
+struct Library {
+    #[serde(rename = "srcDir", default)]
+    src_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -33,20 +43,57 @@ struct Manifest {
     packages: Vec<Source>,
 }
 
-fn toml_dependencies(src: &str, deps: &mut BTreeSet<PathBuf>) -> io::Result<()> {
-    let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
-    for req in config.require {
-        if let Some(path) = req.path {
-            deps.insert(path);
-        }
-        if let Some(Source::Path { dir }) = req.source {
-            deps.insert(dir);
-        }
-    }
-    Ok(())
+#[derive(Default)]
+struct PackageInputs {
+    deps: BTreeSet<PathBuf>,
+    tools_roots: BTreeSet<PathBuf>,
 }
 
-fn lean_dependencies(root: &Path, deps: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+impl PackageInputs {
+    fn add_toml(&mut self, root: &Path, src: &str) -> io::Result<()> {
+        let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
+        for req in config.require {
+            if let Some(path) = req.path {
+                self.deps.insert(path);
+            }
+            if let Some(Source::Path { dir }) = req.source {
+                self.deps.insert(dir);
+            }
+        }
+        let package = root.join(config.src_dir);
+        let libraries = config
+            .libraries
+            .into_iter()
+            .map(|lib| package.join(lib.src_dir));
+        let tools = root.join("tools");
+        for dir in std::iter::once(package.clone()).chain(libraries) {
+            if dir.try_exists()? {
+                let resolved = dir.canonicalize()?;
+                if dir.starts_with(&tools) || resolved.starts_with(&tools) {
+                    self.tools_roots.insert(resolved);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn load(dir: &Path) -> io::Result<Self> {
+        let root = dir.canonicalize()?;
+        let mut inputs = Self::default();
+        let toml = root.join("lakefile.toml");
+        if toml.try_exists()? {
+            inputs
+                .add_toml(&root, &fs::read_to_string(&toml)?)
+                .map_err(|e| at(&toml, &e))?;
+        }
+        if root.join("lakefile.lean").try_exists()? {
+            inputs.add_toml(&root, &lean_config(&root)?)?;
+        }
+        Ok(inputs)
+    }
+}
+
+fn lean_config(root: &Path) -> io::Result<String> {
     // A Lake path is a Lean term. Ask the pinned Lake to elaborate the local
     // configuration without resolving packages or updating the manifest.
     let tmp = tempfile::tempdir()?;
@@ -60,42 +107,25 @@ fn lean_dependencies(root: &Path, deps: &mut BTreeSet<PathBuf>) -> io::Result<()
         .run()
         .map_err(proc_err)?;
     checked_output(&out, "lake translate-config")?;
-    toml_dependencies(&fs::read_to_string(config)?, deps)
+    fs::read_to_string(config)
 }
 
-fn dependencies(
-    root: &Path,
-    name: &Path,
-    bytes: &[u8],
-    deps: &mut BTreeSet<PathBuf>,
-) -> io::Result<()> {
-    match name.to_str() {
-        Some("lakefile.toml") => {
-            toml_dependencies(std::str::from_utf8(bytes).map_err(Error::other)?, deps)?;
-        }
-        Some("lakefile.lean") => lean_dependencies(root, deps)?,
-        Some("lake-manifest.json") => {
-            let manifest: Manifest = serde_json::from_slice(bytes).map_err(Error::other)?;
-            for package in manifest.packages {
-                if let Source::Path { dir } = package {
-                    deps.insert(dir);
-                }
-            }
-        }
-        _ => {}
+pub(super) fn tools_roots(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
+    if !dir.join("tools").try_exists()? {
+        return Ok(BTreeSet::new());
     }
-    Ok(())
+    Ok(PackageInputs::load(dir)?.tools_roots)
 }
 
 pub(super) fn collect_inputs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    collect_tree(dir, true, out)
+    collect_tree(dir, tools_roots(dir)?.is_empty(), out)
 }
 
-fn collect_tree(dir: &Path, package_root: bool, out: &mut Vec<PathBuf>) -> io::Result<()> {
+fn collect_tree(dir: &Path, skip_tools: bool, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".lake" || name == ".git" || (package_root && name == "tools") {
+        if name == ".lake" || name == ".git" || (skip_tools && name == "tools") {
             continue;
         }
         let path = entry.path();
@@ -147,16 +177,27 @@ pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
             continue;
         }
         let mut files = Vec::new();
-        collect_inputs(&root, &mut files).map_err(|e| at(&root, &e))?;
+        let PackageInputs {
+            mut deps,
+            tools_roots,
+        } = PackageInputs::load(&root).map_err(|e| at(&root, &e))?;
+        collect_tree(&root, tools_roots.is_empty(), &mut files).map_err(|e| at(&root, &e))?;
         files.sort();
         h.update(&(files.len() as u64).to_le_bytes());
-        let mut deps = BTreeSet::new();
         for file in files {
             let rel = file.strip_prefix(&root).map_err(Error::other)?;
             let bytes = fs::read(&file).map_err(|e| at(&file, &e))?;
             update_len_prefixed(&mut h, rel.as_os_str().as_encoded_bytes());
             update_len_prefixed(&mut h, &bytes);
-            dependencies(&root, rel, &bytes, &mut deps).map_err(|e| at(&file, &e))?;
+            if rel == Path::new("lake-manifest.json") {
+                let manifest: Manifest =
+                    serde_json::from_slice(&bytes).map_err(|e| at(&file, &Error::other(e)))?;
+                for package in manifest.packages {
+                    if let Source::Path { dir } = package {
+                        deps.insert(dir);
+                    }
+                }
+            }
         }
         h.update(&(deps.len() as u64).to_le_bytes());
         for dep in deps {
@@ -189,6 +230,7 @@ mod tests {
         let root = tmp.path();
         fs::create_dir(root.join("tools"))?;
         fs::create_dir_all(root.join("Proofs/tools"))?;
+        fs::write(root.join("lakefile.toml"), "srcDir='Proofs/tools'")?;
         let extra = root.join("Proofs/tools/Extra.lean");
         fs::write(&extra, "def x := 1")?;
         let before = package_digest(root)?;
@@ -196,6 +238,46 @@ mod tests {
         assert_eq!(before, package_digest(root)?);
         fs::write(extra, "def x := 3")?;
         assert_ne!(before, package_digest(root)?);
+        Ok(())
+    }
+
+    #[test]
+    fn dependency_tools_source_roots_invalidate_package_digest() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("root");
+        let dep = tmp.path().join("dep");
+        fs::create_dir(&root)?;
+        fs::create_dir_all(dep.join("tools"))?;
+        fs::write(
+            root.join("lakefile.toml"),
+            "[[require]]\nname='dep'\npath='../dep'",
+        )?;
+        let source = dep.join("tools/Proof.lean");
+        for (file, config) in [
+            (
+                "lakefile.toml",
+                "name='dep'\nsrcDir='tools'\n[[lean_lib]]\nname='Proof'",
+            ),
+            (
+                "lakefile.toml",
+                "name='dep'\n[[lean_lib]]\nname='Proof'\nsrcDir='./tools'",
+            ),
+            (
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\npackage dep\nlean_lib Proof where\n  srcDir := \"tools\"\n",
+            ),
+        ] {
+            fs::write(dep.join(file), config)?;
+            fs::write(&source, "def proof := 1")?;
+            let mut modules = Vec::new();
+            super::super::collect_modules(&dep, "", &mut modules)?;
+            assert_eq!(modules, ["Proof"]);
+            let warm = package_digest(&root)?;
+            assert_eq!(warm, package_digest(&root)?);
+            fs::write(&source, "def proof := 2")?;
+            assert_ne!(warm, package_digest(&root)?);
+            fs::remove_file(dep.join(file))?;
+        }
         Ok(())
     }
 

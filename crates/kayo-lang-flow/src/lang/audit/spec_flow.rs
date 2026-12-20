@@ -3445,9 +3445,19 @@ refusals=["code"]"#,
         assert_eq!(cold, run(1, 1000));
         assert_ne!(cold, run(2, 1000));
         assert_eq!(cold, run(1, 2000));
+        for _ in 0..2 {
+            let exhausted = run(1, 1);
+            assert!(
+                matches!(
+                    exhausted[&CompareLeg::CoreEval].as_slice(),
+                    [CanonicalOutcome::Incomplete { .. }]
+                ),
+                "{exhausted:?}"
+            );
+        }
         assert_eq!(
             (cache.hits.load(Relaxed), cache.misses.load(Relaxed)),
-            (1, 3)
+            (1, 5)
         );
     }
 
@@ -3490,6 +3500,52 @@ refusals=["code"]"#,
             assert_eq!(results[1], transient);
             assert_eq!(store.blob_count(), 0);
         }
+    }
+
+    #[test]
+    fn lean_cache_tracks_unused_queries_in_declaration_order() {
+        let compile = |queries: &str| {
+            crate::lang::elaborate_spec(&format!("{queries} test t {{ 1 }}")).expect("core")
+        };
+        let base = compile("");
+        let bad = compile(r#"query unused() -> Str { "sorry" }"#);
+        assert_eq!(base.semantic_digest, bad.semantic_digest);
+        assert_ne!(lean_live_digest(&base), lean_live_digest(&bad));
+        let a = "query a() -> Int { 1 }";
+        let b = "query b() -> Int { 2 }";
+        assert_ne!(
+            lean_live_digest(&compile(&format!("{a} {b}"))),
+            lean_live_digest(&compile(&format!("{b} {a}")))
+        );
+        if !crate::lang::compare::lean_toolchain_available() {
+            return;
+        }
+        let run = |core, cache: &Outcomes<'_>| {
+            self_test_batches(
+                core,
+                &[CompareLeg::Lean],
+                &BTreeMap::new(),
+                std::time::Duration::from_secs(30),
+                cache,
+            )
+            .expect("batch")
+            .remove(&CompareLeg::Lean)
+            .expect("Lean")
+        };
+        let store = crate::lang::cache::MemoryCache::new();
+        let cache = Outcomes::new(Some(&store));
+        let valid = run(&base, &cache);
+        assert!(
+            matches!(valid.as_slice(), [CanonicalOutcome::Finished { .. }]),
+            "{valid:?}"
+        );
+        assert_eq!(valid, run(&base, &cache));
+        let cold = run(&bad, &Outcomes::default());
+        assert!(
+            matches!(cold.as_slice(), [CanonicalOutcome::Error { message }] if message.contains("sorry"))
+        );
+        assert_eq!(cold, run(&bad, &cache));
+        assert_eq!(cache.hits.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

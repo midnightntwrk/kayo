@@ -1,8 +1,10 @@
 //! Computes ONE deterministic workspace-wide `BLAKE3` build fingerprint over all `crates/*/src`,
-//! `Cargo.toml`, `Cargo.lock`, target triple, profile, and `rustc -vV`.
+//! embedded Lean prelude sources, `Cargo.toml`, `Cargo.lock`, target triple, profile, and `rustc -vV`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+mod prelude_inputs;
 
 const DOMAIN: &[u8] = b"kayo-cas-core:v1:workspace-build-fingerprint\0";
 
@@ -79,6 +81,7 @@ fn main() {
             update_len_prefixed(&mut hasher, &bytes);
         }
     }
+    prelude_inputs::hash_prelude(&mut hasher, &workspace_root);
     let digest = hasher.finalize().to_hex().to_string();
     let rustc_single_line = rustc_vv.replace('\n', " | ");
     println!("cargo:rustc-env=KAYO_WORKSPACE_BUILD_FINGERPRINT={digest}");

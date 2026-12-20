@@ -57,6 +57,8 @@ pub struct CoreDigestTable {
     pub defs: BTreeMap<DeclKey, DefDigest>,
     /// Direct World-1 dependencies (`decl -> {referenced World-1 decls}`).
     pub direct_deps: BTreeMap<DeclKey, BTreeSet<DeclKey>>,
+    /// Generated functions without their own source coverage obligations.
+    pub synthesized_fns: BTreeSet<String>,
     /// Order-independent, alpha-invariant World-1 program digest derived from all `defs`.
     pub world1_digest: ContentDigest,
 }
@@ -347,6 +349,12 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     CoreDigestTable {
         defs,
         direct_deps,
+        synthesized_fns: program
+            .fns
+            .iter()
+            .filter(|f| f.origin == crate::lang::core_ir::FnOrigin::Synthesized)
+            .map(|f| f.name.clone())
+            .collect(),
         world1_digest,
     }
 }
