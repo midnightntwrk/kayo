@@ -57,7 +57,7 @@ fn empty_lower_ctx(consts: Set<Str>) -> LowerCtx {
 
 fn bind_var(ctx: LowerCtx, name: Str) -> (Int, LowerCtx) {
     let id = ctx.next_id;
-    (id, new LowerCtx { ..ctx, vars: Map::insert(ctx.vars, name, id), next_id: id + 1})
+    (id, new LowerCtx { ..ctx, vars: Map::insert(ctx.vars, name, id), next_id: id + 1 })
 }
 
 fn unwrap_pub(item: KTopItem) -> KTopItem {
