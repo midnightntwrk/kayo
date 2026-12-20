@@ -192,7 +192,8 @@ pub fn render_audit_html_with_token(
     );
     let _ = writeln!(
         out,
-        "  <button class=\"tab\" data-panel=\"waivers\">Waivers <span class=\"cnt\">{waived_count}</span></button>"
+        "  <button class=\"tab\" data-panel=\"waivers\">Waivers <span class=\"cnt\">{}</span></button>",
+        waived_count + report.coverage.waivers.len()
     );
     out.push_str("</nav>\n");
 
@@ -1005,6 +1006,95 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
         }
     }
 
+    // 2b. Formatter & Grammar 2D Completeness + LALR(1) Conflict Skeletons
+    if let Some(fc) = &report.fmt_completeness {
+        let total_2d = fc.trivia_shapes_total
+            + fc.directive_trivia_total
+            + fc.lr_conflicts_total
+            + fc.merge_hazards_total;
+        if total_2d > 0 || fc.metamorphic_total > 0 {
+            let _ = writeln!(
+                out,
+                "  <h2>Formatter &amp; Grammar 2D Completeness ({})</h2>",
+                esc(&fc.mode)
+            );
+            out.push_str("  <table class=\"data-tbl\"><thead><tr><th>2D Dimension</th><th class=\"num\">Hit</th><th class=\"num\">Total</th><th>Status</th></tr></thead><tbody>\n");
+            let rows_2d = [
+                ("Trivia Shapes", fc.trivia_shapes_hit, fc.trivia_shapes_total),
+                ("Directive × Trivia 2D", fc.directive_trivia_hit, fc.directive_trivia_total),
+                ("Positive Resolved LR(1) Conflicts", fc.lr_conflicts_hit, fc.lr_conflicts_total),
+                ("Formable Merge Hazards", fc.merge_hazards_hit, fc.merge_hazards_total),
+                ("Universal Metamorphic Operators", fc.metamorphic_passed, fc.metamorphic_total),
+            ];
+            for (label, hit, total) in rows_2d {
+                if total == 0 {
+                    continue;
+                }
+                let cls = if hit >= total { "c-ok" } else { "c-warn" };
+                let _ = writeln!(
+                    out,
+                    "    <tr><td>{label}</td><td class=\"num mono {cls}\">{hit}</td><td class=\"num mono\">{total}</td><td class=\"mono {cls}\">{}</td></tr>",
+                    if hit >= total { "complete" } else { "gaps remaining" }
+                );
+            }
+            out.push_str("  </tbody></table>\n");
+            if !fc.lr_conflict_skeletons.is_empty() {
+                let mut skel_tbl = String::from(
+                    "  <table class=\"data-tbl\"><thead><tr><th>Uncovered LR(1) Conflict</th><th>Minimal BFS Token Skeleton</th></tr></thead><tbody>\n",
+                );
+                for (k, skel) in fc.lr_conflict_skeletons.iter().take(25) {
+                    let _ = writeln!(
+                        skel_tbl,
+                        "    <tr><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                        esc(k),
+                        esc(skel)
+                    );
+                }
+                skel_tbl.push_str("  </tbody></table>\n");
+                render_fold_bar(
+                    out,
+                    FoldTone::Warn,
+                    fc.lr_conflict_skeletons.len(),
+                    &format!(
+                        "Synthesized LALR(1) Conflict Token Skeletons ({} shown)",
+                        fc.lr_conflict_skeletons.len().min(25)
+                    ),
+                    &skel_tbl,
+                );
+            }
+        }
+    }
+
+    // 2c. `Obligation × Leg` Differential Blind Spots
+    if !report.coverage.obligation_leg_blind_spots.is_empty() {
+        let spots = &report.coverage.obligation_leg_blind_spots;
+        let _ = writeln!(
+            out,
+            "  <h2>Differential Coverage Blind Spots (Obligation × Leg) — {}</h2>",
+            spots.len()
+        );
+        let mut tbl = String::from(
+            "  <table class=\"data-tbl tbl-warn\"><thead><tr><th>Obligation</th><th>Uncovered Leg(s)</th><th>Reference Witness Cases</th></tr></thead><tbody>\n",
+        );
+        for s in spots.iter().take(50) {
+            let _ = writeln!(
+                tbl,
+                "    <tr><td><code>{}</code></td><td class=\"mono c-warn\">{}</td><td><code>{}</code></td></tr>",
+                esc(&s.obligation_id),
+                esc(&s.uncovered_legs.join(", ")),
+                esc(&s.witness_cases.join(", "))
+            );
+        }
+        tbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Warn,
+            spots.len(),
+            &format!("Differential Leg Blind Spots ({} obligations)", spots.len()),
+            &tbl,
+        );
+    }
+
     // 3. Observed Static & Runtime Refusal Codes (informational inventory)
     if !report.coverage.static_refusal_codes.is_empty() {
         let n = report.coverage.static_refusal_codes.len();
@@ -1219,9 +1309,18 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
 
     // 3. Surface + Core-IR Mutants (Survivors FIRST!)
     let is_spec_flow = report.mode == "spec-flow";
+    let mut_extra = if !report.mutations.coverage_lies.is_empty() || !report.mutations.unreached.is_empty() {
+        format!(
+            " · {} coverage lies · {} unreached",
+            report.mutations.coverage_lies.len(),
+            report.mutations.unreached.len()
+        )
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "  <h2>Mutant Kills (Surface AST + Core-IR) — {} / {} killed ({} survived)</h2>",
+        "  <h2>Mutant Kills (Surface AST + Core-IR) — {} / {} killed ({} survived{mut_extra})</h2>",
         report.mutations.killed,
         report.mutations.total,
         report.mutations.survived.len()
@@ -1242,10 +1341,17 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
         for (i, tag) in report.mutations.survived.iter().enumerate() {
             let (cid, m) = tag.split_once("::").unwrap_or((tag.as_str(), ""));
             let (target, op, desc) = parse_auto_mutant_tag(m);
+            let (status_cls, status_lbl) = if report.mutations.coverage_lies.contains(tag) {
+                ("c-fail", "coverage lie")
+            } else if report.mutations.unreached.contains(tag) {
+                ("c-warn", "unreached")
+            } else {
+                ("c-warn", "survived")
+            };
             if is_spec_flow {
                 let _ = writeln!(
                     out,
-                    "      <tr><td class=\"num muted\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td class=\"mono c-warn\">survived</td></tr>",
+                    "      <tr><td class=\"num muted\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td class=\"mono {status_cls}\">{status_lbl}</td></tr>",
                     i + 1,
                     esc(&target),
                     esc(&op),
@@ -1254,7 +1360,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
             } else {
                 let _ = writeln!(
                     out,
-                    "      <tr><td class=\"num muted\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td class=\"mono c-warn\">survived</td></tr>",
+                    "      <tr><td class=\"num muted\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td class=\"mono {status_cls}\">{status_lbl}</td></tr>",
                     i + 1,
                     esc(cid),
                     esc(&target),
@@ -1909,6 +2015,41 @@ fn render_waivers_panel(out: &mut String, report: &AuditReport) {
                 esc(&c.review.short_hash),
                 esc(c.review.reviewer.as_deref().unwrap_or("—")),
                 esc(c.review.reason.as_deref().unwrap_or("—"))
+            );
+        }
+        out.push_str("  </tbody></table>\n");
+    }
+    if !report.coverage.waivers.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <h2>Obligation Waivers &amp; Z3-Pruned Windows ({})</h2>",
+            report.coverage.waivers.len()
+        );
+        out.push_str("  <table class=\"data-tbl\"><thead><tr><th>Target</th><th>Scope</th><th>Standing</th><th class=\"num\">Matched</th><th>State</th><th>Detail</th></tr></thead><tbody>\n");
+        for w in &report.coverage.waivers {
+            let scope = match w.scope {
+                super::patterns::WaiverScope::Item => "item",
+                super::patterns::WaiverScope::Hub => "hub",
+            };
+            let (stand_cls, stand_lbl) = match w.standing {
+                super::patterns::WaiverStanding::Proved => ("c-ok", "proved"),
+                super::patterns::WaiverStanding::CheckedOnRuns => ("c-warn", "checked-on-runs"),
+                super::patterns::WaiverStanding::Connected => ("c-warn", "connected"),
+                super::patterns::WaiverStanding::Text => ("c-warn", "text"),
+            };
+            let (state_cls, state_lbl) = if w.auto_lapsed {
+                ("c-fail", "auto-lapsed")
+            } else if w.stale_digest {
+                ("c-fail", "stale-digest")
+            } else {
+                ("c-ok", "active")
+            };
+            let _ = writeln!(
+                out,
+                "    <tr><td><code>{}</code></td><td class=\"mono\">{scope}</td><td class=\"mono {stand_cls}\">{stand_lbl}</td><td class=\"num mono\">{}</td><td class=\"mono {state_cls}\">{state_lbl}</td><td>{}</td></tr>",
+                esc(&w.id),
+                w.matched_obligations,
+                esc(&w.detail)
             );
         }
         out.push_str("  </tbody></table>\n");

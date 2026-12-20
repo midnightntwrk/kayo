@@ -10,6 +10,7 @@
 //! - Deterministic `BTreeMap`/`BTreeSet` outputs for order-independent parallel merging.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -168,9 +169,11 @@ pub struct EffectOpSchemaEntry {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ExprSiteLookup {
     /// Maps `(&Expr::If as *const Expr as usize)` -> `(then_branch_id, else_branch_id)`.
-    pub(crate) if_sites: BTreeMap<usize, (u32, u32)>,
+    pub(crate) if_branches: BTreeMap<usize, (u32, u32)>,
     /// Maps `(&Expr::Match as *const Expr as usize)` -> per-arm optional `BranchId` (`None` = skipped).
-    pub(crate) match_sites: BTreeMap<usize, Vec<Option<u32>>>,
+    pub(crate) match_arms: BTreeMap<usize, Vec<Option<u32>>>,
+    /// Maps `(&Expr::Match as *const Expr as usize)` -> per-arm optional `bits::...` obligation ID.
+    pub(crate) bits_arms: BTreeMap<usize, Vec<Option<String>>>,
 }
 
 /// Static World-1 coverage schema built once per sealed [`CoreProgram`].
@@ -591,13 +594,14 @@ struct ActiveRuleFrame {
 /// Opt-in runtime dense coverage collector attached to `core_eval::World`.
 #[derive(Debug, Clone)]
 pub struct RichCoverageCollector {
-    pub(crate) schema: CoverageSchema,
+    pub(crate) schema: Arc<CoverageSchema>,
     pub(crate) rule_matched: Vec<u32>,
     pub(crate) rule_fired: Vec<u32>,
     pub(crate) fn_hits: Vec<u32>,
     pub(crate) branch_hits: Vec<u32>,
     pub(crate) effect_op_hits: Vec<u32>,
     pub(crate) pool_hits: BTreeSet<String>,
+    pub(crate) bits_hits: BTreeSet<String>,
     pub(crate) grammar_parse_hits: BTreeMap<String, u32>,
     pub(crate) grammar_unparse_hits: BTreeMap<String, u32>,
     pub(crate) rule_windows_hit: BTreeSet<(u32, u32)>,
@@ -609,9 +613,15 @@ pub struct RichCoverageCollector {
 }
 
 impl RichCoverageCollector {
-    /// Creates a new zeroed collector for `schema`.
+    /// Creates a new zeroed collector for an owned `schema`.
     #[must_use]
     pub fn new(schema: CoverageSchema) -> Self {
+        Self::from_shared(Arc::new(schema))
+    }
+
+    /// Creates a new zeroed collector sharing a prebuilt `Arc<CoverageSchema>` (O(1) per vector!).
+    #[must_use]
+    pub fn from_shared(schema: Arc<CoverageSchema>) -> Self {
         let nr = schema.rules.len();
         let nf = schema.fns.len();
         let nb = schema.branches.len();
@@ -624,6 +634,7 @@ impl RichCoverageCollector {
             branch_hits: vec![0; nb],
             effect_op_hits: vec![0; ne],
             pool_hits: BTreeSet::new(),
+            bits_hits: BTreeSet::new(),
             grammar_parse_hits: BTreeMap::new(),
             grammar_unparse_hits: BTreeMap::new(),
             rule_windows_hit: BTreeSet::new(),
@@ -706,19 +717,25 @@ impl RichCoverageCollector {
     /// Records an intra-function `if` branch execution (looked up by pinned `&Expr` pointer).
     pub fn record_if_branch(&mut self, expr: &Expr, took_then: bool) {
         let ptr = std::ptr::from_ref(expr) as usize;
-        if let Some(&(then_id, else_id)) = self.schema.site_lookup.if_sites.get(&ptr) {
+        if let Some(&(then_id, else_id)) = self.schema.site_lookup.if_branches.get(&ptr) {
             let bid = if took_then { then_id } else { else_id };
             self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
         }
     }
 
-    /// Records an intra-function `match` arm execution (skipping `?` / pure forwarding arms).
+    /// Records an intra-function `match` arm execution (skipping `?` / pure forwarding arms)
+    /// and any associated multi-field `Pat::Bits` (`bits::...`) obligation.
     pub fn record_match_arm(&mut self, expr: &Expr, arm_idx: usize) {
         let ptr = std::ptr::from_ref(expr) as usize;
-        if let Some(arms) = self.schema.site_lookup.match_sites.get(&ptr)
+        if let Some(arms) = self.schema.site_lookup.match_arms.get(&ptr)
             && let Some(Some(bid)) = arms.get(arm_idx)
         {
             self.branch_hits[*bid as usize] = self.branch_hits[*bid as usize].saturating_add(1);
+        }
+        if let Some(bits_arms) = self.schema.site_lookup.bits_arms.get(&ptr)
+            && let Some(Some(bits_id)) = bits_arms.get(arm_idx)
+        {
+            self.bits_hits.insert(bits_id.clone());
         }
     }
 
@@ -826,6 +843,7 @@ impl RichCoverageCollector {
             branch_hits,
             effect_op_hits,
             pool_hits: self.pool_hits.clone(),
+            bits_hits: self.bits_hits.clone(),
             grammar_parse_hits: self.grammar_parse_hits.clone(),
             grammar_label_hits: BTreeMap::new(),
             grammar_unparse_hits: self.grammar_unparse_hits.clone(),
@@ -860,6 +878,9 @@ pub struct RichCaseCoverage {
     /// Pool cardinality & mixed-fate hits (`pool::M::size_0`, etc.).
     #[serde(default)]
     pub pool_hits: BTreeSet<String>,
+    /// Multi-field `Pat::Bits` pattern hits (`bits::<fn>#<site>::arm_<idx>`).
+    #[serde(default)]
+    pub bits_hits: BTreeSet<String>,
     /// Grammar parse production hits (`G::Enum::Variant` -> count).
     #[serde(default)]
     pub grammar_parse_hits: BTreeMap<String, u32>,
@@ -907,6 +928,7 @@ impl RichCaseCoverage {
                 self.effect_op_hits.get(k).copied().unwrap_or(0).saturating_add(v);
         }
         self.pool_hits.extend(other.pool_hits.iter().cloned());
+        self.bits_hits.extend(other.bits_hits.iter().cloned());
         for (k, &v) in &other.grammar_parse_hits {
             *self.grammar_parse_hits.entry(k.clone()).or_default() = self
                 .grammar_parse_hits
@@ -966,6 +988,7 @@ impl RichCaseCoverage {
             }
         }
         out.extend(self.pool_hits.iter().cloned());
+        out.extend(self.bits_hits.iter().cloned());
         for (k, &v) in &self.grammar_parse_hits {
             if v > 0 {
                 out.insert(format!("grammar_parse::{k}"));
@@ -1125,7 +1148,7 @@ fn collect_fn_branches(
                 obligation_id: format!("fn_if::{fn_name}#{site}::else"),
             });
             lookup
-                .if_sites
+                .if_branches
                 .insert(std::ptr::from_ref(expr) as usize, (then_id, else_id));
             collect_fn_branches(fn_name, cond, site_counter, branches, lookup, bits_pairs);
             collect_fn_branches(fn_name, then_br, site_counter, branches, lookup, bits_pairs);
@@ -1137,11 +1160,18 @@ fn collect_fn_branches(
             let site = *site_counter;
             *site_counter += 1;
             let mut arm_ids = Vec::with_capacity(arms.len());
+            let mut bits_ids = Vec::with_capacity(arms.len());
+            let mut any_bits = false;
             for (idx, (pat, body)) in arms.iter().enumerate() {
                 if let Pat::Bits(fields) = pat
                     && fields.len() >= 2
                 {
-                    bits_pairs.insert(format!("bits::{fn_name}#{site}::arm_{idx}"));
+                    let bid = format!("bits::{fn_name}#{site}::arm_{idx}");
+                    bits_pairs.insert(bid.clone());
+                    bits_ids.push(Some(bid));
+                    any_bits = true;
+                } else {
+                    bits_ids.push(None);
                 }
                 if is_forwarding_or_prop_arm(pat, body) {
                     arm_ids.push(None);
@@ -1157,9 +1187,11 @@ fn collect_fn_branches(
                     arm_ids.push(Some(bid));
                 }
             }
-            lookup
-                .match_sites
-                .insert(std::ptr::from_ref(expr) as usize, arm_ids);
+            let expr_ptr = std::ptr::from_ref(expr) as usize;
+            lookup.match_arms.insert(expr_ptr, arm_ids);
+            if any_bits {
+                lookup.bits_arms.insert(expr_ptr, bits_ids);
+            }
             collect_fn_branches(
                 fn_name,
                 scrutinee,

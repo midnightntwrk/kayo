@@ -525,23 +525,21 @@ fn function_world<'a>(
     }
 }
 
-/// Evaluate the first `test` block in a sealed [`CoreProgram`] with dense opt-in
-/// [`crate::lang::coverage::RichCaseCoverage`] collection (depth-1 + depth-2).
+/// Evaluate a single [`crate::lang::core_ir::TestDecl`] against a pinned `base_program` using
+/// a prebuilt `Arc<CoverageSchema>` (ZERO World-1 cloning and ZERO `CoverageSchema` rebuild per
+/// corpus vector!).
 #[must_use]
-pub fn eval_program_with_rich_coverage(
-    program: &CoreProgram,
+pub fn eval_test_with_shared_schema(
+    base_program: &CoreProgram,
+    test: &crate::lang::core_ir::TestDecl,
+    schema: &Arc<crate::lang::coverage::CoverageSchema>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
-    let schema = crate::lang::coverage::CoverageSchema::from_program(program);
     let collector = Rc::new(RefCell::new(
-        crate::lang::coverage::RichCoverageCollector::new(schema),
+        crate::lang::coverage::RichCoverageCollector::from_shared(Arc::clone(schema)),
     ));
-    let mut world = function_world(program, wasm_hooks);
+    let mut world = function_world(base_program, wasm_hooks);
     world.rich_cov = Some(Rc::clone(&collector));
-    let Some(test) = program.tests.first() else {
-        let cov = collector.borrow().into_summary();
-        return (EvalOutcome::Finished(Val::Unit), cov);
-    };
     world.mode = 2;
     let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
         Ok(h) => h,
@@ -564,6 +562,39 @@ pub fn eval_program_with_rich_coverage(
             .insert(k.clone(), u32::try_from(*v).unwrap_or(u32::MAX));
     }
     (outcome, cov)
+}
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] with dense opt-in
+/// [`crate::lang::coverage::RichCaseCoverage`] collection (depth-1 + depth-2).
+#[must_use]
+pub fn eval_program_with_rich_coverage(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
+    let schema = Arc::new(crate::lang::coverage::CoverageSchema::from_program(program));
+    let Some(test) = program.tests.first() else {
+        return (
+            EvalOutcome::Finished(Val::Unit),
+            crate::lang::coverage::RichCaseCoverage::default(),
+        );
+    };
+    eval_test_with_shared_schema(program, test, &schema, wasm_hooks)
+}
+
+/// Evaluate ALL `test` blocks in a sealed [`CoreProgram`] reusing ONE `CoverageSchema` and
+/// returning the merged [`crate::lang::coverage::RichCaseCoverage`].
+#[must_use]
+pub fn eval_program_all_tests_with_rich_coverage(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> crate::lang::coverage::RichCaseCoverage {
+    let schema = Arc::new(crate::lang::coverage::CoverageSchema::from_program(program));
+    let mut merged = crate::lang::coverage::RichCaseCoverage::default();
+    for test in &program.tests {
+        let (_, cov) = eval_test_with_shared_schema(program, test, &schema, wasm_hooks);
+        merged.merge(&cov);
+    }
+    merged
 }
 
 /// Evaluate a named World-1 function `fn_name(args...)` with dense opt-in

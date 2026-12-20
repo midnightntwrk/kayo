@@ -370,6 +370,153 @@ impl CompiledGrammarRuntime {
             .collect()
     }
 
+    /// Synthesizes shortest concrete token-sequence skeletons via BFS over the compiled LALR(1)
+    /// automaton reaching each requested positive resolved conflict key.
+    ///
+    /// Returns `conflict_key -> "<prefix tokens> · <lookahead>"` so `--next` gives agents
+    /// concrete syntactic recipes rather than opaque LR state numbers.
+    #[must_use]
+    #[expect(clippy::too_many_lines, reason = "computes shortest NT expansions, LR BFS state prefixes, and conflict skeletons")]
+    pub(crate) fn synthesize_lr_conflict_skeletons(
+        &self,
+        wanted_keys: &BTreeSet<String>,
+    ) -> BTreeMap<String, String> {
+        use std::collections::VecDeque;
+
+        if wanted_keys.is_empty() || self.resolved_conflict_map.is_empty() {
+            return BTreeMap::new();
+        }
+        let cfg = &self.table.cfg;
+        let num_nts = cfg.nonterms.len();
+        let num_states = self.table.actions.len();
+
+        let fmt_term = |tid: usize| -> String {
+            match cfg.terms.get(tid) {
+                Some(CfgTerm::Lit(s)) => s.clone(),
+                Some(CfgTerm::Tok(name)) => format!("<{name}>"),
+                Some(CfgTerm::Eof) | None => "$".to_owned(),
+            }
+        };
+
+        // 1. Shortest readable terminal expansion per nonterminal (Bellman-Ford fixpoint).
+        //    Penalize literal `"$"` slightly so `<Ident>` / `<IntLit>` win over `"$"` when tied!
+        let seq_cost = |toks: &[String]| -> usize {
+            toks.len() * 10
+                + toks
+                    .iter()
+                    .filter(|t| t.as_str() == "$" || t.as_str() == "_")
+                    .count()
+                    * 5
+        };
+        let mut min_nt: Vec<Option<Vec<String>>> = vec![None; num_nts];
+        for _ in 0..num_nts.clamp(1, 32) {
+            let mut changed = false;
+            for prod in &cfg.prods {
+                let mut seq = Vec::new();
+                let mut possible = true;
+                for sym in &prod.rhs {
+                    match *sym {
+                        CfgSym::Term(t) => seq.push(fmt_term(t)),
+                        CfgSym::NonTerm(nt) => {
+                            if let Some(sub) = min_nt.get(nt).and_then(Option::as_ref) {
+                                seq.extend(sub.iter().cloned());
+                            } else {
+                                possible = false;
+                                break;
+                            }
+                        }
+                    }
+                    if seq.len() > 24 {
+                        possible = false;
+                        break;
+                    }
+                }
+                if possible {
+                    let better = min_nt[prod.lhs]
+                        .as_ref()
+                        .is_none_or(|cur| seq_cost(&seq) < seq_cost(cur));
+                    if better {
+                        min_nt[prod.lhs] = Some(seq);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // 2. BFS from LR state 0 over shift & goto edges to find shortest prefix per state.
+        let mut prefix: Vec<Option<Vec<String>>> = vec![None; num_states];
+        let mut queue: VecDeque<usize> = VecDeque::new();
+        if num_states > 0 {
+            prefix[0] = Some(Vec::new());
+            queue.push_back(0);
+        }
+        while let Some(st) = queue.pop_front() {
+            let Some(cur_path) = prefix[st].clone() else {
+                continue;
+            };
+            if cur_path.len() >= 18 {
+                continue;
+            }
+            // Shift edges (cost +1 token)
+            for tid in 0..self.num_terms {
+                if let PackedAction::Shift(next_st) = self.action(st, tid) {
+                    let ns = next_st as usize;
+                    if ns < num_states && prefix[ns].is_none() {
+                        let mut np = cur_path.clone();
+                        np.push(fmt_term(tid));
+                        prefix[ns] = Some(np);
+                        queue.push_back(ns);
+                    }
+                }
+            }
+            // Goto edges (expanding NT via shortest concrete terminal sequence)
+            for nt in 0..self.num_nonterms {
+                if let Some(ns) = self.goto(st, nt)
+                    && ns < num_states
+                    && prefix[ns].is_none()
+                    && let Some(nt_toks) = min_nt.get(nt).and_then(Option::as_ref)
+                    && cur_path.len() + nt_toks.len() <= 20
+                {
+                    let mut np = cur_path.clone();
+                    np.extend(nt_toks.iter().cloned());
+                    prefix[ns] = Some(np);
+                    queue.push_back(ns);
+                }
+            }
+        }
+
+        // 3. Map each requested conflict key to its shortest reachable `(prefix · lookahead)`.
+        let mut out: BTreeMap<String, String> = BTreeMap::new();
+        for (&(st_u32, tid_u16), &kidx) in &self.resolved_conflict_map {
+            let Some((key, kind)) = self.resolved_conflict_keys.get(kidx) else {
+                continue;
+            };
+            if *kind == ResolvedConflictKind::NonAssocReject || !wanted_keys.contains(key) {
+                continue;
+            }
+            let st = st_u32 as usize;
+            let Some(pref) = prefix.get(st).and_then(Option::as_ref) else {
+                continue;
+            };
+            let look = fmt_term(usize::from(tid_u16));
+            let rendered = if pref.is_empty() {
+                format!("· {look}")
+            } else {
+                format!("{} · {look}", pref.join(" "))
+            };
+            let replace = out
+                .get(key)
+                .is_none_or(|existing| rendered.len() < existing.len());
+            if replace {
+                out.insert(key.clone(), rendered);
+            }
+        }
+        out
+    }
+
     /// Filters `merge_hazards` to multi-character non-alphanumeric punctuation tokens and comment
     /// openers (excluding alphabetic keywords like `non_assoc` or `precedence` that cannot be
     /// formed by concatenating adjacent non-word tokens).

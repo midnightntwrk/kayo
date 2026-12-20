@@ -1150,6 +1150,11 @@ fn eval_tail_body(expr: &Expr, self_name: &str, w: &World<'_>, env: &Env) -> Tai
                     other => return TailStep::Done(other),
                 }
             }
+            if let Some(rc) = &w.rich_cov {
+                let mut cov = rc.borrow_mut();
+                let fid = cov.enter_fn(name);
+                cov.exit_fn(fid);
+            }
             TailStep::SelfTailCall(vals)
         }
         Expr::If {
@@ -1158,8 +1163,18 @@ fn eval_tail_body(expr: &Expr, self_name: &str, w: &World<'_>, env: &Env) -> Tai
             else_br,
             ..
         } => match eval_expr(cond, w, env) {
-            EvalFlow::Ok(Val::Bool(true)) => eval_tail_body(then_br, self_name, w, env),
-            EvalFlow::Ok(Val::Bool(false)) => eval_tail_body(else_br, self_name, w, env),
+            EvalFlow::Ok(Val::Bool(true)) => {
+                if let Some(rc) = &w.rich_cov {
+                    rc.borrow_mut().record_if_branch(expr, true);
+                }
+                eval_tail_body(then_br, self_name, w, env)
+            }
+            EvalFlow::Ok(Val::Bool(false)) => {
+                if let Some(rc) = &w.rich_cov {
+                    rc.borrow_mut().record_if_branch(expr, false);
+                }
+                eval_tail_body(else_br, self_name, w, env)
+            }
             EvalFlow::Ok(_) => TailStep::Done(EvalFlow::Refused("non-bool-cond".to_owned())),
             other => TailStep::Done(other),
         },
@@ -1193,8 +1208,11 @@ fn eval_tail_body(expr: &Expr, self_name: &str, w: &World<'_>, env: &Env) -> Tai
                 other => return TailStep::Done(other),
             };
             let src_node_id = w.last_node_id.get();
-            for (pat, arm) in arms {
+            for (arm_idx, (pat, arm)) in arms.iter().enumerate() {
                 if let Some(e2) = match_pat_with_node(pat, &sv, env, src_node_id, w) {
+                    if let Some(rc) = &w.rich_cov {
+                        rc.borrow_mut().record_match_arm(expr, arm_idx);
+                    }
                     return eval_tail_body(arm, self_name, w, &e2);
                 }
             }

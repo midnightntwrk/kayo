@@ -52,10 +52,10 @@ pub const CASE_WITNESS_SCHEMA: u16 = 2;
 
 /// Blob schema version for serialized [`CaseRichCoverageWitness`] blobs
 /// (`CacheArtifactKind::CaseCoverage`).
-pub const CASE_COVERAGE_SCHEMA: u16 = 1;
+pub const CASE_COVERAGE_SCHEMA: u16 = 2;
 
 /// Blob schema version for serialized [`Fmt2dCacheEntry`] blobs (`CacheArtifactKind::CaseCoverage`).
-pub const FMT_2D_CACHE_SCHEMA: u16 = 2;
+pub const FMT_2D_CACHE_SCHEMA: u16 = 3;
 
 /// Blob schema version for serialized [`MutantKillWitness`] blobs
 /// (`CacheArtifactKind::MutantKillWitness`).
@@ -127,6 +127,38 @@ impl CaseDepSet {
         fn_hits: &BTreeMap<String, usize>,
         grammar_hits: &BTreeMap<String, usize>,
     ) -> Self {
+        Self::from_eval_tests(program, &program.tests, table, rule_hits, fn_hits, grammar_hits)
+    }
+
+    /// Builds a sound [`CaseDepSet`] for a single borrowed [`crate::lang::core_ir::TestDecl`]
+    /// against `base_program` without cloning `base_program`.
+    #[must_use]
+    pub fn from_eval_for_test(
+        base_program: &CoreProgram,
+        test: &crate::lang::core_ir::TestDecl,
+        table: &CoreDigestTable,
+        rule_hits: &BTreeMap<String, usize>,
+        fn_hits: &BTreeMap<String, usize>,
+        grammar_hits: &BTreeMap<String, usize>,
+    ) -> Self {
+        Self::from_eval_tests(
+            base_program,
+            std::slice::from_ref(test),
+            table,
+            rule_hits,
+            fn_hits,
+            grammar_hits,
+        )
+    }
+
+    fn from_eval_tests(
+        program: &CoreProgram,
+        tests: &[crate::lang::core_ir::TestDecl],
+        table: &CoreDigestTable,
+        rule_hits: &BTreeMap<String, usize>,
+        fn_hits: &BTreeMap<String, usize>,
+        grammar_hits: &BTreeMap<String, usize>,
+    ) -> Self {
         let mut known_keys: BTreeSet<DeclKey> = table.defs.keys().cloned().collect();
         for q in &program.queries {
             known_keys.insert((DeclNamespace::Query, q.name.clone()));
@@ -148,7 +180,7 @@ impl CaseDepSet {
 
         // 1. All executed World-2 test blocks.
         let mut test_digests: BTreeMap<String, ContentDigest> = BTreeMap::new();
-        for test in &program.tests {
+        for test in tests {
             let direct = collect_test_direct_refs(test, &known_keys);
             classify_dep_refs(&direct, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
             test_digests.insert(test.name.clone(), canon_core_test(test));
@@ -193,11 +225,10 @@ impl CaseDepSet {
             }
         }
 
-        // 6. Dynamically hit grammars (`grammar_hits` keys are `"grammar::G::..."`).
+        // 6. Dynamically hit grammars (`"grammar::G::..."` OR `"G::..."`).
         for gram_key in grammar_hits.keys() {
-            if let Some(rest) = gram_key.strip_prefix("grammar::")
-                && let Some((gram_name, _)) = rest.split_once("::")
-            {
+            let stripped = gram_key.strip_prefix("grammar::").unwrap_or(gram_key.as_str());
+            if let Some((gram_name, _)) = stripped.split_once("::") {
                 non_fn_queue.push((DeclNamespace::Grammar, gram_name.to_owned()));
             }
         }
@@ -237,8 +268,28 @@ impl CaseDepSet {
     /// its [`CoreDigestTable`].
     #[must_use]
     pub fn is_valid_against(&self, program: &CoreProgram, table: &CoreDigestTable) -> bool {
-        let current_tests: BTreeMap<String, ContentDigest> = program
-            .tests
+        self.is_valid_against_tests(program, &program.tests, table)
+    }
+
+    /// Returns `true` iff every dependency recorded in this witness still matches `base_program`
+    /// with a single borrowed `test` (without cloning `base_program`).
+    #[must_use]
+    pub fn is_valid_against_test(
+        &self,
+        base_program: &CoreProgram,
+        test: &crate::lang::core_ir::TestDecl,
+        table: &CoreDigestTable,
+    ) -> bool {
+        self.is_valid_against_tests(base_program, std::slice::from_ref(test), table)
+    }
+
+    fn is_valid_against_tests(
+        &self,
+        program: &CoreProgram,
+        tests: &[crate::lang::core_ir::TestDecl],
+        table: &CoreDigestTable,
+    ) -> bool {
+        let current_tests: BTreeMap<String, ContentDigest> = tests
             .iter()
             .map(|t| (t.name.clone(), canon_core_test(t)))
             .collect();
@@ -661,6 +712,150 @@ impl CaseRichCoverageWitness {
     }
 }
 
+/// Looks up a cached [`CaseRichCoverageWitness`] + [`CaseDepSet`] for a single borrowed
+/// [`crate::lang::core_ir::TestDecl`] against `base_program` without evaluating on miss.
+///
+/// # Errors
+/// Returns [`CacheError`] on storage or integrity failure.
+pub fn lookup_test_rich_coverage_cached(
+    base_program: &CoreProgram,
+    table: &CoreDigestTable,
+    test: &crate::lang::core_ir::TestDecl,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<Option<(CaseRichCoverageWitness, CaseDepSet)>, CacheError> {
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
+    if let Some(cov_digest) = cache.get_ref(CASE_COVERAGE_REF_NAMESPACE, &key)?
+        && let Some(cov_blob) = cache.get_blob(&cov_digest)?
+        && cov_blob.kind == CacheArtifactKind::CaseCoverage
+        && cov_blob.schema == CASE_COVERAGE_SCHEMA
+        && let Ok(witness) = serde_json::from_slice::<CaseRichCoverageWitness>(&cov_blob.payload)
+        && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
+        && dep_blob.kind == CacheArtifactKind::DepSet
+        && dep_blob.schema == CASE_DEPSET_SCHEMA
+        && let Ok(dep_set) = serde_json::from_slice::<CaseDepSet>(&dep_blob.payload)
+        && dep_set.is_valid_against_test(base_program, test, table)
+    {
+        return Ok(Some((witness, dep_set)));
+    }
+    Ok(None)
+}
+
+/// Persists a freshly evaluated `(outcome, coverage)` pair for a single borrowed `test` into CAS
+/// as a [`CaseRichCoverageWitness`] linked to its [`CaseDepSet`].
+///
+/// # Errors
+/// Returns [`CacheError`] on storage or serialization failure.
+#[expect(clippy::too_many_arguments, reason = "persists pinned test evaluation witness and depset into CAS")]
+pub fn store_test_rich_coverage_cached(
+    base_program: &CoreProgram,
+    table: &CoreDigestTable,
+    test: &crate::lang::core_ir::TestDecl,
+    outcome: &crate::lang::core_eval::EvalOutcome,
+    coverage: crate::lang::coverage::RichCaseCoverage,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
+    let rule_hits_usize: BTreeMap<String, usize> = coverage
+        .rule_fired
+        .iter()
+        .map(|(k, &v)| (k.clone(), v as usize))
+        .collect();
+    let fn_hits_usize: BTreeMap<String, usize> = coverage
+        .fn_hits
+        .iter()
+        .map(|(k, &v)| (k.clone(), v as usize))
+        .collect();
+    let mut grammar_hits_usize: BTreeMap<String, usize> = coverage
+        .grammar_label_hits
+        .iter()
+        .map(|(k, &v)| (k.clone(), v as usize))
+        .collect();
+    for (k, &v) in &coverage.grammar_parse_hits {
+        grammar_hits_usize.entry(k.clone()).or_insert(v as usize);
+    }
+    let dep_set = CaseDepSet::from_eval_for_test(
+        base_program,
+        test,
+        table,
+        &rule_hits_usize,
+        &fn_hits_usize,
+        &grammar_hits_usize,
+    );
+    let dep_bytes =
+        serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
+
+    let lease = cache.acquire_lease(CASE_COVERAGE_REF_NAMESPACE)?;
+    let dep_set_digest = cache.put_blob(
+        CacheArtifactKind::DepSet,
+        CASE_DEPSET_SCHEMA,
+        &[],
+        &dep_bytes,
+    )?;
+    let witness = CaseRichCoverageWitness {
+        dep_set_digest,
+        outcome_summary: format_outcome_summary(outcome),
+        coverage,
+    };
+    let witness_bytes =
+        serde_json::to_vec(&witness).map_err(|e| CacheError::Serialization(e.to_string()))?;
+    let cov_digest = cache.put_blob(
+        CacheArtifactKind::CaseCoverage,
+        CASE_COVERAGE_SCHEMA,
+        &[dep_set_digest],
+        &witness_bytes,
+    )?;
+    cache.put_ref(CASE_COVERAGE_REF_NAMESPACE, &key, cov_digest)?;
+    drop(lease);
+    Ok((witness, dep_set))
+}
+
+/// Evaluates a single borrowed [`crate::lang::core_ir::TestDecl`] against a pinned
+/// `base_program` using a prebuilt `Arc<CoverageSchema>` and `table` (ZERO World-1 cloning and
+/// ZERO per-case `CoverageSchema` rebuilds!), reusing a cached [`CaseRichCoverageWitness`] +
+/// [`CaseDepSet`] whenever its [`CaseDepSet`] remains valid (early cutoff!).
+///
+/// # Errors
+/// Returns [`CacheError`] on storage, integrity, or serialization failure.
+#[expect(clippy::too_many_arguments, reason = "takes pinned program, table, test, shared schema, hooks, cache, toolchain, and case_id")]
+pub fn eval_test_rich_coverage_cached(
+    base_program: &CoreProgram,
+    table: &CoreDigestTable,
+    test: &crate::lang::core_ir::TestDecl,
+    schema: &std::sync::Arc<crate::lang::coverage::CoverageSchema>,
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<(CaseRichCoverageWitness, CaseDepSet, bool), CacheError> {
+    if let Some((witness, dep_set)) =
+        lookup_test_rich_coverage_cached(base_program, table, test, cache, toolchain, case_id)?
+    {
+        return Ok((witness, dep_set, true));
+    }
+
+    let (outcome, coverage) = crate::lang::core_eval::eval_test_with_shared_schema(
+        base_program,
+        test,
+        schema,
+        wasm_hooks,
+    );
+    let (witness, dep_set) = store_test_rich_coverage_cached(
+        base_program,
+        table,
+        test,
+        &outcome,
+        coverage,
+        cache,
+        toolchain,
+        case_id,
+    )?;
+    Ok((witness, dep_set, false))
+}
+
 /// Evaluates `program` with dense [`crate::lang::coverage::RichCaseCoverage`], reusing a cached
 /// [`CaseRichCoverageWitness`] whenever its [`CaseDepSet`] remains valid against `program`
 /// (preserving early cutoff when unrelated World-1 functions or World-2 `format` policies change!).
@@ -702,11 +897,14 @@ pub fn eval_program_rich_coverage_cached(
         .iter()
         .map(|(k, &v)| (k.clone(), v as usize))
         .collect();
-    let grammar_hits_usize: BTreeMap<String, usize> = coverage
-        .grammar_parse_hits
+    let mut grammar_hits_usize: BTreeMap<String, usize> = coverage
+        .grammar_label_hits
         .iter()
         .map(|(k, &v)| (k.clone(), v as usize))
         .collect();
+    for (k, &v) in &coverage.grammar_parse_hits {
+        grammar_hits_usize.entry(k.clone()).or_insert(v as usize);
+    }
     let dep_set = CaseDepSet::from_eval(
         program,
         &table,
@@ -742,8 +940,46 @@ pub fn eval_program_rich_coverage_cached(
     Ok((witness, false))
 }
 
+/// Type-safe combined `(grammar_digest, fmt_policy_blake3)` fingerprint for [`Fmt2dCacheEntry`].
+///
+/// Constructible only from `kayo-lang`'s compiled static tables or a `&CoreGrammar`, making it
+/// impossible to forget the grammar/LR-table digest when caching formatter 2D coverage!
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FmtCacheFingerprint(String);
+
+impl FmtCacheFingerprint {
+    /// Fingerprint for the built-in `kayo-lang` formatter (combines `kayo_lang_tables_digest`
+    /// with `fmt_policy_blake3`).
+    #[must_use]
+    pub fn for_kayo_lang() -> Self {
+        use std::fmt::Write as _;
+        let mut hex = String::with_capacity(64);
+        for b in crate::lang::fmt::kayo_lang_tables_digest() {
+            let _ = write!(hex, "{b:02x}");
+        }
+        Self(format!("{hex}:{}", crate::lang::fmt::fmt_policy_blake3()))
+    }
+
+    /// Fingerprint for any user-defined [`crate::lang::core_ir::CoreGrammar`] (combines
+    /// `canon_core_grammar` with `grammar.fmt_policy_blake3()`).
+    #[must_use]
+    pub fn for_grammar(grammar: &crate::lang::core_ir::CoreGrammar) -> Self {
+        Self(format!(
+            "{}:{}",
+            crate::lang::core_hash::canon_core_grammar(grammar),
+            grammar.fmt_policy_blake3()
+        ))
+    }
+
+    /// Underlying deterministic digest string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Formatter 2D coverage CAS entry keyed explicitly by `(toolchain, case_id, source_blake3,
-/// fmt_policy_blake3)` — strictly stratified from World-1 `world1_digest` (Invariant I-7).
+/// FmtCacheFingerprint)` — strictly stratified from World-1 `world1_digest` (Invariant I-7).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fmt2dCacheEntry {
     /// Policy digest of the active `format { ... }` specification.
@@ -764,6 +1000,15 @@ pub struct Fmt2dCacheEntry {
     pub lr_conflicts_hit: BTreeSet<String>,
     /// Merge hazard tokens hit.
     pub merge_hazards_hit: BTreeSet<String>,
+    /// Observed adjacent terminal-ID pairs for spacing boundary completeness.
+    #[serde(default)]
+    pub token_term_pairs_hit: Vec<(u16, u16)>,
+    /// `true` if formatter lint diagnostics were emitted.
+    #[serde(default)]
+    pub has_lints: bool,
+    /// `true` if no lints fired despite a long line (`> 140` chars, negative exemption).
+    #[serde(default)]
+    pub has_long_line_no_lint: bool,
 }
 
 impl Fmt2dCacheEntry {

@@ -8,18 +8,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::core_eval::{EvalOutcome, Val, eval_query_by_name};
 use crate::lang::core_hash::hub_interface_digest;
-use crate::lang::core_ir::{CoreProgram, TypeExpr};
+use crate::lang::core_ir::{CoreProgram, LawBody, TypeExpr};
 use crate::lang::coverage::{CoverageConfig, CoverageSchema, RichCaseCoverage};
-use crate::lang::cst::{GRAMMAR_EOF_KIND, GrammarCstResult};
+use crate::lang::cst::GrammarCstResult;
 use crate::lang::fmt::FmtTriviaShape;
 use crate::lang::fmt::generic::{
-    CompiledFormatPolicy, FmtDirectiveKind, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP, PF_INLINE,
-    PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE, PF_TIGHT,
+    CompiledFormatPolicy, FmtDirectiveKind, child_binding_directive, push_scoped_node_directives,
+    token_trivia_shapes,
 };
-use crate::lang::fmt::lint::{arena_token_leading_fmt_toggle, arena_token_trailing_fmt_toggle};
-use crate::lang::prove::is_law_proved_for_waiver;
+use crate::lang::prove::is_law_proved_for_waiver_target;
 use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
-use crate::lang::trivia::TriviaKind;
 
 use super::{CaseAuditEntry, LegCellStatus, ObligationRow, ProofLawRow, ProofLeanRow};
 
@@ -126,22 +124,82 @@ pub fn reconcile_waivers(
     z3_laws: &[ProofLawRow],
     lean_theorems: &[ProofLeanRow],
 ) -> (BTreeSet<String>, Vec<WaiverAuditRow>, Vec<String>) {
+    reconcile_waivers_with_cases(
+        program,
+        waivers,
+        universe,
+        hits,
+        z3_laws,
+        lean_theorems,
+        &[],
+        &BTreeMap::new(),
+    )
+}
+
+/// Full waiver reconciliation that also validates hub replacement `cases` and `queries`
+/// against live corpus `cases` and `wasm_hooks`, rejects unknown/typo waiver targets, and
+/// enforces target-relevant proof standing.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "validates item/hub targets, digests, replacement evidence, and proof standing"
+)]
+pub fn reconcile_waivers_with_cases(
+    program: &CoreProgram,
+    waivers: &[WaiverSpec],
+    universe: &BTreeSet<String>,
+    hits: &BTreeSet<String>,
+    z3_laws: &[ProofLawRow],
+    lean_theorems: &[ProofLeanRow],
+    cases: &[CaseAuditEntry],
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+) -> (BTreeSet<String>, Vec<WaiverAuditRow>, Vec<String>) {
     let mut waived_ids = BTreeSet::new();
     let mut rows = Vec::new();
     let mut failures = Vec::new();
 
     for w in waivers {
-        let standing = compute_waiver_standing(program, w, z3_laws, lean_theorems);
+        if let Some(law_name) = w.law.as_deref() {
+            let law_exists = program.laws.iter().any(|l| l.name == law_name)
+                || lean_theorems.iter().any(|t| t.theorem_name == law_name);
+            if !law_exists {
+                let wid = match w.scope {
+                    WaiverScope::Item => w.item.clone().unwrap_or_default(),
+                    WaiverScope::Hub => format!(
+                        "hub:{}:{}",
+                        w.family.as_deref().unwrap_or(""),
+                        w.target.as_deref().unwrap_or("")
+                    ),
+                };
+                failures.push(format!(
+                    "Waiver `{wid}` references unknown law/theorem `{law_name}` (typo or removed law)"
+                ));
+            }
+        }
         match w.scope {
             WaiverScope::Item => {
                 let item = w.item.clone().unwrap_or_default();
+                let (target_machine, target_fn) = parse_obligation_target(&item);
+                let standing = compute_waiver_standing(
+                    program,
+                    w,
+                    target_machine.as_deref(),
+                    target_fn.as_deref(),
+                    z3_laws,
+                    lean_theorems,
+                );
                 let auto_lapsed = !item.is_empty() && hits.contains(&item);
                 let mut matched = 0usize;
                 if auto_lapsed {
                     failures.push(format!(
                         "Waiver `{item}` auto-lapsed: obligation is now covered by a Holds case (remove stale [[waiver]])"
                     ));
-                } else if !item.is_empty() && universe.contains(&item) {
+                } else if item.is_empty() || !universe.contains(&item) {
+                    failures.push(format!(
+                        "Waiver `{item}` does not match any active obligation in the coverage universe (typo or stale [[waiver]])"
+                    ));
+                } else {
                     waived_ids.insert(item.clone());
                     matched = 1;
                 }
@@ -160,19 +218,90 @@ pub fn reconcile_waivers(
                 let family = w.family.as_deref().unwrap_or("");
                 let target = w.target.as_deref().unwrap_or("");
                 let id = format!("hub:{family}:{target}");
+                let (target_machine, target_fn) = match family {
+                    "rule_windows" | "effect_edges" => (Some(target), None),
+                    "call_edges" => (None, Some(target)),
+                    _ => (None, None),
+                };
+                let standing = compute_waiver_standing(
+                    program,
+                    w,
+                    target_machine,
+                    target_fn,
+                    z3_laws,
+                    lean_theorems,
+                );
+                let target_exists = hub_target_exists(program, family, target);
                 let live_digest = hub_interface_digest(program, family, target);
                 let stale_digest = w.digest.as_deref() != Some(live_digest.as_str());
+                let mut hub_valid = true;
+
+                if !target_exists {
+                    hub_valid = false;
+                    failures.push(format!(
+                        "Hub waiver `{id}` references unknown {family} target `{target}` (typo or removed symbol)"
+                    ));
+                }
                 if stale_digest {
+                    hub_valid = false;
                     failures.push(format!(
                         "Hub waiver `{id}` digest is stale (pinned {:?}, current `{live_digest}`): re-audit hub and update digest",
                         w.digest
                     ));
                 }
+                // Verify declared replacement corpus cases when cases are provided.
+                if !w.cases.is_empty() && !cases.is_empty() {
+                    for cid in &w.cases {
+                        match cases.iter().find(|c| c.id == *cid) {
+                            None => {
+                                hub_valid = false;
+                                failures.push(format!(
+                                    "Hub waiver `{id}` replacement case `{cid}` not found in corpus"
+                                ));
+                            }
+                            Some(c) if !c.parity_ok || c.outcome_kind == "waived" => {
+                                hub_valid = false;
+                                failures.push(format!(
+                                    "Hub waiver `{id}` replacement case `{cid}` does not have determination Holds"
+                                ));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                // Verify declared replacement World-2 queries exist and hold.
+                for qname in &w.queries {
+                    if let Err(msg) = validate_obligation_query_for_driver(program, qname, "source")
+                    {
+                        hub_valid = false;
+                        failures.push(format!(
+                            "Hub waiver `{id}` invalid replacement query `{qname}`: {msg}"
+                        ));
+                    } else if !cases.is_empty() {
+                        let (ok, _, missing) = evaluate_query_obligation(
+                            program,
+                            qname,
+                            &[],
+                            1,
+                            cases,
+                            wasm_hooks,
+                        );
+                        if !ok {
+                            hub_valid = false;
+                            failures.push(format!(
+                                "Hub waiver `{id}` replacement query `{qname}` unsatisfied: {}",
+                                missing.join("; ")
+                            ));
+                        }
+                    }
+                }
+
                 let mut matched = 0usize;
                 for obl in universe {
-                    if !hits.contains(obl) && hub_waiver_matches_obligation(family, target, w.edges, obl)
+                    if !hits.contains(obl)
+                        && hub_waiver_matches_obligation(family, target, w.edges, obl)
                     {
-                        if !stale_digest {
+                        if hub_valid {
                             waived_ids.insert(obl.clone());
                         }
                         matched += 1;
@@ -195,20 +324,87 @@ pub fn reconcile_waivers(
     (waived_ids, rows, failures)
 }
 
+fn parse_obligation_target(item: &str) -> (Option<String>, Option<String>) {
+    let Some((prefix, rest)) = item.split_once("::") else {
+        return (None, None);
+    };
+    match prefix {
+        "rule" | "rule_win" | "effect_edge" | "pool" => {
+            let mach = rest.split("::").next().unwrap_or("").to_owned();
+            if mach.is_empty() {
+                (None, None)
+            } else {
+                (Some(mach), None)
+            }
+        }
+        "fn" => (None, Some(rest.to_owned())),
+        "fn_arm" | "fn_if" | "bits" => {
+            let fname = rest.split('#').next().unwrap_or("").to_owned();
+            if fname.is_empty() {
+                (None, None)
+            } else {
+                (None, Some(fname))
+            }
+        }
+        "call_edge" => {
+            let caller = rest.split("->").next().unwrap_or("").to_owned();
+            if caller.is_empty() {
+                (None, None)
+            } else {
+                (None, Some(caller))
+            }
+        }
+        _ => (None, None),
+    }
+}
+
+fn hub_target_exists(program: &CoreProgram, family: &str, target: &str) -> bool {
+    if target.is_empty() {
+        return false;
+    }
+    match family {
+        "syntax_paths" => program.grammars.iter().any(|g| {
+            g.name == target || g.nonterms.iter().any(|nt| nt.name == target)
+        }),
+        "call_edges" => program.fns.iter().any(|f| f.name == target),
+        "rule_windows" | "effect_edges" => program.machines.iter().any(|m| m.name == target),
+        "fmt_2d" => crate::lang::fmt::FmtDirectiveKind::ALL
+            .iter()
+            .any(|dk| dk.name() == target),
+        "fmt_lr" => {
+            target == "kayo-lang" || program.grammars.iter().any(|g| g.name == target)
+        }
+        _ => false,
+    }
+}
+
 fn compute_waiver_standing(
     program: &CoreProgram,
     w: &WaiverSpec,
+    target_machine: Option<&str>,
+    target_fn: Option<&str>,
     z3_laws: &[ProofLawRow],
     lean_theorems: &[ProofLeanRow],
 ) -> WaiverStanding {
     let Some(law_name) = w.law.as_deref() else {
         return WaiverStanding::Text;
     };
-    if is_law_proved_for_waiver(program, law_name, z3_laws, lean_theorems) {
+    if is_law_proved_for_waiver_target(
+        program,
+        law_name,
+        target_machine,
+        target_fn,
+        z3_laws,
+        lean_theorems,
+    ) {
         return WaiverStanding::Proved;
     }
-    if program.laws.iter().any(|l| l.name == law_name) {
-        WaiverStanding::Connected
+    if let Some(law) = program.laws.iter().find(|l| l.name == law_name) {
+        if matches!(law.body, LawBody::Runs { .. }) {
+            WaiverStanding::CheckedOnRuns
+        } else {
+            WaiverStanding::Connected
+        }
     } else {
         WaiverStanding::Text
     }
@@ -222,6 +418,15 @@ fn hub_waiver_matches_obligation(
 ) -> bool {
     if target.is_empty() {
         return false;
+    }
+    if family == "fmt_2d" {
+        return obligation_id
+            .strip_prefix("fmt_2d::")
+            .and_then(|r| r.split_once("::"))
+            .is_some_and(|(dir, _)| dir == target);
+    }
+    if family == "fmt_lr" {
+        return obligation_id.starts_with("fmt-lr:");
     }
     let Some((prefix, rest)) = obligation_id.split_once("::") else {
         return false;
@@ -249,19 +454,22 @@ fn hub_waiver_matches_obligation(
     }
 }
 
-/// Token-level matcher for a host-side `[[fmt_pattern]]` rule over [`SyntaxArena`].
+/// Type-safe token-level matcher for a host-side `[[fmt_pattern]]` rule over [`SyntaxArena`].
+///
+/// Uses typed [`FmtTriviaShape`] enums so Serde rejects typos at manifest parse time!
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FmtTokenMatcher {
     /// Required exact non-trivia token text (optional).
     pub text: Option<String>,
-    /// Required leading trivia shapes (e.g. `"own_line_comment"`, `"newline_block_comment"`, `"fmt_off_own_line"`, `"blank_line"`, `"eof_comment"`).
-    pub leading: Vec<String>,
-    /// Required trailing trivia shapes (e.g. `"trailing_line_comment"`, `"inline_block_comment"`, `"fmt_off_trailing"`).
-    pub trailing: Vec<String>,
+    /// Required leading trivia shapes (typed enum; e.g. `"own_line_comment"`, `"newline_block_comment"`, `"fmt_off_own_line"`, `"blank_line"`, `"eof_comment"`).
+    pub leading: Vec<FmtTriviaShape>,
+    /// Required trailing trivia shapes (typed enum; e.g. `"trailing_line_comment"`, `"inline_block_comment"`, `"fmt_off_trailing"`).
+    pub trailing: Vec<FmtTriviaShape>,
 }
 
-/// Host-side `[[fmt_pattern]]` declaration in `hillclimb.toml` (zero new `.kayo` syntax!).
+/// Host-side `[[fmt_pattern]]` declaration in `hillclimb.toml` (zero new `.kayo` syntax, typed
+/// enums so manifest typos fail fast at parse time!).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FmtPatternSpec {
@@ -269,18 +477,54 @@ pub struct FmtPatternSpec {
     pub id: String,
     /// Optional human description.
     pub description: String,
-    /// Optional grammar name filter (defaults to active formatter grammar).
+    /// Optional grammar name filter (defaults to active formatter grammar; validated statically).
     pub grammar: Option<String>,
-    /// Optional enclosing `format { ... }` directive filter (`"block"`, `"steerable"`, `"chain"`, ...).
-    pub directive: Option<String>,
+    /// Optional enclosing `format { ... }` directive filter (typed [`FmtDirectiveKind`]).
+    pub directive: Option<FmtDirectiveKind>,
     /// Optional enclosing production label filter (e.g. `"KExpr::Pipe"`).
     pub node: Option<String>,
+    /// When `true`, `token` must be a **direct** child token of the matched `node` (not nested).
+    pub direct: bool,
+    /// When `true`, also evaluate this pattern against `[spec]`'s own `.kayo` files.
+    pub include_spec: bool,
+    /// Optional adjacent preceding token matcher (must match the immediately preceding token in the arena).
+    pub prev_token: Option<FmtTokenMatcher>,
     /// Optional token + trivia matcher inside the matched node/directive.
     pub token: Option<FmtTokenMatcher>,
     /// Optional literal substring that must appear inside the matched node's full text.
     pub contains: Option<String>,
     /// Minimum distinct `Holds` corpus cases matching this pattern (default `1`).
     pub min_hits: Option<usize>,
+}
+
+/// Validates statically that a `[[fmt_pattern]]` declaration has a non-empty `id` and, if
+/// `grammar` is specified, references a grammar declared in `program` (preventing silent
+/// fallback to `kayo-lang` on typos!).
+///
+/// # Errors
+/// Returns a concise diagnostic if `id` is empty or `grammar` is unknown.
+pub fn validate_fmt_pattern_for_program(
+    program: &CoreProgram,
+    pat: &FmtPatternSpec,
+) -> Result<(), String> {
+    if pat.id.trim().is_empty() {
+        return Err("[[fmt_pattern]] requires a non-empty `id`".to_owned());
+    }
+    if let Some(gn) = pat.grammar.as_deref()
+        && !program.grammars.iter().any(|g| g.name == gn)
+    {
+        return Err(format!(
+            "[[fmt_pattern]] `{}` references unknown grammar `{gn}` (not declared in [spec])",
+            pat.id
+        ));
+    }
+    if pat.prev_token.is_some() && pat.token.is_none() {
+        return Err(format!(
+            "[[fmt_pattern]] `{}` sets `prev_token` without `token`",
+            pat.id
+        ));
+    }
+    Ok(())
 }
 
 /// Evaluates whether a single parsed [`GrammarCstResult`] matches `pat` over its [`SyntaxArena`].
@@ -290,17 +534,12 @@ pub(crate) fn match_fmt_pattern_in_cst(
     policy: &CompiledFormatPolicy,
     pat: &FmtPatternSpec,
 ) -> bool {
-    let target_dir = pat.directive.as_deref().and_then(parse_directive_kind);
-    if pat.directive.is_some() && target_dir.is_none() {
-        return false;
-    }
     let mut active_dirs = Vec::with_capacity(16);
     walk_fmt_pattern(
         cst,
         policy,
         cst.arena.root,
         pat,
-        target_dir,
         false,
         &mut active_dirs,
     )
@@ -331,187 +570,145 @@ pub fn match_fmt_pattern_in_grammar_source(
     match_fmt_pattern_in_cst(&cst, &policy, pat)
 }
 
-fn parse_directive_kind(name: &str) -> Option<FmtDirectiveKind> {
-    match name {
-        "block" => Some(FmtDirectiveKind::Block),
-        "inline" => Some(FmtDirectiveKind::Inline),
-        "line" => Some(FmtDirectiveKind::Line),
-        "soft_line" => Some(FmtDirectiveKind::SoftLine),
-        "blank_line" => Some(FmtDirectiveKind::BlankLine),
-        "chain" => Some(FmtDirectiveKind::Chain),
-        "group" => Some(FmtDirectiveKind::Group),
-        "steerable" => Some(FmtDirectiveKind::Steerable),
-        "tight" => Some(FmtDirectiveKind::Tight),
-        _ => None,
-    }
-}
-
 fn walk_fmt_pattern(
     cst: &GrammarCstResult,
     policy: &CompiledFormatPolicy,
     node: NodeId,
     pat: &FmtPatternSpec,
-    target_dir: Option<FmtDirectiveKind>,
     in_matching_node: bool,
     active_dirs: &mut Vec<FmtDirectiveKind>,
 ) -> bool {
     let arena = &cst.arena;
     let n = *arena.node(node);
-    let saved_len = active_dirs.len();
-    let mut node_matches = in_matching_node;
+    // Single source of truth: identical scoped directives & child-binding actions as 2D coverage!
+    let saved_dirs = push_scoped_node_directives(policy, n.kind, active_dirs);
 
-    if let Some((prod_idx, pf)) = policy.prod_info_for(n.kind) {
-        let flags = pf.flags;
-        if (flags & PF_BLOCK) != 0 {
-            active_dirs.push(FmtDirectiveKind::Block);
-        }
-        if (flags & PF_INLINE) != 0 {
-            active_dirs.push(FmtDirectiveKind::Inline);
-        }
-        if (flags & PF_LINE_NT) != 0 {
-            active_dirs.push(FmtDirectiveKind::Line);
-        }
-        if (flags & PF_SOFT_LINE) != 0 {
-            active_dirs.push(FmtDirectiveKind::SoftLine);
-        }
-        if (flags & PF_CHAIN) != 0 {
-            active_dirs.push(FmtDirectiveKind::Chain);
-        }
-        if pf.group_mask != 0 {
-            active_dirs.push(FmtDirectiveKind::Group);
-        }
-        if (flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
-            active_dirs.push(FmtDirectiveKind::Steerable);
-        }
-        if (flags & PF_TIGHT) != 0 {
-            active_dirs.push(FmtDirectiveKind::Tight);
-        }
-        if let Some(want_node) = pat.node.as_deref()
-            && let Some(meta) = cst.prod_meta.get(prod_idx)
-            && (meta.label == want_node
-                || meta.nonterm == want_node
-                || meta.ctor.as_deref() == Some(want_node))
-        {
-            node_matches = true;
-        }
+    let mut matched_here = false;
+    if let Some((prod_idx, _)) = policy.prod_info_for(n.kind)
+        && let Some(want_node) = pat.node.as_deref()
+        && let Some(meta) = cst.prod_meta.get(prod_idx)
+        && (meta.label == want_node
+            || meta.nonterm == want_node
+            || meta.ctor.as_deref() == Some(want_node))
+    {
+        matched_here = true;
     }
+    let node_matches_descendant = in_matching_node || matched_here;
+    let node_ok_for_tokens = if pat.node.is_none() {
+        true
+    } else if pat.direct {
+        matched_here
+    } else {
+        node_matches_descendant
+    };
 
-    let dir_ok = target_dir.is_none_or(|d| active_dirs.contains(&d));
-    let node_ok = pat.node.is_none() || node_matches;
+    let dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
     let contains_ok = pat
         .contains
         .as_deref()
         .is_none_or(|needle| arena.node_full_text(node).contains(needle));
 
-    if pat.token.is_none() && dir_ok && node_ok && contains_ok {
-        active_dirs.truncate(saved_len);
+    if pat.token.is_none() && dir_ok && node_ok_for_tokens && contains_ok {
+        if let Some(saved) = saved_dirs {
+            *active_dirs = saved;
+        }
         return true;
     }
 
-    for &ch in arena.node_children(node) {
-        if let Some(cid) = ch.as_node() {
-            if walk_fmt_pattern(cst, policy, cid, pat, target_dir, node_matches, active_dirs) {
-                active_dirs.truncate(saved_len);
-                return true;
+    let children = arena.node_children(node);
+    for (ci, &ch) in children.iter().enumerate() {
+        let extra_dir = child_binding_directive(policy, n.kind, ci);
+        if let Some(ed) = extra_dir {
+            active_dirs.push(ed);
+        }
+        let child_dir_ok = pat.directive.is_none_or(|d| active_dirs.contains(&d));
+        let hit = if let Some(cid) = ch.as_node() {
+            walk_fmt_pattern(cst, policy, cid, pat, node_matches_descendant, active_dirs)
+        } else if let Some(tid) = ch.as_token() {
+            child_dir_ok
+                && node_ok_for_tokens
+                && contains_ok
+                && pat
+                    .token
+                    .as_ref()
+                    .is_some_and(|tm| token_matches_fmt_pattern(arena, tid, tm, pat.prev_token.as_ref()))
+        } else {
+            false
+        };
+        if extra_dir.is_some() {
+            active_dirs.pop();
+        }
+        if hit {
+            if let Some(saved) = saved_dirs {
+                *active_dirs = saved;
             }
-        } else if let Some(tid) = ch.as_token()
-            && dir_ok
-            && node_ok
-            && contains_ok
-            && let Some(tm) = &pat.token
-            && token_matches_fmt_pattern(arena, tid, tm)
-        {
-            active_dirs.truncate(saved_len);
             return true;
         }
     }
 
-    active_dirs.truncate(saved_len);
+    if let Some(saved) = saved_dirs {
+        *active_dirs = saved;
+    }
     false
 }
 
-fn token_matches_fmt_pattern(arena: &SyntaxArena, tok: TokenId, tm: &FmtTokenMatcher) -> bool {
-    let t = *arena.token(tok);
+fn token_matches_single(arena: &SyntaxArena, tok: TokenId, tm: &FmtTokenMatcher) -> bool {
     if let Some(want_text) = tm.text.as_deref()
         && arena.token_text(tok) != want_text
     {
         return false;
     }
-    if !tm.leading.is_empty() {
-        let mut lead_shapes = BTreeSet::new();
-        if t.kind == GRAMMAR_EOF_KIND {
-            if arena.token_leading(tok).iter().any(|tr| tr.is_comment()) {
-                lead_shapes.insert(FmtTriviaShape::EofComment.name());
-            }
-            if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
-                lead_shapes.insert(FmtTriviaShape::FmtOffOwnLine.name());
-            }
-        } else {
-            if t.has_leading_blank_line() {
-                lead_shapes.insert(FmtTriviaShape::BlankLine.name());
-            }
-            if t.has_leading_comment() {
-                if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
-                    lead_shapes.insert(FmtTriviaShape::FmtOffOwnLine.name());
-                }
-                for tr in arena.token_leading(tok) {
-                    match tr.kind {
-                        TriviaKind::LineComment => {
-                            lead_shapes.insert(FmtTriviaShape::OwnLineComment.name());
-                        }
-                        TriviaKind::BlockComment => {
-                            lead_shapes.insert(FmtTriviaShape::NewlineBlockComment.name());
-                        }
-                        TriviaKind::Whitespace | TriviaKind::Newline => {}
-                    }
-                }
-            }
-        }
-        if !tm.leading.iter().all(|req| lead_shapes.contains(req.as_str())) {
+    if tm.leading.is_empty() && tm.trailing.is_empty() {
+        return true;
+    }
+    // Single source of truth: identical trivia classification as `record_token_2d_coverage`!
+    let (lead_shapes, trail_shapes) = token_trivia_shapes(arena, tok);
+    if !tm.leading.iter().all(|req| lead_shapes.contains(req)) {
+        return false;
+    }
+    if !tm.trailing.iter().all(|req| trail_shapes.contains(req)) {
+        return false;
+    }
+    true
+}
+
+fn token_matches_fmt_pattern(
+    arena: &SyntaxArena,
+    tok: TokenId,
+    tm: &FmtTokenMatcher,
+    prev_tm: Option<&FmtTokenMatcher>,
+) -> bool {
+    if !token_matches_single(arena, tok, tm) {
+        return false;
+    }
+    if let Some(ptm) = prev_tm {
+        if tok.0 == 0 {
             return false;
         }
-    }
-    if !tm.trailing.is_empty() {
-        let mut trail_shapes = BTreeSet::new();
-        if t.has_trailing_comment() {
-            if arena_token_trailing_fmt_toggle(arena, tok) == Some(true) {
-                trail_shapes.insert(FmtTriviaShape::FmtOffTrailing.name());
-            }
-            for tr in arena.token_trailing(tok) {
-                match tr.kind {
-                    TriviaKind::LineComment => {
-                        trail_shapes.insert(FmtTriviaShape::TrailingLineComment.name());
-                    }
-                    TriviaKind::BlockComment => {
-                        trail_shapes.insert(FmtTriviaShape::InlineBlockComment.name());
-                    }
-                    TriviaKind::Whitespace | TriviaKind::Newline => {}
-                }
-            }
-        }
-        if !tm
-            .trailing
-            .iter()
-            .all(|req| trail_shapes.contains(req.as_str()))
-        {
+        let prev_tok = TokenId(tok.0 - 1);
+        if !token_matches_single(arena, prev_tok, ptm) {
             return false;
         }
     }
     true
 }
 
-/// Validates statically that a World-2 `query` referenced by an `[[obligation]]` exists in
-/// `program` and is compatible with `driver` (`Trace<M>` queries require a trace-producing driver;
-/// outcome/source queries work on all drivers).
-///
-/// # Errors
-/// Returns a concise diagnostic string if the query is missing, does not return `Bool`, or
-/// requires a `Trace<M>` on an outcome-only driver.
-pub fn validate_obligation_query_for_driver(
+/// Supported harness parameter bindings for a World-2 `[[obligation]] query`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueryHarnessBinding {
+    /// `query q() -> Bool`: evaluated once against the spec.
+    Nullary,
+    /// `query q(src: Str) -> Bool`: evaluated with each case's source text.
+    Source,
+    /// `query q(src: Str, outcome: Str) -> Bool`: evaluated with `(source, outcome_summary)`.
+    SourceAndOutcome,
+}
+
+fn resolve_query_harness_binding(
     program: &CoreProgram,
     query_name: &str,
     driver: &str,
-) -> Result<(), String> {
+) -> Result<QueryHarnessBinding, String> {
     let Some(q) = program.queries.iter().find(|q| q.name == query_name) else {
         return Err(format!(
             "obligation references unknown World-2 query `{query_name}`"
@@ -523,24 +720,55 @@ pub fn validate_obligation_query_for_driver(
             q.ret_ty
         ));
     }
-    let needs_trace = q
-        .params
-        .iter()
-        .any(|p| matches!(p.ty, TypeExpr::Trace(_)));
-    let driver_produces_trace = matches!(driver, "kayo-tests" | "trace" | "machine");
-    if needs_trace && !driver_produces_trace {
+    if q.params.iter().any(|p| matches!(p.ty, TypeExpr::Trace(_))) {
         return Err(format!(
-            "obligation query `{query_name}` requires a `Trace<M>` parameter, which is unsupported on outcome-only driver `{driver}`"
+            "obligation query `{query_name}` requires a `Trace<M>` parameter, which is unsupported on driver `{driver}` (runtime Trace<M> values are not bound by harness queries; use `(src: Str)`, `(src: Str, outcome: Str)`, or `() -> Bool`)"
         ));
     }
-    Ok(())
+    match q.params.as_slice() {
+        [] => Ok(QueryHarnessBinding::Nullary),
+        [p] if p.ty == TypeExpr::Str => Ok(QueryHarnessBinding::Source),
+        [p1, p2] if p1.ty == TypeExpr::Str && p2.ty == TypeExpr::Str => {
+            Ok(QueryHarnessBinding::SourceAndOutcome)
+        }
+        other => Err(format!(
+            "obligation query `{query_name}` has unsupported parameter signature {:?} on driver `{driver}` (supported harness bindings: `()`, `(Str)`, `(Str, Str)`)",
+            other.iter().map(|p| &p.ty).collect::<Vec<_>>()
+        )),
+    }
+}
+
+/// Validates statically that a World-2 `query` referenced by an `[[obligation]]` exists in
+/// `program`, returns `Bool`, and matches a harness-bindable parameter signature (`()`, `(Str)`,
+/// or `(Str, Str)`).
+///
+/// # Errors
+/// Returns a concise diagnostic string if the query is missing, does not return `Bool`, or
+/// requires an unsupported parameter binding (e.g. `Trace<M>`).
+pub fn validate_obligation_query_for_driver(
+    program: &CoreProgram,
+    query_name: &str,
+    driver: &str,
+) -> Result<(), String> {
+    resolve_query_harness_binding(program, query_name, driver).map(|_| ())
+}
+
+fn bind_query_args(binding: QueryHarnessBinding, case: &CaseAuditEntry) -> Vec<Val> {
+    match binding {
+        QueryHarnessBinding::Nullary => Vec::new(),
+        QueryHarnessBinding::Source => vec![Val::Str(case.source.clone())],
+        QueryHarnessBinding::SourceAndOutcome => vec![
+            Val::Str(case.source.clone()),
+            Val::Str(case.outcome_summary.clone()),
+        ],
+    }
 }
 
 /// Evaluates a harness-bound World-2 `query` obligation over `holds_cases`:
 /// - When `required_cases` is non-empty (**per-case claim mode**): EVERY listed case must exist,
-///   have determination `Holds`, AND satisfy `query(source) == Bool(true)`.
+///   have determination `Holds`, AND satisfy `query(args...) == Bool(true)`.
 /// - When `required_cases` is empty (**corpus existential mode**): at least `min_hits` (default `1`)
-///   `Holds` cases must satisfy `query(source) == Bool(true)` (deterministic witness order).
+///   `Holds` cases must satisfy `query(args...) == Bool(true)` (deterministic witness order).
 #[must_use]
 pub fn evaluate_query_obligation(
     program: &CoreProgram,
@@ -550,9 +778,33 @@ pub fn evaluate_query_obligation(
     cases: &[CaseAuditEntry],
     wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
 ) -> (bool, Vec<String>, Vec<String>) {
+    let Ok(binding) = resolve_query_harness_binding(program, query_name, "source") else {
+        return (
+            false,
+            Vec::new(),
+            vec![format!("query:{query_name} (invalid harness signature)")],
+        );
+    };
     let min_req = min_hits.max(1);
     let mut matched = Vec::new();
     let mut missing = Vec::new();
+
+    if binding == QueryHarnessBinding::Nullary && required_cases.is_empty() {
+        match eval_query_by_name(program, query_name, Vec::new(), wasm_hooks) {
+            EvalOutcome::Finished(Val::Bool(true)) => {
+                matched.push(format!("query:{query_name}"));
+                return (true, matched, missing);
+            }
+            EvalOutcome::Finished(Val::Bool(false)) => {
+                missing.push(format!("query:{query_name} (returned false)"));
+                return (false, matched, missing);
+            }
+            other => {
+                missing.push(format!("query:{query_name} ({other:?})"));
+                return (false, matched, missing);
+            }
+        }
+    }
 
     if !required_cases.is_empty() {
         for cid in required_cases {
@@ -567,7 +819,7 @@ pub fn evaluate_query_obligation(
             match eval_query_by_name(
                 program,
                 query_name,
-                vec![Val::Str(case.source.clone())],
+                bind_query_args(binding, case),
                 wasm_hooks,
             ) {
                 EvalOutcome::Finished(Val::Bool(true)) => {
@@ -594,7 +846,7 @@ pub fn evaluate_query_obligation(
         if let EvalOutcome::Finished(Val::Bool(true)) = eval_query_by_name(
             program,
             query_name,
-            vec![Val::Str(case.source.clone())],
+            bind_query_args(binding, case),
             wasm_hooks,
         ) {
             matched.push(format!("query:{query_name}@{id}", id = case.id));
@@ -635,17 +887,26 @@ pub fn build_obligation_leg_matrix(
         cases.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut rows = Vec::new();
 
-    // 1. Declared `[[obligation]]` rows.
+    // 1. Declared `[[obligation]]` rows (prefer structured `witness_cases`, fallback to legacy `matched`).
     for ob in obligations {
-        let mut witnesses: BTreeSet<String> = BTreeSet::new();
-        for m in &ob.matched {
-            if let Some(cid) = m.strip_prefix("case:") {
-                witnesses.insert(cid.to_owned());
-            } else if let Some((_, cid)) = m.rsplit_once('@') {
-                witnesses.insert(cid.to_owned());
+        let covered_by: Vec<String> = if ob.witness_cases.is_empty() {
+            let mut witnesses: BTreeSet<String> = BTreeSet::new();
+            for m in &ob.matched {
+                if let Some(cid) = m.strip_prefix("case:") {
+                    witnesses.insert(cid.to_owned());
+                } else if let Some((_, cid)) = m.rsplit_once('@') {
+                    witnesses.insert(cid.to_owned());
+                } else if let Some(rest) = m.strip_prefix("refusal:")
+                    && let Some((_, paren)) = rest.split_once('(')
+                    && let Some(cid) = paren.strip_suffix(')')
+                {
+                    witnesses.insert(cid.to_owned());
+                }
             }
-        }
-        let covered_by: Vec<String> = witnesses.into_iter().collect();
+            witnesses.into_iter().collect()
+        } else {
+            ob.witness_cases.clone()
+        };
         let leg_covered = compute_leg_join(&covered_by, &case_by_id, leg_names);
         rows.push(ObligationLegRow {
             obligation_id: ob.id.clone(),
@@ -682,17 +943,78 @@ fn compute_leg_join(
     let mut out = BTreeMap::new();
     for leg in leg_names {
         let covered = witness_cases.iter().any(|cid| {
-            case_by_id.get(cid.as_str()).is_some_and(|c| {
-                c.legs.get(leg).is_some_and(|cell| {
-                    matches!(
-                        cell.status,
-                        LegCellStatus::Agree | LegCellStatus::StaticRefusalAgree
-                    )
+            let base_id = cid.split("::").next().unwrap_or(cid.as_str());
+            case_by_id
+                .get(cid.as_str())
+                .or_else(|| case_by_id.get(base_id))
+                .is_some_and(|c| {
+                    c.legs.get(leg).is_some_and(|cell| {
+                        matches!(
+                            cell.status,
+                            LegCellStatus::Agree | LegCellStatus::StaticRefusalAgree
+                        )
+                    })
                 })
-            })
         });
         out.insert(leg.clone(), covered);
     }
+    out
+}
+
+/// Differential blind spot: an obligation witnessed on `core-eval` (`!covered_by.is_empty()`)
+/// that has 0 `Agree` coverage on one or more active non-reference execution legs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObligationLegBlindSpot {
+    /// Obligation ID.
+    pub obligation_id: String,
+    /// Reference witness case IDs (sorted, capped for readability).
+    pub witness_cases: Vec<String>,
+    /// Active legs where none of `witness_cases` achieved `Agree` / `StaticRefusalAgree`.
+    pub uncovered_legs: Vec<String>,
+}
+
+/// Identifies differential blind spots across active legs (zero extra execution cost!).
+///
+/// Only flags legs that actually ran at least one case (i.e. appear as `true` for at least one
+/// obligation or are explicitly listed in `active_legs`).
+#[must_use]
+pub fn find_obligation_leg_blind_spots(
+    matrix: &[ObligationLegRow],
+    active_legs: &[String],
+) -> Vec<ObligationLegBlindSpot> {
+    let mut seen_legs = BTreeSet::new();
+    let dedup_legs: Vec<&str> = active_legs
+        .iter()
+        .map(String::as_str)
+        .filter(|l| *l != "core-eval" && seen_legs.insert(*l))
+        .collect();
+    if dedup_legs.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for row in matrix {
+        if row.covered_by.is_empty() {
+            continue;
+        }
+        let uncovered_legs: Vec<String> = dedup_legs
+            .iter()
+            .filter(|&&leg| !row.leg_covered.get(leg).copied().unwrap_or(false))
+            .map(|&leg| leg.to_owned())
+            .collect();
+        if !uncovered_legs.is_empty() {
+            out.push(ObligationLegBlindSpot {
+                obligation_id: row.obligation_id.clone(),
+                witness_cases: row.covered_by.iter().take(4).cloned().collect(),
+                uncovered_legs,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.uncovered_legs
+            .len()
+            .cmp(&a.uncovered_legs.len())
+            .then_with(|| a.obligation_id.cmp(&b.obligation_id))
+    });
     out
 }
 

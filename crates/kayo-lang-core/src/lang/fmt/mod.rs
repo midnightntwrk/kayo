@@ -38,9 +38,10 @@ pub use generic::{
     format_grammar_resilient, format_grammar_source, format_grammar_source_detailed,
     format_grammar_source_detailed_with_lr_hits, format_grammar_source_with_lints,
     format_grammar_source_with_mutant, grammar_directive_trivia_pairs,
-    grammar_formable_merge_hazards, grammar_format_directive_keys, grammar_lr_spacing_boundaries,
-    grammar_observed_spacing_boundaries, grammar_observed_terminal_pairs,
-    grammar_positive_resolved_conflicts, grammar_production_labels, reachable_terminal_pairs,
+    grammar_formable_merge_hazards, grammar_format_directive_keys, grammar_lr_conflict_skeletons,
+    grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
+    grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts, grammar_production_labels,
+    reachable_terminal_pairs,
 };
 pub use lint::{LintTextEdit, SmashedLineLint};
 pub use metamorphic::{MetamorphicOpResult, MetamorphicSuiteResult};
@@ -89,6 +90,17 @@ pub fn parse_kayo_cst_with_lr_hits(
 #[must_use]
 pub fn kayo_lang_positive_resolved_conflicts() -> Vec<String> {
     kayo_lang_engine().runtime.positive_resolved_conflict_keys()
+}
+
+/// Synthesizes shortest LALR(1) BFS token skeletons (`<prefix> · <lookahead>`) for uncovered
+/// positive resolved `LR(1)` conflict keys in `syntax.kayo`.
+#[must_use]
+pub fn kayo_lang_lr_conflict_skeletons(
+    wanted_keys: &BTreeSet<String>,
+) -> std::collections::BTreeMap<String, String> {
+    kayo_lang_engine()
+        .runtime
+        .synthesize_lr_conflict_skeletons(wanted_keys)
 }
 
 /// Returns all formable multi-character token merge hazards in `syntax.kayo`.

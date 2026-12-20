@@ -34,7 +34,14 @@ pub const Z3_VERDICT_REF_NAMESPACE: &str = "z3-law-verdict";
 /// Blob schema version for cached Z3 law verdicts.
 pub const Z3_VERDICT_SCHEMA: u16 = 1;
 
+/// Named ref-table namespace for cached Z3 depth-2 rule-window reachability verdicts.
+pub const Z3_RULE_WINDOW_REF_NAMESPACE: &str = "z3-rule-window";
+
+/// Blob schema version for cached Z3 rule-window verdicts.
+pub const Z3_RULE_WINDOW_SCHEMA: u16 = 2;
+
 const DOMAIN_Z3_LAW_KEY: &[u8] = b"kayo-dsl:v1:z3-law-key\0";
+const DOMAIN_Z3_RULE_WINDOW_KEY: &[u8] = b"kayo-dsl:v2:z3-rule-window-key\0";
 
 static Z3_VERSION_CACHE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -948,26 +955,239 @@ pub fn check_rule_window_reachability(
     }
 }
 
-/// Checks whether `law_name` qualifies for `standing = "proved"` on a `[[waiver]]` (Invariant I-8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedRuleWindowVerdict {
+    status: RuleWindowProofStatus,
+    detail: String,
+}
+
+/// Cached version of [`check_rule_window_reachability`] keyed by the machine's transitive World-1
+/// digest, `(machine, rule_a, rule_b)`, and live `z3_version` + `Z3_ENC_VERSION`.
 ///
-/// Strictly requires EITHER:
-/// - A kernel-verified zero-`sorry` Lean theorem (`status == "proved" && zero_sorry`), OR
-/// - A non-vacuous Z3 `status == "proved"` verdict AND, for inductive `LawBody::Steps` laws,
-///   verification that the machine's initial state satisfies the invariant (or non-Steps universal law).
-///
-/// NEVER accepts `QuickCheck` PBT (`obligations::Check::Passed`).
+/// Reuses `cache` when provided; falls back to direct Z3 execution when `cache` is `None`.
 #[must_use]
-pub fn is_law_proved_for_waiver(
+pub fn check_rule_window_reachability_cached(
+    core: &CoreProgram,
+    table: &CoreDigestTable,
+    machine: &str,
+    rule_a: &str,
+    rule_b: &str,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: &ToolchainId,
+) -> (RuleWindowProofStatus, String) {
+    let Some(cache) = cache else {
+        return check_rule_window_reachability(core, machine, rule_a, rule_b);
+    };
+    let z3_ver = z3_version().unwrap_or_else(|| "none".to_owned());
+    let mach_digest = table
+        .defs
+        .get(&(DeclNamespace::Machine, machine.to_owned()))
+        .map_or_else(
+            || table.world1_digest.as_bytes().to_vec(),
+            |d| d.transitive.as_bytes().to_vec(),
+        );
+    let rlimit_bytes = Z3_DEFAULT_RLIMIT.to_le_bytes();
+    let enc_bytes = Z3_ENC_VERSION.to_le_bytes();
+    let key = CacheKey::from_parts(
+        Z3_RULE_WINDOW_REF_NAMESPACE,
+        Z3_RULE_WINDOW_SCHEMA,
+        toolchain.clone(),
+        &[
+            DOMAIN_Z3_RULE_WINDOW_KEY,
+            &mach_digest,
+            machine.as_bytes(),
+            rule_a.as_bytes(),
+            rule_b.as_bytes(),
+            z3_ver.as_bytes(),
+            &enc_bytes,
+            &rlimit_bytes,
+        ],
+    );
+    if let Ok(Some(digest)) = cache.get_ref(Z3_RULE_WINDOW_REF_NAMESPACE, &key)
+        && let Ok(Some(blob)) = cache.get_blob(&digest)
+        && blob.kind == CacheArtifactKind::Z3Proof
+        && blob.schema == Z3_RULE_WINDOW_SCHEMA
+        && let Ok(cached) = serde_json::from_slice::<CachedRuleWindowVerdict>(&blob.payload)
+    {
+        return (cached.status, cached.detail);
+    }
+
+    let (status, detail) = check_rule_window_reachability(core, machine, rule_a, rule_b);
+    let payload = CachedRuleWindowVerdict {
+        status,
+        detail: detail.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&payload)
+        && let Ok(lease) = cache.acquire_lease(Z3_RULE_WINDOW_REF_NAMESPACE)
+    {
+        if let Ok(digest) =
+            cache.put_blob(CacheArtifactKind::Z3Proof, Z3_RULE_WINDOW_SCHEMA, &[], &bytes)
+        {
+            let _ = cache.put_ref(Z3_RULE_WINDOW_REF_NAMESPACE, &key, digest);
+        }
+        drop(lease);
+    }
+    (status, detail)
+}
+
+/// Returns `true` if `expr` references the given World-1 symbol name (function, machine,
+/// qualified namespace, or type constructor), preventing vacuous unrelated laws like
+/// `law trivial: true;` from claiming `standing = "proved"` on an unrelated waiver.
+fn expr_references_symbol(expr: &Expr, symbol: &str) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            callee == symbol || args.iter().any(|a| expr_references_symbol(a, symbol))
+        }
+        Expr::QualCall { ns, op, args, .. } => {
+            ns == symbol
+                || op == symbol
+                || args
+                    .as_deref()
+                    .is_some_and(|es| es.iter().any(|a| expr_references_symbol(a, symbol)))
+        }
+        Expr::MachineInit {
+            machine, fields, ..
+        }
+        | Expr::MachineRun {
+            machine, fields, ..
+        } => machine == symbol || fields.iter().any(|(_, e)| expr_references_symbol(e, symbol)),
+        Expr::Let { value, body, .. } => {
+            expr_references_symbol(value, symbol) || expr_references_symbol(body, symbol)
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            expr_references_symbol(cond, symbol)
+                || expr_references_symbol(then_br, symbol)
+                || expr_references_symbol(else_br, symbol)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_references_symbol(scrutinee, symbol)
+                || arms.iter().any(|(_, b)| expr_references_symbol(b, symbol))
+        }
+        Expr::Some(e, _)
+        | Expr::Ok(e, _)
+        | Expr::Err(e, _)
+        | Expr::Try(e, _, _)
+        | Expr::Unary { expr: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::Coerce { value: e, .. }
+        | Expr::IsPat { expr: e, .. } => expr_references_symbol(e, symbol),
+        Expr::Tuple(a, b, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => {
+            expr_references_symbol(a, symbol) || expr_references_symbol(b, symbol)
+        }
+        Expr::List(es, _) => es.iter().any(|e| expr_references_symbol(e, symbol)),
+        Expr::MethodCall {
+            base,
+            method,
+            args,
+            ..
+        } => {
+            method == symbol
+                || expr_references_symbol(base, symbol)
+                || args.iter().any(|a| expr_references_symbol(a, symbol))
+        }
+        Expr::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            ..
+        } => {
+            enum_name == symbol
+                || variant == symbol
+                || fields.iter().any(|(_, e)| expr_references_symbol(e, symbol))
+        }
+        Expr::StructLit { name, fields, .. } => {
+            name == symbol || fields.iter().any(|(_, e)| expr_references_symbol(e, symbol))
+        }
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            expr_references_symbol(list, symbol)
+                || expr_references_symbol(init, symbol)
+                || expr_references_symbol(body, symbol)
+        }
+        Expr::Quantifier { pred, .. } => expr_references_symbol(pred, symbol),
+        Expr::Assert { cond, rest, .. } => {
+            expr_references_symbol(cond, symbol)
+                || rest
+                    .as_deref()
+                    .is_some_and(|m| expr_references_symbol(m, symbol))
+        }
+        _ => false,
+    }
+}
+
+/// Checks whether `law_name` qualifies for `standing = "proved"` on a `[[waiver]]` targeting
+/// `target_machine` / `target_fn` (Invariant I-8).
+///
+/// Strictly requires:
+/// 1. Target relevance (no unrelated `law trivial: true;` and no cross-machine inheritance across
+///    `refines`/`override`: `LawBody::Steps { machine, .. }` MUST match `target_machine`), AND
+/// 2. EITHER a kernel-verified zero-`sorry` Lean theorem (`status == "proved" && zero_sorry`), OR
+///    a non-vacuous Z3 `status == "proved"` verdict (with an accompanying `_init` / `_base` proof
+///    for inductive `LawBody::Steps` laws).
+///
+/// NEVER accepts `QuickCheck` PBT (`obligations::Check::Passed`) or `LawBody::Runs`.
+#[must_use]
+pub fn is_law_proved_for_waiver_target(
     core: &CoreProgram,
     law_name: &str,
+    target_machine: Option<&str>,
+    target_fn: Option<&str>,
     z3_laws: &[ProofLawRow],
     lean_theorems: &[ProofLeanRow],
 ) -> bool {
+    let core_law = core.laws.iter().find(|l| l.name == law_name);
+
+    // Check target relevance when a specific machine or function target is waived.
+    let target_relevant = |law: &super::core_ir::LawDecl| -> bool {
+        if let Some(tm) = target_machine {
+            match &law.body {
+                LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+                    return machine == tm;
+                }
+                LawBody::Expr(e) | LawBody::ForallVal { body: e, .. } => {
+                    return expr_references_symbol(e, tm);
+                }
+            }
+        }
+        if let Some(tf) = target_fn {
+            match &law.body {
+                LawBody::Expr(e) | LawBody::ForallVal { body: e, .. } => {
+                    return expr_references_symbol(e, tf);
+                }
+                LawBody::Steps { body, .. } => return expr_references_symbol(body, tf),
+                LawBody::Runs { .. } => return false,
+            }
+        }
+        true
+    };
+
     // 1. Kernel-verified Lean theorem (`zero_sorry == true`, `status == "proved"`).
     if lean_theorems
         .iter()
         .any(|t| t.theorem_name == law_name && t.status == "proved" && t.zero_sorry)
     {
+        if let Some(law) = core_law {
+            return target_relevant(law);
+        }
+        // External Lean theorem without a matching World-1 `law`: check symbol mention when scoped.
+        if let Some(tm) = target_machine {
+            return law_name.contains(tm)
+                || law_name.to_ascii_lowercase().contains(&tm.to_ascii_lowercase());
+        }
+        if let Some(tf) = target_fn {
+            return law_name.contains(tf)
+                || law_name.to_ascii_lowercase().contains(&tf.to_ascii_lowercase());
+        }
         return true;
     }
 
@@ -978,9 +1198,12 @@ pub fn is_law_proved_for_waiver(
     if !z3_proved {
         return false;
     }
-    let Some(law) = core.laws.iter().find(|l| l.name == law_name) else {
+    let Some(law) = core_law else {
         return false;
     };
+    if !target_relevant(law) {
+        return false;
+    }
     match &law.body {
         LawBody::Expr(_) | LawBody::ForallVal { .. } => true,
         LawBody::Steps { .. } => {
@@ -994,6 +1217,19 @@ pub fn is_law_proved_for_waiver(
         }
         LawBody::Runs { .. } => false,
     }
+}
+
+/// Checks whether `law_name` qualifies for `standing = "proved"` on an unscoped `[[waiver]]`
+/// (Invariant I-8). Prefer [`is_law_proved_for_waiver_target`] whenever a machine/function scope
+/// is known so unrelated laws cannot grant `standing = "proved"`.
+#[must_use]
+pub fn is_law_proved_for_waiver(
+    core: &CoreProgram,
+    law_name: &str,
+    z3_laws: &[ProofLawRow],
+    lean_theorems: &[ProofLeanRow],
+) -> bool {
+    is_law_proved_for_waiver_target(core, law_name, None, None, z3_laws, lean_theorems)
 }
 
 #[cfg(test)]

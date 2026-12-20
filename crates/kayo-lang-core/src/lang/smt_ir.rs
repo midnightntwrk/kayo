@@ -2337,16 +2337,81 @@ impl Plan {
     }
 }
 
+/// Returns `true` if `expr` contains a `?` (`Expr::Try`) operator anywhere inside it.
+fn expr_has_try(expr: &Expr) -> bool {
+    match expr {
+        Expr::Try(..) => true,
+        Expr::Let { value, body, .. } => expr_has_try(value) || expr_has_try(body),
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => expr_has_try(cond) || expr_has_try(then_br) || expr_has_try(else_br),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => expr_has_try(scrutinee) || arms.iter().any(|(_, b)| expr_has_try(b)),
+        Expr::Some(e, _)
+        | Expr::Ok(e, _)
+        | Expr::Err(e, _)
+        | Expr::Unary { expr: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::Coerce { value: e, .. }
+        | Expr::IsPat { expr: e, .. } => expr_has_try(e),
+        Expr::Tuple(a, b, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => expr_has_try(a) || expr_has_try(b),
+        Expr::List(es, _)
+        | Expr::Call { args: es, .. }
+        | Expr::QualCall { args: Some(es), .. } => es.iter().any(expr_has_try),
+        Expr::MethodCall { base, args, .. } => {
+            expr_has_try(base) || args.iter().any(expr_has_try)
+        }
+        Expr::CtorStruct { fields, .. } | Expr::StructLit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_has_try(e))
+        }
+        Expr::ListFold {
+            list, init, body, ..
+        } => expr_has_try(list) || expr_has_try(init) || expr_has_try(body),
+        Expr::Assert { cond, rest, .. } => {
+            expr_has_try(cond) || rest.as_deref().is_some_and(expr_has_try)
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` if an autonomous rule can silently return `StepFlow::Stuck` after its
+/// `WhereClause::Requires` pass (via `WhereClause::Let`/`Emit`, or `?` in `diffs`/`state_trans`).
+fn earlier_rule_can_fail_after_requires(r: &RuleDecl) -> bool {
+    if r.where_clauses.iter().any(|wc| match wc {
+        WhereClause::Requires(e) => expr_has_try(e),
+        WhereClause::Let(..) | WhereClause::Emit(..) => true,
+    }) {
+        return true;
+    }
+    if r.diffs
+        .iter()
+        .filter_map(|d| d.after.as_ref())
+        .any(expr_has_try)
+    {
+        return true;
+    }
+    if r.state_trans.as_ref().is_some_and(|st| expr_has_try(&st.to)) {
+        return true;
+    }
+    false
+}
+
 /// Lowers a depth-2 consecutive machine rule window `(rule_a -> rule_b)` using sound scalar-tape
-/// frame projection, ignoring `WhereClause::Emit`, and negating lowerable higher-priority
-/// same-state rules.
+/// frame projection, exact scalar state-payload threading, ignoring `WhereClause::Emit`, and
+/// negating lowerable higher-priority same-state autonomous rules (only for autonomous targets!).
 ///
 /// Returns `Some((query, abstracted))` where `query.premises_only_script()` is `Unsat` ONLY if
 /// `rule_b` is provably unreachable immediately after `rule_a` (100% sound over-approximation for
 /// `Unsat`; `Sat` models when `abstracted == true` MUST NOT be treated as verified witnesses).
 #[doc(hidden)]
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "lowers priority shadowing, rule_a transition, scalar frame, and rule_b enabledness")]
+#[expect(clippy::too_many_lines, reason = "lowers priority shadowing, rule_a transition, scalar frame, state-payload threading, and rule_b enabledness")]
 pub fn lower_rule_window(
     core: &CoreProgram,
     machine_name: &str,
@@ -2359,13 +2424,19 @@ pub fn lower_rule_window(
         .iter()
         .enumerate()
         .find(|(_, r)| r.name == first_rule)?;
-    let r_b = m.rules.iter().find(|r| r.name == second_rule)?;
+    let (idx_b, r_b) = m
+        .rules
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.name == second_rule)?;
 
     let mut c = Lower::new(core);
     c.ignore_emit = true;
     c.observations = Some(Observations {
         effects: &core.fn_effects,
     });
+    // Share `state.*` inputs across `r_a` and earlier same-state autonomous rules on `pre`.
+    c.shared = Some(BTreeMap::new());
 
     // Scalar-tape frame projection: model all scalar tapes concretely, non-scalar tapes as framed.
     let mut pre = Tapes::new();
@@ -2379,38 +2450,48 @@ pub fn lower_rule_window(
         }
     }
 
-    // Priority shadowing: negate earlier autonomous rules in the same machine/state whose guards
-    // lower cleanly without projection or UF (omitting non-lowerable earlier rules is a sound
-    // over-approximation for `Unsat`).
-    let a_from = r_a.state_trans.as_ref().map(|st| match &st.from {
-        StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.as_str(),
-    });
-    for earlier in &m.rules[..idx_a] {
-        if earlier.input.is_some() || earlier.has_input_parens {
-            continue;
-        }
-        let e_from = earlier.state_trans.as_ref().map(|st| match &st.from {
+    // Priority shadowing for step 1: ONLY applies when `r_a` is autonomous (callable rules are
+    // invoked explicitly by name and are NEVER shadowed by earlier autonomous rules!).
+    let first_is_callable = r_a.input.is_some() || r_a.has_input_parens;
+    if !first_is_callable {
+        let a_from = r_a.state_trans.as_ref().map(|st| match &st.from {
             StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.as_str(),
         });
-        if e_from != a_from {
-            continue;
-        }
-        let saved_guards_len = c.query.guards.len();
-        let saved_funcs_len = c.query.functions.len();
-        let saved_proj = c.projected_pattern;
-        let saved_obs = c.observations.take();
-        let lowered_earlier = c.guards(m, earlier, &pre).is_some()
-            && !c.projected_pattern
-            && c.query.functions.len() == saved_funcs_len;
-        c.observations = saved_obs;
-        c.projected_pattern = saved_proj;
-        let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
-        if lowered_earlier && !added.is_empty() {
-            let mut conj = added[0].clone();
-            for g in added.into_iter().skip(1) {
-                conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+        for earlier in &m.rules[..idx_a] {
+            if earlier.input.is_some()
+                || earlier.has_input_parens
+                || earlier_rule_can_fail_after_requires(earlier)
+            {
+                continue;
             }
-            c.query.guards.push(E::Not(Box::new(conj)));
+            let e_from = earlier.state_trans.as_ref().map(|st| match &st.from {
+                StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.as_str(),
+            });
+            if e_from != a_from {
+                continue;
+            }
+            let saved_guards_len = c.query.guards.len();
+            let saved_funcs_len = c.query.functions.len();
+            let saved_proj = c.projected_pattern;
+            let saved_obs = c.observations.take();
+            let lowered_earlier = c.guards(m, earlier, &pre).is_some()
+                && !c.projected_pattern
+                && c.query.functions.len() == saved_funcs_len;
+            c.observations = saved_obs;
+            c.projected_pattern = saved_proj;
+            let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
+            if lowered_earlier {
+                if added.is_empty() {
+                    // Unconditionally enabled earlier rule in the same state completely shadows `r_a`.
+                    c.query.guards.push(E::BoolLit(false));
+                } else {
+                    let mut conj = added[0].clone();
+                    for g in added.into_iter().skip(1) {
+                        conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+                    }
+                    c.query.guards.push(E::Not(Box::new(conj)));
+                }
+            }
         }
     }
 
@@ -2477,6 +2558,112 @@ pub fn lower_rule_window(
             }
         } else {
             post.insert(t.name.clone(), Binding::Tape(t.name.clone()));
+        }
+    }
+
+    // Build a FRESH step-2 shared-input table for `r_b` (NEVER reusing step-1 `state.*` or
+    // `argument.*` variables!), threading `r_a.state_trans.to` scalar payloads when exact.
+    let mut post_shared: BTreeMap<String, E> = BTreeMap::new();
+    let b_from = r_b.state_trans.as_ref().map(|st| match &st.from {
+        StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.as_str(),
+    });
+    if let (Some(st_a), Some(b_from_name)) = (&r_a.state_trans, b_from) {
+        match &st_a.to {
+            Expr::QualCall { op, args, .. } => {
+                if op != b_from_name {
+                    // Direct state constructor mismatch: statically impossible!
+                    c.query.guards.push(E::BoolLit(false));
+                } else if let Some(arg_exprs) = args {
+                    let types = m.state_tuple(op);
+                    for (i, (arg_e, ty)) in arg_exprs.iter().zip(types).enumerate() {
+                        if let Some(post_st_var) = c.input(ty) {
+                            if let Some(val) = c
+                                .lower_to_smt_ir(arg_e, &scope_a, 0)
+                                .and_then(|v| v.coerce(ty))
+                            {
+                                c.query.updates.push((Some(post_st_var.clone()), val));
+                                post_shared.insert(format!("state.{i}"), post_st_var);
+                            } else {
+                                dropped_guard = true;
+                            }
+                        } else {
+                            dropped_guard = true;
+                        }
+                    }
+                }
+            }
+            Expr::CtorStruct {
+                variant, fields, ..
+            } => {
+                if variant == b_from_name {
+                    let sfields = m.state_fields(variant);
+                    for (fname, fexpr) in fields {
+                        if let Some(fd) = sfields.iter().find(|f| f.name == *fname) {
+                            if let Some(post_st_var) = c.input(&fd.ty) {
+                                if let Some(val) = c
+                                    .lower_to_smt_ir(fexpr, &scope_a, 0)
+                                    .and_then(|v| v.coerce(&fd.ty))
+                                {
+                                    c.query.updates.push((Some(post_st_var.clone()), val));
+                                    post_shared.insert(format!("state.{fname}"), post_st_var);
+                                } else {
+                                    dropped_guard = true;
+                                }
+                            } else {
+                                dropped_guard = true;
+                            }
+                        }
+                    }
+                } else {
+                    c.query.guards.push(E::BoolLit(false));
+                }
+            }
+            _ => {
+                // Dynamic target state (`if`/`match`/call): leave post-state unconstrained (sound).
+                dropped_guard = true;
+            }
+        }
+    }
+    c.shared = Some(post_shared);
+
+    // Priority shadowing for step 2 on `post`: ONLY when `r_b` is autonomous.
+    let second_is_callable = r_b.input.is_some() || r_b.has_input_parens;
+    if !second_is_callable {
+        for earlier in &m.rules[..idx_b] {
+            if earlier.input.is_some()
+                || earlier.has_input_parens
+                || earlier_rule_can_fail_after_requires(earlier)
+            {
+                continue;
+            }
+            let e_from = earlier.state_trans.as_ref().map(|st| match &st.from {
+                StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.as_str(),
+            });
+            if e_from != b_from {
+                continue;
+            }
+            let saved_guards_len = c.query.guards.len();
+            let saved_funcs_len = c.query.functions.len();
+            let saved_proj = c.projected_pattern;
+            let saved_obs = c.observations.take();
+            let lowered_earlier = c.guards(m, earlier, &post).is_some()
+                && !c.projected_pattern
+                && c.query.functions.len() == saved_funcs_len;
+            c.observations = saved_obs;
+            c.projected_pattern = saved_proj;
+            let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
+            if lowered_earlier {
+                if added.is_empty() {
+                    // Unconditionally enabled earlier rule in the same state completely shadows `r_b`.
+                    c.query.guards.push(E::BoolLit(false));
+                } else {
+                    let mut conj = added[0].clone();
+                    for g in added.into_iter().skip(1) {
+                        conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+                    }
+                    c.query.guards.push(E::Not(Box::new(conj)));
+                }
+            }
         }
     }
 
