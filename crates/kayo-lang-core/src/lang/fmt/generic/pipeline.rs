@@ -340,7 +340,22 @@ pub(crate) fn format_range_from_parsed(
     candidate.push_str(&out);
     candidate.push_str(&src[snap_end..]);
     let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
-    if parsed.is_ok() && !after.is_ok() {
+    if parsed.is_ok() {
+        if !after.is_ok() {
+            return None;
+        }
+        if check_token_spelling_fidelity_arena(&parsed.arena, &after.arena, policy.separators())
+            .is_err()
+        {
+            return None;
+        }
+    } else if check_resilient_token_preservation_arena(
+        &parsed.arena,
+        &after.arena,
+        policy.separators(),
+    )
+    .is_err()
+    {
         return None;
     }
     if check_comment_attachment_fidelity_arena(&parsed.arena, &after.arena).is_err() {
@@ -389,14 +404,18 @@ fn item_range_end(arena: &SyntaxArena, item: NodeId) -> usize {
     te
 }
 
-fn collect_top_level_items(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>) {
+pub(super) fn collect_top_level_items(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>) {
     for &el in cst.arena.node_children(node) {
         if let Some(child) = el.as_node() {
             let cn = cst.arena.node(child);
             let is_wrapper = cst.prod_info(cn.kind).is_some_and(|m| {
                 m.is_recursive_list
                     || (node == cst.arena.root
-                        && cn.child_len <= 2
+                        && cst
+                            .arena
+                            .node_children(child)
+                            .iter()
+                            .all(|&gc| gc.as_node().is_some())
                         && cst.arena.node_children(child).iter().any(|&gc| {
                             gc.as_node().is_some_and(|gcn| {
                                 cst.prod_info(cst.arena.node(gcn).kind)

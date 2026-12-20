@@ -1,0 +1,3 @@
+fn bad_missing_rhs(a: Int) -> Int {
+    a +
+}

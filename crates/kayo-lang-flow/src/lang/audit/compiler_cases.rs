@@ -32,6 +32,8 @@ enum Action {
     RenameMissing,
     DuplicateFunction,
     MistypeInteger,
+    /// Negative syntax fixture: BOTH `parse_program` AND `syntax.kayo` (`parse_kayo_cst`) MUST reject (`FMT-29a`).
+    ParseError,
 }
 
 fn error(detail: String) -> LangError {
@@ -45,6 +47,7 @@ fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
     let elaborate = || check_and_elaborate(&load_program_with_imports(path)?);
     let core = match action {
         Action::Elaborate => return elaborate().map(|_| ()),
+        Action::ParseError => return Ok(()),
         Action::StrictCompile => return elaborate()?.overlaps.check(false).map(|_| ()),
         Action::RenameMissing => {
             let src = std::fs::read_to_string(path).map_err(|e| LangError::Io {
@@ -87,6 +90,27 @@ pub fn check(
     let base = target.parent().unwrap_or(Path::new("."));
     let mut hits = BTreeMap::<String, Vec<String>>::new();
     for case in cases {
+        if case.action == Action::ParseError {
+            let path = base.join(&case.file);
+            let src = std::fs::read_to_string(&path).map_err(|e| LangError::Io {
+                context: path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+            let rust_rejected = crate::lang::parser::parse_program(&src).is_err();
+            let syntax_kayo_rejected = !crate::lang::fmt::parse_kayo_cst(&src).is_ok();
+            if !rust_rejected || !syntax_kayo_rejected {
+                return Err(error(format!(
+                    "{} (ParseError) bidirectional syntax mismatch: rust_parser_rejected={rust_rejected}, syntax_kayo_rejected={syntax_kayo_rejected}",
+                    case.file.display()
+                )));
+            }
+            hits.entry(case.expect.clone()).or_default().push(format!(
+                "compiler:{}:{:?}",
+                case.file.display(),
+                case.action
+            ));
+            continue;
+        }
         let result = exercise(&base.join(&case.file), case.action);
         let observed = result.as_ref().err().and_then(LangError::refusal_code);
         if observed != Some(case.expect.as_str()) {

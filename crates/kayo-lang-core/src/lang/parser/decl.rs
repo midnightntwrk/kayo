@@ -337,6 +337,7 @@ impl Parser {
         if self.eat(&TokenKind::DotDot) {
             self.expect(&TokenKind::Comma, "`,`")?;
             let (last, _) = self.expect_ident()?;
+            self.eat(&TokenKind::Comma);
             self.expect(&TokenKind::RBracket, "`]`")?;
             let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
             return Ok(LawBody::Runs {
@@ -353,6 +354,7 @@ impl Parser {
             self.expect(&TokenKind::DotDot, "`..`")?;
             self.expect(&TokenKind::Comma, "`,`")?;
             let (last, _) = self.expect_ident()?;
+            self.eat(&TokenKind::Comma);
             self.expect(&TokenKind::RBracket, "`]`")?;
             let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
             Ok(LawBody::Runs {
@@ -364,6 +366,7 @@ impl Parser {
                 body: pred,
             })
         } else {
+            self.eat(&TokenKind::Comma);
             self.expect(&TokenKind::RBracket, "`]`")?;
             let (machine, kind, pred) = self.parse_law_domain_and_pred()?;
             Ok(LawBody::Steps {

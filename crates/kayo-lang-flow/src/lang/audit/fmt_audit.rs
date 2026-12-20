@@ -12,7 +12,7 @@ use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::compare::{CanonicalOutcome, LegVerdict};
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
 use crate::lang::depset::{Fmt2dCacheEntry, FmtCacheFingerprint};
-use crate::lang::flow::{KayoFlowManifest, resolve_spec_root_dir};
+use crate::lang::flow::{Domain, KayoFlowManifest, resolve_spec_root_dir};
 use crate::lang::fmt::lint::SMASHED_LINE_MAX_CHARS;
 use crate::lang::fmt::{
     FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind, LintRule,
@@ -93,29 +93,68 @@ impl FmtAuditBackend<'_> {
         match self {
             Self::KayoLang { .. } => {
                 let parsed = crate::lang::fmt::parse_kayo_cst_with_lr_hits(src, lr_hits);
+                let rust_ok = crate::lang::parser::parse_program(src).is_ok();
                 if !parsed.is_ok() {
+                    if rust_ok {
+                        return Some(Err(
+                            "bidirectional syntax mismatch: rust parser accepted input that syntax.kayo rejected"
+                                .to_owned(),
+                        ));
+                    }
                     return None;
+                }
+                if !rust_ok {
+                    return Some(Err(
+                        "bidirectional syntax mismatch: syntax.kayo accepted input that rust parser rejected"
+                            .to_owned(),
+                    ));
                 }
                 Some(
                     crate::lang::fmt::format_parsed_detailed(src, &parsed, true)
-                        .map(|det| ParsedFmtOutcome {
-                            formatted: det.formatted,
-                            unchanged: det.unchanged,
-                            coverage: det.coverage,
-                            has_lints: !det.lints.is_empty(),
-                        })
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| e.to_string())
+                        .and_then(|det| {
+                            let fast_lints = if det.unchanged {
+                                crate::lang::fmt::lint_kayo_smashed_lines(src, &parsed)
+                            } else {
+                                let after = crate::lang::fmt::parse_kayo_cst(&det.formatted);
+                                crate::lang::fmt::lint_kayo_smashed_lines(&det.formatted, &after)
+                            };
+                            if fast_lints != det.lints {
+                                return Err(format!(
+                                    "lint_arena_smashed_lines drifted from format_parsed_detailed ({} vs {} lints)",
+                                    fast_lints.len(),
+                                    det.lints.len()
+                                ));
+                            }
+                            Ok(ParsedFmtOutcome {
+                                formatted: det.formatted,
+                                unchanged: det.unchanged,
+                                coverage: det.coverage,
+                                has_lints: !det.lints.is_empty(),
+                            })
+                        }),
                 )
             }
             Self::Generic(g) => crate::lang::cst::try_format_grammar_source_detailed_with_lr_hits(
                 g, src, lr_hits,
             )
             .map(|res| {
-                res.map(|det| ParsedFmtOutcome {
-                    formatted: det.formatted,
-                    unchanged: det.unchanged,
-                    coverage: det.coverage,
-                    has_lints: !det.lints.is_empty(),
+                res.and_then(|det| {
+                    let fast_lints =
+                        crate::lang::cst::lint_grammar_smashed_lines(g, &det.formatted);
+                    if fast_lints != det.lints {
+                        return Err(format!(
+                            "lint_grammar_smashed_lines drifted from format_grammar_source_detailed ({} vs {} lints)",
+                            fast_lints.len(),
+                            det.lints.len()
+                        ));
+                    }
+                    Ok(ParsedFmtOutcome {
+                        formatted: det.formatted,
+                        unchanged: det.unchanged,
+                        coverage: det.coverage,
+                        has_lints: !det.lints.is_empty(),
+                    })
                 })
             }),
         }
@@ -400,6 +439,12 @@ pub(super) fn evaluate_fmt_projections(
         })
         .flat_map(|p| p.cases.iter().cloned())
         .collect();
+    let module_case_ids: BTreeSet<&str> = manifest
+        .program
+        .iter()
+        .filter(|p| p.modules())
+        .map(|p| p.id.as_str())
+        .collect();
     let fmt_tc = ToolchainId::current();
 
     for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
@@ -411,6 +456,8 @@ pub(super) fn evaluate_fmt_projections(
             run_fmt_audit(
                 FmtAuditBackend::Generic(grammar),
                 &leg_key,
+                proj.applies_to,
+                &module_case_ids,
                 &fmt_property_cases,
                 case_entries,
                 &mut fmt_fired_rules,
@@ -425,6 +472,8 @@ pub(super) fn evaluate_fmt_projections(
                     spec_root: &spec_root,
                 },
                 &leg_key,
+                proj.applies_to,
+                &module_case_ids,
                 &fmt_property_cases,
                 case_entries,
                 &mut fmt_fired_rules,
@@ -444,11 +493,14 @@ pub(super) fn evaluate_fmt_projections(
 
 #[expect(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "single unified fmt audit pipeline for both kayo-lang and user-defined grammars"
 )]
 fn run_fmt_audit(
     backend: FmtAuditBackend<'_>,
     leg_key: &str,
+    applies_to: Domain,
+    module_case_ids: &BTreeSet<&str>,
     fmt_property_cases: &BTreeSet<String>,
     case_entries: &mut [CaseAuditEntry],
     fmt_fired_rules: &mut BTreeSet<String>,
@@ -463,7 +515,13 @@ fn run_fmt_audit(
     let prod_prefix = backend.prod_rule_prefix();
 
     for case in case_entries.iter_mut() {
-        if !backend.should_visit_case(case) {
+        let is_module = module_case_ids.contains(case.id.as_str());
+        let domain_ok = match applies_to {
+            Domain::All => true,
+            Domain::Single => !is_module,
+            Domain::Modules => is_module,
+        };
+        if !domain_ok || !backend.should_visit_case(case) {
             continue;
         }
         let src_b3 = super::review::blake3_hex(&case.source);

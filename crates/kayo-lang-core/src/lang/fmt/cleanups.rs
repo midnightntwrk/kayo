@@ -126,6 +126,7 @@ pub fn sort_imports(src: &str) -> Result<(String, bool), FormatError> {
 
         // Collect a contiguous active run of `Import` items, stopping on blank lines or `fmt_off`.
         let run_start = i;
+        let mut emitted_verbatim = false;
         while i < top_items.len() {
             let cand = top_items[i];
             if !is_import_top_item(&parsed, cand) {
@@ -146,11 +147,13 @@ pub fn sort_imports(src: &str) -> Result<(String, bool), FormatError> {
             }
             let after_cand =
                 update_fmt_off_from_arena_child(arena, ArenaChild::node(cand), false);
-            if after_cand {
-                // This import ends with trailing `// kayo-fmt: off`; stop before including it if
-                // we already have items, or emit it verbatim.
+            let has_internal_fmt_off = node_contains_fmt_off_toggle(arena, cand);
+            if after_cand || has_internal_fmt_off {
+                // This import enters `// kayo-fmt: off` (trailing or mid-import); stop before
+                // including it if we already have items, or emit it verbatim.
                 if i == run_start {
-                    fmt_off = true;
+                    fmt_off = after_cand;
+                    emitted_verbatim = true;
                     let (cs, ce) = arena.node_full_range(cand);
                     out.push_str(&src[cs..ce]);
                     cursor = ce;
@@ -161,7 +164,7 @@ pub fn sort_imports(src: &str) -> Result<(String, bool), FormatError> {
             i += 1;
         }
 
-        if i > run_start && !fmt_off {
+        if i > run_start && !emitted_verbatim && !fmt_off {
             if emit_sorted_import_run(&parsed, &top_items[run_start..i], run_start == 0, &mut out) {
                 changed = true;
             }
@@ -182,6 +185,26 @@ pub fn sort_imports(src: &str) -> Result<(String, bool), FormatError> {
     }
     let did_change = changed || formatted != src;
     Ok((formatted, did_change))
+}
+
+fn node_contains_fmt_off_toggle(arena: &SyntaxArena, node: NodeId) -> bool {
+    let nd = arena.node(node);
+    if !nd.has_comments() || nd.first_tok == crate::lang::syntax_tree::ARENA_NO_TOKEN {
+        return false;
+    }
+    let src = arena.source();
+    for idx in (nd.first_tok as usize)..=(nd.last_tok as usize) {
+        let tid = crate::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+        if arena
+            .token_leading(tid)
+            .iter()
+            .chain(arena.token_trailing(tid))
+            .any(|tr| tr.is_comment() && super::lint::comment_toggles_fmt(tr.text(src)) == Some(true))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn collect_top_level_nodes(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>) {

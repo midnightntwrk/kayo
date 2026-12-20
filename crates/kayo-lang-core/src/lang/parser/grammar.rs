@@ -520,6 +520,7 @@ impl Parser {
                                     "take" => {
                                         self.expect(&TokenKind::LParen, "`(`")?;
                                         let expr = self.parse_expr()?;
+                                        self.eat(&TokenKind::Comma);
                                         self.expect(&TokenKind::RParen, "`)`")?;
                                         (ByteReadKind::Take, Some(Box::new(expr)))
                                     }

@@ -134,14 +134,16 @@ pub fn kayo_lang_observed_spacing_boundaries(
     observed_spacing_boundaries(&eng.runtime, term_pairs, &eng.declared_directive_keys)
 }
 
-/// Runs all 5 universal metamorphic formatter operators over `syntax.kayo` and `corpus_sources`.
+/// Runs all 6 universal metamorphic formatter operators over `syntax.kayo` and `corpus_sources`,
+/// enforcing the full `parse_program` + `canon_surface` oracle + `lint_arena_smashed_lines` parity
+/// on every metamorphic candidate (`FMT-29a`/`FMT-29b`).
 #[must_use]
 pub fn run_kayo_metamorphic_suite(corpus_sources: &[String]) -> MetamorphicSuiteResult {
     let eng = kayo_lang_engine();
-    metamorphic::run_metamorphic_suite(&eng.runtime, &eng.policy, corpus_sources)
+    metamorphic::run_metamorphic_suite(&eng.runtime, &eng.policy, corpus_sources, true)
 }
 
-/// Runs all 5 universal metamorphic formatter operators over any user-defined `CoreGrammar`.
+/// Runs all 6 universal metamorphic formatter operators over any user-defined `CoreGrammar`.
 #[must_use]
 pub fn run_grammar_metamorphic_suite(
     g: &crate::lang::core_ir::CoreGrammar,
@@ -149,7 +151,7 @@ pub fn run_grammar_metamorphic_suite(
 ) -> MetamorphicSuiteResult {
     let rt = g.runtime_cache.runtime(g);
     let policy = generic::cached_format_policy_for(g);
-    metamorphic::run_metamorphic_suite(&rt, &policy, corpus_sources)
+    metamorphic::run_metamorphic_suite(&rt, &policy, corpus_sources, false)
 }
 
 /// Computes the deterministic World-2 BLAKE3 policy digest of `syntax.kayo`'s active formatting
@@ -390,11 +392,29 @@ pub fn format_source_resilient(src: &str) -> ResilientFormatResult {
 }
 
 /// Resilient formatting reusing an already-parsed `kayo-lang` CST (zero re-parse in `kayo lsp`!).
+///
+/// Enforces the exact same full `syntax.kayo` + `parse_program`/`canon_surface` oracle as
+/// [`format_parsed_detailed`] whenever `parsed.is_ok()`, falling back safely to `src` instead of
+/// silently bypassing `parse_program` (`FMT-29a`).
 #[must_use]
 pub fn format_kayo_resilient_from_parsed(
     src: &str,
     parsed: &GrammarCstResult,
 ) -> ResilientFormatResult {
+    if parsed.is_ok() {
+        return match format_parsed_detailed(src, parsed, false) {
+            Ok(det) => ResilientFormatResult {
+                formatted: det.formatted,
+                had_errors: false,
+                preserved_error_nodes: 0,
+            },
+            Err(_) => ResilientFormatResult {
+                formatted: src.to_owned(),
+                had_errors: false,
+                preserved_error_nodes: 0,
+            },
+        };
+    }
     let eng = kayo_lang_engine();
     format_resilient_from_parsed(&eng.runtime, &eng.policy, src, parsed)
 }
@@ -415,6 +435,9 @@ pub fn format_range(
 
 /// Range formatting reusing an already-parsed `kayo-lang` CST (zero re-parse in `kayo lsp`!).
 ///
+/// Enforces the exact same `parse_program` + `canon_surface` oracle as [`format_parsed_detailed`]
+/// whenever `parsed.is_ok()` (`FMT-29a`).
+///
 /// # Errors
 /// Returns [`FormatError`] only if range verification fails.
 pub fn format_kayo_range_from_parsed(
@@ -424,14 +447,31 @@ pub fn format_kayo_range_from_parsed(
     end_byte: usize,
 ) -> Result<Option<(usize, usize, String)>, FormatError> {
     let eng = kayo_lang_engine();
-    Ok(format_range_from_parsed(
+    let Some((s, e, repl)) = format_range_from_parsed(
         &eng.runtime,
         &eng.policy,
         src,
         parsed,
         start_byte,
         end_byte,
-    ))
+    ) else {
+        return Ok(None);
+    };
+    if parsed.is_ok()
+        && let Ok(prog_before) = parse_program(src)
+    {
+        let mut candidate = String::with_capacity(src.len() + repl.len());
+        candidate.push_str(&src[..s]);
+        candidate.push_str(&repl);
+        candidate.push_str(&src[e..]);
+        let Ok(prog_after) = parse_program(&candidate) else {
+            return Ok(None);
+        };
+        if canon_surface(&prog_before) != canon_surface(&prog_after) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((s, e, repl)))
 }
 
 /// Runs the compiled `syntax.kayo` formatter with a deliberate [`GenericFmtMutantKind`] fault

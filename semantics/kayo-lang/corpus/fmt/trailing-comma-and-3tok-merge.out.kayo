@@ -1,0 +1,113 @@
+enum WireMsg {
+    Chunk(Bytes),
+}
+
+grammar WireSliceG: Bytes <-> WireMsg {
+    WireMsg {
+        len:Bytes::u8 payload:Bytes::take(
+            len,
+        ) <-> WireMsg::Chunk(payload);
+    }
+}
+
+enum Step {
+    Wait,
+    Done,
+}
+
+machine Stepper {
+    tapes {
+        ops: List<Step>,
+        acc: Int,
+    }
+
+    states {
+        Ready,
+        NeedInput,
+        Finished,
+    }
+
+    rule pause: Ready -> NeedInput {
+        ops: [Step::Wait, rest @ ..] => rest,
+    }
+
+    rule feed(delta: Int): NeedInput -> Ready {
+        acc: a => a + delta,
+    }
+
+    rule finish: Ready -> Finished {
+        ops: [Step::Done, rest @ ..] => rest,
+    }
+}
+
+query saw_pause_then_done(trace: Trace<Stepper>) -> Bool {
+    match (trace) {
+        [
+            ..,
+            s1,
+            mid @ ..,
+            s2,
+            ..,
+        ] where {
+            requires s1.tapes.ops is [Step::Wait, ..];
+            requires s2.state is Stepper::Finished;
+        } => true,
+        _ => false,
+    }
+}
+
+fn check_single_arg_trailing_and_tuple(x: Int) -> Int {
+    assert(
+        x > 0,
+    );
+    let opt = Option::Some(
+        x,
+    );
+    let ok_res: Result<Int, Str> = Result::Ok(
+        x + 1,
+    );
+    let err_res: Result<Int, Str> = Result::Err(
+        "nope",
+    );
+    let a = match (opt) {
+        Option::Some(
+            v,
+        ) => v,
+        Option::None => 0,
+    };
+    let b = match (ok_res) {
+        Result::Ok(
+            v,
+        ) => v,
+        Result::Err(
+            _,
+        ) => 0,
+    };
+    let c = match (err_res) {
+        Result::Ok(
+            v,
+        ) => v,
+        Result::Err(
+            _,
+        ) => 1,
+    };
+    let nested = ((10, 20), 30);
+    let t = nested.0 .1;
+    let fp = match (1.5) {
+        1.5 => 1,
+        _ => 0,
+    };
+    a + b + c + t + fp
+}
+
+test fmt_trailing_comma_and_3tok_merge {
+    let trace = Stepper::run({
+        ops: [Step::Wait, Step::Done],
+        acc: 0,
+    }) handle {
+        NeedInput => feed(
+            7,
+        ),
+    };
+    (check_single_arg_trailing_and_tuple(5), trace.last.tapes.acc, saw_pause_then_done(trace))
+}

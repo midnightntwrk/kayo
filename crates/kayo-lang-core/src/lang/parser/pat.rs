@@ -300,6 +300,7 @@ impl Parser {
     pub(super) fn parse_paren_single_pat(&mut self) -> Result<(Pat, Span), LangError> {
         self.expect(&TokenKind::LParen, "`(`")?;
         let inner = self.parse_pat()?;
+        self.eat(&TokenKind::Comma);
         let end = self.expect(&TokenKind::RParen, "`)`")?;
         Ok((inner, end))
     }

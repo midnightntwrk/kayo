@@ -11,14 +11,16 @@
 use crate::lang::cst::{GrammarCstResult, parse_grammar_cst_with_runtime};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
 use crate::lang::fmt::generic::{
-    CompiledFormatPolicy, PF_EBNF_SEP, PF_STEERABLE, format_grammar_range,
-    format_grammar_resilient, format_grammar_source, format_parsed_with_runtime,
-    format_range_from_parsed, format_resilient_from_parsed,
+    CompiledFormatPolicy, GenericFormatDetailed, PF_EBNF_SEP, PF_STEERABLE,
+    format_grammar_cst_once, format_grammar_range, format_grammar_resilient, format_grammar_source,
+    format_parsed_with_runtime, format_range_from_parsed, format_resilient_from_parsed,
+    lint_arena_smashed_lines,
 };
 use crate::lang::fmt::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
 };
 use crate::lang::syntax_tree::NodeId;
+use std::sync::OnceLock;
 
 /// Result of running one universal metamorphic operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,13 +63,14 @@ impl MetamorphicSuiteResult {
     }
 }
 
-/// Runs all 5 universal metamorphic formatter operators against `(rt, policy)` and a corpus of
+/// Runs all 6 universal metamorphic formatter operators against `(rt, policy)` and a corpus of
 /// valid source strings (sorted deterministically by caller or internally).
 #[must_use]
 pub(crate) fn run_metamorphic_suite(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
     corpus_sources: &[String],
+    verify_kayo_parser: bool,
 ) -> MetamorphicSuiteResult {
     let mut sample: Vec<&str> = corpus_sources
         .iter()
@@ -76,18 +79,62 @@ pub(crate) fn run_metamorphic_suite(
         .collect();
     sample.sort_unstable();
     sample.dedup();
-    // Pick up to 8 evenly-spaced deterministic representatives so runtime stays <50ms.
+    // Pick up to 8 evenly-spaced deterministic representatives for heavy ops, and up to 24 for
+    // the steerable multiline sweep so all distinct `(parent_kind, list_kind)` pairs are covered
+    // while staying fast even in debug-mode `hillclimb` runs.
     let picked = select_deterministic(&sample, 8);
+    let sweep_sample = select_deterministic(&sample, 24);
 
     let results = vec![
         op_prefix_and_deletion_sweep(rt, policy, &picked),
-        op_trivia_product_injection(rt, policy, &picked),
-        op_decl_isolation_monotonicity(rt, policy, &picked),
+        op_trivia_product_injection(rt, policy, &picked, verify_kayo_parser),
+        op_decl_isolation_monotonicity(rt, policy, &picked, verify_kayo_parser),
         op_format_range_boundary_sweep(rt, policy, &picked),
-        op_steerable_multiline_sweep(rt, policy, &picked),
+        op_steerable_multiline_sweep(rt, policy, &sweep_sample, verify_kayo_parser),
         op_adversarial_non_c_synthetic_suite(),
     ];
     MetamorphicSuiteResult { results }
+}
+
+/// Shared metamorphic oracle: verifies all 5 generic invariants, exact `lint_arena_smashed_lines`
+/// parity against `format_grammar_cst_once.lints`, and (when `verify_kayo_parser == true`)
+/// bidirectional `syntax.kayo` <-> `parse_program` + `canon_surface` invariance (`FMT-29a`/`29b`).
+fn verify_metamorphic_candidate(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+    parsed: &GrammarCstResult,
+    verify_kayo_parser: bool,
+) -> Result<GenericFormatDetailed, String> {
+    let det = format_parsed_with_runtime(rt, policy, src, parsed, None, false)?;
+    // Zero-shadow-logic lint parity check without a redundant second full format pass!
+    let fast_lints = if det.unchanged {
+        lint_arena_smashed_lines(rt, parsed, policy, src)
+    } else {
+        let after = parse_grammar_cst_with_runtime(rt, &det.formatted, false);
+        lint_arena_smashed_lines(rt, &after, policy, &det.formatted)
+    };
+    if fast_lints != det.lints {
+        return Err(format!(
+            "lint_arena_smashed_lines drifted from format_grammar_cst_once ({} vs {} lints)",
+            fast_lints.len(),
+            det.lints.len()
+        ));
+    }
+    if verify_kayo_parser {
+        let prog_before = crate::lang::parser::parse_program(src).map_err(|e| {
+            format!("syntax.kayo accepted input that rust parser rejected: {e}")
+        })?;
+        let prog_after = crate::lang::parser::parse_program(&det.formatted).map_err(|e| {
+            format!("formatted output rejected by rust parser: {e}\n{}", det.formatted)
+        })?;
+        let d_before = crate::lang::hash::canon_surface(&prog_before);
+        let d_after = crate::lang::hash::canon_surface(&prog_after);
+        if d_before != d_after {
+            return Err(format!("canon_surface drifted ({d_before} != {d_after})"));
+        }
+    }
+    Ok(det)
 }
 
 fn select_deterministic<'a>(items: &[&'a str], max: usize) -> Vec<&'a str> {
@@ -266,6 +313,7 @@ fn op_trivia_product_injection(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
     sources: &[&str],
+    verify_kayo_parser: bool,
 ) -> MetamorphicOpResult {
     const ID: &str = "metamorphic::trivia-product-injection";
     let mut probes = 0usize;
@@ -382,7 +430,8 @@ fn op_trivia_product_injection(
                 continue;
             }
             probes += 1;
-            if let Err(err) = format_parsed_with_runtime(rt, policy, &candidate, &parsed, None, false)
+            if let Err(err) =
+                verify_metamorphic_candidate(rt, policy, &candidate, &parsed, verify_kayo_parser)
             {
                 return MetamorphicOpResult {
                     id: ID,
@@ -403,7 +452,13 @@ fn op_trivia_product_injection(
                     let p = parse_grammar_cst_with_runtime(rt, &wrapped, false);
                     if p.is_ok() {
                         probes += 1;
-                        match format_parsed_with_runtime(rt, policy, &wrapped, &p, None, false) {
+                        match verify_metamorphic_candidate(
+                            rt,
+                            policy,
+                            &wrapped,
+                            &p,
+                            verify_kayo_parser,
+                        ) {
                             Err(err) => {
                                 return MetamorphicOpResult {
                                     id: ID,
@@ -432,7 +487,13 @@ fn op_trivia_product_injection(
                     let p = parse_grammar_cst_with_runtime(rt, &wrapped, false);
                     if p.is_ok() {
                         probes += 1;
-                        match format_parsed_with_runtime(rt, policy, &wrapped, &p, None, false) {
+                        match verify_metamorphic_candidate(
+                            rt,
+                            policy,
+                            &wrapped,
+                            &p,
+                            verify_kayo_parser,
+                        ) {
                             Err(err) => {
                                 return MetamorphicOpResult {
                                     id: ID,
@@ -501,6 +562,7 @@ fn op_decl_isolation_monotonicity(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
     sources: &[&str],
+    verify_kayo_parser: bool,
 ) -> MetamorphicOpResult {
     const ID: &str = "metamorphic::decl-isolation-monotonicity";
     let mut probes = 0usize;
@@ -596,7 +658,7 @@ fn op_decl_isolation_monotonicity(
                 continue;
             }
             probes += 1;
-            match format_parsed_with_runtime(rt, policy, &combined, &parsed, None, false) {
+            match verify_metamorphic_candidate(rt, policy, &combined, &parsed, verify_kayo_parser) {
                 Err(err) => {
                     return MetamorphicOpResult {
                         id: ID,
@@ -652,83 +714,145 @@ fn collect_top_decls(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>
     }
 }
 
-/// Operator 5 (new in `FMT-25b`): All-Steerable-List Multiline Sweep — discovers distinct
-/// steerable list kinds across sample sources, forces each single-line list multi-line by
-/// injecting a newline after its first separator (or first token), and runs the full 5-oracle
-/// (catching non-brace closer bugs like `Map<\n Int,\n Str\n>` and `forall a: Int,\n b: Int.`).
+fn build_parent_kind_map(arena: &crate::lang::syntax_tree::SyntaxArena) -> Vec<u16> {
+    let mut parent_kind = vec![0u16; arena.nodes.len()];
+    for (p_idx, p_node) in arena.nodes.iter().enumerate() {
+        let pid = NodeId(u32::try_from(p_idx).unwrap_or(0));
+        for &ch in arena.node_children(pid) {
+            if let Some(cid) = ch.as_node() {
+                let c_idx = cid.0 as usize;
+                if c_idx < parent_kind.len() {
+                    parent_kind[c_idx] = p_node.kind.0;
+                }
+            }
+        }
+    }
+    parent_kind
+}
+
+fn find_steerable_break_point(
+    parsed: &GrammarCstResult,
+    src: &str,
+    first_tok: crate::lang::syntax_tree::TokenId,
+    last_tok: crate::lang::syntax_tree::TokenId,
+    sep: &str,
+) -> Option<(bool, usize, Option<String>)> {
+    for tid_u32 in first_tok.0..=last_tok.0 {
+        let tid = crate::lang::syntax_tree::TokenId(tid_u32);
+        if parsed.arena.token_text(tid) == sep {
+            let t = parsed.arena.token(tid);
+            let pos = (t.text_start + t.text_len) as usize;
+            if pos < src.len() && src.is_char_boundary(pos) {
+                return Some((false, pos, None));
+            }
+        }
+    }
+    // Cardinality-1 delimited probe: break right after immediately preceding open delim!
+    let prev_idx = first_tok.0.checked_sub(1)?;
+    let open_tid = crate::lang::syntax_tree::TokenId(prev_idx);
+    if !matches!(parsed.arena.token_text(open_tid), "(" | "[" | "{" | "<") {
+        return None;
+    }
+    let ot = parsed.arena.token(open_tid);
+    let pos = (ot.text_start + ot.text_len) as usize;
+    if pos >= src.len() || !src.is_char_boundary(pos) {
+        return None;
+    }
+    let head = prev_idx
+        .checked_sub(1)
+        .map_or("", |hi| {
+            parsed
+                .arena
+                .token_text(crate::lang::syntax_tree::TokenId(hi))
+        })
+        .to_owned();
+    Some((true, pos, Some(head)))
+}
+
+/// Operator 5 (upgraded in `FMT-29a`): All-Steerable-List Multiline Sweep — discovers every
+/// distinct `(parent_kind, list_kind, is_single_elem)` across corpus sources, forces BOTH
+/// multi-element lists (breaking after `sep`) AND 1-element delimited lists (breaking right after
+/// `open_delim` `(`/`[`/`{`/`<`, catching `Option::Some(x,)`, `assert(cond,)`, `Bytes::take(n,)`)
+/// multi-line, and runs the full oracle (including `parse_program` + `canon_surface` for
+/// `kayo-lang`!).
 fn op_steerable_multiline_sweep(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
     sources: &[&str],
+    verify_kayo_parser: bool,
 ) -> MetamorphicOpResult {
     const ID: &str = "metamorphic::steerable-multiline-sweep";
     let mut probes = 0usize;
-    let mut seen_kinds = std::collections::BTreeSet::new();
+    let mut seen_contexts: std::collections::BTreeSet<(u16, u16, bool)> =
+        std::collections::BTreeSet::new();
+    let mut seen_single_heads: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
 
     for &src in sources {
-        if seen_kinds.len() >= 12 {
-            break;
-        }
         let parsed = parse_grammar_cst_with_runtime(rt, src, false);
         if !parsed.is_ok() {
             continue;
         }
+        let parent_kind = build_parent_kind_map(&parsed.arena);
+
         for (nid_idx, nd) in parsed.arena.nodes.iter().enumerate() {
-            if seen_kinds.len() >= 12 {
-                break;
-            }
             let Some((_, pf)) = policy.prod_info_for(nd.kind) else {
                 continue;
             };
             if (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) == 0
                 || nd.has_any_newline()
                 || nd.full_len == 0
-                || seen_kinds.contains(&nd.kind)
             {
                 continue;
             }
             let nid = NodeId(u32::try_from(nid_idx).unwrap_or(0));
-            let Some(first_tok) = parsed.arena.first_token(nid) else {
-                continue;
-            };
-            let Some(last_tok) = parsed.arena.last_token(nid) else {
+            let (Some(first_tok), Some(last_tok)) =
+                (parsed.arena.first_token(nid), parsed.arena.last_token(nid))
+            else {
                 continue;
             };
             let sep = pf.sep_str.as_deref().unwrap_or(",");
-            // Find the first separator inside `[first_tok..=last_tok]` to break right after it.
-            let mut break_at = None;
-            for tid_u32 in first_tok.0..=last_tok.0 {
-                let tid = crate::lang::syntax_tree::TokenId(tid_u32);
-                if parsed.arena.token_text(tid) == sep {
-                    let t = parsed.arena.token(tid);
-                    let pos = (t.text_start + t.text_len) as usize;
-                    if pos < src.len() && src.is_char_boundary(pos) {
-                        break_at = Some(pos);
-                        break;
-                    }
-                }
-            }
-            let Some(pos) = break_at else {
+            let Some((is_single, break_pos, single_head)) =
+                find_steerable_break_point(&parsed, src, first_tok, last_tok, sep)
+            else {
                 continue;
             };
+
+            let ctx_key = (parent_kind[nid_idx], nd.kind.0, is_single);
+            let new_ctx = !seen_contexts.contains(&ctx_key);
+            let new_head = single_head.as_ref().is_some_and(|h| {
+                !h.is_empty() && seen_single_heads.len() < 16 && !seen_single_heads.contains(h)
+            });
+            if !new_ctx && !new_head {
+                continue;
+            }
+            if probes >= 32 {
+                break;
+            }
+
             let mut candidate = String::with_capacity(src.len() + 2);
-            candidate.push_str(&src[..pos]);
+            candidate.push_str(&src[..break_pos]);
             candidate.push('\n');
-            candidate.push_str(&src[pos..]);
+            candidate.push_str(&src[break_pos..]);
             let p_cand = parse_grammar_cst_with_runtime(rt, &candidate, false);
             if !p_cand.is_ok() {
                 continue;
             }
-            seen_kinds.insert(nd.kind);
+            seen_contexts.insert(ctx_key);
+            if let Some(h) = single_head
+                && !h.is_empty()
+            {
+                seen_single_heads.insert(h);
+            }
             probes += 1;
             if let Err(err) =
-                format_parsed_with_runtime(rt, policy, &candidate, &p_cand, None, false)
+                verify_metamorphic_candidate(rt, policy, &candidate, &p_cand, verify_kayo_parser)
             {
                 return MetamorphicOpResult {
                     id: ID,
                     probes,
                     failure: Some(format!(
-                        "multiline steerable `{}` failed oracle: {err}",
+                        "multiline steerable `{}` (single_elem={is_single}) failed oracle: {err}",
                         parsed.kind_name(nd.kind)
                     )),
                 };
@@ -848,17 +972,21 @@ fn op_format_range_boundary_sweep(
     }
 }
 
-/// Operator 5: Adversarial non-C synthetic DSL suite (`#`/`--` comments, `|`/`:`/`.` separators,
-/// non-C production names, nested same-delimiter productions).
-#[expect(clippy::too_many_lines, reason = "exercises two distinct synthetic non-C grammars end-to-end")]
+/// Operator 6: Adversarial non-C synthetic DSL suite (`#`/`--` comments, `{- -}` non-C block
+/// comments, `|`/`:`/`.` separators, 3-token `FloatLit` + `<->` literal merge hazards, non-C
+/// production names, nested same-delimiter productions). Grammars are compiled once via
+/// `OnceLock` (`FMT-29c`/`FMT-29e`).
+#[expect(clippy::too_many_lines, reason = "exercises four distinct synthetic non-C grammars end-to-end")]
 fn op_adversarial_non_c_synthetic_suite() -> MetamorphicOpResult {
     const ID: &str = "metamorphic::adversarial-non-c-dsls";
-    let mut probes = 0usize;
+    type SyntheticEntry = (&'static str, crate::lang::core_ir::CoreGrammar, &'static str);
+    static SYNTHETIC_GRAMMARS: OnceLock<Result<Vec<SyntheticEntry>, String>> = OnceLock::new();
 
-    let specs: &[(&str, &str, &str, &str)] = &[
-        (
-            "hash-pipe-dsl",
-            r##"
+    let compiled_entries = SYNTHETIC_GRAMMARS.get_or_init(|| {
+        let specs: &[(&str, &str, &str, &str)] = &[
+            (
+                "hash-pipe-dsl",
+                r##"
 enum Row { Pair(Str, Str) }
 enum RowSeq { One(Row), More(Row, RowSeq) }
 enum Sheet { Rows(RowSeq) }
@@ -886,12 +1014,12 @@ grammar PipeLang: PipeLex <-> Sheet {
     }
 }
 "##,
-            "PipeLang",
-            "# header comment\na : 1 | b : 2\n# trailing eof\n",
-        ),
-        (
-            "dash-dot-nested-dsl",
-            r#"
+                "PipeLang",
+                "# header comment\na : 1 | b : 2\n# trailing eof\n",
+            ),
+            (
+                "dash-dot-nested-dsl",
+                r#"
 enum DExpr { Atom(Str), Wrap(DExpr), Dot(DExpr, Str) }
 tokens DotLex {
     #[skip] Ws = "[ \t\r\n]+",
@@ -908,12 +1036,12 @@ grammar DotLang: DotLex <-> DExpr {
     }
 }
 "#,
-            "DotLang",
-            "-- nested same-delimiter check\n( ( foo . bar ) . baz )\n",
-        ),
-        (
-            "ocaml-comment-and-float-merge-dsl",
-            r#"
+                "DotLang",
+                "-- nested same-delimiter check\n( ( foo . bar ) . baz )\n",
+            ),
+            (
+                "ocaml-comment-and-3tok-float-merge-dsl",
+                r#"
 enum OExpr { Num(Str), Flt(Str), Star(OExpr), Wrap(OExpr), Dot(OExpr, OExpr) }
 tokens OLex {
     #[skip] Ws = "[ \t\r\n]+",
@@ -934,40 +1062,67 @@ grammar OLang: OLex <-> OExpr {
     }
 }
 "#,
-            "OLang",
-            "(* ocaml block *) ( * 1 . 0 )\n",
-        ),
-    ];
+                "OLang",
+                // Exercises BOTH `(*` comment-opener AND `0. 1` (adjacent `0.` + spaced `1`) 3-token merge!
+                "(* ocaml block *) ( * 1. 0. 2 )\n",
+            ),
+            (
+                "haskell-comment-and-3tok-lit-merge-dsl",
+                r#"
+enum HExpr { Var(Str), Neg(HExpr), Angle(HExpr), Bi(HExpr, HExpr) }
+tokens HLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] CurlComment = "\{-([^-]|-[^}])*\-\}",
+    Ident: Str = "[a-z]+",
+}
+grammar HLang: HLex <-> HExpr {
+    Ident(x) <-> HExpr::Var(x);
+    "-" e:HExpr <-> HExpr::Neg(e);
+    "<" e:HExpr ">" <-> HExpr::Angle(e);
+    a:HExpr "<->" b:HExpr <-> HExpr::Bi(a, b);
+    format {
+        tight_after "-";
+        tight_inside "<" ">";
+    }
+}
+"#,
+                "HLang",
+                // Exercises `{- -}` non-C block comment (no `*`, no `block` in name) + `<` + `-` + `>` 3-token literal merge!
+                "{- haskell\nblock -} < - a > <-> b\n",
+            ),
+        ];
 
-    for &(label, spec_src, grammar_name, sample_input) in specs {
-        probes += 1;
-        let parsed_prog = match crate::lang::parser::parse_program(spec_src) {
-            Ok(p) => p,
-            Err(e) => {
-                return MetamorphicOpResult {
-                    id: ID,
-                    probes,
-                    failure: Some(format!("synthetic DSL `{label}` failed to parse: {e}")),
-                };
-            }
-        };
-        let compiled = match crate::lang::check_and_elaborate(&parsed_prog) {
-            Ok(p) => p,
-            Err(e) => {
-                return MetamorphicOpResult {
-                    id: ID,
-                    probes,
-                    failure: Some(format!("synthetic DSL `{label}` failed to elaborate: {e}")),
-                };
-            }
-        };
-        let Some(g) = compiled.grammars.iter().find(|g| g.name == grammar_name) else {
+        let mut out = Vec::with_capacity(specs.len());
+        for &(label, spec_src, grammar_name, sample_input) in specs {
+            let parsed_prog = crate::lang::parser::parse_program(spec_src)
+                .map_err(|e| format!("synthetic DSL `{label}` failed to parse: {e}"))?;
+            let compiled = crate::lang::check_and_elaborate(&parsed_prog)
+                .map_err(|e| format!("synthetic DSL `{label}` failed to elaborate: {e}"))?;
+            let g = compiled
+                .grammars
+                .iter()
+                .find(|g| g.name == grammar_name)
+                .cloned()
+                .ok_or_else(|| format!("grammar `{grammar_name}` missing in `{label}`"))?;
+            out.push((label, g, sample_input));
+        }
+        Ok(out)
+    });
+
+    let entries = match compiled_entries {
+        Ok(v) => v,
+        Err(err) => {
             return MetamorphicOpResult {
                 id: ID,
-                probes,
-                failure: Some(format!("grammar `{grammar_name}` missing in `{label}`")),
+                probes: 1,
+                failure: Some(err.clone()),
             };
-        };
+        }
+    };
+
+    let mut probes = 0usize;
+    for (label, g, sample_input) in entries {
+        probes += 1;
         let formatted = match format_grammar_source(g, sample_input) {
             Ok(f) => f,
             Err(e) => {
@@ -978,7 +1133,19 @@ grammar OLang: OLex <-> OExpr {
                 };
             }
         };
-        // Resilient & range formatting must also succeed cleanly on non-C DSLs.
+        // Resilient & range formatting + lint parity must also succeed cleanly on non-C DSLs.
+        let rt = g.runtime_cache.runtime(g);
+        let policy = super::generic::cached_format_policy_for(g);
+        let p_fmt = parse_grammar_cst_with_runtime(&rt, &formatted, false);
+        let fast_lints = lint_arena_smashed_lines(&rt, &p_fmt, &policy, &formatted);
+        let (_, _, full_lints) = format_grammar_cst_once(&rt, &p_fmt, &policy, &formatted, None, false);
+        if fast_lints != full_lints {
+            return MetamorphicOpResult {
+                id: ID,
+                probes,
+                failure: Some(format!("synthetic DSL `{label}` lint parity drifted")),
+            };
+        }
         let cut = sample_input.len() / 2;
         let cut = (0..=cut)
             .rev()

@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use clap::Args;
@@ -18,10 +18,12 @@ use kayo_dsl::lang::cache::ToolchainId;
 use kayo_dsl::lang::core_ir::CoreGrammar;
 use kayo_dsl::lang::cst::{
     expand_grammar_smashed_lines, format_grammar_source_with_lints, lint_grammar_smashed_lines,
+    parse_grammar_cst_resilient,
 };
 use kayo_dsl::lang::fmt::{
-    SmashedLineLint, SourceCorpusExclusionCache, expand_smashed_lines, fmt_policy_blake3,
-    format_source_with_lints, lint_kayo_smashed_lines, parse_kayo_cst, sort_imports,
+    FormatError, SmashedLineLint, SourceCorpusExclusionCache, expand_smashed_lines,
+    fmt_policy_blake3, format_source_with_lints, lint_kayo_smashed_lines, parse_kayo_cst,
+    sort_imports,
 };
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +133,54 @@ struct FmtLintEntry {
 struct FmtFileError {
     path: String,
     error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    col: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct FmtErrorDetail {
+    message: String,
+    line: Option<usize>,
+    col: Option<usize>,
+}
+
+impl FmtErrorDetail {
+    fn plain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            line: None,
+            col: None,
+        }
+    }
+
+    fn from_kayo_err(err: &FormatError) -> Self {
+        let (line, col) = match err {
+            FormatError::InputParse(lang_err) => lang_err
+                .span()
+                .map_or((None, None), |sp| (Some(sp.line as usize), Some(sp.col as usize))),
+            _ => (None, None),
+        };
+        Self {
+            message: err.to_string(),
+            line,
+            col,
+        }
+    }
+
+    fn from_grammar_err(g: &CoreGrammar, src: &str, msg: String) -> Self {
+        let parsed = parse_grammar_cst_resilient(g, src);
+        let (line, col) = parsed
+            .diagnostics
+            .first()
+            .map_or((None, None), |d| (Some(d.span.line), Some(d.span.col)));
+        Self {
+            message: msg,
+            line,
+            col,
+        }
+    }
 }
 
 /// Single-file stat+BLAKE3 clean index (`FMT-22`/`FMT-26`):
@@ -356,51 +406,50 @@ enum FmtBackend<'a> {
 }
 
 impl FmtBackend<'_> {
-    fn policy_hash(self) -> String {
-        match self {
-            Self::KayoLang => fmt_policy_blake3().to_owned(),
-            Self::Generic(g) => g.fmt_policy_blake3(),
-        }
-    }
-
     fn apply_cleanups(
         self,
         src: &str,
         mode: FmtExecMode,
-    ) -> Result<Cow<'_, str>, String> {
+    ) -> Result<Cow<'_, str>, FmtErrorDetail> {
         let mut working = Cow::Borrowed(src);
-        if mode.sort_imports {
-            match self {
-                Self::KayoLang => {
-                    working = Cow::Owned(sort_imports(&working).map_err(|e| e.to_string())?.0);
-                }
-                Self::Generic(_) => {
-                    return Err(
-                        "`--sort-imports` is only supported for `.kayo` files (not `--spec`)"
-                            .to_owned(),
-                    );
-                }
-            }
+        if mode.sort_imports && matches!(self, Self::KayoLang) {
+            // In polyglot auto-routing mode (`kayo fmt --sort-imports .`), non-`.kayo` DSL files
+            // simply skip import sorting (explicit `--spec` + `--sort-imports` is rejected by
+            // `validate_flags`).
+            working = Cow::Owned(
+                sort_imports(&working)
+                    .map_err(|e| FmtErrorDetail::from_kayo_err(&e))?
+                    .0,
+            );
         }
         if mode.expand_smashed {
             working = match self {
-                Self::KayoLang => {
-                    Cow::Owned(expand_smashed_lines(&working).map_err(|e| e.to_string())?.0)
-                }
-                Self::Generic(g) => Cow::Owned(expand_grammar_smashed_lines(g, &working)?.0),
+                Self::KayoLang => Cow::Owned(
+                    expand_smashed_lines(&working)
+                        .map_err(|e| FmtErrorDetail::from_kayo_err(&e))?
+                        .0,
+                ),
+                Self::Generic(g) => Cow::Owned(
+                    expand_grammar_smashed_lines(g, &working)
+                        .map_err(|msg| FmtErrorDetail::from_grammar_err(g, &working, msg))?
+                        .0,
+                ),
             };
         }
         Ok(working)
     }
 
-    fn format_with_lints(self, src: &str) -> Result<(String, Vec<SmashedLineLint>), String> {
+    fn format_with_lints(
+        self,
+        src: &str,
+    ) -> Result<(String, Vec<SmashedLineLint>), FmtErrorDetail> {
         match self {
             Self::KayoLang => format_source_with_lints(src)
                 .map(|d| (d.formatted, d.lints))
-                .map_err(|e| e.to_string()),
-            Self::Generic(g) => {
-                format_grammar_source_with_lints(g, src).map(|d| (d.formatted, d.lints))
-            }
+                .map_err(|e| FmtErrorDetail::from_kayo_err(&e)),
+            Self::Generic(g) => format_grammar_source_with_lints(g, src)
+                .map(|d| (d.formatted, d.lints))
+                .map_err(|msg| FmtErrorDetail::from_grammar_err(g, src, msg)),
         }
     }
 
@@ -431,7 +480,7 @@ enum FileOutcome {
         diff: Option<String>,
     },
     Formatted(Vec<SmashedLineLint>),
-    Error(String),
+    Error(FmtErrorDetail),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -460,6 +509,276 @@ struct FmtRunCtx<'a> {
     mode: FmtExecMode,
     index: Option<&'a CleanIndexStore>,
     policy_hash: &'a str,
+}
+
+/// Loaded `CoreProgram` + precomputed per-grammar `fmt_policy_blake3` hashes (shared across
+/// threads via `Arc` with zero cloning).
+struct LoadedSpec {
+    core: Box<kayo_dsl::lang::core_ir::CoreProgram>,
+    ext_to_idx: BTreeMap<String, usize>,
+    policy_hashes: Vec<String>,
+}
+
+/// Per-`kayo.toml` lazy polyglot entry: discovery reads ONLY the tiny TOML `extensions` table,
+/// deferring `load_spec_core` into `OnceLock` until a matching non-`.kayo` file is actually
+/// formatted (zero cold-start tax on `.kayo` files — `FMT-29d`).
+struct LazyManifest {
+    manifest_path: PathBuf,
+    ext_to_name: BTreeMap<String, String>,
+    loaded: OnceLock<Result<Arc<LoadedSpec>, String>>,
+}
+
+impl LazyManifest {
+    fn get_or_load(&self) -> Result<&Arc<LoadedSpec>, String> {
+        let res = self.loaded.get_or_init(|| {
+            let core = load_spec_core(&self.manifest_path).map_err(|e| e.to_string())?;
+            let mut ext_to_idx = BTreeMap::new();
+            for (ext, gname) in &self.ext_to_name {
+                let Some(gidx) = core.grammars.iter().position(|g| g.name == *gname) else {
+                    return Err(format!(
+                        "manifest `{}` declares [[grammar]] `{gname}` which is not defined in its spec",
+                        self.manifest_path.display()
+                    ));
+                };
+                ext_to_idx.insert(ext.clone(), gidx);
+            }
+            let policy_hashes = core
+                .grammars
+                .iter()
+                .map(CoreGrammar::fmt_policy_blake3)
+                .collect();
+            Ok(Arc::new(LoadedSpec {
+                core,
+                ext_to_idx,
+                policy_hashes,
+            }))
+        });
+        res.as_ref().map_err(Clone::clone)
+    }
+}
+
+enum ResolvedBackend {
+    KayoLang {
+        policy_hash: String,
+    },
+    Generic {
+        spec: Arc<LoadedSpec>,
+        grammar_idx: usize,
+    },
+}
+
+impl ResolvedBackend {
+    fn as_backend(&self) -> FmtBackend<'_> {
+        match self {
+            Self::KayoLang { .. } => FmtBackend::KayoLang,
+            Self::Generic { spec, grammar_idx } => {
+                FmtBackend::Generic(&spec.core.grammars[*grammar_idx])
+            }
+        }
+    }
+
+    fn policy_hash(&self) -> &str {
+        match self {
+            Self::KayoLang { policy_hash } => policy_hash,
+            Self::Generic { spec, grammar_idx } => &spec.policy_hashes[*grammar_idx],
+        }
+    }
+}
+
+enum RouterMode {
+    ExplicitSpec {
+        spec: Arc<LoadedSpec>,
+        grammar_idx: usize,
+    },
+    Auto {
+        manifests: Mutex<BTreeMap<PathBuf, Arc<LazyManifest>>>,
+        dir_to_manifest: Mutex<BTreeMap<PathBuf, Option<PathBuf>>>,
+    },
+}
+
+/// Single lazy workspace router unifying `.kayo`, explicit `--spec`, and multi-manifest
+/// `kayo.toml` `[[grammar]]` routing across files, directories, `--stdin-filepath`, `--stdout`,
+/// `--staged`/`--changed`, and `--sort-imports` (`FMT-29d`).
+struct WorkspaceRouter {
+    mode: RouterMode,
+    kayo_policy_hash: String,
+}
+
+impl WorkspaceRouter {
+    fn for_args(args: &FmtArgs) -> Result<Self, CliError> {
+        let kayo_policy_hash = fmt_policy_blake3().to_owned();
+        if let Some(spec_path) = &args.spec {
+            let core = load_spec_core(spec_path)?;
+            let grammar = select_grammar(&core, args.grammar.as_deref(), spec_path)?;
+            let grammar_idx = core
+                .grammars
+                .iter()
+                .position(|g| std::ptr::eq(g, grammar))
+                .unwrap_or(0);
+            let policy_hashes = core
+                .grammars
+                .iter()
+                .map(CoreGrammar::fmt_policy_blake3)
+                .collect();
+            return Ok(Self {
+                mode: RouterMode::ExplicitSpec {
+                    spec: Arc::new(LoadedSpec {
+                        core,
+                        ext_to_idx: BTreeMap::new(),
+                        policy_hashes,
+                    }),
+                    grammar_idx,
+                },
+                kayo_policy_hash,
+            });
+        }
+        if args.grammar.is_some() {
+            return Err(CliError::InvalidArgument(
+                "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
+            ));
+        }
+        Ok(Self {
+            mode: RouterMode::Auto {
+                manifests: Mutex::new(BTreeMap::new()),
+                dir_to_manifest: Mutex::new(BTreeMap::new()),
+            },
+            kayo_policy_hash,
+        })
+    }
+
+    const fn is_explicit_spec(&self) -> bool {
+        matches!(self.mode, RouterMode::ExplicitSpec { .. })
+    }
+
+    /// Cached upward lookup for the nearest `kayo.toml` declaring `[[grammar]]` (reads ONLY the
+    /// tiny TOML manifest, NEVER calling `load_spec_core`).
+    fn nearest_lazy_manifest(&self, path: &Path) -> Option<Arc<LazyManifest>> {
+        let RouterMode::Auto {
+            manifests,
+            dir_to_manifest,
+        } = &self.mode
+        else {
+            return None;
+        };
+        let raw_dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        };
+        let start_dir = fs::canonicalize(&raw_dir).unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&raw_dir))
+                .unwrap_or(raw_dir)
+        });
+        if let Ok(guard) = dir_to_manifest.lock()
+            && let Some(cached) = guard.get(&start_dir)
+        {
+            let mpath = cached.as_ref()?;
+            return manifests.lock().ok()?.get(mpath).cloned();
+        }
+
+        let mut dir = start_dir.clone();
+        let mut found: Option<(PathBuf, Arc<LazyManifest>)> = None;
+        loop {
+            if let Ok(guard) = dir_to_manifest.lock()
+                && let Some(cached) = guard.get(&dir)
+            {
+                if let Some(mpath) = cached
+                    && let Some(lm) = manifests.lock().ok().and_then(|m| m.get(mpath).cloned())
+                {
+                    found = Some((mpath.clone(), lm));
+                }
+                break;
+            }
+            let candidate = dir.join("kayo.toml");
+            if candidate.is_file()
+                && let Ok(manifest) = kayo_dsl::lang::manifest::KayoManifest::load(&candidate)
+                && !manifest.grammars.is_empty()
+            {
+                let mut ext_to_name = BTreeMap::new();
+                for decl in &manifest.grammars {
+                    for ext in &decl.extensions {
+                        ext_to_name.insert(ext.to_ascii_lowercase(), decl.name.clone());
+                    }
+                }
+                if !ext_to_name.is_empty() {
+                    let lm = manifests
+                        .lock()
+                        .ok()
+                        .map(|mut map| {
+                            map.entry(candidate.clone())
+                                .or_insert_with(|| {
+                                    Arc::new(LazyManifest {
+                                        manifest_path: candidate.clone(),
+                                        ext_to_name,
+                                        loaded: OnceLock::new(),
+                                    })
+                                })
+                                .clone()
+                        })?;
+                    found = Some((candidate, lm));
+                    break;
+                }
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+        if let Ok(mut guard) = dir_to_manifest.lock() {
+            guard.insert(start_dir, found.as_ref().map(|(p, _)| p.clone()));
+        }
+        found.map(|(_, lm)| lm)
+    }
+
+    /// Fast discovery filter (zero spec elaboration!): matches `.kayo` files and any file whose
+    /// nearest `kayo.toml` declares its extension (or every file in `--spec` mode).
+    fn matches_path(&self, path: &Path) -> bool {
+        if self.is_explicit_spec() {
+            return true;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return false;
+        };
+        let lower = ext.to_ascii_lowercase();
+        if lower == "kayo" {
+            return true;
+        }
+        self.nearest_lazy_manifest(path)
+            .is_some_and(|lm| lm.ext_to_name.contains_key(&lower))
+    }
+
+    /// Resolves the concrete formatter backend for `path`, lazily loading the manifest's spec
+    /// ONLY when `path` matches a non-`.kayo` `[[grammar]]` extension!
+    fn resolve_for_path(&self, path: Option<&Path>) -> Result<ResolvedBackend, FmtErrorDetail> {
+        if let RouterMode::ExplicitSpec { spec, grammar_idx } = &self.mode {
+            return Ok(ResolvedBackend::Generic {
+                spec: Arc::clone(spec),
+                grammar_idx: *grammar_idx,
+            });
+        }
+        if let Some(p) = path
+            && let Some(ext) = p.extension().and_then(|e| e.to_str())
+        {
+            let lower = ext.to_ascii_lowercase();
+            if lower != "kayo"
+                && let Some(lm) = self.nearest_lazy_manifest(p)
+                && lm.ext_to_name.contains_key(&lower)
+            {
+                let loaded = lm.get_or_load().map_err(FmtErrorDetail::plain)?;
+                if let Some(&gidx) = loaded.ext_to_idx.get(&lower) {
+                    return Ok(ResolvedBackend::Generic {
+                        spec: Arc::clone(loaded),
+                        grammar_idx: gidx,
+                    });
+                }
+            }
+        }
+        Ok(ResolvedBackend::KayoLang {
+            policy_hash: self.kayo_policy_hash.clone(),
+        })
+    }
 }
 
 impl FmtArgs {
@@ -499,51 +818,66 @@ impl FmtArgs {
     }
 }
 
-/// Executes `kayo fmt` and returns `(clean_exit, rendered_output)`.
+/// Executes `kayo fmt` through ONE unified lazy `WorkspaceRouter` pipeline (`FMT-29d`) and
+/// returns `(clean_exit, rendered_output)`.
 ///
 /// # Errors
 /// Returns [`CliError`] on invalid CLI arguments, I/O errors, or JSON serialization failure.
 pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError> {
     args.validate_flags()?;
-
-    if let Some(spec_path) = &args.spec {
-        let core = load_spec_core(spec_path)?;
-        let grammar = select_grammar(&core, args.grammar.as_deref(), spec_path)?;
-        return run_with_backend(FmtBackend::Generic(grammar), args, json_output);
-    }
-
-    if args.grammar.is_some() {
-        return Err(CliError::InvalidArgument(
-            "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
-        ));
-    }
+    let router = WorkspaceRouter::for_args(args)?;
 
     if args.stdin {
         let mut buf = String::new();
         std::io::stdin().read_to_string(&mut buf)?;
-        return run_stdin_str(FmtBackend::KayoLang, &buf, args, json_output);
+        let resolved = router
+            .resolve_for_path(args.stdin_filepath.as_deref())
+            .map_err(|e| CliError::InvalidArgument(e.message))?;
+        return run_stdin_str(resolved.as_backend(), &buf, args, json_output);
     }
 
-    let inputs = resolve_inputs(FmtBackend::KayoLang, args)?;
-
-    // Zero-flag polyglot `kayo.toml` `[[grammar]]` auto-discovery (`FMT-28a`).
-    if let Some(poly) = discover_polyglot_router(&inputs)? {
-        if args.stdout {
-            if inputs.len() != 1 || !inputs[0].is_file() {
-                return Err(CliError::InvalidArgument(
-                    "`kayo fmt --stdout` requires exactly one target file path".to_owned(),
-                ));
-            }
-            let backend = poly.backend_for(&inputs[0]);
-            return run_stdout(backend, &inputs, args);
-        }
-        return run_polyglot(&poly, &inputs, args, json_output);
-    }
-
+    let inputs = resolve_inputs(&router, args)?;
     if args.stdout {
-        return run_stdout(FmtBackend::KayoLang, &inputs, args);
+        if inputs.len() != 1 || !inputs[0].is_file() {
+            return Err(CliError::InvalidArgument(
+                "`kayo fmt --stdout` requires exactly one target file path".to_owned(),
+            ));
+        }
+        let resolved = router
+            .resolve_for_path(Some(&inputs[0]))
+            .map_err(|e| CliError::InvalidArgument(e.message))?;
+        return run_stdout(resolved.as_backend(), &inputs, args);
     }
-    run_with_backend(FmtBackend::KayoLang, args, json_output)
+
+    let (active_files, skipped_source_corpus) = discover_active_files(&router, &inputs, args)?;
+    let mode = args.exec_mode();
+    let index = open_clean_index(args, mode, &default_user_cas_dir());
+
+    let per_file = run_parallel_lpt(&active_files, |path| match router.resolve_for_path(Some(path))
+    {
+        Ok(resolved) => {
+            let ctx = FmtRunCtx {
+                backend: resolved.as_backend(),
+                mode,
+                index: index.as_ref(),
+                policy_hash: resolved.policy_hash(),
+            };
+            process_single_file(path, ctx)
+        }
+        Err(err) => FileOutcome::Error(err),
+    });
+    if let Some(store) = index {
+        store.flush();
+    }
+
+    let report = assemble_report(
+        mode.is_check(),
+        active_files.len(),
+        skipped_source_corpus,
+        None,
+        per_file,
+    );
+    render_report(&report, json_output)
 }
 
 fn select_grammar<'a>(
@@ -582,245 +916,6 @@ fn select_grammar<'a>(
     )))
 }
 
-struct PolyglotRouter {
-    core: Box<kayo_dsl::lang::core_ir::CoreProgram>,
-    /// Lowercase extension (without `.`) -> index into `core.grammars`.
-    ext_to_grammar: BTreeMap<String, usize>,
-}
-
-impl PolyglotRouter {
-    fn backend_for(&self, path: &Path) -> FmtBackend<'_> {
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            return FmtBackend::KayoLang;
-        };
-        let lower = ext.to_ascii_lowercase();
-        if let Some(&idx) = self.ext_to_grammar.get(&lower) {
-            FmtBackend::Generic(&self.core.grammars[idx])
-        } else {
-            FmtBackend::KayoLang
-        }
-    }
-
-    fn matches_path(&self, path: &Path) -> bool {
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            return false;
-        };
-        let lower = ext.to_ascii_lowercase();
-        lower == "kayo" || self.ext_to_grammar.contains_key(&lower)
-    }
-}
-
-fn find_nearest_polyglot_manifest(start: &Path) -> Option<PathBuf> {
-    let mut cur = if start.is_file() {
-        start.parent()?.to_path_buf()
-    } else {
-        start.to_path_buf()
-    };
-    if cur.as_os_str().is_empty() {
-        cur = PathBuf::from(".");
-    }
-    let mut dir = fs::canonicalize(&cur).unwrap_or(cur);
-    loop {
-        let candidate = dir.join("kayo.toml");
-        if candidate.is_file()
-            && let Ok(manifest) = kayo_dsl::lang::manifest::KayoManifest::load(&candidate)
-            && !manifest.grammars.is_empty()
-        {
-            return Some(candidate);
-        }
-        if !dir.pop() {
-            return None;
-        }
-    }
-}
-
-fn discover_polyglot_router(inputs: &[PathBuf]) -> Result<Option<PolyglotRouter>, CliError> {
-    let Some(first) = inputs.first() else {
-        return Ok(None);
-    };
-    let Some(manifest_path) = find_nearest_polyglot_manifest(first) else {
-        return Ok(None);
-    };
-    let manifest = kayo_dsl::lang::manifest::KayoManifest::load(&manifest_path).map_err(|e| {
-        CliError::InvalidArgument(format!("manifest `{}`: {e}", manifest_path.display()))
-    })?;
-    let core = load_spec_core(&manifest_path)?;
-    let mut ext_to_grammar = BTreeMap::new();
-    for decl in &manifest.grammars {
-        let Some(gidx) = core.grammars.iter().position(|g| g.name == decl.name) else {
-            return Err(CliError::InvalidArgument(format!(
-                "manifest `{}` declares [[grammar]] `{}` which is not defined in `{}`",
-                manifest_path.display(),
-                decl.name,
-                manifest.entry_path().display()
-            )));
-        };
-        for ext in &decl.extensions {
-            ext_to_grammar.insert(ext.clone(), gidx);
-        }
-    }
-    if ext_to_grammar.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(PolyglotRouter {
-        core,
-        ext_to_grammar,
-    }))
-}
-
-fn collect_polyglot_targets(
-    path: &Path,
-    router: &PolyglotRouter,
-    out: &mut Vec<PathBuf>,
-) -> Result<(), CliError> {
-    if path.is_file() {
-        if router.matches_path(path) {
-            out.push(path.to_path_buf());
-        }
-        return Ok(());
-    }
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let child = entry.path();
-        let name = entry.file_name();
-        if let Some(s) = name.to_str()
-            && matches!(s, ".git" | "target" | ".lake" | "node_modules")
-        {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            collect_polyglot_targets(&child, router, out)?;
-        } else if router.matches_path(&child) {
-            out.push(child);
-        }
-    }
-    Ok(())
-}
-
-fn run_polyglot(
-    router: &PolyglotRouter,
-    inputs: &[PathBuf],
-    args: &FmtArgs,
-    json_output: bool,
-) -> Result<(bool, String), CliError> {
-    let mut files = Vec::new();
-    for input in inputs {
-        if !input.exists() {
-            return Err(CliError::InvalidArgument(format!(
-                "path does not exist: {}",
-                input.display()
-            )));
-        }
-        collect_polyglot_targets(input, router, &mut files)?;
-    }
-    files.sort();
-    let files = canonical_dedup_paths(files);
-
-    let (active_files, skipped_source_corpus) = if args.scope.include_source_corpus {
-        (files, 0)
-    } else {
-        let mut skipped = 0usize;
-        let mut active = Vec::with_capacity(files.len());
-        let mut excl_cache = SourceCorpusExclusionCache::new();
-        for path in files {
-            if excl_cache.is_excluded(&path) {
-                skipped += 1;
-            } else {
-                active.push(path);
-            }
-        }
-        (active, skipped)
-    };
-
-    let mode = args.exec_mode();
-    let index = open_clean_index(args, mode, &default_user_cas_dir());
-    let kayo_policy_hash = fmt_policy_blake3().to_owned();
-    let grammar_policy_hashes: Vec<String> = router
-        .core
-        .grammars
-        .iter()
-        .map(CoreGrammar::fmt_policy_blake3)
-        .collect();
-
-    let per_file = run_parallel_lpt(&active_files, |path| {
-        let backend = router.backend_for(path);
-        let policy_hash: &str = match backend {
-            FmtBackend::KayoLang => &kayo_policy_hash,
-            FmtBackend::Generic(g) => {
-                let idx = router
-                    .core
-                    .grammars
-                    .iter()
-                    .position(|cg| std::ptr::eq(cg, g))
-                    .unwrap_or(0);
-                &grammar_policy_hashes[idx]
-            }
-        };
-        let ctx = FmtRunCtx {
-            backend,
-            mode,
-            index: index.as_ref(),
-            policy_hash,
-        };
-        process_single_file(path, ctx)
-    });
-    if let Some(store) = index {
-        store.flush();
-    }
-
-    let report = assemble_report(
-        mode.is_check(),
-        active_files.len(),
-        skipped_source_corpus,
-        None,
-        per_file,
-    );
-    render_report(&report, json_output)
-}
-
-fn run_with_backend(
-    backend: FmtBackend<'_>,
-    args: &FmtArgs,
-    json_output: bool,
-) -> Result<(bool, String), CliError> {
-    if args.stdin {
-        let mut buf = String::new();
-        std::io::stdin().read_to_string(&mut buf)?;
-        return run_stdin_str(backend, &buf, args, json_output);
-    }
-
-    let inputs = resolve_inputs(backend, args)?;
-    if args.stdout {
-        return run_stdout(backend, &inputs, args);
-    }
-
-    let (active_files, skipped_source_corpus) = discover_active_files(backend, &inputs, args)?;
-    let mode = args.exec_mode();
-    let index = open_clean_index(args, mode, &default_user_cas_dir());
-    let policy_hash = backend.policy_hash();
-
-    let ctx = FmtRunCtx {
-        backend,
-        mode,
-        index: index.as_ref(),
-        policy_hash: &policy_hash,
-    };
-
-    let per_file = run_parallel_lpt(&active_files, |path| process_single_file(path, ctx));
-    if let Some(store) = index {
-        store.flush();
-    }
-
-    let report = assemble_report(
-        mode.is_check(),
-        active_files.len(),
-        skipped_source_corpus,
-        None,
-        per_file,
-    );
-    render_report(&report, json_output)
-}
-
 fn run_stdin_str(
     backend: FmtBackend<'_>,
     src: &str,
@@ -834,10 +929,10 @@ fn run_stdin_str(
     let mode = args.exec_mode();
     let working = backend
         .apply_cleanups(src, mode)
-        .map_err(|err| CliError::InvalidArgument(format!("{label}: {err}")))?;
+        .map_err(|err| CliError::InvalidArgument(format!("{label}: {}", err.message)))?;
     let (formatted, post_lints) = backend
         .format_with_lints(&working)
-        .map_err(|err| CliError::InvalidArgument(format!("{label}: {err}")))?;
+        .map_err(|err| CliError::InvalidArgument(format!("{label}: {}", err.message)))?;
     if !mode.is_check() && !json_output {
         return Ok((true, formatted));
     }
@@ -880,10 +975,10 @@ fn run_stdin_str(
     render_report(&report, json_output)
 }
 
-fn resolve_inputs(backend: FmtBackend<'_>, args: &FmtArgs) -> Result<Vec<PathBuf>, CliError> {
-    let kayo_only = matches!(backend, FmtBackend::KayoLang);
+fn resolve_inputs(router: &WorkspaceRouter, args: &FmtArgs) -> Result<Vec<PathBuf>, CliError> {
     if args.scope.staged || args.scope.changed {
-        let mut git_files = collect_git_targets(args.scope.staged, args.scope.changed, kayo_only)?;
+        let mut git_files = collect_git_targets(args.scope.staged, args.scope.changed)?;
+        git_files.retain(|p| router.matches_path(p));
         if !args.paths.is_empty() {
             // Intersect git-changed files with explicitly provided path filters when both are given.
             let canon_roots: Vec<PathBuf> = args
@@ -899,7 +994,7 @@ fn resolve_inputs(backend: FmtBackend<'_>, args: &FmtArgs) -> Result<Vec<PathBuf
         return Ok(git_files);
     }
     if args.paths.is_empty() {
-        if kayo_only {
+        if !router.is_explicit_spec() {
             return Ok(vec![PathBuf::from(".")]);
         }
         return Err(CliError::InvalidArgument(
@@ -924,10 +1019,10 @@ fn run_stdout(
     let mode = args.exec_mode();
     let working = backend
         .apply_cleanups(&src, mode)
-        .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?;
+        .map_err(|err| CliError::InvalidArgument(format!("{}: {}", inputs[0].display(), err.message)))?;
     let (formatted, _) = backend
         .format_with_lints(&working)
-        .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?;
+        .map_err(|err| CliError::InvalidArgument(format!("{}: {}", inputs[0].display(), err.message)))?;
     Ok((true, formatted))
 }
 
@@ -944,11 +1039,10 @@ fn canonical_dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 fn discover_active_files(
-    backend: FmtBackend<'_>,
+    router: &WorkspaceRouter,
     inputs: &[PathBuf],
     args: &FmtArgs,
 ) -> Result<(Vec<PathBuf>, usize), CliError> {
-    let kayo_only = matches!(backend, FmtBackend::KayoLang);
     let mut files = Vec::new();
     for input in inputs {
         if !input.exists() {
@@ -957,12 +1051,12 @@ fn discover_active_files(
                 input.display()
             )));
         }
-        collect_targets(input, kayo_only, &mut files)?;
+        collect_targets(input, router, &mut files)?;
     }
     files.sort();
     let files = canonical_dedup_paths(files);
 
-    if !kayo_only || args.scope.include_source_corpus {
+    if router.is_explicit_spec() || args.scope.include_source_corpus {
         return Ok((files, 0));
     }
     let mut skipped = 0usize;
@@ -1047,10 +1141,12 @@ fn assemble_report(
                     });
                 }
             }
-            FileOutcome::Error(error) => {
+            FileOutcome::Error(err) => {
                 report.errors.push(FmtFileError {
                     path: path_str,
-                    error,
+                    error: err.message,
+                    line: err.line,
+                    col: err.col,
                 });
             }
         }
@@ -1119,9 +1215,9 @@ where
                 .ok()
                 .and_then(|mut g| g.take())
                 .unwrap_or_else(|| {
-                    FileOutcome::Error(format!(
+                    FileOutcome::Error(FmtErrorDetail::plain(format!(
                         "formatter worker panicked ({panicked_workers} worker(s) failed)"
-                    ))
+                    )))
                 });
             (path.clone(), outcome)
         })
@@ -1145,7 +1241,7 @@ fn process_single_file(path: &Path, ctx: FmtRunCtx<'_>) -> FileOutcome {
     // 2. Open once and fstat the open descriptor (zero pre-read stat TOCTOU!).
     let (src, fstat) = match read_file_with_fstat(&canon) {
         Ok(pair) => pair,
-        Err(e) => return FileOutcome::Error(e.to_string()),
+        Err(e) => return FileOutcome::Error(FmtErrorDetail::plain(e.to_string())),
     };
 
     // 3. Fallback BLAKE3 content hit when mtime changed or racily clean without content change.
@@ -1219,7 +1315,7 @@ fn finalize_file_outcome(
         };
     }
     if let Err(e) = write_formatted_preserving_meta(canonical_path, formatted.as_bytes()) {
-        return FileOutcome::Error(e.to_string());
+        return FileOutcome::Error(FmtErrorDetail::plain(e.to_string()));
     }
     if let Some(store) = ctx.index {
         let new_stat = file_stat_tuple(canonical_path);
@@ -1342,11 +1438,7 @@ fn render_report(report: &FmtReport, json_output: bool) -> Result<(bool, String)
 
 /// Resolves git-staged and/or git-changed paths safely from any subdirectory using
 /// `git rev-parse --show-toplevel` + `git diff -z` (unioning both when `--staged --changed`).
-fn collect_git_targets(
-    staged: bool,
-    changed: bool,
-    kayo_only: bool,
-) -> Result<Vec<PathBuf>, CliError> {
+fn collect_git_targets(staged: bool, changed: bool) -> Result<Vec<PathBuf>, CliError> {
     let top_spec = kayo_process::ProcessSpec::new("git").args(["rev-parse", "--show-toplevel"]);
     let top_out = kayo_process::run(&top_spec).map_err(|e| {
         CliError::InvalidArgument(format!("failed to resolve git repository root: {e}"))
@@ -1378,10 +1470,7 @@ fn collect_git_targets(
             }
             if let Ok(rel) = std::str::from_utf8(slice) {
                 let p = repo_root.join(rel);
-                let ext_ok = !kayo_only
-                    || p.extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"));
-                if ext_ok && p.is_file() {
+                if p.is_file() {
                     paths.push(p);
                 }
             }
@@ -1399,13 +1488,13 @@ fn collect_git_targets(
     Ok(canonical_dedup_paths(paths))
 }
 
-fn collect_targets(path: &Path, kayo_only: bool, out: &mut Vec<PathBuf>) -> Result<(), CliError> {
+fn collect_targets(
+    path: &Path,
+    router: &WorkspaceRouter,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), CliError> {
     if path.is_file() {
-        let ext_ok = !kayo_only
-            || path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("kayo"));
-        if ext_ok {
+        if router.matches_path(path) {
             out.push(path.to_path_buf());
         }
         return Ok(());
@@ -1420,15 +1509,9 @@ fn collect_targets(path: &Path, kayo_only: bool, out: &mut Vec<PathBuf>) -> Resu
             continue;
         }
         if entry.file_type()?.is_dir() {
-            collect_targets(&child, kayo_only, out)?;
-        } else {
-            let ext_ok = !kayo_only
-                || child
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("kayo"));
-            if ext_ok {
-                out.push(child);
-            }
+            collect_targets(&child, router, out)?;
+        } else if router.matches_path(&child) {
+            out.push(child);
         }
     }
     Ok(())
@@ -1735,5 +1818,132 @@ grammar MiniB: Lex <-> Expr {
         };
         let (ok2, _) = run(&explicit, false).expect("explicit --grammar MiniB");
         assert!(ok2);
+    }
+
+    #[test]
+    fn fmt29_workspace_router_lazy_stdin_sort_imports_multi_manifest_and_json_locs() {
+        let root = tempdir().expect("tempdir");
+
+        // Workspace A: `.minia` grammar + `.kayo` file with unsorted imports.
+        let dir_a = root.path().join("ws_a");
+        fs::create_dir_all(&dir_a).expect("mkdir ws_a");
+        fs::write(
+            dir_a.join("kayo.toml"),
+            "[package]\nname = \"a\"\nentry = \"spec.kayo\"\n\n[[grammar]]\nname = \"MiniA\"\nextensions = [\"minia\"]\n",
+        )
+        .expect("write a kayo.toml");
+        fs::write(
+            dir_a.join("spec.kayo"),
+            "enum E { Lit(Int), Add(E, E) }\ntokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Num: Int = \"[0-9]+\", }\ngrammar MiniA: L <-> E {\n    Num(n) <-> E::Lit(n);\n    a \"+\" b <-> E::Add(a, b);\n}\n",
+        )
+        .expect("write a spec");
+        let a_dsl = dir_a.join("prog.minia");
+        fs::write(&a_dsl, "1+2\n").expect("write prog.minia");
+        let a_kayo = dir_a.join("imports.kayo");
+        fs::write(&a_kayo, "import z_mod;\nimport a_mod;\nfn f() -> Int { 1 }\n")
+            .expect("write imports.kayo");
+
+        // Workspace B: distinct `kayo.toml` for `.minib`!
+        let dir_b = root.path().join("ws_b");
+        fs::create_dir_all(&dir_b).expect("mkdir ws_b");
+        fs::write(
+            dir_b.join("kayo.toml"),
+            "[package]\nname = \"b\"\nentry = \"spec.kayo\"\n\n[[grammar]]\nname = \"MiniB\"\nextensions = [\"minib\"]\n",
+        )
+        .expect("write b kayo.toml");
+        fs::write(
+            dir_b.join("spec.kayo"),
+            "enum E { Lit(Int), Mul(E, E) }\ntokens L { #[skip] Ws = \"[ \\t\\r\\n]+\", Num: Int = \"[0-9]+\", }\ngrammar MiniB: L <-> E {\n    Num(n) <-> E::Lit(n);\n    a \"*\" b <-> E::Mul(a, b);\n}\n",
+        )
+        .expect("write b spec");
+        let b_dsl = dir_b.join("prog.minib");
+        fs::write(&b_dsl, "3*4\n").expect("write prog.minib");
+
+        // 1. Multi-manifest + `--sort-imports` in ONE invocation: sorts `.kayo` imports AND
+        //    formats BOTH `.minia` (ws_a) and `.minib` (ws_b) without erroring on DSL files!
+        let multi_args = FmtArgs {
+            paths: vec![dir_a.clone(), dir_b.clone()],
+            cleanups: CleanupArgs {
+                no_cache: true,
+                expand_smashed: false,
+                sort_imports: true,
+            },
+            ..FmtArgs::default()
+        };
+        let (ok, out) = run(&multi_args, false).expect("multi-manifest --sort-imports");
+        assert!(ok, "multi-manifest failed:\n{out}");
+        assert_eq!(fs::read_to_string(&a_dsl).expect("read a"), "1 + 2\n");
+        assert_eq!(fs::read_to_string(&b_dsl).expect("read b"), "3 * 4\n");
+        let sorted_kayo = fs::read_to_string(&a_kayo).expect("read imports.kayo");
+        assert!(
+            sorted_kayo.starts_with("import a_mod;\nimport z_mod;\n"),
+            "expected sorted imports in polyglot run, got:\n{sorted_kayo}"
+        );
+
+        // 2. `--stdin --stdin-filepath` resolves nearest `kayo.toml` `[[grammar]]`!
+        let stdin_args = FmtArgs {
+            stdin: true,
+            stdin_filepath: Some(dir_a.join("virtual.minia")),
+            ..FmtArgs::default()
+        };
+        let router = super::WorkspaceRouter::for_args(&stdin_args).expect("router");
+        let resolved = router
+            .resolve_for_path(stdin_args.stdin_filepath.as_deref())
+            .expect("resolve minia");
+        let (ok_in, fmt_in) =
+            run_stdin_str(resolved.as_backend(), "7+8\n", &stdin_args, false).expect("stdin minia");
+        assert!(ok_in);
+        assert_eq!(fmt_in, "7 + 8\n");
+    }
+
+    #[test]
+    fn fmt29_workspace_router_lazy_load_and_json_error_locs() {
+        let root = tempdir().expect("tempdir");
+
+        // 3. Lazy loading proof: a broken `kayo.toml` spec NEVER triggers when formatting `.kayo`!
+        let dir_c = root.path().join("ws_c");
+        fs::create_dir_all(&dir_c).expect("mkdir ws_c");
+        fs::write(
+            dir_c.join("kayo.toml"),
+            "[package]\nname = \"broken\"\nentry = \"missing_spec.kayo\"\n\n[[grammar]]\nname = \"Never\"\nextensions = [\"never\"]\n",
+        )
+        .expect("write broken kayo.toml");
+        let c_kayo = dir_c.join("only.kayo");
+        fs::write(&c_kayo, "fn ok()->Int{1}\n").expect("write only.kayo");
+        let lazy_args = FmtArgs {
+            paths: vec![c_kayo.clone()],
+            cleanups: CleanupArgs {
+                no_cache: true,
+                ..CleanupArgs::default()
+            },
+            ..FmtArgs::default()
+        };
+        let (ok_lazy, out_lazy) = run(&lazy_args, false).expect("lazy .kayo must not load spec");
+        assert!(ok_lazy, "lazy .kayo failed: {out_lazy}");
+        assert_eq!(
+            fs::read_to_string(&c_kayo).expect("read only.kayo"),
+            "fn ok() -> Int {\n    1\n}\n"
+        );
+
+        // 4. Structured `line` / `col` on `FmtFileError` in `--check --json`!
+        let bad_kayo = dir_c.join("bad.kayo");
+        fs::write(&bad_kayo, "fn ok() -> Int {\n    1 + +\n}\n").expect("write bad.kayo");
+        let err_args = FmtArgs {
+            paths: vec![bad_kayo],
+            check: true,
+            cleanups: CleanupArgs {
+                no_cache: true,
+                ..CleanupArgs::default()
+            },
+            ..FmtArgs::default()
+        };
+        let (ok_err, err_json) = run(&err_args, true).expect("json error report");
+        assert!(!ok_err);
+        let ev: serde_json::Value = serde_json::from_str(&err_json).expect("valid json");
+        assert_eq!(ev["errors"][0]["line"].as_u64(), Some(2));
+        assert!(
+            ev["errors"][0]["col"].as_u64().is_some_and(|c| c >= 1),
+            "expected positive col in FmtFileError:\n{err_json}"
+        );
     }
 }

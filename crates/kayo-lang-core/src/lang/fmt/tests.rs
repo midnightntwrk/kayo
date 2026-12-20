@@ -607,6 +607,18 @@ fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
         if parsed.is_ok()
             && let Ok(det) = super::format_parsed_detailed(src, &parsed, true)
         {
+            // FMT-29b: Zero-shadow-logic `lint_kayo_smashed_lines` MUST match `det.lints` on
+            // every single corpus and spec file!
+            let fast_lints = if det.unchanged {
+                super::lint_kayo_smashed_lines(src, &parsed)
+            } else {
+                let after = super::parse_kayo_cst(&det.formatted);
+                super::lint_kayo_smashed_lines(&det.formatted, &after)
+            };
+            assert_eq!(
+                fast_lints, det.lints,
+                "lint_kayo_smashed_lines drifted from format_parsed_detailed"
+            );
             valid_sources.push(src.clone());
             if !det.unchanged {
                 fmt_mutant_corpus.push((src.clone(), det.formatted.clone()));
@@ -959,4 +971,77 @@ fn full_corpus_steerable_multiline_perturbation_passes_5_oracle() {
         }
     }
     assert!(checked > 50, "expected >50 corpus files perturbed, got {checked}");
+}
+
+#[test]
+fn fmt29_lint_parity_3tok_merge_trailing_comma_and_sort_imports() {
+    // 1. Zero-shadow-logic `lint_kayo_smashed_lines` parity on all 4 previously divergent shapes:
+    //    (a) single-line PF_BLOCK struct (>140 chars) -> 0 lints (PF_BLOCK forces multiline)
+    //    (b) multi-line open/close delim around long list -> 0 lints
+    //    (c) single-line list containing a multi-line block `{ \n 1 \n }` -> 0 lints
+    //    (d) compact <140-byte list that expands >140 chars after spacing -> 1 lint!
+    let lint_cases = [
+        (
+            "single-line PF_BLOCK struct",
+            "struct WideRecord { alpha_field_one: U64, beta_field_two: U64, gamma_field_three: U64, delta_field_four: U64, epsilon_field_five: U64 }\n",
+            0usize,
+        ),
+        (
+            "multiline open/close delim",
+            "fn f() -> List<Int> {\n    [\n        1000000000000000000, 2000000000000000000, 3000000000000000000, 4000000000000000000, 5000000000000000000, 6000000000000000000, 7000000000000000000\n    ]\n}\n",
+            0usize,
+        ),
+        (
+            "internal multiline block in list",
+            "fn f() -> List<Int> {\n    [{\n        1000000000000000000\n    }, 2000000000000000000, 3000000000000000000, 4000000000000000000, 5000000000000000000, 6000000000000000000, 7000000000000000000]\n}\n",
+            0usize,
+        ),
+        (
+            "compact <140B list expanding >140 chars after spacing",
+            "fn f(a:Int)->List<Int>{[a+1,a+2,a+3,a+4,a+5,a+6,a+7,a+8,a+9,a+10,a+11,a+12,a+13,a+14,a+15,a+16,a+17,a+18,a+19,a+20,a+21,a+22,a+23,a+24,a+25]}\n",
+            1usize,
+        ),
+    ];
+    let eng = super::kayo_lang_engine();
+    for (label, src, expected_count) in lint_cases {
+        let parsed = super::parse_kayo_cst(src);
+        assert!(parsed.is_ok(), "case `{label}` must parse");
+        let fast = super::lint_kayo_smashed_lines(src, &parsed);
+        let (_, _, full) = super::generic::format_grammar_cst_once(
+            &eng.runtime,
+            &parsed,
+            &eng.policy,
+            src,
+            None,
+            false,
+        );
+        assert_eq!(fast, full, "lint parity failed on `{label}`");
+        assert_eq!(fast.len(), expected_count, "unexpected lint count on `{label}`");
+    }
+
+    // 2. 3-token FloatLit merge guard (`x.0. 1` -> `x.0 .1`, NEVER `x.0.1`)!
+    let tuple_src = "fn f(t: ((Int, Int), Int)) -> Int {\n    t.0. 1\n}\n";
+    let tuple_fmt = format_source(tuple_src).expect("chained tuple index must format cleanly");
+    assert!(
+        tuple_fmt.contains("t.0 .1"),
+        "expected `t.0 .1` space preservation, got:\n{tuple_fmt}"
+    );
+    assert_eq!(
+        format_source(&tuple_fmt).expect("idempotent"),
+        tuple_fmt,
+        "chained tuple index must be a fixed point"
+    );
+
+    // 3. Mid-import `// kayo-fmt: off` ... `// kayo-fmt: on` must not be reordered or duplicated!
+    let mid_off = "import z_mod::{\n    // kayo-fmt: off\n    b,   a,\n    // kayo-fmt: on\n};\nimport a_mod;\n";
+    let (sorted, _) = super::sort_imports(mid_off).expect("sort_imports must succeed");
+    assert!(
+        sorted.contains("b,   a,"),
+        "mid-import fmt-off region must survive verbatim:\n{sorted}"
+    );
+    assert_eq!(
+        sorted.matches("z_mod").count(),
+        1,
+        "mid-import fmt-off import must not be duplicated:\n{sorted}"
+    );
 }

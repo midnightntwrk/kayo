@@ -1653,6 +1653,16 @@ id = "fmt-precedence-and-tier-bc-out"
 file = "corpus/fmt/precedence-and-tier-bc.out.kayo"
 expect = "ok:tuple(some(int(35)), tuple(bool(true), bool(true)))"
 
+[[program]]
+id = "fmt-trailing-comma-and-3tok-merge-in"
+file = "corpus/fmt/trailing-comma-and-3tok-merge.in.kayo"
+expect = "ok:tuple(int(33), tuple(int(7), bool(true)))"
+
+[[program]]
+id = "fmt-trailing-comma-and-3tok-merge-out"
+file = "corpus/fmt/trailing-comma-and-3tok-merge.out.kayo"
+expect = "ok:tuple(int(33), tuple(int(7), bool(true)))"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -1694,6 +1704,9 @@ compiler_cases = [
     { file = "corpus/compiler/cyclic-const.kayo", expect = "cyclic-const" },
     { file = "corpus/compiler/const-eval-refused.kayo", expect = "const-eval-refused" },
     { file = "corpus/compiler/non-terminating-recursion.kayo", expect = "non-terminating-recursion" },
+    { file = "corpus/compiler/syntax-refusal-double-comma.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-unclosed-paren.kayo", action = "parse_error", expect = "parse-error" },
+    { file = "corpus/compiler/syntax-refusal-missing-rhs.kayo", action = "parse_error", expect = "parse-error" },
 ]
 
 # User-declared cross-case metamorphic properties (same schema as kayo-check [[property]])
@@ -1763,6 +1776,7 @@ cases = [
   "fmt-2d-trivia-and-boundaries-out",
   "fmt-2d-invariants-and-mutants-out",
   "fmt-precedence-and-tier-bc-out",
+  "fmt-trailing-comma-and-3tok-merge-out",
 ]
 
 [[property]]
@@ -1876,6 +1890,20 @@ description = "Messy adjacent-tier precedence matrix and Tier-B/C grammar syntax
 projection = "fmt"
 relation = "equivalent_outputs"
 cases = ["fmt-precedence-and-tier-bc-in", "fmt-precedence-and-tier-bc-out"]
+
+[[property]]
+name = "fmt-converges-trailing-comma-and-3tok-merge"
+description = "Single-arg multiline trailing-comma forms (Option/Result/assert/Bytes::take/handle/temporal) and chained tuple indexing 3-token FloatLit merge guard converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-trailing-comma-and-3tok-merge-in", "fmt-trailing-comma-and-3tok-merge-out"]
+
+[[property]]
+name = "fmt-eval-equiv-trailing-comma-and-3tok-merge"
+description = "Messy and formatted single-arg trailing-comma / chained tuple indexing programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-trailing-comma-and-3tok-merge-in", "fmt-trailing-comma-and-3tok-merge-out"]
 
 [[property]]
 name = "fmt-eval-equiv-precedence-and-tier-bc"
@@ -2440,3 +2468,9 @@ id = "fmt-pat:pipe-chain-comments"
 description = "Own-line comment attached before `|>` inside a `chain` expression"
 directive = "chain"
 token = { text = "|>", leading = ["own_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:3tok-merge-chained-tuple-index"
+description = "Chained tuple field access `x.0 .1` exercising the 3-token `FloatLit` merge guard"
+prev_token = { text = "0" }
+token = { text = "." }

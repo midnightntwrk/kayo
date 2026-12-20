@@ -81,6 +81,7 @@ impl Parser {
         if self.eat(&TokenKind::KwAssert) {
             self.expect(&TokenKind::LParen, "`(`")?;
             let cond = self.parse_expr()?;
+            self.eat(&TokenKind::Comma);
             let rp = self.expect(&TokenKind::RParen, "`)`")?;
             if self.eat(&TokenKind::Semi) {
                 let rest = self.parse_expr()?;
@@ -489,6 +490,7 @@ impl Parser {
         let (s2, _) = self.expect_ident()?;
         self.expect(&TokenKind::Comma, "`,`")?;
         self.expect(&TokenKind::DotDot, "`..`")?;
+        self.eat(&TokenKind::Comma);
         self.expect(&TokenKind::RBracket, "`]`")?;
         let clauses = self.parse_query_clauses()?;
         self.expect(&TokenKind::FatArrow, "`=>`")?;
@@ -677,6 +679,7 @@ impl Parser {
     pub(super) fn parse_paren_single_expr(&mut self) -> Result<(Expr, Span), LangError> {
         self.expect(&TokenKind::LParen, "`(`")?;
         let inner = self.parse_expr()?;
+        self.eat(&TokenKind::Comma);
         let end = self.expect(&TokenKind::RParen, "`)`")?;
         Ok((inner, end))
     }
@@ -790,6 +793,7 @@ impl Parser {
             let (rule_name, _) = self.expect_ident()?;
             self.expect(&TokenKind::LParen, "`(`")?;
             let arg = self.parse_expr()?;
+            self.eat(&TokenKind::Comma);
             let aend = self.expect(&TokenKind::RParen, "`)`")?;
             handle_arms.push(HandleArm {
                 state_pat,

@@ -92,6 +92,8 @@ pub(super) enum ChildBindingAction {
 #[derive(Debug, Clone, Default)]
 pub struct ProdFormatInfo {
     pub flags: u16,
+    /// LHS nonterminal ID from `LrTable::cfg.prods[prod_idx].lhs` (enables O(1) `same_nt` check).
+    pub(super) lhs_nt: u16,
     pub(super) scope_ids: [u16; 2],
     /// Bitmask of `group` equivalence families (bit `k` set iff member of family `k`; up to 64
     /// families, falling back to `group_families` if > 64).
@@ -594,8 +596,16 @@ impl CompiledFormatPolicy {
                 }
             }
 
+            let lhs_nt = rt
+                .table
+                .cfg
+                .prods
+                .get(prod_idx)
+                .map_or(u16::MAX, |p| u16::try_from(p.lhs).unwrap_or(u16::MAX));
+
             prod_info.push(ProdFormatInfo {
                 flags,
+                lhs_nt,
                 scope_ids,
                 group_mask,
                 group_key,

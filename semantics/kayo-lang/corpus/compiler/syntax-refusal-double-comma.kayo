@@ -1,0 +1,3 @@
+fn bad_double_comma(a: Int,, b: Int) -> Int {
+    a + b
+}

@@ -123,6 +123,16 @@ impl FastDfa {
         }
         best
     }
+
+    /// Returns `true` iff any non-dead DFA state has a live transition on byte `b`
+    /// (used to classify multi-line block comments like `/* */`, `(* *)`, `{- -}`, `<!-- -->`
+    /// purely from the compiled DFA without hardcoding comment delimiters — `FMT-29c`).
+    #[inline]
+    pub(crate) fn accepts_byte_anywhere(&self, b: u8) -> bool {
+        let num_states = self.accept.len();
+        let bi = usize::from(b);
+        (0..num_states).any(|st| self.trans[st * 256 + bi] != u16::MAX)
+    }
 }
 
 /// Compact `Copy` LR action returned by [`CompiledGrammarRuntime::action`].
@@ -315,7 +325,8 @@ impl CompiledGrammarRuntime {
             } else {
                 let is_block = is_block_hint
                     || scope == "block_comment"
-                    || name.to_ascii_lowercase().contains("block");
+                    || name.to_ascii_lowercase().contains("block")
+                    || fast.accepts_byte_anywhere(b'\n');
                 for (b, flag) in fast.start_bytes.iter().enumerate() {
                     if *flag {
                         comment_start_bytes[b] = true;
@@ -424,10 +435,12 @@ impl CompiledGrammarRuntime {
 
         let p_len = p_bytes.len();
         let n_len = n_bytes.len();
+        let third_bytes = next2.filter(|s| !s.is_empty()).map(str::as_bytes);
 
-        // 1. Multi-char literal merge hazards (guarded by 1-byte `hazard_start_bytes` prefilter).
+        // 1. Multi-char literal merge hazards (2-token AND 3-token like `<` + `-` + `>` -> `<->`,
+        //    guarded by 1-byte `hazard_start_bytes` prefilter).
         if check_hazard {
-            let mut stack = [0u8; 32];
+            let mut stack = [0u8; 48];
             if p_len + n_len <= stack.len() {
                 stack[..p_len].copy_from_slice(p_bytes);
                 stack[p_len..p_len + n_len].copy_from_slice(n_bytes);
@@ -436,10 +449,26 @@ impl CompiledGrammarRuntime {
                 {
                     return true;
                 }
+                if let Some(tb) = third_bytes
+                    && p_len + n_len + tb.len() <= stack.len()
+                {
+                    stack[p_len + n_len..p_len + n_len + tb.len()].copy_from_slice(tb);
+                    if let Ok(s3) = std::str::from_utf8(&stack[..p_len + n_len + tb.len()])
+                        && self.merge_hazards.contains(s3)
+                    {
+                        return true;
+                    }
+                }
             } else {
                 let joined_owned = format!("{prev}{next}");
                 if self.merge_hazards.contains(joined_owned.as_str()) {
                     return true;
+                }
+                if let Some(n2) = next2.filter(|s| !s.is_empty()) {
+                    let joined3 = format!("{prev}{next}{n2}");
+                    if self.merge_hazards.contains(joined3.as_str()) {
+                        return true;
+                    }
                 }
             }
             let pair = [pl, nf];
@@ -450,7 +479,8 @@ impl CompiledGrammarRuntime {
             }
         }
 
-        // 2. Exact comment-opener check against the grammar's own compiled `comment_skips` DFAs.
+        // 2. Exact comment-opener check against the grammar's own compiled `comment_skips` DFAs
+        //    (covers both 2-token and 3-token openers like `/*`, `(*`, `{-`, `<!--`).
         if check_comment {
             let mut stack = [0u8; 64];
             let joined_owned: String;
@@ -470,16 +500,34 @@ impl CompiledGrammarRuntime {
                     return true;
                 }
             }
+            if let Some(tb) = third_bytes {
+                let mut stack3 = [0u8; 96];
+                let triple_owned: String;
+                let total3 = p_len + n_len + tb.len();
+                let triple_bytes: &[u8] = if total3 <= stack3.len() {
+                    stack3[..p_len].copy_from_slice(p_bytes);
+                    stack3[p_len..p_len + n_len].copy_from_slice(n_bytes);
+                    stack3[p_len + n_len..total3].copy_from_slice(tb);
+                    &stack3[..total3]
+                } else {
+                    triple_owned = format!("{prev}{next}{}", next2.unwrap_or(""));
+                    triple_owned.as_bytes()
+                };
+                for c in &self.comment_skips {
+                    if c.dfa.longest_prefix(triple_bytes).is_some_and(|m| m > p_len) {
+                        return true;
+                    }
+                    if c.is_block && c.dfa.is_live_prefix(triple_bytes) {
+                        return true;
+                    }
+                }
+            }
         }
 
         // 3. Single-pass zero-copy regex `Tok` DFA merge check (handles both 2-token and 3-token
-        //    merges like `1` + `.` + `0` -> `FloatLit` in one walk without concatenating buffers!).
+        //    merges like `1` + `.` + `0` and `x.0` + `.` + `1` -> `FloatLit` regardless of
+        //    whether `prev` & `next` were adjacent in raw source — `FMT-29c`).
         if check_tok {
-            let third_bytes = if adjacent_raw {
-                None
-            } else {
-                next2.filter(|s| !s.is_empty()).map(str::as_bytes)
-            };
             for td in &self.tok_dfas {
                 if !td.dfa.start_bytes[first_b] {
                     continue;
@@ -1367,7 +1415,8 @@ fn build_skip_classifiers(
             let is_block = spec.scope == "block_comment"
                 || spec.name.to_ascii_lowercase().contains("block")
                 || spec.pattern.contains("\\*")
-                || spec.pattern.contains("/*");
+                || spec.pattern.contains("/*")
+                || fast.accepts_byte_anywhere(b'\n');
             for (b, flag) in fast.start_bytes.iter().enumerate() {
                 if *flag {
                     comment_start_bytes[b] = true;
