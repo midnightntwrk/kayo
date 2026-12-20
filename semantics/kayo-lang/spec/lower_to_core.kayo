@@ -3,11 +3,40 @@
 // `semantics/kayo-lang-ir/spec/main.kayo::eval_core_dump`.
 
 import ast::{
-    KProgram, KTopItem, KOptTypeParams, KAttr, KType, KFieldDecl, KVariantDecl, KParam, KFnDecl,
-    KTestDecl, KPat, KListPatElem, KFieldPat, KBitField, KFieldInit, KListElem, KBlock, KStmt,
-    KMatchArm, KCondExpr, KExpr, KIdList, KTypeList, KFieldDeclList, KVariantList, KParamList,
-    KPatList, KListPatElemList, KFieldPatList, KBitFieldList, KFieldInitList, KExprList,
-    KMatchArmList, KListElemList,
+    KProgram,
+    KTopItem,
+    KOptTypeParams,
+    KAttr,
+    KType,
+    KFieldDecl,
+    KVariantDecl,
+    KParam,
+    KFnDecl,
+    KTestDecl,
+    KPat,
+    KListPatElem,
+    KFieldPat,
+    KBitField,
+    KFieldInit,
+    KListElem,
+    KBlock,
+    KStmt,
+    KMatchArm,
+    KCondExpr,
+    KExpr,
+    KIdList,
+    KTypeList,
+    KFieldDeclList,
+    KVariantList,
+    KParamList,
+    KPatList,
+    KListPatElemList,
+    KFieldPatList,
+    KBitFieldList,
+    KFieldInitList,
+    KExprList,
+    KMatchArmList,
+    KListElemList
 };
 
 struct LowerCtx {
@@ -28,7 +57,7 @@ fn empty_lower_ctx(consts: Set<Str>) -> LowerCtx {
 
 fn bind_var(ctx: LowerCtx, name: Str) -> (Int, LowerCtx) {
     let id = ctx.next_id;
-    (id, new LowerCtx { ..ctx, vars: Map::insert(ctx.vars, name, id), next_id: id + 1 })
+    (id, new LowerCtx { ..ctx, vars: Map::insert(ctx.vars, name, id), next_id: id + 1})
 }
 
 fn unwrap_pub(item: KTopItem) -> KTopItem {
@@ -269,16 +298,28 @@ partial fn lower_pat(p: KPat, ctx: LowerCtx) -> (Str, LowerCtx) {
                 }
             } else {
                 let (rendered, ctx1) = lower_pats_seq(items, ctx, []);
-                ("(ctor " ++ en ++ " " ++ vn ++ (if rendered == [] { "" } else { " " ++ join_space(rendered) }) ++ ")", ctx1)
+                ("(ctor " ++ en ++ " " ++ vn ++ (if rendered == [] {
+                    ""
+                } else {
+                    " " ++ join_space(rendered)
+                }) ++ ")", ctx1)
             }
         },
         KPat::Struct(sn, fps) => {
             let (rendered, ctx1) = lower_field_pats(fps, ctx, []);
-            ("(record " ++ sn ++ (if rendered == [] { "" } else { " " ++ join_space(rendered) }) ++ ")", ctx1)
+            ("(record " ++ sn ++ (if rendered == [] {
+                ""
+            } else {
+                " " ++ join_space(rendered)
+            }) ++ ")", ctx1)
         },
         KPat::CtorStruct(en, vn, fps) => {
             let (rendered, ctx1) = lower_field_pats(fps, ctx, []);
-            ("(variant " ++ en ++ " " ++ vn ++ (if rendered == [] { "" } else { " " ++ join_space(rendered) }) ++ ")", ctx1)
+            ("(variant " ++ en ++ " " ++ vn ++ (if rendered == [] {
+                ""
+            } else {
+                " " ++ join_space(rendered)
+            }) ++ ")", ctx1)
         },
         KPat::List(elems) => lower_list_pat_seq(lower_list_pat_elems(elems), ctx),
         KPat::Bits(bfs) => {
@@ -556,11 +597,19 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
                 KListElem::Spread(x) => x,
             });
             let ls = lower_expr_vec(exprs, ctx)?;
-            Result::Ok("(Unknown list" ++ (if ls == [] { "" } else { " " ++ join_space(ls) }) ++ ")")
+            Result::Ok("(Unknown list" ++ (if ls == [] {
+                ""
+            } else {
+                " " ++ join_space(ls)
+            }) ++ ")")
         },
         KExpr::StructLit(sn, fs) => {
             let (sp, fds) = lower_field_inits_core(lower_field_inits(fs), ctx, "_", [])?;
-            Result::Ok("(" ++ sn ++ " record " ++ sn ++ " " ++ sp ++ (if fds == [] { "" } else { " " ++ join_space(fds) }) ++ ")")
+            Result::Ok("(" ++ sn ++ " record " ++ sn ++ " " ++ sp ++ (if fds == [] {
+                ""
+            } else {
+                " " ++ join_space(fds)
+            }) ++ ")")
         },
         KExpr::Call(name, args) => {
             let ls = lower_expr_vec(lower_expr_list(args), ctx)?;
@@ -570,7 +619,11 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
                     _ => Result::Err("invalid-assert-arity"),
                 }
             } else {
-                Result::Ok("(Unknown call " ++ name ++ (if ls == [] { "" } else { " " ++ join_space(ls) }) ++ ")")
+                Result::Ok("(Unknown call " ++ name ++ (if ls == [] {
+                    ""
+                } else {
+                    " " ++ join_space(ls)
+                }) ++ ")")
             }
         },
         KExpr::QualPath(en, vn) => if en == "Option" && vn == "None" {
@@ -602,18 +655,30 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
                 match lower_qual_builtin(ns, op) {
                     Option::Some(bop) => {
                         let ls = lower_expr_vec(arg_exprs, ctx)?;
-                        Result::Ok("(Unknown builtin " ++ bop ++ (if ls == [] { "" } else { " " ++ join_space(ls) }) ++ ")")
+                        Result::Ok("(Unknown builtin " ++ bop ++ (if ls == [] {
+                            ""
+                        } else {
+                            " " ++ join_space(ls)
+                        }) ++ ")")
                     },
                     Option::None => {
                         let ls = lower_expr_vec(arg_exprs, ctx)?;
-                        Result::Ok("(" ++ ns ++ " ctor " ++ ns ++ " " ++ op ++ (if ls == [] { "" } else { " " ++ join_space(ls) }) ++ ")")
+                        Result::Ok("(" ++ ns ++ " ctor " ++ ns ++ " " ++ op ++ (if ls == [] {
+                            ""
+                        } else {
+                            " " ++ join_space(ls)
+                        }) ++ ")")
                     },
                 }
             }
         },
         KExpr::QualStruct(en, vn, fs) => {
             let (_, fds) = lower_field_inits_core(lower_field_inits(fs), ctx, "_", [])?;
-            Result::Ok("(" ++ en ++ " variant " ++ en ++ " " ++ vn ++ (if fds == [] { "" } else { " " ++ join_space(fds) }) ++ ")")
+            Result::Ok("(" ++ en ++ " variant " ++ en ++ " " ++ vn ++ (if fds == [] {
+                ""
+            } else {
+                " " ++ join_space(fds)
+            }) ++ ")")
         },
         KExpr::Field(base, f) => {
             let lb = lower_expr(base, ctx)?;
@@ -672,7 +737,11 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
         KExpr::Match(KCondExpr::Wrap(scrut), arms) => {
             let ls = lower_expr(scrut, ctx)?;
             let la = lower_arms_core(lower_match_arms(arms), ctx)?;
-            Result::Ok("(Unknown match " ++ ls ++ (if la == [] { "" } else { " " ++ join_space(la) }) ++ ")")
+            Result::Ok("(Unknown match " ++ ls ++ (if la == [] {
+                ""
+            } else {
+                " " ++ join_space(la)
+            }) ++ ")")
         },
         KExpr::Let(p, opt_ty, rhs, body) => {
             let ty_s = match opt_ty {
@@ -713,11 +782,17 @@ fn find_decreases(attrs: List<KAttr>) -> Option<KExpr> {
     }
 }
 
-fn lower_fn_decl(f: KFnDecl, consts: Set<Str>) -> Result<Str, Str> {
-    let (mode, attrs, name, tps, ps, ret_ty, req_opt, body) = match f {
-        KFnDecl::Fn(a, n, t, p, r, q, b) => ("total", a, n, t, p, r, q, b),
-        KFnDecl::PartialFn(a, n, t, p, r, q, b) => ("partial", a, n, t, p, r, q, b),
-    };
+fn lower_fn_parts(
+    mode: Str,
+    attrs: List<KAttr>,
+    name: Str,
+    tps: KOptTypeParams,
+    ps: KParamList,
+    ret_ty: KType,
+    req_opt: Option<KExpr>,
+    body: KBlock,
+    consts: Set<Str>,
+) -> Result<Str, Str> {
     let ctx0 = new LowerCtx { ..empty_lower_ctx(consts), width_hint: width_atom(ret_ty) };
     let (p_strs, ctx1) = lower_fn_params(lower_params_list(ps), ctx0, []);
     let req_s = match req_opt {
@@ -729,25 +804,22 @@ fn lower_fn_decl(f: KFnDecl, consts: Set<Str>) -> Result<Str, Str> {
         Option::Some(de) => lower_expr(de, ctx1)?,
     };
     let body_s = lower_block(body, ctx1)?;
-    Result::Ok(
-        "fn " ++ name ++ " " ++ mode ++ " " ++ lower_type_params(tps) ++ " ["
-            ++ join_space(p_strs) ++ "] " ++ lower_ty(ret_ty) ++ " " ++ req_s ++ " " ++ dec_s ++ " " ++ body_s
-    )
+    let out = "fn " ++ name ++ " " ++ mode ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(p_strs) ++ "] " ++ lower_ty(ret_ty) ++ " " ++ req_s ++ " " ++ dec_s ++ " " ++ body_s;
+    Result::Ok(out)
 }
 
-fn lower_items(
-    items: List<KTopItem>,
-    consts: Set<Str>,
-    datas: List<Str>,
-    c_decls: List<Str>,
-    f_decls: List<Str>,
-) -> Result<(List<Str>, List<Str>, List<Str>), Str> {
+fn lower_fn_decl(f: KFnDecl, consts: Set<Str>) -> Result<Str, Str> {
+    match f {
+        KFnDecl::Fn(a, n, t, p, r, q, b) => lower_fn_parts("total", a, n, t, p, r, q, b, consts),
+        KFnDecl::PartialFn(a, n, t, p, r, q, b) => lower_fn_parts("partial", a, n, t, p, r, q, b, consts),
+    }
+}
+
+fn lower_items(items: List<KTopItem>, consts: Set<Str>, datas: List<Str>, c_decls: List<Str>, f_decls: List<Str>) -> Result<(List<Str>, List<Str>, List<Str>), Str> {
     match items {
         [] => Result::Ok((datas, c_decls, f_decls)),
         [raw, rest @ ..] => match unwrap_pub(raw) {
-            KTopItem::Struct(n, tps, fs)
-            | KTopItem::LinearStruct(n, tps, fs)
-            | KTopItem::AffineStruct(n, tps, fs) => {
+            KTopItem::Struct(n, tps, fs) | KTopItem::LinearStruct(n, tps, fs) | KTopItem::AffineStruct(n, tps, fs) => {
                 let f_strs = List::map(lower_field_decls(fs), |fd| {
                     let KFieldDecl::Field(fnm, fty) = fd;
                     "(" ++ fnm ++ " " ++ lower_ty(fty) ++ ")"
