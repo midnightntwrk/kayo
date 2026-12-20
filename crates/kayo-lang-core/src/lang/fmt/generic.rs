@@ -772,14 +772,13 @@ fn shape_supported_by_lexer(
     has_block_comments: bool,
 ) -> bool {
     match sh {
-        FmtTriviaShape::OwnLineComment
-        | FmtTriviaShape::TrailingLineComment
-        | FmtTriviaShape::FmtOffOwnLine
-        | FmtTriviaShape::FmtOffTrailing => has_line_comments,
+        FmtTriviaShape::OwnLineComment | FmtTriviaShape::TrailingLineComment => has_line_comments,
         FmtTriviaShape::InlineBlockComment | FmtTriviaShape::NewlineBlockComment => {
             has_block_comments
         }
-        FmtTriviaShape::EofComment => has_line_comments || has_block_comments,
+        FmtTriviaShape::FmtOffOwnLine
+        | FmtTriviaShape::FmtOffTrailing
+        | FmtTriviaShape::EofComment => has_line_comments || has_block_comments,
         FmtTriviaShape::BlankLine
         | FmtTriviaShape::Empty
         | FmtTriviaShape::SingleElem

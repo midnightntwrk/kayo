@@ -349,6 +349,14 @@ pub(super) fn run_kayo_corpus_audit(
         .collect();
     let obligation_leg_blind_spots =
         super::patterns::find_obligation_leg_blind_spots(&obligation_leg_matrix, &active_legs);
+    let corpus_minimization = super::patterns::compute_corpus_minimization(
+        &case_entries,
+        &corpus_per_case_rich,
+        &obligations,
+        &flow_meta.property,
+        &static_refusals,
+        &runtime_refusals,
+    );
     let coverage = SpecCoverageReport {
         rules: rule_rows,
         grammar_productions: grammar_prod_rows,
@@ -363,6 +371,11 @@ pub(super) fn run_kayo_corpus_audit(
         waivers: Vec::new(),
         obligation_leg_matrix,
         obligation_leg_blind_spots,
+        corpus_minimization: if corpus_minimization.total_covered_obligations > 0 {
+            Some(corpus_minimization)
+        } else {
+            None
+        },
     };
 
     let target_rel = rel_display(target, repo_root);
@@ -1115,6 +1128,14 @@ pub(super) fn run_external_driver_audit(
     let obligation_leg_blind_spots =
         super::patterns::find_obligation_leg_blind_spots(&active_matrix_rows, &active_legs);
 
+    let corpus_minimization = super::patterns::compute_corpus_minimization(
+        &case_entries,
+        &spec_cov.per_case_rich,
+        &obligations,
+        &flow_meta.property,
+        &static_refusals,
+        &runtime_refusals,
+    );
     let coverage = SpecCoverageReport {
         rules: rule_rows,
         grammar_productions: grammar_prod_rows,
@@ -1125,6 +1146,11 @@ pub(super) fn run_external_driver_audit(
         waivers: waiver_rows,
         obligation_leg_matrix,
         obligation_leg_blind_spots,
+        corpus_minimization: if corpus_minimization.total_covered_obligations > 0 {
+            Some(corpus_minimization)
+        } else {
+            None
+        },
     };
 
     let target_rel = rel_display(target, repo_root);

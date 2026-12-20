@@ -1072,3 +1072,241 @@ pub fn uncovered_obligations_for_fuzzing(
     let schema = CoverageSchema::from_program(program);
     merged.uncovered_obligations(&schema, cfg)
 }
+
+/// One load-bearing corpus case that is the **sole** witness for one or more obligations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UniqueWitnessRow {
+    /// Corpus case ID.
+    pub case_id: String,
+    /// Sorted list of obligations uniquely witnessed by `case_id` (deleting this case drops them).
+    pub unique_obligations: Vec<String>,
+}
+
+/// Zero-cost relational corpus minimization and unique-witness attribution summary derived
+/// purely from existing per-case obligation sets (zero extra evaluation!).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorpusMinimizationSummary {
+    /// Total eligible holding corpus cases (excluding `spec-self-tests` and waived cases).
+    pub total_holding_cases: usize,
+    /// Total distinct obligations (World-1, declared, `[[fmt_pattern]]`, `[[property]]`, refusals,
+    /// and killed mutants) witnessed by eligible corpus cases.
+    pub total_covered_obligations: usize,
+    /// Deterministic priority-ordered greedy set-cover achieving 100% of `total_covered_obligations`
+    /// (unique-witness cases first, then highest marginal gain; tie-broken lexicographically).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minimal_spanning_cases: Vec<String>,
+    /// Load-bearing corpus cases that are the sole witness for >= 1 obligation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique_witness_cases: Vec<UniqueWitnessRow>,
+    /// Holding corpus cases not needed by `minimal_spanning_cases` (their entire obligation
+    /// footprint is subsumed by the spanning subset).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zero_marginal_cases: Vec<String>,
+}
+
+/// Computes deterministic greedy set-cover (`minimal_spanning_cases`), sole-witness attribution
+/// (`unique_witness_cases`), and subsumed cases (`zero_marginal_cases`) at zero extra execution
+/// cost.
+///
+/// Accounts for World-1 rich coverage, declared `[[obligation]]` / `[[fmt_pattern]]` witnesses,
+/// `[[property]]` membership, static/runtime refusals, and killed mutants so no case pinning a
+/// property, refusal, or mutant is falsely marked redundant.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single relational post-pass collecting per-case obligation footprints and greedy set cover"
+)]
+pub fn compute_corpus_minimization(
+    cases: &[CaseAuditEntry],
+    per_case_rich: &BTreeMap<String, RichCaseCoverage>,
+    obligations: &[ObligationRow],
+    properties: &[super::FlowPropertySpec],
+    static_refusals: &BTreeMap<String, Vec<String>>,
+    runtime_refusals: &BTreeMap<String, Vec<String>>,
+) -> CorpusMinimizationSummary {
+    // 1. Collect eligible holding corpus cases (exclude spec-self-tests and waived/failing cases).
+    let eligible_ids: BTreeSet<&str> = cases
+        .iter()
+        .filter(|c| c.parity_ok && c.outcome_kind != "waived" && c.group_key != "spec-self-tests")
+        .map(|c| c.id.as_str())
+        .collect();
+    if eligible_ids.is_empty() {
+        return CorpusMinimizationSummary::default();
+    }
+
+    let mut case_obls: BTreeMap<String, BTreeSet<String>> = eligible_ids
+        .iter()
+        .map(|&cid| (cid.to_owned(), BTreeSet::new()))
+        .collect();
+
+    // 2a. World-1 dynamic rich coverage (merging `case::proj` keys onto base corpus case IDs).
+    for (raw_cid, rich) in per_case_rich {
+        let base_id = raw_cid.split("::").next().unwrap_or(raw_cid.as_str());
+        let target_id = if eligible_ids.contains(raw_cid.as_str()) {
+            Some(raw_cid.as_str())
+        } else if eligible_ids.contains(base_id) {
+            Some(base_id)
+        } else {
+            None
+        };
+        if let Some(cid) = target_id
+            && let Some(set) = case_obls.get_mut(cid)
+        {
+            set.extend(rich.hit_obligation_ids());
+        }
+    }
+
+    // 2b. Standalone per-case `rule_hits` and killed mutants.
+    for c in cases {
+        if let Some(set) = case_obls.get_mut(c.id.as_str()) {
+            for (rule, &hits) in &c.rule_hits {
+                if hits > 0 {
+                    set.insert(format!("rule_hit::{rule}"));
+                }
+            }
+            for m in &c.mutants_killed {
+                set.insert(format!("mutant::{m}"));
+            }
+        }
+    }
+
+    // 2c. Declared `[[obligation]]` and standalone `[[fmt_pattern]]` witnesses.
+    for ob in obligations {
+        let tag = format!("declared::{}", ob.id);
+        for cid in &ob.witness_cases {
+            let base_id = cid.split("::").next().unwrap_or(cid.as_str());
+            let key = if eligible_ids.contains(cid.as_str()) {
+                cid.as_str()
+            } else {
+                base_id
+            };
+            if let Some(set) = case_obls.get_mut(key) {
+                set.insert(tag.clone());
+            }
+        }
+    }
+
+    // 2d. Declared `[[property]]` pairs (e.g. fmt fixed-point / convergence / equivalence).
+    for prop in properties {
+        let tag = format!("property::{}", prop.name);
+        for cid in &prop.cases {
+            if let Some(set) = case_obls.get_mut(cid.as_str()) {
+                set.insert(tag.clone());
+            }
+        }
+    }
+
+    // 2e. Static and runtime refusal codes.
+    for (code, list) in static_refusals.iter().chain(runtime_refusals.iter()) {
+        let tag = format!("refusal::{code}");
+        for cid in list {
+            let base_id = cid.split("::").next().unwrap_or(cid.as_str());
+            let key = if eligible_ids.contains(cid.as_str()) {
+                cid.as_str()
+            } else {
+                base_id
+            };
+            if let Some(set) = case_obls.get_mut(key) {
+                set.insert(tag.clone());
+            }
+        }
+    }
+
+    // 3. Invert `(case -> obls)` to count witnesses per obligation and locate sole witnesses.
+    let mut obl_witnesses: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (cid, obls) in &case_obls {
+        for o in obls {
+            obl_witnesses.entry(o.as_str()).or_default().push(cid.as_str());
+        }
+    }
+    let total_covered_obligations = obl_witnesses.len();
+
+    let mut unique_map: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (&obl, witnesses) in &obl_witnesses {
+        if witnesses.len() == 1 {
+            unique_map
+                .entry(witnesses[0])
+                .or_default()
+                .push(obl.to_owned());
+        }
+    }
+    let mut unique_witness_cases: Vec<UniqueWitnessRow> = unique_map
+        .into_iter()
+        .map(|(cid, mut obls)| {
+            obls.sort();
+            UniqueWitnessRow {
+                case_id: cid.to_owned(),
+                unique_obligations: obls,
+            }
+        })
+        .collect();
+    unique_witness_cases.sort_by(|a, b| {
+        b.unique_obligations
+            .len()
+            .cmp(&a.unique_obligations.len())
+            .then_with(|| a.case_id.cmp(&b.case_id))
+    });
+
+    // 4. Exact reduction + deterministic greedy set-cover.
+    let mut uncovered: BTreeSet<&str> = obl_witnesses.keys().copied().collect();
+    let mut selected_set: BTreeSet<String> = BTreeSet::new();
+    let mut minimal_spanning_cases: Vec<String> = Vec::new();
+
+    // Every unique-witness case is mandatory in any spanning subset.
+    for row in &unique_witness_cases {
+        if selected_set.insert(row.case_id.clone()) {
+            minimal_spanning_cases.push(row.case_id.clone());
+            if let Some(obls) = case_obls.get(&row.case_id) {
+                for o in obls {
+                    uncovered.remove(o.as_str());
+                }
+            }
+        }
+    }
+
+    while !uncovered.is_empty() {
+        let mut best: Option<(&str, usize)> = None;
+        for (cid, obls) in &case_obls {
+            if selected_set.contains(cid) {
+                continue;
+            }
+            let gain = obls.iter().filter(|o| uncovered.contains(o.as_str())).count();
+            if gain == 0 {
+                continue;
+            }
+            let replace = match best {
+                None => true,
+                Some((best_id, best_gain)) => {
+                    gain > best_gain || (gain == best_gain && cid.as_str() < best_id)
+                }
+            };
+            if replace {
+                best = Some((cid.as_str(), gain));
+            }
+        }
+        let Some((pick, _)) = best else {
+            break;
+        };
+        selected_set.insert(pick.to_owned());
+        minimal_spanning_cases.push(pick.to_owned());
+        if let Some(obls) = case_obls.get(pick) {
+            for o in obls {
+                uncovered.remove(o.as_str());
+            }
+        }
+    }
+
+    let zero_marginal_cases: Vec<String> = case_obls
+        .keys()
+        .filter(|cid| !selected_set.contains(*cid))
+        .cloned()
+        .collect();
+
+    CorpusMinimizationSummary {
+        total_holding_cases: case_obls.len(),
+        total_covered_obligations,
+        minimal_spanning_cases,
+        unique_witness_cases,
+        zero_marginal_cases,
+    }
+}

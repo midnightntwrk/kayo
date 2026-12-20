@@ -808,6 +808,87 @@ fn render_fold_bar(
     );
 }
 
+fn render_corpus_minimization_section(
+    out: &mut String,
+    cm: &super::patterns::CorpusMinimizationSummary,
+) {
+    let _ = writeln!(
+        out,
+        "  <h2>Corpus Minimization &amp; Unique-Witness Attribution ({}/{} spanning cases)</h2>",
+        cm.minimal_spanning_cases.len(),
+        cm.total_holding_cases
+    );
+    let mut body = String::new();
+    let _ = writeln!(
+        body,
+        "  <p class=\"muted\">Minimal greedy spanning subset: <strong>{}/{}</strong> holding cases cover all <strong>{}</strong> witnessed obligations ({} load-bearing unique-witness cases, {} subsumed / zero-marginal cases).</p>",
+        cm.minimal_spanning_cases.len(),
+        cm.total_holding_cases,
+        cm.total_covered_obligations,
+        cm.unique_witness_cases.len(),
+        cm.zero_marginal_cases.len()
+    );
+    if !cm.unique_witness_cases.is_empty() {
+        body.push_str(
+            "  <table class=\"data-tbl\"><thead><tr><th>Load-Bearing Case</th><th class=\"num\">Unique Obligations</th><th>Sample Sole-Witnessed Obligations</th></tr></thead><tbody>\n",
+        );
+        for uw in cm.unique_witness_cases.iter().take(40) {
+            let sample: Vec<&str> = uw
+                .unique_obligations
+                .iter()
+                .take(4)
+                .map(String::as_str)
+                .collect();
+            let suffix = if uw.unique_obligations.len() > 4 {
+                format!(", … (+{})", uw.unique_obligations.len() - 4)
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                body,
+                "    <tr><td><code>{}</code></td><td class=\"num mono\">{}</td><td><code>{}{}</code></td></tr>",
+                esc(&uw.case_id),
+                uw.unique_obligations.len(),
+                esc(&sample.join(", ")),
+                esc(&suffix)
+            );
+        }
+        body.push_str("  </tbody></table>\n");
+    }
+    if !cm.zero_marginal_cases.is_empty() {
+        let preview: Vec<&str> = cm
+            .zero_marginal_cases
+            .iter()
+            .take(30)
+            .map(String::as_str)
+            .collect();
+        let suffix = if cm.zero_marginal_cases.len() > 30 {
+            format!(", … (+{} more)", cm.zero_marginal_cases.len() - 30)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            body,
+            "  <p class=\"muted\">Subsumed (0-marginal) cases: <code>{}{}</code></p>",
+            esc(&preview.join(", ")),
+            esc(&suffix)
+        );
+    }
+    render_fold_bar(
+        out,
+        FoldTone::Info,
+        cm.minimal_spanning_cases.len(),
+        &format!(
+            "Corpus Minimization: {}/{} spanning cases | {} unique-witness | {} zero-marginal",
+            cm.minimal_spanning_cases.len(),
+            cm.total_holding_cases,
+            cm.unique_witness_cases.len(),
+            cm.zero_marginal_cases.len()
+        ),
+        &body,
+    );
+}
+
 #[expect(clippy::too_many_lines, reason = "renders coverage panel with uniform deficit-first and collapsible passing tables")]
 fn render_coverage_panel(out: &mut String, report: &AuditReport) {
     out.push_str("<section class=\"panel hidden\" id=\"panel-coverage\">\n");
@@ -1093,6 +1174,14 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
             &format!("Differential Leg Blind Spots ({} obligations)", spots.len()),
             &tbl,
         );
+    }
+
+    // 2d. Zero-Cost Corpus Minimization & Unique-Witness Attribution
+    if let Some(cm) = &report.coverage.corpus_minimization
+        && cm.total_holding_cases > 0
+        && cm.total_covered_obligations > 0
+    {
+        render_corpus_minimization_section(out, cm);
     }
 
     // 3. Observed Static & Runtime Refusal Codes (informational inventory)

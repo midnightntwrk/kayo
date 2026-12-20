@@ -22,8 +22,8 @@ pub mod grammar_analysis;
 pub mod html;
 pub mod patterns;
 pub use patterns::{
-    FmtPatternSpec, FmtTokenMatcher, HubEdges, ObligationLegRow, WaiverAuditRow, WaiverScope,
-    WaiverSpec, WaiverStanding,
+    CorpusMinimizationSummary, FmtPatternSpec, FmtTokenMatcher, HubEdges, ObligationLegRow,
+    UniqueWitnessRow, WaiverAuditRow, WaiverScope, WaiverSpec, WaiverStanding,
 };
 mod proofs;
 mod properties;
@@ -670,6 +670,9 @@ pub struct SpecCoverageReport {
     /// Differential blind spots: obligations covered on `core-eval` with 0 `Agree` hits on another active leg.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub obligation_leg_blind_spots: Vec<patterns::ObligationLegBlindSpot>,
+    /// Zero-cost greedy set-cover corpus minimization & sole-witness attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus_minimization: Option<patterns::CorpusMinimizationSummary>,
 }
 
 pub use crate::lang::prove::{ProofLawRow, ProofLeanRow};
@@ -1340,6 +1343,20 @@ pub fn render_summary_text(report: &AuditReport) -> String {
             out,
             "Differential blind spots (Obligation × Leg): {}",
             report.coverage.obligation_leg_blind_spots.len()
+        );
+    }
+    if let Some(cm) = &report.coverage.corpus_minimization
+        && cm.total_holding_cases > 0
+        && cm.total_covered_obligations > 0
+    {
+        let _ = writeln!(
+            out,
+            "Corpus minimization: spanning={}/{} cases ({} obligations) | unique_witness={} | zero_marginal={}",
+            cm.minimal_spanning_cases.len(),
+            cm.total_holding_cases,
+            cm.total_covered_obligations,
+            cm.unique_witness_cases.len(),
+            cm.zero_marginal_cases.len(),
         );
     }
     if !report.mutations.coverage_lies.is_empty() || !report.mutations.unreached.is_empty() {

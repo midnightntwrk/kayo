@@ -2067,4 +2067,202 @@ grammar LineOnly: LineLex <-> E {
         )),
         "line-comment-only grammar must exclude block-comment 2D cells: {pairs_2d:?}"
     );
+
+    // Block-comment-only grammar (`/* ... */`, no line comments) MUST include block comments AND
+    // `kayo-fmt: off` (since `arena_token_leading_fmt_toggle` supports `/* kayo-fmt: off */`),
+    // while excluding `OwnLineComment` and `TrailingLineComment`!
+    let block_only_spec = r#"
+enum E { Block(Str) }
+tokens BlockLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] BlockComment = "/\\*([^*]|\\*+[^*/])*\\*+/",
+    Id: Str = "[a-z]+",
+}
+grammar BlockOnly: BlockLex <-> E {
+    "{" Id(x) "}" <-> E::Block(x);
+    format { block E::Block; }
+}
+"#;
+    let block_core = elaborate_spec(block_only_spec).expect("elaborate block-only grammar");
+    let bg = &block_core.grammars[0];
+    let b_shapes = kayo_dsl::lang::cst::grammar_applicable_trivia_shapes(bg);
+    assert!(b_shapes.contains(&FmtTriviaShape::InlineBlockComment));
+    assert!(b_shapes.contains(&FmtTriviaShape::NewlineBlockComment));
+    assert!(b_shapes.contains(&FmtTriviaShape::FmtOffOwnLine));
+    assert!(b_shapes.contains(&FmtTriviaShape::FmtOffTrailing));
+    assert!(b_shapes.contains(&FmtTriviaShape::EofComment));
+    assert!(
+        !b_shapes.contains(&FmtTriviaShape::OwnLineComment)
+            && !b_shapes.contains(&FmtTriviaShape::TrailingLineComment),
+        "block-comment-only grammar must exclude line-comment 1D shapes: {b_shapes:?}"
+    );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "tests greedy set-cover, unique witnesses, property/refusal protection, and end-to-end rendering")]
+fn corpus_minimization_set_cover_unique_witnesses_and_property_protection() {
+    use kayo_dsl::lang::audit::patterns::compute_corpus_minimization;
+    use kayo_dsl::lang::audit::{FlowPropertySpec, PropertyRelation};
+
+    let mk_case = |id: &str| CaseAuditEntry {
+        id: id.to_owned(),
+        path: format!("{id}.kayo"),
+        group_key: "g".to_owned(),
+        group_label: "g".to_owned(),
+        description: String::new(),
+        outcome_kind: "finished".to_owned(),
+        outcome_summary: "ok".to_owned(),
+        parity_ok: true,
+        legs: BTreeMap::new(),
+        mutants_killed: Vec::new(),
+        mutants_survived: Vec::new(),
+        rule_hits: BTreeMap::new(),
+        review: CaseReviewInfo {
+            blake3: String::new(),
+            short_hash: String::new(),
+            status: CaseReviewStatus::New,
+            approved_commit: None,
+            reviewer: None,
+            reason: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff: None,
+            outcome_drifted: false,
+        },
+        source: String::new(),
+    };
+
+    let cases = vec![
+        mk_case("a_only"),
+        mk_case("b_only"),
+        mk_case("ab_both"),
+        mk_case("c_unique"),
+        mk_case("prop_only"),
+        mk_case("refusal_only"),
+    ];
+
+    let mut rich_a = RichCaseCoverage::default();
+    rich_a.fn_hits.insert("f_a".to_owned(), 1);
+    let mut rich_b = RichCaseCoverage::default();
+    rich_b.fn_hits.insert("f_b".to_owned(), 1);
+    let mut rich_both = RichCaseCoverage::default();
+    rich_both.fn_hits.insert("f_a".to_owned(), 1);
+    rich_both.fn_hits.insert("f_b".to_owned(), 1);
+    let mut rich_c = RichCaseCoverage::default();
+    rich_c.fn_hits.insert("f_c".to_owned(), 1);
+
+    let mut per_case_rich = BTreeMap::new();
+    per_case_rich.insert("a_only".to_owned(), rich_a);
+    per_case_rich.insert("b_only".to_owned(), rich_b);
+    per_case_rich.insert("ab_both".to_owned(), rich_both);
+    per_case_rich.insert("c_unique".to_owned(), rich_c);
+
+    let props = vec![FlowPropertySpec {
+        name: "fixed-pt".to_owned(),
+        description: String::new(),
+        projection: "fmt".to_owned(),
+        relation: PropertyRelation::FixedPoint,
+        cases: vec!["prop_only".to_owned()],
+    }];
+    let mut static_refusals = BTreeMap::new();
+    static_refusals.insert("KY0001".to_owned(), vec!["refusal_only".to_owned()]);
+
+    let cm = compute_corpus_minimization(
+        &cases,
+        &per_case_rich,
+        &[],
+        &props,
+        &static_refusals,
+        &BTreeMap::new(),
+    );
+
+    assert_eq!(cm.total_holding_cases, 6);
+    assert_eq!(cm.total_covered_obligations, 5); // f_a, f_b, f_c, property::fixed-pt, refusal::KY0001
+
+    // `c_unique`, `prop_only`, and `refusal_only` are ALL load-bearing sole witnesses!
+    let unique_ids: BTreeSet<&str> = cm
+        .unique_witness_cases
+        .iter()
+        .map(|u| u.case_id.as_str())
+        .collect();
+    assert!(unique_ids.contains("c_unique"));
+    assert!(unique_ids.contains("prop_only"));
+    assert!(unique_ids.contains("refusal_only"));
+
+    // Greedy set-cover MUST pick `ab_both` over `a_only` + `b_only`, marking both redundant!
+    assert_eq!(cm.minimal_spanning_cases.len(), 4);
+    assert!(cm.minimal_spanning_cases.contains(&"ab_both".to_owned()));
+    assert_eq!(
+        cm.zero_marginal_cases,
+        vec!["a_only".to_owned(), "b_only".to_owned()]
+    );
+
+    // End-to-end audit report populates `corpus_minimization` and renders in CLI + HTML.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("kayo_corpus_min_test_{stamp}"));
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+    let spec = r#"
+fn branch_a(x: Int) -> Int { x + 1 }
+fn branch_b(x: Int) -> Int { x + 2 }
+fn eval_src(src: Str) -> Int {
+    if src == "a" { branch_a(1) }
+    else if src == "b" { branch_b(1) }
+    else { branch_a(1) + branch_b(1) }
+}
+"#;
+    std::fs::write(tmp.join("spec/min.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.join("cases/a.txt"), "a").expect("write a");
+    std::fs::write(tmp.join("cases/ab.txt"), "ab").expect("write ab");
+    let manifest = r#"
+[spec]
+entry = "spec/min.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-a"
+file = "cases/a.txt"
+expect = "ok:int(2)"
+
+[[program]]
+id = "c-ab"
+file = "cases/ab.txt"
+expect = "ok:int(5)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest).expect("write manifest");
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: false,
+        run_prove: false,
+        gate: false,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit");
+    let live_cm = report
+        .coverage
+        .corpus_minimization
+        .as_ref()
+        .expect("expected live corpus_minimization");
+    assert_eq!(live_cm.total_holding_cases, 2);
+    assert!(live_cm.total_covered_obligations > 0);
+    let summary = kayo_dsl::lang::audit::render_summary_text(&report);
+    assert!(
+        summary.contains("Corpus minimization:"),
+        "summary text must include Corpus minimization line:\n{summary}"
+    );
+    let html = kayo_dsl::lang::audit::html::render_audit_html(&report, false);
+    assert!(
+        html.contains("Corpus Minimization &amp; Unique-Witness Attribution"),
+        "HTML report must render Corpus Minimization section"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

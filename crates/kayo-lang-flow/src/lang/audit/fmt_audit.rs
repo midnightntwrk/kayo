@@ -204,7 +204,49 @@ pub(super) fn evaluate_fmt_projections(
     (fmt_fired_rules, fmt_completeness)
 }
 
-fn merge_fmt_completeness(into: &mut FmtCompletenessSummary, other: FmtCompletenessSummary) {
+fn qualify_missing_vec(prefix: &str, items: Vec<String>) -> Vec<String> {
+    items
+        .into_iter()
+        .map(|item| {
+            if item.contains("::") && item.starts_with(prefix) {
+                item
+            } else {
+                format!("{prefix}::{item}")
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn merge_fmt_completeness(
+    into: &mut FmtCompletenessSummary,
+    other: FmtCompletenessSummary,
+) {
+    // On the first merge (when `into` is still a single unqualified mode), qualify `into`'s
+    // existing missing strings too so colliding names across two grammars stay distinct!
+    if !into.mode.contains('+') {
+        let p = into.mode.clone();
+        into.missing_constructs =
+            qualify_missing_vec(&p, std::mem::take(&mut into.missing_constructs));
+        into.missing_slots = qualify_missing_vec(&p, std::mem::take(&mut into.missing_slots));
+        into.missing_pairs = qualify_missing_vec(&p, std::mem::take(&mut into.missing_pairs));
+        into.missing_lint_checks =
+            qualify_missing_vec(&p, std::mem::take(&mut into.missing_lint_checks));
+        into.survived_mutants =
+            qualify_missing_vec(&p, std::mem::take(&mut into.survived_mutants));
+        into.missing_trivia_shapes =
+            qualify_missing_vec(&p, std::mem::take(&mut into.missing_trivia_shapes));
+        into.missing_directive_trivia =
+            qualify_missing_vec(&p, std::mem::take(&mut into.missing_directive_trivia));
+        into.missing_lr_conflicts =
+            qualify_missing_vec(&p, std::mem::take(&mut into.missing_lr_conflicts));
+        into.missing_merge_hazards =
+            qualify_missing_vec(&p, std::mem::take(&mut into.missing_merge_hazards));
+        into.lr_conflict_skeletons = std::mem::take(&mut into.lr_conflict_skeletons)
+            .into_iter()
+            .map(|(k, v)| (format!("{p}::{k}"), v))
+            .collect();
+    }
+    let op = other.mode.clone();
     if !into.mode.contains(&other.mode) {
         into.mode.push('+');
         into.mode.push_str(&other.mode);
@@ -212,36 +254,46 @@ fn merge_fmt_completeness(into: &mut FmtCompletenessSummary, other: FmtCompleten
     into.dirty_transform_cases += other.dirty_transform_cases;
     into.constructs_hit += other.constructs_hit;
     into.constructs_total += other.constructs_total;
-    into.missing_constructs.extend(other.missing_constructs);
+    into.missing_constructs
+        .extend(qualify_missing_vec(&op, other.missing_constructs));
     into.slots_hit += other.slots_hit;
     into.slots_total += other.slots_total;
-    into.missing_slots.extend(other.missing_slots);
+    into.missing_slots
+        .extend(qualify_missing_vec(&op, other.missing_slots));
     into.pairs_hit += other.pairs_hit;
     into.pairs_total += other.pairs_total;
-    into.missing_pairs.extend(other.missing_pairs);
+    into.missing_pairs
+        .extend(qualify_missing_vec(&op, other.missing_pairs));
     into.lint_checks_passed += other.lint_checks_passed;
     into.lint_checks_total += other.lint_checks_total;
-    into.missing_lint_checks.extend(other.missing_lint_checks);
+    into.missing_lint_checks
+        .extend(qualify_missing_vec(&op, other.missing_lint_checks));
     into.mutants_killed += other.mutants_killed;
     into.mutants_total += other.mutants_total;
-    into.survived_mutants.extend(other.survived_mutants);
+    into.survived_mutants
+        .extend(qualify_missing_vec(&op, other.survived_mutants));
     into.trivia_shapes_hit += other.trivia_shapes_hit;
     into.trivia_shapes_total += other.trivia_shapes_total;
     into.missing_trivia_shapes
-        .extend(other.missing_trivia_shapes);
+        .extend(qualify_missing_vec(&op, other.missing_trivia_shapes));
     into.directive_trivia_hit += other.directive_trivia_hit;
     into.directive_trivia_total += other.directive_trivia_total;
     into.missing_directive_trivia
-        .extend(other.missing_directive_trivia);
+        .extend(qualify_missing_vec(&op, other.missing_directive_trivia));
     into.lr_conflicts_hit += other.lr_conflicts_hit;
     into.lr_conflicts_total += other.lr_conflicts_total;
-    into.missing_lr_conflicts.extend(other.missing_lr_conflicts);
-    into.lr_conflict_skeletons
-        .extend(other.lr_conflict_skeletons);
+    into.missing_lr_conflicts
+        .extend(qualify_missing_vec(&op, other.missing_lr_conflicts));
+    into.lr_conflict_skeletons.extend(
+        other
+            .lr_conflict_skeletons
+            .into_iter()
+            .map(|(k, v)| (format!("{op}::{k}"), v)),
+    );
     into.merge_hazards_hit += other.merge_hazards_hit;
     into.merge_hazards_total += other.merge_hazards_total;
     into.missing_merge_hazards
-        .extend(other.missing_merge_hazards);
+        .extend(qualify_missing_vec(&op, other.missing_merge_hazards));
     into.metamorphic_passed += other.metamorphic_passed;
     into.metamorphic_total += other.metamorphic_total;
     into.metamorphic_failures.extend(other.metamorphic_failures);
@@ -838,5 +890,59 @@ pub(super) fn fmt_obligation_universe_and_hits(
     }
 
     (universe, hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_fmt_completeness_qualifies_colliding_missing_ids() {
+        let mut a = FmtCompletenessSummary {
+            mode: "grammar:G1".to_owned(),
+            dirty_transform_cases: 1,
+            constructs_hit: 2,
+            constructs_total: 3,
+            missing_constructs: vec!["Expr::Lit".to_owned()],
+            trivia_shapes_hit: 1,
+            trivia_shapes_total: 2,
+            missing_trivia_shapes: vec!["eof_comment".to_owned()],
+            metamorphic_passed: 5,
+            metamorphic_total: 5,
+            ..FmtCompletenessSummary::default()
+        };
+        let b = FmtCompletenessSummary {
+            mode: "grammar:G2".to_owned(),
+            dirty_transform_cases: 2,
+            constructs_hit: 4,
+            constructs_total: 5,
+            missing_constructs: vec!["Expr::Lit".to_owned()],
+            trivia_shapes_hit: 1,
+            trivia_shapes_total: 2,
+            missing_trivia_shapes: vec!["eof_comment".to_owned()],
+            metamorphic_passed: 5,
+            metamorphic_total: 5,
+            ..FmtCompletenessSummary::default()
+        };
+        merge_fmt_completeness(&mut a, b);
+        assert_eq!(a.mode, "grammar:G1+grammar:G2");
+        assert_eq!(a.constructs_hit, 6);
+        assert_eq!(a.constructs_total, 8);
+        assert_eq!(a.metamorphic_passed, 10);
+        assert_eq!(
+            a.missing_trivia_shapes,
+            vec![
+                "grammar:G1::eof_comment".to_owned(),
+                "grammar:G2::eof_comment".to_owned(),
+            ]
+        );
+        assert_eq!(
+            a.missing_constructs,
+            vec![
+                "grammar:G1::Expr::Lit".to_owned(),
+                "grammar:G2::Expr::Lit".to_owned(),
+            ]
+        );
+    }
 }
 
