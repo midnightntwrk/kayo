@@ -1,26 +1,263 @@
 #![forbid(unsafe_code)]
 //! Host-tool formatter projections (`[[projection]] kind = "fmt"`), 2D formatter/grammar
 //! completeness accounting, stratified `Fmt2dCacheEntry` CAS caching, and LALR(1) BFS conflict
-//! skeleton synthesis for both `kayo-lang` and arbitrary user-defined `grammar` DSLs.
+//! skeleton synthesis unified across both `kayo-lang` and arbitrary user-defined `grammar` DSLs
+//! (`FMT-26`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::{
-    CaseAuditEntry, FlowAuditMetadata, FmtCompletenessSummary, LegCell,
-};
+use super::{CaseAuditEntry, FlowAuditMetadata, FmtCompletenessSummary, LegCell};
 use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::compare::{CanonicalOutcome, LegVerdict};
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
 use crate::lang::depset::{Fmt2dCacheEntry, FmtCacheFingerprint};
 use crate::lang::flow::{KayoFlowManifest, resolve_spec_root_dir};
-use crate::lang::fmt::{FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, LintRule};
+use crate::lang::fmt::lint::SMASHED_LINE_MAX_CHARS;
+use crate::lang::fmt::{
+    FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind, LintRule,
+    MetamorphicSuiteResult,
+};
+
+/// Single unified backend powering `[[projection]] kind = "fmt"` for both self-hosted `kayo-lang`
+/// (`syntax.kayo`) and any user-defined `grammar` DSL (`FMT-26`).
+#[derive(Clone, Copy)]
+enum FmtAuditBackend<'a> {
+    KayoLang { spec_root: &'a Path },
+    Generic(&'a CoreGrammar),
+}
+
+struct ParsedFmtOutcome {
+    formatted: String,
+    unchanged: bool,
+    coverage: GenericFmtCoverage,
+    has_lints: bool,
+}
+
+impl FmtAuditBackend<'_> {
+    fn mode_name(self) -> String {
+        match self {
+            Self::KayoLang { .. } => "kayo-dsl-fmt".to_owned(),
+            Self::Generic(g) => format!("grammar:{}", g.name),
+        }
+    }
+
+    const fn prod_rule_prefix(self) -> &'static str {
+        match self {
+            Self::KayoLang { .. } => "fmt::",
+            Self::Generic(_) => "fmt_prod::",
+        }
+    }
+
+    const fn expected_leg_tag(self) -> &'static str {
+        match self {
+            Self::KayoLang { .. } => "ok:cst-fmt-invariants",
+            Self::Generic(_) => "ok:generic-cst-fmt",
+        }
+    }
+
+    fn fingerprint(self) -> FmtCacheFingerprint {
+        match self {
+            Self::KayoLang { .. } => FmtCacheFingerprint::for_kayo_lang(),
+            Self::Generic(g) => FmtCacheFingerprint::for_grammar(g),
+        }
+    }
+
+    fn cache_id(self, case_id: &str) -> String {
+        match self {
+            Self::KayoLang { .. } => format!("kayo-fmt-2d::{case_id}"),
+            Self::Generic(g) => format!("generic-fmt-2d::{}::{case_id}", g.name),
+        }
+    }
+
+    fn should_visit_case(self, case: &CaseAuditEntry) -> bool {
+        match self {
+            Self::KayoLang { .. } => Path::new(&case.path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo")),
+            Self::Generic(_) => {
+                !case.source.trim().is_empty()
+                    && !case.id.contains("::")
+                    && case.outcome_kind != "waived"
+            }
+        }
+    }
+
+    /// Single-parse entry point: returns `None` when `src` has input parse errors, `Some(Ok(..))`
+    /// when formatting + all 5 self-check oracles succeed, or `Some(Err(..))` on oracle failure.
+    fn try_format_detailed(
+        self,
+        src: &str,
+        lr_hits: &mut BTreeSet<String>,
+    ) -> Option<Result<ParsedFmtOutcome, String>> {
+        match self {
+            Self::KayoLang { .. } => {
+                let parsed = crate::lang::fmt::parse_kayo_cst_with_lr_hits(src, lr_hits);
+                if !parsed.is_ok() {
+                    return None;
+                }
+                Some(
+                    crate::lang::fmt::format_parsed_detailed(src, &parsed, true)
+                        .map(|det| ParsedFmtOutcome {
+                            formatted: det.formatted,
+                            unchanged: det.unchanged,
+                            coverage: det.coverage,
+                            has_lints: !det.lints.is_empty(),
+                        })
+                        .map_err(|e| e.to_string()),
+                )
+            }
+            Self::Generic(g) => crate::lang::cst::try_format_grammar_source_detailed_with_lr_hits(
+                g, src, lr_hits,
+            )
+            .map(|res| {
+                res.map(|det| ParsedFmtOutcome {
+                    formatted: det.formatted,
+                    unchanged: det.unchanged,
+                    coverage: det.coverage,
+                    has_lints: !det.lints.is_empty(),
+                })
+            }),
+        }
+    }
+
+    fn format_plain(self, src: &str) -> Result<String, String> {
+        match self {
+            Self::KayoLang { .. } => {
+                crate::lang::fmt::format_source(src).map_err(|e| e.to_string())
+            }
+            Self::Generic(g) => crate::lang::cst::format_grammar_source(g, src),
+        }
+    }
+
+    fn format_with_mutant(self, src: &str, mutant: GenericFmtMutantKind) -> Result<String, String> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::format_source_with_mutant(src, mutant)
+                .map_err(|e| e.to_string()),
+            Self::Generic(g) => crate::lang::cst::format_grammar_source_with_mutant(g, src, mutant),
+        }
+    }
+
+    fn production_labels(self) -> Vec<String> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_production_labels().to_vec(),
+            Self::Generic(g) => crate::lang::cst::grammar_production_labels(g),
+        }
+    }
+
+    fn directive_keys(self) -> Vec<String> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_directive_keys().to_vec(),
+            Self::Generic(g) => crate::lang::cst::grammar_format_directive_keys(g),
+        }
+    }
+
+    fn spacing_pairs_total_and_missing(
+        self,
+        term_pairs_hit: &BTreeSet<(u16, u16)>,
+        fmt_fired_rules: &mut BTreeSet<String>,
+    ) -> (usize, Vec<String>) {
+        match self {
+            Self::KayoLang { .. } => {
+                let boundaries = crate::lang::fmt::kayo_lang_lr_spacing_boundaries();
+                let observed =
+                    crate::lang::fmt::kayo_lang_observed_spacing_boundaries(term_pairs_hit);
+                for (a, b) in &observed {
+                    fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
+                }
+                let missing = boundaries
+                    .iter()
+                    .filter(|pair| !observed.contains(*pair))
+                    .map(|(a, b)| format!("{a} -> {b}"))
+                    .collect();
+                (boundaries.len(), missing)
+            }
+            Self::Generic(g) => {
+                let all_exact = crate::lang::cst::reachable_terminal_pairs(g);
+                if all_exact.len() <= 250 {
+                    let observed =
+                        crate::lang::cst::grammar_observed_terminal_pairs(g, term_pairs_hit);
+                    for (a, b) in &observed {
+                        fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
+                    }
+                    let missing = all_exact
+                        .iter()
+                        .filter(|pair| !observed.contains(*pair))
+                        .map(|(a, b)| format!("{a} -> {b}"))
+                        .collect();
+                    (all_exact.len(), missing)
+                } else {
+                    let boundaries = crate::lang::cst::grammar_lr_spacing_boundaries(g);
+                    let observed =
+                        crate::lang::cst::grammar_observed_spacing_boundaries(g, term_pairs_hit);
+                    for (a, b) in &observed {
+                        fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
+                    }
+                    let missing = boundaries
+                        .iter()
+                        .filter(|pair| !observed.contains(*pair))
+                        .map(|(a, b)| format!("{a} -> {b}"))
+                        .collect();
+                    (boundaries.len(), missing)
+                }
+            }
+        }
+    }
+
+    fn applicable_mutants(self) -> Vec<GenericFmtMutantKind> {
+        match self {
+            Self::KayoLang { .. } => GenericFmtMutantKind::ALL.to_vec(),
+            Self::Generic(g) => crate::lang::cst::grammar_applicable_fmt_mutants(g),
+        }
+    }
+
+    fn applicable_trivia_shapes(self) -> Vec<FmtTriviaShape> {
+        match self {
+            Self::KayoLang { .. } => FmtTriviaShape::ALL.to_vec(),
+            Self::Generic(g) => crate::lang::cst::grammar_applicable_trivia_shapes(g),
+        }
+    }
+
+    fn directive_trivia_pairs(self) -> Vec<(FmtDirectiveKind, FmtTriviaShape)> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_directive_trivia_pairs(),
+            Self::Generic(g) => crate::lang::cst::grammar_directive_trivia_pairs(g),
+        }
+    }
+
+    fn positive_resolved_conflicts(self) -> Vec<String> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_positive_resolved_conflicts(),
+            Self::Generic(g) => crate::lang::cst::grammar_positive_resolved_conflicts(g),
+        }
+    }
+
+    fn lr_conflict_skeletons(self, missing: &BTreeSet<String>) -> BTreeMap<String, String> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_lr_conflict_skeletons(missing),
+            Self::Generic(g) => crate::lang::fmt::grammar_lr_conflict_skeletons(g, missing),
+        }
+    }
+
+    fn formable_merge_hazards(self) -> Vec<String> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_formable_merge_hazards(),
+            Self::Generic(g) => crate::lang::cst::grammar_formable_merge_hazards(g),
+        }
+    }
+
+    fn run_metamorphic_suite(self, valid_sources: &[String]) -> MetamorphicSuiteResult {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::run_kayo_metamorphic_suite(valid_sources),
+            Self::Generic(g) => crate::lang::fmt::run_grammar_metamorphic_suite(g, valid_sources),
+        }
+    }
+}
 
 /// Accumulator shared by both cached (`Fmt2dCacheEntry`) and uncached formatting passes.
 #[derive(Default)]
 struct Fmt2dAccumulator {
     prods_hit_any: BTreeSet<String>,
-    prods_hit_dirty: BTreeSet<String>,
     dirs_hit: BTreeSet<String>,
     term_pairs_hit: BTreeSet<(u16, u16)>,
     trivia_shapes_hit: BTreeSet<FmtTriviaShape>,
@@ -59,7 +296,10 @@ impl Fmt2dAccumulator {
         has_lints: bool,
         lr_hits: BTreeSet<String>,
     ) -> Fmt2dCacheEntry {
-        let has_long_line_no_lint = !has_lints && formatted.lines().any(|l| l.len() > 140);
+        let has_long_line_no_lint = !has_lints
+            && formatted
+                .lines()
+                .any(|l| l.chars().count() > SMASHED_LINE_MAX_CHARS);
         Fmt2dCacheEntry {
             fmt_policy_blake3: combined_key.to_owned(),
             formatted_blake3: super::review::blake3_hex(formatted),
@@ -95,16 +335,12 @@ impl Fmt2dAccumulator {
             fmt_fired_rules.insert(format!("fmt_lr_conflict::{k}"));
             self.lr_conflicts_hit.insert(k.clone());
         }
-        let is_dirty = !entry.unchanged;
-        if track_lint_and_dirty && is_dirty {
+        if track_lint_and_dirty && !entry.unchanged {
             self.dirty_transform_cases += 1;
         }
         for p in &entry.prods_hit {
             fmt_fired_rules.insert(format!("{prod_prefix}{p}"));
             self.prods_hit_any.insert(p.clone());
-            if is_dirty {
-                self.prods_hit_dirty.insert(p.clone());
-            }
         }
         for d in &entry.directives_hit {
             fmt_fired_rules.insert(format!("fmt_dir::{d}"));
@@ -172,8 +408,8 @@ pub(super) fn evaluate_fmt_projections(
                 continue;
             };
             let leg_key = format!("{}:grammar:{grammar_name}", proj.name);
-            run_generic_grammar_fmt_audit(
-                grammar,
+            run_fmt_audit(
+                FmtAuditBackend::Generic(grammar),
                 &leg_key,
                 &fmt_property_cases,
                 case_entries,
@@ -184,8 +420,10 @@ pub(super) fn evaluate_fmt_projections(
         } else {
             let leg_key = format!("{}:kayo-dsl-fmt", proj.name);
             let spec_root = resolve_spec_root_dir(target, manifest);
-            run_kayo_lang_fmt_audit(
-                &spec_root,
+            run_fmt_audit(
+                FmtAuditBackend::KayoLang {
+                    spec_root: &spec_root,
+                },
                 &leg_key,
                 &fmt_property_cases,
                 case_entries,
@@ -202,6 +440,271 @@ pub(super) fn evaluate_fmt_projections(
     }
 
     (fmt_fired_rules, fmt_completeness)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single unified fmt audit pipeline for both kayo-lang and user-defined grammars"
+)]
+fn run_fmt_audit(
+    backend: FmtAuditBackend<'_>,
+    leg_key: &str,
+    fmt_property_cases: &BTreeSet<String>,
+    case_entries: &mut [CaseAuditEntry],
+    fmt_fired_rules: &mut BTreeSet<String>,
+    cache: Option<&dyn ArtifactCache>,
+    fmt_tc: &ToolchainId,
+) -> FmtCompletenessSummary {
+    let mut acc = Fmt2dAccumulator::default();
+    let mut mutant_corpus: Vec<(String, String)> = Vec::new();
+    let mut valid_sources: Vec<String> = Vec::new();
+    let combined_fp = backend.fingerprint();
+    let combined_key = combined_fp.as_str();
+    let prod_prefix = backend.prod_rule_prefix();
+
+    for case in case_entries.iter_mut() {
+        if !backend.should_visit_case(case) {
+            continue;
+        }
+        let src_b3 = super::review::blake3_hex(&case.source);
+        let cache_id = backend.cache_id(&case.id);
+        let cached = cache.and_then(|c| {
+            Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
+                .ok()
+                .flatten()
+        });
+        if let Some(entry) = cached {
+            valid_sources.push(case.source.clone());
+            acc.apply_entry(&entry, prod_prefix, true, fmt_fired_rules);
+            if (fmt_property_cases.contains(&case.id)
+                || (!entry.unchanged && mutant_corpus.len() < 48))
+                && let Ok(canon) = backend.format_plain(&case.source)
+            {
+                mutant_corpus.push((case.source.clone(), canon));
+            }
+            case.legs.insert(
+                leg_key.to_owned(),
+                LegCell::from_verdict(
+                    &LegVerdict::Agree,
+                    Some(format!("ok:blake3:{}", entry.formatted_blake3)),
+                ),
+            );
+            continue;
+        }
+
+        let mut case_lr_hits = BTreeSet::new();
+        let Some(res) = backend.try_format_detailed(&case.source, &mut case_lr_hits) else {
+            case.legs.insert(
+                leg_key.to_owned(),
+                LegCell::from_verdict(
+                    &LegVerdict::StaticRefusalAgree,
+                    Some("refused:parse-error".to_owned()),
+                ),
+            );
+            continue;
+        };
+        match res {
+            Ok(det) => {
+                valid_sources.push(case.source.clone());
+                let entry = Fmt2dAccumulator::from_parts(
+                    combined_key,
+                    &det.formatted,
+                    det.unchanged,
+                    &det.coverage,
+                    det.has_lints,
+                    case_lr_hits,
+                );
+                acc.apply_entry(&entry, prod_prefix, true, fmt_fired_rules);
+                if fmt_property_cases.contains(&case.id)
+                    || (!det.unchanged && mutant_corpus.len() < 48)
+                {
+                    mutant_corpus.push((case.source.clone(), det.formatted));
+                }
+                if let Some(c) = cache {
+                    let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
+                }
+                case.legs.insert(
+                    leg_key.to_owned(),
+                    LegCell::from_verdict(
+                        &LegVerdict::Agree,
+                        Some(format!("ok:blake3:{}", entry.formatted_blake3)),
+                    ),
+                );
+            }
+            Err(err) => {
+                case.parity_ok = false;
+                case.legs.insert(
+                    leg_key.to_owned(),
+                    LegCell::from_verdict(
+                        &LegVerdict::Disagree {
+                            expected: CanonicalOutcome::Finished {
+                                value: backend.expected_leg_tag().to_owned(),
+                            },
+                            actual: CanonicalOutcome::Finished {
+                                value: format!("err:{err}"),
+                            },
+                        },
+                        Some(format!("err:{err}")),
+                    ),
+                );
+            }
+        }
+    }
+
+    // For `kayo-lang`, fold the spec's own `.kayo` files (e.g. `spec/syntax.kayo`) into
+    // production, directive, 2D trivia, LR conflict, merge hazard, and token-pair coverage.
+    if let FmtAuditBackend::KayoLang { spec_root } = backend
+        && let Ok(entries) = std::fs::read_dir(spec_root)
+    {
+        let mut spec_paths: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+            })
+            .collect();
+        spec_paths.sort();
+        for sp in spec_paths {
+            if let Ok(src) = std::fs::read_to_string(&sp) {
+                let src_b3 = super::review::blake3_hex(&src);
+                let cache_id = format!("kayo-fmt-2d-spec::{}", sp.to_string_lossy());
+                if let Some(entry) = cache.and_then(|c| {
+                    Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
+                        .ok()
+                        .flatten()
+                }) {
+                    acc.apply_entry(&entry, prod_prefix, false, fmt_fired_rules);
+                    continue;
+                }
+                let mut sp_lr_hits = BTreeSet::new();
+                if let Some(Ok(det)) = backend.try_format_detailed(&src, &mut sp_lr_hits) {
+                    let entry = Fmt2dAccumulator::from_parts(
+                        combined_key,
+                        &det.formatted,
+                        det.unchanged,
+                        &det.coverage,
+                        det.has_lints,
+                        sp_lr_hits,
+                    );
+                    acc.apply_entry(&entry, prod_prefix, false, fmt_fired_rules);
+                    if let Some(c) = cache {
+                        let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
+                    }
+                }
+            }
+        }
+    }
+
+    let all_prods = backend.production_labels();
+    let missing_constructs: Vec<String> = all_prods
+        .iter()
+        .filter(|p| !acc.prods_hit_any.contains(*p))
+        .cloned()
+        .collect();
+    let all_dirs = backend.directive_keys();
+    let missing_slots: Vec<String> = all_dirs
+        .iter()
+        .filter(|d| !acc.dirs_hit.contains(*d))
+        .cloned()
+        .collect();
+    let (pairs_total, missing_pairs) =
+        backend.spacing_pairs_total_and_missing(&acc.term_pairs_hit, fmt_fired_rules);
+    let all_lints = LintRule::ALL;
+    let mut missing_lint_checks = Vec::new();
+    for &rule in all_lints {
+        if !acc.lint_pos_rules.contains(rule.code()) {
+            missing_lint_checks.push(format!("positive:{}", rule.code()));
+        }
+        if !acc.lint_neg_exemptions.contains(rule.code()) {
+            missing_lint_checks.push(format!("negative-exemption:{}", rule.code()));
+        }
+    }
+    let applicable_mutants = backend.applicable_mutants();
+    let mut survived_mutants = Vec::new();
+    for &m in &applicable_mutants {
+        let killed = mutant_corpus.iter().any(|(src, canon)| {
+            match backend.format_with_mutant(src, m) {
+                Err(_) => true,
+                Ok(out) => out != *canon,
+            }
+        });
+        if !killed {
+            survived_mutants.push(m.id().to_owned());
+        }
+    }
+    let all_trivia_shapes = backend.applicable_trivia_shapes();
+    let missing_trivia_shapes: Vec<String> = all_trivia_shapes
+        .iter()
+        .filter(|sh| !acc.trivia_shapes_hit.contains(sh))
+        .map(|sh| sh.name().to_owned())
+        .collect();
+    let all_dir_trivia = backend.directive_trivia_pairs();
+    let missing_directive_trivia: Vec<String> = all_dir_trivia
+        .iter()
+        .filter(|pair| !acc.directive_trivia_hits.contains(pair))
+        .map(|(dk, sh)| format!("fmt_2d::{}::{}", dk.name(), sh.name()))
+        .collect();
+    let all_lr_conflicts = backend.positive_resolved_conflicts();
+    let missing_lr_conflicts: Vec<String> = all_lr_conflicts
+        .iter()
+        .filter(|k| !acc.lr_conflicts_hit.contains(*k))
+        .cloned()
+        .collect();
+    let missing_lr_set: BTreeSet<String> = missing_lr_conflicts.iter().cloned().collect();
+    let lr_conflict_skeletons = backend.lr_conflict_skeletons(&missing_lr_set);
+    let all_merge_hazards = backend.formable_merge_hazards();
+    let missing_merge_hazards: Vec<String> = all_merge_hazards
+        .iter()
+        .filter(|h| !acc.merge_hazards_hit.contains(*h))
+        .cloned()
+        .collect();
+    let meta_suite = backend.run_metamorphic_suite(&valid_sources);
+    FmtCompletenessSummary {
+        mode: backend.mode_name(),
+        dirty_transform_cases: acc.dirty_transform_cases,
+        constructs_hit: all_prods.len().saturating_sub(missing_constructs.len()),
+        constructs_total: all_prods.len(),
+        missing_constructs,
+        slots_hit: all_dirs.len().saturating_sub(missing_slots.len()),
+        slots_total: all_dirs.len(),
+        missing_slots,
+        pairs_hit: pairs_total.saturating_sub(missing_pairs.len()),
+        pairs_total,
+        missing_pairs,
+        lint_checks_passed: (all_lints.len() * 2).saturating_sub(missing_lint_checks.len()),
+        lint_checks_total: all_lints.len() * 2,
+        missing_lint_checks,
+        mutants_killed: applicable_mutants
+            .len()
+            .saturating_sub(survived_mutants.len()),
+        mutants_total: applicable_mutants.len(),
+        survived_mutants,
+        trivia_shapes_hit: all_trivia_shapes
+            .len()
+            .saturating_sub(missing_trivia_shapes.len()),
+        trivia_shapes_total: all_trivia_shapes.len(),
+        missing_trivia_shapes,
+        directive_trivia_hit: all_dir_trivia
+            .len()
+            .saturating_sub(missing_directive_trivia.len()),
+        directive_trivia_total: all_dir_trivia.len(),
+        missing_directive_trivia,
+        lr_conflicts_hit: all_lr_conflicts
+            .len()
+            .saturating_sub(missing_lr_conflicts.len()),
+        lr_conflicts_total: all_lr_conflicts.len(),
+        missing_lr_conflicts,
+        lr_conflict_skeletons,
+        merge_hazards_hit: all_merge_hazards
+            .len()
+            .saturating_sub(missing_merge_hazards.len()),
+        merge_hazards_total: all_merge_hazards.len(),
+        missing_merge_hazards,
+        metamorphic_passed: meta_suite.passed(),
+        metamorphic_total: meta_suite.total(),
+        metamorphic_failures: meta_suite.failures(),
+    }
 }
 
 fn qualify_missing_vec(prefix: &str, items: Vec<String>) -> Vec<String> {
@@ -221,8 +724,6 @@ pub(crate) fn merge_fmt_completeness(
     into: &mut FmtCompletenessSummary,
     other: FmtCompletenessSummary,
 ) {
-    // On the first merge (when `into` is still a single unqualified mode), qualify `into`'s
-    // existing missing strings too so colliding names across two grammars stay distinct!
     if !into.mode.contains('+') {
         let p = into.mode.clone();
         into.missing_constructs =
@@ -297,528 +798,6 @@ pub(crate) fn merge_fmt_completeness(
     into.metamorphic_passed += other.metamorphic_passed;
     into.metamorphic_total += other.metamorphic_total;
     into.metamorphic_failures.extend(other.metamorphic_failures);
-}
-
-#[expect(clippy::too_many_lines, reason = "evaluates generic grammar formatting, CAS caching, 2D axes, mutants, and metamorphic checks")]
-fn run_generic_grammar_fmt_audit(
-    grammar: &CoreGrammar,
-    leg_key: &str,
-    fmt_property_cases: &BTreeSet<String>,
-    case_entries: &mut [CaseAuditEntry],
-    fmt_fired_rules: &mut BTreeSet<String>,
-    cache: Option<&dyn ArtifactCache>,
-    fmt_tc: &ToolchainId,
-) -> FmtCompletenessSummary {
-    let mut acc = Fmt2dAccumulator::default();
-    let mut dirty_cases: Vec<(String, String)> = Vec::new();
-    let mut valid_sources: Vec<String> = Vec::new();
-    // Typed combined grammar + policy fingerprint (impossible to omit grammar digest!).
-    let combined_fp = FmtCacheFingerprint::for_grammar(grammar);
-    let combined_key = combined_fp.as_str();
-
-    for case in case_entries.iter_mut() {
-        if case.source.trim().is_empty()
-            || case.id.contains("::")
-            || case.outcome_kind == "waived"
-        {
-            continue;
-        }
-        let src_b3 = super::review::blake3_hex(&case.source);
-        let cache_id = format!("generic-fmt-2d::{}::{}", grammar.name, case.id);
-        let cached = cache.and_then(|c| {
-            Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
-                .ok()
-                .flatten()
-        });
-        if let Some(entry) = cached {
-            valid_sources.push(case.source.clone());
-            acc.apply_entry(&entry, "fmt_prod::", true, fmt_fired_rules);
-            if (!entry.unchanged || fmt_property_cases.contains(&case.id))
-                && let Ok(canon) =
-                    crate::lang::cst::format_grammar_source(grammar, &case.source)
-            {
-                dirty_cases.push((case.source.clone(), canon));
-            }
-            case.legs.insert(
-                leg_key.to_owned(),
-                LegCell::from_verdict(
-                    &LegVerdict::Agree,
-                    Some(format!("ok:blake3:{}", entry.formatted_blake3)),
-                ),
-            );
-            continue;
-        }
-
-        let mut case_lr_hits = BTreeSet::new();
-        let parsed = crate::lang::cst::parse_grammar_cst_resilient(grammar, &case.source);
-        if !parsed.is_ok() {
-            case.legs.insert(
-                leg_key.to_owned(),
-                LegCell::from_verdict(
-                    &LegVerdict::StaticRefusalAgree,
-                    Some("refused:parse-error".to_owned()),
-                ),
-            );
-            continue;
-        }
-        match crate::lang::cst::format_grammar_source_detailed_with_lr_hits(
-            grammar,
-            &case.source,
-            &mut case_lr_hits,
-        ) {
-            Ok(det) => {
-                valid_sources.push(case.source.clone());
-                let entry = Fmt2dAccumulator::from_parts(
-                    combined_key,
-                    &det.formatted,
-                    det.unchanged,
-                    &det.coverage,
-                    !det.lints.is_empty(),
-                    case_lr_hits,
-                );
-                acc.apply_entry(&entry, "fmt_prod::", true, fmt_fired_rules);
-                if !det.unchanged || fmt_property_cases.contains(&case.id) {
-                    dirty_cases.push((case.source.clone(), det.formatted.clone()));
-                }
-                if let Some(c) = cache {
-                    let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
-                }
-                case.legs.insert(
-                    leg_key.to_owned(),
-                    LegCell::from_verdict(
-                        &LegVerdict::Agree,
-                        Some(format!("ok:blake3:{}", entry.formatted_blake3)),
-                    ),
-                );
-            }
-            Err(err) => {
-                case.parity_ok = false;
-                case.legs.insert(
-                    leg_key.to_owned(),
-                    LegCell::from_verdict(
-                        &LegVerdict::Disagree {
-                            expected: CanonicalOutcome::Finished {
-                                value: "ok:generic-cst-fmt".to_owned(),
-                            },
-                            actual: CanonicalOutcome::Finished {
-                                value: format!("err:{err}"),
-                            },
-                        },
-                        Some(format!("err:{err}")),
-                    ),
-                );
-            }
-        }
-    }
-
-    let all_prods = crate::lang::cst::grammar_production_labels(grammar);
-    let missing_constructs: Vec<String> = all_prods
-        .iter()
-        .filter(|p| !acc.prods_hit_dirty.contains(*p))
-        .cloned()
-        .collect();
-    let all_dirs = crate::lang::cst::grammar_format_directive_keys(grammar);
-    let missing_slots: Vec<String> = all_dirs
-        .iter()
-        .filter(|d| !acc.dirs_hit.contains(*d))
-        .cloned()
-        .collect();
-    let all_exact_pairs = crate::lang::cst::reachable_terminal_pairs(grammar);
-    let (pairs_total, missing_pairs) = if all_exact_pairs.len() <= 250 {
-        let observed =
-            crate::lang::cst::grammar_observed_terminal_pairs(grammar, &acc.term_pairs_hit);
-        for (a, b) in &observed {
-            fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
-        }
-        let missing: Vec<String> = all_exact_pairs
-            .iter()
-            .filter(|pair| !observed.contains(*pair))
-            .map(|(a, b)| format!("{a} -> {b}"))
-            .collect();
-        (all_exact_pairs.len(), missing)
-    } else {
-        let boundaries = crate::lang::cst::grammar_lr_spacing_boundaries(grammar);
-        let observed =
-            crate::lang::cst::grammar_observed_spacing_boundaries(grammar, &acc.term_pairs_hit);
-        for (a, b) in &observed {
-            fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
-        }
-        let missing: Vec<String> = boundaries
-            .iter()
-            .filter(|pair| !observed.contains(*pair))
-            .map(|(a, b)| format!("{a} -> {b}"))
-            .collect();
-        (boundaries.len(), missing)
-    };
-    let mut missing_lint_checks = Vec::new();
-    let smashed = LintRule::SmashedLine.code();
-    if !acc.lint_pos_rules.contains(smashed) {
-        missing_lint_checks.push(format!("positive:{smashed}"));
-    }
-    if !acc.lint_neg_exemptions.contains(smashed) {
-        missing_lint_checks.push(format!("negative-exemption:{smashed}"));
-    }
-    let applicable_mutants = crate::lang::cst::grammar_applicable_fmt_mutants(grammar);
-    let mut survived_mutants = Vec::new();
-    for &m in &applicable_mutants {
-        let killed = dirty_cases.iter().any(|(src, canon)| {
-            match crate::lang::cst::format_grammar_source_with_mutant(grammar, src, m) {
-                Err(_) => true,
-                Ok(out) => out != *canon,
-            }
-        });
-        if !killed {
-            survived_mutants.push(m.id().to_owned());
-        }
-    }
-    let all_trivia_shapes = crate::lang::cst::grammar_applicable_trivia_shapes(grammar);
-    let missing_trivia_shapes: Vec<String> = all_trivia_shapes
-        .iter()
-        .filter(|sh| !acc.trivia_shapes_hit.contains(sh))
-        .map(|sh| sh.name().to_owned())
-        .collect();
-    let all_dir_trivia = crate::lang::cst::grammar_directive_trivia_pairs(grammar);
-    let missing_directive_trivia: Vec<String> = all_dir_trivia
-        .iter()
-        .filter(|pair| !acc.directive_trivia_hits.contains(pair))
-        .map(|(dk, sh)| format!("fmt_2d::{}::{}", dk.name(), sh.name()))
-        .collect();
-    let all_lr_conflicts = crate::lang::cst::grammar_positive_resolved_conflicts(grammar);
-    let missing_lr_conflicts: Vec<String> = all_lr_conflicts
-        .iter()
-        .filter(|k| !acc.lr_conflicts_hit.contains(*k))
-        .cloned()
-        .collect();
-    let missing_lr_set: BTreeSet<String> = missing_lr_conflicts.iter().cloned().collect();
-    let lr_conflict_skeletons =
-        crate::lang::fmt::grammar_lr_conflict_skeletons(grammar, &missing_lr_set);
-    let all_merge_hazards = crate::lang::cst::grammar_formable_merge_hazards(grammar);
-    let missing_merge_hazards: Vec<String> = all_merge_hazards
-        .iter()
-        .filter(|h| !acc.merge_hazards_hit.contains(*h))
-        .cloned()
-        .collect();
-    let meta_suite = crate::lang::fmt::run_grammar_metamorphic_suite(grammar, &valid_sources);
-    FmtCompletenessSummary {
-        mode: format!("grammar:{}", grammar.name),
-        dirty_transform_cases: dirty_cases.len(),
-        constructs_hit: all_prods.len().saturating_sub(missing_constructs.len()),
-        constructs_total: all_prods.len(),
-        missing_constructs,
-        slots_hit: all_dirs.len().saturating_sub(missing_slots.len()),
-        slots_total: all_dirs.len(),
-        missing_slots,
-        pairs_hit: pairs_total.saturating_sub(missing_pairs.len()),
-        pairs_total,
-        missing_pairs,
-        lint_checks_passed: 2 - missing_lint_checks.len(),
-        lint_checks_total: 2,
-        missing_lint_checks,
-        mutants_killed: applicable_mutants
-            .len()
-            .saturating_sub(survived_mutants.len()),
-        mutants_total: applicable_mutants.len(),
-        survived_mutants,
-        trivia_shapes_hit: all_trivia_shapes
-            .len()
-            .saturating_sub(missing_trivia_shapes.len()),
-        trivia_shapes_total: all_trivia_shapes.len(),
-        missing_trivia_shapes,
-        directive_trivia_hit: all_dir_trivia
-            .len()
-            .saturating_sub(missing_directive_trivia.len()),
-        directive_trivia_total: all_dir_trivia.len(),
-        missing_directive_trivia,
-        lr_conflicts_hit: all_lr_conflicts
-            .len()
-            .saturating_sub(missing_lr_conflicts.len()),
-        lr_conflicts_total: all_lr_conflicts.len(),
-        missing_lr_conflicts,
-        lr_conflict_skeletons,
-        merge_hazards_hit: all_merge_hazards
-            .len()
-            .saturating_sub(missing_merge_hazards.len()),
-        merge_hazards_total: all_merge_hazards.len(),
-        missing_merge_hazards,
-        metamorphic_passed: meta_suite.passed(),
-        metamorphic_total: meta_suite.total(),
-        metamorphic_failures: meta_suite.failures(),
-    }
-}
-
-#[expect(clippy::too_many_lines, reason = "evaluates kayo-lang formatting, CAS caching, spec files, 2D axes, mutants, and metamorphic checks")]
-fn run_kayo_lang_fmt_audit(
-    spec_root: &Path,
-    leg_key: &str,
-    fmt_property_cases: &BTreeSet<String>,
-    case_entries: &mut [CaseAuditEntry],
-    fmt_fired_rules: &mut BTreeSet<String>,
-    cache: Option<&dyn ArtifactCache>,
-    fmt_tc: &ToolchainId,
-) -> FmtCompletenessSummary {
-    let mut acc = Fmt2dAccumulator::default();
-    let mut fmt_mutant_corpus: Vec<(String, String)> = Vec::new();
-    let mut valid_sources: Vec<String> = Vec::new();
-    // Typed combined static-tables + policy fingerprint (impossible to omit grammar digest!).
-    let combined_fp = FmtCacheFingerprint::for_kayo_lang();
-    let combined_key = combined_fp.as_str();
-
-    for case in case_entries.iter_mut() {
-        if !Path::new(&case.path)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
-        {
-            continue;
-        }
-        let src_b3 = super::review::blake3_hex(&case.source);
-        let cache_id = format!("kayo-fmt-2d::{}", case.id);
-        let cached = cache.and_then(|c| {
-            Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
-                .ok()
-                .flatten()
-        });
-        if let Some(entry) = cached {
-            valid_sources.push(case.source.clone());
-            acc.apply_entry(&entry, "fmt::", true, fmt_fired_rules);
-            if (fmt_property_cases.contains(&case.id)
-                || (!entry.unchanged && fmt_mutant_corpus.len() < 48))
-                && let Ok(canon) = crate::lang::fmt::format_source(&case.source)
-            {
-                fmt_mutant_corpus.push((case.source.clone(), canon));
-            }
-            case.legs.insert(
-                leg_key.to_owned(),
-                LegCell::from_verdict(
-                    &LegVerdict::Agree,
-                    Some(format!("ok:blake3:{}", entry.formatted_blake3)),
-                ),
-            );
-            continue;
-        }
-
-        let mut case_lr_hits = BTreeSet::new();
-        let parsed = crate::lang::fmt::parse_kayo_cst_with_lr_hits(&case.source, &mut case_lr_hits);
-        if !parsed.is_ok() {
-            case.legs.insert(
-                leg_key.to_owned(),
-                LegCell::from_verdict(
-                    &LegVerdict::StaticRefusalAgree,
-                    Some("refused:parse-error".to_owned()),
-                ),
-            );
-            continue;
-        }
-        match crate::lang::fmt::format_parsed_detailed(&case.source, &parsed, true) {
-            Ok(det) => {
-                valid_sources.push(case.source.clone());
-                let entry = Fmt2dAccumulator::from_parts(
-                    combined_key,
-                    &det.formatted,
-                    det.unchanged,
-                    &det.coverage,
-                    !det.lints.is_empty(),
-                    case_lr_hits,
-                );
-                acc.apply_entry(&entry, "fmt::", true, fmt_fired_rules);
-                if fmt_property_cases.contains(&case.id)
-                    || (!det.unchanged && fmt_mutant_corpus.len() < 48)
-                {
-                    fmt_mutant_corpus.push((case.source.clone(), det.formatted.clone()));
-                }
-                if let Some(c) = cache {
-                    let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
-                }
-                case.legs.insert(
-                    leg_key.to_owned(),
-                    LegCell::from_verdict(
-                        &LegVerdict::Agree,
-                        Some(format!("ok:blake3:{}", entry.formatted_blake3)),
-                    ),
-                );
-            }
-            Err(err) => {
-                case.parity_ok = false;
-                case.legs.insert(
-                    leg_key.to_owned(),
-                    LegCell::from_verdict(
-                        &LegVerdict::Disagree {
-                            expected: CanonicalOutcome::Finished {
-                                value: "ok:cst-fmt-invariants".to_owned(),
-                            },
-                            actual: CanonicalOutcome::Finished {
-                                value: format!("err:{err}"),
-                            },
-                        },
-                        Some(format!("err:{err}")),
-                    ),
-                );
-            }
-        }
-    }
-
-    // Fold the spec's own `.kayo` files (e.g. `spec/syntax.kayo`) into production, directive,
-    // 2D trivia, LR conflict, merge hazard, and token-pair coverage (CAS-cached).
-    if let Ok(entries) = std::fs::read_dir(spec_root) {
-        let mut spec_paths: Vec<_> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
-            })
-            .collect();
-        spec_paths.sort();
-        for sp in spec_paths {
-            if let Ok(src) = std::fs::read_to_string(&sp) {
-                let src_b3 = super::review::blake3_hex(&src);
-                let cache_id = format!("kayo-fmt-2d-spec::{}", sp.to_string_lossy());
-                if let Some(entry) = cache.and_then(|c| {
-                    Fmt2dCacheEntry::lookup(c, fmt_tc, &cache_id, &src_b3, combined_key)
-                        .ok()
-                        .flatten()
-                }) {
-                    acc.apply_entry(&entry, "fmt::", false, fmt_fired_rules);
-                    continue;
-                }
-                let mut sp_lr_hits = BTreeSet::new();
-                let parsed = crate::lang::fmt::parse_kayo_cst_with_lr_hits(&src, &mut sp_lr_hits);
-                if parsed.is_ok()
-                    && let Ok(det) = crate::lang::fmt::format_parsed_detailed(&src, &parsed, true)
-                {
-                    let entry = Fmt2dAccumulator::from_parts(
-                        combined_key,
-                        &det.formatted,
-                        det.unchanged,
-                        &det.coverage,
-                        !det.lints.is_empty(),
-                        sp_lr_hits,
-                    );
-                    acc.apply_entry(&entry, "fmt::", false, fmt_fired_rules);
-                    if let Some(c) = cache {
-                        let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
-                    }
-                }
-            }
-        }
-    }
-
-    let all_prods = crate::lang::fmt::kayo_lang_production_labels();
-    let missing_constructs: Vec<String> = all_prods
-        .iter()
-        .filter(|p| !acc.prods_hit_any.contains(*p))
-        .cloned()
-        .collect();
-    let all_dirs = crate::lang::fmt::kayo_lang_directive_keys();
-    let missing_slots: Vec<String> = all_dirs
-        .iter()
-        .filter(|d| !acc.dirs_hit.contains(*d))
-        .cloned()
-        .collect();
-    let lr_boundaries = crate::lang::fmt::kayo_lang_lr_spacing_boundaries();
-    let observed_boundaries =
-        crate::lang::fmt::kayo_lang_observed_spacing_boundaries(&acc.term_pairs_hit);
-    for (a, b) in &observed_boundaries {
-        fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
-    }
-    let missing_pairs: Vec<String> = lr_boundaries
-        .iter()
-        .filter(|pair| !observed_boundaries.contains(*pair))
-        .map(|(a, b)| format!("{a} -> {b}"))
-        .collect();
-    let all_lints = LintRule::ALL;
-    let mut missing_lint_checks = Vec::new();
-    for &rule in all_lints {
-        if !acc.lint_pos_rules.contains(rule.code()) {
-            missing_lint_checks.push(format!("positive:{}", rule.code()));
-        }
-        if !acc.lint_neg_exemptions.contains(rule.code()) {
-            missing_lint_checks.push(format!("negative-exemption:{}", rule.code()));
-        }
-    }
-    let all_mutants = crate::lang::fmt::GenericFmtMutantKind::ALL;
-    let mut survived_mutants = Vec::new();
-    for &m in all_mutants {
-        let killed = fmt_mutant_corpus.iter().any(|(src, canon)| {
-            match crate::lang::fmt::format_source_with_mutant(src, m) {
-                Err(_) => true,
-                Ok(out) => out != *canon,
-            }
-        });
-        if !killed {
-            survived_mutants.push(m.id().to_owned());
-        }
-    }
-    let all_trivia_shapes = FmtTriviaShape::ALL;
-    let missing_trivia_shapes: Vec<String> = all_trivia_shapes
-        .iter()
-        .filter(|sh| !acc.trivia_shapes_hit.contains(sh))
-        .map(|sh| sh.name().to_owned())
-        .collect();
-    let all_dir_trivia = crate::lang::fmt::kayo_lang_directive_trivia_pairs();
-    let missing_directive_trivia: Vec<String> = all_dir_trivia
-        .iter()
-        .filter(|pair| !acc.directive_trivia_hits.contains(pair))
-        .map(|(dk, sh)| format!("fmt_2d::{}::{}", dk.name(), sh.name()))
-        .collect();
-    let all_lr_conflicts = crate::lang::fmt::kayo_lang_positive_resolved_conflicts();
-    let missing_lr_conflicts: Vec<String> = all_lr_conflicts
-        .iter()
-        .filter(|k| !acc.lr_conflicts_hit.contains(*k))
-        .cloned()
-        .collect();
-    let missing_lr_set: BTreeSet<String> = missing_lr_conflicts.iter().cloned().collect();
-    let lr_conflict_skeletons =
-        crate::lang::fmt::kayo_lang_lr_conflict_skeletons(&missing_lr_set);
-    let all_merge_hazards = crate::lang::fmt::kayo_lang_formable_merge_hazards();
-    let missing_merge_hazards: Vec<String> = all_merge_hazards
-        .iter()
-        .filter(|h| !acc.merge_hazards_hit.contains(*h))
-        .cloned()
-        .collect();
-    let meta_suite = crate::lang::fmt::run_kayo_metamorphic_suite(&valid_sources);
-    FmtCompletenessSummary {
-        mode: "kayo-dsl-fmt".to_owned(),
-        dirty_transform_cases: acc.dirty_transform_cases,
-        constructs_hit: all_prods.len().saturating_sub(missing_constructs.len()),
-        constructs_total: all_prods.len(),
-        missing_constructs,
-        slots_hit: all_dirs.len().saturating_sub(missing_slots.len()),
-        slots_total: all_dirs.len(),
-        missing_slots,
-        pairs_hit: lr_boundaries.len().saturating_sub(missing_pairs.len()),
-        pairs_total: lr_boundaries.len(),
-        missing_pairs,
-        lint_checks_passed: (all_lints.len() * 2).saturating_sub(missing_lint_checks.len()),
-        lint_checks_total: all_lints.len() * 2,
-        missing_lint_checks,
-        mutants_killed: all_mutants.len().saturating_sub(survived_mutants.len()),
-        mutants_total: all_mutants.len(),
-        survived_mutants,
-        trivia_shapes_hit: all_trivia_shapes
-            .len()
-            .saturating_sub(missing_trivia_shapes.len()),
-        trivia_shapes_total: all_trivia_shapes.len(),
-        missing_trivia_shapes,
-        directive_trivia_hit: all_dir_trivia
-            .len()
-            .saturating_sub(missing_directive_trivia.len()),
-        directive_trivia_total: all_dir_trivia.len(),
-        missing_directive_trivia,
-        lr_conflicts_hit: all_lr_conflicts
-            .len()
-            .saturating_sub(missing_lr_conflicts.len()),
-        lr_conflicts_total: all_lr_conflicts.len(),
-        missing_lr_conflicts,
-        lr_conflict_skeletons,
-        merge_hazards_hit: all_merge_hazards
-            .len()
-            .saturating_sub(missing_merge_hazards.len()),
-        merge_hazards_total: all_merge_hazards.len(),
-        missing_merge_hazards,
-        metamorphic_passed: meta_suite.passed(),
-        metamorphic_total: meta_suite.total(),
-        metamorphic_failures: meta_suite.failures(),
-    }
 }
 
 /// Extracts the unified formatter obligation `(universe, hits)` from [`FmtCompletenessSummary`]
@@ -945,4 +924,3 @@ mod tests {
         );
     }
 }
-

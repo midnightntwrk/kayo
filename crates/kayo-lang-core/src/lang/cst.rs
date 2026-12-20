@@ -25,7 +25,7 @@ use crate::lang::grammar_lr::{
     try_skip_grammar_trivia_for_grammar,
 };
 use crate::lang::syntax_tree::{
-    ArenaChild, ArenaToken, GreenNode, RedNode, SyntaxArena, SyntaxKind, offset_to_line_col,
+    ArenaChild, ArenaToken, SyntaxArena, SyntaxKind, offset_to_line_col,
 };
 
 pub use crate::lang::fmt::generic::{
@@ -38,7 +38,8 @@ pub use crate::lang::fmt::generic::{
     grammar_format_directive_keys,
     grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
     grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts,
-    grammar_production_labels, reachable_terminal_pairs,
+    grammar_production_labels, lint_grammar_smashed_lines, reachable_terminal_pairs,
+    try_format_grammar_source_detailed_with_lr_hits,
 };
 
 /// Byte + 1-based `(line, col)` span attached automatically to CST/AST nodes.
@@ -861,18 +862,6 @@ pub struct GrammarCstResult {
 }
 
 impl GrammarCstResult {
-    /// Materializes a [`GreenNode`] root on demand.
-    #[must_use]
-    pub fn green_root(&self) -> Arc<GreenNode> {
-        self.arena.to_green_node(self.arena.root)
-    }
-
-    /// Materializes a [`RedNode`] root facade on demand.
-    #[must_use]
-    pub fn red_root(&self) -> Arc<RedNode> {
-        RedNode::new_root(self.green_root())
-    }
-
     /// Returns `true` when parsing succeeded with zero errors.
     #[must_use]
     pub const fn is_ok(&self) -> bool {

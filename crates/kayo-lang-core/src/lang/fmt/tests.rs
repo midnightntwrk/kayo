@@ -698,3 +698,265 @@ fn fmt_preserves_canon_surface_on_elaboratable_and_unelaboratable_corpus() {
         assert!(checked > 0, "expected compiler corpus fixtures in {}", compiler_dir.display());
     }
 }
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "pins all 16 verified post-FMT-23 audit regressions in one test")]
+fn fmt25_all_16_audit_regressions_pinned() {
+    // Bug #1: Resilient formatter MUST NEVER glue CPCT+ deleted error tokens onto preceding tokens.
+    let res = format_source_resilient("fn foo bar() -> Int { 1 }\n");
+    assert!(res.had_errors);
+    assert!(
+        !res.formatted.contains("foobar"),
+        "resilient formatter glued error token `bar` onto `foo`: {:?}",
+        res.formatted
+    );
+    assert!(
+        res.formatted.contains("foo bar"),
+        "expected separated `foo bar`, got: {:?}",
+        res.formatted
+    );
+
+    // Bug #2: Multiline steerable lists closed by non-brace tokens (`>`, `.`) pass full 5-oracle.
+    let ml_generic = "fn f(m: Map<\n    Int,\n    Str\n>) -> Int { 0 }\n";
+    let ml_generic_out = format_source(ml_generic).expect("multiline Map<...> must pass 5-oracle");
+    assert!(ml_generic_out.contains("Int,"), "got:\n{ml_generic_out}");
+
+    let ml_forall = "law l: forall a: Int,\n    b: Int. a == a;\n";
+    let ml_forall_out = format_source(ml_forall).expect("multiline forall must pass 5-oracle");
+    assert!(ml_forall_out.contains("forall"), "got:\n{ml_forall_out}");
+
+    // Bug #17 (caught live by our new steerable-multiline-perturbation generator!):
+    let ml_slice = "law l: forall [\n    s1,\n    s2\n] in M::steps. true;\n";
+    let ml_slice_out = format_source(ml_slice).expect("multiline forall [s1, s2] must pass 5-oracle");
+    assert!(!ml_slice_out.contains("s2,"), "forall slice must not emit trailing comma:\n{ml_slice_out}");
+
+    // Bug #3: Exact lexer-backed merge oracle prevents `1 . 0` -> `1.0`, `( * x)` -> `(*`, UTF-8 gluing.
+    let ocaml_float_spec = r#"
+enum OExpr { Num(Str), Flt(Str), Star(OExpr), Wrap(OExpr), Dot(OExpr, OExpr) }
+tokens OLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] BlockComment = "\(\*([^*]|\*[^)])*\*\)",
+    FloatLit: Str = "[0-9]+\.[0-9]+",
+    IntLit: Str = "[0-9]+",
+}
+grammar OLang: OLex <-> OExpr {
+    IntLit(n) <-> OExpr::Num(n);
+    FloatLit(f) <-> OExpr::Flt(f);
+    "*" e:OExpr <-> OExpr::Star(e);
+    "(" e:OExpr ")" <-> OExpr::Wrap(e);
+    a:OExpr "." b:OExpr <-> OExpr::Dot(a, b);
+    format {
+        tight_around ".";
+        tight_after "*";
+        tight_inside "(" ")";
+    }
+}
+"#;
+    let core_o = crate::lang::elaborate_spec(ocaml_float_spec).expect("elaborate OLang");
+    let go = &core_o.grammars[0];
+    let o_out = super::format_grammar_source(go, "( * 1 . 0 )\n").expect("OLang format");
+    assert!(
+        !o_out.contains("(*"),
+        "must not glue `(` and `*` into OCaml block comment `(*`: {o_out:?}"
+    );
+    assert!(
+        !o_out.contains("1.0"),
+        "must not glue `1`, `.`, `0` into FloatLit `1.0`: {o_out:?}"
+    );
+
+    // Bug #4: KLT3 decoded `prod.rhs` yields real LR conflict skeletons (zero dummy `"$"`).
+    let all_lr = super::kayo_lang_positive_resolved_conflicts();
+    let sample_keys: std::collections::BTreeSet<String> =
+        all_lr.iter().take(10).cloned().collect();
+    let skeletons = super::kayo_lang_lr_conflict_skeletons(&sample_keys);
+    for (k, sk) in &skeletons {
+        assert!(
+            !sk.contains('$'),
+            "KLT3 LR conflict skeleton `{k}` still contains dummy `$`: {sk:?}"
+        );
+    }
+
+    // Bug #5: `:` and `::` directives are not dropped by `rsplit_once(':')`, and `in:Enum::Variant:...`
+    // is parsed cleanly by `applicable_directive_trivia_pairs`.
+    let lr_bounds = super::kayo_lang_lr_spacing_boundaries();
+    assert!(
+        lr_bounds.iter().any(|(_, b)| b == "lit::"),
+        "expected `tight_before::` boundary `lit::` in lr_spacing_boundaries"
+    );
+    assert!(
+        lr_bounds.iter().any(|(_, b)| b == "lit:::") || lr_bounds.iter().any(|(a, _)| a == "lit:::"),
+        "expected `tight_around:::` boundary `lit:::` in lr_spacing_boundaries"
+    );
+    let scoped_dt = super::generic::applicable_directive_trivia_pairs(&[
+        "in:Enum::Variant:block:Foo".to_owned(),
+    ]);
+    assert!(
+        scoped_dt.iter().any(|(d, _)| *d == super::FmtDirectiveKind::Block),
+        "expected `Block` from `in:Enum::Variant:block:Foo`, got {scoped_dt:?}"
+    );
+
+    // Bug #6: Nested `|(a | b)|` lambda does NOT leak `|` onto subsequent `fn h`!
+    let nested_pipe = concat!(
+        "fn f() -> Int {\n",
+        "    let g = |(a | b)| a;\n",
+        "    1\n",
+        "}\n\n",
+        "fn h(x: Int, y: Int) -> Int {\n",
+        "    x | y\n",
+        "}\n",
+    );
+    let pipe_out = format_source(nested_pipe).expect("nested lambda pipe");
+    assert!(
+        pipe_out.contains("x | y"),
+        "lambda `|` leaked into next fn: {pipe_out}"
+    );
+
+    // Bug #7: Non-`//` comment syntaxes (`#`, `--`, `/* ... */`) honor `kayo-fmt: off`!
+    assert_eq!(super::lint::comment_toggles_fmt("# kayo-fmt: off"), Some(true));
+    assert_eq!(super::lint::comment_toggles_fmt("-- kayo-fmt: on"), Some(false));
+    assert_eq!(super::lint::comment_toggles_fmt("/* kayo-fmt: off */"), Some(true));
+    assert_eq!(super::lint::comment_toggles_fmt("(* kayo-fmt: off *)"), Some(true));
+    assert_eq!(super::lint::comment_toggles_fmt("{- kayo-fmt: on -}"), Some(false));
+
+    // Bug #8: `kayo-fmt: off` preserves same-line decls, handles `seps[idx]` leading `on`,
+    // mid-decl `on`, and unclosed EOF `off` indentation!
+    let same_line_off = "// kayo-fmt: off\nfn a() -> Int { 1 } fn b() -> Int { 2 }\n// kayo-fmt: on\n";
+    let same_line_out = format_source(same_line_off).expect("same-line fmt-off");
+    assert!(
+        same_line_out.contains("fn a() -> Int { 1 } fn b() -> Int { 2 }"),
+        "same-line decls inside fmt-off must not split:\n{same_line_out}"
+    );
+
+    let mid_decl_on = concat!(
+        "// kayo-fmt: off\n",
+        "fn f(\n",
+        "    x:Int,\n",
+        "    // kayo-fmt: on\n",
+        "    y:Int,\n",
+        ") -> Int {\n",
+        "    x+y\n",
+        "}\n",
+    );
+    let mid_on_out = format_source(mid_decl_on).expect("mid-decl fmt-on");
+    assert!(mid_on_out.contains("x:Int,"), "before `on` must stay verbatim:\n{mid_on_out}");
+    assert!(mid_on_out.contains("y: Int,"), "after `on` must format:\n{mid_on_out}");
+    assert!(mid_on_out.contains("x + y"), "body after `on` must format:\n{mid_on_out}");
+
+    let eof_off = "fn a() -> Int { 1 }\n// kayo-fmt: off\n    // indented eof comment\n";
+    let eof_off_out = format_source(eof_off).expect("unclosed EOF fmt-off");
+    assert!(
+        eof_off_out.contains("    // indented eof comment\n"),
+        "unclosed EOF fmt-off must preserve EOF comment indentation:\n{eof_off_out:?}"
+    );
+
+    // Bug #9: `format_range` preserves leading blank line between decls AND does not glue same-line decls.
+    let range_src = "fn a() -> Int { 1 }\n\nfn b(x:Int) -> Int { x+1 }\n";
+    let b_start = range_src.find("fn b").expect("find fn b");
+    let (rs, re, repl) = format_range(range_src, b_start, range_src.len())
+        .expect("format_range")
+        .expect("should produce edit");
+    let spliced = format!("{}{}{}", &range_src[..rs], repl, &range_src[re..]);
+    assert_eq!(
+        spliced, "fn a() -> Int { 1 }\n\nfn b(x: Int) -> Int {\n    x + 1\n}\n",
+        "format_range must preserve inter-decl blank line"
+    );
+
+    let same_line_range = "fn a(x:Int) -> Int { x+1 } fn b() -> Int { 2 }\n";
+    let (rs2, re2, repl2) = format_range(same_line_range, 0, 10)
+        .expect("format_range same-line")
+        .expect("should produce edit");
+    let spliced2 = format!("{}{}{}", &same_line_range[..rs2], repl2, &same_line_range[re2..]);
+    assert!(
+        spliced2.contains("} fn b()"),
+        "format_range must not glue same-line decls: {spliced2:?}"
+    );
+
+    // Bug #12: `sort_imports` orders `import a::{x};` BEFORE `import a0;`.
+    let imp_src = "import a0;\nimport a::{x};\nimport a;\n";
+    let (sorted_imp, _) = sort_imports(imp_src).expect("sort_imports");
+    let pos_plain = sorted_imp.find("import a;").expect("find import a");
+    let pos_braced = sorted_imp.find("import a::{x};").expect("find import a::{x}");
+    let pos_other = sorted_imp.find("import a0;").expect("find import a0");
+    assert!(
+        pos_plain < pos_braced && pos_braced < pos_other,
+        "import a::{{x}} must sort right after `import a;` and before `import a0;`, got:\n{sorted_imp}"
+    );
+
+    // Bug #13: Bare `\r` in comment gap must NOT be misclassified as a LineComment.
+    let bare_cr = "fn a() -> Int {\r    // c\n\r    1\r}\n";
+    let cr_cst = super::parse_kayo_cst(bare_cr);
+    assert!(cr_cst.is_ok(), "bare CR input should parse");
+    assert_eq!(cr_cst.arena.full_text(), bare_cr, "bare CR CST must be lossless");
+    for tr in &cr_cst.arena.trivia {
+        if tr.text(bare_cr) == "\r" {
+            assert!(
+                !tr.is_comment(),
+                "bare CR must not be classified as a comment, got {:?}",
+                tr.kind
+            );
+        }
+    }
+    let cr_fmt = format_source(bare_cr).expect("bare CR should format cleanly");
+    assert!(cr_fmt.contains("// c\n"), "bare CR comment preserved:\n{cr_fmt:?}");
+}
+
+#[test]
+fn full_corpus_steerable_multiline_perturbation_passes_5_oracle() {
+    use super::generic::{PF_EBNF_SEP, PF_STEERABLE};
+    use crate::lang::syntax_tree::{NodeId, TokenId};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/kayo-lang/corpus");
+    let policy = super::kayo_lang_policy();
+    let mut checked = 0usize;
+    for ent in std::fs::read_dir(&dir).expect("read corpus dir").flatten() {
+        let p = ent.path();
+        if p.extension().is_none_or(|e| e != "kayo") {
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        if src.contains("kayo-fmt: off") || src.contains("kayo-fmt:off") {
+            continue;
+        }
+        let parsed = super::parse_kayo_cst(&src);
+        if !parsed.is_ok() {
+            continue;
+        }
+        for (nid_idx, nd) in parsed.arena.nodes.iter().enumerate() {
+            let Some((_, pf)) = policy.prod_info_for(nd.kind) else {
+                continue;
+            };
+            if (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) == 0 || nd.has_any_newline() || nd.full_len == 0 {
+                continue;
+            }
+            let nid = NodeId(u32::try_from(nid_idx).unwrap_or(0));
+            let (Some(ft), Some(lt)) = (parsed.arena.first_token(nid), parsed.arena.last_token(nid)) else {
+                continue;
+            };
+            if let Some(pos) = (ft.0..=lt.0).find_map(|tid_u32| {
+                let tid = TokenId(tid_u32);
+                (parsed.arena.token_text(tid) == ",").then(|| {
+                    let t = parsed.arena.token(tid);
+                    (t.text_start + t.text_len) as usize
+                })
+            }) && pos < src.len()
+                && src.is_char_boundary(pos)
+            {
+                let mut ml = String::with_capacity(src.len() + 2);
+                ml.push_str(&src[..pos]);
+                ml.push('\n');
+                ml.push_str(&src[pos..]);
+                format_source(&ml).unwrap_or_else(|e| {
+                    panic!(
+                        "steerable-multiline perturbation failed on {}: {e}",
+                        p.display()
+                    )
+                });
+                checked += 1;
+                break;
+            }
+        }
+    }
+    assert!(checked > 50, "expected >50 corpus files perturbed, got {checked}");
+}

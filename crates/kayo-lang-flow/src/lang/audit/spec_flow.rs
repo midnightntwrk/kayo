@@ -1538,16 +1538,12 @@ pub(super) fn run_external_driver_audit(
                 ));
             }
         }
-        // 2D Formatter & Grammar Completeness axis (trivia shapes, directive x trivia,
-        // positive resolved LR(1) conflict cells, and formable merge hazards).
-        let total_2d = fc.trivia_shapes_total
-            + fc.directive_trivia_total
-            + fc.lr_conflicts_total
-            + fc.merge_hazards_total;
-        let passed_2d = fc.trivia_shapes_hit
-            + fc.directive_trivia_hit
-            + fc.lr_conflicts_hit
-            + fc.merge_hazards_hit;
+        // 2D Formatter Completeness axis (trivia shapes, directive x trivia, and formable merge
+        // hazards): hard-gated when `require_fmt_completeness = true` (`FMT-28b`)!
+        let total_2d =
+            fc.trivia_shapes_total + fc.directive_trivia_total + fc.merge_hazards_total;
+        let passed_2d =
+            fc.trivia_shapes_hit + fc.directive_trivia_hit + fc.merge_hazards_hit;
         let waived_2d = fc
             .missing_trivia_shapes
             .iter()
@@ -1557,34 +1553,36 @@ pub(super) fn run_external_driver_audit(
                 .iter()
                 .filter(|dt| waived_obligation_ids.contains(*dt))
                 .count()
-            + fc.missing_lr_conflicts
-                .iter()
-                .filter(|lr| waived_obligation_ids.contains(&format!("fmt-lr:{lr}")))
-                .count()
             + fc.missing_merge_hazards
                 .iter()
                 .filter(|mh| waived_obligation_ids.contains(&format!("fmt-hazard:{mh}")))
                 .count();
         let uncovered_2d = total_2d.saturating_sub(passed_2d + waived_2d);
+        let gate_2d = flow_meta.audit.require_fmt_completeness;
         if total_2d > 0 {
             report.axes.push(super::AxisScore::build(
                 "coverage",
                 "fmt-2d",
-                format!("Formatter & Grammar 2D ({})", fc.mode),
-                false,
+                format!("Formatter 2D ({})", fc.mode),
+                gate_2d,
                 passed_2d,
-                0,
+                if gate_2d { uncovered_2d } else { 0 },
                 waived_2d,
-                uncovered_2d,
+                if gate_2d { 0 } else { uncovered_2d },
                 "coverage",
             ));
+            let sev = if gate_2d {
+                super::GapSeverity::Soundness
+            } else {
+                super::GapSeverity::Coverage
+            };
             for sh in &fc.missing_trivia_shapes {
                 let id = format!("fmt-trivia:{sh}");
                 if waived_obligation_ids.contains(&id) {
                     continue;
                 }
                 report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
+                    severity: sev,
                     axis: "fmt-2d".to_owned(),
                     id,
                     file: Some(rel_display(target, repo_root)),
@@ -1597,7 +1595,7 @@ pub(super) fn run_external_driver_audit(
                     continue;
                 }
                 report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
+                    severity: sev,
                     axis: "fmt-2d".to_owned(),
                     id: dt.clone(),
                     file: Some(rel_display(target, repo_root)),
@@ -1605,6 +1603,44 @@ pub(super) fn run_external_driver_audit(
                     action: format!("Add a corpus case exercising `{dt}`"),
                 });
             }
+            for mh in &fc.missing_merge_hazards {
+                let id = format!("fmt-hazard:{mh}");
+                if waived_obligation_ids.contains(&id) {
+                    continue;
+                }
+                report.gaps.push(super::GapItem {
+                    severity: sev,
+                    axis: "fmt-2d".to_owned(),
+                    id,
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Token merge hazard `{mh}` has 0 formatter corpus hits"),
+                    action: format!("Add a corpus case exercising multi-char hazard `{mh}`"),
+                });
+            }
+        }
+
+        // Advisory Grammar LR(1) conflict coverage axis (separated from gated `fmt-2d`, with
+        // minimal KLT3 LALR(1) BFS token skeletons guiding corpus expansion).
+        if fc.lr_conflicts_total > 0 {
+            let waived_lr = fc
+                .missing_lr_conflicts
+                .iter()
+                .filter(|lr| waived_obligation_ids.contains(&format!("fmt-lr:{lr}")))
+                .count();
+            let uncovered_lr = fc
+                .lr_conflicts_total
+                .saturating_sub(fc.lr_conflicts_hit + waived_lr);
+            report.axes.push(super::AxisScore::build(
+                "coverage",
+                "fmt-lr",
+                format!("Grammar LR(1) Conflicts ({})", fc.mode),
+                false,
+                fc.lr_conflicts_hit,
+                0,
+                waived_lr,
+                uncovered_lr,
+                "coverage",
+            ));
             for lr in &fc.missing_lr_conflicts {
                 let id = format!("fmt-lr:{lr}");
                 if waived_obligation_ids.contains(&id) {
@@ -1620,25 +1656,11 @@ pub(super) fn run_external_driver_audit(
                 );
                 report.gaps.push(super::GapItem {
                     severity: super::GapSeverity::Coverage,
-                    axis: "fmt-2d".to_owned(),
+                    axis: "fmt-lr".to_owned(),
                     id,
                     file: Some(rel_display(target, repo_root)),
                     summary: format!("Resolved LR(1) conflict `{lr}` has 0 corpus hits"),
                     action,
-                });
-            }
-            for mh in &fc.missing_merge_hazards {
-                let id = format!("fmt-hazard:{mh}");
-                if waived_obligation_ids.contains(&id) {
-                    continue;
-                }
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "fmt-2d".to_owned(),
-                    id,
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Token merge hazard `{mh}` has 0 formatter corpus hits"),
-                    action: format!("Add a corpus case exercising multi-char hazard `{mh}`"),
                 });
             }
         }
@@ -1916,6 +1938,31 @@ fn audit_core_transforms(
                         "whitespace-invariance: perturbed corpus `{cid}` drifted in canon_surface or parse"
                     ));
                     break;
+                }
+            }
+            // Multi-line steerable perturbation: force one comma-separated steerable list
+            // multi-line and assert full 5-oracle + `canon_surface` invariance!
+            if let Some(ml) = perturb_steerable_multiline(src) {
+                match (
+                    crate::lang::fmt::format_source(&ml),
+                    crate::lang::hash::canon_surface_source(src),
+                    crate::lang::hash::canon_surface_source(&ml),
+                ) {
+                    (Ok(_), Ok(ha), Ok(hb)) if ha == hb => {}
+                    (Err(err), _, _) => {
+                        ws_meta_ok = false;
+                        failures.push(format!(
+                            "steerable-multiline-perturbation: `{cid}` failed formatter oracle: {err}"
+                        ));
+                        break;
+                    }
+                    _ => {
+                        ws_meta_ok = false;
+                        failures.push(format!(
+                            "steerable-multiline-perturbation: `{cid}` drifted in canon_surface"
+                        ));
+                        break;
+                    }
                 }
             }
         }
@@ -2227,6 +2274,47 @@ test emi_probe { pick(5) }
         checks_total: total,
         failures,
     }
+}
+
+/// Injects a single newline after the first comma inside a single-line steerable list in `src`
+/// (if one exists) to exercise multi-line steerable formatting across non-brace closers (`>`, `.`,
+/// `)`, `]`) over the general corpus without mutating strings or comments.
+fn perturb_steerable_multiline(src: &str) -> Option<String> {
+    use crate::lang::fmt::generic::{PF_EBNF_SEP, PF_STEERABLE};
+    use crate::lang::syntax_tree::{NodeId, TokenId};
+
+    let parsed = crate::lang::fmt::parse_kayo_cst(src);
+    if !parsed.is_ok() {
+        return None;
+    }
+    let policy = crate::lang::fmt::kayo_lang_policy();
+    for (nid_idx, nd) in parsed.arena.nodes.iter().enumerate() {
+        let Some((_, pf)) = policy.prod_info_for(nd.kind) else {
+            continue;
+        };
+        if (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) == 0 || nd.has_any_newline() || nd.full_len == 0
+        {
+            continue;
+        }
+        let nid = NodeId(u32::try_from(nid_idx).unwrap_or(0));
+        let first_tok = parsed.arena.first_token(nid)?;
+        let last_tok = parsed.arena.last_token(nid)?;
+        for tid_u32 in first_tok.0..=last_tok.0 {
+            let tid = TokenId(tid_u32);
+            if parsed.arena.token_text(tid) == "," {
+                let t = parsed.arena.token(tid);
+                let pos = (t.text_start + t.text_len) as usize;
+                if pos < src.len() && src.is_char_boundary(pos) {
+                    let mut out = String::with_capacity(src.len() + 2);
+                    out.push_str(&src[..pos]);
+                    out.push('\n');
+                    out.push_str(&src[pos..]);
+                    return Some(out);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Deterministic CST-trivia whitespace perturbation (`FMT-16`/`FMT-20`): walks flat

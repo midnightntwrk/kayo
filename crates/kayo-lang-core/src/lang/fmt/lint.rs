@@ -8,7 +8,8 @@ use crate::lang::syntax_tree::{ARENA_NO_TOKEN, ArenaChild, SyntaxArena, TokenId}
 
 /// Shared thresholds for the structural anti-smashing lint (`kayo-lang` & generic DSLs).
 pub(crate) const SMASHED_LIST_MIN_ITEMS: usize = 4;
-pub(crate) const SMASHED_LINE_MAX_CHARS: usize = 140;
+/// Maximum rendered single-line width before `smashed-line` triggers on steerable lists.
+pub const SMASHED_LINE_MAX_CHARS: usize = 140;
 pub(crate) const GIANT_ATOM_MIN_LEN: usize = 48;
 
 /// Structured byte-range replacement for machine-applicable lint quick-fixes (editors & AI agents).
@@ -57,11 +58,33 @@ impl SmashedLineLint {
     }
 }
 
-/// Parses a `// kayo-fmt: off` or `// kayo-fmt: on` directive comment with strict word-boundary
-/// matching (so `// kayo-fmt: offset` or `// kayo-fmt: once` never falsely toggles formatting).
+/// Strips any standard line or block comment delimiter (`//`, `#`, `--`, `;`, `%`, `/* ... */`,
+/// `(* ... *)`, `{- ... -}`) from a comment token to inspect its inner directive text.
+fn strip_comment_delimiters(comment: &str) -> Option<&str> {
+    let t = comment.trim();
+    if let Some(rest) = t.strip_prefix("/*").and_then(|s| s.strip_suffix("*/")) {
+        return Some(rest.trim());
+    }
+    if let Some(rest) = t.strip_prefix("(*").and_then(|s| s.strip_suffix("*)")) {
+        return Some(rest.trim());
+    }
+    if let Some(rest) = t.strip_prefix("{-").and_then(|s| s.strip_suffix("-}")) {
+        return Some(rest.trim());
+    }
+    for prefix in ["//", "--", "#", ";", "%"] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
+/// Parses a `kayo-fmt: off` or `kayo-fmt: on` directive comment under ANY standard line or block
+/// comment syntax (`//`, `#`, `--`, `/* ... */`, `(* ... *)`, `{- ... -}`, `;`, `%`) with strict
+/// word-boundary matching (so `kayo-fmt: offset` or `kayo-fmt: once` never falsely toggles).
 #[must_use]
 pub(crate) fn comment_toggles_fmt(comment: &str) -> Option<bool> {
-    let body = comment.trim().strip_prefix("//")?.trim();
+    let body = strip_comment_delimiters(comment)?;
     let rest = body.strip_prefix("kayo-fmt:")?.trim();
     if let Some(after) = rest.strip_prefix("off")
         && is_toggle_boundary(after)
@@ -74,6 +97,47 @@ pub(crate) fn comment_toggles_fmt(comment: &str) -> Option<bool> {
         return Some(false);
     }
     None
+}
+
+/// Returns `true` if `child` contains any `kayo-fmt: on` toggle anywhere in its subtree (`O(1)`
+/// fast-reject when `has_comments == false`).
+#[must_use]
+pub(crate) fn child_contains_fmt_on_toggle(arena: &SyntaxArena, child: ArenaChild) -> bool {
+    let src = arena.source();
+    if let Some(tid) = child.as_token() {
+        let t = arena.token(tid);
+        if !t.has_comments() {
+            return false;
+        }
+        return arena
+            .token_leading(tid)
+            .iter()
+            .chain(arena.token_trailing(tid).iter())
+            .any(|item| item.is_comment() && comment_toggles_fmt(item.text(src)) == Some(false));
+    }
+    if let Some(nid) = child.as_node() {
+        let n = arena.node(nid);
+        if !n.has_comments() || n.first_tok == ARENA_NO_TOKEN {
+            return false;
+        }
+        let first = n.first_tok as usize;
+        let last = n.last_tok as usize;
+        for idx in first..=last {
+            let tid = TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+            if !arena.token(tid).has_comments() {
+                continue;
+            }
+            if arena
+                .token_leading(tid)
+                .iter()
+                .chain(arena.token_trailing(tid).iter())
+                .any(|item| item.is_comment() && comment_toggles_fmt(item.text(src)) == Some(false))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_toggle_boundary(after: &str) -> bool {

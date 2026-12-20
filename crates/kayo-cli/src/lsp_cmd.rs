@@ -25,9 +25,12 @@ pub struct LspArgs {
     /// Run LSP over standard input/output (default transport).
     #[arg(long, default_value_t = true)]
     pub stdio: bool,
-    /// Optional `.kayo` specification defining a `grammar` to launch a generic DSL LSP.
+    /// Optional `.kayo` specification or `kayo.toml` defining a `grammar` to launch a generic DSL LSP.
     #[arg(long)]
     pub spec: Option<PathBuf>,
+    /// Grammar name to select when `--spec` defines multiple `grammar` declarations (`FMT-28a`).
+    #[arg(long)]
+    pub grammar: Option<String>,
 }
 
 /// Command-line arguments for `kayo inspect` (dual human/agent query CLI).
@@ -50,9 +53,12 @@ pub struct InspectArgs {
     /// Run cached Z3 law proofs and include proof status overlays.
     #[arg(long)]
     pub prove: bool,
-    /// Optional `.kayo` specification defining a `grammar` to inspect a user DSL file.
+    /// Optional `.kayo` specification or `kayo.toml` defining a `grammar` to inspect a user DSL file.
     #[arg(long)]
     pub spec: Option<PathBuf>,
+    /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
+    #[arg(long)]
+    pub grammar: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,20 +87,77 @@ pub fn run_lsp(args: &LspArgs) -> Result<(), CliError> {
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
-    let generic = load_generic_engine(args.spec.as_deref())?;
+    let generic = load_generic_engine(args.spec.as_deref(), args.grammar.as_deref())?;
     serve_lsp_loop(&mut reader, &mut writer, generic)
 }
 
-fn load_generic_engine(spec: Option<&std::path::Path>) -> Result<Option<GenericDslEngine>, CliError> {
+#[expect(
+    clippy::large_stack_frames,
+    reason = "loads and elaborates a user grammar project once at LSP/inspect startup"
+)]
+fn load_generic_engine(
+    spec: Option<&std::path::Path>,
+    grammar_name: Option<&str>,
+) -> Result<Option<GenericDslEngine>, CliError> {
     let Some(spec_path) = spec else {
+        if grammar_name.is_some() {
+            return Err(CliError::InvalidArgument(
+                "`--grammar <Name>` requires `--spec <spec>`".to_owned(),
+            ));
+        }
         return Ok(None);
     };
-    let (_, core) = load_and_elaborate_with_overrides(spec_path, &BTreeMap::new())
-        .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
-    let Some(grammar) = core.into_data().grammars.into_iter().next() else {
+    let core = if spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"))
+    {
+        let manifest_path = if spec_path.is_dir() {
+            spec_path.join("kayo.toml")
+        } else {
+            spec_path.to_path_buf()
+        };
+        let loaded = Box::new(
+            kayo_dsl::lang::project::load_project(&manifest_path).map_err(|e| {
+                CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+            })?,
+        );
+        kayo_dsl::lang::check::check_and_elaborate(&loaded.program).map_err(|e| {
+            CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display()))
+        })?
+    } else {
+        load_and_elaborate_with_overrides(spec_path, &BTreeMap::new())
+            .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?
+            .1
+    };
+    let grammars = core.into_data().grammars;
+    if grammars.is_empty() {
         return Err(CliError::InvalidArgument(format!(
             "spec `{}` defines no `grammar` declarations",
             spec_path.display()
+        )));
+    }
+    let grammar = if let Some(name) = grammar_name {
+        let avail: Vec<String> = grammars.iter().map(|g| g.name.clone()).collect();
+        grammars
+            .into_iter()
+            .find(|g| g.name == name)
+            .ok_or_else(|| {
+                CliError::InvalidArgument(format!(
+                    "grammar `{name}` not found in `{}` (available: {})",
+                    spec_path.display(),
+                    avail.join(", ")
+                ))
+            })?
+    } else if grammars.len() == 1 {
+        grammars.into_iter().next().expect("checked len == 1")
+    } else {
+        let avail: Vec<String> = grammars.iter().map(|g| g.name.clone()).collect();
+        return Err(CliError::InvalidArgument(format!(
+            "spec `{}` defines multiple grammars ({}); specify `--grammar <Name>`",
+            spec_path.display(),
+            avail.join(", ")
         )));
     };
     Ok(Some(GenericDslEngine::new(grammar)))
@@ -113,7 +176,7 @@ pub fn run_inspect(args: &InspectArgs, json_output: bool) -> Result<(bool, Strin
         && args.blast_radius.is_none()
         && !args.prove;
 
-    if let Some(mut generic) = load_generic_engine(args.spec.as_deref())? {
+    if let Some(mut generic) = load_generic_engine(args.spec.as_deref(), args.grammar.as_deref())? {
         let diags = generic.update_document(&uri, src);
         let syms = generic.document_symbols(&uri);
         let clean = diags.is_empty();
@@ -271,8 +334,10 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                         "definitionProvider": generic.is_none(),
                         "documentSymbolProvider": true,
                         "documentFormattingProvider": true,
-                        "documentRangeFormattingProvider": generic.is_none(),
-                        "codeActionProvider": false,
+                        "documentRangeFormattingProvider": true,
+                        "codeActionProvider": {
+                            "codeActionKinds": ["quickfix", "source.organizeImports"]
+                        },
                     },
                     "serverInfo": {
                         "name": "kayo-lsp",
@@ -416,28 +481,20 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                     .pointer("/textDocument/uri")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let formatted = if let Some(g) = &generic {
-                    g.format_document(uri).ok()
+                let (orig_text, formatted) = if let Some(g) = &generic {
+                    (
+                        g.source_text(uri).unwrap_or(""),
+                        g.format_document(uri).ok(),
+                    )
                 } else {
-                    workspace.format_document(uri).ok()
+                    (
+                        workspace.snapshot(uri).map_or("", |s| s.text.as_str()),
+                        workspace.format_document(uri).ok(),
+                    )
                 };
                 let edits = match formatted {
-                    Some(new_text) => {
-                        let line_count = if let Some(g) = &generic {
-                            g.source_text(uri).map_or(0, |s| s.lines().count() + 1)
-                        } else {
-                            workspace
-                                .snapshot(uri)
-                                .map_or(0, |s| s.text.lines().count() + 1)
-                        };
-                        json!([{
-                            "range": {
-                                "start": { "line": 0, "character": 0 },
-                                "end": { "line": line_count, "character": 0 }
-                            },
-                            "newText": new_text
-                        }])
-                    }
+                    Some(new_text) => minimal_line_edit(orig_text, &new_text)
+                        .map_or_else(|| json!([]), |edit| json!([edit])),
                     None => json!([]),
                 };
                 if let Some(req_id) = id {
@@ -452,36 +509,61 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                     .pointer("/textDocument/uri")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let edits = if generic.is_none()
-                    && let Some(snap) = workspace.snapshot(uri)
-                {
-                    let src_text = snap.text.as_str();
-                    let sl = params
-                        .pointer("/range/start/line")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let sc = params
-                        .pointer("/range/start/character")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let el = params
-                        .pointer("/range/end/line")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(sl);
-                    let ec = params
-                        .pointer("/range/end/character")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(sc);
-                    let start_line = u32::try_from(sl).unwrap_or(0).saturating_add(1);
-                    let start_col = u32::try_from(sc).unwrap_or(0).saturating_add(1);
-                    let end_line = u32::try_from(el).unwrap_or(0).saturating_add(1);
-                    let end_col = u32::try_from(ec).unwrap_or(0).saturating_add(1);
-                    match workspace.format_range(uri, start_line, start_col, end_line, end_col) {
-                        Ok(Some((range, new_text))) => json!([{
+                let src_text = if let Some(g) = &generic {
+                    g.source_text(uri)
+                } else {
+                    workspace.snapshot(uri).map(|s| s.text.as_str())
+                };
+                let edits = if let Some(src_text) = src_text {
+                    let sl = u32::try_from(
+                        params
+                            .pointer("/range/start/line")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(0);
+                    let sc = u32::try_from(
+                        params
+                            .pointer("/range/start/character")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(0);
+                    let el = u32::try_from(
+                        params
+                            .pointer("/range/end/line")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(u64::from(sl)),
+                    )
+                    .unwrap_or(sl);
+                    let ec = u32::try_from(
+                        params
+                            .pointer("/range/end/character")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(u64::from(sc)),
+                    )
+                    .unwrap_or(sc);
+                    // Convert LSP 0-based UTF-16 positions cleanly into 1-based scalar (line, col).
+                    let (start_line, start_col) =
+                        kayo_dsl::lang::syntax_tree::utf16_pos_to_line_col(src_text, sl, sc);
+                    let (end_line, end_col) =
+                        kayo_dsl::lang::syntax_tree::utf16_pos_to_line_col(src_text, el, ec);
+                    let res = if let Some(g) = &generic {
+                        g.format_range(uri, start_line, start_col, end_line, end_col)
+                            .ok()
+                            .flatten()
+                    } else {
+                        workspace
+                            .format_range(uri, start_line, start_col, end_line, end_col)
+                            .ok()
+                            .flatten()
+                    };
+                    match res {
+                        Some((range, new_text)) => json!([{
                             "range": range_to_lsp(src_text, range),
                             "newText": new_text,
                         }]),
-                        _ => json!([]),
+                        None => json!([]),
                     }
                 } else {
                     json!([])
@@ -490,6 +572,79 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                     write_lsp_message(
                         writer,
                         &json!({ "jsonrpc": "2.0", "id": req_id, "result": edits }),
+                    )?;
+                }
+            }
+            "textDocument/codeAction" => {
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let mut actions: Vec<Value> = Vec::new();
+                let (src_opt, diags) = if let Some(g) = &generic {
+                    (g.source_text(uri), g.diagnostics(uri))
+                } else {
+                    workspace.snapshot(uri).map_or((None, &[][..]), |s| {
+                        (Some(s.text.as_str()), s.diagnostics.as_slice())
+                    })
+                };
+                if let Some(src_text) = src_opt {
+                    let req_start_line = u32::try_from(
+                        params
+                            .pointer("/range/start/line")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(0);
+                    let req_end_line = u32::try_from(
+                        params
+                            .pointer("/range/end/line")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(u64::from(req_start_line)),
+                    )
+                    .unwrap_or(req_start_line);
+                    for d in diags {
+                        if d.code.as_deref() == Some("smashed-line")
+                            && let Some(fix) = &d.fix
+                        {
+                            let (dsl, _, del, _) = d.range.to_lsp_utf16(src_text);
+                            if del >= req_start_line && dsl <= req_end_line {
+                                let fix_range = IdeRange::from_bytes(src_text, fix.start, fix.end);
+                                actions.push(json!({
+                                    "title": "Expand smashed list onto multiple lines",
+                                    "kind": "quickfix",
+                                    "isPreferred": true,
+                                    "edit": {
+                                        "changes": {
+                                            uri: [{
+                                                "range": range_to_lsp(src_text, fix_range),
+                                                "newText": fix.replacement,
+                                            }]
+                                        }
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                    if generic.is_none()
+                        && let Ok(Some(sorted)) = workspace.sort_imports(uri)
+                        && let Some(edit) = minimal_line_edit(src_text, &sorted)
+                    {
+                        actions.push(json!({
+                            "title": "Organize imports",
+                            "kind": "source.organizeImports",
+                            "edit": {
+                                "changes": {
+                                    uri: [edit]
+                                }
+                            }
+                        }));
+                    }
+                }
+                if let Some(req_id) = id {
+                    write_lsp_message(
+                        writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": actions }),
                     )?;
                 }
             }
@@ -520,6 +675,40 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
         }
     }
     Ok(())
+}
+
+/// Computes a minimal changed-line LSP `TextEdit` between `old` and `new`, returning `None` when
+/// already identical (preserving editor cursor/folds outside the changed span — `FMT-28b`).
+fn minimal_line_edit(old: &str, new: &str) -> Option<Value> {
+    if old == new {
+        return None;
+    }
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut old_end = old_lines.len();
+    let mut new_end = new_lines.len();
+    while old_end > prefix
+        && new_end > prefix
+        && old_lines[old_end - 1] == new_lines[new_end - 1]
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    let start_byte: usize = old_lines[..prefix].iter().map(|s| s.len()).sum();
+    let end_byte: usize = old_lines[..old_end].iter().map(|s| s.len()).sum();
+    let replacement: String = new_lines[prefix..new_end].concat();
+    let range = IdeRange::from_bytes(old, start_byte, end_byte);
+    Some(json!({
+        "range": range_to_lsp(old, range),
+        "newText": replacement,
+    }))
 }
 
 fn lsp_position_1based(src: &str, params: &Value) -> (u32, u32) {
@@ -692,5 +881,51 @@ mod tests {
         assert!(resp_fmt["result"][0]["newText"].as_str().unwrap_or("").contains("pub fn inc(x: Int) -> Int"));
         let resp_br = msgs.iter().find(|m| m.get("id") == Some(&json!(5))).expect("br");
         assert!(resp_br["result"]["reverse_cone"].to_string().contains("caller"));
+    }
+
+    #[test]
+    fn lsp_code_actions_quickfix_organize_imports_and_minimal_edit() {
+        let uri = "file:///actions.kayo";
+        let src = concat!(
+            "import b;\n",
+            "import a;\n\n",
+            "fn f() -> S {\n",
+            "    new S { alpha_field_one: 1000000000, beta_field_two: 2000000000, gamma_field_three: 3000000000, delta_field_four: 4000000000, epsilon_field_five: 5000000000 }\n",
+            "}\n",
+        );
+        let mut input = Vec::new();
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"kayo","version":1,"text":src}}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/codeAction",
+            "params":{"textDocument":{"uri":uri},"range":{"start":{"line":0,"character":0},"end":{"line":6,"character":0}},"context":{"diagnostics":[]}}
+        })));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null})));
+        input.extend(frame(&json!({"jsonrpc":"2.0","id":4,"method":"exit","params":null})));
+
+        let mut reader = Cursor::new(input);
+        let mut out_buf = Vec::new();
+        serve_lsp_loop(&mut reader, &mut out_buf, None).expect("serve lsp");
+
+        let mut out_reader = Cursor::new(out_buf);
+        let mut msgs = Vec::new();
+        while let Some(m) = read_lsp_message(&mut out_reader).expect("read out") {
+            msgs.push(m);
+        }
+        let resp_init = msgs.iter().find(|m| m.get("id") == Some(&json!(1))).expect("init");
+        assert!(resp_init["result"]["capabilities"]["codeActionProvider"].is_object());
+        let resp_ca = msgs.iter().find(|m| m.get("id") == Some(&json!(2))).expect("codeAction");
+        let actions = resp_ca["result"].as_array().expect("actions array");
+        assert!(
+            actions.iter().any(|a| a["kind"] == "quickfix"),
+            "expected smashed-line quickfix action: {actions:?}"
+        );
+        assert!(
+            actions.iter().any(|a| a["kind"] == "source.organizeImports"),
+            "expected source.organizeImports action: {actions:?}"
+        );
     }
 }

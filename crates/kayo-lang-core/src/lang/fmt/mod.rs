@@ -41,7 +41,8 @@ pub use generic::{
     grammar_formable_merge_hazards, grammar_format_directive_keys, grammar_lr_conflict_skeletons,
     grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
     grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts, grammar_production_labels,
-    reachable_terminal_pairs,
+    lint_grammar_smashed_lines, reachable_terminal_pairs,
+    try_format_grammar_source_detailed_with_lr_hits,
 };
 pub use lint::{LintTextEdit, SmashedLineLint};
 pub use metamorphic::{MetamorphicOpResult, MetamorphicSuiteResult};
@@ -50,11 +51,12 @@ pub use oracle::{synthesize_crlf, synthesize_crlf_from_arena};
 
 use generic::{
     applicable_directive_trivia_pairs, format_grammar_cst_once, format_range_from_parsed,
-    format_resilient_from_parsed, observed_spacing_boundaries, reachable_lr_spacing_boundaries,
+    format_resilient_from_parsed, lint_arena_smashed_lines, observed_spacing_boundaries,
+    reachable_lr_spacing_boundaries, verify_grammar_cst_idempotent,
 };
 use kayo_tables::kayo_lang_engine;
 use oracle::{
-    check_comment_attachment_fidelity_arena, check_token_spelling_fidelity_arena, first_diff_line,
+    check_comment_attachment_fidelity_arena, check_token_spelling_fidelity_arena,
 };
 
 use std::collections::BTreeSet;
@@ -283,8 +285,7 @@ pub fn format_source_detailed(src: &str) -> Result<FormatDetailed, FormatError> 
 #[must_use]
 pub fn lint_kayo_smashed_lines(src: &str, cst: &GrammarCstResult) -> Vec<SmashedLineLint> {
     let eng = kayo_lang_engine();
-    let (_, _, lints) = format_grammar_cst_once(cst, &eng.policy, src, None, false);
-    lints
+    lint_arena_smashed_lines(&eng.runtime, cst, &eng.policy, src)
 }
 
 /// Formats an already-parsed [`GrammarCstResult`] using the compiled `syntax.kayo` engine,
@@ -318,7 +319,7 @@ pub fn format_parsed_detailed(
     }
 
     let (formatted, coverage, lints) =
-        format_grammar_cst_once(before, &eng.policy, src, None, collect_coverage);
+        format_grammar_cst_once(&eng.runtime, before, &eng.policy, src, None, collect_coverage);
 
     // O(1) fast path: when already canonical, all 5 invariants hold trivially!
     if formatted == src {
@@ -368,13 +369,9 @@ pub fn format_parsed_detailed(
         }
     }
 
-    let (second, _, after_lints) =
-        format_grammar_cst_once(&after, &eng.policy, &formatted, None, false);
-    if second != formatted {
-        return Err(FormatError::NotIdempotent {
-            detail: first_diff_line(&formatted, &second),
-        });
-    }
+    let after_lints =
+        verify_grammar_cst_idempotent(&eng.runtime, &after, &eng.policy, &formatted, None)
+            .map_err(|detail| FormatError::NotIdempotent { detail })?;
 
     Ok(FormatDetailed {
         formatted,
@@ -455,7 +452,8 @@ pub fn format_source_with_mutant(
             "parse failed",
         )));
     }
-    let (formatted, _, _) = format_grammar_cst_once(&before, &eng.policy, src, Some(mutant), false);
+    let (formatted, _, _) =
+        format_grammar_cst_once(&eng.runtime, &before, &eng.policy, src, Some(mutant), false);
     let after = parse_grammar_cst_with_runtime(&eng.runtime, &formatted, false);
     if !after.is_ok() {
         return Err(FormatError::ReparseFailed("mutant broke parse".to_owned()));
@@ -464,11 +462,7 @@ pub fn format_source_with_mutant(
         .map_err(|detail| FormatError::TokenSpellingMismatch { detail })?;
     check_comment_attachment_fidelity_arena(&before.arena, &after.arena)
         .map_err(|detail| FormatError::CommentMismatch { detail })?;
-    let (second, _, _) = format_grammar_cst_once(&after, &eng.policy, &formatted, Some(mutant), false);
-    if second != formatted {
-        return Err(FormatError::NotIdempotent {
-            detail: first_diff_line(&formatted, &second),
-        });
-    }
+    verify_grammar_cst_idempotent(&eng.runtime, &after, &eng.policy, &formatted, Some(mutant))
+        .map_err(|detail| FormatError::NotIdempotent { detail })?;
     Ok(formatted)
 }

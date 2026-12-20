@@ -376,6 +376,10 @@ fn sort_single_import_node(
         }
     }
 
+    if let Some(stripped) = mod_key.strip_suffix("::") {
+        mod_key.truncate(stripped.len());
+    }
+
     // Locate optional `KOptImportList` (`:: { ... }`) child; if comment-free, sort its names
     // preserving multi-line layout AND trailing-comma steering (Bug #15 fix!).
     let mut opt_list_node = None;

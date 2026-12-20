@@ -18,17 +18,17 @@ use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::cst::{
     GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GRAMMAR_ROOT_KIND, GrammarCstResult,
-    format_grammar_source, parse_grammar_cst_resilient,
+    parse_grammar_cst_resilient,
 };
 use crate::lang::diagnostics::lookup_diagnostic;
 use crate::lang::fmt::{
-    FormatError, format_kayo_range_from_parsed, format_kayo_resilient_from_parsed,
-    lint_kayo_smashed_lines, parse_kayo_cst,
+    FormatError, LintTextEdit, format_kayo_range_from_parsed, format_kayo_resilient_from_parsed,
+    lint_kayo_smashed_lines, parse_kayo_cst, sort_imports,
 };
 use crate::lang::parser::parse_program;
 use crate::lang::resolve::{ResolvedIndex, ResolvedTarget, resolve_program_index};
 use crate::lang::span::{LangError, Span};
-use crate::lang::syntax_tree::{NodeId, RedNode, offset_to_line_col};
+use crate::lang::syntax_tree::{NodeId, offset_to_line_col};
 use crate::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
 
 /// Verdict for a single `law` obligation discharged by Z3.
@@ -150,6 +150,9 @@ pub struct IdeDiagnostic {
     /// Optional `kayo explain` hint / repair suggestion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Optional structured single-edit quick-fix (e.g., for `smashed-line` lints, `FMT-28b`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<LintTextEdit>,
 }
 
 /// Outline / document symbol entry extracted directly from the lossless CST (works even when the
@@ -303,6 +306,7 @@ impl WorkspaceEngine {
                 code: Some("parse-error".to_owned()),
                 message: d.message.clone(),
                 hint: Some(format!("CPCT+ repair: {}", d.repair)),
+                fix: None,
             });
         }
 
@@ -352,6 +356,7 @@ impl WorkspaceEngine {
                 code: Some("smashed-line".to_owned()),
                 message: lint.message,
                 hint: Some("Add a trailing comma to expand cleanly across lines".to_owned()),
+                fix: lint.fix,
             });
         }
 
@@ -426,6 +431,21 @@ impl WorkspaceEngine {
             return Ok(None);
         };
         Ok(Some((IdeRange::from_bytes(&doc.text, es, ee), new_text)))
+    }
+
+    /// Sorts contiguous top-level `import` blocks in `uri` (for LSP `source.organizeImports`).
+    ///
+    /// # Errors
+    /// Returns [`FormatError`] if the document is not open or fails to parse.
+    pub fn sort_imports(&self, uri: &str) -> Result<Option<String>, FormatError> {
+        let Some(doc) = self.docs.get(uri) else {
+            return Err(FormatError::InputParse(LangError::parse(
+                Span::new(0, 0, 1, 1),
+                format!("document not open: {uri}"),
+            )));
+        };
+        let (sorted, changed) = sort_imports(&doc.text)?;
+        Ok(changed.then_some(sorted))
     }
 
     /// Resolves hover markdown at 1-based `(line, col)` in `uri`, optionally querying live Z3
@@ -782,6 +802,7 @@ fn lang_error_to_diagnostic(src: &str, err: &LangError) -> IdeDiagnostic {
         code: Some(code),
         message: err.to_string(),
         hint: doc.map(|d| format!("{} — run `kayo explain {}`", d.summary, d.code)),
+        fix: None,
     }
 }
 
@@ -1056,7 +1077,7 @@ pub fn line_col_to_offset(src: &str, target_line: u32, target_col: u32) -> Optio
 #[derive(Debug, Clone)]
 pub struct GenericDslEngine {
     grammar: CoreGrammar,
-    docs: BTreeMap<String, (String, GrammarCstResult)>,
+    docs: BTreeMap<String, (String, GrammarCstResult, Vec<IdeDiagnostic>)>,
 }
 
 impl GenericDslEngine {
@@ -1069,10 +1090,11 @@ impl GenericDslEngine {
         }
     }
 
-    /// Updates a document using resilient context-aware CPCT+ parsing and returns live diagnostics.
+    /// Updates a document using resilient context-aware CPCT+ parsing and returns live diagnostics
+    /// (including generic `smashed-line` lints with structured quick-fixes).
     pub fn update_document(&mut self, uri: &str, text: String) -> Vec<IdeDiagnostic> {
         let parsed = parse_grammar_cst_resilient(&self.grammar, &text);
-        let diags: Vec<IdeDiagnostic> = parsed
+        let mut diags: Vec<IdeDiagnostic> = parsed
             .diagnostics
             .iter()
             .map(|d| IdeDiagnostic {
@@ -1081,20 +1103,45 @@ impl GenericDslEngine {
                 code: Some("cpct-recovery".to_owned()),
                 message: d.message.clone(),
                 hint: Some(format!("CPCT+ repair: {}", d.repair)),
+                fix: None,
             })
             .collect();
-        self.docs.insert(uri.to_owned(), (text, parsed));
+        if parsed.is_ok() {
+            let rt = self.grammar.runtime_cache.runtime(&self.grammar);
+            let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
+            for lint in
+                crate::lang::fmt::generic::lint_arena_smashed_lines(&rt, &parsed, &policy, &text)
+            {
+                diags.push(IdeDiagnostic {
+                    range: IdeRange::from_bytes(&text, lint.start, lint.end),
+                    severity: IdeSeverity::Warning,
+                    code: Some("smashed-line".to_owned()),
+                    message: lint.message,
+                    hint: Some("Add a newline or trailing separator to expand cleanly".to_owned()),
+                    fix: lint.fix,
+                });
+            }
+        }
+        self.docs.insert(uri.to_owned(), (text, parsed, diags.clone()));
         diags
+    }
+
+    /// Returns cached diagnostics for `uri`, if open.
+    #[must_use]
+    pub fn diagnostics(&self, uri: &str) -> &[IdeDiagnostic] {
+        self.docs
+            .get(uri)
+            .map_or(&[], |(_, _, diags)| diags.as_slice())
     }
 
     /// Returns CST outline symbols for all user nonterminals in `uri`.
     #[must_use]
     pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
-        let Some((src, res)) = self.docs.get(uri) else {
+        let Some((src, res, _)) = self.docs.get(uri) else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        collect_generic_symbols(src, res, &res.red_root(), &mut out);
+        collect_generic_symbols(src, res, res.arena.root, &mut out);
         out
     }
 
@@ -1106,43 +1153,76 @@ impl GenericDslEngine {
     /// Returns the open source text for `uri`, if open.
     #[must_use]
     pub fn source_text(&self, uri: &str) -> Option<&str> {
-        self.docs.get(uri).map(|(src, _)| src.as_str())
+        self.docs.get(uri).map(|(src, _, _)| src.as_str())
     }
 
-    /// Formats `uri` using the Topiary-inspired generic CST formatter ([`format_grammar_source`]).
+    /// Resiliently formats `uri` reusing the cached [`GrammarCstResult`] (zero re-parse on open
+    /// documents, preserves CPCT+ error subtrees verbatim — `FMT-28b`).
     ///
     /// # Errors
-    /// Returns an error description on parse or self-check failure.
+    /// Returns an error description if `uri` is not open.
     pub fn format_document(&self, uri: &str) -> Result<String, String> {
-        let Some((src, _)) = self.docs.get(uri) else {
+        let Some((src, parsed, _)) = self.docs.get(uri) else {
             return Err(format!("document not open: {uri}"));
         };
-        format_grammar_source(&self.grammar, src)
+        let rt = self.grammar.runtime_cache.runtime(&self.grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
+        Ok(crate::lang::fmt::generic::format_resilient_from_parsed(&rt, &policy, src, parsed)
+            .formatted)
+    }
+
+    /// Range-formats `uri` reusing the cached [`GrammarCstResult`] (`FMT-28b`).
+    ///
+    /// # Errors
+    /// Returns an error description if `uri` is not open.
+    pub fn format_range(
+        &self,
+        uri: &str,
+        start_line: u32,
+        start_col: u32,
+        end_line: u32,
+        end_col: u32,
+    ) -> Result<Option<(IdeRange, String)>, String> {
+        let Some((src, parsed, _)) = self.docs.get(uri) else {
+            return Err(format!("document not open: {uri}"));
+        };
+        let start_byte = line_col_to_offset(src, start_line, start_col).unwrap_or(0);
+        let end_byte = line_col_to_offset(src, end_line, end_col).unwrap_or(src.len());
+        let rt = self.grammar.runtime_cache.runtime(&self.grammar);
+        let policy = crate::lang::fmt::generic::cached_format_policy_for(&self.grammar);
+        let Some((es, ee, new_text)) =
+            crate::lang::fmt::generic::format_range_from_parsed(&rt, &policy, src, parsed, start_byte, end_byte)
+        else {
+            return Ok(None);
+        };
+        Ok(Some((IdeRange::from_bytes(src, es, ee), new_text)))
     }
 }
 
 fn collect_generic_symbols(
     src: &str,
     res: &GrammarCstResult,
-    node: &std::sync::Arc<RedNode>,
+    node: NodeId,
     out: &mut Vec<IdeSymbol>,
 ) {
-    let k = node.kind();
+    let k = res.arena.node(node).kind;
     if k != GRAMMAR_ROOT_KIND && k != GRAMMAR_ERROR_KIND && k.0 >= GRAMMAR_NT_BASE {
         let name = res.kind_name(k);
         if !name.starts_with("__") {
-            let (s, e) = node.trimmed_range();
+            let (s, e) = res.arena.node_trimmed_range(node);
             let range = IdeRange::from_bytes(src, s, e);
             out.push(IdeSymbol {
-                name: name.clone(),
+                name,
                 kind: "nonterminal".to_owned(),
                 range,
                 selection_range: range,
             });
         }
     }
-    for child in node.child_nodes() {
-        collect_generic_symbols(src, res, &child, out);
+    for &ch in res.arena.node_children(node) {
+        if let Some(child) = ch.as_node() {
+            collect_generic_symbols(src, res, child, out);
+        }
     }
 }
 

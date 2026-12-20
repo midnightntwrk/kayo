@@ -14,6 +14,16 @@ struct RawKayoManifest {
     hooks: BTreeMap<String, RawHookLinkSpec>,
     #[serde(default)]
     check: RawKayoCheckSection,
+    #[serde(default)]
+    grammar: Vec<RawKayoGrammarDecl>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKayoGrammarDecl {
+    name: String,
+    #[serde(default)]
+    extensions: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -60,6 +70,16 @@ pub struct HookLinkSpec {
     pub crate_dir: Option<PathBuf>,
 }
 
+/// Declarative grammar-to-file-extension mapping (`[[grammar]]` in `kayo.toml`, `FMT-28a`)
+/// enabling zero-flag polyglot `kayo fmt` routing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GrammarManifestDecl {
+    /// Name of a `grammar <Name>` declared in this package.
+    pub name: String,
+    /// File extensions (normalized lowercase without leading `.`, e.g. `["core"]`).
+    pub extensions: Vec<String>,
+}
+
 /// Parsed `kayo.toml` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KayoManifest {
@@ -75,6 +95,8 @@ pub struct KayoManifest {
     pub hooks: BTreeMap<String, HookLinkSpec>,
     /// Rules explicitly declared as priority-ordered (`[check] ordered_rules = ["Machine::rule"]`).
     pub ordered_rules: Vec<String>,
+    /// Optional polyglot grammar file-extension mappings (`[[grammar]]`).
+    pub grammars: Vec<GrammarManifestDecl>,
 }
 
 impl KayoManifest {
@@ -124,6 +146,19 @@ impl KayoManifest {
                 )
             })
             .collect();
+        let grammars = raw
+            .grammar
+            .into_iter()
+            .map(|g| GrammarManifestDecl {
+                name: g.name,
+                extensions: g
+                    .extensions
+                    .into_iter()
+                    .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                    .filter(|e| !e.is_empty())
+                    .collect(),
+            })
+            .collect();
         Ok(Self {
             name: raw.package.name,
             version: raw.package.version,
@@ -131,6 +166,7 @@ impl KayoManifest {
             root_dir,
             hooks,
             ordered_rules: raw.check.ordered_rules,
+            grammars,
         })
     }
 

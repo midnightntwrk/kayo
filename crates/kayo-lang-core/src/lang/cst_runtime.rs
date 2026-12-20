@@ -82,6 +82,26 @@ impl FastDfa {
         }
     }
 
+    /// Returns `true` if stepping `bytes` from `self.start` stays in a live (non-dead) DFA state.
+    #[inline]
+    pub(crate) fn is_live_prefix(&self, bytes: &[u8]) -> bool {
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        if !self.start_bytes[usize::from(first)] {
+            return false;
+        }
+        let mut st = usize::from(self.start);
+        for &b in bytes {
+            let next = self.trans[st * 256 + usize::from(b)];
+            if next == u16::MAX {
+                return false;
+            }
+            st = usize::from(next);
+        }
+        true
+    }
+
     /// Returns the longest non-empty byte prefix of `bytes` accepted by this DFA.
     #[inline]
     pub(crate) fn longest_prefix(&self, bytes: &[u8]) -> Option<usize> {
@@ -194,6 +214,10 @@ pub(crate) struct CompiledGrammarRuntime {
     pub(crate) token_val_kinds: Vec<TokenValKind>,
     pub(crate) prod_meta: Arc<Vec<GrammarProdMeta>>,
     pub(crate) merge_hazards: BTreeSet<String>,
+    /// Fast 256-entry prefilter: `true` iff `b` starts any string in `merge_hazards`.
+    hazard_start_bytes: [bool; 256],
+    /// Fast 256-entry prefilter: `true` iff `b` starts any `tok_dfas` regex token.
+    tok_start_bytes: [bool; 256],
     pub(crate) sync_terms: BTreeSet<usize>,
     /// Canonical resolved precedence/associativity conflict keys `(key, kind)`.
     pub(crate) resolved_conflict_keys: Vec<(String, ResolvedConflictKind)>,
@@ -225,6 +249,8 @@ impl CompiledGrammarRuntime {
         let token_val_kinds = build_token_val_kinds(g, &table);
         let prod_meta = Arc::new(build_prod_meta(g, &table));
         let merge_hazards = build_merge_hazards(g, &table);
+        let hazard_start_bytes = build_hazard_start_bytes(&merge_hazards);
+        let tok_start_bytes = build_tok_start_bytes(&tok_dfas);
         let sync_terms = build_sync_terms(&table);
         let (resolved_conflict_keys, resolved_conflict_map) =
             build_resolved_conflict_index(&table, &prod_meta);
@@ -245,6 +271,8 @@ impl CompiledGrammarRuntime {
             token_val_kinds,
             prod_meta,
             merge_hazards,
+            hazard_start_bytes,
+            tok_start_bytes,
             sync_terms,
             resolved_conflict_keys,
             resolved_conflict_map,
@@ -318,6 +346,8 @@ impl CompiledGrammarRuntime {
                 _ => TokenValKind::Str,
             })
             .collect();
+        let hazard_start_bytes = build_hazard_start_bytes(&merge_hazards);
+        let tok_start_bytes = build_tok_start_bytes(&tok_dfas);
         let sync_terms = build_sync_terms(&table);
         let prod_meta = Arc::new(prod_meta);
         let (resolved_conflict_keys, resolved_conflict_map) =
@@ -339,10 +369,156 @@ impl CompiledGrammarRuntime {
             token_val_kinds,
             prod_meta,
             merge_hazards,
+            hazard_start_bytes,
+            tok_start_bytes,
             sync_terms,
             resolved_conflict_keys,
             resolved_conflict_map,
         })
+    }
+
+    /// Exact lexer-backed maximal-munch merge oracle (`FMT-25` Law 2): checks whether emitting
+    /// `prev` and `next` with zero spaces (optionally followed by `next2`) would merge into a
+    /// different literal, regex `Tok` (e.g. `1` + `.` + `0` -> `FloatLit` `1.0`), Unicode word,
+    /// or comment opener (`//`, `/*`, `(*`, `{-`, `--`, ...).
+    #[inline]
+    #[must_use]
+    #[expect(clippy::too_many_lines, reason = "exact 3-stage lexer merge check (word, hazard, comment, single-pass Tok DFA)")]
+    pub(crate) fn tokens_merge_under_lexer(
+        &self,
+        prev: &str,
+        next: &str,
+        next2: Option<&str>,
+        adjacent_raw: bool,
+    ) -> bool {
+        let p_bytes = prev.as_bytes();
+        let n_bytes = next.as_bytes();
+        if p_bytes.is_empty() || n_bytes.is_empty() {
+            return false;
+        }
+        let pl = p_bytes[p_bytes.len() - 1];
+        let nf = n_bytes[0];
+        if pl.is_ascii() && nf.is_ascii() {
+            let is_ascii_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+            if is_ascii_word(pl) && is_ascii_word(nf) {
+                return true;
+            }
+        } else if let (Some(pc), Some(nc)) = (prev.chars().last(), next.chars().next())
+            && (pc.is_alphanumeric() || pc == '_')
+            && (nc.is_alphanumeric() || nc == '_')
+        {
+            return true;
+        }
+        if prev == ">" && next == ">" && adjacent_raw {
+            return false;
+        }
+
+        let first_b = usize::from(p_bytes[0]);
+        let check_hazard =
+            self.hazard_start_bytes[first_b] || self.hazard_start_bytes[usize::from(pl)];
+        let check_comment = self.comment_start_bytes[first_b];
+        let check_tok = self.tok_start_bytes[first_b];
+        if !check_hazard && !check_comment && !check_tok {
+            return false;
+        }
+
+        let p_len = p_bytes.len();
+        let n_len = n_bytes.len();
+
+        // 1. Multi-char literal merge hazards (guarded by 1-byte `hazard_start_bytes` prefilter).
+        if check_hazard {
+            let mut stack = [0u8; 32];
+            if p_len + n_len <= stack.len() {
+                stack[..p_len].copy_from_slice(p_bytes);
+                stack[p_len..p_len + n_len].copy_from_slice(n_bytes);
+                if let Ok(s) = std::str::from_utf8(&stack[..p_len + n_len])
+                    && self.merge_hazards.contains(s)
+                {
+                    return true;
+                }
+            } else {
+                let joined_owned = format!("{prev}{next}");
+                if self.merge_hazards.contains(joined_owned.as_str()) {
+                    return true;
+                }
+            }
+            let pair = [pl, nf];
+            if let Ok(s) = std::str::from_utf8(&pair)
+                && self.merge_hazards.contains(s)
+            {
+                return true;
+            }
+        }
+
+        // 2. Exact comment-opener check against the grammar's own compiled `comment_skips` DFAs.
+        if check_comment {
+            let mut stack = [0u8; 64];
+            let joined_owned: String;
+            let joined: &[u8] = if p_len + n_len <= stack.len() {
+                stack[..p_len].copy_from_slice(p_bytes);
+                stack[p_len..p_len + n_len].copy_from_slice(n_bytes);
+                &stack[..p_len + n_len]
+            } else {
+                joined_owned = format!("{prev}{next}");
+                joined_owned.as_bytes()
+            };
+            for c in &self.comment_skips {
+                if c.dfa.longest_prefix(joined).is_some_and(|m| m > p_len) {
+                    return true;
+                }
+                if c.is_block && c.dfa.is_live_prefix(joined) {
+                    return true;
+                }
+            }
+        }
+
+        // 3. Single-pass zero-copy regex `Tok` DFA merge check (handles both 2-token and 3-token
+        //    merges like `1` + `.` + `0` -> `FloatLit` in one walk without concatenating buffers!).
+        if check_tok {
+            let third_bytes = if adjacent_raw {
+                None
+            } else {
+                next2.filter(|s| !s.is_empty()).map(str::as_bytes)
+            };
+            for td in &self.tok_dfas {
+                if !td.dfa.start_bytes[first_b] {
+                    continue;
+                }
+                let mut state = td.dfa.start;
+                for &b in p_bytes {
+                    state = td.dfa.trans[usize::from(state) * 256 + usize::from(b)];
+                    if state == u16::MAX {
+                        break;
+                    }
+                }
+                if state == u16::MAX {
+                    continue;
+                }
+                for &b in n_bytes {
+                    state = td.dfa.trans[usize::from(state) * 256 + usize::from(b)];
+                    if state == u16::MAX {
+                        break;
+                    }
+                    if td.dfa.accept[usize::from(state)] {
+                        return true;
+                    }
+                }
+                if state != u16::MAX
+                    && let Some(tb) = third_bytes
+                {
+                    for &b in tb {
+                        state = td.dfa.trans[usize::from(state) * 256 + usize::from(b)];
+                        if state == u16::MAX {
+                            break;
+                        }
+                        if td.dfa.accept[usize::from(state)] {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Returns the resolved precedence/associativity conflict key triggered by `(state, tid)`, if any.
@@ -860,13 +1036,18 @@ impl CompiledGrammarRuntime {
                     len: 1,
                 });
                 i += 1;
-            } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+            } else if b == b'\r' {
+                let len = if i + 1 < gap_end && bytes[i + 1] == b'\n' {
+                    2
+                } else {
+                    1
+                };
                 out.push(ArenaTrivia {
                     kind: TriviaKind::Newline,
                     start: u32::try_from(i).unwrap_or(u32::MAX),
-                    len: 2,
+                    len,
                 });
-                i += 2;
+                i += len as usize;
             } else if matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
                 let start = i;
                 i += 1;
@@ -1364,6 +1545,28 @@ fn build_token_val_kinds(g: &CoreGrammar, table: &LrTable) -> Vec<TokenValKind> 
             }
         })
         .collect()
+}
+
+fn build_hazard_start_bytes(hazards: &BTreeSet<String>) -> [bool; 256] {
+    let mut table = [false; 256];
+    for h in hazards {
+        if let Some(&b) = h.as_bytes().first() {
+            table[usize::from(b)] = true;
+        }
+    }
+    table
+}
+
+fn build_tok_start_bytes(tok_dfas: &[CompiledTokDfa]) -> [bool; 256] {
+    let mut table = [false; 256];
+    for td in tok_dfas {
+        for (i, &flag) in td.dfa.start_bytes.iter().enumerate() {
+            if flag {
+                table[i] = true;
+            }
+        }
+    }
+    table
 }
 
 fn build_merge_hazards(g: &CoreGrammar, table: &LrTable) -> BTreeSet<String> {

@@ -3,9 +3,10 @@
 //!
 //! Eliminates cold-start elaboration and `LALR(1)` automaton construction for `kayo-lang` while
 //! keeping `syntax.kayo` as the single source of truth:
-//! - Binary blob is ~25–45 KB, `wasm32`-clean, deterministic, and decodes in < 1 ms.
-//! - Freshness is strictly verified against `semantics/kayo-lang/spec/syntax.kayo` in unit tests
-//!   and `kayo hillclimb` (`UPDATE_KAYO_TABLES=1 cargo test -p kayo-dsl kayo_lang_static_tables`).
+//! - Binary blob is `wasm32`-clean, deterministic, and decodes in < 1 ms.
+//! - Freshness & semantic equality are strictly verified against `semantics/kayo-lang/spec/syntax.kayo`
+//!   in unit tests and `kayo hillclimb`
+//!   (`UPDATE_KAYO_TABLES=1 cargo test -p kayo-lang-core --lib kayo_lang_static_tables_are_fresh_and_match_syntax_kayo`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -23,7 +24,7 @@ use crate::lang::grammar_lr::{
     ResolvedConflictCell, ResolvedConflictKind, TokenDfa, TokenDfaState,
 };
 
-const MAGIC: &[u8; 4] = b"KLT2";
+const MAGIC: &[u8; 4] = b"KLT3";
 
 /// Embedded precompiled binary tables generated directly from `semantics/kayo-lang/spec/syntax.kayo`.
 pub(crate) static KAYO_LANG_TABLES_BIN: &[u8] = include_bytes!("kayo_lang_tables.bin");
@@ -102,11 +103,18 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
         write_str(&mut out, &nt.name);
     }
 
-    // 3. Productions (lhs, rhs_len, flags)
+    // 3. Productions (lhs, actual rhs symbols, flags)
     write_u16(&mut out, table.cfg.prods.len());
     for prod in &table.cfg.prods {
         write_u16(&mut out, prod.lhs);
         write_u16(&mut out, prod.rhs.len());
+        for &sym in &prod.rhs {
+            let packed = match sym {
+                CfgSym::Term(tid) => u32::try_from(tid).unwrap_or(0) << 1,
+                CfgSym::NonTerm(nt) => (u32::try_from(nt).unwrap_or(0) << 1) | 1,
+            };
+            write_varu32(&mut out, packed);
+        }
         let mut flags = 0u8;
         if matches!(prod.action, CfgAction::Accept) {
             flags |= 1;
@@ -115,15 +123,6 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
             flags |= 2;
         }
         out.push(flags);
-    }
-
-    // 4. FIRST sets (used for `sync_terms`)
-    write_u16(&mut out, table.cfg.first.len());
-    for set in &table.cfg.first {
-        write_u16(&mut out, set.len());
-        for &tid in set {
-            write_u16(&mut out, tid);
-        }
     }
 
     // 5. Sparse LALR(1) action rows (row-deduplicated + zigzag-packed varints for ~4x compression)
@@ -333,12 +332,21 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
         });
     }
 
-    // 3. Productions
+    // 3. Productions (with real `rhs` symbols so BFS conflict skeletons expand true tokens!)
     let prod_cnt = r.read_u16()?;
     let mut prods = Vec::with_capacity(prod_cnt);
     for _ in 0..prod_cnt {
         let lhs = r.read_u16()?;
         let rhs_len = r.read_u16()?;
+        let mut rhs = Vec::with_capacity(rhs_len);
+        for _ in 0..rhs_len {
+            let packed = r.read_varu32()? as usize;
+            if (packed & 1) == 0 {
+                rhs.push(CfgSym::Term(packed >> 1));
+            } else {
+                rhs.push(CfgSym::NonTerm(packed >> 1));
+            }
+        }
         let flags = r.read_u8()?;
         let action = if (flags & 1) != 0 {
             CfgAction::Accept
@@ -347,25 +355,14 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
         };
         prods.push(CfgProd {
             lhs,
-            rhs: vec![CfgSym::Term(0); rhs_len],
+            rhs,
             level: 0,
             assoc: Assoc::Left,
             label: String::new(),
             action,
         });
     }
-
-    // 4. FIRST sets
-    let first_cnt = r.read_u16()?;
-    let mut first = Vec::with_capacity(first_cnt);
-    for _ in 0..first_cnt {
-        let len = r.read_u16()?;
-        let mut set = BTreeSet::new();
-        for _ in 0..len {
-            set.insert(r.read_u16()?);
-        }
-        first.push(set);
-    }
+    let first: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); nt_cnt];
 
     // 5. Sparse row-deduplicated actions
     let state_cnt = r.read_u16()?;
@@ -708,11 +705,47 @@ mod tests {
             KAYO_LANG_TABLES_BIN,
             encoded.as_slice(),
             "kayo_lang_tables.bin is stale relative to semantics/kayo-lang/spec/syntax.kayo! \
-             Regenerate with: UPDATE_KAYO_TABLES=1 cargo test -p kayo-dsl kayo_lang_static_tables_are_fresh_and_match_syntax_kayo"
+             Regenerate with: UPDATE_KAYO_TABLES=1 cargo test -p kayo-lang-core --lib kayo_lang_static_tables_are_fresh_and_match_syntax_kayo"
         );
         let decoded = decode_kayo_lang_tables(&encoded).expect("decode tables");
+        let fresh = kayo_lang.runtime_cache.runtime(kayo_lang);
         assert_eq!(decoded.syntax_digest, grammar_tables_digest(kayo_lang));
         assert_eq!(decoded.fmt_policy_blake3, kayo_lang.fmt_policy_blake3());
+        // Law 3 semantic decode-equality contract: decoded CFG productions and BFS conflict
+        // skeletons MUST match freshly compiled runtime (never dummy `Term(0)` / `$` tokens!).
+        assert_eq!(
+            decoded.runtime.table.cfg.prods.len(),
+            fresh.table.cfg.prods.len()
+        );
+        for (i, (dp, fp)) in decoded
+            .runtime
+            .table
+            .cfg
+            .prods
+            .iter()
+            .zip(fresh.table.cfg.prods.iter())
+            .enumerate()
+        {
+            assert_eq!(dp.lhs, fp.lhs, "prod {i} lhs mismatch");
+            assert_eq!(dp.rhs, fp.rhs, "prod {i} rhs mismatch");
+        }
+        let sample_conflicts: BTreeSet<String> = decoded
+            .runtime
+            .positive_resolved_conflict_keys()
+            .into_iter()
+            .take(16)
+            .collect();
+        let dec_skels = decoded
+            .runtime
+            .synthesize_lr_conflict_skeletons(&sample_conflicts);
+        let fresh_skels = fresh.synthesize_lr_conflict_skeletons(&sample_conflicts);
+        assert_eq!(dec_skels, fresh_skels, "decoded vs fresh LR conflict skeletons drifted");
+        for (k, v) in &dec_skels {
+            assert!(
+                !v.contains(" $ ") && !v.starts_with("$ "),
+                "skeleton for `{k}` expanded dummy EOF `$` token: `{v}`"
+            );
+        }
         eprintln!(
             "kayo_lang_tables.bin verified fresh: {} bytes ({} prods, {} states)",
             encoded.len(),
