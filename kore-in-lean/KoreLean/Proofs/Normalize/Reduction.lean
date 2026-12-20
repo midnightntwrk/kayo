@@ -970,7 +970,7 @@ theorem through (b : Basis ctx M) (targets : List (KSort × KSort)) :
       · exact .refl hp
   · exact .refl hp
 
-variable {recur : List Pat → Pat → Pat} {done known : List Pat}
+variable {known : List Pat}
 
 def ReadyValues (ctx : Context) (known : List Pat) := ∀ p ∈ known, ctx.readyValue p = true
 
@@ -988,38 +988,41 @@ theorem storedChild (prior : ReadyValues ctx known) {p : Pat}
       ⟨Pat.closed_app_children hv.1.1 p entry, List.all_eq_true.mp hv.1.2.2 p entry⟩,
       ((Pat.every_app_iff _ _ _).mp hv.2).2 p entry⟩
 
-theorem reuseValue (prior : ReadyValues ctx known) (n : Nat) (p : Pat)
-    (ok : ctx.reuseValue known n p = true) : ctx.readyValue p = true := by
-  induction n generalizing p with
-  | zero =>
-    exact (Bool.or_eq_true_iff.mp ok).elim (fun mem => prior _ (List.contains_iff_mem.mp mem)) id
-  | succ n ih =>
-    cases p <;> simp only [Context.reuseValue, Bool.or_eq_true] at ok <;>
-      rcases ok with ((hit | child) | result) <;>
-      first | exact prior _ (List.contains_iff_mem.mp hit) | exact storedChild prior child | exact result | skip
-    case app.inr h ps =>
-      split at result
-      next good =>
-        have children := fun q hq => ih q (List.all_eq_true.mp result q hq)
-        simp only [Context.readyValue, Bool.and_eq_true] at children ⊢
-        refine ⟨⟨?_,?_⟩, (Pat.every_app_iff _ _ _).mpr
-          ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).2,
-            fun q hq => (children q hq).2⟩⟩
-        · rw [Pat.closed, List.isEmpty_iff, Pat.freeVars_app, List.eq_nil_iff_forall_not_mem]
-          intro x hx
-          obtain ⟨_,hm,hx⟩ := List.mem_flatten.mp hx
-          obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hm
-          rw [List.isEmpty_iff.mp (children q hq).1.1] at hx
-          exact List.not_mem_nil hx
-        · rw [Context.singleton]
-          exact Bool.or_eq_true_iff.mpr (.inl (Bool.and_eq_true_iff.mpr
-            ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).1,
-              List.all_eq_true.mpr fun q hq => (children q hq).1.2⟩))
-      · exact result
+theorem reuseValue (prior : ReadyValues ctx known) (p : Pat)
+    (ok : ctx.checkedValue known p = true) : ctx.readyValue p = true := by
+  revert ok
+  cases hp : p <;> intro ok <;> simp only [Context.checkedValue, Bool.or_eq_true] at ok <;>
+    rcases ok with ((hit | child) | result) <;>
+    first | exact prior _ (List.contains_iff_mem.mp hit) | exact storedChild prior child | exact result | skip
+  case app.inr h ps =>
+    split at result
+    next good =>
+      have children := fun q hq => reuseValue prior q (List.all_eq_true.mp result q hq)
+      simp only [Context.readyValue, Bool.and_eq_true] at children ⊢
+      refine ⟨⟨?_,?_⟩, (Pat.every_app_iff _ _ _).mpr
+        ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).2,
+          fun q hq => (children q hq).2⟩⟩
+      · rw [Pat.closed, List.isEmpty_iff, Pat.freeVars_app, List.eq_nil_iff_forall_not_mem]
+        intro x hx
+        obtain ⟨_,hm,hx⟩ := List.mem_flatten.mp hx
+        obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hm
+        rw [List.isEmpty_iff.mp (children q hq).1.1] at hx
+        exact List.not_mem_nil hx
+      · rw [Context.singleton]
+        exact Bool.or_eq_true_iff.mpr (.inl (Bool.and_eq_true_iff.mpr
+          ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).1,
+            List.all_eq_true.mpr fun q hq => (children q hq).1.2⟩))
+    · exact result
+termination_by sizeOf p
+decreasing_by
+  have := List.sizeOf_lt_of_mem hq
+  subst_vars
+  simp_wf
+  omega
 
 theorem checkedValue (prior : ReadyValues ctx known) {p : Pat} (ok : ctx.checkedValue known p = true) :
     p.closed = true ∧ ctx.singleton p = true ∧ p.every (P1.nodeOK ctx.sig []) = true := by
-  have ready := reuseValue prior 2 p ok
+  have ready := reuseValue prior p ok
   simp only [Context.readyValue,Bool.and_eq_true] at ready
   exact ⟨ready.1.1,ready.1.2,ready.2⟩
 
@@ -1047,13 +1050,41 @@ private theorem groundAll (b : Basis ctx M) (safe : Preserves ctx.sig M check)
   | _ => exact groundLeaf b safe sorted hp ok
 termination_by structural p
 
+section
+variable {recur : Context.GroundFrame → Pat → Pat} {done known : Context.GroundFrame}
+
+private theorem expose (prior : ReadyValues ctx known.values) (p : Pat) :
+    ReadyValues ctx (ctx.expose known p).values := by
+  cases p <;> try exact prior
+  case app h ps =>
+    rw [Context.expose]
+    split
+    next ok =>
+      obtain ⟨mem,miss⟩ := Bool.and_eq_true_iff.mp ok
+      intro q hq
+      rcases List.mem_append.mp hq with child | old
+      · exact storedChild prior (List.any_eq_true.mpr
+          ⟨.app h ps, List.contains_iff_mem.mp mem, Bool.and_eq_true_iff.mpr
+            ⟨List.contains_iff_mem.mpr child, miss⟩⟩)
+      · exact prior _ old
+    · exact prior
+
+private theorem unpack {known : Context.GroundFrame} (prior : ReadyValues ctx known.values) (pats args : List Pat) :
+    ReadyValues ctx (ctx.unpack known pats args).values := by
+  rw [Context.unpack.eq_def]
+  split
+  · exact unpack (unpack (expose prior _) _ _) _ _
+  · exact unpack prior _ _
+  · exact prior
+termination_by sizeOf pats
+
 /-- Proposals are untrusted. Check each binding, reconstruct the call and
     require the entire instantiated premise, including priority guards. -/
-theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known)
-    (safe : ∀ ds, ReadyValues ctx ds → Preserves ctx.sig M (recur ds))
+theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known.values)
+    (safe : ∀ ds, ReadyValues ctx ds.values → Preserves ctx.sig M (recur ds))
     (call : Checked ctx.sig [] s (.app h args)) (proof : Justified ctx.sig M eqn)
     (hit : ctx.groundCall known recur cap h args eqn = some (done,q)) :
-    ReadyValues ctx done ∧ Replaces ctx.sig M s (.app h args) q := by
+    ReadyValues ctx done.values ∧ Replaces ctx.sig M s (.app h args) q := by
   unfold Context.groundCall at hit
   obtain ⟨_, step⟩ := Written.after_guard hit
   obtain ⟨_, _, step⟩ := Option.bind_eq_some_iff.mp step
@@ -1064,17 +1095,18 @@ theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known)
   obtain ⟨out, ret⟩ := Written.after_guard step
   cases Option.some.inj ret
   simp only [List.all_eq_true, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at ok
+  have opened := unpack prior eqn.args args
   have ready : ReadyValues ctx (env.map Prod.snd) := by
     intro p mem
     obtain ⟨pair,h,rfl⟩ := List.mem_map.mp mem
-    exact reuseValue prior 2 _ (ok pair h).2
+    exact reuseValue opened _ (ok pair h).2
   refine ⟨ready,?_⟩
   have sub : Match.Substitution ctx env := by
     constructor <;> intro x v hv <;>
       obtain ⟨before,after,eq,_⟩ := List.lookup_eq_some_iff.mp hv <;>
       have hx := ok (x,v) (by rw [eq]; exact List.mem_append_right _ (.head _))
-    · exact ⟨hx.1.2, (checkedValue prior hx.2).2.2⟩
-    · have info := checkedValue prior hx.2
+    · exact ⟨hx.1.2, (checkedValue opened hx.2).2.2⟩
+    · have info := checkedValue opened hx.2
       exact ⟨hx.1.1, info.2.1, info.1⟩
   obtain ⟨t, r, valid, bound, lhs, rhs, premise⟩ := proof
   have typed := TypedTerms.substitute sub.typed lhs
@@ -1084,7 +1116,9 @@ theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known)
   subst r
   refine ⟨TypedTerms.substitute sub.typed rhs, ?_, ?_⟩
   · intro x hx
-    have empty := List.isEmpty_iff.mp (Bool.and_eq_true_iff.mp out).2
+    have closed := (Pat.closed_subst_iff sub.checked.closed eqn.rhs).mpr fun y hy =>
+      Option.isSome_iff_ne_none.mp (List.all_eq_true.mp (Bool.and_eq_true_iff.mp out).2 y hy)
+    have empty := List.isEmpty_iff.mp closed
     rw [empty] at hx
     contradiction
   intro ρ sorted
@@ -1143,8 +1177,8 @@ theorem descend {f : Pat → Pat} (safe : Preserves ctx.sig M f) :
   | _ => exact .refl hp
 
 theorem groundRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
-    (prior : ReadyValues ctx known)
-    (safe : ∀ ds, ReadyValues ctx ds → Preserves ctx.sig M (recur ds)) (cap : Nat) :
+    (prior : ReadyValues ctx known.values)
+    (safe : ∀ ds, ReadyValues ctx ds.values → Preserves ctx.sig M (recur ds)) (cap : Nat) :
     Preserves ctx.sig M (ctx.groundRoot known recur cap) := by
   intro s p hp
   have regular := simplifyRoot b sep
@@ -1200,6 +1234,10 @@ theorem groundRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
         · exact regular _ _ hp
       · simpa using regular _ _ hp
   | _ => exact regular _ _ hp
+
+end
+
+variable {recur : List Pat → Pat → Pat}
 
 open Builtin.Collections.Meet (Joint)
 
@@ -1306,7 +1344,7 @@ theorem chooseBranch (b : Basis ctx M) (sep : Separates ctx M)
   · contradiction
 
 theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
-    (cap n : Nat) (parent : Option Head) (ds : List Pat) (ready : ReadyValues ctx ds) :
+    (cap n : Nat) (parent : Option Head) (ds : Context.GroundFrame) (ready : ReadyValues ctx ds.values) :
     Preserves ctx.sig M (ctx.groundEval cap n parent ds) := by
   induction n generalizing parent ds with
   | zero => exact fun _ _ hp => .refl hp
@@ -1317,7 +1355,7 @@ theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
     · exact .refl hp
     split
     next _ hit =>
-      refine denyCase b sep (fun vs rv => ih none (vs ++ ds) ?_) hp hit
+      refine denyCase b sep (fun vs rv => ih none {ds with values := vs ++ ds.values} ?_) hp hit
       exact fun p h => (List.mem_append.mp h).elim (rv p) (ready p)
     split
     next q hit =>
@@ -1339,7 +1377,7 @@ theorem groundRounds (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations 
     dsimp only
     split
     · exact .refl hp
-    · have rep := groundEval b sep eqs cap depth none [] (by simp [ReadyValues]) _ _ hp
+    · have rep := groundEval b sep eqs cap depth none {} (by simp [ReadyValues]) _ _ hp
       exact rep.trans (ih _ _ rep.checked)
 
 theorem groundRoundsChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
@@ -1354,7 +1392,7 @@ theorem groundRoundsChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equ
     split at h
     · cases Option.some.inj h
       exact .refl hp
-    · have rep := groundEval b sep eqs cap depth none [] (by simp [ReadyValues]) _ _ hp
+    · have rep := groundEval b sep eqs cap depth none {} (by simp [ReadyValues]) _ _ hp
       exact rep.trans (ih rep.checked h)
 
 theorem normalizeChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)

@@ -379,7 +379,25 @@ endmodule []"#
       throw (IO.userError s!"wrong blocker {mode}")
   IO.println "stuck calls and both blocker readings checked"
 
+private def reuseChecks : IO Unit := do
+  let s := KSort.app "S" []
+  let leaf := Pat.dv s "a"
+  let tail := Pat.app ⟨"wrap",[]⟩ [.bin .conj s leaf leaf]
+  let repeated := Pat.app ⟨"pair",[]⟩ [tail,tail]
+  let some cached := Exec.Context.SizeTree.measure [] tail tail.nodeCount
+    | throw (IO.userError "failed to size term at exact cap")
+  for p in [tail,repeated,.bin .conj s tail repeated] do
+    for limit in [0,p.nodeCount - 1,p.nodeCount,p.nodeCount + 1] do
+      let measured := Exec.Context.SizeTree.measure [cached.val] p limit
+      unless measured.isSome == p.fits limit do
+        throw (IO.userError "cache changed the expansion budget")
+  for (input,expected) in [("aBCd","BC"),("あß🌍z","ß🌍")] do
+    let some out := Builtin.Text.sliceAnswer [] (input,1,3,())
+      | throw (IO.userError "missing substring")
+    unless out.val == some expected do throw (IO.userError "incorrect substring offsets")
+
 def evalModeChecks : IO Unit := do
+  reuseChecks
   let text ← IO.FS.readFile "tools/recursive.kore"
   let start := "peel{}(" ++ String.join (List.replicate 40 "succ{}(") ++ "zero{}()" ++
     String.ofList (List.replicate 41 ')')

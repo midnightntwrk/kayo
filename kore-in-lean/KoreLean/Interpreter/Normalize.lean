@@ -6,7 +6,7 @@ import KoreLean.Builtins.Float
 import KoreLean.Builtins.MInt.Tokens
 import KoreLean.Builtins.Text.TokenSort
 import KoreLean.Interpreter.Certificate
-import KoreLean.Interpreter.Rounds
+import KoreLean.Interpreter.SizeTree
 import KoreLean.Interpreter.Witness
 import KoreLean.Interpreter.Facts
 import KoreLean.Validity
@@ -2312,18 +2312,14 @@ def storedChild (ctx : Context) (v : Pat) : Pat → Bool
   | .app h ps => ps.contains v && (Builtin.call? ctx.sig h ps).isNone
   | _ => false
 
-def reuseValue (ctx : Context) (known : List Pat) : Nat → Pat → Bool
-  | 0, p => known.contains p || ctx.readyValue p
-  | n+1, p => known.contains p || known.any (ctx.storedChild p) ||
+def checkedValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
+  known.contains p || known.any (ctx.storedChild p) ||
     match p with
     | .app h ps =>
       if ctx.functional h && P1.nodeOK ctx.sig [] p && (Builtin.call? ctx.sig h ps).isNone
-      then ps.all (ctx.reuseValue known n)
+      then ps.all (fun q => ctx.checkedValue known q)
       else ctx.readyValue p
     | _ => ctx.readyValue p
-
-def checkedValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
-  ctx.reuseValue known 2 p
 
 def groundAll (check : Pat → Pat) : Pat → Bool
   | .bin .conj _ p q => isTop (check p) && groundAll check q
@@ -2335,21 +2331,50 @@ def groundPremise (check : Pat → Pat) (cap : Nat) (env : Bindings) : Option Pa
     let q := p.subst KSort.var (fun x => env.lookup x)
     q.fits cap && q.closed && groundAll check q
 
-def groundCall (ctx : Context) (known : List Pat) (check : List Pat → Pat → Pat) (cap : Nat)
-    (h : Head) (args : List Pat) (eqn : Equation) : Option (List Pat × Pat) := do
+structure GroundFrame where
+  values : List Pat := []
+  sizes : List SizeTree := []
+
+def expose (ctx : Context) (prior : GroundFrame) : Pat → GroundFrame
+  | p@(.app h ps) =>
+    if prior.values.contains p && (Builtin.call? ctx.sig h ps).isNone then
+      let cs := (prior.sizes.find? (·.term == p)).map SizeTree.children
+      ⟨ps ++ prior.values, cs.getD [] ++ prior.sizes⟩
+    else prior
+  | _ => prior
+
+/-- Follow only the destructuring paths in the matched pattern. A variable
+    can stand for an arbitrarily large tail and ends the walk. -/
+def unpack (ctx : Context) (prior : GroundFrame) : List Pat → List Pat → GroundFrame
+  | .app _ pats :: rest, p@(.app _ ps) :: args =>
+    let deeper := ctx.unpack (ctx.expose prior p) pats ps
+    ctx.unpack deeper rest args
+  | _ :: rest, _ :: args => ctx.unpack prior rest args
+  | _, _ => prior
+termination_by pats => sizeOf pats
+
+def GroundFrame.bind (prior : GroundFrame) (values : List Pat) (cap : Nat) : GroundFrame :=
+  ⟨values, values.filterMap fun p => match p with
+    | .app .. => (SizeTree.measure prior.sizes p cap).map Subtype.val
+    | _ => none⟩
+
+def groundCall (ctx : Context) (known : GroundFrame) (check : GroundFrame → Pat → Pat) (cap : Nat)
+    (h : Head) (args : List Pat) (eqn : Equation) : Option (GroundFrame × Pat) := do
   guard (h == eqn.head)
   let initial ← ctx.guessArgs [] eqn.args args
   let env ← eqn.premise.elim (some initial) (ctx.guessPremise initial)
   let inst := fun p : Pat => p.subst KSort.var (fun x => env.lookup x)
   guard (inst (.app eqn.head eqn.args) == .app h args)
+  let opened := ctx.unpack known eqn.args args
   guard (env.all fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
-    ctx.checkedValue known b.2)
-  let done := env.map Prod.snd
+    ctx.checkedValue opened.values b.2)
+  let done := opened.bind (env.map Prod.snd) cap
   -- An owise premise can repeat a large argument in every alternative.
   -- Bound this expansion separately from the right side.
   guard (groundPremise (check done) (cap * 8) env eqn.premise)
   let rhs := inst eqn.rhs
-  guard (rhs.fits cap && rhs.closed)
+  guard ((SizeTree.measure done.sizes rhs cap).isSome &&
+    eqn.rhs.freeVars.all fun x => (env.lookup x).isSome)
   return (done,rhs)
 
 /-- Prefer the certified hook result. A host can return a symbolic
@@ -2358,7 +2383,7 @@ def groundHost (ctx : Context) (p : Pat) : Pat :=
   let q := ctx.fuse (ctx.simplifyRoot p)
   if q matches .bin .. then ctx.simplify q else q
 
-def groundRoot (ctx : Context) (known : List Pat) (recur : List Pat → Pat → Pat) (cap : Nat) : Pat → Pat
+def groundRoot (ctx : Context) (known : GroundFrame) (recur : GroundFrame → Pat → Pat) (cap : Nat) : Pat → Pat
   | raw@(.app h args) =>
     let out := ctx.groundHost raw
     if out != raw then out else
@@ -2369,7 +2394,7 @@ def groundRoot (ctx : Context) (known : List Pat) (recur : List Pat → Pat → 
         | none => raw
       | none => raw
   | raw@(.cmp .mem a s p q) =>
-    if p == q && (known.contains p || ctx.inhabited p) then .top s
+    if p == q && (known.values.contains p || ctx.inhabited p) then .top s
     else if (ctx.sortRef a "unit").isSome && (q matches .app ..) && ctx.hostEmpty q p then .bot s
     else ctx.simplifyRoot raw
   | p => ctx.simplifyRoot p
@@ -2431,11 +2456,11 @@ def spineHead (ctx : Context) : Pat → Option Head
     | _ => none
   | _ => none
 
-def groundEval (ctx : Context) (cap : Nat) : Nat → Option Head → List Pat → Pat → Pat
+def groundEval (ctx : Context) (cap : Nat) : Nat → Option Head → GroundFrame → Pat → Pat
   | 0, _, _, p => p
   | n + 1, parent, done, p =>
-    if done.contains p then p
-    else match ctx.denyCase (fun vs => ctx.groundEval cap n none (vs ++ done)) cap p with
+    if done.values.contains p then p
+    else match ctx.denyCase (fun vs => ctx.groundEval cap n none {done with values := vs ++ done.values}) cap p with
     | some s => .bot s
     | none =>
       match ctx.chooseBranch (ctx.groundEval cap n none done) p with
@@ -2452,13 +2477,13 @@ def groundEval (ctx : Context) (cap : Nat) : Nat → Option Head → List Pat �
 def groundRounds (ctx : Context) (cap depth : Nat) : Nat → Pat → Pat
   | 0, p => p
   | n+1, p =>
-    let q := ctx.groundEval cap depth none [] p
+    let q := ctx.groundEval cap depth none {} p
     if q == p then p else ctx.groundRounds cap depth n q
 
 def groundRoundsChecked (ctx : Context) (cap depth : Nat) : Nat → Pat → Option Pat
   | 0, _ => none
   | n+1, p =>
-    let q := ctx.groundEval cap depth none [] p
+    let q := ctx.groundEval cap depth none {} p
     if q == p then some p else ctx.groundRoundsChecked cap depth n q
 
 /-- Checked normalization that reports `none` when an internal evaluation cut
