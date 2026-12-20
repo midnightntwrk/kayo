@@ -1335,6 +1335,31 @@ where
           | none => go xs f (some (prev, prevRank))
           | some v => if key v == key prev then go xs f (some (prev, prevRank)) else none
 
+/-- Embedding through uninterpreted application contexts. A hook or a
+    defined symbol can compute away the apparent increase in size. -/
+private def embeds (ctx : Context) (arg : Pat) (p : Pat) : Bool :=
+  p == arg || match p with
+    | .app h ps => !ctx.info.equations.contains h.name && (Builtin.call? ctx.sig h ps).isNone &&
+        ps.any (fun q => ctx.embeds arg q)
+    | _ => false
+
+private def growingCall (ctx : Context) (h : Head) (args : List Pat) (rhs : Pat)
+    (accept : List Pat → Bool) : Bool :=
+  !rhs.every fun
+    | .app g ps => !(g == h && args != ps && args.length == ps.length &&
+        (args.zip ps).all (fun (a,p) => ctx.embeds a p) && accept ps)
+    | _ => true
+
+/-- Without rewrite rules a larger spelling of the same set is optional.
+    Keep the smaller term when the recursive call would itself expand again.
+    Look ahead only after selection, retaining priority and conflict checks. -/
+private def expanding (ctx : Context) (check : Pat → Pat) (cap : Nat)
+    (h : Head) (args : List Pat) (es : List Equation) (rhs : Pat) : Bool :=
+  ctx.growingCall h args rhs fun ps =>
+    ctx.sig.rules.isEmpty && Equation.rewritten ctx.sig h &&
+      (uniqueMatch id Equation.rank es (ctx.applyEquation? check cap h ps)).any fun next =>
+        ctx.growingCall h ps next (fun _ => true)
+
 def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
   | .app h args =>
     let raw := Pat.app h args
@@ -1352,7 +1377,7 @@ def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
           else Equation.heldChoice ctx.sig (eqns.filterMap fun e =>
             (ctx.applyEquation? check cap h args e).map (Equation.heldKey ctx.sig e, ·))
         match found with
-        | some rhs => ctx.retain raw rhs
+        | some rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.retain raw rhs
         | none => raw
   | q => q
 

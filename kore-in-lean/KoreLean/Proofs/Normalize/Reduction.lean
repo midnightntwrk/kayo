@@ -242,6 +242,8 @@ theorem equationRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations 
           fun eqn mem q hit => retain hp (applied_meaning b sep eqs guarded found mem hp hit)
         split
         next q chosen =>
+          split
+          · exact .refl hp
           split at chosen
           · cases direct : Context.uniqueMatch id Equation.rank (entries.filter (ctx.directed h))
                 (ctx.applyEquation? check cap h args) with

@@ -117,6 +117,22 @@ endmodule []"#
   IO.println "injective ownership 160 signatures"
 
 def convergenceChecks : IO Unit := do
+  for (id,root) in [("c9462-growing-equation-doubling","M"),
+      ("c9463-growing-equation-branching","M"),("c9465-growing-equality-many-equations","MAIN")] do
+    let (text,_,start) ← readControl id
+    let initial ← IO.ofExcept (Parser.pattern start)
+    check id text root start [] fun e => e == .finals [initial]
+  let (text,_,start) ← readControl "c9107-r12fix-union-total"
+  check "total singleton image" text "MAIN" start [] fun e =>
+    e == .finals [.dv (.app "SortI" []) "9"]
+  let once := r#"  sort S{} []
+  symbol a{}() : S{} [constructor{}(),functional{}()]
+  symbol s{}(S{}) : S{} [constructor{}(),functional{}()]
+  symbol f{}(S{}) : S{} [function{}()]
+  axiom{R} \equals{S{},R}(f{}(a{}()),f{}(s{}(a{}()))) []
+  axiom{R} \equals{S{},R}(f{}(s{}(a{}())),a{}()) []"#
+  probe "one expansion before contraction" once "f{}(a{}())" [] fun e =>
+    e == .finals [.app ⟨"a",[]⟩ []]
   let (text,_,start) ← readControl "c9459-growing-rule-doubling"
   check "doubling" text "M" start [] fun e => e == .finals []
   let escape := text.replace "endmodule" r#"  axiom{} \rewrites{S{}}(c{}(d{}(X:S{},Y:S{}),Z:S{}),a{}()) [priority{}("10")]
