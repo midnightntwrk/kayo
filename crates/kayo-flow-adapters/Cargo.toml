@@ -1,0 +1,27 @@
+[package]
+name = "kayo-flow-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Independent-decoder vector adapters (Wasm, MIR, EVM) disjoint from the specifications under test"
+
+[features]
+default = []
+wasm-hooks = ["kayo-hooks/wasm-components", "kayo-lang-flow/wasm-hooks"]
+
+[dependencies]
+kayo-hooks = { workspace = true }
+kayo-lang-core = { workspace = true }
+kayo-lang-flow = { workspace = true }
+kayo-lang-verify = { workspace = true }
+kayo-process = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+wasmparser = { workspace = true }
+wast = { workspace = true }
+
+[lints]
+workspace = true

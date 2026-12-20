@@ -6,9 +6,9 @@
 //! `output`, `stack_top`, `storage` slots), lowers them into `Evm::run({ ... })`, and runs them
 //! through `kayo check` with live `evm_crypto_wasm.component.wasm`.
 
-use crate::lang::compare::CanonicalOutcome;
-use crate::lang::flow::{PreparedVector, VectorProjection};
-use crate::lang::span::LangError;
+use kayo_lang_core::lang::span::LangError;
+use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
+use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -218,7 +218,7 @@ pub fn prepare_evm_json_vectors(
         oracle_outcome: Some("pass".to_owned()),
         oracle_phase: None,
         pinned_expect: None,
-        projection: VectorProjection::EvmCheck,
+        projection: VectorProjection::Driver("evm"),
     }])
 }
 

@@ -13,9 +13,9 @@ use super::wasm_component::{
     instantiate_top_component, lookup_comp_export_func, project_comp_val,
     split_top_level_commas_aware, wast_val_to_cabi,
 };
-use crate::lang::compare::CanonicalOutcome;
-use crate::lang::flow::{PreparedVector, VectorProjection};
-use crate::lang::span::LangError;
+use kayo_lang_core::lang::span::LangError;
+use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
+use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use kayo_hooks::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -2099,8 +2099,16 @@ pub fn prepare_wast_vectors(
         detail: e.to_string(),
     })?;
 
-    // 1. Run live `wasmtime 51` oracle ONCE for the entire script!
+    // 1. Fail closed when `wasmtime` oracle is requested without `wasm-hooks` enabled.
     let oracle_outcomes: Option<Vec<WastActionOutcome>> = if use_wasmtime_oracle {
+        if !kayo_hooks::wasm_components_enabled() {
+            return Err(LangError::Backend {
+                backend: "wasmtime-oracle",
+                detail: format!(
+                    "{base_id}: wasmtime reference oracle requires the `wasm-hooks` feature; rebuild with `--features wasm-hooks`"
+                ),
+            });
+        }
         let outs = run_wast_script_oracle(&raw).map_err(|e| LangError::Backend {
             backend: "wasmtime-oracle",
             detail: format!("{base_id}: {e}"),
@@ -2160,7 +2168,7 @@ pub fn prepare_wast_vectors(
                 oracle_outcome,
                 oracle_phase: None,
                 pinned_expect: None,
-                projection: VectorProjection::WasmResult,
+                projection: VectorProjection::Driver("wasm"),
             });
             *batch_idx += 1;
             batch_actions.clear();
@@ -2184,7 +2192,7 @@ pub fn prepare_wast_vectors(
                     oracle_outcome,
                     oracle_phase: None,
                     pinned_expect: None,
-                    projection: VectorProjection::WasmResult,
+                    projection: VectorProjection::Driver("wasm"),
                 });
             }
         }

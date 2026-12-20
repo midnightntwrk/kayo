@@ -12,13 +12,19 @@ name = "kayo"
 path = "src/main.rs"
 
 [features]
-default = ["embedded-k-prelude"]
+default = ["embedded-k-prelude", "flow-adapters"]
+flow-adapters = ["dep:kayo-flow-adapters"]
 embedded-k-prelude = [
   "kayo-k-frontend/embedded-k-prelude",
   "kayo-check/embedded-k-prelude",
   "kayo-verify-kore/embedded-k-prelude",
 ]
-wasm-hooks = ["kayo-hooks/wasm-components", "kayo-symbolic/wasm-hooks", "kayo-dsl/wasm-hooks"]
+wasm-hooks = [
+  "kayo-hooks/wasm-components",
+  "kayo-symbolic/wasm-hooks",
+  "kayo-dsl/wasm-hooks",
+  "kayo-flow-adapters?/wasm-hooks",
+]
 
 [dependencies]
 blake3 = { workspace = true }
@@ -26,6 +32,7 @@ clap = { workspace = true }
 kayo-bundle = { workspace = true }
 kayo-check = { workspace = true }
 kayo-dsl = { workspace = true }
+kayo-flow-adapters = { workspace = true, optional = true }
 kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }

@@ -636,3 +636,40 @@ fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
     );
     assert_eq!(meta.passed(), meta.total(), "metamorphic failures: {:?}", meta.failures());
 }
+
+#[test]
+fn fmt_preserves_canon_surface_on_elaboratable_and_unelaboratable_corpus() {
+    use crate::lang::hash::canon_surface_source;
+    // Unelaboratable type-error / unknown-symbol file MUST still format and preserve canon_surface.
+    let unelaboratable = "pub fn broken(x: MissingType) -> Int { unknown_fn(x) + 1 }\ntest t { broken(0) }\n";
+    assert!(
+        crate::lang::elaborate_spec(unelaboratable).is_err(),
+        "fixture must be unelaboratable"
+    );
+    let formatted = format_source(unelaboratable).expect("format unelaboratable file");
+    assert_eq!(
+        canon_surface_source(unelaboratable).expect("digest before"),
+        canon_surface_source(&formatted).expect("digest after"),
+        "canon_surface must stay invariant on unelaboratable files"
+    );
+
+    // Also sweep `semantics/kayo-lang/corpus/compiler/*.kayo` if present.
+    let compiler_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/kayo-lang/corpus/compiler");
+    if let Ok(rd) = std::fs::read_dir(&compiler_dir) {
+        let mut checked = 0_usize;
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().is_some_and(|e| e == "kayo")
+                && let Ok(src) = std::fs::read_to_string(&p)
+                && let Ok(before) = canon_surface_source(&src)
+                && let Ok(out) = format_source(&src)
+            {
+                let after = canon_surface_source(&out).expect("re-parse formatted compiler fixture");
+                assert_eq!(before, after, "canon_surface drifted on {}", p.display());
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "expected compiler corpus fixtures in {}", compiler_dir.display());
+    }
+}

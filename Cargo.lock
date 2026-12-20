@@ -815,6 +815,7 @@ dependencies = [
  "kayo-bundle",
  "kayo-check",
  "kayo-dsl",
+ "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-k-frontend",
  "kayo-kore",
@@ -852,6 +853,22 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "wast",
+]
+
+[[package]]
+name = "kayo-flow-adapters"
+version = "0.1.0"
+dependencies = [
+ "kayo-hooks",
+ "kayo-lang-core",
+ "kayo-lang-flow",
+ "kayo-lang-verify",
+ "kayo-process",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wasmparser",
  "wast",
 ]
 
@@ -986,8 +1003,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
- "wasmparser",
- "wast",
 ]
 
 [[package]]

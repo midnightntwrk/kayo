@@ -8,9 +8,9 @@
 //!   panic outcome as the ground-truth reference oracle!
 //! - Lowers the Stable-MIR CFG into `mir.kayo` `MirProgram` + `Mir::run({ ... })`!
 
-use crate::lang::compare::CanonicalOutcome;
-use crate::lang::flow::{PreparedVector, VectorProjection};
-use crate::lang::span::LangError;
+use kayo_lang_core::lang::span::LangError;
+use kayo_lang_flow::lang::flow::{PreparedVector, VectorProjection};
+use kayo_lang_verify::lang::compare::CanonicalOutcome;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -984,7 +984,7 @@ pub fn prepare_mir_vectors(
         oracle_outcome,
         oracle_phase: None,
         pinned_expect: None,
-        projection: VectorProjection::MirResult,
+        projection: VectorProjection::Driver("mir"),
     }])
 }
 

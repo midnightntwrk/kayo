@@ -23,6 +23,7 @@ kayo-lang-core = { path = "crates/kayo-lang-core" }
 kayo-lang-eval = { path = "crates/kayo-lang-eval" }
 kayo-lang-verify = { path = "crates/kayo-lang-verify" }
 kayo-lang-flow = { path = "crates/kayo-lang-flow" }
+kayo-flow-adapters = { path = "crates/kayo-flow-adapters" }
 kayo-dsl = { path = "crates/kayo-dsl" }
 kayo-native-rt = { path = "crates/kayo-native-rt" }
 kayo-check = { path = "crates/kayo-check" }

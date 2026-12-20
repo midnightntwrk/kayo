@@ -9,10 +9,10 @@
 //!   reference oracles (`wasmtime`, `rustc`, `expected`, `command` JSONL adapter).
 //! - In-memory `MUTATIONS.toml` patching and killer-first mutation campaign grading.
 
+pub mod adapter;
 pub(crate) mod artifacts;
-pub mod evm_driver;
-pub mod mir_driver;
 mod source;
+pub use adapter::{VectorDriver, lookup_vector_driver, register_vector_driver};
 pub use source::source_corpus_files;
 pub use source::{Domain, SourceProjection};
 
@@ -24,8 +24,6 @@ pub fn register_fmt_corpus_resolver() {
             .map(|set| set.into_iter().collect())
     });
 }
-mod wasm_component;
-pub mod wasm_driver;
 
 use crate::lang::ast::Program;
 use crate::lang::cache::{ArtifactCache, ToolchainId};
@@ -326,12 +324,8 @@ pub struct PreparedVector {
 pub enum VectorProjection {
     /// Compare raw canonical `kayo-val/1` string directly.
     Raw,
-    /// Project `Wasm::run` `(status, val_stack)` -> `"ok:i32(...)"` / `"trap:..."`.
-    WasmResult,
-    /// Project `Mir::run` `(phase, ret_val)` -> `"ok:<int>"` / `"panic"`.
-    MirResult,
-    /// Project `Evm::run` post-check `Bool` -> `"pass"` / `"fail:<detail>"`.
-    EvmCheck,
+    /// Project through a registered independent [`VectorDriver`] adapter (e.g. `"wasm"`, `"mir"`, `"evm"`).
+    Driver(&'static str),
     /// Project source-driver `Ok(val)` / `Refused(code)` outcomes into `"ok:<val>"` / `"refused:<code>"`.
     SourceOutcome,
     /// Source projection index in the manifest.
@@ -636,6 +630,7 @@ pub fn prepare_kayo_flow(
         } else {
             prepare_vectors_for_entry(
                 &manifest.spec.driver,
+                &manifest.spec.driver_cmd,
                 manifest.spec.eval.as_deref(),
                 &manifest.oracle,
                 oracle_cmd_override,
@@ -1414,9 +1409,10 @@ fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
             CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
             CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
         },
-        VectorProjection::WasmResult => wasm_driver::project_wasm_outcome(out),
-        VectorProjection::MirResult => mir_driver::project_mir_outcome(out),
-        VectorProjection::EvmCheck => evm_driver::project_evm_outcome(out),
+        VectorProjection::Driver(name) => adapter::lookup_vector_driver(name).map_or_else(
+            || format!("error:vector driver `{name}` not registered"),
+            |drv| drv.project_outcome(out),
+        ),
         VectorProjection::SourceOutcome | VectorProjection::Named(_) => project_source_outcome(out),
     }
 }
@@ -1587,6 +1583,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
 
 fn prepare_vectors_for_entry(
     driver: &str,
+    driver_cmd: &[String],
     eval_fn: Option<&str>,
     oracle: &KayoFlowOracleSection,
     oracle_cmd_override: Option<&[String]>,
@@ -1629,16 +1626,17 @@ fn prepare_vectors_for_entry(
                 projection: VectorProjection::SourceOutcome,
             }]
         }
-        "wasm" => {
-            wasm_driver::prepare_wast_vectors(&entry.id, vec_path, oracle.kind == "wasmtime")?
+        "command" => {
+            adapter::prepare_command_vectors(driver_cmd, &entry.id, vec_path, &oracle.kind)?
         }
-        "mir" => mir_driver::prepare_mir_vectors(&entry.id, vec_path, oracle.kind == "rustc")?,
-        "evm" => evm_driver::prepare_evm_json_vectors(&entry.id, vec_path)?,
         other => {
-            return Err(LangError::Backend {
+            let drv = adapter::lookup_vector_driver(other).ok_or_else(|| LangError::Backend {
                 backend: "flow",
-                detail: format!("unknown FLOW.toml `[spec] driver = \"{other}\"`"),
-            });
+                detail: format!(
+                    "vector driver `{other}` is not registered (enable `flow-adapters` feature or use `driver = \"command\"`)"
+                ),
+            })?;
+            drv.prepare_vectors(&entry.id, vec_path, &oracle.kind)?
         }
     };
 

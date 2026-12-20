@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BundleError, codec};
 
-/// Current binary bundle schema version.
-pub const BUNDLE_SCHEMA_VERSION: u32 = 1;
+/// Current binary bundle schema version (v2: interned KORE `Identifier` representation).
+pub const BUNDLE_SCHEMA_VERSION: u32 = 2;
 
 /// Canonical filename for the human-inspectable bundle manifest.
 pub const MANIFEST_FILE_NAME: &str = "manifest.json";

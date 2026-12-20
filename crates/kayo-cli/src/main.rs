@@ -957,6 +957,8 @@ struct CheckCommandReport {
 fn main() -> ExitCode {
     kayo_dsl::lang::prove::register_ide_law_prover();
     kayo_dsl::lang::flow::register_fmt_corpus_resolver();
+    #[cfg(feature = "flow-adapters")]
+    kayo_flow_adapters::register_builtin_adapters();
     let cli = Cli::parse();
     match dispatch(&cli) {
         Ok(true) => ExitCode::SUCCESS,

@@ -1,8 +1,10 @@
 //! Complete KORE 7.1.337 abstract syntax tree with iterative stack-safe operations.
 
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
@@ -38,9 +40,64 @@ impl Span {
     }
 }
 
-/// Owned KORE identifier name (plain identifier, backslash symbol, or `@`-prefixed set variable).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+static IDENT_INTERNER: OnceLock<RwLock<HashSet<Arc<str>>>> = OnceLock::new();
+
+fn intern_ident(name: &str) -> Arc<str> {
+    let table = IDENT_INTERNER.get_or_init(|| RwLock::new(HashSet::with_capacity(512)));
+    if let Ok(guard) = table.read()
+        && let Some(existing) = guard.get(name)
+    {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(name);
+    if let Ok(mut guard) = table.write() {
+        if let Some(existing) = guard.get(name) {
+            return Arc::clone(existing);
+        }
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+/// Interned KORE identifier name (plain identifier, backslash symbol, or `@`-prefixed set variable).
+///
+/// Equality uses an `O(1)` pointer fast-path on the interned `Arc<str>`, while [`Ord`], [`Hash`],
+/// [`Serialize`], and [`fmt::Display`] always operate on the resolved string slice so printer
+/// output, ordering, and digests are independent of interning order.
+#[derive(Clone, Debug, Eq)]
 pub struct Identifier(Arc<str>);
+
+impl PartialEq for Identifier {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl PartialOrd for Identifier {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Identifier {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            Ordering::Equal
+        } else {
+            self.0.as_ref().cmp(other.0.as_ref())
+        }
+    }
+}
+
+impl Hash for Identifier {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ref().hash(state);
+    }
+}
 
 impl Serialize for Identifier {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -51,21 +108,27 @@ impl Serialize for Identifier {
 impl<'de> Deserialize<'de> for Identifier {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
-        Ok(Self::from(s))
+        Ok(Self::new(s))
     }
 }
 
 impl Identifier {
-    /// Creates an identifier from a string slice or owned string.
+    /// Creates or retrieves an interned identifier from a string slice or owned string.
     #[must_use]
     pub fn new(name: impl AsRef<str>) -> Self {
-        Self(Arc::from(name.as_ref()))
+        Self(intern_ident(name.as_ref()))
     }
 
     /// Returns the identifier as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Returns `true` when two identifiers share the exact same interned allocation.
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -77,13 +140,13 @@ impl AsRef<str> for Identifier {
 
 impl From<&str> for Identifier {
     fn from(value: &str) -> Self {
-        Self(Arc::from(value))
+        Self(intern_ident(value))
     }
 }
 
 impl From<String> for Identifier {
     fn from(value: String) -> Self {
-        Self(Arc::from(value))
+        Self(intern_ident(&value))
     }
 }
 
@@ -1867,4 +1930,31 @@ pub enum KoreError {
     /// Structural validation failure.
     #[error("KORE validation error: {0}")]
     Validation(String),
+}
+
+#[cfg(test)]
+mod intern_tests {
+    use super::Identifier;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut h = DefaultHasher::new();
+        value.hash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn identifier_interns_and_preserves_string_ord_hash_and_serde() {
+        let a = Identifier::new("SortInt");
+        let b = Identifier::from(String::from("SortInt"));
+        let c = Identifier::from("SortBool");
+        assert!(a.ptr_eq(&b), "equal identifiers must share the interned Arc");
+        assert_eq!(a, b);
+        assert!(c < a, "Ord must follow resolved string order, not intern order");
+        assert_eq!(hash_of(&a), hash_of(&"SortInt"));
+        let bytes = postcard::to_allocvec(&a).expect("serialize");
+        let decoded: Identifier = postcard::from_bytes(&bytes).expect("deserialize");
+        assert!(decoded.ptr_eq(&a));
+    }
 }
