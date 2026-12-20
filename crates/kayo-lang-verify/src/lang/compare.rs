@@ -39,7 +39,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-const KORE_LEAN_TIMEOUT_SECS: u64 = 180;
+/// Default wall-clock limit for vector and object KORE runs.
+pub const KORE_LEAN_TIMEOUT_SECS: u64 = 180;
 
 /// Protocol tag for `kayo-adapter/1` compatibility.
 pub const KAYO_ADAPTER_PROTOCOL: &str = "kayo-adapter/1";
@@ -1283,6 +1284,15 @@ pub fn evaluate_core_leg_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
+    evaluate_core_leg_with_timeout(leg, core, wasm_hooks, None)
+}
+
+fn evaluate_core_leg_with_timeout(
+    leg: CompareLeg,
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    kore_timeout: Option<std::time::Duration>,
+) -> CanonicalOutcome {
     if let Some(reason) = unavailable_reason(leg) {
         return CanonicalOutcome::NotRun { reason };
     }
@@ -1301,7 +1311,10 @@ pub fn evaluate_core_leg_with_hooks(
         CompareLeg::Native => eval_core_native_with_hooks(core, wasm_hooks),
         CompareLeg::Lean => eval_core_lean(core),
         CompareLeg::Tooling => eval_core_tooling(core),
-        CompareLeg::KoreLean => eval_core_kore_lean(core),
+        CompareLeg::KoreLean => eval_core_kore_lean(
+            core,
+            kore_timeout.unwrap_or_else(|| kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS)),
+        ),
     };
     validate_leg_outcome(leg, outcome, core.tests.first())
 }
@@ -1955,24 +1968,33 @@ fn kore_lean_session(core: &CoreProgram) -> Result<(PathBuf, PathBuf, PathBuf), 
     Ok((bin, def, dir))
 }
 
-fn eval_core_kore_lean(core: &CoreProgram) -> CanonicalOutcome {
-    eval_kore_timeout(core, KORE_LEAN_TIMEOUT_SECS)
+/// Run an object with the same resolved limit used for its cache key.
+/// Configured object timeouts use the direct runner on the original program.
+#[must_use]
+pub fn evaluate_object_kore(
+    core: &CoreProgram,
+    configured: bool,
+    timeout: std::time::Duration,
+) -> CanonicalOutcome {
+    if configured {
+        eval_core_kore_lean(core, timeout)
+    } else {
+        evaluate_core_leg_with_timeout(CompareLeg::KoreLean, core, &BTreeMap::new(), Some(timeout))
+    }
 }
 
 #[doc(hidden)]
 #[must_use]
 pub fn eval_kore_timeout(core: &CoreProgram, seconds: u64) -> CanonicalOutcome {
+    eval_core_kore_lean(core, kore_lean_timeout(seconds))
+}
+
+fn eval_core_kore_lean(core: &CoreProgram, timeout: std::time::Duration) -> CanonicalOutcome {
     let (bin, def, dir) = match kore_lean_session(core) {
         Ok(s) => s,
         Err(o) => return o,
     };
-    let out = run_kore_lean(
-        &bin,
-        &def,
-        "LblTestMain{}()",
-        &dir,
-        kore_lean_timeout(seconds),
-    );
+    let out = run_kore_lean(&bin, &def, "LblTestMain{}()", &dir, timeout);
     let _ = fs::remove_dir_all(&dir);
     out
 }

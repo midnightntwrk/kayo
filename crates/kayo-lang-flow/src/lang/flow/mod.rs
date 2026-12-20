@@ -29,11 +29,12 @@ pub fn register_fmt_corpus_resolver() {
 }
 
 use crate::lang::ast::Program;
-use crate::lang::cache::{ArtifactCache, ToolchainId};
+use crate::lang::cache::{ArtifactCache, OutcomeBatchKey, SpecOutcomeKey, ToolchainId};
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
-    CanonicalOutcome, CompareLeg, LegVerdict, RefusalPhase, evaluate_core_leg_batch_with_hooks,
-    evaluate_core_leg_with_hooks, evaluate_native_coverage, judge_leg,
+    CanonicalOutcome, CompareLeg, KORE_LEAN_BUDGET, KORE_LEAN_TIMEOUT_SECS, LegVerdict,
+    RefusalPhase, evaluate_batch_with_timeout, evaluate_core_leg_batch_with_hooks,
+    evaluate_core_leg_with_hooks, evaluate_native_coverage, judge_leg, kore_lean_timeout,
 };
 use crate::lang::core_eval::eval_program;
 use crate::lang::core_hash::CoreDigestTable;
@@ -877,11 +878,7 @@ pub(crate) fn run_prepared(
 
     let mut per_leg_outputs = BTreeMap::new();
     let hooks_digest = crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks);
-    let timeout_tag = manifest
-        .oracle
-        .kore_lean_timeout_secs
-        .unwrap_or(0)
-        .to_le_bytes();
+    let timeout = kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS);
     let active: Vec<_> = CompareLeg::CANONICAL
         .into_iter()
         .chain([CompareLeg::Tooling])
@@ -921,25 +918,29 @@ pub(crate) fn run_prepared(
             {
                 return rows;
             }
-            evaluate_core_leg_batch_with_hooks(leg, base_core, &tests, &loaded.wasm_hooks)
+            evaluate_batch_with_timeout(leg, base_core, &tests, &loaded.wasm_hooks, timeout)
         };
         let label = format!("spec.{}", leg.as_str());
         let timer = crate::lang::Profile::start(&label);
         let results = if cache.cache.is_some() {
-            let resolved = resolved_batch_digest(base_core, &tests);
-            let mut inputs: Vec<&[u8]> = vec![
-                base_core.semantic_digest.as_bytes(),
-                resolved.as_bytes(),
-                manifest.spec.driver.as_bytes(),
-                hooks_digest.as_bytes(),
-                &timeout_tag,
-            ];
-            inputs.extend(
-                selected
-                    .iter()
-                    .map(|(i, _)| flat_meta[*i].0.kayo_test_src.as_bytes()),
-            );
-            cache.batch("hillclimb-spec", leg, &inputs, run)?
+            let sources: Vec<_> = selected
+                .iter()
+                .map(|(i, _)| flat_meta[*i].0.kayo_test_src.as_str())
+                .collect();
+            cache.batch(
+                OutcomeBatchKey::Spec(SpecOutcomeKey {
+                    leg,
+                    base_digest: &base_core.semantic_digest,
+                    resolved_digest: resolved_batch_digest(base_core, &tests),
+                    driver: &manifest.spec.driver,
+                    hooks_digest: &hooks_digest,
+                    oracle_timeout_secs: manifest.oracle.kore_lean_timeout_secs.unwrap_or(0),
+                    timeout_secs: timeout.as_secs(),
+                    budget: KORE_LEAN_BUDGET,
+                    sources: &sources,
+                }),
+                run,
+            )?
         } else {
             run()
         };

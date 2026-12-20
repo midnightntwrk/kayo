@@ -6,7 +6,8 @@ use super::{
     lean_type, lean_type_app, project::backend_error, tarjan_scc,
 };
 use crate::lang::cache::{
-    ArtifactCache, CacheKey, detect_external_tools, load_outcome_record, store_outcome_record,
+    ArtifactCache, LeanObligationsKey, detect_external_tools, load_outcome_record,
+    store_outcome_record,
 };
 use crate::lang::core_ir::{LawBody, LawDecl, TypeExpr};
 use crate::lang::prove::{LawProofStatus, ProveReport};
@@ -625,12 +626,7 @@ fn cached_checks(
     let Some(cache) = cache else {
         return run();
     };
-    let key = CacheKey::from_parts(
-        "hillclimb-lean-obligations",
-        2,
-        detect_external_tools(),
-        &[executable_key.as_bytes()],
-    );
+    let key = LeanObligationsKey { executable_key }.to_cache_key(detect_external_tools());
     if let Some(cached) = load_outcome_record(cache, &key) {
         return Ok(cached);
     }
@@ -724,12 +720,10 @@ mod tests {
             return;
         }
         let cache = crate::lang::cache::MemoryCache::new();
-        let key = CacheKey::from_parts(
-            "hillclimb-lean-obligations",
-            2,
-            detect_external_tools(),
-            &[b"test"],
-        );
+        let key = LeanObligationsKey {
+            executable_key: "test",
+        }
+        .to_cache_key(detect_external_tools());
         cache
             .put_ref(
                 key.domain,
@@ -738,7 +732,8 @@ mod tests {
             )
             .expect("dangling reference");
         assert!(load_outcome_record::<bool>(&cache, &key).is_none());
-        let invalid = CacheKey::from_parts("invalid namespace", 2, detect_external_tools(), &[]);
+        let mut invalid = key.clone();
+        invalid.domain = "invalid namespace";
         store_outcome_record(&cache, &invalid, &false);
         store_outcome_record(&cache, &key, &false);
         let checks =

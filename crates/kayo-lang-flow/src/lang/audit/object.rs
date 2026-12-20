@@ -1,8 +1,9 @@
 //! Object-language comparisons on independently elaborated corpus programs.
 use super::{CaseAuditEntry, LegCell, LegCellStatus};
-use crate::lang::cache::ArtifactCache;
+use crate::lang::cache::{ArtifactCache, ObjectOutcomeKey, OutcomeBatchKey};
 use crate::lang::compare::{
-    CanonicalOutcome, CompareLeg, LegVerdict, eval_kore_timeout, evaluate_core_leg, judge_leg,
+    CanonicalOutcome, CompareLeg, KORE_LEAN_BUDGET, KORE_LEAN_TIMEOUT_SECS, LegVerdict,
+    evaluate_core_leg, evaluate_object_kore, judge_leg, kore_lean_timeout,
 };
 use crate::lang::flow::{
     KayoFlowManifest, KayoFlowProgramEntry, artifacts::Outcomes, resolve_legs,
@@ -112,7 +113,8 @@ fn proof_cell(entry: &KayoFlowProgramEntry, report: &ProveReport) -> LegCell {
 struct Driver<'a> {
     legs: Vec<CompareLeg>,
     prove: bool,
-    timeout: Option<u64>,
+    oracle_timeout_secs: Option<u64>,
+    timeout: std::time::Duration,
     outcomes: &'a Outcomes<'a>,
 }
 
@@ -148,19 +150,26 @@ impl Driver<'_> {
                 ..
             }
         );
-        let timeout_tag = self.timeout.unwrap_or(0).to_le_bytes();
         for &leg in &self.legs {
             let label = format!("object.{}", leg.as_str());
             let timer = crate::lang::Profile::start(&label);
             let actual = if let Ok(c) = &core {
                 let mut out = self.outcomes.batch(
-                    "hillclimb-object",
-                    leg,
-                    &[case.source.as_bytes(), &timeout_tag],
+                    OutcomeBatchKey::Object(ObjectOutcomeKey {
+                        leg,
+                        source: &case.source,
+                        oracle_timeout_secs: self.oracle_timeout_secs,
+                        timeout_secs: self.timeout.as_secs(),
+                        budget: KORE_LEAN_BUDGET,
+                    }),
                     || {
-                        vec![match (leg, self.timeout) {
-                            (CompareLeg::CoreEval, _) => reference.clone(),
-                            (CompareLeg::KoreLean, Some(timeout)) => eval_kore_timeout(c, timeout),
+                        vec![match leg {
+                            CompareLeg::CoreEval => reference.clone(),
+                            CompareLeg::KoreLean => evaluate_object_kore(
+                                c,
+                                self.oracle_timeout_secs.is_some(),
+                                self.timeout,
+                            ),
                             _ => evaluate_core_leg(leg, c),
                         }]
                     },
@@ -236,7 +245,12 @@ pub(super) fn compare(
                         || p.expected_overlaps.is_some()
                         || p.expected_bounds.is_some()
                 })),
-        timeout: oracle.kore_lean_timeout_secs,
+        oracle_timeout_secs: oracle.kore_lean_timeout_secs,
+        timeout: kore_lean_timeout(
+            oracle
+                .kore_lean_timeout_secs
+                .unwrap_or(KORE_LEAN_TIMEOUT_SECS),
+        ),
         outcomes,
     };
     if driver.legs.is_empty() && !driver.prove {

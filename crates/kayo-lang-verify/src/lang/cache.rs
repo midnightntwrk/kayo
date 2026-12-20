@@ -14,6 +14,9 @@ pub use kayo_cas_core::{
 };
 use serde::{Deserialize, Serialize};
 
+mod keys;
+pub use keys::*;
+
 #[cfg(not(target_arch = "wasm32"))]
 static DETECTED_EXTERNAL_TOOLS: OnceLock<ExternalToolVersions> = OnceLock::new();
 

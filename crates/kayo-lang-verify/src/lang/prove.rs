@@ -21,7 +21,9 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::cache::{ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId};
+use super::cache::{
+    ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, Z3LawVerdictKey, Z3RuleWindowKey,
+};
 use super::core_eval::{EvalOutcome, Val, eval_program};
 use super::core_hash::CoreDigestTable;
 use super::core_ir::{CoreProgram, CoreTy, DeclNamespace, Expr, IntWidth, LawBody, Pat, TestDecl, TypeExpr, VarId};
@@ -29,19 +31,16 @@ use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::span::LangError;
 
 /// Named ref-table namespace for cached Z3 law verdicts.
-pub const Z3_VERDICT_REF_NAMESPACE: &str = "z3-law-verdict";
+pub const Z3_VERDICT_REF_NAMESPACE: &str = Z3LawVerdictKey::DOMAIN;
 
 /// Blob schema version for cached Z3 law verdicts.
-pub const Z3_VERDICT_SCHEMA: u16 = 1;
+pub const Z3_VERDICT_SCHEMA: u16 = Z3LawVerdictKey::SCHEMA;
 
 /// Named ref-table namespace for cached Z3 depth-2 rule-window reachability verdicts.
-pub const Z3_RULE_WINDOW_REF_NAMESPACE: &str = "z3-rule-window";
+pub const Z3_RULE_WINDOW_REF_NAMESPACE: &str = Z3RuleWindowKey::DOMAIN;
 
 /// Blob schema version for cached Z3 rule-window verdicts.
-pub const Z3_RULE_WINDOW_SCHEMA: u16 = 2;
-
-const DOMAIN_Z3_LAW_KEY: &[u8] = b"kayo-dsl:v1:z3-law-key\0";
-const DOMAIN_Z3_RULE_WINDOW_KEY: &[u8] = b"kayo-dsl:v2:z3-rule-window-key\0";
+pub const Z3_RULE_WINDOW_SCHEMA: u16 = Z3RuleWindowKey::SCHEMA;
 
 static Z3_VERSION_CACHE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -425,18 +424,6 @@ fn prove_core_laws_impl(
 }
 
 fn z3_law_cache_key(toolchain: &ToolchainId, table: &CoreDigestTable, law: &Law) -> CacheKey {
-    let enc_ver = Z3_ENC_VERSION.to_le_bytes();
-    let rlimit = Z3_DEFAULT_RLIMIT.to_le_bytes();
-    let mut parts: Vec<&[u8]> = vec![DOMAIN_Z3_LAW_KEY, &enc_ver, &rlimit, law.name.as_bytes()];
-    if let Some(def) = table.defs.get(&(DeclNamespace::Law, law.name.clone())) {
-        parts.push(def.transitive.as_bytes());
-    }
-    let case_count = law
-        .cases
-        .as_ref()
-        .map_or(0u64, |cs| u64::try_from(cs.len()).unwrap_or(u64::MAX))
-        .to_le_bytes();
-    parts.push(&case_count);
     let owned_scripts: Vec<(String, String)> = law
         .cases
         .as_ref()
@@ -446,16 +433,17 @@ fn z3_law_cache_key(toolchain: &ToolchainId, table: &CoreDigestTable, law: &Law)
                 .collect()
         })
         .unwrap_or_default();
-    for (name, script) in &owned_scripts {
-        parts.push(name.as_bytes());
-        parts.push(script.as_bytes());
+    Z3LawVerdictKey {
+        encoding_version: Z3_ENC_VERSION,
+        resource_limit: Z3_DEFAULT_RLIMIT,
+        law: &law.name,
+        law_digest: table
+            .defs
+            .get(&(DeclNamespace::Law, law.name.clone()))
+            .map(|d| d.transitive),
+        cases: &owned_scripts,
     }
-    CacheKey::from_parts(
-        Z3_VERDICT_REF_NAMESPACE,
-        Z3_VERDICT_SCHEMA,
-        toolchain.clone(),
-        &parts,
-    )
+    .to_cache_key(toolchain.clone())
 }
 
 fn lookup_cached_law_verdict(
@@ -979,30 +967,19 @@ pub fn check_rule_window_reachability_cached(
         return check_rule_window_reachability(core, machine, rule_a, rule_b);
     };
     let z3_ver = z3_version().unwrap_or_else(|| "none".to_owned());
-    let mach_digest = table
-        .defs
-        .get(&(DeclNamespace::Machine, machine.to_owned()))
-        .map_or_else(
-            || table.world1_digest.as_bytes().to_vec(),
-            |d| d.transitive.as_bytes().to_vec(),
-        );
-    let rlimit_bytes = Z3_DEFAULT_RLIMIT.to_le_bytes();
-    let enc_bytes = Z3_ENC_VERSION.to_le_bytes();
-    let key = CacheKey::from_parts(
-        Z3_RULE_WINDOW_REF_NAMESPACE,
-        Z3_RULE_WINDOW_SCHEMA,
-        toolchain.clone(),
-        &[
-            DOMAIN_Z3_RULE_WINDOW_KEY,
-            &mach_digest,
-            machine.as_bytes(),
-            rule_a.as_bytes(),
-            rule_b.as_bytes(),
-            z3_ver.as_bytes(),
-            &enc_bytes,
-            &rlimit_bytes,
-        ],
-    );
+    let key = Z3RuleWindowKey {
+        machine_digest: table
+            .defs
+            .get(&(DeclNamespace::Machine, machine.to_owned()))
+            .map_or(table.world1_digest, |d| d.transitive),
+        machine,
+        rule_a,
+        rule_b,
+        z3_version: &z3_ver,
+        encoding_version: Z3_ENC_VERSION,
+        resource_limit: Z3_DEFAULT_RLIMIT,
+    }
+    .to_cache_key(toolchain.clone());
     if let Ok(Some(digest)) = cache.get_ref(Z3_RULE_WINDOW_REF_NAMESPACE, &key)
         && let Ok(Some(blob)) = cache.get_blob(&digest)
         && blob.kind == CacheArtifactKind::Z3Proof

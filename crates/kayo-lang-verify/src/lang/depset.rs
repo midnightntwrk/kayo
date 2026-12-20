@@ -22,7 +22,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId};
+use crate::lang::cache::{
+    ArtifactCache, CacheArtifactKind, CacheError, CacheKey, CaseOutcomeWitnessKey,
+    CaseRichCoverageKey, Fmt2dCoverageKey, MutantKillWitnessKey, ToolchainId,
+};
 use crate::lang::core_eval::{EvalOutcome, eval_program_all_tests_with_grammar_coverage};
 use crate::lang::core_hash::{
     CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test, collect_observer_refs,
@@ -31,39 +34,36 @@ use crate::lang::core_ir::{CoreProgram, DeclKey, DeclNamespace};
 use crate::lang::hash::{CanonEncode as _, CanonSink};
 
 /// Named ref-table namespace storing [`CaseOutcomeWitness`] pointers.
-pub const CASE_WITNESS_REF_NAMESPACE: &str = "case-outcome-witness";
+pub const CASE_WITNESS_REF_NAMESPACE: &str = CaseOutcomeWitnessKey::DOMAIN;
 
 /// Named ref-table namespace storing [`CaseRichCoverageWitness`] pointers (`CaseDepSet`-validated).
-pub const CASE_COVERAGE_REF_NAMESPACE: &str = "case-rich-coverage";
+pub const CASE_COVERAGE_REF_NAMESPACE: &str = CaseRichCoverageKey::DOMAIN;
 
 /// Named ref-table namespace storing [`Fmt2dCacheEntry`] pointers (`fmt_policy_blake3`-keyed).
-pub const FMT_2D_REF_NAMESPACE: &str = "fmt-2d-coverage";
+pub const FMT_2D_REF_NAMESPACE: &str = Fmt2dCoverageKey::DOMAIN;
 
 /// Named ref-table namespace storing [`MutantKillWitness`] pointers.
-pub const MUTANT_KILL_REF_NAMESPACE: &str = "mutant-kill-witness";
+pub const MUTANT_KILL_REF_NAMESPACE: &str = MutantKillWitnessKey::DOMAIN;
 
 /// Blob schema version for serialized [`CaseDepSet`] blobs (`CacheArtifactKind::DepSet`).
 pub const CASE_DEPSET_SCHEMA: u16 = 3;
 
 /// Blob schema version for serialized [`CaseOutcomeWitness`] blobs
 /// (`CacheArtifactKind::OutcomeRecord`).
-pub const CASE_WITNESS_SCHEMA: u16 = 2;
+pub const CASE_WITNESS_SCHEMA: u16 = CaseOutcomeWitnessKey::SCHEMA;
 
 /// Blob schema version for serialized [`CaseRichCoverageWitness`] blobs
 /// (`CacheArtifactKind::CaseCoverage`).
-pub const CASE_COVERAGE_SCHEMA: u16 = 3;
+pub const CASE_COVERAGE_SCHEMA: u16 = CaseRichCoverageKey::SCHEMA;
 
 /// Blob schema version for serialized [`Fmt2dCacheEntry`] blobs (`CacheArtifactKind::CaseCoverage`).
-pub const FMT_2D_CACHE_SCHEMA: u16 = 3;
+pub const FMT_2D_CACHE_SCHEMA: u16 = Fmt2dCoverageKey::SCHEMA;
 
 /// Blob schema version for serialized [`MutantKillWitness`] blobs
 /// (`CacheArtifactKind::MutantKillWitness`).
-pub const MUTANT_KILL_SCHEMA: u16 = 1;
+pub const MUTANT_KILL_SCHEMA: u16 = MutantKillWitnessKey::SCHEMA;
 
-const DOMAIN_CASE_ID: &[u8] = b"kayo-dsl:v1:case-id\0";
-const DOMAIN_FMT_2D_KEY: &[u8] = b"kayo-dsl:v1:fmt-2d-key\0";
 const DOMAIN_CONSTS_SNAPSHOT: &[u8] = b"kayo-dsl:v1:consts-snapshot\0";
-const DOMAIN_MUTANT_KILL_KEY: &[u8] = b"kayo-dsl:v1:mutant-kill-key\0";
 
 /// Exact dynamic + negative dependency witness for a single evaluated test case.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,17 +425,12 @@ impl MutantKillWitness {
         mutant_world1: ContentDigest,
         leg: &str,
     ) -> CacheKey {
-        CacheKey::from_parts(
-            MUTANT_KILL_REF_NAMESPACE,
-            MUTANT_KILL_SCHEMA,
-            toolchain,
-            &[
-                DOMAIN_MUTANT_KILL_KEY,
-                baseline_world1.as_bytes(),
-                mutant_world1.as_bytes(),
-                leg.as_bytes(),
-            ],
-        )
+        MutantKillWitnessKey {
+            baseline_world1,
+            mutant_world1,
+            leg,
+        }
+        .to_cache_key(toolchain)
     }
 
     /// Persists this kill witness to `cache` under an RAII GC lease.
@@ -535,12 +530,7 @@ impl CaseOutcomeWitness {
     /// `toolchain`.
     #[must_use]
     pub fn cache_key(toolchain: ToolchainId, case_id: &str) -> CacheKey {
-        CacheKey::from_parts(
-            CASE_WITNESS_REF_NAMESPACE,
-            CASE_WITNESS_SCHEMA,
-            toolchain,
-            &[DOMAIN_CASE_ID, case_id.as_bytes()],
-        )
+        CaseOutcomeWitnessKey { case_id }.to_cache_key(toolchain)
     }
 }
 
@@ -686,12 +676,7 @@ impl CaseRichCoverageWitness {
     /// Builds the content-addressed [`CacheKey`] for looking up a rich coverage witness by `case_id`.
     #[must_use]
     pub fn cache_key(toolchain: ToolchainId, case_id: &str) -> CacheKey {
-        CacheKey::from_parts(
-            CASE_COVERAGE_REF_NAMESPACE,
-            CASE_COVERAGE_SCHEMA,
-            toolchain,
-            &[DOMAIN_CASE_ID, case_id.as_bytes()],
-        )
+        CaseRichCoverageKey { case_id }.to_cache_key(toolchain)
     }
 }
 
@@ -1057,17 +1042,12 @@ impl Fmt2dCacheEntry {
         source_blake3: &str,
         fmt_policy_blake3: &str,
     ) -> CacheKey {
-        CacheKey::from_parts(
-            FMT_2D_REF_NAMESPACE,
-            FMT_2D_CACHE_SCHEMA,
-            toolchain,
-            &[
-                DOMAIN_FMT_2D_KEY,
-                case_id.as_bytes(),
-                source_blake3.as_bytes(),
-                fmt_policy_blake3.as_bytes(),
-            ],
-        )
+        Fmt2dCoverageKey {
+            case_id,
+            source_blake3,
+            fingerprint: fmt_policy_blake3,
+        }
+        .to_cache_key(toolchain)
     }
 
     /// Looks up a cached [`Fmt2dCacheEntry`] for `(case_id, source_blake3, fmt_policy_blake3)`.

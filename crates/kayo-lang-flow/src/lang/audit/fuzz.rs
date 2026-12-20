@@ -17,6 +17,10 @@ use kayo_hooks::WasmHookRuntime;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::LangError;
+use crate::lang::cache::{
+    FuzzRustChunkKey, FuzzRustLeg, FuzzSpecBatchKey, FuzzSummaryKey, OutcomeBatchKey,
+    compute_hooks_digest,
+};
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, RefusalPhase, canonicalize_val, check_val_against_ty,
@@ -29,10 +33,6 @@ use crate::lang::parser::parse_program;
 
 /// Default deterministic seed for the hillclimb generated differential fuzzer.
 pub const DEFAULT_FUZZ_SEED: u64 = 0x4B41_594F_0001_2026;
-
-const FUZZ_SUMMARY_REF_NAMESPACE: &str = "hillclimb-fuzz-summary";
-const FUZZ_SUMMARY_SCHEMA: u16 = 2;
-const DOMAIN_FUZZ_SUMMARY_KEY: &[u8] = b"kayo-dsl:v1:fuzz-summary-key\0";
 
 const WELL_TYPED_COUNT: usize = 700;
 const CORRUPTED_COUNT: usize = 200;
@@ -602,16 +602,13 @@ fn read_summary(
     cache: &dyn crate::lang::cache::ArtifactCache,
     key: &crate::lang::cache::CacheKey,
 ) -> Result<Option<FuzzAuditSummary>, LangError> {
-    if let Some(digest) = cache
-        .get_ref(FUZZ_SUMMARY_REF_NAMESPACE, key)
-        .map_err(summary_error)?
-    {
+    if let Some(digest) = cache.get_ref(key.domain, key).map_err(summary_error)? {
         let blob = cache
             .get_blob(&digest)
             .map_err(summary_error)?
             .ok_or_else(|| summary_error("missing blob"))?;
         if blob.kind != crate::lang::cache::CacheArtifactKind::OutcomeRecord
-            || blob.schema != FUZZ_SUMMARY_SCHEMA
+            || blob.schema != key.schema_version
         {
             return Err(summary_error("invalid summary envelope"));
         }
@@ -634,19 +631,17 @@ fn store_summary(
     summary: &FuzzAuditSummary,
 ) -> Result<(), LangError> {
     let bytes = serde_json::to_vec(summary).map_err(summary_error)?;
-    let lease = cache
-        .acquire_lease(FUZZ_SUMMARY_REF_NAMESPACE)
-        .map_err(summary_error)?;
+    let lease = cache.acquire_lease(key.domain).map_err(summary_error)?;
     let digest = cache
         .put_blob(
             crate::lang::cache::CacheArtifactKind::OutcomeRecord,
-            FUZZ_SUMMARY_SCHEMA,
+            key.schema_version,
             &[],
             &bytes,
         )
         .map_err(summary_error)?;
     cache
-        .put_ref(FUZZ_SUMMARY_REF_NAMESPACE, key, digest)
+        .put_ref(key.domain, key, digest)
         .map_err(summary_error)?;
     drop(lease);
     Ok(())
@@ -669,25 +664,18 @@ pub(super) fn run_generated_differential_fuzz(
     artifact_cache: Option<&dyn crate::lang::cache::ArtifactCache>,
 ) -> Result<FuzzAuditSummary, LangError> {
     let seed = active_seed();
-    let lean_avail = u8::from(crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none());
+    let lean_available = crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none();
     let summary_cache_key = if wasm_hooks.is_empty() && artifact_cache.is_some() {
-        let tc = crate::lang::cache::detect_external_tools();
-        let tables_digest = crate::lang::fmt::kayo_lang_tables_digest();
-        let seed_bytes = seed.to_le_bytes();
-        let lean_bytes = [lean_avail];
-        Some(crate::lang::cache::CacheKey::from_parts(
-            FUZZ_SUMMARY_REF_NAMESPACE,
-            FUZZ_SUMMARY_SCHEMA,
-            tc,
-            &[
-                DOMAIN_FUZZ_SUMMARY_KEY,
-                base_core.semantic_digest.as_bytes(),
-                eval_fn.as_bytes(),
-                &seed_bytes,
-                &tables_digest,
-                &lean_bytes,
-            ],
-        ))
+        Some(
+            FuzzSummaryKey {
+                base_digest: &base_core.semantic_digest,
+                eval_fn,
+                seed,
+                tables_digest: crate::lang::fmt::kayo_lang_tables_digest(),
+                lean_available,
+            }
+            .to_cache_key(crate::lang::cache::detect_external_tools()),
+        )
     } else {
         None
     };
@@ -771,18 +759,15 @@ pub(super) fn run_generated_differential_fuzz(
         .map(|(i, c)| build_spec_fuzz_test(eval_fn, i, &c.src))
         .collect();
     let spec_test_refs: Vec<&TestDecl> = spec_tests.iter().collect();
-    let seed_bytes = seed.to_le_bytes();
-    let count_bytes = (total_programs as u64).to_le_bytes();
     let timer = crate::lang::Profile::start("fuzz.spec");
     let spec_outcomes = outcomes_cache.batch(
-        "hillclimb-fuzz-spec",
-        CompareLeg::Native,
-        &[
-            base_core.semantic_digest.as_bytes(),
-            eval_fn.as_bytes(),
-            &seed_bytes,
-            &count_bytes,
-        ],
+        OutcomeBatchKey::FuzzSpec(FuzzSpecBatchKey {
+            base_digest: &base_core.semantic_digest,
+            eval_fn,
+            seed,
+            count: total_programs as u64,
+            hooks_digest: &compute_hooks_digest(wasm_hooks),
+        }),
         || {
             if let Some(rows) = crate::lang::flow::native_coverage_or_fallback(
                 base_core,
@@ -870,7 +855,6 @@ pub(super) fn run_generated_differential_fuzz(
 
     if !bundle_indices.is_empty() {
         let chunk_size = 100;
-        let lean = crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none();
         let chunks: Vec<_> = bundle_indices.chunks(chunk_size).collect();
         let results = crate::lang::compare::ordered_workers(chunks.len(), 8, |chunk_id| {
             let chunk = chunks[chunk_id];
@@ -888,21 +872,19 @@ pub(super) fn run_generated_differential_fuzz(
             let parsed = parse_program(&combined_src)?;
             let bundled_core = check_and_elaborate(&parsed)?;
             let test_refs: Vec<&TestDecl> = bundled_core.tests.iter().collect();
-            let chunk_id_bytes = (chunk_id as u64).to_le_bytes();
 
-            let run = |leg, domain, label| {
+            let run = |leg: FuzzRustLeg, label| {
                 let _timer = crate::lang::Profile::start(label);
                 outcomes_cache.batch(
-                    domain,
-                    leg,
-                    &[
-                        bundled_core.semantic_digest.as_bytes(),
-                        &seed_bytes,
-                        &chunk_id_bytes,
-                    ],
+                    OutcomeBatchKey::FuzzRust(FuzzRustChunkKey {
+                        leg,
+                        bundle_digest: &bundled_core.semantic_digest,
+                        seed,
+                        chunk_index: chunk_id as u64,
+                    }),
                     || {
                         evaluate_core_leg_batch_with_hooks(
-                            leg,
+                            leg.leg(),
                             &bundled_core,
                             &test_refs,
                             &BTreeMap::new(),
@@ -910,13 +892,9 @@ pub(super) fn run_generated_differential_fuzz(
                     },
                 )
             };
-            let native = run(
-                CompareLeg::Native,
-                "hillclimb-fuzz-rust-native",
-                "fuzz.native",
-            )?;
-            let compiled = lean
-                .then(|| run(CompareLeg::Lean, "hillclimb-fuzz-rust-lean", "fuzz.lean"))
+            let native = run(FuzzRustLeg::Native, "fuzz.native")?;
+            let compiled = lean_available
+                .then(|| run(FuzzRustLeg::Lean, "fuzz.lean"))
                 .transpose()?;
             Ok::<_, LangError>((native, compiled))
         });
@@ -943,7 +921,7 @@ pub(super) fn run_generated_differential_fuzz(
             }
         }
         legs_checked.push("rust-native".to_owned());
-        if lean {
+        if lean_available {
             legs_checked.push("rust-lean".to_owned());
         }
     }
@@ -1001,14 +979,16 @@ mod tests {
 
     #[test]
     fn cached_fuzz_summary_must_account_for_the_entire_batch() {
-        use crate::lang::cache::{CacheKey, MemoryCache, ToolchainId};
+        use crate::lang::cache::{MemoryCache, ToolchainId};
         let cache = MemoryCache::new();
-        let key = CacheKey::from_parts(
-            FUZZ_SUMMARY_REF_NAMESPACE,
-            FUZZ_SUMMARY_SCHEMA,
-            ToolchainId::dev(),
-            &[b"test"],
-        );
+        let key = FuzzSummaryKey {
+            base_digest: "test",
+            eval_fn: "eval",
+            seed: DEFAULT_FUZZ_SEED,
+            tables_digest: [0; 32],
+            lean_available: false,
+        }
+        .to_cache_key(ToolchainId::dev());
         assert!(read_summary(&cache, &key).expect("miss").is_none());
         store_summary(&cache, &key, &FuzzAuditSummary::default()).expect("write");
         let err = read_summary(&cache, &key).expect_err("partial summary");

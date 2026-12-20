@@ -6,7 +6,9 @@ use super::{
 };
 use crate::lang::{
     backend::lean::{LeanBackend, audit, obligations},
-    cache::{ArtifactCache, CacheKey, load_outcome_record, store_outcome_record},
+    cache::{
+        ArtifactCache, CacheKey, LeanPackageAuditKey, load_outcome_record, store_outcome_record,
+    },
     core_ir::{CoreMachine, CoreProgram},
     prove,
 };
@@ -839,17 +841,12 @@ impl<'a> ProofCache<'a> {
         statements: &BTreeMap<String, String>,
         sandboxed: bool,
     ) -> Self {
-        let policy = [u8::from(sandboxed)];
-        let mut parts: Vec<&[u8]> = vec![digest.as_bytes(), &policy];
-        for (id, statement) in statements {
-            parts.extend([id.as_bytes(), statement.as_bytes()]);
+        let key = LeanPackageAuditKey {
+            package_digest: *digest,
+            sandboxed,
+            statements,
         }
-        let key = CacheKey::from_parts(
-            "hillclimb-lean-package-audit",
-            3,
-            crate::lang::cache::detect_external_tools(),
-            &parts,
-        );
+        .to_cache_key(crate::lang::cache::detect_external_tools());
         Self {
             cache,
             key,

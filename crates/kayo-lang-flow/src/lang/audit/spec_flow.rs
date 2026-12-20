@@ -15,6 +15,9 @@ use super::{
     RuleCoverageRow, SpecCoverageReport, SubjectRow, format_projection_label,
 };
 use crate::lang::LangError;
+use crate::lang::cache::{
+    LeanLiveProbeKey, OutcomeBatchKey, SelfTestOutcomeKey, TransformProbeKey,
+};
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, LegVerdict, NotRunReason, RefusalPhase, compare_core_all_tests,
@@ -986,13 +989,11 @@ fn audit_prepared_driver<'scope>(
         let outcomes_cache = crate::lang::flow::artifacts::Outcomes::new(objects.cache);
         let out = outcomes_cache
             .batch(
-                "hillclimb-spec-lean-live",
-                CompareLeg::Lean,
-                &[
-                    base_core.semantic_digest.as_bytes(),
-                    lean_live_digest(base_core).as_bytes(),
-                    crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks).as_bytes(),
-                ],
+                OutcomeBatchKey::LeanLive(LeanLiveProbeKey {
+                    base_digest: &base_core.semantic_digest,
+                    resolved_digest: lean_live_digest(base_core),
+                    hooks_digest: &crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks),
+                }),
                 || {
                     vec![crate::lang::compare::evaluate_core_leg_with_hooks(
                         CompareLeg::Lean,
@@ -2504,10 +2505,9 @@ test emi_probe { pick(5) }
         let clean = vec![CanonicalOutcome::Finished {
             value: "int(42)".to_owned(),
         }];
-        let cold = outcomes.batch("transform-probe", CompareLeg::CoreEval, &[b"k"], || {
-            clean.clone()
-        });
-        let warm = outcomes.batch("transform-probe", CompareLeg::CoreEval, &[b"k"], || {
+        let probe = OutcomeBatchKey::Transform(TransformProbeKey);
+        let cold = outcomes.batch(probe, || clean.clone());
+        let warm = outcomes.batch(probe, || {
             vec![CanonicalOutcome::Error {
                 message: "unexpected uncached re-execution on warm run".to_owned(),
             }]
@@ -2918,15 +2918,14 @@ fn self_test_batches(
         let label = format!("tests.{}", leg.as_str());
         let _timer = crate::lang::Profile::start(&label);
         let results = cache.batch(
-            "hillclimb-self-tests",
-            leg,
-            &[
-                core.semantic_digest.as_bytes(),
-                digest.as_bytes(),
-                hooks_digest.as_bytes(),
-                &timeout.as_secs().to_le_bytes(),
-                &crate::lang::compare::KORE_LEAN_BUDGET.to_le_bytes(),
-            ],
+            OutcomeBatchKey::SelfTests(SelfTestOutcomeKey {
+                leg,
+                base_digest: &core.semantic_digest,
+                resolved_digest: digest,
+                hooks_digest: &hooks_digest,
+                timeout_secs: timeout.as_secs(),
+                budget: crate::lang::compare::KORE_LEAN_BUDGET,
+            }),
             || evaluate_batch_with_timeout(leg, core, &tests, hooks, timeout),
         )?;
         if results.len() != tests.len() {
@@ -3470,9 +3469,14 @@ refusals=["code"]"#,
         ] {
             let results = cache
                 .batch(
-                    "hillclimb-self-tests",
-                    CompareLeg::Native,
-                    &[b"batch"],
+                    OutcomeBatchKey::SelfTests(SelfTestOutcomeKey {
+                        leg: CompareLeg::Native,
+                        base_digest: "base",
+                        resolved_digest: blake3::hash(b"batch"),
+                        hooks_digest: "hooks",
+                        timeout_secs: 30,
+                        budget: crate::lang::compare::KORE_LEAN_BUDGET,
+                    }),
                     || {
                         vec![
                             CanonicalOutcome::Finished {
