@@ -713,6 +713,13 @@ pub(super) fn run_generated_differential_fuzz(
             &count_bytes,
         ],
         || {
+            if let Ok(Some(rows)) = crate::lang::compare::evaluate_native_coverage(
+                base_core,
+                &spec_test_refs,
+                wasm_hooks,
+            ) {
+                return rows.into_iter().map(|(out, _)| out).collect();
+            }
             evaluate_core_leg_batch_with_hooks(
                 CompareLeg::Native,
                 base_core,

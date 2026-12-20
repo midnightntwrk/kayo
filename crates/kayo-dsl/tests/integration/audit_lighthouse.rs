@@ -959,6 +959,27 @@ fn corpus_file_audit_lists_five_legs() {
         ..AuditOptions::default()
     };
     let report = run_audit(&path, &opts).expect("audit single file");
+    let timings = report.phase_timings_ms.as_ref().expect("timed audit");
+    assert_eq!(
+        timings.total_ms,
+        timings.flow_ms
+            + timings.coverage_ms
+            + timings.curated_mutations_ms
+            + timings.auto_mutations_ms
+            + timings.fuzz_ms
+            + timings.proofs_ms
+            + timings.fmt_ms
+    );
+    let mut legacy = serde_json::to_value(&report).expect("serialize audit");
+    assert!(
+        legacy
+            .as_object_mut()
+            .expect("audit object")
+            .remove("phase_timings_ms")
+            .is_some()
+    );
+    let decoded: AuditReport = serde_json::from_value(legacy).expect("legacy report");
+    assert!(decoded.phase_timings_ms.is_none());
     assert_eq!(report.subjects.len(), 5);
     assert_eq!(report.canonical_legs.len(), 5);
     assert_eq!(report.cases[0].legs.len(), 5);
@@ -1786,6 +1807,9 @@ expect = "ok:expr"
 }
 
 fn external_semantics_dir(name: &str) -> PathBuf {
+    if let Some(root) = std::env::var_os("KAYO_EXTERNAL_SEMANTICS_DIR") {
+        return PathBuf::from(root).join(name);
+    }
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .join("semantics")

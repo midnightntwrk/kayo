@@ -884,6 +884,7 @@ pub(super) fn finalize_audit_report(
     let gate_ok = gate_failures.is_empty();
 
     AuditReport {
+        phase_timings_ms: None,
         canonical_legs,
         cache_hits: 0,
         cache_misses: 0,

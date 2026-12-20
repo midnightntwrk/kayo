@@ -292,6 +292,16 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
         let _ = write!(body, "let {arg} = {prefix}{name}.clone(); ");
         ectx.locals.insert(name.clone(), ty.clone());
     }
+    let coverage = ctx.coverage.as_ref().filter(|slots| {
+        slots
+            .schema
+            .rule_index
+            .contains_key(&(mn.clone(), rule.name.clone()))
+    });
+    if let Some(slots) = coverage {
+        let matched = slots.id(&format!("matched::{mn}::{}", rule.name));
+        let _ = write!(body, "let __cov_rule = __cov::matched({matched}); ");
+    }
     // 3. Evaluate all `where` clauses atomically
     let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &fail_stmt);
 
@@ -320,10 +330,52 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
             ));
         }
     }
+    let step = format!(
+        "({mn}Tapes {{ {} }}, {next_st}, {emitted_expr})",
+        next_fields.join(", ")
+    );
+    let _ = write!(out, "    '__rule_{idx}: {{ {body} ");
+    if let Some(slots) = coverage {
+        emit_covered_step(out, m, rule, slots, &step);
+    } else {
+        let _ = writeln!(out, "return Ok(Some({step})); }}");
+    }
+}
+
+fn emit_covered_step(
+    out: &mut String,
+    m: &CoreMachine,
+    rule: &RuleDecl,
+    slots: &super::coverage::Slots,
+    step: &str,
+) {
+    let fired = slots.id(&format!("rule::{}::{}", m.name, rule.name));
+    let _ = writeln!(out, "let __next = {step};");
+    for tape in &m.tapes {
+        let pool = match &tape.ty {
+            TypeExpr::Pool(ty) => match ty.as_ref() {
+                TypeExpr::Named(n, _) => Some(n.as_str()),
+                _ => None,
+            },
+            TypeExpr::Map(_, ty) => match ty.as_ref() {
+                TypeExpr::Named(n, _) => n.strip_suffix("__State"),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(name) = pool {
+            let field = rust_ident(&tape.name);
+            let ids = ["size_0", "size_1", "size_ge2", "mixed_fate"]
+                .map(|event| slots.id(&format!("pool::{name}::{event}")));
+            let _ = writeln!(
+                out,
+                "__cov::pool(&__tapes.{field}, &__next.0.{field}, {ids:?});"
+            );
+        }
+    }
     let _ = writeln!(
         out,
-        "    '__rule_{idx}: {{ {body} return Ok(Some(({mn}Tapes {{ {} }}, {next_st}, {emitted_expr}))); }}",
-        next_fields.join(", ")
+        "__cov_rule.commit({fired}); return Ok(Some(__next)); }}"
     );
 }
 
@@ -486,9 +538,14 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         out,
         "    pub fn first_step(&self) -> Result<&{mn}Step, &'static str> {{ self.steps.first().ok_or(\"missing-field\") }}"
     );
+    let run = if ctx.coverage.is_some() {
+        "let __cov_run = __cov::run(); "
+    } else {
+        ""
+    };
     let _ = writeln!(
         out,
-        "    pub fn __kayo_resume(mut self) -> Result<Self, &'static str> {{\n        for _ in 0..200_000usize {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some((tapes, state, event)) => self.steps.push({mn}Step {{ tapes, state, event }}),\n                None => return Ok(self),\n            }}\n        }}\n        Err(\"__kayo_incomplete:fuel-exhausted:200000\")\n    }}"
+        "    pub fn __kayo_resume(mut self) -> Result<Self, &'static str> {{\n        {run}for _ in 0..200_000usize {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some((tapes, state, event)) => self.steps.push({mn}Step {{ tapes, state, event }}),\n                None => return Ok(self),\n            }}\n        }}\n        Err(\"__kayo_incomplete:fuel-exhausted:200000\")\n    }}"
     );
     let has_user_resume = m
         .rules
@@ -506,7 +563,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     );
     let _ = writeln!(
         out,
-        "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        for _ in 0..200_000usize {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            if let Some((tapes, state, event)) = __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            if let Some((tapes, state, event)) = handler(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            return Ok(tr);\n        }}\n        Err(\"__kayo_incomplete:fuel-exhausted:200000\")\n    }}"
+        "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        {run}for _ in 0..200_000usize {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            if let Some((tapes, state, event)) = __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            if let Some((tapes, state, event)) = handler(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            return Ok(tr);\n        }}\n        Err(\"__kayo_incomplete:fuel-exhausted:200000\")\n    }}"
     );
     if let Some(base_name) = &m.refines
         && let Some(base) = ctx.machines.get(base_name)

@@ -4,6 +4,7 @@
 //! compiled pattern matching, Pratt grammars, atomic machines, session-typed coroutine handles,
 //! and a canonical `__kayo_test_main()` entrypoint.
 
+pub(crate) mod coverage;
 pub mod expr;
 pub mod grammar;
 pub mod machine;
@@ -305,6 +306,9 @@ fn emit_wit_hook_bridge_arm(
 fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visibility: &str) {
     emit_prelude(out, &core.semantic_digest, !core.consts.is_empty());
 
+    if let Some(slots) = &ctx.coverage {
+        slots.emit(out);
+    }
     for c in &core.consts {
         let mut ectx = EmitCtx::new(ctx, TryMode::None);
         let val = ectx.emit_expr(&c.value, Some(&c.ty));
@@ -334,7 +338,7 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visib
         emit_enum(out, e, ctx);
     }
     for h in &core.hooks {
-        emit_hook(out, h, core);
+        emit_hook(out, h, core, ctx);
     }
     emit_global_hooks_struct(out, &core.hooks);
     if !core.grammars.is_empty() {
@@ -361,6 +365,15 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx, visib
     for m in &core.machines {
         emit_machine_native(out, m, ctx);
     }
+}
+
+pub(crate) fn emit_coverage_lib(core: &CoreProgram) -> (String, coverage::Slots) {
+    let mut ctx = TypeCtx::from_core(core);
+    ctx.coverage = Some(coverage::Slots::new(core));
+    let mut out = String::new();
+    emit_lib_rs_world1(&mut out, core, &ctx, "pub ");
+    export_constants(&mut out, core);
+    (out, ctx.coverage.expect("instrumented context"))
 }
 
 pub(crate) fn emit_runner_lib(core: &CoreProgram) -> String {
@@ -1169,7 +1182,7 @@ fn emit_enum_variant(out: &mut String, v: &VariantDecl, owner: &str, ctx: &TypeC
     }
 }
 
-fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram) {
+fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram, ctx: &TypeCtx) {
     let _ = writeln!(out, "pub trait {}Hooks {{", h.name);
     for f in &h.fns {
         let params: Vec<String> = f
@@ -1210,6 +1223,10 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram) {
             .collect();
         let key_expr = hook_key_expr(&f.params);
         let fn_id = rust_ident(&f.name);
+        let effect = ctx.coverage.as_ref().map_or_else(String::new, |slots| {
+            let id = slots.id(&format!("effect::{}::{}", h.name, f.name));
+            format!("__cov::effect({id}); ")
+        });
         let wire_supported = is_wire_supported(&f.ret_ty, core)
             && f.params.iter().all(|p| is_wire_supported(&p.ty, core));
         let ext_fallback = if wire_supported {
@@ -1230,7 +1247,7 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram) {
         };
         let _ = writeln!(
             out,
-            "    pub fn {fn_id}(&self, {}) -> Result<{}, &'static str> {{\n        let __key = {key_expr};\n        for (k, v) in &self.{fn_id}_entries {{\n            if *k == __key {{ return Ok(v.clone()); }}\n        }}\n{ext_fallback}        Err(\"hook-unbound\")\n    }}",
+            "    pub fn {fn_id}(&self, {}) -> Result<{}, &'static str> {{\n        {effect}let __key = {key_expr};\n        for (k, v) in &self.{fn_id}_entries {{\n            if *k == __key {{ return Ok(v.clone()); }}\n        }}\n{ext_fallback}        Err(\"hook-unbound\")\n    }}",
             params.join(", "),
             rust_type(&f.ret_ty)
         );
@@ -1311,6 +1328,12 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     }
 
     let mut extra_body = String::new();
+    if let Some(slots) = &ctx.coverage
+        && slots.schema.fn_index.contains_key(&f.name)
+    {
+        let id = slots.id(&format!("fn::{}", f.name));
+        let _ = writeln!(extra_body, "    let __cov_call = __cov::enter({id});");
+    }
     params.push("__kayo_hooks: &__KayoHooks".to_owned());
     if let Some(dec) = &f.decreases {
         params.push("__kayo_prev_dec: Option<KayoInt>".to_owned());

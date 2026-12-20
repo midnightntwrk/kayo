@@ -458,6 +458,35 @@ impl CoverageSchema {
         }
     }
 
+    /// Returns dense branch IDs for this exact expression in the source program.
+    #[must_use]
+    pub fn if_site(&self, expr: &Expr) -> Option<(u32, u32)> {
+        self.site_lookup
+            .if_branches
+            .get(&(std::ptr::from_ref(expr) as usize))
+            .copied()
+    }
+
+    /// Returns the optional branch and bits obligations for a pinned match arm.
+    #[must_use]
+    pub fn match_site(&self, expr: &Expr, index: usize) -> (Option<u32>, Option<&str>) {
+        let ptr = std::ptr::from_ref(expr) as usize;
+        let branch = self
+            .site_lookup
+            .match_arms
+            .get(&ptr)
+            .and_then(|arms| arms.get(index))
+            .copied()
+            .flatten();
+        let bits = self
+            .site_lookup
+            .bits_arms
+            .get(&ptr)
+            .and_then(|arms| arms.get(index))
+            .and_then(Option::as_deref);
+        (branch, bits)
+    }
+
     /// Formats a depth-2 rule window obligation ID (`rule_win::M::r1->r2`).
     #[must_use]
     pub fn rule_window_id(&self, r1: u32, r2: u32) -> String {
@@ -716,8 +745,7 @@ impl RichCoverageCollector {
 
     /// Records an intra-function `if` branch execution (looked up by pinned `&Expr` pointer).
     pub fn record_if_branch(&mut self, expr: &Expr, took_then: bool) {
-        let ptr = std::ptr::from_ref(expr) as usize;
-        if let Some(&(then_id, else_id)) = self.schema.site_lookup.if_branches.get(&ptr) {
+        if let Some((then_id, else_id)) = self.schema.if_site(expr) {
             let bid = if took_then { then_id } else { else_id };
             self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
         }
@@ -726,16 +754,12 @@ impl RichCoverageCollector {
     /// Records an intra-function `match` arm execution (skipping `?` / pure forwarding arms)
     /// and any associated multi-field `Pat::Bits` (`bits::...`) obligation.
     pub fn record_match_arm(&mut self, expr: &Expr, arm_idx: usize) {
-        let ptr = std::ptr::from_ref(expr) as usize;
-        if let Some(arms) = self.schema.site_lookup.match_arms.get(&ptr)
-            && let Some(Some(bid)) = arms.get(arm_idx)
-        {
-            self.branch_hits[*bid as usize] = self.branch_hits[*bid as usize].saturating_add(1);
+        let (branch, bits) = self.schema.match_site(expr, arm_idx);
+        if let Some(bid) = branch {
+            self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
         }
-        if let Some(bits_arms) = self.schema.site_lookup.bits_arms.get(&ptr)
-            && let Some(Some(bits_id)) = bits_arms.get(arm_idx)
-        {
-            self.bits_hits.insert(bits_id.clone());
+        if let Some(bits_id) = bits {
+            self.bits_hits.insert(bits_id.to_owned());
         }
     }
 

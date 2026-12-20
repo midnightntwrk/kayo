@@ -866,9 +866,55 @@ pub struct TransformAuditSummary {
     pub failures: Vec<String>,
 }
 
+/// Non-overlapping wall times measured at audit phase boundaries.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhaseTimingsMs {
+    /// Flow legs, object comparisons, transforms, setup and reporting.
+    pub flow_ms: u64,
+    /// Coverage collection, obligations and witness analysis. Joint Native execution belongs to flow.
+    pub coverage_ms: u64,
+    /// Curated mutation catalog.
+    pub curated_mutations_ms: u64,
+    /// Automatic mutations.
+    pub auto_mutations_ms: u64,
+    /// Generated differential fuzzing.
+    pub fuzz_ms: u64,
+    /// Spec proofs, reachability and proof packages.
+    pub proofs_ms: u64,
+    /// Formatter projections, patterns and lint checks.
+    pub fmt_ms: u64,
+    /// Elapsed audit time including setup and finalization.
+    pub total_ms: u64,
+}
+
+struct PhaseClock {
+    start: std::time::Instant,
+    times: PhaseTimingsMs,
+}
+
+impl PhaseClock {
+    fn new() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            times: PhaseTimingsMs::default(),
+        }
+    }
+
+    fn record(&mut self, phase: impl FnOnce(&mut PhaseTimingsMs) -> &mut u64) {
+        let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let delta = elapsed - self.times.total_ms;
+        *phase(&mut self.times) += delta;
+        self.times.total_ms = elapsed;
+    }
+}
+
 /// Complete zero-lies audit report for any Kayo `FLOW.toml` or `.kayo` specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditReport {
+    /// Wall-clock attribution for this invocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_timings_ms: Option<Box<PhaseTimingsMs>>,
     /// Corpus execution summary in canonical order.
     pub canonical_legs: Vec<LegHeader>,
     /// Verified outcomes recovered from CAS.
@@ -1096,6 +1142,7 @@ pub fn run_audit_with_objects(
     opts: &AuditOptions,
     objects: &ObjectOptions<'_>,
 ) -> Result<AuditReport, LangError> {
+    let mut clock = PhaseClock::new();
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
     let flow_meta = Box::new(load_flow_audit_metadata(target)?);
@@ -1112,6 +1159,7 @@ pub fn run_audit_with_objects(
         run_external_driver_audit(
             target,
             &ledger_path,
+            &mut clock,
             &ledger,
             &flow_meta,
             curated,
@@ -1124,6 +1172,7 @@ pub fn run_audit_with_objects(
         run_kayo_corpus_audit(
             target,
             &ledger_path,
+            &mut clock,
             &ledger,
             &flow_meta,
             curated,
@@ -1147,6 +1196,8 @@ pub fn run_audit_with_objects(
         });
     }
     report.orphan_review_ids = orphans;
+    clock.record(|t| &mut t.flow_ms);
+    report.phase_timings_ms = Some(Box::new(clock.times));
     Ok(report)
 }
 

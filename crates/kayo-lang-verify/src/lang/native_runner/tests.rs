@@ -54,7 +54,7 @@ fn reuse_across_vectors_and_rebuild_on_function_edit() {
             .iter()
             .map(|t| request(&core, t).expect("entry call"))
             .collect();
-        let results = run(&path, &calls).expect("run");
+        let results = run::<CanonicalOutcome>(&path, &calls).expect("run");
         assert_eq!(
             results,
             evaluate_core_leg_batch_with_hooks(
@@ -161,4 +161,226 @@ fn multiple_lines_and_malformed_requests_are_independent() {
     assert!(matches!(rows[2], CanonicalOutcome::Error { .. }));
     assert_eq!(rows[3], rows[0]);
     assert_eq!(rows[4], rows[0]);
+}
+
+#[test]
+fn coverage_cache_reuses_binary_and_invalidates_world_and_slot_changes() {
+    let cache = scratch();
+    let mut builds = 0;
+    let mut paths = Vec::new();
+    for (delta, arg) in [(1, 3), (1, 3), (1, 7), (2, 7)] {
+        let core = elaborate_spec(&format!(
+            "fn add(x: Int) -> Int {{ x + {delta} }} test t {{ add({arg}) }}"
+        ))
+        .expect("valid spec");
+        let production = emit_runner_lib(&core);
+        assert!(!production.contains("__cov"));
+        assert!(!production.contains("extern crate std"));
+        validate_native_lib(&core, &production).expect("production hygiene");
+        let (lib, slots) = emit_coverage_lib(&core);
+        let driver = driver_source(&core, COVERAGE_RESPONSE);
+        let key = coverage_key(&core, &lib, &driver, &slots.digest()).expect("rustc");
+        assert!(key.ends_with("-cov"));
+        assert_ne!(
+            Some(&key),
+            coverage_key(&core, &lib, &driver, "changed").as_ref()
+        );
+        let path = cached_coverage(cache.path(), &key, |dir| {
+            builds += 1;
+            compile(dir, &lib, &driver)
+        })
+        .expect("publish coverage runner");
+        let request = request(&core, &core.tests[0]).expect("entry");
+        let mut rows = run::<Response>(&path, &[request]).expect("coverage response");
+        let row = rows.pop().expect("one case");
+        assert_eq!(
+            row.outcome,
+            CanonicalOutcome::Finished {
+                value: format!("int({})", arg + delta)
+            }
+        );
+        assert_eq!(slots.decode(row.hits).expect("slots").fn_hits["add"], 1);
+        paths.push(path);
+    }
+    assert_eq!(builds, 2);
+    assert_eq!(paths[0], paths[1]);
+    assert_eq!(paths[1], paths[2]);
+    assert_ne!(paths[2], paths[3]);
+}
+
+#[test]
+fn coverage_isolated_across_workers_batches_and_refusals() {
+    let core = elaborate_spec(
+        r"
+        fn plus(x: Int) -> Int { x + 1 }
+        fn choose(x: Int) -> Int requires x > 0 {
+            if x == 1 { plus(x) } else { plus(plus(x)) }
+        }
+        fn nibbles(b: U8) -> U8 {
+            match b {
+                bits![hi: 4, lo: 4] => hi + lo,
+                _ => 0,
+            }
+        }
+        test a { choose(1) }
+        test b { choose(0) }
+        test c { choose(9) }
+        test d { plus(0) }
+        test e { nibbles(18) }
+    ",
+    )
+    .expect("heterogeneous inputs");
+    let schema = std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(&core));
+    let tests: Vec<_> = core.tests.iter().collect();
+    let outcomes =
+        evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &BTreeMap::new());
+    let expected: Vec<_> = outcomes
+        .into_iter()
+        .zip(tests.iter().map(|t| {
+            crate::lang::core_eval::eval_test_with_shared_schema(
+                &core,
+                t,
+                &schema,
+                &BTreeMap::new(),
+            )
+            .1
+        }))
+        .collect();
+    assert_eq!(expected[4].1.bits_hits.len(), 1);
+    std::thread::scope(|scope| {
+        for offset in 0..3 {
+            let expected = &expected;
+            let core = &core;
+            let calls: Vec<_> = tests
+                .iter()
+                .copied()
+                .cycle()
+                .skip(offset)
+                .take(513)
+                .collect();
+            scope.spawn(move || {
+                let rows = evaluate_native_coverage(core, &calls, &BTreeMap::new())
+                    .expect("runner")
+                    .expect("literal calls");
+                assert_eq!(rows.len(), calls.len());
+                for (i, row) in rows.iter().enumerate() {
+                    assert_eq!(row, &expected[(i + offset) % expected.len()]);
+                }
+            });
+        }
+    });
+    let inline = elaborate_spec("test inline { 1 + 2 }").expect("inline test");
+    assert!(
+        evaluate_native_coverage(&inline, &[&inline.tests[0]], &BTreeMap::new())
+            .expect("fallback")
+            .is_none()
+    );
+}
+
+#[test]
+fn coverage_distinguishes_cst_parse_unparse_and_partial_reductions() {
+    let core = elaborate_spec(
+        r#"
+        tokens Lex { Num: Int = "[0-9]+", }
+        enum Tree { Num(Int), Add(Tree, Tree) }
+        grammar ExprG: Lex <-> Tree {
+            Tree {
+                "(" e ")" <-> e;
+                Num(n) <-> Tree::Num(n);
+                a "+" b <-> Tree::Add(a,b);
+                precedence { left Tree::Add; }
+            }
+        }
+        fn roundtrip(s: Str) -> Str {
+            match ExprG_parse_cst(s) {
+                Option::Some(c) => ExprG_unparse(c.ast),
+                Option::None => "",
+            }
+        }
+        fn parse(s: Str) -> Option<Tree> { ExprG_parse_str(s) }
+        test a { roundtrip("(1+2)+3") }
+        test b { roundtrip("1+") }
+        test c { parse("(1+2)+3") }
+        test d { parse("1+") }
+    "#,
+    )
+    .expect("grammar");
+    let schema = std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(&core));
+    let tests: Vec<_> = core.tests.iter().collect();
+    let rows = evaluate_native_coverage(&core, &tests, &BTreeMap::new())
+        .expect("runner")
+        .expect("supported");
+    for (test, (_, rc)) in tests.iter().zip(&rows) {
+        let expected = crate::lang::core_eval::eval_test_with_shared_schema(
+            &core,
+            test,
+            &schema,
+            &BTreeMap::new(),
+        )
+        .1;
+        assert_eq!(rc, &expected, "{}", test.name);
+    }
+    assert!(!rows[0].1.grammar_unparse_hits.is_empty());
+    assert!(rows[1].1.grammar_label_hits.is_empty());
+    assert!(!rows[2].1.syntax_paths_hit.is_empty());
+    assert!(!rows[3].1.grammar_label_hits.is_empty());
+}
+
+#[test]
+fn coverage_for_machine_rollbacks_effects_and_distinct_runs() {
+    let core = elaborate_spec(
+        r"
+        effect Sensor { fn read(n: Int) -> Int; }
+        machine Sampler[Sensor] {
+            states { Start, Next, terminal Done }
+            tapes { x: Int }
+            rule skip: Start -> Done { x: n => n } where {
+                let v = Sensor::read(n);
+                requires v == 0;
+            }
+            rule sample: Start -> Next { x: n => n + 1 } where {
+                let v = Sensor::read(n);
+                requires v == 7;
+            }
+            rule finish: Next -> Done { x: n => n * 2 }
+        }
+        test t with { Sensor::read(1) => 7 } {
+            let a = Sampler::run({ x: 1 });
+            let b = Sampler::run({ x: 1 });
+            a.last.tapes.x + b.last.tapes.x
+        }
+    ",
+    )
+    .expect("machine");
+    let (_, expected) =
+        crate::lang::core_eval::eval_program_with_rich_coverage(&core, &BTreeMap::new());
+    assert_eq!(expected.rule_matched["Sampler::skip"], 2);
+    assert!(!expected.rule_fired.contains_key("Sampler::skip"));
+    assert_eq!(expected.effect_edges_hit.len(), 1);
+    assert_eq!(expected.rule_windows_hit.len(), 1);
+    // Inline World-2 bodies are outside the JSONL protocol. Drive the generated
+    // machine directly to check the same hook bindings and run boundaries.
+    let (lib, slots) = emit_coverage_lib(&core);
+    let root = scratch();
+    compile(root.path(), &lib, r#"
+        fn main() {
+            let mut hooks = spec::__KayoHooks::default();
+            hooks.sensor.read_entries.push((spec::KayoInt::from(1i128),spec::KayoInt::from(7i128)));
+            for _ in 0..2 {
+                let tapes = spec::SamplerTapes { x: std::sync::Arc::new(spec::KayoInt::from(1i128)) };
+                spec::SamplerTrace::run_auto(tapes,hooks.clone()).unwrap();
+            }
+            for (i,n) in spec::__cov::take() { println!("[{i},{n}]"); }
+        }
+    "#).expect("compile generated machine");
+    let out = ProcessSpec::new(root.path().join("runner"))
+        .run()
+        .expect("machine driver");
+    assert!(out.success(), "{}", out.stderr_lossy());
+    let hits = out
+        .stdout_lossy()
+        .lines()
+        .map(|s| serde_json::from_str(s).expect("hit"))
+        .collect();
+    assert_eq!(slots.decode(hits).expect("slots"), expected);
 }

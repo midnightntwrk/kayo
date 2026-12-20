@@ -200,7 +200,7 @@ fn batch(calls: &[Arg]) -> Vec<String> {
                     loop {
                         let next = queue.lock().unwrap().next();
                         let Some((call, slot)) = next else { break };
-                        *slot = evaluate(call);
+                        *slot = response(call);
                     }
                 })
                 .expect("spawn native worker");

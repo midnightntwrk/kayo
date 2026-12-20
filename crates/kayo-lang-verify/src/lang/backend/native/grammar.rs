@@ -321,6 +321,31 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
     }
     out.push_str("}\n\n");
 
+    if let Some(slots) = &ctx.coverage {
+        let _ = writeln!(
+            out,
+            "impl {val_enum} {{ fn child(&self, parent: usize) {{ match self {{"
+        );
+        let mut seen = BTreeSet::new();
+        for rule in g.nonterms.iter().flat_map(|nt| &nt.rules) {
+            let (en, vn, pat) = match &rule.rhs {
+                GrammarRhs::Ctor {
+                    enum_name, variant, ..
+                } => (enum_name, variant, "(..)"),
+                GrammarRhs::UnitCtor { enum_name, variant } => (enum_name, variant, ""),
+                GrammarRhs::BracketVar(_) => continue,
+            };
+            if seen.insert((en, vn)) {
+                let id = slots.id(&format!("grammar_parse::{gname}::{en}::{vn}"));
+                let _ = writeln!(
+                    out,
+                    "Self::Ast_{en}({en}::{vn}{pat}) => __cov::path(parent,{id}),"
+                );
+            }
+        }
+        out.push_str("_ => {} } } }\n");
+    }
+
     // 2. Emit action lookup: (state, tid) -> i32 (0=err, >0 = Shift(n-1), <0 = Reduce(-n-1), i32::MAX = Accept)
     let _ = writeln!(
         out,
@@ -463,6 +488,31 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
                 out,
                 "                let mut __ch: Vec<{val_enum}> = Vec::new();"
             );
+        }
+        if let Some(slots) = &ctx.coverage
+            && let CfgAction::UserRule { rhs, arg_slots } = &prod.action
+        {
+            let label = slots.id(&format!("grammar::{gname}::{}", prod.label));
+            match rhs {
+                GrammarRhs::BracketVar(_) => {
+                    let _ = writeln!(out, "__cov::reduce({label}, None);");
+                }
+                GrammarRhs::Ctor {
+                    enum_name, variant, ..
+                }
+                | GrammarRhs::UnitCtor { enum_name, variant } => {
+                    let parent =
+                        slots.id(&format!("grammar_parse::{gname}::{enum_name}::{variant}"));
+                    let _ = writeln!(out, "if __cov::reduce({label}, Some({parent})) {{");
+                    for slot in arg_slots {
+                        let _ = writeln!(
+                            out,
+                            "match &__ch[{slot}] {{ {val_enum}::List(xs) => for x in xs {{ x.child({parent}); }}, x => x.child({parent}) }}"
+                        );
+                    }
+                    out.push_str("}\n");
+                }
+            }
         }
         match &prod.action {
             CfgAction::Accept => {
@@ -677,9 +727,15 @@ fn grammar_ast_rust_type(ty: &str) -> String {
 fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let gname = &g.name;
     let ast = &g.ast_ty;
+    let parse = format!("__kayo_fn_{gname}_parse_str(src.clone())");
+    let parse = if ctx.coverage.is_some() {
+        format!("__cov::cst(|| {parse})")
+    } else {
+        parse
+    };
     let _ = writeln!(
         out,
-        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_parse_cst(src: String) -> Result<Option<Cst<{ast}>>, &'static str> {{\n    let Some(ast) = __kayo_fn_{gname}_parse_str(src.clone())? else {{ return Ok(None); }};\n    let b = src.as_bytes();\n    let mut start = 0usize;\n    while start < b.len() {{\n        if b[start].is_ascii_whitespace() {{ start += 1; continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'/' {{ start += 2; while start < b.len() && b[start] != b'\\n' {{ start += 1; }} continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'*' {{ start += 2; while start + 1 < b.len() && !(b[start] == b'*' && b[start + 1] == b'/') {{ start += 1; }} start = (start + 2).min(b.len()); continue; }}\n        break;\n    }}\n    let end = src.rfind(|c: char| !c.is_ascii_whitespace()).map_or(start, |i| i + src[i..].chars().next().map_or(0, char::len_utf8));\n    let (line, col) = __kayo_line_col_at(&src, start);\n    Ok(Some(Cst {{ ast, span: Span {{ start: start as u64, end: end as u64, line, col }}, text: src }}))\n}}\n"
+        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_parse_cst(src: String) -> Result<Option<Cst<{ast}>>, &'static str> {{\n    let Some(ast) = {parse}? else {{ return Ok(None); }};\n    let b = src.as_bytes();\n    let mut start = 0usize;\n    while start < b.len() {{\n        if b[start].is_ascii_whitespace() {{ start += 1; continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'/' {{ start += 2; while start < b.len() && b[start] != b'\\n' {{ start += 1; }} continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'*' {{ start += 2; while start + 1 < b.len() && !(b[start] == b'*' && b[start + 1] == b'/') {{ start += 1; }} start = (start + 2).min(b.len()); continue; }}\n        break;\n    }}\n    let end = src.rfind(|c: char| !c.is_ascii_whitespace()).map_or(start, |i| i + src[i..].chars().next().map_or(0, char::len_utf8));\n    let (line, col) = __kayo_line_col_at(&src, start);\n    Ok(Some(Cst {{ ast, span: Span {{ start: start as u64, end: end as u64, line, col }}, text: src }}))\n}}\n"
     );
     let _ = writeln!(
         out,
@@ -885,6 +941,10 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                 );
             }
             out.push_str(&trial_code);
+            if let Some(slots) = &ctx.coverage {
+                let id = slots.id(&format!("grammar_unparse::{gname}::{en}::{vn}"));
+                let _ = writeln!(out, "__cov::unparsed({id});");
+            }
             out.push_str("        return true;\n    }\n");
             emitted_any = true;
         }
@@ -923,8 +983,14 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
         .nonterms
         .first()
         .map_or(gname.as_str(), |n| n.name.as_str());
+    let unparse = format!("__kayo_unparse_{gname}_{start_nt}(&ast, 0, 0, false, &mut toks)");
+    let unparse = if ctx.coverage.is_some() {
+        format!("__cov::unparse(|| {unparse})")
+    } else {
+        unparse
+    };
     let _ = writeln!(
         out,
-        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse(ast: {ast}) -> Result<String, &'static str> {{\n    let mut toks: Vec<String> = Vec::new();\n    if !__kayo_unparse_{gname}_{start_nt}(&ast, 0, 0, false, &mut toks) {{ return Err(\"unparse-failed\"); }}\n    Ok(toks.join(\" \"))\n}}\n"
+        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse(ast: {ast}) -> Result<String, &'static str> {{\n    let mut toks: Vec<String> = Vec::new();\n    if !{unparse} {{ return Err(\"unparse-failed\"); }}\n    Ok(toks.join(\" \"))\n}}\n"
     );
 }

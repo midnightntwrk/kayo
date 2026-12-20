@@ -758,6 +758,36 @@ pub fn store_test_rich_coverage_cached(
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
+    store_coverage_summary(
+        base_program,
+        table,
+        test,
+        format_outcome_summary(outcome),
+        coverage,
+        cache,
+        toolchain,
+        case_id,
+    )
+}
+
+/// Stores a rich witness together with the evaluator's formatted outcome.
+///
+/// # Errors
+/// Returns storage or serialization errors from the artifact cache.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same inputs as store_test_rich_coverage_cached"
+)]
+pub fn store_coverage_summary(
+    base_program: &CoreProgram,
+    table: &CoreDigestTable,
+    test: &crate::lang::core_ir::TestDecl,
+    outcome_summary: String,
+    coverage: crate::lang::coverage::RichCaseCoverage,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
     let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
     let rule_hits_usize: BTreeMap<String, usize> = coverage
         .rule_fired
@@ -797,7 +827,7 @@ pub fn store_test_rich_coverage_cached(
     )?;
     let witness = CaseRichCoverageWitness {
         dep_set_digest,
-        outcome_summary: format_outcome_summary(outcome),
+        outcome_summary,
         coverage,
     };
     let witness_bytes =

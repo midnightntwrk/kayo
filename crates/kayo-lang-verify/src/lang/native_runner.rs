@@ -2,9 +2,10 @@
 //! `[entry, arg, ...]` or a batch of such arrays. Pairs and lists are arrays,
 //! integers are decimal strings (including unbounded values).
 
-use super::backend::native::{emit_runner_lib, types::rust_ident};
+use super::backend::native::{emit_coverage_lib, emit_runner_lib, types::rust_ident};
 use super::compare::{CanonicalOutcome, native_rustc, validate_native_lib};
 use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl, TypeExpr};
+use super::coverage::RichCaseCoverage;
 use kayo_process::ProcessSpec;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -109,8 +110,19 @@ fn request(core: &CoreProgram, test: &TestDecl) -> Option<Value> {
     Some(Value::Array(call))
 }
 
+/// Whether the JSONL protocol accepts this test as a literal call.
+#[must_use]
+pub fn supports_native_request(core: &CoreProgram, test: &TestDecl) -> bool {
+    request(core, test).is_some()
+}
+
 fn driver(core: &CoreProgram) -> String {
+    driver_source(core, "fn response(call: &Arg) -> String { evaluate(call) }")
+}
+
+fn driver_source(core: &CoreProgram, response: &str) -> String {
     let mut src = DRIVER.to_owned();
+    src.push_str(response);
     src.push_str("\nfn dispatch(name: &str, args: &[Arg]) -> Option<Result<String, &'static str>> {\nuse spec::KayoCanon;\nmatch (name, args) {\n");
     for f in core.fns.iter().filter(|f| entry(f)) {
         let params: Vec<_> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
@@ -212,7 +224,7 @@ fn cached(
     Ok(runner)
 }
 
-fn run(path: &Path, calls: &[Value]) -> Result<Vec<CanonicalOutcome>, String> {
+fn run<T: serde::de::DeserializeOwned>(path: &Path, calls: &[Value]) -> Result<Vec<T>, String> {
     let mut input = serde_json::to_vec(calls).map_err(|e| e.to_string())?;
     input.push(b'\n');
     let out = ProcessSpec::new(path)
@@ -263,6 +275,113 @@ pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<Ca
         .and_then(|root| cached(&root, &key, |dir| compile(dir, &lib, &driver)))
         .and_then(|path| run(&path, &calls));
     Some(result.unwrap_or_else(|message| vec![CanonicalOutcome::Error { message }; tests.len()]))
+}
+
+const COVERAGE_RESPONSE: &str = r#"
+fn response(call: &Arg) -> String {
+    let outcome = evaluate(call);
+    let mut row = format!("{{\"outcome\":{outcome},\"hits\":[");
+    for (i,(slot,count)) in spec::__cov::take().into_iter().enumerate() {
+        if i != 0 { row.push(','); }
+        write!(row, "[{slot},{count}]").unwrap();
+    }
+    row.push_str("]}");
+    row
+}
+"#;
+
+#[derive(serde::Deserialize)]
+struct Response {
+    outcome: CanonicalOutcome,
+    hits: Vec<(usize, u32)>,
+}
+
+fn coverage_key(core: &CoreProgram, lib: &str, driver: &str, digest: &str) -> Option<String> {
+    let base = key(
+        &core.semantic_digest,
+        rustc_version()?,
+        RUNTIME,
+        lib,
+        driver,
+    );
+    let mut hash = blake3::Hasher::new();
+    for field in ["coverage-v1", &base, digest] {
+        kayo_cas_core::update_len_prefixed(&mut hash, field.as_bytes());
+    }
+    Some(format!("{}-cov", hash.finalize().to_hex()))
+}
+
+fn cached_coverage(
+    root: &Path,
+    key: &str,
+    build: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let runner = root.join(key).join("runner");
+    if runner.is_file() {
+        return Ok(runner);
+    }
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("{key}.lock")))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    cached(root, key, build)
+}
+
+/// Runs a batch of literal calls with isolated World-1 counters. Returns `None`
+/// for unsupported inputs. Callers can fall back on any build or protocol error.
+///
+/// # Errors
+/// Returns diagnostics for failed compilation, execution or invalid coverage data.
+pub fn evaluate_native_coverage(
+    core: &CoreProgram,
+    tests: &[&TestDecl],
+    wasm_hooks: &std::collections::BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+) -> Result<Option<Vec<(CanonicalOutcome, RichCaseCoverage)>>, String> {
+    if !wasm_hooks.is_empty()
+        || core
+            .grammars
+            .iter()
+            .any(|g| g.scanner_machine().is_some() || g.is_data_dependent())
+    {
+        return Ok(None);
+    }
+    let Some(calls) = tests
+        .iter()
+        .map(|t| request(core, t))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    if calls.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let (lib, slots) = emit_coverage_lib(core);
+    validate_native_lib(core, &lib).map_err(|e| format!("{e:?}"))?;
+    let driver = driver_source(core, COVERAGE_RESPONSE);
+    let key = coverage_key(core, &lib, &driver, &slots.digest()).ok_or("rustc unavailable")?;
+    let path = cached_coverage(&cache_dir()?, &key, |dir| compile(dir, &lib, &driver))?;
+    let rows = run::<Response>(&path, &calls)?;
+    rows.into_iter()
+        .zip(tests)
+        .map(|(row, test)| {
+            let outcome = super::compare::validate_leg_outcome(
+                super::compare::CompareLeg::Native,
+                row.outcome,
+                Some(test),
+            );
+            if let CanonicalOutcome::Error { message } = outcome {
+                return Err(message);
+            }
+            let coverage = slots
+                .decode(row.hits)
+                .ok_or("invalid native coverage slot")?;
+            Ok((outcome, coverage))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 #[cfg(test)]

@@ -21,14 +21,12 @@ use crate::lang::compare::{
     compare_tests_with_timeout, evaluate_core_leg, judge_leg, lang_error_to_outcome,
     load_kayo_cases, unavailable_reason,
 };
-use crate::lang::core_eval::eval_test_with_shared_schema;
-use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::flow::{
-    KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec,
-    collect_flow_spec_coverage_for_holds_cached, find_sibling_mutations_toml, load_mutations_toml,
-    resolve_legs, resolve_spec_root_dir, run_cached,
-    run_spec_ast_mutations_against_flow_with_coverage,
+    KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_with_native,
+    find_sibling_mutations_toml, load_mutations_toml, resolve_legs, resolve_spec_root_dir,
+    run_cached, run_spec_ast_mutations_against_flow_with_coverage,
 };
+use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
 use crate::lang::prove::z3_available;
@@ -42,6 +40,7 @@ use crate::lang::prove::z3_available;
 pub(super) fn run_kayo_corpus_audit(
     target: &Path,
     ledger_path: &Path,
+    clock: &mut super::PhaseClock,
     ledger: &ReviewLedger,
     flow_meta: &FlowAuditMetadata,
     curated: Option<CuratedMutationSummary>,
@@ -59,16 +58,20 @@ pub(super) fn run_kayo_corpus_audit(
     let raw_cases = load_kayo_cases(&entry)?;
     let mut no_tests = !raw_cases.is_empty();
     let mut mutations = MutationKillReport::default();
+    clock.record(|t| &mut t.flow_ms);
     let mut proofs = ProofAuditSummary {
         z3_available: z3_available(),
         ..ProofAuditSummary::default()
     };
+    clock.record(|t| &mut t.proofs_ms);
     let mut legs = opts.legs.clone();
     if !legs.contains(&CompareLeg::CoreEval) {
         legs.push(CompareLeg::CoreEval);
     }
 
+    clock.record(|t| &mut t.flow_ms);
     proofs.lean_proof_package = proof_package(target, None);
+    clock.record(|t| &mut t.proofs_ms);
     let disabled = disabled_reason(opts.legs_source, false);
 
     // Dynamic rule/step & grammar-production execution coverage + observed refusal codes
@@ -89,25 +92,52 @@ pub(super) fn run_kayo_corpus_audit(
         let checked = loaded.and_then(|prog| {
             let core = check_and_elaborate(&prog)?;
             if opts.run_mutations && !core.tests.is_empty() {
+                clock.record(|t| &mut t.flow_ms);
                 mutate_program(id, &prog, &core, opts.mutation_cap, &mut mutations);
+                clock.record(|t| &mut t.auto_mutations_ms);
             }
             Ok(core)
         });
+        let mut native = BTreeMap::new();
         let (program, outcomes) = match checked {
             Ok(core) => {
                 no_tests &= core.tests.is_empty();
-                let outcomes = if core.tests.is_empty() {
+                let tests: Vec<_> = core.tests.iter().collect();
+                let joint = if legs.contains(&CompareLeg::Native) {
+                    crate::lang::flow::joint_native_batch(
+                        &core,
+                        &tests,
+                        &BTreeMap::new(),
+                        |idx| tests[idx].name.clone(),
+                        &mut native,
+                    )
+                } else {
+                    None
+                };
+                let remaining: Vec<_> = legs
+                    .iter()
+                    .copied()
+                    .filter(|&leg| joint.is_none() || leg != CompareLeg::Native)
+                    .collect();
+                let mut outcomes = if core.tests.is_empty() {
                     Vec::new()
                 } else if core.tests.len() > 1 {
-                    compare_core_all_tests(&core, &legs)
+                    compare_core_all_tests(&core, &remaining)
                 } else {
                     vec![(
                         id.clone(),
-                        legs.iter()
+                        remaining
+                            .iter()
                             .map(|&leg| (leg, evaluate_core_leg(leg, &core)))
                             .collect(),
                     )]
                 };
+                if let Some(rows) = joint {
+                    for ((_, result), out) in outcomes.iter_mut().zip(rows) {
+                        result.insert(CompareLeg::Native, out);
+                    }
+                }
+                clock.record(|t| &mut t.flow_ms);
                 if opts.run_prove {
                     let lean_ok = !outcomes.is_empty()
                         && outcomes.iter().all(|(_, row)| {
@@ -129,6 +159,7 @@ pub(super) fn run_kayo_corpus_audit(
                     );
                 }
                 assertions.inspect(id, &core, &flow_meta.audit, &proofs, &[]);
+                clock.record(|t| &mut t.proofs_ms);
                 (Some(core), outcomes)
             }
             Err(e) => {
@@ -162,16 +193,42 @@ pub(super) fn run_kayo_corpus_audit(
         };
         let mut killed = tags(&mutations.killed_tags[killed_start..]);
         let mut survived = tags(&mutations.survived[survived_start..]);
-        let shared_schema = program.as_ref().map(|core| {
-            std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(core))
-        });
-        for (index, (name, row)) in outcomes.into_iter().enumerate() {
-            let case_id = if name == *id {
-                id.clone()
-            } else {
-                format!("{id}::{name}")
-            };
-            let id = &case_id;
+        clock.record(|t| &mut t.flow_ms);
+        let case_ids: Vec<_> = outcomes
+            .iter()
+            .map(|(name, _)| {
+                if name == id {
+                    id.clone()
+                } else {
+                    format!("{id}::{name}")
+                }
+            })
+            .collect();
+        let mut witnesses = program
+            .as_ref()
+            .map_or_else(Vec::new, |core| {
+                let keys: Vec<_> = case_ids
+                    .iter()
+                    .map(|cid| format!("corpus-cov::{}::{cid}", abs_path.to_string_lossy()))
+                    .collect();
+                let cases: Vec<_> = core
+                    .tests
+                    .iter()
+                    .zip(&keys)
+                    .map(|(t, key)| (t.name.as_str(), key.as_str(), t))
+                    .collect();
+                crate::lang::flow::collect_case_witnesses(
+                    core,
+                    &cases,
+                    &BTreeMap::new(),
+                    cache,
+                    None,
+                    native,
+                )
+            })
+            .into_iter();
+        clock.record(|t| &mut t.coverage_ms);
+        for (id, (_, row)) in case_ids.iter().zip(outcomes) {
             let reference = &row[&CompareLeg::CoreEval];
             let verdicts = opts
                 .legs
@@ -196,36 +253,11 @@ pub(super) fn run_kayo_corpus_audit(
                 }
             }
 
+            clock.record(|t| &mut t.flow_ms);
             // Measure dynamic rule/step, grammar-production, and depth-2 rich coverage (CAS-cached).
             let mut case_rule_hits = BTreeMap::new();
             let mut case_rich_cov: Option<crate::lang::coverage::RichCaseCoverage> = None;
-            if let (Some(core), Some(schema)) = (&program, &shared_schema)
-                && let Some(test_decl) = core.tests.get(index)
-            {
-                let rich_cov = if let Some(c) = cache {
-                    let tbl = core.digest_table();
-                    let tc = crate::lang::cache::ToolchainId::current();
-                    let cid = format!("corpus-cov::{}::{id}", abs_path.to_string_lossy());
-                    crate::lang::depset::eval_test_rich_coverage_cached(
-                        core,
-                        &tbl,
-                        test_decl,
-                        schema,
-                        &BTreeMap::new(),
-                        c,
-                        &tc,
-                        &cid,
-                    )
-                    .map_or_else(
-                        |_| {
-                            eval_test_with_shared_schema(core, test_decl, schema, &BTreeMap::new())
-                                .1
-                        },
-                        |(w, _, _)| w.coverage,
-                    )
-                } else {
-                    eval_test_with_shared_schema(core, test_decl, schema, &BTreeMap::new()).1
-                };
+            if let (Some(core), Some(Some((rich_cov, _)))) = (&program, witnesses.next()) {
                 for m in &core.machines {
                     for r in &m.rules {
                         if m.name.contains("__") || r.name.contains("__") {
@@ -266,6 +298,7 @@ pub(super) fn run_kayo_corpus_audit(
                 case_rich_cov = Some(rich_cov);
             }
 
+            clock.record(|t| &mut t.coverage_ms);
             let rev_info = reconcile_case(id, abs_path, src, ledger, repo_root);
             let (group_key, group_label) = classify_case_group(id, abs_path, flow_meta);
             let desc = extract_first_comment(src);
@@ -318,6 +351,7 @@ pub(super) fn run_kayo_corpus_audit(
         None,
         &static_refusals,
     );
+    clock.record(|t| &mut t.flow_ms);
     let obligations = evaluate_obligations(
         &flow_meta.obligation,
         &case_entries,
@@ -385,8 +419,18 @@ pub(super) fn run_kayo_corpus_audit(
         .clone()
         .unwrap_or_else(|| target_rel.clone());
 
+    clock.record(|t| &mut t.coverage_ms);
     let properties = evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
+    clock.record(|t| &mut t.flow_ms);
+    let properties_checked = assertions.finish(
+        &flow_meta.audit,
+        &mut proofs,
+        ledger,
+        super::proofs::package_dir(target, None).as_deref(),
+        cache,
+    );
+    clock.record(|t| &mut t.proofs_ms);
     Ok(finalize_audit_report(
         title,
         target_rel,
@@ -404,13 +448,7 @@ pub(super) fn run_kayo_corpus_audit(
         mutations,
         curated,
         properties,
-        assertions.finish(
-            &flow_meta.audit,
-            &mut proofs,
-            ledger,
-            super::proofs::package_dir(target, None).as_deref(),
-            cache,
-        ),
+        properties_checked,
         proofs,
     ))
 }
@@ -424,6 +462,7 @@ pub(super) fn run_kayo_corpus_audit(
 pub(super) fn run_external_driver_audit(
     target: &Path,
     ledger_path: &Path,
+    clock: &mut super::PhaseClock,
     ledger: &ReviewLedger,
     flow_meta: &FlowAuditMetadata,
     mut curated: Option<CuratedMutationSummary>,
@@ -446,7 +485,9 @@ pub(super) fn run_external_driver_audit(
             backend: "artifact-cache",
             detail: e.to_string(),
         })?;
-    let (manifest, loaded, flow_report) = run_cached(target, Some(&eff), None, &cache)?;
+    let mut native = BTreeMap::new();
+    let (manifest, loaded, flow_report) =
+        run_cached(target, Some(&eff), None, &cache, Some(&mut native))?;
     let oracle_name = format!("oracle:{}", flow_report.oracle);
     let base_core = check_and_elaborate(&loaded.base_program)?;
     let spec_label = loaded
@@ -601,6 +642,7 @@ pub(super) fn run_external_driver_audit(
         });
     }
 
+    clock.record(|t| &mut t.flow_ms);
     // Evaluate host-tool formatting projections (`[[projection]] kind = "fmt"`) in `fmt_audit.rs`
     // (supports BOTH `kayo-lang` and any user-defined `grammar` DSL with combined grammar+policy CAS).
     let (fmt_fired_rules, fmt_completeness) = super::fmt_audit::evaluate_fmt_projections(
@@ -612,6 +654,7 @@ pub(super) fn run_external_driver_audit(
         objects.cache,
     );
 
+    clock.record(|t| &mut t.fmt_ms);
     super::object::compare(
         &manifest,
         &mut case_entries,
@@ -619,6 +662,7 @@ pub(super) fn run_external_driver_audit(
         &cache,
         opts.run_prove,
     )?;
+    clock.record(|t| &mut t.flow_ms);
     let corpus_len = case_entries.len();
     // Dynamic rule, function, depth-2 & grammar-production coverage of `[spec]` accumulated
     // ONLY from `Holds` corpus vectors (Invariant I-4; preserves intentional `expect = "refused:*"`!).
@@ -640,12 +684,13 @@ pub(super) fn run_external_driver_audit(
         .map(|fc| fc.id.clone())
         .collect();
     let cov_toolchain = crate::lang::cache::ToolchainId::current();
-    let spec_cov = collect_flow_spec_coverage_for_holds_cached(
+    let spec_cov = collect_with_native(
         &base_core,
         &loaded,
         Some(&holds_case_ids),
         objects.cache,
         Some(&cov_toolchain),
+        native,
     );
     for oid in spec_cov.rich.hit_obligation_ids() {
         fired_rules.insert(oid);
@@ -698,6 +743,7 @@ pub(super) fn run_external_driver_audit(
         }
     }
 
+    clock.record(|t| &mut t.coverage_ms);
     // Execute curated sibling `MUTATIONS.toml` against the corpus (mutating `[spec]`, not corpus!)
     if opts.run_mutations
         && let Some(mut_path) = find_sibling_mutations_toml(target)
@@ -746,6 +792,7 @@ pub(super) fn run_external_driver_audit(
         }
     }
 
+    clock.record(|t| &mut t.curated_mutations_ms);
     // Automatic surface-AST + Core-IR mutations of `[spec]` checked against the corpus
     // with `CaseDepSet`-guided `unreached` pruning & "Coverage Lies" detection.
     let mutations = if opts.run_mutations {
@@ -760,6 +807,7 @@ pub(super) fn run_external_driver_audit(
         MutationKillReport::default()
     };
 
+    clock.record(|t| &mut t.auto_mutations_ms);
     // Live Lean 4 verification of `[spec]`'s emitted theorems when `Lean` leg is requested
     let lean_live_ok = if opts.run_prove
         && eff.contains(&CompareLeg::Lean)
@@ -805,6 +853,7 @@ pub(super) fn run_external_driver_audit(
         }
     };
 
+    clock.record(|t| &mut t.proofs_ms);
     let default_proj = match flow_report.driver.as_str() {
         "wasm" => "WasmResult",
         "mir" => "MirResult",
@@ -813,7 +862,9 @@ pub(super) fn run_external_driver_audit(
         _ => "CanonicalOutput",
     };
     let projection_label = format_projection_label(flow_meta, default_proj);
+    clock.record(|t| &mut t.flow_ms);
     proofs.lean_proof_package = proof_package(target, manifest.spec.lean_proofs_dir.as_deref());
+    clock.record(|t| &mut t.proofs_ms);
     let mut subjects = subject_rows(
         &case_entries,
         &eff,
@@ -860,6 +911,7 @@ pub(super) fn run_external_driver_audit(
 
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, &manifest);
 
+    clock.record(|t| &mut t.flow_ms);
     // Statically validate and evaluate host-side `[[fmt_pattern]]` obligations directly over
     // parsed `SyntaxArena`s, parsing each corpus (and optional `[spec]`) file ONCE per grammar.
     for pat in &flow_meta.fmt_pattern {
@@ -965,6 +1017,7 @@ pub(super) fn run_external_driver_audit(
         }
     }
 
+    clock.record(|t| &mut t.fmt_ms);
     // Statically validate harness-bound World-2 `[[obligation]] query` declarations against driver.
     for spec in &flow_meta.obligation {
         if let Some(qname) = spec.query.as_deref()
@@ -1048,6 +1101,7 @@ pub(super) fn run_external_driver_audit(
             &loaded.wasm_hooks,
         );
 
+    clock.record(|t| &mut t.coverage_ms);
     // Trustless Z3 `Unsat` pruning for uncovered depth-2 rule windows (cached by machine digest +
     // rule pair + z3 version; places proved-unreachable windows into `waived`, NEVER shrinks `total`).
     if flow_meta
@@ -1094,6 +1148,7 @@ pub(super) fn run_external_driver_audit(
         }
     }
 
+    clock.record(|t| &mut t.proofs_ms);
     let leg_names: Vec<String> = eff.iter().map(|l| l.as_str().to_owned()).collect();
     let obligation_leg_matrix = super::patterns::build_obligation_leg_matrix(
         &obligations,
@@ -1153,6 +1208,7 @@ pub(super) fn run_external_driver_audit(
         },
     };
 
+    clock.record(|t| &mut t.coverage_ms);
     let target_rel = rel_display(target, repo_root);
     let title = flow_meta
         .audit
@@ -1162,9 +1218,18 @@ pub(super) fn run_external_driver_audit(
 
     let properties = evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
+    clock.record(|t| &mut t.flow_ms);
     let mut assertions = Assertions::default();
     assertions.inspect(&spec_label, &base_core, &flow_meta.audit, &proofs, &sources);
     let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
+    let properties_checked = assertions.finish(
+        &flow_meta.audit,
+        &mut proofs,
+        ledger,
+        dir.as_deref(),
+        objects.cache,
+    );
+    clock.record(|t| &mut t.proofs_ms);
     let mut report = finalize_audit_report(
         title,
         target_rel,
@@ -1182,18 +1247,13 @@ pub(super) fn run_external_driver_audit(
         mutations,
         curated,
         properties,
-        assertions.finish(
-            &flow_meta.audit,
-            &mut proofs,
-            ledger,
-            dir.as_deref(),
-            objects.cache,
-        ),
+        properties_checked,
         proofs,
     );
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
     report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
 
+    clock.record(|t| &mut t.flow_ms);
     // Attach 4-bucket Depth-1/Depth-2 semantic coverage & unified `[[waiver]]` scorecard row
     // (Invariant I-1: waived obligations stay in `waived` and NEVER shrink `total`).
     let show_semantic_cov = flow_meta.coverage.depth >= 2
@@ -1318,6 +1378,7 @@ pub(super) fn run_external_driver_audit(
         });
     }
 
+    clock.record(|t| &mut t.coverage_ms);
     // Deterministic seeded Generated Differential Fuzzing axis (1,024 generated well-typed,
     // mutation-corrupted, and alpha-renamed programs across spec-Native + Rust core/native/lean).
     if manifest.spec.driver == "source"
@@ -1370,6 +1431,7 @@ pub(super) fn run_external_driver_audit(
         report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
     }
 
+    clock.record(|t| &mut t.fuzz_ms);
     let valid_corpus_sources: Vec<(String, String)> = report
         .cases
         .iter()
@@ -1420,6 +1482,7 @@ pub(super) fn run_external_driver_audit(
     }
     report.transforms = Some(transform_summary);
 
+    clock.record(|t| &mut t.flow_ms);
     // Attach 5-axis Formatter & Lint Completeness (`FMT-2`) axis + `--next` gaps + `--gate`
     // (4-bucket accounting: waived formatter items move to `waived`, NEVER shrink `total`).
     if let Some(fc) = fmt_completeness {
@@ -1675,6 +1738,7 @@ pub(super) fn run_external_driver_audit(
 
         report.fmt_completeness = Some(Box::new(fc));
     }
+    clock.record(|t| &mut t.fmt_ms);
     report.gaps.sort_by(|a, b| {
         a.severity
             .cmp(&b.severity)

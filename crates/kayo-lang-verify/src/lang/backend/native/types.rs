@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Type lookup table built once from a sealed [`CoreProgram`].
 #[derive(Debug, Clone)]
 pub struct TypeCtx {
+    pub(super) coverage: Option<super::coverage::Slots>,
     /// Constant types.
     pub(super) lazy: std::collections::BTreeSet<String>,
     /// Types of declared constants.
@@ -46,6 +47,7 @@ impl TypeCtx {
     #[must_use]
     pub fn from_core(core: &CoreProgram) -> Self {
         let mut ctx = Self {
+            coverage: None,
             lazy: core
                 .consts
                 .iter()

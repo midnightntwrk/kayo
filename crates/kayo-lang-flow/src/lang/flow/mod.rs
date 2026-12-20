@@ -11,6 +11,8 @@
 
 pub mod adapter;
 pub(crate) mod artifacts;
+#[cfg(test)]
+mod native_coverage_tests;
 mod source;
 pub use adapter::{VectorDriver, lookup_vector_driver, register_vector_driver};
 pub use source::source_corpus_files;
@@ -30,7 +32,7 @@ use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, LegVerdict, RefusalPhase, evaluate_core_leg_batch_with_hooks,
-    evaluate_core_leg_with_hooks, judge_leg,
+    evaluate_core_leg_with_hooks, evaluate_native_coverage, judge_leg,
 };
 use crate::lang::core_eval::eval_program;
 use crate::lang::core_hash::CoreDigestTable;
@@ -715,6 +717,7 @@ pub fn run_kayo_flow(
         legs_override,
         oracle_cmd_override,
         &artifacts::Outcomes::default(),
+        None,
     )
 }
 
@@ -734,6 +737,43 @@ fn compute_hooks_digest(
     h.finalize().to_hex().to_string()
 }
 
+pub(crate) type NativeCoverage =
+    BTreeMap<String, (CanonicalOutcome, crate::lang::coverage::RichCaseCoverage)>;
+
+/// Run literal calls once for both the Native leg and the coverage witness.
+/// Keep inline tests on the baked Native leg and restore the original order.
+pub(crate) fn joint_native_batch(
+    core: &CoreProgram,
+    tests: &[&crate::lang::core_ir::TestDecl],
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    case_id: impl Fn(usize) -> String,
+    hits: &mut NativeCoverage,
+) -> Option<Vec<CanonicalOutcome>> {
+    let (calls, inline): (Vec<_>, Vec<_>) = tests
+        .iter()
+        .copied()
+        .enumerate()
+        .partition(|(_, t)| crate::lang::compare::supports_native_request(core, t));
+    if calls.is_empty() {
+        return None;
+    }
+    let refs: Vec<_> = calls.iter().map(|&(_, t)| t).collect();
+    let rows = evaluate_native_coverage(core, &refs, hooks).ok()??;
+    let mut results = vec![CanonicalOutcome::NotApplicable; tests.len()];
+    for ((i, _), (outcome, rc)) in calls.into_iter().zip(rows) {
+        hits.insert(case_id(i), (outcome.clone(), rc));
+        results[i] = outcome;
+    }
+    if !inline.is_empty() {
+        let refs: Vec<_> = inline.iter().map(|&(_, t)| t).collect();
+        let outcomes = evaluate_core_leg_batch_with_hooks(CompareLeg::Native, core, &refs, hooks);
+        for ((i, _), outcome) in inline.into_iter().zip(outcomes) {
+            results[i] = outcome;
+        }
+    }
+    Some(results)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "collects per-projection batches and restores source order"
@@ -743,6 +783,7 @@ pub(crate) fn run_cached(
     legs_override: Option<&[CompareLeg]>,
     oracle_cmd_override: Option<&[String]>,
     cache: &artifacts::Outcomes<'_>,
+    mut coverage: Option<&mut NativeCoverage>,
 ) -> Result<(KayoFlowManifest, LoadedFlowSpec, KayoFlowReport), LangError> {
     let started = Instant::now();
     let (manifest, loaded) = prepare_kayo_flow(manifest_path, oracle_cmd_override)?;
@@ -791,8 +832,21 @@ pub(crate) fn run_cached(
             .collect();
         let tests: Vec<_> = selected.iter().map(|(_, t)| *t).collect();
         let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
-        let run =
-            || evaluate_core_leg_batch_with_hooks(leg, &base_core, &tests, &loaded.wasm_hooks);
+        let mut run = || {
+            if leg == CompareLeg::Native
+                && let Some(hits) = coverage.as_deref_mut()
+                && let Some(rows) = joint_native_batch(
+                    &base_core,
+                    &tests,
+                    &loaded.wasm_hooks,
+                    |idx| flat_meta[selected[idx].0].0.id.clone(),
+                    hits,
+                )
+            {
+                return rows;
+            }
+            evaluate_core_leg_batch_with_hooks(leg, &base_core, &tests, &loaded.wasm_hooks)
+        };
         let results = if cache.cache.is_some() {
             let mut inputs: Vec<&[u8]> = vec![
                 base_core.semantic_digest.as_bytes(),
@@ -1996,11 +2050,6 @@ pub fn collect_flow_spec_coverage_for_holds(
 /// - Evaluates cold cache misses in parallel across CPU cores (on native hosts) and merges results
 ///   in deterministic order (Invariant I-5).
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    clippy::large_stack_frames,
-    reason = "partitions CAS hits vs parallel cold misses and merges deterministically"
-)]
 pub fn collect_flow_spec_coverage_for_holds_cached(
     base_core: &CoreProgram,
     loaded: &LoadedFlowSpec,
@@ -2008,17 +2057,25 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
     cache: Option<&dyn ArtifactCache>,
     toolchain: Option<&ToolchainId>,
 ) -> FlowSpecCoverage {
+    collect_with_native(
+        base_core,
+        loaded,
+        holds_case_ids,
+        cache,
+        toolchain,
+        NativeCoverage::new(),
+    )
+}
+
+pub(crate) fn collect_with_native(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    holds_case_ids: Option<&std::collections::BTreeSet<String>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+    native: NativeCoverage,
+) -> FlowSpecCoverage {
     let mut cov = FlowSpecCoverage::default();
-    let base_table = base_core.digest_table();
-    let shared_schema =
-        std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(base_core));
-    let owned_tc;
-    let tc = if let Some(t) = toolchain {
-        t
-    } else {
-        owned_tc = ToolchainId::current();
-        &owned_tc
-    };
     let spec_scope = loaded.entry_path.to_string_lossy();
 
     // 1. Resolve tests and check CAS hits first (zero threads spawned on warm cache!).
@@ -2037,6 +2094,72 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
         }
     }
 
+    let mut cases: Vec<_> = resolved
+        .iter()
+        .map(|(id, key, t)| (id.as_str(), key.as_str(), t))
+        .collect();
+    let self_keys: Vec<_> = base_core
+        .tests
+        .iter()
+        .enumerate()
+        .map(|(idx, test)| format!("flow-selftest::{spec_scope}::{idx}::{}", test.name))
+        .collect();
+    cases.extend(
+        self_keys
+            .iter()
+            .zip(&base_core.tests)
+            .map(|(key, t)| ("", key.as_str(), t)),
+    );
+    let per_slot = collect_case_witnesses(
+        base_core,
+        &cases,
+        &loaded.wasm_hooks,
+        cache,
+        toolchain,
+        native,
+    );
+    for (idx, ((vid, _, _), slot)) in cases.into_iter().zip(per_slot).enumerate() {
+        let Some((rc, ds)) = slot else {
+            continue;
+        };
+        for (k, &n) in &rc.rule_fired {
+            *cov.rules.entry(k.clone()).or_default() += n as usize;
+        }
+        for (k, &n) in &rc.fn_hits {
+            *cov.fns.entry(k.clone()).or_default() += n as usize;
+        }
+        for (k, &n) in &rc.grammar_label_hits {
+            *cov.grammar_prods.entry(k.clone()).or_default() += n as usize;
+        }
+        cov.rich.merge(&rc);
+        if idx < resolved.len() {
+            cov.case_dep_sets.insert(vid.to_owned(), ds);
+            cov.per_case_rich.insert(vid.to_owned(), rc);
+        }
+    }
+    cov
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "partitions CAS hits vs parallel cold misses and merges deterministically"
+)]
+pub(crate) fn collect_case_witnesses(
+    base_core: &CoreProgram,
+    resolved: &[(&str, &str, &crate::lang::core_ir::TestDecl)],
+    hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    cache: Option<&dyn ArtifactCache>,
+    toolchain: Option<&ToolchainId>,
+    mut native: NativeCoverage,
+) -> Vec<Option<(crate::lang::coverage::RichCaseCoverage, CaseDepSet)>> {
+    let base_table = base_core.digest_table();
+    let owned_tc;
+    let tc = if let Some(t) = toolchain {
+        t
+    } else {
+        owned_tc = ToolchainId::current();
+        &owned_tc
+    };
     let mut per_slot: Vec<Option<(crate::lang::coverage::RichCaseCoverage, CaseDepSet)>> =
         vec![None; resolved.len()];
     let mut miss_indices: Vec<usize> = Vec::new();
@@ -2057,24 +2180,61 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
         }
     }
 
-    // 2. Evaluate cold misses in parallel across native CPU cores (fallback sequential on wasm32).
+    // Reuse joint Native results only after the Holds filter and CAS lookup.
     if !miss_indices.is_empty() {
+        let mut joint: BTreeMap<_, _> = miss_indices
+            .iter()
+            .filter_map(|&idx| native.remove(resolved[idx].0).map(|row| (idx, row)))
+            .collect();
+        let missing: Vec<_> = miss_indices
+            .iter()
+            .filter(|&&idx| {
+                !joint.contains_key(&idx)
+                    && crate::lang::compare::supports_native_request(base_core, resolved[idx].2)
+            })
+            .copied()
+            .collect();
+        let calls: Vec<_> = missing.iter().map(|&idx| resolved[idx].2).collect();
+        if !calls.is_empty()
+            && let Ok(Some(rows)) = evaluate_native_coverage(base_core, &calls, hooks)
+        {
+            joint.extend(missing.into_iter().zip(rows));
+        }
+        let mut ready = Vec::new();
+        miss_indices.retain(|&idx| {
+            let Some((out, rc)) = joint.remove(&idx) else {
+                return true;
+            };
+            let summary = match out {
+                CanonicalOutcome::Finished { value } => format!("Finished({value})"),
+                CanonicalOutcome::Refused { code, .. } => format!("Refused({code})"),
+                CanonicalOutcome::Incomplete { reason } => format!("Incomplete({reason})"),
+                _ => return true,
+            };
+            ready.push((idx, summary, rc));
+            false
+        });
+        let shared_schema = std::sync::OnceLock::new();
         let eval_miss = |idx: usize| {
             let (_, _, test_decl) = &resolved[idx];
             let (outcome, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
                 base_core,
                 test_decl,
-                &shared_schema,
-                &loaded.wasm_hooks,
+                shared_schema.get_or_init(|| {
+                    Arc::new(crate::lang::coverage::CoverageSchema::from_program(
+                        base_core,
+                    ))
+                }),
+                hooks,
             );
-            (idx, outcome, rc)
+            (
+                idx,
+                crate::lang::depset::format_outcome_summary(&outcome),
+                rc,
+            )
         };
 
-        let computed: Vec<(
-            usize,
-            crate::lang::core_eval::EvalOutcome,
-            crate::lang::coverage::RichCaseCoverage,
-        )> = {
+        let computed: Vec<(usize, String, crate::lang::coverage::RichCaseCoverage)> = {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let workers = std::thread::available_parallelism()
@@ -2094,9 +2254,7 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
                             .collect();
                         let mut out = Vec::with_capacity(miss_indices.len());
                         for h in handles {
-                            if let Ok(part) = h.join() {
-                                out.extend(part);
-                            }
+                            out.extend(h.join().expect("coverage worker panicked"));
                         }
                         out
                     })
@@ -2110,14 +2268,14 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
             }
         };
 
-        for (idx, outcome, rc) in computed {
+        for (idx, outcome, rc) in ready.into_iter().chain(computed) {
             let (_, cache_id, test_decl) = &resolved[idx];
             let pair = if let Some(c) = cache
-                && let Ok((witness, ds)) = crate::lang::depset::store_test_rich_coverage_cached(
+                && let Ok((witness, ds)) = crate::lang::depset::store_coverage_summary(
                     base_core,
                     &base_table,
                     test_decl,
-                    &outcome,
+                    outcome,
                     rc.clone(),
                     c,
                     tc,
@@ -2132,69 +2290,7 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
         }
     }
 
-    // 3. Merge into FlowSpecCoverage in deterministic vector order.
-    for ((vid, _, _), slot) in resolved.into_iter().zip(per_slot) {
-        if let Some((rich_cov, dep_set)) = slot {
-            cov.case_dep_sets.insert(vid.clone(), dep_set);
-            for (k, &n) in &rich_cov.rule_fired {
-                *cov.rules.entry(k.clone()).or_default() += n as usize;
-            }
-            for (k, &n) in &rich_cov.fn_hits {
-                *cov.fns.entry(k.clone()).or_default() += n as usize;
-            }
-            for (k, &n) in &rich_cov.grammar_label_hits {
-                *cov.grammar_prods.entry(k.clone()).or_default() += n as usize;
-            }
-            cov.rich.merge(&rich_cov);
-            cov.per_case_rich.insert(vid, rich_cov);
-        }
-    }
-
-    // 4. Fold spec self-tests (CAS-cached).
-    for (idx, test_decl) in base_core.tests.iter().enumerate() {
-        let rich_cov = if let Some(c) = cache {
-            let cache_id = format!("flow-selftest::{spec_scope}::{idx}::{}", test_decl.name);
-            if let Ok((witness, _, _)) = crate::lang::depset::eval_test_rich_coverage_cached(
-                base_core,
-                &base_table,
-                test_decl,
-                &shared_schema,
-                &loaded.wasm_hooks,
-                c,
-                tc,
-                &cache_id,
-            ) {
-                witness.coverage
-            } else {
-                crate::lang::core_eval::eval_test_with_shared_schema(
-                    base_core,
-                    test_decl,
-                    &shared_schema,
-                    &loaded.wasm_hooks,
-                )
-                .1
-            }
-        } else {
-            crate::lang::core_eval::eval_test_with_shared_schema(
-                base_core,
-                test_decl,
-                &shared_schema,
-                &loaded.wasm_hooks,
-            )
-            .1
-        };
-        for (k, &n) in &rich_cov.rule_fired {
-            *cov.rules.entry(k.clone()).or_default() += n as usize;
-        }
-        for (k, &n) in &rich_cov.fn_hits {
-            *cov.fns.entry(k.clone()).or_default() += n as usize;
-        }
-        for (k, &n) in &rich_cov.grammar_label_hits {
-            *cov.grammar_prods.entry(k.clone()).or_default() += n as usize;
-        }
-        cov.rich.merge(&rich_cov);
-    }
-    cov
+    per_slot
 }
 
 fn build_dep_set_from_rich(

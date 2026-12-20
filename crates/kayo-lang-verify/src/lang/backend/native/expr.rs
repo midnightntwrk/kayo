@@ -150,10 +150,10 @@ impl<'a> EmitCtx<'a> {
                 then_br,
                 else_br,
                 ..
-            } => self.emit_if(cond, then_br, else_br, expected),
+            } => self.emit_if(expr, cond, then_br, else_br, expected),
             Expr::Match {
                 scrutinee, arms, ..
-            } => self.emit_match(scrutinee, arms, expected),
+            } => self.emit_match(expr, scrutinee, arms, expected),
             Expr::IsPat { expr, pat, .. } => self.emit_is_pat(expr, pat),
             Expr::Assert { cond, rest, .. } => self.emit_assert(cond, rest.as_deref(), expected),
             Expr::StructLit {
@@ -255,6 +255,7 @@ impl<'a> EmitCtx<'a> {
 
     fn emit_if(
         &mut self,
+        site: &Expr,
         cond: &Expr,
         then_br: &Expr,
         else_br: &Expr,
@@ -268,6 +269,15 @@ impl<'a> EmitCtx<'a> {
         let c = self.emit_expr(cond, Some(&TypeExpr::Bool));
         let t = self.emit_expr(then_br, eff);
         let e = self.emit_expr(else_br, eff);
+        if let Some(slots) = &self.types.coverage
+            && let Some((a, b)) = slots.schema.if_site(site)
+        {
+            return format!(
+                "if {c} {{ __cov::hit({}); {t} }} else {{ __cov::hit({}); {e} }}",
+                slots.branch(a),
+                slots.branch(b)
+            );
+        }
         format!("if {c} {{ {t} }} else {{ {e} }}")
     }
 
@@ -537,6 +547,7 @@ impl<'a> EmitCtx<'a> {
 
     fn emit_match(
         &mut self,
+        site: &Expr,
         scrutinee: &Expr,
         arms: &[(Pat, Expr)],
         expected: Option<&TypeExpr>,
@@ -567,6 +578,15 @@ impl<'a> EmitCtx<'a> {
                 &mut bound,
                 &format!("break '{a_lbl}"),
             );
+            if let Some(slots) = &self.types.coverage {
+                let (branch, bits) = slots.schema.match_site(site, i);
+                if let Some(id) = branch {
+                    let _ = write!(pat_code, "__cov::hit({}); ", slots.branch(id));
+                }
+                if let Some(key) = bits {
+                    let _ = write!(pat_code, "__cov::mark({}); ", slots.id(key));
+                }
+            }
             let b_expr = self.emit_expr(body, eff);
             self.locals = saved;
             let _ = write!(
@@ -787,6 +807,12 @@ impl<'a> EmitCtx<'a> {
             }
             B::MapEntries => {
                 let m = self.emit_expr(&as_[0], None);
+                if self.types.coverage.is_some()
+                    && let Some(entries) =
+                        super::coverage::map_entries(self.types, &m, as_[0].ty().repr())
+                {
+                    return Some(entries);
+                }
                 format!(
                     "__kayo_map_entries(&({m})).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()"
                 )

@@ -1215,7 +1215,9 @@ pub fn check_canonical_output_against_ty(canon: &str, ty: &CoreTy) -> Result<(),
     check_canon_val_against_ty(&parsed, ty)
 }
 
-fn validate_leg_outcome(
+pub use super::native_runner::{evaluate_native_coverage, supports_native_request};
+
+pub(super) fn validate_leg_outcome(
     leg: CompareLeg,
     outcome: CanonicalOutcome,
     test: Option<&TestDecl>,
