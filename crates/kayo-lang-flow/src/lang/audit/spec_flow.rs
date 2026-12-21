@@ -558,22 +558,37 @@ pub(super) fn run_external_driver_audit(
     })
 }
 
-fn curated_kills(
-    curated: Option<&CuratedMutationSummary>,
-) -> impl Iterator<Item = (&str, &str)> {
-    curated
-        .into_iter()
-        .flat_map(|c| &c.entries)
-        .filter(|e| matches!(e.status.as_str(), "killed" | "static_refused"))
-        .filter_map(|e| Some((e.id.as_str(), e.killer_case.as_deref()?)))
+fn curated_kills(curated: Option<&CuratedMutationSummary>) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    for e in curated.into_iter().flat_map(|c| &c.entries) {
+        if !matches!(e.status.as_str(), "killed" | "static_refused") {
+            continue;
+        }
+        if !e.killer_cases.is_empty() {
+            for k in &e.killer_cases {
+                out.push((e.id.as_str(), k.as_str()));
+            }
+        } else if let Some(k) = e.killer_case.as_deref() {
+            out.push((e.id.as_str(), k));
+        }
+    }
+    out
 }
 
-fn auto_kills(mutations: &MutationKillReport) -> impl Iterator<Item = (&str, &str)> {
-    mutations
-        .killed_tags
-        .iter()
-        .zip(&mutations.killed_by)
-        .filter_map(|(tag, killer)| Some((tag.as_str(), killer.as_deref()?)))
+fn auto_kills(mutations: &MutationKillReport) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    for (tag, killer) in mutations.killed_tags.iter().zip(&mutations.killed_by) {
+        if let Some(all) = mutations.killed_by_all.get(tag)
+            && !all.is_empty()
+        {
+            for k in all {
+                out.push((tag.as_str(), k.as_str()));
+            }
+        } else if let Some(k) = killer.as_deref() {
+            out.push((tag.as_str(), k));
+        }
+    }
+    out
 }
 
 #[expect(
@@ -1011,6 +1026,7 @@ fn audit_prepared_driver<'scope>(
                     status: e.status.clone(),
                     holds: e.holds,
                     killer_case: e.killer_case.clone(),
+                    killer_cases: e.killer_cases.clone(),
                 })
                 .collect();
             cur.executed = true;
@@ -1239,8 +1255,16 @@ fn audit_prepared_driver<'scope>(
     // `fmt-hazard:*`, `fmt-trivia:*`, `fmt-construct:*`, `fmt-slot:*`, `fmt-pair:*` share the
     // exact same auto-lapse, 4-bucket accounting, and typo detection).
     let cov_schema = crate::lang::coverage::CoverageSchema::from_program(base_core);
-    let active_universe = cov_schema.obligations_for_config(&flow_meta.coverage);
-    let rich_hits = spec_cov.rich.hit_obligation_ids();
+    let mut active_universe = cov_schema.obligations_for_config(&flow_meta.coverage);
+    let mut rich_hits = spec_cov.rich.hit_obligation_ids();
+    if flow_meta.coverage.non_vacuous != crate::lang::coverage::FnBranchMode::Off
+        && plan.z3_proofs.value
+    {
+        let (law_u, law_h) =
+            evaluate_law_antecedent_obligations(base_core, &spec_cov.rich, &proofs.laws);
+        active_universe.extend(law_u);
+        rich_hits.extend(law_h);
+    }
     let mut waiver_universe = active_universe.clone();
     let mut waiver_hits = rich_hits.clone();
     if let Some(fc) = &fmt_completeness {
@@ -1320,7 +1344,9 @@ fn audit_prepared_driver<'scope>(
 
     super::patterns::backfill_mutants_killed(
         &mut case_entries,
-        curated_kills(curated.as_ref()).chain(auto_kills(&mutations)),
+        curated_kills(curated.as_ref())
+            .into_iter()
+            .chain(auto_kills(&mutations)),
     );
     let corpus_minimization = super::patterns::compute_corpus_minimization(
         &case_entries,
@@ -1409,6 +1435,7 @@ fn audit_prepared_driver<'scope>(
         manifest,
         loaded,
         base_core,
+        cov_schema: &cov_schema,
         plan: &plan,
         outcomes: cache,
         spec_root: &spec_root,
@@ -1437,12 +1464,19 @@ fn audit_prepared_driver<'scope>(
     }
     .attach(&axes, &mut report)?;
     clock.record(|t| &mut t.fmt_ms);
-    report.gaps.sort_by(|a, b| {
-        a.severity
-            .cmp(&b.severity)
-            .then_with(|| a.axis.cmp(&b.axis))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    let curated_survived: Vec<String> = report
+        .curated_mutations
+        .as_ref()
+        .filter(|c| c.executed)
+        .map(|c| c.survived.clone())
+        .unwrap_or_default();
+    let survivor_ranking = super::mutant_dominators::rank_surviving_mutants(
+        &curated_survived,
+        &report.mutations.survived,
+        &report.mutations.coverage_lies,
+        &report.mutations.unreached,
+    );
+    super::mutant_dominators::sort_gaps_with_dominators(&mut report.gaps, &survivor_ranking);
     Ok(report)
 }
 
@@ -1626,6 +1660,7 @@ struct AxisContext<'a, 'o> {
     manifest: &'a KayoFlowManifest,
     loaded: &'a LoadedFlowSpec,
     base_core: &'a crate::lang::core_ir::CoreProgram,
+    cov_schema: &'a crate::lang::coverage::CoverageSchema,
     plan: &'a super::EffectiveExecutionPlan,
     outcomes: &'a Outcomes<'o>,
     spec_root: &'a Path,
@@ -1690,19 +1725,153 @@ trait AuditAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError>;
 }
 
+/// Evaluates World-2 implication-law non-vacuity (`law_antecedent::<law_name>`) obligations:
+/// every `P(x) ==> Q(x)` law gets an obligation requiring non-vacuity in Z3 AND corpus execution
+/// of the antecedent's machine/functions.
+fn evaluate_law_antecedent_obligations(
+    core: &crate::lang::core_ir::CoreProgram,
+    rich: &crate::lang::coverage::RichCaseCoverage,
+    z3_laws: &[super::ProofLawRow],
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    use crate::lang::ast::BinOp;
+    use crate::lang::core_ir::{CalleeTarget, Expr, LawBody};
+
+    fn collect_antecedents<'a>(e: &'a Expr, let_vals: &mut Vec<&'a Expr>, out: &mut Vec<&'a Expr>) {
+        match e {
+            Expr::Let { value, body, .. } => {
+                let before = out.len();
+                collect_antecedents(body, let_vals, out);
+                if out.len() > before {
+                    let_vals.push(value);
+                }
+            }
+            Expr::Binary {
+                op: BinOp::Implies,
+                lhs,
+                rhs,
+                ..
+            } => {
+                out.push(lhs);
+                collect_antecedents(rhs, let_vals, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_fn_calls(e: &Expr, out: &mut BTreeSet<String>) {
+        if let Expr::Call {
+            target: CalleeTarget::Fn(_),
+            callee,
+            ..
+        } = e
+        {
+            out.insert(callee.clone());
+        }
+        crate::lang::core_ir::for_each_child(e, &mut |child| collect_fn_calls(child, out));
+    }
+
+    let mut universe = BTreeSet::new();
+    let mut hits = BTreeSet::new();
+    for law in &core.laws {
+        let body_expr = match &law.body {
+            LawBody::Expr(e)
+            | LawBody::ForallVal { body: e, .. }
+            | LawBody::Steps { body: e, .. }
+            | LawBody::Runs { body: e, .. } => e,
+        };
+        let mut let_vals = Vec::new();
+        let mut ants = Vec::new();
+        collect_antecedents(body_expr, &mut let_vals, &mut ants);
+        if ants.is_empty() {
+            continue;
+        }
+        let z3_row = z3_laws.iter().find(|r| r.law_name == law.name);
+        // Skip laws outside the SMT fragment when their antecedent references no World-1 fns
+        // (corpus cases cannot flip a non-SMT `Unknown` law).
+        let mut fns = BTreeSet::new();
+        for a in ants.iter().chain(&let_vals) {
+            collect_fn_calls(a, &mut fns);
+        }
+        let is_non_smt_unknown = z3_row.is_some_and(|r| r.status == "unknown");
+        if is_non_smt_unknown
+            && matches!(&law.body, LawBody::Expr(_) | LawBody::ForallVal { .. })
+            && fns.is_empty()
+        {
+            continue;
+        }
+
+        let oid = format!("law_antecedent::{}", law.name);
+        universe.insert(oid.clone());
+
+        let z3_proved_non_vacuous = z3_row.is_some_and(|r| r.status == "proved");
+        if !z3_proved_non_vacuous {
+            continue;
+        }
+        let covered = match &law.body {
+            LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+                let pref = format!("{machine}::");
+                rich.rule_fired
+                    .iter()
+                    .any(|(k, &v)| v > 0 && k.starts_with(&pref))
+            }
+            LawBody::Expr(_) | LawBody::ForallVal { .. } => {
+                fns.is_empty()
+                    || fns
+                        .iter()
+                        .all(|fname| rich.fn_hits.get(fname).copied().unwrap_or(0) > 0)
+            }
+        };
+        if covered {
+            hits.insert(oid);
+        }
+    }
+    (universe, hits)
+}
+
+fn guard_mcdc_atom_hint(
+    schema: &crate::lang::coverage::CoverageSchema,
+    mcdc_id: &str,
+) -> String {
+    let Some(rest) = mcdc_id.strip_prefix("mcdc::") else {
+        return String::new();
+    };
+    let Some((gkey, atom_part)) = rest.rsplit_once("::atom_") else {
+        return String::new();
+    };
+    let Ok(idx) = atom_part.parse::<usize>() else {
+        return String::new();
+    };
+    let Some(&gid) = schema.guard_index.get(gkey) else {
+        return String::new();
+    };
+    let Some(entry) = schema.guards.get(gid as usize) else {
+        return String::new();
+    };
+    match entry.atoms.get(idx) {
+        Some(expr) => format!(" (`{expr}`)"),
+        None => String::new(),
+    }
+}
+
 /// 4-bucket depth-1/depth-2 semantic coverage (waived obligations never shrink `total`).
 struct SemanticCoverageAxis;
 
 impl AuditAxis for SemanticCoverageAxis {
     #[expect(
         clippy::too_many_lines,
+        clippy::large_stack_frames,
         reason = "attaches depth-1/depth-2 coverage row, strict fn-branch gates, and clustered syntax-path gaps"
     )]
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         let coverage = &ctx.flow_meta.coverage;
         let show_semantic_cov = coverage.depth >= 2
             || coverage.syntax_paths.effective_depth(coverage.depth) >= 2
+            || coverage.grammar_slots.effective_depth(coverage.depth) >= 2
+            || coverage.grammar_negatives.effective_depth(coverage.depth) >= 2
+            || coverage.lexer_boundaries.effective_depth(coverage.depth) >= 2
             || coverage.fn_branches != crate::lang::coverage::FnBranchMode::Off
+            || coverage.guard_mcdc != crate::lang::coverage::FnBranchMode::Off
+            || coverage.non_vacuous != crate::lang::coverage::FnBranchMode::Off
             || !ctx.flow_meta.waiver.is_empty();
         if !show_semantic_cov || ctx.active_universe.is_empty() {
             return Ok(());
@@ -1755,6 +1924,85 @@ impl AuditAxis for SemanticCoverageAxis {
                     format!("Strict function branch `{bid}` has 0 corpus hits"),
                     format!(
                         "Add a Holds corpus case exercising `{bid}` or declare an explicit `[[waiver]]`"
+                    ),
+                ));
+            }
+        }
+
+        // Scoped Guard MC/DC (`requires` / `where` compound boolean predicates).
+        if coverage.guard_mcdc != crate::lang::coverage::FnBranchMode::Off {
+            let uncovered_mcdc: Vec<&String> = ctx
+                .active_universe
+                .iter()
+                .filter(|id| id.starts_with("mcdc::") && ctx.uncovered(id))
+                .collect();
+            if coverage.guard_mcdc == crate::lang::coverage::FnBranchMode::Strict
+                && !uncovered_mcdc.is_empty()
+            {
+                report.gate_ok = false;
+                report.gate_failures.push(format!(
+                    "Strict guard_mcdc coverage has {} uncovered guard atom(s) (e.g. `{}`)",
+                    uncovered_mcdc.len(),
+                    uncovered_mcdc[0]
+                ));
+            }
+            let cap = if coverage.guard_mcdc == crate::lang::coverage::FnBranchMode::Strict {
+                20
+            } else {
+                10
+            };
+            for mid in uncovered_mcdc.iter().take(cap) {
+                let atom_hint = guard_mcdc_atom_hint(ctx.cov_schema, mid);
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "guard-mcdc",
+                    (*mid).clone(),
+                    format!("Guard MC/DC atom `{mid}`{atom_hint} lacks an independent true/false flip pair"),
+                    format!(
+                        "Add Holds corpus cases where `{mid}` independently flips the guard outcome (or waive)"
+                    ),
+                ));
+            }
+        }
+
+        // Guard & implication-law non-vacuity (`cover!` / `sometimes`).
+        if coverage.non_vacuous != crate::lang::coverage::FnBranchMode::Off {
+            let uncovered_nv: Vec<&String> = ctx
+                .active_universe
+                .iter()
+                .filter(|id| {
+                    (id.starts_with("non_vacuous::") || id.starts_with("law_antecedent::"))
+                        && ctx.uncovered(id)
+                })
+                .collect();
+            if coverage.non_vacuous == crate::lang::coverage::FnBranchMode::Strict
+                && !uncovered_nv.is_empty()
+            {
+                report.gate_ok = false;
+                report.gate_failures.push(format!(
+                    "Strict non_vacuous coverage has {} unexercised guard/law antecedent(s) (e.g. `{}`)",
+                    uncovered_nv.len(),
+                    uncovered_nv[0]
+                ));
+            }
+            let cap = if coverage.non_vacuous == crate::lang::coverage::FnBranchMode::Strict {
+                20
+            } else {
+                10
+            };
+            for nvid in uncovered_nv.iter().take(cap) {
+                let kind = if nvid.starts_with("law_antecedent::") {
+                    "Implication law antecedent"
+                } else {
+                    "Guard precondition"
+                };
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "non-vacuity",
+                    (*nvid).clone(),
+                    format!("{kind} `{nvid}` was never witnessed as true in any Holds corpus case"),
+                    format!(
+                        "Add a Holds corpus case satisfying `{nvid}` to prove it is non-vacuous (or waive)"
                     ),
                 ));
             }
@@ -1878,12 +2126,161 @@ impl AuditAxis for SemanticCoverageAxis {
                 ));
             }
         }
+        if coverage.grammar_slots.effective_depth(coverage.depth) >= 2 {
+            let mut prec_labels: BTreeSet<String> = BTreeSet::new();
+            for g in &ctx.base_core.grammars {
+                for r in g.all_rules() {
+                    if r.level > 0 {
+                        match &r.rhs {
+                            crate::lang::core_ir::GrammarRhs::Ctor {
+                                enum_name, variant, ..
+                            }
+                            | crate::lang::core_ir::GrammarRhs::UnitCtor {
+                                enum_name, variant,
+                            } => {
+                                prec_labels.insert(format!("{}::{enum_name}::{variant}", g.name));
+                            }
+                            crate::lang::core_ir::GrammarRhs::BracketVar(_) => {}
+                        }
+                    }
+                }
+            }
+            let mut slot_clusters: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+            for id in ctx
+                .active_universe
+                .iter()
+                .filter(|id| id.starts_with("syntax_slot::") && ctx.uncovered(id))
+            {
+                let Some(rest) = id.strip_prefix("syntax_slot::") else {
+                    continue;
+                };
+                let Some((parent_slot, child_key)) = rest.split_once("->") else {
+                    continue;
+                };
+                let parent_key = parent_slot.split('#').next().unwrap_or(parent_slot);
+                let c_short = child_key
+                    .split_once("::")
+                    .map_or(child_key, |(_, tail)| tail);
+                let is_prec = prec_labels.contains(parent_key) && prec_labels.contains(child_key);
+                slot_clusters
+                    .entry(parent_slot.to_owned())
+                    .or_default()
+                    .push((c_short.to_owned(), is_prec));
+            }
+            let mut ranked: Vec<_> = slot_clusters
+                .into_iter()
+                .map(|(ps, mut children)| {
+                    children.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    let prec_count = children.iter().filter(|(_, p)| *p).count();
+                    let total = children.len();
+                    (prec_count, total, ps, children)
+                })
+                .collect();
+            ranked.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for (prec_count, _, ps, children) in ranked.into_iter().take(8) {
+                let preview: Vec<String> = children
+                    .iter()
+                    .take(5)
+                    .map(|(c, p)| {
+                        if *p {
+                            format!("{c} [prec-interaction]")
+                        } else {
+                            c.clone()
+                        }
+                    })
+                    .collect();
+                let more = children.len().saturating_sub(preview.len());
+                let suffix = if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                };
+                let prec_note = if prec_count > 0 {
+                    format!(" ({prec_count} precedence-interaction slot pair(s))")
+                } else {
+                    String::new()
+                };
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "grammar-slots",
+                    format!("syntax_slot::{ps}"),
+                    format!(
+                        "Slot `{ps}` has {} uncovered child nesting(s){prec_note}: {}{suffix}",
+                        children.len(),
+                        preview.join(", ")
+                    ),
+                    format!(
+                        "Add a corpus case placing one of [{}] in slot `{ps}` (or waive)",
+                        preview.join(", ")
+                    ),
+                ));
+            }
+        }
+
+        if coverage.grammar_negatives.effective_depth(coverage.depth) >= 2 {
+            let uncovered_negs: Vec<&String> = ctx
+                .active_universe
+                .iter()
+                .filter(|id| {
+                    (id.starts_with("lr_non_assoc::")
+                        || id.starts_with("lr_error::")
+                        || id.starts_with("lex_prefix::"))
+                        && ctx.uncovered(id)
+                })
+                .collect();
+            for nid in uncovered_negs.iter().take(12) {
+                let (summary, action) = if nid.starts_with("lr_non_assoc::") {
+                    (
+                        format!("Non-associative rejection `{nid}` has 0 negative corpus hits"),
+                        format!("Add a negative corpus case triggering non-associativity refusal `{nid}`"),
+                    )
+                } else if nid.starts_with("lex_prefix::") {
+                    (
+                        format!("Incomplete token/comment DFA prefix `{nid}` has 0 negative corpus hits"),
+                        format!("Add a negative corpus case with an incomplete/unterminated token prefix for `{nid}`"),
+                    )
+                } else {
+                    (
+                        format!("LR(1) syntax-error class `{nid}` has 0 negative corpus hits"),
+                        format!("Add a negative corpus case triggering an unexpected lookahead in `{nid}`"),
+                    )
+                };
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "grammar-negatives",
+                    (*nid).clone(),
+                    summary,
+                    action,
+                ));
+            }
+        }
+
+        if coverage.lexer_boundaries.effective_depth(coverage.depth) >= 2 {
+            let uncovered_bnds: Vec<&String> = ctx
+                .active_universe
+                .iter()
+                .filter(|id| id.starts_with("tok_boundary::") && ctx.uncovered(id))
+                .collect();
+            for bid in uncovered_bnds.iter().take(10) {
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "lexer-boundaries",
+                    (*bid).clone(),
+                    format!("Lexer DFA boundary `{bid}` has 0 corpus hits"),
+                    format!("Add a corpus case exercising lexer boundary `{bid}` (or waive)"),
+                ));
+            }
+        }
         Ok(())
     }
 }
 
-/// Enriches uncovered `grammar-obligations` gaps with anti-anchored structural BNF signatures
-/// (`LHS ::= sym1 sym2 ...` — runs even for specs without `[coverage]`, e.g., `kayo-lang-ir`).
+/// Enriches uncovered `grammar-obligations`, `grammar-slots`, and `grammar-negatives` gaps with
+/// anti-anchored structural BNF / token regex class shapes (never copy-pasteable dummy witnesses).
 struct GrammarObligationBnfEnricher;
 
 impl AuditAxis for GrammarObligationBnfEnricher {
@@ -1897,6 +2294,26 @@ impl AuditAxis for GrammarObligationBnfEnricher {
             {
                 gap.action = format!(
                     "Add a corpus case exercising `{label}` (BNF: `{bnf}`) in `{gname}`"
+                );
+            } else if gap.axis == "grammar-negatives"
+                && let Some(rest) = gap.id.strip_prefix("lex_prefix::")
+                && let Some((gname, tname)) = rest.split_once("::")
+                && let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == gname)
+                && let Some(tok) = g.tokens.iter().find(|t| t.name == tname)
+            {
+                gap.action = format!(
+                    "Add a negative corpus case with an incomplete prefix of token `{tname}` (regex shape: `{}`) in `{gname}`",
+                    tok.pattern
+                );
+            } else if gap.axis == "grammar-negatives"
+                && let Some(rest) = gap.id.strip_prefix("lr_error::")
+                && let Some((gname, nt_name)) = rest.split_once("::")
+                && let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == gname)
+                && let Some(nt) = g.nonterms.iter().find(|n| n.name == nt_name)
+            {
+                gap.action = format!(
+                    "Add a negative corpus case failing inside nonterminal `{nt_name}` ({} production(s)) in `{gname}`",
+                    nt.rules.len()
                 );
             }
         }

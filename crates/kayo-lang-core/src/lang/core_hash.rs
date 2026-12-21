@@ -3594,6 +3594,21 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
                 h.update(canon_core_grammar(g).as_bytes());
             }
         }
+        "grammar_slots" | "grammar_negatives" | "lexer_boundaries" => {
+            for g in &program.grammars {
+                if g.name == target {
+                    h.update(canon_core_grammar(g).as_bytes());
+                    h.update(b"\0");
+                } else if family != "lexer_boundaries"
+                    && g.nonterms.iter().any(|nt| nt.name == target)
+                {
+                    h.update(g.name.as_bytes());
+                    h.update(b"::");
+                    h.update(canon_core_grammar(g).as_bytes());
+                    h.update(b"\0");
+                }
+            }
+        }
         _ => {}
     }
 

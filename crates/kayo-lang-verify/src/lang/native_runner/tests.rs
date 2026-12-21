@@ -199,7 +199,7 @@ fn coverage_cache_reuses_binary_and_invalidates_world_and_slot_changes() {
                 value: format!("int({})", arg + delta)
             }
         );
-        assert_eq!(slots.decode(row.hits).expect("slots").fn_hits["add"], 1);
+        assert_eq!(slots.decode(row.hits, row.mcdc).expect("slots").fn_hits["add"], 1);
         paths.push(path);
     }
     assert_eq!(builds, 2);
@@ -370,19 +370,24 @@ fn coverage_for_machine_rollbacks_effects_and_distinct_runs() {
                 let tapes = spec::SamplerTapes { x: std::sync::Arc::new(spec::KayoInt::from(1i128)) };
                 spec::SamplerTrace::run_auto(tapes,hooks.clone()).unwrap();
             }
-            for (i,n) in spec::__cov::take() { println!("[{i},{n}]"); }
+            for (i,n) in spec::__cov::take() { println!("H:[{i},{n}]"); }
+            for (g,v) in spec::__cov::take_mcdc() { println!("M:[{g},{v}]"); }
         }
     "#).expect("compile generated machine");
     let out = ProcessSpec::new(root.path().join("runner"))
         .run()
         .expect("machine driver");
     assert!(out.success(), "{}", out.stderr_lossy());
-    let hits = out
-        .stdout_lossy()
-        .lines()
-        .map(|s| serde_json::from_str(s).expect("hit"))
-        .collect();
-    assert_eq!(slots.decode(hits).expect("slots"), expected);
+    let mut hits = Vec::new();
+    let mut mcdc = Vec::new();
+    for line in out.stdout_lossy().lines() {
+        if let Some(rest) = line.strip_prefix("H:") {
+            hits.push(serde_json::from_str(rest).expect("hit"));
+        } else if let Some(rest) = line.strip_prefix("M:") {
+            mcdc.push(serde_json::from_str(rest).expect("mcdc"));
+        }
+    }
+    assert_eq!(slots.decode(hits, mcdc).expect("slots"), expected);
 }
 
 #[test]

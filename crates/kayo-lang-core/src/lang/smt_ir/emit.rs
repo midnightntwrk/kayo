@@ -164,7 +164,7 @@ struct Encoder {
 pub const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
 
 /// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys.
-pub const Z3_ENC_VERSION: u32 = 3;
+pub const Z3_ENC_VERSION: u32 = 4;
 
 fn fmt_float_lit(w: FW, bits: u64) -> String {
     match w {
@@ -652,15 +652,15 @@ impl Query {
     /// Emits a premises-only SMT script for vacuity detection.
     ///
     /// Returns `Some(script)` when the query has explicit preconditions (`guards`, or a top-level
-    /// `lhs ==> rhs` implication goal) whose joint satisfiability should be verified before
-    /// accepting an `unsat` proof as non-vacuous.
+    /// `lhs ==> rhs` implication chain — including through `let` bindings and nested `A ==> (B ==> C)`)
+    /// whose joint satisfiability should be verified before accepting an `unsat` proof as non-vacuous.
     #[doc(hidden)]
     #[must_use]
     pub fn premises_only_script(&self) -> Option<String> {
-        let antecedent = match &self.goal {
-            Some(E::BoolBin(SmtBoolOp::Implies, lhs, _)) => Some(lhs.as_ref()),
-            _ => None,
-        };
+        let antecedent = self
+            .goal
+            .as_ref()
+            .and_then(extract_implication_premises);
         if self.guards.is_empty() && antecedent.is_none() {
             return None;
         }
@@ -677,7 +677,7 @@ impl Query {
         for eq in post {
             let _ = writeln!(enc.text, "(assert {eq})");
         }
-        if let Some(ant) = antecedent {
+        if let Some(ant) = &antecedent {
             let val = enc.expr(ant, "true");
             enc.require_defined();
             let _ = writeln!(enc.text, "(assert {val})");
@@ -748,5 +748,25 @@ impl Query {
         }
         enc.text.push_str(")))\n");
         Some(enc.text)
+    }
+}
+
+/// Recursively peels chained implications (`A ==> (B ==> C)`) and enclosing `let` bindings
+/// (`let y = e; A ==> B`) into a single joint premise expression whose satisfiability verifies
+/// non-vacuity of the implication law.
+fn extract_implication_premises(e: &E) -> Option<E> {
+    match e {
+        E::Let(id, sort, val, body) => {
+            let inner = extract_implication_premises(body)?;
+            Some(E::Let(*id, *sort, val.clone(), Box::new(inner)))
+        }
+        E::BoolBin(SmtBoolOp::Implies, lhs, rhs) => {
+            if let Some(more) = extract_implication_premises(rhs) {
+                Some(E::BoolBin(SmtBoolOp::And, lhs.clone(), Box::new(more)))
+            } else {
+                Some((**lhs).clone())
+            }
+        }
+        _ => None,
     }
 }

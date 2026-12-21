@@ -408,6 +408,10 @@ pub struct MutantKillWitness {
     pub mutant_world1_digest: ContentDigest,
     /// Stable identifier of the killing corpus case.
     pub killer_case_id: String,
+    /// Additional CoreEval-verified killing corpus case IDs (for deterministic warm-cache
+    /// kill-matrix & Ammann/Kurtz dynamic dominator stability).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_killer_case_ids: Vec<String>,
     /// Evaluation leg on which both outcomes were observed (e.g. `"core-eval"`).
     pub leg: String,
     /// Canonical baseline outcome for `killer_case_id` on `leg`.
@@ -1551,6 +1555,7 @@ test t_left { lhs_fn(5) }
             baseline_world1_digest: table_a.world1_digest,
             mutant_world1_digest: table_mut.world1_digest,
             killer_case_id: "t_left".to_owned(),
+            extra_killer_case_ids: Vec::new(),
             leg: "core-eval".to_owned(),
             baseline_outcome: "finished:int(6)".to_owned(),
             mutant_outcome: "finished:int(104)".to_owned(),

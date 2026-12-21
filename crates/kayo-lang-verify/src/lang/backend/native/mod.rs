@@ -1634,7 +1634,13 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
 
     extra_body.push_str("    __kayo_hooks.__charge_call()?;\n");
     if let Some(req) = &f.requires {
-        let r_expr = ectx.emit_expr(req, Some(&TypeExpr::Bool));
+        let r_expr = if let Some(slots) = &ctx.coverage
+            && let Some(gid) = slots.guard_id(&format!("fn::{}", f.name))
+        {
+            emit_mcdc_guard_expr(&mut ectx, req, gid)
+        } else {
+            ectx.emit_expr(req, Some(&TypeExpr::Bool))
+        };
         let _ = writeln!(
             extra_body,
             "    if !({r_expr}) {{ return Err(\"fn-requires-failed\"); }}"
@@ -1651,6 +1657,73 @@ fn fn_body(f: &FnDecl, ctx: &TypeCtx) -> String {
 
     let body = ectx.emit_expr(&f.body, Some(&f.ret_ty));
     format!("{extra_body}    Ok({body})")
+}
+
+pub(super) fn emit_mcdc_guard_expr(
+    ectx: &mut EmitCtx<'_>,
+    expr: &crate::lang::core_ir::Expr,
+    guard_slot: usize,
+) -> String {
+    let atom_count = crate::lang::coverage::count_guard_atoms(expr);
+    if atom_count == 0 || atom_count > crate::lang::coverage::MAX_MCDC_ATOMS {
+        return ectx.emit_expr(expr, Some(&TypeExpr::Bool));
+    }
+    let vec_var = ectx.fresh("mcdc");
+    let mut next_atom = 0usize;
+    let body = emit_mcdc_rec(ectx, expr, &vec_var, &mut next_atom);
+    let prefix: u64 = (atom_count as u64) << 56;
+    format!(
+        "{{ let mut {vec_var}: u64 = {prefix}u64; let __mcdc_d: bool = ({body}); __cov::guard_mcdc({guard_slot}, {vec_var} | u64::from(__mcdc_d)); __mcdc_d }}"
+    )
+}
+
+fn emit_mcdc_rec(
+    ectx: &mut EmitCtx<'_>,
+    expr: &crate::lang::core_ir::Expr,
+    vec_var: &str,
+    next_atom: &mut usize,
+) -> String {
+    use crate::lang::ast::{BinOp, UnOp};
+    use crate::lang::core_ir::Expr;
+    match expr {
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let l = emit_mcdc_rec(ectx, lhs, vec_var, next_atom);
+            let r = emit_mcdc_rec(ectx, rhs, vec_var, next_atom);
+            format!("(({l}) && ({r}))")
+        }
+        Expr::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let l = emit_mcdc_rec(ectx, lhs, vec_var, next_atom);
+            let r = emit_mcdc_rec(ectx, rhs, vec_var, next_atom);
+            format!("(({l}) || ({r}))")
+        }
+        Expr::Unary {
+            op: UnOp::Not,
+            expr: inner,
+            ..
+        } => {
+            let i = emit_mcdc_rec(ectx, inner, vec_var, next_atom);
+            format!("!({i})")
+        }
+        leaf => {
+            let idx = *next_atom;
+            *next_atom += 1;
+            let shift = 1 + 2 * idx;
+            let e = ectx.emit_expr(leaf, Some(&TypeExpr::Bool));
+            format!(
+                "{{ let __a: bool = ({e}); {vec_var} |= (if __a {{ 2u64 }} else {{ 1u64 }}) << {shift}; __a }}"
+            )
+        }
+    }
 }
 
 fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {

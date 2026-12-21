@@ -30,7 +30,7 @@ pub(super) fn finalize_audit_report(
     corpus_len: usize,
     cases: Vec<CaseAuditEntry>,
     coverage: SpecCoverageReport,
-    mutations: MutationKillReport,
+    mut mutations: MutationKillReport,
     curated_mutations: Option<CuratedMutationSummary>,
     properties: Vec<FlowPropertyResult>,
     spec_properties: Vec<super::SpecProperty>,
@@ -357,7 +357,74 @@ pub(super) fn finalize_audit_report(
         }
     }
 
-    // --- Section 2b: Mutant Kills (measures corpus strength alongside Coverage) ---
+    // --- Section 2b: Mutant Kills & Ammann/Kurtz Dominator Ranking ---
+    // Only count failing survivors (`!e.holds`), never `expect_survive = true` curated entries!
+    let curated_survived: Vec<String> = curated_mutations
+        .as_ref()
+        .filter(|c| c.executed)
+        .map(|c| {
+            c.entries
+                .iter()
+                .filter(|e| e.status == "survived" && !e.holds)
+                .map(|e| e.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let survivor_ranking = super::mutant_dominators::rank_surviving_mutants(
+        &curated_survived,
+        if plan.mutations.value {
+            &mutations.survived
+        } else {
+            &[]
+        },
+        &mutations.coverage_lies,
+        &mutations.unreached,
+    );
+    let mut combined_kill_matrix: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    if let Some(cur) = &curated_mutations
+        && cur.executed
+    {
+        for e in &cur.entries {
+            if e.status == "static_refused" {
+                let mut ks = std::collections::BTreeSet::new();
+                ks.insert("<static-check>".to_owned());
+                combined_kill_matrix.insert(format!("curated::{}", e.id), ks);
+            } else if e.status == "killed" {
+                let mut ks: std::collections::BTreeSet<String> =
+                    e.killer_cases.iter().cloned().collect();
+                if let Some(k) = &e.killer_case {
+                    ks.insert(k.clone());
+                }
+                if !ks.is_empty() {
+                    combined_kill_matrix.insert(format!("curated::{}", e.id), ks);
+                }
+            }
+        }
+    }
+    if plan.mutations.value {
+        for (tag, killer) in mutations.killed_tags.iter().zip(&mutations.killed_by) {
+            let mut ks: std::collections::BTreeSet<String> = mutations
+                .killed_by_all
+                .get(tag)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect();
+            if let Some(k) = killer {
+                ks.insert(k.clone());
+            }
+            if !ks.is_empty() {
+                combined_kill_matrix.insert(tag.clone(), ks);
+            }
+        }
+    }
+    if !combined_kill_matrix.is_empty() || survivor_ranking.surviving_dominators > 0 {
+        mutations.dominator_summary = Some(super::mutant_dominators::build_dominator_summary(
+            &combined_kill_matrix,
+            &survivor_ranking,
+        ));
+    }
     if let Some(cur) = &curated_mutations
         && cur.executed
         && cur.total > 0
@@ -440,6 +507,18 @@ pub(super) fn finalize_audit_report(
         for s in &mutations.survived {
             let (cid, mtag) = s.split_once("::").unwrap_or((s.as_str(), ""));
             let is_lie = mutations.coverage_lies.contains(s);
+            let dom_note = match survivor_ranking.by_id.get(s) {
+                Some(info) if info.subsumes_count > 0 => {
+                    format!(" [dominates +{} sibling survivor(s)]", info.subsumes_count)
+                }
+                Some(info) if info.subsumed_by.is_some() => {
+                    format!(
+                        " [subsumed by `{}`]",
+                        info.subsumed_by.as_deref().unwrap_or("")
+                    )
+                }
+                _ => String::new(),
+            };
             let action = if mtag.starts_with("grammar.") {
                 format!("Add a corpus case exercising the grammar distinction `{mtag}`")
             } else {
@@ -455,9 +534,9 @@ pub(super) fn finalize_audit_report(
                 id: s.clone(),
                 file: cases.iter().find(|c| c.id == cid).map(|c| c.path.clone()),
                 summary: if is_lie {
-                    format!("Coverage lie: `{mtag}` in `{cid}` was reached yet mutant survived")
+                    format!("Coverage lie: `{mtag}` in `{cid}` was reached yet mutant survived{dom_note}")
                 } else {
-                    format!("Surviving mutant `{mtag}` in `{cid}`")
+                    format!("Surviving mutant `{mtag}` in `{cid}`{dom_note}")
                 },
                 action,
             });
@@ -896,7 +975,7 @@ pub(super) fn finalize_audit_report(
     }
     let mut policy_failures = vec![];
     super::properties::reconcile(&spec_properties, &mut axes, &mut gaps, &mut policy_failures);
-    gaps.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.id.cmp(&b.id)));
+    super::mutant_dominators::sort_gaps_with_dominators(&mut gaps, &survivor_ranking);
 
     let mut gate_failures = soundness_failures.clone();
     gate_failures.extend(policy_failures);

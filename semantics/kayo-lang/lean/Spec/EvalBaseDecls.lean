@@ -54,5 +54,17 @@ structure LrTable where
   rules : (List CfgRule)
   action : (KayoMap (UInt64 × String) LrAction)
   goto : (KayoMap (UInt64 × String) UInt64)
+inductive Re where
+  | Empty : Re
+  | Eps : Re
+  | Byte : UInt8 → Re
+  | Class : Bool → (List (UInt8 × UInt8)) → Re
+  | Seq : Re → Re → Re
+  | Alt : Re → Re → Re
+  | Star : Re → Re
+inductive ReBraceQuant where
+  | NotQuant : ReBraceQuant
+  | Valid : UInt64 → (Option UInt64) → UInt64 → ReBraceQuant
+  | Invalid : ReBraceQuant
 
 end KayoSpec

@@ -122,20 +122,94 @@ fn token_val_for_term(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) 
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "context-aware LR(1) shift/reduce loop with exact lexer-boundary and negative-parse coverage marks"
+)]
 pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'_>) -> Option<Val> {
     let table = get_or_build_lr_table(g, w);
     let mut state_stack: Vec<usize> = vec![0];
     let mut val_stack: Vec<Val> = Vec::new();
     let mut byte_pos = 0usize;
+    let mut prev_tok: Option<String> = None;
 
     loop {
         let state = *state_stack.last()?;
-        let (lookahead_tid, lookahead_text, _start, next_byte_pos) =
-            scan_next_token_context_aware(g, &table, state, src, byte_pos)?;
+        let Some((lookahead_tid, lookahead_text, tok_start, next_byte_pos)) =
+            scan_next_token_context_aware(g, &table, state, src, byte_pos)
+        else {
+            if let Some(rc) = &w.rich_cov {
+                let (trivia_end, fail_pos) =
+                    match crate::lang::cst_runtime::grammar_skip_trivia_offset(g, src, byte_pos) {
+                        Ok(after) => (after, after),
+                        Err(fp) => (fp, fp),
+                    };
+                if trivia_end > byte_pos
+                    && let Some(trivia) = src.get(byte_pos..trivia_end)
+                {
+                    let mut cov = rc.borrow_mut();
+                    for bkey in
+                        crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(g, trivia)
+                    {
+                        cov.record_lexer_boundary(bkey);
+                    }
+                }
+                let mut recorded_prefix = false;
+                if let Some(rest) = src.get(fail_pos..)
+                    && let Some(tok_name) =
+                        crate::lang::cst_runtime::grammar_classify_lex_prefix(g, rest)
+                {
+                    rc.borrow_mut()
+                        .record_grammar_negative(format!("lex_prefix::{}::{tok_name}", g.name));
+                    recorded_prefix = true;
+                }
+                if !recorded_prefix
+                    && let Some(nt) =
+                        crate::lang::cst_runtime::grammar_lr_error_nt_class(g, state)
+                {
+                    rc.borrow_mut()
+                        .record_grammar_negative(format!("lr_error::{}::{nt}", g.name));
+                }
+            }
+            return None;
+        };
+        if let Some(rc) = &w.rich_cov {
+            if tok_start > byte_pos
+                && let Some(trivia) = src.get(byte_pos..tok_start)
+            {
+                let mut cov = rc.borrow_mut();
+                for bkey in crate::lang::cst_runtime::grammar_detect_ws_comment_overlaps(g, trivia)
+                {
+                    cov.record_lexer_boundary(bkey);
+                }
+            }
+            if let Some(prev) = &prev_tok
+                && !lookahead_text.is_empty()
+                && let Some(hkey) = crate::lang::cst_runtime::grammar_detect_merge_hazard_boundary(
+                    g,
+                    prev,
+                    &lookahead_text,
+                )
+            {
+                rc.borrow_mut().record_lexer_boundary(hkey);
+            }
+        }
 
-        match table.actions[state].get(&lookahead_tid).copied()? {
+        let Some(act) = table.actions[state].get(&lookahead_tid).copied() else {
+            if let Some(rc) = &w.rich_cov
+                && let Some(nt) = crate::lang::cst_runtime::grammar_lr_error_nt_class(g, state)
+            {
+                rc.borrow_mut()
+                    .record_grammar_negative(format!("lr_error::{}::{nt}", g.name));
+            }
+            return None;
+        };
+        match act {
             LrAction::Shift(next_state) => {
                 let tok_val = token_val_for_term(g, &table, lookahead_tid, &lookahead_text)?;
+                if !lookahead_text.is_empty() {
+                    prev_tok = Some(lookahead_text);
+                }
                 state_stack.push(next_state);
                 val_stack.push(tok_val);
                 byte_pos = next_byte_pos;
@@ -159,7 +233,16 @@ pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'
                 val_stack.push(reduced);
             }
             LrAction::Accept => return val_stack.pop(),
-            LrAction::NonAssocError => return None,
+            LrAction::NonAssocError => {
+                if let Some(rc) = &w.rich_cov
+                    && let Some(key) =
+                        crate::lang::cst_runtime::grammar_non_assoc_key_at(g, state, lookahead_tid)
+                {
+                    rc.borrow_mut()
+                        .record_grammar_negative(format!("lr_non_assoc::{}::{key}", g.name));
+                }
+                return None;
+            }
         }
     }
 }
@@ -220,22 +303,42 @@ pub(super) fn reduce_lr_prod(
                         let parent_key = format!("{}::{enum_name}::{variant}", g.name);
                         let mut cov = rc.borrow_mut();
                         cov.record_grammar_parse(&parent_key);
-                        for arg in &args {
+                        for (&rhs_idx, arg) in arg_slots.iter().zip(&args) {
+                            let nt_slot = matches!(
+                                prod.rhs.get(rhs_idx),
+                                Some(crate::lang::grammar_lr::CfgSym::NonTerm(_))
+                            )
+                            .then(|| {
+                                prod.rhs[..rhs_idx]
+                                    .iter()
+                                    .filter(|sym| {
+                                        matches!(sym, crate::lang::grammar_lr::CfgSym::NonTerm(_))
+                                    })
+                                    .count()
+                            });
+                            let mut record_child = |ce: &str, cv: &str| {
+                                let child_key = format!("{}::{ce}::{cv}", g.name);
+                                cov.record_syntax_path(parent_key.clone(), child_key.clone());
+                                if let Some(slot) = nt_slot {
+                                    cov.record_syntax_slot(parent_key.clone(), slot, child_key);
+                                }
+                            };
                             match arg {
                                 Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) => {
-                                    cov.record_syntax_path(
-                                        parent_key.clone(),
-                                        format!("{}::{ce}::{cv}", g.name),
-                                    );
+                                    record_child(ce, cv);
+                                }
+                                Val::Some(inner) => {
+                                    if let Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) =
+                                        inner.as_ref()
+                                    {
+                                        record_child(ce, cv);
+                                    }
                                 }
                                 Val::List(vs) => {
                                     for v in vs {
                                         if let Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) = v
                                         {
-                                            cov.record_syntax_path(
-                                                parent_key.clone(),
-                                                format!("{}::{ce}::{cv}", g.name),
-                                            );
+                                            record_child(ce, cv);
                                         }
                                     }
                                 }
@@ -250,6 +353,10 @@ pub(super) fn reduce_lr_prod(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "token-list LR(1) shift/reduce loop with exact nullable-token and negative-parse coverage marks"
+)]
 pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> Option<Val> {
     let table = get_or_build_lr_table(g, w);
     let mut state_stack: Vec<usize> = vec![0];
@@ -263,6 +370,28 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
             if let Some(pair) = classify_lr_token(g, &table, state, &owned_toks[pos]) {
                 pair
             } else {
+                // Record nullable-token empty boundary when `""` is rejected by a nullable token DFA.
+                if owned_toks[pos].is_empty()
+                    && let Some(rc) = &w.rich_cov
+                {
+                    let state_acts = &table.actions[state];
+                    for spec in &g.tokens {
+                        if !spec.is_skip
+                            && let Some(&tid) = table.cfg.tok_to_term.get(&spec.name)
+                            && state_acts.contains_key(&tid)
+                            && g.token_dfas.get(&spec.name).is_some_and(|dfa| {
+                                dfa.states
+                                    .get(dfa.start as usize)
+                                    .is_some_and(|st| st.accept)
+                            })
+                        {
+                            rc.borrow_mut().record_lexer_boundary(format!(
+                                "tok_boundary::{}::{}::nullable_empty",
+                                g.name, spec.name
+                            ));
+                        }
+                    }
+                }
                 // Context-aware split of compound punctuation token (e.g. `>>` -> `>` + `>`)
                 let cur = owned_toks[pos].clone();
                 let mut split_hit = None;
@@ -279,13 +408,41 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
                         break;
                     }
                 }
-                split_hit?
+                if let Some(pair) = split_hit {
+                    pair
+                } else {
+                    if let Some(rc) = &w.rich_cov {
+                        if let Some(tok_name) =
+                            crate::lang::cst_runtime::grammar_classify_lex_prefix(g, &cur)
+                        {
+                            rc.borrow_mut().record_grammar_negative(format!(
+                                "lex_prefix::{}::{tok_name}",
+                                g.name
+                            ));
+                        } else if let Some(nt) =
+                            crate::lang::cst_runtime::grammar_lr_error_nt_class(g, state)
+                        {
+                            rc.borrow_mut()
+                                .record_grammar_negative(format!("lr_error::{}::{nt}", g.name));
+                        }
+                    }
+                    return None;
+                }
             }
         } else {
             (0usize, Val::Unit)
         };
 
-        match table.actions[state].get(&lookahead_tid).copied()? {
+        let Some(act) = table.actions[state].get(&lookahead_tid).copied() else {
+            if let Some(rc) = &w.rich_cov
+                && let Some(nt) = crate::lang::cst_runtime::grammar_lr_error_nt_class(g, state)
+            {
+                rc.borrow_mut()
+                    .record_grammar_negative(format!("lr_error::{}::{nt}", g.name));
+            }
+            return None;
+        };
+        match act {
             LrAction::Shift(next_state) => {
                 state_stack.push(next_state);
                 val_stack.push(lookahead_val);
@@ -312,7 +469,16 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
             LrAction::Accept => {
                 return val_stack.pop();
             }
-            LrAction::NonAssocError => return None,
+            LrAction::NonAssocError => {
+                if let Some(rc) = &w.rich_cov
+                    && let Some(key) =
+                        crate::lang::cst_runtime::grammar_non_assoc_key_at(g, state, lookahead_tid)
+                {
+                    rc.borrow_mut()
+                        .record_grammar_negative(format!("lr_non_assoc::{}::{key}", g.name));
+                }
+                return None;
+            }
         }
     }
 }

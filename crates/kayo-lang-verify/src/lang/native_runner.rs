@@ -393,6 +393,11 @@ fn response(call: &Arg) -> String {
         if i != 0 { row.push(','); }
         write!(row, "[{slot},{count}]").unwrap();
     }
+    row.push_str("],\"mcdc\":[");
+    for (i,(gid,vec_bits)) in spec::__cov::take_mcdc().into_iter().enumerate() {
+        if i != 0 { row.push(','); }
+        write!(row, "[{gid},{vec_bits}]").unwrap();
+    }
     row.push_str("]}");
     row
 }
@@ -402,6 +407,8 @@ fn response(call: &Arg) -> String {
 struct Response {
     outcome: CanonicalOutcome,
     hits: Vec<(usize, u32)>,
+    #[serde(default)]
+    mcdc: Vec<(usize, u64)>,
 }
 
 fn coverage_key(core: &CoreProgram, lib: &str, driver: &str, digest: &str) -> Option<String> {
@@ -413,7 +420,7 @@ fn coverage_key(core: &CoreProgram, lib: &str, driver: &str, digest: &str) -> Op
         driver,
     );
     let mut hash = blake3::Hasher::new();
-    for field in ["coverage-v1", &base, digest] {
+    for field in ["coverage-v2", &base, digest] {
         kayo_cas_core::update_len_prefixed(&mut hash, field.as_bytes());
     }
     Some(format!("{}-cov", hash.finalize().to_hex()))
@@ -493,7 +500,7 @@ pub fn evaluate_native_coverage(
                 return Err(message);
             }
             let coverage = slots
-                .decode(row.hits)
+                .decode(row.hits, row.mcdc)
                 .ok_or("invalid native coverage slot")?;
             Ok((outcome, coverage))
         })

@@ -36,6 +36,21 @@ pub struct PropertyOutcome {
     pub failures: Vec<String>,
 }
 
+/// Ammann–Delamaro–Offutt (ICST '14) / Kurtz (FSE '14) mutant subsumption & dominator summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MutantDominatorSummary {
+    /// Size of the minimal dynamic dominator set `D_killed` over killed mutants (`∅ != K(m1) ⊆ K(m2)`).
+    pub dynamic_dominators: usize,
+    /// Killed mutants subsumed by a harder mutant or kill-equivalent cluster.
+    pub dynamic_subsumed: usize,
+    /// Number of minimal static-dominator root survivors (after operator/site subsumption).
+    pub surviving_dominators: usize,
+    /// Surviving sibling mutants statically subsumed by a harder root survivor at the same site.
+    pub surviving_subsumed: usize,
+    /// Dominator mutation score in tenths of a percent (`1000` = `100.0%`).
+    pub dominator_score_pct_tenths: u32,
+}
+
 /// Summary of Core-IR semantic mutation testing across valid specs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MutationKillReport {
@@ -49,6 +64,10 @@ pub struct MutationKillReport {
     /// Optional corpus case ID that killed each entry in `killed_tags` (1:1 aligned when known).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub killed_by: Vec<Option<String>>,
+    /// Full in-cone kill matrix (`mutant_tag -> sorted killing case IDs`) when collected via
+    /// `MutantSchemata` (eliminates killer-first bias in corpus minimization & dynamic dominators).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub killed_by_all: std::collections::BTreeMap<String, Vec<String>>,
     /// Mutants that survived (potential corpus coverage blind spots).
     pub survived: Vec<String>,
     /// Mutants without a confirmed kill whose replay did not complete.
@@ -60,6 +79,9 @@ pub struct MutationKillReport {
     /// Subset of surviving mutants whose mutated site WAS covered dynamically ("Coverage Lies").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coverage_lies: Vec<String>,
+    /// Ammann/Kurtz dynamic & static dominator/subsumption summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dominator_summary: Option<MutantDominatorSummary>,
 }
 
 /// Summary of differential anti-hardcoding mutants run against every agreeing backend leg.

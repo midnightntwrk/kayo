@@ -470,15 +470,25 @@ pub(super) fn try_one_rule(
     env.absorb(init_env);
     // 2. Evaluate all `where` clauses atomically
     let mut emitted = Val::None;
-    for wc in &rule.where_clauses {
+    for (wi, wc) in rule.where_clauses.iter().enumerate() {
         match wc {
-            WhereClause::Requires(cond) => match eval_expr(cond, world, &mut env) {
-                EvalFlow::Ok(Val::Bool(true)) => {}
-                EvalFlow::Ok(Val::Bool(false)) | EvalFlow::PropNone => return StepFlow::Stuck,
-                EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
-                EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
-                _ => return StepFlow::Refused("requires-non-bool".to_owned()),
-            },
+            WhereClause::Requires(cond) => {
+                let gid = if rule.else_of.is_none() {
+                    world.rich_cov.as_ref().and_then(|rc| {
+                        rc.borrow()
+                            .guard_id(&format!("rule::{}::{}#{wi}", machine.name, rule.name))
+                    })
+                } else {
+                    None
+                };
+                match super::expr::eval_guard_with_mcdc(cond, world, &mut env, gid) {
+                    EvalFlow::Ok(Val::Bool(true)) => {}
+                    EvalFlow::Ok(Val::Bool(false)) | EvalFlow::PropNone => return StepFlow::Stuck,
+                    EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
+                    EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
+                    _ => return StepFlow::Refused("requires-non-bool".to_owned()),
+                }
+            }
             WhereClause::Let(pat, expr) => match eval_expr(expr, world, &mut env) {
                 EvalFlow::Ok(val) => {
                     let scope = Scope::fresh(&env);

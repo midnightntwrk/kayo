@@ -2357,3 +2357,556 @@ expect = "ok:int(1)"
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end CoreEval/Native guard MC/DC parity and strict --gate verification"
+)]
+fn guard_mcdc_core_eval_native_parity_and_strict_gate() {
+    use kayo_dsl::lang::compare::evaluate_native_coverage;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-guard-mcdc-strict-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+
+    let spec = r#"
+fn guarded(x: Int, y: Int, z: Int) -> Int
+    requires (x > 0 && y > 0) || z == 1
+{
+    x + y + z
+}
+
+fn eval_src(s: Str) -> Int {
+    if s == "tt0" {
+        guarded(1, 2, 0)
+    } else if s == "tf0" {
+        guarded(1, 0, 0)
+    } else if s == "ff0" {
+        guarded(0, 0, 0)
+    } else if s == "ff1" {
+        guarded(0, 0, 1)
+    } else {
+        0
+    }
+}
+
+test t_tt0 { eval_src("tt0") }
+test t_tf0 { eval_src("tf0") }
+test t_ff0 { eval_src("ff0") }
+test t_ff1 { eval_src("ff1") }
+"#;
+    let core = elaborate_spec(spec).expect("elaborate");
+    let shared_schema = std::sync::Arc::new(CoverageSchema::from_program(&core));
+    let tests: Vec<_> = core.tests.iter().collect();
+    let native_rows = evaluate_native_coverage(&core, &tests, &BTreeMap::new())
+        .expect("native cov")
+        .expect("supported");
+    for (t, (_, native_cov)) in tests.iter().zip(&native_rows) {
+        let (_, core_cov) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+            &core,
+            t,
+            &shared_schema,
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            *native_cov, core_cov,
+            "Native vs CoreEval MC/DC parity mismatch on {}",
+            t.name
+        );
+    }
+
+    // Write spec WITHOUT inline `test t_tf0` so the corpus alone drives coverage;
+    // missing `c-tf0` means atom_1 (`y > 0`) lacks an independent flip pair!
+    let spec_no_tests = r#"
+fn guarded(x: Int, y: Int, z: Int) -> Int
+    requires (x > 0 && y > 0) || z == 1
+{
+    x + y + z
+}
+
+fn eval_src(s: Str) -> Int {
+    if s == "tt0" {
+        guarded(1, 2, 0)
+    } else if s == "tf0" {
+        guarded(1, 0, 0)
+    } else if s == "ff0" {
+        guarded(0, 0, 0)
+    } else if s == "ff1" {
+        guarded(0, 0, 1)
+    } else {
+        0
+    }
+}
+"#;
+    std::fs::write(tmp.join("spec/mini.kayo"), spec_no_tests).expect("write spec");
+    std::fs::write(tmp.join("cases/tt0.txt"), "tt0").expect("write tt0");
+    std::fs::write(tmp.join("cases/tf0.txt"), "tf0").expect("write tf0");
+    std::fs::write(tmp.join("cases/ff0.txt"), "ff0").expect("write ff0");
+    std::fs::write(tmp.join("cases/ff1.txt"), "ff1").expect("write ff1");
+
+    let manifest_missing = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 1
+guard_mcdc = "strict"
+non_vacuous = "strict"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-tt0"
+file = "cases/tt0.txt"
+expect = "ok:int(3)"
+
+[[program]]
+id = "c-ff0"
+file = "cases/ff0.txt"
+expect = "refused:fn-requires-failed"
+
+[[program]]
+id = "c-ff1"
+file = "cases/ff1.txt"
+expect = "ok:int(1)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_missing).expect("write manifest");
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: false,
+        run_prove: false,
+        gate: true,
+        ..AuditOptions::default()
+    };
+    let rep_fail = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit");
+    assert!(
+        !rep_fail.gate_ok,
+        "guard_mcdc = strict MUST fail --gate when atom_1 lacks independent flip pair"
+    );
+    assert!(
+        rep_fail
+            .gaps
+            .iter()
+            .any(|g| g.axis == "guard-mcdc" && g.id == "mcdc::fn::guarded::atom_1"),
+        "expected uncovered mcdc::fn::guarded::atom_1 gap, got: {:?}",
+        rep_fail.gaps
+    );
+
+    // Add `c-tf0` -> now all 3 atoms (`x > 0`, `y > 0`, `z == 1`) have independent flip pairs!
+    let manifest_complete = format!(
+        "{manifest_missing}\n[[program]]\nid = \"c-tf0\"\nfile = \"cases/tf0.txt\"\nexpect = \"refused:fn-requires-failed\"\n"
+    );
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_complete).expect("write full manifest");
+    let rep_pass = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit full");
+    assert!(
+        rep_pass.gate_ok,
+        "guard_mcdc = strict + non_vacuous = strict should PASS once all 3 atoms flip independently; gate_failures={:?}",
+        rep_pass.gate_failures
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end Z3 vacuity check plus World-1 non_vacuous strict --gate and --no-prove verification"
+)]
+fn law_and_guard_non_vacuity_z3_chained_let_and_strict_gate() {
+    use kayo_dsl::lang::prove::{prove_core_laws_with_z3, LawProofStatus};
+
+    let spec = r"
+law vacuous_chained_implies: forall x: Int . {
+    (x > 10) ==> ((x < 5) ==> (x == 999))
+};
+
+law vacuous_let_wrapped_implies: forall x: Int . {
+    let y = x + 1;
+    (y > 10) ==> ((y < 5) ==> (y == 999))
+};
+
+law valid_chained_implies: forall x: Int . {
+    (x > 0) ==> ((x < 10) ==> (x + 1 > 1))
+};
+";
+    let core = elaborate_spec(spec).expect("elaborate");
+    let report = prove_core_laws_with_z3(&core).expect("z3 prove");
+    let status_of = |name: &str| {
+        report
+            .laws
+            .iter()
+            .find(|l| l.name == name)
+            .expect("law entry")
+    };
+    let c = status_of("vacuous_chained_implies");
+    assert_eq!(c.status, LawProofStatus::Refuted, "chained vacuous law must be Refuted: {c:?}");
+    assert!(
+        c.detail.as_deref().unwrap_or("").contains("vacuous"),
+        "expected vacuous detail, got {c:?}"
+    );
+    let l = status_of("vacuous_let_wrapped_implies");
+    assert_eq!(l.status, LawProofStatus::Refuted, "let-wrapped vacuous law must be Refuted: {l:?}");
+    assert!(
+        l.detail.as_deref().unwrap_or("").contains("vacuous"),
+        "expected vacuous detail, got {l:?}"
+    );
+    let v = status_of("valid_chained_implies");
+    assert_eq!(v.status, LawProofStatus::Proved, "non-vacuous chained law must be Proved: {v:?}");
+
+    // Also verify `non_vacuous = "strict"` fails --gate when a World-1 guard never evaluates true!
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-non-vacuous-strict-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+    let nv_spec = r#"
+fn positive_only(x: Int) -> Int
+    requires x > 0
+{
+    x + 1
+}
+fn eval_src(s: Str) -> Int {
+    if s == "neg" { positive_only(-1) } else { positive_only(5) }
+}
+law pos_law: forall x: Int . {
+    (x > 0) ==> (positive_only(x) > 1)
+};
+"#;
+    std::fs::write(tmp.join("spec/mini.kayo"), nv_spec).expect("write spec");
+    std::fs::write(tmp.join("cases/neg.txt"), "neg").expect("write neg");
+    std::fs::write(tmp.join("cases/pos.txt"), "pos").expect("write pos");
+    let manifest_vac = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 1
+non_vacuous = "strict"
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-neg"
+file = "cases/neg.txt"
+expect = "refused:fn-requires-failed"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_vac).expect("write manifest");
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: false,
+        run_prove: false,
+        gate: true,
+        ..AuditOptions::default()
+    };
+    let rep_fail = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit");
+    assert!(
+        !rep_fail.gate_ok,
+        "non_vacuous = strict MUST fail when positive_only's requires was never witnessed true"
+    );
+    assert!(
+        rep_fail
+            .gaps
+            .iter()
+            .any(|g| g.axis == "non-vacuity" && g.id == "non_vacuous::fn::positive_only"),
+        "expected non_vacuous::fn::positive_only gap, got {:?}",
+        rep_fail.gaps
+    );
+
+    let rep_no_prove = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: false,
+            gate: false,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit no_prove");
+    assert!(
+        !rep_no_prove
+            .gaps
+            .iter()
+            .any(|g| g.id.starts_with("law_antecedent::")),
+        "--no-prove must not emit false law_antecedent gaps: {:?}",
+        rep_no_prove.gaps
+    );
+
+    let manifest_ok = format!(
+        "{manifest_vac}\n[[program]]\nid = \"c-pos\"\nfile = \"cases/pos.txt\"\nexpect = \"ok:int(6)\"\n"
+    );
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_ok).expect("write manifest ok");
+    let rep_ok = run_audit(
+        &tmp.join("hillclimb.toml"),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            run_mutations: false,
+            run_prove: true,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run_audit ok");
+    assert!(
+        rep_ok.gate_ok,
+        "non_vacuous = strict should pass once guard is witnessed true and law is proved: {:?}",
+        rep_ok.gate_failures
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end CoreEval/Native parity across grammar_slots, grammar_negatives, lexer_boundaries, and hub digests"
+)]
+fn grammar_slots_negatives_and_lexer_boundaries_core_native_parity_and_bnf_next() {
+    use kayo_dsl::lang::compare::evaluate_native_coverage;
+
+    let spec = r#"
+tokens CalcLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[skip]
+    LineComment = "[ \t]*//[^\n]*",
+    Hex: U32 = "0x[0-9a-f]+",
+    OptA: Str = "a*",
+}
+
+enum CalcAst {
+    Num(U32),
+    As(Str),
+    Add(CalcAst, CalcAst),
+    Eq(CalcAst, CalcAst),
+}
+
+grammar CalcG: CalcLex <-> CalcAst {
+    Hex(n) <-> CalcAst::Num(n);
+    "a" OptA(s) <-> CalcAst::As(s);
+    a "+" b <-> CalcAst::Add(a, b);
+    a "==" b <-> CalcAst::Eq(a, b);
+    "(" e ")" <-> e;
+
+    precedence {
+        left CalcAst::Add;
+        non_assoc CalcAst::Eq;
+    }
+}
+
+fn eval_case(mode: Str) -> Option<CalcAst> {
+    if mode == "left_nested" {
+        CalcG_parse_str("(0x1 + 0x2) + 0x3")
+    } else if mode == "non_assoc" {
+        CalcG_parse_str("0x1 == 0x2 == 0x3")
+    } else if mode == "lex_prefix" {
+        CalcG_parse_str("// ok\n 0x")
+    } else if mode == "lr_err" {
+        CalcG_parse_str("+ 0x1")
+    } else if mode == "scan_err" {
+        CalcG_parse_str("0x1 @ 0x2")
+    } else if mode == "ws_comment" {
+        CalcG_parse_str(" \n // comment\n 0x1")
+    } else if mode == "nullable" {
+        CalcG_parse(["a", ""])
+    } else {
+        Option::None
+    }
+}
+
+test t_left { eval_case("left_nested") }
+test t_na { eval_case("non_assoc") }
+test t_lp { eval_case("lex_prefix") }
+test t_err { eval_case("lr_err") }
+test t_scan_err { eval_case("scan_err") }
+test t_ws_cmt { eval_case("ws_comment") }
+test t_null { eval_case("nullable") }
+"#;
+    let core = elaborate_spec(spec).expect("elaborate");
+    let schema = CoverageSchema::from_program(&core);
+    let cfg = CoverageConfig {
+        depth: 2,
+        ..CoverageConfig::default()
+    };
+    let u2 = schema.obligations_for_config(&cfg);
+    assert!(u2.contains("syntax_slot::CalcG::CalcAst::Add#0->CalcG::CalcAst::Add"));
+    assert!(u2.contains("syntax_slot::CalcG::CalcAst::Add#1->CalcG::CalcAst::Add"));
+    assert!(u2.contains("lex_prefix::CalcG::Hex"));
+    assert!(u2.contains("lr_error::CalcG::CalcG"));
+    assert!(u2.contains("tok_boundary::CalcG::OptA::nullable_empty"));
+    assert!(u2.contains("tok_boundary::CalcG::comment_0::ws_comment_overlap"));
+    assert!(
+        u2.iter().any(|o| o.starts_with("lr_non_assoc::CalcG::")),
+        "expected lr_non_assoc::CalcG:: obligation in {u2:?}"
+    );
+
+    let shared_schema = std::sync::Arc::new(schema);
+    let tests: Vec<_> = core.tests.iter().collect();
+    let native_rows = evaluate_native_coverage(&core, &tests, &BTreeMap::new())
+        .expect("native cov")
+        .expect("supported");
+    let mut merged = kayo_dsl::lang::coverage::RichCaseCoverage::default();
+    for (t, (_, native_cov)) in tests.iter().zip(&native_rows) {
+        let (_, core_cov) = kayo_dsl::lang::core_eval::eval_test_with_shared_schema(
+            &core,
+            t,
+            &shared_schema,
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            *native_cov, core_cov,
+            "Native vs CoreEval parity mismatch on {}",
+            t.name
+        );
+        if t.name == "t_scan_err" {
+            assert!(
+                core_cov
+                    .hit_obligation_ids()
+                    .contains("lr_error::CalcG::CalcG"),
+                "non-prefix scan failure must mark lr_error::CalcG::CalcG"
+            );
+        }
+        if t.name == "t_ws_cmt" {
+            assert!(
+                core_cov
+                    .hit_obligation_ids()
+                    .contains("tok_boundary::CalcG::comment_0::ws_comment_overlap"),
+                "whitespace followed by comment after newline must mark ws_comment_overlap"
+            );
+        }
+        merged.merge(&core_cov);
+    }
+    let hits = merged.hit_obligation_ids();
+    // Slot-aware precision: `(0x1 + 0x2) + 0x3` hits slot #0 (left child), NOT slot #1 (right child)!
+    assert!(hits.contains("syntax_slot::CalcG::CalcAst::Add#0->CalcG::CalcAst::Add"));
+    assert!(!hits.contains("syntax_slot::CalcG::CalcAst::Add#1->CalcG::CalcAst::Add"));
+    // Negative & lexer-boundary obligations hit identically on both legs!
+    assert!(hits.iter().any(|o| o.starts_with("lr_non_assoc::CalcG::")));
+    assert!(hits.contains("lex_prefix::CalcG::Hex"));
+    assert!(hits.contains("lr_error::CalcG::CalcG"));
+    assert!(hits.contains("tok_boundary::CalcG::OptA::nullable_empty"));
+    assert!(hits.contains("tok_boundary::CalcG::comment_0::ws_comment_overlap"));
+
+    // Verify hub_interface_digest covers all 3 new families so hub waivers invalidate on grammar edits.
+    let core_edited = elaborate_spec(&spec.replace(
+        "Hex: U32 = \"0x[0-9a-f]+\",",
+        "Hex: U32 = \"0x[0-9a-fA-F]+\",",
+    ))
+    .expect("elaborate edited");
+    for fam in ["grammar_slots", "grammar_negatives", "lexer_boundaries"] {
+        let d1 = kayo_dsl::lang::core_hash::hub_interface_digest(&core, fam, "CalcG");
+        let d2 = kayo_dsl::lang::core_hash::hub_interface_digest(&core_edited, fam, "CalcG");
+        assert!(!d1.is_empty(), "hub_interface_digest must support {fam}");
+        assert_ne!(
+            d1, d2,
+            "hub_interface_digest for {fam} must change when CalcG's tokens/grammar change"
+        );
+    }
+}
+
+#[test]
+fn mutant_dominator_ranking_and_summary_in_hillclimb() {
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-mutant-dom-ranking-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("spec")).expect("mkdir spec");
+    std::fs::create_dir_all(tmp.join("cases")).expect("mkdir cases");
+
+    let spec = r#"
+fn eval_src(s: Str) -> Int {
+    if s == "a" {
+        classify(10)
+    } else {
+        0
+    }
+}
+fn classify(x: Int) -> Int {
+    if x < 5 && x == 10 {
+        1
+    } else {
+        2
+    }
+}
+fn never_called(x: Int) -> Int {
+    x + 1
+}
+"#;
+    std::fs::write(tmp.join("spec/mini.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.join("cases/a.txt"), "a").expect("write a");
+    let manifest = r#"
+[spec]
+entry = "spec/mini.kayo"
+driver = "source"
+eval = "eval_src"
+legs = ["core-eval"]
+
+[oracle]
+kind = "none"
+
+[[program]]
+id = "c-a"
+file = "cases/a.txt"
+expect = "ok:int(2)"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest).expect("write manifest");
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: true,
+        run_prove: false,
+        gate: false,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&tmp.join("hillclimb.toml"), &opts).expect("run_audit");
+    let dom = report
+        .mutations
+        .dominator_summary
+        .as_ref()
+        .expect("dominator_summary must be computed when mutations run");
+    assert!(
+        dom.surviving_dominators > 0,
+        "expected surviving dominators in {dom:?}"
+    );
+    let summary_text = kayo_dsl::lang::audit::render_summary_text(&report);
+    assert!(
+        summary_text.contains("Mutant dominators:"),
+        "expected Mutant dominators line in summary:\n{summary_text}"
+    );
+    let html = kayo_dsl::lang::audit::html::render_audit_html(&report, false);
+    assert!(
+        html.contains("Ammann/Kurtz dominator score"),
+        "expected Ammann/Kurtz dominator score in HTML report"
+    );
+    // Verify coverage-lies appear strictly BEFORE unreached/subsumed mutation gaps in `--next`!
+    let mut_gaps: Vec<_> = report
+        .gaps
+        .iter()
+        .filter(|g| g.severity == kayo_dsl::lang::audit::GapSeverity::Mutation)
+        .collect();
+    if let (Some(first_lie), Some(first_unreached)) = (
+        mut_gaps.iter().position(|g| g.axis == "coverage-lies"),
+        mut_gaps
+            .iter()
+            .position(|g| g.axis == "mutations" && !g.summary.contains("[subsumed")),
+    ) {
+        assert!(
+            first_lie < first_unreached,
+            "coverage-lies dominators must rank ahead of unreached mutants in --next: {mut_gaps:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

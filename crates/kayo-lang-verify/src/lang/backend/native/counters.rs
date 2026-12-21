@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::BTreeSet, vec, vec::Vec};
 struct Counters {
     hits: Vec<u32>,
     edges: BTreeSet<usize>,
+    mcdc: BTreeSet<(usize, u64)>,
     calls: Vec<usize>,
     runs: Vec<Option<usize>>,
     rules: Vec<Vec<usize>>,
@@ -40,12 +41,34 @@ pub fn take() -> Vec<(usize, u32)> {
     })
 }
 
+pub fn take_mcdc() -> Vec<(usize, u64)> {
+    LOCAL.with_borrow_mut(|c| {
+        let out: Vec<(usize, u64)> = c.mcdc.iter().copied().collect();
+        c.mcdc.clear();
+        out
+    })
+}
+
+pub fn guard_mcdc(id: usize, vec_bits: u64) {
+    LOCAL.with_borrow_mut(|c| {
+        c.mcdc.insert((id, vec_bits));
+    });
+}
+
 pub fn hit(id: usize) {
     LOCAL.with_borrow_mut(|c| c.hit(id));
 }
 
 pub fn mark(id: usize) {
     LOCAL.with_borrow_mut(|c| c.hits[id] = 1);
+}
+
+pub fn mark_parse(id: usize) {
+    LOCAL.with_borrow_mut(|c| {
+        if c.cst.is_none() {
+            c.hits[id] = 1;
+        }
+    });
 }
 
 pub struct Call;

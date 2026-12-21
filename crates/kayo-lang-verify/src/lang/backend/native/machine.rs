@@ -769,10 +769,17 @@ fn emit_rule_where_clauses(
     fail_stmt: &str,
 ) -> String {
     let mut emitted_expr = String::from("None");
-    for wc in &rule.where_clauses {
+    for (wi, wc) in rule.where_clauses.iter().enumerate() {
         match wc {
             WhereClause::Requires(cond) => {
-                let c = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
+                let c = if rule.else_of.is_none()
+                    && let Some(slots) = &ectx.types.coverage
+                    && let Some(gid) = slots.guard_id(&format!("rule::{}::{}#{wi}", m.name, rule.name))
+                {
+                    super::emit_mcdc_guard_expr(ectx, cond, gid)
+                } else {
+                    ectx.emit_expr(cond, Some(&TypeExpr::Bool))
+                };
                 let _ = write!(body, "if !({c}) {{ {fail_stmt}; }} ");
             }
             WhereClause::Let(pat, expr) => {

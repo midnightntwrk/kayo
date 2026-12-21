@@ -251,6 +251,7 @@ fn emit_highlight_fn(out: &mut String, g: &CoreGrammar) {
 
 #[expect(
     clippy::too_many_lines,
+    clippy::large_stack_frames,
     reason = "self-contained table-driven LALR(1) Rust codegen for multi-nonterminal grammars"
 )]
 fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
@@ -304,7 +305,186 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
                 );
             }
         }
-        out.push_str("_ => {} } } }\n");
+        out.push_str("_ => {} } }\n");
+        // Emit slot-aware Tribble helper `child_slot` for exact CoreEval == Native parity.
+        let _ = writeln!(
+            out,
+            "fn child_slot(&self, parent_key: &str, nt_slot: usize) {{ let ck: &str = match self {{"
+        );
+        seen.clear();
+        for rule in g.nonterms.iter().flat_map(|nt| &nt.rules) {
+            let (en, vn, pat) = match &rule.rhs {
+                GrammarRhs::Ctor {
+                    enum_name, variant, ..
+                } => (enum_name, variant, "(..)"),
+                GrammarRhs::UnitCtor { enum_name, variant } => (enum_name, variant, ""),
+                GrammarRhs::BracketVar(_) => continue,
+            };
+            if seen.insert((en, vn)) {
+                let ck = format!("{gname}::{en}::{vn}");
+                let _ = writeln!(out, "Self::Ast_{en}({en}::{vn}{pat}) => {ck:?},");
+            }
+        }
+        out.push_str("_ => return, };\nmatch (parent_key, nt_slot, ck) {\n");
+        for (parent, slot, child) in &slots.schema.static_syntax_slots {
+            if parent.starts_with(&format!("{gname}::"))
+                && let Some(sid) = slots.try_id(&crate::lang::coverage::CoverageSchema::syntax_slot_id(
+                    parent, *slot, child,
+                ))
+            {
+                let _ = writeln!(
+                    out,
+                    "({parent:?}, {slot}, {child:?}) => __cov::mark_parse({sid}),"
+                );
+            }
+        }
+        out.push_str("_ => {}\n} } }\n");
+
+        // Negative LR(1) & lexer boundary coverage helpers for exact CoreEval == Native parity.
+        let _ = writeln!(
+            out,
+            "fn __kayo_cov_non_assoc_{gname}(state: usize, tid: usize) {{ match (state, tid) {{"
+        );
+        for &cell in &table.resolved_conflicts {
+            if cell.kind == crate::lang::grammar_lr::ResolvedConflictKind::NonAssocReject
+                && let Some(key) =
+                    crate::lang::cst_runtime::grammar_non_assoc_key_at(g, cell.state, cell.lookahead_term)
+                && let Some(sid) = slots.try_id(&format!("lr_non_assoc::{gname}::{key}"))
+            {
+                let _ = writeln!(
+                    out,
+                    "({}, {}) => __cov::mark_parse({sid}),",
+                    cell.state, cell.lookahead_term
+                );
+            }
+        }
+        out.push_str("_ => {} } }\n");
+
+        let _ = writeln!(
+            out,
+            "fn __kayo_cov_lr_err_{gname}(state: usize) {{ match state {{"
+        );
+        let mut by_slot: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for st in 0..table.actions.len() {
+            if let Some(nt) = crate::lang::cst_runtime::grammar_lr_error_nt_class(g, st)
+                && let Some(sid) = slots.try_id(&format!("lr_error::{gname}::{nt}"))
+            {
+                by_slot.entry(sid).or_default().push(st);
+            }
+        }
+        for (sid, sts) in by_slot {
+            let pat = sts
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let _ = writeln!(out, "{pat} => __cov::mark_parse({sid}),");
+        }
+        out.push_str("_ => {} } }\n");
+
+        // Merge-hazard boundary helper (zero allocations).
+        let _ = writeln!(
+            out,
+            "fn __kayo_cov_merge_hazard_{gname}(prev: &str, cur: &str) {{"
+        );
+        let prefix = format!("tok_boundary::{gname}::merge_hazard::");
+        for bkey in &slots.schema.static_lexer_boundaries {
+            if let Some(lit) = bkey.strip_prefix(&prefix)
+                && let Some(sid) = slots.try_id(bkey)
+            {
+                let _ = writeln!(
+                    out,
+                    "if prev.len() + cur.len() == {} && {lit:?}.starts_with(prev) && {lit:?}.ends_with(cur) {{ __cov::mark_parse({sid}); }}",
+                    lit.len()
+                );
+            }
+        }
+        out.push_str("}\n");
+
+        // Nullable-empty token boundary helper for `G_parse` token-list inputs.
+        let _ = writeln!(
+            out,
+            "fn __kayo_cov_nullable_empty_{gname}(state: usize) {{"
+        );
+        for spec in &g.tokens {
+            if !spec.is_skip
+                && let Some(&tid) = table.cfg.tok_to_term.get(&spec.name)
+                && g.token_dfas.get(&spec.name).is_some_and(|dfa| {
+                    dfa.states
+                        .get(dfa.start as usize)
+                        .is_some_and(|st| st.accept)
+                })
+                && let Some(sid) =
+                    slots.try_id(&format!("tok_boundary::{gname}::{}::nullable_empty", spec.name))
+            {
+                let _ = writeln!(
+                    out,
+                    "if __kayo_lr_act_{gname}(state, {tid}) != 0 {{ __cov::mark_parse({sid}); }}"
+                );
+            }
+        }
+        out.push_str("}\n");
+
+        // Non-accepting DFA prefix classifier (exact parity with `grammar_classify_lex_prefix`).
+        let _ = writeln!(
+            out,
+            "fn __kayo_cov_lex_prefix_{gname}(rest: &str) -> bool {{\n    let bytes = rest.as_bytes();\n    if bytes.is_empty() {{ return false; }}"
+        );
+        let emit_non_accepting_dfa = |out: &mut String, dfa: &crate::lang::grammar_lr::TokenDfa, sid: usize| {
+            let _ = writeln!(out, "    {{ let mut st: u32 = {}; let mut walked = 0usize; for &b in bytes {{ st = match (st, b) {{", dfa.start);
+            for (st_idx, st) in dfa.states.iter().enumerate() {
+                for &(lo, hi, next) in &st.transitions {
+                    if lo == hi {
+                        let _ = writeln!(out, "        ({st_idx}, {lo}) => {next},");
+                    } else {
+                        let _ = writeln!(out, "        ({st_idx}, {lo}..={hi}) => {next},");
+                    }
+                }
+            }
+            let accepts: Vec<String> = dfa
+                .states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.accept)
+                .map(|(i, _)| i.to_string())
+                .collect();
+            let is_acc = if accepts.is_empty() {
+                "false".to_owned()
+            } else {
+                format!("matches!(st, {})", accepts.join(" | "))
+            };
+            let _ = writeln!(
+                out,
+                "        _ => break, }}; walked += 1; }} if walked > 0 && !({is_acc}) {{ __cov::mark_parse({sid}); return true; }} }}"
+            );
+        };
+        for (tok_idx, comment_idx, _) in crate::lang::cst_runtime::grammar_skip_comment_specs(g) {
+            if let Some(spec) = g.tokens.get(tok_idx)
+                && let Some(sid) =
+                    slots.try_id(&format!("lex_prefix::{gname}::comment_{comment_idx}"))
+                && let Some(dfa) = g
+                    .token_dfas
+                    .get(&spec.name)
+                    .cloned()
+                    .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok())
+            {
+                emit_non_accepting_dfa(out, &dfa, sid);
+            }
+        }
+        for spec in &g.tokens {
+            if !spec.is_skip
+                && let Some(sid) = slots.try_id(&format!("lex_prefix::{gname}::{}", spec.name))
+                && let Some(dfa) = g
+                    .token_dfas
+                    .get(&spec.name)
+                    .cloned()
+                    .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok())
+            {
+                emit_non_accepting_dfa(out, &dfa, sid);
+            }
+        }
+        out.push_str("    false\n}\n");
     }
 
     // 2. Emit action lookup: (state, tid) -> i32 (0=err, >0 = Shift(n-1), <0 = Reduce(-n-1), i32::MAX = Accept)
@@ -371,7 +551,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
 
     // 4b. Emit Van Wyk & Schwerdfeger (2007) context-aware DFA scanner & trivia skipper for
     //     `G_parse_str` and `G_parse_cst` (100% parity with `CoreEval`, `CST`, and `Lean`).
-    emit_native_van_wyk_scanner(out, g, &table, &val_enum);
+    emit_native_van_wyk_scanner(out, g, &table, ctx, &val_enum);
 
     // 5. Shared LR reduction helper + pre-tokenized `G_parse` + context-aware `G_parse_str`
     emit_native_lr_reduce(out, g, &table, ctx, &val_enum);
@@ -389,10 +569,27 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
     out.push_str("        let Some(&st) = states.last() else { return Ok(None); };\n");
     let _ = writeln!(
         out,
-        "        let (tid, tok_val) = if pos < toks.len() {{\n            if let Some(pair) = __kayo_lr_classify_{gname}(st, &toks[pos]) {{\n                pair\n            }} else {{\n                let cur = toks[pos].clone();\n                let mut hit = None;\n                for split_at in (1..cur.len()).rev() {{\n                    if !cur.is_char_boundary(split_at) {{ continue; }}\n                    let prefix = &cur[..split_at];\n                    if let Some(pair) = __kayo_lr_classify_{gname}(st, prefix) {{\n                        let rest = String::from(&cur[split_at..]);\n                        toks[pos] = String::from(prefix);\n                        toks.insert(pos + 1, rest);\n                        hit = Some(pair);\n                        break;\n                    }}\n                }}\n                let Some(pair) = hit else {{ return Ok(None); }};\n                pair\n            }}\n        }} else {{ (0usize, {val_enum}::Unit) }};"
+        "        let (tid, tok_val) = if pos < toks.len() {{\n            if let Some(pair) = __kayo_lr_classify_{gname}(st, &toks[pos]) {{\n                pair\n            }} else {{\n                {nullable_hook}\n                let cur = toks[pos].clone();\n                let mut hit = None;\n                for split_at in (1..cur.len()).rev() {{\n                    if !cur.is_char_boundary(split_at) {{ continue; }}\n                    let prefix = &cur[..split_at];\n                    if let Some(pair) = __kayo_lr_classify_{gname}(st, prefix) {{\n                        let rest = String::from(&cur[split_at..]);\n                        toks[pos] = String::from(prefix);\n                        toks.insert(pos + 1, rest);\n                        hit = Some(pair);\n                        break;\n                    }}\n                }}\n                let Some(pair) = hit else {{ {parse_err_hook} return Ok(None); }};\n                pair\n            }}\n        }} else {{ (0usize, {val_enum}::Unit) }};",
+        nullable_hook = if ctx.coverage.is_some() {
+            format!("if toks[pos].is_empty() {{ __kayo_cov_nullable_empty_{gname}(st); }}")
+        } else {
+            String::new()
+        },
+        parse_err_hook = if ctx.coverage.is_some() {
+            format!("if !__kayo_cov_lex_prefix_{gname}(&cur) {{ __kayo_cov_lr_err_{gname}(st); }}")
+        } else {
+            String::new()
+        }
     );
     let _ = writeln!(out, "        let act = __kayo_lr_act_{gname}(st, tid);");
-    out.push_str("        if act == 0 || act == i32::MIN { return Ok(None); }\n");
+    if ctx.coverage.is_some() {
+        let _ = writeln!(
+            out,
+            "        if act == 0 {{ __kayo_cov_lr_err_{gname}(st); return Ok(None); }}\n        if act == i32::MIN {{ __kayo_cov_non_assoc_{gname}(st, tid); return Ok(None); }}"
+        );
+    } else {
+        out.push_str("        if act == 0 || act == i32::MIN { return Ok(None); }\n");
+    }
     let _ = writeln!(
         out,
         "        if act == i32::MAX {{\n            return Ok(vals.pop().and_then(|__v| {accept_unpack}));\n        }}"
@@ -407,28 +604,64 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         out,
         "fn __kayo_parse_str_with_span_{gname}(src: &str) -> Result<Option<({ast_rust}, usize, usize)>, &'static str> {{"
     );
+    let skip_err_0 = if ctx.coverage.is_some() {
+        format!("if let Some(__r) = src.get(__fp..) {{ if !__kayo_cov_lex_prefix_{gname}(__r) {{ __kayo_cov_lr_err_{gname}(0); }} }} ")
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "    let Some(start) = __kayo_skip_trivia_{gname}(src, 0) else {{ return Ok(None); }};"
+        "    let start = match __kayo_skip_trivia_{gname}(src, 0) {{ Ok(__p) => __p, Err(__fp) => {{ let _ = __fp; {skip_err_0}return Ok(None); }} }};"
     );
     out.push_str("    let mut states: Vec<usize> = vec![0];\n");
     let _ = writeln!(out, "    let mut vals: Vec<{val_enum}> = Vec::new();");
     out.push_str("    let mut pos = start;\n    let mut last_end = start;\n");
+    if ctx.coverage.is_some() {
+        out.push_str("    let mut prev_tok: Option<&str> = None;\n");
+    }
     out.push_str("    loop {\n");
     out.push_str("        let Some(&st) = states.last() else { return Ok(None); };\n");
+    let scan_err = if ctx.coverage.is_some() {
+        format!("let __hit = src.get(pos..).is_some_and(|__r| __kayo_cov_lex_prefix_{gname}(__r)); if !__hit {{ __kayo_cov_lr_err_{gname}(st); }} ")
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "        let Some((tid, next_pos, tok_val)) = __kayo_scan_at_{gname}(st, src, pos) else {{ return Ok(None); }};"
+        "        let Some((tid, next_pos, tok_val)) = __kayo_scan_at_{gname}(st, src, pos) else {{ {scan_err}return Ok(None); }};"
     );
+    if ctx.coverage.is_some() {
+        let _ = writeln!(
+            out,
+            "        let __cur_tok = &src[pos..next_pos];\n        if let Some(__p) = prev_tok {{ if !__cur_tok.is_empty() {{ __kayo_cov_merge_hazard_{gname}(__p, __cur_tok); }} }}"
+        );
+    }
     let _ = writeln!(out, "        let act = __kayo_lr_act_{gname}(st, tid);");
-    out.push_str("        if act == 0 || act == i32::MIN { return Ok(None); }\n");
+    if ctx.coverage.is_some() {
+        let _ = writeln!(
+            out,
+            "        if act == 0 {{ __kayo_cov_lr_err_{gname}(st); return Ok(None); }}\n        if act == i32::MIN {{ __kayo_cov_non_assoc_{gname}(st, tid); return Ok(None); }}"
+        );
+    } else {
+        out.push_str("        if act == 0 || act == i32::MIN { return Ok(None); }\n");
+    }
     let _ = writeln!(
         out,
         "        if act == i32::MAX {{\n            return Ok(vals.pop().and_then(|__v| {accept_unpack}).map(|ast| (ast, start, last_end.max(start))));\n        }}"
     );
+    let prev_update = if ctx.coverage.is_some() {
+        "if !__cur_tok.is_empty() { prev_tok = Some(__cur_tok); } "
+    } else {
+        ""
+    };
+    let skip_err_next = if ctx.coverage.is_some() {
+        format!("let __next_st = (act - 1) as usize; if let Some(__r) = src.get(__fp..) {{ if !__kayo_cov_lex_prefix_{gname}(__r) {{ __kayo_cov_lr_err_{gname}(__next_st); }} }} ")
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "        if act > 0 {{\n            states.push((act - 1) as usize);\n            vals.push(tok_val);\n            last_end = next_pos;\n            let Some(after) = __kayo_skip_trivia_{gname}(src, next_pos) else {{ return Ok(None); }};\n            pos = after;\n            continue;\n        }}"
+        "        if act > 0 {{\n            {prev_update}states.push((act - 1) as usize);\n            vals.push(tok_val);\n            last_end = next_pos;\n            let after = match __kayo_skip_trivia_{gname}(src, next_pos) {{ Ok(__p) => __p, Err(__fp) => {{ let _ = __fp; {skip_err_next}return Ok(None); }} }};\n            pos = after;\n            continue;\n        }}"
     );
     let _ = writeln!(
         out,
@@ -492,14 +725,27 @@ fn emit_native_lr_reduce(
                     enum_name, variant, ..
                 }
                 | GrammarRhs::UnitCtor { enum_name, variant } => {
-                    let parent =
-                        slots.id(&format!("grammar_parse::{gname}::{enum_name}::{variant}"));
+                    let parent_key = format!("{gname}::{enum_name}::{variant}");
+                    let parent = slots.id(&format!("grammar_parse::{parent_key}"));
                     let _ = writeln!(out, "if __cov::reduce({label}, Some({parent})) {{");
-                    for slot in arg_slots {
-                        let _ = writeln!(
-                            out,
-                            "match &__ch[{slot}] {{ {val_enum}::List(xs) => for x in xs {{ x.child({parent}); }}, x => x.child({parent}) }}"
-                        );
+                    for &slot in arg_slots {
+                        let nt_slot = matches!(prod.rhs.get(slot), Some(CfgSym::NonTerm(_))).then(|| {
+                            prod.rhs[..slot]
+                                .iter()
+                                .filter(|sym| matches!(sym, CfgSym::NonTerm(_)))
+                                .count()
+                        });
+                        if let Some(ns) = nt_slot {
+                            let _ = writeln!(
+                                out,
+                                "match &__ch[{slot}] {{ {val_enum}::List(xs) => for x in xs {{ x.child({parent}); x.child_slot({parent_key:?}, {ns}); }}, {val_enum}::Opt(Some(x)) => {{ x.child({parent}); x.child_slot({parent_key:?}, {ns}); }}, x => {{ x.child({parent}); x.child_slot({parent_key:?}, {ns}); }} }}"
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "match &__ch[{slot}] {{ {val_enum}::List(xs) => for x in xs {{ x.child({parent}); }}, {val_enum}::Opt(Some(x)) => x.child({parent}), x => x.child({parent}) }}"
+                            );
+                        }
                     }
                     out.push_str("}\n");
                 }
@@ -624,13 +870,14 @@ fn emit_native_van_wyk_scanner(
     out: &mut String,
     g: &CoreGrammar,
     table: &crate::lang::grammar_lr::LrTable,
+    ctx: &TypeCtx,
     val_enum: &str,
 ) {
     let gname = &g.name;
     let has_block_slash_star = crate::lang::grammar_lr::grammar_has_slash_star_block_comment(g);
     let _ = writeln!(
         out,
-        "fn __kayo_skip_trivia_{gname}(src: &str, mut pos: usize) -> Option<usize> {{"
+        "fn __kayo_skip_trivia_{gname}(src: &str, mut pos: usize) -> Result<usize, usize> {{"
     );
     let skip_idxs: Vec<usize> = g
         .tokens
@@ -640,20 +887,60 @@ fn emit_native_van_wyk_scanner(
         .map(|(idx, _)| idx)
         .collect();
     if skip_idxs.is_empty() {
-        out.push_str("    let b = src.as_bytes();\n    while pos < b.len() && b[pos].is_ascii_whitespace() { pos += 1; }\n    Some(pos)\n}\n\n");
+        out.push_str("    let b = src.as_bytes();\n    while pos < b.len() && b[pos].is_ascii_whitespace() { pos += 1; }\n    Ok(pos)\n}\n\n");
     } else {
+        let comment_specs = crate::lang::cst_runtime::grammar_skip_comment_specs(g);
+        let overlap_slots: std::collections::BTreeMap<usize, usize> = ctx
+            .coverage
+            .as_ref()
+            .map(|slots| {
+                comment_specs
+                    .iter()
+                    .filter(|&&(_, _, ov)| ov)
+                    .filter_map(|&(tok_idx, cidx, _)| {
+                        let sid = slots.try_id(&format!(
+                            "tok_boundary::{gname}::comment_{cidx}::ws_comment_overlap"
+                        ))?;
+                        Some((tok_idx, sid))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let comment_tok_set: BTreeSet<usize> = comment_specs.iter().map(|&(ti, _, _)| ti).collect();
+
         out.push_str("    let b = src.as_bytes();\n    while pos < b.len() {\n        let mut skip = 0usize;\n");
+        if !overlap_slots.is_empty() {
+            out.push_str("        let mut best_overlap: Option<usize> = None;\n");
+        }
         for idx in &skip_idxs {
-            let _ = writeln!(
-                out,
-                "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ skip = skip.max(__m); }}"
-            );
+            let is_comment = comment_tok_set.contains(idx);
+            let cmp = if is_comment { ">=" } else { ">" };
+            if let Some(&sid) = overlap_slots.get(idx) {
+                let _ = writeln!(
+                    out,
+                    "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) && __m {cmp} skip {{ skip = __m; best_overlap = Some({sid}); }}"
+                );
+            } else if !overlap_slots.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) && __m {cmp} skip {{ skip = __m; best_overlap = None; }}"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ skip = skip.max(__m); }}"
+                );
+            }
         }
-        out.push_str("        if skip > 0 { pos += skip; continue; }\n");
+        if overlap_slots.is_empty() {
+            out.push_str("        if skip > 0 { pos += skip; continue; }\n");
+        } else {
+            out.push_str("        if skip > 0 { if let Some(__sid) = best_overlap { __cov::mark_parse(__sid); } pos += skip; continue; }\n");
+        }
         if has_block_slash_star {
-            out.push_str("        if b[pos..].starts_with(b\"/*\") { return None; }\n");
+            out.push_str("        if b[pos..].starts_with(b\"/*\") { return Err(pos); }\n");
         }
-        out.push_str("        break;\n    }\n    Some(pos)\n}\n\n");
+        out.push_str("        break;\n    }\n    Ok(pos)\n}\n\n");
     }
 
     let mut lits_sorted: Vec<(&String, &usize)> = table.cfg.lit_to_term.iter().collect();

@@ -180,15 +180,36 @@ pub fn reconcile_waivers_with_cases(
         match w.scope {
             WaiverScope::Item => {
                 let item = w.item.clone().unwrap_or_default();
-                let (target_machine, target_fn) = parse_obligation_target(&item);
-                let standing = compute_waiver_standing(
-                    program,
-                    w,
-                    target_machine.as_deref(),
-                    target_fn.as_deref(),
-                    z3_laws,
-                    lean_theorems,
-                );
+                let (target_machine, target_fn) = parse_obligation_target(program, &item);
+                let standing = if let Some(waived_law) = item.strip_prefix("law_antecedent::") {
+                    // Require the cited law to either be the waived law itself or share its target.
+                    if w.law.as_deref() == Some(waived_law)
+                        || target_machine.is_some()
+                        || target_fn.is_some()
+                    {
+                        compute_waiver_standing(
+                            program,
+                            w,
+                            target_machine.as_deref(),
+                            target_fn.as_deref(),
+                            z3_laws,
+                            lean_theorems,
+                        )
+                    } else if w.law.is_some() {
+                        WaiverStanding::Connected
+                    } else {
+                        WaiverStanding::Text
+                    }
+                } else {
+                    compute_waiver_standing(
+                        program,
+                        w,
+                        target_machine.as_deref(),
+                        target_fn.as_deref(),
+                        z3_laws,
+                        lean_theorems,
+                    )
+                };
                 let auto_lapsed = !item.is_empty() && hits.contains(&item);
                 let mut matched = 0usize;
                 if auto_lapsed {
@@ -324,7 +345,10 @@ pub fn reconcile_waivers_with_cases(
     (waived_ids, rows, failures)
 }
 
-fn parse_obligation_target(item: &str) -> (Option<String>, Option<String>) {
+fn parse_obligation_target(
+    program: &CoreProgram,
+    item: &str,
+) -> (Option<String>, Option<String>) {
     let Some((prefix, rest)) = item.split_once("::") else {
         return (None, None);
     };
@@ -354,6 +378,37 @@ fn parse_obligation_target(item: &str) -> (Option<String>, Option<String>) {
                 (None, Some(caller))
             }
         }
+        "mcdc" | "non_vacuous" => {
+            if let Some(fn_rest) = rest.strip_prefix("fn::") {
+                let fname = fn_rest.split("::").next().unwrap_or("").to_owned();
+                if fname.is_empty() {
+                    (None, None)
+                } else {
+                    (None, Some(fname))
+                }
+            } else if let Some(rule_rest) = rest.strip_prefix("rule::") {
+                let mach = rule_rest.split("::").next().unwrap_or("").to_owned();
+                if mach.is_empty() {
+                    (None, None)
+                } else {
+                    (Some(mach), None)
+                }
+            } else {
+                (None, None)
+            }
+        }
+        "law_antecedent" => {
+            if let Some(law) = program.laws.iter().find(|l| l.name == rest) {
+                match &law.body {
+                    LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+                        (Some(machine.clone()), None)
+                    }
+                    LawBody::Expr(_) | LawBody::ForallVal { .. } => (None, None),
+                }
+            } else {
+                (None, None)
+            }
+        }
         _ => (None, None),
     }
 }
@@ -363,9 +418,12 @@ fn hub_target_exists(program: &CoreProgram, family: &str, target: &str) -> bool 
         return false;
     }
     match family {
-        "syntax_paths" => program.grammars.iter().any(|g| {
-            g.name == target || g.nonterms.iter().any(|nt| nt.name == target)
-        }),
+        "syntax_paths" | "grammar_slots" | "grammar_negatives" => {
+            program.grammars.iter().any(|g| {
+                g.name == target || g.nonterms.iter().any(|nt| nt.name == target)
+            })
+        }
+        "lexer_boundaries" => program.grammars.iter().any(|g| g.name == target),
         "call_edges" => program.fns.iter().any(|f| f.name == target),
         "rule_windows" | "effect_edges" => program.machines.iter().any(|m| m.name == target),
         "fmt_2d" => crate::lang::fmt::FmtDirectiveKind::ALL
@@ -428,11 +486,22 @@ fn hub_waiver_matches_obligation(
     if family == "fmt_lr" {
         return obligation_id.starts_with("fmt-lr:");
     }
+    if family == "grammar_negatives" {
+        return (obligation_id.starts_with("lr_non_assoc::")
+            || obligation_id.starts_with("lr_error::")
+            || obligation_id.starts_with("lex_prefix::"))
+            && (obligation_id.contains(&format!("::{target}::"))
+                || obligation_id.ends_with(&format!("::{target}")));
+    }
+    if family == "lexer_boundaries" {
+        return obligation_id.starts_with(&format!("tok_boundary::{target}::"));
+    }
     let Some((prefix, rest)) = obligation_id.split_once("::") else {
         return false;
     };
     let expected_prefix = match family {
         "syntax_paths" => "syntax_path",
+        "grammar_slots" => "syntax_slot",
         "call_edges" => "call_edge",
         "rule_windows" => "rule_win",
         "effect_edges" => "effect_edge",

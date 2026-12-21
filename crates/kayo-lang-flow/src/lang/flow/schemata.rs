@@ -13,6 +13,7 @@ pub(crate) struct Campaign {
     pub(super) curated: Vec<Result<CoreProgram, LangError>>,
     pub(super) auto: Vec<(String, CoreProgram)>,
     pub(super) killers: Vec<Option<(usize, usize)>>,
+    pub(super) all_killers: Vec<Vec<(usize, usize)>>,
 }
 
 impl Campaign {
@@ -33,6 +34,7 @@ impl Campaign {
             curated,
             auto,
             killers: vec![None; count],
+            all_killers: vec![Vec::new(); count],
         };
         if let Some(core) = base {
             campaign.compile(core, loaded);
@@ -102,6 +104,10 @@ impl Campaign {
         self.hunt(base, loaded, baseline, edits, Some(&deps));
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "runs primary schemata hunting loop followed by round-robin secondary kill-matrix pass"
+    )]
     pub(crate) fn hunt(
         &mut self,
         base: &CoreProgram,
@@ -110,6 +116,10 @@ impl Campaign {
         edits: &[KayoFlowMutationInput],
         deps: Option<&BTreeMap<String, CaseDepSet>>,
     ) {
+        type MutantWork = (usize, usize, std::vec::IntoIter<(usize, usize)>);
+        const KILL_MATRIX_BUDGET: usize = 256;
+        const MAX_EXTRA_PER_MUTANT: usize = 4;
+
         let Some(runner) = &self.runner else { return };
         let _timer = crate::lang::Profile::start("mutation.native");
         let mut tests = BTreeMap::new();
@@ -130,7 +140,7 @@ impl Campaign {
         }
         let programs: Vec<_> = self.programs().collect();
         let timer = crate::lang::Profile::start("mutation.candidates");
-        let mut work: Vec<_> = ordered_workers(programs.len(), 8, |slot| {
+        let mut work: Vec<MutantWork> = ordered_workers(programs.len(), 8, |slot| {
             let (index, core) = programs[slot];
             let id = runner.id(slot)?;
             let table = deps.and_then(|_| core.digest_table_cached());
@@ -155,11 +165,13 @@ impl Campaign {
             candidates
                 .iter()
                 .all(|k| tests.contains_key(k))
-                .then(|| (index, id, candidates.into_iter()))
+                .then_some((index, id, candidates))
         })
         .into_iter()
         .flatten()
+        .map(|(idx, id, cs)| (idx, id, cs.into_iter()))
         .collect();
+        let mut remaining_for_matrix: Vec<MutantWork> = Vec::new();
         drop(timer);
         while !work.is_empty() {
             let chunk = 32usize.div_ceil(work.len()).min(16);
@@ -179,12 +191,10 @@ impl Campaign {
                 }
             };
             for ((index, _, (si, vi)), outcome) in active.into_iter().zip(results) {
-                if self.killers[index].is_some()
-                    || !matches!(
-                        outcome,
-                        CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
-                    )
-                {
+                if !matches!(
+                    outcome,
+                    CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
+                ) {
                     continue;
                 }
                 let v = &loaded.vectors[si].1[vi];
@@ -199,10 +209,79 @@ impl Campaign {
                 );
                 let reference = rows[v.id.as_str()];
                 if super::mutation_changed(reference, &row, leg) == Ok(true) {
-                    self.killers[index] = Some((si, vi));
+                    if self.killers[index].is_none() {
+                        self.killers[index] = Some((si, vi));
+                    }
+                    if !self.all_killers[index].contains(&(si, vi)) {
+                        self.all_killers[index].push((si, vi));
+                    }
                 }
             }
-            work.retain(|(index, _, cases)| self.killers[*index].is_none() && cases.len() > 0);
+            let mut still_alive = Vec::with_capacity(work.len());
+            for (index, id, cases) in work {
+                if self.killers[index].is_some() {
+                    if cases.len() > 0 {
+                        remaining_for_matrix.push((index, id, cases));
+                    }
+                } else if cases.len() > 0 {
+                    still_alive.push((index, id, cases));
+                }
+            }
+            work = still_alive;
+        }
+
+        // Fast deterministic round-robin secondary kill-matrix pass over UNCONSUMED in-cone
+        // candidates of killed mutants (never re-tests already-failed candidates, never starves
+        // later mutants; proposals are independently verified on `CoreEval` during grading).
+        let mut matrix_pairs: Vec<(usize, usize, (usize, usize))> = Vec::new();
+        for _round in 0..MAX_EXTRA_PER_MUTANT {
+            let mut progressed = false;
+            for (index, id, cases) in &mut remaining_for_matrix {
+                if matrix_pairs.len() >= KILL_MATRIX_BUDGET {
+                    break;
+                }
+                if let Some(key) = cases.next()
+                    && !self.all_killers[*index].contains(&key)
+                {
+                    matrix_pairs.push((*index, *id, key));
+                    progressed = true;
+                }
+            }
+            if !progressed || matrix_pairs.len() >= KILL_MATRIX_BUDGET {
+                break;
+            }
+        }
+        if !matrix_pairs.is_empty() {
+            let batch: Vec<_> = matrix_pairs
+                .iter()
+                .map(|(_, id, k)| (*id, &tests[k]))
+                .collect();
+            if let Ok(results) = runner.batch(base, &batch) {
+                for ((index, _, (si, vi)), outcome) in matrix_pairs.into_iter().zip(results) {
+                    if !matches!(
+                        outcome,
+                        CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
+                    ) {
+                        continue;
+                    }
+                    let v = &loaded.vectors[si].1[vi];
+                    let leg = CompareLeg::CoreEval;
+                    let row = grade_vector_leg_outcomes(
+                        v,
+                        v.pinned_expect.as_deref(),
+                        false,
+                        &[leg],
+                        &BTreeMap::from([(leg, vec![outcome])]),
+                        0,
+                    );
+                    let reference = rows[v.id.as_str()];
+                    if super::mutation_changed(reference, &row, leg) == Ok(true)
+                        && !self.all_killers[index].contains(&(si, vi))
+                    {
+                        self.all_killers[index].push((si, vi));
+                    }
+                }
+            }
         }
     }
 }
@@ -212,6 +291,10 @@ mod tests {
     use super::Campaign;
     use crate::lang::flow::*;
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "verifies schemata kill parity across kayo-lang-ir and kayo-lang specs"
+    )]
     fn mutant_schemata_exact_kill_parity() {
         std::thread::Builder::new()
             .stack_size(128 * 1024 * 1024)
@@ -286,7 +369,39 @@ mod tests {
                             .expect("killed mutant");
                         assert_eq!(expected.1.killed_by[pos].as_ref(), *native, "{spec} {tag}");
                     }
-                    assert_eq!(expected, grade(&campaign, true));
+                    let got = grade(&campaign, true);
+                    assert_eq!(expected.0.len(), got.0.len());
+                    for (exp, act) in expected.0.iter().zip(&got.0) {
+                        assert_eq!(exp.id, act.id);
+                        assert_eq!(exp.status, act.status);
+                        assert_eq!(exp.holds, act.holds);
+                        assert_eq!(exp.killer_case, act.killer_case);
+                        assert_eq!(exp.detail, act.detail);
+                        if let Some(k) = &exp.killer_case {
+                            assert!(
+                                act.killer_cases.contains(k),
+                                "kill matrix for {} must include primary killer {k}",
+                                exp.id
+                            );
+                        }
+                    }
+                    assert_eq!(expected.1.total, got.1.total);
+                    assert_eq!(expected.1.killed, got.1.killed);
+                    assert_eq!(expected.1.killed_tags, got.1.killed_tags);
+                    assert_eq!(expected.1.killed_by, got.1.killed_by);
+                    assert_eq!(expected.1.survived, got.1.survived);
+                    assert_eq!(expected.1.inconclusive, got.1.inconclusive);
+                    for (tag, k_opt) in expected.1.killed_tags.iter().zip(&expected.1.killed_by) {
+                        if let Some(k) = k_opt {
+                            assert!(
+                                got.1
+                                    .killed_by_all
+                                    .get(tag)
+                                    .is_some_and(|ks| ks.contains(k)),
+                                "kill matrix for {tag} must include primary killer {k}"
+                            );
+                        }
+                    }
                 }
             })
             .expect("spawn")

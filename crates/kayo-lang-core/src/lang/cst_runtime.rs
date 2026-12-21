@@ -1036,6 +1036,122 @@ impl CompiledGrammarRuntime {
             .collect()
     }
 
+    /// Returns all `NonAssocReject` conflict keys from the compiled LALR(1) table (negative
+    /// associativity refusal obligations, complementary to `positive_resolved_conflict_keys`).
+    #[must_use]
+    pub(crate) fn non_assoc_conflict_keys(&self) -> Vec<String> {
+        self.resolved_conflict_keys
+            .iter()
+            .filter(|(_, kind)| *kind == ResolvedConflictKind::NonAssocReject)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Returns token/comment names whose DFA has a reachable live non-accepting prefix state
+    /// (e.g. `"0x"`, `"/*"`, `"\"a"`), deriving deterministic negative lexer obligations.
+    #[must_use]
+    pub(crate) fn non_accepting_prefix_tokens(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for tok in &self.tok_dfas {
+            if tok.dfa.find_non_accepting_prefix().is_some()
+                && let Some(CfgTerm::Tok(name)) = self.table.cfg.terms.get(usize::from(tok.tid))
+            {
+                out.push(name.clone());
+            }
+        }
+        for (idx, cs) in self.comment_skips.iter().enumerate() {
+            if cs.dfa.find_non_accepting_prefix().is_some() {
+                out.push(format!("comment_{idx}"));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Classifies a lex failure at `rest` by checking whether `rest` enters a live non-accepting
+    /// prefix of any declared token or comment DFA (returning the matching token/comment name).
+    #[must_use]
+    pub(crate) fn classify_non_accepting_prefix(&self, rest: &str) -> Option<String> {
+        let bytes = rest.as_bytes();
+        if bytes.is_empty() {
+            return None;
+        }
+        let enters_live_non_accepting = |dfa: &FastDfa| -> bool {
+            if dfa.accept.is_empty() {
+                return false;
+            }
+            let mut st = dfa.start;
+            let mut walked = 0usize;
+            for &b in bytes {
+                let next = dfa.trans[usize::from(st) * 256 + usize::from(b)];
+                if next == u16::MAX {
+                    break;
+                }
+                st = next;
+                walked += 1;
+            }
+            walked > 0 && !dfa.accept[usize::from(st)]
+        };
+        for (idx, cs) in self.comment_skips.iter().enumerate() {
+            if enters_live_non_accepting(&cs.dfa) {
+                return Some(format!("comment_{idx}"));
+            }
+        }
+        for tok in &self.tok_dfas {
+            if enters_live_non_accepting(&tok.dfa)
+                && let Some(CfgTerm::Tok(name)) = self.table.cfg.terms.get(usize::from(tok.tid))
+            {
+                return Some(name.clone());
+            }
+        }
+        None
+    }
+
+    /// Derives deterministic lexer boundary obligation keys for grammar `gname`:
+    /// - nullable non-skip token DFAs (`nullable_empty`)
+    /// - comment skips overlapping leading ASCII whitespace (`ws_comment_overlap`)
+    /// - formable multi-character merge hazards (`merge_hazard::<lit>`)
+    #[must_use]
+    pub(crate) fn lexer_boundary_keys(&self, gname: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for tok in &self.tok_dfas {
+            if !tok.dfa.accept.is_empty()
+                && tok.dfa.accept[usize::from(tok.dfa.start)]
+                && let Some(CfgTerm::Tok(name)) = self.table.cfg.terms.get(usize::from(tok.tid))
+            {
+                out.push(format!("tok_boundary::{gname}::{name}::nullable_empty"));
+            }
+        }
+        for (idx, cs) in self.comment_skips.iter().enumerate() {
+            if !cs.dfa.accept.is_empty() {
+                let row = usize::from(cs.dfa.start) * 256;
+                if cs.dfa.trans[row + usize::from(b' ')] != u16::MAX
+                    || cs.dfa.trans[row + usize::from(b'\t')] != u16::MAX
+                {
+                    out.push(format!(
+                        "tok_boundary::{gname}::comment_{idx}::ws_comment_overlap"
+                    ));
+                }
+            }
+        }
+        for lit in self.formable_merge_hazards() {
+            out.push(format!("tok_boundary::{gname}::merge_hazard::{lit}"));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Returns the non-associativity conflict key at `(state, tid)` if present.
+    #[must_use]
+    pub(crate) fn non_assoc_key_at(&self, state: usize, tid: usize) -> Option<&str> {
+        let (s, t) = (u32::try_from(state).ok()?, u16::try_from(tid).ok()?);
+        let &idx = self.resolved_conflict_map.get(&(s, t))?;
+        let (key, kind) = self.resolved_conflict_keys.get(idx)?;
+        (*kind == ResolvedConflictKind::NonAssocReject).then_some(key.as_str())
+    }
+
     #[inline]
     pub(crate) fn action(&self, state: usize, tid: usize) -> PackedAction {
         let raw = self
@@ -1827,6 +1943,220 @@ impl PartialEq for CoreGrammarCache {
 }
 
 impl Eq for CoreGrammarCache {}
+
+/// Returns the `NonAssocReject` conflict key at `(state, tid)` for `g`, if present.
+#[must_use]
+pub fn grammar_non_assoc_key_at(g: &CoreGrammar, state: usize, tid: usize) -> Option<String> {
+    if g.is_data_dependent() || g.scanner_machine().is_some() {
+        return None;
+    }
+    let rt = g.runtime_cache.runtime(g);
+    rt.non_assoc_key_at(state, tid).map(str::to_owned)
+}
+
+/// Classifies a lexer failure at `rest` into the token/comment name whose DFA entered a live
+/// non-accepting prefix state (e.g. `"0x"`, `"/*"`, `"\"a"`).
+#[must_use]
+pub fn grammar_classify_lex_prefix(g: &CoreGrammar, rest: &str) -> Option<String> {
+    if g.is_data_dependent() || g.scanner_machine().is_some() {
+        return None;
+    }
+    let rt = g.runtime_cache.runtime(g);
+    rt.classify_non_accepting_prefix(rest)
+}
+
+/// Maps an LR(1) state to a canonical nonterminal equivalence class for negative corpus
+/// obligations (`lr_error::<G>::<NT>`), avoiding explosion over raw LR state indices.
+#[must_use]
+pub fn grammar_lr_error_nt_class(g: &CoreGrammar, state: usize) -> Option<String> {
+    if g.is_data_dependent() || g.scanner_machine().is_some() {
+        return None;
+    }
+    let rt = g.runtime_cache.runtime(g);
+    let table = crate::lang::grammar_lr::cached_lalr1_table(g);
+    // Prefer the first user nonterminal with an outgoing goto from `state` (the exact NT being
+    // parsed at the error point), falling back to the first user reduction LHS in `state`, then
+    // the grammar's start nonterminal.
+    if let Some(gotos) = table.gotos.get(state) {
+        for &nt_idx in gotos.keys() {
+            if let Some(nt) = table.cfg.nonterms.get(nt_idx)
+                && !nt.name.starts_with("__")
+                && nt.name != "__start"
+            {
+                return Some(nt.name.clone());
+            }
+        }
+    }
+    if let Some(row) = table.actions.get(state) {
+        for &act in row.values() {
+            if let crate::lang::grammar_lr::LrAction::Reduce(prod) = act
+                && let Some(p) = table.cfg.prods.get(prod)
+                && let Some(nt) = table.cfg.nonterms.get(p.lhs)
+                && !nt.name.starts_with("__")
+                && nt.name != "__start"
+            {
+                return Some(nt.name.clone());
+            }
+        }
+    }
+    let _ = rt;
+    g.nonterms.first().map(|nt| nt.name.clone())
+}
+
+/// Detects whether a token stream step hit any formable merge hazard (`tok_boundary::<G>::merge_hazard::<lit>`)
+/// or ws-comment overlap (`tok_boundary::<G>::comment_<idx>::ws_comment_overlap`).
+#[must_use]
+pub fn grammar_detect_merge_hazard_boundary(
+    g: &CoreGrammar,
+    prev_tok: &str,
+    cur_tok: &str,
+) -> Option<String> {
+    if g.is_data_dependent() || g.scanner_machine().is_some() {
+        return None;
+    }
+    let rt = g.runtime_cache.runtime(g);
+    let combined = format!("{prev_tok}{cur_tok}");
+    if rt.merge_hazards.contains(&combined)
+        && !combined
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Some(format!("tok_boundary::{}::merge_hazard::{combined}", g.name));
+    }
+    None
+}
+
+/// Returns exact `(token_idx, comment_idx, overlaps_ws)` tuples for every non-pure-whitespace
+/// `#[skip]` token in `g`, using the exact same `dfa_accepts_only_ws` classification as
+/// `CompiledGrammarRuntime::build` (single source of truth shared with Native codegen).
+#[must_use]
+pub fn grammar_skip_comment_specs(g: &CoreGrammar) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    let mut comment_idx = 0usize;
+    for (tok_idx, spec) in g.tokens.iter().enumerate() {
+        if !spec.is_skip {
+            continue;
+        }
+        let dfa_opt = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| compile_token_dfa(&spec.pattern).ok());
+        let Some(dfa) = dfa_opt else {
+            continue;
+        };
+        let fast = FastDfa::from_token_dfa(&dfa);
+        if !dfa_accepts_only_ws(&fast) {
+            let overlaps_ws = !fast.accept.is_empty()
+                && (fast.trans[usize::from(fast.start) * 256 + usize::from(b' ')] != u16::MAX
+                    || fast.trans[usize::from(fast.start) * 256 + usize::from(b'\t')] != u16::MAX);
+            out.push((tok_idx, comment_idx, overlaps_ws));
+            comment_idx += 1;
+        }
+    }
+    out
+}
+
+/// Skips trivia starting at `start` in `src`, returning `Ok(after_trivia)` on success or
+/// `Err(fail_pos)` at the exact byte offset where trivia skipping failed (e.g. unclosed `/*`).
+///
+/// # Errors
+/// Returns the exact failing byte offset `Err(fail_pos)` on an unterminated block comment.
+pub fn grammar_skip_trivia_offset(g: &CoreGrammar, src: &str, start: usize) -> Result<usize, usize> {
+    let bytes = src.as_bytes();
+    let mut pos = start;
+    let skip_specs: Vec<_> = g.tokens.iter().filter(|t| t.is_skip).collect();
+    if skip_specs.is_empty() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        return Ok(pos);
+    }
+    let has_block_slash_star = crate::lang::grammar_lr::grammar_has_slash_star_block_comment(g);
+    while pos < bytes.len() {
+        let rest = &src[pos..];
+        let mut best = 0usize;
+        for spec in &skip_specs {
+            if let Some(n) = g
+                .token_dfas
+                .get(&spec.name)
+                .map_or_else(
+                    || crate::lang::grammar_lr::match_token_prefix(spec, rest),
+                    |dfa| dfa.longest_prefix(rest),
+                )
+                && n > best
+                && rest.is_char_boundary(n)
+            {
+                best = n;
+            }
+        }
+        if best > 0 {
+            pos += best;
+            continue;
+        }
+        if has_block_slash_star && bytes[pos..].starts_with(b"/*") {
+            return Err(pos);
+        }
+        break;
+    }
+    Ok(pos)
+}
+
+/// Scans an entire skipped trivia span step-by-step and returns all `ws_comment_overlap`
+/// boundary keys hit anywhere inside `trivia` (including after newlines or earlier comments).
+#[must_use]
+pub fn grammar_detect_ws_comment_overlaps(g: &CoreGrammar, trivia: &str) -> Vec<String> {
+    if trivia.is_empty() || g.is_data_dependent() || g.scanner_machine().is_some() {
+        return Vec::new();
+    }
+    let rt = g.runtime_cache.runtime(g);
+    let comment_specs = grammar_skip_comment_specs(g);
+    if !comment_specs.iter().any(|(_, _, ov)| *ov) {
+        return Vec::new();
+    }
+    let bytes = trivia.as_bytes();
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    while pos < bytes.len() {
+        let rest = &bytes[pos..];
+        let mut best_ws = 0usize;
+        for dfa in &rt.ws_skips {
+            if let Some(n) = dfa.longest_prefix(rest)
+                && n > best_ws
+            {
+                best_ws = n;
+            }
+        }
+        let mut best_comment: Option<(usize, usize)> = None;
+        for (cidx, cs) in rt.comment_skips.iter().enumerate() {
+            if let Some(n) = cs.dfa.longest_prefix(rest)
+                && n > 0
+                && best_comment.is_none_or(|(_, bn)| n > bn)
+            {
+                best_comment = Some((cidx, n));
+            }
+        }
+        match best_comment {
+            Some((cidx, cn)) if cn >= best_ws && cn > 0 => {
+                if comment_specs
+                    .iter()
+                    .any(|&(_, idx, ov)| idx == cidx && ov)
+                {
+                    let key = format!("tok_boundary::{}::comment_{cidx}::ws_comment_overlap", g.name);
+                    if !out.contains(&key) {
+                        out.push(key);
+                    }
+                }
+                pos += cn;
+            }
+            _ if best_ws > 0 => {
+                pos += best_ws;
+            }
+            _ => break,
+        }
+    }
+    out
+}
 
 fn build_dense_lr_tables(
     table: &LrTable,

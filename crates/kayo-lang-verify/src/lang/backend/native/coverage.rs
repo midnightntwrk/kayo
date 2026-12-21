@@ -11,6 +11,8 @@ pub(crate) struct Slots {
     pub schema: CoverageSchema,
     names: Vec<String>,
     index: BTreeMap<String, usize>,
+    guards: Vec<String>,
+    guard_index: BTreeMap<String, usize>,
 }
 
 impl Slots {
@@ -38,9 +40,20 @@ impl Slots {
             names.push(key.clone());
             names.push(key.replacen("grammar_parse::", "grammar_unparse::", 1));
         }
+        for (parent, slot, child) in &schema.static_syntax_slots {
+            names.push(CoverageSchema::syntax_slot_id(parent, *slot, child));
+        }
+        names.extend_from_slice(&schema.static_grammar_negatives);
+        names.extend_from_slice(&schema.static_lexer_boundaries);
         names.sort();
         names.dedup();
         let index = names
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.clone(), i))
+            .collect();
+        let guards: Vec<String> = schema.guards.iter().map(|g| g.key.clone()).collect();
+        let guard_index = guards
             .iter()
             .enumerate()
             .map(|(i, k)| (k.clone(), i))
@@ -49,11 +62,21 @@ impl Slots {
             schema,
             names,
             index,
+            guards,
+            guard_index,
         }
     }
 
     pub fn id(&self, name: &str) -> usize {
         self.index[name]
+    }
+
+    pub fn try_id(&self, name: &str) -> Option<usize> {
+        self.index.get(name).copied()
+    }
+
+    pub fn guard_id(&self, key: &str) -> Option<usize> {
+        self.guard_index.get(key).copied()
     }
 
     pub fn branch(&self, id: u32) -> usize {
@@ -64,6 +87,10 @@ impl Slots {
         let mut h = blake3::Hasher::new();
         for name in &self.names {
             kayo_cas_core::update_len_prefixed(&mut h, name.as_bytes());
+        }
+        kayo_cas_core::update_len_prefixed(&mut h, b"__guards__");
+        for g in &self.guards {
+            kayo_cas_core::update_len_prefixed(&mut h, g.as_bytes());
         }
         h.finalize().to_hex().to_string()
     }
@@ -78,7 +105,11 @@ impl Slots {
         out.push_str("\n}\n");
     }
 
-    pub fn decode(&self, hits: Vec<(usize, u32)>) -> Option<RichCaseCoverage> {
+    pub fn decode(
+        &self,
+        hits: Vec<(usize, u32)>,
+        mcdc: Vec<(usize, u64)>,
+    ) -> Option<RichCaseCoverage> {
         let mut c = RichCaseCoverage::default();
         let n = self.names.len();
         for (slot, count) in hits {
@@ -102,6 +133,18 @@ impl Slots {
                     }
                     "pool" => {
                         c.pool_hits.insert(key.clone());
+                        continue;
+                    }
+                    "syntax_slot" => {
+                        c.syntax_slots_hit.insert(key.clone());
+                        continue;
+                    }
+                    "lr_non_assoc" | "lr_error" | "lex_prefix" => {
+                        c.grammar_negatives_hit.insert(key.clone());
+                        continue;
+                    }
+                    "tok_boundary" => {
+                        c.lexer_boundaries_hit.insert(key.clone());
                         continue;
                     }
                     _ => return None,
@@ -133,6 +176,13 @@ impl Slots {
                     _ => return None,
                 };
             }
+        }
+        for (gid, vec_bits) in mcdc {
+            let gkey = self.guards.get(gid)?;
+            c.guard_mcdc_vectors
+                .entry(gkey.clone())
+                .or_default()
+                .insert(vec_bits);
         }
         Some(c)
     }

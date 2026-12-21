@@ -653,6 +653,7 @@ fn discharge(
     };
     let mut vacuity_checked = 0_usize;
     let mut vacuous_cases = 0_usize;
+    let mut vacuous_case_names: Vec<String> = Vec::new();
     for (name, query) in cases {
         if let Some(check) = query.intermediate_safety() {
             match session.query(&check)? {
@@ -671,7 +672,12 @@ fn discharge(
                 if let Some(prem_script) = query.premises_only_script() {
                     vacuity_checked += 1;
                     match session.query(&prem_script)? {
-                        Z3Outcome::Unsat => vacuous_cases += 1,
+                        Z3Outcome::Unsat => {
+                            vacuous_cases += 1;
+                            if !name.is_empty() {
+                                vacuous_case_names.push(name.clone());
+                            }
+                        }
                         Z3Outcome::Sat(_) => {}
                         Z3Outcome::Unknown(msg) => {
                             return entry(
@@ -705,7 +711,13 @@ fn discharge(
             Some("vacuous law: premises are unsatisfiable across all cases".into()),
         );
     }
-    entry(LawProofStatus::Proved, None)
+    let partial_vacuity_note = (!vacuous_case_names.is_empty()).then(|| {
+        format!(
+            "vacuous rule case(s): {}",
+            vacuous_case_names.join(", ")
+        )
+    });
+    entry(LawProofStatus::Proved, partial_vacuity_note)
 }
 
 /// Attempts to replay a Z3 counterexample model for a scalar `ForallVal` law directly inside

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::ast::{BinOp, UnOp};
 use crate::lang::core_ir::{
     CalleeTarget, CoreMachine, CoreProgram, CovSite, Expr, FnOrigin, GrammarItem, GrammarRhs,
     MappingDir, Pat, QualTarget, StatePat, TypeExpr, WhereClause,
@@ -66,6 +67,10 @@ pub struct CoverageConfig {
     pub depth: u8,
     /// Policy for intra-function `match` arms & `if` branches.
     pub fn_branches: FnBranchMode,
+    /// Policy for scoped Guard MC/DC over compound boolean predicates in `requires` / `where`.
+    pub guard_mcdc: FnBranchMode,
+    /// Policy for guard & law antecedent non-vacuity (`cover!` / `sometimes`) obligations.
+    pub non_vacuous: FnBranchMode,
     /// Consecutive machine rule pairs `(M::r1 -> M::r2)`.
     pub rule_windows: CoverageFamilyConfig,
     /// Inter-procedural function call edges `(caller -> callee)`.
@@ -74,6 +79,12 @@ pub struct CoverageConfig {
     pub effect_edges: CoverageFamilyConfig,
     /// Depth-2 grammar nonterminal/production nesting `(G::parent -> G::child)`.
     pub syntax_paths: CoverageFamilyConfig,
+    /// Slot-aware Tribble grammar nesting `(G::parent#<slot> -> G::child)`.
+    pub grammar_slots: CoverageFamilyConfig,
+    /// Equivalence-classed grammar & lexer negative obligations (`lr_non_assoc::`, `lr_error::`, `lex_prefix::`).
+    pub grammar_negatives: CoverageFamilyConfig,
+    /// Lexer DFA boundary obligations (`nullable_empty`, `ws_comment_overlap`, `merge_hazard`).
+    pub lexer_boundaries: CoverageFamilyConfig,
     /// Co-occurring `bits!` decode/encode field obligations.
     pub bits_pairs: CoverageFamilyConfig,
 }
@@ -83,13 +94,37 @@ impl Default for CoverageConfig {
         Self {
             depth: 1,
             fn_branches: FnBranchMode::Advisory,
+            guard_mcdc: FnBranchMode::Advisory,
+            non_vacuous: FnBranchMode::Advisory,
             rule_windows: CoverageFamilyConfig::default(),
             call_edges: CoverageFamilyConfig::default(),
             effect_edges: CoverageFamilyConfig::default(),
             syntax_paths: CoverageFamilyConfig::default(),
+            grammar_slots: CoverageFamilyConfig::default(),
+            grammar_negatives: CoverageFamilyConfig::default(),
+            lexer_boundaries: CoverageFamilyConfig::default(),
             bits_pairs: CoverageFamilyConfig::default(),
         }
     }
+}
+
+/// Maximum number of atomic boolean conditions tracked per guard for MC/DC (fits in `u64`:
+/// bit 0 = decision, bits `1..=32` = 2-bit tri-state per atom, bits `56..64` = atom count).
+pub const MAX_MCDC_ATOMS: usize = 16;
+
+/// Dense static entry for one World-1 boolean guard (`fn requires` or `rule where requires`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardSchemaEntry {
+    /// Dense guard ID.
+    pub id: u32,
+    /// Canonical guard key (`fn::<name>` or `rule::<M>::<r>#<clause_idx>`).
+    pub key: String,
+    /// Concise human-readable snippets for each atomic boolean condition (1..=16).
+    pub atoms: Vec<String>,
+    /// Non-vacuity obligation ID (`non_vacuous::<key>`).
+    pub non_vacuous_id: String,
+    /// Scoped MC/DC obligation IDs (`mcdc::<key>::atom_<i>`, empty when `atoms.len() < 2`).
+    pub mcdc_ids: Vec<String>,
 }
 
 /// Dense static entry for one machine rule.
@@ -362,6 +397,16 @@ pub struct CoverageSchema {
     pub static_effect_edges: Vec<(u32, u32)>,
     /// Static depth-2 grammar nesting paths `(parent_prod, child_prod)`.
     pub static_syntax_paths: Vec<(String, String)>,
+    /// Static slot-aware Tribble grammar nesting `(parent_prod, rhs_slot, child_prod)`.
+    pub static_syntax_slots: Vec<(String, usize, String)>,
+    /// Static equivalence-classed negative grammar & lexer obligations (`lr_non_assoc::`, `lr_error::`, `lex_prefix::`).
+    pub static_grammar_negatives: Vec<String>,
+    /// Static lexer DFA boundary obligations (`tok_boundary::...`).
+    pub static_lexer_boundaries: Vec<String>,
+    /// Static World-1 boolean guards for non-vacuity (`non_vacuous::`) & scoped MC/DC (`mcdc::`).
+    pub guards: Vec<GuardSchemaEntry>,
+    /// `guard_key` -> dense `GuardId`.
+    pub guard_index: BTreeMap<String, u32>,
     /// Static `bits!` decode/encode field pattern obligations.
     pub static_bits_pairs: Vec<String>,
     /// Branch obligations per dense [`CovSite`].
@@ -386,7 +431,10 @@ const FAMILY_RULE_WINDOW: u16 = 10;
 const FAMILY_CALL_EDGE: u16 = 11;
 const FAMILY_EFFECT_EDGE: u16 = 12;
 const FAMILY_SYNTAX_PATH: u16 = 13;
-const FAMILY_COUNT: usize = 14;
+const FAMILY_SYNTAX_SLOT: u16 = 14;
+const FAMILY_GRAMMAR_NEGATIVE: u16 = 15;
+const FAMILY_LEXER_BOUNDARY: u16 = 16;
+const FAMILY_COUNT: usize = 17;
 
 /// Positional counter layout of a [`CoverageSchema`] universe.
 #[derive(Debug, Clone)]
@@ -451,9 +499,33 @@ impl DenseLayout {
                 .iter()
                 .map(|(p, c)| (FAMILY_SYNTAX_PATH, CoverageSchema::syntax_path_id(p, c))),
         );
+        slots.extend(schema.static_syntax_slots.iter().map(|(p, s, c)| {
+            (
+                FAMILY_SYNTAX_SLOT,
+                CoverageSchema::syntax_slot_id(p, *s, c),
+            )
+        }));
+        slots.extend(
+            schema
+                .static_grammar_negatives
+                .iter()
+                .map(|n| (FAMILY_GRAMMAR_NEGATIVE, n.clone())),
+        );
+        slots.extend(
+            schema
+                .static_lexer_boundaries
+                .iter()
+                .map(|b| (FAMILY_LEXER_BOUNDARY, b.clone())),
+        );
         let mut index = vec![BTreeMap::new(); FAMILY_COUNT];
         let mut h = blake3::Hasher::new();
-        h.update(b"kayo-dense-case-coverage-v1");
+        h.update(b"kayo-dense-case-coverage-v2");
+        for g in &schema.guards {
+            h.update(b"guard:");
+            h.update(&(g.key.len() as u64).to_le_bytes());
+            h.update(g.key.as_bytes());
+            h.update(&(g.atoms.len() as u64).to_le_bytes());
+        }
         for (i, (fam, key)) in slots.iter().enumerate() {
             h.update(&fam.to_le_bytes());
             h.update(&(key.len() as u64).to_le_bytes());
@@ -475,9 +547,10 @@ impl DenseLayout {
 /// `counters` follow the schema layout
 /// `[rule_matched | rule_fired | fn | branch | effect_op | pool | bits | grammar_parse |
 /// grammar_unparse | static rule windows | static call edges | static effect edges |
-/// static syntax paths]`.
+/// static syntax paths | static syntax slots | static grammar negatives | static lexer boundaries]`.
 /// `extra` holds `(family, key, count)` entries outside that universe
 /// (grammar labels, dynamic edges, explicit zero counts).
+/// `guard_mcdc` holds `(guard_key, packed_vectors)` for scoped Guard MC/DC & non-vacuity.
 /// A payload decodes only against a schema with the same `schema_digest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DenseCaseCoverage {
@@ -487,6 +560,9 @@ pub struct DenseCaseCoverage {
     pub counters: Vec<u32>,
     /// Entries without a static counter slot.
     pub extra: Vec<(u16, String, u32)>,
+    /// Observed packed MC/DC & non-vacuity guard evaluation vectors (`guard_key`, sorted `u64`s).
+    #[serde(default)]
+    pub guard_mcdc: Vec<(String, Vec<u64>)>,
 }
 
 impl DenseCaseCoverage {
@@ -512,7 +588,11 @@ impl CoverageSchema {
     ///
     /// Strictly excludes World-2 `queries`, `tests`, `laws`, and `CoreGrammar.format` (Invariant I-2).
     #[must_use]
-    #[expect(clippy::too_many_lines, reason = "extracts all World-1 coverage families in one deterministic pass")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::large_stack_frames,
+        reason = "extracts all World-1 coverage families in one deterministic pass"
+    )]
     pub fn from_program(program: &CoreProgram) -> Self {
         let mut rules = Vec::new();
         let mut rule_index = BTreeMap::new();
@@ -620,35 +700,177 @@ impl CoverageSchema {
             pool_obligations.push(format!("pool::{m}::mixed_fate"));
         }
 
-        // Static grammar production obligations & depth-2 syntax paths.
+        // Static grammar production obligations, depth-2 syntax paths, slot-aware Tribble paths,
+        // equivalence-classed grammar/lexer negatives, and DFA lexer boundary obligations.
         let mut grammar_parse_obligations = Vec::new();
         let mut syntax_paths_set = BTreeSet::new();
+        let mut syntax_slots_set = BTreeSet::new();
+        let mut grammar_negatives_set = BTreeSet::new();
+        let mut lexer_boundaries_set = BTreeSet::new();
         for g in &program.grammars {
-            let mut nt_prods: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut nt_prods: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut nt_passthroughs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
             for nt in &g.nonterms {
                 for r in &nt.rules {
-                    let prod = grammar_rule_key(&g.name, &nt.name, r);
-                    nt_prods.entry(nt.name.clone()).or_default().push(prod.clone());
-                    grammar_parse_obligations.push(format!("grammar_parse::{prod}"));
-                }
-            }
-            for nt in &g.nonterms {
-                for r in &nt.rules {
-                    let parent_prod = grammar_rule_key(&g.name, &nt.name, r);
-                    for item in &r.items {
-                        if let Some(child_nt) = grammar_item_nonterm(item, &nt.name)
-                            && let Some(children) = nt_prods.get(child_nt)
-                        {
-                            for child_prod in children {
-                                syntax_paths_set.insert((parent_prod.clone(), child_prod.clone()));
+                    match &r.rhs {
+                        GrammarRhs::Ctor { .. } | GrammarRhs::UnitCtor { .. } => {
+                            let prod = grammar_rule_key(&g.name, &nt.name, r);
+                            nt_prods
+                                .entry(nt.name.clone())
+                                .or_default()
+                                .insert(prod.clone());
+                            grammar_parse_obligations.push(format!("grammar_parse::{prod}"));
+                        }
+                        GrammarRhs::BracketVar(_) => {
+                            let prod = grammar_rule_key(&g.name, &nt.name, r);
+                            grammar_parse_obligations.push(format!("grammar_parse::{prod}"));
+                            for item in &r.items {
+                                if let Some(child_nt) = grammar_item_nonterm(item, &nt.name)
+                                    && child_nt != nt.name
+                                {
+                                    nt_passthroughs
+                                        .entry(nt.name.clone())
+                                        .or_default()
+                                        .insert(child_nt.to_owned());
+                                }
                             }
                         }
                     }
                 }
             }
+            // Transitively close `nt_prods` through pass-through / bracket rules (e.g.
+            // `KTopItem -> KPubDecl`, `KPat -> KPatAtom`) so both `static_syntax_paths` and
+            // `static_syntax_slots` include every AST constructor reachable at each slot.
+            loop {
+                let mut changed = false;
+                let snapshot = nt_prods.clone();
+                for (parent_nt, sub_nts) in &nt_passthroughs {
+                    for sub_nt in sub_nts {
+                        if let Some(sub_prods) = snapshot.get(sub_nt) {
+                            let entry = nt_prods.entry(parent_nt.clone()).or_default();
+                            for sp in sub_prods {
+                                if entry.insert(sp.clone()) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            let nt_names: BTreeSet<&str> = g.nonterms.iter().map(|n| n.name.as_str()).collect();
+            for nt in &g.nonterms {
+                for r in &nt.rules {
+                    // Skip `BracketVar` (`::pass`) rules: they are transitively collapsed into
+                    // parent `Ctor` slots via `nt_passthroughs` and never record direct hits.
+                    if matches!(r.rhs, GrammarRhs::BracketVar(_)) {
+                        continue;
+                    }
+                    let parent_prod = grammar_rule_key(&g.name, &nt.name, r);
+                    let mut nt_slot = 0usize;
+                    for item in &r.items {
+                        let lowers_to_nt = match item {
+                            GrammarItem::NonTerm(_) => true,
+                            GrammarItem::TypedNonTerm {
+                                nonterm, repeat, ..
+                            } => {
+                                nt_names.contains(nonterm.as_str())
+                                    || *repeat != crate::lang::core_ir::GrammarRepeat::One
+                            }
+                            _ => false,
+                        };
+                        if !lowers_to_nt {
+                            continue;
+                        }
+                        if let Some(child_nt) = grammar_item_nonterm(item, &nt.name)
+                            && let Some(children) = nt_prods.get(child_nt)
+                        {
+                            for child_prod in children {
+                                syntax_paths_set
+                                    .insert((parent_prod.clone(), child_prod.clone()));
+                                syntax_slots_set.insert((
+                                    parent_prod.clone(),
+                                    nt_slot,
+                                    child_prod.clone(),
+                                ));
+                            }
+                        }
+                        nt_slot += 1;
+                    }
+                }
+            }
+            if !g.is_data_dependent() && g.scanner_machine().is_none() {
+                let rt = g.runtime_cache.runtime(g);
+                for key in rt.non_assoc_conflict_keys() {
+                    grammar_negatives_set.insert(format!("lr_non_assoc::{}::{key}", g.name));
+                }
+                for nt in &g.nonterms {
+                    grammar_negatives_set.insert(format!("lr_error::{}::{}", g.name, nt.name));
+                }
+                for tok_name in rt.non_accepting_prefix_tokens() {
+                    grammar_negatives_set.insert(format!("lex_prefix::{}::{tok_name}", g.name));
+                }
+                for bkey in rt.lexer_boundary_keys(&g.name) {
+                    lexer_boundaries_set.insert(bkey);
+                }
+            }
         }
         grammar_parse_obligations.sort();
         grammar_parse_obligations.dedup();
+
+        // Static World-1 boolean guards for non-vacuity (`non_vacuous::`) & scoped MC/DC (`mcdc::`).
+        let mut guards = Vec::new();
+        let mut guard_index = BTreeMap::new();
+        let mut push_guard = |key: String, expr: &Expr| {
+            let atoms = extract_guard_atoms(expr);
+            if atoms.is_empty() || atoms.len() > MAX_MCDC_ATOMS {
+                return;
+            }
+            let id = u32::try_from(guards.len()).unwrap_or(u32::MAX);
+            let non_vacuous_id = format!("non_vacuous::{key}");
+            let mcdc_ids = if atoms.len() >= 2 {
+                (0..atoms.len())
+                    .map(|i| format!("mcdc::{key}::atom_{i}"))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            guard_index.insert(key.clone(), id);
+            guards.push(GuardSchemaEntry {
+                id,
+                key,
+                atoms,
+                non_vacuous_id,
+                mcdc_ids,
+            });
+        };
+        for f in &program.fns {
+            if !fn_has_cov_sites(f) {
+                continue;
+            }
+            if let Some(req) = &f.requires {
+                push_guard(format!("fn::{}", f.name), req);
+            }
+        }
+        for m in &program.machines {
+            if m.name.contains("__") {
+                continue;
+            }
+            for r in &m.rules {
+                // Skip internal `__` rules and synthesized else-twins (their parent rule already
+                // carries the primary user-authored guard expression).
+                if r.name.contains("__") || r.else_of.is_some() {
+                    continue;
+                }
+                for (wi, wc) in r.where_clauses.iter().enumerate() {
+                    if let WhereClause::Requires(cond) = wc {
+                        push_guard(format!("rule::{}::{}#{wi}", m.name, r.name), cond);
+                    }
+                }
+            }
+        }
 
         // Depth-2 static rule windows (state-transition compatible pairs within each machine).
         let mut static_rule_windows = Vec::new();
@@ -764,6 +986,11 @@ impl CoverageSchema {
             static_call_edges: call_edges_set.into_iter().collect(),
             static_effect_edges: effect_edges_set.into_iter().collect(),
             static_syntax_paths: syntax_paths_set.into_iter().collect(),
+            static_syntax_slots: syntax_slots_set.into_iter().collect(),
+            static_grammar_negatives: grammar_negatives_set.into_iter().collect(),
+            static_lexer_boundaries: lexer_boundaries_set.into_iter().collect(),
+            guards,
+            guard_index,
             static_bits_pairs: bits_pairs_set.into_iter().collect(),
             sites,
             site_digest,
@@ -845,10 +1072,20 @@ impl CoverageSchema {
         format!("syntax_path::{parent}->{child}")
     }
 
+    /// Formats a slot-aware Tribble grammar nesting obligation ID (`syntax_slot::parent#slot->child`).
+    #[must_use]
+    pub fn syntax_slot_id(parent: &str, slot: usize, child: &str) -> String {
+        format!("syntax_slot::{parent}#{slot}->{child}")
+    }
+
     /// Enumerates all active obligation IDs under `cfg` in deterministic order.
     ///
     /// Strictly obeys depth monotonicity (I-3): `obligations_for_config(d=1) ⊆ obligations_for_config(d=2)`.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "enumerates all World-1 depth-1 and depth-2 coverage families in one flat pass"
+    )]
     pub fn obligations_for_config(&self, cfg: &CoverageConfig) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for r in &self.rules {
@@ -860,6 +1097,18 @@ impl CoverageSchema {
         if cfg.fn_branches != FnBranchMode::Off {
             for b in &self.branches {
                 out.insert(b.obligation_id.clone());
+            }
+        }
+        if cfg.non_vacuous != FnBranchMode::Off {
+            for g in &self.guards {
+                out.insert(g.non_vacuous_id.clone());
+            }
+        }
+        if cfg.guard_mcdc != FnBranchMode::Off {
+            for g in &self.guards {
+                for mid in &g.mcdc_ids {
+                    out.insert(mid.clone());
+                }
             }
         }
         for e in &self.effect_ops {
@@ -927,6 +1176,62 @@ impl CoverageSchema {
                 count += 1;
             }
         }
+        if cfg.grammar_slots.effective_depth(cfg.depth) >= 2 {
+            let mut count = 0usize;
+            for (parent, slot, child) in &self.static_syntax_slots {
+                let gname = parent.split("::").next().unwrap_or(parent.as_str());
+                if !cfg.grammar_slots.includes_target(gname) {
+                    continue;
+                }
+                if cfg.grammar_slots.max_obligations.is_some_and(|cap| count >= cap) {
+                    break;
+                }
+                out.insert(Self::syntax_slot_id(parent, *slot, child));
+                count += 1;
+            }
+        }
+        if cfg.grammar_negatives.effective_depth(cfg.depth) >= 2 {
+            let mut count = 0usize;
+            for neg in &self.static_grammar_negatives {
+                let gname = neg
+                    .split_once("::")
+                    .and_then(|(_, rest)| rest.split("::").next())
+                    .unwrap_or(neg.as_str());
+                if !cfg.grammar_negatives.includes_target(gname) {
+                    continue;
+                }
+                if cfg
+                    .grammar_negatives
+                    .max_obligations
+                    .is_some_and(|cap| count >= cap)
+                {
+                    break;
+                }
+                out.insert(neg.clone());
+                count += 1;
+            }
+        }
+        if cfg.lexer_boundaries.effective_depth(cfg.depth) >= 2 {
+            let mut count = 0usize;
+            for bnd in &self.static_lexer_boundaries {
+                let gname = bnd
+                    .split_once("::")
+                    .and_then(|(_, rest)| rest.split("::").next())
+                    .unwrap_or(bnd.as_str());
+                if !cfg.lexer_boundaries.includes_target(gname) {
+                    continue;
+                }
+                if cfg
+                    .lexer_boundaries
+                    .max_obligations
+                    .is_some_and(|cap| count >= cap)
+                {
+                    break;
+                }
+                out.insert(bnd.clone());
+                count += 1;
+            }
+        }
         if cfg.bits_pairs.effective_depth(cfg.depth) >= 2 {
             let iter = self.static_bits_pairs.iter();
             let capped = match cfg.bits_pairs.max_obligations {
@@ -964,6 +1269,10 @@ pub struct RichCoverageCollector {
     pub(crate) call_edges_hit: BTreeSet<(u32, u32)>,
     pub(crate) effect_edges_hit: BTreeSet<(u32, u32)>,
     pub(crate) syntax_paths_hit: BTreeSet<(String, String)>,
+    pub(crate) syntax_slots_hit: BTreeSet<(String, usize, String)>,
+    pub(crate) grammar_negatives_hit: BTreeSet<String>,
+    pub(crate) lexer_boundaries_hit: BTreeSet<String>,
+    pub(crate) guard_mcdc: Vec<BTreeSet<u64>>,
     fn_stack: Vec<u32>,
     rule_stack: Vec<ActiveRuleFrame>,
 }
@@ -982,6 +1291,7 @@ impl RichCoverageCollector {
         let nf = schema.fns.len();
         let nb = schema.branches.len();
         let ne = schema.effect_ops.len();
+        let ng = schema.guards.len();
         Self {
             schema,
             rule_matched: vec![0; nr],
@@ -997,8 +1307,25 @@ impl RichCoverageCollector {
             call_edges_hit: BTreeSet::new(),
             effect_edges_hit: BTreeSet::new(),
             syntax_paths_hit: BTreeSet::new(),
+            syntax_slots_hit: BTreeSet::new(),
+            grammar_negatives_hit: BTreeSet::new(),
+            lexer_boundaries_hit: BTreeSet::new(),
+            guard_mcdc: vec![BTreeSet::new(); ng],
             fn_stack: Vec::with_capacity(16),
             rule_stack: Vec::with_capacity(8),
+        }
+    }
+
+    /// Looks up the dense `GuardId` for a World-1 guard key (`fn::<name>` or `rule::<M>::<r>#<idx>`).
+    #[must_use]
+    pub fn guard_id(&self, key: &str) -> Option<u32> {
+        self.schema.guard_index.get(key).copied()
+    }
+
+    /// Records a packed guard evaluation vector (decision bit + 2-bit tri-state per atom + atom count).
+    pub fn record_guard_vec(&mut self, gid: u32, packed: u64) {
+        if let Some(slot) = self.guard_mcdc.get_mut(gid as usize) {
+            slot.insert(packed);
         }
     }
 
@@ -1131,6 +1458,21 @@ impl RichCoverageCollector {
         self.syntax_paths_hit.insert((parent_prod, child_prod));
     }
 
+    /// Records a slot-aware Tribble grammar nesting `(parent_prod, rhs_slot, child_prod)`.
+    pub fn record_syntax_slot(&mut self, parent_prod: String, rhs_slot: usize, child_prod: String) {
+        self.syntax_slots_hit.insert((parent_prod, rhs_slot, child_prod));
+    }
+
+    /// Records a grammar/lexer negative obligation hit (`lr_non_assoc::`, `lr_error::`, `lex_prefix::`).
+    pub fn record_grammar_negative(&mut self, obligation_id: String) {
+        self.grammar_negatives_hit.insert(obligation_id);
+    }
+
+    /// Records a lexer DFA boundary obligation hit (`tok_boundary::...`).
+    pub fn record_lexer_boundary(&mut self, obligation_id: String) {
+        self.lexer_boundaries_hit.insert(obligation_id);
+    }
+
     /// Materializes a pure, `Send + Sync + Serialize + Deserialize` [`RichCaseCoverage`] snapshot.
     #[must_use]
     pub fn into_summary(&self) -> RichCaseCoverage {
@@ -1186,6 +1528,17 @@ impl RichCoverageCollector {
             .iter()
             .map(|(p, c)| CoverageSchema::syntax_path_id(p, c))
             .collect();
+        let syntax_slots_hit: BTreeSet<String> = self
+            .syntax_slots_hit
+            .iter()
+            .map(|(p, s, c)| CoverageSchema::syntax_slot_id(p, *s, c))
+            .collect();
+        let mut guard_mcdc_vectors = BTreeMap::new();
+        for (idx, entry) in self.schema.guards.iter().enumerate() {
+            if !self.guard_mcdc[idx].is_empty() {
+                guard_mcdc_vectors.insert(entry.key.clone(), self.guard_mcdc[idx].clone());
+            }
+        }
 
         RichCaseCoverage {
             rule_matched,
@@ -1202,6 +1555,10 @@ impl RichCoverageCollector {
             call_edges_hit,
             effect_edges_hit,
             syntax_paths_hit,
+            syntax_slots_hit,
+            grammar_negatives_hit: self.grammar_negatives_hit.clone(),
+            lexer_boundaries_hit: self.lexer_boundaries_hit.clone(),
+            guard_mcdc_vectors,
         }
     }
 }
@@ -1253,6 +1610,19 @@ pub struct RichCaseCoverage {
     /// Depth-2 grammar nesting paths (`syntax_path::parent->child`).
     #[serde(default)]
     pub syntax_paths_hit: BTreeSet<String>,
+    /// Slot-aware Tribble grammar nesting (`syntax_slot::parent#slot->child`).
+    #[serde(default)]
+    pub syntax_slots_hit: BTreeSet<String>,
+    /// Equivalence-classed grammar & lexer negative hits (`lr_non_assoc::`, `lr_error::`, `lex_prefix::`).
+    #[serde(default)]
+    pub grammar_negatives_hit: BTreeSet<String>,
+    /// Lexer DFA boundary hits (`tok_boundary::...`).
+    #[serde(default)]
+    pub lexer_boundaries_hit: BTreeSet<String>,
+    /// Packed World-1 guard evaluation vectors (`guard_key` -> set of packed `u64` vectors)
+    /// powering both `non_vacuous::<guard_key>` and scoped `mcdc::<guard_key>::atom_<i>`.
+    #[serde(default)]
+    pub guard_mcdc_vectors: BTreeMap<String, BTreeSet<u64>>,
 }
 
 impl RichCaseCoverage {
@@ -1312,6 +1682,18 @@ impl RichCaseCoverage {
             .extend(other.effect_edges_hit.iter().cloned());
         self.syntax_paths_hit
             .extend(other.syntax_paths_hit.iter().cloned());
+        self.syntax_slots_hit
+            .extend(other.syntax_slots_hit.iter().cloned());
+        self.grammar_negatives_hit
+            .extend(other.grammar_negatives_hit.iter().cloned());
+        self.lexer_boundaries_hit
+            .extend(other.lexer_boundaries_hit.iter().cloned());
+        for (k, vs) in &other.guard_mcdc_vectors {
+            self.guard_mcdc_vectors
+                .entry(k.clone())
+                .or_default()
+                .extend(vs.iter().copied());
+        }
     }
 
     /// Returns the uniform set of all obligation IDs hit in this coverage snapshot.
@@ -1354,6 +1736,27 @@ impl RichCaseCoverage {
         out.extend(self.call_edges_hit.iter().cloned());
         out.extend(self.effect_edges_hit.iter().cloned());
         out.extend(self.syntax_paths_hit.iter().cloned());
+        out.extend(self.syntax_slots_hit.iter().cloned());
+        out.extend(self.grammar_negatives_hit.iter().cloned());
+        out.extend(self.lexer_boundaries_hit.iter().cloned());
+        for (gkey, vecs) in &self.guard_mcdc_vectors {
+            if guard_decision_true_observed(vecs) {
+                out.insert(format!("non_vacuous::{gkey}"));
+            }
+            let atom_count = vecs
+                .iter()
+                .map(|&v| usize::try_from(v >> 56).unwrap_or(0))
+                .max()
+                .unwrap_or(0)
+                .min(MAX_MCDC_ATOMS);
+            if atom_count >= 2 {
+                for atom_idx in 0..atom_count {
+                    if mcdc_atom_covered(vecs, atom_count, atom_idx) {
+                        out.insert(format!("mcdc::{gkey}::atom_{atom_idx}"));
+                    }
+                }
+            }
+        }
         out
     }
 
@@ -1409,16 +1812,26 @@ impl RichCaseCoverage {
             (FAMILY_CALL_EDGE, &self.call_edges_hit),
             (FAMILY_EFFECT_EDGE, &self.effect_edges_hit),
             (FAMILY_SYNTAX_PATH, &self.syntax_paths_hit),
+            (FAMILY_SYNTAX_SLOT, &self.syntax_slots_hit),
+            (FAMILY_GRAMMAR_NEGATIVE, &self.grammar_negatives_hit),
+            (FAMILY_LEXER_BOUNDARY, &self.lexer_boundaries_hit),
         ];
         for (fam, s) in sets {
             for k in s {
                 put(fam, k, 1);
             }
         }
+        let guard_mcdc: Vec<(String, Vec<u64>)> = self
+            .guard_mcdc_vectors
+            .iter()
+            .filter(|(_, vs)| !vs.is_empty())
+            .map(|(k, vs)| (k.clone(), vs.iter().copied().collect()))
+            .collect();
         DenseCaseCoverage {
             schema_digest: layout.digest,
             counters,
             extra,
+            guard_mcdc,
         }
     }
 
@@ -1441,6 +1854,14 @@ impl RichCaseCoverage {
         for (fam, key, v) in &dense.extra {
             out.insert_family(*fam, key.clone(), *v)?;
         }
+        for (gkey, vecs) in &dense.guard_mcdc {
+            if !vecs.is_empty() {
+                out.guard_mcdc_vectors
+                    .entry(gkey.clone())
+                    .or_default()
+                    .extend(vecs.iter().copied());
+            }
+        }
         Some(out)
     }
 
@@ -1462,6 +1883,9 @@ impl RichCaseCoverage {
                     FAMILY_CALL_EDGE => &mut self.call_edges_hit,
                     FAMILY_EFFECT_EDGE => &mut self.effect_edges_hit,
                     FAMILY_SYNTAX_PATH => &mut self.syntax_paths_hit,
+                    FAMILY_SYNTAX_SLOT => &mut self.syntax_slots_hit,
+                    FAMILY_GRAMMAR_NEGATIVE => &mut self.grammar_negatives_hit,
+                    FAMILY_LEXER_BOUNDARY => &mut self.lexer_boundaries_hit,
                     _ => return None,
                 };
                 set.insert(key);
@@ -1471,6 +1895,178 @@ impl RichCaseCoverage {
         map.insert(key, v);
         Some(())
     }
+}
+
+/// Counts atomic boolean conditions in a guard expression (recursing only through `&&`, `||`, `!`).
+#[must_use]
+pub fn count_guard_atoms(e: &Expr) -> usize {
+    match e {
+        Expr::Binary {
+            op: BinOp::And | BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        } => count_guard_atoms(lhs) + count_guard_atoms(rhs),
+        Expr::Unary {
+            op: UnOp::Not,
+            expr,
+            ..
+        } => count_guard_atoms(expr),
+        _ => 1,
+    }
+}
+
+/// Extracts concise human-readable atomic condition labels for a boolean guard expression
+/// (left-to-right short-circuit order, recursing only through `&&`, `||`, `!`).
+#[must_use]
+pub fn extract_guard_atoms(e: &Expr) -> Vec<String> {
+    fn walk(e: &Expr, out: &mut Vec<String>) {
+        match e {
+            Expr::Binary {
+                op: BinOp::And | BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
+                walk(lhs, out);
+                walk(rhs, out);
+            }
+            Expr::Unary {
+                op: UnOp::Not,
+                expr,
+                ..
+            } => walk(expr, out),
+            leaf => out.push(short_guard_atom_label(leaf)),
+        }
+    }
+    let mut out = Vec::new();
+    walk(e, &mut out);
+    out
+}
+
+fn short_guard_atom_label(e: &Expr) -> String {
+    match e {
+        Expr::Binary { op, lhs, rhs, .. } => {
+            format!(
+                "{} {} {}",
+                short_guard_atom_label(lhs),
+                bin_op_sym(*op),
+                short_guard_atom_label(rhs)
+            )
+        }
+        Expr::Unary { op, expr, .. } => {
+            let sym = match op {
+                UnOp::Not => "!",
+                UnOp::Neg => "-",
+            };
+            format!("{sym}{}", short_guard_atom_label(expr))
+        }
+        Expr::Var(v, _) => v.name_hint.clone(),
+        Expr::Int(n, _) => n.to_string(),
+        Expr::Bool(b, _) => b.to_string(),
+        Expr::Str(s, _) => format!("{s:?}"),
+        Expr::Field { base, field, .. } => format!("{}.{field}", short_guard_atom_label(base)),
+        Expr::Call { callee, .. } => format!("{callee}(..)"),
+        Expr::QualCall { ns, op, .. } => format!("{ns}::{op}(..)"),
+        Expr::IsPat { expr, .. } => format!("{} is <pat>", short_guard_atom_label(expr)),
+        _ => "<expr>".to_owned(),
+    }
+}
+
+const fn bin_op_sym(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Concat => "++",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::Implies => "==>",
+    }
+}
+
+/// Packs `(atom_count, atom_bits, decision)` into one lossless `u64` observation vector.
+///
+/// Layout:
+/// - Bit `0`: overall guard decision (`1` = `true`, `0` = `false`).
+/// - Bits `1 + 2*i ..= 2 + 2*i` (`0 <= i < 16`): tri-state for atom `i` (`0` = short-circuited `X`,
+///   `1` = `false`, `2` = `true`).
+/// - Bits `56..64`: `atom_count` (`1..=16`).
+#[must_use]
+pub const fn pack_guard_mcdc(atom_count: usize, atom_bits: u64, decision: bool) -> u64 {
+    let capped = if atom_count > MAX_MCDC_ATOMS {
+        MAX_MCDC_ATOMS
+    } else {
+        atom_count
+    };
+    ((capped as u64) << 56) | (atom_bits & 0x00FF_FFFF_FFFF_FFFE) | (decision as u64)
+}
+
+/// Returns `true` iff at least one observed guard evaluation returned `true` (non-vacuous).
+#[must_use]
+pub fn guard_decision_true_observed(vectors: &BTreeSet<u64>) -> bool {
+    vectors.iter().any(|&v| (v & 1) == 1)
+}
+
+/// Short-circuit masking / unique-cause MC/DC independence check (Hayhurst NASA TM-2001-210876 /
+/// DO-178C / LLVM 18): returns `true` iff `vectors` contains a pair `(v1, v2)` where:
+/// 1. Overall decision flipped (`d1 != d2`),
+/// 2. Atom `atom_idx` evaluated to opposite truth values in `v1` and `v2` (neither short-circuited),
+/// 3. Every other atom `j != atom_idx` either took the same value or was short-circuited (`0`) in
+///    at least one of the two evaluations.
+#[must_use]
+pub fn mcdc_atom_covered(vectors: &BTreeSet<u64>, atom_count: usize, atom_idx: usize) -> bool {
+    if atom_idx >= atom_count || atom_count > MAX_MCDC_ATOMS {
+        return false;
+    }
+    let shift = 1 + 2 * atom_idx;
+    for &v1 in vectors {
+        let d1 = v1 & 1;
+        let a1 = (v1 >> shift) & 0b11;
+        if a1 == 0 {
+            continue;
+        }
+        for &v2 in vectors {
+            let d2 = v2 & 1;
+            if d1 == d2 {
+                continue;
+            }
+            let a2 = (v2 >> shift) & 0b11;
+            if a2 == 0 || a1 == a2 {
+                continue;
+            }
+            let mut compatible = true;
+            for j in 0..atom_count {
+                if j == atom_idx {
+                    continue;
+                }
+                let s = 1 + 2 * j;
+                let b1 = (v1 >> s) & 0b11;
+                let b2 = (v2 >> s) & 0b11;
+                if b1 != 0 && b2 != 0 && b1 != b2 {
+                    compatible = false;
+                    break;
+                }
+            }
+            if compatible {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn state_pat_name(sp: &StatePat) -> String {

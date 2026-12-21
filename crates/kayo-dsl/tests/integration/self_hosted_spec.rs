@@ -155,7 +155,23 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         };
         match kayo_dsl::lang::cst::parse_cst_lr(g, &unparsed) {
             Some(tree2) if tree2.ast == tree.ast => ast_rt_ok += 1,
-            Some(_) => rt_failures.push(format!("{name}: AST mismatch after parse(unparse(ast))")),
+            Some(tree2) => {
+                let mut detail = format!("{name}: AST mismatch after parse(unparse(ast))");
+                if let (Val::Ctor(_, _, args1), Val::Ctor(_, _, args2)) = (&tree.ast, &tree2.ast)
+                    && let (Some(Val::List(i1)), Some(Val::List(i2))) =
+                        (args1.first(), args2.first())
+                {
+                    for (idx, (a, b)) in i1.iter().zip(i2.iter()).enumerate() {
+                        if a != b {
+                            detail = format!(
+                                "{name}: AST mismatch at item #{idx} (orig={a:?}, rt={b:?})"
+                            );
+                            break;
+                        }
+                    }
+                }
+                rt_failures.push(detail);
+            }
             None => {
                 let mut detail = format!(
                     "{name}: parse_cst_lr(unparse(ast)) returned None (len={})",
@@ -557,4 +573,134 @@ fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on
         mismatches.len(),
         mismatches.join("\n")
     );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies Antimirov regex matcher parity against Rust TokenDfa and direct UTF-8/fail-closed edge cases"
+)]
+fn antimirov_regex_matcher_matches_rust_token_dfa_on_complex_patterns() {
+    use kayo_dsl::lang::compare::canonicalize_val;
+    use kayo_dsl::lang::core_eval::eval_program;
+    use kayo_dsl::lang::parser::parse_program;
+
+    let sample = r#"
+tokens RegexLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    Hex4: U32 = "0x[0-9a-f]{4}",
+    Tag: Str = "[a-z]+_[0-9]{2}",
+    Choice: Str = "(?:foo|bar)[0-9]+",
+    Dec: Str = "[0-9]+\\.[0-9]+",
+    OptA: Str = "a*",
+}
+
+enum RegexAst {
+    H4(U32),
+    Tg(Str),
+    Ch(Str),
+    Dc(Str),
+    As(Str),
+}
+
+grammar RegexLang: RegexLex <-> RegexAst {
+    "h" Hex4(v) <-> RegexAst::H4(v);
+    "t" Tag(s) <-> RegexAst::Tg(s);
+    "c" Choice(s) <-> RegexAst::Ch(s);
+    "d" Dec(s) <-> RegexAst::Dc(s);
+    "a" OptA(s) <-> RegexAst::As(s);
+}
+
+test antimirov_parity {
+    let h_ok = RegexLang_parse(["h", "0x00ff"]);
+    let h_short = RegexLang_parse(["h", "0x00"]);
+    let h_long = RegexLang_parse(["h", "0x00fff"]);
+    let h_upper = RegexLang_parse(["h", "0x00FF"]);
+    let t_ok = RegexLang_parse(["t", "ab_42"]);
+    let t_short = RegexLang_parse(["t", "ab_4"]);
+    let t_bad = RegexLang_parse(["t", "ab"]);
+    let c_foo = RegexLang_parse(["c", "foo7"]);
+    let c_bar = RegexLang_parse(["c", "bar99"]);
+    let c_baz = RegexLang_parse(["c", "baz7"]);
+    let d_ok = RegexLang_parse(["d", "12.34"]);
+    let d_bad = RegexLang_parse(["d", "12x34"]);
+    let a_ok = RegexLang_parse(["a", "aaa"]);
+    let a_bad = RegexLang_parse(["a", "ab"]);
+    let a_empty = RegexLang_parse(["a", ""]);
+    (
+        ((h_ok, h_short), (h_long, h_upper)),
+        ((t_ok, t_short), (t_bad, (c_foo, c_bar, c_baz))),
+        ((d_ok, d_bad), (a_ok, a_bad, a_empty)),
+    )
+}
+"#;
+
+    let rust_core = check_and_elaborate(&parse_program(sample).expect("parse")).expect("check");
+    let EvalOutcome::Finished(rust_val) = eval_program(&rust_core) else {
+        panic!("Rust oracle must finish");
+    };
+    let expected = format!("ok:{}", canonicalize_val(&rust_val));
+
+    let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let proj =
+        load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
+    let core = check_and_elaborate(&proj.program).expect("elaborate self-hosted spec");
+    let (out, _, _) = eval_fn_with_coverage(
+        &core,
+        "eval_kayo_source",
+        vec![Val::Str(sample.to_owned())],
+        &BTreeMap::new(),
+    );
+    let got = match out {
+        EvalOutcome::Finished(Val::Ok(b)) => match *b {
+            Val::Str(s) => format!("ok:{s}"),
+            other => format!("ok-raw:{other:?}"),
+        },
+        other => format!("unexpected:{other:?}"),
+    };
+    assert_eq!(
+        got, expected,
+        "Antimirov regex matcher must match Rust TokenDfa on every positive & negative regex case"
+    );
+
+    // Direct edge-case checks on `re_matches_exact` (UTF-8 scalars, shorthands inside classes,
+    // fail-closed invalid quantifiers/escapes/anchors).
+    let edge_cases: &[(&str, &str, bool)] = &[
+        ("^.$", "é", true),
+        ("^..$", "é", false),
+        ("é+", "éé", true),
+        ("é+", "a", false),
+        ("[^a]", "é", true),
+        ("[^a]", "a", false),
+        (r"[\D]", "a", true),
+        (r"[\D]", "5", false),
+        (r"[^\D]", "5", true),
+        (r"[^\D]", "a", false),
+        ("^a$|b", "a", true),
+        ("^a$|b", "b", true),
+        // Fail-closed malformed / unsupported patterns:
+        ("a{5,2}", "aaa", false),
+        ("a{100}", "a", false),
+        (r"\x1", "x1", false),
+        (r"\x", "x", false),
+        ("a**", "aa", false),
+        ("a+*", "aa", false),
+        (r"[a-\d]", "a", false),
+        ("a^b", "ab", false),
+        ("a$b", "ab", false),
+    ];
+    for &(pat, tok, want) in edge_cases {
+        let (out, _, _) = eval_fn_with_coverage(
+            &core,
+            "re_matches_exact",
+            vec![Val::Str(pat.to_owned()), Val::Str(tok.to_owned())],
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            out,
+            EvalOutcome::Finished(Val::Bool(want)),
+            "re_matches_exact({pat:?}, {tok:?}) expected {want}, got {out:?}"
+        );
+    }
 }

@@ -59,5 +59,26 @@ def __kayo_canon_LrTable (x : LrTable) : String :=
   | .mk a0 a1 a2 => "struct(LrTable{" ++ String.intercalate ", " [("action: " ++ (KayoCanon.kCanon a1)), ("goto: " ++ (KayoCanon.kCanon a2)), ("rules: " ++ (KayoCanon.kCanon a0))] ++ "})"
 instance : KayoCanon LrTable := ⟨__kayo_canon_LrTable⟩
 instance : Repr LrTable where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_canon_Re (x : Re) : String :=
+  match x with
+  | .Empty => "ctor(Re::Empty" ++ String.intercalate ", " [] ++ ")"
+  | .Eps => "ctor(Re::Eps" ++ String.intercalate ", " [] ++ ")"
+  | .Byte a0 => "ctor(Re::Byte(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Class a0 a1 => "ctor(Re::Class(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Seq a0 a1 => "ctor(Re::Seq(" ++ String.intercalate ", " [(__kayo_canon_Re a0), (__kayo_canon_Re a1)] ++ "))"
+  | .Alt a0 a1 => "ctor(Re::Alt(" ++ String.intercalate ", " [(__kayo_canon_Re a0), (__kayo_canon_Re a1)] ++ "))"
+  | .Star a0 => "ctor(Re::Star(" ++ String.intercalate ", " [(__kayo_canon_Re a0)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon Re := ⟨__kayo_canon_Re⟩
+instance : Repr Re where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_ReBraceQuant (x : ReBraceQuant) : String :=
+  match x with
+  | .NotQuant => "ctor(ReBraceQuant::NotQuant" ++ String.intercalate ", " [] ++ ")"
+  | .Valid a0 a1 a2 => "ctor(ReBraceQuant::Valid(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .Invalid => "ctor(ReBraceQuant::Invalid" ++ String.intercalate ", " [] ++ ")"
+instance : KayoCanon ReBraceQuant := ⟨__kayo_canon_ReBraceQuant⟩
+instance : Repr ReBraceQuant where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
 end KayoSpec

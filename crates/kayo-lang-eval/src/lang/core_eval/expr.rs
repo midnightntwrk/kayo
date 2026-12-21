@@ -1247,6 +1247,100 @@ fn eval_tail_body(expr: &Expr, self_name: &str, w: &World<'_>, env: &mut Env) ->
     }
 }
 
+/// Evaluates a World-1 boolean guard (`fn requires` or `rule where requires`) with exact
+/// short-circuit semantics, recording packed MC/DC & non-vacuity vectors when `rich_cov` is active.
+pub(super) fn eval_guard_with_mcdc(
+    expr: &Expr,
+    world: &World<'_>,
+    env: &mut Env,
+    guard_id: Option<u32>,
+) -> EvalFlow {
+    let Some(gid) = guard_id else {
+        return eval_expr(expr, world, env);
+    };
+    let atom_count = kayo_lang_core::lang::coverage::count_guard_atoms(expr);
+    if atom_count == 0 || atom_count > kayo_lang_core::lang::coverage::MAX_MCDC_ATOMS {
+        return eval_expr(expr, world, env);
+    }
+    let mut atom_bits: u64 = 0;
+    let mut next_atom: usize = 0;
+    let flow = eval_mcdc_rec(expr, world, env, &mut atom_bits, &mut next_atom);
+    if let EvalFlow::Ok(Val::Bool(decision)) = &flow
+        && let Some(rc) = &world.rich_cov
+    {
+        let packed = kayo_lang_core::lang::coverage::pack_guard_mcdc(
+            atom_count,
+            atom_bits,
+            *decision,
+        );
+        rc.borrow_mut().record_guard_vec(gid, packed);
+    }
+    flow
+}
+
+fn eval_mcdc_rec(
+    expr: &Expr,
+    world: &World<'_>,
+    env: &mut Env,
+    atom_bits: &mut u64,
+    next_atom: &mut usize,
+) -> EvalFlow {
+    match expr {
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lv = match eval_mcdc_rec(lhs, world, env, atom_bits, next_atom) {
+                EvalFlow::Ok(Val::Bool(b)) => b,
+                other => return other,
+            };
+            if !lv {
+                *next_atom += kayo_lang_core::lang::coverage::count_guard_atoms(rhs);
+                return EvalFlow::Ok(Val::Bool(false));
+            }
+            eval_mcdc_rec(rhs, world, env, atom_bits, next_atom)
+        }
+        Expr::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lv = match eval_mcdc_rec(lhs, world, env, atom_bits, next_atom) {
+                EvalFlow::Ok(Val::Bool(b)) => b,
+                other => return other,
+            };
+            if lv {
+                *next_atom += kayo_lang_core::lang::coverage::count_guard_atoms(rhs);
+                return EvalFlow::Ok(Val::Bool(true));
+            }
+            eval_mcdc_rec(rhs, world, env, atom_bits, next_atom)
+        }
+        Expr::Unary {
+            op: UnOp::Not,
+            expr: inner,
+            ..
+        } => match eval_mcdc_rec(inner, world, env, atom_bits, next_atom) {
+            EvalFlow::Ok(Val::Bool(b)) => EvalFlow::Ok(Val::Bool(!b)),
+            other => other,
+        },
+        leaf => {
+            let idx = *next_atom;
+            *next_atom += 1;
+            let flow = eval_expr(leaf, world, env);
+            if let EvalFlow::Ok(Val::Bool(b)) = &flow
+                && idx < kayo_lang_core::lang::coverage::MAX_MCDC_ATOMS
+            {
+                let code: u64 = if *b { 2 } else { 1 };
+                *atom_bits |= code << (1 + 2 * idx);
+            }
+            flow
+        }
+    }
+}
+
 pub(super) fn eval_call_fn(
     f: &FnDecl,
     args: Vec<Val>,
@@ -1304,7 +1398,11 @@ pub(super) fn eval_call_fn(
             fenv.insert(p.id, coerce_type(&p.ty, v));
         }
         if let Some(req) = &f.requires {
-            match eval_expr(req, fn_world, &mut fenv) {
+            let gid = fn_world
+                .rich_cov
+                .as_ref()
+                .and_then(|rc| rc.borrow().guard_id(&format!("fn::{}", f.name)));
+            match eval_guard_with_mcdc(req, fn_world, &mut fenv, gid) {
                 EvalFlow::Ok(Val::Bool(true)) => {}
                 EvalFlow::Ok(Val::Bool(false)) => {
                     return EvalFlow::Refused("fn-requires-failed".to_owned());

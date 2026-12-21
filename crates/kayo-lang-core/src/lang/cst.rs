@@ -442,6 +442,164 @@ struct ParentPrec {
 
 /// Finds grouping bracket delimiters `open e close <-> e;` reachable from `nt` either directly
 /// or through single-item pass-through nonterminals (e.g. `Expr -> Atom -> "(" Expr ")"`).
+fn grammar_item_subsumes(
+    a: &GrammarItem,
+    b: &GrammarItem,
+    child_nt: &str,
+    parent_nt: &str,
+) -> bool {
+    fn single_nt<'a>(item: &'a GrammarItem, owner: &'a str) -> Option<&'a str> {
+        match item {
+            GrammarItem::NonTerm(_) => Some(owner),
+            GrammarItem::TypedNonTerm {
+                nonterm,
+                repeat: GrammarRepeat::One,
+                ..
+            } => Some(nonterm.as_str()),
+            _ => None,
+        }
+    }
+    if let (Some(na), Some(nb)) = (single_nt(a, child_nt), single_nt(b, parent_nt)) {
+        return na == nb || (na == child_nt && nb == parent_nt);
+    }
+    match (a, b) {
+        (GrammarItem::Lit(x), GrammarItem::Lit(y)) => x == y,
+        (GrammarItem::TokCap { tok_name: tx, .. }, GrammarItem::TokCap { tok_name: ty, .. }) => {
+            tx == ty
+        }
+        (
+            GrammarItem::TokVariant {
+                enum_name: ea,
+                variant: va,
+                ..
+            },
+            GrammarItem::TokVariant {
+                enum_name: eb,
+                variant: vb,
+                ..
+            },
+        ) => ea == eb && va == vb,
+        (
+            GrammarItem::TypedNonTerm {
+                nonterm: nx,
+                repeat: rx,
+                ..
+            },
+            GrammarItem::TypedNonTerm {
+                nonterm: ny,
+                repeat: ry,
+                ..
+            },
+        ) => rx == ry && (nx == ny || (nx == child_nt && ny == parent_nt)),
+        _ => false,
+    }
+}
+
+fn grammar_rhs_subsumes(a: &GrammarRhs, b: &GrammarRhs) -> bool {
+    match (a, b) {
+        (
+            GrammarRhs::UnitCtor {
+                enum_name: ea,
+                variant: va,
+            },
+            GrammarRhs::UnitCtor {
+                enum_name: eb,
+                variant: vb,
+            },
+        ) => ea == eb && va == vb,
+        (
+            GrammarRhs::Ctor {
+                enum_name: ea,
+                variant: va,
+                args: aa,
+            },
+            GrammarRhs::Ctor {
+                enum_name: eb,
+                variant: vb,
+                args: ab,
+            },
+        ) => ea == eb && va == vb && aa.len() == ab.len(),
+        (GrammarRhs::BracketVar(_), GrammarRhs::BracketVar(_)) => true,
+        _ => false,
+    }
+}
+
+/// Structural subsumption check: returns `true` iff every rule of `sub` (including
+/// `BracketVar` pass-throughs) is structurally producible by `sup` with identical RHS,
+/// compatible items (modulo `sub -> sup` self-substitution), and non-weaker precedence/assoc.
+#[must_use]
+fn nt_structurally_subsumes(
+    g: &CoreGrammar,
+    sup: &CoreNonTerm,
+    sub: &CoreNonTerm,
+    seen: &mut BTreeSet<(String, String)>,
+) -> bool {
+    if sup.name == sub.name {
+        return true;
+    }
+    if sup.ast_ty != sub.ast_ty || !seen.insert((sup.name.clone(), sub.name.clone())) {
+        return false;
+    }
+    // Direct pass-through `x:sub <-> x` in `sup` guarantees L(sub) ⊆ L(sup).
+    if sup.rules.iter().any(|r| {
+        matches!(&r.rhs, GrammarRhs::BracketVar(_))
+            && matches!(
+                r.items.as_slice(),
+                [GrammarItem::TypedNonTerm {
+                    nonterm,
+                    repeat: GrammarRepeat::One,
+                    ..
+                }] if nonterm == &sub.name
+            )
+    }) {
+        return true;
+    }
+
+    let mut prec_pairs: Vec<(usize, usize)> = Vec::new();
+    for r_sub in &sub.rules {
+        // If `sub` has a single-item pass-through `x:Inner <-> x`, verify `sup` also subsumes `Inner`
+        // (or contains a matching rule directly).
+        if let GrammarRhs::BracketVar(_) = &r_sub.rhs
+            && let [
+                GrammarItem::TypedNonTerm {
+                    nonterm,
+                    repeat: GrammarRepeat::One,
+                    ..
+                },
+            ] = r_sub.items.as_slice()
+            && let Some(inner) = g.nonterms.iter().find(|n| n.name == *nonterm)
+            && nt_structurally_subsumes(g, sup, inner, seen)
+        {
+            continue;
+        }
+        let Some(r_sup) = sup.rules.iter().find(|r_sup| {
+            grammar_rhs_subsumes(&r_sub.rhs, &r_sup.rhs)
+                && r_sub.items.len() == r_sup.items.len()
+                && r_sub
+                    .items
+                    .iter()
+                    .zip(&r_sup.items)
+                    .all(|(ia, ib)| grammar_item_subsumes(ia, ib, &sub.name, &sup.name))
+                && (r_sub.level == 0 || (r_sup.level > 0 && r_sup.assoc == r_sub.assoc))
+        }) else {
+            return false;
+        };
+        if r_sub.level > 0 {
+            prec_pairs.push((r_sub.level, r_sup.level));
+        }
+    }
+    // Precedence levels in `sup` must preserve the exact relative ordering of `sub`.
+    for &(sa, pa) in &prec_pairs {
+        for &(sb, pb) in &prec_pairs {
+            if sa.cmp(&sb) != pa.cmp(&pb) {
+                return false;
+            }
+        }
+    }
+    !sub.rules.is_empty()
+}
+
+/// Finds a grouping bracket pair `(open, close)` reachable from `nt` (for example `"("` / `")"`).
 #[must_use]
 pub fn find_bracket_delims<'a>(
     g: &'a CoreGrammar,
@@ -450,7 +608,7 @@ pub fn find_bracket_delims<'a>(
     fn search<'a>(
         g: &'a CoreGrammar,
         cur: &'a CoreNonTerm,
-        target: &str,
+        target: &'a CoreNonTerm,
         visited: &mut BTreeSet<&'a str>,
     ) -> Option<(&'a str, &'a str)> {
         if !visited.insert(cur.name.as_str()) {
@@ -461,12 +619,21 @@ pub fn find_bracket_delims<'a>(
                 && let [GrammarItem::Lit(open), mid, GrammarItem::Lit(close)] = r.items.as_slice()
             {
                 let matches_target = match mid {
-                    GrammarItem::NonTerm(_) => cur.name == target,
+                    GrammarItem::NonTerm(_) => cur.name == target.name,
                     GrammarItem::TypedNonTerm {
                         nonterm,
                         repeat: GrammarRepeat::One,
                         ..
-                    } => nonterm == target,
+                    } => {
+                        nonterm == &target.name
+                            || g.nonterms
+                                .iter()
+                                .find(|candidate| candidate.name == *nonterm)
+                                .is_some_and(|candidate| {
+                                    let mut seen = BTreeSet::new();
+                                    nt_structurally_subsumes(g, candidate, target, &mut seen)
+                                })
+                    }
                     _ => false,
                 };
                 if matches_target {
@@ -474,7 +641,6 @@ pub fn find_bracket_delims<'a>(
                 }
             }
         }
-        // Follow single-item pass-through rules (`x:SubNt <-> x;`) to factored atom nonterminals.
         for r in &cur.rules {
             if let GrammarRhs::BracketVar(_) = &r.rhs
                 && let [
@@ -493,7 +659,7 @@ pub fn find_bracket_delims<'a>(
         None
     }
     let mut visited = BTreeSet::new();
-    search(g, nt, &nt.name, &mut visited)
+    search(g, nt, nt, &mut visited)
 }
 
 fn needs_parens(rule: &CoreGrammarRule, parent: Option<ParentPrec>) -> bool {

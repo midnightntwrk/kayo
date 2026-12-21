@@ -429,11 +429,18 @@ fn case_witnesses_share_case_tag_but_use_separate_namespaces() {
         coverage_key,
         legacy(
             "case-rich-coverage",
-            4,
+            5,
             &[b"kayo-dsl:v1:case-id\0", b"a", &[9; 32]]
         )
     );
-    upgraded(&coverage_key, &legacy("case-rich-coverage", 3, parts));
+    upgraded(
+        &coverage_key,
+        &legacy(
+            "case-rich-coverage",
+            4,
+            &[b"kayo-dsl:v1:case-id\0", b"a", &[7; 32]],
+        ),
+    );
 }
 
 #[test]

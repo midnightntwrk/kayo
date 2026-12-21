@@ -491,6 +491,9 @@ pub struct KayoFlowMutationEntry {
     /// First vector case that killed the mutant (when killed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub killer_case: Option<String>,
+    /// All known vector cases that killed the mutant (populated from in-cone kill matrix).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub killer_cases: Vec<String>,
     /// Diagnostic detail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -1138,6 +1141,7 @@ pub(crate) fn grade_curated(
                 toolchain,
                 &campaign.curated[i],
                 campaign.killers[i],
+                campaign.all_killers.get(i).map_or(&[], Vec::as_slice),
             )
         },
     );
@@ -1319,6 +1323,64 @@ fn mutation_priority(
     }
 }
 
+fn verify_extra_killers_on_leg(
+    loaded: &LoadedFlowSpec,
+    patched_core: &CoreProgram,
+    baseline_by_id: &BTreeMap<&str, &KayoFlowCaseReport>,
+    mut_leg: CompareLeg,
+    primary_id: &str,
+    extra_ids: &[String],
+    suggested_killers: &[(usize, usize)],
+) -> Vec<String> {
+    const MAX_VERIFIED_EXTRAS: usize = 4;
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    seen.insert(primary_id.to_owned());
+    let mut verified: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    let mut check_vector = |v: &PreparedVector| {
+        if verified.len() >= MAX_VERIFIED_EXTRAS || !seen.insert(v.id.clone()) {
+            return;
+        }
+        let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
+            return;
+        };
+        if !base_case.holds || base_case.waived {
+            return;
+        }
+        let res = eval_single_vector(
+            loaded,
+            patched_core,
+            &loaded.wasm_hooks,
+            &[mut_leg],
+            v,
+            v.pinned_expect.as_deref(),
+            false,
+        );
+        if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
+            verified.insert(v.id.clone());
+        }
+    };
+
+    for id in extra_ids {
+        if let Some(v) = loaded
+            .vectors
+            .iter()
+            .flat_map(|(_, vecs)| vecs.iter())
+            .find(|v| v.id == *id)
+        {
+            check_vector(v);
+        }
+    }
+    for &(si, vi) in suggested_killers {
+        if let Some((_, vecs)) = loaded.vectors.get(si)
+            && let Some(v) = vecs.get(vi)
+        {
+            check_vector(v);
+        }
+    }
+    verified.into_iter().collect()
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -1336,6 +1398,7 @@ fn eval_single_mutation(
     toolchain: Option<&ToolchainId>,
     patched: &Result<CoreProgram, LangError>,
     suggested: Option<(usize, usize)>,
+    suggested_killers: &[(usize, usize)],
 ) -> KayoFlowMutationEntry {
     let inconclusive = |status: &str, detail: String| KayoFlowMutationEntry {
         id: m.id.clone(),
@@ -1343,6 +1406,7 @@ fn eval_single_mutation(
         status: status.to_owned(),
         holds: false,
         killer_case: None,
+        killer_cases: Vec::new(),
         detail: Some(detail),
     };
     let patched_core = match patched {
@@ -1357,6 +1421,7 @@ fn eval_single_mutation(
                 status: "static_refused".to_owned(),
                 holds: !m.expect_survive,
                 killer_case: None,
+                killer_cases: Vec::new(),
                 detail: Some(err.to_string()),
             };
         }
@@ -1399,12 +1464,34 @@ fn eval_single_mutation(
         );
         let got_val = res.legs.get(mut_leg.as_str());
         if mutation_changed(base_case, &res, mut_leg) == Ok(true) {
+            let verified_extras = verify_extra_killers_on_leg(
+                loaded,
+                patched_core,
+                baseline_by_id,
+                mut_leg,
+                &v.id,
+                &witness.extra_killer_case_ids,
+                suggested_killers,
+            );
+            let mut killer_cases: std::collections::BTreeSet<String> =
+                verified_extras.iter().cloned().collect();
+            killer_cases.insert(v.id.clone());
+            if verified_extras != witness.extra_killer_case_ids {
+                let updated = MutantKillWitness {
+                    extra_killer_case_ids: verified_extras,
+                    ..witness
+                };
+                if let Err(err) = updated.store(c, tc) {
+                    eprintln!("mutant witness cache update failed: {err}");
+                }
+            }
             return KayoFlowMutationEntry {
                 id: m.id.clone(),
                 misunderstanding: m.misunderstanding.clone(),
                 status: "killed".to_owned(),
                 holds: !m.expect_survive,
                 killer_case: Some(v.id.clone()),
+                killer_cases: killer_cases.into_iter().collect(),
                 detail: Some(format!(
                     "witness-reverified: baseline={base_val:?} vs mutant={got_val:?}"
                 )),
@@ -1429,6 +1516,8 @@ fn eval_single_mutation(
 
     let mut issue = None;
     let mut killing_hit: Option<(String, String, Option<String>, Option<String>)> = None;
+    let mut full_extra_killers: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     for (_, vi, si) in candidates {
         let (_, vecs) = &loaded.vectors[si];
         let v = &vecs[vi];
@@ -1459,18 +1548,35 @@ fn eval_single_mutation(
             Ok(false) => continue,
             Ok(true) => {}
         }
-        killing_hit = Some((
-            v.id.clone(),
-            format!("baseline={base_val:?} vs mutant={got_val:?}"),
-            base_val.cloned(),
-            got_val.cloned(),
-        ));
+        if killing_hit.is_none() {
+            killing_hit = Some((
+                v.id.clone(),
+                format!("baseline={base_val:?} vs mutant={got_val:?}"),
+                base_val.cloned(),
+                got_val.cloned(),
+            ));
+        } else {
+            full_extra_killers.insert(v.id.clone());
+        }
         if !full {
             break;
         }
     }
 
     if let Some((kcase, detail, base_out, mut_out)) = killing_hit {
+        let verified_extras = if full {
+            full_extra_killers.into_iter().collect()
+        } else {
+            verify_extra_killers_on_leg(
+                loaded,
+                patched_core,
+                baseline_by_id,
+                mut_leg,
+                &kcase,
+                &[],
+                suggested_killers,
+            )
+        };
         if let (Some(c), Some(tc), Some(bt), Some(pt), Some(b), Some(mu)) =
             (cache, toolchain, base_table, patched_table.as_ref(), base_out, mut_out)
             && b != mu
@@ -1480,6 +1586,7 @@ fn eval_single_mutation(
                 baseline_world1_digest: bt.world1_digest,
                 mutant_world1_digest: pt.world1_digest,
                 killer_case_id: kcase.clone(),
+                extra_killer_case_ids: verified_extras.clone(),
                 leg: mut_leg.as_str().to_owned(),
                 baseline_outcome: b,
                 mutant_outcome: mu,
@@ -1489,12 +1596,16 @@ fn eval_single_mutation(
                 eprintln!("mutant witness cache write failed: {err}");
             }
         }
+        let mut killer_cases: std::collections::BTreeSet<String> =
+            verified_extras.into_iter().collect();
+        killer_cases.insert(kcase.clone());
         KayoFlowMutationEntry {
             id: m.id.clone(),
             misunderstanding: m.misunderstanding.clone(),
             status: "killed".to_owned(),
             holds: !m.expect_survive,
             killer_case: Some(kcase),
+            killer_cases: killer_cases.into_iter().collect(),
             detail: Some(detail),
         }
     } else if let Some(entry) = issue {
@@ -1506,6 +1617,7 @@ fn eval_single_mutation(
             status: "survived".to_owned(),
             holds: m.expect_survive,
             killer_case: None,
+            killer_cases: Vec::new(),
             detail: if m.expect_survive {
                 None
             } else {
@@ -2700,7 +2812,7 @@ pub(crate) struct AutoWitnesses<'a> {
 }
 
 impl AutoWitnesses<'_> {
-    fn killer(&self, mutant: &CoreDigestTable) -> Option<String> {
+    fn witness(&self, mutant: &CoreDigestTable) -> Option<(String, Vec<String>)> {
         MutantKillWitness::lookup(
             self.cache,
             self.toolchain,
@@ -2710,7 +2822,7 @@ impl AutoWitnesses<'_> {
         )
         .inspect_err(|err| eprintln!("automatic witness lookup failed: {err}"))
         .ok()?
-        .map(|w| w.killer_case_id)
+        .map(|w| (w.killer_case_id, w.extra_killer_case_ids))
     }
 
     fn record(
@@ -2719,6 +2831,7 @@ impl AutoWitnesses<'_> {
         tag: &str,
         before: &KayoFlowCaseReport,
         after: &KayoFlowCaseReport,
+        extra_killer_case_ids: Vec<String>,
     ) {
         let leg = CompareLeg::CoreEval.as_str();
         let (Some(baseline), Some(outcome)) = (
@@ -2732,6 +2845,7 @@ impl AutoWitnesses<'_> {
             baseline_world1_digest: self.base.world1_digest,
             mutant_world1_digest: mutant.world1_digest,
             killer_case_id: before.id.clone(),
+            extra_killer_case_ids,
             leg: leg.to_owned(),
             baseline_outcome: baseline.clone(),
             mutant_outcome: outcome.clone(),
@@ -2766,6 +2880,10 @@ fn auto_candidates(
     candidates
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "grades automatic mutants with witness caching, CoreEval verification of secondary killers, and reachability attribution"
+)]
 pub(crate) fn grade_auto(
     loaded: &LoadedFlowSpec,
     baseline: &KayoFlowReport,
@@ -2794,7 +2912,11 @@ pub(crate) fn grade_auto(
         let mut any_reached = false;
         let mutated_table = spec_cov.map(|_| mutated_core.digest_table());
         let cache = witnesses.zip(mutated_table.as_ref());
-        let cached = cache.and_then(|(store, table)| store.killer(table));
+        let cached_witness = cache.and_then(|(store, table)| store.witness(table));
+        let cached = cached_witness.as_ref().map(|(primary, _)| primary.clone());
+        let cached_extras: &[String] = cached_witness
+            .as_ref()
+            .map_or(&[], |(_, extras)| extras.as_slice());
         let first = campaign.killers[campaign.curated.len() + index].or_else(|| {
             let killer = cached.as_ref()?;
             candidates
@@ -2802,6 +2924,7 @@ pub(crate) fn grade_auto(
                 .copied()
                 .find(|&(si, vi)| loaded.vectors[si].1[vi].id == *killer)
         });
+        let mut primary_pair: Option<(&KayoFlowCaseReport, KayoFlowCaseReport)> = None;
         for (si, vi) in first
             .into_iter()
             .chain(candidates.iter().copied().filter(|c| Some(*c) != first))
@@ -2835,12 +2958,8 @@ pub(crate) fn grade_auto(
             );
             match mutation_changed(bc, &res, CompareLeg::CoreEval) {
                 Ok(true) => {
-                    if let Some((store, table)) = cache
-                        && cached.as_ref() != Some(&v.id)
-                    {
-                        store.record(table, &full_tag, bc, &res);
-                    }
                     killed_by_case = Some(v.id.clone());
+                    primary_pair = Some((bc, res));
                     break;
                 }
                 Ok(false) => {}
@@ -2849,14 +2968,47 @@ pub(crate) fn grade_auto(
                 }
             }
         }
-        (full_tag, killed_by_case, any_replayed, any_reached, issue)
+        let mut all_killers: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        if let Some(k) = &killed_by_case {
+            let suggested_extras = campaign
+                .all_killers
+                .get(campaign.curated.len() + index)
+                .map_or(&[][..], Vec::as_slice);
+            let verified_extras = verify_extra_killers_on_leg(
+                loaded,
+                mutated_core,
+                &baseline_by_id,
+                CompareLeg::CoreEval,
+                k,
+                cached_extras,
+                suggested_extras,
+            );
+            if let (Some((store, table)), Some((bc, res))) = (cache, primary_pair.as_ref())
+                && (cached.as_ref() != Some(k) || verified_extras.as_slice() != cached_extras)
+            {
+                store.record(table, &full_tag, bc, res, verified_extras.clone());
+            }
+            all_killers.extend(verified_extras);
+            all_killers.insert(k.clone());
+        }
+        (
+            full_tag,
+            killed_by_case,
+            all_killers.into_iter().collect::<Vec<String>>(),
+            any_replayed,
+            any_reached,
+            issue,
+        )
     });
-    for (full_tag, killed_by_case, any_replayed, any_reached, issue) in results {
+    for (full_tag, killed_by_case, all_killers, any_replayed, any_reached, issue) in results {
         report.total += 1;
         if let Some(killer) = killed_by_case {
             report.killed += 1;
-            report.killed_tags.push(full_tag);
+            report.killed_tags.push(full_tag.clone());
             report.killed_by.push(Some(killer));
+            if !all_killers.is_empty() {
+                report.killed_by_all.insert(full_tag, all_killers);
+            }
         } else if let Some(detail) = issue {
             report.inconclusive.insert(full_tag, detail);
         } else {

@@ -22,6 +22,7 @@ mod object;
 pub use object::ObjectOptions;
 pub mod grammar_analysis;
 pub mod html;
+pub mod mutant_dominators;
 pub mod patterns;
 mod plan;
 pub use plan::{Axis, EffectiveExecutionPlan, ManifestPlanInputs, PlanRequest, PlanSource};
@@ -674,6 +675,9 @@ pub struct CuratedMutationRow {
     pub holds: bool,
     /// First corpus case that killed the mutant (when killed).
     pub killer_case: Option<String>,
+    /// All corpus cases known to kill the mutant (from the in-cone kill matrix).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub killer_cases: Vec<String>,
 }
 
 /// Summary of an optional sibling curated `MUTATIONS.toml` catalog.
@@ -1396,6 +1400,10 @@ pub fn render_next_text(report: &AuditReport, limit: usize) -> String {
 
 /// Render human-readable terminal scoreboard summary.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "formats all scoreboard sections (fmt-2d, coverage, mutations, dominators, proofs, gate) sequentially"
+)]
 pub fn render_summary_text(report: &AuditReport) -> String {
     let mut out = render_next_text(report, 10);
     if let Some(fc) = &report.fmt_completeness {
@@ -1476,6 +1484,20 @@ pub fn render_summary_text(report: &AuditReport) -> String {
             "Mutation triage: coverage_lies={} | unreached={}",
             report.mutations.coverage_lies.len(),
             report.mutations.unreached.len()
+        );
+    }
+    if let Some(dom) = &report.mutations.dominator_summary
+        && (dom.dynamic_dominators > 0 || dom.surviving_dominators > 0)
+    {
+        let _ = writeln!(
+            out,
+            "Mutant dominators: score={}.{}% ({}/{} dominators) | dynamic_subsumed={} | surviving_subsumed={}",
+            dom.dominator_score_pct_tenths / 10,
+            dom.dominator_score_pct_tenths % 10,
+            dom.dynamic_dominators,
+            dom.dynamic_dominators + dom.surviving_dominators,
+            dom.dynamic_subsumed,
+            dom.surviving_subsumed,
         );
     }
     if !report.gate_failures.is_empty() {

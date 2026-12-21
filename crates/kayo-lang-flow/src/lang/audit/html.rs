@@ -1414,6 +1414,20 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
         report.mutations.total,
         report.mutations.survived.len()
     );
+    if let Some(dom) = &report.mutations.dominator_summary
+        && (dom.dynamic_dominators > 0 || dom.surviving_dominators > 0)
+    {
+        let _ = writeln!(
+            out,
+            "  <p class=\"muted\">Ammann/Kurtz dominator score: <strong>{}.{}%</strong> ({}/{} dominators &middot; {} dynamic subsumed &middot; {} surviving siblings subsumed)</p>",
+            dom.dominator_score_pct_tenths / 10,
+            dom.dominator_score_pct_tenths % 10,
+            dom.dynamic_dominators,
+            dom.dynamic_dominators + dom.surviving_dominators,
+            dom.dynamic_subsumed,
+            dom.surviving_subsumed,
+        );
+    }
     for (id, detail) in &report.mutations.inconclusive {
         let _ = writeln!(
             out,
