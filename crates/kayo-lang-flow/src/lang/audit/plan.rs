@@ -173,6 +173,34 @@ impl EffectiveExecutionPlan {
         if manifest.needs_proofs && !z3_proofs.value {
             unmet_manifest_requirements.push(UNMET_PROOFS.to_owned());
         }
+        if let Some(required) = manifest.spec_legs
+            && subject_legs.source != PlanSource::Manifest
+        {
+            let flag = if req.fast { "--fast" } else { "--legs" };
+            for leg in required.iter().filter(|l| !subject_legs.value.contains(*l)) {
+                unmet_manifest_requirements.push(format!(
+                    "manifest [spec].legs requires `{}`; dropped by {flag}",
+                    leg.as_str()
+                ));
+            }
+        }
+        if let Some(required) = manifest.oracle_legs
+            && object_legs.source != PlanSource::Manifest
+        {
+            let flag = if req.object_legs.is_some() {
+                "--object-legs"
+            } else if req.fast {
+                "--fast"
+            } else {
+                "--legs"
+            };
+            for leg in required.iter().filter(|l| !object_legs.value.contains(*l)) {
+                unmet_manifest_requirements.push(format!(
+                    "manifest [oracle].legs requires object leg `{}`; dropped by {flag}",
+                    leg.as_str()
+                ));
+            }
+        }
 
         Self {
             subject_legs,
@@ -347,6 +375,55 @@ mod tests {
         assert_eq!(flow.object_legs, Axis::new(oracle.to_vec(), PlanSource::Manifest));
         assert!(!flow.lean_live.value);
         assert!(flow.runs_fuzz());
+    }
+
+    #[test]
+    fn plan_narrowing_flags_record_dropped_manifest_legs() {
+        let spec = [CompareLeg::CoreEval, CompareLeg::Native];
+        let oracle = [CompareLeg::Native];
+        let manifest = ManifestPlanInputs {
+            spec_legs: Some(&spec),
+            oracle_legs: Some(&oracle),
+            needs_proofs: false,
+        };
+        let fast = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                fast: true,
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert_eq!(fast.unmet_manifest_requirements.len(), 2);
+        assert!(fast.unmet_manifest_requirements[0].contains("`native`"));
+        assert!(fast.unmet_manifest_requirements[0].contains("--fast"));
+        assert!(fast.unmet_manifest_requirements[1].contains("object leg `native`"));
+
+        let subset = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                subject_legs: Some(vec![CompareLeg::CoreEval]),
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert!(
+            subset
+                .unmet_manifest_requirements
+                .iter()
+                .all(|m| m.contains("--legs"))
+        );
+        assert_eq!(subset.unmet_manifest_requirements.len(), 2);
+
+        let superset = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                subject_legs: Some(vec![CompareLeg::CoreEval, CompareLeg::Native]),
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert!(superset.unmet_manifest_requirements.is_empty());
+
+        let manifest_only = EffectiveExecutionPlan::resolve(&PlanRequest::default(), &manifest);
+        assert!(manifest_only.unmet_manifest_requirements.is_empty());
     }
 
     #[test]

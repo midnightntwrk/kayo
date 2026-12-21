@@ -1,4 +1,4 @@
-import lib::{visible};
+import lib::{Hidden, visible};
 
 tapes Group {
     t: Pool<Hidden>,

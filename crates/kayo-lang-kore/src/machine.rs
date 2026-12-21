@@ -255,9 +255,9 @@ impl Lowerer<'_> {
             ));
             let inv = self.invoke_by_name(m, &arm.rule_name, &["v".to_owned()], "t", "s", "h", "d");
             let hi = format!("HI'{n}'{i}");
-            let mut hi_sig = vec![KSort::Val, KSort::Val, KSort::Val, KSort::Int];
-            hi_sig.extend(vec![KSort::Val; caps.len()]);
-            self.sym(&hi, &hi_sig);
+            let mut handle_invoke_sig = vec![KSort::Val, KSort::Val, KSort::Val, KSort::Int];
+            handle_invoke_sig.extend(vec![KSort::Val; caps.len()]);
+            self.sym(&hi, &handle_invoke_sig);
             self.eq(&format!(
                 "{ha}(v, t, s, acc, h, d{cv}) => {hi}({inv}, acc, h, d{cv}) @20"
             ));

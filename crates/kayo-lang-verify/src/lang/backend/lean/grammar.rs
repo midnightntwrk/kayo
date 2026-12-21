@@ -13,12 +13,15 @@ use crate::lang::grammar_lr::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub(super) fn emit_lean_grammar(out: &mut String, g: &CoreGrammar) {
-    emit_lr(out, g);
-    emit_lean_highlight_fn(out, g);
+pub(super) fn try_emit_lean_grammar(out: &mut String, g: &CoreGrammar) -> Result<(), String> {
+    let mut grammar = String::new();
+    emit_lr(&mut grammar, g)?;
+    emit_lean_highlight_fn(&mut grammar, g);
+    out.push_str(&grammar);
+    Ok(())
 }
 
-fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) {
+fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) -> Result<(), String> {
     for (idx, spec) in g.tokens.iter().enumerate() {
         let dfa = g
             .token_dfas
@@ -30,16 +33,22 @@ fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) {
             let mut trans = String::new();
             let mut accept = String::with_capacity(dfa.states.len());
             let mut count = 0usize;
-            push_b64_u24(&mut state_off, 0);
+            push_b64_u24(&mut state_off, 0)?;
             for st in &dfa.states {
                 accept.push(if st.accept { '1' } else { '0' });
                 for &(lo, hi, next) in &st.transitions {
                     let range = usize::from(lo) + 256 * usize::from(hi);
-                    push_b64_u16(&mut trans, range);
-                    push_b64_u16(&mut trans, usize::try_from(next).expect("dfa state index"));
+                    let next = usize::try_from(next).map_err(|_| {
+                        format!(
+                            "grammar `{}` token `{}` DFA state index {next} does not fit usize",
+                            g.name, spec.name
+                        )
+                    })?;
+                    push_b64_u16(&mut trans, range)?;
+                    push_b64_u16(&mut trans, next)?;
                     count += 1;
                 }
-                push_b64_u24(&mut state_off, count);
+                push_b64_u24(&mut state_off, count)?;
             }
             let _ = writeln!(
                 out,
@@ -50,10 +59,11 @@ fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) {
             let pat_lit = lean_str_lit(&spec.pattern);
             let _ = writeln!(
                 out,
-                "def tokDfa_{idx} (tok : String) : Bool := tok == {pat_lit}\ndef tokPrefix_{idx} (bs : ByteArray) (pos : Nat) : Option Nat :=\n  let p := {pat_lit}.toUTF8; if bytesStartsWith bs p pos then some p.size else none"
+                "def tokDfa_{idx} (tok : String) : Bool := !tok.isEmpty && tok == {pat_lit}\ndef tokPrefix_{idx} (bs : ByteArray) (pos : Nat) : Option Nat :=\n  let p := {pat_lit}.toUTF8; if p.size != 0 && bytesStartsWith bs p pos then some p.size else none"
             );
         }
     }
+    Ok(())
 }
 
 fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
@@ -113,21 +123,27 @@ fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
     out.push_str("    (t, cls))\n\n");
 }
 
-fn lean_ast_ty_name(ty: &str) -> String {
+fn ast_type_expr(ty: &str) -> TypeExpr {
     match ty {
-        "Str" => "String".into(),
-        "Int" => "Int".into(),
-        "Bool" => "Bool".into(),
-        "U8" => "UInt8".into(),
-        "U16" => "UInt16".into(),
-        "U32" => "UInt32".into(),
-        "U64" => "UInt64".into(),
-        "I64" => "Int64".into(),
-        "U256" => "KayoU256".into(),
-        "Bytes" => "ByteArray".into(),
-        "Unit" => "Unit".into(),
-        other => other.to_owned(),
+        "Unit" => TypeExpr::Unit,
+        "Bool" => TypeExpr::Bool,
+        "Str" => TypeExpr::Str,
+        "Bytes" => TypeExpr::Bytes,
+        "Int" => TypeExpr::Int,
+        "U8" => TypeExpr::U8,
+        "U16" => TypeExpr::U16,
+        "U32" => TypeExpr::U32,
+        "U64" => TypeExpr::U64,
+        "I64" => TypeExpr::I64,
+        "U256" => TypeExpr::U256,
+        "F32" => TypeExpr::F32,
+        "F64" => TypeExpr::F64,
+        other => TypeExpr::Named(other.to_owned(), Vec::new()),
     }
+}
+
+fn lean_ast_type(ty: &str) -> String {
+    lean_type(&ast_type_expr(ty))
 }
 
 fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
@@ -143,7 +159,7 @@ fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
         CfgSym::NonTerm(i) => {
             let nt = &cfg.nonterms[i];
             match nt.ebnf_kind {
-                EbnfNtKind::User => lean_ast_ty_name(&nt.ast_ty),
+                EbnfNtKind::User => lean_ast_type(&nt.ast_ty),
                 EbnfNtKind::Opt => {
                     let e = cfg
                         .prods
@@ -178,19 +194,29 @@ fn b64_char(v: usize) -> char {
     char::from(TABLE[v & 63])
 }
 
-fn push_b64_u16(out: &mut String, v: usize) {
-    debug_assert!(v < (1 << 18), "b64 u16 value out of 18-bit range: {v}");
+fn push_b64_u16(out: &mut String, v: usize) -> Result<(), String> {
+    if v >= (1 << 18) {
+        return Err(format!(
+            "lean grammar table value {v} exceeds the 18-bit packed cell range"
+        ));
+    }
     out.push(b64_char(v & 63));
     out.push(b64_char((v >> 6) & 63));
     out.push(b64_char((v >> 12) & 63));
+    Ok(())
 }
 
-fn push_b64_u24(out: &mut String, v: usize) {
-    debug_assert!(v < (1 << 24), "b64 u24 value out of 24-bit range: {v}");
+fn push_b64_u24(out: &mut String, v: usize) -> Result<(), String> {
+    if v >= (1 << 24) {
+        return Err(format!(
+            "lean grammar table offset {v} exceeds the 24-bit packed offset range"
+        ));
+    }
     out.push(b64_char(v & 63));
     out.push(b64_char((v >> 6) & 63));
     out.push(b64_char((v >> 12) & 63));
     out.push(b64_char((v >> 18) & 63));
+    Ok(())
 }
 
 struct ValueTypePool {
@@ -288,12 +314,12 @@ fn emit_reduction_lambda(cfg: &CfgGrammar, pool: &ValueTypePool, p: &CfgProd) ->
 // sorted by column per row, with UInt24 row offsets). Action columns `[0, termCount)` and goto
 // columns `[termCount, cols)` stay strictly disjoint so Accept/NonAssocError/Shift/Reduce never
 // collide with goto states.
-fn emit_table(out: &mut String, t: &LrTable) {
+fn emit_table(out: &mut String, t: &LrTable) -> Result<(), String> {
     let terms = t.cfg.terms.len();
     let mut row_offsets = String::with_capacity((t.actions.len() + 1) * 4);
     let mut entries = String::new();
     let mut nnz = 0usize;
-    push_b64_u24(&mut row_offsets, 0);
+    push_b64_u24(&mut row_offsets, 0)?;
     for (actions, gotos) in t.actions.iter().zip(&t.gotos) {
         let mut row: Vec<(usize, usize)> = Vec::with_capacity(actions.len() + gotos.len());
         for (&i, a) in actions {
@@ -310,21 +336,22 @@ fn emit_table(out: &mut String, t: &LrTable) {
         }
         row.sort_unstable_by_key(|&(col, _)| col);
         for (col, val) in row {
-            push_b64_u16(&mut entries, col);
-            push_b64_u16(&mut entries, val);
+            push_b64_u16(&mut entries, col)?;
+            push_b64_u16(&mut entries, val)?;
             nnz += 1;
         }
-        push_b64_u24(&mut row_offsets, nnz);
+        push_b64_u24(&mut row_offsets, nnz)?;
     }
     let mut prod_meta = String::with_capacity(t.cfg.prods.len() * 6);
     for p in &t.cfg.prods {
-        push_b64_u16(&mut prod_meta, p.lhs);
-        push_b64_u16(&mut prod_meta, p.rhs.len());
+        push_b64_u16(&mut prod_meta, p.lhs)?;
+        push_b64_u16(&mut prod_meta, p.rhs.len())?;
     }
     let _ = writeln!(
         out,
         "def termCount : Nat := {terms}\ndef rowOffsets : ByteArray := \"{row_offsets}\".toUTF8\ndef entries : ByteArray := \"{entries}\".toUTF8\ndef prodMeta : ByteArray := \"{prod_meta}\".toUTF8"
     );
+    Ok(())
 }
 
 #[expect(
@@ -353,7 +380,11 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &Value
         out,
         "def symbols := ([{syms}] : List String).map String.toList\ndef literals : List (String × Nat) := [{literals}]"
     );
-    let mut lits_sorted: Vec<(&String, &usize)> = cfg.lit_to_term.iter().collect();
+    let mut lits_sorted: Vec<(&String, &usize)> = cfg
+        .lit_to_term
+        .iter()
+        .filter(|(lit, _)| !lit.is_empty())
+        .collect();
     lits_sorted.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     let lits_sorted_str = lits_sorted
         .iter()
@@ -443,7 +474,7 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &Value
     );
 }
 
-fn emit_lr(out: &mut String, g: &CoreGrammar) {
+fn emit_lr(out: &mut String, g: &CoreGrammar) -> Result<(), String> {
     let t = cached_lalr1_table(g);
     let cfg = &t.cfg;
     let pool = ValueTypePool::build(cfg, g);
@@ -461,7 +492,7 @@ fn emit_lr(out: &mut String, g: &CoreGrammar) {
             "def as_v{id} : Value → Option {ty} | .v{id} x => some x | _ => none"
         );
     }
-    emit_table(out, &t);
+    emit_table(out, &t).map_err(|e| format!("grammar `{n}`: {e}"))?;
     let rules: Vec<String> = cfg
         .prods
         .iter()
@@ -480,22 +511,23 @@ fn emit_lr(out: &mut String, g: &CoreGrammar) {
         .expect("Parser.lean must contain `def choose`");
     out.push_str(parser_head);
     out.push('\n');
-    emit_lean_tok_matcher_in_lr(out, g);
+    emit_lean_tok_matcher_in_lr(out, g).map_err(|e| format!("grammar `{n}`: {e}"))?;
     emit_tokens(out, g, cfg, &pool);
     out.push_str("\ndef choose ");
     out.push_str(parser_tail);
     let start_ctor = pool.ctor(CfgSym::NonTerm(1));
-    let ast_lean = lean_ast_ty_name(ast);
+    let ast_lean = lean_ast_type(ast);
     let fuel_mult = 2 * t.state_count + cfg.prods.len();
     let _ = writeln!(
         out,
-        "def parse (ts : List String) : Option {ast_lean} := do\n  let v ← parseLoop ((ts.length + 1) * {fuel_mult}) [0] [] ts\n  as_v{start_ctor} v\ndef parseStr (src : String) : Option {ast_lean} := do\n  let bs := src.toUTF8\n  let p0 ← skipTrivia bs 0\n  let v ← parseStrLoop ((bs.size + 1) * {fuel_mult}) [0] [] bs p0\n  as_v{start_ctor} v\nend {n}LR"
+        "def parseChecked (ts : List String) : KayoParseStatus {ast_lean} :=\n  (parseLoop ((tokenFuelUnits ts + 2) * {fuel_mult}) [0] [] ts).andThen as_v{start_ctor}\ndef parse (ts : List String) : Option {ast_lean} := (parseChecked ts).toOption\ndef parseStrChecked (src : String) : KayoParseStatus {ast_lean} :=\n  let bs := src.toUTF8\n  match skipTrivia bs 0 with\n  | none => .rejected\n  | some p0 => (parseStrLoop ((bs.size + 2) * {fuel_mult}) [0] [] bs p0).andThen as_v{start_ctor}\ndef parseStr (src : String) : Option {ast_lean} := (parseStrChecked src).toOption\nend {n}LR"
     );
     let sym_lits = crate::lang::grammar_lr::symbolic_literals(g);
     let skip_line_comment = !sym_lits.iter().any(|s| s == "//");
     let skip_block_comment = !sym_lits.iter().any(|s| s == "/*");
     let _ = writeln!(
         out,
-        "def __kayo_fn_{n}_lex (src : String) : List String := {n}LR.lex {skip_line_comment} {skip_block_comment} {n}LR.symbols src\ndef __kayo_fn_{n}_parse (ts : List String) : Option {ast_lean} := {n}LR.parse ts\ndef __kayo_fn_{n}_parse_str (src : String) : Option {ast_lean} :=\n  {n}LR.parseStr src"
+        "def __kayo_fn_{n}_lex (src : String) : List String := {n}LR.lex {skip_line_comment} {skip_block_comment} {n}LR.symbols src\ndef __kayo_fn_{n}_parse (ts : List String) : Option {ast_lean} := {n}LR.parse ts\ndef __kayo_fn_{n}_parse_str (src : String) : Option {ast_lean} :=\n  {n}LR.parseStr src\ndef __kayo_fn_{n}_parse_checked (ts : List String) : Outcome (Option {ast_lean}) :=\n  ({n}LR.parseChecked ts).toOutcome\ndef __kayo_fn_{n}_parse_str_checked (src : String) : Outcome (Option {ast_lean}) :=\n  ({n}LR.parseStrChecked src).toOutcome"
     );
+    Ok(())
 }

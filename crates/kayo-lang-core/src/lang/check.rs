@@ -539,7 +539,11 @@ pub(crate) fn check_and_elaborate_with_options(
         // Stamp fresh unique NodeIds well above existing parsed IDs so cloned/composed subtrees
         // inside `stage` never alias each other or `grammars` in `check_with_grammars`.
         crate::lang::ast::assign_node_ids_from(&mut stage, 0x4000_0000);
-        let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars)?;
+        let (checked, error) = super::typecheck::check_with_grammars(
+            &stage,
+            &grammars,
+            typed.decls.refinement.incompatible_names(),
+        )?;
         if let Some(e) = error {
             return Err(e);
         }

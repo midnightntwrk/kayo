@@ -1,4 +1,4 @@
-import lib::{visible};
+import lib::{Private, visible};
 
 tokens Nested {
     ..Private,

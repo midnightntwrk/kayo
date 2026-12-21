@@ -1,0 +1,19 @@
+machine Sub {
+    tapes { n: U8 }
+    rule tick() -> Bool {
+        n: x => x,
+    } where {
+        unconstrained<Bool>()
+    }
+}
+
+machine Outer {
+    tapes { s: Sub, k: U8 }
+    rule step {
+        s: c => c1,
+        k: x => x + 1,
+    } where {
+        let (c1, ok) = c.tick();
+        requires ok else { k => 0; };
+    }
+}

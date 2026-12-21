@@ -69,12 +69,14 @@ id = "01-wrapping-arith"
 file = "corpus/01-wrapping-arith.kayo"
 expected_bounds = ["fn checked_in_bounds:U8::Add", "fn checked_in_bounds:U8::Sub"]
 expect = "ok:tuple(int(13), tuple(tuple(int(4), tuple(int(254), int(144))), tuple(tuple(some(int(7)), none), int(0))))"
+object_legs = ["kore-lean"]
 
 [[program]]
 id = "02-checked-euclid-div-rem"
 file = "corpus/02-checked-euclid-div-rem.kayo"
 expected_bounds = []
 expect = "ok:tuple(tuple(tuple(none, none), tuple(int(8), int(2))), tuple(tuple(tuple(int(-3), int(2)), tuple(tuple(int(-2), int(1)), tuple(int(3), int(2)))), tuple(tuple(tuple(int(-2), int(-1)), tuple(tuple(int(-2), int(1)), tuple(int(2), int(-1)))), tuple(tuple(none, some(int(0))), tuple(some(int(-3)), some(int(2)))))))"
+object_legs = ["kore-lean"]
 
 [[program]]
 id = "03-adt-and-struct-update"
@@ -648,6 +650,7 @@ expect = "ok:int(2)"
 id = "108-u256-checked-saturating-div"
 file = "corpus/108-u256-checked-saturating-div.kayo"
 expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(none, tuple(none, tuple(int(14), int(2)))))))))), tuple(int(1), tuple(int(1), tuple(int(18446744073709551615), none))))"
+object_legs = ["kore-lean"]
 
 [[program]]
 id = "109-refuse-u256-add-overflow"
@@ -713,6 +716,7 @@ id = "120-refuse-div-by-zero"
 file = "corpus/120-refuse-div-by-zero.kayo"
 expected_bounds = ["fn div_u8:U8::Div"]
 expect = "refused:div-by-zero"
+object_legs = ["kore-lean"]
 
 [[program]]
 id = "121-refuse-rem-by-zero"
@@ -755,6 +759,7 @@ expect = "refused:type-mismatch"
 id = "128-exact-integers"
 file = "corpus/128-exact-integers.kayo"
 expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639936), tuple(int(7), int(115792089237316195423570985008687907853269984665640564039457584007913129639929)))"
+object_legs = ["kore-lean"]
 
 [[program]]
 id = "129-widths-bytes-wide-calls"
@@ -1249,11 +1254,106 @@ expect = "ok:tuple(some(ctor(WideExpr::Mul(ctor(WideExpr::Add(ctor(WideExpr::Lit
 id = "223-grammar-bool-token-and-factored-parens"
 file = "corpus/223-grammar-bool-token-and-factored-parens.kayo"
 expect = "ok:tuple(some(ctor(BoolArith::Bit(bool(true)))), some(ctor(BoolArith::Div(ctor(BoolArith::Add(ctor(BoolArith::Lit(int(1))), ctor(BoolArith::Lit(int(2))))), ctor(BoolArith::Lit(int(3)))))))"
+object_legs = ["kore-lean"]
 
 [[program]]
 id = "224-grammar-signed-hex-and-edge-ints"
 file = "corpus/224-grammar-signed-hex-and-edge-ints.kayo"
 expect = "ok:tuple(tuple(some(ctor(EdgeInt::N(int(-16)))), some(ctor(EdgeInt::N(int(42))))), tuple(tuple(none, none), tuple(tuple(none, none), tuple(none, none))))"
+
+[[program]]
+id = "225-rule-write-order-div-first"
+file = "corpus/225-rule-write-order-div-first.kayo"
+expect = "refused:div-by-zero"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "226-rule-write-order-sub-first"
+file = "corpus/226-rule-write-order-sub-first.kayo"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "227-state-target-before-writes"
+file = "corpus/227-state-target-before-writes.kayo"
+expect = "refused:div-by-zero"
+
+[[program]]
+id = "228-propnone-falls-through"
+file = "corpus/228-propnone-falls-through.kayo"
+expect = "ok:int(1)"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "229-handle-outer-capture"
+file = "corpus/229-handle-outer-capture.kayo"
+expect = "ok:int(8)"
+object_legs = ["kore-lean"]
+
+[[program]]
+id = "230-refuse-handle-arity"
+file = "corpus/230-refuse-handle-arity.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[program]]
+id = "231-bits-wide-widths"
+file = "corpus/231-bits-wide-widths.kayo"
+expect = "ok:tuple(some(int(291)), tuple(int(5), tuple(int(9), tuple(int(7), int(5)))))"
+
+[[program]]
+id = "232-refuse-bits-width-mismatch-u16"
+file = "corpus/232-refuse-bits-width-mismatch-u16.kayo"
+expect = "refused:bits-width-mismatch"
+
+[[program]]
+id = "233-refuse-bits-width-mismatch-i64"
+file = "corpus/233-refuse-bits-width-mismatch-i64.kayo"
+expect = "refused:bits-width-mismatch"
+
+[[program]]
+id = "234-refuse-bits-on-int"
+file = "corpus/234-refuse-bits-on-int.kayo"
+expect = "refused:bits-width-mismatch"
+
+[[program]]
+id = "235-refuse-match-bits-width"
+file = "corpus/235-refuse-match-bits-width.kayo"
+expect = "refused:bits-width-mismatch"
+
+[[program]]
+id = "236-refuse-trace-sub-removed-rule"
+file = "corpus/236-refuse-trace-sub-removed-rule.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "237-refuse-trace-sub-states"
+file = "corpus/237-refuse-trace-sub-states.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "238-refuse-trace-sub-emits"
+file = "corpus/238-refuse-trace-sub-emits.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "239-refuse-list-as-trace"
+file = "corpus/239-refuse-list-as-trace.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "240-refuse-enum-machine-same-name"
+file = "corpus/240-refuse-enum-machine-same-name.kayo"
+expect = "refused:duplicate-declaration"
+
+[[program]]
+id = "242-refuse-decreases-str"
+file = "corpus/242-refuse-decreases-str.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "243-grammar-scanner-signed-hex"
+file = "corpus/243-grammar-scanner-signed-hex.kayo"
+expect = "ok:some(ctor(EdgeInt::N(int(-16))))"
+object_legs = ["kore-lean"]
 
 [[program]]
 id = "visibility-machine-init"
@@ -1490,6 +1590,18 @@ entry = "duplicate-callable.kayo"
 expect = "refused:duplicate-declaration"
 
 [[program]]
+id = "visibility-empty-import"
+files = ["corpus/projects/empty-import/lib.kayo", "corpus/projects/empty-import/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-import-private-unused"
+files = ["corpus/projects/import-private-unused/lib.kayo", "corpus/projects/import-private-unused/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
 id = "z3-arithmetic"
 file = "corpus/z3-laws/arithmetic.kayo"
 expected_laws = { "abs_nonneg" = "proved", "abs_in_range" = "proved", "max_ge_lhs" = "proved", "u8_wrap_comm" = "proved", "false_claim" = "refuted" }
@@ -1568,7 +1680,7 @@ expect = "refused:private-import"
 id = "private-9"
 files = ["corpus/projects/private-9/lib.kayo", "corpus/projects/private-9/main.kayo"]
 entry = "main.kayo"
-expect = "ok:ok"
+expect = "refused:private-import"
 
 [[program]]
 id = "packet-codecs"
@@ -1667,11 +1779,13 @@ expect = "ok:int(27)"
 id = "fmt-precedence-and-tier-bc-in"
 file = "corpus/fmt/precedence-and-tier-bc.in.kayo"
 expect = "ok:tuple(some(int(35)), tuple(bool(true), bool(true)))"
+expected_laws = { prec_law = "proved", prec_quant_law = "unknown" }
 
 [[program]]
 id = "fmt-precedence-and-tier-bc-out"
 file = "corpus/fmt/precedence-and-tier-bc.out.kayo"
 expect = "ok:tuple(some(int(35)), tuple(bool(true), bool(true)))"
+expected_laws = { prec_law = "proved", prec_quant_law = "unknown" }
 
 [[program]]
 id = "fmt-trailing-comma-and-3tok-merge-in"
@@ -1764,12 +1878,14 @@ compiler_cases = [
     { file = "compiler-refusals/else-arm-not-total.kayo", expect = "else-arm-not-total" },
     { file = "compiler-refusals/else-arm-unknown-tape.kayo", expect = "else-arm-unknown-tape" },
     { file = "compiler-refusals/else-condition-not-functional.kayo", expect = "else-condition-not-functional" },
+    { file = "compiler-refusals/else-condition-submachine-call.kayo", expect = "else-condition-not-functional" },
     { file = "compiler-refusals/else-on-input-rule.kayo", expect = "else-on-input-rule" },
     { file = "compiler-refusals/else-on-irrefutable-let.kayo", expect = "else-on-irrefutable-let" },
     { file = "compiler-refusals/invalid-float-literal.kayo", expect = "invalid-float-literal" },
     { file = "compiler-refusals/linear-generic-violation.kayo", expect = "linear-generic-violation" },
     { file = "compiler-refusals/invalid-scanner-machine.kayo", expect = "invalid-scanner-machine" },
     { file = "compiler-refusals/linear-shadowing.kayo", expect = "linear-shadowing" },
+    { file = "compiler-refusals/linear-with-hook-bind.kayo", expect = "linear-already-consumed" },
     { file = "compiler-refusals/nested-else.kayo", expect = "nested-else" },
     { file = "compiler-refusals/reserved-rule-suffix.kayo", expect = "reserved-rule-suffix" },
     { file = "compiler-refusals/stale-stuck-optout.kayo", expect = "stale-stuck-optout" },
@@ -1840,7 +1956,21 @@ cases = ["61-refuse-u64-overflow", "62-refuse-i64-overflow", "109-refuse-u256-ad
 name = "private-import-refusals"
 projection = "modules-check"
 relation = "equivalent_outputs"
-cases = ["private-2","private-3","private-4","private-5","private-6","private-8"]
+cases = ["private-2","private-3","private-4","private-5","private-6","private-8","visibility-empty-import","visibility-import-private-unused"]
+
+[[property]]
+name = "rule-write-order-distinct"
+description = "Swapping the source order of two refusing tape writes (225, 226) changes the refusal code"
+projection = "result"
+relation = "distinct_outputs"
+cases = ["225-rule-write-order-div-first", "226-rule-write-order-sub-first"]
+
+[[property]]
+name = "bits-width-refusals-equivalent"
+description = "`bits!` width-sum mismatches on `U16`, `I64` and `U8` mapping sources refuse with one code"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["232-refuse-bits-width-mismatch-u16", "233-refuse-bits-width-mismatch-i64", "50-refuse-bits-width-mismatch"]
 
 [[property]]
 name = "runtime-faults-pass-check"

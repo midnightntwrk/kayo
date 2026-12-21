@@ -1,0 +1,24 @@
+linear struct Tok {
+    v: U8,
+}
+
+effect H {
+    fn get() -> Tok;
+}
+
+fn redeem(t: Tok) -> U8 {
+    match (t) {
+        Tok { v } => v,
+    }
+}
+
+machine Twice [H] {
+    tapes { a: U8 }
+    rule go {
+        a: 0 => redeem(H::get()) + redeem(H::get()),
+    }
+}
+
+test linear_with_hook_bind with { H::get() => new Tok { v: 1 } } {
+    Twice::run({ a: 0 }).last.tapes.a
+}

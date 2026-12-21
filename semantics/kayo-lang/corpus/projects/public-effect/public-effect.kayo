@@ -1,4 +1,4 @@
-import lib::{visible};
+import lib::{Private, visible};
 
 machine Client[Private] {
     tapes {

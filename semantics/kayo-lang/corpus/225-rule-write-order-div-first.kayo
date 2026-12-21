@@ -1,0 +1,16 @@
+// 225: Rule tape writes evaluate in source order; the `b` write refuses before the `a` write.
+machine M {
+    tapes {
+        a: U8,
+        b: U8,
+    }
+
+    rule go {
+        b: bv => 1 / (bv - bv),
+        a: av => av - 1,
+    }
+}
+
+test rule_write_order_div_first {
+    M::run({ a: 0, b: 1 }).last.tapes.a
+}

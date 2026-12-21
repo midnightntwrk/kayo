@@ -1,4 +1,4 @@
-import lib::{visible};
+import lib::{make, visible};
 
 test t {
     make().r().last.tapes.x

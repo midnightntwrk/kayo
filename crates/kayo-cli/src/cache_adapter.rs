@@ -2,14 +2,200 @@
 //! `kayo-check`'s locked on-disk [`CasStore`].
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kayo_check::{CasStore, CheckError};
+use kayo_check::cas::{CasStats, RefPrunePolicy, RefPruneReport, VerifyReport};
+use kayo_check::{CasStore, CheckError, GcOptions, GcReport};
 use kayo_dsl::lang::cache::{
     ArtifactCache, CacheArtifactKind, CacheBlob, CacheError, CacheKey, CacheLeaseGuard,
 };
 use kayo_kore::ContentDigest;
+use serde::Serialize;
+
+use crate::CliError;
+
+/// Arguments for `kayo cache`.
+#[derive(Debug, clap::Args)]
+pub struct CacheArgs {
+    /// CAS directory (defaults to the per-user cache).
+    #[arg(long, global = true)]
+    pub cache_dir: Option<PathBuf>,
+    /// Maintenance action.
+    #[command(subcommand)]
+    pub action: CacheAction,
+}
+
+/// Subverbs for `kayo cache`.
+#[derive(Debug, clap::Subcommand)]
+pub enum CacheAction {
+    /// Optionally prune stale refs, then sweep blobs no ref, root, or live lease reaches.
+    Gc {
+        /// Report what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Before sweeping, remove refs last written more than this many days ago.
+        #[arg(long, value_name = "DAYS")]
+        max_age_days: Option<u64>,
+        /// Before sweeping, remove refs written before the running `kayo` executable was built.
+        #[arg(long)]
+        prune_stale_toolchains: bool,
+        /// Sweep even when no ref or root remains, emptying the store.
+        #[arg(long = "all")]
+        allow_empty_roots: bool,
+    },
+    /// Re-hash every blob and ref, moving corrupt entries to `corrupt/`.
+    Verify {
+        /// Report corruption without quarantining it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Report blob, ref, root, lease, and quarantine counts.
+    Stats,
+}
+
+#[derive(Debug, Serialize)]
+struct CacheCommandReport {
+    dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prune: Option<RefPruneReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gc: Option<GcReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verify: Option<VerifyReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<CasStats>,
+}
+
+/// Runs `kayo cache`, returning `(clean, rendered)`.
+///
+/// `verify` is unclean when any blob or ref is corrupt or dangling.
+///
+/// # Errors
+/// Returns [`CliError`] when no cache directory resolves, the store is missing, or a CAS
+/// operation fails.
+pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliError> {
+    let dir = args
+        .cache_dir
+        .clone()
+        .or_else(default_user_cas_dir)
+        .ok_or_else(|| {
+            CliError::InvalidArgument(
+                "no cache directory: pass --cache-dir or set an absolute XDG_CACHE_HOME or HOME"
+                    .to_owned(),
+            )
+        })?;
+    if !dir.is_dir() {
+        return Err(CliError::InvalidArgument(format!(
+            "no content-addressed cache at {}",
+            dir.display()
+        )));
+    }
+    let store = CasStore::open(&dir)?;
+    let mut report = CacheCommandReport {
+        dir,
+        prune: None,
+        gc: None,
+        verify: None,
+        stats: None,
+    };
+    let clean = match &args.action {
+        CacheAction::Gc {
+            dry_run,
+            max_age_days,
+            prune_stale_toolchains,
+            allow_empty_roots,
+        } => {
+            if max_age_days.is_some() || *prune_stale_toolchains {
+                report.prune = Some(store.prune_refs(RefPrunePolicy {
+                    max_age_secs: max_age_days.map(|days| days.saturating_mul(86_400)),
+                    non_current_toolchain: *prune_stale_toolchains,
+                    dry_run: *dry_run,
+                })?);
+            }
+            report.gc = Some(store.gc_with_config(
+                &[],
+                GcOptions {
+                    dry_run: *dry_run,
+                    allow_empty_roots: *allow_empty_roots,
+                    ..GcOptions::default()
+                },
+            )?);
+            true
+        }
+        CacheAction::Verify { dry_run } => {
+            let verified = store.verify(!*dry_run)?;
+            let clean = verified.blobs_corrupt == 0
+                && verified.refs_corrupt == 0
+                && verified.refs_dangling == 0;
+            report.verify = Some(verified);
+            clean
+        }
+        CacheAction::Stats => {
+            report.stats = Some(store.stats()?);
+            true
+        }
+    };
+    let rendered = if json {
+        let mut rendered = serde_json::to_string_pretty(&report)?;
+        rendered.push('\n');
+        rendered
+    } else {
+        render_cache_report(&report)
+    };
+    Ok((clean, rendered))
+}
+
+fn render_cache_report(report: &CacheCommandReport) -> String {
+    let mut out = format!("cache: {}\n", report.dir.display());
+    if let Some(prune) = &report.prune {
+        let verb = if prune.dry_run { "would prune" } else { "pruned" };
+        let _ = writeln!(
+            out,
+            "refs: {verb} {}/{}, {} quarantined",
+            prune.pruned, prune.inspected, prune.quarantined
+        );
+    }
+    if let Some(gc) = &report.gc {
+        let verb = if gc.dry_run { "would sweep" } else { "swept" };
+        let _ = writeln!(
+            out,
+            "blobs: kept {} ({} bytes), {verb} {} ({} bytes), {} quarantined",
+            gc.kept_entries, gc.kept_bytes, gc.swept_entries, gc.swept_bytes, gc.quarantined_entries
+        );
+    }
+    if let Some(verify) = &report.verify {
+        let _ = writeln!(
+            out,
+            "blobs: {} ok, {} corrupt",
+            verify.blobs_ok, verify.blobs_corrupt
+        );
+        let _ = writeln!(
+            out,
+            "refs: {} ok, {} corrupt, {} dangling",
+            verify.refs_ok, verify.refs_corrupt, verify.refs_dangling
+        );
+        let _ = writeln!(out, "quarantined: {}", verify.quarantined);
+        for failure in &verify.failures {
+            let _ = writeln!(out, "  {failure}");
+        }
+    }
+    if let Some(stats) = &report.stats {
+        let _ = writeln!(out, "blobs: {} ({} bytes)", stats.blobs, stats.blob_bytes);
+        for (namespace, count) in &stats.refs_by_namespace {
+            let _ = writeln!(out, "refs/{namespace}: {count}");
+        }
+        let _ = writeln!(out, "run-artifacts: {}", stats.run_artifact_refs);
+        let _ = writeln!(out, "gc roots: {}, leases: {}", stats.gc_roots, stats.leases);
+        let _ = writeln!(
+            out,
+            "quarantined: {} ({} bytes)",
+            stats.quarantined, stats.quarantined_bytes
+        );
+    }
+    out
+}
 
 /// Returns the default per-UID user CAS directory (`$XDG_CACHE_HOME/kayo/cas` or
 /// `$HOME/.cache/kayo/cas`), or `None` when neither yields an absolute path.
@@ -181,6 +367,41 @@ mod tests {
         if let Some(dir) = super::default_user_cas_dir() {
             assert!(dir.is_absolute());
         }
+    }
+
+    #[test]
+    fn cache_command_reports_stats_verifies_and_collects() {
+        use clap::Parser as _;
+
+        let dir = tempdir().expect("create tempdir");
+        let cas = dir.path().join("cas");
+        let cache = CasArtifactCache::open(&cas).expect("open cas adapter");
+        cache
+            .put_blob(CacheArtifactKind::LalrTable, 1, &[], b"orphan")
+            .expect("put orphan");
+        let cas_arg = cas.to_str().expect("utf-8 tempdir").to_owned();
+        let run = |argv: &[&str]| {
+            let cli = crate::Cli::parse_from(
+                ["kayo", "cache", "--cache-dir", cas_arg.as_str()]
+                    .into_iter()
+                    .chain(argv.iter().copied()),
+            );
+            let crate::Command::Cache(args) = cli.command else {
+                panic!("expected Command::Cache");
+            };
+            super::run_cache(&args, true).expect("cache command")
+        };
+
+        let (clean, stats) = run(&["stats"]);
+        assert!(clean);
+        assert!(stats.contains("\"blobs\": 1"), "{stats}");
+        let (clean, verify) = run(&["verify"]);
+        assert!(clean, "{verify}");
+        let (_, dry) = run(&["gc", "--all", "--dry-run"]);
+        assert!(dry.contains("\"swept_entries\": 1"), "{dry}");
+        assert_eq!(cache.store().entry_count().expect("count"), 1);
+        run(&["gc", "--all"]);
+        assert_eq!(cache.store().entry_count().expect("count"), 0);
     }
 
     #[test]

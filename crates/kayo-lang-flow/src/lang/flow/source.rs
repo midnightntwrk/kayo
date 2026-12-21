@@ -5,6 +5,7 @@ use super::{
     escape_kayo_str_lit, eval_kayo_dsl_oracle, fs, invoke_external_jsonl_oracle,
     load_program_with_overrides, parse_program,
 };
+use crate::lang::audit::review::{ensure_confined, resolve_confined_path};
 use std::collections::BTreeSet;
 
 /// Domain of a source observation.
@@ -89,11 +90,12 @@ impl KayoFlowProgramEntry {
             )));
         }
         if let Some(project) = &self.project {
-            let pkg = KayoManifest::load(&base.join(project))?;
+            let pkg = KayoManifest::load(&resolve_confined_path(base, project)?)?;
             let mut paths = Vec::new();
             for item in fs::read_dir(&pkg.root_dir).map_err(|e| error(e.to_string()))? {
                 let path = item.map_err(|e| error(e.to_string()))?.path();
                 if path.extension().is_some_and(|e| e == "kayo") {
+                    ensure_confined(base, &path)?;
                     paths.push(path);
                 }
             }
@@ -101,10 +103,14 @@ impl KayoFlowProgramEntry {
             return Ok((pkg.entry_path(), paths));
         }
         if self.files.is_empty() {
-            let p = base.join(&self.file);
+            let p = resolve_confined_path(base, &self.file)?;
             return Ok((p.clone(), vec![p]));
         }
-        let paths: Vec<_> = self.files.iter().map(|f| base.join(f)).collect();
+        let paths = self
+            .files
+            .iter()
+            .map(|f| resolve_confined_path(base, f))
+            .collect::<Result<Vec<_>, _>>()?;
         let entry = self.entry.as_deref().unwrap_or(Path::new("main.kayo"));
         let root = paths
             .iter()
@@ -153,6 +159,51 @@ impl KayoFlowProgramEntry {
             text,
             members,
         })
+    }
+}
+
+impl super::LoadedFlowSpec {
+    /// Review path and exact hashed text for one `[[program]]` entry.
+    ///
+    /// `driver = "source"` entries use [`KayoFlowProgramEntry::review_source`].
+    /// `driver = "kayo-tests"` entries name a specification `test` block, so the review text is
+    /// that block's source.
+    /// Other drivers name a vector file confined to the manifest directory.
+    ///
+    /// # Errors
+    /// Fails closed when the input cannot be resolved, is not confined, or cannot be read.
+    pub fn entry_review_source(
+        &self,
+        manifest: &KayoFlowManifest,
+        entry: &KayoFlowProgramEntry,
+    ) -> Result<(PathBuf, String), LangError> {
+        match manifest.spec.driver.as_str() {
+            "source" => entry.review_source(&self.flow_dir),
+            "kayo-tests" => self.kayo_test_review_source(&entry.file.to_string_lossy()),
+            _ => {
+                let path = resolve_confined_path(&self.flow_dir, &entry.file)?;
+                let text = fs::read_to_string(&path).map_err(|e| LangError::Io {
+                    context: path.display().to_string(),
+                    detail: e.to_string(),
+                })?;
+                Ok((path, text))
+            }
+        }
+    }
+
+    /// Review text for a `driver = "kayo-tests"` corpus entry: the source of its named `test`
+    /// block in the specification.
+    ///
+    /// # Errors
+    /// Fails when no specification source file declares `test_name`.
+    pub fn kayo_test_review_source(&self, test_name: &str) -> Result<(PathBuf, String), LangError> {
+        let entry = &self.entry_path;
+        let path = if entry.is_dir() || entry.ends_with("kayo.toml") {
+            KayoManifest::load(entry).map_or_else(|_| entry.join("main.kayo"), |m| m.entry_path())
+        } else {
+            entry.clone()
+        };
+        crate::lang::audit::review::kayo_test_case_source(&path, test_name)
     }
 }
 

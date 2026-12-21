@@ -27,7 +27,6 @@ pub(crate) mod project;
 pub use project::TOOLCHAIN;
 
 use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad};
-use crate::lang::backend::lean::grammar::emit_lean_grammar;
 use crate::lang::backend::lean::machine::emit_lean_machine;
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::DeclNamespace as Ns;
@@ -149,7 +148,10 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
             });
         }
         let mut grammar = String::new();
-        emit_lean_grammar(&mut grammar, g);
+        grammar::try_emit_lean_grammar(&mut grammar, g).map_err(|detail| LangError::Backend {
+            backend: "lean",
+            detail,
+        })?;
         emit_grammar_sections(project.source(Ns::Grammar, &g.name), &grammar);
     }
     emit_lean_fns_topo(project, core, types);

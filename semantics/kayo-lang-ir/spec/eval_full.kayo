@@ -1,11 +1,35 @@
 import core_ast::{
-    CoreProgramFull, CoreMachine, CoreTape, CoreRule, CoreTapeDiff, CoreWhere, CoreStateTrans,
-    CoreStep, CoreVal, CoreMapping, CoreMappingArm, CoreHookBind, CoreTestFull, MaybeExpr,
-    CoreTy, CorePat, CoreExpr, VarId, Variant,
+    CoreProgramFull,
+    CoreMachine,
+    CoreTape,
+    CoreRule,
+    CoreTapeDiff,
+    CoreWhere,
+    CoreStateTrans,
+    CoreStep,
+    CoreVal,
+    CoreMapping,
+    CoreMappingArm,
+    CoreHookBind,
+    CoreTestFull,
+    MaybeExpr,
+    CoreTy,
+    CorePat,
+    CoreExpr,
+    VarId,
+    Variant,
 };
 import eval_core::{
-    World, EvalHookEntry, CoreFlow, make_world, eval_core_expr_with_locals, eval_core_expr_flow,
-    eval_core_consts, match_core_pat, annotate_core_val, render_core_val,
+    World,
+    EvalHookEntry,
+    CoreFlow,
+    make_world,
+    eval_core_expr_with_locals,
+    eval_core_expr_flow,
+    eval_core_consts,
+    match_core_pat,
+    annotate_core_val,
+    render_core_val,
 };
 
 enum WhereStep {
@@ -293,8 +317,16 @@ fn eval_mapping_arms(arms: List<CoreMappingArm>, decode: Bool, input: CoreVal, w
     match arms {
         [] => Result::Ok(Option::None),
         [arm, rest @ ..] => {
-            let pat = if decode { arm.src_pat } else { arm.dst_pat };
-            let rhs = if decode { arm.dst_expr } else { arm.src_expr };
+            let pat = if decode {
+                arm.src_pat
+            } else {
+                arm.dst_pat
+            };
+            let rhs = if decode {
+                arm.dst_expr
+            } else {
+                arm.src_expr
+            };
             match match_core_pat(pat, input, Map::empty()) {
                 Option::Some(locals) => Result::Ok(Option::Some(eval_core_expr_with_locals(rhs, locals, w)?)),
                 Option::None => eval_mapping_arms(rest, decode, input, w),

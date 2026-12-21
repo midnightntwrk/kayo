@@ -1,9 +1,38 @@
 // Shared AST list-flattening utilities, runtime value model (`KVal`), and canonical
 // `kayo-val/1` formatter for the self-hosted `kayo-lang` specification.
 
-import ast::{KProgram};
+import ast::{
+    KBlock,
+    KCondExpr,
+    KEffectBind,
+    KEffectBinds,
+    KExpr,
+    KFieldInit,
+    KFieldPat,
+    KFieldPatList,
+    KHookBind,
+    KIdList,
+    KListElem,
+    KListPatElem,
+    KListPatElemList,
+    KOptRuleParams,
+    KOptWith,
+    KParam,
+    KPat,
+    KPatList,
+    KProgram,
+    KRuleBody,
+    KRuleSecondBrace,
+    KStateExpr,
+    KStatePat,
+    KStmt,
+    KTapeDiff,
+    KTapeOrInit,
+    KType,
+    KTypeList
+};
 
-fn id_list_vec(xs: KIdList) -> List<Str> {
+pub fn id_list_vec(xs: KIdList) -> List<Str> {
     match xs {
         KIdList::Nil => [],
         KIdList::Single(x) => [x],
@@ -11,7 +40,7 @@ fn id_list_vec(xs: KIdList) -> List<Str> {
     }
 }
 
-fn type_list_vec(xs: KTypeList) -> List<KType> {
+pub fn type_list_vec(xs: KTypeList) -> List<KType> {
     match xs {
         KTypeList::Nil => [],
         KTypeList::Single(x) => [x],
@@ -19,7 +48,7 @@ fn type_list_vec(xs: KTypeList) -> List<KType> {
     }
 }
 
-fn effect_binds_vec(bs: KEffectBinds) -> List<(Str, Str)> {
+pub fn effect_binds_vec(bs: KEffectBinds) -> List<(Str, Str)> {
     match bs {
         KEffectBinds::One(KEffectBind::Bind(e, h)) => [(e, h)],
         KEffectBinds::Many(xs) => List::map(xs, |b| match b {
@@ -28,7 +57,7 @@ fn effect_binds_vec(bs: KEffectBinds) -> List<(Str, Str)> {
     }
 }
 
-fn pat_list_vec(xs: KPatList) -> List<KPat> {
+pub fn pat_list_vec(xs: KPatList) -> List<KPat> {
     match xs {
         KPatList::Nil => [],
         KPatList::Single(x) => [x],
@@ -36,7 +65,7 @@ fn pat_list_vec(xs: KPatList) -> List<KPat> {
     }
 }
 
-fn list_pat_elem_list_vec(xs: KListPatElemList) -> List<KListPatElem> {
+pub fn list_pat_elem_list_vec(xs: KListPatElemList) -> List<KListPatElem> {
     match xs {
         KListPatElemList::Nil => [],
         KListPatElemList::Single(x) => [x],
@@ -44,7 +73,7 @@ fn list_pat_elem_list_vec(xs: KListPatElemList) -> List<KListPatElem> {
     }
 }
 
-fn field_pat_list_unpack(xs: KFieldPatList) -> (List<KFieldPat>, Bool) {
+pub fn field_pat_list_unpack(xs: KFieldPatList) -> (List<KFieldPat>, Bool) {
     match xs {
         KFieldPatList::Nil => ([], false),
         KFieldPatList::Rest => ([], true),
@@ -55,7 +84,7 @@ fn field_pat_list_unpack(xs: KFieldPatList) -> (List<KFieldPat>, Bool) {
     }
 }
 
-fn list_contains_str(xs: List<Str>, target: Str) -> Bool {
+pub fn list_contains_str(xs: List<Str>, target: Str) -> Bool {
     match xs {
         [] => false,
         [h, t @ ..] => if h == target {
@@ -153,7 +182,7 @@ fn tape_or_inits_to_field_inits(xs: List<KTapeOrInit>) -> List<KFieldInit> {
     }
 }
 
-fn rule_body_diffs(rb: KRuleBody) -> List<KTapeDiff> {
+pub fn rule_body_diffs(rb: KRuleBody) -> List<KTapeDiff> {
     match rb {
         KRuleBody::Plain(ds) => ds,
         KRuleBody::TransTuple(_, _, _, ds) => ds,
@@ -166,7 +195,7 @@ fn rule_body_diffs(rb: KRuleBody) -> List<KTapeDiff> {
     }
 }
 
-fn rule_params_vec(ps: Option<KOptRuleParams>) -> List<KParam> {
+pub fn rule_params_vec(ps: Option<KOptRuleParams>) -> List<KParam> {
     match ps {
         Option::Some(KOptRuleParams::Params(xs)) => xs,
         Option::None => [],
@@ -180,7 +209,7 @@ fn opt_with_binds(wh: Option<KOptWith>) -> List<KHookBind> {
     }
 }
 
-fn rule_body_trans(rb: KRuleBody) -> Option<(KStatePat, KStateExpr)> {
+pub fn rule_body_trans(rb: KRuleBody) -> Option<(KStatePat, KStateExpr)> {
     match rb {
         KRuleBody::Plain(_) => Option::None,
         KRuleBody::TransTuple(from, to, args, _) => Option::Some((from, KStateExpr::Tuple(to, args))),
@@ -195,7 +224,7 @@ fn rule_body_trans(rb: KRuleBody) -> Option<(KStatePat, KStateExpr)> {
 
 // --- Canonical Runtime Value Model (`kayo-val/1`) ---
 
-enum KWidth {
+pub enum KWidth {
     U8,
     U16,
     U32,
@@ -205,7 +234,24 @@ enum KWidth {
     Int,
 }
 
-enum KVal {
+// Narrowest fixed width that holds a `bits!` field of `width` bits.
+pub fn bit_binder_width(width: Int) -> KWidth {
+    if width <= 8 {
+        KWidth::U8
+    } else if width <= 16 {
+        KWidth::U16
+    } else if width <= 32 {
+        KWidth::U32
+    } else if width <= 64 {
+        KWidth::U64
+    } else if width <= 256 {
+        KWidth::U256
+    } else {
+        KWidth::Int
+    }
+}
+
+pub enum KVal {
     Unit,
     Bool(Bool),
     Int(KWidth, Int),
@@ -344,7 +390,7 @@ fn insert_entry<V>(pair: (KVal, V), entries: List<(KVal, V)>) -> List<(KVal, V)>
     }
 }
 
-fn ordered_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
+pub fn ordered_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
     List::fold(Map::entries(m), [], |acc, pair| insert_entry(pair, acc))
 }
 
@@ -356,7 +402,7 @@ partial fn format_ntuple(xs: List<KVal>) -> Str {
     }
 }
 
-partial fn format_val(v: KVal) -> Str {
+pub partial fn format_val(v: KVal) -> Str {
     match v {
         KVal::Unit => "unit",
         KVal::Bool(b) => if b {
@@ -574,7 +620,7 @@ partial fn round_pos_ratio_to_ieee_bits(num: Int, den: Int, prec: Int, emax: Int
     }
 }
 
-partial fn parse_float_lit_bits(text: Str, is_f32: Bool) -> Int {
+pub partial fn parse_float_lit_bits(text: Str, is_f32: Bool) -> Int {
     let body = match Str::strip_suffix(text, "f32") {
         Option::Some(b) => b,
         Option::None => match Str::strip_suffix(text, "f64") {
@@ -628,7 +674,7 @@ partial fn parse_float_lit_bits(text: Str, is_f32: Bool) -> Int {
     }
 }
 
-partial fn parse_float_lit_val(text: Str) -> KVal {
+pub partial fn parse_float_lit_val(text: Str) -> KVal {
     if Str::ends_with(text, "f32") {
         KVal::F32Val(F32::from_bits(U64::to_u32(Int::to_u64(parse_float_lit_bits(text, true)))))
     } else {
@@ -638,7 +684,7 @@ partial fn parse_float_lit_val(text: Str) -> KVal {
 
 // The grammar has already validated the token. Accumulate in Z, including
 // for literals too large for any of the fixed-width conversion intrinsics.
-fn hex_integer(text: Str) -> Int {
+pub fn hex_integer(text: Str) -> Int {
     hex_integer_loop(text, 2, 0)
 }
 
@@ -739,7 +785,7 @@ fn value_hint(v: KVal) -> WidthHint {
     }
 }
 
-fn resolve_binding(p: KPat, ty: Option<KType>, value: KExpr, body: KExpr, env: Map<Str, KVal>) -> KExpr {
+pub fn resolve_binding(p: KPat, ty: Option<KType>, value: KExpr, body: KExpr, env: Map<Str, KVal>) -> KExpr {
     match (p, ty) {
         (KPat::Var(n), Option::None) => {
             let scope = List::fold(Map::entries(env), Map::empty(), |acc, pair| Map::insert(acc, pair.0, value_hint(pair.1)));
@@ -756,7 +802,7 @@ fn resolve_binding(p: KPat, ty: Option<KType>, value: KExpr, body: KExpr, env: M
 
 // Resolve literal operands before arithmetic so intermediate results obey
 // the declared width, including overflow and the width of left shifts.
-partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
+pub partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
     match expected {
         Option::None => e,
         Option::Some(t) => match e {
@@ -806,7 +852,7 @@ partial fn fixed_literals(e: KExpr, t: KType) -> KExpr {
     }
 }
 
-partial fn resolve_return(b: KBlock, ty: KType) -> KBlock {
+pub partial fn resolve_return(b: KBlock, ty: KType) -> KBlock {
     match b {
         KBlock::Tail(e) => KBlock::Tail(resolve_literals(e, Option::Some(ty))),
         KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::None, value), KBlock::Tail(KExpr::Var(result))) => if n == result {

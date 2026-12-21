@@ -301,6 +301,7 @@ impl<'d> Unifier<'d> {
     }
     /// Constrain `a` (the actual type) to be a subtype of `b` (the expected type) and return
     /// the expected-side type.
+    #[expect(clippy::too_many_lines, reason = "bidirectional type unification table")]
     fn unify(&mut self, a: Ty, b: Ty, sp: Span, code: &'static str) -> Checked<Ty> {
         let a = self.resolve(a);
         let b = self.resolve(b);
@@ -421,7 +422,7 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
 pub(super) fn check_recovering(
     program: &Program,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
-    check_with_grammars(program, &[])
+    check_with_grammars(program, &[], &std::collections::BTreeSet::new())
 }
 
 // The sealed productions have their own node identities after precedence sorting.
@@ -430,8 +431,12 @@ pub(super) fn check_recovering(
 pub(super) fn check_with_grammars<'a>(
     program: &'a Program,
     grammars: &'a [super::stage::StageGrammar],
+    extra_incompatible_refinements: &std::collections::BTreeSet<String>,
 ) -> Checked<(TypedProgram<'a>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
+    decls
+        .refinement
+        .extend_incompatible(extra_incompatible_refinements);
     let names = resolve::resolve(program, &decls)?;
     let structs: Vec<_> = program
         .items
@@ -2540,7 +2545,8 @@ impl<'a> TypeChecker<'a, '_> {
                         let arg_ty = params.next().map(|(_, t)| self.ty(t));
                         let extra = params.count();
                         if arg_ty.is_none() || extra != 0 {
-                            return Err(mismatch(
+                            return Err(LangError::refusal(
+                                "ctor-arity-mismatch",
                                 arm.span,
                                 format!(
                                     "handle target `{}` on `{machine}` takes {} argument(s), found 1",

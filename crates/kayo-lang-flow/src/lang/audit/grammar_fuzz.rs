@@ -66,7 +66,37 @@ pub struct GrammarFuzzSummary {
     pub grammars_checked: Vec<String>,
     /// Exact minimal concrete counterexamples (capped at 32).
     pub failures: Vec<String>,
+    /// Probes a requested leg could not express (never counted as passed or failed).
+    #[serde(default)]
+    pub skipped_probes: usize,
+    /// Requested grammars, legs, or tiers that were not graded, with the reason.
+    #[serde(default)]
+    pub skipped: Vec<String>,
 }
+
+impl GrammarFuzzSummary {
+    fn absorb(&mut self, other: Self) {
+        self.total_probes += other.total_probes;
+        self.passed += other.passed;
+        self.failed += other.failed;
+        self.skipped_probes += other.skipped_probes;
+        self.grammars_checked.extend(other.grammars_checked);
+        for f in other.failures {
+            if self.failures.len() < 32 {
+                self.failures.push(f);
+            }
+        }
+        for s in other.skipped {
+            if !self.skipped.contains(&s) {
+                self.skipped.push(s);
+            }
+        }
+    }
+}
+
+/// Prefix of the `kore-lean` leg error raised when the strict-expression KORE profile cannot
+/// express the program; such probes are recorded as skipped rather than graded.
+const KORE_LEAN_EMIT_GAP: &str = "kore-lean-emit:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProbeExpectation {
@@ -374,6 +404,8 @@ fn build_eval_fn_test(eval_fn: &str, ret_ty: &CoreTy, name: String, src: &str) -
 /// Strictly grades one cross-leg parity pair (`CoreEval` vs `other_leg`):
 /// - Rejects ANY transient outcome (`Incomplete`/`Error`/`NotRun`) and sets `*any_transient = true`
 ///   so transient runs can NEVER poison `GrammarGenSummaryKey`.
+/// - Compares deterministic `Refused` outcomes exactly across legs; matching refusals pass only
+///   for Tier-2 `eval_fn` parity probes and never mark the run transient.
 /// - Enforces semantic expectations (`some(...)` on positive parse, `some(tuple(..., bool(true)))`
 ///   on positive unparse roundtrip, `none` on negative parse) so double-wrong legs never pass!
 fn grade_parity_pair(
@@ -385,7 +417,14 @@ fn grade_parity_pair(
     no: &CanonicalOutcome,
     any_transient: &mut bool,
 ) -> Result<(), String> {
-    let is_transient = |o: &CanonicalOutcome| !matches!(o, CanonicalOutcome::Finished { .. });
+    let is_transient = |o: &CanonicalOutcome| {
+        matches!(
+            o,
+            CanonicalOutcome::Incomplete { .. }
+                | CanonicalOutcome::Error { .. }
+                | CanonicalOutcome::NotRun { .. }
+        )
+    };
     if is_transient(co) || is_transient(no) {
         *any_transient = true;
         return Err(format!(
@@ -397,8 +436,21 @@ fn grade_parity_pair(
             "{label} disagreed between CoreEval and {other_leg_name} on {src:?} (core={co:?}, {other_leg_name}={no:?})"
         ));
     }
-    let CanonicalOutcome::Finished { value } = co else {
-        unreachable!();
+    let value = match co {
+        CanonicalOutcome::Finished { value } => value,
+        CanonicalOutcome::Refused { .. } if expect == ProbeExpectation::Tier2Parity => {
+            return Ok(());
+        }
+        CanonicalOutcome::Refused { code, .. } => {
+            return Err(format!(
+                "{label} refused `{code}` on both legs for {src:?} (expected a finished {expect:?} result)"
+            ));
+        }
+        other => {
+            return Err(format!(
+                "{label} produced no comparable outcome on {src:?} ({other:?})"
+            ));
+        }
     };
     match expect {
         ProbeExpectation::PositiveParseSome => {
@@ -483,6 +535,17 @@ fn run_parity_batch(
     )?;
     for ((label, src, expect), (co, oo)) in meta.iter().zip(core_outs.iter().zip(other_outs.iter()))
     {
+        if other_leg == CompareLeg::KoreLean
+            && let CanonicalOutcome::Error { message } = oo
+            && message.starts_with(KORE_LEAN_EMIT_GAP)
+        {
+            g_summary.skipped_probes += 1;
+            let note = format!("{}: {other_leg_name} cannot express grammar probes ({message})", g.name);
+            if !g_summary.skipped.contains(&note) {
+                g_summary.skipped.push(note);
+            }
+            continue;
+        }
         g_summary.total_probes += 1;
         match grade_parity_pair(other_leg_name, label, src, *expect, co, oo, any_transient) {
             Ok(()) => g_summary.passed += 1,
@@ -498,14 +561,16 @@ fn run_parity_batch(
 }
 
 /// Runs deterministic CAS-cached grammar-driven cross-leg parity checks (`CoreEval` vs `Native`,
-/// plus a capped Tier-1 `Lean` check when `legs` includes `CompareLeg::Lean`) across every Tier-A
+/// plus capped Tier-1 `Lean` / `kore-lean` checks when `legs` requests them) across every Tier-A
 /// grammar in `base_core.grammars` (plus Tier-2 `driver = "source"` `eval_fn` parity when
-/// `eval_fn_opt` points to a single-`Str`-parameter function).
+/// `eval_fn_opt` points to a single-`Str`-parameter function). Requested legs, grammars, and
+/// tiers that are not graded are listed in [`GrammarFuzzSummary::skipped`].
 ///
 /// # Errors
 /// Returns [`LangError`] on unexpected artifact cache I/O failures.
 #[expect(
     clippy::too_many_lines,
+    clippy::large_stack_frames,
     reason = "orchestrates Tier-1 grammar-intrinsic (Native + optional Lean) and Tier-2 source-eval CAS batches"
 )]
 pub(super) fn run_grammar_cross_leg_parity(
@@ -516,22 +581,43 @@ pub(super) fn run_grammar_cross_leg_parity(
     outcomes_cache: &Outcomes<'_>,
     artifact_cache: Option<&dyn ArtifactCache>,
 ) -> Result<GrammarFuzzSummary, LangError> {
-    let run_native = legs.contains(&CompareLeg::Native)
-        && unavailable_reason(CompareLeg::Native).is_none();
-    let run_lean = legs.contains(&CompareLeg::Lean)
-        && unavailable_reason(CompareLeg::Lean).is_none();
-    if base_core.grammars.is_empty() || (!run_native && !run_lean) {
+    if base_core.grammars.is_empty() {
         return Ok(GrammarFuzzSummary::default());
+    }
+    let mut aggregate = GrammarFuzzSummary::default();
+    let mut runnable = |leg: CompareLeg| {
+        if !legs.contains(&leg) {
+            return false;
+        }
+        match unavailable_reason(leg) {
+            None => true,
+            Some(reason) => {
+                aggregate
+                    .skipped
+                    .push(format!("{} leg requested but not run: {reason}", leg.as_str()));
+                false
+            }
+        }
+    };
+    let run_native = runnable(CompareLeg::Native);
+    let run_lean = runnable(CompareLeg::Lean);
+    let run_kore_lean = runnable(CompareLeg::KoreLean);
+    if !run_native && !run_lean && !run_kore_lean {
+        return Ok(aggregate);
     }
 
     let hooks_digest = compute_hooks_digest(wasm_hooks);
-    let legs_tag = match (run_native, run_lean) {
-        (true, true) => "core-eval,native,lean",
-        (true, false) => "core-eval,native",
-        (false, true) => "core-eval,lean",
-        (false, false) => unreachable!(),
-    };
+    let legs_tag = std::iter::once("core-eval")
+        .chain(run_native.then_some("native"))
+        .chain(run_lean.then_some("lean"))
+        .chain(run_kore_lean.then_some("kore-lean"))
+        .collect::<Vec<_>>()
+        .join(",");
     let toolchain = detect_external_tools();
+    // Never persist grammar parity summaries keyed by an ephemeral (unfingerprinted) toolchain:
+    // a persistent store rejects such refs, and their keys would not identify the generator.
+    let artifact_cache =
+        artifact_cache.filter(|cache| !cache.is_persistent() || toolchain.is_persistable());
     let default_cfg = GrammarGenConfig::default();
 
     // Resolve optional Tier-2 `driver = "source"` evaluator (`fn(Str) -> AnyCoreTy`).
@@ -547,6 +633,17 @@ pub(super) fn run_grammar_cross_leg_parity(
             })
             .map(|f| (f.name.as_str(), f.body.ty().clone()))
     });
+    if let Some(name) = eval_fn_opt {
+        if tier2_fn.is_none() {
+            aggregate.skipped.push(format!(
+                "tier-2 `{name}` not run: not a monomorphic single-`Str` function"
+            ));
+        } else if !run_native {
+            aggregate
+                .skipped
+                .push(format!("tier-2 `{name}` not run: requires the native leg"));
+        }
+    }
     let eval_fn_key = tier2_fn.as_ref().map_or("", |(n, _)| *n);
     // True Tier-1 CAS early cutoff: when no Tier-2 `eval_fn` runs, key strictly on `grammar_digest`
     // (`base_digest = ""`) so edits to unrelated functions in `eval.kayo` never bust the cache!
@@ -557,10 +654,20 @@ pub(super) fn run_grammar_cross_leg_parity(
     };
 
     let base_table = base_core.digest_table();
-    let mut aggregate = GrammarFuzzSummary::default();
 
     for g in &base_core.grammars {
-        if g.is_data_dependent() || g.scanner_machine().is_some() {
+        if g.is_data_dependent() {
+            aggregate.skipped.push(format!(
+                "grammar `{}` not probed: data-dependent grammars have no synthesized probes",
+                g.name
+            ));
+            continue;
+        }
+        if let Some(scanner) = g.scanner_machine() {
+            aggregate.skipped.push(format!(
+                "grammar `{}` not probed: scanner-backed by machine `{scanner}`",
+                g.name
+            ));
             continue;
         }
         // Use the grammar's transitive Merkle-SCC digest (`DefDigest::transitive`) so edits to
@@ -575,7 +682,7 @@ pub(super) fn run_grammar_cross_leg_parity(
             grammar_name: &g.name,
             grammar_digest: g_digest,
             eval_fn: eval_fn_key,
-            legs_tag,
+            legs_tag: &legs_tag,
             hooks_digest: &hooks_digest,
             max_k2: default_cfg.max_k2 as u64,
             max_negatives: default_cfg.max_negatives as u64,
@@ -585,15 +692,7 @@ pub(super) fn run_grammar_cross_leg_parity(
         if let Some(cache) = artifact_cache
             && let Some(cached) = read_summary(cache, &summary_key)?
         {
-            aggregate.total_probes += cached.total_probes;
-            aggregate.passed += cached.passed;
-            aggregate.failed += cached.failed;
-            aggregate.grammars_checked.extend(cached.grammars_checked);
-            for f in cached.failures {
-                if aggregate.failures.len() < 32 {
-                    aggregate.failures.push(f);
-                }
-            }
+            aggregate.absorb(cached);
             continue;
         }
 
@@ -628,8 +727,8 @@ pub(super) fn run_grammar_cross_leg_parity(
                 .collect::<Vec<_>>(),
             MAX_TIER1_NEG_PROBES,
         );
-        let sliced_tier1 = slice_core_for_tier1_grammar(base_core, g);
-        let tier1_core = sliced_tier1.as_ref().unwrap_or(base_core);
+        let sliced_tier1 = slice_core_for_tier1_grammar(base_core, g).map(Box::new);
+        let tier1_core = sliced_tier1.as_deref().unwrap_or(base_core);
         let tier1_base_digest = if sliced_tier1.is_some() {
             ""
         } else {
@@ -708,40 +807,52 @@ pub(super) fn run_grammar_cross_leg_parity(
             )?;
         }
 
-        // --- Tier 1 (Lean, capped 12 probes): `G_parse_str` + `G_highlight(G_lex)` ---
-        if run_lean {
-            let lean_pos = select_even(&pos_probes, MAX_LEAN_POS_PROBES);
-            let lean_neg = select_even(&neg_probes, MAX_LEAN_NEG_PROBES);
+        // --- Tier 1 (Lean / kore-lean, capped 12 probes): `G_parse_str` + `G_highlight(G_lex)` ---
+        let capped_legs = [
+            (run_lean, CompareLeg::Lean, "Lean", "tier1-lean", "l"),
+            (run_kore_lean, CompareLeg::KoreLean, "kore-lean", "tier1-kore-lean", "k"),
+        ];
+        for (enabled, leg, leg_name, tier, tag) in capped_legs {
+            if !enabled {
+                continue;
+            }
+            let capped_pos = select_even(&pos_probes, MAX_LEAN_POS_PROBES);
+            let capped_neg = select_even(&neg_probes, MAX_LEAN_NEG_PROBES);
             let mut l_tests: Vec<TestDecl> = Vec::new();
             let mut l_meta: Vec<(String, String, ProbeExpectation)> = Vec::new();
-            for (i, src) in lean_pos.iter().enumerate() {
+            let label = leg.as_str();
+            for (i, src) in capped_pos.iter().enumerate() {
                 l_tests.push(build_parse_str_test(
                     tier1_core,
                     g,
-                    format!("__ggen_lpos_{i}"),
+                    format!("__ggen_{tag}pos_{i}"),
                     src,
                 ));
                 l_meta.push((
-                    format!("{}::lean::parse_str(pos#{i})", g.name),
+                    format!("{}::{label}::parse_str(pos#{i})", g.name),
                     src.clone(),
                     ProbeExpectation::PositiveParseSome,
                 ));
-                l_tests.push(build_highlight_lex_test(g, format!("__ggen_lhl_{i}"), src));
+                l_tests.push(build_highlight_lex_test(
+                    g,
+                    format!("__ggen_{tag}hl_{i}"),
+                    src,
+                ));
                 l_meta.push((
-                    format!("{}::lean::highlight(lex(pos#{i}))", g.name),
+                    format!("{}::{label}::highlight(lex(pos#{i}))", g.name),
                     src.clone(),
                     ProbeExpectation::PositiveHighlight,
                 ));
             }
-            for (i, src) in lean_neg.iter().enumerate() {
+            for (i, src) in capped_neg.iter().enumerate() {
                 l_tests.push(build_parse_str_test(
                     tier1_core,
                     g,
-                    format!("__ggen_lneg_{i}"),
+                    format!("__ggen_{tag}neg_{i}"),
                     src,
                 ));
                 l_meta.push((
-                    format!("{}::lean::parse_str(neg#{i})", g.name),
+                    format!("{}::{label}::parse_str(neg#{i})", g.name),
                     src.clone(),
                     ProbeExpectation::NegativeParseNone,
                 ));
@@ -750,10 +861,10 @@ pub(super) fn run_grammar_cross_leg_parity(
                 tier1_core,
                 g,
                 g_digest,
-                CompareLeg::Lean,
-                "Lean",
+                leg,
+                leg_name,
                 tier1_base_digest,
-                "tier1-lean",
+                tier,
                 "",
                 &hooks_digest,
                 wasm_hooks,
@@ -821,15 +932,7 @@ pub(super) fn run_grammar_cross_leg_parity(
             store_summary(cache, &summary_key, &g_summary)?;
         }
 
-        aggregate.total_probes += g_summary.total_probes;
-        aggregate.passed += g_summary.passed;
-        aggregate.failed += g_summary.failed;
-        aggregate.grammars_checked.extend(g_summary.grammars_checked);
-        for f in g_summary.failures {
-            if aggregate.failures.len() < 32 {
-                aggregate.failures.push(f);
-            }
-        }
+        aggregate.absorb(g_summary);
     }
 
     Ok(aggregate)
@@ -992,6 +1095,55 @@ fn run_source(s: Str) -> Option<Int> {
             .is_err(),
             "double-Some on negative probe must NEVER pass"
         );
+    }
+
+    #[test]
+    fn grammar_fuzz_refusals_are_deterministic_not_transient() {
+        let refused = |code: &str| CanonicalOutcome::Refused {
+            code: code.to_owned(),
+            phase: crate::lang::compare::RefusalPhase::Runtime,
+        };
+        let mut any_transient = false;
+        assert_eq!(
+            grade_parity_pair(
+                "Native",
+                "t2",
+                "1 +",
+                ProbeExpectation::Tier2Parity,
+                &refused("parse-error"),
+                &refused("parse-error"),
+                &mut any_transient,
+            ),
+            Ok(()),
+            "matching Tier-2 refusals must pass"
+        );
+        assert!(
+            grade_parity_pair(
+                "Native",
+                "t2",
+                "1 +",
+                ProbeExpectation::Tier2Parity,
+                &refused("parse-error"),
+                &refused("int-overflow"),
+                &mut any_transient,
+            )
+            .is_err(),
+            "differing refusal codes must disagree"
+        );
+        assert!(
+            grade_parity_pair(
+                "Native",
+                "pos",
+                "1",
+                ProbeExpectation::PositiveParseSome,
+                &refused("parse-error"),
+                &refused("parse-error"),
+                &mut any_transient,
+            )
+            .is_err(),
+            "a refused positive parse probe must fail"
+        );
+        assert!(!any_transient, "refusals must never mark a run transient");
     }
 
     #[test]

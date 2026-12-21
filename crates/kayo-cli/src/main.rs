@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Unified Kayo CLI (`core`, `lean`, `hillclimb`, `review`, `check`, `explain`, `fmt`, `lsp`,
-//! `inspect`, `diff`, `run`, `kore`, and `dsl`).
+//! `inspect`, `diff`, `run`, `kore`, `dsl`, and `cache`).
 
 pub mod audit_cmd;
 pub mod cache_adapter;
@@ -781,6 +781,8 @@ pub enum Command {
     Kore(Box<KoreArgs>),
     /// Direct `.kayo` language commands (`check`, `emit`, `wit`, `prove`, `compare`, `build-component`, …).
     Dsl(Box<DslArgs>),
+    /// Maintain the content-addressed cache (`gc`, `verify`, `stats`).
+    Cache(cache_adapter::CacheArgs),
 }
 
 #[derive(Debug, Serialize)]
@@ -917,6 +919,8 @@ struct FlowCheckCommandReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline: Option<FlowGateReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mutation_selection: Option<MutationSelectionStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mutation_resolution: Option<MutationResolutionReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mutation_parse: Option<MutationParseReport>,
@@ -1037,6 +1041,11 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         }
         Command::Diff(args) => {
             let (clean, rendered) = diff_cmd::run(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        Command::Cache(args) => {
+            let (clean, rendered) = cache_adapter::run_cache(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
@@ -1293,7 +1302,11 @@ fn run_dsl_mutations(file: &Path, json_output: bool) -> Result<(bool, String), C
     let parse_micros = duration_micros_u64(parse_start.elapsed());
 
     let gen_start = Instant::now();
-    let generated = generate_core_mutants(&core, 256);
+    let mut generated = generate_core_mutants(&core, 256);
+    let grammar_cap = 256_usize.saturating_sub(generated.len());
+    generated.extend(
+        kayo_dsl::lang::hillclimb::generate_grammar_auto_mutants_standalone(&core, grammar_cap),
+    );
     let generation_micros = duration_micros_u64(gen_start.elapsed());
 
     let rule_count: usize = core.machines.iter().map(|m| m.rules.len()).sum();
@@ -2598,10 +2611,37 @@ fn manifest_has_spec_section(manifest_path: &Path) -> bool {
     val.get("spec").is_some_and(toml::Value::is_table)
 }
 
+/// How `--mutation-filter`, `--mutation-ids`, and `--mutation-limit` narrowed the catalog.
+///
+/// A narrowed run can only fail the mutation gate, never pass it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct MutationSelectionStatus {
+    catalog_total: usize,
+    selected: usize,
+    narrowed_by: Vec<&'static str>,
+}
+
+impl MutationSelectionStatus {
+    const fn is_narrowed(&self) -> bool {
+        self.selected < self.catalog_total
+    }
+
+    fn render_line(&self) -> Option<String> {
+        self.is_narrowed().then(|| {
+            format!(
+                "mutation gate: PARTIAL, {}/{} mutations selected by {}; a narrowed run never passes the gate",
+                self.selected,
+                self.catalog_total,
+                self.narrowed_by.join(", ")
+            )
+        })
+    }
+}
+
 fn select_check_mutations(
     catalog: &MutationCatalog,
     args: &CheckArgs,
-) -> Result<(MutationCatalog, BTreeSet<String>), CliError> {
+) -> Result<(MutationCatalog, BTreeSet<String>, MutationSelectionStatus), CliError> {
     let explicit_ids: Option<BTreeSet<String>> = args.mutation_ids.as_ref().map(|raw| {
         raw.split(',')
             .map(str::trim)
@@ -2624,19 +2664,35 @@ fn select_check_mutations(
         }
     }
 
+    let mut status = MutationSelectionStatus {
+        catalog_total: catalog.mutation.len(),
+        ..MutationSelectionStatus::default()
+    };
     let mut filtered = filter_mutation_catalog(
         catalog,
         args.mutation_filter.as_deref(),
         None,
     );
+    if filtered.mutation.len() < status.catalog_total {
+        status.narrowed_by.push("--mutation-filter");
+    }
     if let Some(ids) = &explicit_ids {
+        let before = filtered.mutation.len();
         filtered.mutation.retain(|m| ids.contains(&m.id));
+        if filtered.mutation.len() < before {
+            status.narrowed_by.push("--mutation-ids");
+        }
     }
     if let Some(limit) = args.mutation_limit {
+        let before = filtered.mutation.len();
         filtered.mutation.truncate(limit);
+        if filtered.mutation.len() < before {
+            status.narrowed_by.push("--mutation-limit");
+        }
     }
+    status.selected = filtered.mutation.len();
     let selected_ids: BTreeSet<String> = filtered.mutation.iter().map(|m| m.id.clone()).collect();
-    Ok((filtered, selected_ids))
+    Ok((filtered, selected_ids, status))
 }
 
 #[inline(never)]
@@ -2662,7 +2718,7 @@ fn run_flow_check_resolve_only(
     })?;
     let full_catalog = MutationCatalog::load(mutations_path)?;
     full_catalog.validate()?;
-    let (selected_catalog, _) = select_check_mutations(&full_catalog, args)?;
+    let (selected_catalog, _, selection) = select_check_mutations(&full_catalog, args)?;
     let resolution = resolve_flow_mutations(flow, &selected_catalog)?;
     let parse_report = if args.parse {
         Some(parse_check_flow_mutations(flow, &selected_catalog)?)
@@ -2680,6 +2736,7 @@ fn run_flow_check_resolve_only(
         compile_ms: 0,
         cache,
         baseline: None,
+        mutation_selection: Some(selection),
         mutation_resolution: Some(resolution),
         mutation_parse: parse_report,
         mutations: None,
@@ -2697,10 +2754,19 @@ fn run_flow_check_mutations(
     compiled: &CompiledFlowSpec,
     baseline: &FlowGateReport,
     mutations_path: &Path,
-) -> Result<(MutationResolutionReport, MutationGateReport, bool), CliError> {
+) -> Result<
+    (
+        MutationSelectionStatus,
+        MutationResolutionReport,
+        MutationGateReport,
+        bool,
+    ),
+    CliError,
+> {
     let full_catalog = MutationCatalog::load(mutations_path)?;
     full_catalog.validate()?;
-    let (selected_catalog, selected_ids) = select_check_mutations(&full_catalog, args)?;
+    let (selected_catalog, selected_ids, selection) =
+        select_check_mutations(&full_catalog, args)?;
     let resolution = resolve_flow_mutations(flow, &selected_catalog)?;
     let hints = match &args.hints {
         Some(path) if path.is_file() => Some(HintsFile::load(path)?),
@@ -2715,8 +2781,9 @@ fn run_flow_check_mutations(
         ..MutationGateOptions::default()
     };
     let mut_report = run_flow_mutations(flow, compiled, baseline, &selected_catalog, &mut_opts)?;
-    let mut_ok = resolution.unresolved == 0 && mut_report.passed();
-    Ok((resolution, mut_report, mut_ok))
+    let mut_ok =
+        resolution.unresolved == 0 && mut_report.passed() && !selection.is_narrowed();
+    Ok((selection, resolution, mut_report, mut_ok))
 }
 
 fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
@@ -2781,13 +2848,13 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
     let baseline = run_flow_gate(&flow, &compiled, cas.as_ref(), &baseline_opts)?;
     let baseline_ok = baseline.passed();
 
-    let (mutation_resolution, mutations_report, mutations_ok) =
+    let (mutation_selection, mutation_resolution, mutations_report, mutations_ok) =
         if let Some(mutations_path) = &args.mutations {
-            let (res, mut_rep, ok) =
+            let (selection, res, mut_rep, ok) =
                 run_flow_check_mutations(args, &flow, &compiled, &baseline, mutations_path)?;
-            (Some(res), Some(mut_rep), ok)
+            (Some(selection), Some(res), Some(mut_rep), ok)
         } else {
-            (None, None, true)
+            (None, None, None, true)
         };
 
     let wall_ms = duration_millis_u64(total_started.elapsed());
@@ -2797,6 +2864,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
         compile_ms,
         cache: cache_status,
         baseline: Some(baseline),
+        mutation_selection,
         mutation_resolution,
         mutation_parse: None,
         mutations: mutations_report,
@@ -2888,6 +2956,13 @@ fn render_flow_check_report(
                 render_poll_profile_tables(&mut out, &case.id, case.steps, case.stop_reason, profile);
             }
         }
+    }
+    if let Some(line) = report
+        .mutation_selection
+        .as_ref()
+        .and_then(MutationSelectionStatus::render_line)
+    {
+        let _ = writeln!(out, "{line}");
     }
     if let Some(res) = &report.mutation_resolution {
         let _ = writeln!(
@@ -3148,10 +3223,12 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
         oracle_argv.as_deref(),
     )?;
 
+    let mut mutation_selection = None;
     let mut_report = if let Some(mutations_path) = &args.mutations {
         let full_catalog = MutationCatalog::load(mutations_path)?;
         full_catalog.validate()?;
-        let (selected_catalog, _) = select_check_mutations(&full_catalog, args)?;
+        let (selected_catalog, _, selection) = select_check_mutations(&full_catalog, args)?;
+        mutation_selection = Some(selection);
         let spec_root = resolve_spec_root_dir(&args.manifest, &manifest);
 
         let mut mut_inputs = Vec::with_capacity(selected_catalog.mutation.len());
@@ -3188,10 +3265,15 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
         None
     };
 
-    let clean = baseline.is_clean() && mut_report.as_ref().is_none_or(|m| m.does_not_hold == 0);
+    let clean = baseline.is_clean()
+        && mut_report.as_ref().is_none_or(|m| m.does_not_hold == 0)
+        && mutation_selection
+            .as_ref()
+            .is_none_or(|selection| !selection.is_narrowed());
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
             "baseline": baseline,
+            "mutation_selection": mutation_selection,
             "mutations": mut_report,
         }))?;
         out.push('\n');
@@ -3200,6 +3282,13 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
     let mut text = baseline.render_text();
     if let Some(m) = &mut_report {
         text.push_str(&m.render_text());
+    }
+    if let Some(line) = mutation_selection
+        .as_ref()
+        .and_then(MutationSelectionStatus::render_line)
+    {
+        text.push_str(&line);
+        text.push('\n');
     }
     Ok((clean, text))
 }
@@ -3301,7 +3390,7 @@ mod tests {
 
     use clap::Parser;
     use kayo_bundle::{BundleWriteOptions, CompiledBundle};
-    use kayo_check::{CasStore, Lockfile, ReachableAssumptions};
+    use kayo_check::{CasStore, Lockfile, MutationCatalog, ReachableAssumptions};
     use kayo_hooks::EntryIndex;
     use kayo_kore::{parse_definition, parse_pattern};
     use tempfile::tempdir;
@@ -3309,7 +3398,7 @@ mod tests {
     use super::{
         CacheBypass, CheckArgs, Cli, CliError, Command, DslAction, DslArgs, KoreAction, KoreArgs,
         RunArgs, SearchModeArg, dispatch_kore, parse_human_duration, parse_wasm_hook_spec,
-        resolve_check_cache, run_check, run_dsl, run_symbolic,
+        resolve_check_cache, run_check, run_dsl, run_symbolic, select_check_mutations,
     };
 
     fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
@@ -4277,6 +4366,52 @@ test t_ok with { Hasher::hash_bytes(Bytes::empty()) => 7 } {
             Cli::try_parse_from(["kayo", "check", "FLOW.toml", "--workers", "0"]).is_err(),
             "--workers 0 must be rejected"
         );
+    }
+
+    #[test]
+    fn narrowed_mutation_selection_is_recorded_and_never_green() {
+        let catalog: MutationCatalog = toml::from_str(
+            r#"
+[[mutation]]
+id = "m1"
+misunderstanding = "alpha"
+[[mutation]]
+id = "m2"
+misunderstanding = "beta"
+[[mutation]]
+id = "m3"
+misunderstanding = "alpha again"
+"#,
+        )
+        .expect("catalog");
+        let select = |extra: &[&str]| {
+            let parsed = Cli::try_parse_from(
+                ["kayo", "check", "FLOW.toml"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+            .expect("parse kayo check");
+            let Command::Check(args) = parsed.command else {
+                panic!("expected Command::Check");
+            };
+            select_check_mutations(&catalog, &args).expect("select").2
+        };
+
+        let full = select(&[]);
+        assert!(!full.is_narrowed());
+        assert!(full.render_line().is_none());
+        assert_eq!(select(&["--mutation-limit", "3"]), full);
+
+        let narrowed = select(&["--mutation-filter", "alpha", "--mutation-limit", "1"]);
+        assert_eq!((narrowed.catalog_total, narrowed.selected), (3, 1));
+        assert_eq!(narrowed.narrowed_by, ["--mutation-filter", "--mutation-limit"]);
+        assert!(narrowed.is_narrowed());
+        assert!(
+            narrowed
+                .render_line()
+                .is_some_and(|line| line.contains("PARTIAL, 1/3"))
+        );
+        assert_eq!(select(&["--mutation-ids", "m2"]).narrowed_by, ["--mutation-ids"]);
     }
 
     #[test]

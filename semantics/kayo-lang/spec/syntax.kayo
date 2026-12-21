@@ -3,7 +3,66 @@
 // compiled by `ToolingLayer` to VSCode TextMate + Tree-sitter, and executed at `O(n)` via the
 // shared `LALR(1)` engine in `CoreEval` and `NativeLayer`.
 
-import ast::{KProgram};
+import ast::{
+    KAttr,
+    KBitField,
+    KBlock,
+    KCondExpr,
+    KEffectBind,
+    KEffectBinds,
+    KExpr,
+    KFieldDecl,
+    KFieldInit,
+    KFieldPat,
+    KFieldPatList,
+    KFnDecl,
+    KFormatArgs,
+    KFormatDir,
+    KFormatTarget,
+    KGrammarIdentTail,
+    KGrammarItemDecl,
+    KGrammarRhs,
+    KGrammarSym,
+    KHandleArm,
+    KHookBind,
+    KHookItem,
+    KIdList,
+    KLawBody,
+    KLawDecl,
+    KListElem,
+    KListPatElem,
+    KListPatElemList,
+    KMachineDecl,
+    KMachineItem,
+    KMappingArm,
+    KMatchArm,
+    KOptCallArgs,
+    KOptRuleParams,
+    KOptTypeParams,
+    KOptWith,
+    KParam,
+    KPat,
+    KPatList,
+    KPrecLevel,
+    KProgram,
+    KQualCtor,
+    KRuleBody,
+    KRuleDecl,
+    KRuleSecondBrace,
+    KStateExpr,
+    KStateMatchArm,
+    KStatePat,
+    KStmt,
+    KTapeDecl,
+    KTapeDiff,
+    KTapeOrInit,
+    KTestDecl,
+    KTokenDecl,
+    KTopItem,
+    KType,
+    KTypeList,
+    KVariantDecl
+};
 
 tokens KayoLex {
     #[skip] Ws = "[ \\t\\r\\n]+",
@@ -23,7 +82,7 @@ tokens KayoLex {
     #[highlight(operator)] OpSym: Str = "==>|<->|=>|->|\\|>|::|\\.\\.|\\+\\+|&&|\\|\\||<<|>>|<=|>=|==|!=|[@?!+\\-*/%&|^<>=]",
 }
 
-grammar KayoLang: KayoLex <-> KProgram {
+pub grammar KayoLang: KayoLex <-> KProgram {
     // 1. Program & Top-Level Declarations
     KProgram {
         items:KTopItem* tests:KTestDecl* <-> KProgram::Program(items, tests);

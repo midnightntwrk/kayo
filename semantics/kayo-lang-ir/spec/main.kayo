@@ -163,8 +163,8 @@ test full_surface_eager_consts_machine_and_hooks {
         emits_ty: Option::Some(CoreTy::Atom("Int")),
         refines_base: Option::None,
         tape_decls: [
-            new CoreTape { name: "x", ty: CoreTy::Atom("Int"), is_readonly: false},
-            new CoreTape { name: "limit", ty: CoreTy::Atom("Int"), is_readonly: true},
+            new CoreTape { name: "x", ty: CoreTy::Atom("Int"), is_readonly: false },
+            new CoreTape { name: "limit", ty: CoreTy::Atom("Int"), is_readonly: true },
         ],
         state_decls: [Variant::Unit("Run"), Variant::Unit("Done")],
         terminals: ["Done"],
@@ -263,8 +263,8 @@ test machine_try_none_rolls_back_rule {
         emits_ty: Option::None,
         refines_base: Option::None,
         tape_decls: [
-            new CoreTape { name: "src", ty: opt_int, is_readonly: false},
-            new CoreTape { name: "out", ty: CoreTy::Atom("Int"), is_readonly: false},
+            new CoreTape { name: "src", ty: opt_int, is_readonly: false },
+            new CoreTape { name: "out", ty: CoreTy::Atom("Int"), is_readonly: false },
         ],
         state_decls: [],
         terminals: [],

@@ -5,8 +5,69 @@
 // terminal sts, `compose` encapsulation, cross-step typestate widening, and
 // transitive linear/affine resource checking.
 
-import ast::{KProgram};
-import helpers::{id_list_vec};
+import ast::{
+    KAttr,
+    KBitField,
+    KBlock,
+    KCondExpr,
+    KExpr,
+    KFieldDecl,
+    KFieldInit,
+    KFieldPat,
+    KFieldPatList,
+    KFnDecl,
+    KGrammarIdentTail,
+    KGrammarItemDecl,
+    KGrammarRhs,
+    KGrammarSym,
+    KHandleArm,
+    KHookItem,
+    KLawBody,
+    KLawDecl,
+    KListElem,
+    KListPatElem,
+    KMachineDecl,
+    KMachineItem,
+    KMappingArm,
+    KMatchArm,
+    KOptRuleParams,
+    KOptTypeParams,
+    KParam,
+    KPat,
+    KPrecLevel,
+    KProgram,
+    KQualCtor,
+    KRuleDecl,
+    KStateExpr,
+    KStateMatchArm,
+    KStatePat,
+    KStmt,
+    KTapeDecl,
+    KTapeDiff,
+    KTestDecl,
+    KTokenDecl,
+    KTopItem,
+    KType,
+    KTypeList,
+    KVariantDecl
+};
+import helpers::{
+    KWidth,
+    bit_binder_width,
+    effect_binds_vec,
+    field_pat_list_unpack,
+    hex_integer,
+    id_list_vec,
+    list_contains_str,
+    list_pat_elem_list_vec,
+    pat_list_vec,
+    resolve_literals,
+    resolve_return,
+    rule_body_diffs,
+    rule_body_trans,
+    rule_params_vec,
+    type_list_vec
+};
 
 struct CheckedRule {
     has_params: Bool,
@@ -51,6 +112,7 @@ pub struct CheckEnv {
     declared_machines: Set<Str>,
     machine_refines: Map<Str, Str>,
     machine_items: Map<Str, List<KMachineItem>>,
+    machine_emits: Map<Str, Str>,
     machines: Map<Str, CheckedMachine>,
 }
 
@@ -84,6 +146,7 @@ fn empty_check_env() -> CheckEnv {
         declared_machines: Set::empty(),
         machine_refines: Map::empty(),
         machine_items: Map::empty(),
+        machine_emits: Map::empty(),
         machines: Map::empty(),
     }
 }
@@ -146,7 +209,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     new CheckEnv { ..env, fns_ret: f8 }
                 },
                 KTopItem::Const(n, ty, _) => new CheckEnv { ..env, local_types: Map::insert(env.local_types, n, ty), bound_vars: Set::insert(env.bound_vars, n) },
-                KTopItem::Machine(KMachineDecl::Machine(_, n, _, opt_ref, _, body)) => {
+                KTopItem::Machine(KMachineDecl::Machine(_, n, _, opt_ref, opt_emits, body)) => {
                     let variants = List::fold(body, Map::insert(env.variants, n, []), |acc, mi| match mi {
                         KMachineItem::States(vs) => Map::insert(acc, n, vs),
                         _ => acc,
@@ -155,12 +218,17 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                         Option::Some(base) => Map::insert(env.machine_refines, n, base),
                         Option::None => env.machine_refines,
                     };
+                    let emits_map = match opt_emits {
+                        Option::Some(t) => Map::insert(env.machine_emits, n, t),
+                        Option::None => env.machine_emits,
+                    };
                     new CheckEnv {
                         ..env,
                         variants: variants,
                         declared_machines: Set::insert(env.declared_machines, n),
                         machine_refines: ref_map,
                         machine_items: Map::insert(env.machine_items, n, body),
+                        machine_emits: emits_map,
                     }
                 },
                 KTopItem::Law(KLawDecl::Law(n, _)) => new CheckEnv { ..env, queries: Set::insert(env.queries, n), fns_ret: Map::insert(env.fns_ret, n, KType::Bool) },
@@ -470,8 +538,50 @@ fn type_bit_width(ty: KType) -> Option<Int> {
         KType::U16 => Option::Some(16),
         KType::U32 => Option::Some(32),
         KType::U64 => Option::Some(64),
+        KType::I64 => Option::Some(64),
         KType::U256 => Option::Some(256),
         _ => Option::None,
+    }
+}
+
+// A `bits!` binder has the narrowest fixed width that holds its field.
+fn bit_binder_type(width: Int) -> KType {
+    match bit_binder_width(width) {
+        KWidth::U8 => KType::U8,
+        KWidth::U16 => KType::U16,
+        KWidth::U32 => KType::U32,
+        KWidth::U64 => KType::U64,
+        KWidth::I64 => KType::I64,
+        KWidth::U256 => KType::U256,
+        KWidth::Int => KType::Int,
+    }
+}
+
+fn bit_binder_types(bs: List<KBitField>) -> List<(Str, KType)> {
+    match bs {
+        [] => [],
+        [KBitField::Var(x, width), rest @ ..] => List::concat([(x, bit_binder_type(width))], bit_binder_types(rest)),
+        [_, rest @ ..] => bit_binder_types(rest),
+    }
+}
+
+// `bits!` destructures a fixed-width scrutinee whose width its fields sum to.
+fn check_bits_scrutinee(bs: List<KBitField>, ty: Option<KType>) -> Result<Unit, Str> {
+    match ty {
+        Option::Some(KType::Int) => Result::Err("bits-width-mismatch"),
+        Option::Some(t) => check_bits_width(bs, type_bit_width(t)),
+        Option::None => Result::Ok(()),
+    }
+}
+
+fn check_bits_width(bs: List<KBitField>, expected: Option<Int>) -> Result<Unit, Str> {
+    match expected {
+        Option::Some(exp_w) => if sum_bit_fields(bs) != exp_w {
+            Result::Err("bits-width-mismatch")
+        } else {
+            Result::Ok(())
+        },
+        Option::None => Result::Ok(()),
     }
 }
 
@@ -489,27 +599,19 @@ fn sum_bit_fields(bs: List<KBitField>) -> Int {
     }
 }
 
-fn check_mapping_arms(arms: List<KMappingArm>, src_ty: KType, dst_ty: KType, expected_bits: Option<Int>, covered: Set<Str>, env: CheckEnv) -> Result<Set<Str>, Str> {
+fn check_mapping_arms(arms: List<KMappingArm>, src_ty: KType, dst_ty: KType, covered: Set<Str>, env: CheckEnv) -> Result<Set<Str>, Str> {
     match arms {
         [] => Result::Ok(covered),
         [KMappingArm::Arm(lhs, rhs), rest @ ..] => {
             let _ = check_pattern(lhs, env)?;
             let _ = check_pattern(rhs, env)?;
-            let _ = (match (lhs, expected_bits) {
-                (KPat::Bits(bs), Option::Some(exp_w)) => if sum_bit_fields(bs) != exp_w {
-                    Result::Err("bits-width-mismatch")
-                } else {
-                    Result::Ok(())
-                },
-                _ => Result::Ok(()),
-            })?;
             let _ = check_shape(lhs, Option::Some(src_ty), env, Map::empty())?;
             let _ = check_shape(rhs, Option::Some(dst_ty), env, Map::empty())?;
             let cov2 = match rhs {
                 KPat::CtorUnit(_, vn) | KPat::CtorTuple(_, vn, _) | KPat::CtorStruct(_, vn, _) => Set::insert(covered, vn),
                 _ => covered,
             };
-            check_mapping_arms(rest, src_ty, dst_ty, expected_bits, cov2, env)
+            check_mapping_arms(rest, src_ty, dst_ty, cov2, env)
         },
     }
 }
@@ -526,7 +628,7 @@ fn all_variants_covered(vs: List<Str>, covered: Set<Str>) -> Bool {
 }
 
 fn check_mapping(a: KType, b: KType, arms: List<KMappingArm>, env: CheckEnv) -> Result<Unit, Str> {
-    let covered = check_mapping_arms(arms, a, b, type_bit_width(a), Set::empty(), env)?;
+    let covered = check_mapping_arms(arms, a, b, Set::empty(), env)?;
     match b {
         KType::Named(en) => match Map::get(env.enums, en) {
             Option::Some(vs) => if !all_variants_covered(vs, covered) {
@@ -1398,12 +1500,10 @@ partial fn check_shape(p: KPat, ty: Option<KType>, env: CheckEnv, locals: Map<St
             Result::Ok(merged)
         },
         KPat::Bits(bs) => {
-            let bt = component_type(ty);
-            if fixed_integer(bt) {
-                Result::Ok(List::fold(bit_binders(bs), locals, |acc, x| Map::insert(acc, x, bt)))
-            } else {
-                Result::Ok(locals)
-            }
+            let _ = check_bits_scrutinee(bs, ty)?;
+            Result::Ok(List::fold(bit_binder_types(bs), locals, |acc, binder| match binder {
+                (x, bt) => Map::insert(acc, x, bt),
+            }))
         },
         _ => Result::Ok(locals),
     }
@@ -1637,14 +1737,51 @@ fn check_binary_types(e: KExpr, a: KExpr, b: KExpr, env: CheckEnv) -> Result<Uni
     }
 }
 
-partial fn machine_refines_loop(cur: Str, sup: Str, ref_map: Map<Str, Str>, fuel: U64) -> Bool {
+partial fn effective_emits(m: Str, env: CheckEnv, fuel: U64) -> Option<Str> {
+    match Map::get(env.machine_emits, m) {
+        Option::Some(t) => Option::Some(t),
+        Option::None => if fuel == 0 {
+            Option::None
+        } else {
+            match Map::get(env.machine_refines, m) {
+                Option::Some(base) => effective_emits(base, env, fuel - 1),
+                Option::None => Option::None,
+            }
+        },
+    }
+}
+
+fn reshapes_trace(item: KMachineItem) -> Bool {
+    match item {
+        KMachineItem::States(_) | KMachineItem::RemoveRule(_) => true,
+        _ => false,
+    }
+}
+
+// A refinement whose traces are not traces of its direct base: it declares a different `emits`
+// type, a `states` block, or `remove rule`.
+partial fn refinement_incompatible(m: Str, base: Str, env: CheckEnv) -> Bool {
+    let reshaped = List::fold(Map::get_or(env.machine_items, m, []), false, |acc, item| acc || reshapes_trace(item));
+    let emits_changed = match Map::get(env.machine_emits, m) {
+        Option::Some(t) => match effective_emits(base, env, 16) {
+            Option::Some(b) => b != t,
+            Option::None => true,
+        },
+        Option::None => false,
+    };
+    reshaped || emits_changed
+}
+
+// `Trace<cur>` is a subtype of `Trace<sup>`: `cur` refines `sup` and no machine on the chain
+// changes the trace shape.
+partial fn machine_subsumes_loop(cur: Str, sup: Str, env: CheckEnv, fuel: U64) -> Bool {
     if cur == sup {
         true
     } else if fuel == 0 {
         false
     } else {
-        match Map::get(ref_map, cur) {
-            Option::Some(base) => machine_refines_loop(base, sup, ref_map, fuel - 1),
+        match Map::get(env.machine_refines, cur) {
+            Option::Some(base) => !refinement_incompatible(cur, base, env) && machine_subsumes_loop(base, sup, env, fuel - 1),
             Option::None => false,
         }
     }
@@ -1655,7 +1792,7 @@ partial fn types_compatible(expected: KType, actual: KType, env: CheckEnv) -> Bo
         true
     } else {
         match (expected, actual) {
-            (KType::Generic("Trace", KTypeList::Single(KType::Named(sup))), KType::Generic("Trace", KTypeList::Single(KType::Named(sub)))) | (KType::Generic("Trace", KTypeList::Single(KType::Named(sup))), KType::Named(sub)) | (KType::Named(sup), KType::Generic("Trace", KTypeList::Single(KType::Named(sub)))) | (KType::Named(sup), KType::Named(sub)) => machine_refines_loop(sub, sup, env.machine_refines, 16),
+            (KType::Generic("Trace", KTypeList::Single(KType::Named(sup))), KType::Generic("Trace", KTypeList::Single(KType::Named(sub)))) | (KType::Generic("Trace", KTypeList::Single(KType::Named(sup))), KType::Named(sub)) | (KType::Named(sup), KType::Generic("Trace", KTypeList::Single(KType::Named(sub)))) | (KType::Named(sup), KType::Named(sub)) => machine_subsumes_loop(sub, sup, env, 16),
             (KType::Generic(n1, xs), KType::Generic(n2, ys)) => if n1 == n2 {
                 type_lists_compatible(type_list_vec(xs), type_list_vec(ys), env)
             } else {
@@ -2688,7 +2825,11 @@ pub partial fn infer_call(n: Str, op: Str, args: List<KExpr>, env: CheckEnv, ls:
             ("List", "concat") | ("Set", "union") => Option::Some(merge_components(base, second)),
             ("List", "push") | ("Set", "insert") => Option::Some(container_type(n, merge_components(elem, second))),
             ("List", "set") => Option::Some(container_type(n, merge_components(elem, third))),
-            ("List", "pop") | ("List", "tail") | ("List", "reverse") | ("List", "take") | ("List", "drop") | ("List", "slice") | ("List", "sort_by") | ("List", "filter") | ("Map", "remove") | ("Set", "remove") => Option::Some(base),
+            ("List", "pop") | ("List", "tail") | ("List", "reverse") | ("List", "take") | ("List", "drop") | ("List", "slice") | ("List", "sort_by") | ("List", "filter") => Option::Some(match base {
+                KType::Generic("Trace", KTypeList::Single(m)) => container_type("List", KType::MachineStep(m)),
+                _ => base,
+            }),
+            ("Map", "remove") | ("Set", "remove") => Option::Some(base),
             ("List", "empty") | ("Set", "empty") => Option::Some(container_type(n, unknown)),
             ("List", "fold") => match args {
                 [_, _, KExpr::Lambda(ps_l, body)] => match pat_list_vec(ps_l) {
@@ -3490,11 +3631,26 @@ fn bind_params_resources(ps: List<KParam>, env: CheckEnv, res: Map<Str, (Str, Bo
     }
 }
 
+// A `#[decreases(...)]` measure ranges over a well-founded order: `Int`, an unsigned
+// fixed-width integer, or a `List` measured by its length.
+fn decreases_measure(t: KType) -> Bool {
+    match t {
+        KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::U256 | KType::LiteralRange(_, _) | KType::Any => true,
+        KType::Generic("List", _) => true,
+        _ => false,
+    }
+}
+
 fn check_attrs_static(attrs: List<KAttr>, env: CheckEnv) -> Result<Unit, Str> {
     match attrs {
         [] => Result::Ok(()),
         [KAttr::Decreases(e), rest @ ..] => {
             let _ = check_expr_static(e, env, true, false, false, Set::empty())?;
+            let _ = (if decreases_measure(component_type(infer_simple_expr_type(e, env, env.local_types, Map::empty()))) {
+                Result::Ok(())
+            } else {
+                Result::Err("type-mismatch")
+            })?;
             check_attrs_static(rest, env)
         },
         [_, rest @ ..] => check_attrs_static(rest, env),
@@ -4905,12 +5061,12 @@ fn module_pub_names(name: Str, mods: List<(Str, KProgram)>) -> Option<List<Str>>
     }
 }
 
-// A module that marks anything `pub` exports only its `pub` names.
+// Only `pub` items are importable: a module without `pub` items exports nothing.
 fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
     match items {
         [] => Result::Ok(()),
         [KTopItem::Import(m, ids), rest @ ..] => match module_pub_names(m, mods) {
-            Option::Some(pubs) => if pubs != [] && !all_listed(id_list_vec(ids), pubs) {
+            Option::Some(pubs) => if !all_listed(id_list_vec(ids), pubs) {
                 Result::Err("private-import")
             } else {
                 check_imports_visible(rest, mods)
@@ -4953,27 +5109,66 @@ fn private_decls(items: List<KTopItem>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
     List::fold(items, acc, |keys, item| List::fold(private_keys(item), keys, |all_keys, key| Map::insert(all_keys, key, true)))
 }
 
-fn private_siblings(name: Str, mods: List<(Str, KProgram)>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+fn module_items(name: Str, mods: List<(Str, KProgram)>) -> List<KTopItem> {
     match mods {
-        [] => acc,
-        [(m, prog), rest @ ..] => {
-            let items = program_items(prog);
-            let next = if m == name || pub_names(items) == [] {
-                acc
-            } else {
-                private_decls(items, acc)
-            };
-            private_siblings(name, rest, next)
+        [] => [],
+        [(m, prog), rest @ ..] => if m == name {
+            program_items(prog)
+        } else {
+            module_items(name, rest)
         },
     }
 }
 
+// Keys of the `pub` items named `ids`, per namespace, with their generated callables.
+fn pub_keys_named(items: List<KTopItem>, ids: List<Str>) -> List<Str> {
+    List::fold(items, [], |keys, item| match item {
+        KTopItem::Pub(d) => match top_item_name(d) {
+            Option::Some(n) => if list_contains_str(ids, n) {
+                List::concat(keys, private_keys(d))
+            } else {
+                keys
+            },
+            Option::None => keys,
+        },
+        _ => keys,
+    })
+}
+
+fn imported_keys(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> List<Str> {
+    List::fold(items, [], |keys, item| match item {
+        KTopItem::Import(m, ids) => List::concat(keys, pub_keys_named(module_items(m, mods), id_list_vec(ids))),
+        _ => keys,
+    })
+}
+
+// A module sees its own declarations and the `pub` items its direct imports select; every other
+// loaded declaration is private to it.
+fn private_siblings(name: Str, items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Map<Str, Bool> {
+    let others = List::fold(mods, Map::empty(), |acc, m| match m {
+        (other, prog) => if other == name {
+            acc
+        } else {
+            private_decls(strip_pub(program_items(prog)), acc)
+        },
+    });
+    let own = List::fold(strip_pub(items), [], |keys, item| List::concat(keys, private_keys(item)));
+    List::fold(List::concat(own, imported_keys(items, mods)), others, |acc, key| Map::remove(acc, key))
+}
+
+fn prefixed_names(keys: List<Str>, a: Str, b: Str, c: Str) -> List<Str> {
+    List::filter_map(keys, |key| match (Str::strip_prefix(key, a), Str::strip_prefix(key, b), Str::strip_prefix(key, c)) {
+        (Option::Some(n), _, _) | (_, Option::Some(n), _) | (_, _, Option::Some(n)) => Option::Some(n),
+        _ => Option::None,
+    })
+}
+
+// Callables share one name space, as do types, machines and effects.
 fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
-    let names = List::fold(items, [], |acc, item| List::fold(private_keys(item), acc, |ns, key| match (Str::strip_prefix(key, "fn:"), Str::strip_prefix(key, "query:"), Str::strip_prefix(key, "law:")) {
-        (Option::Some(n), _, _) | (_, Option::Some(n), _) | (_, _, Option::Some(n)) => List::push(ns, n),
-        _ => ns,
-    }));
-    if has_dup_str(names, Set::insert(Set::empty(), "span_of")) || list_contains_str(List::filter_map(items, |it| top_item_name(it)), "span_of") {
+    let keys = List::fold(items, [], |acc, item| List::concat(acc, private_keys(item)));
+    let callables = prefixed_names(keys, "fn:", "query:", "law:");
+    let type_like = prefixed_names(keys, "type:", "machine:", "hook:");
+    if has_dup_str(callables, Set::insert(Set::empty(), "span_of")) || has_dup_str(type_like, Set::empty()) || list_contains_str(List::filter_map(items, |it| top_item_name(it)), "span_of") {
         Result::Err("duplicate-declaration")
     } else {
         Result::Ok(())
@@ -4990,8 +5185,9 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
     match todo {
         [] => Result::Ok(()),
         [(name, prog), rest @ ..] => {
-            let _ = check_imports_visible(program_items(prog), mods)?;
-            let private = private_siblings(name, mods, Map::empty());
+            let items = program_items(prog);
+            let _ = check_imports_visible(items, mods)?;
+            let private = private_siblings(name, items, mods);
             let shared = List::fold(mods, empty_check_env(), |acc, m| match m {
                 (_, other) => collect_decls(strip_pub(program_items(other)), acc),
             });

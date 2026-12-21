@@ -9,7 +9,7 @@
 
 import ast::{KProgram};
 import syntax::{KayoLang};
-import helpers::{format_val};
+import helpers::{KVal, KWidth, format_val};
 import check::{check_program, check_program_typed, check_module_imports};
 import eval_base::{checked_int, euclid_mod, clamp_int, eval_fixed_width_qual};
 import eval::{eval_program_ast};

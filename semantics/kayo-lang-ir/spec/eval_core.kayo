@@ -1,4 +1,23 @@
-import core_ast::{CoreProgram};
+import core_ast::{
+    Arm,
+    BitPart,
+    BuiltinOp,
+    CoreConst,
+    CoreExpr,
+    CoreFn,
+    CorePat,
+    CoreProgram,
+    CoreTest,
+    CoreTy,
+    CoreVal,
+    FieldExpr,
+    FieldPat,
+    MaybeExpr,
+    Node,
+    Param,
+    Signed,
+    VarId
+};
 
 enum Exit {
     Fault(Str),
@@ -253,6 +272,30 @@ partial fn hex_fixed(n: Int, digits: Int) -> Str {
     }
 }
 
+fn float_arith(op: Str, w: Str, a: Int, b: Int) -> CoreVal {
+    if w == "F32" {
+        let x = float_f32(a);
+        let y = float_f32(b);
+        f32_val(match op {
+            "Add" => F32::add(x, y),
+            "Sub" => F32::sub(x, y),
+            "Mul" => F32::mul(x, y),
+            "Div" => F32::div(x, y),
+            _ => F32::rem(x, y),
+        })
+    } else {
+        let x = float_f64(a);
+        let y = float_f64(b);
+        f64_val(match op {
+            "Add" => F64::add(x, y),
+            "Sub" => F64::sub(x, y),
+            "Mul" => F64::mul(x, y),
+            "Div" => F64::div(x, y),
+            _ => F64::rem(x, y),
+        })
+    }
+}
+
 fn binary(op: Str, mode: Str, x: CoreVal, y: CoreVal) -> Result<CoreVal, Exit> {
     match (op, x, y) {
         ("Eq", _, _) => Result::Ok(CoreVal::Bool(x == y)),
@@ -261,11 +304,7 @@ fn binary(op: Str, mode: Str, x: CoreVal, y: CoreVal) -> Result<CoreVal, Exit> {
         ("Concat", CoreVal::Raw(a), CoreVal::Raw(b)) => Result::Ok(CoreVal::Raw(a ++ b)),
         ("Concat", CoreVal::Text(a), CoreVal::Text(b)) => Result::Ok(CoreVal::Text(a ++ b)),
         (_, CoreVal::Float(w, a), CoreVal::Float(_, b)) => match op {
-            "Add" => Result::Ok(if w == "F32" { f32_val(F32::add(float_f32(a), float_f32(b))) } else { f64_val(F64::add(float_f64(a), float_f64(b))) }),
-            "Sub" => Result::Ok(if w == "F32" { f32_val(F32::sub(float_f32(a), float_f32(b))) } else { f64_val(F64::sub(float_f64(a), float_f64(b))) }),
-            "Mul" => Result::Ok(if w == "F32" { f32_val(F32::mul(float_f32(a), float_f32(b))) } else { f64_val(F64::mul(float_f64(a), float_f64(b))) }),
-            "Div" => Result::Ok(if w == "F32" { f32_val(F32::div(float_f32(a), float_f32(b))) } else { f64_val(F64::div(float_f64(a), float_f64(b))) }),
-            "Rem" => Result::Ok(if w == "F32" { f32_val(F32::rem(float_f32(a), float_f32(b))) } else { f64_val(F64::rem(float_f64(a), float_f64(b))) }),
+            "Add" | "Sub" | "Mul" | "Div" | "Rem" => Result::Ok(float_arith(op, w, a, b)),
             "Lt" => Result::Ok(CoreVal::Bool(float_total_order_key(w, a) < float_total_order_key(w, b))),
             "Le" => Result::Ok(CoreVal::Bool(float_total_order_key(w, a) <= float_total_order_key(w, b))),
             "Gt" => Result::Ok(CoreVal::Bool(float_total_order_key(w, a) > float_total_order_key(w, b))),
@@ -593,22 +632,86 @@ fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
         (BuiltinOp::IntToStr(_), [CoreVal::Num(_, n)]) => Result::Ok(CoreVal::Text(Int::to_str(n))),
         (BuiltinOp::IntCast(a, b), [x]) => convert(a, b, x),
         (BuiltinOp::FloatFromBits(w), [CoreVal::Num(_, b)]) => Result::Ok(canon_float_val(w, b)),
-        (BuiltinOp::FloatToBits(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Num(if w == "F32" { "U32" } else { "U64" }, b)),
-        (BuiltinOp::FloatIsNaN(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::is_nan(float_f32(b)) } else { F64::is_nan(float_f64(b)) })),
-        (BuiltinOp::FloatIsInfinite(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::is_infinite(float_f32(b)) } else { F64::is_infinite(float_f64(b)) })),
-        (BuiltinOp::FloatNeg(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::neg(float_f32(b))) } else { f64_val(F64::neg(float_f64(b))) }),
-        (BuiltinOp::FloatAbs(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::abs(float_f32(b))) } else { f64_val(F64::abs(float_f64(b))) }),
-        (BuiltinOp::FloatSqrt(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::sqrt(float_f32(b))) } else { f64_val(F64::sqrt(float_f64(b))) }),
-        (BuiltinOp::FloatAdd(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::add(float_f32(a), float_f32(b))) } else { f64_val(F64::add(float_f64(a), float_f64(b))) }),
-        (BuiltinOp::FloatSub(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::sub(float_f32(a), float_f32(b))) } else { f64_val(F64::sub(float_f64(a), float_f64(b))) }),
-        (BuiltinOp::FloatMul(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::mul(float_f32(a), float_f32(b))) } else { f64_val(F64::mul(float_f64(a), float_f64(b))) }),
-        (BuiltinOp::FloatDiv(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::div(float_f32(a), float_f32(b))) } else { f64_val(F64::div(float_f64(a), float_f64(b))) }),
-        (BuiltinOp::FloatRem(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" { f32_val(F32::rem(float_f32(a), float_f32(b))) } else { f64_val(F64::rem(float_f64(a), float_f64(b))) }),
-        (BuiltinOp::FloatIeeeEq(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_eq(float_f32(a), float_f32(b)) } else { F64::ieee_eq(float_f64(a), float_f64(b)) })),
-        (BuiltinOp::FloatIeeeLt(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_lt(float_f32(a), float_f32(b)) } else { F64::ieee_lt(float_f64(a), float_f64(b)) })),
-        (BuiltinOp::FloatIeeeLe(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_le(float_f32(a), float_f32(b)) } else { F64::ieee_le(float_f64(a), float_f64(b)) })),
-        (BuiltinOp::FloatIeeeGt(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_gt(float_f32(a), float_f32(b)) } else { F64::ieee_gt(float_f64(a), float_f64(b)) })),
-        (BuiltinOp::FloatIeeeGe(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_ge(float_f32(a), float_f32(b)) } else { F64::ieee_ge(float_f64(a), float_f64(b)) })),
+        (BuiltinOp::FloatToBits(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Num(if w == "F32" {
+            "U32"
+        } else {
+            "U64"
+        }, b)),
+        (BuiltinOp::FloatIsNaN(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" {
+            F32::is_nan(float_f32(b))
+        } else {
+            F64::is_nan(float_f64(b))
+        })),
+        (BuiltinOp::FloatIsInfinite(w), [CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" {
+            F32::is_infinite(float_f32(b))
+        } else {
+            F64::is_infinite(float_f64(b))
+        })),
+        (BuiltinOp::FloatNeg(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::neg(float_f32(b)))
+        } else {
+            f64_val(F64::neg(float_f64(b)))
+        }),
+        (BuiltinOp::FloatAbs(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::abs(float_f32(b)))
+        } else {
+            f64_val(F64::abs(float_f64(b)))
+        }),
+        (BuiltinOp::FloatSqrt(w), [CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::sqrt(float_f32(b)))
+        } else {
+            f64_val(F64::sqrt(float_f64(b)))
+        }),
+        (BuiltinOp::FloatAdd(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::add(float_f32(a), float_f32(b)))
+        } else {
+            f64_val(F64::add(float_f64(a), float_f64(b)))
+        }),
+        (BuiltinOp::FloatSub(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::sub(float_f32(a), float_f32(b)))
+        } else {
+            f64_val(F64::sub(float_f64(a), float_f64(b)))
+        }),
+        (BuiltinOp::FloatMul(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::mul(float_f32(a), float_f32(b)))
+        } else {
+            f64_val(F64::mul(float_f64(a), float_f64(b)))
+        }),
+        (BuiltinOp::FloatDiv(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::div(float_f32(a), float_f32(b)))
+        } else {
+            f64_val(F64::div(float_f64(a), float_f64(b)))
+        }),
+        (BuiltinOp::FloatRem(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(if w == "F32" {
+            f32_val(F32::rem(float_f32(a), float_f32(b)))
+        } else {
+            f64_val(F64::rem(float_f64(a), float_f64(b)))
+        }),
+        (BuiltinOp::FloatIeeeEq(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" {
+            F32::ieee_eq(float_f32(a), float_f32(b))
+        } else {
+            F64::ieee_eq(float_f64(a), float_f64(b))
+        })),
+        (BuiltinOp::FloatIeeeLt(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" {
+            F32::ieee_lt(float_f32(a), float_f32(b))
+        } else {
+            F64::ieee_lt(float_f64(a), float_f64(b))
+        })),
+        (BuiltinOp::FloatIeeeLe(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" {
+            F32::ieee_le(float_f32(a), float_f32(b))
+        } else {
+            F64::ieee_le(float_f64(a), float_f64(b))
+        })),
+        (BuiltinOp::FloatIeeeGt(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" {
+            F32::ieee_gt(float_f32(a), float_f32(b))
+        } else {
+            F64::ieee_gt(float_f64(a), float_f64(b))
+        })),
+        (BuiltinOp::FloatIeeeGe(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" {
+            F32::ieee_ge(float_f32(a), float_f32(b))
+        } else {
+            F64::ieee_ge(float_f64(a), float_f64(b))
+        })),
         (BuiltinOp::FloatCast("F32", "F64"), [CoreVal::Float(_, a)]) => Result::Ok(f64_val(F32::to_f64(float_f32(a)))),
         (BuiltinOp::FloatCast("F64", "F32"), [CoreVal::Float(_, a)]) => Result::Ok(f32_val(F64::to_f32(float_f64(a)))),
         (BuiltinOp::IntClz(w), [CoreVal::Num(_, a)]) => Result::Ok(CoreVal::Num(w, fw_bits(w) - fw_bit_len(fw_wrap(fw_bits(w), a)))),
@@ -683,14 +786,34 @@ partial fn fields_match(ps: List<FieldPat>, fs: Map<Str, CoreVal>, env: Env) -> 
     }
 }
 
+fn bit_binder_width(w: Int) -> Str {
+    if w <= 8 {
+        "U8"
+    } else if w <= 16 {
+        "U16"
+    } else if w <= 32 {
+        "U32"
+    } else if w <= 64 {
+        "U64"
+    } else if w <= 256 {
+        "U256"
+    } else {
+        "Int"
+    }
+}
+
+fn bit_part_width(part: BitPart) -> Int {
+    match part {
+        BitPart::Lit(_, k) | BitPart::Take(_, k) => k,
+    }
+}
+
 fn bit_patterns(parts: List<BitPart>, n: Int, env: Env) -> Option<Env> {
     match parts {
         [] => Option::Some(env),
         [part, rest @ ..] => {
-            let w = match part {
-                BitPart::Lit(_, k) | BitPart::Take(_, k) => k,
-            };
-            let base = U256::to_int(U256::from_u64(1) << Int::to_u256(w));
+            let w = bit_part_width(part);
+            let base = fw_pow2(w);
             let digit = n % base;
             match part {
                 BitPart::Lit(x, _) => if digit == x {
@@ -698,7 +821,7 @@ fn bit_patterns(parts: List<BitPart>, n: Int, env: Env) -> Option<Env> {
                 } else {
                     Option::None
                 },
-                BitPart::Take(v, _) => bit_patterns(rest, n / base, bind(env, v, CoreVal::Num("U8", digit))),
+                BitPart::Take(v, _) => bit_patterns(rest, n / base, bind(env, v, CoreVal::Num(bit_binder_width(w), digit))),
             }
         },
     }
@@ -719,7 +842,7 @@ partial fn accepts(p: CorePat, x: CoreVal, env: Env) -> Option<Env> {
             Option::None => accepts(b, x, env),
             other => other,
         },
-        (CorePat::Bits(parts), CoreVal::Num(w, n)) => if w == "Int" || w == "U256" {
+        (CorePat::Bits(parts), CoreVal::Num(w, n)) => if w == "Int" {
             Option::None
         } else {
             bit_patterns(List::reverse(parts), n, env)

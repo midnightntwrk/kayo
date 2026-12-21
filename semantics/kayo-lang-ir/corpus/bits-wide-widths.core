@@ -1,0 +1,6 @@
+core1
+fn f32x false [] [(0 U32)] U32 _ _ (U32 match (U32 var 0) (bits lit 1 4 take 1 28) (U32 var 1) (wild) (U32 num 0))
+fn f64x false [] [(0 U64)] U64 _ _ (U64 match (U64 var 0) (bits lit 1 1 take 1 63) (U64 var 1) (wild) (U64 num 0))
+fn f256x false [] [(0 U256)] U256 _ _ (U256 match (U256 var 0) (bits lit 15 4 take 1 252) (U256 var 1) (wild) (U256 num 0))
+fn f8x false [] [(0 U8)] U8 _ _ (U8 match (U8 var 0) (bits lit 1 1 take 1 7) (U8 var 1) (wild) (U8 num 0))
+test bits_wide_widths ([Pair U32 [Pair U64 [Pair U256 U8]]] pair (U32 call f32x (U32 num 268435461)) ([Pair U64 [Pair U256 U8]] pair (U64 call f64x (U64 num 9223372036854775817)) ([Pair U256 U8] pair (U256 call f256x (U256 num 108555083659983933209597798445644913612440610624038028786991485007418559037447)) (U8 call f8x (U8 num 133)))))

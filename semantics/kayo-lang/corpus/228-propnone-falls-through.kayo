@@ -1,0 +1,23 @@
+// 228: `?` on `None` inside a tape write disables the rule, and the next enabled rule fires.
+machine M {
+    tapes {
+        xs: List<U8>,
+        hits: U8,
+        done: Bool,
+    }
+
+    rule first {
+        xs: v,
+        done: false => true,
+        hits: _ => List::first(v)? + 100,
+    }
+
+    rule second {
+        done: false => true,
+        hits: h => h + 1,
+    }
+}
+
+test propnone_falls_through {
+    M::run({ xs: [], hits: 0, done: false }).last.tapes.hits
+}

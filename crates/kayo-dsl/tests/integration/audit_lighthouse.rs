@@ -844,7 +844,7 @@ fn self_hosted_spec_tests_pin_smoke_and_private_import() {
             ),
             (
                 "self_hosted_private_import".to_owned(),
-                "tuple(err(str(\"private-import\")), tuple(ok(str(\"ok\")), tuple(ok(str(\"ok\")), ok(str(\"ok\")))))".to_owned()
+                "tuple(err(str(\"private-import\")), tuple(ok(str(\"ok\")), tuple(err(str(\"private-import\")), ok(str(\"ok\")))))".to_owned()
             ),
         ]
     );

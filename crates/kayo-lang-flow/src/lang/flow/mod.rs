@@ -144,6 +144,10 @@ pub struct KayoFlowProgramEntry {
     /// Optional waiver reason (marks known upstream limitation without hiding it).
     #[serde(default)]
     pub waive: Option<String>,
+    /// Per-entry object comparison legs (leg names as accepted by `--object-legs`).
+    /// Empty means the entry inherits the plan-wide object legs.
+    #[serde(default)]
+    pub object_legs: Vec<String>,
 }
 
 /// `[budget]` execution limits in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
@@ -501,8 +505,11 @@ pub struct KayoFlowMutationEntry {
 pub struct KayoFlowMutationReport {
     /// Total mutants evaluated.
     pub total: usize,
-    /// Mutants killed by vectors (or statically refused).
+    /// Mutants killed by vectors or statically refused; `static_refused` counts the latter.
     pub killed: usize,
+    /// Subset of `killed` refused statically before any vector executed the mutant.
+    #[serde(default)]
+    pub static_refused: usize,
     /// Mutants that survived every vector.
     pub survived: usize,
     /// Mutants failing their declared expectation (`holds == false`).
@@ -521,8 +528,13 @@ impl KayoFlowMutationReport {
         let pct = (self.killed * 100).checked_div(self.total).unwrap_or(100);
         let _ = writeln!(
             out,
-            "mutations: {}/{} killed ({pct}%), {} survived, {} expectation failures in {} ms",
-            self.killed, self.total, self.survived, self.does_not_hold, self.wall_ms
+            "mutations: {}/{} killed ({pct}%; {} statically refused, not executed), {} survived, {} expectation failures in {} ms",
+            self.killed,
+            self.total,
+            self.static_refused,
+            self.survived,
+            self.does_not_hold,
+            self.wall_ms
         );
         for e in &self.entries {
             if !e.holds {
@@ -1142,12 +1154,17 @@ pub(crate) fn grade_curated(
     );
     let mut entries = Vec::with_capacity(mutations.len());
     let mut killed = 0_usize;
+    let mut static_refused = 0_usize;
     let mut survived = 0_usize;
     let mut does_not_hold = 0_usize;
 
     for entry in results {
         match entry.status.as_str() {
-            "killed" | "static_refused" => killed += 1,
+            "killed" => killed += 1,
+            "static_refused" => {
+                killed += 1;
+                static_refused += 1;
+            }
             "survived" => survived += 1,
             _ => {}
         }
@@ -1160,6 +1177,7 @@ pub(crate) fn grade_curated(
     KayoFlowMutationReport {
         total: mutations.len(),
         killed,
+        static_refused,
         survived,
         does_not_hold,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1356,7 +1374,7 @@ fn eval_single_mutation(
                 status: "static_refused".to_owned(),
                 holds: !m.expect_survive,
                 killer_case: None,
-                detail: Some(err.to_string()),
+                detail: Some(format!("statically refused, no vector executed: {err}")),
             };
         }
     };

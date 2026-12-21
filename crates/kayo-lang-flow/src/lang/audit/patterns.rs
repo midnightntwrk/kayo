@@ -139,11 +139,13 @@ pub fn reconcile_waivers(
 /// Full waiver reconciliation that also validates hub replacement `cases` and `queries`
 /// against live corpus `cases` and `wasm_hooks`, rejects unknown/typo waiver targets, and
 /// enforces target-relevant proof standing.
+///
+/// Unqualified `fmt-lr:*` obligations are attributed to no formatter, so `fmt_lr` hub waivers
+/// match only mode-qualified ids; use [`reconcile_waivers_with_fmt_mode`] to supply the mode.
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "validates item/hub targets, digests, replacement evidence, and proof standing"
+    reason = "forwards every reconciliation input"
 )]
 pub fn reconcile_waivers_with_cases(
     program: &CoreProgram,
@@ -154,6 +156,38 @@ pub fn reconcile_waivers_with_cases(
     lean_theorems: &[ProofLeanRow],
     cases: &[CaseAuditEntry],
     wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+) -> (BTreeSet<String>, Vec<WaiverAuditRow>, Vec<String>) {
+    reconcile_waivers_with_fmt_mode(
+        program,
+        waivers,
+        universe,
+        hits,
+        z3_laws,
+        lean_theorems,
+        cases,
+        wasm_hooks,
+        None,
+    )
+}
+
+/// [`reconcile_waivers_with_cases`] with the formatter completeness mode (`kayo-dsl-fmt`,
+/// `grammar:<name>`, or a `+`-joined combination) that produced the `fmt-lr:*` obligations.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "validates item/hub targets, digests, replacement evidence, and proof standing"
+)]
+pub fn reconcile_waivers_with_fmt_mode(
+    program: &CoreProgram,
+    waivers: &[WaiverSpec],
+    universe: &BTreeSet<String>,
+    hits: &BTreeSet<String>,
+    z3_laws: &[ProofLawRow],
+    lean_theorems: &[ProofLeanRow],
+    cases: &[CaseAuditEntry],
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+    fmt_mode: Option<&str>,
 ) -> (BTreeSet<String>, Vec<WaiverAuditRow>, Vec<String>) {
     let mut waived_ids = BTreeSet::new();
     let mut rows = Vec::new();
@@ -249,7 +283,13 @@ pub fn reconcile_waivers_with_cases(
                         w.digest
                     ));
                 }
-                // Verify declared replacement corpus cases when cases are provided.
+                // Declared replacement evidence fails closed when no corpus is available to verify it.
+                if (!w.cases.is_empty() || !w.queries.is_empty()) && cases.is_empty() {
+                    hub_valid = false;
+                    failures.push(format!(
+                        "Hub waiver `{id}` declares replacement cases/queries but no corpus cases were evaluated to verify them"
+                    ));
+                }
                 if !w.cases.is_empty() && !cases.is_empty() {
                     for cid in &w.cases {
                         match cases.iter().find(|c| c.id == *cid) {
@@ -299,7 +339,7 @@ pub fn reconcile_waivers_with_cases(
                 let mut matched = 0usize;
                 for obl in universe {
                     if !hits.contains(obl)
-                        && hub_waiver_matches_obligation(family, target, w.edges, obl)
+                        && hub_waiver_matches_obligation(family, target, w.edges, obl, fmt_mode)
                     {
                         if hub_valid {
                             waived_ids.insert(obl.clone());
@@ -415,7 +455,11 @@ fn hub_waiver_matches_obligation(
     target: &str,
     edges: HubEdges,
     obligation_id: &str,
+    fmt_mode: Option<&str>,
 ) -> bool {
+    fn owner(side: &str) -> &str {
+        side.split("::").next().unwrap_or(side)
+    }
     if target.is_empty() {
         return false;
     }
@@ -426,7 +470,22 @@ fn hub_waiver_matches_obligation(
             .is_some_and(|(dir, _)| dir == target);
     }
     if family == "fmt_lr" {
-        return obligation_id.starts_with("fmt-lr:");
+        let Some(key) = obligation_id.strip_prefix("fmt-lr:") else {
+            return false;
+        };
+        let target_mode = if target == "kayo-lang" {
+            "kayo-dsl-fmt".to_owned()
+        } else {
+            format!("grammar:{target}")
+        };
+        if key
+            .strip_prefix(target_mode.as_str())
+            .is_some_and(|rest| rest.starts_with("::"))
+        {
+            return true;
+        }
+        // Unqualified keys come from a single formatter mode.
+        return fmt_mode == Some(target_mode.as_str());
     }
     let Some((prefix, rest)) = obligation_id.split_once("::") else {
         return false;
@@ -444,8 +503,26 @@ fn hub_waiver_matches_obligation(
     let Some((lhs, rhs)) = rest.split_once("->") else {
         return false;
     };
-    let lhs_hit = lhs == target || lhs.contains(&format!("::{target}::")) || lhs.starts_with(&format!("{target}::"));
-    let rhs_hit = rhs == target || rhs.contains(&format!("::{target}::")) || rhs.starts_with(&format!("{target}::"));
+    let (lhs_hit, rhs_hit) = match family {
+        // `call_edge::caller->callee`: whole function names.
+        "call_edges" => (lhs == target, rhs == target),
+        // `rule_win::M::r1->r2`: both rules belong to machine `M`.
+        "rule_windows" => {
+            let hit = owner(lhs) == target;
+            (hit, hit)
+        }
+        // `syntax_path::parent->child`: grammar (first segment) or exact nonterminal.
+        "syntax_paths" => {
+            let seg_hit = |side: &str| {
+                side == target
+                    || owner(side) == target
+                    || side.rsplit("::").next() == Some(target)
+            };
+            (seg_hit(lhs), seg_hit(rhs))
+        }
+        // `effect_edge::M::r->Eff::op`: owning machine / effect segment.
+        _ => (owner(lhs) == target, owner(rhs) == target),
+    };
     match edges {
         HubEdges::SelfOnly => lhs_hit && rhs_hit,
         HubEdges::Out => lhs_hit,
@@ -1336,6 +1413,37 @@ pub fn compute_corpus_minimization(
         minimal_spanning_cases,
         unique_witness_cases,
         zero_marginal_cases,
+    }
+}
+
+#[cfg(test)]
+mod hub_match_tests {
+    use super::{HubEdges, hub_waiver_matches_obligation as m};
+
+    #[test]
+    fn fmt_lr_hub_waiver_is_scoped_to_its_target() {
+        let q = "fmt-lr:grammar:G1::Expr shift +";
+        assert!(m("fmt_lr", "G1", HubEdges::Both, q, Some("grammar:G1+grammar:G2")));
+        assert!(!m("fmt_lr", "G2", HubEdges::Both, q, Some("grammar:G1+grammar:G2")));
+        let unq = "fmt-lr:Expr shift +";
+        assert!(m("fmt_lr", "kayo-lang", HubEdges::Both, unq, Some("kayo-dsl-fmt")));
+        assert!(!m("fmt_lr", "G1", HubEdges::Both, unq, Some("kayo-dsl-fmt")));
+        assert!(!m("fmt_lr", "kayo-lang", HubEdges::Both, unq, None));
+        assert!(!m("fmt_lr", "G1", HubEdges::Both, "fmt-hazard:x", Some("grammar:G1")));
+    }
+
+    #[test]
+    fn hub_edges_match_exact_segments() {
+        assert!(m("call_edges", "hub", HubEdges::Out, "call_edge::hub->helper", None));
+        assert!(!m("call_edges", "hub", HubEdges::Out, "call_edge::hubby->helper", None));
+        assert!(!m("call_edges", "hub", HubEdges::Out, "call_edge::my::hub::x->helper", None));
+        assert!(m("rule_windows", "M", HubEdges::SelfOnly, "rule_win::M::a->b", None));
+        assert!(!m("rule_windows", "M", HubEdges::Both, "rule_win::MM::a->b", None));
+        assert!(!m("rule_windows", "a", HubEdges::Both, "rule_win::M::a->b", None));
+        assert!(m("effect_edges", "M", HubEdges::Out, "effect_edge::M::r->Eff::op", None));
+        assert!(!m("effect_edges", "M", HubEdges::In, "effect_edge::M::r->Eff::op", None));
+        assert!(m("syntax_paths", "Expr", HubEdges::In, "syntax_path::Stmt->Expr", None));
+        assert!(!m("syntax_paths", "Exp", HubEdges::Both, "syntax_path::Stmt->Expr", None));
     }
 }
 

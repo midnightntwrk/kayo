@@ -35,6 +35,9 @@ const REFS_DIR_NAME: &str = "refs";
 const RUN_ARTIFACTS_DIR_NAME: &str = "run-artifacts";
 const GC_ROOTS_DIR_NAME: &str = "gcroots";
 const LEASES_DIR_NAME: &str = "leases";
+const CORRUPT_DIR_NAME: &str = "corrupt";
+const QUARANTINE_EXTENSION: &str = "quarantined";
+const STALE_CORRUPT_LEASE_SECS: u64 = 24 * 60 * 60;
 const ZSTD_COMPRESSION_LEVEL: i32 = 1;
 
 /// Returns the lower-hex `BLAKE3` digest of the pinned running executable.
@@ -271,6 +274,74 @@ pub struct GcReport {
     pub swept_bytes: u64,
     /// Total GC wall time in microseconds.
     pub elapsed_micros: u64,
+    /// Corrupt blobs and refs moved to `corrupt/` while tracing (never counted as kept or swept).
+    #[serde(default)]
+    pub quarantined_entries: u64,
+}
+
+/// Selection of named refs removed by [`CasStore::prune_refs`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefPrunePolicy {
+    /// Remove refs last written more than this many seconds ago.
+    pub max_age_secs: Option<u64>,
+    /// Remove refs last written before the running executable was modified; such refs were
+    /// written by a different toolchain and can never match a current cache key.
+    pub non_current_toolchain: bool,
+    /// Report what would be removed without deleting anything.
+    pub dry_run: bool,
+}
+
+/// Report returned by [`CasStore::prune_refs`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefPruneReport {
+    /// Refs inspected across every named ref table.
+    pub inspected: u64,
+    /// Refs removed (or removable in dry-run mode).
+    pub pruned: u64,
+    /// Corrupt refs moved to `corrupt/`.
+    pub quarantined: u64,
+    /// Whether no file was deleted.
+    pub dry_run: bool,
+}
+
+/// Report returned by [`CasStore::verify`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyReport {
+    /// Blobs whose `BLAKE3` digest verified.
+    pub blobs_ok: u64,
+    /// Blobs that failed verification.
+    pub blobs_corrupt: u64,
+    /// Named and run-artifact refs that verified.
+    pub refs_ok: u64,
+    /// Refs that failed verification.
+    pub refs_corrupt: u64,
+    /// Refs pointing at a missing blob.
+    pub refs_dangling: u64,
+    /// Entries moved to `corrupt/` by this run.
+    pub quarantined: u64,
+    /// Path and reason of each corrupt entry (capped at 64).
+    pub failures: Vec<String>,
+}
+
+/// Report returned by [`CasStore::stats`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CasStats {
+    /// Stored blobs.
+    pub blobs: u64,
+    /// Compressed bytes of stored blobs.
+    pub blob_bytes: u64,
+    /// Ref count per named ref table.
+    pub refs_by_namespace: BTreeMap<String, u64>,
+    /// Run-artifact refs.
+    pub run_artifact_refs: u64,
+    /// Registered GC root pins.
+    pub gc_roots: u64,
+    /// Lease marker files.
+    pub leases: u64,
+    /// Entries quarantined under `corrupt/`.
+    pub quarantined: u64,
+    /// Bytes held by quarantined entries.
+    pub quarantined_bytes: u64,
 }
 
 impl GcReport {
@@ -589,12 +660,9 @@ impl CasStore {
     ) -> Result<Option<ContentDigest>, CheckError> {
         let path = self.ref_path(namespace, key)?;
         self.with_shared_lock(|| {
-            let Some(record) = read_signed_record_optional::<RefPayload>(&path, "ref entry")?
-            else {
-                return Ok(None);
-            };
-            validate_ref_payload(&record, namespace, Some(key))?;
-            Ok(Some(record.target))
+            Ok(self
+                .read_ref_unlocked(&path, namespace, Some(key))?
+                .map(|record| record.target))
         })
     }
 
@@ -652,13 +720,9 @@ impl CasStore {
                     .iter()
                     .map(|key| {
                         let path = self.ref_path(namespace, key)?;
-                        let Some(record) =
-                            read_signed_record_optional::<RefPayload>(&path, "ref entry")?
-                        else {
-                            return Ok(None);
-                        };
-                        validate_ref_payload(&record, namespace, Some(key))?;
-                        Ok(Some(record.target))
+                        Ok(self
+                            .read_ref_unlocked(&path, namespace, Some(key))?
+                            .map(|record| record.target))
                     })
                     .collect::<Result<Vec<_>, CheckError>>()
             });
@@ -727,9 +791,9 @@ impl CasStore {
             let mut out = BTreeMap::new();
             let ns_dir = self.root.join(REFS_DIR_NAME).join(namespace);
             for path in collect_files_with_extension(&ns_dir, "ref")? {
-                let record: RefPayload = read_signed_record(&path, "ref entry")?;
-                validate_ref_payload(&record, namespace, None)?;
-                out.insert(record.key, record.target);
+                if let Some(record) = self.read_ref_unlocked(&path, namespace, None)? {
+                    out.insert(record.key, record.target);
+                }
             }
             Ok(out)
         })
@@ -769,7 +833,188 @@ impl CasStore {
     /// # Errors
     /// Returns an error if locking or directory traversal fails.
     pub fn entry_count(&self) -> Result<usize, CheckError> {
-        self.with_shared_lock(|| Ok(self.scan_blobs_unlocked()?.len()))
+        self.with_shared_lock(|| Ok(self.scan_blobs_unlocked(true, &mut 0)?.len()))
+    }
+
+    /// Returns the directory holding quarantined corrupt entries (`corrupt/`).
+    #[must_use]
+    pub fn quarantine_dir(&self) -> PathBuf {
+        self.root.join(CORRUPT_DIR_NAME)
+    }
+
+    /// Verifies every blob and ref under an exclusive lock, optionally moving corrupt entries to
+    /// `corrupt/` so later reads treat them as cache misses.
+    ///
+    /// # Errors
+    /// Returns an error on locking or I/O failure; corruption is reported, never raised.
+    pub fn verify(&self, quarantine: bool) -> Result<VerifyReport, CheckError> {
+        self.with_exclusive_lock(|| {
+            let mut report = VerifyReport::default();
+            let record_failure = |report: &mut VerifyReport, path: &Path, detail: &str| {
+                if report.failures.len() < 64 {
+                    report.failures.push(format!("{}: {detail}", path.display()));
+                }
+            };
+            let mut misnamed = 0_u64;
+            for blob in self.scan_blobs_unlocked(!quarantine, &mut misnamed)? {
+                let path = self.blob_path(&blob.digest);
+                match self.read_blob_strict_unlocked(&blob.digest) {
+                    Ok(Some(_)) => report.blobs_ok += 1,
+                    Ok(None) => {}
+                    Err(CheckError::StoreIntegrity(detail)) => {
+                        report.blobs_corrupt += 1;
+                        record_failure(&mut report, &path, &detail);
+                        if quarantine && self.quarantine_unlocked(&path, &detail)? {
+                            report.quarantined += 1;
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            report.blobs_corrupt += misnamed;
+            report.quarantined += misnamed;
+
+            let mut tables: Vec<(String, PathBuf)> = self
+                .ref_namespaces_unlocked()?
+                .into_iter()
+                .map(|ns| {
+                    let dir = self.root.join(REFS_DIR_NAME).join(&ns);
+                    (ns, dir)
+                })
+                .collect();
+            tables.push((
+                RUN_ARTIFACTS_DIR_NAME.to_owned(),
+                self.root.join(RUN_ARTIFACTS_DIR_NAME),
+            ));
+            for (namespace, dir) in tables {
+                for path in collect_files_with_extension(&dir, "ref")? {
+                    let checked = read_signed_record::<RefPayload>(&path, "ref entry").and_then(
+                        |record| validate_ref_payload(&record, &namespace, None).map(|()| record),
+                    );
+                    match checked {
+                        Ok(record) => {
+                            report.refs_ok += 1;
+                            if !self.blob_path(&record.target).exists() {
+                                report.refs_dangling += 1;
+                            }
+                        }
+                        Err(CheckError::StoreIntegrity(detail)) => {
+                            report.refs_corrupt += 1;
+                            record_failure(&mut report, &path, &detail);
+                            if quarantine && self.quarantine_unlocked(&path, &detail)? {
+                                report.quarantined += 1;
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+            Ok(report)
+        })
+    }
+
+    /// Counts stored blobs, refs, pins, leases, and quarantined entries without verifying them.
+    ///
+    /// # Errors
+    /// Returns an error on locking or directory traversal failure.
+    pub fn stats(&self) -> Result<CasStats, CheckError> {
+        self.with_shared_lock(|| {
+            let mut stats = CasStats::default();
+            for blob in self.scan_blobs_unlocked(true, &mut 0)? {
+                stats.blobs += 1;
+                stats.blob_bytes = stats.blob_bytes.saturating_add(blob.compressed_size);
+            }
+            let count = |dir: PathBuf, ext: &str| -> Result<u64, CheckError> {
+                Ok(u64::try_from(collect_files_with_extension(&dir, ext)?.len()).unwrap_or(u64::MAX))
+            };
+            for ns in self.ref_namespaces_unlocked()? {
+                let n = count(self.root.join(REFS_DIR_NAME).join(&ns), "ref")?;
+                stats.refs_by_namespace.insert(ns, n);
+            }
+            stats.run_artifact_refs = count(self.root.join(RUN_ARTIFACTS_DIR_NAME), "ref")?;
+            stats.gc_roots = count(self.root.join(GC_ROOTS_DIR_NAME), "root")?;
+            stats.leases = count(self.root.join(LEASES_DIR_NAME), "lease")?;
+            for path in collect_files_with_extension(&self.quarantine_dir(), QUARANTINE_EXTENSION)?
+            {
+                stats.quarantined += 1;
+                stats.quarantined_bytes = stats
+                    .quarantined_bytes
+                    .saturating_add(fs::metadata(&path).map_or(0, |m| m.len()));
+            }
+            Ok(stats)
+        })
+    }
+
+    /// Removes named refs selected by `policy` (age and/or written before the running
+    /// executable existed). Blobs they pointed at become unreachable for the next GC.
+    ///
+    /// # Errors
+    /// Returns an error on locking or I/O failure.
+    pub fn prune_refs(&self, policy: RefPrunePolicy) -> Result<RefPruneReport, CheckError> {
+        let now = unix_now_secs();
+        let age_cutoff = policy.max_age_secs.map(|age| now.saturating_sub(age));
+        let exe_cutoff = policy
+            .non_current_toolchain
+            .then(|| std::env::current_exe().ok().map(|exe| file_mtime_secs(&exe)))
+            .flatten()
+            .filter(|&secs| secs > 0);
+        self.with_exclusive_lock(|| {
+            let mut report = RefPruneReport {
+                dry_run: policy.dry_run,
+                ..RefPruneReport::default()
+            };
+            for ns in self.ref_namespaces_unlocked()? {
+                let dir = self.root.join(REFS_DIR_NAME).join(&ns);
+                for path in collect_files_with_extension(&dir, "ref")? {
+                    report.inspected += 1;
+                    let record = match read_signed_record::<RefPayload>(&path, "ref entry") {
+                        Ok(record) => record,
+                        Err(CheckError::StoreIntegrity(detail)) => {
+                            if !policy.dry_run && self.quarantine_unlocked(&path, &detail)? {
+                                report.quarantined += 1;
+                            }
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    let stale = age_cutoff.is_some_and(|cut| record.updated_unix_secs < cut)
+                        || exe_cutoff.is_some_and(|cut| record.updated_unix_secs < cut);
+                    if !stale {
+                        continue;
+                    }
+                    report.pruned += 1;
+                    if !policy.dry_run {
+                        match fs::remove_file(&path) {
+                            Ok(()) => {}
+                            Err(err) if err.kind() == ErrorKind::NotFound => {}
+                            Err(err) => return Err(CheckError::Io(err)),
+                        }
+                    }
+                }
+            }
+            Ok(report)
+        })
+    }
+
+    fn ref_namespaces_unlocked(&self) -> Result<Vec<String>, CheckError> {
+        let entries = match fs::read_dir(self.root.join(REFS_DIR_NAME)) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(CheckError::Io(err)),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            if entry.file_type()?.is_dir()
+                && let Some(name) = file_name.to_str()
+                && !name.starts_with('.')
+            {
+                out.push(name.to_owned());
+            }
+        }
+        out.sort();
+        Ok(out)
     }
 
     /// Executes locked, fail-closed mark-and-sweep garbage collection over `active_sources`
@@ -824,12 +1069,15 @@ impl CasStore {
     ) -> Result<GcReport, CheckError> {
         let started = Instant::now();
         self.with_exclusive_lock(|| {
+            let mut quarantined = 0_u64;
             let mut roots = self.collect_active_digests_unlocked(active_sources)?;
             if options.include_gc_roots {
                 roots.extend(self.collect_gc_root_targets_unlocked()?);
             }
             if options.include_ref_tables {
-                roots.extend(self.collect_all_ref_targets_unlocked()?);
+                roots.extend(
+                    self.collect_all_ref_targets_unlocked(options.dry_run, &mut quarantined)?,
+                );
             }
 
             if roots.is_empty() && !options.allow_empty_roots {
@@ -844,7 +1092,7 @@ impl CasStore {
                 None
             };
 
-            let blobs = self.scan_blobs_unlocked()?;
+            let blobs = self.scan_blobs_unlocked(options.dry_run, &mut quarantined)?;
             let total_before = u64::try_from(blobs.len()).unwrap_or(u64::MAX);
 
             let mut seeds = roots;
@@ -854,7 +1102,10 @@ impl CasStore {
                     .filter(|blob| is_lease_protected(blob, oldest_live_lease_secs))
                     .map(|blob| blob.digest),
             );
-            let reachable = self.expand_transitive_refs_unlocked(&seeds)?;
+            let (reachable, corrupt) =
+                self.expand_transitive_refs_unlocked(&seeds, options.dry_run)?;
+            quarantined = quarantined
+                .saturating_add(u64::try_from(corrupt.len()).unwrap_or(u64::MAX));
 
             let mut swept_digests = Vec::new();
             let mut swept_bytes = 0_u64;
@@ -862,6 +1113,9 @@ impl CasStore {
             let mut kept_bytes = 0_u64;
 
             for blob in &blobs {
+                if corrupt.contains(&blob.digest) {
+                    continue;
+                }
                 if reachable.contains(&blob.digest) {
                     kept_entries += 1;
                     kept_bytes = kept_bytes.saturating_add(blob.compressed_size);
@@ -897,6 +1151,7 @@ impl CasStore {
                 kept_bytes,
                 swept_bytes,
                 elapsed_micros,
+                quarantined_entries: quarantined,
             })
         })
     }
@@ -955,7 +1210,71 @@ impl CasStore {
         Ok(digest)
     }
 
+    /// Verify → quarantine → miss: a blob that fails verification is moved to `corrupt/` and
+    /// reported as absent so callers recompute and rewrite it instead of wedging.
     fn read_and_verify_blob_optional_unlocked(
+        &self,
+        digest: &ContentDigest,
+    ) -> Result<Option<BlobEnvelope>, CheckError> {
+        match self.read_blob_strict_unlocked(digest) {
+            Err(CheckError::StoreIntegrity(detail)) => {
+                self.quarantine_unlocked(&self.blob_path(digest), &detail)?;
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
+    /// Reads a ref record, quarantining it and reporting a miss when it fails verification or
+    /// does not belong to `namespace`/`key`.
+    fn read_ref_unlocked(
+        &self,
+        path: &Path,
+        namespace: &str,
+        key: Option<&ContentDigest>,
+    ) -> Result<Option<RefPayload>, CheckError> {
+        let checked = read_signed_record_optional::<RefPayload>(path, "ref entry").and_then(
+            |record| match record {
+                Some(record) => validate_ref_payload(&record, namespace, key).map(|()| Some(record)),
+                None => Ok(None),
+            },
+        );
+        match checked {
+            Err(CheckError::StoreIntegrity(detail)) => {
+                self.quarantine_unlocked(path, &detail)?;
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
+    /// Moves `path` under `corrupt/`, returning whether this call moved it.
+    fn quarantine_unlocked(&self, path: &Path, reason: &str) -> Result<bool, CheckError> {
+        let rel = path.strip_prefix(&self.root).unwrap_or(path);
+        let flat = rel.to_string_lossy().replace(['/', '\\'], "__");
+        let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = self.root.join(CORRUPT_DIR_NAME);
+        fs::create_dir_all(&dir)?;
+        let dest = dir.join(format!(
+            "{}-{}-{seq}-{flat}.{QUARANTINE_EXTENSION}",
+            unix_now_secs(),
+            std::process::id()
+        ));
+        match fs::rename(path, &dest) {
+            Ok(()) => {
+                eprintln!(
+                    "kayo cas: quarantined corrupt entry `{}` -> `{}`: {reason}",
+                    path.display(),
+                    dest.display()
+                );
+                Ok(true)
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(CheckError::Io(err)),
+        }
+    }
+
+    fn read_blob_strict_unlocked(
         &self,
         digest: &ContentDigest,
     ) -> Result<Option<BlobEnvelope>, CheckError> {
@@ -988,15 +1307,27 @@ impl CasStore {
         Ok(Some(envelope))
     }
 
+    /// Returns the digests reachable from `roots` plus the reachable blobs that failed
+    /// verification (quarantined unless `dry_run`); a corrupt blob contributes no children.
     fn expand_transitive_refs_unlocked(
         &self,
         roots: &BTreeSet<ContentDigest>,
-    ) -> Result<BTreeSet<ContentDigest>, CheckError> {
+        dry_run: bool,
+    ) -> Result<(BTreeSet<ContentDigest>, BTreeSet<ContentDigest>), CheckError> {
         let mut reachable = roots.clone();
+        let mut corrupt = BTreeSet::new();
         let mut worklist: Vec<ContentDigest> = roots.iter().copied().collect();
         while let Some(digest) = worklist.pop() {
-            let Some(envelope) = self.read_and_verify_blob_optional_unlocked(&digest)? else {
-                continue;
+            let envelope = match self.read_blob_strict_unlocked(&digest) {
+                Ok(Some(envelope)) => envelope,
+                Ok(None) => continue,
+                Err(CheckError::StoreIntegrity(detail)) => {
+                    if dry_run || self.quarantine_unlocked(&self.blob_path(&digest), &detail)? {
+                        corrupt.insert(digest);
+                    }
+                    continue;
+                }
+                Err(err) => return Err(err),
             };
             for child in envelope.refs {
                 if reachable.insert(child) {
@@ -1004,10 +1335,16 @@ impl CasStore {
                 }
             }
         }
-        Ok(reachable)
+        Ok((reachable, corrupt))
     }
 
-    fn scan_blobs_unlocked(&self) -> Result<Vec<DiskBlobEntry>, CheckError> {
+    /// Lists blob files; a file whose name is not a digest is quarantined (skipped when
+    /// `dry_run`).
+    fn scan_blobs_unlocked(
+        &self,
+        dry_run: bool,
+        quarantined: &mut u64,
+    ) -> Result<Vec<DiskBlobEntry>, CheckError> {
         let blobs_dir = self.root.join(BLOBS_DIR_NAME);
         let paths = collect_files_with_extension(&blobs_dir, "zst")?;
         let mut out = Vec::with_capacity(paths.len());
@@ -1015,7 +1352,16 @@ impl CasStore {
             let Some(stem) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
                 continue;
             };
-            let digest = parse_digest_hex(stem)?;
+            let digest = match parse_digest_hex(stem) {
+                Ok(digest) => digest,
+                Err(CheckError::StoreIntegrity(detail)) => {
+                    if !dry_run && self.quarantine_unlocked(&path, &detail)? {
+                        *quarantined += 1;
+                    }
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             let meta = fs::metadata(&path)?;
             let mtime_unix_secs = meta
                 .modified()
@@ -1048,35 +1394,62 @@ impl CasStore {
         Ok(out)
     }
 
-    fn collect_all_ref_targets_unlocked(&self) -> Result<BTreeSet<ContentDigest>, CheckError> {
+    /// Targets of every named ref. A corrupt ref is quarantined (dry runs only skip it), so its
+    /// former target is no longer a root; the entry it described is a cache miss either way.
+    fn collect_all_ref_targets_unlocked(
+        &self,
+        dry_run: bool,
+        quarantined: &mut u64,
+    ) -> Result<BTreeSet<ContentDigest>, CheckError> {
         let mut out = BTreeSet::new();
         let refs_dir = self.root.join(REFS_DIR_NAME);
         for path in collect_files_with_extension(&refs_dir, "ref")? {
-            let record: RefPayload = read_signed_record(&path, "ref entry")?;
-            if record.schema_version != CAS_REF_SCHEMA_VERSION {
-                return Err(CheckError::StoreIntegrity(format!(
-                    "unsupported ref schema version {} in `{}`",
-                    record.schema_version,
-                    path.display()
-                )));
+            match read_signed_record::<RefPayload>(&path, "ref entry") {
+                Ok(record) if record.schema_version == CAS_REF_SCHEMA_VERSION => {
+                    out.insert(record.target);
+                }
+                Ok(record) => {
+                    let detail = format!("unsupported ref schema version {}", record.schema_version);
+                    if !dry_run && self.quarantine_unlocked(&path, &detail)? {
+                        *quarantined += 1;
+                    }
+                }
+                Err(CheckError::StoreIntegrity(detail)) => {
+                    if !dry_run && self.quarantine_unlocked(&path, &detail)? {
+                        *quarantined += 1;
+                    }
+                }
+                Err(err) => return Err(err),
             }
-            out.insert(record.target);
         }
         Ok(out)
     }
 
+    /// Oldest live lease timestamp. A corrupt lease marker is treated as live from its file
+    /// modification time until it is a day old, then quarantined.
     fn scan_live_leases_unlocked(&self, dry_run: bool) -> Result<Option<u64>, CheckError> {
         let leases_dir = self.root.join(LEASES_DIR_NAME);
         let mut oldest: Option<u64> = None;
+        let mut protect = |since: u64| {
+            oldest = Some(oldest.map_or(since, |prev| prev.min(since)));
+        };
         for path in collect_files_with_extension(&leases_dir, "lease")? {
-            let record: LeaseRecord = read_signed_record(&path, "lease record")?;
-            if is_process_alive(record.pid) {
-                oldest = Some(match oldest {
-                    Some(prev) => prev.min(record.created_unix_secs),
-                    None => record.created_unix_secs,
-                });
-            } else if !dry_run {
-                let _ = fs::remove_file(&path);
+            match read_signed_record::<LeaseRecord>(&path, "lease record") {
+                Ok(record) if is_process_alive(record.pid) => protect(record.created_unix_secs),
+                Ok(_) => {
+                    if !dry_run {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+                Err(CheckError::StoreIntegrity(detail)) => {
+                    let mtime = file_mtime_secs(&path);
+                    if unix_now_secs().saturating_sub(mtime) < STALE_CORRUPT_LEASE_SECS {
+                        protect(mtime);
+                    } else if !dry_run {
+                        self.quarantine_unlocked(&path, &detail)?;
+                    }
+                }
+                Err(err) => return Err(err),
             }
         }
         Ok(oldest)
@@ -1088,7 +1461,9 @@ impl CasStore {
     ) -> Result<(), CheckError> {
         let dir = self.root.join(RUN_ARTIFACTS_DIR_NAME);
         for path in collect_files_with_extension(&dir, "ref")? {
-            let record: RefPayload = read_signed_record(&path, "run-artifact ref")?;
+            let Some(record) = self.read_ref_unlocked(&path, RUN_ARTIFACTS_DIR_NAME, None)? else {
+                continue;
+            };
             if swept.contains(&record.target) {
                 match fs::remove_file(&path) {
                     Ok(()) => {}
@@ -1115,9 +1490,8 @@ impl CasStore {
                         let ref_key = run_artifact_ref_key(evaluator, case);
                         let path = self.run_artifact_ref_path(&ref_key);
                         if let Some(record) =
-                            read_signed_record_optional::<RefPayload>(&path, "run-artifact ref")?
+                            self.read_ref_unlocked(&path, RUN_ARTIFACTS_DIR_NAME, Some(&ref_key))?
                         {
-                            validate_ref_payload(&record, RUN_ARTIFACTS_DIR_NAME, Some(&ref_key))?;
                             active.insert(record.target);
                         }
                     }
@@ -1176,17 +1550,20 @@ impl ArtifactStore for CasStore {
         let path = self.run_artifact_ref_path(&ref_key);
         self.with_shared_lock(|| {
             let Some(record) =
-                read_signed_record_optional::<RefPayload>(&path, "run-artifact ref")?
+                self.read_ref_unlocked(&path, RUN_ARTIFACTS_DIR_NAME, Some(&ref_key))?
             else {
                 return Ok(None);
             };
-            validate_ref_payload(&record, RUN_ARTIFACTS_DIR_NAME, Some(&ref_key))?;
             let Some(envelope) = self.read_and_verify_blob_optional_unlocked(&record.target)?
             else {
-                return Err(CheckError::StoreIntegrity(format!(
-                    "dangling run artifact pointer for ({evaluator}, {case}) -> {}",
-                    record.target
-                )));
+                self.quarantine_unlocked(
+                    &path,
+                    &format!(
+                        "dangling run artifact pointer for ({evaluator}, {case}) -> {}",
+                        record.target
+                    ),
+                )?;
+                return Ok(None);
             };
             if envelope.kind != ArtifactKind::RunArtifact {
                 return Err(CheckError::StoreIntegrity(format!(
@@ -1433,6 +1810,14 @@ fn unix_now_secs() -> u64 {
         .map_or(0, |dur| dur.as_secs())
 }
 
+fn file_mtime_secs(path: &Path) -> u64 {
+    fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |dur| dur.as_secs())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1480,8 +1865,12 @@ mod tests {
         assert_eq!(loaded, artifact);
     }
 
+    fn quarantined(store: &CasStore) -> usize {
+        fs::read_dir(store.quarantine_dir()).map_or(0, Iterator::count)
+    }
+
     #[test]
-    fn byte_flip_corruption_in_blob_or_ref_is_caught_as_store_integrity() {
+    fn byte_flip_corruption_in_blob_or_ref_is_quarantined_as_a_miss() {
         let dir = tempdir().expect("create tempdir");
         let store = CasStore::open(dir.path().join("cas")).expect("open cas");
 
@@ -1496,13 +1885,13 @@ mod tests {
         blob_bytes[mid] ^= 0xff;
         fs::write(&blob_path, &blob_bytes).expect("corrupt blob");
 
-        let err = store
-            .get_blob(&digest)
-            .expect_err("corrupt blob must fail loudly");
-        assert!(
-            matches!(err, CheckError::StoreIntegrity(_)),
-            "expected StoreIntegrity, got {err:?}"
-        );
+        let verify = store.verify(false).expect("verify without quarantine");
+        assert_eq!((verify.blobs_corrupt, verify.quarantined), (1, 0));
+        assert!(blob_path.exists(), "read-only verify must not move entries");
+
+        assert_eq!(store.get_blob(&digest).expect("corrupt blob is a miss"), None);
+        assert!(!blob_path.exists());
+        assert_eq!(quarantined(&store), 1);
 
         let key = compute_blob_digest(ArtifactKind::OutcomeRecord, b"ref-key");
         store
@@ -1514,13 +1903,54 @@ mod tests {
         ref_bytes[last] ^= 0x01;
         fs::write(&ref_path, &ref_bytes).expect("corrupt ref");
 
-        let ref_err = store
-            .get_ref("flow-gate", &key)
-            .expect_err("corrupt ref must fail loudly");
-        assert!(
-            matches!(ref_err, CheckError::StoreIntegrity(_)),
-            "expected StoreIntegrity on corrupt ref, got {ref_err:?}"
-        );
+        assert_eq!(store.get_ref("flow-gate", &key).expect("corrupt ref is a miss"), None);
+        assert!(!ref_path.exists());
+        assert_eq!(quarantined(&store), 2);
+
+        let stats = store.stats().expect("stats");
+        assert_eq!((stats.blobs, stats.quarantined), (0, 2));
+    }
+
+    #[test]
+    fn gc_and_verify_quarantine_corruption_instead_of_aborting() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let live = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"live")
+            .expect("put live");
+        let bad = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"bad")
+            .expect("put bad");
+        let k_live = compute_blob_digest(ArtifactKind::OutcomeRecord, b"k-live");
+        let k_bad = compute_blob_digest(ArtifactKind::OutcomeRecord, b"k-bad");
+        store.put_ref("ns", &k_live, live).expect("ref live");
+        store.put_ref("ns", &k_bad, bad).expect("ref bad");
+
+        let ref_path = store.ref_path("ns", &k_bad).expect("ref path");
+        fs::write(&ref_path, b"not a record").expect("corrupt ref");
+        let blob_path = store.blob_path(&live);
+        let mut bytes = fs::read(&blob_path).expect("read blob");
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        fs::write(&blob_path, &bytes).expect("corrupt live blob");
+
+        let report = store.gc(&[]).expect("gc survives corrupt ref and blob");
+        assert_eq!(report.quarantined_entries, 2, "{report:?}");
+        assert_eq!(report.swept_entries, 1, "{report:?}");
+        assert_eq!(report.kept_entries, 0, "{report:?}");
+
+        let verify = store.verify(true).expect("verify");
+        assert_eq!(verify.blobs_corrupt + verify.refs_corrupt, 0, "{verify:?}");
+        assert_eq!(verify.refs_dangling, 1, "{verify:?}");
+
+        let pruned = store
+            .prune_refs(super::RefPrunePolicy {
+                max_age_secs: Some(0),
+                ..super::RefPrunePolicy::default()
+            })
+            .expect("prune");
+        assert_eq!(pruned.inspected, 1);
+        assert!(pruned.pruned <= 1);
     }
 
     #[test]
@@ -1764,7 +2194,7 @@ mod tests {
         let mid = bytes.len() / 2;
         bytes[mid] ^= 0xff;
         fs::write(&path, &bytes).expect("corrupt blob");
-        assert!(store.get_blob(&digest).is_err());
+        assert_eq!(store.get_blob(&digest).expect("corrupt blob is a miss"), None);
 
         let rewritten = store
             .put_blob(ArtifactKind::ProjectionValue, b"heal-me")

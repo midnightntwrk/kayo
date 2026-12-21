@@ -1,0 +1,27 @@
+// 236 (Refusal): A refinement that removes a rule does not produce traces of its base,
+// so `Trace<Sub>` is not accepted where `Trace<Base>` is expected (`type-mismatch`).
+machine Base {
+    tapes {
+        n: U8,
+    }
+
+    rule inc {
+        n: 0 => 1,
+    }
+
+    rule poke(x: U8) {
+        n: _ => x,
+    }
+}
+
+machine Sub refines Base {
+    remove rule poke;
+}
+
+query q(t: Trace<Base>) -> U8 {
+    t.last.tapes.n
+}
+
+test refuse_trace_sub_removed_rule {
+    q(Sub::init({ n: 0 }))
+}

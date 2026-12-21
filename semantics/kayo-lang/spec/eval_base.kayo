@@ -3,8 +3,37 @@
 // value coercion, pattern matching (non-linear, or, `@`, list, struct, `bits!`),
 // `mapping` codecs, and `grammar` expression parser + highlighter.
 
-import ast::{KProgram};
-import helpers::{format_val};
+import ast::{
+    KAttr,
+    KBitField,
+    KFieldPat,
+    KGrammarIdentTail,
+    KGrammarItemDecl,
+    KGrammarRhs,
+    KGrammarSym,
+    KListPatElem,
+    KMappingArm,
+    KPat,
+    KPrecLevel,
+    KProgram,
+    KQualCtor,
+    KTokenDecl,
+    KType,
+    KTypeList
+};
+import helpers::{
+    KVal,
+    KWidth,
+    bit_binder_width,
+    field_pat_list_unpack,
+    format_val,
+    hex_integer,
+    id_list_vec,
+    list_pat_elem_list_vec,
+    parse_float_lit_bits,
+    pat_list_vec,
+    type_list_vec
+};
 
 // --- Integer Widths, Checked / Wrapping / Saturating Arithmetic, Checked Euclidean Div/Rem ---
 
@@ -633,12 +662,13 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
             },
             _ => Option::None,
         },
-        KPat::Bits(bs) => match val {
-            KVal::Int(w, raw) => {
-                let total_w = sum_bit_widths(bs);
-                match_bit_fields(bs, total_w, mask_width(w, raw), w, env)
-            },
-            _ => Option::None,
+        KPat::Bits(bs) => {
+            let total_w = sum_bit_widths(bs);
+            match val {
+                KVal::Int(w, raw) => match_bit_fields(bs, total_w, euclid_mod(raw, pow2_int(total_w)), w, env),
+                KVal::U256Val(u) => match_bit_fields(bs, total_w, euclid_mod(U256::to_int(u), pow2_int(total_w)), KWidth::U256, env),
+                _ => Option::None,
+            }
         },
     }
 }
@@ -742,10 +772,17 @@ partial fn match_bit_fields(bs: List<KBitField>, rem: Int, raw: Int, w: KWidth, 
             },
             KBitField::Var(x, bw) => {
                 let extracted = raw / pow2_int(rem - bw) % pow2_int(bw);
-                let e1 = match_pat(KPat::Var(x), KVal::Int(w, extracted), env)?;
+                let e1 = match_pat(KPat::Var(x), decimal_value(extracted, bit_binder_width(bw)), env)?;
                 match_bit_fields(rest, rem - bw, raw, w, e1)
             },
         },
+    }
+}
+
+fn packed_bits_value(w: KWidth, packed: Int) -> KVal {
+    match w {
+        KWidth::U256 => KVal::U256Val(U256::from_int(packed)),
+        _ => KVal::Int(w, mask_width(w, packed)),
     }
 }
 
@@ -780,7 +817,7 @@ partial fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<
         },
         KPat::Bits(bs) => {
             let packed = pack_bit_fields(bs, env, 0)?;
-            Option::Some(KVal::Int(w, packed))
+            Option::Some(packed_bits_value(w, packed))
         },
         _ => Option::None,
     }
@@ -1460,11 +1497,23 @@ fn is_ident_str(s: Str) -> Bool {
     }
 }
 
+// An integer token decodes at its declared width and fails to match when out of range.
+fn decode_int_token(ty: Option<KType>, n: Int) -> Option<KVal> {
+    let w = match ty {
+        Option::Some(t) => width_from_type(t),
+        Option::None => KWidth::Int,
+    };
+    match checked_int(w, n) {
+        Result::Ok(v) => Option::Some(v),
+        Result::Err(_) => Option::None,
+    }
+}
+
 fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal> {
     if Str::starts_with(spec.pat, "0x") {
         if Str::starts_with(tok, "0x") {
             let u = U256::from_hex(tok)?;
-            Option::Some(KVal::Int(KWidth::Int, U256::to_int(u)))
+            decode_int_token(spec.ty, U256::to_int(u))
         } else {
             Option::None
         }
@@ -1480,7 +1529,7 @@ fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal>
             Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256) => {
                 let allow_hex = pat_has_hex_x(spec.pat, 0, Str::len(spec.pat));
                 let n = parse_dec_str(tok, allow_hex)?;
-                Option::Some(KVal::Int(KWidth::Int, n))
+                decode_int_token(spec.ty, n)
             },
             _ => if is_ident_str(tok) && !Set::contains(g.lits, tok) {
                 Option::Some(KVal::Str(tok))
@@ -2025,6 +2074,17 @@ partial fn obj_lex_loop(s: Str, idx: U64, len: U64, lits: List<Str>, acc: List<S
             let ml = longest_lit_match(s, idx, len, lits, 0);
             if ml > 0 {
                 obj_lex_loop(s, idx + ml, len, lits, List::push(acc, Str::slice(s, idx, idx + ml)), fuel - 1)
+            } else if (b == 45 || b == 43) && idx + 1 < len {
+                let nb = Str::byte_at(s, idx + 1)?;
+                if nb == 48 && idx + 2 < len && (Str::byte_at(s, idx + 2) == Option::Some(120) || Str::byte_at(s, idx + 2) == Option::Some(88)) {
+                    let end = scan_hex_end(s, idx + 3, len);
+                    obj_lex_loop(s, end, len, lits, List::push(acc, Str::slice(s, idx, end)), fuel - 1)
+                } else if is_ascii_digit_b(nb) {
+                    let end = scan_digits_end(s, idx + 2, len);
+                    obj_lex_loop(s, end, len, lits, List::push(acc, Str::slice(s, idx, end)), fuel - 1)
+                } else {
+                    Option::None
+                }
             } else {
                 Option::None
             }

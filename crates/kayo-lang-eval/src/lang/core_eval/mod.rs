@@ -368,11 +368,6 @@ pub fn eval_fn_with_coverage(
             world.fn_hits.borrow().clone(),
         );
     };
-    *world
-        .fn_hits
-        .borrow_mut()
-        .entry(fn_name.to_owned())
-        .or_default() += 1;
     let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),
@@ -590,11 +585,6 @@ pub fn eval_fn_with_rich_coverage(
         let cov = collector.borrow().into_summary();
         return (EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")), cov);
     };
-    *world
-        .fn_hits
-        .borrow_mut()
-        .entry(fn_name.to_owned())
-        .or_default() += 1;
     let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),

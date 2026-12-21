@@ -600,27 +600,33 @@ fn read_summary(
     cache: &dyn crate::lang::cache::ArtifactCache,
     key: &crate::lang::cache::CacheKey,
 ) -> Result<Option<FuzzAuditSummary>, LangError> {
-    if let Some(digest) = cache.get_ref(key.domain, key).map_err(summary_error)? {
-        let blob = cache
-            .get_blob(&digest)
-            .map_err(summary_error)?
-            .ok_or_else(|| summary_error("missing blob"))?;
-        if blob.kind != crate::lang::cache::CacheArtifactKind::OutcomeRecord
-            || blob.schema != key.schema_version
-        {
-            return Err(summary_error("invalid summary envelope"));
-        }
-        let cached: FuzzAuditSummary =
-            serde_json::from_slice(&blob.payload).map_err(summary_error)?;
-        check_batch_length(
-            "cached fuzz",
-            WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2,
-            cached.total_programs,
-        )?;
-        return Ok(Some(cached));
+    use crate::lang::cache::CacheError;
+    let miss_on_corruption = |err: CacheError| match err {
+        CacheError::Integrity(_) | CacheError::Serialization(_) => Ok(None),
+        other => Err(summary_error(other)),
+    };
+    let digest = match cache.get_ref(key.domain, key) {
+        Ok(Some(digest)) => digest,
+        Ok(None) => return Ok(None),
+        Err(err) => return miss_on_corruption(err),
+    };
+    let blob = match cache.get_blob(&digest) {
+        Ok(Some(blob)) => blob,
+        Ok(None) => return Ok(None),
+        Err(err) => return miss_on_corruption(err),
+    };
+    if blob.kind != crate::lang::cache::CacheArtifactKind::OutcomeRecord
+        || blob.schema != key.schema_version
+    {
+        return Ok(None);
     }
-
-    Ok(None)
+    let Ok(cached) = serde_json::from_slice::<FuzzAuditSummary>(&blob.payload) else {
+        return Ok(None);
+    };
+    if cached.total_programs != WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2 {
+        return Ok(None);
+    }
+    Ok(Some(cached))
 }
 
 fn store_summary(
@@ -1064,10 +1070,19 @@ mod tests {
         .to_cache_key(ToolchainId::ephemeral());
         assert!(read_summary(&cache, &key).expect("miss").is_none());
         store_summary(&cache, &key, &FuzzAuditSummary::default()).expect("write");
-        let err = read_summary(&cache, &key).expect_err("partial summary");
         assert!(
-            err.to_string()
-                .contains("cached fuzz batch length mismatch")
+            read_summary(&cache, &key)
+                .expect("a partial summary is a miss, not a failure")
+                .is_none()
+        );
+        let full = FuzzAuditSummary {
+            total_programs: WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2,
+            ..FuzzAuditSummary::default()
+        };
+        store_summary(&cache, &key, &full).expect("rewrite");
+        assert_eq!(
+            read_summary(&cache, &key).expect("hit").map(|s| s.total_programs),
+            Some(full.total_programs)
         );
     }
 

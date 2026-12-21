@@ -1,0 +1,49 @@
+// 231: `bits!` on `U16`, `U32`, `U64`, `U256` and `U8` scrutinees; the literal tag occupies the high bits
+// and each binder has the narrowest fixed width that holds its field.
+mapping w16 : U16 <-> U16 {
+    bits![0xA:4, lo:12] <-> lo,
+}
+
+fn f32x(x: U32) -> U32 {
+    match x {
+        bits![0x1:4, lo:28] => lo,
+        _ => 0,
+    }
+}
+
+fn f64x(x: U64) -> U64 {
+    match x {
+        bits![1:1, lo:63] => lo,
+        _ => 0,
+    }
+}
+
+fn f256x(x: U256) -> U256 {
+    match x {
+        bits![0xF:4, lo:252] => lo,
+        _ => 0,
+    }
+}
+
+fn f8x(x: U8) -> U8 {
+    match x {
+        bits![1:1, r:7] => r,
+        _ => 0,
+    }
+}
+
+test bits_wide_widths {
+    (
+        w16_decode(0xA123),
+        (
+            f32x(0x1000_0005),
+            (
+                f64x(0x8000_0000_0000_0009),
+                (
+                    f256x(0xf000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0007),
+                    f8x(0x85),
+                ),
+            ),
+        ),
+    )
+}

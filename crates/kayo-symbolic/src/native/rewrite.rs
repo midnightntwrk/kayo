@@ -2902,16 +2902,16 @@ mod tests {
 
         let mut table = SymbolTable::new(DefinitionEpoch::new(23));
         let sort_s = table.intern_sort("SortS").id();
-        let a = table.intern_symbol("a", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
-        let g = table.intern_symbol("g", &[sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
-        let h = table.intern_symbol("h", &[sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
-        let k = table.intern_symbol("k", &[sort_s], sort_s, SymbolFlags::NONE, None);
-        let x = Term::element_variable(0, sort_s);
+        let sym_a = table.intern_symbol("a", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let sym_g = table.intern_symbol("g", &[sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let sym_h = table.intern_symbol("h", &[sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let sym_k = table.intern_symbol("k", &[sort_s], sort_s, SymbolFlags::NONE, None);
+        let var_x = Term::element_variable(0, sort_s);
         let rules = vec![CompiledRule::new(
             RuleId::new(0),
             TheoryKind::Rewrite,
-            Term::application(g.clone(), [x.clone()]),
-            Term::application(h.clone(), [x]),
+            Term::application(sym_g.clone(), [var_x.clone()]),
+            Term::application(sym_h.clone(), [var_x]),
         )];
         let theory = Arc::new(NativeTheory::new(
             Arc::new(table),
@@ -2920,7 +2920,7 @@ mod tests {
         ));
         let engine = RewriteEngine::new(theory);
         let initial =
-            PatternState::from_term(Term::application(k, [Term::application(a, [])]));
+            PatternState::from_term(Term::application(sym_k, [Term::application(sym_a, [])]));
         let out = engine
             .search_bfs(
                 initial,
@@ -2936,7 +2936,7 @@ mod tests {
             let TermKind::Application { symbol, args } = state.term.kind() else {
                 return false;
             };
-            if *symbol != h || args.len() != 1 {
+            if *symbol != sym_h || args.len() != 1 {
                 return false;
             }
             let rhs_arg = &args[0];
@@ -2949,7 +2949,7 @@ mod tests {
                     symbol: s,
                     args: sargs,
                 } = sub.kind()
-                    && *s == g
+                    && *s == sym_g
                     && sargs.first() == Some(rhs_arg)
                 {
                     found = true;

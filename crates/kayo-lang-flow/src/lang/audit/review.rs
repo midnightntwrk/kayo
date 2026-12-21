@@ -156,6 +156,215 @@ pub fn blake3_hex(content: &str) -> String {
     blake3::hash(content.as_bytes()).to_hex().to_string()
 }
 
+/// Select the observed outcome bound into `outcome_blake3`: the reference oracle output when
+/// present, else the `core-eval` leg output.
+///
+/// Every sign-off and reconciliation path (`kayo review`, `kayo hillclimb`, `--serve`) must use
+/// this selection so an approval recorded by one path does not drift under another.
+#[must_use]
+pub fn review_observed_outcome<'a>(
+    oracle: Option<&'a str>,
+    legs: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    oracle.or_else(|| legs.get("core-eval").map(String::as_str))
+}
+
+/// Digest of an observed outcome as recorded in `outcome_blake3`.
+#[must_use]
+pub fn canonical_outcome_digest(outcome: &str) -> String {
+    blake3_hex(outcome)
+}
+
+/// Semantic digest recorded in `semantic_blake3`.
+///
+/// A single-file case hashes to its canonical surface digest.
+/// A multi-file review bundle hashes the entry path and the ordered list of
+/// `(path, canonical surface digest)` pairs, so moving an item between files is a semantic change.
+/// Returns `None` when any member does not parse.
+#[must_use]
+pub fn semantic_blake3(content: &str) -> Option<String> {
+    if content.starts_with(MULTI_FILE_ENTRY_PREFIX) {
+        let (entry, files) = split_multi_file_text(content)?;
+        let mut h = blake3::Hasher::new();
+        h.update(b"kayo:review-semantic-multi:v1\0");
+        update_len_prefixed(&mut h, entry.as_bytes());
+        h.update(&u64::try_from(files.len()).unwrap_or(u64::MAX).to_le_bytes());
+        for (path, src) in files {
+            let digest = canon_surface_source(src).ok()?.to_string();
+            update_len_prefixed(&mut h, path.as_bytes());
+            update_len_prefixed(&mut h, digest.as_bytes());
+        }
+        return Some(h.finalize().to_hex().to_string());
+    }
+    canon_surface_source(content).ok().map(|d| d.to_string())
+}
+
+fn update_len_prefixed(h: &mut blake3::Hasher, bytes: &[u8]) {
+    h.update(&u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
+    h.update(bytes);
+}
+
+const MULTI_FILE_ENTRY_PREFIX: &str = "// entry ";
+const MULTI_FILE_MEMBER_PREFIX: &str = "// file ";
+
+fn split_multi_file_text(text: &str) -> Option<(&str, Vec<(&str, &str)>)> {
+    let (entry, mut rest) = text.strip_prefix(MULTI_FILE_ENTRY_PREFIX)?.split_once('\n')?;
+    let mut files = Vec::new();
+    while !rest.is_empty() {
+        let (header, body) = rest.strip_prefix(MULTI_FILE_MEMBER_PREFIX)?.split_once('\n')?;
+        let (path, len_part) = header.rsplit_once(" (")?;
+        let len: usize = len_part.strip_suffix(" bytes)")?.parse().ok()?;
+        let src = body.get(..len)?;
+        rest = body.get(len..)?.strip_prefix('\n')?;
+        files.push((path, src));
+    }
+    (!files.is_empty()).then_some((entry, files))
+}
+
+/// Returns `true` when `s` is a lowercase hexadecimal git object name of 7 to 64 digits.
+#[must_use]
+pub fn is_valid_commit_sha(s: &str) -> bool {
+    (7..=64).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Returns `true` when `rev` is safe to pass to git as a revision argument: non-empty, no leading
+/// `-`, and no whitespace, control characters, or `:` path selectors.
+#[must_use]
+pub fn is_safe_git_rev(rev: &str) -> bool {
+    !rev.is_empty()
+        && rev.len() <= 256
+        && !rev.starts_with('-')
+        && rev
+            .chars()
+            .all(|c| !c.is_control() && !c.is_whitespace() && c != ':' && c != '\\')
+}
+
+const CASE_ID_FORBIDDEN: &[char] = &[
+    ';', '&', '|', '$', '`', '\'', '"', '\\', '<', '>', '(', ')', '{', '}', '*', '?', '!', '~',
+];
+
+/// Validate a user-supplied corpus case ID.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when `id` is empty, starts with `-`, or contains whitespace, control
+/// characters, or shell metacharacters.
+pub fn validate_case_id(id: &str) -> Result<(), LangError> {
+    let bad = id.is_empty()
+        || id.starts_with('-')
+        || id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || CASE_ID_FORBIDDEN.contains(&c));
+    if bad {
+        return Err(io_err(
+            "case id",
+            format!("invalid corpus case id {id:?}: ids must be non-empty, must not start with `-`, and must not contain whitespace, control characters, or shell metacharacters"),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve the manifest-relative path `rel` under `base`.
+///
+/// Rejects absolute paths, `..` components, and paths whose canonical form (after following
+/// symlinks) lies outside the canonical form of `base`.
+/// The returned path is `base.join(rel)` (not canonicalized) so display and hashing stay stable.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when `rel` is empty, absolute, traverses `..`, does not exist, or
+/// escapes `base`.
+pub fn resolve_confined_path(base: &Path, rel: &Path) -> Result<PathBuf, LangError> {
+    use std::path::Component;
+    let ctx = || format!("corpus path {}", rel.display());
+    if rel.as_os_str().is_empty() {
+        return Err(io_err(ctx(), "empty path"));
+    }
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(io_err(ctx(), "`..` traversal is not allowed"));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(io_err(ctx(), "absolute paths are not allowed"));
+            }
+        }
+    }
+    let joined = base.join(rel);
+    ensure_confined(base, &joined)?;
+    Ok(joined)
+}
+
+/// Require that the existing path `path` resolves (following symlinks) inside `base`.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when either path cannot be canonicalized or `path` escapes `base`.
+pub fn ensure_confined(base: &Path, path: &Path) -> Result<(), LangError> {
+    let base_dir = if base.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        base
+    };
+    let canon_base = std::fs::canonicalize(base_dir)
+        .map_err(|e| io_err(format!("canonicalize {}", base_dir.display()), e.to_string()))?;
+    let canon = std::fs::canonicalize(path)
+        .map_err(|e| io_err(format!("canonicalize {}", path.display()), e.to_string()))?;
+    if canon.starts_with(&canon_base) {
+        Ok(())
+    } else {
+        Err(io_err(
+            format!("corpus path {}", path.display()),
+            format!("resolves outside {}", canon_base.display()),
+        ))
+    }
+}
+
+/// Source text of the `test` block named `test_name` for a `driver = "kayo-tests"` corpus entry.
+///
+/// Searches `entry_file` first, then the other `.kayo` files beside it in sorted order.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when no readable file declares the test.
+pub fn kayo_test_case_source(
+    entry_file: &Path,
+    test_name: &str,
+) -> Result<(PathBuf, String), LangError> {
+    let mut candidates = vec![entry_file.to_path_buf()];
+    let dir = entry_file
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if let Ok(read) = std::fs::read_dir(dir) {
+        let mut others: Vec<PathBuf> = read
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
+            .filter(|p| p.file_name() != entry_file.file_name())
+            .collect();
+        others.sort();
+        candidates.extend(others);
+    }
+    for path in candidates {
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Some(text) = test_span_text(&source, test_name) {
+            return Ok((path, text));
+        }
+    }
+    Err(io_err(
+        format!("kayo-tests case {test_name}"),
+        format!("no `test {test_name}` found beside {}", entry_file.display()),
+    ))
+}
+
+fn test_span_text(source: &str, test_name: &str) -> Option<String> {
+    let program = crate::lang::parser::parse_program(source).ok()?;
+    let test = program.tests.iter().find(|test| test.name == test_name)?;
+    source
+        .get(test.span.start..test.span.end)
+        .map(str::to_owned)
+}
+
 /// Return the default `REVIEW.toml` path sibling to a `FLOW.toml` / `hillclimb.toml` (or inside a
 /// directory target).
 #[must_use]
@@ -281,7 +490,7 @@ pub fn reconcile_case_with_outcome(
     };
 
     let outcome_drifted = match (entry.outcome_blake3.as_deref(), observed_outcome) {
-        (Some(expected), Some(actual)) => expected != blake3_hex(actual),
+        (Some(expected), Some(actual)) => expected != canonical_outcome_digest(actual),
         _ => false,
     };
 
@@ -310,8 +519,7 @@ pub fn reconcile_case_with_outcome(
     let formatting_only = entry.status == ReviewDecision::Approved
         && !outcome_drifted
         && entry.semantic_blake3.as_deref().is_some_and(|expected_sem| {
-            canon_surface_source(content)
-                .is_ok_and(|cur_sem| cur_sem.to_string() == expected_sem)
+            semantic_blake3(content).is_some_and(|cur_sem| cur_sem == expected_sem)
         });
     let status = if formatting_only {
         CaseReviewStatus::FormattingOnly
@@ -399,13 +607,12 @@ pub fn approve_entries_with_outcomes(
         {
             continue;
         }
-        let semantic_blake3 = canon_surface_source(content).ok().map(|d| d.to_string());
-        let outcome_blake3 = outcomes.get(id).map(|out| blake3_hex(out));
+        let outcome_blake3 = outcomes.get(id).map(|out| canonical_outcome_digest(out));
         ledger.cases.insert(
             id.clone(),
             ReviewEntry {
                 blake3: blake3_hex(content),
-                semantic_blake3,
+                semantic_blake3: semantic_blake3(content),
                 outcome_blake3,
                 status: ReviewDecision::Approved,
                 commit: commit.map(str::to_owned),
@@ -466,16 +673,17 @@ pub fn approve_from_commit(
     reviewer: Option<&str>,
     repo_root: Option<&Path>,
 ) -> usize {
-    let resolved_rev = git_rev_short(rev, repo_root).unwrap_or_else(|| rev.to_owned());
+    let Some(resolved_rev) = git_rev_short(rev, repo_root) else {
+        return 0;
+    };
     let mut seeded = 0usize;
     for (id, abs_path, _) in cases {
         if let Some(old_src) = case_at_rev(id, &resolved_rev, abs_path, repo_root) {
-            let semantic_blake3 = canon_surface_source(&old_src).ok().map(|d| d.to_string());
             ledger.cases.insert(
                 id.clone(),
                 ReviewEntry {
                     blake3: blake3_hex(&old_src),
-                    semantic_blake3,
+                    semantic_blake3: semantic_blake3(&old_src),
                     outcome_blake3: None,
                     status: ReviewDecision::Approved,
                     commit: Some(resolved_rev.clone()),
@@ -507,15 +715,15 @@ pub fn waive_entry(
             "waiver requires a non-empty `--reason` explanation",
         ));
     }
+    validate_case_id(id)?;
     let Some((_, _, content)) = cases.iter().find(|(cid, _, _)| cid == id) else {
         return Err(io_err("waive_entry", format!("unknown corpus case `{id}`")));
     };
-    let semantic_blake3 = canon_surface_source(content).ok().map(|d| d.to_string());
     ledger.cases.insert(
         id.to_owned(),
         ReviewEntry {
             blake3: blake3_hex(content),
-            semantic_blake3,
+            semantic_blake3: semantic_blake3(content),
             outcome_blake3: None,
             status: ReviewDecision::Waived,
             commit: commit.map(str::to_owned),
@@ -586,8 +794,19 @@ pub fn find_git_root(start: &Path) -> Option<PathBuf> {
 pub fn git_rev_short(rev: &str, repo_root: Option<&Path>) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if !is_safe_git_rev(rev) {
+            return None;
+        }
+        let commit_rev = format!("{rev}^{{commit}}");
         let mut spec = kayo_process::ProcessSpec::new("git")
-            .args(["rev-parse", "--short", rev])
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--short",
+                "--end-of-options",
+                commit_rev.as_str(),
+            ])
             .timeout(std::time::Duration::from_secs(15));
         if let Some(root) = repo_root {
             spec = spec.current_dir(root);
@@ -598,11 +817,7 @@ pub fn git_rev_short(rev: &str, repo_root: Option<&Path>) -> Option<String> {
         }
         let s = String::from_utf8(out.stdout).ok()?;
         let trimmed = s.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        }
+        is_valid_commit_sha(trimmed).then(|| trimmed.to_owned())
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -646,6 +861,9 @@ pub fn git_user_name(repo_root: Option<&Path>) -> Option<String> {
 pub fn git_show_at_rev(rev: &str, abs_path: &Path, repo_root: Option<&Path>) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if !is_valid_commit_sha(rev) {
+            return None;
+        }
         let root = repo_root?;
         let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let canon_file = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
@@ -654,7 +872,7 @@ pub fn git_show_at_rev(rev: &str, abs_path: &Path, repo_root: Option<&Path>) -> 
         let spec = format!("{rev}:{rel_str}");
         let out = kayo_process::run(
             &kayo_process::ProcessSpec::new("git")
-                .args(["show", &spec])
+                .args(["show", "--end-of-options", spec.as_str()])
                 .current_dir(&canon_root)
                 .timeout(std::time::Duration::from_secs(15)),
         )
@@ -847,11 +1065,7 @@ fn case_at_rev(id: &str, rev: &str, path: &Path, root: Option<&Path>) -> Option<
     let Some(name) = id.strip_prefix("spec::") else {
         return Some(source);
     };
-    let program = crate::lang::parser::parse_program(&source).ok()?;
-    let test = program.tests.iter().find(|test| test.name == name)?;
-    source
-        .get(test.span.start..test.span.end)
-        .map(str::to_owned)
+    test_span_text(&source, name)
 }
 
 pub(crate) fn multi_file_text(
@@ -933,6 +1147,94 @@ mod tests {
         );
         assert_eq!(drifted.status, CaseReviewStatus::Changed);
         assert!(drifted.outcome_drifted);
+    }
+
+    #[test]
+    fn commit_and_rev_validation_rejects_option_injection() {
+        assert!(is_valid_commit_sha("abc1234"));
+        assert!(is_valid_commit_sha(&"f".repeat(64)));
+        assert!(!is_valid_commit_sha("abc123"));
+        assert!(!is_valid_commit_sha(&"f".repeat(65)));
+        assert!(!is_valid_commit_sha("--output=/tmp/pwned"));
+        assert!(!is_valid_commit_sha("ABC1234"));
+        assert!(!is_valid_commit_sha("-abc1234"));
+        assert!(is_safe_git_rev("HEAD~3"));
+        assert!(is_safe_git_rev("1f507f0a"));
+        assert!(!is_safe_git_rev("--output=/tmp/pwned"));
+        assert!(!is_safe_git_rev("HEAD:secret"));
+        assert!(!is_safe_git_rev("a b"));
+        assert!(!is_safe_git_rev(""));
+        let root = std::env::temp_dir();
+        let root = Some(root.as_path());
+        assert!(git_show_at_rev("--output=/tmp/pwned", Path::new("x.kayo"), root).is_none());
+        assert!(git_rev_short("--output=/tmp/pwned", root).is_none());
+    }
+
+    #[test]
+    fn case_id_validation_rejects_shell_metacharacters() {
+        for ok in ["01-sample", "spec::t", "mod/a.wast#3:assert", "x_y.z"] {
+            assert!(validate_case_id(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "-x", "a;b", "a b", "$(id)", "a`b`", "a\nb", "a'b", "a|b"] {
+            assert!(validate_case_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn confined_paths_reject_absolute_traversal_and_escaping_symlinks() {
+        let dir = std::env::temp_dir().join(format!("kayo-review-confine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        std::fs::create_dir_all(base.join("sub")).expect("mkdir");
+        std::fs::write(base.join("sub/a.kayo"), "test a { 1 }\n").expect("write");
+        std::fs::write(dir.join("outside.kayo"), "test o { 1 }\n").expect("write");
+
+        let ok = resolve_confined_path(&base, Path::new("sub/a.kayo")).expect("inside");
+        assert_eq!(ok, base.join("sub/a.kayo"));
+        assert!(resolve_confined_path(&base, Path::new("../outside.kayo")).is_err());
+        assert!(resolve_confined_path(&base, Path::new("sub/../../outside.kayo")).is_err());
+        assert!(resolve_confined_path(&base, &dir.join("outside.kayo")).is_err());
+        assert!(resolve_confined_path(&base, Path::new("")).is_err());
+        assert!(resolve_confined_path(&base, Path::new("missing.kayo")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("outside.kayo"), base.join("link.kayo"))
+                .expect("symlink");
+            assert!(resolve_confined_path(&base, Path::new("link.kayo")).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_file_semantic_digest_binds_items_to_their_files() {
+        let base = Path::new("/corpus");
+        let root = base.join("a.kayo");
+        let f = "fn f(x: Int) -> Int { x + 1 }\n";
+        let g = "fn g(x: Int) -> Int { x }\n";
+        let t = "test t { f(2) }\n";
+        let bundle = |a: String, b: String| {
+            let mut m = BTreeMap::new();
+            m.insert(base.join("a.kayo"), a);
+            m.insert(base.join("b.kayo"), b);
+            multi_file_text(base, &root, &m)
+        };
+        let original = bundle(format!("{f}{g}"), t.to_owned());
+        let moved = bundle(f.to_owned(), format!("{g}{t}"));
+        let reformatted = bundle(
+            format!("fn f(x: Int) -> Int {{\n    x + 1\n}}\n{g}"),
+            t.to_owned(),
+        );
+        let sem = semantic_blake3(&original).expect("parseable bundle");
+        assert_ne!(semantic_blake3(&moved).expect("parseable"), sem);
+        assert_eq!(semantic_blake3(&reformatted).expect("parseable"), sem);
+
+        let mut ledger = ReviewLedger::default();
+        let cases = vec![("m".to_owned(), root.clone(), original)];
+        approve_entries(&mut ledger, &cases, None, None, None, None);
+        let info = reconcile_case("m", &root, &moved, &ledger, None);
+        assert_eq!(info.status, CaseReviewStatus::Changed);
+        let info = reconcile_case("m", &root, &reformatted, &ledger, None);
+        assert_eq!(info.status, CaseReviewStatus::FormattingOnly);
     }
 
     #[test]

@@ -1,0 +1,5 @@
+import lib::{secret};
+
+test import_private_unused {
+    0
+}

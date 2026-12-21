@@ -20,15 +20,17 @@ pub fn type_linearity(ty: &TypeExpr, struct_lin: &BTreeMap<String, Linearity>) -
                 max_linearity(acc, type_linearity(a, struct_lin))
             })
         }
-        TypeExpr::Option(t)
-        | TypeExpr::List(t)
-        | TypeExpr::Set(t)
-        | TypeExpr::Pool(t)
-        | TypeExpr::Trace(t) => type_linearity(t, struct_lin),
+        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Pool(t) => {
+            type_linearity(t, struct_lin)
+        }
         TypeExpr::Map(a, b) | TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
             max_linearity(type_linearity(a, struct_lin), type_linearity(b, struct_lin))
         }
-        TypeExpr::Bool
+        // `Trace<M>` is a read-only historical log that cannot be destructured to consume a
+        // linear tape; extracting linear fields from `t.last.tapes` is already blocked by
+        // `linear-field-borrow`.
+        TypeExpr::Trace(_)
+        | TypeExpr::Bool
         | TypeExpr::U8
         | TypeExpr::U16
         | TypeExpr::U32

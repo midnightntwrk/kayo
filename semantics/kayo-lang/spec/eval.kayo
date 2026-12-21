@@ -4,9 +4,95 @@
 // `emits`, `handle`), stateful `compose` (with `Pool`, `Map::map_step`, `Map::get_mut`,
 // `while`/`for`), `law`s, temporal `query` observers, and `test` blocks.
 
-import ast::{KProgram};
-import helpers::{format_val};
-import eval_base::{checked_int};
+import ast::{
+    KAttr,
+    KBlock,
+    KCondExpr,
+    KExpr,
+    KFieldDecl,
+    KFieldInit,
+    KFnDecl,
+    KHandleArm,
+    KHookBind,
+    KLawBody,
+    KLawDecl,
+    KListElem,
+    KListPatElem,
+    KMachineDecl,
+    KMachineItem,
+    KMappingArm,
+    KMatchArm,
+    KOptRuleParams,
+    KOptWith,
+    KParam,
+    KPat,
+    KProgram,
+    KRuleDecl,
+    KStateExpr,
+    KStateMatchArm,
+    KStatePat,
+    KStmt,
+    KTapeDecl,
+    KTapeDiff,
+    KTestDecl,
+    KTopItem,
+    KType,
+    KVariantDecl
+};
+import helpers::{
+    KVal,
+    KWidth,
+    effect_binds_vec,
+    field_pat_list_unpack,
+    format_val,
+    hex_integer,
+    list_pat_elem_list_vec,
+    ordered_entries,
+    parse_float_lit_val,
+    pat_list_vec,
+    resolve_binding,
+    resolve_literals,
+    resolve_return,
+    rule_body_diffs,
+    rule_body_trans,
+    type_list_vec
+};
+import eval_base::{
+    ObjGrammar,
+    ObjTokSpec,
+    cast_source,
+    checked_div,
+    checked_int,
+    checked_mul_int,
+    checked_rem,
+    checked_trunc_div,
+    checked_trunc_rem,
+    coerce_val_type,
+    decimal_value,
+    eval_fixed_width_qual,
+    eval_mapping_decode,
+    eval_mapping_encode,
+    expand_token_decls,
+    mask_width,
+    match_field_pats,
+    match_pat,
+    match_pat_list,
+    merge_widths,
+    narrow_u256,
+    obj_highlight_tokens,
+    obj_parse_str,
+    obj_parse_tokens,
+    saturating_int,
+    saturating_mul_int,
+    seal_obj_grammar,
+    u256_to_int_val,
+    val_lists_eq,
+    val_to_int,
+    val_to_u256,
+    vals_eq,
+    wrapping_mul_int,
+    width_from_type
+};
 
 enum EvalFlow {
     Ok(KVal),
@@ -2655,29 +2741,29 @@ partial fn try_fire_rule_eff(sm: SealedMachine, r: SealedRule, args: List<KVal>,
                             WhereOutcome::Rollback => (RuleFireResult::NotEnabled, effs1),
                             WhereOutcome::Refused(c) => (RuleFireResult::Refused(c), effs1),
                             WhereOutcome::Matched(env3, ev, ret_raw) => {
-                                let (wr, effs2) = apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1);
-                                match wr {
-                                    Result::Err(EvalFlow::Refused(c)) => (RuleFireResult::Refused(c), effs2),
-                                    Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs2),
-                                    Result::Err(EvalFlow::PropErr(_)) => (RuleFireResult::Refused("result-try-in-rule"), effs2),
-                                    Result::Err(EvalFlow::Ok(_)) => (RuleFireResult::NotEnabled, effs2),
-                                    Result::Ok(new_tps) => {
-                                        let next_st_fl = match r.trans {
-                                            Option::None => EvalFlow::Ok(cur_st),
-                                            Option::Some((_, to_e)) => eval_state_expr(to_e, sm, w, env3),
-                                        };
-                                        match next_st_fl {
-                                            EvalFlow::Ok(next_st) => {
+                                let next_st_fl = match r.trans {
+                                    Option::None => EvalFlow::Ok(cur_st),
+                                    Option::Some((_, to_e)) => eval_state_expr(to_e, sm, w, env3),
+                                };
+                                match next_st_fl {
+                                    EvalFlow::Ok(next_st) => {
+                                        let (wr, effs2) = apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1);
+                                        match wr {
+                                            Result::Err(EvalFlow::Refused(c)) => (RuleFireResult::Refused(c), effs2),
+                                            Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs2),
+                                            Result::Err(EvalFlow::PropErr(_)) => (RuleFireResult::Refused("result-try-in-rule"), effs2),
+                                            Result::Err(EvalFlow::Ok(_)) => (RuleFireResult::NotEnabled, effs2),
+                                            Result::Ok(new_tps) => {
                                                 let ret_v = match r.ret_ty {
                                                     Option::Some(rt) => coerce_val_type(rt, ret_raw),
                                                     Option::None => ret_raw,
                                                 };
                                                 (RuleFireResult::Fired(KVal::Step(sm.name, new_tps, next_st, ev), ret_v), effs2)
                                             },
-                                            EvalFlow::Refused(c) => (RuleFireResult::Refused(c), effs2),
-                                            _ => (RuleFireResult::NotEnabled, effs2),
                                         }
                                     },
+                                    EvalFlow::Refused(c) => (RuleFireResult::Refused(c), effs1),
+                                    _ => (RuleFireResult::NotEnabled, effs1),
                                 }
                             },
                         }

@@ -195,6 +195,11 @@ file = "corpus/bit-pattern.core"
 expect = "ok:tuple(int(11), int(0))"
 
 [[program]]
+id = "bits-wide-widths"
+file = "corpus/bits-wide-widths.core"
+expect = "ok:tuple(int(5), tuple(int(9), tuple(int(7), int(5))))"
+
+[[program]]
 id = "operations"
 file = "corpus/operations.core"
 expect = "ok:tuple(unit, tuple(int(2), tuple(bool(true), tuple(map({int(1) => int(20), int(3) => int(10)}), tuple(set({int(1), int(3)}), tuple(bool(false), tuple(list([tuple(int(1), int(20)), tuple(int(3), int(10))]), tuple(int(2), tuple(some(int(1)), tuple(some(int(3)), str(\"ab\")))))))))))"
@@ -601,7 +606,7 @@ cases = ["fmt-core-dump-spacing-in", "fmt-core-dump-spacing-out"]
 id = "binders"
 category = "Patterns"
 description = "Resolve shadowed locals by VarId, enforce repeated bindings and match alternatives, aliases, lists and bit fields"
-cases = ["04-patterns-nonlinear-or-at", "106-match-exhaustive-structural", "107-match-var-shadow-binds", "137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch", "bit-pattern", "shadow"]
+cases = ["04-patterns-nonlinear-or-at", "106-match-exhaustive-structural", "107-match-var-shadow-binds", "137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch", "bit-pattern", "bits-wide-widths", "shadow"]
 refusals = ["let-pattern-mismatch"]
 rules = ["fn::bind", "fn::lookup", "fn::accepts", "fn::select", "fn::bit_patterns"]
 
