@@ -28,13 +28,15 @@ def dfaScan (trans : ByteArray) (bn : Nat) : Nat → Nat → Option Nat
     else dfaScan trans bn fuel (k + 1)
 
 def runDfa (start : Nat) (stateOff trans accept : ByteArray) (tok : String) : Bool :=
-  let step (st : Nat) (b : UInt8) : Option Nat :=
-    let lo := readU24 stateOff st
-    let hi := readU24 stateOff (st + 1)
-    dfaScan trans b.toNat (hi - lo) lo
-  match tok.toUTF8.toList.foldlM step start with
-  | some st => accept[st]?.getD 48 == 49
-  | none => false
+  if tok.isEmpty then false
+  else
+    let step (st : Nat) (b : UInt8) : Option Nat :=
+      let lo := readU24 stateOff st
+      let hi := readU24 stateOff (st + 1)
+      dfaScan trans b.toNat (hi - lo) lo
+    match tok.toUTF8.toList.foldlM step start with
+    | some st => accept[st]?.getD 48 == 49
+    | none => false
 
 def dfaPrefix (start : Nat) (stateOff trans accept : ByteArray) (bs : ByteArray) (pos : Nat) : Option Nat :=
   let rec go : Nat → Nat → Nat → Option Nat → Option Nat

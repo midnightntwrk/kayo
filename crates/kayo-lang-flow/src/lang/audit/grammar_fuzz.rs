@@ -33,8 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::LangError;
 use crate::lang::ast::BinOp;
 use crate::lang::cache::{
-    ArtifactCache, CacheArtifactKind, CacheKey, GrammarGenBatchKey, GrammarGenSummaryKey,
-    OutcomeBatchKey, compute_hooks_digest, detect_external_tools,
+    ArtifactCache, GrammarGenBatchKey, GrammarGenSummaryKey, OutcomeBatchKey, compute_hooks_digest,
 };
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks, unavailable_reason,
@@ -75,52 +74,6 @@ enum ProbeExpectation {
     PositiveHighlight,
     NegativeParseNone,
     Tier2Parity,
-}
-
-fn cache_err(detail: impl std::fmt::Display) -> LangError {
-    LangError::Backend {
-        backend: "grammar-gen-parity",
-        detail: format!("artifact cache error: {detail}"),
-    }
-}
-
-fn read_summary(
-    cache: &dyn ArtifactCache,
-    key: &CacheKey,
-) -> Result<Option<GrammarFuzzSummary>, LangError> {
-    if let Some(digest) = cache.get_ref(key.domain, key).map_err(cache_err)? {
-        let blob = cache
-            .get_blob(&digest)
-            .map_err(cache_err)?
-            .ok_or_else(|| cache_err("missing summary blob"))?;
-        if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != key.schema_version {
-            return Err(cache_err("invalid grammar-gen summary envelope"));
-        }
-        let summary: GrammarFuzzSummary =
-            serde_json::from_slice(&blob.payload).map_err(cache_err)?;
-        return Ok(Some(summary));
-    }
-    Ok(None)
-}
-
-fn store_summary(
-    cache: &dyn ArtifactCache,
-    key: &CacheKey,
-    summary: &GrammarFuzzSummary,
-) -> Result<(), LangError> {
-    let bytes = serde_json::to_vec(summary).map_err(cache_err)?;
-    let lease = cache.acquire_lease(key.domain).map_err(cache_err)?;
-    let digest = cache
-        .put_blob(
-            CacheArtifactKind::OutcomeRecord,
-            key.schema_version,
-            &[],
-            &bytes,
-        )
-        .map_err(cache_err)?;
-    cache.put_ref(key.domain, key, digest).map_err(cache_err)?;
-    drop(lease);
-    Ok(())
 }
 
 fn digest_probes(labels_and_srcs: &[(String, String, ProbeExpectation)]) -> ContentDigest {
@@ -385,8 +338,14 @@ fn grade_parity_pair(
     no: &CanonicalOutcome,
     any_transient: &mut bool,
 ) -> Result<(), String> {
-    let is_transient = |o: &CanonicalOutcome| !matches!(o, CanonicalOutcome::Finished { .. });
-    if is_transient(co) || is_transient(no) {
+    let is_deterministic = |o: &CanonicalOutcome| match expect {
+        ProbeExpectation::Tier2Parity => matches!(
+            o,
+            CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
+        ),
+        _ => matches!(o, CanonicalOutcome::Finished { .. }),
+    };
+    if !is_deterministic(co) || !is_deterministic(no) {
         *any_transient = true;
         return Err(format!(
             "{label} had non-finished/transient outcome on {src:?} (core={co:?}, {other_leg_name}={no:?})"
@@ -398,7 +357,8 @@ fn grade_parity_pair(
         ));
     }
     let CanonicalOutcome::Finished { value } = co else {
-        unreachable!();
+        // Both legs deterministically agreed on `Refused { .. }` for a Tier-2 probe.
+        return Ok(());
     };
     match expect {
         ProbeExpectation::PositiveParseSome => {
@@ -481,6 +441,21 @@ fn run_parity_batch(
         }),
         || evaluate_core_leg_batch_with_hooks(other_leg, base_core, &refs, wasm_hooks),
     )?;
+    if core_outs.len() != meta.len() || other_outs.len() != meta.len() {
+        *any_transient = true;
+        g_summary.total_probes += meta.len();
+        g_summary.failed += meta.len();
+        if g_summary.failures.len() < 32 {
+            g_summary.failures.push(format!(
+                "{}::{tier} batch length mismatch (expected {}, core={}, {other_leg_name}={})",
+                g.name,
+                meta.len(),
+                core_outs.len(),
+                other_outs.len()
+            ));
+        }
+        return Ok(());
+    }
     for ((label, src, expect), (co, oo)) in meta.iter().zip(core_outs.iter().zip(other_outs.iter()))
     {
         g_summary.total_probes += 1;
@@ -514,7 +489,7 @@ pub(super) fn run_grammar_cross_leg_parity(
     legs: &[CompareLeg],
     wasm_hooks: &BTreeMap<String, Arc<kayo_hooks::WasmHookRuntime>>,
     outcomes_cache: &Outcomes<'_>,
-    artifact_cache: Option<&dyn ArtifactCache>,
+    _artifact_cache: Option<&dyn ArtifactCache>,
 ) -> Result<GrammarFuzzSummary, LangError> {
     let run_native = legs.contains(&CompareLeg::Native)
         && unavailable_reason(CompareLeg::Native).is_none();
@@ -531,7 +506,6 @@ pub(super) fn run_grammar_cross_leg_parity(
         (false, true) => "core-eval,lean",
         (false, false) => unreachable!(),
     };
-    let toolchain = detect_external_tools();
     let default_cfg = GrammarGenConfig::default();
 
     // Resolve optional Tier-2 `driver = "source"` evaluator (`fn(Str) -> AnyCoreTy`).
@@ -548,19 +522,15 @@ pub(super) fn run_grammar_cross_leg_parity(
             .map(|f| (f.name.as_str(), f.body.ty().clone()))
     });
     let eval_fn_key = tier2_fn.as_ref().map_or("", |(n, _)| *n);
-    // True Tier-1 CAS early cutoff: when no Tier-2 `eval_fn` runs, key strictly on `grammar_digest`
-    // (`base_digest = ""`) so edits to unrelated functions in `eval.kayo` never bust the cache!
-    let summary_base_digest = if eval_fn_key.is_empty() {
-        ""
-    } else {
-        base_core.semantic_digest.as_str()
-    };
 
     let base_table = base_core.digest_table();
     let mut aggregate = GrammarFuzzSummary::default();
 
     for g in &base_core.grammars {
-        if g.is_data_dependent() || g.scanner_machine().is_some() {
+        if g.is_data_dependent()
+            || g.scanner_machine().is_some()
+            || g.lr_table.as_ref().is_some_and(|t| t.state_limit_exceeded)
+        {
             continue;
         }
         // Use the grammar's transitive Merkle-SCC digest (`DefDigest::transitive`) so edits to
@@ -570,21 +540,35 @@ pub(super) fn run_grammar_cross_leg_parity(
             .defs
             .get(&(DeclNamespace::Grammar, g.name.clone()))
             .map_or_else(|| canon_core_grammar(g), |d| d.transitive);
-        let summary_key = GrammarGenSummaryKey {
-            base_digest: summary_base_digest,
-            grammar_name: &g.name,
-            grammar_digest: g_digest,
-            eval_fn: eval_fn_key,
-            legs_tag,
-            hooks_digest: &hooks_digest,
-            max_k2: default_cfg.max_k2 as u64,
-            max_negatives: default_cfg.max_negatives as u64,
-        }
-        .to_cache_key(toolchain.clone());
+        // Slice BEFORE constructing `GrammarGenSummaryKey` so a fallback to full `base_core`
+        // properly folds `base_core.semantic_digest` into the summary cache key!
+        let sliced_tier1 = slice_core_for_tier1_grammar(base_core, g);
+        let tier1_core = sliced_tier1.as_ref().unwrap_or(base_core);
+        let tier1_base_digest = if sliced_tier1.is_some() {
+            ""
+        } else {
+            base_core.semantic_digest.as_str()
+        };
+        let summary_base_digest = if eval_fn_key.is_empty() && sliced_tier1.is_some() {
+            ""
+        } else {
+            base_core.semantic_digest.as_str()
+        };
+        let make_summary_key = |tc: &crate::lang::cache::ToolchainId| {
+            GrammarGenSummaryKey {
+                base_digest: summary_base_digest,
+                grammar_name: &g.name,
+                grammar_digest: g_digest,
+                eval_fn: eval_fn_key,
+                legs_tag,
+                hooks_digest: &hooks_digest,
+                max_k2: default_cfg.max_k2 as u64,
+                max_negatives: default_cfg.max_negatives as u64,
+            }
+            .to_cache_key(tc.clone())
+        };
 
-        if let Some(cache) = artifact_cache
-            && let Some(cached) = read_summary(cache, &summary_key)?
-        {
+        if let Some(cached) = outcomes_cache.read_json::<GrammarFuzzSummary>(make_summary_key)? {
             aggregate.total_probes += cached.total_probes;
             aggregate.passed += cached.passed;
             aggregate.failed += cached.failed;
@@ -628,13 +612,6 @@ pub(super) fn run_grammar_cross_leg_parity(
                 .collect::<Vec<_>>(),
             MAX_TIER1_NEG_PROBES,
         );
-        let sliced_tier1 = slice_core_for_tier1_grammar(base_core, g);
-        let tier1_core = sliced_tier1.as_ref().unwrap_or(base_core);
-        let tier1_base_digest = if sliced_tier1.is_some() {
-            ""
-        } else {
-            base_core.semantic_digest.as_str()
-        };
 
         let mut g_summary = GrammarFuzzSummary {
             grammars_checked: vec![g.name.clone()],
@@ -815,10 +792,8 @@ pub(super) fn run_grammar_cross_leg_parity(
         }
 
         // Never persist summaries containing transient `Incomplete`/`Error`/`NotRun` outcomes!
-        if !any_transient
-            && let Some(cache) = artifact_cache
-        {
-            store_summary(cache, &summary_key, &g_summary)?;
+        if !any_transient {
+            outcomes_cache.store_json(make_summary_key, &g_summary)?;
         }
 
         aggregate.total_probes += g_summary.total_probes;
@@ -1055,5 +1030,109 @@ fn unrelated() -> Int { 1 }
             d(&ast_only_edited),
             "editing ONLY the referenced AST enum (without touching grammar block!) must invalidate Tier-1 CAS"
         );
+    }
+
+    #[test]
+    fn grammar_fuzz_p1_13_to_p1_15_persistent_ephemeral_and_tier2_refused_parity() {
+        struct StrictPersistentCache(MemoryCache);
+        impl ArtifactCache for StrictPersistentCache {
+            fn is_persistent(&self) -> bool {
+                true
+            }
+            fn get_blob(
+                &self,
+                digest: &ContentDigest,
+            ) -> Result<Option<crate::lang::cache::CacheBlob>, crate::lang::cache::CacheError> {
+                self.0.get_blob(digest)
+            }
+            fn put_blob(
+                &self,
+                kind: crate::lang::cache::CacheArtifactKind,
+                schema: u16,
+                deps: &[ContentDigest],
+                payload: &[u8],
+            ) -> Result<ContentDigest, crate::lang::cache::CacheError> {
+                self.0.put_blob(kind, schema, deps, payload)
+            }
+            fn get_ref(
+                &self,
+                domain: &str,
+                key: &crate::lang::cache::CacheKey,
+            ) -> Result<Option<ContentDigest>, crate::lang::cache::CacheError> {
+                self.0.get_ref(domain, key)
+            }
+            fn put_ref(
+                &self,
+                domain: &str,
+                key: &crate::lang::cache::CacheKey,
+                digest: ContentDigest,
+            ) -> Result<(), crate::lang::cache::CacheError> {
+                if !key.toolchain.is_persistable() {
+                    return Err(crate::lang::cache::CacheError::EphemeralToolchain {
+                        namespace: domain.to_owned(),
+                        exe_digest: key.toolchain.exe_digest.clone(),
+                    });
+                }
+                self.0.put_ref(domain, key, digest)
+            }
+            fn acquire_lease(
+                &self,
+                domain: &str,
+            ) -> Result<crate::lang::cache::CacheLeaseGuard, crate::lang::cache::CacheError> {
+                self.0.acquire_lease(domain)
+            }
+        }
+
+        // P1-14: Agreeing deterministic Tier-2 `Refused { Runtime }` passes without marking transient.
+        let r1 = CanonicalOutcome::Refused {
+            phase: crate::lang::compare::RefusalPhase::Runtime,
+            code: "parse-failed".to_owned(),
+        };
+        let mut any_transient = false;
+        let res = grade_parity_pair(
+            "Native",
+            "eval_source(neg#0)",
+            "bad input",
+            ProbeExpectation::Tier2Parity,
+            &r1,
+            &r1,
+            &mut any_transient,
+        );
+        assert!(res.is_ok(), "agreeing Tier-2 Refused must pass: {res:?}");
+        assert!(
+            !any_transient,
+            "agreeing deterministic Tier-2 Refused must NOT set any_transient"
+        );
+
+        // P1-13: `Outcomes::store_json` / `read_json` never crash when cache is persistent
+        // (`is_persistent() == true`) and toolchain is ephemeral!
+        let persistent = StrictPersistentCache(MemoryCache::new());
+        let outcomes = Outcomes::new(Some(&persistent));
+        let sample = GrammarFuzzSummary {
+            total_probes: 3,
+            passed: 3,
+            failed: 0,
+            grammars_checked: vec!["G".to_owned()],
+            failures: Vec::new(),
+        };
+        let key_fn = |tc: &crate::lang::cache::ToolchainId| {
+            GrammarGenSummaryKey {
+                base_digest: "b",
+                grammar_name: "G",
+                grammar_digest: ContentDigest::from_bytes([1u8; 32]),
+                eval_fn: "",
+                legs_tag: "core-eval,native",
+                hooks_digest: "h",
+                max_k2: 16,
+                max_negatives: 16,
+            }
+            .to_cache_key(tc.clone())
+        };
+        outcomes
+            .store_json(key_fn, &sample)
+            .expect("store_json must never fail on persistent cache even with ephemeral toolchain");
+        let _ = outcomes
+            .read_json::<GrammarFuzzSummary>(key_fn)
+            .expect("read_json must never fail on persistent cache");
     }
 }

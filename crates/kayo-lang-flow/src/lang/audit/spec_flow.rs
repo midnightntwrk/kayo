@@ -1937,7 +1937,7 @@ impl AuditAxis for GeneratedFuzzAxis {
         let (manifest, plan) = (ctx.manifest, ctx.plan);
         if manifest.spec.driver == "source"
             && manifest.oracle.kind == "kayo-dsl"
-            && plan.runs_fuzz()
+            && plan.fuzz_legs.value.contains(&CompareLeg::Native)
         {
             let eval_fn = manifest.spec.eval.as_deref().unwrap_or("eval_kayo_source");
             let fuzz_summary = super::fuzz::run_generated_differential_fuzz(
@@ -2045,14 +2045,25 @@ struct GrammarGenParityAxis;
 
 impl AuditAxis for GrammarGenParityAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
-        let legs = &ctx.plan.subject_legs.value;
+        let legs = &ctx.plan.fuzz_legs.value;
         if ctx.base_core.grammars.is_empty() || legs.is_empty() {
             return Ok(());
         }
         let tier2_eval = (ctx.manifest.spec.driver == "source"
             && ctx.manifest.oracle.kind != "kayo-dsl")
-            .then_some(ctx.manifest.spec.eval.as_deref())
-            .flatten();
+            .then(|| {
+                ctx.manifest
+                    .spec
+                    .eval
+                    .as_deref()
+                    .or_else(|| {
+                        ctx.manifest
+                            .projection
+                            .first()
+                            .and_then(|p| p.eval.as_deref())
+                    })
+                    .unwrap_or("eval_source")
+            });
         let gf_summary = super::grammar_fuzz::run_grammar_cross_leg_parity(
             ctx.base_core,
             tier2_eval,

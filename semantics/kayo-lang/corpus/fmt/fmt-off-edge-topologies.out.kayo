@@ -17,7 +17,6 @@ fn interior_close_brace_off(x: Int) -> Int {
 }
 
 fn   stays_verbatim_after_close(x:Int)->Int{  x  +  3  }
-
 // kayo-fmt: on
 
 fn resumed_clean(x: Int) -> Int {

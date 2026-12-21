@@ -175,6 +175,56 @@ impl<'a> Outcomes<'a> {
             .collect()
     }
 
+    /// Reads a JSON-encoded summary record through the unified persistability guard, updating
+    /// hit/miss accounting cleanly (returns `Ok(None)` when uncached or toolchain is ephemeral).
+    pub fn read_json<T: serde::de::DeserializeOwned>(
+        &self,
+        make_key: impl FnOnce(&ToolchainId) -> CacheKey,
+    ) -> Result<Option<T>, LangError> {
+        let Some((cache, toolchain)) = self.usable_cache() else {
+            return Ok(None);
+        };
+        let key = make_key(toolchain);
+        let Some(digest) = cache.get_ref(key.domain, &key).map_err(error)? else {
+            return Ok(None);
+        };
+        let Some(blob) = cache.get_blob(&digest).map_err(error)? else {
+            return Ok(None);
+        };
+        if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != key.schema_version {
+            return Err(error("invalid cached JSON summary envelope"));
+        }
+        let value: T = serde_json::from_slice(&blob.payload).map_err(error)?;
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(value))
+    }
+
+    /// Stores a JSON-encoded summary record through the unified persistability guard (no-op when
+    /// no cache is attached or the toolchain identity is ephemeral on a persistent store).
+    pub fn store_json<T: serde::Serialize>(
+        &self,
+        make_key: impl FnOnce(&ToolchainId) -> CacheKey,
+        value: &T,
+    ) -> Result<(), LangError> {
+        let Some((cache, toolchain)) = self.usable_cache() else {
+            return Ok(());
+        };
+        let key = make_key(toolchain);
+        let bytes = serde_json::to_vec(value).map_err(error)?;
+        let lease = cache.acquire_lease(key.domain).map_err(error)?;
+        let digest = cache
+            .put_blob(
+                CacheArtifactKind::OutcomeRecord,
+                key.schema_version,
+                &[],
+                &bytes,
+            )
+            .map_err(error)?;
+        cache.put_ref(key.domain, &key, digest).map_err(error)?;
+        drop(lease);
+        Ok(())
+    }
+
     fn lookup_vector(
         cache: &dyn ArtifactCache,
         domain: &str,

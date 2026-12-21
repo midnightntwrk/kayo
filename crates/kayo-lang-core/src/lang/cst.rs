@@ -862,17 +862,38 @@ fn unparse_typed_item<'a>(
 }
 
 /// Returns `true` when `spec` represents a hexadecimal numeric token (via `#[highlight(hex)]`
-/// or DFA acceptance of `"0x1"` while rejecting plain `"1"`).
+/// or DFA acceptance of a hex probe while rejecting decimal probes).
 #[must_use]
 pub fn is_hex_token_spec(g: &CoreGrammar, spec: &crate::lang::core_ir::CoreTokenSpec) -> bool {
     if spec.scope == "hex" {
         return true;
     }
-    if let Some(dfa) = g.token_dfas.get(&spec.name) {
-        return dfa.matches_exact("0x1") && !dfa.matches_exact("1");
+    let accepts = |probe: &str| {
+        if let Some(dfa) = g.token_dfas.get(&spec.name) {
+            dfa.matches_exact(probe)
+        } else {
+            crate::lang::grammar_lr::token_matches_spec(spec, probe)
+        }
+    };
+    let accepts_hex = accepts("0x1") || accepts("0x10") || accepts("0xFF") || accepts("0x0000");
+    let accepts_dec = accepts("1") || accepts("10") || accepts("100");
+    accepts_hex && !accepts_dec
+}
+
+/// Validates that formatted token text `s` is accepted by `tok_name`'s compiled DFA in `g`.
+fn token_text_matches_dfa(
+    g: &CoreGrammar,
+    spec: Option<&crate::lang::core_ir::CoreTokenSpec>,
+    tok_name: &str,
+    s: &str,
+) -> bool {
+    if let Some(dfa) = g.token_dfas.get(tok_name) {
+        dfa.matches_exact(s)
+    } else if let Some(sp) = spec {
+        crate::lang::grammar_lr::token_matches_spec(sp, s)
+    } else {
+        true
     }
-    crate::lang::grammar_lr::token_matches_spec(spec, "0x1")
-        && !crate::lang::grammar_lr::token_matches_spec(spec, "1")
 }
 
 /// Formats a typed [`Val`] for token `tok_name` in `g`, shared across `cst`, `grammar_ddg`, and
@@ -881,24 +902,24 @@ pub fn is_hex_token_spec(g: &CoreGrammar, spec: &crate::lang::core_ir::CoreToken
 pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<String> {
     let spec = g.tokens.iter().find(|t| t.name == tok_name);
     let is_hex = spec.is_some_and(|s| is_hex_token_spec(g, s));
-    match val {
+    let formatted = match val {
         Val::Z(n) if is_hex => {
             if n.negative() {
                 return None;
             }
-            Some(format!("0x{n:x}"))
+            format!("0x{n:x}")
         }
-        Val::Z(n) => Some(n.to_string()),
+        Val::Z(n) => n.to_string(),
         Val::Int(_, n) if is_hex => {
             if *n < 0 {
                 return None;
             }
-            Some(format!("0x{n:x}"))
+            format!("0x{n:x}")
         }
-        Val::Int(_, n) => Some(n.to_string()),
+        Val::Int(_, n) => n.to_string(),
         Val::U256(u) if is_hex => {
             let [l0, l1, l2, l3] = u.0;
-            let hex = if l3 != 0 {
+            if l3 != 0 {
                 format!("0x{l3:x}{l2:016x}{l1:016x}{l0:016x}")
             } else if l2 != 0 {
                 format!("0x{l2:x}{l1:016x}{l0:016x}")
@@ -906,37 +927,17 @@ pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<S
                 format!("0x{l1:x}{l0:016x}")
             } else {
                 format!("0x{l0:x}")
-            };
-            Some(hex)
-        }
-        Val::U256(u) => Some(u.to_string()),
-        Val::Bool(b) => {
-            let s = if *b { "true" } else { "false" };
-            if let Some(dfa) = g.token_dfas.get(tok_name) {
-                if !dfa.matches_exact(s) {
-                    return None;
-                }
-            } else if let Some(sp) = spec
-                && !crate::lang::grammar_lr::token_matches_spec(sp, s)
-            {
-                return None;
             }
-            Some(s.to_owned())
         }
-        Val::Str(s) => {
-            if let Some(dfa) = g.token_dfas.get(tok_name) {
-                if !dfa.matches_exact(s) {
-                    return None;
-                }
-            } else if let Some(sp) = spec
-                && !crate::lang::grammar_lr::token_matches_spec(sp, s)
-            {
-                return None;
-            }
-            Some(s.clone())
-        }
-        _ => None,
+        Val::U256(u) => u.to_string(),
+        Val::Bool(b) => (if *b { "true" } else { "false" }).to_owned(),
+        Val::Str(s) => s.clone(),
+        _ => return None,
+    };
+    if !token_text_matches_dfa(g, spec, tok_name, &formatted) {
+        return None;
     }
+    Some(formatted)
 }
 
 /// Single-source-of-truth literal classifier shared by `CoreEval`, `Native`, `Lean`, and
@@ -1870,7 +1871,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                     let mut root_children =
                         flatten_arena_stack_with_extras(&mut child_stack, &mut extras);
                     append_eof_arena_token(&mut arena, pending_leading, tok_start, &mut root_children);
-                    arena.root = arena.push_node(GRAMMAR_ROOT_KIND, &root_children, 0, false);
+                    arena.finalize_root(GRAMMAR_ROOT_KIND, &root_children);
                     let ast = if diagnostics.is_empty() {
                         reduced_val
                     } else {
@@ -1911,7 +1912,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                 let mut root_children =
                     flatten_arena_stack_with_extras(&mut child_stack, &mut extras);
                 append_eof_arena_token(&mut arena, pending_leading, tok_start, &mut root_children);
-                arena.root = arena.push_node(GRAMMAR_ROOT_KIND, &root_children, 0, false);
+                arena.finalize_root(GRAMMAR_ROOT_KIND, &root_children);
                 let ast = if diagnostics.is_empty() {
                     val_stack.and_then(|mut vs| vs.pop())
                 } else {
@@ -2143,6 +2144,16 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
         }
     }
 
+    // Reaching here means the LR loop exited without `Accept` (e.g. `max_steps` exhaustion or
+    // internal reduction exit): guarantee `is_ok()` is NEVER spuriously `true`.
+    if diagnostics.is_empty() {
+        diagnostics.push(GrammarParseDiagnostic {
+            span: NodeSpan::from_bytes(src, tok_start, tok_start),
+            message: "parser terminated before accepting input".to_owned(),
+            repair: "wrap remaining source as error node".to_owned(),
+        });
+    }
+
     let mut root_children = flatten_arena_stack_with_extras(&mut child_stack, &mut extras);
     if tok_start < src.len() {
         let empty_trail = ArenaTriviaSpan {
@@ -2172,7 +2183,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
         append_eof_arena_token(&mut arena, pending_leading, tok_start, &mut root_children);
     }
 
-    arena.root = arena.push_node(GRAMMAR_ROOT_KIND, &root_children, 0, false);
+    arena.finalize_root(GRAMMAR_ROOT_KIND, &root_children);
     GrammarCstResult {
         arena,
         ast: None,

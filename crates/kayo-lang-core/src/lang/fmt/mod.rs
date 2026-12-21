@@ -50,7 +50,7 @@ pub use metrics::LintRule;
 pub use oracle::{synthesize_crlf, synthesize_crlf_from_arena};
 
 use generic::{
-    applicable_directive_trivia_pairs, format_grammar_cst_once, format_range_from_parsed,
+    applicable_directive_trivia_pairs, format_grammar_cst_cow, format_range_from_parsed,
     format_resilient_from_parsed, lint_arena_smashed_lines, observed_spacing_boundaries,
     reachable_lr_spacing_boundaries, verify_grammar_cst_idempotent,
 };
@@ -337,19 +337,22 @@ fn format_parsed_detailed_with_mutant(
         return Err(FormatError::InputParse(err));
     }
 
-    let (formatted, coverage, before_lints) =
-        format_grammar_cst_once(&eng.runtime, before, &eng.policy, src, mutant, collect_coverage);
+    let (formatted_cow, coverage, before_lints) =
+        format_grammar_cst_cow(&eng.runtime, before, &eng.policy, src, mutant, collect_coverage);
 
     // O(1) fast path: when already canonical (and no mutant injected), all 5 invariants hold trivially!
-    if mutant.is_none() && formatted == src {
+    let is_unchanged = matches!(&formatted_cow, std::borrow::Cow::Borrowed(_))
+        || formatted_cow.as_ref() == src;
+    if mutant.is_none() && is_unchanged {
         return Ok(FormatDetailed {
-            formatted,
+            formatted: formatted_cow.into_owned(),
             unchanged: true,
             coverage,
             lints: before_lints.clone(),
             before_lints,
         });
     }
+    let formatted = formatted_cow.into_owned();
 
     let after = parse_grammar_cst_with_runtime(&eng.runtime, &formatted, false);
     if !after.is_ok() {

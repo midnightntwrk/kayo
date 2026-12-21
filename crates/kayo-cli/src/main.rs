@@ -601,6 +601,9 @@ pub struct HillclimbArgs {
     /// Skip live Z3 `law` proving.
     #[arg(long)]
     pub no_prove: bool,
+    /// Skip deterministic generated & grammar differential fuzzing.
+    #[arg(long)]
+    pub no_fuzz: bool,
     /// Maximum surface AST mutants generated per valid spec.
     #[arg(long, default_value_t = 8)]
     pub per_spec_mutants: usize,
@@ -976,6 +979,7 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
                 gate: args.gate,
                 no_mutations: args.no_mutations,
                 no_prove: args.no_prove,
+                no_fuzz: args.no_fuzz,
                 per_spec_mutants: args.per_spec_mutants,
                 paranoid: args.paranoid,
                 html_out: args.html.as_deref(),

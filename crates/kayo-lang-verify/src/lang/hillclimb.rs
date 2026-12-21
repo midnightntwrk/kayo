@@ -1150,48 +1150,77 @@ fn generate_grammar_auto_mutants(
                     let GrammarItem::TypedNonTerm { repeat, .. } = it else {
                         continue;
                     };
-                    let flipped_rep = match repeat {
-                        GrammarRepeat::Many1 => GrammarRepeat::Many0,
-                        GrammarRepeat::Many0 => GrammarRepeat::Many1,
-                        GrammarRepeat::Sep1(s) => GrammarRepeat::Sep0(s.clone()),
-                        GrammarRepeat::Sep0(s) => GrammarRepeat::Sep1(s.clone()),
-                        GrammarRepeat::Sep1Trailing(s) => GrammarRepeat::Sep0Trailing(s.clone()),
-                        GrammarRepeat::Sep0Trailing(s) => GrammarRepeat::Sep1Trailing(s.clone()),
+                    let mut candidates: Vec<(&'static str, GrammarRepeat)> = Vec::new();
+                    match repeat {
+                        GrammarRepeat::Many1 => candidates.push(("ebnf-flip", GrammarRepeat::Many0)),
+                        GrammarRepeat::Many0 => candidates.push(("ebnf-flip", GrammarRepeat::Many1)),
+                        GrammarRepeat::Sep1(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep0(s.clone())));
+                        }
+                        GrammarRepeat::Sep0(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep1(s.clone())));
+                        }
+                        GrammarRepeat::Sep1Trailing(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep0Trailing(s.clone())));
+                            candidates.push(("trailing-drop", GrammarRepeat::Sep1(s.clone())));
+                        }
+                        GrammarRepeat::Sep0Trailing(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep1Trailing(s.clone())));
+                            candidates.push(("trailing-drop", GrammarRepeat::Sep0(s.clone())));
+                        }
                         GrammarRepeat::Opt | GrammarRepeat::One => continue,
-                    };
-                    let mut dg = g.clone();
-                    if let GrammarItem::TypedNonTerm { repeat, .. } =
-                        &mut dg.nonterms[ni].rules[ri].items[ii]
-                    {
-                        *repeat = flipped_rep;
                     }
-                    sync_grammar_rules_and_clear_table(&mut dg);
                     let rn = rule_display_name(r, ri);
-                    if try_push_grammar_candidate(
-                        &baseline,
-                        gi,
-                        &format!("grammar.{}.{}.ebnf-flip-{rn}-{ii}", g.name, nt.name),
-                        dg,
-                        cap,
-                        &mut ebnf_flips,
-                    ) {
+                    let mut pushed_any = false;
+                    for (kind_tag, flipped_rep) in candidates {
+                        let mut dg = g.clone();
+                        if let GrammarItem::TypedNonTerm { repeat, .. } =
+                            &mut dg.nonterms[ni].rules[ri].items[ii]
+                        {
+                            *repeat = flipped_rep;
+                        }
+                        sync_grammar_rules_and_clear_table(&mut dg);
+                        if try_push_grammar_candidate(
+                            &baseline,
+                            gi,
+                            &format!("grammar.{}.{}.{kind_tag}-{rn}-{ii}", g.name, nt.name),
+                            dg,
+                            cap,
+                            &mut ebnf_flips,
+                        ) {
+                            pushed_any = true;
+                        }
+                    }
+                    if pushed_any {
                         break 'nt_ebnf;
                     }
                 }
             }
         }
 
-        // (d) Rule drop across distinct nonterminals with > 2 alternatives.
+        // (d) Rule drop across distinct nonterminals with >= 2 alternatives (when 2 alternatives,
+        //     only drop a rule if the remaining rule is non-recursive so the NT stays productive).
         for (ni, nt) in g.nonterms.iter().enumerate() {
             if drop_rules.len() >= cap {
                 break;
             }
-            if nt.rules.len() <= 2 {
+            if nt.rules.len() < 2 {
                 continue;
             }
             for drop_idx in (0..nt.rules.len()).rev() {
                 if drop_rules.len() >= cap {
                     break;
+                }
+                if nt.rules.len() == 2 {
+                    let other = &nt.rules[1 - drop_idx];
+                    let other_is_self_rec = other.items.iter().any(|it| match it {
+                        GrammarItem::NonTerm(_) => true,
+                        GrammarItem::TypedNonTerm { nonterm, .. } => nonterm == &nt.name,
+                        _ => false,
+                    });
+                    if other_is_self_rec {
+                        continue;
+                    }
                 }
                 let rn = rule_display_name(&nt.rules[drop_idx], drop_idx);
                 let mut dg = g.clone();

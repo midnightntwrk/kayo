@@ -151,7 +151,7 @@ fn is_toggle_boundary(after: &str) -> bool {
 #[doc(hidden)]
 #[must_use]
 pub fn arena_token_leading_fmt_toggle(arena: &SyntaxArena, tok: TokenId) -> Option<bool> {
-    if !arena.token(tok).has_leading_comment() {
+    if !arena.has_fmt_toggle || !arena.token(tok).has_leading_comment() {
         return None;
     }
     let src = arena.source();
@@ -170,7 +170,7 @@ pub fn arena_token_leading_fmt_toggle(arena: &SyntaxArena, tok: TokenId) -> Opti
 #[doc(hidden)]
 #[must_use]
 pub fn arena_token_trailing_fmt_toggle(arena: &SyntaxArena, tok: TokenId) -> Option<bool> {
-    if !arena.token(tok).has_trailing_comment() {
+    if !arena.has_fmt_toggle || !arena.token(tok).has_trailing_comment() {
         return None;
     }
     let src = arena.source();
@@ -191,6 +191,9 @@ pub(crate) fn update_fmt_off_from_arena_child(
     child: ArenaChild,
     mut state: bool,
 ) -> bool {
+    if !arena.has_fmt_toggle {
+        return state;
+    }
     let src = arena.source();
     if let Some(tid) = child.as_token() {
         let t = arena.token(tid);
@@ -246,6 +249,9 @@ pub(crate) fn update_fmt_off_interior_node(
     node: crate::lang::syntax_tree::NodeId,
     mut state: bool,
 ) -> bool {
+    if !arena.has_fmt_toggle {
+        return state;
+    }
     let n = arena.node(node);
     if !n.has_comments() || n.first_tok == ARENA_NO_TOKEN {
         return state;
@@ -285,7 +291,7 @@ pub(crate) fn update_fmt_off_interior_node(
 /// (`O(1)` empty return when the file has no comments!).
 #[must_use]
 pub(crate) fn collect_fmt_off_byte_ranges_arena(arena: &SyntaxArena) -> Vec<(usize, usize)> {
-    if !arena.node(arena.root).has_comments() {
+    if !arena.has_fmt_toggle {
         return Vec::new();
     }
     let src = arena.source();

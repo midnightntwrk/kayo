@@ -192,7 +192,12 @@ impl<'a> EmitCtx<'a> {
                 args,
                 ..
             } => self.emit_qual_call(ns, op, *builtin, args.as_deref(), expected),
-            Expr::Call { callee, args, .. } => self.emit_call(callee, args),
+            Expr::Call {
+                callee,
+                target,
+                args,
+                ..
+            } => self.emit_call(callee, target, args),
             Expr::Quantifier {
                 universal: true,
                 var,
@@ -1245,73 +1250,99 @@ impl<'a> EmitCtx<'a> {
         format!("{owner}::{op}({})", rendered.join(", "))
     }
 
-    fn emit_call(&mut self, callee: &str, args: &[Expr]) -> String {
-        if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
-            let mut rendered: Vec<String> = args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
-                .collect();
-            rendered.push("__kayo_hooks".to_owned());
-            if has_dec {
-                if let Some((ref self_fn, ref mvar)) = self.self_decreases
-                    && self_fn == callee
-                {
-                    rendered.push(format!("Some({mvar}.clone())"));
-                } else {
-                    rendered.push("None".to_owned());
+    fn emit_call(
+        &mut self,
+        callee: &str,
+        target: &crate::lang::core_ir::CalleeTarget,
+        args: &[Expr],
+    ) -> String {
+        use crate::lang::core_ir::{CalleeTarget, GrammarOp};
+        match target {
+            CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {
+                if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
+                    let mut rendered: Vec<String> = args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
+                        .collect();
+                    rendered.push("__kayo_hooks".to_owned());
+                    if has_dec {
+                        if let Some((ref self_fn, ref mvar)) = self.self_decreases
+                            && self_fn == callee
+                        {
+                            rendered.push(format!("Some({mvar}.clone())"));
+                        } else {
+                            rendered.push("None".to_owned());
+                        }
+                    }
+                    return format!(
+                        "{}({})?",
+                        prefixed_ident("__kayo_fn_", callee),
+                        rendered.join(", ")
+                    );
                 }
+                let rendered: Vec<String> = args.iter().map(|a| self.emit_expr(a, None)).collect();
+                format!("{}({})", bare_ident(callee), rendered.join(", "))
             }
-            return format!(
-                "{}({})?",
-                prefixed_ident("__kayo_fn_", callee),
-                rendered.join(", ")
-            );
+            CalleeTarget::Query(_) => {
+                let ptys = self
+                    .types
+                    .queries
+                    .get(callee)
+                    .map(|(ps, _)| ps.clone())
+                    .unwrap_or_default();
+                let mut rendered: Vec<String> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
+                    .collect();
+                rendered.push("__kayo_hooks".to_owned());
+                format!(
+                    "{}({})?",
+                    prefixed_ident("__kayo_query_", callee),
+                    rendered.join(", ")
+                )
+            }
+            CalleeTarget::Law(_) => {
+                let ptys = self.types.laws.get(callee).cloned().unwrap_or_default();
+                let mut rendered: Vec<String> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
+                    .collect();
+                rendered.push("__kayo_hooks".to_owned());
+                format!(
+                    "{}({})?",
+                    prefixed_ident("__kayo_law_", callee),
+                    rendered.join(", ")
+                )
+            }
+            CalleeTarget::Grammar { op, .. } => match op {
+                GrammarOp::Parse | GrammarOp::Highlight => {
+                    let rendered: Vec<String> = args
+                        .iter()
+                        .map(|a| self.emit_expr(a, Some(&TypeExpr::List(Box::new(TypeExpr::Str)))))
+                        .collect();
+                    format!("__kayo_fn_{callee}({})?", rendered.join(", "))
+                }
+                GrammarOp::ParseStr
+                | GrammarOp::ParseBytes
+                | GrammarOp::ParseCst
+                | GrammarOp::Unparse
+                | GrammarOp::UnparseBytes
+                | GrammarOp::UnparseCst
+                | GrammarOp::Lex => {
+                    let rendered: Vec<String> =
+                        args.iter().map(|a| self.emit_expr(a, None)).collect();
+                    format!("__kayo_fn_{callee}({})?", rendered.join(", "))
+                }
+            },
+            CalleeTarget::Builtin(_) => {
+                format!(
+                    "return Err(KayoError::Unsupported(String::from({callee:?})))"
+                )
+            }
         }
-        if let Some((ptys, _)) = self.types.queries.get(callee).cloned() {
-            let mut rendered: Vec<String> = args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
-                .collect();
-            rendered.push("__kayo_hooks".to_owned());
-            return format!(
-                "{}({})?",
-                prefixed_ident("__kayo_query_", callee),
-                rendered.join(", ")
-            );
-        }
-        if let Some(ptys) = self.types.laws.get(callee).cloned() {
-            let mut rendered: Vec<String> = args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
-                .collect();
-            rendered.push("__kayo_hooks".to_owned());
-            return format!(
-                "{}({})?",
-                prefixed_ident("__kayo_law_", callee),
-                rendered.join(", ")
-            );
-        }
-        if callee.ends_with("_parse") || callee.ends_with("_highlight") {
-            let rendered: Vec<String> = args
-                .iter()
-                .map(|a| self.emit_expr(a, Some(&TypeExpr::List(Box::new(TypeExpr::Str)))))
-                .collect();
-            return format!("__kayo_fn_{callee}({})?", rendered.join(", "));
-        }
-        if callee.ends_with("_unparse")
-            || callee.ends_with("_unparse_cst")
-            || callee.ends_with("_parse_str")
-            || callee.ends_with("_parse_cst")
-            || callee.ends_with("_lex")
-        {
-            let rendered: Vec<String> = args.iter().map(|a| self.emit_expr(a, None)).collect();
-            return format!("__kayo_fn_{callee}({})?", rendered.join(", "));
-        }
-        let rendered: Vec<String> = args.iter().map(|a| self.emit_expr(a, None)).collect();
-        format!("{}({})", bare_ident(callee), rendered.join(", "))
     }
 
     fn emit_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {

@@ -1460,11 +1460,33 @@ fn is_ident_str(s: Str) -> Bool {
     }
 }
 
+fn fit_obj_tok_int(ty: KType, n: Int) -> Option<KVal> {
+    match ty {
+        KType::Int => Option::Some(KVal::Int(KWidth::Int, n)),
+        KType::U256 => if n >= 0 && n <= 115792089237316195423570985008687907853269984665640564039457584007913129639935 {
+            Option::Some(KVal::U256Val(U256::from_int(n)))
+        } else {
+            Option::None
+        },
+        _ => {
+            let w = width_from_type(ty);
+            if n >= width_min(w) && n <= width_max(w) {
+                Option::Some(KVal::Int(w, n))
+            } else {
+                Option::None
+            }
+        },
+    }
+}
+
 fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal> {
     if Str::starts_with(spec.pat, "0x") {
-        if Str::starts_with(tok, "0x") {
-            let u = U256::from_hex(tok)?;
-            Option::Some(KVal::Int(KWidth::Int, U256::to_int(u)))
+        if Str::starts_with(tok, "0x") || Str::starts_with(tok, "0X") {
+            let n = parse_dec_str(tok, true)?;
+            match spec.ty {
+                Option::Some(ty) => fit_obj_tok_int(ty, n),
+                Option::None => Option::Some(KVal::Int(KWidth::Int, n)),
+            }
         } else {
             Option::None
         }
@@ -1477,10 +1499,10 @@ fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal>
             } else {
                 Option::None
             },
-            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256) => {
+            Option::Some(ty @ (KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256)) => {
                 let allow_hex = pat_has_hex_x(spec.pat, 0, Str::len(spec.pat));
                 let n = parse_dec_str(tok, allow_hex)?;
-                Option::Some(KVal::Int(KWidth::Int, n))
+                fit_obj_tok_int(ty, n)
             },
             _ => if is_ident_str(tok) && !Set::contains(g.lits, tok) {
                 Option::Some(KVal::Str(tok))

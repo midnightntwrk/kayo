@@ -480,7 +480,13 @@ fn walk_core_purity(
                 walk_core_purity(types, body, expected, needs_res, needs_coercion);
             }
         }
-        Expr::Call { callee, args, .. } => {
+        Expr::Call {
+            callee,
+            target,
+            args,
+            ..
+        } => {
+            use crate::lang::core_ir::{CalleeTarget, GrammarOp};
             let ptys = types
                 .fns
                 .get(callee)
@@ -489,13 +495,16 @@ fn walk_core_purity(
             for (i, a) in args.iter().enumerate() {
                 walk_core_purity(types, a, ptys.get(i), needs_res, needs_coercion);
             }
-            if !types.pure.contains(callee)
-                && !callee.ends_with("_parse")
-                && !callee.ends_with("_parse_str")
-                && !callee.ends_with("_highlight")
-                && !callee.ends_with("_encode")
-                && !callee.ends_with("_decode")
-            {
+            let is_pure_call = match target {
+                CalleeTarget::Fn(_) => types.pure.contains(callee),
+                CalleeTarget::Mapping { .. } => true,
+                CalleeTarget::Grammar { op, .. } => matches!(
+                    op,
+                    GrammarOp::Parse | GrammarOp::ParseStr | GrammarOp::Lex | GrammarOp::Highlight
+                ),
+                CalleeTarget::Query(_) | CalleeTarget::Law(_) | CalleeTarget::Builtin(_) => false,
+            };
+            if !is_pure_call {
                 *needs_res = true;
             }
         }

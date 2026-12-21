@@ -645,7 +645,9 @@ pub fn grammar_applicable_fmt_mutants(g: &CoreGrammar) -> Vec<GenericFmtMutantKi
         .iter()
         .any(|pf| (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0);
     let has_steerable_trail = policy.prod_info.iter().any(|pf| {
-        ((pf.flags & PF_STEERABLE) != 0 && (pf.flags & PF_STEERABLE_NO_TRAIL) == 0)
+        ((pf.flags & PF_STEERABLE) != 0
+            && (pf.flags & PF_STEERABLE_NO_TRAIL) == 0
+            && pf.can_trailing_sep)
             || (pf.flags & PF_EBNF_SEP_TRAILING) != 0
     });
     let has_block = policy

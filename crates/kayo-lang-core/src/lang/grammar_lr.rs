@@ -1387,8 +1387,34 @@ pub fn check_cfg_ll1(cfg: &CfgGrammar) -> bool {
                 }
             }
             EbnfNtKind::Sep1(_, sep_tid) => {
-                if cfg.follow[nt_idx].contains(&sep_tid) {
+                // When `__sep1` is used exclusively inside its synthetic `__sep1t` trailing-sep
+                // wrapper (`__sep1t -> __sep1 | __sep1 sep`), `sep_tid` is trivially in
+                // `FOLLOW(__sep1)` via `__sep1t` itself; LL(1) is checked on `__sep1t` below!
+                let only_in_trailing_wrapper = cfg.prods.iter().skip(1).all(|p| {
+                    p.lhs == nt_idx
+                        || !p.rhs.contains(&CfgSym::NonTerm(nt_idx))
+                        || cfg
+                            .nonterms
+                            .get(p.lhs)
+                            .is_some_and(|parent| parent.trailing_sep)
+                });
+                if !only_in_trailing_wrapper && cfg.follow[nt_idx].contains(&sep_tid) {
                     return false;
+                }
+            }
+            EbnfNtKind::Sep0(sep1_id) if nt.trailing_sep => {
+                // `__sep1t -> __sep1 | __sep1 sep` is LL(1)-equivalent (right-recursive
+                // `Elem (sep (Elem ... | ε))?`) iff `FIRST(Elem) ∩ FOLLOW(nt) == ∅` and
+                // `sep_tid ∉ FOLLOW(nt)` (when the underlying `sep1` has a separator).
+                if let Some(EbnfNtKind::Sep1(elem, sep_tid)) =
+                    cfg.nonterms.get(sep1_id).map(|s| s.ebnf_kind)
+                {
+                    let elem_first = first_of_sym(elem, &cfg.first);
+                    if cfg.follow[nt_idx].contains(&sep_tid)
+                        || elem_first.intersection(&cfg.follow[nt_idx]).next().is_some()
+                    {
+                        return false;
+                    }
                 }
             }
             EbnfNtKind::User | EbnfNtKind::Opt | EbnfNtKind::Sep0(_) => {
@@ -2349,6 +2375,9 @@ pub fn try_skip_grammar_trivia_for_grammar(
         .collect();
 
     while pos < bytes.len() {
+        if !src.is_char_boundary(pos) {
+            return Ok(pos);
+        }
         let rest = &src[pos..];
         let mut best_len = 0usize;
         for spec in &trivia_specs {
@@ -2356,7 +2385,9 @@ pub fn try_skip_grammar_trivia_for_grammar(
                 .token_dfas
                 .get(&spec.name)
                 .map_or_else(|| match_token_prefix(spec, rest), |dfa| dfa.longest_prefix(rest));
-            if let Some(len) = len {
+            if let Some(len) = len
+                && rest.is_char_boundary(len)
+            {
                 best_len = best_len.max(len);
             }
         }
@@ -2470,6 +2501,9 @@ pub fn scan_next_token_context_aware(
     if tok_start >= src.len() {
         return Some((0usize, String::new(), tok_start, tok_start));
     }
+    if !src.is_char_boundary(tok_start) {
+        return None;
+    }
     let rest = &src[tok_start..];
     let state_acts = &table.actions[state];
 
@@ -2515,6 +2549,7 @@ pub fn scan_next_token_context_aware(
             .get(&spec.name)
             .map_or_else(|| match_token_prefix(spec, rest), |dfa| dfa.longest_prefix(rest));
         if let Some(len) = len
+            && rest.is_char_boundary(len)
             && best_tok.is_none_or(|(_, bl)| len > bl)
         {
             let valid = match token_decoder_for_type(&spec.ty) {
@@ -2543,6 +2578,9 @@ pub fn scan_next_token_context_aware(
     };
 
     let tok_end = tok_start + chosen_len;
+    if !src.is_char_boundary(tok_end) {
+        return None;
+    }
     Some((
         chosen_tid,
         src[tok_start..tok_end].to_owned(),
@@ -2599,23 +2637,6 @@ pub fn token_matches_spec(spec: &CoreTokenSpec, tok: &str) -> bool {
             && bs.all(|b| b.is_ascii_alphanumeric() || b == b'_');
     }
     tok == pat
-}
-
-/// Parse a matched token text into an integer if `ty` is numeric, otherwise `None`.
-#[must_use]
-pub fn parse_token_int(ty: &TypeExpr, tok: &str) -> Option<i128> {
-    if !matches!(
-        ty,
-        TypeExpr::Int | TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
-    ) {
-        return None;
-    }
-    let clean = tok.replace('_', "");
-    if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
-        i128::from_str_radix(hex, 16).ok()
-    } else {
-        clean.parse::<i128>().ok()
-    }
 }
 
 #[cfg(test)]
@@ -2816,6 +2837,95 @@ test ok_comment {
         assert_ne!(
             t1.cfg.terms, t2.cfg.terms,
             "cached LALR tables for same-named grammars must never collide"
+        );
+    }
+
+    #[test]
+    fn p1_2_p1_4_p1_6_p2_9_unparse_dfa_reseal_utf8_and_ll1_regressions() {
+        let src = r#"
+enum NumAst { TwoDigit(Int), Hex4(U64), Items(List<Int>) }
+tokens NumLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    TwoDig: Int = "[1-9][0-9]",
+    Hex4Tok: U64 = "0x[0-9a-fA-F]{4}",
+}
+grammar NumG : NumLex <-> NumAst {
+    NumAst {
+        TwoDig(n) <-> NumAst::TwoDigit(n);
+        Hex4Tok(h) <-> NumAst::Hex4(h);
+        "[" xs:{TwoDig ","?}+ "]" <-> NumAst::Items(xs);
+    }
+}
+"#;
+        let core = elaborate_spec(src).expect("elaborate NumG");
+        let g = core.grammars.iter().find(|g| g.name == "NumG").expect("NumG");
+
+        // P1-2: Numeric unparse MUST validate formatted text against the token's compiled DFA!
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(g, "TwoDig", &crate::lang::val::Val::Z(42.into())),
+            Some("42".to_owned())
+        );
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(g, "TwoDig", &crate::lang::val::Val::Z(5.into())),
+            None,
+            "P1-2: single-digit 5 must be rejected by [1-9][0-9] DFA"
+        );
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(g, "TwoDig", &crate::lang::val::Val::Z((-12).into())),
+            None,
+            "P1-2: negative -12 must be rejected by [1-9][0-9] DFA"
+        );
+        assert!(
+            crate::lang::cst::is_hex_token_spec(g, &g.tokens[2]),
+            "P1-2: fixed-width 0x[0-9a-fA-F]{{4}} must be recognized as hex"
+        );
+
+        // P2-9: `check_cfg_ll1` accepts trailing-separator `__sep1t` list grammars (`[10, 20,]`).
+        let table = cached_lalr1_table(g);
+        assert!(
+            super::check_cfg_ll1(&table.cfg),
+            "P2-9: trailing-separator Sep1Trailing grammar should pass check_cfg_ll1"
+        );
+
+        // P1-6: non-UTF-8-boundary byte offset must NEVER panic in trivia skip or scanner!
+        let utf8_src = "é42";
+        assert!(!utf8_src.is_char_boundary(1));
+        assert!(try_skip_grammar_trivia_for_grammar(g, utf8_src, 1).is_ok());
+        assert!(super::scan_next_token_context_aware(g, &table, 0, utf8_src, 1).is_none());
+
+        // P1-4a: `reseal_delta` mutating a grammar's token pattern refreshes `token_dfas` & `lr_table`.
+        let resealed = core
+            .reseal_delta(|draft| {
+                draft.grammars[0].tokens[1].pattern = "[1-9][0-9][0-9]".to_owned();
+            })
+            .expect("reseal_delta grammar mutation");
+        let g_new = &resealed.grammars[0];
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(
+                g_new,
+                "TwoDig",
+                &crate::lang::val::Val::Z(42.into()),
+            ),
+            None,
+            "P1-4a: reseal_delta must refresh token_dfas so 42 no longer matches [1-9][0-9][0-9]"
+        );
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(
+                g_new,
+                "TwoDig",
+                &crate::lang::val::Val::Z(123.into()),
+            ),
+            Some("123".to_owned())
+        );
+
+        // P1-4b: `verify_core` rejects duplicate enum declarations.
+        let dup_res = core.try_reseal(|draft| {
+            let clone_e = draft.enums[0].clone();
+            draft.enums.push(clone_e);
+        });
+        assert!(
+            dup_res.is_err(),
+            "P1-4b: duplicate enum declaration must be refused by verify_core"
         );
     }
 }

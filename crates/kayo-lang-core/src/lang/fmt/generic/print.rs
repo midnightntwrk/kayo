@@ -10,8 +10,8 @@ use super::coverage::{GenericFmtCoverage, GenericFmtMutantKind, collect_arena_2d
 use super::ir::{EdgeSpacing, FmtOp, ListSpanMeta, OpSink, TokenEdges};
 use super::lower::{LowerListMode, Lowerer, subtree_may_contain_smashed_list};
 use super::policy::{
-    CompiledFormatPolicy, TF_DEFAULT_NO_SPACE_AFTER, TF_DEFAULT_NO_SPACE_BEFORE, TF_SPACE_AFTER,
-    TF_SPACE_BEFORE, TF_TIGHT_AFTER, TF_TIGHT_BEFORE,
+    CompiledFormatPolicy, RootSpace, TF_DEFAULT_NO_SPACE_AFTER, TF_DEFAULT_NO_SPACE_BEFORE,
+    TF_SPACE_AFTER, TF_SPACE_BEFORE, TF_TIGHT_AFTER, TF_TIGHT_BEFORE,
 };
 use crate::lang::cst::{GRAMMAR_EOF_KIND, GrammarCstResult};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
@@ -218,6 +218,81 @@ impl PrintSink for EmitSink {
     #[inline]
     fn write_str(&mut self, s: &str) -> bool {
         self.out.push_str(s);
+        true
+    }
+}
+
+/// Copy-on-write Pass-2 sink (`FMT-32`): verifies emitted bytes against `src` with ZERO heap
+/// allocation on clean files, materializing an owned `String` ONLY upon the first diverging byte!
+struct VerifyThenEmitSink<'a> {
+    src: &'a str,
+    pos: usize,
+    out: Option<String>,
+    state: SinkState,
+}
+
+impl<'a> VerifyThenEmitSink<'a> {
+    #[inline]
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            pos: 0,
+            out: None,
+            state: SinkState::default(),
+        }
+    }
+
+    #[cold]
+    fn materialize(&mut self, extra: usize) -> &mut String {
+        let mut buf = String::with_capacity(self.src.len().max(self.pos + extra) + 64);
+        buf.push_str(&self.src[..self.pos]);
+        self.out.insert(buf)
+    }
+
+    #[inline]
+    fn into_cow(self) -> std::borrow::Cow<'a, str> {
+        match self.out {
+            Some(s) => std::borrow::Cow::Owned(s),
+            None if self.pos == self.src.len() => std::borrow::Cow::Borrowed(self.src),
+            None => std::borrow::Cow::Owned(self.src[..self.pos].to_owned()),
+        }
+    }
+}
+
+impl PrintSink for VerifyThenEmitSink<'_> {
+    #[inline]
+    fn state(&self) -> &SinkState {
+        &self.state
+    }
+    #[inline]
+    fn state_mut(&mut self) -> &mut SinkState {
+        &mut self.state
+    }
+    #[inline]
+    fn write_byte(&mut self, b: u8) -> bool {
+        if let Some(out) = &mut self.out {
+            out.push(char::from(b));
+            return true;
+        }
+        if self.src.as_bytes().get(self.pos) == Some(&b) {
+            self.pos += 1;
+        } else {
+            self.materialize(1).push(char::from(b));
+        }
+        true
+    }
+    #[inline]
+    fn write_str(&mut self, s: &str) -> bool {
+        if let Some(out) = &mut self.out {
+            out.push_str(s);
+            return true;
+        }
+        let end = self.pos + s.len();
+        if end <= self.src.len() && self.src.as_bytes()[self.pos..end] == *s.as_bytes() {
+            self.pos = end;
+        } else {
+            self.materialize(s.len()).push_str(s);
+        }
         true
     }
 }
@@ -494,6 +569,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let mut emitted_line_comment = false;
         let mut emitted_newline = false;
         let mut in_verbatim_tail = false;
+        let mut orig_prev_tok = self.left.prev_tok();
         let track = self.track_span();
 
         if !drop && t.has_trailing_comment() {
@@ -503,6 +579,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                     if item.kind == TriviaKind::Newline {
                         self.sink.push_byte(b'\n', track);
                         emitted_newline = true;
+                        orig_prev_tok = None;
                         self.left = LeftBoundary::LineStart;
                     } else {
                         let s = item.text(src);
@@ -514,7 +591,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                                 emitted_line_comment = true;
                             } else {
                                 self.left = LeftBoundary::InlineBlockComment {
-                                    prev_tok: self.left.prev_tok(),
+                                    prev_tok: orig_prev_tok,
                                     ends_with_ws: false,
                                 };
                             }
@@ -669,21 +746,24 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 .insert((prev.text.to_owned(), next_text.to_owned()));
         }
 
-        // L1-resident fast path when both edges are Default and neither coverage nor mutant is active.
+        // L1-resident 2-bit fast path when both edges are Default and neither coverage nor mutant is active.
         if !self.collect_coverage
             && self.mutant.is_none()
             && prev.right_edge == EdgeSpacing::Default
             && next_left == EdgeSpacing::Default
             && !(prev.text == ">" && next_text == ">" && adjacent_raw)
-            && let Some(raw_decision) = self.policy.root_space_raw(prev.tid, next_tid)
+            && let Some(mode) = self.policy.root_space_mode(prev.tid, next_tid)
         {
-            if raw_decision {
-                return true;
-            }
-            let next2 = next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
-            return self
-                .rt
-                .tokens_merge_under_lexer(prev.text, next_text, next2, adjacent_raw);
+            return match mode {
+                RootSpace::Space => true,
+                RootSpace::NoSpaceSafe => false,
+                RootSpace::NoSpaceCheckMerge => {
+                    let next2 =
+                        next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
+                    self.rt
+                        .tokens_merge_under_lexer(prev.text, next_text, next2, adjacent_raw)
+                }
+            };
         }
 
         let raw_decision = self.decide_space_raw(
@@ -697,6 +777,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             return true;
         }
         if self.mutant == Some(GenericFmtMutantKind::DropMaximalMunchGuard) {
+            return false;
+        }
+        if self.policy.root_space_mode(prev.tid, next_tid) == Some(RootSpace::NoSpaceSafe) {
             return false;
         }
         let next2 = next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
@@ -749,8 +832,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         }
         // Step 6: Root scope + default spacing rules.
         if !self.collect_coverage && self.mutant.is_none() {
-            if let Some(d) = self.policy.root_space_raw(prev.tid, next_tid) {
-                return d;
+            if let Some(mode) = self.policy.root_space_mode(prev.tid, next_tid) {
+                return mode == RootSpace::Space;
             }
         } else if let Some(d) =
             self.check_root_scope_slow(prev.tid, next_tid, prev.text, next_text)
@@ -880,6 +963,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let ind = self.effective_indent();
         let leading = self.arena.token_leading(tok);
         let mut prev_was_comment = false;
+        let mut prev_was_inline_on = false;
         let mut newlines_since_comment = 0usize;
 
         let mut li = 0usize;
@@ -908,13 +992,16 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 if item.is_comment() && comment_toggles_fmt(text) == Some(false) {
                     self.verbatim_off = false;
                     if self.sink.at_line_start() {
-                        self.flush_pending_break();
+                        // Never flush `pending_break` BEFORE an own-line `kayo-fmt: on` comment:
+                        // doing so injects a blank line INSIDE the `[off, on)` verbatim region!
+                        // Any buffered top-level break stays queued and flushes AFTER `kayo-fmt: on`.
                         self.sink.push_indent_levels(ind, track);
                         self.sink.push_str(text, track);
                         self.sink.push_byte(b'\n', track);
                         self.left = LeftBoundary::LineStart;
                         self.block_open_mark = false;
                         prev_was_comment = true;
+                        prev_was_inline_on = false;
                         newlines_since_comment = 0;
                     } else {
                         self.pending_break = PendingBreak::None;
@@ -922,11 +1009,13 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                         if item.kind == TriviaKind::LineComment {
                             self.sink.push_byte(b'\n', track);
                             self.left = LeftBoundary::LineStart;
+                            prev_was_inline_on = false;
                         } else {
                             self.left = LeftBoundary::InlineBlockComment {
                                 prev_tok: self.left.prev_tok(),
                                 ends_with_ws: false,
                             };
+                            prev_was_inline_on = true;
                         }
                         prev_was_comment = true;
                         newlines_since_comment = 0;
@@ -948,20 +1037,29 @@ impl<'a, S: PrintSink> Printer<'a, S> {
 
             // Active mode
             if item.is_newline() {
+                if prev_was_inline_on && !self.sink.at_line_start() {
+                    self.sink.push_byte(b'\n', track);
+                    self.left = LeftBoundary::LineStart;
+                    prev_was_inline_on = false;
+                }
                 newlines_since_comment += 1;
             } else if item.is_comment() {
                 let text = item.text(src);
                 let toggle = comment_toggles_fmt(text);
+                let has_following_nl = leading[li + 1..].iter().any(|next| next.is_newline());
                 if let CommentEmitMode::Leading {
                     allow_inline_block: true,
                 } = mode
                     && item.kind == TriviaKind::BlockComment
                     && !self.sink.at_line_start()
+                    && newlines_since_comment == 0
+                    && !has_following_nl
                     && !text.contains('\n')
                 {
                     self.sink.push_byte(b' ', track);
                     self.sink.push_str(text, track);
                     self.block_open_mark = false;
+                    prev_was_inline_on = false;
                     if toggle == Some(true) {
                         self.verbatim_off = true;
                         self.pending_break = PendingBreak::None;
@@ -980,6 +1078,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                     li += 1;
                     continue;
                 }
+                prev_was_inline_on = false;
                 let want_blank = match mode {
                     CommentEmitMode::Dangling => prev_was_comment && newlines_since_comment >= 2,
                     CommentEmitMode::Leading { .. } | CommentEmitMode::Eof => {
@@ -1142,15 +1241,16 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             return;
         }
 
-        // If we just transitioned from VerbatimOff -> Active on an inline `/* kayo-fmt: on */`
-        // or had a buffered break, ensure any pending break is flushed before active EOF/token.
-        if was_off && self.sink.at_line_start() {
-            self.flush_pending_break();
-        }
-
         if t.kind == GRAMMAR_EOF_KIND {
+            self.pending_break = PendingBreak::None;
             self.left = LeftBoundary::LineStart;
             return;
+        }
+
+        // If we just transitioned from VerbatimOff -> Active (e.g. own-line `// kayo-fmt: on`
+        // after a top-level verbatim decl), flush any queued break AFTER the `on` directive.
+        if was_off && self.sink.at_line_start() {
+            self.flush_pending_break();
         }
 
         let track = self.track_span();
@@ -1752,14 +1852,16 @@ fn has_giant_token(arena: &SyntaxArena, node: NodeId) -> bool {
 // Public Pass 1 + Pass 2 streaming entry points
 // ---------------------------------------------------------------------------
 
-pub(crate) fn format_grammar_cst_once<'a>(
+/// Copy-on-write Pass 1 + Pass 2 formatter returning `Cow::Borrowed(src)` with ZERO output
+/// allocation when `src` is already canonical (`FMT-32`).
+pub(crate) fn format_grammar_cst_cow<'a>(
     rt: &'a CompiledGrammarRuntime,
     cst: &'a GrammarCstResult,
     policy: &'a CompiledFormatPolicy,
     src: &'a str,
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
-) -> (String, GenericFmtCoverage, Vec<SmashedLineLint>) {
+) -> (std::borrow::Cow<'a, str>, GenericFmtCoverage, Vec<SmashedLineLint>) {
     let printer = Printer::new(
         rt,
         cst,
@@ -1768,7 +1870,7 @@ pub(crate) fn format_grammar_cst_once<'a>(
         mutant,
         collect_coverage,
         None,
-        EmitSink::new(src.len() + 64),
+        VerifyThenEmitSink::new(src),
         false,
     );
     let mut lowerer = Lowerer::new(cst, policy, mutant, collect_coverage, printer);
@@ -1780,10 +1882,23 @@ pub(crate) fn format_grammar_cst_once<'a>(
         collect_arena_2d_coverage(&cst.arena, policy, &mut lowerer.sink.coverage);
     }
     (
-        lowerer.sink.sink.out,
+        lowerer.sink.sink.into_cow(),
         lowerer.sink.coverage,
         lowerer.sink.lints,
     )
+}
+
+pub(crate) fn format_grammar_cst_once<'a>(
+    rt: &'a CompiledGrammarRuntime,
+    cst: &'a GrammarCstResult,
+    policy: &'a CompiledFormatPolicy,
+    src: &'a str,
+    mutant: Option<GenericFmtMutantKind>,
+    collect_coverage: bool,
+) -> (String, GenericFmtCoverage, Vec<SmashedLineLint>) {
+    let (cow, cov, lints) =
+        format_grammar_cst_cow(rt, cst, policy, src, mutant, collect_coverage);
+    (cow.into_owned(), cov, lints)
 }
 
 /// Zero-allocation, fail-fast Pass-2 idempotence verifier via streaming `VerifySink`.

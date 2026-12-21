@@ -808,6 +808,11 @@ impl CoreProgram {
         precomputed: Option<super::core_hash::CoreDigestTable>,
     ) -> Result<Self, super::LangError> {
         for g in &mut data.grammars {
+            if let Some(start) = g.nonterms.first()
+                && g.rules != start.rules
+            {
+                g.rules = start.rules.clone();
+            }
             g.clear_runtime_cache();
         }
         super::lower::order_and_check_const_cycles(&mut data)?;
@@ -870,6 +875,36 @@ impl CoreProgram {
         Ok(sealed)
     }
 
+    fn refresh_mutated_grammars(old: &[CoreGrammar], draft: &mut [CoreGrammar]) {
+        for g in draft {
+            if let Some(start) = g.nonterms.first()
+                && g.rules != start.rules
+            {
+                g.rules = start.rules.clone();
+            }
+            let unchanged = old
+                .iter()
+                .find(|og| og.name == g.name)
+                .is_some_and(|og| {
+                    super::core_hash::canon_core_grammar(og)
+                        == super::core_hash::canon_core_grammar(g)
+                });
+            if !unchanged {
+                g.token_dfas.clear();
+                for tok in &g.tokens {
+                    if let Ok(dfa) = super::grammar_lr::compile_token_dfa(&tok.pattern) {
+                        g.token_dfas.insert(tok.name.clone(), dfa);
+                    }
+                }
+                g.lr_table = None;
+                if !g.nonterms.is_empty() && g.source_kind != GrammarSourceKind::Bytes {
+                    g.lr_table = Some(super::grammar_lr::cached_lalr1_table(g));
+                }
+                g.clear_runtime_cache();
+            }
+        }
+    }
+
     /// Apply a controlled transformation to a cloned [`CoreProgramData`] and re-seal it,
     /// verifying all Core-IR invariants and recomputing digests, effects, and SMT plans.
     ///
@@ -882,6 +917,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         let mut draft = self.data.clone();
         edit(&mut draft);
+        Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
         Self::seal(draft)
     }
 
@@ -906,6 +942,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         let mut draft = self.data.clone();
         edit(&mut draft);
+        Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
         let delta = self.digests.as_deref().and_then(|old| {
             let changed = super::core_hash::changed_decl_keys(&self.data, &draft);
             super::core_hash::compute_digest_table_delta(&draft, old, &changed)

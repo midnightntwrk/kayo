@@ -35,6 +35,124 @@ pub fn dry_check_backends(core: &CoreProgram) -> Result<(), LangError> {
             });
         }
     }
+    check_backend_call_targets(core, "native", true)?;
+    check_backend_call_targets(core, "lean", false)?;
+    Ok(())
+}
+
+/// Checks that every `Expr::Call` target in `core` is supported by `backend` (returning a clean
+/// [`LangError::Backend`] instead of letting unsupported operations emit broken target code).
+#[expect(clippy::too_many_lines, reason = "exhaustive CalleeTarget check across all CoreProgram bodies")]
+pub(crate) fn check_backend_call_targets(
+    core: &CoreProgram,
+    backend: &'static str,
+    allow_unparse_and_cst: bool,
+) -> Result<(), LangError> {
+    use crate::lang::core_ir::{CalleeTarget, Expr, GrammarOp, LawBody, for_each_child};
+
+    fn walk(
+        e: &Expr,
+        backend: &'static str,
+        allow_unparse_and_cst: bool,
+        err: &mut Option<LangError>,
+    ) {
+        if err.is_some() {
+            return;
+        }
+        if let Expr::Call {
+            callee, target, ..
+        } = e
+        {
+            match target {
+                CalleeTarget::Fn(_)
+                | CalleeTarget::Query(_)
+                | CalleeTarget::Law(_)
+                | CalleeTarget::Mapping { .. } => {}
+                CalleeTarget::Grammar { op, .. } => match op {
+                    GrammarOp::Parse
+                    | GrammarOp::ParseStr
+                    | GrammarOp::Lex
+                    | GrammarOp::Highlight => {}
+                    GrammarOp::Unparse
+                    | GrammarOp::ParseCst
+                    | GrammarOp::UnparseCst
+                    | GrammarOp::ParseBytes
+                    | GrammarOp::UnparseBytes => {
+                        if !allow_unparse_and_cst {
+                            *err = Some(LangError::Backend {
+                                backend,
+                                detail: format!(
+                                    "grammar operation `{callee}` is unsupported by `{backend}` backend"
+                                ),
+                            });
+                            return;
+                        }
+                    }
+                },
+                CalleeTarget::Builtin(op) => {
+                    *err = Some(LangError::Backend {
+                        backend,
+                        detail: format!(
+                            "unqualified intrinsic `{callee}` ({op:?}) is unsupported by `{backend}` backend"
+                        ),
+                    });
+                    return;
+                }
+            }
+        }
+        for_each_child(e, &mut |child| walk(child, backend, allow_unparse_and_cst, err));
+    }
+
+    let mut err = None;
+    for c in &core.consts {
+        walk(&c.value, backend, allow_unparse_and_cst, &mut err);
+    }
+    for f in &core.fns {
+        walk(&f.body, backend, allow_unparse_and_cst, &mut err);
+    }
+    for q in &core.queries {
+        walk(&q.body, backend, allow_unparse_and_cst, &mut err);
+    }
+    for l in &core.laws {
+        match &l.body {
+            LawBody::Expr(e) | LawBody::ForallVal { body: e, .. } => {
+                walk(e, backend, allow_unparse_and_cst, &mut err);
+            }
+            LawBody::Steps { body, .. } | LawBody::Runs { body, .. } => {
+                walk(body, backend, allow_unparse_and_cst, &mut err);
+            }
+        }
+    }
+    for t in &core.tests {
+        walk(&t.body, backend, allow_unparse_and_cst, &mut err);
+    }
+    for m in &core.machines {
+        for r in &m.rules {
+            for d in &r.diffs {
+                if let Some(after) = &d.after {
+                    walk(after, backend, allow_unparse_and_cst, &mut err);
+                }
+            }
+            for wc in &r.where_clauses {
+                match wc {
+                    crate::lang::core_ir::WhereClause::Requires(e)
+                    | crate::lang::core_ir::WhereClause::Let(_, e)
+                    | crate::lang::core_ir::WhereClause::Emit(e) => {
+                        walk(e, backend, allow_unparse_and_cst, &mut err);
+                    }
+                }
+            }
+            if let Some(st) = &r.state_trans {
+                walk(&st.to, backend, allow_unparse_and_cst, &mut err);
+            }
+            if let Some(out) = &r.ret_expr {
+                walk(out, backend, allow_unparse_and_cst, &mut err);
+            }
+        }
+    }
+    if let Some(e) = err {
+        return Err(e);
+    }
     Ok(())
 }
 

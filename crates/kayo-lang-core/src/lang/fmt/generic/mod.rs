@@ -28,7 +28,8 @@ pub use coverage::{
 };
 pub(crate) use coverage::{observed_spacing_boundaries, reachable_lr_spacing_boundaries};
 pub(crate) use print::{
-    format_grammar_cst_once, lint_arena_smashed_lines, verify_grammar_cst_idempotent,
+    format_grammar_cst_cow, format_grammar_cst_once, lint_arena_smashed_lines,
+    verify_grammar_cst_idempotent,
 };
 pub use pipeline::{
     GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_range,

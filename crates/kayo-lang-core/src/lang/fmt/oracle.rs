@@ -229,6 +229,15 @@ pub(crate) fn check_comment_attachment_fidelity_arena(
     }
 }
 
+fn trim_on_line_indent(s: &str) -> &str {
+    if let Some(nl) = s.rfind('\n')
+        && s[nl + 1..].bytes().all(|b| b == b' ' || b == b'\t')
+    {
+        return &s[..=nl];
+    }
+    s
+}
+
 /// Verifies that every `kayo-fmt: off .. kayo-fmt: on` verbatim region is preserved byte-for-byte
 /// (normalizing `\r\n` to `\n` ONLY on `TriviaKind::Newline` items, allowing formatting of the
 /// boundary transition immediately before a closing `kayo-fmt: on` comment and the canonical EOF
@@ -240,7 +249,7 @@ pub(crate) fn check_verbatim_regions_fidelity_arena(
     before: &SyntaxArena,
     after: &SyntaxArena,
 ) -> Result<(), String> {
-    if !before.node(before.root).has_comments() {
+    if !before.has_fmt_toggle && !after.has_fmt_toggle {
         return Ok(());
     }
     let before_ranges = collect_fmt_off_payload_ranges(before);
@@ -265,15 +274,12 @@ pub(crate) fn check_verbatim_regions_fidelity_arena(
         }
         let b_raw = extract_verbatim_region_normalized(before, bs, be);
         let a_raw = extract_verbatim_region_normalized(after, as_, ae);
-        // When closed by `kayo-fmt: on`, formatting resumes at the `on` comment (so the blank
-        // line / indentation immediately before `kayo-fmt: on` may be canonicalized). Everything
-        // strictly inside the verbatim region up to its last non-whitespace byte MUST match
-        // byte-for-byte!
+        // When closed by `kayo-fmt: on`, formatting resumes at the `on` comment (so only the
+        // horizontal indentation immediately preceding `kayo-fmt: on` on its own line may be
+        // canonicalized). Every newline and interior byte strictly inside the verbatim region
+        // MUST match byte-for-byte!
         let (b_cmp, a_cmp) = if b_closed {
-            (
-                b_raw.trim_end_matches([' ', '\t', '\n']),
-                a_raw.trim_end_matches([' ', '\t', '\n']),
-            )
+            (trim_on_line_indent(&b_raw), trim_on_line_indent(&a_raw))
         } else if !b_raw.ends_with('\n') && a_raw.strip_suffix('\n') == Some(b_raw.as_str()) {
             (b_raw.as_str(), b_raw.as_str())
         } else {

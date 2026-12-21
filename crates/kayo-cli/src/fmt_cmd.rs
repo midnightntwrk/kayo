@@ -298,6 +298,7 @@ impl CleanIndexStore {
         policy_hash: &str,
         canonical_path: &Path,
         canonical_bytes: &[u8],
+        precomputed_hash: Option<String>,
         lints: &[SmashedLineLint],
         stat: Option<(u64, u32, u64)>,
     ) {
@@ -305,11 +306,13 @@ impl CleanIndexStore {
             return;
         };
         let key = Self::key(policy_hash, canonical_path);
+        let content_blake3 = precomputed_hash
+            .unwrap_or_else(|| blake3::hash(canonical_bytes).to_hex().to_string());
         let entry = CleanIndexEntry {
             mtime_secs: ms,
             mtime_nanos: mn,
             len,
-            content_blake3: blake3::hash(canonical_bytes).to_hex().to_string(),
+            content_blake3,
             lints: lints.to_vec(),
         };
         self.record_entry(key, entry);
@@ -889,18 +892,19 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
     let mode = args.exec_mode();
     let index = open_clean_index(args, mode, default_user_cas_dir().as_deref());
 
-    let per_file = run_parallel_lpt(&active_files, |path| match router.resolve_for_path(Some(path))
-    {
-        Ok(resolved) => {
-            let ctx = FmtRunCtx {
-                backend: resolved.as_backend(),
-                mode,
-                index: index.as_ref(),
-                policy_hash: resolved.policy_hash(),
-            };
-            process_single_file(path, ctx)
+    let per_file = run_parallel_lpt(&active_files, |file| {
+        match router.resolve_for_path(Some(&file.display)) {
+            Ok(resolved) => {
+                let ctx = FmtRunCtx {
+                    backend: resolved.as_backend(),
+                    mode,
+                    index: index.as_ref(),
+                    policy_hash: resolved.policy_hash(),
+                };
+                process_single_file(file, ctx)
+            }
+            Err(err) => FileOutcome::Error(err),
         }
-        Err(err) => FileOutcome::Error(err),
     });
     if let Some(store) = index {
         store.flush();
@@ -1066,13 +1070,27 @@ fn run_stdout(
     Ok((true, formatted))
 }
 
-fn canonical_dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+/// Pre-canonicalized file entry carrying display path, canonical path, and once-fetched `stat`
+/// metadata across discovery, LPT scheduling, and clean-index lookup (eliminating ~4× redundant
+/// `canonicalize`/`metadata` syscalls per file — `FMT-32`).
+struct DiscoveredFile {
+    display: PathBuf,
+    canonical: PathBuf,
+    stat: Option<(u64, u32, u64)>,
+}
+
+fn canonical_dedup_paths(paths: Vec<PathBuf>) -> Vec<DiscoveredFile> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(paths.len());
     for p in paths {
         let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
-        if seen.insert(canon) {
-            out.push(p);
+        if seen.insert(canon.clone()) {
+            let stat = file_stat_tuple(&canon);
+            out.push(DiscoveredFile {
+                display: p,
+                canonical: canon,
+                stat,
+            });
         }
     }
     out
@@ -1082,7 +1100,7 @@ fn discover_active_files(
     router: &WorkspaceRouter,
     inputs: &[PathBuf],
     args: &FmtArgs,
-) -> Result<(Vec<PathBuf>, usize), CliError> {
+) -> Result<(Vec<DiscoveredFile>, usize), CliError> {
     let mut files = Vec::new();
     for input in inputs {
         if !input.exists() {
@@ -1102,11 +1120,11 @@ fn discover_active_files(
     let mut skipped = 0usize;
     let mut active = Vec::with_capacity(files.len());
     let mut excl_cache = SourceCorpusExclusionCache::new();
-    for path in files {
-        if excl_cache.is_excluded(&path) {
+    for file in files {
+        if excl_cache.is_excluded(&file.display) {
             skipped += 1;
         } else {
-            active.push(path);
+            active.push(file);
         }
     }
     Ok((active, skipped))
@@ -1204,21 +1222,24 @@ fn assemble_report(
 
 /// Executes `process` across `files` using Longest-Processing-Time-first (LPT, sorted by byte size
 /// descending) dynamic work-stealing, then restores original path order.
-fn run_parallel_lpt<F>(files: &[PathBuf], process: F) -> Vec<(PathBuf, FileOutcome)>
+fn run_parallel_lpt<F>(files: &[DiscoveredFile], process: F) -> Vec<(PathBuf, FileOutcome)>
 where
-    F: Fn(&Path) -> FileOutcome + Sync,
+    F: Fn(&DiscoveredFile) -> FileOutcome + Sync,
 {
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(8);
     if files.len() <= 2 || workers <= 1 {
-        return files.iter().map(|p| (p.clone(), process(p))).collect();
+        return files
+            .iter()
+            .map(|f| (f.display.clone(), process(f)))
+            .collect();
     }
 
     let mut order: Vec<(usize, u64)> = files
         .iter()
         .enumerate()
-        .map(|(idx, p)| (idx, fs::metadata(p).map_or(0, |m| m.len())))
+        .map(|(idx, f)| (idx, f.stat.map_or(0, |(_, _, len)| len)))
         .collect();
     order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
@@ -1257,7 +1278,7 @@ where
     files
         .iter()
         .enumerate()
-        .map(|(idx, path)| {
+        .map(|(idx, f)| {
             let outcome = slots[idx]
                 .lock()
                 .ok()
@@ -1267,18 +1288,18 @@ where
                         "formatter worker panicked ({panicked_workers} worker(s) failed)"
                     )))
                 });
-            (path.clone(), outcome)
+            (f.display.clone(), outcome)
         })
         .collect()
 }
 
-fn process_single_file(path: &Path, ctx: FmtRunCtx<'_>) -> FileOutcome {
-    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+fn process_single_file(file: &DiscoveredFile, ctx: FmtRunCtx<'_>) -> FileOutcome {
+    let path = file.display.as_path();
+    let canon = file.canonical.as_path();
 
     // 1. Zero-read warm stat hit (with Git-style racily-clean guard).
     if let Some(store) = ctx.index
-        && let Some(cached_lints) =
-            store.lookup_by_stat(ctx.policy_hash, &canon, file_stat_tuple(&canon))
+        && let Some(cached_lints) = store.lookup_by_stat(ctx.policy_hash, canon, file.stat)
     {
         return FileOutcome::Unchanged {
             lints: cached_lints,
@@ -1287,20 +1308,23 @@ fn process_single_file(path: &Path, ctx: FmtRunCtx<'_>) -> FileOutcome {
     }
 
     // 2. Open once and fstat the open descriptor (zero pre-read stat TOCTOU!).
-    let (src, fstat) = match read_file_with_fstat(&canon) {
+    let (src, fstat) = match read_file_with_fstat(canon) {
         Ok(pair) => pair,
         Err(e) => return FileOutcome::Error(FmtErrorDetail::plain(e.to_string())),
     };
 
-    // 3. Fallback BLAKE3 content hit when mtime changed or racily clean without content change.
+    // 3. Fallback BLAKE3 content hit when mtime changed or racily clean without content change;
+    //    reuse the computed hash on clean record (eliminating double BLAKE3 hashing!).
+    let mut precomputed_hash: Option<String> = None;
     if let Some(store) = ctx.index {
         let hash = blake3::hash(src.as_bytes()).to_hex().to_string();
-        if let Some(cached_lints) = store.lookup_by_blake3(ctx.policy_hash, &canon, &hash, fstat) {
+        if let Some(cached_lints) = store.lookup_by_blake3(ctx.policy_hash, canon, &hash, fstat) {
             return FileOutcome::Unchanged {
                 lints: cached_lints,
                 cas_hit: true,
             };
         }
+        precomputed_hash = Some(hash);
     }
 
     let working = match ctx.backend.apply_cleanups(&src, ctx.mode) {
@@ -1313,9 +1337,10 @@ fn process_single_file(path: &Path, ctx: FmtRunCtx<'_>) -> FileOutcome {
             let input_lints_opt = (working.as_ref() == src).then_some(before_lints);
             finalize_file_outcome(
                 path,
-                &canon,
+                canon,
                 &src,
                 &formatted,
+                precomputed_hash,
                 input_lints_opt,
                 post_lints,
                 fstat,
@@ -1332,6 +1357,7 @@ fn finalize_file_outcome(
     canonical_path: &Path,
     src: &str,
     formatted: &str,
+    precomputed_src_hash: Option<String>,
     input_lints_opt: Option<Vec<SmashedLineLint>>,
     post_lints: Vec<SmashedLineLint>,
     orig_stat: Option<(u64, u32, u64)>,
@@ -1343,6 +1369,7 @@ fn finalize_file_outcome(
                 ctx.policy_hash,
                 canonical_path,
                 src.as_bytes(),
+                precomputed_src_hash,
                 &post_lints,
                 orig_stat,
             );
@@ -1384,6 +1411,7 @@ fn finalize_file_outcome(
             ctx.policy_hash,
             canonical_path,
             formatted.as_bytes(),
+            None,
             &post_lints,
             new_stat,
         );
@@ -1546,7 +1574,10 @@ fn collect_git_targets(staged: bool, changed: bool) -> Result<Vec<PathBuf>, CliE
         query_one("HEAD")?;
     }
     paths.sort();
-    Ok(canonical_dedup_paths(paths))
+    Ok(canonical_dedup_paths(paths)
+        .into_iter()
+        .map(|f| f.display)
+        .collect())
 }
 
 fn collect_targets(
@@ -1795,7 +1826,12 @@ grammar Arith: Lex <-> Expr {
             index: Some(&store1),
             policy_hash: policy,
         };
-        let out1 = process_single_file(&file, ctx1);
+        let df = super::DiscoveredFile {
+            canonical: fs::canonicalize(&file).unwrap_or_else(|_| file.clone()),
+            stat: file_stat_tuple(&file),
+            display: file.clone(),
+        };
+        let out1 = process_single_file(&df, ctx1);
         assert!(matches!(
             out1,
             super::FileOutcome::Unchanged { cas_hit: false, .. }
@@ -2151,6 +2187,7 @@ grammar MiniB: Lex <-> Expr {
             policy,
             &canon,
             b"fn f() -> Int {\n    1\n}\n",
+            None,
             &[],
             stat,
         );

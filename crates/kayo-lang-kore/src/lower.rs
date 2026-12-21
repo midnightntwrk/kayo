@@ -901,7 +901,12 @@ impl<'a> Lowerer<'a> {
                     .is_some(),
                 cx,
             ),
-            Expr::Call { callee, args, .. } => self.call(callee, args, cx),
+            Expr::Call {
+                callee,
+                target,
+                args,
+                ..
+            } => self.call(callee, target, args, cx),
             Expr::Field { base, field, .. } => {
                 if field == "last"
                     && let Expr::MachineRun { .. } = base.as_ref()
@@ -1153,44 +1158,67 @@ impl<'a> Lowerer<'a> {
         format!("QC({}, {}, {}, h)", lit_str(ns), lit_str(op), wl(&items))
     }
 
-    fn call(&mut self, callee: &str, args: &[Expr], cx: &Cx) -> String {
+    fn call(
+        &mut self,
+        callee: &str,
+        target: &kayo_lang_core::lang::core_ir::CalleeTarget,
+        args: &[Expr],
+        cx: &Cx,
+    ) -> String {
+        use kayo_lang_core::lang::core_ir::CalleeTarget;
         let items: Vec<String> = args.iter().map(|a| self.ex(a, cx)).collect();
-        if let Some(t) = self.grammar_call(callee, &items, cx) {
-            return t;
-        }
-        if let Some(f) = self.core.fns.iter().find(|f| f.name == callee) {
-            let mut a = items;
-            a.resize(f.params.len(), "Unbound()".to_owned());
-            let with_ms = cx.self_fn.as_deref() == Some(callee) && f.decreases.is_some();
-            let sym = if with_ms {
-                Self::sym_name("FR", callee)
-            } else {
-                Self::fn_sym(callee)
-            };
-            let mut parts = vec!["h".to_owned(), "d".to_owned()];
-            if with_ms {
-                parts.push("ms".to_owned());
+        match target {
+            CalleeTarget::Grammar { grammar, op } => {
+                self.grammar_target_call(grammar, *op, callee, &items)
             }
-            parts.extend(a);
-            return format!("{sym}({})", parts.join(", "));
-        }
-        if let Some(q) = self.core.queries.iter().find(|q| q.name == callee) {
-            if cx.mode != 2 {
-                return format!("Seq({}, {})", wl(&items), rf("query-in-where"));
+            CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {
+                if let Some(f) = self.core.fns.iter().find(|f| f.name == callee) {
+                    let mut a = items;
+                    a.resize(f.params.len(), "Unbound()".to_owned());
+                    let with_ms = cx.self_fn.as_deref() == Some(callee) && f.decreases.is_some();
+                    let sym = if with_ms {
+                        Self::sym_name("FR", callee)
+                    } else {
+                        Self::fn_sym(callee)
+                    };
+                    let mut parts = vec!["h".to_owned(), "d".to_owned()];
+                    if with_ms {
+                        parts.push("ms".to_owned());
+                    }
+                    parts.extend(a);
+                    return format!("{sym}({})", parts.join(", "));
+                }
+                format!("Seq({}, {})", wl(&items), rf("unknown-fn"))
             }
-            let mut a = items;
-            a.resize(q.params.len(), "Unbound()".to_owned());
-            let mut parts = vec!["h".to_owned(), "d".to_owned()];
-            parts.extend(a);
-            return format!("{}({})", Self::sym_name("Q", callee), parts.join(", "));
-        }
-        if self.core.laws.iter().any(|l| l.name == callee) {
-            if cx.mode != 2 {
-                return format!("Seq({}, {})", wl(&items), rf("unknown-fn"));
+            CalleeTarget::Query(_) => {
+                if let Some(q) = self.core.queries.iter().find(|q| q.name == callee) {
+                    if cx.mode != 2 {
+                        return format!("Seq({}, {})", wl(&items), rf("query-in-where"));
+                    }
+                    let mut a = items;
+                    a.resize(q.params.len(), "Unbound()".to_owned());
+                    let mut parts = vec!["h".to_owned(), "d".to_owned()];
+                    parts.extend(a);
+                    return format!("{}({})", Self::sym_name("Q", callee), parts.join(", "));
+                }
+                format!("Seq({}, {})", wl(&items), rf("unknown-fn"))
             }
-            return format!("{}(h, d, {})", Self::sym_name("Law", callee), wl(&items));
+            CalleeTarget::Law(_) => {
+                if self.core.laws.iter().any(|l| l.name == callee) {
+                    if cx.mode != 2 {
+                        return format!("Seq({}, {})", wl(&items), rf("unknown-fn"));
+                    }
+                    return format!("{}(h, d, {})", Self::sym_name("Law", callee), wl(&items));
+                }
+                format!("Seq({}, {})", wl(&items), rf("unknown-fn"))
+            }
+            CalleeTarget::Builtin(op) => {
+                self.fail(format!(
+                    "unqualified intrinsic `{callee}` ({op:?}) is unsupported by SymbolicBackend"
+                ));
+                format!("Seq({}, {})", wl(&items), rf("unsupported-builtin"))
+            }
         }
-        format!("Seq({}, {})", wl(&items), rf("unknown-fn"))
     }
 
     /// Lower field initialisers in source order into a per-site builder.

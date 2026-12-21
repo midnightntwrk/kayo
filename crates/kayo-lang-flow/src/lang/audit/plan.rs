@@ -62,6 +62,8 @@ pub struct PlanRequest {
     pub prove: Option<bool>,
     /// Explicit mutation selection (`Some(false)` for `--no-mutations`).
     pub mutations: Option<bool>,
+    /// Explicit fuzzing selection (`Some(false)` for `--no-fuzz`).
+    pub fuzz: Option<bool>,
 }
 
 /// Manifest inputs consulted by [`EffectiveExecutionPlan::resolve`].
@@ -140,16 +142,6 @@ impl EffectiveExecutionPlan {
             Axis::new(Vec::new(), PlanSource::Default)
         };
 
-        let fuzz_legs = Axis::new(
-            subject_legs
-                .value
-                .iter()
-                .copied()
-                .filter(|leg| matches!(leg, CompareLeg::Native | CompareLeg::Lean))
-                .collect(),
-            subject_legs.source,
-        );
-
         let z3_proofs = match req.prove {
             Some(value) => Axis::new(value, PlanSource::Cli),
             None if manifest.needs_proofs => Axis::new(true, PlanSource::Manifest),
@@ -164,6 +156,29 @@ impl EffectiveExecutionPlan {
                 z3_proofs.source
             },
         );
+        let fuzz_legs = if req.fuzz == Some(false) {
+            Axis::new(Vec::new(), PlanSource::Cli)
+        } else {
+            let legs: Vec<CompareLeg> = subject_legs
+                .value
+                .iter()
+                .copied()
+                .filter(|leg| match leg {
+                    CompareLeg::Native => true,
+                    CompareLeg::Lean => lean_live.value,
+                    _ => false,
+                })
+                .collect();
+            let source = if !z3_proofs.value
+                && subject_legs.value.contains(&CompareLeg::Lean)
+                && legs.is_empty()
+            {
+                z3_proofs.source
+            } else {
+                subject_legs.source
+            };
+            Axis::new(legs, source)
+        };
         let mutations = req.mutations.map_or_else(
             || Axis::new(true, PlanSource::Default),
             |value| Axis::new(value, PlanSource::Cli),
@@ -192,10 +207,10 @@ impl EffectiveExecutionPlan {
         self.subject_legs.source.not_run_reason()
     }
 
-    /// Returns `true` iff the generated fuzzing axis runs (it requires the Native leg).
+    /// Returns `true` iff generated differential / grammar fuzzing runs.
     #[must_use]
     pub fn runs_fuzz(&self) -> bool {
-        self.fuzz_legs.value.contains(&CompareLeg::Native)
+        !self.fuzz_legs.value.is_empty()
     }
 
     /// Returns `true` iff the generated fuzzing axis includes the Lean batch.
@@ -359,5 +374,32 @@ mod tests {
             &ManifestPlanInputs::default(),
         );
         assert_eq!(plan.mutations, Axis::new(false, PlanSource::Cli));
+    }
+
+    #[test]
+    fn plan_no_fuzz_and_no_prove_govern_fuzz_legs() {
+        let no_fuzz = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                fuzz: Some(false),
+                ..PlanRequest::default()
+            },
+            &ManifestPlanInputs::default(),
+        );
+        assert_eq!(no_fuzz.fuzz_legs, Axis::new(Vec::new(), PlanSource::Cli));
+        assert!(!no_fuzz.runs_fuzz());
+
+        let lean_no_prove = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                subject_legs: Some(vec![CompareLeg::CoreEval, CompareLeg::Lean]),
+                prove: Some(false),
+                ..PlanRequest::default()
+            },
+            &ManifestPlanInputs::default(),
+        );
+        assert!(
+            lean_no_prove.fuzz_legs.value.is_empty(),
+            "--legs lean --no-prove must not schedule live Lean fuzzing"
+        );
+        assert!(!lean_no_prove.runs_fuzz());
     }
 }

@@ -82,6 +82,34 @@ impl FastDfa {
         }
     }
 
+    /// Returns `true` if no transition in this DFA consumes any non-ASCII byte (`>= 0x80`).
+    #[inline]
+    pub(crate) fn is_ascii_only(&self) -> bool {
+        let num_states = self.accept.len();
+        for st in 0..num_states {
+            let row = &self.trans[st * 256 + 128..(st + 1) * 256];
+            if row.iter().any(|&next| next != u16::MAX) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns a 256-entry table marking every byte that has at least one live transition in this DFA.
+    pub(crate) fn active_bytes(&self) -> [bool; 256] {
+        let mut out = [false; 256];
+        let num_states = self.accept.len();
+        for st in 0..num_states {
+            let row = &self.trans[st * 256..(st + 1) * 256];
+            for (b, &next) in row.iter().enumerate() {
+                if next != u16::MAX {
+                    out[b] = true;
+                }
+            }
+        }
+        out
+    }
+
     /// Returns `true` if stepping `bytes` from `self.start` stays in a live (non-dead) DFA state.
     #[inline]
     pub(crate) fn is_live_prefix(&self, bytes: &[u8]) -> bool {
@@ -458,6 +486,13 @@ impl CompiledGrammarRuntime {
                 });
             }
         }
+        if comment_start_bytes[usize::from(b' ')]
+            || comment_start_bytes[usize::from(b'\t')]
+            || comment_start_bytes[usize::from(b'\r')]
+            || comment_start_bytes[usize::from(b'\n')]
+        {
+            has_ws_skip = false;
+        }
 
         let tok_dfas: Vec<CompiledTokDfa> = active_tok_dfas
             .into_iter()
@@ -510,6 +545,128 @@ impl CompiledGrammarRuntime {
     }
 
     /// Exact lexer-backed maximal-munch merge oracle (`FMT-25` Law 2): checks whether emitting
+    /// Sound Pass-0 static merge-freedom matrix (`stride * stride`, indexed by `prev_tid * stride + next_tid`).
+    ///
+    /// A `true` cell mathematically guarantees [`Self::tokens_merge_under_lexer`] returns `false`
+    /// for EVERY `(prev, next, next2, adjacent_raw)` realizing `(prev_tid, next_tid)` under this
+    /// grammar's compiled lexical/comment/hazard tables, letting Pass 2 return `false` in 1 L1 load.
+    #[must_use]
+    #[expect(clippy::too_many_lines, reason = "Pass-0 static merge-safety matrix prover over Lit/Tok pairs")]
+    pub(crate) fn build_pair_merge_safe_matrix(&self) -> Vec<bool> {
+        struct TokMergeInfo {
+            is_ascii: bool,
+            overlaps_comment_start: bool,
+            byte_in_any_matching_dfa: [bool; 256],
+        }
+        let terms = &self.table.cfg.terms;
+        let stride = terms.len();
+        let mut safe = vec![false; stride.saturating_mul(stride)];
+        if stride == 0 {
+            return safe;
+        }
+        let is_ascii_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+        // 1. Any byte appearing at index >= 1 of ANY merge hazard.
+        let mut hazard_tail_bytes = [false; 256];
+        for h in &self.merge_hazards {
+            for &b in h.as_bytes().iter().skip(1) {
+                hazard_tail_bytes[usize::from(b)] = true;
+            }
+        }
+
+        // 2. Per-Tok-DFA conservative reachability info.
+        let tok_active_bytes: Vec<[bool; 256]> = self
+            .tok_dfas
+            .iter()
+            .map(|td| td.dfa.active_bytes())
+            .collect();
+        let mut tok_info_by_tid: Vec<Option<TokMergeInfo>> = (0..stride).map(|_| None).collect();
+        for td in &self.tok_dfas {
+            let tid = usize::from(td.tid);
+            if tid >= stride {
+                continue;
+            }
+            let is_ascii = td.dfa.is_ascii_only();
+            let overlaps_comment_start = (0..256)
+                .any(|b| td.dfa.start_bytes[b] && self.comment_start_bytes[b]);
+            let mut byte_in_any_matching_dfa = [false; 256];
+            for (other_idx, other) in self.tok_dfas.iter().enumerate() {
+                let shares_start = (0..256)
+                    .any(|b| td.dfa.start_bytes[b] && other.dfa.start_bytes[b]);
+                if shares_start {
+                    let ab = &tok_active_bytes[other_idx];
+                    for b in 0..256 {
+                        if ab[b] {
+                            byte_in_any_matching_dfa[b] = true;
+                        }
+                    }
+                }
+            }
+            tok_info_by_tid[tid] = Some(TokMergeInfo {
+                is_ascii,
+                overlaps_comment_start,
+                byte_in_any_matching_dfa,
+            });
+        }
+
+        for p in 0..stride {
+            let row = p * stride;
+            match &terms[p] {
+                CfgTerm::Lit(ps) if !ps.is_empty() && ps.is_ascii() => {
+                    let pb = ps.as_bytes();
+                    let pb0 = usize::from(pb[0]);
+                    let pbl = pb[pb.len() - 1];
+                    let p_hazard_or_comment_or_tok = self.hazard_start_bytes[pb0]
+                        || self.hazard_start_bytes[usize::from(pbl)]
+                        || self.comment_start_bytes[pb0]
+                        || self.tok_start_bytes[pb0];
+                    if p_hazard_or_comment_or_tok {
+                        continue;
+                    }
+                    let p_ends_word = is_ascii_word(pbl);
+                    for n in 0..stride {
+                        match &terms[n] {
+                            CfgTerm::Lit(ns) if !ns.is_empty() && ns.is_ascii() => {
+                                let nb0 = ns.as_bytes()[0];
+                                if !(p_ends_word && is_ascii_word(nb0)) {
+                                    safe[row + n] = true;
+                                }
+                            }
+                            CfgTerm::Tok(_) if !p_ends_word => {
+                                safe[row + n] = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                CfgTerm::Tok(_) => {
+                    let Some(info) = tok_info_by_tid[p].as_ref() else {
+                        continue;
+                    };
+                    if !info.is_ascii || info.overlaps_comment_start {
+                        continue;
+                    }
+                    for n in 0..stride {
+                        if let CfgTerm::Lit(ns) = &terms[n]
+                            && !ns.is_empty()
+                            && ns.is_ascii()
+                        {
+                            let nb0 = ns.as_bytes()[0];
+                            if !is_ascii_word(nb0)
+                                && !hazard_tail_bytes[usize::from(nb0)]
+                                && !info.byte_in_any_matching_dfa[usize::from(nb0)]
+                            {
+                                safe[row + n] = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        safe
+    }
+
     /// `prev` and `next` with zero spaces (optionally followed by `next2`) would merge into a
     /// different literal, regex `Tok` (e.g. `1` + `.` + `0` -> `FloatLit` `1.0`), Unicode word,
     /// or comment opener (`//`, `/*`, `(*`, `{-`, `--`, ...).
@@ -1366,6 +1523,7 @@ fn compute_leading_trivia_flags(src: &str, items: &[ArenaTrivia]) -> u8 {
 
 /// Ultra-fast pure-whitespace Roslyn gap splitter (zero DFA calls, zero allocations).
 #[inline]
+#[expect(clippy::too_many_lines, reason = "fast pure-whitespace Roslyn trivia splitter handling LF, CRLF, and bare CR")]
 fn push_roslyn_ws_only_arena(
     bytes: &[u8],
     gap_start: usize,
@@ -1389,13 +1547,18 @@ fn push_roslyn_ws_only_arena(
             trail_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_TRAIL_NL;
             saw_nl = true;
             break;
-        } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+        } else if b == b'\r' {
+            let nl_len = if i + 1 < gap_end && bytes[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
             out.push(ArenaTrivia {
                 kind: TriviaKind::Newline,
                 start: u32::try_from(i).unwrap_or(u32::MAX),
-                len: 2,
+                len: nl_len,
             });
-            i += 2;
+            i += nl_len as usize;
             trail_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_TRAIL_NL;
             saw_nl = true;
             break;
@@ -1445,13 +1608,18 @@ fn push_roslyn_ws_only_arena(
             });
             i += 1;
             lead_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_LEAD_BLANK;
-        } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+        } else if b == b'\r' {
+            let nl_len = if i + 1 < gap_end && bytes[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
             out.push(ArenaTrivia {
                 kind: TriviaKind::Newline,
                 start: u32::try_from(i).unwrap_or(u32::MAX),
-                len: 2,
+                len: nl_len,
             });
-            i += 2;
+            i += nl_len as usize;
             lead_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_LEAD_BLANK;
         } else {
             let start = i;
@@ -1634,6 +1802,13 @@ fn build_skip_classifiers(
                 is_block,
             });
         }
+    }
+    if comment_start_bytes[usize::from(b' ')]
+        || comment_start_bytes[usize::from(b'\t')]
+        || comment_start_bytes[usize::from(b'\r')]
+        || comment_start_bytes[usize::from(b'\n')]
+    {
+        has_ws_skip = false;
     }
 
     (false, has_ws_skip, ws_skips, comment_skips, comment_start_bytes)

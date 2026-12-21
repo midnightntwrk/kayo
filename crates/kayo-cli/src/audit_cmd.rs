@@ -91,6 +91,8 @@ pub struct AuditCmdParams<'a> {
     pub no_mutations: bool,
     /// Skip live Z3 `law` proving.
     pub no_prove: bool,
+    /// Skip deterministic generated & grammar differential fuzzing.
+    pub no_fuzz: bool,
     /// Maximum surface mutants per valid spec.
     pub per_spec_mutants: usize,
     /// Replay Lean proofs through every bundled external kernel checker.
@@ -167,6 +169,7 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         run_mutations: !p.no_mutations,
         mutation_cap: p.per_spec_mutants,
         run_prove: !p.no_prove,
+        run_fuzz: !p.no_fuzz,
         next_limit: p.next_limit,
         gate: p.gate,
         paranoid: p.paranoid,

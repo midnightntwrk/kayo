@@ -282,7 +282,7 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
     out
 }
 
-/// Decodes `KLT1` binary tables back into a ready-to-run [`KayoLangEngine`].
+/// Decodes `KLT3` binary tables back into a ready-to-run [`KayoLangEngine`].
 ///
 /// # Errors
 /// Returns an error description if the embedded binary is corrupt or truncated.
