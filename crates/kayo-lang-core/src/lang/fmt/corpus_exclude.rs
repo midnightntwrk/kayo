@@ -316,7 +316,7 @@ fn load_manifest_exclusions_with_stat(
     let fstat = f.metadata().ok().and_then(|m| FileStat::from_metadata(&m));
     let mut raw = String::new();
     if f.read_to_string(&mut raw).is_err() {
-        return (fstat, None);
+        return (None, None);
     }
     if let Ok(parsed) = toml::from_str::<MinimalExclusionManifest>(&raw) {
         if parsed.spec.driver.as_deref() == Some("source") {

@@ -3157,4 +3157,30 @@ grammar HexMultiG: HexMultiLex <-> HMulti {
             Some("-5".to_owned())
         );
     }
+
+    #[test]
+    fn ws_superset_skip_handles_form_feed_and_vertical_tab_with_fast_path() {
+        let src = r#"
+enum PairAst { Pair(Str, Str) }
+tokens FfLex {
+    #[skip] Ws = "[ \t\r\n\x0b\x0c]+",
+    Id: Str = "[a-z]+",
+}
+grammar FfG: FfLex <-> PairAst {
+    Id(a) Id(b) <-> PairAst::Pair(a, b);
+}
+"#;
+        let g = first_grammar(src);
+        assert!(
+            grammar_accepts_str(&g, "a\x0cb"),
+            "superset ws skip [ \\t\\r\\n\\x0b\\x0c]+ must still skip \\x0c when has_ws_skip is true"
+        );
+        assert!(
+            grammar_accepts_str(&g, "a\x0bb"),
+            "superset ws skip [ \\t\\r\\n\\x0b\\x0c]+ must still skip \\x0b when has_ws_skip is true"
+        );
+        let cst = parse_grammar_cst_resilient(&g, "a\x0cb\x0c");
+        assert!(cst.diagnostics.is_empty(), "diagnostics={:?}", cst.diagnostics);
+        assert_eq!(cst.arena.full_text(), "a\x0cb\x0c");
+    }
 }

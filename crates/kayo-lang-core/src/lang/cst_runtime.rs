@@ -1493,7 +1493,11 @@ impl CompiledGrammarRuntime {
     ) -> SkipDfaStep {
         let b = bytes[pos];
         let check_comments = try_comments && self.comment_start_bytes[usize::from(b)];
-        if !check_comments && (self.has_ws_skip || self.ws_skips.is_empty()) {
+        if !check_comments
+            && (self.ws_skips.is_empty()
+                || !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c')
+                || (self.has_ws_skip && matches!(b, b' ' | b'\t' | b'\r' | b'\n')))
+        {
             return SkipDfaStep::None;
         }
         let mut comment_best: Option<(usize, bool)> = None;
