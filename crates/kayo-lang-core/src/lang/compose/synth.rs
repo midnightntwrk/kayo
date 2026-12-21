@@ -711,12 +711,12 @@ impl PureScope {
                 "a quantifier predicate cannot invoke a handled effect: it short-circuits and runs a data-dependent number of times",
             ),
             Self::MachineRunArm => LangError::refusal(
-                "effect-in-machine-run",
+                "machine-run-in-world1",
                 sp,
                 "a `Machine::run` handle-arm argument cannot invoke a handled effect: it runs once per suspended step",
             ),
             Self::HookBind => LangError::refusal(
-                "effect-in-hook-bind",
+                "machine-run-in-world1",
                 sp,
                 "a hook binding cannot invoke a handled effect: it runs once per mocked hook call",
             ),
@@ -2619,7 +2619,7 @@ mod effect_scope_tests {
             refusal_code(
                 "fn f() -> Int { let t = Job::run({ n: 0 }) handle { Step(k) => resume(Counter::inc()) }; 0 }"
             ),
-            Some("effect-in-machine-run")
+            Some("machine-run-in-world1")
         );
     }
 
@@ -2629,13 +2629,13 @@ mod effect_scope_tests {
             refusal_code(
                 "fn f() -> Int { let t = Job::run({ n: 0 }) with { Io::read() => Counter::inc() }; 0 }"
             ),
-            Some("effect-in-hook-bind")
+            Some("machine-run-in-world1")
         );
         assert_eq!(
             refusal_code(
                 "fn f() -> Int { let t = Job::init({ n: 0 }) with { Io::read(Counter::inc()) => 1 }; 0 }"
             ),
-            Some("effect-in-hook-bind")
+            Some("machine-run-in-world1")
         );
     }
 

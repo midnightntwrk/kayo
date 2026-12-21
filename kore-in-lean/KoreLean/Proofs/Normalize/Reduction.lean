@@ -1087,6 +1087,7 @@ theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known.values)
   unfold Context.groundCall at hit
   obtain ⟨_, step⟩ := Written.after_guard hit
   obtain ⟨_, _, step⟩ := Option.bind_eq_some_iff.mp step
+  obtain ⟨_, step⟩ := Written.after_guard step
   obtain ⟨env, _, step⟩ := Option.bind_eq_some_iff.mp step
   obtain ⟨same, step⟩ := Written.after_guard step
   obtain ⟨ok, step⟩ := Written.after_guard step
@@ -1199,7 +1200,7 @@ theorem groundRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
       split
       next ds q found =>
         obtain ⟨e,mem,hit⟩ := uniqueMatch_mem found
-        obtain ⟨rd,rep⟩ := groundCall b prior safe hp (eqs.normal _ _ lookup e (List.mem_filter.mp mem).1) hit
+        obtain ⟨rd,rep⟩ := groundCall b prior safe hp (eqs.normal _ _ lookup e mem) hit
         exact rep.trans (safe ds rd _ _ rep.checked)
       · exact .refl hp
     · exact .refl hp

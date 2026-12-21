@@ -581,7 +581,13 @@ fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> String {
         .tokens
         .iter()
         .filter(|t| t.is_skip)
-        .map(|t| format!("/{}/", escape_js_regex(&t.pattern)))
+        .map(|t| {
+            if t.scope == "whitespace" {
+                format!("/{}/", escape_js_regex(&t.pattern))
+            } else {
+                format!("$.tok_{}", t.name.to_ascii_lowercase())
+            }
+        })
         .collect();
     if !skips.is_empty() {
         let _ = writeln!(out, "  extras: $ => [{}],\n", skips.join(", "));
@@ -616,7 +622,7 @@ fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> String {
         out.push_str("    ),\n");
     }
     for tok in &g.tokens {
-        if !tok.is_skip {
+        if !tok.is_skip || tok.scope != "whitespace" {
             let _ = writeln!(
                 out,
                 "    tok_{}: _ => /{}/,",
@@ -732,11 +738,12 @@ fn emit_treesitter_highlights(g: &CoreGrammar) -> String {
         let _ = writeln!(out, "[{ps}] @punctuation.bracket");
     }
     for tok in &g.tokens {
-        if !tok.is_skip {
+        if !tok.is_skip || tok.scope != "whitespace" {
             let cap = match tok.scope.as_str() {
                 "number" => "@number".to_owned(),
                 "ident" => "@variable".to_owned(),
                 "string" => "@string".to_owned(),
+                "block_comment" => "@comment".to_owned(),
                 other => format!("@{other}"),
             };
             let _ = writeln!(out, "(tok_{}) {cap}", tok.name.to_ascii_lowercase());

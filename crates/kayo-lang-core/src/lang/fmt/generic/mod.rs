@@ -2,10 +2,10 @@
 //! Topiary-inspired generic self-checking CST formatter for any user-defined [`CoreGrammar`].
 //!
 //! Organized into six cohesive submodules (`FMT-30c`):
-//! - `policy`: Stage-0 precompiled formatting policy & static `ProdLayoutPlan`.
+//! - `policy`: Pass-0 precompiled formatting policy & static `ProdLayoutPlan`.
 //! - `ir`: flat 8-byte `Copy` `FmtOp` IR and packed `TokenEdges`.
-//! - `lower`: Stage-1 CST -> `FmtOp` lowering pass.
-//! - `print`: Stage-2 linear monomorphized (`Emit | Verify | LintOnly`) printer.
+//! - `lower`: Pass-1 CST -> `FmtOp` lowering pass.
+//! - `print`: Pass-2 linear monomorphized (`Emit | Verify | LintOnly`) printer.
 //! - `coverage`: 2D formatter coverage accounting, `LR(1)` spacing boundaries, and mutant catalog.
 //! - `pipeline`: self-checking, resilient, range, and cleanup entry points.
 

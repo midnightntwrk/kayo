@@ -23,7 +23,7 @@ mod grammar;
 mod machine;
 mod mapping;
 pub(crate) mod prelude;
-mod project;
+pub(crate) mod project;
 pub use project::TOOLCHAIN;
 
 use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad};

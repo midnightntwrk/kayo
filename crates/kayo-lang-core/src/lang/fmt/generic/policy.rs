@@ -92,7 +92,7 @@ pub(super) enum ChildBindingAction {
     Indent,
 }
 
-/// Static classification of a balanced `{ ... }` pair in a production's RHS (`FMT-30c` Stage 0).
+/// Static classification of a balanced `{ ... }` pair in a production's RHS (`FMT-30c` Pass 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BracePlanKind {
     /// Always formats as a multiline block (collapsing `{}` if empty and comment-free).
@@ -108,7 +108,7 @@ pub(crate) enum BracePlanKind {
     InlineOnly,
 }
 
-/// One precompiled `{ ... }` pair in a production's RHS (`FMT-30c` Stage 0).
+/// One precompiled `{ ... }` pair in a production's RHS (`FMT-30c` Pass 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BracePairPlan {
     pub(crate) open_idx: u16,
@@ -118,9 +118,9 @@ pub(crate) struct BracePairPlan {
 
 /// One statically verified delimited steerable span `(open_idx..=close_idx)` whose inner RHS
 /// is strictly `[SteerableList]` or `[Head, SepLit, SteerableList]` with zero nested delimiters
-/// (`FMT-30c` Stage 0 — makes P0-1 nested-delimiter corruption structurally unrepresentable!).
+/// (`FMT-30c` Pass 0 — makes P0-1 nested-delimiter corruption structurally unrepresentable!).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "compact Stage-0 plan flags precompiled once per grammar production")]
+#[expect(clippy::struct_excessive_bools, reason = "compact Pass-0 plan flags precompiled once per grammar production")]
 pub(crate) struct DelimSteerablePlan {
     pub(crate) open_idx: u16,
     pub(crate) close_idx: u16,
@@ -137,7 +137,7 @@ pub(crate) struct DelimSteerablePlan {
 }
 
 /// Precompiled per-production layout plan computed ONCE from `prod.rhs` + format directives
-/// (`FMT-30c` Stage 0).
+/// (`FMT-30c` Pass 0).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ProdLayoutPlan {
     pub(crate) brace_plans: Vec<BracePairPlan>,
@@ -190,7 +190,7 @@ pub struct CompiledFormatPolicy {
     pub(super) separators: BTreeSet<String>,
     /// Interned separator string table indexed by `sep_id: u16` (index `0` is always `","`).
     pub(crate) sep_table: Vec<String>,
-    /// Precompiled per-production layout plans indexed by `prod_idx` (`FMT-30c` Stage 0).
+    /// Precompiled per-production layout plans indexed by `prod_idx` (`FMT-30c` Pass 0).
     pub(crate) prod_plans: Vec<ProdLayoutPlan>,
     /// Static `can_derive_empty[nt]` fixed-point over `cfg.prods` (valid even on `KLT3` tables).
     pub(crate) nt_can_derive_empty: Vec<bool>,
@@ -820,7 +820,7 @@ impl CompiledFormatPolicy {
             .map_or(",", String::as_str)
     }
 
-    /// Returns the precompiled Stage-0 [`ProdLayoutPlan`] for `prod_idx`.
+    /// Returns the precompiled Pass-0 [`ProdLayoutPlan`] for `prod_idx`.
     #[inline]
     pub(crate) fn layout_plan(&self, prod_idx: usize) -> Option<&ProdLayoutPlan> {
         self.prod_plans.get(prod_idx)
@@ -874,10 +874,10 @@ impl CompiledFormatPolicy {
 
 /// Computes `can_derive_empty[nt]` and `can_start_with_brace[nt]` via fixed-point iteration over
 /// `cfg.prods` (independent of `cfg.nullable`/`cfg.first`, which `KLT3` does not serialize), then
-/// compiles one [`ProdLayoutPlan`] per production (`FMT-30c` Stage 0).
+/// compiles one [`ProdLayoutPlan`] per production (`FMT-30c` Pass 0).
 #[expect(
     clippy::too_many_lines,
-    reason = "single-pass Stage-0 static layout plan compiler over CFG productions"
+    reason = "single-pass Pass-0 static layout plan compiler over CFG productions"
 )]
 fn compile_prod_layout_plans(
     rt: &CompiledGrammarRuntime,

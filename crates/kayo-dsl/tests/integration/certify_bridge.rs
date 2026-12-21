@@ -153,7 +153,7 @@ impl Project {
     fn check_bridge_audit(report: &str) {
         for msg in [
             "Three-leg trace agreement",
-            "Logic-only isolation passed (72 KORE modules)",
+            "Logic-only isolation passed (73 KORE modules)",
             "KAYO-MACHINE matched",
         ] {
             assert!(report.contains(msg), "{report}");

@@ -44,7 +44,7 @@ expect = "ok:ok"
             legs: vec![CompareLeg::CoreEval],
             legs_source: LegsSource::Fast,
             run_mutations: false,
-            run_prove: false,
+            run_prove: true,
             gate: true,
             ..AuditOptions::default()
         },

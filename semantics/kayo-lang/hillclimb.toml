@@ -1693,6 +1693,11 @@ id = "fmt-merge-hazards-and-lint-boundaries-out"
 file = "corpus/fmt/merge-hazards-and-lint-boundaries.out.kayo"
 expect = "ok:int(52)"
 
+[[program]]
+id = "140-stuck-and-trailing-sep"
+file = "corpus/140-stuck-and-trailing-sep.kayo"
+expect = "ok:int(3)"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]

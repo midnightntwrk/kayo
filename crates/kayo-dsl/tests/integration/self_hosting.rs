@@ -118,6 +118,15 @@ fn stage2_k_in_kayo_emits_valid_executable_kore_and_agrees_across_all_legs() {
 
 #[test]
 fn stage2_kayo_in_kayo_self_hosts_across_all_legs_and_kills_hillclimb_mutants() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run_stage2_kayo_in_kayo_self_host)
+        .expect("spawn self-host worker")
+        .join()
+        .expect("self-host worker");
+}
+
+fn run_stage2_kayo_in_kayo_self_host() {
     let path = repo_path("semantics/kayo-in-kayo/kayo-in-kayo.kayo");
     let src = fs::read_to_string(&path).expect("read kayo-in-kayo.kayo");
 

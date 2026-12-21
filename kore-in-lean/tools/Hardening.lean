@@ -128,6 +128,34 @@ private def countdown (n : Nat) : Context :=
 #guard cut ((countdown 384).groundRoundsM 100 1 2
   (.app (head "ite") [.dv boolSort "true", int 7, int 8])) 100 100 .depth
 
+private def shared := (List.range 64).foldl (fun p _ => unary "step1" p) (int 1)
+private def frame := GroundFrame.bind {} [shared] 131
+private def testCall (cap : Nat) :=
+  let args := [Pat.var x, .var x]
+  let e : Equation := ⟨head "down", [.var x], .app (head "sub") args,
+    some (.cmp .eq s s (.var x) (.var x)), none⟩
+  (countdown 0).groundCallM frame (fun _ _ => pure (.top s)) cap e.head [shared] e
+
+#guard match (testCall 131).run ⟨10, 8, false⟩ with
+  | .ok (some (_, q), a) => a.output == 0 && q == .app (head "sub") [shared, shared]
+  | _ => false
+#guard cut (testCall 130) 10 8 .output
+#guard cut (testCall 131) 10 7 .output
+#guard cut (groundPremiseM pure frame.sizes 130 [(x, shared)]
+  (some (.cmp .eq s s (.var x) (.var x)))) 10 8 .output
+#guard substCost (fun _ => some shared) (.bind .ex s x (.var x)) 2 frame.sizes == some 0
+
+private def pick := Pat.app (head "ite") [.dv boolSort "true", shared, int 8]
+#guard match ((countdown 0).chooseBranchM pure pick).run ⟨10, 2, false⟩ with
+  | .ok (some q, a) => q == shared && a.output == 0
+  | _ => false
+#guard match ((countdown 0).groundRootM frame (fun _ => pure) 131 pick).run ⟨10, 1, false⟩ with
+  | .ok (q, a) => q == shared && a.output == 0
+  | _ => false
+#guard match ((countdown 0).groundEvalM 131 1 none frame shared).run ⟨1, 0, false⟩ with
+  | .ok (q, a) => q == shared && a.work == 0 && !a.truncated
+  | _ => false
+
 end Countdown
 
 -- D-09 through D-12

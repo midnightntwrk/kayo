@@ -187,6 +187,14 @@ pub(super) fn run_kayo_corpus_audit(
                         cache,
                         &mut proofs,
                     );
+                } else {
+                    super::proofs::collect_grammar_proofs(
+                        id,
+                        &core,
+                        flow_meta.audit.grammar_class,
+                        &flow_meta.audit.grammar_class_overrides,
+                        &mut proofs,
+                    );
                 }
                 assertions.inspect(id, &core, &flow_meta.audit, &proofs, &[]);
                 clock.record(|t| &mut t.proofs_ms);
@@ -1057,10 +1065,18 @@ fn audit_prepared_driver<'scope>(
             objects.cache,
         )
     } else {
-        ProofAuditSummary {
+        let mut summary = ProofAuditSummary {
             z3_available: z3_available(),
             ..ProofAuditSummary::default()
-        }
+        };
+        super::proofs::collect_grammar_proofs(
+            &spec_label,
+            base_core,
+            flow_meta.audit.grammar_class,
+            &flow_meta.audit.grammar_class_overrides,
+            &mut summary,
+        );
+        summary
     };
 
     clock.record(|t| &mut t.proofs_ms);

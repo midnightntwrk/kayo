@@ -2578,23 +2578,22 @@ fn lean_driver_source(
     source: &str,
     boundary: Option<usize>,
 ) -> (kayo_process::ProcessSpec, std::borrow::Cow<'_, str>) {
-    use super::backend::lean::prelude;
+    use super::backend::lean::{prelude, project};
     static PREFIX: std::sync::OnceLock<Option<(String, PathBuf)>> = std::sync::OnceLock::new();
+    let opts = project::options();
     if let Some(boundary) = boundary {
         let (world, tests) = source.split_at(boundary);
         if let Ok(dir) = lean_module(&format!("{world}end KayoSpec\n")).inspect_err(|err| {
             eprintln!("Lean comparison cache failed, falling back to the shared prelude: {err}");
         }) {
-            let body = format!(
-                "import KayoCompare\n{}namespace KayoSpec\n{tests}",
-                prelude::OPTIONS
-            );
+            let body = format!("import KayoCompare\n{opts}namespace KayoSpec\n{tests}");
             return (lean_spec().env("LEAN_PATH", dir), body.into());
         }
     }
     let prepared = PREFIX.get_or_init(|| {
         let mut common = String::new();
         prelude::common(&mut common);
+        common.replace_range(..prelude::OPTIONS.len(), opts);
         let dir = lean_module(&common)
             .inspect_err(|err| {
                 eprintln!("Lean prelude cache failed, falling back to full source: {err}");
@@ -2605,7 +2604,7 @@ fn lean_driver_source(
     if let Some((prefix, dir)) = prepared
         && let Some(rest) = source.strip_prefix(prefix)
     {
-        let body = format!("import KayoCompare\n{}{rest}", prelude::OPTIONS);
+        let body = format!("import KayoCompare\n{opts}{rest}");
         return (lean_spec().env("LEAN_PATH", dir), body.into());
     }
     if prepared.is_some() {

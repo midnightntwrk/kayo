@@ -141,8 +141,11 @@ def runtimePlugin (x : Request) (cache : Equality.Cache) : Plugin :=
 theorem runtimePlugin_eq (x : Request) :
     runtimePlugin x (Equality.prepare x.signature x.readings) = runtime.compile x := rfl
 
-def runtimeCompiler : Exec.HostCompiler :=
-  fun x => (runtimePlugin x (cache x)).host
+@[noinline, nospecialize] private def compileAs {α : Type} (project : Plugin → α) (x : Request) : α :=
+  project (runtimePlugin x (cache x))
+
+@[macro_inline] def runtimeCompiler : Exec.HostCompiler :=
+  compileAs Plugin.host
 
 theorem runtimeCompiler_eq : runtimeCompiler = runtime.host := rfl
 

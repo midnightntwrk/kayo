@@ -177,17 +177,19 @@ private theorem groundAllM_refines (hf : ∀ p, Refines (f p) (g p)) (p : Pat) :
     rw [groundAll.eq_2 _ _ h]; exact (hf _).probed.bind (ret _)
 
 private theorem groundPremiseM_refines (hf : ∀ p, Refines (f p) (g p))
-    (cap : Nat) (env : Bindings) (p : Option Pat) :
-    Refines (groundPremiseM f cap env p) (groundPremise g cap env p) := by
+    (cache : List SizeTree) (cap : Nat) (env : Bindings) (p : Option Pat) :
+    Refines (groundPremiseM f cache cap env p) (groundPremise g cache cap env p) := by
   cases p with
   | none => exact ret _
   | some p =>
     rw [groundPremiseM, groundPremise]
-    refine (inst cap env p).bind ?_
+    refine (charge cap p).bind ?_
     dsimp only
-    split
-    next h => rw [h]; exact groundAllM_refines hf _
-    next h => rw [Bool.eq_false_iff.mpr h]; exact ret _
+    cases fitsTemplate cache cap env p
+    · exact ⟨none, fun _ => True.intro⟩
+    cases p.freeVars.all fun x => (env.lookup x).isSome
+    · exact ret _
+    · exact groundAllM_refines hf _
 
 section
 variable {check : GroundRecur} {spec : GroundFrame → Pat → Pat}
@@ -201,25 +203,29 @@ private theorem groundCallM_refines (hf : ∀ ds p, Refines (check ds p) (spec d
   cases ctx.guessArgs [] e.args args with
   | none => exact ret _
   | some initial =>
+    cases ctx.directed h e
+    · exact ret _
     cases he : e.premise.elim (some initial) (ctx.guessPremise initial) with
     | none => simp only [guard, ↓reduceIte, pure_bind, Option.bind_eq_bind, Option.bind_some, he]; exact ret _
     | some env =>
       simp only [guard, ↓reduceIte, pure_bind, Option.bind_eq_bind, Option.bind_some, he]
-      refine (inst cap env _).bind ?_
+      refine (charge cap _).bind ?_
+      let opened := ctx.unpack known e.args args
+      let done := opened.bind (env.map Prod.snd) cap
+      cases fitsTemplate done.sizes cap env (.app e.head e.args)
+      · exact ⟨none, fun _ => True.intro⟩
       cases (Pat.subst KSort.var (fun x => env.lookup x) (.app e.head e.args) == .app h args)
       · exact ret _
-      let opened := ctx.unpack known e.args args
       cases env.all (fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
         ctx.checkedValue opened.values b.2)
       · exact ret _
-      let done := opened.bind (env.map Prod.snd) cap
-      refine (groundPremiseM_refines (hf done) (cap * 8) env e.premise).bind ?_
-      cases groundPremise (spec done) (cap * 8) env e.premise
+      refine (groundPremiseM_refines (hf done) done.sizes (cap * 8) env e.premise).bind ?_
+      cases groundPremise (spec done) done.sizes (cap * 8) env e.premise
       · exact ret _
-      refine (inst cap env e.rhs).bind ?_
-      let rhs := Pat.subst KSort.var (fun x => env.lookup x) e.rhs
-      cases ((SizeTree.measure done.sizes rhs cap).isSome &&
-        e.rhs.freeVars.all fun x => (env.lookup x).isSome) <;> exact ret _
+      refine (charge cap e.rhs).bind ?_
+      cases fitsTemplate done.sizes cap env e.rhs
+      · exact ⟨none, fun _ => True.intro⟩
+      cases e.rhs.freeVars.all fun x => (env.lookup x).isSome <;> exact ret _
 
 private theorem uniqueMatchM_refines {f : α → GroundM (Option β)} {g : α → Option β}
     (key : β → Pat) (rank : α → Option Int) (xs : List α)
@@ -251,8 +257,8 @@ private theorem uniqueMatchM_refines {f : α → GroundM (Option β)} {g : α �
           · exact ih _
       · exact ih _
 
-private theorem emitted (cap : Nat) (p : Pat) : Refines (emitGround cap p) p :=
-  (charge cap p).bind (ret _)
+private theorem emitted (p : Pat) : Refines (emitGround p) p :=
+  output.bind (ret _)
 
 private theorem groundRootM_refines (hf : ∀ ds p, Refines (check ds p) (spec ds p))
     (ctx : Context) (known : GroundFrame) (cap : Nat) (p : Pat) :
@@ -262,19 +268,19 @@ private theorem groundRootM_refines (hf : ∀ ds p, Refines (check ds p) (spec d
     rw [groundRootM, groundRoot]
     dsimp only
     split
-    · exact emitted _ _
+    · exact emitted _
     cases ctx.info.equations[h.name]? with
     | none => exact ret _
     | some es =>
       refine (uniqueMatchM_refines _ _ _ (groundCallM_refines hf ctx known cap h args)).bind ?_
       dsimp only
-      cases Equation.uniqueMatch Prod.snd Equation.rank (es.filter (ctx.directed h))
+      cases Equation.uniqueMatch Prod.snd Equation.rank es
           (ctx.groundCall known spec cap h args) with
       | NoMatch => exact ret _
       | Conflict => exact ⟨none, fun _ => True.intro⟩
       | Unique hit => exact hf _ _
-  | cmp op => cases op <;> exact emitted _ _
-  | _ => exact emitted _ _
+  | cmp op => cases op <;> exact emitted _
+  | _ => exact emitted _
 
 end
 
@@ -346,8 +352,8 @@ private theorem denyCaseM_refines (hf : ∀ ds p, Refines (check ds p) (spec ds 
 end
 
 private theorem chooseBranchM_refines (hf : ∀ p, Refines (f p) (g p))
-    (ctx : Context) (cap : Nat) (p : Pat) :
-    Refines (ctx.chooseBranchM f cap p) (ctx.chooseBranch g p) := by
+    (ctx : Context) (p : Pat) :
+    Refines (ctx.chooseBranchM f p) (ctx.chooseBranch g p) := by
   unfold chooseBranchM chooseBranch
   split
   next h a b c =>
@@ -356,7 +362,7 @@ private theorem chooseBranchM_refines (hf : ∀ p, Refines (f p) (g p))
       dsimp only
       split
       · exact ret _
-      · exact (charge _ _).bind (ret _)
+      · exact output.bind (ret _)
     · exact ret _
   · exact ret _
 
@@ -383,22 +389,23 @@ private theorem step_refines {n : Nat} {f : GroundFn}
     · exact ⟨false, h⟩
   obtain ⟨d, hr⟩ := choice
   rw [groundEvalM]
+  by_cases hit : ds.values.contains p
+  · simp only [hit, ↓reduceIte]
+    exact ⟨p, visit.bind (ret _), .inl rfl⟩
+  simp only [hit]
   suffices ∀ m : GroundM Pat, Refines m (ctx.groundStep cap f d parent ds p) →
       ∃ y, Refines (spendWork 1 >>= fun _ => deferProbe p m) y 1 ∧
         (y = p ∨ ∃ d, y = ctx.groundStep cap f d parent ds p) by
     apply this
-    unfold groundStep
-    split
-    · exact ret _
+    simp only [groundStep, hit]
     refine (denyCaseM_refines
       (fun vs r => (ih none {ds with values := vs ++ ds.values} r).free) _ _ _).bind ?_
     split
     · exact output.bind (ret _)
-    refine (chooseBranchM_refines (fun r => (ih none ds r).free) _ _ _).bind ?_
+    refine (chooseBranchM_refines (fun r => (ih none ds r).free) _ _).bind ?_
     split
     · exact (ih _ _ _).free
     refine (descendM_refines (fun r => (ih (ctx.spineHead p) ds r).free) _).bind ?_
-    dsimp only
     cases (ctx.spineHead p).isSome && ctx.spineHead p == parent
     · simp only [Bool.or_false]; exact hr
     · simp only [Bool.or_true, ↓reduceIte]; exact ret _

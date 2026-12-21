@@ -119,8 +119,6 @@ impl AuditSettings {
     pub(super) fn needs_proofs(&self) -> bool {
         self.lean_proofs == LeanProofsRequirement::Verified
             || self.strict_bounds()
-            || self.grammar_class != super::GrammarClassRequirement::Any
-            || !self.grammar_class_overrides.is_empty()
             || self.laws == LawsRequirement::AllProved
             || self.determinism == DeterminismRequirement::Strict
             || self

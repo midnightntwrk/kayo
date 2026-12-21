@@ -50,8 +50,8 @@ fn parity(root: &Path, count: usize, supported: bool) {
         assert_eq!(
             projections,
             BTreeMap::from([
-                ("result", 252),
-                ("static-check", 252),
+                ("result", 253),
+                ("static-check", 253),
                 ("modules-check", 50)
             ])
         );
@@ -65,7 +65,7 @@ fn native_coverage_full_corpora() {
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
             parity(&root.join("kayo-lang-ir"), 100, true);
-            parity(&root.join("kayo-lang"), 554, true);
+            parity(&root.join("kayo-lang"), 556, true);
         })
         .expect("spawn parity worker")
         .join()

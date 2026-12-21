@@ -1,0 +1,26 @@
+effect Counter {
+    fn inc() -> Int;
+}
+
+machine CounterH {
+    tapes { n: Int }
+    rule inc() -> Int { n: x => x + 1, } where { x }
+}
+
+machine Client[Counter] {
+    tapes { xs: List<Int>, ok: Bool }
+    rule tick() {
+        xs: ys => ys,
+        ok: _ => (forall x in ys. x == Counter::inc()),
+    }
+}
+
+machine Harness {
+    tapes { c: Client, h: CounterH }
+    rule run() {
+        c: c0 => c1,
+        h: h0 => h1,
+    } where {
+        let (c1, h1) = handle c0.tick() with { Counter => h0 };
+    }
+}

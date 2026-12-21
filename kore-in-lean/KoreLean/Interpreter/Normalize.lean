@@ -2312,11 +2312,11 @@ def groundAll (check : Pat → Pat) : Pat → Bool
   | .bin .conj _ p q => isTop (check p) && groundAll check q
   | p => isTop (check p)
 
-def groundPremise (check : Pat → Pat) (cap : Nat) (env : Bindings) : Option Pat → Bool
+def groundPremise (check : Pat → Pat) (cache : List SizeTree) (cap : Nat) (env : Bindings) : Option Pat → Bool
   | none => true
   | some p =>
     let q := p.subst KSort.var (fun x => env.lookup x)
-    q.fits cap && q.closed && groundAll check q
+    fitsTemplate cache cap env p && (p.freeVars.all fun x => (env.lookup x).isSome) && groundAll check q
 
 structure GroundFrame where
   values : List Pat := []
@@ -2349,6 +2349,7 @@ def groundCall (ctx : Context) (known : GroundFrame) (check : GroundFrame → Pa
     (h : Head) (args : List Pat) (eqn : Equation) : Option (GroundFrame × Pat) := do
   guard (h == eqn.head)
   let initial ← ctx.guessArgs [] eqn.args args
+  guard (ctx.directed h eqn)
   let env ← eqn.premise.elim (some initial) (ctx.guessPremise initial)
   let inst := fun p : Pat => p.subst KSort.var (fun x => env.lookup x)
   guard (inst (.app eqn.head eqn.args) == .app h args)
@@ -2358,9 +2359,9 @@ def groundCall (ctx : Context) (known : GroundFrame) (check : GroundFrame → Pa
   let done := opened.bind (env.map Prod.snd) cap
   -- An owise premise can repeat a large argument in every alternative.
   -- Bound this expansion separately from the right side.
-  guard (groundPremise (check done) (cap * 8) env eqn.premise)
+  guard (groundPremise (check done) done.sizes (cap * 8) env eqn.premise)
   let rhs := inst eqn.rhs
-  guard ((SizeTree.measure done.sizes rhs cap).isSome &&
+  guard (fitsTemplate done.sizes cap env eqn.rhs &&
     eqn.rhs.freeVars.all fun x => (env.lookup x).isSome)
   return (done,rhs)
 
@@ -2376,7 +2377,7 @@ def groundRoot (ctx : Context) (known : GroundFrame) (recur : GroundFrame → Pa
     if out != raw then out else
       match ctx.info.equations[h.name]? with
       | some eqns =>
-        match Equation.uniqueMatch Prod.snd Equation.rank (eqns.filter (ctx.directed h))
+        match Equation.uniqueMatch Prod.snd Equation.rank eqns
             (ctx.groundCall known recur cap h args) with
         | .Unique (done,rhs) => recur done rhs
         | _ => raw
@@ -2486,45 +2487,52 @@ def groundAllM (check : Pat → GroundM Pat) : Pat → GroundM Bool
     if isTop (← probe (check p)) then groundAllM check q else return false
   | p => do return isTop (← probe (check p))
 
-def groundPremiseM (check : Pat → GroundM Pat) (cap : Nat) (env : Bindings) :
+def groundPremiseM (check : Pat → GroundM Pat) (cache : List SizeTree) (cap : Nat) (env : Bindings) :
     Option Pat → GroundM Bool
   | none => pure true
   | some p => do
-    let q ← instantiateChecked cap env p
-    if q.fits cap && q.closed then groundAllM check q else return false
+    chargeTerm cap p
+    unless fitsTemplate cache cap env p do throw .output
+    if p.freeVars.all fun x => (env.lookup x).isSome then
+      groundAllM check (p.subst KSort.var (fun x => env.lookup x))
+    else return false
 
 def groundCallM (ctx : Context) (known : GroundFrame) (check : GroundRecur) (cap : Nat)
     (h : Head) (args : List Pat) (eqn : Equation) : GroundM (Option (GroundFrame × Pat)) := do
   if !(h == eqn.head) then return none
   let some initial := ctx.guessArgs [] eqn.args args | return none
+  if !ctx.directed h eqn then return none
   let some env := eqn.premise.elim (some initial) (ctx.guessPremise initial) | return none
-  let lhs ← instantiateChecked cap env (.app eqn.head eqn.args)
-  if !(lhs == .app h args) then return none
+  let inst := fun p : Pat => p.subst KSort.var (fun x => env.lookup x)
+  let lhs := Pat.app eqn.head eqn.args
+  chargeTerm cap lhs
   let opened := ctx.unpack known eqn.args args
+  let done := opened.bind (env.map Prod.snd) cap
+  unless fitsTemplate done.sizes cap env lhs do throw .output
+  if !(inst lhs == .app h args) then return none
   if !(env.all fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
       ctx.checkedValue opened.values b.2) then return none
-  let done := opened.bind (env.map Prod.snd) cap
-  if !(← groundPremiseM (check done) (cap * 8) env eqn.premise) then return none
-  let rhs ← instantiateChecked cap env eqn.rhs
-  if (SizeTree.measure done.sizes rhs cap).isSome &&
-      (eqn.rhs.freeVars.all fun x => (env.lookup x).isSome) then
-    return some (done, rhs)
+  if !(← groundPremiseM (check done) done.sizes (cap * 8) env eqn.premise) then return none
+  chargeTerm cap eqn.rhs
+  unless fitsTemplate done.sizes cap env eqn.rhs do throw .output
+  if eqn.rhs.freeVars.all fun x => (env.lookup x).isSome then
+    return some (done, inst eqn.rhs)
   else return none
 
 def groundRootM (ctx : Context) (known : GroundFrame) (recur : GroundRecur) (cap : Nat) :
     Pat → GroundM Pat
   | raw@(.app h args) => do
     let out := ctx.groundHost raw
-    if out != raw then emitGround cap out else
+    if out != raw then emitGround out else
     match ctx.info.equations[h.name]? with
     | none => return raw
     | some eqns =>
-      match ← uniqueMatchM Prod.snd Equation.rank (eqns.filter (ctx.directed h))
+      match ← uniqueMatchM Prod.snd Equation.rank eqns
           (ctx.groundCallM known recur cap h args) with
       | .Unique (done, rhs) => recur done rhs
       | .NoMatch => return raw
       | .Conflict => throw .conflict
-  | p => emitGround cap (ctx.groundRoot known (fun _ => id) cap p)
+  | p => emitGround (ctx.groundRoot known (fun _ => id) cap p)
 
 def descendM (f : Pat → GroundM Pat) :
     Pat → GroundM Pat
@@ -2586,14 +2594,14 @@ def denyCaseM (ctx : Context) (check : List Pat → Pat → GroundM Pat) (cap : 
     return if ← ctx.excludedM check cap a b then some s else none
   | _ => pure none
 
-def chooseBranchM (ctx : Context) (f : Pat → GroundM Pat) (cap : Nat) : Pat → GroundM (Option Pat)
+def chooseBranchM (ctx : Context) (f : Pat → GroundM Pat) : Pat → GroundM (Option Pat)
   | .app h [a,b,c] => do
     if (ctx.info.plain[h.name]?).bind (Builtin.hookName? ·.attrs) == some "KEQUAL.ite" then
       let tested := Pat.app h [← probe (f a),b,c]
       spendOutput 1
       let q := ctx.simplifyRoot tested
       if q == tested then return none
-      chargeTerm cap q
+      spendOutput 1
       return some q
     else return none
   | _ => pure none
@@ -2607,10 +2615,8 @@ def groundEvalM (ctx : Context) (cap : Nat) :
 
   | n + 1, parent, done, p => do
     spendWork 1
+    if done.values.contains p then return p
     deferProbe p do
-      if done.values.contains p then
-        return p
-
       let denied ← ctx.denyCaseM
         (fun vs => ctx.groundEvalM cap n none {done with values := vs ++ done.values})
         cap p
@@ -2621,7 +2627,7 @@ def groundEvalM (ctx : Context) (cap : Nat) :
         return .bot s
       | none =>
         let branch ← ctx.chooseBranchM
-          (ctx.groundEvalM cap n none done) cap p
+          (ctx.groundEvalM cap n none done) p
         match branch with
         | some q =>
           ctx.groundEvalM cap n none done q

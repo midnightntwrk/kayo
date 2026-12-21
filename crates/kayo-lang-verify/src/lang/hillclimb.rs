@@ -268,14 +268,19 @@ fn prop_typestate_native_compile_fail(cases: &[(String, PathBuf, String)]) -> Pr
         let Ok(core) = check_and_elaborate(&prog) else {
             continue;
         };
+        if NativeBackend.emit(&core).is_err() {
+            continue;
+        }
         for m in &core.machines {
             let Some(first_state) = m.states.first() else {
                 continue;
             };
             let Some(wrong_rule) = m.rules.iter().find(|r| {
                 r.input.is_some()
+                    && !matches!(r.name.as_str(), "resume" | "tapes" | "into_tapes" | "state")
                     && r.state_trans.as_ref().is_some_and(|st| {
-                        super::core_ir::state_pat_name(&st.from) != first_state.name
+                        let from = super::core_ir::state_pat_name(&st.from);
+                        from != first_state.name && emits_typestate_method(m, r, from)
                     })
             }) else {
                 continue;

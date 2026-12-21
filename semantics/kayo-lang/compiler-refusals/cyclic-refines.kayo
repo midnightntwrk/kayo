@@ -1,0 +1,9 @@
+machine A refines B {
+    tapes { x: Int }
+    rule step { x: v => v + 1, }
+}
+
+machine B refines A {
+    tapes { x: Int }
+    rule step { x: v => v + 1, }
+}

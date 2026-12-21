@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-//! Stage 1 CST-to-IR lowering (`lower.rs`, `FMT-30c`): traverses a flat [`SyntaxArena`] using
-//! Stage-0 [`ProdLayoutPlan`]s and emits a flat 8-byte `Copy` [`FmtOp`] stream (`LoweredStream`).
+//! Pass 1 CST-to-IR lowering (`lower.rs`, `FMT-30c`): traverses a flat [`SyntaxArena`] using
+//! Pass-0 [`ProdLayoutPlan`]s and emits a flat 8-byte `Copy` [`FmtOp`] stream (`LoweredStream`).
 //!
 //! All scope-dependent spacing (`in:S` `space_*`/`tight_*`, `tight_inside`/`space_inside`, and
 //! `PF_TIGHT`) is resolved statically onto each token's 1-byte [`TokenEdges`] during lowering so
-//! Stage 2 (`print.rs`) is a pure, linear, scope-free interpreter.
+//! Pass 2 (`print.rs`) is a pure, linear, scope-free interpreter.
 
 use super::coverage::{GenericFmtCoverage, GenericFmtMutantKind};
 use super::ir::{EdgeSpacing, FmtOp, ListSpanMeta, LoweredStream, TokenEdges};
@@ -103,8 +103,8 @@ struct ActiveInside<'a> {
     open_op_idx: usize,
 }
 
-/// Stage-1 CST -> [`LoweredStream`] lowerer.
-#[expect(clippy::struct_excessive_bools, reason = "internal Stage-1 lowering flags")]
+/// Pass-1 CST -> [`LoweredStream`] lowerer.
+#[expect(clippy::struct_excessive_bools, reason = "internal Pass-1 lowering flags")]
 pub(super) struct Lowerer<'a> {
     cst: &'a GrammarCstResult,
     arena: &'a SyntaxArena,
@@ -120,7 +120,7 @@ pub(super) struct Lowerer<'a> {
     inside_stack: Vec<ActiveInside<'a>>,
     /// Lightweight `fmt: off` mirror used ONLY for `group` run reset, blank-line suppression
     /// before `fmt: off` block children, and the `DropFmtOffInSteerable` mutant hook.
-    /// Authoritative verbatim gating always lives in Stage 2 (`print.rs`)!
+    /// Authoritative verbatim gating always lives in Pass 2 (`print.rs`)!
     hint_fmt_off: bool,
 }
 
@@ -610,7 +610,7 @@ impl<'a> Lowerer<'a> {
         (is_inline, is_line_nt)
     }
 
-    /// Evaluates Stage-0 [`ProdLayoutPlan::brace_plans`] on `node`'s concrete children in `O(k)`
+    /// Evaluates Pass-0 [`ProdLayoutPlan::brace_plans`] on `node`'s concrete children in `O(k)`
     /// (`k` = number of `{}` pairs in RHS, zero token scanning!).
     fn resolve_active_braces(
         &self,
@@ -685,7 +685,7 @@ impl<'a> Lowerer<'a> {
         out
     }
 
-    #[expect(clippy::too_many_lines, reason = "unified Stage-1 child lowering across Stage-0 brace/steerable/binding plans")]
+    #[expect(clippy::too_many_lines, reason = "unified Pass-1 child lowering across Pass-0 brace/steerable/binding plans")]
     fn lower_node_children(
         &mut self,
         node: NodeId,
@@ -708,7 +708,7 @@ impl<'a> Lowerer<'a> {
         while idx < child_len {
             let el = self.arena.children[child_start + idx];
 
-            // Static Stage-0 `DelimSteerablePlan` dispatch at `open_idx`:
+            // Static Pass-0 `DelimSteerablePlan` dispatch at `open_idx`:
             // - Always eligible for `(`/`[` spans (even inside `PF_BLOCK` nodes like `KFnDecl::Fn`).
             // - Eligible for `{` spans ONLY when `active_braces` is empty (non-block containers
             //   like `KExpr::StructLit`, `KExpr::MachineInit`, inline `KRuleBody::TransBrace`).
@@ -751,7 +751,7 @@ impl<'a> Lowerer<'a> {
                     // Guard against emitting a blank line immediately before a `kayo-fmt: off`
                     // token when it would differ from `engine.rs` — wait: in `engine.rs`
                     // `ensure_blank_line` DID run inside `KBlock` when `at_line_start && !{\n`!
-                    // `BlockOpenMark` in Stage 2 handles `!ends_with("{\n")` automatically!
+                    // `BlockOpenMark` in Pass 2 handles `!ends_with("{\n")` automatically!
                     if self.stream.ops.last().is_some_and(|op| {
                         matches!(
                             op,
@@ -990,7 +990,7 @@ impl<'a> Lowerer<'a> {
                 if idx > 0 && !was_off && blank_lines {
                     self.stream.ops.push(FmtOp::BlankLine);
                 }
-                // Lower normally: Stage 2's single-door `verbatim_off` emits every token verbatim
+                // Lower normally: Pass 2's single-door `verbatim_off` emits every token verbatim
                 // (preserving exact raw bytes and handling any mid-decl `kayo-fmt: on` cleanly!).
                 self.lower_node(item, LowerListMode::Steerable);
                 self.stream.ops.push(FmtOp::Newline);

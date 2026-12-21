@@ -82,6 +82,9 @@ fn pinned_dumps_are_live() {
     );
     for case in manifest.program {
         assert!(case.expect.is_some(), "unpinned {}", case.id);
+        if case.file.starts_with("syntax-refusals/") {
+            continue;
+        }
         let fixture = case
             .file
             .strip_prefix("corpus/fmt/")

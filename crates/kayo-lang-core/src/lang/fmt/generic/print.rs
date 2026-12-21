@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
-//! Stage 2 flat-IR linear printer (`print.rs`, `FMT-30c`), monomorphized over three zero-overhead
+//! Pass 2 flat-IR linear printer (`print.rs`, `FMT-30c`), monomorphized over three zero-overhead
 //! modes (`Emit | Verify | LintOnly`):
-//! - Zero spacing-scope state (pre-resolved onto 1-byte [`TokenEdges`] in Stage 1).
+//! - Zero spacing-scope state (pre-resolved onto 1-byte [`TokenEdges`] in Pass 1).
 //! - Zero retroactive `String::insert_str` (`pending_trailing: TokenId` defers trailing trivia so
 //!   `FmtOp::SynthSep` emits cleanly BEFORE trailing block comments: `1, /* block */`).
 //! - Single-door `kayo-fmt: off`/`on` verbatim handling across both `Token` and `BlockClose`.
@@ -363,7 +363,7 @@ impl PrintSink for LintOnlySink {
 }
 
 // ---------------------------------------------------------------------------
-// Linear Stage-2 Printer
+// Linear Pass-2 Printer
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
@@ -382,7 +382,7 @@ enum PendingBreak {
     BlankLine,
 }
 
-#[expect(clippy::struct_excessive_bools, reason = "compact Stage-2 linear printer state flags")]
+#[expect(clippy::struct_excessive_bools, reason = "compact Pass-2 linear printer state flags")]
 struct Printer<'a, S: PrintSink> {
     rt: &'a CompiledGrammarRuntime,
     cst: &'a GrammarCstResult,
@@ -407,7 +407,7 @@ struct Printer<'a, S: PrintSink> {
 }
 
 impl<'a, S: PrintSink> Printer<'a, S> {
-    #[expect(clippy::too_many_arguments, reason = "internal Stage-2 linear printer constructor")]
+    #[expect(clippy::too_many_arguments, reason = "internal Pass-2 linear printer constructor")]
     fn new(
         rt: &'a CompiledGrammarRuntime,
         cst: &'a GrammarCstResult,
@@ -1063,7 +1063,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "linear Stage-2 dispatch over all 12 FmtOp variants")]
+    #[expect(clippy::too_many_lines, reason = "linear Pass-2 dispatch over all 12 FmtOp variants")]
     fn run(&mut self, stream: &LoweredStream, coverage: &mut GenericFmtCoverage) {
         let ops = &stream.ops;
         for (ip, &op) in ops.iter().enumerate() {
@@ -1258,7 +1258,7 @@ fn has_giant_token(arena: &SyntaxArena, node: NodeId) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Public Stage 1 + Stage 2 entry points
+// Public Pass 1 + Pass 2 entry points
 // ---------------------------------------------------------------------------
 
 pub(crate) fn format_grammar_cst_once<'a>(
@@ -1299,7 +1299,7 @@ pub(crate) fn format_grammar_cst_once<'a>(
     (printer.sink.out, lowerer.coverage, printer.lints)
 }
 
-/// Zero-allocation Pass-2 idempotence verifier via Stage 1 + Stage 2 `VerifySink`.
+/// Zero-allocation Pass-2 idempotence verifier via Pass 1 + Pass 2 `VerifySink`.
 pub(crate) fn verify_grammar_cst_idempotent<'a>(
     rt: &'a CompiledGrammarRuntime,
     cst: &'a GrammarCstResult,
@@ -1339,7 +1339,7 @@ pub(crate) fn verify_grammar_cst_idempotent<'a>(
 }
 
 /// Zero-String-allocation `smashed-line` arena linter via sound `PF_MAYBE_STEERABLE` prefilter +
-/// Stage 1 + Stage 2 `LintOnlySink` (100% parity with `format_grammar_cst_once.lints`!).
+/// Pass 1 + Pass 2 `LintOnlySink` (100% parity with `format_grammar_cst_once.lints`!).
 pub(crate) fn lint_arena_smashed_lines(
     rt: &CompiledGrammarRuntime,
     cst: &GrammarCstResult,

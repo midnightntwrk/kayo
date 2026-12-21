@@ -134,7 +134,7 @@ impl Project {
     }
 }
 
-pub(super) fn options() -> &'static str {
+pub(crate) fn options() -> &'static str {
     prelude::OPTIONS
         .split_once("set_option maxHeartbeats")
         .map_or(prelude::OPTIONS, |(opts, _)| opts)

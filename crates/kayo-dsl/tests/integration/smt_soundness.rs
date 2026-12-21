@@ -424,7 +424,18 @@ fn standalone_ret_expr_and_int_div_do_not_falsely_prove_steps_or_bounds() {
     ";
     let core = elaborate_spec(source).expect("typed rule with -> Int");
     let report = prove_core_laws_with_z3(&core).expect("Z3");
-    assert_eq!(report.laws[0].status, LawProofStatus::Refuted, "{report:?}");
+    assert_eq!(
+        report.laws[0].status,
+        LawProofStatus::Unknown,
+        "a rule whose `where` return expression may refuse must stay Unknown (never falsely Proved or spuriously Refuted): {report:?}"
+    );
+    assert!(
+        report.laws[0]
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("may refuse")),
+        "{report:?}"
+    );
     assert!(
         !report.bounds_warnings.is_empty(),
         "U8 overflow must be warned, not masked by ret_expr: {report:?}"

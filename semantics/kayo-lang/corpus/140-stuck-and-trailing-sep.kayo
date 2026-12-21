@@ -1,0 +1,56 @@
+enum Op { Step, Halt }
+
+enum Item { Num(Int) }
+
+enum Doc {
+    Wrap0(List<Item>),
+    Wrap1(List<Item>),
+    Lead0(List<Item>),
+    Lead1(List<Item>),
+}
+
+tokens DocLex {
+    #[skip] Ws = "[ \\t\\r\\n]+",
+    Num: Int = "[0-9]+",
+}
+
+grammar DocGram: DocLex <-> Doc {
+    Doc {
+        "[" xs:{Item ","?}* "]" <-> Doc::Wrap0(xs);
+        "(" xs:{Item ","?}+ ")" <-> Doc::Wrap1(xs);
+        xs:{Item ","?}* ";" <-> Doc::Lead0(xs);
+        xs:{Item ","?}+ "!" <-> Doc::Lead1(xs);
+    }
+
+    Item {
+        Num(n) <-> Item::Num(n);
+    }
+}
+
+#[stuck(Op::Halt, reason = "explicit terminal halt")]
+machine Runner {
+    tapes { ops: List<Op>, acc: Int }
+    rule run_step {
+        ops: [Op::Step, rest @ ..] => rest,
+        acc: n => n + 1,
+    }
+}
+
+fn mk_op(b: Bool) -> Op {
+    if b { Op::Step } else { Op::Halt }
+}
+
+fn count_doc(d: Option<Doc>) -> Int {
+    match d {
+        Option::Some(Doc::Wrap0(xs))
+        | Option::Some(Doc::Wrap1(xs))
+        | Option::Some(Doc::Lead0(xs))
+        | Option::Some(Doc::Lead1(xs)) => U64::to_int(List::len(xs)),
+        Option::None => 0,
+    }
+}
+
+test stuck_and_trailing_sep {
+    let _ = mk_op(false);
+    count_doc(DocGram_parse_str("[1, 2,]")) + count_doc(DocGram_parse_str("(3,)"))
+}

@@ -641,22 +641,6 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Compute the effect results before the quantifier and quantify over pure values.",
     },
     DiagnosticDoc {
-        code: "effect-in-machine-run",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::EffectsAndHooks,
-        summary: "A `Machine::run` handle-arm argument inside an effect-handled rule invokes a handled effect",
-        explanation: "Handle-arm arguments are evaluated once per suspended step of the inner run, not once at the call site, so the handler state they produce cannot be threaded through the enclosing rule.",
-        how_to_fix: "Compute the effect result before `Machine::run` and pass the pure value to the handle arm.",
-    },
-    DiagnosticDoc {
-        code: "effect-in-hook-bind",
-        phase: DiagnosticPhase::Static,
-        category: DiagnosticCategory::EffectsAndHooks,
-        summary: "A `with { Hook::op(..) => result }` binding inside an effect-handled rule invokes a handled effect",
-        explanation: "Hook-bind arguments and results are evaluated on each mocked hook call, not once at the binding site, so the handler state they produce cannot be threaded through the enclosing rule.",
-        how_to_fix: "Compute the effect result before the `with` block and bind the pure value.",
-    },
-    DiagnosticDoc {
         code: "undeclared-hook",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::EffectsAndHooks,

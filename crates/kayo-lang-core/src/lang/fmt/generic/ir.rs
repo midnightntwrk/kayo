@@ -1,14 +1,14 @@
 #![forbid(unsafe_code)]
 //! Flat, 8-byte `Copy` formatting IR (`FmtOp`, `TokenEdges`, `ListSpanMeta`) for the 3-stage
-//! CST formatter (`Stage 0: ProdLayoutPlan -> Stage 1: lower.rs -> Stage 2: print.rs`, `FMT-30c`).
+//! CST formatter (`Pass 0: ProdLayoutPlan -> Pass 1: lower.rs -> Pass 2: print.rs`, `FMT-30c`).
 //!
 //! Design goals:
 //! - Zero heap allocations per op: every [`FmtOp`] is strictly 8 bytes (`Copy`), compiler-asserted.
-//! - Zero spacing-scope state in Stage 2: named `in:S` scopes, `tight_inside`/`space_inside`, and
+//! - Zero spacing-scope state in Pass 2: named `in:S` scopes, `tight_inside`/`space_inside`, and
 //!   `PF_TIGHT` are pre-resolved onto each token's compact 1-byte [`TokenEdges`] during lowering.
-//! - Zero retroactive `String::insert_str`: Stage 2 uses a 4-byte `pending_trailing: TokenId`
+//! - Zero retroactive `String::insert_str`: Pass 2 uses a 4-byte `pending_trailing: TokenId`
 //!   slot so `SynthSep` emits cleanly BEFORE trailing block comments (`1, /* c */`).
-//! - Single-door `kayo-fmt: off`/`on` verbatim handling in Stage 2 across both `Token` and
+//! - Single-door `kayo-fmt: off`/`on` verbatim handling in Pass 2 across both `Token` and
 //!   `BlockClose` ops.
 
 use crate::lang::syntax_tree::{NodeId, TokenId};
@@ -103,8 +103,8 @@ pub(crate) struct ListSpanMeta {
     pub(crate) has_second_item_off: bool,
 }
 
-/// Flat 8-byte `Copy` formatting operation emitted by Stage 1 (`lower.rs`) and executed linearly
-/// by Stage 2 (`print.rs`, monomorphized over `Emit | Verify | LintOnly`).
+/// Flat 8-byte `Copy` formatting operation emitted by Pass 1 (`lower.rs`) and executed linearly
+/// by Pass 2 (`print.rs`, monomorphized over `Emit | Verify | LintOnly`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FmtOp {
     /// Normal non-trivia CST token with pre-resolved left/right edge spacing overrides.
@@ -140,7 +140,7 @@ pub(crate) enum FmtOp {
 
 const _: () = assert!(std::mem::size_of::<FmtOp>() == 8);
 
-/// Complete lowered IR stream produced by Stage 1 (`lower.rs`).
+/// Complete lowered IR stream produced by Pass 1 (`lower.rs`).
 #[derive(Debug, Default)]
 pub(crate) struct LoweredStream {
     pub(crate) ops: Vec<FmtOp>,

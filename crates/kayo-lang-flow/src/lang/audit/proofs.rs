@@ -177,6 +177,24 @@ pub(super) fn run_single_core_proof(
     summary
 }
 
+pub(super) fn collect_grammar_proofs(
+    case_id: &str,
+    core: &crate::lang::core_ir::CoreProgram,
+    grammar_req: GrammarClassRequirement,
+    grammar_overrides: &BTreeMap<String, GrammarClassRequirement>,
+    out: &mut ProofAuditSummary,
+) {
+    let timer = crate::lang::Profile::start("proof.grammar");
+    for g in &core.grammars {
+        let eff_req = grammar_overrides
+            .get(&g.name)
+            .copied()
+            .unwrap_or(grammar_req);
+        out.grammars.push(analyze_grammar(case_id, g, eff_req));
+    }
+    drop(timer);
+}
+
 pub(super) fn collect_lean_and_grammar_proofs(
     case_id: &str,
     core: &crate::lang::core_ir::CoreProgram,
@@ -186,16 +204,8 @@ pub(super) fn collect_lean_and_grammar_proofs(
     out: &mut ProofAuditSummary,
 ) {
     // 1. Formal grammar class & unambiguity analysis for every `grammar` block
-    let timer = crate::lang::Profile::start("proof.grammar");
-    for g in &core.grammars {
-        let eff_req = grammar_overrides
-            .get(&g.name)
-            .copied()
-            .unwrap_or(grammar_req);
-        out.grammars.push(analyze_grammar(case_id, g, eff_req));
-    }
+    collect_grammar_proofs(case_id, core, grammar_req, grammar_overrides, out);
 
-    drop(timer);
     if core.mappings.is_empty() && core.machines.is_empty() && core.fns.is_empty() {
         return;
     }
