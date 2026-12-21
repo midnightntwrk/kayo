@@ -862,19 +862,27 @@ fn unparse_typed_item<'a>(
     }
 }
 
-/// Canonical hex-formatting parameters derived directly from a token's compiled [`TokenDfa`].
+/// One `(prefix, uppercase)` hex formatting candidate accepted by a token's [`TokenDfa`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HexTokenFormat {
+pub struct HexCandidate {
     /// Hex prefix accepted by the DFA (`"0x"` or `"0X"`).
     pub prefix: &'static str,
-    /// Emit uppercase hex digits (`A`–`F`) when lowercase (`a`–`f`) is not accepted.
+    /// Emit uppercase hex digits (`A`–`F`) when `true`, lowercase (`a`–`f`) when `false`.
     pub uppercase: bool,
-    /// Minimum hex digit count required by the DFA (e.g. `4` for `0x[0-9a-f]{4}`, `1` for `0x[0-9a-f]+`).
-    pub min_digits: usize,
+}
+
+/// Canonical hex-formatting parameters derived directly from a token's compiled [`TokenDfa`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HexTokenFormat {
+    /// Ordered reachable `(prefix, uppercase)` candidates for non-negative values.
+    pub pos_candidates: Vec<HexCandidate>,
+    /// Ordered reachable `(prefix, uppercase)` candidates for negative values (after leading `'-'`).
+    pub neg_candidates: Vec<HexCandidate>,
     /// Upper bound on leading-zero padding search (bounded by `dfa.states.len()`).
     pub max_pad: usize,
-    /// Whether the DFA accepts a leading `'-'` before the hex prefix (e.g. `-?0x[0-9a-f]+`).
-    pub allows_negative: bool,
+    /// Whether the DFA also accepts decimal syntax (positive or negative) as a fallback when no
+    /// hex candidate accepts a value (e.g. `0x[0-9a-f]+|-[0-9]+` on `-5`).
+    pub decimal_fallback: bool,
 }
 
 fn dfa_accepts_nonempty_alphabet(
@@ -962,7 +970,8 @@ fn dfa_accepts_with_required_byte(
 }
 
 /// Inspects `spec`'s compiled [`TokenDfa`] to determine whether it represents a hexadecimal
-/// numeric token (and its exact prefix, case, minimum zero-pad width, and sign support).
+/// numeric token (and its exact per-sign `(prefix, uppercase)` candidates, padding bound, and
+/// decimal fallback eligibility).
 #[must_use]
 pub fn detect_hex_token_format(
     g: &CoreGrammar,
@@ -975,66 +984,56 @@ pub fn detect_hex_token_format(
         owned_dfa = crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok()?;
         &owned_dfa
     };
-    if spec.scope != "hex"
-        && dfa_accepts_nonempty_alphabet(dfa, dfa.start, b"0123456789").is_some()
-    {
+    let pos_decimal = dfa_accepts_nonempty_alphabet(dfa, dfa.start, b"0123456789").is_some();
+    if spec.scope != "hex" && pos_decimal {
         return None;
     }
-    let probe_prefix = |start: u32, x_byte: u8| -> Option<(bool, usize)> {
-        let s0 = dfa.step(start, b'0')?;
-        let sx = dfa.step(s0, x_byte)?;
-        let min_lower = dfa_accepts_nonempty_alphabet(dfa, sx, b"0123456789abcdef");
-        let min_upper = dfa_accepts_nonempty_alphabet(dfa, sx, b"0123456789ABCDEF");
-        if let Some(min_d) = min_lower
-            && dfa_accepts_with_required_byte(dfa, sx, b"0123456789abcdef", b"abcdef")
-        {
-            Some((false, min_d))
-        } else if let Some(min_d) = min_upper
-            && dfa_accepts_with_required_byte(dfa, sx, b"0123456789ABCDEF", b"ABCDEF")
-        {
-            Some((true, min_d))
-        } else {
-            min_lower
-                .map(|min_d| (false, min_d))
-                .or_else(|| min_upper.map(|min_d| (true, min_d)))
+    let neg_decimal = dfa
+        .step(dfa.start, b'-')
+        .is_some_and(|s_neg| dfa_accepts_nonempty_alphabet(dfa, s_neg, b"0123456789").is_some());
+    let collect_candidates = |start: u32| -> Vec<HexCandidate> {
+        let mut out = Vec::new();
+        for (prefix, x_byte) in [("0x", b'x'), ("0X", b'X')] {
+            let Some(s0) = dfa.step(start, b'0') else {
+                continue;
+            };
+            let Some(sx) = dfa.step(s0, x_byte) else {
+                continue;
+            };
+            let has_lower_letters =
+                dfa_accepts_with_required_byte(dfa, sx, b"0123456789abcdef", b"abcdef");
+            let has_upper_letters =
+                dfa_accepts_with_required_byte(dfa, sx, b"0123456789ABCDEF", b"ABCDEF");
+            let has_digits_only = dfa_accepts_nonempty_alphabet(dfa, sx, b"0123456789").is_some();
+            if has_lower_letters || (!has_upper_letters && has_digits_only) {
+                out.push(HexCandidate {
+                    prefix,
+                    uppercase: false,
+                });
+            }
+            if has_upper_letters {
+                out.push(HexCandidate {
+                    prefix,
+                    uppercase: true,
+                });
+            }
         }
+        out
     };
-    let probe_any_prefix = |start: u32| -> Option<(&'static str, bool, usize, u8)> {
-        if let Some((upper, min_d)) = probe_prefix(start, b'x') {
-            Some(("0x", upper, min_d, b'x'))
-        } else if let Some((upper, min_d)) = probe_prefix(start, b'X') {
-            Some(("0X", upper, min_d, b'X'))
-        } else {
-            None
-        }
-    };
-    let max_pad = dfa.states.len();
-    if let Some((prefix, uppercase, min_digits, x_byte)) = probe_any_prefix(dfa.start) {
-        let allows_negative = dfa
-            .step(dfa.start, b'-')
-            .and_then(|s_neg| probe_prefix(s_neg, x_byte))
-            .is_some();
-        Some(HexTokenFormat {
-            prefix,
-            uppercase,
-            min_digits,
-            max_pad,
-            allows_negative,
-        })
-    } else if let Some(s_neg) = dfa.step(dfa.start, b'-')
-        && let Some((prefix, uppercase, min_digits, _)) = probe_any_prefix(s_neg)
-    {
-        // Negative-only hex token (e.g. `-0x[0-9a-f]+`).
-        Some(HexTokenFormat {
-            prefix,
-            uppercase,
-            min_digits,
-            max_pad,
-            allows_negative: true,
-        })
-    } else {
-        None
+    let pos_candidates = collect_candidates(dfa.start);
+    let neg_candidates = dfa
+        .step(dfa.start, b'-')
+        .map(collect_candidates)
+        .unwrap_or_default();
+    if pos_candidates.is_empty() && neg_candidates.is_empty() {
+        return None;
     }
+    Some(HexTokenFormat {
+        pos_candidates,
+        neg_candidates,
+        max_pad: dfa.states.len(),
+        decimal_fallback: pos_decimal || neg_decimal,
+    })
 }
 
 /// Returns `true` when `spec` represents a hexadecimal numeric token (via `#[highlight(hex)]`
@@ -1044,24 +1043,24 @@ pub fn is_hex_token_spec(g: &CoreGrammar, spec: &crate::lang::core_ir::CoreToken
     detect_hex_token_format(g, spec).is_some()
 }
 
-/// Formats unsigned lowercase hex digits `raw_lower` according to `fmt` with exact `pad_zeros`
-/// leading zeros, applying uppercase when required and optionally prefixing `'-'`.
+/// Formats unsigned lowercase hex digits `raw_lower` according to `cand` with `pad_zeros` leading
+/// zeros, applying uppercase when required and optionally prefixing `'-'`.
 #[must_use]
 pub fn format_hex_digits(
     raw_lower: &str,
     neg: bool,
-    fmt: HexTokenFormat,
-    min_width: usize,
+    cand: HexCandidate,
+    pad_zeros: usize,
 ) -> String {
     let sign = if neg { "-" } else { "" };
-    let pad = min_width.saturating_sub(raw_lower.len());
-    let mut out = String::with_capacity(sign.len() + fmt.prefix.len() + pad + raw_lower.len());
+    let mut out =
+        String::with_capacity(sign.len() + cand.prefix.len() + pad_zeros + raw_lower.len());
     out.push_str(sign);
-    out.push_str(fmt.prefix);
-    for _ in 0..pad {
+    out.push_str(cand.prefix);
+    for _ in 0..pad_zeros {
         out.push('0');
     }
-    if fmt.uppercase {
+    if cand.uppercase {
         out.push_str(&raw_lower.to_ascii_uppercase());
     } else {
         out.push_str(raw_lower);
@@ -1091,22 +1090,33 @@ fn token_text_matches_dfa(
 pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<String> {
     let spec = g.tokens.iter().find(|t| t.name == tok_name);
     let hex_fmt = spec.and_then(|s| detect_hex_token_format(g, s));
-    let finish_hex = |raw_lower: String, neg: bool, fmt: HexTokenFormat| -> Option<String> {
-        if neg && !fmt.allows_negative {
-            return None;
-        }
-        // DFA-native minimal leading-zero padding search: tries `0` leading zeros first (catching
-        // alternation tokens like `0x0|0x[1-9a-f][0-9a-f]{3}` on `0`), then pads up to `max_pad`
-        // zeros (catching fixed widths and periodic widths like `0x([0-9a-f]{4})+`).
-        for extra in 0..=fmt.max_pad {
-            let cand = format_hex_digits(&raw_lower, neg, fmt, raw_lower.len() + extra);
-            if token_text_matches_dfa(g, spec, tok_name, &cand) {
-                return Some(cand);
+    let finish_hex =
+        |raw_lower: String, neg: bool, fmt: &HexTokenFormat, dec_fallback: Option<String>| -> Option<String> {
+            let candidates = if neg {
+                &fmt.neg_candidates
+            } else {
+                &fmt.pos_candidates
+            };
+            // DFA-native multi-candidate + minimal leading-zero padding search: tries each
+            // reachable `(prefix, uppercase)` candidate with `0..=max_pad` leading zeros, then
+            // falls back to decimal if the DFA also accepts decimal syntax.
+            for &cand in candidates {
+                for extra in 0..=fmt.max_pad {
+                    let s = format_hex_digits(&raw_lower, neg, cand, extra);
+                    if token_text_matches_dfa(g, spec, tok_name, &s) {
+                        return Some(s);
+                    }
+                }
             }
-        }
-        None
-    };
-    let formatted = match (val, hex_fmt) {
+            if fmt.decimal_fallback
+                && let Some(dec) = dec_fallback
+                && token_text_matches_dfa(g, spec, tok_name, &dec)
+            {
+                return Some(dec);
+            }
+            None
+        };
+    let formatted = match (val, hex_fmt.as_ref()) {
         (Val::Z(n), Some(fmt)) => {
             let neg = n.negative();
             let raw = if neg {
@@ -1114,13 +1124,15 @@ pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<S
             } else {
                 format!("{n:x}")
             };
-            return finish_hex(raw, neg, fmt);
+            let dec = fmt.decimal_fallback.then(|| n.to_string());
+            return finish_hex(raw, neg, fmt, dec);
         }
         (Val::Z(n), None) => n.to_string(),
         (Val::Int(_, n), Some(fmt)) => {
             let neg = *n < 0;
             let raw = format!("{:x}", n.unsigned_abs());
-            return finish_hex(raw, neg, fmt);
+            let dec = fmt.decimal_fallback.then(|| n.to_string());
+            return finish_hex(raw, neg, fmt, dec);
         }
         (Val::Int(_, n), None) => n.to_string(),
         (Val::U256(u), Some(fmt)) => {
@@ -1134,7 +1146,8 @@ pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<S
             } else {
                 format!("{l0:x}")
             };
-            return finish_hex(raw, false, fmt);
+            let dec = fmt.decimal_fallback.then(|| u.to_string());
+            return finish_hex(raw, false, fmt, dec);
         }
         (Val::U256(u), None) => u.to_string(),
         (Val::Bool(b), _) => (if *b { "true" } else { "false" }).to_owned(),
@@ -3090,6 +3103,58 @@ grammar HexEdgeG: HexEdgeLex <-> HEdge {
         assert_eq!(
             unparse_token_val(&ge, "HexMod4", &Val::Int(crate::lang::core_ir::IntWidth::U32, 0x12345)),
             Some("0x00012345".to_owned())
+        );
+
+        // Multi-candidate prefix/sign-case + decimal fallback edge cases.
+        let multi_src = r#"
+enum HMulti {
+    Mix(U32),
+    SignPrefix(Int),
+    SignCase(Int),
+    HexOrNegDec(Int),
+}
+tokens HexMultiLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    HexMix: U32 = "0x0|0X[1-9a-f][0-9a-f]*",
+    HexSignPrefix: Int = "0x[0-9a-f]+|-0X[0-9A-F]+",
+    HexSignCase: Int = "0x[0-9A-F]+|-0x[0-9a-f]+",
+    HexOrNegDec: Int = "0x[0-9a-f]+|-[0-9]+",
+}
+grammar HexMultiG: HexMultiLex <-> HMulti {
+    "a" HexMix(v) <-> HMulti::Mix(v);
+    "b" HexSignPrefix(v) <-> HMulti::SignPrefix(v);
+    "c" HexSignCase(v) <-> HMulti::SignCase(v);
+    "d" HexOrNegDec(v) <-> HMulti::HexOrNegDec(v);
+}
+"#;
+        let gm = first_grammar(multi_src);
+        assert_eq!(
+            unparse_token_val(&gm, "HexMix", &Val::Int(crate::lang::core_ir::IntWidth::U32, 0)),
+            Some("0x0".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&gm, "HexMix", &Val::Int(crate::lang::core_ir::IntWidth::U32, 0x1a)),
+            Some("0X1a".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&gm, "HexSignPrefix", &Val::Z((-10).into())),
+            Some("-0XA".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&gm, "HexSignCase", &Val::Z(10.into())),
+            Some("0xA".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&gm, "HexSignCase", &Val::Z((-10).into())),
+            Some("-0xa".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&gm, "HexOrNegDec", &Val::Z(10.into())),
+            Some("0xa".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&gm, "HexOrNegDec", &Val::Z((-5).into())),
+            Some("-5".to_owned())
         );
     }
 }

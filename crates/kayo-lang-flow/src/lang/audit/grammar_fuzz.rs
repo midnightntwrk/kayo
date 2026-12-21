@@ -134,7 +134,7 @@ fn materialize_tier1_slice(
     base_core: &CoreProgram,
     g: &CoreGrammar,
     needed_types: &std::collections::BTreeSet<String>,
-) -> Option<CoreProgram> {
+) -> Option<Box<CoreProgram>> {
     base_core
         .try_reseal(|draft| {
             draft.enums.retain(|e| needed_types.contains(&e.name));
@@ -151,6 +151,7 @@ fn materialize_tier1_slice(
             draft.tests.clear();
         })
         .ok()
+        .map(Box::new)
 }
 
 fn resolve_grammar_ast_ty(core: &CoreProgram, ast_ty: &str) -> CoreTy {
@@ -546,21 +547,24 @@ pub(super) fn run_grammar_cross_leg_parity(
         } else {
             base_core.semantic_digest.as_str()
         };
-        let make_summary_key = |tc: &crate::lang::cache::ToolchainId| {
-            GrammarGenSummaryKey {
-                base_digest: summary_base_digest,
-                grammar_name: &g.name,
-                grammar_digest: g_digest,
-                eval_fn: eval_fn_key,
-                legs_tag,
-                hooks_digest: &hooks_digest,
-                max_k2: default_cfg.max_k2 as u64,
-                max_negatives: default_cfg.max_negatives as u64,
-            }
-            .to_cache_key(tc.clone())
-        };
+        let summary_key_for =
+            |base_digest: &str, tc: &crate::lang::cache::ToolchainId| {
+                GrammarGenSummaryKey {
+                    base_digest,
+                    grammar_name: &g.name,
+                    grammar_digest: g_digest,
+                    eval_fn: eval_fn_key,
+                    legs_tag,
+                    hooks_digest: &hooks_digest,
+                    max_k2: default_cfg.max_k2 as u64,
+                    max_negatives: default_cfg.max_negatives as u64,
+                }
+                .to_cache_key(tc.clone())
+            };
 
-        if let Some(cached) = outcomes_cache.read_json::<GrammarFuzzSummary>(make_summary_key)? {
+        if let Some(cached) = outcomes_cache
+            .read_json::<GrammarFuzzSummary>(|tc| summary_key_for(summary_base_digest, tc))?
+        {
             aggregate.total_probes += cached.total_probes;
             aggregate.passed += cached.passed;
             aggregate.failed += cached.failed;
@@ -576,7 +580,27 @@ pub(super) fn run_grammar_cross_leg_parity(
         let sliced_tier1 = needed_types
             .as_ref()
             .and_then(|needed| materialize_tier1_slice(base_core, g, needed));
-        let tier1_core = sliced_tier1.as_ref().unwrap_or(base_core);
+        // If `tier1_needed_types` predicted sliceability (`summary_base_digest == ""`) but
+        // `materialize_tier1_slice` fell back to `base_core`, check the unsliced summary slot
+        // before running synthesis so fallback entries do not suffer permanent cache misses.
+        if summary_base_digest.is_empty()
+            && sliced_tier1.is_none()
+            && let Some(cached) = outcomes_cache.read_json::<GrammarFuzzSummary>(|tc| {
+                summary_key_for(base_core.semantic_digest.as_str(), tc)
+            })?
+        {
+            aggregate.total_probes += cached.total_probes;
+            aggregate.passed += cached.passed;
+            aggregate.failed += cached.failed;
+            aggregate.grammars_checked.extend(cached.grammars_checked);
+            for f in cached.failures {
+                if aggregate.failures.len() < 32 {
+                    aggregate.failures.push(f);
+                }
+            }
+            continue;
+        }
+        let tier1_core = sliced_tier1.as_deref().unwrap_or(base_core);
         let tier1_base_digest = if sliced_tier1.is_some() {
             ""
         } else {
@@ -802,20 +826,7 @@ pub(super) fn run_grammar_cross_leg_parity(
             } else {
                 base_core.semantic_digest.as_str()
             };
-            let make_store_key = |tc: &crate::lang::cache::ToolchainId| {
-                GrammarGenSummaryKey {
-                    base_digest: store_base_digest,
-                    grammar_name: &g.name,
-                    grammar_digest: g_digest,
-                    eval_fn: eval_fn_key,
-                    legs_tag,
-                    hooks_digest: &hooks_digest,
-                    max_k2: default_cfg.max_k2 as u64,
-                    max_negatives: default_cfg.max_negatives as u64,
-                }
-                .to_cache_key(tc.clone())
-            };
-            outcomes_cache.store_json(make_store_key, &g_summary)?;
+            outcomes_cache.store_json(|tc| summary_key_for(store_base_digest, tc), &g_summary)?;
         }
 
         aggregate.total_probes += g_summary.total_probes;

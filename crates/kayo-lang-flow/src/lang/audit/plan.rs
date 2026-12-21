@@ -67,14 +67,29 @@ pub struct PlanRequest {
 }
 
 /// Manifest inputs consulted by [`EffectiveExecutionPlan::resolve`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ManifestPlanInputs<'a> {
     /// Resolved `[spec].legs`, absent in corpus mode.
     pub spec_legs: Option<&'a [CompareLeg]>,
     /// Resolved `[oracle].legs`, absent when the manifest declares none.
     pub oracle_legs: Option<&'a [CompareLeg]>,
-    /// Whether `[hillclimb]` settings require live proofs.
+    /// Whether `[hillclimb]`, `[oracle] prove`, `expected_*`, spec laws, or Tier-B scanner proofs
+    /// require live proofs.
     pub needs_proofs: bool,
+    /// Whether this audit target executes generated differential / grammar fuzzing (`true` in
+    /// manifest/flow mode; `false` in standalone corpus mode).
+    pub supports_fuzz: bool,
+}
+
+impl Default for ManifestPlanInputs<'_> {
+    fn default() -> Self {
+        Self {
+            spec_legs: None,
+            oracle_legs: None,
+            needs_proofs: false,
+            supports_fuzz: true,
+        }
+    }
 }
 
 /// Unmet-requirement message recorded when `--no-prove` overrides a manifest proof requirement.
@@ -120,147 +135,159 @@ fn format_dropped_legs(required: &[CompareLeg], actual: &[CompareLeg]) -> Option
     (!missing.is_empty()).then(|| missing.join(", "))
 }
 
+struct ResolvedAxes {
+    subject_legs: Axis<Vec<CompareLeg>>,
+    object_legs: Axis<Vec<CompareLeg>>,
+    fuzz_legs: Axis<Vec<CompareLeg>>,
+    lean_live: Axis<bool>,
+    z3_proofs: Axis<bool>,
+    lean_obligations: Axis<bool>,
+    mutations: Axis<bool>,
+}
+
+fn resolve_axes(req: &PlanRequest, manifest: &ManifestPlanInputs<'_>) -> ResolvedAxes {
+    let subject_legs = if req.fast {
+        Axis::new(vec![CompareLeg::CoreEval], PlanSource::Fast)
+    } else if let Some(legs) = &req.subject_legs {
+        Axis::new(legs.clone(), PlanSource::Cli)
+    } else if let Some(legs) = manifest.spec_legs {
+        Axis::new(legs.to_vec(), PlanSource::Manifest)
+    } else {
+        Axis::new(default_subject_legs(), PlanSource::Default)
+    };
+
+    // `[spec].legs` and `[oracle].legs` are independent planes: `--legs` governs subject legs,
+    // `--object-legs` governs oracle legs, and `--fast` collapses both unless explicitly overridden.
+    let object_legs = if let Some(legs) = &req.object_legs {
+        Axis::new(legs.clone(), PlanSource::Cli)
+    } else if req.fast {
+        Axis::new(Vec::new(), PlanSource::Fast)
+    } else if let Some(legs) = manifest.oracle_legs {
+        Axis::new(legs.to_vec(), PlanSource::Manifest)
+    } else {
+        Axis::new(Vec::new(), PlanSource::Default)
+    };
+
+    let z3_proofs = match req.prove {
+        Some(value) => Axis::new(value, PlanSource::Cli),
+        None if manifest.needs_proofs => Axis::new(true, PlanSource::Manifest),
+        None => Axis::new(true, PlanSource::Default),
+    };
+    let lean_obligations = z3_proofs.clone();
+    let lean_live = Axis::new(
+        z3_proofs.value && subject_legs.value.contains(&CompareLeg::Lean),
+        if z3_proofs.value {
+            subject_legs.source
+        } else {
+            z3_proofs.source
+        },
+    );
+    let fuzz_legs = if !manifest.supports_fuzz {
+        Axis::new(Vec::new(), PlanSource::Manifest)
+    } else if req.fuzz == Some(false) {
+        Axis::new(Vec::new(), PlanSource::Cli)
+    } else {
+        let legs: Vec<CompareLeg> = subject_legs
+            .value
+            .iter()
+            .copied()
+            .filter(|leg| match leg {
+                CompareLeg::Native => true,
+                CompareLeg::Lean => lean_live.value,
+                _ => false,
+            })
+            .collect();
+        let source = if !z3_proofs.value
+            && subject_legs.value.contains(&CompareLeg::Lean)
+            && legs.is_empty()
+        {
+            z3_proofs.source
+        } else {
+            subject_legs.source
+        };
+        Axis::new(legs, source)
+    };
+    let mutations = req.mutations.map_or_else(
+        || Axis::new(true, PlanSource::Default),
+        |value| Axis::new(value, PlanSource::Cli),
+    );
+
+    ResolvedAxes {
+        subject_legs,
+        object_legs,
+        fuzz_legs,
+        lean_live,
+        z3_proofs,
+        lean_obligations,
+        mutations,
+    }
+}
+
 fn compute_unmet_manifest_requirements(
     req: &PlanRequest,
     manifest: &ManifestPlanInputs<'_>,
-    subject_legs: &[CompareLeg],
-    object_legs: &[CompareLeg],
-    lean_live: bool,
-    z3_proofs: bool,
+    baseline: &ResolvedAxes,
+    effective: &ResolvedAxes,
 ) -> Vec<String> {
     let mut unmet = Vec::new();
-    if let Some(req_spec) = manifest.spec_legs {
-        if let Some(dropped) = format_dropped_legs(req_spec, subject_legs) {
+    if manifest.spec_legs.is_some() {
+        if let Some(dropped) =
+            format_dropped_legs(&baseline.subject_legs.value, &effective.subject_legs.value)
+        {
             let via = if req.fast { "--fast" } else { "--legs" };
             unmet.push(format!(
                 "manifest [spec].legs requires {dropped}; disabled by {via}"
             ));
-        } else if req_spec.contains(&CompareLeg::Lean) && !lean_live {
+        } else if baseline.lean_live.value && !effective.lean_live.value {
             unmet.push(
                 "manifest [spec].legs requires live lean verification; disabled by --no-prove"
                     .to_owned(),
             );
         }
     }
-    if let Some(req_oracle) = manifest.oracle_legs
-        && let Some(dropped) = format_dropped_legs(req_oracle, object_legs)
+    if manifest.oracle_legs.is_some()
+        && let Some(dropped) =
+            format_dropped_legs(&baseline.object_legs.value, &effective.object_legs.value)
     {
         let via = if req.object_legs.is_some() {
             "--object-legs"
-        } else if req.fast {
-            "--fast"
         } else {
-            "--legs"
+            "--fast"
         };
         unmet.push(format!(
             "manifest [oracle].legs requires {dropped}; disabled by {via}"
         ));
     }
-    if manifest.needs_proofs && !z3_proofs {
+    if manifest.needs_proofs && baseline.z3_proofs.value && !effective.z3_proofs.value {
         unmet.push(UNMET_PROOFS.to_owned());
     }
-    let baseline_has_fuzz = manifest.spec_legs.is_none_or(|legs| {
-        legs.iter()
-            .any(|leg| matches!(leg, CompareLeg::Native | CompareLeg::Lean))
-    });
-    if req.fuzz == Some(false) && baseline_has_fuzz {
+    if manifest.supports_fuzz
+        && !baseline.fuzz_legs.value.is_empty()
+        && req.fuzz == Some(false)
+    {
         unmet.push(UNMET_FUZZ.to_owned());
     }
     unmet
 }
 
 impl EffectiveExecutionPlan {
-    /// Resolves every axis once from the command-line request and the manifest.
+    /// Resolves every axis once from the command-line request and the manifest, enforcing
+    /// structural monotonicity (`effective >= baseline`) for all manifest-declared axes under `--gate`.
     #[must_use]
     pub fn resolve(req: &PlanRequest, manifest: &ManifestPlanInputs<'_>) -> Self {
-        let subject_legs = if req.fast {
-            Axis::new(vec![CompareLeg::CoreEval], PlanSource::Fast)
-        } else if let Some(legs) = &req.subject_legs {
-            Axis::new(legs.clone(), PlanSource::Cli)
-        } else if let Some(legs) = manifest.spec_legs {
-            Axis::new(legs.to_vec(), PlanSource::Manifest)
-        } else {
-            Axis::new(default_subject_legs(), PlanSource::Default)
-        };
-
-        let object_legs = if let Some(legs) = &req.object_legs {
-            Axis::new(legs.clone(), PlanSource::Cli)
-        } else if req.fast {
-            Axis::new(Vec::new(), PlanSource::Fast)
-        } else if let Some(selected) = &req.subject_legs {
-            let legs = manifest
-                .oracle_legs
-                .unwrap_or_default()
-                .iter()
-                .copied()
-                .filter(|leg| selected.contains(leg))
-                .collect();
-            Axis::new(legs, PlanSource::Cli)
-        } else if let Some(legs) = manifest.oracle_legs {
-            Axis::new(legs.to_vec(), PlanSource::Manifest)
-        } else {
-            Axis::new(Vec::new(), PlanSource::Default)
-        };
-
-        let z3_proofs = match req.prove {
-            Some(value) => Axis::new(value, PlanSource::Cli),
-            None if manifest.needs_proofs => Axis::new(true, PlanSource::Manifest),
-            None => Axis::new(true, PlanSource::Default),
-        };
-        let lean_obligations = z3_proofs.clone();
-        let lean_live = Axis::new(
-            z3_proofs.value && subject_legs.value.contains(&CompareLeg::Lean),
-            if z3_proofs.value {
-                subject_legs.source
-            } else {
-                z3_proofs.source
-            },
-        );
-        let fuzz_legs = if req.fuzz == Some(false) {
-            Axis::new(Vec::new(), PlanSource::Cli)
-        } else {
-            let legs: Vec<CompareLeg> = subject_legs
-                .value
-                .iter()
-                .copied()
-                .filter(|leg| match leg {
-                    CompareLeg::Native => true,
-                    CompareLeg::Lean => lean_live.value,
-                    _ => false,
-                })
-                .collect();
-            let source = if !z3_proofs.value
-                && subject_legs.value.contains(&CompareLeg::Lean)
-                && legs.is_empty()
-            {
-                z3_proofs.source
-            } else {
-                subject_legs.source
-            };
-            Axis::new(legs, source)
-        };
-        let mutations = req.mutations.map_or_else(
-            || Axis::new(true, PlanSource::Default),
-            |value| Axis::new(value, PlanSource::Cli),
-        );
-
-        let unmet_manifest_requirements = compute_unmet_manifest_requirements(
-            req,
-            manifest,
-            &subject_legs.value,
-            &object_legs.value,
-            lean_live.value,
-            z3_proofs.value,
-        );
+        let baseline = resolve_axes(&PlanRequest::default(), manifest);
+        let effective = resolve_axes(req, manifest);
+        let unmet_manifest_requirements =
+            compute_unmet_manifest_requirements(req, manifest, &baseline, &effective);
 
         Self {
-            subject_legs,
-            object_legs,
-            fuzz_legs,
-            lean_live,
-            z3_proofs,
-            lean_obligations,
-            mutations,
+            subject_legs: effective.subject_legs,
+            object_legs: effective.object_legs,
+            fuzz_legs: effective.fuzz_legs,
+            lean_live: effective.lean_live,
+            z3_proofs: effective.z3_proofs,
+            lean_obligations: effective.lean_obligations,
+            mutations: effective.mutations,
             unmet_manifest_requirements,
         }
     }
@@ -320,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_cli_legs_restrict_object_and_fuzz() {
+    fn plan_cli_legs_keep_manifest_oracle_legs_independent() {
         let oracle = [CompareLeg::Native, CompareLeg::Lean];
         let plan = EffectiveExecutionPlan::resolve(
             &PlanRequest {
@@ -332,10 +359,11 @@ mod tests {
                 spec_legs: Some(&CompareLeg::CANONICAL),
                 oracle_legs: Some(&oracle),
                 needs_proofs: false,
+                supports_fuzz: true,
             },
         );
         assert_eq!(plan.subject_legs, Axis::new(vec![CompareLeg::CoreEval], PlanSource::Cli));
-        assert_eq!(plan.object_legs, Axis::new(Vec::new(), PlanSource::Cli));
+        assert_eq!(plan.object_legs, Axis::new(oracle.to_vec(), PlanSource::Manifest));
         assert!(plan.fuzz_legs.value.is_empty());
         assert!(!plan.runs_fuzz());
         assert!(!plan.fuzz_includes_lean());
@@ -343,22 +371,30 @@ mod tests {
     }
 
     #[test]
-    fn plan_cli_legs_intersect_oracle_legs() {
-        let oracle = [CompareLeg::Native, CompareLeg::Lean];
+    fn plan_cli_legs_matching_spec_legs_passes_gate_with_wider_oracle_legs() {
+        let spec = [CompareLeg::CoreEval, CompareLeg::Native];
+        let oracle = [CompareLeg::CoreEval, CompareLeg::Native, CompareLeg::Lean];
         let plan = EffectiveExecutionPlan::resolve(
             &PlanRequest {
                 subject_legs: Some(vec![CompareLeg::CoreEval, CompareLeg::Native]),
                 ..PlanRequest::default()
             },
             &ManifestPlanInputs {
+                spec_legs: Some(&spec),
                 oracle_legs: Some(&oracle),
-                ..ManifestPlanInputs::default()
+                needs_proofs: false,
+                supports_fuzz: true,
             },
         );
-        assert_eq!(plan.object_legs.value, vec![CompareLeg::Native]);
+        assert_eq!(plan.object_legs, Axis::new(oracle.to_vec(), PlanSource::Manifest));
         assert_eq!(plan.fuzz_legs, Axis::new(vec![CompareLeg::Native], PlanSource::Cli));
         assert!(plan.runs_fuzz());
         assert!(!plan.fuzz_includes_lean());
+        assert!(
+            plan.unmet_manifest_requirements.is_empty(),
+            "passing the manifest's own [spec].legs must not drop [oracle].legs or fail --gate: {:?}",
+            plan.unmet_manifest_requirements
+        );
     }
 
     #[test]
@@ -386,6 +422,7 @@ mod tests {
                 spec_legs: Some(&CompareLeg::CANONICAL),
                 oracle_legs: Some(&oracle),
                 needs_proofs: false,
+                supports_fuzz: true,
             },
         );
         assert_eq!(plan.subject_legs, Axis::new(vec![CompareLeg::CoreEval], PlanSource::Fast));
@@ -411,9 +448,10 @@ mod tests {
             spec_legs: Some(&spec),
             oracle_legs: Some(&oracle),
             needs_proofs: false,
+            supports_fuzz: true,
         };
 
-        // `--legs core-eval` drops both `[spec].legs` and `[oracle].legs`.
+        // `--legs core-eval` drops `[spec].legs` while leaving `[oracle].legs` independent.
         let restricted = EffectiveExecutionPlan::resolve(
             &PlanRequest {
                 subject_legs: Some(vec![CompareLeg::CoreEval]),
@@ -423,10 +461,7 @@ mod tests {
         );
         assert_eq!(
             restricted.unmet_manifest_requirements,
-            vec![
-                "manifest [spec].legs requires native, lean; disabled by --legs".to_owned(),
-                "manifest [oracle].legs requires native, lean; disabled by --legs".to_owned(),
-            ]
+            vec!["manifest [spec].legs requires native, lean; disabled by --legs".to_owned()]
         );
 
         // `--object-legs none` drops `[oracle].legs`.
@@ -471,9 +506,26 @@ mod tests {
                 spec_legs: Some(&[CompareLeg::CoreEval]),
                 oracle_legs: None,
                 needs_proofs: false,
+                supports_fuzz: true,
             },
         );
         assert!(core_only.unmet_manifest_requirements.is_empty());
+
+        // Corpus mode (`supports_fuzz = false`) must not fail `--gate` on `--no-fuzz`.
+        let corpus_no_fuzz = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                fuzz: Some(false),
+                ..PlanRequest::default()
+            },
+            &ManifestPlanInputs {
+                spec_legs: None,
+                oracle_legs: None,
+                needs_proofs: false,
+                supports_fuzz: false,
+            },
+        );
+        assert!(corpus_no_fuzz.unmet_manifest_requirements.is_empty());
+        assert!(!corpus_no_fuzz.runs_fuzz());
     }
 
     #[test]
@@ -500,6 +552,7 @@ mod tests {
                 spec_legs: Some(&spec),
                 oracle_legs: Some(&oracle),
                 needs_proofs: false,
+                supports_fuzz: true,
             },
         );
         assert_eq!(flow.subject_legs, Axis::new(spec.to_vec(), PlanSource::Manifest));

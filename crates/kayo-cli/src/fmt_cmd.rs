@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use clap::Args;
-use kayo_cas_core::{ExeStat, is_lower_hex_digest, pinned_exe_stat};
-use kayo_check::atomic_write;
+use kayo_cas_core::{
+    ExeStat, FileStat, atomic_replace_cached, is_lower_hex_digest, pinned_exe_stat,
+};
 use kayo_dsl::lang::audit::review::unified_diff;
 use kayo_dsl::lang::cache::ToolchainId;
 use kayo_dsl::lang::core_ir::CoreGrammar;
@@ -31,9 +32,9 @@ use serde::{Deserialize, Serialize};
 use crate::CliError;
 use crate::cache_adapter::default_user_cas_dir;
 
-const CLEAN_INDEX_VERSION: u32 = 2;
-const CLEAN_INDEX_FILENAME: &str = "fmt_clean_index_v2.json";
-const CLEAN_INDEX_LOCK_FILENAME: &str = "fmt_clean_index_v2.lock";
+const CLEAN_INDEX_VERSION: u32 = 3;
+const CLEAN_INDEX_FILENAME: &str = "fmt_clean_index_v3.json";
+const CLEAN_INDEX_LOCK_FILENAME: &str = "fmt_clean_index_v3.lock";
 
 /// Git-based file discovery flags for `kayo fmt`.
 #[derive(Debug, Default, Args)]
@@ -189,6 +190,13 @@ impl FmtErrorDetail {
 ///   when `index_mtime` is unavailable).
 /// - Post-open `fstat` avoids pre-read stat TOCTOU on both the index file and formatted targets.
 /// - Exclusive lockfile + reload-and-merge on `flush()` prevents concurrent writers clobbering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CachedManifestExclusion {
+    stat: FileStat,
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CleanIndexFile {
     version: u32,
@@ -196,13 +204,13 @@ struct CleanIndexFile {
     #[serde(default)]
     exe_stat: Option<ExeStat>,
     entries: BTreeMap<String, CleanIndexEntry>,
+    #[serde(default)]
+    manifest_exclusions: BTreeMap<String, CachedManifestExclusion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct CleanIndexEntry {
-    mtime_secs: u64,
-    mtime_nanos: u32,
-    len: u64,
+    stat: FileStat,
     content_blake3: String,
     lints: Vec<SmashedLineLint>,
 }
@@ -215,7 +223,9 @@ struct CleanIndexStore {
     exe_stat_dirty: bool,
     index_mtime: Option<(u64, u32)>,
     entries: BTreeMap<String, CleanIndexEntry>,
+    manifest_exclusions: BTreeMap<String, CachedManifestExclusion>,
     updates: Mutex<Vec<(String, CleanIndexEntry)>>,
+    manifest_updates: Mutex<Vec<(String, CachedManifestExclusion)>>,
 }
 
 /// Opens `path` once, reads post-open `fstat` mtime and payload bytes together (eliminating
@@ -246,7 +256,10 @@ impl CleanIndexStore {
             .map(|(f, _)| f)
             .filter(|f| f.version == CLEAN_INDEX_VERSION && f.toolchain_hash == toolchain_hash);
         let exe_stat = matching.as_ref().and_then(|f| f.exe_stat);
-        let entries = matching.map_or_else(BTreeMap::new, |f| f.entries);
+        let (entries, manifest_exclusions) = matching.map_or_else(
+            || (BTreeMap::new(), BTreeMap::new()),
+            |f| (f.entries, f.manifest_exclusions),
+        );
         Self {
             path,
             lock_path,
@@ -255,7 +268,9 @@ impl CleanIndexStore {
             exe_stat_dirty: false,
             index_mtime,
             entries,
+            manifest_exclusions,
             updates: Mutex::new(Vec::new()),
+            manifest_updates: Mutex::new(Vec::new()),
         }
     }
 
@@ -284,7 +299,9 @@ impl CleanIndexStore {
                 exe_stat_dirty: false,
                 index_mtime,
                 entries: file.entries,
+                manifest_exclusions: file.manifest_exclusions,
                 updates: Mutex::new(Vec::new()),
+                manifest_updates: Mutex::new(Vec::new()),
             });
         }
         let toolchain = ToolchainId::current();
@@ -297,7 +314,10 @@ impl CleanIndexStore {
             .filter(|f| f.version == CLEAN_INDEX_VERSION && f.toolchain_hash == toolchain_hash);
         let exe_stat_dirty =
             exe_stat.is_some() && matching.as_ref().is_some_and(|f| f.exe_stat != exe_stat);
-        let entries = matching.map_or_else(BTreeMap::new, |f| f.entries);
+        let (entries, manifest_exclusions) = matching.map_or_else(
+            || (BTreeMap::new(), BTreeMap::new()),
+            |f| (f.entries, f.manifest_exclusions),
+        );
         Some(Self {
             path,
             lock_path,
@@ -306,7 +326,9 @@ impl CleanIndexStore {
             exe_stat_dirty,
             index_mtime,
             entries,
+            manifest_exclusions,
             updates: Mutex::new(Vec::new()),
+            manifest_updates: Mutex::new(Vec::new()),
         })
     }
 
@@ -315,46 +337,44 @@ impl CleanIndexStore {
     }
 
     /// Zero-read warm stat lookup with fail-closed Git-style racily-clean guard: returns cached
-    /// lints only if `(mtime, len)` matches AND the file's mtime is strictly older than the index
-    /// file's post-open `fstat` mtime (otherwise falls through to BLAKE3 verification).
+    /// lints only if full `(dev, ino, mtime, ctime, len)` [`FileStat`] matches AND the file's
+    /// mtime is strictly older than the index file's post-open `fstat` mtime.
     fn lookup_by_stat(
         &self,
         policy_hash: &str,
         canonical_path: &Path,
-        stat: Option<(u64, u32, u64)>,
+        stat: Option<FileStat>,
     ) -> Option<Vec<SmashedLineLint>> {
-        let (ms, mn, len) = stat?;
+        let cur = stat?;
         let im = self.index_mtime?;
-        if (ms, mn) >= im {
+        if (cur.mtime_secs, cur.mtime_nanos) >= im {
             return None;
         }
         let key = Self::key(policy_hash, canonical_path);
         let entry = self.entries.get(&key)?;
-        if entry.mtime_secs == ms && entry.mtime_nanos == mn && entry.len == len {
+        if entry.stat == cur {
             Some(entry.lints.clone())
         } else {
             None
         }
     }
 
-    /// Fallback BLAKE3 content match when mtime changed (or racily clean) without changing bytes.
+    /// Fallback BLAKE3 content match when metadata changed (or racily clean) without changing bytes.
     fn lookup_by_blake3(
         &self,
         policy_hash: &str,
         canonical_path: &Path,
         content_hash: &str,
-        stat: Option<(u64, u32, u64)>,
+        stat: Option<FileStat>,
     ) -> Option<Vec<SmashedLineLint>> {
         let key = Self::key(policy_hash, canonical_path);
         let entry = self.entries.get(&key)?;
         if entry.content_blake3 == content_hash {
-            if let Some((ms, mn, len)) = stat {
+            if let Some(cur) = stat {
                 self.record_entry(
                     key,
                     CleanIndexEntry {
-                        mtime_secs: ms,
-                        mtime_nanos: mn,
-                        len,
+                        stat: cur,
                         content_blake3: entry.content_blake3.clone(),
                         lints: entry.lints.clone(),
                     },
@@ -373,18 +393,16 @@ impl CleanIndexStore {
         canonical_bytes: &[u8],
         precomputed_hash: Option<String>,
         lints: &[SmashedLineLint],
-        stat: Option<(u64, u32, u64)>,
+        stat: Option<FileStat>,
     ) {
-        let Some((ms, mn, len)) = stat else {
+        let Some(cur) = stat else {
             return;
         };
         let key = Self::key(policy_hash, canonical_path);
         let content_blake3 = precomputed_hash
             .unwrap_or_else(|| blake3::hash(canonical_bytes).to_hex().to_string());
         let entry = CleanIndexEntry {
-            mtime_secs: ms,
-            mtime_nanos: mn,
-            len,
+            stat: cur,
             content_blake3,
             lints: lints.to_vec(),
         };
@@ -397,12 +415,44 @@ impl CleanIndexStore {
         }
     }
 
-    /// Persists recorded updates (or refreshed `exe_stat` metadata) under an exclusive advisory
-    /// lock, reloading and merging any concurrent process's updates before atomically replacing
-    /// the index file.
+    /// Seeds `excl_cache` with stat-validated manifest exclusions from this clean index so warm
+    /// invocations avoid re-parsing `hillclimb.toml`.
+    fn seed_exclusion_cache(&self, excl_cache: &mut SourceCorpusExclusionCache) {
+        for (manifest_key, cached) in &self.manifest_exclusions {
+            let mpath = PathBuf::from(manifest_key);
+            if FileStat::from_path(&mpath) == Some(cached.stat) {
+                excl_cache.seed_manifest(
+                    mpath,
+                    cached.files.iter().cloned().collect(),
+                    cached.dirs.clone(),
+                );
+            }
+        }
+    }
+
+    /// Records any newly loaded or changed manifest exclusions for persistence on `flush()`.
+    fn capture_exclusion_cache(&self, excl_cache: &SourceCorpusExclusionCache) {
+        for (manifest_path, files, dirs) in excl_cache.loaded_manifests() {
+            let Some(stat) = FileStat::from_path(manifest_path) else {
+                continue;
+            };
+            let key = manifest_path.display().to_string();
+            let cand = CachedManifestExclusion { stat, files, dirs };
+            if self.manifest_exclusions.get(&key) != Some(&cand)
+                && let Ok(mut guard) = self.manifest_updates.lock()
+            {
+                guard.push((key, cand));
+            }
+        }
+    }
+
+    /// Persists recorded updates (or refreshed `exe_stat` / manifest exclusion metadata) under an
+    /// exclusive advisory lock, reloading and merging any concurrent process's updates before
+    /// atomically replacing the index file.
     fn flush(self) {
         let pending = self.updates.into_inner().unwrap_or_default();
-        if pending.is_empty() && !self.exe_stat_dirty {
+        let pending_manifests = self.manifest_updates.into_inner().unwrap_or_default();
+        if pending.is_empty() && pending_manifests.is_empty() && !self.exe_stat_dirty {
             return;
         }
         if let Some(parent) = self.path.parent() {
@@ -425,12 +475,21 @@ impl CleanIndexStore {
                 f.version == CLEAN_INDEX_VERSION && f.toolchain_hash == self.toolchain_hash
             });
         let disk_exe_stat = disk_matching.as_ref().and_then(|f| f.exe_stat);
-        let mut merged = disk_matching.map_or(self.entries, |f| f.entries);
+        let (mut merged, mut merged_manifests) = disk_matching.map_or(
+            (self.entries, self.manifest_exclusions),
+            |f| (f.entries, f.manifest_exclusions),
+        );
 
         let mut changed = self.exe_stat.is_some() && disk_exe_stat != self.exe_stat;
         for (k, v) in pending {
             if merged.get(&k) != Some(&v) {
                 merged.insert(k, v);
+                changed = true;
+            }
+        }
+        for (k, v) in pending_manifests {
+            if merged_manifests.get(&k) != Some(&v) {
+                merged_manifests.insert(k, v);
                 changed = true;
             }
         }
@@ -447,9 +506,10 @@ impl CleanIndexStore {
                 toolchain_hash: self.toolchain_hash,
                 exe_stat: self.exe_stat,
                 entries: merged,
+                manifest_exclusions: merged_manifests,
             };
             if let Ok(bytes) = serde_json::to_vec(&file) {
-                let _ = atomic_write(&self.path, &bytes);
+                let _ = atomic_replace_cached(&self.path, &bytes);
             }
         }
         if locked && let Some(f) = lock_file {
@@ -458,20 +518,13 @@ impl CleanIndexStore {
     }
 }
 
-type FileStatTuple = (u64, u32, u64);
-
-fn stat_tuple_from_meta(meta: &fs::Metadata) -> Option<FileStatTuple> {
-    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some((mtime.as_secs(), mtime.subsec_nanos(), meta.len()))
+fn file_stat_tuple(path: &Path) -> Option<FileStat> {
+    FileStat::from_path(path)
 }
 
-fn file_stat_tuple(path: &Path) -> Option<FileStatTuple> {
-    stat_tuple_from_meta(&fs::metadata(path).ok()?)
-}
-
-fn read_file_with_fstat(path: &Path) -> Result<(String, Option<FileStatTuple>), std::io::Error> {
+fn read_file_with_fstat(path: &Path) -> Result<(String, Option<FileStat>), std::io::Error> {
     let mut f = fs::File::open(path)?;
-    let stat = f.metadata().ok().and_then(|m| stat_tuple_from_meta(&m));
+    let stat = f.metadata().ok().and_then(|m| FileStat::from_metadata(&m));
     let mut src = String::new();
     f.read_to_string(&mut src)?;
     Ok((src, stat))
@@ -1019,9 +1072,10 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
         return run_stdout(resolved.as_backend(), &inputs, args);
     }
 
-    let (active_files, skipped_source_corpus) = discover_active_files(&router, &inputs, args)?;
     let mode = args.exec_mode();
     let index = open_clean_index(args, mode, default_user_cas_dir().as_deref());
+    let (active_files, skipped_source_corpus) =
+        discover_active_files(&router, &inputs, args, index.as_ref())?;
 
     let per_file = run_parallel_lpt(&active_files, |file| {
         match router.resolve_for_path(Some(&file.display)) {
@@ -1207,7 +1261,7 @@ fn run_stdout(
 struct DiscoveredFile {
     display: PathBuf,
     canonical: PathBuf,
-    stat: Option<(u64, u32, u64)>,
+    stat: Option<FileStat>,
 }
 
 fn canonical_dedup_paths(paths: Vec<PathBuf>) -> Vec<DiscoveredFile> {
@@ -1247,6 +1301,7 @@ fn discover_active_files(
     router: &WorkspaceRouter,
     inputs: &[PathBuf],
     args: &FmtArgs,
+    index: Option<&CleanIndexStore>,
 ) -> Result<(Vec<DiscoveredFile>, usize), CliError> {
     let mut pairs = Vec::new();
     for input in inputs {
@@ -1267,12 +1322,18 @@ fn discover_active_files(
     let mut skipped = 0usize;
     let mut active = Vec::with_capacity(files.len());
     let mut excl_cache = SourceCorpusExclusionCache::new();
+    if let Some(store) = index {
+        store.seed_exclusion_cache(&mut excl_cache);
+    }
     for file in files {
         if excl_cache.is_excluded_canonical(&file.canonical) {
             skipped += 1;
         } else {
             active.push(file);
         }
+    }
+    if let Some(store) = index {
+        store.capture_exclusion_cache(&excl_cache);
     }
     Ok((active, skipped))
 }
@@ -1380,7 +1441,7 @@ where
     let mut order: Vec<(usize, u64)> = files
         .iter()
         .enumerate()
-        .map(|(idx, f)| (idx, f.stat.map_or(0, |(_, _, len)| len)))
+        .map(|(idx, f)| (idx, f.stat.map_or(0, |s| s.len)))
         .collect();
     order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
@@ -1501,7 +1562,7 @@ fn finalize_file_outcome(
     precomputed_src_hash: Option<String>,
     input_lints_opt: Option<Vec<SmashedLineLint>>,
     post_lints: Vec<SmashedLineLint>,
-    orig_stat: Option<(u64, u32, u64)>,
+    orig_stat: Option<FileStat>,
     ctx: FmtRunCtx<'_>,
 ) -> FileOutcome {
     if formatted == src {
@@ -1543,11 +1604,11 @@ fn finalize_file_outcome(
             diff,
         };
     }
-    if let Err(e) = write_formatted_preserving_meta(canonical_path, formatted.as_bytes()) {
-        return FileOutcome::Error(FmtErrorDetail::plain(e.to_string()));
-    }
+    let new_stat = match write_formatted_preserving_meta(canonical_path, formatted.as_bytes()) {
+        Ok(stat) => stat,
+        Err(e) => return FileOutcome::Error(FmtErrorDetail::plain(e.to_string())),
+    };
     if let Some(store) = ctx.index {
-        let new_stat = file_stat_tuple(canonical_path);
         store.record_clean(
             ctx.policy_hash,
             canonical_path,
@@ -1591,7 +1652,10 @@ fn load_spec_core(spec_path: &Path) -> Result<Box<kayo_dsl::lang::core_ir::CoreP
 /// Atomically writes `bytes` to `target`, setting original file permissions on the temporary file
 /// BEFORE `fs::rename` so there is zero permission-leak window (`FMT-22`/`FMT-27`, no per-file
 /// `fsync` stalls).
-fn write_formatted_preserving_meta(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+fn write_formatted_preserving_meta(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Option<FileStat>, std::io::Error> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         fs::canonicalize(path)?
@@ -1604,15 +1668,25 @@ fn write_formatted_preserving_meta(path: &Path, bytes: &[u8]) -> Result<(), std:
     let tmp_name = format!(".kayo-fmt-{}-{seq}.tmp", std::process::id());
     let tmp_path = parent.join(tmp_name);
 
-    let write_res = (|| -> Result<(), std::io::Error> {
+    let write_res = (|| -> Result<Option<FileStat>, std::io::Error> {
         let mut f = fs::File::create(&tmp_path)?;
         if let Some(p) = perms {
             f.set_permissions(p)?;
         }
         f.write_all(bytes)?;
-        drop(f);
-        fs::rename(&tmp_path, &target)?;
-        Ok(())
+        #[cfg(unix)]
+        {
+            fs::rename(&tmp_path, &target)?;
+            let stat = f.metadata().ok().and_then(|m| FileStat::from_metadata(&m));
+            drop(f);
+            Ok(stat)
+        }
+        #[cfg(not(unix))]
+        {
+            drop(f);
+            fs::rename(&tmp_path, &target)?;
+            Ok(FileStat::from_path(&target))
+        }
     })();
     if write_res.is_err() {
         let _ = fs::remove_file(&tmp_path);
@@ -2375,7 +2449,7 @@ grammar MiniB: Lex <-> Expr {
         store_racy.flush();
         let mut reopened = CleanIndexStore::open(&cache_dir, "tc-v1".to_owned());
         // Simulate file mtime == index_mtime (same-second write): stat shortcut must decline.
-        reopened.index_mtime = stat.map(|(s, n, _)| (s, n));
+        reopened.index_mtime = stat.map(|s| (s.mtime_secs, s.mtime_nanos));
         assert!(
             reopened.lookup_by_stat(policy, &canon, stat).is_none(),
             "racily-clean mtime >= index_mtime must fall back to BLAKE3"
@@ -2506,10 +2580,60 @@ grammar MiniB: Lex <-> Expr {
             std::os::unix::fs::symlink(dir.join("missing.kayo"), dir.join("dangling.kayo"))
                 .expect("symlink");
             let router = super::WorkspaceRouter::for_args(&FmtArgs::default()).expect("router");
-            let (active, _) = super::discover_active_files(&router, &[dir], &FmtArgs::default())
-                .expect("discover must skip dangling symlink");
+            let (active, _) =
+                super::discover_active_files(&router, &[dir], &FmtArgs::default(), None)
+                    .expect("discover must skip dangling symlink");
             assert_eq!(active.len(), 1);
             assert!(active[0].display.ends_with("real.kayo"));
         }
+
+        // 4. Same `(mtime, len)` with different `(ino, ctime)` (e.g. `mv b.kayo a.kayo`) must MISS `lookup_by_stat`!
+        let mut reopened_ino = CleanIndexStore::open(&cache_dir, "tc-test".to_owned());
+        reopened_ino.index_mtime = stat.map(|s| (s.mtime_secs + 10, s.mtime_nanos));
+        let mut swapped_stat = stat.expect("stat");
+        swapped_stat.ino = swapped_stat.ino.wrapping_add(1);
+        assert!(
+            reopened_ino
+                .lookup_by_stat(policy, &canon, Some(swapped_stat))
+                .is_none(),
+            "file replacement with identical (mtime, len) but different inode must fail closed"
+        );
+
+        // 5. Persisted `hillclimb.toml` exclusion cache + recursive nested `project` dir exclusion.
+        let hc_dir = tmp.path().join("hc_cached");
+        fs::create_dir_all(hc_dir.join("corpus/pkg/sub")).expect("mkdir pkg");
+        fs::create_dir_all(hc_dir.join("spec")).expect("mkdir spec");
+        fs::write(
+            hc_dir.join("hillclimb.toml"),
+            "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[program]]\nid = \"p1\"\nproject = \"corpus/pkg/kayo.toml\"\n",
+        )
+        .expect("write hillclimb.toml");
+        fs::write(
+            hc_dir.join("corpus/pkg/kayo.toml"),
+            "[package]\nname = \"p1\"\nentry = \"main.kayo\"\n",
+        )
+        .expect("write pkg kayo.toml");
+        fs::write(hc_dir.join("corpus/pkg/sub/nested.kayo"), "fn x()->Int{1}\n").expect("write nested");
+        fs::write(hc_dir.join("spec/main.kayo"), "fn main() -> Int {\n    1\n}\n").expect("write spec");
+        let router_hc = super::WorkspaceRouter::for_args(&FmtArgs::default()).expect("router");
+        let hc_cache_dir = tmp.path().join("hc_cas");
+        let store_hc = CleanIndexStore::open(&hc_cache_dir, "tc-hc".to_owned());
+        let (active_hc, skipped_hc) = super::discover_active_files(
+            &router_hc,
+            std::slice::from_ref(&hc_dir),
+            &FmtArgs::default(),
+            Some(&store_hc),
+        )
+        .expect("discover with exclusion cache");
+        assert_eq!(skipped_hc, 1, "nested project subdir file must be excluded");
+        assert_eq!(active_hc.len(), 1);
+        assert!(active_hc[0].display.ends_with("spec/main.kayo"));
+        store_hc.flush();
+        let persisted_hc = CleanIndexStore::open(&hc_cache_dir, "tc-hc".to_owned());
+        assert_eq!(
+            persisted_hc.manifest_exclusions.len(),
+            1,
+            "manifest exclusions must persist in clean index"
+        );
     }
 }

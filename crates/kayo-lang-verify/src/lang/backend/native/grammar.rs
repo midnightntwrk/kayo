@@ -1316,6 +1316,56 @@ impl NativeTokTy {
 /// Emits a `bool`-valued block expression formatting `val_expr` into a token string, validating
 /// the formatted text against `__kayo_tok_dfa_{gname}_{ti}` (for ALL token types including
 /// integers/hex/U256), and pushing it to `out`.
+fn emit_native_hex_unparse(
+    gname: &str,
+    ti: usize,
+    raw_expr: &str,
+    neg_expr: &str,
+    dec_expr: &str,
+    fmt: &crate::lang::cst::HexTokenFormat,
+) -> String {
+    let max_pad = fmt.max_pad;
+    let pos_cands: Vec<String> = fmt
+        .pos_candidates
+        .iter()
+        .map(|c| format!("({:?}, {})", c.prefix, c.uppercase))
+        .collect();
+    let neg_cands: Vec<String> = fmt
+        .neg_candidates
+        .iter()
+        .map(|c| format!("({:?}, {})", c.prefix, c.uppercase))
+        .collect();
+    let dec_fallback_code = if fmt.decimal_fallback {
+        format!(
+            "if !__ok {{ let __dec: String = {dec_expr}; if __kayo_tok_dfa_{gname}_{ti}(&__dec) {{ out.push(__dec); __ok = true; }} }}"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{{ let __neg: bool = {neg_expr}; \
+         let __cands: &[(&str, bool)] = if __neg {{ &[{}] }} else {{ &[{}] }}; \
+         let __raw: String = {raw_expr}; \
+         let __sign = if __neg {{ \"-\" }} else {{ \"\" }}; \
+         let mut __ok = false; \
+         'cand: for &(__prefix, __upper) in __cands {{ \
+             let __body = if __upper {{ __raw.to_ascii_uppercase() }} else {{ __raw.clone() }}; \
+             for __pad in 0..={max_pad}usize {{ \
+                 let mut __cand = String::with_capacity(__sign.len() + __prefix.len() + __pad + __body.len()); \
+                 __cand.push_str(__sign); \
+                 __cand.push_str(__prefix); \
+                 for _ in 0..__pad {{ __cand.push('0'); }} \
+                 __cand.push_str(&__body); \
+                 if __kayo_tok_dfa_{gname}_{ti}(&__cand) {{ out.push(__cand); __ok = true; break 'cand; }} \
+             }} \
+         }} \
+         {dec_fallback_code} \
+         __ok }}",
+        neg_cands.join(", "),
+        pos_cands.join(", "),
+    )
+}
+
 fn emit_native_unparse_tok(
     g: &CoreGrammar,
     gname: &str,
@@ -1340,40 +1390,15 @@ fn emit_native_unparse_tok(
             format!("{{ let __s = {s_expr}; {push_expr} true }}")
         }
     };
-    let emit_hex_from_raw = |raw_expr: &str, neg_expr: &str, fmt: crate::lang::cst::HexTokenFormat| -> String {
-        let prefix = fmt.prefix;
-        let max_pad = fmt.max_pad;
-        let upper = fmt.uppercase;
-        let allows_neg = fmt.allows_negative;
-        let check_expr = if let Some(ti) = tok_pos {
-            format!(
-                "{{ let mut __ok = false; \
-                 for __pad in 0..={max_pad}usize {{ \
-                     let mut __cand = String::with_capacity(__sign.len() + {prefix_len} + __pad + __body.len()); \
-                     __cand.push_str(__sign); \
-                     __cand.push_str({prefix:?}); \
-                     for _ in 0..__pad {{ __cand.push('0'); }} \
-                     __cand.push_str(&__body); \
-                     if __kayo_tok_dfa_{gname}_{ti}(&__cand) {{ out.push(__cand); __ok = true; break; }} \
-                 }} \
-                 __ok }}",
-                prefix_len = prefix.len(),
-            )
-        } else {
-            format!(
-                "out.push(alloc::format!(\"{{}}{{}}{{}}\", __sign, {prefix:?}, __body)); true"
-            )
-        };
-        format!(
-            "{{ let __neg: bool = {neg_expr}; if __neg && !{allows_neg} {{ false }} else {{ \
-                let __raw: String = {raw_expr}; \
-                let __body = if {upper} {{ __raw.to_ascii_uppercase() }} else {{ __raw }}; \
-                let __sign = if __neg {{ \"-\" }} else {{ \"\" }}; \
-                {check_expr} \
-            }} }}"
-        )
+    let emit_hex_from_raw = |raw_expr: &str,
+                             neg_expr: &str,
+                             dec_expr: &str,
+                             fmt: &crate::lang::cst::HexTokenFormat|
+     -> String {
+        let ti = tok_pos.expect("hex_fmt is derived from tok_pos");
+        emit_native_hex_unparse(gname, ti, raw_expr, neg_expr, dec_expr, fmt)
     };
-    match (ty, hex_fmt) {
+    match (ty, hex_fmt.as_ref()) {
         (NativeTokTy::Bool, _) => validate_and_push(
             &format!("if *({val_expr}) {{ \"true\" }} else {{ \"false\" }}"),
             false,
@@ -1392,6 +1417,7 @@ fn emit_native_unparse_tok(
                 "{{ let __h = ({val_expr}).to_hex_string(); let __t = __h.trim_start_matches('0'); String::from(if __t.is_empty() {{ \"0\" }} else {{ __t }}) }}"
             ),
             "false",
+            &format!("({val_expr}).to_dec_string()"),
             fmt,
         ),
         (NativeTokTy::U256, None) => {
@@ -1402,16 +1428,19 @@ fn emit_native_unparse_tok(
                 "{{ if ({val_expr}).negative() {{ alloc::format!(\"{{:x}}\", -({val_expr}).clone()) }} else {{ alloc::format!(\"{{:x}}\", {val_expr}) }} }}"
             ),
             &format!("({val_expr}).negative()"),
+            &format!("alloc::format!(\"{{}}\", {val_expr})"),
             fmt,
         ),
         (NativeTokTy::I64, Some(fmt)) => emit_hex_from_raw(
             &format!("alloc::format!(\"{{:x}}\", (*({val_expr})).unsigned_abs())"),
             &format!("*({val_expr}) < 0"),
+            &format!("alloc::format!(\"{{}}\", {val_expr})"),
             fmt,
         ),
         (NativeTokTy::Other, Some(fmt)) => emit_hex_from_raw(
             &format!("alloc::format!(\"{{:x}}\", {val_expr})"),
             "false",
+            &format!("alloc::format!(\"{{}}\", {val_expr})"),
             fmt,
         ),
         (NativeTokTy::Int | NativeTokTy::I64 | NativeTokTy::Other, None) => {

@@ -1097,7 +1097,11 @@ impl CompiledGrammarRuntime {
                         ws_matched = m;
                     }
                 }
-                if comment_matched > 0 && comment_matched >= ws_matched {
+                if comment_beats_ws(
+                    comment_matched,
+                    ws_matched,
+                    &bytes[pos..pos + comment_matched],
+                ) {
                     had_non_ws = true;
                     pos += comment_matched;
                     continue;
@@ -1417,10 +1421,6 @@ impl CompiledGrammarRuntime {
         (trail_span, lead_span)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "splits raw trivia gap into arena items with longest-match ws vs comment parity"
-    )]
     fn push_raw_trivia_items_arena(
         &self,
         src: &str,
@@ -1456,8 +1456,7 @@ impl CompiledGrammarRuntime {
                     }
                 }
                 if let Some((m, is_block)) = best
-                    && m > 0
-                    && m >= ws_matched
+                    && comment_beats_ws(m, ws_matched, &bytes[i..i + m])
                 {
                     let mut end = i + m;
                     if !is_block {
@@ -1480,22 +1479,14 @@ impl CompiledGrammarRuntime {
                         continue;
                     }
                 }
-                if ws_matched > 0 && matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
-                    // Emit the horizontal portion of `ws_matched` as Whitespace (newlines handled
-                    // by the dedicated newline branches on subsequent iterations).
-                    let start = i;
-                    let ws_limit = (i + ws_matched).min(gap_end);
-                    while i < ws_limit && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c') {
-                        i += 1;
-                    }
-                    if i > start {
-                        out.push(ArenaTrivia {
-                            kind: TriviaKind::Whitespace,
-                            start: u32::try_from(start).unwrap_or(u32::MAX),
-                            len: u32::try_from(i - start).unwrap_or(u32::MAX),
-                        });
-                        continue;
-                    }
+                if ws_matched > 0 {
+                    // Emit the entire `ws_matched` span (including internal newlines) atomically
+                    // so arena trivia boundaries match `skip_trivia_fast_flagged` on newline-spanning
+                    // whitespace DFAs (e.g. `Ws = "[ \t\r\n]+"` + `OptSpHash = " ?#[^\n]*"`).
+                    let ws_end = (i + ws_matched).min(gap_end);
+                    push_ws_span_arena(bytes, i, ws_end, out);
+                    i = ws_end;
+                    continue;
                 }
             }
             if b == b'\n' {
@@ -1544,6 +1535,104 @@ impl CompiledGrammarRuntime {
                     len: u32::try_from(i - start).unwrap_or(u32::MAX),
                 });
             }
+        }
+    }
+
+    /// Returns the minimal horizontal separator to emit before a trailing comment `comment_text`
+    /// without causing a whitespace-overlapping `comment_skips` DFA (e.g. `" ?#[^\n]*"`) to
+    /// absorb the separator into the comment token on re-parse.
+    #[inline]
+    pub(crate) fn comment_sep_before(&self, comment_text: &str) -> &'static str {
+        if comment_text
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            return "";
+        }
+        if !self.comment_start_bytes[usize::from(b' ')] {
+            return " ";
+        }
+        if !self.space_prefix_merges_into_comment(1, comment_text) {
+            " "
+        } else if !self.space_prefix_merges_into_comment(2, comment_text) {
+            "  "
+        } else {
+            ""
+        }
+    }
+
+    fn space_prefix_merges_into_comment(&self, spaces: usize, comment_text: &str) -> bool {
+        let mut buf = Vec::with_capacity(spaces + comment_text.len());
+        buf.resize(spaces, b' ');
+        buf.extend_from_slice(comment_text.as_bytes());
+        let mut comment_m = 0usize;
+        for c in &self.comment_skips {
+            if let Some(m) = c.dfa.longest_prefix(&buf)
+                && m > comment_m
+            {
+                comment_m = m;
+            }
+        }
+        let mut ws_m = 0usize;
+        for w in &self.ws_skips {
+            if let Some(m) = w.longest_prefix(&buf)
+                && m > ws_m
+            {
+                ws_m = m;
+            }
+        }
+        if ws_m == 0 && (self.has_ws_skip || self.has_implicit_ws_skip) {
+            ws_m = spaces;
+        }
+        comment_beats_ws(comment_m, ws_m, &buf[..comment_m]) || ws_m < spaces
+    }
+}
+
+/// Shared longest-match tie-breaker between `comment_skips` and `ws_skips`: a pure-ASCII-whitespace
+/// match that ties `ws_skips` (e.g. `" (#[^\n]*)?"` matching `" "`) must never be classified as a
+/// comment.
+#[inline]
+fn comment_beats_ws(comment_m: usize, ws_m: usize, slice: &[u8]) -> bool {
+    comment_m > 0
+        && (comment_m > ws_m
+            || (comment_m == ws_m && !slice.iter().all(u8::is_ascii_whitespace)))
+}
+
+fn push_ws_span_arena(bytes: &[u8], start: usize, end: usize, out: &mut Vec<ArenaTrivia>) {
+    let mut i = start;
+    while i < end {
+        let b = bytes[i];
+        if b == b'\n' {
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len: 1,
+            });
+            i += 1;
+        } else if b == b'\r' {
+            let len = if i + 1 < end && bytes[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len,
+            });
+            i += len as usize;
+        } else {
+            let run = i;
+            i += 1;
+            while i < end && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Whitespace,
+                start: u32::try_from(run).unwrap_or(u32::MAX),
+                len: u32::try_from(i - run).unwrap_or(u32::MAX),
+            });
         }
     }
 }

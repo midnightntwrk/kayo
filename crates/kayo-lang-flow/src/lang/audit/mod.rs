@@ -345,13 +345,16 @@ impl AuditOptions {
         spec_legs: Option<&[CompareLeg]>,
         oracle_legs: Option<&[CompareLeg]>,
         flow_meta: &FlowAuditMetadata,
+        extra_needs_proofs: bool,
+        supports_fuzz: bool,
     ) -> EffectiveExecutionPlan {
         EffectiveExecutionPlan::resolve(
             &self.plan_request(object_legs),
             &ManifestPlanInputs {
                 spec_legs,
                 oracle_legs,
-                needs_proofs: flow_meta.audit.needs_proofs(),
+                needs_proofs: flow_meta.audit.needs_proofs() || extra_needs_proofs,
+                supports_fuzz,
             },
         )
     }

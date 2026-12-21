@@ -1415,8 +1415,64 @@ grammar OOverlapLang: OOverlapLex <-> OProg {
 }
 "#,
                 "OOverlapLang",
-                // Exercises `ws_skips` vs `comment_skips` longest-match parity (`"   # keep"` -> Ws("   ") + Comment("# keep")).
-                "   # keep\nfoo\n  # second\nbar\n",
+                // Exercises `ws_skips` vs `comment_skips` longest-match parity on BOTH own-line
+                // (`"   # keep"`) AND trailing (`"foo#trailing"`, `"bar  # two spaces"`) comments.
+                "   # keep\nfoo#trailing\n  # second\nbar  # two spaces\n",
+            ),
+            (
+                "opt-space-comment-dsl",
+                r#"
+enum OptItem { Id(Str) }
+enum OptProg { Items(List<OptItem>) }
+tokens OptLex {
+    #[skip] Sp = "[ \t]+",
+    #[skip] Nl = "[\r\n]+",
+    #[skip] OptCmt = " (#[^\n]*)?",
+    Ident: Str = "[a-z]+",
+}
+grammar OptSpaceLang: OptLex <-> OptProg {
+    OptProg -> OptProg {
+        xs:OptItem+ <-> OptProg::Items(xs);
+    }
+    OptItem -> OptItem {
+        Ident(x) <-> OptItem::Id(x);
+    }
+    format {
+        line OptProg::Items.xs;
+    }
+}
+"#,
+                "OptSpaceLang",
+                // Exercises pure-whitespace tie-break (`" "` between `a` and `b` must NOT become
+                // `LineComment(" ")`) alongside real `" # hello"` comments.
+                "a b\n # hello\nc\n",
+            ),
+            (
+                "newline-ws-overlapping-comment-dsl",
+                r#"
+enum NlItem { Id(Str) }
+enum NlProg { Items(List<NlItem>) }
+tokens NlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] OptSpHash = " ?#[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar NlOverlapLang: NlLex <-> NlProg {
+    NlProg -> NlProg {
+        xs:NlItem+ <-> NlProg::Items(xs);
+    }
+    NlItem -> NlItem {
+        Ident(x) <-> NlItem::Id(x);
+    }
+    format {
+        line NlProg::Items.xs;
+    }
+}
+"#,
+                "NlOverlapLang",
+                // Exercises newline-spanning `Ws = "[ \t\r\n]+"` atomic emission parity with
+                // `skip_trivia_fast_flagged` on `" \n # hello\n"`.
+                "a\n \n # hello\nb\n",
             ),
             (
                 "bare-cr-and-trailing-sep-eof-blank-dsl",

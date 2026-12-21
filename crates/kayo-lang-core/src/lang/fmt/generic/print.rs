@@ -606,8 +606,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 } else if item.is_comment() {
                     emitted_any = true;
                     let s = item.text(src);
-                    if !s.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
-                        self.sink.push_byte(b' ', track);
+                    let sep = self.rt.comment_sep_before(s);
+                    if !sep.is_empty() {
+                        self.sink.push_str(sep, track);
                     }
                     self.sink.push_str(s, track);
                     if item.kind == TriviaKind::LineComment {
@@ -981,14 +982,17 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 }
                 // Indentation whitespace immediately preceding an own-line `kayo-fmt: on` comment
                 // belongs to the `on` directive's canonical line, not the verbatim interior.
-                if item.kind == TriviaKind::Whitespace
-                    && self.sink.at_line_start()
-                    && leading.get(li + 1).is_some_and(|next| {
+                if item.kind == TriviaKind::Whitespace && self.sink.at_line_start() {
+                    let mut scan = li + 1;
+                    while scan < leading.len() && leading[scan].kind == TriviaKind::Whitespace {
+                        scan += 1;
+                    }
+                    if leading.get(scan).is_some_and(|next| {
                         next.is_comment() && comment_toggles_fmt(next.text(src)) == Some(false)
-                    })
-                {
-                    li += 1;
-                    continue;
+                    }) {
+                        li = scan;
+                        continue;
+                    }
                 }
                 let text = item.text(src);
                 if item.is_comment() && comment_toggles_fmt(text) == Some(false) {
@@ -1781,15 +1785,34 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let mut chars = 0usize;
         let mut nls = 0u32;
         let mut has_line = false;
+        let mut in_verbatim_tail = false;
         for &item in self.arena.token_trailing(tok) {
-            if item.is_comment() {
+            if in_verbatim_tail {
+                if item.kind == TriviaKind::Newline {
+                    nls = nls.saturating_add(1);
+                } else {
+                    let s = item.text(src);
+                    let (c, nl) = count_chars_and_nls(s);
+                    chars += c;
+                    nls = nls.saturating_add(nl);
+                    if item.is_comment() && comment_toggles_fmt(s) == Some(false) {
+                        in_verbatim_tail = false;
+                        if item.kind == TriviaKind::LineComment {
+                            has_line = true;
+                        }
+                    }
+                }
+            } else if item.is_comment() {
                 let s = item.text(src);
                 let (c, nl) = count_chars_and_nls(s);
-                let sep = usize::from(!s.as_bytes().first().is_some_and(u8::is_ascii_whitespace));
+                let sep = self.rt.comment_sep_before(s).len();
                 chars += sep + c;
                 nls = nls.saturating_add(nl);
                 if item.kind == TriviaKind::LineComment {
                     has_line = true;
+                }
+                if comment_toggles_fmt(s) == Some(true) {
+                    in_verbatim_tail = true;
                 }
             }
         }

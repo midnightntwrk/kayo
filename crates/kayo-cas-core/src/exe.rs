@@ -95,11 +95,10 @@ pub fn is_dynamic_loader_name(name: &str) -> bool {
     (base.starts_with("ld-") && base.contains(".so")) || base.starts_with("ld.so")
 }
 
-/// Pinned running-executable filesystem metadata (`fstat` on the pinned executable fd, including
-/// Unix `dev`/`ino`/`mtime`/`ctime`/`len`) so warm clean-index checks avoid re-hashing the binary
-/// on every invocation without path-replace TOCTOU.
+/// Filesystem metadata snapshot (`dev`/`ino`/`mtime`/`ctime`/`len` on Unix) used both for
+/// pinned-executable fingerprinting and fail-closed clean-index stat validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ExeStat {
+pub struct FileStat {
     /// Device id (`0` on non-Unix).
     pub dev: u64,
     /// Inode number (`0` on non-Unix).
@@ -112,21 +111,19 @@ pub struct ExeStat {
     pub ctime_secs: i64,
     /// Status-change timestamp sub-second nanoseconds (`0` on non-Unix).
     pub ctime_nanos: i64,
-    /// Executable byte length.
+    /// Byte length.
     pub len: u64,
 }
 
-/// Returns [`ExeStat`] from `fstat` on the pinned running-executable file descriptor (honoring
-/// [`is_dynamic_loader_name`] and avoiding path-replace TOCTOU across platforms).
-#[must_use]
-pub fn pinned_exe_stat() -> Option<ExeStat> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        None
-    }
+/// Alias for [`FileStat`] representing the pinned running executable's metadata.
+pub type ExeStat = FileStat;
+
+impl FileStat {
+    /// Builds a [`FileStat`] from an open file's [`std::fs::Metadata`], returning `None` on
+    /// pre-epoch or unavailable modification timestamps so callers fail closed.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let meta = pinned_file().ok()?.metadata().ok()?;
+    #[must_use]
+    pub fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
         let mtime = meta
             .modified()
             .ok()?
@@ -139,7 +136,7 @@ pub fn pinned_exe_stat() -> Option<ExeStat> {
         };
         #[cfg(not(unix))]
         let (dev, ino, ctime_secs, ctime_nanos) = (0u64, 0u64, 0i64, 0i64);
-        Some(ExeStat {
+        Some(Self {
             dev,
             ino,
             mtime_secs: mtime.as_secs(),
@@ -148,6 +145,27 @@ pub fn pinned_exe_stat() -> Option<ExeStat> {
             ctime_nanos,
             len: meta.len(),
         })
+    }
+
+    /// Queries [`FileStat`] for `path` via `std::fs::metadata`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn from_path(path: &std::path::Path) -> Option<Self> {
+        Self::from_metadata(&std::fs::metadata(path).ok()?)
+    }
+}
+
+/// Returns [`ExeStat`] from `fstat` on the pinned running-executable file descriptor (honoring
+/// [`is_dynamic_loader_name`] and avoiding path-replace TOCTOU across platforms).
+#[must_use]
+pub fn pinned_exe_stat() -> Option<ExeStat> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        FileStat::from_metadata(&pinned_file().ok()?.metadata().ok()?)
     }
 }
 

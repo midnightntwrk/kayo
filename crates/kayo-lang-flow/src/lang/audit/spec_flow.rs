@@ -92,7 +92,7 @@ pub(super) fn run_kayo_corpus_audit(
         ..ProofAuditSummary::default()
     };
     clock.record(|t| &mut t.proofs_ms);
-    let plan = opts.resolve_plan(None, None, None, flow_meta);
+    let mut plan = opts.resolve_plan(None, None, None, flow_meta, false, false);
     let selected = plan.subject_legs.value.clone();
     let mut legs = selected.clone();
     if !legs.contains(&CompareLeg::CoreEval) {
@@ -188,6 +188,16 @@ pub(super) fn run_kayo_corpus_audit(
                         &mut proofs,
                     );
                 } else {
+                    if (!core.laws.is_empty()
+                        || core.grammars.iter().any(|g| g.scanner_machine().is_some()))
+                        && !plan
+                            .unmet_manifest_requirements
+                            .iter()
+                            .any(|m| m == super::plan::UNMET_PROOFS)
+                    {
+                        plan.unmet_manifest_requirements
+                            .push(super::plan::UNMET_PROOFS.to_owned());
+                    }
                     super::proofs::collect_grammar_proofs(
                         id,
                         &core,
@@ -598,11 +608,25 @@ fn audit_prepared_driver<'scope>(
     } else {
         None
     };
+    let extra_needs_proofs = (manifest.spec.driver == "source"
+        && (manifest.oracle.prove
+            || manifest.program.iter().any(|p| {
+                p.expected_laws.is_some()
+                    || p.expected_overlaps.is_some()
+                    || p.expected_bounds.is_some()
+            })))
+        || !base_core.laws.is_empty()
+        || base_core
+            .grammars
+            .iter()
+            .any(|g| g.scanner_machine().is_some());
     let plan = opts.resolve_plan(
         objects.legs.as_deref(),
         Some(&spec_legs),
         oracle_legs.as_deref(),
         flow_meta,
+        extra_needs_proofs,
+        true,
     );
     let eff = plan.subject_legs.value.clone();
     let disabled = plan.subject_not_run_reason();
@@ -1938,7 +1962,7 @@ impl AuditAxis for GeneratedFuzzAxis {
             && manifest.oracle.kind == "kayo-dsl"
             && plan.fuzz_legs.value.contains(&CompareLeg::Native)
         {
-            let eval_fn = manifest.spec.eval.as_deref().unwrap_or("eval_kayo_source");
+            let eval_fn = manifest.primary_source_eval();
             let fuzz_summary = super::fuzz::run_generated_differential_fuzz(
                 ctx.base_core,
                 eval_fn,

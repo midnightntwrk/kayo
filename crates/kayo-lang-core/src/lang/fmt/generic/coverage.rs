@@ -939,22 +939,31 @@ pub fn token_trivia_shapes(
     let leading_slice = arena.token_leading(tok);
     let mut saw_fmt_off = false;
     let mut saw_fmt_on = false;
+    let mut after_on_active = false;
     let mut saw_comment_after_on = false;
+    let mut saw_any_comment = false;
     let mut saw_multiline_block = false;
     if t.has_leading_comment() || t.kind == GRAMMAR_EOF_KIND {
         for tr in leading_slice {
             if tr.is_comment() {
+                saw_any_comment = true;
                 let txt = arena.trivia_text(*tr);
                 if tr.kind == TriviaKind::BlockComment && txt.contains('\n') {
                     saw_multiline_block = true;
                 }
                 let toggle = comment_toggles_fmt(txt);
-                if saw_fmt_on && toggle.is_none() {
+                if after_on_active && toggle.is_none() {
                     saw_comment_after_on = true;
                 }
                 match toggle {
-                    Some(true) => saw_fmt_off = true,
-                    Some(false) => saw_fmt_on = true,
+                    Some(true) => {
+                        saw_fmt_off = true;
+                        after_on_active = false;
+                    }
+                    Some(false) => {
+                        saw_fmt_on = true;
+                        after_on_active = true;
+                    }
                     None => {}
                 }
             }
@@ -965,7 +974,7 @@ pub fn token_trivia_shapes(
         if t.has_leading_blank_line() {
             lead.push(FmtTriviaShape::EofBlankLine);
         }
-        if leading_slice.iter().any(|tr| tr.is_comment()) {
+        if saw_any_comment {
             lead.push(FmtTriviaShape::EofComment);
         }
         if saw_fmt_off {

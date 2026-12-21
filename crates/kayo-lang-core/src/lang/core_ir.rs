@@ -934,9 +934,6 @@ impl CoreProgram {
         build_smt_plan: bool,
         precomputed: Option<super::core_hash::CoreDigestTable>,
     ) -> Result<Self, super::LangError> {
-        for g in &mut data.grammars {
-            g.clear_runtime_cache();
-        }
         super::lower::order_and_check_const_cycles(&mut data)?;
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
         let (verify_res, (table, (fn_effects, fn_recursion))) = kayo_par::join(
@@ -1378,11 +1375,15 @@ tokens NumLex {
 grammar NumG: NumLex <-> NumAst {
     Num(n) <-> NumAst::Lit(n);
 }
+grammar SiblingG: NumLex <-> NumAst {
+    Num(n) <-> NumAst::Lit(n);
+}
 "#;
         let parsed = crate::lang::parser::parse_program(src).expect("parse");
         let core = crate::lang::check_and_elaborate(&parsed).expect("elaborate");
-        // Populate the cached runtime & fmt policy before resealing.
+        // Populate cached runtime & fmt policy on both grammars before resealing.
         let orig_policy = core.grammars[0].fmt_policy_blake3();
+        let orig_sibling_rt = core.grammars[1].runtime_cache.runtime(&core.grammars[1]);
         let mutated = core
             .reseal_delta(|d| {
                 d.grammars[0].format = Some(super::CoreFormatSpec {
@@ -1394,6 +1395,12 @@ grammar NumG: NumLex <-> NumAst {
         assert_ne!(
             orig_policy, new_policy,
             "format-only grammar mutation must invalidate cached fmt_policy_blake3"
+        );
+        // Unchanged sibling grammar preserves its warm compiled runtime across reseal.
+        let new_sibling_rt = mutated.grammars[1].runtime_cache.runtime(&mutated.grammars[1]);
+        assert!(
+            std::sync::Arc::ptr_eq(&orig_sibling_rt, &new_sibling_rt),
+            "unchanged sibling grammar should keep its warm CompiledGrammarRuntime across reseal"
         );
         // Original CoreProgram's cached runtime must remain completely untouched.
         assert_eq!(core.grammars[0].fmt_policy_blake3(), orig_policy);
