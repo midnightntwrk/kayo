@@ -791,9 +791,13 @@ name = "kayo-cas-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "kayo-kore",
+ "kayo-par",
+ "postcard",
  "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
+ "zstd",
 ]
 
 [[package]]
@@ -820,7 +824,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
- "zstd",
 ]
 
 [[package]]
@@ -838,6 +841,7 @@ dependencies = [
  "kayo-k-frontend",
  "kayo-kore",
  "kayo-kore-corpus",
+ "kayo-par",
  "kayo-process",
  "kayo-symbolic",
  "kayo-verify-kore",
@@ -909,6 +913,7 @@ dependencies = [
  "kayo-hooks",
  "kayo-k-prelude",
  "kayo-kore",
+ "kayo-par",
  "rayon",
  "regex-automata",
  "rustc-hash",
@@ -926,6 +931,7 @@ name = "kayo-kore"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-cas-core",
  "postcard",
  "serde",
  "thiserror",
@@ -957,7 +963,6 @@ dependencies = [
  "annotate-snippets",
  "blake3",
  "kayo-cas-core",
- "kayo-kore",
  "kayo-native-rt",
  "kayo-par",
  "postcard",
@@ -982,8 +987,8 @@ name = "kayo-lang-flow"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-cas-core",
  "kayo-hooks",
- "kayo-kore",
  "kayo-lang-core",
  "kayo-lang-eval",
  "kayo-lang-verify",

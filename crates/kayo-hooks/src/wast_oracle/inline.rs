@@ -2,7 +2,7 @@
 //! until their store is dropped, including instances whose start function trapped.
 //! Mirror imported state at each transition between the two stores, including
 //! trap returns, so writes to the registered provider remain visible.
-use super::{GuestLimits, OracleStoreState, SCRIPT_TABLES, new_oracle_store};
+use super::{GuestLimits, OracleStoreState, SCRIPT_TABLES, WAST_ACTION_FUEL, new_oracle_store};
 use wasmtime::{
     AsContextMut, Engine, Extern, Func, Global, Instance, Linker, Memory, Module, Mutability, Ref,
     Result, Store, Table, Val, bail, format_err,
@@ -134,6 +134,7 @@ pub(super) fn instantiate(
         },
     )?;
     local.limiter(|data| &mut data.limits);
+    local.set_fuel(WAST_ACTION_FUEL)?;
     if module.imports().len() == 0 {
         Instance::new(&mut local, module, &[])?;
         return Ok(());

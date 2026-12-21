@@ -77,10 +77,10 @@ impl StageMachine {
                 span,
             })
             .collect();
-        let mut items = vec![
-            MachineItem::Tapes(tapes, span),
-            MachineItem::States(self.states, span),
-        ];
+        let mut items = vec![MachineItem::Tapes(tapes, span)];
+        if !self.states.is_empty() {
+            items.push(MachineItem::States(self.states, span));
+        }
         items.extend(
             self.rules
                 .into_iter()

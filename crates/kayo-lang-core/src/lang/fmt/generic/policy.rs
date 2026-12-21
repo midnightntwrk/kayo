@@ -205,6 +205,9 @@ pub struct CompiledFormatPolicy {
     pub(crate) sep_tids: Vec<u16>,
     /// Precompiled per-production layout plans indexed by `prod_idx` (`FMT-30c` Pass 0).
     pub(crate) prod_plans: Vec<ProdLayoutPlan>,
+    /// Per-production coverage keys indexed by `prod_idx` (see
+    /// [`super::coverage::production_coverage_key`]).
+    pub(super) prod_cov_keys: Vec<String>,
     /// Static `can_derive_empty[nt]` fixed-point over `cfg.prods` (valid even on `KLT3` tables).
     #[cfg(test)]
     pub(crate) nt_can_derive_empty: Vec<bool>,
@@ -851,6 +854,7 @@ impl CompiledFormatPolicy {
             sep_table,
             sep_tids,
             prod_plans,
+            prod_cov_keys: super::coverage::production_coverage_keys(rt),
             #[cfg(test)]
             nt_can_derive_empty,
             root_space_bits,

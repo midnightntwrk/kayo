@@ -1,0 +1,19 @@
+// 227: A rule evaluates its state target before its tape writes (`where` -> next state -> writes).
+machine M {
+    tapes {
+        a: U8,
+    }
+
+    states {
+        A,
+        B { v: U8 },
+    }
+
+    rule go: A -> B { v: av / av } {
+        a: av => av - 1,
+    }
+}
+
+test state_target_before_writes {
+    M::run({ a: 0 }).last.tapes.a
+}

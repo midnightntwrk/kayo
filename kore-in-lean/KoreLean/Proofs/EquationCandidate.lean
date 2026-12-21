@@ -197,6 +197,7 @@ namespace KoreLean.Exec.Equation
 open Guards
 
 variable {x : Request} {w : Frame} {std : Standard} {eqn : Equation}
+  {consult : Priority.Consult}
 
 private theorem recognizes {p : Pat} {premise : Option Pat} {rank : Option Int}
     (ok : fromConclusion? premise p rank = some eqn) :
@@ -253,7 +254,7 @@ theorem equality_supported {f : Formula} (valid : P1.Answerable x)
     (ok : P1.patternOK x.signature f.params f.body = true)
     (license : asserted f = true →
       w.M.Satisfies x.signature f)
-    (found : equation? f = some eqn) : Supported eqn x.signature w.M := by
+    (found : equation? consult f = some eqn) : Supported eqn x.signature w.M := by
   obtain ⟨params, p, attrs⟩ := f
   have text := hw.2.2.2.text
   rw [hw.2.1] at text
@@ -293,14 +294,14 @@ theorem candidate_supported (valid : P1.Answerable x) (hw : w.Realizes std x)
     {sent : Sentence} (source : sent ∈ x.signature.sentences)
     (keep : retain (CellErratum.plan x.signature) sent = true)
     (safe : EquationOrder.usable x.readings (EquationOrder.families x.signature) sent = true)
-    (found : candidate? sent = some eqn) :
+    (found : candidate? consult sent = some eqn) :
     Supported eqn x.signature w.M := by
   cases sent with
   | ax f =>
     have text := hw.2.2.2.text
     rw [hw.2.1] at text
     have member := Signature.mem_axioms.mpr source
-    have active : asserted f = true := (Written.after_guard (show equation? f = some eqn from found)).1
+    have active : asserted f = true := (Written.after_guard (show equation? consult f = some eqn from found)).1
     exact equality_supported valid hw (valid.axiom_checked member (Bool.and_eq_true_iff.mp active).2)
       (fun active => (text.sentences f member active
         (CellErratum.kept_of_retained keep)).direct hw.2.2.1 safe) found
@@ -322,7 +323,7 @@ theorem prepared_supported (valid : P1.Answerable x) (hw : w.Realizes std x)
     (keep : retain (CellErratum.plan x.signature) sent = true)
     (compiled : EquationOrder.prepare? x.signature x.readings
       (EquationOrder.families x.signature) sent = some prepared)
-    (found : candidate? prepared = some eqn) : Supported eqn x.signature w.M := by
+    (found : candidate? consult prepared = some eqn) : Supported eqn x.signature w.M := by
   unfold EquationOrder.prepare? at compiled
   split at compiled
   next direct =>
@@ -333,7 +334,7 @@ theorem prepared_supported (valid : P1.Answerable x) (hw : w.Realizes std x)
     cases sent with
     | ax f =>
       obtain ⟨out, ok, rfl⟩ := Option.map_eq_some_iff.mp compiled
-      change equation? out = some eqn at found
+      change equation? consult out = some eqn at found
       have active : asserted out = true := by
         have hit := found
         unfold equation? at hit
@@ -344,5 +345,40 @@ theorem prepared_supported (valid : P1.Answerable x) (hw : w.Realizes std x)
         (Signature.mem_axioms.mpr source) ok active
       exact equality_supported valid hw checked (fun _ => sat) found
     | _ => contradiction
+
+/-- An equation read under the request's readings carries the rank its
+    sentence has in the equation order. -/
+theorem equation_rank {rs : Readings} {f : Formula}
+    (found : equation? (selected rs) f = some eqn) :
+    eqn.rank = EquationOrder.number? rs f := by
+  obtain ⟨params, p, attrs⟩ := f
+  unfold equation? at found
+  obtain ⟨_, rest⟩ := Written.after_guard found
+  rcases classify p rest with plain | ⟨_, _, _, rfl, conditional⟩
+  · obtain ⟨_, _, _, _, _, rfl, _, rfl⟩ := recognizes plain
+    rfl
+  · obtain ⟨_, _, _, _, _, rfl, _, rfl⟩ := recognizes conditional
+    rfl
+
+/-- Strengthening a premise keeps the attributes, hence the rank. -/
+theorem restricted_attrs {sig : Signature} {rs : Readings} {groups : EquationOrder.Families}
+    {f out : Formula} (ok : EquationOrder.restrict? sig rs groups f = some out) :
+    out.attrs = f.attrs := by
+  obtain ⟨params, body, attrs⟩ := f
+  unfold EquationOrder.restrict? at ok
+  cases body with
+  | bin op t p q =>
+    cases op with
+    | imp =>
+      rw [EquationOrder.restrictBody?] at ok
+      obtain ⟨lhs, key, rest⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨tests, built, rest⟩ := Option.bind_eq_some_iff.mp rest
+      obtain ⟨checked, returned⟩ := Written.after_guard rest
+      have eq : Formula.mk params (.bin .imp t (.bin .conj t p tests) q) attrs = out :=
+        Option.some.inj returned
+      subst out
+      rfl
+    | _ => contradiction
+  | _ => contradiction
 
 end KoreLean.Exec.Equation

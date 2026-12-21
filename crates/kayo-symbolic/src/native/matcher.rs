@@ -1,9 +1,10 @@
 //! Fast, strictly-symbolic iterative term matching, compact inline substitutions,
 //! and ground-skipping `Arc`-sharing substitution application.
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::native::collections::{PersistentMap, PersistentSet};
 use crate::native::predicate::{Predicate, PredicateKind};
@@ -216,12 +217,26 @@ struct MatchState<'a> {
     symbol_table: &'a SymbolTable,
     substitution: Substitution,
     side_conditions: Vec<Predicate>,
+    deferred: Vec<(Term, &'a Term)>,
     has_symbolic_guard: bool,
     work: Vec<(&'a Term, SubjRef<'a>, bool)>,
     pending_branches: Vec<MatchState<'a>>,
     alloc_bytes: u64,
     max_remaining_bytes: Option<u64>,
     memory_exceeded: bool,
+}
+
+const MAX_AC_BRANCHES: usize = 64;
+
+fn k_permutation_count_exceeds(n: usize, k: usize, cap: usize) -> bool {
+    let mut count = 1_usize;
+    for i in 0..k {
+        count = count.saturating_mul(n.saturating_sub(i));
+        if count > cap {
+            return true;
+        }
+    }
+    false
 }
 
 impl<'a> MatchState<'a> {
@@ -236,6 +251,7 @@ impl<'a> MatchState<'a> {
             symbol_table,
             substitution: Substitution::new(),
             side_conditions: Vec::new(),
+            deferred: Vec::new(),
             has_symbolic_guard: false,
             work: Vec::new(),
             pending_branches: Vec::new(),
@@ -306,6 +322,7 @@ impl<'a> MatchState<'a> {
             symbol_table: self.symbol_table,
             substitution: self.substitution.clone(),
             side_conditions: self.side_conditions.clone(),
+            deferred: self.deferred.clone(),
             has_symbolic_guard: self.has_symbolic_guard,
             work: self.work.clone(),
             pending_branches: Vec::new(),
@@ -313,6 +330,11 @@ impl<'a> MatchState<'a> {
             max_remaining_bytes: self.max_remaining_bytes,
             memory_exceeded: self.memory_exceeded,
         }
+    }
+
+    fn defer_eq(&mut self, subj: Term, pat: &'a Term) {
+        self.has_symbolic_guard = true;
+        self.deferred.push((subj, pat));
     }
 
     fn step(&mut self, pat: &'a Term, subj_ref: SubjRef<'a>, is_root: bool) -> bool {
@@ -340,14 +362,7 @@ impl<'a> MatchState<'a> {
             if matches!(pat.kind(), TermKind::Bottom { .. }) && !*is_set {
                 return false;
             }
-            self.has_symbolic_guard = true;
-            let instantiated = if self.substitution.is_empty() {
-                pat.clone()
-            } else {
-                apply_substitution(pat, &self.substitution, self.symbol_table)
-            };
-            self.side_conditions
-                .push(Predicate::equals(subj.clone(), instantiated));
+            self.defer_eq(subj.clone(), pat);
             return true;
         }
 
@@ -498,9 +513,7 @@ impl<'a> MatchState<'a> {
             (_, TermKind::Application { symbol: ssym, .. })
                 if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() =>
             {
-                self.has_symbolic_guard = true;
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), pat.clone()));
+                self.defer_eq(subj.clone(), pat);
                 true
             }
             _ => false,
@@ -618,9 +631,7 @@ impl<'a> MatchState<'a> {
             (_, TermKind::Application { symbol: ssym, .. })
                 if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() =>
             {
-                self.has_symbolic_guard = true;
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), pat.clone()));
+                self.defer_eq(subj.clone(), pat);
                 true
             }
             _ => false,
@@ -657,9 +668,7 @@ impl<'a> MatchState<'a> {
         if (!sc.is_ground() || !sc.is_constructor_like())
             && self.symbol_table.have_common_subsort(pf, sf)
         {
-            self.has_symbolic_guard = true;
-            self.side_conditions
-                .push(Predicate::equals(subj.clone(), pat.clone()));
+            self.defer_eq(subj.clone(), pat);
             return true;
         }
         false
@@ -695,9 +704,7 @@ impl<'a> MatchState<'a> {
         if (!sc.is_ground() || !sc.is_constructor_like())
             && self.symbol_table.have_common_subsort(pf, sf)
         {
-            self.has_symbolic_guard = true;
-            self.side_conditions
-                .push(Predicate::equals(subj.clone(), pat.clone()));
+            self.defer_eq(subj.clone(), pat);
             return true;
         }
         false
@@ -819,9 +826,7 @@ impl<'a> MatchState<'a> {
                                     return true;
                                 }
                             }
-                            self.has_symbolic_guard = true;
-                            self.side_conditions
-                                .push(Predicate::equals(subj.clone(), pat.clone()));
+                            self.defer_eq(subj.clone(), pat);
                             return true;
                         }
                         rest_idx = Some(idx);
@@ -955,9 +960,7 @@ impl<'a> MatchState<'a> {
                     self.work.push((rest_pats[0], SubjRef::Owned(first_l), false));
                     return true;
                 }
-                self.has_symbolic_guard = true;
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), pat.clone()));
+                self.defer_eq(subj.clone(), pat);
                 true
             }
             _ => false,
@@ -1083,9 +1086,7 @@ impl<'a> MatchState<'a> {
                     self.work.push((rest_pats[0], SubjRef::Owned(first_l), false));
                     return true;
                 }
-                self.has_symbolic_guard = true;
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), pat.clone()));
+                self.defer_eq(subj.clone(), pat);
                 true
             }
             _ => false,
@@ -1195,14 +1196,22 @@ impl<'a> MatchState<'a> {
                 .filter_map(|(i, &u)| (!u).then_some(i))
                 .collect();
             if remaining_indices.len() >= unmatched.len() {
+                let truncates = if unmatched.len() == 1 {
+                    self.allow_branching && remaining_indices.len() > MAX_AC_BRANCHES
+                } else {
+                    k_permutation_count_exceeds(
+                        remaining_indices.len(),
+                        unmatched.len(),
+                        MAX_AC_BRANCHES,
+                    )
+                };
+                if truncates {
+                    self.defer_eq(subj.clone(), pat);
+                    return true;
+                }
                 let mut assignments: Vec<Vec<usize>> = Vec::new();
                 if unmatched.len() == 1 {
-                    let cap = if self.allow_branching {
-                        remaining_indices.len().min(64)
-                    } else {
-                        remaining_indices.len()
-                    };
-                    for &idx in remaining_indices.iter().take(cap) {
+                    for &idx in &remaining_indices {
                         assignments.push(vec![idx]);
                     }
                 } else {
@@ -1212,7 +1221,7 @@ impl<'a> MatchState<'a> {
                         unmatched.len(),
                         &mut current,
                         &mut assignments,
-                        64,
+                        MAX_AC_BRANCHES,
                     );
                 }
                 if !assignments.is_empty() {
@@ -1255,9 +1264,7 @@ impl<'a> MatchState<'a> {
                 }
             }
         }
-        self.has_symbolic_guard = true;
-        self.side_conditions
-            .push(Predicate::equals(subj.clone(), pat.clone()));
+        self.defer_eq(subj.clone(), pat);
         true
     }
 
@@ -1347,14 +1354,22 @@ impl<'a> MatchState<'a> {
                 .filter_map(|(i, &u)| (!u).then_some(i))
                 .collect();
             if remaining_indices.len() >= unmatched.len() {
+                let truncates = if unmatched.len() == 1 {
+                    self.allow_branching && remaining_indices.len() > MAX_AC_BRANCHES
+                } else {
+                    k_permutation_count_exceeds(
+                        remaining_indices.len(),
+                        unmatched.len(),
+                        MAX_AC_BRANCHES,
+                    )
+                };
+                if truncates {
+                    self.defer_eq(subj.clone(), pat);
+                    return true;
+                }
                 let mut assignments: Vec<Vec<usize>> = Vec::new();
                 if unmatched.len() == 1 {
-                    let cap = if self.allow_branching {
-                        remaining_indices.len().min(64)
-                    } else {
-                        remaining_indices.len()
-                    };
-                    for &idx in remaining_indices.iter().take(cap) {
+                    for &idx in &remaining_indices {
                         assignments.push(vec![idx]);
                     }
                 } else {
@@ -1364,7 +1379,7 @@ impl<'a> MatchState<'a> {
                         unmatched.len(),
                         &mut current,
                         &mut assignments,
-                        64,
+                        MAX_AC_BRANCHES,
                     );
                 }
                 if !assignments.is_empty() {
@@ -1409,9 +1424,7 @@ impl<'a> MatchState<'a> {
                 }
             }
         }
-        self.has_symbolic_guard = true;
-        self.side_conditions
-            .push(Predicate::equals(subj.clone(), pat.clone()));
+        self.defer_eq(subj.clone(), pat);
         true
     }
 
@@ -1477,14 +1490,7 @@ impl<'a> MatchState<'a> {
                     .zip(sargs.iter())
                     .all(|(p, s)| matches!(p.kind(), TermKind::Variable { .. }) || p == s)
             {
-                self.has_symbolic_guard = true;
-                let instantiated = if self.substitution.is_empty() {
-                    pat.clone()
-                } else {
-                    apply_substitution(pat, &self.substitution, self.symbol_table)
-                };
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), instantiated));
+                self.defer_eq(subj.clone(), pat);
                 return true;
             }
             for (p, s) in pargs.iter().zip(sargs.iter()).rev() {
@@ -1512,9 +1518,7 @@ impl<'a> MatchState<'a> {
         }
 
         if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() {
-            self.has_symbolic_guard = true;
-            self.side_conditions
-                .push(Predicate::equals(subj.clone(), pat.clone()));
+            self.defer_eq(subj.clone(), pat);
             return true;
         }
 
@@ -1544,14 +1548,7 @@ impl<'a> MatchState<'a> {
                     .zip(sargs.iter())
                     .all(|(p, s)| matches!(p.kind(), TermKind::Variable { .. }) || p == s)
             {
-                self.has_symbolic_guard = true;
-                let instantiated = if self.substitution.is_empty() {
-                    pat.clone()
-                } else {
-                    apply_substitution(pat, &self.substitution, self.symbol_table)
-                };
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), instantiated));
+                self.defer_eq(subj.clone(), pat);
                 return true;
             }
             for (p, s) in pargs.iter().zip(sargs.iter()).rev() {
@@ -1579,9 +1576,7 @@ impl<'a> MatchState<'a> {
         }
 
         if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() {
-            self.has_symbolic_guard = true;
-            self.side_conditions
-                .push(Predicate::equals(subj.clone(), pat.clone()));
+            self.defer_eq(subj.clone(), pat);
             return true;
         }
 
@@ -1663,14 +1658,7 @@ impl<'a> MatchState<'a> {
                 if rem_p.is_empty() && rem_s.iter().all(|a| matches!(a, ListSubjAtom::Elem(_))) {
                     return false;
                 }
-                self.has_symbolic_guard = true;
-                let instantiated = if self.substitution.is_empty() {
-                    pat.clone()
-                } else {
-                    apply_substitution(pat, &self.substitution, self.symbol_table)
-                };
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), instantiated));
+                self.defer_eq(subj.clone(), pat);
                 true
             }
             SymbolicCollKind::Set => {
@@ -1701,15 +1689,7 @@ impl<'a> MatchState<'a> {
                     // symbolic-guard branch for the case where `pe` matches inside `subj_frames`.
                     if self.allow_branching && !subj_frames.is_empty() {
                         let mut sym_fork = self.fork_without_queue();
-                        sym_fork.has_symbolic_guard = true;
-                        let instantiated = if sym_fork.substitution.is_empty() {
-                            pat.clone()
-                        } else {
-                            apply_substitution(pat, &sym_fork.substitution, sym_fork.symbol_table)
-                        };
-                        sym_fork
-                            .side_conditions
-                            .push(Predicate::equals(subj.clone(), instantiated));
+                        sym_fork.defer_eq(subj.clone(), pat);
                         self.pending_branches.push(sym_fork);
                     }
                     for choice_idx in 1..subj_elems.len() {
@@ -1741,28 +1721,14 @@ impl<'a> MatchState<'a> {
                         );
                         self.work.push((rest, SubjRef::Owned(rem), false));
                     } else if subj_elems.len() != 1 || !subj_frames.is_empty() {
-                        self.has_symbolic_guard = true;
-                        let instantiated = if self.substitution.is_empty() {
-                            pat.clone()
-                        } else {
-                            apply_substitution(pat, &self.substitution, self.symbol_table)
-                        };
-                        self.side_conditions
-                            .push(Predicate::equals(subj.clone(), instantiated));
+                        self.defer_eq(subj.clone(), pat);
                         return true;
                     }
                     self.work
                         .push((pe, SubjRef::Owned(subj_elems[0].clone()), false));
                     return true;
                 }
-                self.has_symbolic_guard = true;
-                let instantiated = if self.substitution.is_empty() {
-                    pat.clone()
-                } else {
-                    apply_substitution(pat, &self.substitution, self.symbol_table)
-                };
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), instantiated));
+                self.defer_eq(subj.clone(), pat);
                 true
             }
             SymbolicCollKind::Map => {
@@ -1790,15 +1756,7 @@ impl<'a> MatchState<'a> {
                     let rest_pat = pat_frames.first().copied();
                     if self.allow_branching && !subj_frames.is_empty() {
                         let mut sym_fork = self.fork_without_queue();
-                        sym_fork.has_symbolic_guard = true;
-                        let instantiated = if sym_fork.substitution.is_empty() {
-                            pat.clone()
-                        } else {
-                            apply_substitution(pat, &sym_fork.substitution, sym_fork.symbol_table)
-                        };
-                        sym_fork
-                            .side_conditions
-                            .push(Predicate::equals(subj.clone(), instantiated));
+                        sym_fork.defer_eq(subj.clone(), pat);
                         self.pending_branches.push(sym_fork);
                     }
                     for choice_idx in 1..subj_entries.len() {
@@ -1833,14 +1791,7 @@ impl<'a> MatchState<'a> {
                         );
                         self.work.push((rest, SubjRef::Owned(rem), false));
                     } else if subj_entries.len() != 1 || !subj_frames.is_empty() {
-                        self.has_symbolic_guard = true;
-                        let instantiated = if self.substitution.is_empty() {
-                            pat.clone()
-                        } else {
-                            apply_substitution(pat, &self.substitution, self.symbol_table)
-                        };
-                        self.side_conditions
-                            .push(Predicate::equals(subj.clone(), instantiated));
+                        self.defer_eq(subj.clone(), pat);
                         return true;
                     }
                     self.work
@@ -1849,14 +1800,7 @@ impl<'a> MatchState<'a> {
                         .push((pk, SubjRef::Owned(subj_entries[0].0.clone()), false));
                     return true;
                 }
-                self.has_symbolic_guard = true;
-                let instantiated = if self.substitution.is_empty() {
-                    pat.clone()
-                } else {
-                    apply_substitution(pat, &self.substitution, self.symbol_table)
-                };
-                self.side_conditions
-                    .push(Predicate::equals(subj.clone(), instantiated));
+                self.defer_eq(subj.clone(), pat);
                 true
             }
         }
@@ -2115,21 +2059,7 @@ fn match_term_inner(
     }
 
     let check_overloaded = pattern.contains_overloaded() || subject.contains_overloaded();
-    if !check_overloaded
-        && let (
-            TermKind::Application {
-                symbol: psym,
-                args: pargs,
-            },
-            TermKind::Application {
-                symbol: ssym,
-                args: sargs,
-            },
-        ) = (pattern.kind(), subject.kind())
-        && (psym != ssym || pargs.len() != sargs.len())
-        && symbol_table.collection_role(psym.id()).is_none()
-        && symbol_table.collection_role(ssym.id()).is_none()
-    {
+    if root_heads_disjoint(pattern, subject, symbol_table, check_overloaded) {
         return (MatchOutcome::NoMatch, 0, false);
     }
 
@@ -2160,28 +2090,94 @@ fn match_term_inner(
                 }
             }
         }
+        for branch in state.pending_branches.drain(..).rev() {
+            active.push(branch);
+        }
         total_alloc = total_alloc.saturating_add(state.alloc_bytes);
         any_mem_exceeded |= state.memory_exceeded;
         if any_mem_exceeded {
             return (MatchOutcome::NoMatch, total_alloc, true);
         }
         if ok {
-            let combined = conjoin_predicates(state.side_conditions);
-            let outcome = if state.has_symbolic_guard {
-                MatchOutcome::SymbolicBranch {
-                    substitution: state.substitution,
-                    guard: combined,
-                }
-            } else {
-                MatchOutcome::Matched {
-                    substitution: state.substitution,
-                    side_condition: combined,
-                }
-            };
-            return (outcome, total_alloc, false);
+            return (finish_state(state, subject), total_alloc, false);
         }
     }
     (MatchOutcome::NoMatch, total_alloc, any_mem_exceeded)
+}
+
+fn root_heads_disjoint(
+    pattern: &Term,
+    subject: &Term,
+    symbol_table: &SymbolTable,
+    check_overloaded: bool,
+) -> bool {
+    !check_overloaded
+        && matches!(
+            (pattern.kind(), subject.kind()),
+            (
+                TermKind::Application {
+                    symbol: psym,
+                    args: pargs,
+                },
+                TermKind::Application {
+                    symbol: ssym,
+                    args: sargs,
+                },
+            ) if (psym != ssym || pargs.len() != sargs.len())
+                && symbol_table.collection_role(psym.id()).is_none()
+                && symbol_table.collection_role(ssym.id()).is_none()
+        )
+}
+
+fn finish_state(mut state: MatchState<'_>, subject: &Term) -> MatchOutcome {
+    let deferred = std::mem::take(&mut state.deferred);
+    for (subj, pat) in deferred {
+        let instantiated = apply_substitution(pat, &state.substitution, state.symbol_table);
+        state
+            .side_conditions
+            .push(Predicate::equals(subj, instantiated));
+    }
+    let guard = conjoin_predicates(state.side_conditions);
+    debug_assert!(
+        bound_vars_eliminated(&guard, &state.substitution, subject),
+        "match guard retains a free occurrence of a variable bound by the match substitution"
+    );
+    if state.has_symbolic_guard {
+        MatchOutcome::SymbolicBranch {
+            substitution: state.substitution,
+            guard,
+        }
+    } else {
+        MatchOutcome::Matched {
+            substitution: state.substitution,
+            side_condition: guard,
+        }
+    }
+}
+
+fn bound_vars_eliminated(guard: &Predicate, substitution: &Substitution, subject: &Term) -> bool {
+    if substitution.is_empty() || guard.is_true() {
+        return true;
+    }
+    let mut subject_vars: FxHashSet<u32> = FxHashSet::default();
+    let _ = subject.visit_terms(&mut |sub| {
+        if let TermKind::Variable { id, .. } = sub.kind() {
+            subject_vars.insert(*id);
+        }
+        ControlFlow::Continue(())
+    });
+    let mut eliminated = true;
+    let _ = guard.visit_terms(&mut |sub| {
+        if let TermKind::Variable { id, .. } = sub.kind()
+            && substitution.get(*id).is_some()
+            && !subject_vars.contains(id)
+        {
+            eliminated = false;
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    eliminated
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2543,7 +2539,7 @@ pub fn match_term_all(
     subject: &Term,
     symbol_table: &SymbolTable,
 ) -> Vec<MatchOutcome> {
-    match_term_all_inner(pattern, subject, symbol_table, None).0
+    match_term_all_inner(pattern, subject, symbol_table, None, true).0
 }
 
 /// Strictly-symbolic multi-branch pattern matcher that enforces `polls`'s memory budget on
@@ -2558,9 +2554,37 @@ pub fn match_term_all_tracked(
     symbol_table: &SymbolTable,
     polls: &mut PollTracker,
 ) -> Result<Vec<MatchOutcome>, StopReason> {
+    match_term_outcomes_tracked(pattern, subject, symbol_table, polls, true)
+}
+
+/// Returns every candidate outcome of the non-splitting matcher used by [`match_term`].
+///
+/// Collection positions that [`match_term_all_tracked`] would split into extra branches are
+/// covered by a deferred whole-collection equality instead, so the union of the returned guards
+/// covers every match of `pattern` against `subject`.
+///
+/// # Errors
+/// Returns [`StopReason::MemoryLimit`] if slicing a builtin collection exceeds the configured
+/// memory budget or host allocation fails.
+pub fn match_term_candidates_tracked(
+    pattern: &Term,
+    subject: &Term,
+    symbol_table: &SymbolTable,
+    polls: &mut PollTracker,
+) -> Result<Vec<MatchOutcome>, StopReason> {
+    match_term_outcomes_tracked(pattern, subject, symbol_table, polls, false)
+}
+
+fn match_term_outcomes_tracked(
+    pattern: &Term,
+    subject: &Term,
+    symbol_table: &SymbolTable,
+    polls: &mut PollTracker,
+    allow_branching: bool,
+) -> Result<Vec<MatchOutcome>, StopReason> {
     let remaining = polls.remaining_memory_bytes();
     let (outcomes, alloc_bytes, memory_exceeded) =
-        match_term_all_inner(pattern, subject, symbol_table, remaining);
+        match_term_all_inner(pattern, subject, symbol_table, remaining, allow_branching);
     if memory_exceeded {
         let _ = polls.charge_memory(alloc_bytes.max(1), "rewrite pattern match collection slice");
         if polls.stop_reason() != Some(StopReason::MemoryLimit) {
@@ -2584,6 +2608,7 @@ fn match_term_all_inner(
     subject: &Term,
     symbol_table: &SymbolTable,
     max_remaining_bytes: Option<u64>,
+    allow_branching: bool,
 ) -> (Vec<MatchOutcome>, u64, bool) {
     if pattern.is_ground() && pattern.ptr_eq(subject) {
         return (
@@ -2597,23 +2622,15 @@ fn match_term_all_inner(
     }
 
     let check_overloaded = pattern.contains_overloaded() || subject.contains_overloaded();
-    if !check_overloaded
-        && let (
-            TermKind::Application {
-                symbol: psym,
-                args: pargs,
-            },
-            TermKind::Application {
-                symbol: ssym,
-                args: sargs,
-            },
-        ) = (pattern.kind(), subject.kind())
-        && (psym != ssym || pargs.len() != sargs.len())
-    {
+    if root_heads_disjoint(pattern, subject, symbol_table, check_overloaded) {
         return (Vec::new(), 0, false);
     }
 
-    let mut initial = MatchState::new_branching(check_overloaded, symbol_table, max_remaining_bytes);
+    let mut initial = if allow_branching {
+        MatchState::new_branching(check_overloaded, symbol_table, max_remaining_bytes)
+    } else {
+        MatchState::new(check_overloaded, symbol_table, max_remaining_bytes)
+    };
     if !initial.step(pattern, SubjRef::Borrowed(subject), true) {
         return (Vec::new(), initial.alloc_bytes, initial.memory_exceeded);
     }
@@ -2646,18 +2663,7 @@ fn match_term_all_inner(
             queue.append(&mut state.pending_branches);
         }
         if ok {
-            let side = conjoin_predicates(state.side_conditions);
-            if state.has_symbolic_guard {
-                outcomes.push(MatchOutcome::SymbolicBranch {
-                    substitution: state.substitution,
-                    guard: side,
-                });
-            } else {
-                outcomes.push(MatchOutcome::Matched {
-                    substitution: state.substitution,
-                    side_condition: side,
-                });
-            }
+            outcomes.push(finish_state(state, subject));
         }
     }
 
@@ -3331,6 +3337,7 @@ fn advance_pred_frame<'a>(
 mod tests {
     use super::{
         MatchOutcome, Substitution, apply_substitution, apply_substitution_predicate, match_term,
+        match_term_all,
     };
     use crate::native::predicate::Predicate;
     use crate::native::symbol::{DefinitionEpoch, SymbolFlags, SymbolTable};
@@ -3411,6 +3418,46 @@ mod tests {
                 assert_eq!(side_condition, Predicate::ceil(partial_call));
             }
             other => panic!("expected Matched with ceil side condition, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deferred_guard_is_instantiated_with_the_final_substitution() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(4));
+        let sort_int = table.intern_sort("SortInt").id();
+        let f = table.intern_symbol(
+            "f",
+            &[sort_int, sort_int],
+            sort_int,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+        let c = table.intern_symbol("c", &[sort_int], sort_int, SymbolFlags::CONSTRUCTOR, None);
+
+        let x = Term::element_variable(0, sort_int);
+        let y = Term::element_variable(1, sort_int);
+        let one = Term::int_literal(sort_int, 1_i64);
+        let pattern = Term::application(
+            f.clone(),
+            [Term::application(c.clone(), [x.clone()]), x],
+        );
+        let subject = Term::application(f, [y.clone(), one.clone()]);
+        let expected_guard = Predicate::equals(y, Term::application(c, [one.clone()]));
+
+        let all = match_term_all(&pattern, &subject, &table);
+        assert_eq!(all.len(), 1, "unexpected branch count: {all:?}");
+        let single = match_term(&pattern, &subject, &table);
+        for outcome in std::iter::once(single).chain(all) {
+            match outcome {
+                MatchOutcome::SymbolicBranch {
+                    substitution,
+                    guard,
+                } => {
+                    assert_eq!(substitution.get(0), Some(&one));
+                    assert_eq!(guard, expected_guard);
+                }
+                other => panic!("expected SymbolicBranch for f(Y, 1), got {other:?}"),
+            }
         }
     }
 

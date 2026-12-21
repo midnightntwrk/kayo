@@ -17,7 +17,7 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::flow_gate::FlowConfig;
-use crate::model::{CaseId, CheckError, check_thread_pool};
+use crate::model::{CaseId, CheckError};
 
 /// Default relative target filename used when a [`MutationEdit`] or [`MutationInsert`]
 /// omits `file`.
@@ -1239,8 +1239,7 @@ impl MutationParseReport {
 ///    unlabeled rules, deletions, or module inserts are involved.
 ///
 /// # Errors
-/// Returns [`CheckError`] if loading or compiling the baseline specification fails or if the
-/// worker thread pool cannot be initialized.
+/// Returns [`CheckError`] if loading or compiling the baseline specification fails.
 pub fn parse_check_flow_mutations(
     flow: &FlowConfig,
     catalog: &MutationCatalog,
@@ -1261,7 +1260,7 @@ pub fn parse_check_flow_mutations(
         &compile_opts,
         &default_entry,
         catalog,
-    )?;
+    );
     report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
 }
@@ -1269,17 +1268,16 @@ pub fn parse_check_flow_mutations(
 /// Applies and parse-checks every mutation in `catalog` in parallel against an already-compiled
 /// baseline [`CompiledWorkspace`] and its loaded [`SourceFile`] closure.
 ///
-/// # Errors
-/// Returns [`CheckError`] only if the persistent check worker pool cannot be initialized; per-mutant
-/// resolution, outer-syntax, and inner rule-parse errors are reported in
+/// Per-mutant resolution, outer-syntax, and inner rule-parse errors are reported in
 /// [`MutationParseReport::failures`].
+#[must_use]
 pub fn parse_check_mutations_with_workspace(
     workspace: &CompiledWorkspace,
     sources: &[SourceFile],
     compile_options: &CompileOptions,
     default_entry: &Path,
     catalog: &MutationCatalog,
-) -> Result<MutationParseReport, CheckError> {
+) -> MutationParseReport {
     let started = Instant::now();
     // Pre-parse each baseline disk `.k` file once so every mutant can diff its outer AST
     // against the baseline and incrementally check only the changed/inserted rule bubbles.
@@ -1292,8 +1290,7 @@ pub fn parse_check_mutations_with_workspace(
         })
         .collect();
 
-    let pool = check_thread_pool()?;
-    let outcomes: Vec<SingleMutationParseOutcome> = pool.install(|| {
+    let outcomes: Vec<SingleMutationParseOutcome> = kayo_par::install(|| {
         catalog
             .mutation
             .par_iter()
@@ -1341,7 +1338,7 @@ pub fn parse_check_mutations_with_workspace(
         }
     }
 
-    Ok(MutationParseReport {
+    MutationParseReport {
         total: catalog.mutation.len(),
         passed,
         failed,
@@ -1349,7 +1346,7 @@ pub fn parse_check_mutations_with_workspace(
         full_compile_checked,
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         failures,
-    })
+    }
 }
 
 enum SingleMutationParseOutcome {

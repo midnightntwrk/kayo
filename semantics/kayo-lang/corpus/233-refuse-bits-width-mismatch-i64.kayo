@@ -1,0 +1,12 @@
+// 233 (Refusal): `bits!` fields on an `I64` mapping source must sum to 64 bits (`bits-width-mismatch`).
+enum E {
+    T(U8),
+}
+
+mapping m : I64 <-> E {
+    bits![1:2, x:4] <-> E::T(x),
+}
+
+test refuse_bits_width_mismatch_i64 {
+    m_decode(0)
+}

@@ -90,7 +90,6 @@ instance : KayoBitPattern UInt16 where bitsNat x := x.toNat
 instance : KayoBitPattern UInt32 where bitsNat x := x.toNat
 instance : KayoBitPattern UInt64 where bitsNat x := x.toNat
 instance : KayoBitPattern KayoU256 where bitsNat x := x.val
-instance : KayoBitPattern Int where bitsNat x := x.toNat
 
 theorem i64_bits_correct (x : Int64) : KayoBitPattern.bitsNat x = x.toBitVec.toNat := rfl
 

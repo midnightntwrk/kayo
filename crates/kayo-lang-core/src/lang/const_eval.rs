@@ -6,7 +6,10 @@ use crate::lang::core_ir::{
     BitField, CoreProgram, Expr, FieldPat, FnDecl, IntWidth, Pat, QualTarget, TypeExpr, UnOp,
 };
 use crate::lang::span::{LangError, Span};
-use crate::lang::stdlib_pure::{apply_binop, checked_int, coerce_type, eval_builtin_qual, val_eq};
+use crate::lang::stdlib_pure::{
+    apply_binop, checked_int, coerce_type, eval_builtin_qual, extract_bits_u256, val_eq,
+    val_to_bits_u256,
+};
 use crate::lang::u256::KayoU256;
 use crate::lang::val::{Env, EvalFlow, Val};
 use std::collections::BTreeMap;
@@ -488,7 +491,7 @@ fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
             },
             Val::Struct(s2, map),
         ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_fields_pure(fps, map, env),
-        (Pat::Bits(bfs), Val::Int(_, raw)) => match_bits_pure(bfs, *raw, env),
+        (Pat::Bits(bfs), v) => match_bits_pure(bfs, v, env),
         (Pat::ListEmpty, Val::List(vs)) if vs.is_empty() => Some(env.clone()),
         (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => match_pat_pure(p, &vs[0], env),
         (Pat::ListCons { head, tail, .. }, Val::List(vs)) if !vs.is_empty() => {
@@ -499,37 +502,26 @@ fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
     }
 }
 
-fn match_bits_pure(bfs: &[BitField], raw: i128, env: &Env) -> Option<Env> {
-    let total: u32 = bfs
-        .iter()
-        .map(|b| match b {
-            BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
-        })
-        .sum();
-    let mut rem = total;
+fn match_bits_pure(bfs: &[BitField], v: &Val, env: &Env) -> Option<Env> {
+    let (raw, _) = val_to_bits_u256(v)?;
+    let mut rem = bfs.iter().fold(0u32, |acc, b| match b {
+        BitField::Lit { width, .. } | BitField::Var { width, .. } => acc.saturating_add(*width),
+    });
     let mut cur = env.clone();
     for bf in bfs {
         match bf {
             BitField::Lit { value, width, .. } => {
                 rem = rem.saturating_sub(*width);
-                let extracted = (raw >> rem) & ((1i128 << *width) - 1);
-                if extracted != *value {
+                if extract_bits_u256(&raw, rem, *width) != KayoU256::from_i128(*value)? {
                     return None;
                 }
             }
             BitField::Var { name, width, .. } => {
                 rem = rem.saturating_sub(*width);
-                let mask = if *width >= 127 {
-                    i128::MAX
-                } else {
-                    (1i128 << *width) - 1
-                };
-                let extracted = (raw >> rem) & mask;
-                let w = IntWidth::for_bit_width(*width);
-                let val = match w {
-                    IntWidth::Int => Val::Z(kayo_native_rt::KayoInt::from(extracted)),
-                    IntWidth::U256 => Val::U256(KayoU256::from_u128(extracted.cast_unsigned())),
-                    _ => Val::Int(w, extracted),
+                let extracted = extract_bits_u256(&raw, rem, *width);
+                let val = match IntWidth::for_bit_width(*width) {
+                    IntWidth::U256 | IntWidth::Int => Val::U256(extracted),
+                    w => Val::Int(w, extracted.to_i128()?),
                 };
                 cur.insert(name.id, val);
             }

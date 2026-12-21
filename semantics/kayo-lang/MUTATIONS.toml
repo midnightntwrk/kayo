@@ -468,11 +468,11 @@ misunderstanding = "`U256::to_int` truncates to signed 64 bits before comparison
 
 [[mutation]]
 id = "i64-div-overflow-wraps"
-misunderstanding = "`I64::MIN / -1` wraps instead of refusing"
+misunderstanding = "`I64` results above `I64::MAX`, such as `I64::MIN / -1`, wrap instead of refusing"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "        checked_int(w, a / b)"
-  replace = "        Result::Ok(KVal::Int(w, mask_width(w, a / b)))"
+  find = "            } else if n > mx {\n                Result::Err(\"int-overflow\")"
+  replace = "            } else if n > mx {\n                Result::Ok(KVal::Int(KWidth::I64, mask_width(KWidth::I64, n)))"
 
 [[mutation]]
 id = "u256-shift-count-truncated"
@@ -593,3 +593,131 @@ misunderstanding = "grammar entry point fails to accept `test` declarations"
   file = "syntax.kayo"
   find = '"test" Ident(n) wh:KOptWith? "{" body:KBlock "}" <-> KTestDecl::Test(n, wh, body);'
   replace = '"check_test" Ident(n) wh:KOptWith? "{" body:KBlock "}" <-> KTestDecl::Test(n, wh, body);'
+
+[[mutation]]
+id = "rule-writes-reverse-order"
+misunderstanding = "rule tape writes are evaluated in reverse source order"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "let (wr, effs2) = apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1);"
+  replace = "let (wr, effs2) = apply_rule_writes_eff(List::reverse(r.diffs), sm.tps, tps, rw, env3, effs1);"
+
+[[mutation]]
+id = "rule-propnone-refuses"
+misunderstanding = "a `?` on `None` inside a tape write refuses instead of disabling the rule"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs2),"
+  replace = "Result::Err(EvalFlow::PropNone) => (RuleFireResult::Refused(\"prop-none\"), effs2),"
+
+[[mutation]]
+id = "state-target-after-writes"
+misunderstanding = "the tape writes are evaluated before the state target"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Option::Some((_, to_e)) => eval_state_expr(to_e, sm, w, env3),"
+  replace = "Option::Some((_, to_e)) => match apply_rule_writes_eff(r.diffs, sm.tps, tps, rw, env3, effs1) { (Result::Err(EvalFlow::Refused(c)), _) => EvalFlow::Refused(c), _ => eval_state_expr(to_e, sm, w, env3) },"
+
+[[mutation]]
+id = "handle-arm-drops-outer-env"
+misunderstanding = "`handle` arms cannot see outer bindings"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.name, cur_st, env) {"
+  replace = "[KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, sm.name, cur_st, Map::empty()) {"
+
+[[mutation]]
+id = "handle-arity-unchecked"
+misunderstanding = "`handle` arm rule calls are not arity-checked"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "fn_args: Map::insert(acc.fn_args, rname, cr.param_tys) }"
+  replace = "fn_args: acc.fn_args }"
+
+[[mutation]]
+id = "trace-refines-exact"
+misunderstanding = "`Trace<Sub>` is never accepted as `Trace<Base>`"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "=> machine_subsumes_loop(sub, sup, env, 16),"
+  replace = "=> sub == sup,"
+
+[[mutation]]
+id = "trace-refinement-remove-rule-ignored"
+misunderstanding = "a refinement that removes a rule still produces traces of its base"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "KMachineItem::States(_) | KMachineItem::RemoveRule(_) => true,"
+  replace = "KMachineItem::States(_) => true,"
+
+[[mutation]]
+id = "trace-refinement-states-ignored"
+misunderstanding = "a refinement that declares a `states` block still produces traces of its base"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "KMachineItem::States(_) | KMachineItem::RemoveRule(_) => true,"
+  replace = "KMachineItem::RemoveRule(_) => true,"
+
+[[mutation]]
+id = "trace-refinement-emits-ignored"
+misunderstanding = "a refinement that declares a different `emits` type still produces traces of its base"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(b) => b != t,"
+  replace = "Option::Some(b) => false && b != t,"
+
+[[mutation]]
+id = "bits-width-unchecked-u16"
+misunderstanding = "`U16` mappings skip the `bits!` width-sum check"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        KType::U16 => Option::Some(16),\n"
+  replace = ""
+
+[[mutation]]
+id = "bits-width-unchecked-i64"
+misunderstanding = "`I64` mappings skip the `bits!` width-sum check"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "        KType::I64 => Option::Some(64),\n"
+  replace = ""
+
+[[mutation]]
+id = "bits-on-int-accepted"
+misunderstanding = "`bits!` accepts an unbounded `Int` scrutinee"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(KType::Int) => Result::Err(\"bits-width-mismatch\"),"
+  replace = "Option::Some(KType::Int) => Result::Ok(()),"
+
+[[mutation]]
+id = "enum-machine-namespace-split"
+misunderstanding = "a `machine` may share its name with an `enum` or `struct`"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "let type_like = prefixed_names(keys, \"type:\", \"machine:\", \"hook:\");"
+  replace = "let type_like = prefixed_names(keys, \"type:\", \"hook:\", \"hook:\");"
+
+[[mutation]]
+id = "decreases-measure-unchecked"
+misunderstanding = "a `#[decreases(...)]` measure may have any type"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "if decreases_measure(component_type("
+  replace = "if true || decreases_measure(component_type("
+
+[[mutation]]
+id = "import-visibility-ignored"
+misunderstanding = "`import m::{...}` accepts any name"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(pubs) => if !all_listed(id_list_vec(ids), pubs) {"
+  replace = "Option::Some(pubs) => if false && !all_listed(id_list_vec(ids), pubs) {"
+
+[[mutation]]
+id = "import-unlisted-public-visible"
+misunderstanding = "`import m::{...}` makes every `pub` item of `m` visible, listed or not"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(n) => if list_contains_str(ids, n) {"
+  replace = "Option::Some(n) => if true || list_contains_str(ids, n) {"

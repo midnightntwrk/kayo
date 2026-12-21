@@ -166,9 +166,9 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         code: "bits-width-mismatch",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
-        summary: "Bitfield widths in a `bits!` mapping arm do not sum to the target integer width",
-        explanation: "A `bits!(...)` codec arm partitions a fixed-width integer into disjoint bit slices. The sum of all declared field bit widths must equal the exact width of the mapping's source integer type so encoding and decoding form a total bijection.",
-        how_to_fix: "Adjust the bit widths in the `bits!(...)` pattern so their sum matches the target width (for example 8 for `U8`, 16 for `U16`, or 32 for `U32`).",
+        summary: "A `bits!` pattern does not partition its unsigned fixed-width scrutinee",
+        explanation: "A `bits!(...)` pattern, in a `mapping` arm or a `match` arm, partitions an unsigned fixed-width integer (`U8`, `U16`, `U32`, `U64` or `U256`) into disjoint bit slices. Every field must be at least 1 bit wide, every literal field must fit in its declared width, and the sum of all field widths must equal the exact width of the scrutinee type so encoding and decoding form a total bijection.",
+        how_to_fix: "Use an unsigned fixed-width scrutinee, and adjust the bit widths and literals in the `bits!(...)` pattern so the widths sum to the scrutinee width (for example 8 for `U8`, 16 for `U16`, or 256 for `U256`).",
     },
     DiagnosticDoc {
         code: "ctor-arity-mismatch",

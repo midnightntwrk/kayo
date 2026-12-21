@@ -88,26 +88,64 @@ impl Lowerer<'_> {
         format!("R'{}'{idx}", esc(m))
     }
 
-    fn pick_call(m: &CoreMachine, t: &str, s: &str, h: &str, d: &str) -> String {
-        fn pick(calls: &[String]) -> String {
-            match calls {
-                [] => "StepStuck()".to_owned(),
-                [only] => only.clone(),
-                _ => {
-                    let (left, right) = calls.split_at(calls.len() / 2);
-                    format!("PickStep({}, {})", pick(left), pick(right))
-                }
-            }
-        }
+    fn pick_sym(m: &str, idx: usize) -> String {
+        format!("Pk'{}'{idx}", esc(m))
+    }
 
-        let calls: Vec<_> = m
-            .rules
+    /// Indices of the automatic (non-input) rules of `m`, in declaration order.
+    fn auto_rules(m: &CoreMachine) -> Vec<usize> {
+        m.rules
             .iter()
             .enumerate()
             .filter(|(_, rule)| !is_input(rule))
-            .map(|(i, _)| format!("{}({t}, {s}, {h}, {d})", Self::rule_sym(&m.name, i)))
-            .collect();
-        pick(&calls)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Ordered rule selection over `order`: `Pk'm'i(R'm'i(..), ..)` evaluates only rule `i`, and
+    /// the `Pk'm'i` continuation evaluates the next rule only when rule `i` is `StepStuck()`.
+    fn pick_from(m: &str, order: &[usize], t: &str, s: &str, h: &str, d: &str) -> String {
+        match order {
+            [] => "StepStuck()".to_owned(),
+            [only] => format!("{}({t}, {s}, {h}, {d})", Self::rule_sym(m, *only)),
+            [first, ..] => format!(
+                "{}({}({t}, {s}, {h}, {d}), {t}, {s}, {h}, {d})",
+                Self::pick_sym(m, *first),
+                Self::rule_sym(m, *first)
+            ),
+        }
+    }
+
+    fn pick_call(m: &CoreMachine, t: &str, s: &str, h: &str, d: &str) -> String {
+        Self::pick_from(&m.name, &Self::auto_rules(m), t, s, h, d)
+    }
+
+    /// Declare the `Pk'm'i` continuations used by [`Self::pick_call`].
+    fn lower_pick_chain(&mut self, m: &CoreMachine) {
+        let order = Self::auto_rules(m);
+        for (k, &i) in order.iter().enumerate() {
+            if k + 1 >= order.len() {
+                break;
+            }
+            let pk = Self::pick_sym(&m.name, i);
+            self.sym(
+                &pk,
+                &[KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int],
+            );
+        }
+        for (k, &i) in order.iter().enumerate() {
+            let rest = &order[k + 1..];
+            if rest.is_empty() {
+                break;
+            }
+            let pk = Self::pick_sym(&m.name, i);
+            self.eq(&format!(
+                "{pk}(StepOk(t2, s2, e2), t, s, h, d) => StepOk(t2, s2, e2) @20"
+            ));
+            self.eq(&format!("{pk}(Abr(x), t, s, h, d) => Abr(x) @20"));
+            let next = Self::pick_from(&m.name, rest, "t", "s", "h", "d");
+            self.eq(&format!("{pk}(StepStuck(), t, s, h, d) => {next} @20"));
+        }
     }
 
     /// Lower every machine (rule evaluators, pick, plain loops).
@@ -129,52 +167,55 @@ impl Lowerer<'_> {
             };
             self.lower_rule(m, r, &sym, &inputs);
         }
-        self.gen_loop(m, None, false, "Run");
-        self.gen_loop(m, None, true, "RunL");
+        self.lower_pick_chain(m);
+        self.gen_loop(m, None, false, "Run", &[]);
+        self.gen_loop(m, None, true, "RunL", &[]);
     }
 
     fn loop_name(m: &str, tag: &str) -> String {
         format!("{tag}'{}", esc(m))
     }
 
-    /// Emit a run loop; returns the loop symbol name. `tag` distinguishes per-site loops.
+    /// Loop-variable suffix `, hc0, .., hc{n-1}` carrying `n` lifted `handle` captures.
+    fn cap_vars(n: usize) -> String {
+        (0..n)
+            .map(|i| format!(", hc{i}"))
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    /// Emit a run loop; returns the loop symbol name. `tag` distinguishes per-site loops, and
+    /// `caps` are the run-site names captured by `arms`, threaded as trailing loop arguments.
     fn gen_loop(
         &mut self,
         m: &CoreMachine,
         arms: Option<&[HandleArm]>,
         last: bool,
         tag: &str,
+        caps: &[String],
     ) -> String {
         let lp = Self::loop_name(&m.name, tag);
         let k = format!("{lp}'K");
         let ml = lit_str(&m.name);
-        self.sym(
-            &lp,
-            &[KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int],
-        );
-        self.sym(
-            &k,
-            &[
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-                KSort::Int,
-            ],
-        );
+        let cv = Self::cap_vars(caps.len());
+        let mut lp_sig = vec![KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int];
+        lp_sig.extend(vec![KSort::Val; caps.len()]);
+        self.sym(&lp, &lp_sig);
+        let mut k_sig = vec![KSort::Val];
+        k_sig.extend(lp_sig);
+        self.sym(&k, &k_sig);
         let pick = Self::pick_call(m, "t", "s", "h", "d");
         self.eq(&format!(
-            "{lp}(t, s, acc, h, d) => {k}({pick}, t, s, acc, h, d) @20"
+            "{lp}(t, s, acc, h, d{cv}) => {k}({pick}, t, s, acc, h, d{cv}) @20"
         ));
-        self.eq(&format!("{k}(Abr(x), t, s, acc, h, d) => Abr(x) @10"));
+        self.eq(&format!("{k}(Abr(x), t, s, acc, h, d{cv}) => Abr(x) @10"));
         let next = if last {
-            format!("{lp}(t2, s2, e2, h, d)")
+            format!("{lp}(t2, s2, e2, h, d{cv})")
         } else {
-            format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d)")
+            format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d{cv})")
         };
         self.eq(&format!(
-            "{k}(StepOk(t2, s2, e2), t, s, acc, h, d) => {next} @20"
+            "{k}(StepOk(t2, s2, e2), t, s, acc, h, d{cv}) => {next} @20"
         ));
         let done = if last {
             format!("VStep({ml}, t, s, acc)")
@@ -182,21 +223,39 @@ impl Lowerer<'_> {
             "VList(LRev(acc, LNil()))".to_owned()
         };
         let stuck = match arms {
-            Some(a) if !a.is_empty() => self.handle_arms(m, a, &lp, last),
+            Some(a) if !a.is_empty() => self.handle_arms(m, a, &lp, last, caps),
             _ => done,
         };
-        self.eq(&format!("{k}(StepStuck(), t, s, acc, h, d) => {stuck} @20"));
+        self.eq(&format!(
+            "{k}(StepStuck(), t, s, acc, h, d{cv}) => {stuck} @20"
+        ));
         lp
     }
 
-    /// Handle-arm dispatcher on stuck; returns the call term over loop variables `t, s, acc, h, d`.
-    fn handle_arms(&mut self, m: &CoreMachine, arms: &[HandleArm], lp: &str, last: bool) -> String {
+    /// Handle-arm dispatcher on stuck; returns the call term over loop variables
+    /// `t, s, acc, h, d, hc0..`, where `hc{i}` carries the run-site value of `caps[i]`.
+    fn handle_arms(
+        &mut self,
+        m: &CoreMachine,
+        arms: &[HandleArm],
+        lp: &str,
+        last: bool,
+        caps: &[String],
+    ) -> String {
         let ml = lit_str(&m.name);
-        let reserved = ["#t".to_owned(), "#s".to_owned(), "#acc".to_owned()];
+        let held: Vec<String> = (0..caps.len()).map(|i| format!("#hc{i}")).collect();
+        let mut reserved = vec!["#t".to_owned(), "#s".to_owned(), "#acc".to_owned()];
+        reserved.extend(held.iter().cloned());
         let cx = Cx {
-            scope: reserved.to_vec(),
+            scope: reserved.clone(),
             ..Cx::new(2)
         };
+        let cv = Self::cap_vars(caps.len());
+        let held_args = held
+            .iter()
+            .map(|c| format!(", {}", uv(c)))
+            .collect::<Vec<_>>()
+            .concat();
         let n = self.fresh();
         let mut out = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
@@ -206,44 +265,52 @@ impl Lowerer<'_> {
             let acx = Cx {
                 scope: names.clone(),
                 ..Cx::new(2)
-            };
-            let arg = self.ex(&arm.arg, &acx);
+            }
+            .with(caps);
+            let lifted: BTreeMap<String, String> = caps
+                .iter()
+                .zip(&held)
+                .filter(|(c, _)| !names.contains(*c))
+                .map(|(c, h)| (uv(c), uv(h)))
+                .collect();
+            let arg = super::lower::subst(&self.ex(&arm.arg, &acx), &lifted);
             let ha = format!("HA'{n}'{i}");
-            self.sym(
-                &ha,
-                &[
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Int,
-                ],
-            );
+            let mut ha_sig = vec![
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Int,
+            ];
+            ha_sig.extend(vec![KSort::Val; caps.len()]);
+            self.sym(&ha, &ha_sig);
             self.eq(&format!(
-                "{ha}(Abr(Refused(c)), t, s, acc, h, d) => Abr(Refused(c)) @10"
+                "{ha}(Abr(Refused(c)), t, s, acc, h, d{cv}) => Abr(Refused(c)) @10"
             ));
             self.eq(&format!(
-                "{ha}(Abr(x), t, s, acc, h, d) => {} @11",
+                "{ha}(Abr(x), t, s, acc, h, d{cv}) => {} @11",
                 rf("handle-arg-eval-error")
             ));
             let inv = self.invoke_by_name(m, &arm.rule_name, &["v".to_owned()], "t", "s", "h", "d");
             let hi = format!("HI'{n}'{i}");
-            self.sym(&hi, &[KSort::Val, KSort::Val, KSort::Val, KSort::Int]);
+            let mut handle_invoke_sig = vec![KSort::Val, KSort::Val, KSort::Val, KSort::Int];
+            handle_invoke_sig.extend(vec![KSort::Val; caps.len()]);
+            self.sym(&hi, &handle_invoke_sig);
             self.eq(&format!(
-                "{ha}(v, t, s, acc, h, d) => {hi}({inv}, acc, h, d) @20"
+                "{ha}(v, t, s, acc, h, d{cv}) => {hi}({inv}, acc, h, d{cv}) @20"
             ));
-            self.eq(&format!("{hi}(Abr(x), acc, h, d) => Abr(x) @10"));
+            self.eq(&format!("{hi}(Abr(x), acc, h, d{cv}) => Abr(x) @10"));
             let next = if last {
-                format!("{lp}(t2, s2, e2, h, d)")
+                format!("{lp}(t2, s2, e2, h, d{cv})")
             } else {
-                format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d)")
+                format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d{cv})")
             };
             self.eq(&format!(
-                "{hi}(StepOk(t2, s2, e2), acc, h, d) => {next} @20"
+                "{hi}(StepOk(t2, s2, e2), acc, h, d{cv}) => {next} @20"
             ));
             let body = format!(
-                "{ha}({arg}, {}, {}, {}, h, d)",
+                "{ha}({arg}, {}, {}, {}, h, d{held_args})",
                 uv("#t"),
                 uv("#s"),
                 uv("#acc")
@@ -270,6 +337,9 @@ impl Lowerer<'_> {
         map.insert(uv("#t"), "t".to_owned());
         map.insert(uv("#s"), "s".to_owned());
         map.insert(uv("#acc"), "acc".to_owned());
+        for (i, h) in held.iter().enumerate() {
+            map.insert(uv(h), format!("hc{i}"));
+        }
         super::lower::subst(&call, &map)
     }
 
@@ -713,19 +783,27 @@ impl Lowerer<'_> {
     }
 
     /// Hooks, mode check and tape initialisation shared by `M { .. }` and `run M { .. }`.
+    ///
+    /// `carried` names stay bound as `uv(name)` in the body built by `then`.
     fn machine_prologue(
         &mut self,
         m: &CoreMachine,
         fields: &[(String, Expr)],
         hook_binds: &[HookBind],
+        carried: &[String],
         cx: &Cx,
         then: &dyn Fn(&str, &str) -> String,
     ) -> String {
-        let mut ments = BTreeSet::new();
+        let mut ments: BTreeSet<String> = carried.iter().cloned().collect();
         for (_, f) in fields {
             ments.extend(super::lower::mentions(f));
         }
         let caps = Self::caps(cx, &ments, &[]);
+        let carried_vars = carried
+            .iter()
+            .map(|c| format!(", {}", uv(c)))
+            .collect::<Vec<_>>()
+            .concat();
         let hb = self.hook_binds(hook_binds, cx, "HNil()");
         let tps = tapes(m);
         let mut keyed: BTreeMap<String, String> = BTreeMap::new();
@@ -748,9 +826,10 @@ impl Lowerer<'_> {
         }
         let mut tape_sig = vec![KSort::Val; vals.len()];
         tape_sig.extend([KSort::Val, KSort::Int]);
+        tape_sig.extend(vec![KSort::Val; carried.len()]);
         self.sym(&mt, &tape_sig);
         let slots: Vec<String> = (0..vals.len()).map(|i| format!("a{i}")).collect();
-        let ready = self.strict_args(&mt, &tape_sig, "", &slots, ", h, d");
+        let ready = self.strict_args(&mt, &tape_sig, "", &slots, &format!(", h, d{carried_vars}"));
         for (i, (k, _)) in vals.iter().enumerate() {
             keyed.insert(k.clone(), slots[i].clone());
         }
@@ -762,7 +841,7 @@ impl Lowerer<'_> {
         let body = then(&chain(&entries), &init_state);
         let sep = if slots.is_empty() { "" } else { ", " };
         self.eq(&format!(
-            "{ready}({}{sep}h, d) => {body} @20",
+            "{ready}({}{sep}h, d{carried_vars}) => {body} @20",
             slots.join(", ")
         ));
         let mut sub = BTreeMap::new();
@@ -774,7 +853,7 @@ impl Lowerer<'_> {
         let sep2 = if field_args.is_empty() { "" } else { ", " };
         self.eq(&format!("{mi}(Abr(x), {tail}) => Abr(x) @10"));
         self.eq(&format!(
-            "{mi}(h2, {tail}) => {mt}({}{sep2}h2, d) @20",
+            "{mi}(h2, {tail}) => {mt}({}{sep2}h2, d{carried_vars}) @20",
             field_args.join(", ")
         ));
         format!("{mi}(HAppend({hb}, h), {tail})")
@@ -812,21 +891,31 @@ impl Lowerer<'_> {
         };
         let ml = lit_str(&m.name);
         if !is_run {
-            return self.machine_prologue(&m, fields, hook_binds, cx, &|t, s| {
+            return self.machine_prologue(&m, fields, hook_binds, &[], cx, &|t, s| {
                 format!("VList(LCons(VStep({ml}, {t}, {s}, VNone()), LNil()))")
             });
         }
+        let captured: BTreeSet<String> = arms
+            .iter()
+            .flat_map(|a| a.captures.iter().map(|x| x.name_hint.clone()))
+            .collect();
+        let caps = Self::caps(cx, &captured, &[]);
         let lp = if arms.is_empty() {
             Self::loop_name(&m.name, if last { "RunL" } else { "Run" })
         } else {
             let tag = format!("{}{}", if last { "RunL" } else { "Run" }, self.fresh());
-            self.gen_loop(&m, Some(arms), last, &tag)
+            self.gen_loop(&m, Some(arms), last, &tag, &caps)
         };
-        self.machine_prologue(&m, fields, hook_binds, cx, &|t, s| {
+        let cv = caps
+            .iter()
+            .map(|c| format!(", {}", uv(c)))
+            .collect::<Vec<_>>()
+            .concat();
+        self.machine_prologue(&m, fields, hook_binds, &caps, cx, &|t, s| {
             if last {
-                format!("{lp}({t}, {s}, VNone(), h, d)")
+                format!("{lp}({t}, {s}, VNone(), h, d{cv})")
             } else {
-                format!("{lp}({t}, {s}, LCons(VStep({ml}, {t}, {s}, VNone()), LNil()), h, d)")
+                format!("{lp}({t}, {s}, LCons(VStep({ml}, {t}, {s}, VNone()), LNil()), h, d{cv})")
             }
         })
     }
@@ -1011,6 +1100,7 @@ mod machine_unit_tests {
     use super::super::prelude::prelude_unit;
     use super::{StepEquations, push_machine_step_equations, push_textual_machine_step_equations};
     use kayo_lang_core::lang::core_ir::CoreProgram;
+    use std::collections::BTreeMap;
 
     const MACHINES: &str = r"
         machine Counter {
@@ -1093,6 +1183,200 @@ mod machine_unit_tests {
         let err = err.expect("failure surfaces");
         assert!(err.contains("MStep'Counter"), "{err}");
         assert!(!err.contains("MStep'Pair"), "{err}");
+    }
+
+    const ORDERED: &str = r"
+        machine Tri {
+            tapes { n: Int }
+            rule first { n: x => x + 1 } where { requires x < 5; }
+            rule poke(v: Int) { n: _ => v }
+            rule second { n: x => x + 2 }
+            rule third { n: x => x + 3 }
+        }
+
+        test t { 1 }
+    ";
+
+    fn bind(p: &Term, v: &Term, env: &mut BTreeMap<String, Term>) -> bool {
+        match (p, v) {
+            (Term::Var(x), _) => {
+                if let Some(prev) = env.get(x) {
+                    prev == v
+                } else {
+                    env.insert(x.clone(), v.clone());
+                    true
+                }
+            }
+            (Term::App(f, ps), Term::App(g, vs)) => {
+                f == g && ps.len() == vs.len() && ps.iter().zip(vs).all(|(p, v)| bind(p, v, env))
+            }
+            _ => p == v,
+        }
+    }
+
+    fn instantiate(t: &Term, env: &BTreeMap<String, Term>) -> Term {
+        match t {
+            Term::Var(x) => env.get(x).cloned().unwrap_or_else(|| t.clone()),
+            Term::App(f, args) => {
+                Term::App(f.clone(), args.iter().map(|a| instantiate(a, env)).collect())
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Call-by-value evaluation of the emitted equations, with every `R'Tri'i` rule evaluator
+    /// replaced by `script(i)` and logged in `calls`.
+    struct Cbv<'a> {
+        unit: &'a Unit,
+        script: &'a dyn Fn(usize) -> Term,
+        calls: Vec<usize>,
+    }
+
+    impl Cbv<'_> {
+        fn eval(&mut self, t: &Term) -> Term {
+            let Term::App(head, args) = t else {
+                return t.clone();
+            };
+            let value = Term::App(head.clone(), args.iter().map(|a| self.eval(a)).collect());
+            if let Some(idx) = head.strip_prefix("R'Tri'") {
+                let idx: usize = idx.parse().expect("rule index");
+                self.calls.push(idx);
+                return (self.script)(idx);
+            }
+            let mut eqs = self.unit.test_equations(head);
+            if eqs.is_empty() {
+                return value;
+            }
+            eqs.sort_by_key(|(_, _, _, attr)| match attr {
+                EqnAttr::Priority(p) => *p,
+                EqnAttr::Owise => u32::MAX,
+            });
+            for (lhs, rhs, guard, _) in eqs {
+                assert!(guard.is_none(), "unexpected guard on `{head}`");
+                let mut env = BTreeMap::new();
+                if bind(lhs, &value, &mut env) {
+                    return self.eval(&instantiate(rhs, &env));
+                }
+            }
+            panic!("no `{head}` equation matches {value:?}");
+        }
+    }
+
+    fn run(unit: &Unit, root: &Term, script: &dyn Fn(usize) -> Term) -> (Term, Vec<usize>) {
+        let mut cbv = Cbv {
+            unit,
+            script,
+            calls: Vec::new(),
+        };
+        let out = cbv.eval(root);
+        (out, cbv.calls)
+    }
+
+    fn ctor(name: &str, args: Vec<Term>) -> Term {
+        Term::app(name, args)
+    }
+
+    fn step_ok(tag: &str) -> Term {
+        ctor(
+            "StepOk",
+            vec![
+                ctor("VStr", vec![Term::Str(tag.to_owned())]),
+                Term::var("s"),
+                ctor("VNone", Vec::new()),
+            ],
+        )
+    }
+
+    #[test]
+    fn automatic_rule_dispatch_is_lazy_and_ordered() {
+        let core = kayo_lang_core::lang::elaborate_spec(ORDERED).expect("machine elaborates");
+        let prelude = prelude_unit().expect("prelude");
+        let mut lw = Lowerer::new(&core, &prelude, KoreProfile::Default);
+        lw.declare_decls();
+        lw.lower_machines();
+        let mu = lw.machine_unit();
+        assert_eq!(lw.error(), None);
+
+        let rewrites = mu.test_rewrites();
+        assert_eq!(rewrites.len(), 1);
+        let Term::App(step, step_args) = rewrites[0].1 else {
+            panic!("machine rewrite RHS is not an application");
+        };
+        assert_eq!(step, "MStep'Tri");
+        let root = &step_args[0];
+        let mut root_heads = Vec::new();
+        let mut work = vec![root];
+        while let Some(t) = work.pop() {
+            if let Term::App(f, args) = t {
+                root_heads.push(f.as_str());
+                work.extend(args);
+            }
+        }
+        assert!(root_heads.contains(&"R'Tri'0"), "{root_heads:?}");
+        assert!(
+            !root_heads.iter().any(|h| ["R'Tri'1", "R'Tri'2", "R'Tri'3"].contains(h)),
+            "only the first automatic rule is an eager argument: {root_heads:?}"
+        );
+
+        let stuck = || ctor("StepStuck", Vec::new());
+        let abr = |x: Term| ctor("Abr", vec![x]);
+
+        let (out, calls) = run(&lw.u, root, &|i: usize| step_ok(&i.to_string()));
+        assert_eq!(out, step_ok("0"));
+        assert_eq!(calls, [0], "rule 2 must not be evaluated once rule 1 fires");
+
+        let (out, calls) = run(&lw.u, root, &|i: usize| {
+            if i == 0 {
+                stuck()
+            } else {
+                step_ok(&i.to_string())
+            }
+        });
+        assert_eq!(out, step_ok("2"));
+        assert_eq!(calls, [0, 2], "a stuck rule 1 falls through to rule 2");
+
+        let (out, calls) = run(&lw.u, root, &|_: usize| stuck());
+        assert_eq!(out, stuck());
+        assert_eq!(calls, [0, 2, 3], "input rule `poke` never takes part");
+
+        let refused = abr(ctor("Refused", vec![Term::Str("boom".to_owned())]));
+        let (out, calls) = run(&lw.u, root, &|i: usize| {
+            if i == 0 { refused.clone() } else { stuck() }
+        });
+        assert_eq!(out, refused);
+        assert_eq!(calls, [0], "a refusal short-circuits");
+
+        let prop_none = abr(ctor("PropNone", Vec::new()));
+        let (out, calls) = run(&lw.u, root, &|i: usize| {
+            if i == 0 { prop_none.clone() } else { stuck() }
+        });
+        assert_eq!(out, prop_none);
+        assert_eq!(calls, [0], "an escaped abrupt value short-circuits as before");
+
+        let requires: Vec<&str> = lw
+            .u
+            .test_equation_heads()
+            .into_iter()
+            .filter(|h| h.starts_with("Wr'"))
+            .collect();
+        assert!(!requires.is_empty());
+        for head in requires {
+            let (lhs, _, _, _) = lw.u.test_equations(head)[0];
+            let Term::App(_, args) = lhs else {
+                panic!("equation LHS is not an application");
+            };
+            let mut probe = args.clone();
+            probe[0] = prop_none.clone();
+            let (out, calls) = run(&lw.u, &Term::App(head.to_owned(), probe), &|_: usize| {
+                stuck()
+            });
+            assert_eq!(
+                out,
+                stuck(),
+                "`requires` over PropNone makes the rule StepStuck, so dispatch falls through"
+            );
+            assert!(calls.is_empty());
+        }
     }
 
     #[test]

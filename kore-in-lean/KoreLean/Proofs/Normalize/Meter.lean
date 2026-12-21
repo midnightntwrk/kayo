@@ -366,6 +366,35 @@ private theorem chooseBranchM_refines (hf : ∀ p, Refines (f p) (g p))
     · exact ret _
   · exact ret _
 
+/-- Each attempt has its own root step. One deferral flag serves the
+    attempt actually taken. -/
+private theorem groundBranchM_refines
+    {eval : Option Head → GroundFrame → Pat → GroundM Pat} {f : GroundFn}
+    (ih : ∀ parent ds p, Refines (eval parent ds p) (f parent ds p) 1)
+    (parent : Option Head) (ds : GroundFrame) (p : Pat) (attempt : BranchAttempt) :
+    ∃ d, Refines (ctx.groundBranchM cap eval parent ds p attempt)
+      (ctx.groundBranch cap f d parent ds p attempt) := by
+  have root : ∀ q, ∃ d : Bool, Refines
+      (deferProbe q (ctx.groundRootM ds (eval none) cap q))
+      (if d then q else ctx.groundRoot ds (f none) cap q) := by
+    intro q
+    rcases (groundRootM_refines (fun vs r => (ih none vs r).free) ctx ds cap q).deferred q with h | h
+    · exact ⟨true, h⟩
+    · exact ⟨false, h⟩
+  cases attempt with
+  | selected q => exact ⟨false, (ih none ds q).free⟩
+  | residual q =>
+    obtain ⟨d, hr⟩ := root q
+    exact ⟨d, hr⟩
+  | ordinary =>
+    obtain ⟨d, hr⟩ := root (descend (f (ctx.spineHead p) ds) p)
+    refine ⟨d, ?_⟩
+    simp only [groundBranchM, groundBranch]
+    refine (descendM_refines (fun r => (ih (ctx.spineHead p) ds r).free) _).bind ?_
+    cases (ctx.spineHead p).isSome && ctx.spineHead p == parent
+    · simp only [Bool.or_false]; exact hr
+    · simp only [Bool.or_true, ↓reduceIte]; exact ret _
+
 /-- A pass may suspend before a decision or after descending to its arguments. -/
 inductive GroundPass (ctx : Context) (cap : Nat) : Nat → GroundFn → Prop
   | zero : GroundPass ctx cap 0 (fun _ _ p => p)
@@ -379,15 +408,8 @@ private theorem step_refines {n : Nat} {f : GroundFn}
     (parent : Option Head) (ds : GroundFrame) (p : Pat) :
     ∃ y, Refines (ctx.groundEvalM cap (n+1) parent ds p) y 1 ∧
       (y = p ∨ ∃ d, y = ctx.groundStep cap f d parent ds p) := by
-  let q := descend (f (ctx.spineHead p) ds) p
-  have root := (groundRootM_refines (fun vs r => (ih none vs r).free) ctx ds cap q).deferred q
-  have choice : ∃ d : Bool, Refines
-      (deferProbe q (ctx.groundRootM ds (ctx.groundEvalM cap n none) cap q))
-      (if d then q else ctx.groundRoot ds (f none) cap q) := by
-    rcases root with h | h
-    · exact ⟨true, h⟩
-    · exact ⟨false, h⟩
-  obtain ⟨d, hr⟩ := choice
+  obtain ⟨d, hr⟩ := groundBranchM_refines (ctx := ctx) (cap := cap) ih parent ds p
+    (ctx.chooseBranch (f none ds) p)
   rw [groundEvalM]
   by_cases hit : ds.values.contains p
   · simp only [hit, ↓reduceIte]
@@ -403,12 +425,7 @@ private theorem step_refines {n : Nat} {f : GroundFn}
     split
     · exact output.bind (ret _)
     refine (chooseBranchM_refines (fun r => (ih none ds r).free) _ _).bind ?_
-    split
-    · exact (ih _ _ _).free
-    refine (descendM_refines (fun r => (ih (ctx.spineHead p) ds r).free) _).bind ?_
-    cases (ctx.spineHead p).isSome && ctx.spineHead p == parent
-    · simp only [Bool.or_false]; exact hr
-    · simp only [Bool.or_true, ↓reduceIte]; exact ret _
+    exact hr
   intro m hm
   rcases hm.deferred p with h | h
   · exact ⟨p, visit.bind h, .inl rfl⟩

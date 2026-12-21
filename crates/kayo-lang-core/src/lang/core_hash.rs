@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kayo_kore::ContentDigest;
+use kayo_cas_core::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::core_ir::{
@@ -754,9 +754,15 @@ impl AlphaRenamer {
         if let Some(&existing) = self.map.get(&raw) {
             return existing;
         }
+        let assigned = self.fresh();
+        self.map.insert(raw, assigned);
+        assigned
+    }
+
+    /// Canonical id for a binder with no raw `VarId`; never aliases any other binder.
+    const fn fresh(&mut self) -> u32 {
         let assigned = self.next;
         self.next = self.next.saturating_add(1);
-        self.map.insert(raw, assigned);
         assigned
     }
 
@@ -1521,13 +1527,9 @@ fn encode_grammar_rule(sink: &mut CanonSink, nt_params: &[Param], rule: &CoreGra
     }
 
     let mut bind_capture = |var: &str, r: &mut AlphaRenamer| -> u32 {
-        let canon = if let Some(&raw_id) = bindings.get(var) {
-            r.bind_id(raw_id)
-        } else {
-            let synthetic = u32::try_from(var_to_canon.len())
-                .unwrap_or(u32::MAX)
-                .saturating_add(1_000_000);
-            r.bind_id(synthetic)
+        let canon = match bindings.get(var) {
+            Some(&raw_id) => r.bind_id(raw_id),
+            None => r.fresh(),
         };
         var_to_canon.insert(var.to_owned(), canon);
         canon
@@ -2313,10 +2315,15 @@ fn encode_handle_arms(
             state_pat,
             rule_name,
             arg,
+            captures,
         } = arm;
         encode_state_pat(sink, state_pat, renamer);
         sink.write_str(rule_name);
         encode_expr(sink, arg, ty_params, renamer);
+        sink.write_usize(captures.len());
+        for VarId { id, name_hint: _ } in captures {
+            sink.write_u32(renamer.ref_id(*id));
+        }
     }
 }
 

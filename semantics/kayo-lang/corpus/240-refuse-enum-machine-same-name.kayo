@@ -1,0 +1,18 @@
+// 240 (Refusal): Enums and machines share one type namespace (`duplicate-declaration`).
+enum M {
+    A,
+}
+
+machine M {
+    tapes {
+        x: U8,
+    }
+
+    rule r {
+        x: v => v,
+    }
+}
+
+test refuse_enum_machine_same_name {
+    0
+}

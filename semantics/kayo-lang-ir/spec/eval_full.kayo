@@ -1,11 +1,36 @@
 import core_ast::{
-    CoreProgramFull, CoreMachine, CoreTape, CoreRule, CoreTapeDiff, CoreWhere, CoreStateTrans,
-    CoreStep, CoreVal, CoreMapping, CoreMappingArm, CoreHookBind, CoreTestFull, MaybeExpr,
-    CoreTy, CorePat, CoreExpr, VarId, Variant,
+    CoreProgramFull,
+    CoreMachine,
+    CoreTape,
+    CoreRule,
+    CoreTapeDiff,
+    CoreWhere,
+    CoreStateTrans,
+    CoreStep,
+    CoreVal,
+    CoreMapping,
+    CoreMappingArm,
+    CoreHookBind,
+    CoreTestFull,
+    MaybeExpr,
+    CoreTy,
+    CorePat,
+    CoreExpr,
+    DataDecl,
+    VarId,
+    Variant,
 };
 import eval_core::{
-    World, EvalHookEntry, CoreFlow, make_world, eval_core_expr_with_locals, eval_core_expr_flow,
-    eval_core_consts, match_core_pat, annotate_core_val, render_core_val,
+    World,
+    EvalHookEntry,
+    CoreFlow,
+    make_world,
+    eval_core_expr_with_locals,
+    eval_core_expr_flow,
+    eval_core_consts,
+    match_core_pat,
+    annotate_core_val,
+    render_core_val,
 };
 
 enum WhereStep {
@@ -293,8 +318,16 @@ fn eval_mapping_arms(arms: List<CoreMappingArm>, decode: Bool, input: CoreVal, w
     match arms {
         [] => Result::Ok(Option::None),
         [arm, rest @ ..] => {
-            let pat = if decode { arm.src_pat } else { arm.dst_pat };
-            let rhs = if decode { arm.dst_expr } else { arm.src_expr };
+            let pat = if decode {
+                arm.src_pat
+            } else {
+                arm.dst_pat
+            };
+            let rhs = if decode {
+                arm.dst_expr
+            } else {
+                arm.src_expr
+            };
             match match_core_pat(pat, input, Map::empty()) {
                 Option::Some(locals) => Result::Ok(Option::Some(eval_core_expr_with_locals(rhs, locals, w)?)),
                 Option::None => eval_mapping_arms(rest, decode, input, w),
@@ -318,7 +351,7 @@ pub fn eval_hook_binds(binds: List<CoreHookBind>, w: World) -> Result<List<EvalH
 fn eval_full_test(t: CoreTestFull, w: World) -> Result<Str, Str> {
     let binds = eval_hook_binds(t.hook_binds, w)?;
     let v = eval_core_expr_with_locals(t.body, Map::empty(), new World { ..w, hooks: binds })?;
-    Result::Ok(render_core_val(v))
+    Result::Ok(render_core_val(w, v))
 }
 
 fn eval_full_tests(ts: List<CoreTestFull>, w: World) -> List<(Str, Result<Str, Str>)> {
@@ -328,8 +361,13 @@ fn eval_full_tests(ts: List<CoreTestFull>, w: World) -> List<(Str, Result<Str, S
     }
 }
 
+fn machine_state_decl(m: CoreMachine) -> DataDecl {
+    DataDecl::Enum(m.name, [], m.state_decls)
+}
+
 pub fn eval_full_program(prog: CoreProgramFull) -> Result<List<(Str, Result<Str, Str>)>, Str> {
-    let w0 = make_world(prog.fns, Map::empty());
+    let decls = prog.enums ++ prog.structs ++ List::map(prog.machines, |m| machine_state_decl(m));
+    let w0 = make_world(decls, prog.fns, Map::empty());
     let w1 = eval_core_consts(prog.consts, w0)?;
     Result::Ok(eval_full_tests(prog.tests, w1))
 }

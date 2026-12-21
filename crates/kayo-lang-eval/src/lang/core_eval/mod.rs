@@ -60,6 +60,38 @@ pub(super) struct HookEntry {
     result: Val,
 }
 
+/// Immutable chain of `with` hook bindings, innermost scope first.
+#[derive(Default)]
+pub(super) struct HookScope {
+    entries: Vec<HookEntry>,
+    parent: Option<Rc<HookScope>>,
+}
+
+impl HookScope {
+    fn root(entries: Vec<HookEntry>) -> Rc<Self> {
+        Rc::new(Self {
+            entries,
+            parent: None,
+        })
+    }
+
+    /// `entries` shadowing every binding of `parent`.
+    fn nested(entries: Vec<HookEntry>, parent: &Rc<Self>) -> Rc<Self> {
+        if entries.is_empty() {
+            return Rc::clone(parent);
+        }
+        Rc::new(Self {
+            entries,
+            parent: Some(Rc::clone(parent)),
+        })
+    }
+
+    /// Every binding in lookup order (innermost scope first).
+    pub(super) fn bindings(&self) -> impl Iterator<Item = &HookEntry> {
+        std::iter::successors(Some(self), |s| s.parent.as_deref()).flat_map(|s| s.entries.iter())
+    }
+}
+
 pub(super) struct World<'a> {
     pub(super) program: &'a CoreProgram,
     pub(super) const_slots: Rc<[OnceCell<Val>]>,
@@ -70,8 +102,8 @@ pub(super) struct World<'a> {
     pub(super) machines: Rc<BTreeMap<String, &'a CoreMachine>>,
     pub(super) queries: Rc<BTreeMap<String, &'a QueryDecl>>,
     pub(super) laws: Rc<BTreeMap<String, &'a LawDecl>>,
-    pub(super) hooks: Vec<HookEntry>,
-    pub(super) wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
+    pub(super) hooks: Rc<HookScope>,
+    pub(super) wasm_hooks: Rc<BTreeMap<String, Arc<WasmHookRuntime>>>,
     /// `0` = World-1 fn, `1` = World-1 rule, `2` = World-2 query/test
     pub(super) mode: u8,
     /// Dynamic rule/step execution hit counts (`"Machine::rule"` -> count).
@@ -303,7 +335,7 @@ fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'
     let mut env = Env::new();
     let result = match eval_hook_binds(&test.hook_binds, world, &mut env) {
         Ok(hooks) => {
-            world.hooks = hooks;
+            world.hooks = HookScope::root(hooks);
             eval_expr(&test.body, world, &mut env)
         }
         Err(flow) => flow,
@@ -368,11 +400,6 @@ pub fn eval_fn_with_coverage(
             world.fn_hits.borrow().clone(),
         );
     };
-    *world
-        .fn_hits
-        .borrow_mut()
-        .entry(fn_name.to_owned())
-        .or_default() += 1;
     let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),
@@ -398,8 +425,8 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         machines: Rc::clone(&w.machines),
         queries: Rc::clone(&w.queries),
         laws: Rc::clone(&w.laws),
-        hooks: w.hooks.clone(),
-        wasm_hooks: w.wasm_hooks.clone(),
+        hooks: Rc::clone(&w.hooks),
+        wasm_hooks: Rc::clone(&w.wasm_hooks),
         mode,
         rule_hits: Rc::clone(&w.rule_hits),
         fn_hits: Rc::clone(&w.fn_hits),
@@ -415,8 +442,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
     }
 }
 
-pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<'a> {
-    extra.extend(w.hooks.iter().cloned());
+pub(super) fn with_hooks<'a>(w: &World<'a>, extra: Vec<HookEntry>) -> World<'a> {
     World {
         program: w.program,
         const_slots: Rc::clone(&w.const_slots),
@@ -427,8 +453,8 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         machines: Rc::clone(&w.machines),
         queries: Rc::clone(&w.queries),
         laws: Rc::clone(&w.laws),
-        hooks: extra,
-        wasm_hooks: w.wasm_hooks.clone(),
+        hooks: HookScope::nested(extra, &w.hooks),
+        wasm_hooks: Rc::clone(&w.wasm_hooks),
         mode: w.mode,
         rule_hits: Rc::clone(&w.rule_hits),
         fn_hits: Rc::clone(&w.fn_hits),
@@ -488,8 +514,8 @@ fn function_world<'a>(
                 .collect(),
         ),
         laws: Rc::new(program.laws.iter().map(|l| (l.name.clone(), l)).collect()),
-        hooks: Vec::new(),
-        wasm_hooks: wasm_hooks.clone(),
+        hooks: Rc::default(),
+        wasm_hooks: Rc::new(wasm_hooks.clone()),
         mode: 0,
         rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
@@ -590,11 +616,6 @@ pub fn eval_fn_with_rich_coverage(
         let cov = collector.borrow().into_summary();
         return (EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")), cov);
     };
-    *world
-        .fn_hits
-        .borrow_mut()
-        .entry(fn_name.to_owned())
-        .or_default() += 1;
     let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),

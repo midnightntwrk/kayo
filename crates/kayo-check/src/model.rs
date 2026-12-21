@@ -3,38 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::OnceLock;
 
 use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
-/// Fixed per-worker stack size (`64 MiB`) for the persistent check Rayon thread pool.
-pub const CHECK_WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
-
-static CHECK_THREAD_POOL: OnceLock<Result<rayon::ThreadPool, String>> = OnceLock::new();
-
-/// Returns the single process-wide persistent Rayon thread pool configured with `64 MiB` worker
-/// stacks.
-///
-/// The pool is initialized lazily once per process and reused across all batches so checking never
-/// spawns per-call OS threads.
-///
-/// # Errors
-/// Returns [`CheckError::StoreIntegrity`] if the thread pool fails to initialize.
-pub fn check_thread_pool() -> Result<&'static rayon::ThreadPool, CheckError> {
-    let entry = CHECK_THREAD_POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .thread_name(|idx| format!("kayo-check-{idx}"))
-            .stack_size(CHECK_WORKER_STACK_BYTES)
-            .build()
-            .map_err(|err| format!("failed to build persistent check thread pool: {err}"))
-    });
-    match entry {
-        Ok(pool) => Ok(pool),
-        Err(message) => Err(CheckError::StoreIntegrity(message.clone())),
-    }
-}
 
 /// Current schema identifier for [`CheckSummary::summary_json`].
 pub const CHECK_SUMMARY_SCHEMA: &str = "kayo-check-summary";
@@ -811,6 +783,25 @@ pub enum CheckError {
         /// Offending executable identity.
         exe_digest: String,
     },
+}
+
+impl From<kayo_cas_core::store::StoreError> for CheckError {
+    fn from(err: kayo_cas_core::store::StoreError) -> Self {
+        use kayo_cas_core::store::StoreError;
+        match err {
+            StoreError::Io(err) => Self::Io(err),
+            StoreError::Integrity(msg) => Self::StoreIntegrity(msg),
+            StoreError::Serialization(msg) => Self::Serialization(msg),
+            StoreError::GcAborted(msg) => Self::GcAborted(msg),
+            StoreError::EphemeralToolchain {
+                namespace,
+                exe_digest,
+            } => Self::EphemeralToolchain {
+                namespace,
+                exe_digest,
+            },
+        }
+    }
 }
 
 /// Content-addressed artifact store boundary for raw evaluator run artifacts.

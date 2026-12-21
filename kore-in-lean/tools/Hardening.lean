@@ -95,7 +95,7 @@ private def branch (arg : Pat) := Pat.app (head "ite") [
   .app (head "le") [arg, int 0], int 7, unary "next" (.app (head "sub") [arg, int 1])]
 
 private def countdown (n : Nat) : Context :=
-  let names := ["down", "step1", "step2", "step3", "next"]
+  let names := ["down", "step1", "step2", "step3", "next", "opaque"]
   let attrs := [call "function", call "functional"]
   let decls := [
     Sentence.sortDecl ⟨"S", [], true, [hook "INT.Int"]⟩,
@@ -147,8 +147,24 @@ private def testCall (cap : Nat) :=
 
 private def pick := Pat.app (head "ite") [.dv boolSort "true", shared, int 8]
 #guard match ((countdown 0).chooseBranchM pure pick).run ⟨10, 2, false⟩ with
-  | .ok (some q, a) => q == shared && a.output == 0
+  | .ok (.selected q, a) => q == shared && a.output == 0
   | _ => false
+
+private def heldBranch (cond : Pat) :=
+  Pat.app (head "ite") [.app (head "le") [cond, int 0], int 7, int 8]
+private def oneHeld := heldBranch (unary "opaque" (int 1))
+#guard match ((countdown 0).chooseBranchM pure oneHeld).run ⟨10, 2, false⟩ with
+  | .ok (.residual q, a) => q == oneHeld && a.output == 1
+  | _ => false
+#guard match ((countdown 0).chooseBranchM pure (int 7)).run ⟨10, 2, false⟩ with
+  | .ok (.ordinary, a) => a.output == 2
+  | _ => false
+
+private def heldTower := (List.range 24).foldl (fun p _ => heldBranch p) (unary "opaque" (int 1))
+#guard match ((countdown 0).groundEvalM 1000 200 none {} heldTower).run ⟨400, 400, false⟩ with
+  | .ok (q, a) => q == heldTower && !a.truncated
+  | .error _ => false
+#guard (countdown 0).normalizeChecked heldTower == some heldTower
 #guard match ((countdown 0).groundRootM frame (fun _ => pure) 131 pick).run ⟨10, 1, false⟩ with
   | .ok (q, a) => q == shared && a.output == 0
   | _ => false
@@ -173,6 +189,29 @@ private def conflict := context [a, b]
 #guard conflict.equationRoot id 100 (call "f") == call "f"
 #guard cut (conflict.groundRoundsM 100 8 10 (call "f")) 100 100 .conflict
 #guard Equation.heldChoice conflict.sig [((0,0,1), call "a"), ((0,0,1), call "b")] == .Conflict
+
+private def prio (n : Nat) : Pat := .app (head "priority") [.lit (toString n)]
+private def twice : Formula := ⟨[], .cmp .eq s s (call "f") (call "a"), [prio 40, prio 60]⟩
+private def once : Formula := ⟨[], .cmp .eq s s (call "f") (call "b"), [prio 40]⟩
+private def smaller : Readings := [(Point.multiple.key, "priority-smaller")]
+private def larger : Readings := [(Point.multiple.key, "priority-larger")]
+private def rankUnder (rs : Readings) (f : Formula) :=
+  (Equation.equation? (selected rs) f).map (·.rank)
+#guard rankUnder [] twice == some none
+#guard rankUnder smaller twice == some (some 40) && rankUnder larger twice == some (some 60)
+#guard rankUnder smaller once == some (some 40) && rankUnder [] once == some (some 40)
+#guard [twice, once].all fun f => rankUnder smaller f == some (EquationOrder.number? smaller f)
+private def rankedPeers (rs : Readings) :=
+  select ([twice, once].filterMap (Equation.equation? (selected rs)))
+#guard rankedPeers smaller == .Conflict
+#guard rankedPeers larger == .Unique (call "a")
+
+#guard conflict.groundOutcome (call "f") matches .conflict
+#guard match (context [a, { b with rank := some 1 }]).groundOutcome (call "f") with
+  | .stable q => q == call "a"
+  | _ => false
+#guard !GroundCut.conflict.exhausted &&
+  [GroundCut.work, .output, .depth, .rounds, .blocked 0 0].all (·.exhausted)
 
 -- D-13 and D-14
 open Builtin BinaryFloat

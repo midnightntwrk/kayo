@@ -1,4 +1,4 @@
-import lib::{visible};
+import lib::{Hidden, visible};
 
 fn f(t: Trace<Hidden>) -> Int {
     1

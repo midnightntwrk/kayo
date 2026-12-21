@@ -23,16 +23,18 @@ private theorem added_when {α : Type} {m : Std.HashMap String (List α)} {key n
   · exact .inr mem
 
 variable {name : String} {eqn : Equation} {sig : Signature} {rs : Readings}
+  {q : Priority.Consult}
 
 private theorem from_sentences (blocked : Std.HashSet String) (ss : List Sentence) (m : Index)
-    (mem : eqn ∈ (ss.foldr (indexStep blocked) m).getD name []) :
-    (∃ s ∈ ss, candidate? s = some eqn) ∨ eqn ∈ m.getD name [] := by
+    (mem : eqn ∈ (ss.foldr (indexStep q blocked) m).getD name []) :
+    (∃ s ∈ ss, candidate? q s = some eqn) ∨ eqn ∈ m.getD name [] := by
   induction ss with
   | nil => exact .inr mem
   | cons s ss ih =>
-    have step : candidate? s = some eqn ∨ eqn ∈ (ss.foldr (indexStep blocked) m).getD name [] := by
+    have step : candidate? q s = some eqn ∨
+        eqn ∈ (ss.foldr (indexStep q blocked) m).getD name [] := by
       rw [List.foldr_cons, indexStep] at mem
-      cases chosen : candidate? s with
+      cases chosen : candidate? q s with
       | none =>
         rw [chosen] at mem
         exact .inr mem
@@ -71,7 +73,7 @@ private theorem from_derived (groups : EquationOrder.Families) (blocked : Std.Ha
     (ss : List Sentence)
     (mem : eqn ∈ (ss.foldr (derivedStep sig rs groups blocked) {}).getD name []) :
     ∃ f, Sentence.ax f ∈ ss ∧ EquationOrder.usable rs groups (.ax f) = true ∧
-      eqn ∈ derived sig f := by
+      eqn ∈ derived sig (selected rs) f := by
   induction ss with
   | nil => simp [Std.HashMap.getD_empty] at mem
   | cons s ss ih =>
@@ -95,13 +97,13 @@ private theorem from_derived (groups : EquationOrder.Families) (blocked : Std.Ha
 theorem index_origin {entries : List Equation}
     (found : (semanticIndex sig rs (EquationOrder.families sig))[name]? = some entries) (mem : eqn ∈ entries) :
     (∃ f ∈ Units.laws sig, P1.patternOK sig f.params f.body = true ∧
-      candidate? (.ax f) = some eqn) ∨
+      candidate? (selected rs) (.ax f) = some eqn) ∨
     (∃ s ∈ sig.sentences, retain (CellErratum.plan sig) s = true ∧ ∃ prepared,
       EquationOrder.prepare? sig rs (EquationOrder.families sig) s = some prepared ∧
-      candidate? prepared = some eqn) ∨
+      candidate? (selected rs) prepared = some eqn) ∨
     ∃ f, Sentence.ax f ∈ sig.sentences ∧ retain (CellErratum.plan sig) (.ax f) = true ∧
       EquationOrder.usable rs (EquationOrder.families sig) (.ax f) = true ∧
-      eqn ∈ derived sig f := by
+      eqn ∈ derived sig (selected rs) f := by
   have hit : eqn ∈ (semanticIndex sig rs (EquationOrder.families sig)).getD name [] := by
     rw [Std.HashMap.getD_eq_getD_getElem?, found]
     exact mem
@@ -121,12 +123,12 @@ theorem index_origin {entries : List Equation}
 
 variable {small : String}
 
-def overloadOptions (sig : Signature) (f : Formula) : List Equation :=
-  (candidate? (.ax f)).toList ++ derived sig f ++ mirrored sig f
+def overloadOptions (sig : Signature) (q : Priority.Consult) (f : Formula) : List Equation :=
+  (candidate? q (.ax f)).toList ++ derived sig q f ++ mirrored sig q f
 
 private theorem overload_push {m : OverloadIndex} {f : Formula}
-    (hit : (small, eqn) ∈ (overloadStep sig m f).getD name []) :
-    eqn ∈ overloadOptions sig f ∨ (small, eqn) ∈ m.getD name [] := by
+    (hit : (small, eqn) ∈ (overloadStep sig q m f).getD name []) :
+    eqn ∈ overloadOptions sig q f ∨ (small, eqn) ∈ m.getD name [] := by
   unfold overloadStep at hit
   split at hit
   · rename_i small' big _
@@ -142,12 +144,12 @@ private theorem overload_push {m : OverloadIndex} {f : Formula}
   · exact .inr hit
 
 private theorem from_axioms (fs : List Formula) (m : OverloadIndex)
-    (hit : (small, eqn) ∈ (fs.foldl (overloadStep sig) m).getD name []) :
-    (small, eqn) ∈ m.getD name [] ∨ ∃ f ∈ fs, eqn ∈ overloadOptions sig f := by
+    (hit : (small, eqn) ∈ (fs.foldl (overloadStep sig q) m).getD name []) :
+    (small, eqn) ∈ m.getD name [] ∨ ∃ f ∈ fs, eqn ∈ overloadOptions sig q f := by
   induction fs generalizing m with
   | nil => exact .inl hit
   | cons f fs ih =>
-    rcases ih (overloadStep sig m f) hit with step | ⟨g, hg, picked⟩
+    rcases ih (overloadStep sig q m f) hit with step | ⟨g, hg, picked⟩
     · rcases overload_push step with picked | old
       · exact .inr ⟨f, .head _, picked⟩
       · exact .inl old
@@ -156,7 +158,7 @@ private theorem from_axioms (fs : List Formula) (m : OverloadIndex)
 theorem overload_origin {entries : List (String × Equation)}
     (found : (overloadIndex sig rs)[name]? = some entries) (mem : (small, eqn) ∈ entries) :
     ∃ f ∈ sig.axioms, CellErratum.retained sig f = true ∧ EquationOrder.direct rs (EquationOrder.families sig) f = true ∧
-      eqn ∈ overloadOptions sig f := by
+      eqn ∈ overloadOptions sig (selected rs) f := by
   have hit : (small, eqn) ∈ (overloadIndex sig rs).getD name [] := by
     rw [Std.HashMap.getD_eq_getD_getElem?, found]
     exact mem

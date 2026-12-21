@@ -1,9 +1,8 @@
 //! Streaming BLAKE3 canonical digests over KORE AST structures with zero intermediate strings.
 
-use std::fmt;
+pub use kayo_cas_core::{ContentDigest, digest_bytes};
 
 use blake3::Hasher as Blake3Hasher;
-use serde::{Deserialize, Serialize};
 
 use crate::ast::{
     Attributes, Definition, Identifier, Module, Pattern, Sentence, Sort, Variable, VariableKind,
@@ -52,46 +51,6 @@ impl Hasher {
         }
         self.inner.finalize()
     }
-}
-
-/// Fixed-width 256-bit content digest used across bundles, caches, and oracles.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
-pub struct ContentDigest([u8; 32]);
-
-impl ContentDigest {
-    /// Constructs a digest from raw bytes.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// Returns the raw 32-byte digest.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for ContentDigest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ContentDigest({self})")
-    }
-}
-
-impl fmt::Display for ContentDigest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-/// Computes the BLAKE3 [`ContentDigest`] of an arbitrary byte slice.
-#[must_use]
-pub fn digest_bytes(bytes: &[u8]) -> ContentDigest {
-    let hash = blake3::hash(bytes);
-    ContentDigest::from_bytes(*hash.as_bytes())
 }
 
 /// Version of the canonical KORE digest byte schema.

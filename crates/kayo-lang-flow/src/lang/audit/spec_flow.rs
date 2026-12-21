@@ -7,7 +7,9 @@ use std::path::Path;
 use super::finalize::finalize_audit_report;
 use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
 use super::properties::Assertions;
-use super::review::{ReviewLedger, reconcile_case, reconcile_case_with_outcome};
+use super::review::{
+    ReviewLedger, reconcile_case, reconcile_case_with_outcome, review_observed_outcome,
+};
 use super::{
     AuditOptions, AuditReport, CaseAuditEntry, CuratedMutationRow, CuratedMutationSummary,
     FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus,
@@ -743,14 +745,9 @@ fn audit_prepared_driver<'scope>(
             members = input.members;
             (input.root, input.text)
         } else {
-            let path = base_dir.join(&entry.file);
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            (path, text)
+            loaded.entry_review_source(manifest, entry)?
         };
-        let observed_preview = fc
-            .oracle
-            .as_deref()
-            .or_else(|| fc.legs.get("core-eval").map(String::as_str));
+        let observed_preview = review_observed_outcome(fc.oracle.as_deref(), &fc.legs);
         let rev_info = reconcile_case_with_outcome(
             &fc.id,
             &abs_path,
@@ -883,12 +880,20 @@ fn audit_prepared_driver<'scope>(
             })
             .expect("spawn native proposals");
         let timer = crate::lang::Profile::start("flow.objects");
+        let allow_entry_legs = matches!(
+            plan.object_legs.source,
+            super::PlanSource::Manifest | super::PlanSource::Default
+        ) && matches!(
+            plan.subject_legs.source,
+            super::PlanSource::Manifest | super::PlanSource::Default
+        );
         super::object::compare(
             manifest,
             &mut case_entries,
             objects,
             cache,
             &plan.object_legs.value,
+            allow_entry_legs,
             plan.z3_proofs.value,
         )?;
         drop(timer);
@@ -908,12 +913,23 @@ fn audit_prepared_driver<'scope>(
         .filter(|c| !c.parity_ok || c.outcome_kind == "waived")
         .map(|c| c.id.as_str())
         .collect();
+    let vector_entry_ids: BTreeMap<&str, &str> = loaded
+        .vectors
+        .iter()
+        .flat_map(|(entry, vs)| vs.iter().map(move |v| (v.id.as_str(), entry.id.as_str())))
+        .collect();
     let holds_case_ids: BTreeSet<String> = flow_report
         .cases
         .iter()
         .filter(|fc| {
-            let base = fc.id.split("::").next().unwrap_or(fc.id.as_str());
-            fc.holds && !fc.waived && !failing_base_ids.contains(base)
+            let base = vector_entry_ids
+                .get(fc.id.as_str())
+                .copied()
+                .unwrap_or(fc.id.as_str());
+            fc.holds
+                && !fc.waived
+                && !failing_base_ids.contains(base)
+                && !failing_base_ids.contains(fc.id.as_str())
         })
         .map(|fc| fc.id.clone())
         .collect();
@@ -1162,7 +1178,9 @@ fn audit_prepared_driver<'scope>(
                 row.outside_domain += 1;
                 continue;
             };
-            if cell.status == LegCellStatus::StaticRefusalAgree {
+            if cell.status == LegCellStatus::NotApplicable {
+                row.outside_domain += 1;
+            } else if cell.status == LegCellStatus::StaticRefusalAgree {
                 row.static_refusal_domain += 1;
                 row.static_refusal_holds += 1;
             } else {
@@ -1273,7 +1291,7 @@ fn audit_prepared_driver<'scope>(
         waiver_hits.extend(fmt_h);
     }
     let (mut waived_obligation_ids, mut waiver_rows, waiver_gate_failures) =
-        super::patterns::reconcile_waivers_with_cases(
+        super::patterns::reconcile_waivers_with_fmt_mode(
             base_core,
             &flow_meta.waiver,
             &waiver_universe,
@@ -1282,6 +1300,7 @@ fn audit_prepared_driver<'scope>(
             &proofs.lean_theorems,
             &case_entries,
             &loaded.wasm_hooks,
+            fmt_completeness.as_ref().map(|fc| fc.mode.as_str()),
         );
 
     clock.record(|t| &mut t.coverage_ms);
@@ -3936,6 +3955,15 @@ fn spec_self_tests(
         .collect())
 }
 
+/// Cases that may witness a declared obligation: parity holds and the case is not waived.
+fn witness_case_ids(cases: &[CaseAuditEntry]) -> BTreeSet<&str> {
+    cases
+        .iter()
+        .filter(|c| c.parity_ok && c.outcome_kind != "waived")
+        .map(|c| c.id.as_str())
+        .collect()
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -3952,11 +3980,7 @@ pub(super) fn evaluate_obligations_extended(
     base_core: &crate::lang::core_ir::CoreProgram,
     wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
 ) -> Vec<ObligationRow> {
-    let holding_cases: BTreeSet<&str> = cases
-        .iter()
-        .filter(|c| c.parity_ok)
-        .map(|c| c.id.as_str())
-        .collect();
+    let holding_cases = witness_case_ids(cases);
     // Pre-index per-case rich obligation IDs once (O(N_cases)) so `rules = [...]` resolves
     // witness case IDs cleanly without repeated set construction.
     let per_case_oids: Vec<(&str, BTreeSet<String>, &crate::lang::coverage::RichCaseCoverage)> =
@@ -4042,7 +4066,9 @@ pub(super) fn evaluate_obligations_extended(
                     }
                 }
                 for c in cases {
-                    if c.rule_hits.get(rule).copied().unwrap_or(0) > 0 {
+                    if holding_cases.contains(c.id.as_str())
+                        && c.rule_hits.get(rule).copied().unwrap_or(0) > 0
+                    {
                         witness_set.insert(c.id.clone());
                     }
                 }
@@ -4074,11 +4100,7 @@ pub(super) fn evaluate_obligations(
     runtime_refusals: &BTreeMap<String, Vec<String>>,
     fired_rules: &BTreeSet<String>,
 ) -> Vec<ObligationRow> {
-    let holding_cases: BTreeSet<&str> = cases
-        .iter()
-        .filter(|c| c.parity_ok)
-        .map(|c| c.id.as_str())
-        .collect();
+    let holding_cases = witness_case_ids(cases);
     let mut out = Vec::with_capacity(specs.len());
     for spec in specs {
         let mut matched = Vec::new();
@@ -4110,7 +4132,9 @@ pub(super) fn evaluate_obligations(
             if fired_rules.contains(rule) {
                 matched.push(format!("rule:{rule}"));
                 for c in cases {
-                    if c.rule_hits.get(rule).copied().unwrap_or(0) > 0 {
+                    if holding_cases.contains(c.id.as_str())
+                        && c.rule_hits.get(rule).copied().unwrap_or(0) > 0
+                    {
                         witness_set.insert(c.id.clone());
                     }
                 }

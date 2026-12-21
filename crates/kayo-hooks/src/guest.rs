@@ -384,6 +384,45 @@ pub enum ComponentVal {
     Variant(String, Option<Box<Self>>),
     /// Unit-only enumeration (`enum { ... }`).
     Enum(String),
+    /// IEEE-754 binary32 bit pattern (`f32`); a NaN is always [`CANONICAL_NAN32_BITS`].
+    F32(u32),
+    /// IEEE-754 binary64 bit pattern (`f64`); a NaN is always [`CANONICAL_NAN64_BITS`].
+    F64(u64),
+}
+
+/// Canonical `f32` NaN of the deterministic Component Model profile and of
+/// `cranelift_nan_canonicalization`.
+pub const CANONICAL_NAN32_BITS: u32 = 0x7fc0_0000;
+
+/// Canonical `f64` NaN of the deterministic Component Model profile and of
+/// `cranelift_nan_canonicalization`.
+pub const CANONICAL_NAN64_BITS: u64 = 0x7ff8_0000_0000_0000;
+
+/// Replaces any `f32` NaN bit pattern with [`CANONICAL_NAN32_BITS`].
+///
+/// Every component-boundary `f32` (guest dispatcher, linked providers, and the `.wast` oracle)
+/// passes through this function, so all three agree bit-for-bit on NaN results.
+#[must_use]
+pub const fn canonicalize_nan32(bits: u32) -> u32 {
+    if (bits & 0x7f80_0000) == 0x7f80_0000 && (bits & 0x007f_ffff) != 0 {
+        CANONICAL_NAN32_BITS
+    } else {
+        bits
+    }
+}
+
+/// Replaces any `f64` NaN bit pattern with [`CANONICAL_NAN64_BITS`].
+///
+/// See [`canonicalize_nan32`].
+#[must_use]
+pub const fn canonicalize_nan64(bits: u64) -> u64 {
+    if (bits & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000
+        && (bits & 0x000f_ffff_ffff_ffff) != 0
+    {
+        CANONICAL_NAN64_BITS
+    } else {
+        bits
+    }
 }
 
 #[cfg(test)]
@@ -393,9 +432,33 @@ mod tests {
         COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, CORE_ENGINE_PROFILE, GUEST_ENGINE_ID,
         GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
         WASM_PAGE_BYTES, WASMTIME_VERSION, guest_module_identity, guest_runtime_digest,
-        wasm_hooks_enabled,
+        wasm_hooks_enabled, CANONICAL_NAN32_BITS, CANONICAL_NAN64_BITS, canonicalize_nan32,
+        canonicalize_nan64,
     };
     use crate::HookError;
+
+    #[test]
+    fn nan_canonicalization_rewrites_every_nan_and_nothing_else() {
+        for bits in [0x7fc0_0001, 0xffc0_0000, 0x7f80_0001, 0xffa1_2345, CANONICAL_NAN32_BITS] {
+            assert!(f32::from_bits(bits).is_nan());
+            assert_eq!(canonicalize_nan32(bits), CANONICAL_NAN32_BITS);
+        }
+        for bits in [0, 0x8000_0000, 0x7f80_0000, 0xff80_0000, 1.5f32.to_bits(), 1] {
+            assert_eq!(canonicalize_nan32(bits), bits);
+        }
+        for bits in [
+            0x7ff8_0000_0000_0001,
+            0xfff8_0000_0000_0000,
+            0x7ff0_0000_0000_0001,
+            CANONICAL_NAN64_BITS,
+        ] {
+            assert!(f64::from_bits(bits).is_nan());
+            assert_eq!(canonicalize_nan64(bits), CANONICAL_NAN64_BITS);
+        }
+        for bits in [0, 0x8000_0000_0000_0000, 0x7ff0_0000_0000_0000, (-2.5f64).to_bits(), 1] {
+            assert_eq!(canonicalize_nan64(bits), bits);
+        }
+    }
 
     #[test]
     fn runtime_digest_covers_providers_and_pool_config() {

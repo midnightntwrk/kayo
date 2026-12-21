@@ -1263,6 +1263,115 @@ fn parse_mint_term(term: &Term) -> Option<MIntValue> {
     }
 }
 
+/// Native `MInt` of width `1..=64` with `value < 2^width`, denoting the same [`MIntValue`] that
+/// [`parse_mint_term`] yields for its canonical `<unsigned>p<width>` spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SmallMInt {
+    width: u32,
+    value: u64,
+}
+
+impl SmallMInt {
+    const MAX_WIDTH: u32 = 64;
+
+    const fn mask(width: u32) -> u64 {
+        u64::MAX >> (Self::MAX_WIDTH - width)
+    }
+
+    /// Reduces `value` modulo `2^width`.
+    const fn wrap(width: u32, value: u64) -> Self {
+        Self {
+            width,
+            value: value & Self::mask(width),
+        }
+    }
+
+    /// Reads a canonical spelling; every other spelling is left to [`parse_mint_term`].
+    fn parse(term: &Term) -> Option<Self> {
+        let TermKind::DomainValue { value, .. } = term.kind() else {
+            return None;
+        };
+        let (digits, width) = value.rsplit_once(['p', 'P'])?;
+        let width = width
+            .parse::<u32>()
+            .ok()
+            .filter(|w| (1..=Self::MAX_WIDTH).contains(w))?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let value = digits.parse::<u64>().ok()?;
+        (value <= Self::mask(width)).then_some(Self { width, value })
+    }
+
+    /// Two's-complement signed interpretation.
+    const fn signed(self) -> i64 {
+        let shift = Self::MAX_WIDTH - self.width;
+        (self.value << shift).cast_signed() >> shift
+    }
+
+    fn term(self, sort: SortId) -> Term {
+        Term::valid_domain_value(sort, format!("{}p{}", self.value, self.width))
+    }
+
+    /// `MINT.*` unary hooks; `None` defers to the [`MIntValue`] path.
+    fn eval_unary(self, op: &str, result_sort: SortId) -> Option<HookEval> {
+        let out = match op {
+            "MINT.bitwidth" => Term::int_literal(result_sort, self.width),
+            "MINT.uvalue" => Term::int_literal(result_sort, self.value),
+            "MINT.svalue" => Term::int_literal(result_sort, self.signed()),
+            "MINT.neg" => Self::wrap(self.width, self.value.wrapping_neg()).term(result_sort),
+            "MINT.not" => Self::wrap(self.width, !self.value).term(result_sort),
+            _ => return None,
+        };
+        Some(HookEval::Result(out))
+    }
+
+    /// `MINT.*` binary hooks over equal widths; `None` defers to the [`MIntValue`] path.
+    fn eval_binary(self, op: &str, y: Self, result_sort: SortId) -> Option<HookEval> {
+        debug_assert_eq!(self.width, y.width);
+        let (x, w) = (self, self.width);
+        let shift_out = y.value >= u64::from(w);
+        let mint = |value: u64| Some(HookEval::Result(Self::wrap(w, value).term(result_sort)));
+        let pick = |keep_x: bool| {
+            let chosen = if keep_x { x } else { y };
+            Some(HookEval::Result(chosen.term(result_sort)))
+        };
+        let flag = |b: bool| Some(HookEval::Result(Term::bool_literal(result_sort, b)));
+        match op {
+            "MINT.add" => mint(x.value.wrapping_add(y.value)),
+            "MINT.sub" => mint(x.value.wrapping_sub(y.value)),
+            "MINT.mul" => mint(x.value.wrapping_mul(y.value)),
+            "MINT.and" => mint(x.value & y.value),
+            "MINT.or" => mint(x.value | y.value),
+            "MINT.xor" => mint(x.value ^ y.value),
+            "MINT.shl" => mint(if shift_out { 0 } else { x.value << y.value }),
+            "MINT.lshr" => mint(if shift_out { 0 } else { x.value >> y.value }),
+            "MINT.ashr" => {
+                let s = x.signed();
+                let shifted = if shift_out { s >> 63 } else { s >> y.value };
+                mint(shifted.cast_unsigned())
+            }
+            "MINT.udiv" if y.value != 0 => mint(x.value / y.value),
+            "MINT.urem" if y.value != 0 => mint(x.value % y.value),
+            "MINT.eq" => flag(x.value == y.value),
+            "MINT.ne" => flag(x.value != y.value),
+            "MINT.ult" => flag(x.value < y.value),
+            "MINT.ule" => flag(x.value <= y.value),
+            "MINT.ugt" => flag(x.value > y.value),
+            "MINT.uge" => flag(x.value >= y.value),
+            "MINT.slt" => flag(x.signed() < y.signed()),
+            "MINT.sle" => flag(x.signed() <= y.signed()),
+            "MINT.sgt" => flag(x.signed() > y.signed()),
+            "MINT.sge" => flag(x.signed() >= y.signed()),
+            "MINT.umax" => pick(x.value >= y.value),
+            "MINT.umin" => pick(x.value <= y.value),
+            "MINT.smax" => pick(x.signed() >= y.signed()),
+            "MINT.smin" => pick(x.signed() <= y.signed()),
+            _ => None,
+        }
+    }
+}
+
 fn eval_bytes_hook(
     name: &str,
     symbol: &Symbol,
@@ -2948,6 +3057,24 @@ fn eval_map_hook(
     reason = "complete MINT.* pure hook dispatch table"
 )]
 fn eval_mint_hook(name: &str, result_sort: SortId, args: &[Term], table: &SymbolTable) -> HookEval {
+    match args {
+        [m] => {
+            if let Some(out) = SmallMInt::parse(m).and_then(|x| x.eval_unary(name, result_sort)) {
+                return out;
+            }
+        }
+        [a, b] => {
+            if let (Some(x), Some(y)) = (SmallMInt::parse(a), SmallMInt::parse(b)) {
+                if x.width != y.width {
+                    return HookEval::Result(Term::bottom(result_sort));
+                }
+                if let Some(out) = x.eval_binary(name, y, result_sort) {
+                    return out;
+                }
+            }
+        }
+        _ => {}
+    }
     match (name, args) {
         ("MINT.integer", [i]) => match i.kind() {
             TermKind::Int(val) => {
@@ -3544,7 +3671,7 @@ fn eval_exact_float_min_max(
 mod tests {
     use kayo_hooks::lookup_hook;
 
-    use super::{HookEval, eval_pure_hook};
+    use super::{HookEval, SmallMInt, eval_mint_hook, eval_pure_hook};
     use crate::native::symbol::{DefinitionEpoch, SymbolFlags, SymbolTable};
     use crate::native::term::{Term, TermKind};
 
@@ -3615,6 +3742,105 @@ mod tests {
                 Term::canonical_domain_value(sort_float, expected, &table),
                 "{hook} must equal the canonical DV"
             );
+        }
+    }
+
+    #[test]
+    fn native_mint_fast_path_agrees_with_bigint_path() {
+        const UNARY: &[&str] = &[
+            "MINT.bitwidth",
+            "MINT.uvalue",
+            "MINT.svalue",
+            "MINT.neg",
+            "MINT.not",
+        ];
+        const BINARY: &[&str] = &[
+            "MINT.add", "MINT.sub", "MINT.mul", "MINT.and", "MINT.or", "MINT.xor", "MINT.shl",
+            "MINT.lshr", "MINT.ashr", "MINT.udiv", "MINT.urem", "MINT.sdiv", "MINT.srem",
+            "MINT.pow", "MINT.eq", "MINT.ne", "MINT.ult", "MINT.ule", "MINT.ugt", "MINT.uge",
+            "MINT.slt", "MINT.sle", "MINT.sgt", "MINT.sge", "MINT.umax", "MINT.umin",
+            "MINT.smax", "MINT.smin",
+        ];
+        let mut table = SymbolTable::new(DefinitionEpoch::new(5));
+        let sort = table.intern_sort("SortMInt").id();
+        let fast = |v: u64, w: u32| Term::domain_value(sort, format!("{v}p{w}"));
+        let slow = |v: u64, w: u32| Term::domain_value(sort, format!("+{v}p{w}"));
+        let run = |name: &str, args: &[Term]| match eval_mint_hook(name, sort, args, &table) {
+            HookEval::Result(t) => t,
+            HookEval::Symbolic
+            | HookEval::Bottom(_)
+            | HookEval::ResultWithGuard(_, _)
+            | HookEval::HostRefused(_)
+            | HookEval::MemoryLimit(_) => panic!("{name}{args:?}: expected a concrete result"),
+        };
+
+        for width in [1_u32, 2, 3, 8, 13, 32, 63, 64] {
+            let mask = u64::MAX >> (64 - width);
+            let half = mask >> 1;
+            let samples = [
+                0,
+                1 & mask,
+                2 & mask,
+                3 & mask,
+                5 & mask,
+                7 & mask,
+                half,
+                half.wrapping_add(1) & mask,
+                mask.saturating_sub(1),
+                mask,
+                0x5555_5555_5555_5555 & mask,
+            ];
+            for &x in &samples {
+                assert!(SmallMInt::parse(&fast(x, width)).is_some());
+                assert!(SmallMInt::parse(&slow(x, width)).is_none());
+                for name in UNARY {
+                    assert_eq!(
+                        run(name, &[fast(x, width)]),
+                        run(name, &[slow(x, width)]),
+                        "{name}({x}p{width})"
+                    );
+                }
+                for &y in &samples {
+                    for name in BINARY {
+                        assert_eq!(
+                            run(name, &[fast(x, width), fast(y, width)]),
+                            run(name, &[slow(x, width), slow(y, width)]),
+                            "{name}({x}p{width}, {y}p{width})"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            run("MINT.add", &[fast(1, 8), fast(1, 16)]),
+            Term::bottom(sort),
+            "width mismatch is bottom on the native path"
+        );
+        assert!(SmallMInt::parse(&fast(256, 8)).is_none(), "non-normalized spelling");
+        assert!(SmallMInt::parse(&Term::domain_value(sort, "1p65")).is_none());
+        assert!(SmallMInt::parse(&Term::domain_value(sort, "1p0")).is_none());
+    }
+
+    #[test]
+    fn native_mint_hooks_refuse_widths_above_cap() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(6));
+        let sort = table.intern_sort("SortMInt").id();
+        let huge = Term::domain_value(sort, "1p4294967295");
+        let over = Term::domain_value(sort, format!("1p{}", kayo_hooks::MAX_MINT_WIDTH + 1));
+        for arg in [&huge, &over] {
+            for name in ["MINT.neg", "MINT.not", "MINT.svalue", "MINT.uvalue", "MINT.MInt2bytes"] {
+                assert!(
+                    matches!(
+                        eval_mint_hook(name, sort, std::slice::from_ref(arg), &table),
+                        HookEval::Symbolic
+                    ),
+                    "{name}({arg:?}) must stay unevaluated"
+                );
+            }
+            assert!(matches!(
+                eval_mint_hook("MINT.add", sort, &[arg.clone(), arg.clone()], &table),
+                HookEval::Symbolic
+            ));
         }
     }
 

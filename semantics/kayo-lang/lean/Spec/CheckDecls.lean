@@ -50,6 +50,7 @@ structure CheckEnv where
   declared_machines : (KayoSet String)
   machine_refines : (KayoMap String String)
   machine_items : (KayoMap String (List KMachineItem))
+  machine_emits : (KayoMap String String)
   machines : (KayoMap String CheckedMachine)
 structure KChecked where
   prog : KProgram

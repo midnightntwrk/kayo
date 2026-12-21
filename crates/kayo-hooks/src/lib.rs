@@ -30,14 +30,15 @@ pub use float_format::{
     FloatFormat, FloatLiteral, FloatValueKind, LN2_DECIMAL, PI_DECIMAL, RoundingMode,
 };
 pub use guest::{
-    COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, CORE_ENGINE_PROFILE, ComponentVal,
-    DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES, DEFAULT_MAX_MEMORY_BYTES, EntryIndex,
-    GUEST_ENGINE_ID, GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch,
-    GuestPoolConfig, POOLING_ALLOCATOR_ENABLED, WASM_PAGE_BYTES, WASMTIME_VERSION, WasmBinaryKind,
+    CANONICAL_NAN32_BITS, CANONICAL_NAN64_BITS, COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE,
+    CORE_ENGINE_PROFILE, ComponentVal, DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES,
+    DEFAULT_MAX_MEMORY_BYTES, EntryIndex, GUEST_ENGINE_ID, GuestAllocationStrategy,
+    GuestCallResponse, GuestHookDispatch, GuestPoolConfig, POOLING_ALLOCATOR_ENABLED,
+    WASM_PAGE_BYTES, WASMTIME_VERSION, WasmBinaryKind, canonicalize_nan32, canonicalize_nan64,
     guest_module_identity, guest_runtime_digest, to_wit_kebab, wasm_components_enabled,
     wasm_hooks_enabled,
 };
-pub use mint::MIntValue;
+pub use mint::{MAX_MINT_WIDTH, MIntValue};
 pub use registry::{
     HOOK_REGISTRY, HookDescriptor, HookDomain, HookId, HookPurity, all_hooks, descriptor,
     lookup_hook,

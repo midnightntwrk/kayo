@@ -1,0 +1,12 @@
+// 234 (Refusal): `bits!` requires a fixed-width scrutinee; an `Int` mapping source refuses (`bits-width-mismatch`).
+enum E {
+    T(U8),
+}
+
+mapping m : Int <-> E {
+    bits![1:2, x:6] <-> E::T(x),
+}
+
+test refuse_bits_on_int {
+    m_decode(0)
+}

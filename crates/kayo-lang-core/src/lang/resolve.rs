@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const SPAN_OF: &str = "span_of";
 
-/// Merge a module once, retaining ownership even for private helpers.
+/// Merge a module once, retaining ownership even for private helpers. `import` items stay in the
+/// module's range so [`resolve`] can build each module's selective-import scope.
 pub(super) fn merge(
     source: Vec<TopItem>,
     owner: &str,
@@ -23,27 +24,70 @@ pub(super) fn merge(
     for item in source {
         if let Some(key) = decl_key(&item) {
             owners.insert(key, owner.to_owned());
-            items.push(item);
         }
+        items.push(item);
     }
     start..items.len()
 }
 
-/// A module opts into explicit exports with its first `pub` item. Selective
+/// Only `pub` items are importable; a module without `pub` items exports nothing. Selective
 /// imports name a spelling, so references still check the chosen namespace.
 pub(super) fn check_import(
     target: &super::ast::ModuleInfo,
     names: &[String],
     span: Span,
 ) -> Result<(), LangError> {
-    if !target.exports.is_empty() {
-        for name in names {
-            if !target.exports.iter().any(|(_, n)| n == name) {
-                return Err(private(name, &target.id, span));
-            }
+    for name in names {
+        if !target.exports.iter().any(|(_, n)| n == name) {
+            return Err(private(name, &target.id, span));
         }
     }
     Ok(())
+}
+
+fn suffixes(ns: Ns) -> &'static [&'static str] {
+    match ns {
+        Ns::Grammar => GRAMMAR_SUFFIXES,
+        Ns::Mapping => MAPPING_SUFFIXES,
+        Ns::Type
+        | Ns::Constant
+        | Ns::Value
+        | Ns::Query
+        | Ns::Machine
+        | Ns::Effect
+        | Ns::Tokens
+        | Ns::Tapes
+        | Ns::Law => &[],
+    }
+}
+
+/// A declaration key followed by the generated callables that inherit its visibility.
+fn with_generated(key: &DeclKey) -> impl Iterator<Item = DeclKey> + '_ {
+    suffixes(key.0)
+        .iter()
+        .map(move |s| (Ns::Value, format!("{}{s}", key.1)))
+        .chain(std::iter::once(key.clone()))
+}
+
+/// Per-module imported names: the `pub` items of the target module whose spelling a direct
+/// `import m::{..}` statement lists, per namespace, plus their generated callables.
+fn module_imports(program: &Program) -> BTreeMap<String, BTreeSet<DeclKey>> {
+    let mut scopes: BTreeMap<String, BTreeSet<DeclKey>> = BTreeMap::new();
+    for m in &program.modules {
+        let scope = scopes.entry(m.id.clone()).or_default();
+        for item in program.items.get(m.items.clone()).into_iter().flatten() {
+            let TopItem::Import { module, names, .. } = item else {
+                continue;
+            };
+            let Some(target) = program.modules.iter().find(|t| &t.id == module) else {
+                continue;
+            };
+            for key in target.exports.iter().filter(|(_, n)| names.contains(n)) {
+                scope.extend(with_generated(key));
+            }
+        }
+    }
+    scopes
 }
 
 fn private(name: &str, module: &str, span: Span) -> LangError {
@@ -81,17 +125,70 @@ pub(crate) struct RefinementClosure<'a> {
     parent: BTreeMap<&'a str, &'a str>,
     ancestors: BTreeMap<&'a str, BTreeSet<&'a str>>,
     cycle: Option<&'a str>,
+    /// Refinements whose traces are not traces of their direct base: they declare a different
+    /// `emits` type, a different `states` block, or `remove rule`.
+    incompatible: BTreeSet<String>,
 }
 
 impl<'a> RefinementClosure<'a> {
     fn build(program: &'a Program) -> Self {
-        let parent: BTreeMap<&'a str, &'a str> = program
+        let machines: BTreeMap<&'a str, &'a super::ast::MachineDecl> = program
             .items
             .iter()
             .filter_map(|item| match item {
-                TopItem::Machine(m) => m.refines.as_deref().map(|b| (m.name.as_str(), b)),
+                TopItem::Machine(m) => Some((m.name.as_str(), m)),
                 _ => None,
             })
+            .collect();
+        let parent: BTreeMap<&'a str, &'a str> = machines
+            .values()
+            .filter_map(|&m| m.refines.as_deref().map(|b| (m.name.as_str(), b)))
+            .collect();
+        let effective_emits = |start: &'a str| -> Option<&'a TypeExpr> {
+            let mut cur = start;
+            for _ in 0..=parent.len() {
+                let m = *machines.get(cur)?;
+                if let Some(t) = &m.emits {
+                    return Some(t);
+                }
+                cur = *parent.get(cur)?;
+            }
+            None
+        };
+        let effective_states = |start: &'a str| -> Vec<(&'a str, &'a VariantKind, bool)> {
+            let mut cur = start;
+            for _ in 0..=parent.len() {
+                let Some(m) = machines.get(cur) else {
+                    break;
+                };
+                if let Some(vs) = m.items.iter().find_map(|item| match item {
+                    MachineItem::States(vs, _) if !vs.is_empty() => Some(vs),
+                    _ => None,
+                }) {
+                    return vs
+                        .iter()
+                        .map(|v| (v.name.as_str(), &v.kind, v.is_terminal))
+                        .collect();
+                }
+                let Some(&next) = parent.get(cur) else {
+                    break;
+                };
+                cur = next;
+            }
+            Vec::new()
+        };
+        let incompatible = parent
+            .iter()
+            .filter(|&(&m, &base)| {
+                machines.get(m).is_some_and(|decl| {
+                    decl.items
+                        .iter()
+                        .any(|item| matches!(item, MachineItem::RemoveRule(..)))
+                        || effective_states(m) != effective_states(base)
+                        || effective_emits(m) != effective_emits(base)
+                })
+            })
+            .map(|(&m, _)| m.to_owned())
             .collect();
         let mut cycle = None;
         let mut ancestors = BTreeMap::new();
@@ -114,6 +211,7 @@ impl<'a> RefinementClosure<'a> {
             parent,
             ancestors,
             cycle,
+            incompatible,
         }
     }
 
@@ -121,6 +219,37 @@ impl<'a> RefinementClosure<'a> {
     #[must_use]
     pub(crate) fn refines(&self, sub: &str, base: &str) -> bool {
         self.ancestors.get(sub).is_some_and(|a| a.contains(base))
+    }
+
+    pub(crate) fn incompatible_names(&self) -> &BTreeSet<String> {
+        &self.incompatible
+    }
+
+    pub(crate) fn extend_incompatible(&mut self, names: &BTreeSet<String>) {
+        self.incompatible.extend(names.iter().cloned());
+    }
+
+    /// Whether `Trace<sub>` is a subtype of `Trace<base>`: `sub` refines `base` and no
+    /// machine on the chain changes the `emits` type, the `states` block, or removes a rule.
+    #[must_use]
+    pub(crate) fn subsumes(&self, sub: &str, base: &str) -> bool {
+        if !self.refines(sub, base) {
+            return false;
+        }
+        let mut cur = sub;
+        for _ in 0..=self.parent.len() {
+            if cur == base {
+                return true;
+            }
+            if self.incompatible.contains(cur) {
+                return false;
+            }
+            let Some(&next) = self.parent.get(cur) else {
+                return false;
+            };
+            cur = next;
+        }
+        false
     }
 
     /// A machine that lies on a `refines` cycle, if any.
@@ -534,7 +663,7 @@ impl ResolvedIndex {
 #[derive(Default)]
 pub struct NameTable<'a> {
     items: BTreeMap<DeclKey, ResolvedRef<'a>>,
-    private: BTreeSet<usize>,
+    imports: BTreeMap<String, BTreeSet<DeclKey>>,
     by_module: BTreeMap<(&'a str, Ns, String), usize>,
     /// Per-span resolved references for scoped IDE/LSP navigation.
     pub index: ResolvedIndex,
@@ -551,6 +680,17 @@ impl<'a> NameTable<'a> {
     #[must_use]
     pub fn lookup(&self, ns: Ns, name: &str) -> Option<ResolvedRef<'a>> {
         self.items.get(&(ns, name.into())).copied()
+    }
+
+    /// Whether `module` may reference `(ns, name)`: it declares the item, or a direct selective
+    /// import of the module brings the `pub` item into scope.
+    #[must_use]
+    pub fn in_scope(&self, module: &str, ns: Ns, name: &str) -> bool {
+        self.in_module(module, ns, name).is_some()
+            || self
+                .imports
+                .get(module)
+                .is_some_and(|scope| scope.contains(&(ns, name.to_owned())))
     }
 }
 
@@ -579,7 +719,10 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
     let desugared = super::desugar::desugar_program(program).unwrap_or_else(|_| program.clone());
     let program = &desugared;
     let decls = Declarations::new(program);
-    let mut table = NameTable::default();
+    let mut table = NameTable {
+        imports: module_imports(program),
+        ..NameTable::default()
+    };
     let owner = |id| program.modules.iter().find(|m| m.items.contains(&id));
     for (id, item) in program.items.iter().enumerate() {
         let Some(key) = decl_key(item) else { continue };
@@ -591,24 +734,7 @@ pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
             namespace: key.0,
             id,
         };
-        let suffixes: &[&str] = match key.0 {
-            Ns::Grammar => GRAMMAR_SUFFIXES,
-            Ns::Mapping => MAPPING_SUFFIXES,
-            Ns::Type
-            | Ns::Constant
-            | Ns::Value
-            | Ns::Query
-            | Ns::Machine
-            | Ns::Effect
-            | Ns::Tokens
-            | Ns::Tapes
-            | Ns::Law => &[],
-        };
-        for k in suffixes
-            .iter()
-            .map(|s| (Ns::Value, format!("{}{s}", key.1)))
-            .chain(std::iter::once(key.clone()))
-        {
+        for k in with_generated(&key) {
             table.by_module.insert((module, k.0, k.1.clone()), id);
             table.items.entry(k).or_insert(entry);
         }
@@ -653,13 +779,16 @@ pub(crate) const GRAMMAR_SUFFIXES: &[&str] = &[
 /// Synthesized callable suffixes generated for every `mapping` declaration.
 pub(crate) const MAPPING_SUFFIXES: &[&str] = &["_encode", "_decode"];
 
-#[expect(clippy::too_many_lines, reason = "top-level name resolution across modules, items, and refinements")]
 pub(crate) fn resolve<'a>(
     program: &'a Program,
     decls: &Declarations<'a>,
 ) -> Result<NameTable<'a>, LangError> {
-    let mut table = NameTable::default();
+    let mut table = NameTable {
+        imports: module_imports(program),
+        ..NameTable::default()
+    };
     let mut callables = BTreeSet::new();
+    let mut type_like = BTreeSet::new();
     let owner = |id| program.modules.iter().find(|m| m.items.contains(&id));
     for (id, item) in program.items.iter().enumerate() {
         let Some(key) = decl_key(item) else { continue };
@@ -673,53 +802,19 @@ pub(crate) fn resolve<'a>(
             namespace: key.0,
             id,
         };
-        let hidden = owner(id).is_some_and(|m| !m.exports.is_empty() && !m.exports.contains(&key));
-        let suffixes: &[&str] = match key.0 {
-            Ns::Grammar => GRAMMAR_SUFFIXES,
-            Ns::Mapping => MAPPING_SUFFIXES,
-            Ns::Type
-            | Ns::Constant
-            | Ns::Value
-            | Ns::Query
-            | Ns::Machine
-            | Ns::Effect
-            | Ns::Tokens
-            | Ns::Tapes
-            | Ns::Law => &[],
-        };
-        for k in suffixes
-            .iter()
-            .map(|s| (Ns::Value, format!("{}{s}", key.1)))
-            .chain(std::iter::once(key.clone()))
-        {
-            if hidden {
-                table.private.insert(id);
-            }
+        for k in with_generated(&key) {
             table.by_module.insert((module, k.0, k.1.clone()), id);
             if k.1 == SPAN_OF
                 || (k.0 == Ns::Constant && decls.generated.contains_key(&k.1))
                 || (matches!(k.0, Ns::Value | Ns::Query | Ns::Law)
                     && !callables.insert(k.1.clone()))
+                || (matches!(k.0, Ns::Type | Ns::Machine | Ns::Effect)
+                    && !type_like.insert(k.1.clone()))
                 || table.items.insert(k.clone(), entry).is_some()
             {
-                let span = match item {
-                    TopItem::Import { span, .. }
-                    | TopItem::Const { span, .. }
-                    | TopItem::TapesGroup { span, .. }
-                    | TopItem::TokensGroup { span, .. } => *span,
-                    TopItem::Enum(d) => d.span,
-                    TopItem::Struct(d) => d.span,
-                    TopItem::Machine(d) => d.span,
-                    TopItem::Fn(d) => d.span,
-                    TopItem::Query(d) => d.span,
-                    TopItem::Law(d) => d.span,
-                    TopItem::Grammar(d) => d.span,
-                    TopItem::Mapping(d) => d.span,
-                    TopItem::Effect(d) => d.span,
-                };
                 return Err(LangError::refusal(
                     "duplicate-declaration",
-                    span,
+                    item_span(item),
                     format!("duplicate {:?} declaration `{}` in {module}", k.0, k.1),
                 ));
             }
@@ -1020,9 +1115,18 @@ impl NameResolver<'_, '_> {
         Ok(())
     }
 
+    /// Names absent from every loaded module fall through to the typechecker (prelude
+    /// namespaces, `span_of`, unknown names); names declared in some module must be in the
+    /// current module's scope.
     fn visible(&self, name: &str, span: Span, spaces: &[Ns]) -> Result<(), LangError> {
-        if let Some(r) = spaces.iter().find_map(|ns| self.table.lookup(*ns, name)) {
-            if self.strict && self.module != r.module && self.table.private.contains(&r.id) {
+        let scoped = spaces.iter().find_map(|&ns| {
+            self.table
+                .lookup(ns, name)
+                .filter(|_| self.table.in_scope(self.module, ns, name))
+        });
+        let found = scoped.or_else(|| spaces.iter().find_map(|&ns| self.table.lookup(ns, name)));
+        if let Some(r) = found {
+            if self.strict && scoped.is_none() {
                 return Err(private(name, r.module, span));
             }
             if let Some(item) = self.program.items.get(r.id)

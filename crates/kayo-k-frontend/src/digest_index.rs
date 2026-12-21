@@ -16,9 +16,6 @@ use kayo_kore::{
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::lower::frontend_thread_pool;
-
 const INDEXED_DIGEST_SCHEMA: u32 = 2;
 const _: () = assert!(INDEXED_DIGEST_SCHEMA == KORE_DIGEST_SCHEMA);
 const CHECKPOINT_STRIDE: usize = 128;
@@ -178,19 +175,12 @@ fn encode_tail_sentences(sentences: &[Sentence]) -> (Vec<u8>, Vec<usize>) {
         return encode_sentence_slice(sentences);
     }
 
-    let chunks: Vec<(Vec<u8>, Vec<usize>)> = if let Ok(pool) = frontend_thread_pool() {
-        pool.install(|| {
-            sentences
-                .par_chunks(PARALLEL_ENCODE_CHUNK)
-                .map(encode_sentence_slice)
-                .collect()
-        })
-    } else {
+    let chunks: Vec<(Vec<u8>, Vec<usize>)> = kayo_par::install(|| {
         sentences
-            .chunks(PARALLEL_ENCODE_CHUNK)
+            .par_chunks(PARALLEL_ENCODE_CHUNK)
             .map(encode_sentence_slice)
             .collect()
-    };
+    });
 
     let total_bytes: usize = chunks.iter().map(|(buf, _)| buf.len()).sum();
     let mut flat_bytes = Vec::with_capacity(total_bytes);

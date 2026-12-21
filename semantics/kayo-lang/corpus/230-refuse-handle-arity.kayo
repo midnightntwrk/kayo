@@ -1,0 +1,28 @@
+// 230 (Refusal): A `handle` arm that calls a two-input rule with one argument refuses statically.
+machine W {
+    tapes {
+        a: U8,
+    }
+
+    states {
+        Run,
+        Wait,
+        terminal Done,
+    }
+
+    rule ask: Run -> Wait {
+        a: av => av,
+    }
+
+    rule feed(x: U8, y: U8): Wait -> Done {
+        a: av => av + x + y,
+    }
+}
+
+test refuse_handle_arity {
+    let k: U8 = 7;
+    let t = W::run({ a: 1 }) handle {
+        Wait => feed(k),
+    };
+    t.last.tapes.a
+}

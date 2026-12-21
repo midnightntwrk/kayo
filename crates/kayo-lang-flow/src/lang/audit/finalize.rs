@@ -10,6 +10,75 @@ use super::{
 };
 use crate::lang::hillclimb::MutationKillReport;
 
+/// Mutually exclusive determination of one corpus case for the checks axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaseDetermination {
+    /// Parity holds and no non-oracle leg ran.
+    Skipped,
+    /// Parity fails with at least one `Error`/`Disagree` leg, or with no `Incomplete` leg.
+    Failed,
+    /// Parity fails only through `Incomplete` legs.
+    Incomplete,
+    /// Parity holds through an explicit manifest waiver.
+    Waived,
+    /// Parity holds and at least one non-oracle leg ran.
+    Holds,
+}
+
+impl CaseDetermination {
+    pub(super) fn of(case: &CaseAuditEntry) -> Self {
+        if case.parity_ok {
+            if case.outcome_kind == "waived" {
+                return Self::Waived;
+            }
+            let ran = case.legs.iter().any(|(name, cell)| {
+                !name.starts_with("oracle:")
+                    && !matches!(cell.status, LegCellStatus::NotRun | LegCellStatus::NotApplicable)
+            });
+            return if ran { Self::Holds } else { Self::Skipped };
+        }
+        let failed = case
+            .legs
+            .values()
+            .any(|l| matches!(l.status, LegCellStatus::Error | LegCellStatus::Disagree));
+        let incomplete = case
+            .legs
+            .values()
+            .any(|l| l.status == LegCellStatus::Incomplete);
+        if incomplete && !failed {
+            Self::Incomplete
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+/// Disjoint per-determination counts whose sum is the corpus length.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct CaseTally {
+    pub skipped: usize,
+    pub failed: usize,
+    pub incomplete: usize,
+    pub waived: usize,
+    pub holds: usize,
+}
+
+impl CaseTally {
+    pub(super) fn of(cases: &[CaseAuditEntry]) -> Self {
+        let mut t = Self::default();
+        for case in cases {
+            match CaseDetermination::of(case) {
+                CaseDetermination::Skipped => t.skipped += 1,
+                CaseDetermination::Failed => t.failed += 1,
+                CaseDetermination::Incomplete => t.incomplete += 1,
+                CaseDetermination::Waived => t.waived += 1,
+                CaseDetermination::Holds => t.holds += 1,
+            }
+        }
+        t
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -41,34 +110,15 @@ pub(super) fn finalize_audit_report(
     let mut axes = Vec::new();
 
     // --- Section 1: Checks & Projections ---
-    let (corpus, self_tests) = cases.split_at(corpus_len);
-    let p_waived = corpus.iter().filter(|c| c.outcome_kind == "waived").count();
-    let p_inc = corpus
-        .iter()
-        .filter(|c| {
-            !c.parity_ok
-                && c.legs
-                    .values()
-                    .any(|l| l.status == LegCellStatus::Incomplete)
-                && !c
-                    .legs
-                    .values()
-                    .any(|l| matches!(l.status, LegCellStatus::Error | LegCellStatus::Disagree))
-        })
-        .count();
-    let p_dnh = corpus.iter().filter(|c| !c.parity_ok).count() - p_inc;
-    let skipped = corpus
-        .iter()
-        .filter(|case| {
-            case.parity_ok
-                && case.outcome_kind != "waived"
-                && case.legs.iter().all(|(name, cell)| {
-                    name.starts_with("oracle:")
-                        || matches!(cell.status, LegCellStatus::NotRun | LegCellStatus::NotApplicable)
-                })
-        })
-        .count();
-    let p_holds = corpus.len() - p_dnh - p_inc - p_waived - skipped;
+    let (corpus, self_tests) = cases.split_at(corpus_len.min(cases.len()));
+    let tally = CaseTally::of(corpus);
+    let (p_holds, p_dnh, p_inc, p_waived, skipped) = (
+        tally.holds,
+        tally.failed,
+        tally.incomplete,
+        tally.waived,
+        tally.skipped,
+    );
     axes.push(AxisScore::build(
         "checks",
         "checks",
@@ -1098,4 +1148,85 @@ fn canonical_summary(
         "all-cases",
     ));
     legs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CaseDetermination, CaseTally};
+    use crate::lang::audit::review::{ReviewLedger, reconcile_case};
+    use crate::lang::audit::{CaseAuditEntry, LegCell, LegCellStatus};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn case(
+        id: &str,
+        outcome_kind: &str,
+        parity_ok: bool,
+        legs: &[(&str, LegCellStatus)],
+    ) -> CaseAuditEntry {
+        CaseAuditEntry {
+            id: id.to_owned(),
+            path: format!("{id}.kayo"),
+            group_key: String::new(),
+            group_label: String::new(),
+            description: String::new(),
+            outcome_kind: outcome_kind.to_owned(),
+            outcome_summary: String::new(),
+            legs: legs
+                .iter()
+                .map(|(name, status)| {
+                    (
+                        (*name).to_owned(),
+                        LegCell {
+                            status: *status,
+                            output: None,
+                            detail: None,
+                        },
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
+            parity_ok,
+            mutants_killed: Vec::new(),
+            mutants_survived: Vec::new(),
+            rule_hits: BTreeMap::new(),
+            review: reconcile_case(id, Path::new(id), "", &ReviewLedger::default(), None),
+            source: String::new(),
+        }
+    }
+
+    #[test]
+    fn case_partition_is_disjoint_and_waived_disagreement_counts_only_as_failed() {
+        let cases = vec![
+            case("holds", "finished", true, &[("core-eval", LegCellStatus::Agree)]),
+            case("waived", "waived", true, &[("core-eval", LegCellStatus::Disagree)]),
+            case(
+                "waived-object-fail",
+                "waived",
+                false,
+                &[
+                    ("core-eval", LegCellStatus::Agree),
+                    ("object:native", LegCellStatus::Disagree),
+                ],
+            ),
+            case("incomplete", "error", false, &[("lean", LegCellStatus::Incomplete)]),
+            case("skipped", "finished", true, &[("core-eval", LegCellStatus::NotRun)]),
+            case("failed-no-legs", "error", false, &[]),
+        ];
+        assert_eq!(CaseDetermination::of(&cases[2]), CaseDetermination::Failed);
+        let t = CaseTally::of(&cases);
+        assert_eq!(
+            t,
+            CaseTally {
+                skipped: 1,
+                failed: 2,
+                incomplete: 1,
+                waived: 1,
+                holds: 1,
+            }
+        );
+        assert_eq!(
+            t.skipped + t.failed + t.incomplete + t.waived + t.holds,
+            cases.len()
+        );
+    }
 }

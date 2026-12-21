@@ -8,6 +8,33 @@ use crate::lang::val::{EvalFlow, Val};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// Largest byte count a single `Bytes` allocation builtin may produce.
+///
+/// A larger request yields [`EvalFlow::Incomplete`] with [`BYTES_ALLOC_LIMIT_REASON`] in every
+/// evaluator (`CoreEval` and the `NativeLayer` prelude, on 64-bit and `wasm32` hosts alike).
+pub const MAX_BYTES_ALLOC: usize = 16 * 1024 * 1024;
+
+/// Incomplete reason for a `Bytes` allocation above [`MAX_BYTES_ALLOC`].
+pub const BYTES_ALLOC_LIMIT_REASON: &str = "bytes-alloc-limit";
+
+fn bytes_zeros(n: &Val) -> Option<EvalFlow> {
+    let non_negative = match n {
+        Val::Int(_, k) => *k >= 0,
+        Val::Z(k) => !k.negative(),
+        Val::U256(_) => true,
+        _ => false,
+    };
+    if !non_negative {
+        return None;
+    }
+    Some(
+        match val_as_usize(n).filter(|len| *len <= MAX_BYTES_ALLOC) {
+            Some(len) => EvalFlow::Ok(Val::Bytes(Arc::new(vec![0u8; len]))),
+            None => EvalFlow::Incomplete(BYTES_ALLOC_LIMIT_REASON.to_owned()),
+        },
+    )
+}
+
 /// Evaluate a pure `BuiltinOp` qualified call without external hook access.
 #[must_use]
 pub fn eval_builtin_qual(op: B, args: &[Val], program: &CoreProgram) -> EvalFlow {
@@ -344,7 +371,7 @@ pub fn eval_bytes_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
             }
             EvalFlow::Ok(Val::Bytes(Arc::new(out)))
         }
-        (B::BytesZeros, [n]) => EvalFlow::Ok(Val::Bytes(Arc::new(vec![0u8; val_as_usize(n)?]))),
+        (B::BytesZeros, [n]) => return bytes_zeros(n),
         (B::BytesLen, [Val::Bytes(bs)]) => EvalFlow::Ok(Val::Int(IntWidth::U64, bs.len() as i128)),
         (B::BytesGet, [Val::Bytes(bs), idx]) => {
             let i = val_as_usize(idx)?;
@@ -466,6 +493,31 @@ pub fn val_as_u256(v: &Val) -> Option<KayoU256> {
         Val::Int(_, n) => Some(KayoU256::from_i128_mod(*n)),
         _ => None,
     }
+}
+
+/// Fixed-width integer value (`U8`..`U64`, `I64` two's-complement, or `U256`) as a `KayoU256`
+/// together with its declared bit width; `None` for unbounded `Int` and non-integer values.
+#[must_use]
+pub fn val_to_bits_u256(v: &Val) -> Option<(KayoU256, u32)> {
+    match v {
+        Val::Int(w @ (W::U8 | W::U16 | W::U32 | W::U64), n) => {
+            let masked = mask_width(*w, *n).cast_unsigned();
+            Some((KayoU256::from_u128(masked), w.bit_width()?))
+        }
+        Val::Int(W::I64, n) => {
+            let bits = i64::try_from(*n).ok()?.cast_unsigned();
+            Some((KayoU256::from_u64(bits), 64))
+        }
+        Val::U256(u) => Some((*u, 256)),
+        _ => None,
+    }
+}
+
+/// Bits `shift .. shift + width` of `val`; widths and shifts beyond 256 bits read as zero.
+#[must_use]
+pub const fn extract_bits_u256(val: &KayoU256, shift: u32, width: u32) -> KayoU256 {
+    let mask = KayoU256::ONE.shl(width).wrapping_sub(KayoU256::ONE);
+    val.shr(shift).bitand(mask)
 }
 
 /// Evaluate a fixed-width (`U8`/`U16`/`U32`/`U64`/`I64`) wrapping/checked/saturating builtin.
@@ -1038,5 +1090,46 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
                     .all(|(k, x)| m2.get(k).is_some_and(|y| val_eq(x, y)))
         }
         _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, eval_bytes_qual};
+    use crate::lang::core_ir::{BuiltinOp as B, IntWidth};
+    use crate::lang::val::{EvalFlow, Val};
+    use kayo_native_rt::KayoInt;
+
+    fn zeros(n: Val) -> Option<EvalFlow> {
+        eval_bytes_qual(B::BytesZeros, &[n])
+    }
+
+    #[test]
+    fn bytes_zeros_over_budget_is_incomplete_without_allocating() {
+        for n in [
+            Val::Int(IntWidth::U64, 1 << 40),
+            Val::Int(IntWidth::U64, i128::from(u64::MAX)),
+            Val::Int(IntWidth::U64, i128::try_from(MAX_BYTES_ALLOC).expect("fits") + 1),
+            Val::Z(KayoInt::from_i128(1 << 40)),
+        ] {
+            assert!(
+                matches!(zeros(n), Some(EvalFlow::Incomplete(ref r)) if r == BYTES_ALLOC_LIMIT_REASON)
+            );
+        }
+    }
+
+    #[test]
+    fn bytes_zeros_within_budget_and_invalid_lengths_keep_their_outcomes() {
+        assert!(matches!(
+            zeros(Val::Int(IntWidth::U64, 3)),
+            Some(EvalFlow::Ok(Val::Bytes(ref b))) if b.as_slice() == [0, 0, 0]
+        ));
+        let at_cap = i128::try_from(MAX_BYTES_ALLOC).expect("fits");
+        assert!(matches!(
+            zeros(Val::Int(IntWidth::U64, at_cap)),
+            Some(EvalFlow::Ok(Val::Bytes(ref b))) if b.len() == MAX_BYTES_ALLOC
+        ));
+        assert!(zeros(Val::Int(IntWidth::I64, -1)).is_none());
+        assert!(zeros(Val::Bool(true)).is_none());
     }
 }

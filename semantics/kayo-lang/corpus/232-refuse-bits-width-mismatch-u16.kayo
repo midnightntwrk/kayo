@@ -1,0 +1,12 @@
+// 232 (Refusal): `bits!` fields on a `U16` mapping source must sum to 16 bits (`bits-width-mismatch`).
+enum E {
+    T(U8),
+}
+
+mapping m : U16 <-> E {
+    bits![1:4, x:8] <-> E::T(x),
+}
+
+test refuse_bits_width_mismatch_u16 {
+    m_decode(0)
+}

@@ -73,11 +73,12 @@ def overloadTarget (eqn : Equation) : Option String :=
   | .app h _ => some h.name
   | _ => none
 
-def overloadStep (sig : Signature) (m : OverloadIndex) (f : Formula) : OverloadIndex :=
+def overloadStep (sig : Signature) (q : Priority.Consult) (m : OverloadIndex) (f : Formula) :
+    OverloadIndex :=
   match overloadPairs f with
   | [(small, big)] =>
-    let options := (Equation.candidate? (.ax f)).toList ++ Equation.derived sig f ++
-      Equation.mirrored sig f
+    let options := (Equation.candidate? q (.ax f)).toList ++ Equation.derived sig q f ++
+      Equation.mirrored sig q f
     match options.find? fun eqn => eqn.head.name == big && overloadTarget eqn == some small with
     | some eqn => m.insert big ((small, eqn) :: m.getD big [])
     | none => m
@@ -88,7 +89,8 @@ def overloadStep (sig : Signature) (m : OverloadIndex) (f : Formula) : OverloadI
 def buildOverloads (sig : Signature) (rs : Readings) (groups : EquationOrder.Families) :
     OverloadIndex :=
   let p := CellErratum.plan sig
-  (sig.axioms.filter fun f => p.retained f && EquationOrder.direct rs groups f).foldl (overloadStep sig) {}
+  (sig.axioms.filter fun f => p.retained f && EquationOrder.direct rs groups f).foldl
+    (overloadStep sig (selected rs)) {}
 
 def overloadIndex (sig : Signature) (rs : Readings) : OverloadIndex :=
   buildOverloads sig rs (EquationOrder.families sig)
@@ -99,8 +101,8 @@ def writtenTies (sig : Signature) (rs : Readings) (groups : EquationOrder.Famili
   let p := CellErratum.plan sig
   (sig.axioms.filter fun f =>
     f.body.closed && p.retained f && EquationOrder.usable rs groups (.ax f)).flatMap fun f =>
-      ((Equation.candidate? (.ax f)).toList ++ Equation.derived sig f ++
-        Equation.mirrored sig f).filterMap Tie.sides?
+      ((Equation.candidate? (selected rs) (.ax f)).toList ++ Equation.derived sig (selected rs) f ++
+        Equation.mirrored sig (selected rs) f).filterMap Tie.sides?
 
 /-- The written closed equalities as a rewriting system: every term of a
     class they generate is rewritten to one term of that class. -/
@@ -133,7 +135,7 @@ def semanticIndex (sig : Signature) (rs : Readings) (groups : EquationOrder.Fami
       !hasOverload f.conventions
     | _ => true
   (units.map Sentence.ax ++ written.filterMap (EquationOrder.prepare? sig rs groups)).foldr
-    (indexStep skip) (source.foldr (derivedStep sig rs groups skip) {})
+    (indexStep (selected rs) skip) (source.foldr (derivedStep sig rs groups skip) {})
 
 end Equation
 

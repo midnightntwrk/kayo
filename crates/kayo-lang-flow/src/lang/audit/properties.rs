@@ -217,16 +217,21 @@ fn generated_package(core: &CoreProgram) -> Result<crate::lang::backend::Backend
 }
 
 pub(super) struct LiveAudit {
-    digest: kayo_kore::ContentDigest,
+    digest: kayo_cas_core::ContentDigest,
     result: Result<audit::AuditSummary, String>,
 }
 
-fn audit_package(dir: &Path, paranoid: bool) -> Result<audit::AuditSummary, String> {
+fn audit_package(
+    dir: &Path,
+    paranoid: bool,
+    cache: Option<&dyn ArtifactCache>,
+) -> Result<audit::AuditSummary, String> {
     let _timer = crate::lang::Profile::start("proof.audit");
-    audit::run_with_policy(
+    audit::run_with_cache(
         dir,
         audit::Mode::Audit { paranoid },
         audit::AuditPolicy::default(),
+        cache,
     )
     .map_err(|e| e.to_string())
 }
@@ -239,7 +244,7 @@ pub(super) fn live_audit(
     let digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
     let generated = generated_package(core)?;
     check_sources(dir, &generated)?;
-    let result = audit_package(dir, paranoid);
+    let result = audit_package(dir, paranoid, None);
     check_sources(dir, &generated)?;
     Ok(LiveAudit { digest, result })
 }
@@ -664,6 +669,10 @@ impl Assertions {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "finalizes structural, bounds, Lean package, and law waiver properties"
+    )]
     pub fn finish(
         mut self,
         s: &AuditSettings,
@@ -681,7 +690,27 @@ impl Assertions {
         let all = s.laws == LawsRequirement::AllProved;
         let mut roots = BTreeMap::new();
         let mut lean_row = SpecProperty::new("lean_proofs", s.lean_proofs, "spec", vec![]);
-        if verified || (all && proofs.laws_unknown > 0 && dir.is_some()) {
+        let wants_audit = verified || (all && proofs.laws_unknown > 0 && dir.is_some());
+        if wants_audit
+            && self.live.is_none()
+            && !self.packages.is_empty()
+            && solver_proofs_disabled(proofs)
+        {
+            let detail = "Lean proof package audit not run: proofs disabled by --no-prove";
+            if let Some(pkg) = &mut proofs.lean_proof_package {
+                pkg.audit_passed = None;
+                pkg.audit_detail = Some(detail.into());
+                pkg.verified_theorems = None;
+                pkg.sandboxed = None;
+                pkg.axioms.clear();
+            }
+            for theorem in &mut proofs.lean_theorems {
+                theorem.zero_sorry = false;
+                theorem.status = "unverified".into();
+            }
+            lean_row.holds = false;
+            lean_row.failures.push(detail.into());
+        } else if wants_audit {
             let result = self.verify(dir, cache);
             let spec_ns = dir.map_or_else(
                 || "KayoSpec".to_owned(),
@@ -743,7 +772,7 @@ impl Assertions {
         } else {
             lean_row.advisory()
         });
-        let mut law_row = laws(s, proofs, ledger, &roots);
+        let mut law_row = laws(s, proofs, ledger, &roots, &self.statements);
         let summary = if proofs.laws_total == 0 && self.unchecked_laws == 0 {
             "0 laws declared".into()
         } else {
@@ -785,17 +814,11 @@ impl Assertions {
                 target_leaves.insert(format!("law_{law}"));
             }
         }
-        let cache = cache.map(|c| {
-            ProofCache::new(
-                c,
-                &pkg_digest,
-                &self.statements,
-                ProofPolicy {
-                    sandboxed: audit::sandbox_required(),
-                    paranoid: self.paranoid,
-                },
-            )
-        });
+        let policy = ProofPolicy {
+            sandboxed: audit::sandbox_required(),
+            paranoid: self.paranoid,
+        };
+        let cache = cache.map(|c| ProofCache::new(c, &pkg_digest, &self.statements, policy));
         if let Some(hit) = cache.as_ref().and_then(ProofCache::load) {
             return Ok(hit);
         }
@@ -807,10 +830,10 @@ impl Assertions {
             }
             checked.result.clone()?
         } else {
-            audit_package(dir, self.paranoid)?
+            audit_package(dir, self.paranoid, cache.as_ref().map(|c| c.cache))?
         };
-        if self.paranoid && !summary.paranoid {
-            return Err("Lean audit did not replay the external kernel checkers (--paranoid)".into());
+        if let Some(gap) = policy.evidence_gap(&summary) {
+            return Err(gap);
         }
 
         let timer = crate::lang::Profile::start("proof.discover");
@@ -927,6 +950,57 @@ struct ProofPolicy {
     paranoid: bool,
 }
 
+impl ProofPolicy {
+    /// Why `summary` does not carry the kernel evidence this policy demands, if it does not.
+    ///
+    /// A bare `paranoid`/`sandboxed` flag is never trusted on its own: the summary must name
+    /// every pinned checker (all of [`audit::PARANOID_CHECKERS`] under `--paranoid`, otherwise
+    /// `Lean default`) as having succeeded, carry Lake's `accepted` judgement, and report only
+    /// permitted axioms.
+    fn evidence_gap(self, summary: &audit::AuditSummary) -> Option<String> {
+        if summary.judgement != "accepted" {
+            return Some(format!(
+                "Lean audit judgement `{}` is not `accepted`",
+                summary.judgement
+            ));
+        }
+        if self.sandboxed && !summary.sandboxed {
+            return Some("Lean audit ran without the required sandbox".into());
+        }
+        if self.paranoid && !summary.paranoid {
+            return Some(
+                "Lean audit did not replay the external kernel checkers (--paranoid)".into(),
+            );
+        }
+        let required: &[&str] = if self.paranoid {
+            &audit::PARANOID_CHECKERS
+        } else {
+            &["Lean default"]
+        };
+        let missing: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|req| !summary.kernels.iter().any(|k| k == req))
+            .collect();
+        if !missing.is_empty() {
+            return Some(format!(
+                "Lean audit lacks successful kernel checker evidence for {missing:?} (saw {:?})",
+                summary.kernels
+            ));
+        }
+        let forbidden: Vec<&str> = summary
+            .axioms
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !audit::PERMITTED_AXIOMS.contains(a))
+            .collect();
+        if !forbidden.is_empty() {
+            return Some(format!("Lean audit reports non-permitted axioms {forbidden:?}"));
+        }
+        None
+    }
+}
+
 struct ProofCache<'a> {
     cache: &'a dyn ArtifactCache,
     key: CacheKey,
@@ -936,7 +1010,7 @@ struct ProofCache<'a> {
 impl<'a> ProofCache<'a> {
     fn new(
         cache: &'a dyn ArtifactCache,
-        digest: &kayo_kore::ContentDigest,
+        digest: &kayo_cas_core::ContentDigest,
         statements: &BTreeMap<String, String>,
         policy: ProofPolicy,
     ) -> Self {
@@ -953,9 +1027,7 @@ impl<'a> ProofCache<'a> {
     fn load(&self) -> Option<(audit::AuditSummary, BTreeMap<String, String>)> {
         let (summary, discharged): (audit::AuditSummary, _) =
             load_outcome_record(self.cache, &self.key)?;
-        if (self.policy.sandboxed && !summary.sandboxed)
-            || (self.policy.paranoid && !summary.paranoid)
-        {
+        if self.policy.evidence_gap(&summary).is_some() {
             return None;
         }
         Some((summary, discharged))
@@ -966,11 +1038,67 @@ impl<'a> ProofCache<'a> {
     }
 }
 
+/// Whether the solver pass was switched off (`--no-prove`): Z3 is installed, yet no inspected
+/// specification produced a solver report or a law row.
+fn solver_proofs_disabled(proofs: &ProofAuditSummary) -> bool {
+    proofs.z3_available && proofs.checked_specs.is_empty() && proofs.laws.is_empty()
+}
+
+/// Minimum hex length of a `REVIEW.toml` `[law_waivers]` digest binding (`"spec::law@<hex>"`).
+const MIN_WAIVER_DIGEST_HEX: usize = 8;
+
+fn statement_digest(statements: &BTreeMap<String, String>, id: &str) -> Option<String> {
+    statements
+        .get(id)
+        .map(|s| kayo_cas_core::digest_bytes(s.as_bytes()).to_string())
+}
+
+enum LawWaiver<'a> {
+    Applies(&'a str),
+    Stale { bound: &'a str, current: Option<String> },
+    Absent,
+}
+
+/// Resolves `[law_waivers]` for `id`: an unbound `"spec::law"` key always applies, while a
+/// `"spec::law@<hex>"` key applies only when `<hex>` prefixes the law statement digest.
+fn law_waiver<'a>(
+    ledger: &'a ReviewLedger,
+    id: &str,
+    statements: &BTreeMap<String, String>,
+) -> LawWaiver<'a> {
+    let current = statement_digest(statements, id);
+    let mut stale = None;
+    for (key, reason) in &ledger.law_waivers {
+        if reason.trim().is_empty() {
+            continue;
+        }
+        match key.split_once('@') {
+            None if key == id => return LawWaiver::Applies(reason),
+            Some((law, bound)) if law == id => {
+                let bound_ok = bound.len() >= MIN_WAIVER_DIGEST_HEX
+                    && bound.bytes().all(|b| b.is_ascii_hexdigit())
+                    && current
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with(&bound.to_ascii_lowercase()));
+                if bound_ok {
+                    return LawWaiver::Applies(reason);
+                }
+                if stale.is_none() {
+                    stale = Some(bound);
+                }
+            }
+            _ => {}
+        }
+    }
+    stale.map_or(LawWaiver::Absent, |bound| LawWaiver::Stale { bound, current })
+}
+
 fn laws(
     s: &AuditSettings,
     proofs: &mut ProofAuditSummary,
     ledger: &ReviewLedger,
     roots: &BTreeMap<String, String>,
+    statements: &BTreeMap<String, String>,
 ) -> SpecProperty {
     let mut row = SpecProperty::new("laws", s.laws, "spec", vec![]);
     for law in &mut proofs.laws {
@@ -981,16 +1109,45 @@ fn laws(
                 row.evidence.push(format!("{id} verified by {root}"));
                 continue;
             }
-            if let Some(reason) = ledger.law_waivers.get(&id).filter(|r| !r.trim().is_empty()) {
-                law.discharge = Some(format!("waived ({reason})"));
-                row.waivers.push(format!("{id} waived ({reason})"));
-                continue;
+            match law_waiver(ledger, &id, statements) {
+                LawWaiver::Applies(reason) => {
+                    law.discharge = Some(format!("waived ({reason})"));
+                    row.waivers.push(format!("{id} waived ({reason})"));
+                    continue;
+                }
+                LawWaiver::Stale { bound, current } => {
+                    row.failures.push(format!(
+                        "{id} waiver bound to statement digest {bound} is stale (current {})",
+                        current.as_deref().unwrap_or("unavailable")
+                    ));
+                    continue;
+                }
+                LawWaiver::Absent => {}
             }
         } else if law.status == "proved" || law.status == "unknown" {
             continue;
         }
+        let digest = statement_digest(statements, &id)
+            .map(|d| format!(" (statement digest {d})"))
+            .unwrap_or_default();
         row.failures
-            .push(format!("{id} {} {}", law.status, law.detail));
+            .push(format!("{id} {} {}{digest}", law.status, law.detail));
+    }
+    for key in ledger.law_waivers.keys() {
+        let id = key.split_once('@').map_or(key.as_str(), |(law, _)| law);
+        let Some((spec, _)) = id.rsplit_once("::") else {
+            row.evidence
+                .push(format!("orphaned law waiver `{key}`: expected `specification::law`"));
+            continue;
+        };
+        let matched = proofs
+            .laws
+            .iter()
+            .any(|law| format!("{}::{}", law.case_id, law.law_name) == id);
+        if proofs.checked_specs.contains(spec) && !matched {
+            row.evidence
+                .push(format!("orphaned law waiver `{key}` matches no law of `{spec}`"));
+        }
     }
     row.holds = row.failures.is_empty();
     row
@@ -1054,7 +1211,7 @@ mod tests {
     #[test]
     fn unsandboxed_evidence_cannot_satisfy_a_sandboxed_request() {
         let cache = crate::lang::cache::MemoryCache::new();
-        let digest = kayo_kore::ContentDigest::from_bytes([1; 32]);
+        let digest = kayo_cas_core::ContentDigest::from_bytes([1; 32]);
         let statements = BTreeMap::new();
         let opt_out = ProofCache::new(&cache, &digest, &statements, ProofPolicy::default());
         let required = ProofCache::new(
@@ -1095,7 +1252,7 @@ mod tests {
     #[test]
     fn default_kernel_evidence_cannot_satisfy_a_paranoid_request() {
         let cache = crate::lang::cache::MemoryCache::new();
-        let digest = kayo_kore::ContentDigest::from_bytes([2; 32]);
+        let digest = kayo_cas_core::ContentDigest::from_bytes([2; 32]);
         let statements = BTreeMap::new();
         let default_kernels = ProofCache::new(&cache, &digest, &statements, ProofPolicy::default());
         let paranoid = ProofCache::new(
@@ -1124,8 +1281,86 @@ mod tests {
         assert!(paranoid.load().is_none());
         paranoid.store(&summary, &BTreeMap::new());
         assert!(paranoid.load().is_none());
+        // A bare `paranoid` flag without the pinned checkers' evidence must fail closed.
         summary.paranoid = true;
         paranoid.store(&summary, &BTreeMap::new());
+        assert!(paranoid.load().is_none());
+        for omitted in audit::PARANOID_CHECKERS {
+            summary.kernels = audit::PARANOID_CHECKERS
+                .iter()
+                .filter(|k| **k != omitted)
+                .map(|k| (*k).to_owned())
+                .collect();
+            paranoid.store(&summary, &BTreeMap::new());
+            assert!(paranoid.load().is_none(), "accepted without `{omitted}`");
+        }
+        summary.kernels = audit::PARANOID_CHECKERS
+            .iter()
+            .map(|k| (*k).to_owned())
+            .collect();
+        paranoid.store(&summary, &BTreeMap::new());
         assert!(paranoid.load().is_some());
+
+        // Rejected judgements and non-permitted axioms never satisfy any request.
+        summary.judgement = "rejected".into();
+        paranoid.store(&summary, &BTreeMap::new());
+        assert!(paranoid.load().is_none());
+        summary.judgement = "accepted".into();
+        summary.axioms = vec!["sorryAx".into()];
+        paranoid.store(&summary, &BTreeMap::new());
+        assert!(paranoid.load().is_none());
+    }
+
+    #[test]
+    fn law_waivers_honor_digest_binding_and_report_orphans() {
+        let settings = AuditSettings {
+            laws: LawsRequirement::AllProved,
+            ..AuditSettings::default()
+        };
+        let statements = BTreeMap::from([("spec::assoc".to_owned(), "forall x, x = x".to_owned())]);
+        let digest = statement_digest(&statements, "spec::assoc").expect("digest");
+        let unknown = || ProofAuditSummary {
+            z3_available: true,
+            checked_specs: BTreeSet::from(["spec".to_owned()]),
+            laws: vec![crate::lang::prove::ProofLawRow {
+                case_id: "spec".into(),
+                law_name: "assoc".into(),
+                discharge: None,
+                status: "unknown".into(),
+                detail: String::new(),
+            }],
+            ..ProofAuditSummary::default()
+        };
+        let run = |waivers: &[(&str, &str)]| {
+            let ledger = ReviewLedger {
+                law_waivers: waivers
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                ..ReviewLedger::default()
+            };
+            laws(&settings, &mut unknown(), &ledger, &BTreeMap::new(), &statements)
+        };
+
+        let unbound = run(&[("spec::assoc", "reviewed")]);
+        assert!(unbound.holds && unbound.waivers.len() == 1, "{unbound:?}");
+
+        let bound_key = format!("spec::assoc@{}", &digest[..16]);
+        let bound = run(&[(bound_key.as_str(), "reviewed")]);
+        assert!(bound.holds && bound.waivers.len() == 1, "{bound:?}");
+
+        let stale = run(&[("spec::assoc@0123456789abcdef", "reviewed")]);
+        assert!(!stale.holds && stale.waivers.is_empty(), "{stale:?}");
+        assert!(stale.failures[0].contains("stale"), "{stale:?}");
+
+        let orphan = run(&[("spec::assoc", "reviewed"), ("spec::gone", "reviewed")]);
+        assert!(orphan.holds, "{orphan:?}");
+        assert!(
+            orphan
+                .evidence
+                .iter()
+                .any(|e| e.contains("orphaned law waiver `spec::gone`")),
+            "{orphan:?}"
+        );
     }
 }

@@ -563,6 +563,7 @@ pub fn parse_jsonl_diagnostics(
     expected_laws: &[&str],
 ) -> Result<BTreeMap<String, Check>, LangError> {
     let mut results = BTreeMap::new();
+    let mut duplicated = BTreeSet::new();
     for raw in stdout.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -573,7 +574,9 @@ pub fn parse_jsonl_diagnostics(
                 "invalid KayoPlausible JSONL diagnostic `{line}`: {e}"
             ))
         })?;
-        results.insert(diag.name, diag.check);
+        if results.insert(diag.name.clone(), diag.check).is_some() {
+            duplicated.insert(diag.name);
+        }
     }
     let missing: Vec<&str> = expected_laws
         .iter()
@@ -586,7 +589,56 @@ pub fn parse_jsonl_diagnostics(
             missing.join(", ")
         )));
     }
+    if !duplicated.is_empty() {
+        return Err(backend_error(&format!(
+            "KayoPlausible runner repeated diagnostic(s) for law(s): {}",
+            duplicated.into_iter().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let unexpected: Vec<&str> = results
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !expected_laws.contains(name))
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(backend_error(&format!(
+            "KayoPlausible runner emitted diagnostic(s) for law(s) that are not pending: {}",
+            unexpected.join(", ")
+        )));
+    }
     Ok(results)
+}
+
+/// Diagnostics of one `check-obligations` execution.
+///
+/// The runner exits 0 when every law passed and 1 otherwise, and prints exactly one diagnostic
+/// per pending law. A status outside `{0, 1}`, output that is not UTF-8, a diagnostic stream
+/// that omits, repeats, truncates or adds a law, and an exit status that contradicts the
+/// diagnostics are all rejected, so no such run can reach the obligations cache.
+fn validated_diagnostics(
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+    expected: &[&str],
+) -> Result<BTreeMap<String, Check>, LangError> {
+    if !matches!(code, Some(0 | 1)) {
+        return Err(backend_error(&format!(
+            "check-obligations exited with {code:?}: {}",
+            String::from_utf8_lossy(stderr)
+        )));
+    }
+    let stdout = std::str::from_utf8(stdout)
+        .map_err(|e| backend_error(&format!("check-obligations output is not UTF-8: {e}")))?;
+    let checks = parse_jsonl_diagnostics(stdout, expected)?;
+    let all_passed = checks
+        .values()
+        .all(|check| matches!(check, Check::Passed { .. }));
+    if all_passed != (code == Some(0)) {
+        return Err(backend_error(&format!(
+            "check-obligations exit status {code:?} contradicts its diagnostics"
+        )));
+    }
+    Ok(checks)
 }
 
 #[doc(hidden)]
@@ -631,7 +683,8 @@ pub const fn is_deterministic(check: &Check) -> bool {
 }
 
 fn is_cacheable(checks: &BTreeMap<String, Check>, expected: &[&str]) -> bool {
-    expected.iter().all(|name| checks.contains_key(*name))
+    checks.len() == expected.len()
+        && expected.iter().all(|name| checks.contains_key(*name))
         && checks.values().all(is_deterministic)
 }
 
@@ -704,14 +757,7 @@ fn run_package(
             .timeout(std::time::Duration::from_secs(300)),
     )
     .map_err(|e| backend_error(&e))?;
-    if !matches!(out.status.code(), Some(0 | 1)) {
-        return Err(backend_error(&format!(
-            "check-obligations exited with {:?}: {}",
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr)
-        )));
-    }
-    parse_jsonl_diagnostics(&String::from_utf8_lossy(&out.stdout), expected)
+    validated_diagnostics(out.status.code(), &out.stdout, &out.stderr, expected)
 }
 
 #[cfg(test)]
@@ -823,6 +869,80 @@ mod tests {
         assert!(!is_deterministic(&Check::Error {
             message: String::new(),
         }));
+    }
+
+    #[test]
+    fn partial_or_mismatched_diagnostics_are_rejected_and_never_cached() {
+        let passed = |name: &str| {
+            format!("{{\"name\":\"{name}\",\"status\":\"passed\",\"tests\":1,\"elapsedMs\":1}}\n")
+        };
+        let falsified = |name: &str| {
+            format!(
+                "{{\"name\":\"{name}\",\"status\":\"falsified\",\"witness\":\"w\",\"shrinkSteps\":0,\"seed\":\"0\",\"elapsedMs\":1}}\n"
+            )
+        };
+        let expected = ["a", "b"];
+        let complete = [passed("a"), passed("b")].concat();
+        let refuted = [passed("a"), falsified("b")].concat();
+        let validate =
+            |code, stdout: &str| validated_diagnostics(code, stdout.as_bytes(), b"", &expected);
+        assert_eq!(validate(Some(0), &complete).expect("all passed").len(), 2);
+        assert!(matches!(
+            validate(Some(1), &refuted).expect("one falsified")["b"],
+            Check::Falsified { .. }
+        ));
+
+        let truncated = format!("{}{{\"name\":\"b\",\"status\":\"pas", passed("a"));
+        let rejected = [
+            ("omitted law", Some(0), passed("a")),
+            ("empty output", Some(0), String::new()),
+            (
+                "duplicate law",
+                Some(0),
+                [passed("a"), passed("a"), passed("b")].concat(),
+            ),
+            (
+                "conflicting duplicate",
+                Some(1),
+                [passed("a"), passed("b"), falsified("b")].concat(),
+            ),
+            (
+                "law that is not pending",
+                Some(0),
+                [passed("a"), passed("b"), passed("c")].concat(),
+            ),
+            ("truncated diagnostic", Some(0), truncated),
+            ("failure status with passing diagnostics", Some(1), complete.clone()),
+            ("success status with a falsified law", Some(0), refuted),
+            ("unknown status", Some(2), complete.clone()),
+            ("killed runner", None, complete.clone()),
+        ];
+        for (case, code, stdout) in rejected {
+            let cache = crate::lang::cache::MemoryCache::new();
+            assert!(
+                cached_checks(Some(&cache), "strict-key", &expected, || validate(code, &stdout))
+                    .is_err(),
+                "{case} must be rejected"
+            );
+            let reran = std::cell::Cell::new(false);
+            cached_checks(Some(&cache), "strict-key", &expected, || {
+                reran.set(true);
+                validate(Some(0), &complete)
+            })
+            .expect("complete run");
+            assert!(reran.get(), "{case} must not be cached");
+        }
+        assert!(
+            validated_diagnostics(Some(0), b"\xff", b"", &[]).is_err(),
+            "output that is not UTF-8 must be rejected"
+        );
+
+        let both = BTreeMap::from([
+            ("a".to_owned(), Check::Passed { tests: 1 }),
+            ("b".to_owned(), Check::Passed { tests: 1 }),
+        ]);
+        assert!(is_cacheable(&both, &expected));
+        assert!(!is_cacheable(&both, &["a"]));
     }
 
     #[test]

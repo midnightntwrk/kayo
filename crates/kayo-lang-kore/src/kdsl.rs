@@ -1039,6 +1039,31 @@ pub(crate) fn attr_string(name: &str, value: &str) -> Pattern {
 }
 
 #[cfg(test)]
+impl Unit {
+    /// Equations headed by `head` as `(lhs, rhs, guard, attr)`, in insertion order.
+    pub(crate) fn test_equations(
+        &self,
+        head: &str,
+    ) -> Vec<(&Term, &Term, Option<&Term>, EqnAttr)> {
+        self.eqs
+            .iter()
+            .filter(|e| e.head == head)
+            .map(|e| (&e.lhs, &e.rhs, e.guard.as_ref(), e.attr))
+            .collect()
+    }
+
+    /// Every distinct equation head.
+    pub(crate) fn test_equation_heads(&self) -> BTreeSet<&str> {
+        self.eqs.iter().map(|e| e.head.as_str()).collect()
+    }
+
+    /// Every `\rewrites` axiom as `(lhs, rhs)`.
+    pub(crate) fn test_rewrites(&self) -> Vec<(&Term, &Term)> {
+        self.rewrites.iter().map(|r| (&r.lhs, &r.rhs)).collect()
+    }
+}
+
+#[cfg(test)]
 mod checked_eq_tests {
     use super::{EqnAttr, KSort, SymKind, Term, Unit, parse_eqn_attr, parse_equation_line};
 

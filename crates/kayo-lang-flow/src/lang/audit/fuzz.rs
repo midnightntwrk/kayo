@@ -1022,9 +1022,18 @@ mod tests {
             cached.total_programs,
         )
         .expect_err("partial summary");
-        assert!(
-            err.to_string()
-                .contains("cached fuzz batch length mismatch")
+        assert!(err.to_string().contains("batch length mismatch"));
+        let full = FuzzAuditSummary {
+            total_programs: WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2,
+            ..FuzzAuditSummary::default()
+        };
+        outcomes.store_json(make_key, &full).expect("rewrite");
+        assert_eq!(
+            outcomes
+                .read_json::<FuzzAuditSummary>(make_key)
+                .expect("hit")
+                .map(|s| s.total_programs),
+            Some(full.total_programs)
         );
     }
 

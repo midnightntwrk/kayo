@@ -746,10 +746,24 @@ impl<'a> Lower<'a> {
                     .map(|a| {
                         let mut local = s.clone();
                         let state_pat = self.state_pat(&a.state_pat, &mut local);
+                        let arg = self.expr(&a.arg, &local);
+                        let outer: BTreeSet<u32> = s.values().map(|v| v.id).collect();
+                        let state_bound: BTreeSet<u32> = local
+                            .iter()
+                            .filter(|(n, v)| s.get(*n) != Some(*v))
+                            .map(|(_, v)| v.id)
+                            .collect();
+                        let mut refs = BTreeMap::new();
+                        expr_var_refs(&arg, &mut refs);
+                        let captures = refs
+                            .into_values()
+                            .filter(|v| outer.contains(&v.id) && !state_bound.contains(&v.id))
+                            .collect();
                         HandleArm {
                             state_pat,
                             rule_name: a.rule_name.clone(),
-                            arg: self.expr(&a.arg, &local),
+                            arg,
+                            captures,
                         }
                     })
                     .collect(),
@@ -1936,6 +1950,70 @@ fn collect_const_deps_expr(
     super::core_ir::for_each_child(e, &mut |child| {
         collect_const_deps_expr(child, fn_map, visited_fns, out);
     });
+}
+
+fn note_var_ref(v: &VarId, out: &mut BTreeMap<u32, VarId>) {
+    out.entry(v.id).or_insert_with(|| v.clone());
+}
+
+fn pat_var_refs(p: &Pat, out: &mut BTreeMap<u32, VarId>) {
+    match p {
+        Pat::EqVar(v) => note_var_ref(v, out),
+        Pat::At(_, q) | Pat::Some(q) | Pat::Ok(q) | Pat::Err(q) | Pat::ListSingle(q) => {
+            pat_var_refs(q, out);
+        }
+        Pat::Or(x, y) | Pat::Tuple(x, y) | Pat::ListCons { head: x, tail: y } => {
+            pat_var_refs(x, out);
+            pat_var_refs(y, out);
+        }
+        Pat::Ctor { args, .. } => {
+            for q in args {
+                pat_var_refs(q, out);
+            }
+        }
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            for f in fields {
+                if let FieldPat::Named(_, q) = f {
+                    pat_var_refs(q, out);
+                }
+            }
+        }
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(..)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::Bind(_)
+        | Pat::None
+        | Pat::Bits(_)
+        | Pat::ListEmpty => {}
+    }
+}
+
+/// Every variable that `e` reads, keyed by binder id.
+fn expr_var_refs(e: &Expr, out: &mut BTreeMap<u32, VarId>) {
+    match e {
+        Expr::Var(v, _) | Expr::Quantifier { list_id: v, .. } => note_var_ref(v, out),
+        Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => pat_var_refs(pat, out),
+        Expr::Match { arms, .. } => {
+            for (p, _) in arms {
+                pat_var_refs(p, out);
+            }
+        }
+        Expr::TemporalMatch { clauses, .. } => {
+            for c in clauses {
+                match c {
+                    QueryClause::RequiresForall { list_id, .. } => note_var_ref(list_id, out),
+                    QueryClause::Let(p, _) => pat_var_refs(p, out),
+                    QueryClause::Requires(_) => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    super::core_ir::for_each_child(e, &mut |child| expr_var_refs(child, out));
 }
 
 /// Evaluate all top-level `const` initializers at elaboration time in topological order,

@@ -2,11 +2,12 @@
 //! Static `linear`/`affine` type checker for `fn`, `rule`, `test`, and `compose`.
 
 use crate::lang::ast::{
-    BinOp, BitField, Expr, FieldDecl, FieldPat, Linearity, Param, Pat, StructDecl, TypeExpr,
-    VariantKind,
+    BinOp, BitField, Expr, FieldDecl, FieldPat, HookBind, Linearity, Param, Pat, StructDecl,
+    TypeExpr, VariantKind,
 };
 use crate::lang::resolve::{Declarations, unknown_type};
 use crate::lang::span::{LangError, Span};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Compute the effective linearity of a [`TypeExpr`] from declared `linear struct` / `affine struct`
@@ -26,7 +27,23 @@ pub fn type_linearity(ty: &TypeExpr, struct_lin: &BTreeMap<String, Linearity>) -
         TypeExpr::Map(a, b) | TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
             max_linearity(type_linearity(a, struct_lin), type_linearity(b, struct_lin))
         }
-        _ => Linearity::Copyable,
+        // `Trace<M>` is a read-only historical log that cannot be destructured to consume a
+        // linear tape; extracting linear fields from `t.last.tapes` is already blocked by
+        // `linear-field-borrow`.
+        TypeExpr::Trace(_)
+        | TypeExpr::Bool
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
+        | TypeExpr::I64
+        | TypeExpr::Int
+        | TypeExpr::Unit
+        | TypeExpr::Str
+        | TypeExpr::Bytes => Linearity::Copyable,
     }
 }
 
@@ -124,11 +141,31 @@ pub(super) struct LinEnv {
 /// argument, so a recursive call that permutes type parameters is still checked.
 pub(super) type GenericVisits = BTreeSet<(String, Vec<u8>)>;
 
+/// Generic-instantiation state shared by every callee check under one root linearity check.
+pub(super) struct GenericChecks<'a> {
+    /// Linearity table of the root check; a callee instantiation extends it with only the callee's
+    /// own type arguments, so the outcome depends on the [`GenericVisits`] key alone.
+    base_lin: &'a BTreeMap<String, Linearity>,
+    /// Instantiations whose callee body already passed, so repeated polymorphic calls cost one
+    /// body check per key instead of one per call path.
+    verified: RefCell<GenericVisits>,
+}
+
+impl<'a> GenericChecks<'a> {
+    pub(super) fn new(base_lin: &'a BTreeMap<String, Linearity>) -> Self {
+        Self {
+            base_lin,
+            verified: RefCell::new(GenericVisits::new()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct LinCtx<'a> {
     pub(super) struct_lin: &'a BTreeMap<String, Linearity>,
     pub(super) decls: &'a Declarations<'a>,
     pub(super) visiting_generics: &'a GenericVisits,
+    pub(super) generics: &'a GenericChecks<'a>,
     pub(super) in_rule: bool,
 }
 
@@ -443,7 +480,16 @@ pub(crate) fn check_body_linearity<'a>(
     decls: &Declarations<'_>,
 ) -> Result<(), LangError> {
     let visiting = GenericVisits::new();
-    check_body_linearity_with_visiting(params, guards, body, struct_lin, decls, &visiting)
+    let generics = GenericChecks::new(struct_lin);
+    check_body_linearity_with_visiting(
+        params,
+        guards,
+        body,
+        struct_lin,
+        decls,
+        &visiting,
+        &generics,
+    )
 }
 
 fn check_body_linearity_with_visiting<'a>(
@@ -453,6 +499,7 @@ fn check_body_linearity_with_visiting<'a>(
     struct_lin: &BTreeMap<String, Linearity>,
     decls: &Declarations<'_>,
     visiting_generics: &GenericVisits,
+    generics: &GenericChecks<'_>,
 ) -> Result<(), LangError> {
     if struct_lin.values().all(|&l| l == Linearity::Copyable) {
         return Ok(());
@@ -476,6 +523,7 @@ fn check_body_linearity_with_visiting<'a>(
         struct_lin,
         decls,
         visiting_generics,
+        generics,
         in_rule: false,
     };
     for guard in guards {
@@ -665,10 +713,12 @@ pub(crate) fn check_machine_linearity(
         return Ok(());
     }
     let visiting = GenericVisits::new();
+    let generics = GenericChecks::new(struct_lin);
     let ctx = LinCtx {
         struct_lin,
         decls,
         visiting_generics: &visiting,
+        generics: &generics,
         in_rule: true,
     };
     for item in &source.items {
@@ -817,6 +867,62 @@ fn check_callback(
     inner.ensure_all_consumed_since(&env.vars.keys().cloned().collect(), body.span())
 }
 
+/// An effect mock answers every matching call, so its arguments and result can neither capture
+/// an outer resource nor yield one.
+fn check_hook_binds_lin(
+    hook_binds: &[HookBind],
+    env: &LinEnv,
+    ctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    for hook in hook_binds {
+        for e in hook.args.iter().chain(std::iter::once(&hook.result)) {
+            let mut inner = env.clone();
+            for entry in inner.vars.values_mut() {
+                entry.consumed = true;
+            }
+            let (lin, _) = check_expr_lin(e, &mut inner, ctx)?;
+            if lin != Linearity::Copyable {
+                return Err(LangError::refusal(
+                    "linear-already-consumed",
+                    e.span(),
+                    format!(
+                        "effect mock `{}::{}` answers every matching call and cannot yield a {lin:?} value",
+                        hook.hook, hook.op
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Static linearity check for a `test` body and its `with { ... }` effect mocks.
+///
+/// # Errors
+///
+/// Returns [`LangError::Refusal`] on linear/affine consumption violations.
+pub(crate) fn check_test_linearity(
+    hook_binds: &[HookBind],
+    body: &Expr,
+    struct_lin: &BTreeMap<String, Linearity>,
+    decls: &Declarations<'_>,
+) -> Result<(), LangError> {
+    if struct_lin.values().all(|&l| l == Linearity::Copyable) {
+        return Ok(());
+    }
+    let visiting = GenericVisits::new();
+    let generics = GenericChecks::new(struct_lin);
+    let lctx = LinCtx {
+        struct_lin,
+        decls,
+        visiting_generics: &visiting,
+        generics: &generics,
+        in_rule: false,
+    };
+    check_hook_binds_lin(hook_binds, &LinEnv::default(), lctx)?;
+    check_fn_linearity(&[], body, struct_lin, decls)
+}
+
 fn check_args(args: &[Expr], env: &mut LinEnv, ctx: LinCtx<'_>) -> Result<(), LangError> {
     for arg in args {
         check_expr_lin(arg, env, ctx)?;
@@ -953,10 +1059,7 @@ pub(super) fn check_expr_lin(
         | Expr::MachineRun {
             fields, hook_binds, ..
         } => {
-            for hook in hook_binds {
-                check_args(&hook.args, env, lctx)?;
-                check_expr_lin(&hook.result, env, lctx)?;
-            }
+            check_hook_binds_lin(hook_binds, env, lctx)?;
             if let Expr::MachineRun { handle_arms, .. } = expr {
                 for arm in handle_arms {
                     check_callback(&[], &[], &arm.arg, env, lctx)?;
@@ -1453,6 +1556,10 @@ fn check_builtin_linearity(
 
 /// Check call-site type-parameter instantiations of generic functions so linear/affine arguments
 /// cannot be duplicated or dropped by polymorphic callees (`fn dup<T>(x: T) -> (T, T)` etc.).
+///
+/// Each `(callee, linearity ranks)` instantiation body is checked at most once per root check:
+/// a key on the current call path is assumed to pass (its own check reports any failure), and a
+/// key that already passed is not checked again.
 fn check_generic_call_linearity(
     callee: &str,
     args: &[Expr],
@@ -1494,15 +1601,15 @@ fn check_generic_call_linearity(
         callee.to_owned(),
         inst.iter().map(|(_, lin)| lin_rank(*lin)).collect::<Vec<_>>(),
     );
-    if lctx.visiting_generics.contains(&key) {
+    if lctx.visiting_generics.contains(&key) || lctx.generics.verified.borrow().contains(&key) {
         return Ok(());
     }
-    let mut test_lin = lctx.struct_lin.clone();
+    let mut test_lin = lctx.generics.base_lin.clone();
     for (tp, lin) in &inst {
         test_lin.insert((*tp).clone(), *lin);
     }
     let mut next_visiting = lctx.visiting_generics.clone();
-    next_visiting.insert(key);
+    next_visiting.insert(key.clone());
     if let Err(err) = check_body_linearity_with_visiting(
         &f.params,
         f.decreases.iter().chain(&f.requires),
@@ -1510,6 +1617,7 @@ fn check_generic_call_linearity(
         &test_lin,
         lctx.decls,
         &next_visiting,
+        lctx.generics,
     ) {
         let shown = inst
             .iter()
@@ -1522,6 +1630,7 @@ fn check_generic_call_linearity(
             format!("cannot instantiate `{callee}` with [{shown}]: {err}"),
         ));
     }
+    lctx.generics.verified.borrow_mut().insert(key);
     Ok(())
 }
 
@@ -1657,6 +1766,38 @@ mod tests {
             }
             fn use_it(t: Pass) -> Int { sneak(1, t, 0) }";
         assert_eq!(code(src), Some("linear-generic-violation"));
+    }
+
+    /// `c0` .. `c{depth - 1}` each call the next level three times, so an unmemoized
+    /// instantiation check visits `3^depth` call paths.
+    fn polymorphic_chain(depth: usize, leaf_body: &str) -> String {
+        use std::fmt::Write as _;
+        let mut src = format!("fn c{depth}<T>(x: T) -> T {{ {leaf_body} }}\n");
+        for level in (0..depth).rev() {
+            let next = level + 1;
+            writeln!(src, "fn c{level}<T>(x: T) -> T {{ c{next}(c{next}(c{next}(x))) }}")
+                .expect("writing to a String cannot fail");
+        }
+        src.push_str("fn use_it(t: Ticket) -> Ticket { c0(t) }\n");
+        src
+    }
+
+    #[test]
+    fn deep_polymorphic_call_chain_checks_each_instantiation_once() {
+        let started = std::time::Instant::now();
+        let (accepted, refused) = kayo_par::install(|| {
+            (
+                with_ticket(&polymorphic_chain(20, "x")),
+                with_ticket(&polymorphic_chain(20, "discard(x); x")),
+            )
+        });
+        assert_eq!(accepted, None);
+        assert_eq!(refused, Some("linear-generic-violation"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "3^20 call paths must collapse to one check per instantiation, took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

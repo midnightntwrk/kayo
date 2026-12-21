@@ -695,3 +695,23 @@ fn public_lexer_prioritizes_exact_declared_comment_literals() {
         }
     );
 }
+
+#[test]
+fn bytes_zeros_over_budget_is_incomplete_on_core_eval_and_native() {
+    let core = elaborate_spec(
+        "fn zeros_len(n: U64) -> U64 { Bytes::len(Bytes::zeros(n)) }
+        test small { zeros_len(3) }
+        test huge { zeros_len(1099511627776) }",
+    )
+    .expect("bytes zeros");
+    let tests: Vec<_> = core.tests.iter().collect();
+    let expected =
+        evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &BTreeMap::new());
+    assert_eq!(
+        expected[1],
+        CanonicalOutcome::Incomplete {
+            reason: crate::lang::stdlib_pure::BYTES_ALLOC_LIMIT_REASON.into()
+        }
+    );
+    assert_eq!(evaluate(&core, &tests).expect("runner"), expected);
+}

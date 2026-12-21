@@ -277,6 +277,36 @@ theorem KayoRun.snoc {Rec Cfg Label Ev : Type}
   rcases h_run with ⟨⟨r0, rest, rfl, h_init⟩, h_tr⟩
   exact ⟨⟨r0, rest ++ [next], rfl, h_init⟩, .snoc h_tr h_last h_step⟩
 
+/-- Worker of `kayoRunLoop`: `last` is the current record and `acc` holds the earlier records,
+newest first. The chronological trace is `acc.reverse ++ [last]`. -/
+def kayoRunLoopFrom {Rec Cfg Ev : Type}
+    (toCfg : Rec → Cfg)
+    (mkRec : Cfg → Option Ev → Rec)
+    (autoExec : Cfg → Outcome (Option (Cfg × Option Ev)))
+    (handler : Cfg → Outcome (Option (Cfg × Option Ev)))
+    : Nat → Rec → List Rec → Outcome (List Rec)
+  | 0, _, _ => .timeout
+  | n + 1, last, acc => do
+    let cur := toCfg last
+    match (← autoExec cur) with
+    | Option.some (nxt, ev) =>
+      kayoRunLoopFrom toCfg mkRec autoExec handler n (mkRec nxt ev) (last :: acc)
+    | Option.none =>
+      match (← handler cur) with
+      | Option.some (nxt, ev) =>
+        kayoRunLoopFrom toCfg mkRec autoExec handler n (mkRec nxt ev) (last :: acc)
+      | Option.none => .ok (acc.reverse ++ [last])
+
+/-- Entry of `kayoRunLoopFrom` on a trace given newest first. An empty trace is refused. -/
+def kayoRunLoopStart {Rec Cfg Ev : Type}
+    (toCfg : Rec → Cfg)
+    (mkRec : Cfg → Option Ev → Rec)
+    (autoExec : Cfg → Outcome (Option (Cfg × Option Ev)))
+    (handler : Cfg → Outcome (Option (Cfg × Option Ev)))
+    (fuel : Nat) : List Rec → Outcome (List Rec)
+  | [] => .refused "empty-trace"
+  | last :: acc => kayoRunLoopFrom toCfg mkRec autoExec handler fuel last acc
+
 /-- Fuel-bounded generic machine trace runner executing `autoExec` to quiescence and falling back to `handler`. -/
 def kayoRunLoop {Rec Cfg Ev : Type}
     (toCfg : Rec → Cfg)
@@ -285,15 +315,79 @@ def kayoRunLoop {Rec Cfg Ev : Type}
     (handler : Cfg → Outcome (Option (Cfg × Option Ev)))
     : Nat → List Rec → Outcome (List Rec)
   | 0, _ => .timeout
-  | n + 1, tr => do
-    let last ← KayoLift.kLift (kayoListLast tr)
-    let cur := toCfg last
-    match (← autoExec cur) with
-    | Option.some (nxt, ev) => kayoRunLoop toCfg mkRec autoExec handler n (tr ++ [mkRec nxt ev])
-    | Option.none =>
-      match (← handler cur) with
-      | Option.some (nxt, ev) => kayoRunLoop toCfg mkRec autoExec handler n (tr ++ [mkRec nxt ev])
-      | Option.none => .ok tr
+  | n + 1, tr => kayoRunLoopStart toCfg mkRec autoExec handler (n + 1) tr.reverse
+
+theorem kayoRunLoop_zero {Rec Cfg Ev : Type}
+    (toCfg : Rec → Cfg) (mkRec : Cfg → Option Ev → Rec)
+    (autoExec handler : Cfg → Outcome (Option (Cfg × Option Ev))) (tr : List Rec) :
+    kayoRunLoop toCfg mkRec autoExec handler 0 tr = .timeout := rfl
+
+theorem kayoRunLoop_succ {Rec Cfg Ev : Type}
+    (toCfg : Rec → Cfg) (mkRec : Cfg → Option Ev → Rec)
+    (autoExec handler : Cfg → Outcome (Option (Cfg × Option Ev))) (n : Nat) (tr : List Rec) :
+    kayoRunLoop toCfg mkRec autoExec handler (n + 1) tr =
+      kayoRunLoopStart toCfg mkRec autoExec handler (n + 1) tr.reverse := rfl
+
+theorem kayoRunLoopFrom_sound {Rec Cfg Label Ev : Type}
+    {isInit : Rec → Prop} {toCfg : Rec → Cfg} {toEv : Rec → Option Ev}
+    {mkRec : Cfg → Option Ev → Rec}
+    (h_mkCfg : ∀ c ev, toCfg (mkRec c ev) = c)
+    (h_mkEv : ∀ c ev, toEv (mkRec c ev) = ev)
+    {step : Cfg → Label → KayoStepOut Cfg Ev → Prop}
+    {autoExec : Cfg → Outcome (Option (Cfg × Option Ev))}
+    (h_auto : ∀ c nxt ev, autoExec c = .ok (some (nxt, ev)) → ∃ lbl, step c lbl (.ok nxt ev))
+    {handler : Cfg → Outcome (Option (Cfg × Option Ev))}
+    (h_handler : ∀ c nxt ev, handler c = .ok (some (nxt, ev)) → ∃ lbl, step c lbl (.ok nxt ev))
+    : ∀ n last acc out, KayoRun isInit toCfg toEv step (acc.reverse ++ [last]) →
+      kayoRunLoopFrom toCfg mkRec autoExec handler n last acc = .ok out →
+      KayoRun isInit toCfg toEv step out := by
+  intro n
+  induction n with
+  | zero =>
+    intro last acc out _ h
+    simp [kayoRunLoopFrom] at h
+  | succ n ih =>
+    intro last acc out h_run h
+    simp only [kayoRunLoopFrom] at h
+    simp [Bind.bind, Outcome.bind] at h
+    have h_last : kayoListLast (acc.reverse ++ [last]) = .ok last :=
+      kayoListLast_append_singleton _ _
+    cases h_a : autoExec (toCfg last) with
+    | refused e => simp [h_a] at h
+    | timeout => simp [h_a] at h
+    | ok optA =>
+      simp [h_a] at h
+      cases optA with
+      | some pair =>
+        rcases pair with ⟨nxt, ev⟩
+        obtain ⟨lbl, h_step⟩ := h_auto (toCfg last) nxt ev h_a
+        have h_step' : step (toCfg last) lbl (.ok (toCfg (mkRec nxt ev)) (toEv (mkRec nxt ev))) := by
+          rw [h_mkCfg, h_mkEv]
+          exact h_step
+        have h_next : KayoRun isInit toCfg toEv step ((last :: acc).reverse ++ [mkRec nxt ev]) := by
+          rw [List.reverse_cons]
+          exact h_run.snoc h_last h_step'
+        exact ih _ _ _ h_next h
+      | none =>
+        cases h_h : handler (toCfg last) with
+        | refused e => simp [h_h] at h
+        | timeout => simp [h_h] at h
+        | ok optH =>
+          simp [h_h] at h
+          cases optH with
+          | some pair =>
+            rcases pair with ⟨nxt, ev⟩
+            obtain ⟨lbl, h_step⟩ := h_handler (toCfg last) nxt ev h_h
+            have h_step' : step (toCfg last) lbl (.ok (toCfg (mkRec nxt ev)) (toEv (mkRec nxt ev))) := by
+              rw [h_mkCfg, h_mkEv]
+              exact h_step
+            have h_next : KayoRun isInit toCfg toEv step ((last :: acc).reverse ++ [mkRec nxt ev]) := by
+              rw [List.reverse_cons]
+              exact h_run.snoc h_last h_step'
+            exact ih _ _ _ h_next h
+          | none =>
+            cases h
+            exact h_run
 
 /-- Generic soundness theorem proving that `kayoRunLoop` extending a valid `KayoRun`
 via `autoExec` or `handler` transitions only ever returns a valid `KayoRun`. -/
@@ -310,48 +404,25 @@ theorem kayoRunLoop_sound {Rec Cfg Label Ev : Type}
     : ∀ n tr out, KayoRun isInit toCfg toEv step tr →
       kayoRunLoop toCfg mkRec autoExec handler n tr = .ok out →
       KayoRun isInit toCfg toEv step out := by
-  intro n
-  induction n with
+  intro n tr out h_run h
+  cases n with
   | zero =>
-    intro tr out _ h
-    simp [kayoRunLoop] at h
-  | succ n ih =>
-    intro tr out h_run h
-    simp only [kayoRunLoop] at h
-    cases h_last : kayoListLast tr with
-    | refused e =>
-      simp [h_last, Bind.bind, Outcome.bind, KayoLift.kLift] at h
-    | ok last =>
-      simp [h_last, Bind.bind, Outcome.bind, KayoLift.kLift] at h
-      cases h_a : autoExec (toCfg last) with
-      | refused e => simp [h_a] at h
-      | timeout => simp [h_a] at h
-      | ok optA =>
-        simp [h_a] at h
-        cases optA with
-        | some pair =>
-          rcases pair with ⟨nxt, ev⟩
-          obtain ⟨lbl, h_step⟩ := h_auto (toCfg last) nxt ev h_a
-          have h_step' : step (toCfg last) lbl (.ok (toCfg (mkRec nxt ev)) (toEv (mkRec nxt ev))) := by
-            rw [h_mkCfg, h_mkEv]
-            exact h_step
-          exact ih _ _ (h_run.snoc h_last h_step') h
-        | none =>
-          cases h_h : handler (toCfg last) with
-          | refused e => simp [h_h] at h
-          | timeout => simp [h_h] at h
-          | ok optH =>
-            simp [h_h] at h
-            cases optH with
-            | some pair =>
-              rcases pair with ⟨nxt, ev⟩
-              obtain ⟨lbl, h_step⟩ := h_handler (toCfg last) nxt ev h_h
-              have h_step' : step (toCfg last) lbl (.ok (toCfg (mkRec nxt ev)) (toEv (mkRec nxt ev))) := by
-                rw [h_mkCfg, h_mkEv]
-                exact h_step
-              exact ih _ _ (h_run.snoc h_last h_step') h
-            | none =>
-              cases h
-              exact h_run
+    have h_timeout : Outcome.timeout = Outcome.ok out := h
+    cases h_timeout
+  | succ n =>
+    have h_start : kayoRunLoopStart toCfg mkRec autoExec handler (n + 1) tr.reverse = .ok out := h
+    cases h_rev : tr.reverse with
+    | nil =>
+      rw [h_rev] at h_start
+      have h_refused : Outcome.refused "empty-trace" = Outcome.ok out := h_start
+      cases h_refused
+    | cons last acc =>
+      rw [h_rev] at h_start
+      have h_from : kayoRunLoopFrom toCfg mkRec autoExec handler (n + 1) last acc = .ok out :=
+        h_start
+      have h_tr : tr = acc.reverse ++ [last] := by
+        rw [← List.reverse_reverse tr, h_rev, List.reverse_cons]
+      rw [h_tr] at h_run
+      exact kayoRunLoopFrom_sound h_mkCfg h_mkEv h_auto h_handler (n + 1) last acc out h_run h_from
 
 end KayoSpec

@@ -3,16 +3,17 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use clap::Subcommand;
 use kayo_dsl::lang::audit::html::{render_audit_html, render_audit_html_with_token};
 use kayo_dsl::lang::audit::review::{
     CaseReviewStatus, approve_entries_with_outcomes, approve_format_only_entries,
-    approve_from_commit, find_git_root, git_rev_short, git_user_name, load_review_ledger,
-    reconcile_case, reconcile_case_with_outcome, review_ledger_path, revoke_entries,
-    save_review_ledger, waive_entry,
+    approve_from_commit, find_git_root, git_rev_short, git_user_name, is_safe_git_rev,
+    load_review_ledger, reconcile_case_with_outcome, review_ledger_path, review_observed_outcome,
+    revoke_entries, save_review_ledger, validate_case_id, waive_entry,
 };
 use kayo_dsl::lang::audit::{
     AuditOptions, LegsSource, ObjectOptions, render_next_text, render_summary_text,
@@ -130,20 +131,14 @@ fn parse_legs_csv(csv: &str) -> Result<Vec<CompareLeg>, CliError> {
 fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, CliError> {
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
-    if is_kayo_flow_manifest(target) {
+    if is_kayo_flow_manifest(target)? {
         let (manifest, loaded) =
             prepare_kayo_flow(target, None).map_err(|e| CliError::Lang(Box::new(e)))?;
-        let base_dir = target.parent().unwrap_or_else(|| Path::new("."));
         let mut out = Vec::with_capacity(manifest.program.len());
         for p in &manifest.program {
-            let (abs, src) = if manifest.spec.driver == "source" {
-                p.review_source(base_dir)
-                    .map_err(|e| CliError::Lang(Box::new(e)))?
-            } else {
-                let abs = base_dir.join(&p.file);
-                let src = std::fs::read_to_string(&abs).unwrap_or_default();
-                (abs, src)
-            };
+            let (abs, src) = loaded
+                .entry_review_source(&manifest, p)
+                .map_err(|e| CliError::Lang(Box::new(e)))?;
             out.push((p.id.clone(), abs, src));
         }
         out.extend(loaded.self_test_sources());
@@ -187,9 +182,8 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         None
     } else {
         crate::cache_adapter::default_user_cas_dir()
-            .map(crate::cache_adapter::CasArtifactCache::open)
-            .transpose()
-            .map_err(|e| CliError::InvalidArgument(e.to_string()))?
+            .map(kayo_cas_core::store::CasStore::open)
+            .transpose()?
     };
     let objects = ObjectOptions {
         legs: object_legs,
@@ -263,8 +257,16 @@ pub fn run_review(
             let mut waived = 0usize;
             let mut stale = 0usize;
             let mut pending_ids = Vec::new();
+            let outcomes = collect_observed_outcomes(target);
             for (id, abs, src) in &cases {
-                let info = reconcile_case(id, abs, src, &ledger, repo_root.as_deref());
+                let info = reconcile_case_with_outcome(
+                    id,
+                    abs,
+                    src,
+                    outcomes.get(id).map(String::as_str),
+                    &ledger,
+                    repo_root.as_deref(),
+                );
                 match info.status {
                     CaseReviewStatus::Approved => approved += 1,
                     CaseReviewStatus::FormattingOnly => format_only += 1,
@@ -328,6 +330,16 @@ pub fn run_review(
             note,
         } => {
             if let Some(rev) = from_commit {
+                if !is_safe_git_rev(rev) {
+                    return Err(CliError::InvalidArgument(format!(
+                        "invalid git revision {rev:?} for `--from-commit`"
+                    )));
+                }
+                if git_rev_short(rev, repo_root.as_deref()).is_none() {
+                    return Err(CliError::InvalidArgument(format!(
+                        "cannot resolve `--from-commit {rev}` to a commit"
+                    )));
+                }
                 let n = approve_from_commit(
                     &mut ledger,
                     &cases,
@@ -376,6 +388,7 @@ pub fn run_review(
                     "specify one or more case IDs, `--all`, or `--from-commit <rev>`".to_owned(),
                 ));
             } else {
+                validate_requested_ids(ids, &cases, true).map_err(CliError::InvalidArgument)?;
                 let outcomes = collect_observed_outcomes(target);
                 let n = approve_entries_with_outcomes(
                     &mut ledger,
@@ -406,6 +419,7 @@ pub fn run_review(
             format!("Waived `{id}` in {}", ledger_path.display())
         }
         ReviewAction::Revoke { ids } => {
+            validate_requested_ids(ids, &cases, false).map_err(CliError::InvalidArgument)?;
             let n = revoke_entries(&mut ledger, ids);
             save_review_ledger(&ledger_path, &ledger)
                 .map_err(|e| CliError::Lang(Box::new(e)))?;
@@ -435,15 +449,11 @@ struct ReviewApiPayload {
 
 fn collect_observed_outcomes(target: &Path) -> BTreeMap<String, String> {
     let mut outcomes = BTreeMap::new();
-    if is_kayo_flow_manifest(target)
+    if matches!(is_kayo_flow_manifest(target), Ok(true))
         && let Ok((_, _, flow_report)) = run_kayo_flow(target, None, None)
     {
         for fc in &flow_report.cases {
-            if let Some(out) = fc
-                .oracle
-                .as_deref()
-                .or_else(|| fc.legs.get("core-eval").map(String::as_str))
-            {
+            if let Some(out) = review_observed_outcome(fc.oracle.as_deref(), &fc.legs) {
                 outcomes.insert(fc.id.clone(), out.to_owned());
             }
         }
@@ -451,17 +461,109 @@ fn collect_observed_outcomes(target: &Path) -> BTreeMap<String, String> {
     outcomes
 }
 
+/// Validate user-supplied case IDs; when `must_exist`, every ID must name a manifest case.
+fn validate_requested_ids(
+    ids: &[String],
+    cases: &[(String, PathBuf, String)],
+    must_exist: bool,
+) -> Result<(), String> {
+    for id in ids {
+        validate_case_id(id).map_err(|e| e.to_string())?;
+        if must_exist && !cases.iter().any(|(cid, _, _)| cid == id) {
+            return Err(format!("unknown corpus case `{id}`"));
+        }
+    }
+    Ok(())
+}
+
+/// 128-bit CSRF token drawn from the operating system CSPRNG.
 fn generate_csrf_token() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0_u128, |d| d.as_nanos());
+    let mut seed = [0u8; 32];
+    let from_os = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .is_ok();
     let mut h = blake3::Hasher::new();
-    h.update(b"kayo:review-csrf-token:v1\0");
-    h.update(&std::process::id().to_le_bytes());
-    h.update(&now.to_le_bytes());
-    let addr = (&raw const now) as usize;
-    h.update(&addr.to_le_bytes());
+    h.update(b"kayo:review-csrf-token:v2\0");
+    h.update(&seed);
+    if !from_os {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        for i in 0_u64..4 {
+            let mut s = std::collections::hash_map::RandomState::new().build_hasher();
+            s.write_u64(i);
+            h.update(&s.finish().to_le_bytes());
+        }
+    }
     h.finalize().to_hex()[..32].to_owned()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+const SERVE_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVE_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+const SERVE_MAX_HEADER_BYTES: usize = 64 * 1024;
+const SERVE_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Read one HTTP/1.1 request: the header block and exactly `Content-Length` body bytes.
+fn read_http_request(stream: &mut impl Read) -> Result<(String, Vec<u8>), String> {
+    let started = Instant::now();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > SERVE_MAX_HEADER_BYTES {
+            return Err("request headers too large".to_owned());
+        }
+        if started.elapsed() > SERVE_REQUEST_DEADLINE {
+            return Err("request deadline exceeded".to_owned());
+        }
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("connection closed before end of headers".to_owned());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = std::str::from_utf8(&buf[..header_end])
+        .map_err(|_| "request headers are not UTF-8".to_owned())?
+        .to_owned();
+    if header_value(&head, "Transfer-Encoding").is_some() {
+        return Err("Transfer-Encoding is not supported".to_owned());
+    }
+    let content_length = match header_value(&head, "Content-Length") {
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|_| "invalid Content-Length".to_owned())?,
+        None => 0,
+    };
+    if content_length > SERVE_MAX_BODY_BYTES {
+        return Err("request body too large".to_owned());
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        if started.elapsed() > SERVE_REQUEST_DEADLINE {
+            return Err("request deadline exceeded".to_owned());
+        }
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("connection closed before end of body".to_owned());
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(content_length);
+    Ok((head, body))
+}
+
+/// Host header values accepted by the review server bound at `addr`.
+fn allowed_hosts(addr: SocketAddr) -> Vec<String> {
+    vec![addr.to_string(), format!("localhost:{}", addr.port())]
+}
+
+/// Returns the request's `Host` header when it names this server, rejecting DNS-rebinding hosts.
+fn matched_host<'a>(head: &'a str, allowed: &[String]) -> Option<&'a str> {
+    header_value(head, "Host").filter(|h| allowed.iter().any(|a| a == h))
 }
 
 fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
@@ -477,7 +579,8 @@ fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn validate_review_post_csrf(req: &str, expected_token: &str, expected_host: &str) -> bool {
-    let token_ok = header_value(req, "X-Kayo-Review-Token") == Some(expected_token);
+    let token_ok = header_value(req, "X-Kayo-Review-Token")
+        .is_some_and(|t| constant_time_eq(t.as_bytes(), expected_token.as_bytes()));
     let host_ok = header_value(req, "Host").is_some_and(|h| h == expected_host);
     let origin_ok =
         header_value(req, "Origin").is_none_or(|o| o == format!("http://{expected_host}"));
@@ -490,106 +593,129 @@ fn serve_audit_http(
     mut report: kayo_dsl::lang::audit::AuditReport,
     port: u16,
 ) -> Result<(bool, String), CliError> {
-    let addr = format!("127.0.0.1:{port}");
-    let listener = TcpListener::bind(&addr)?;
+    let _ = opts;
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let bound = listener.local_addr()?;
+    let hosts = allowed_hosts(bound);
     let resolved = resolve_hillclimb_manifest(target);
     let ledger_path = review_ledger_path(&resolved);
     let csrf_token = generate_csrf_token();
     eprintln!(
-        "Kayo Lighthouse Audit Server listening at http://{addr}/\n  target: {}\n  ledger: {}\n  Press Ctrl+C to stop.",
+        "Kayo Lighthouse Audit Server listening at http://{bound}/\n  target: {}\n  ledger: {}\n  Press Ctrl+C to stop.",
         report.target,
         ledger_path.display()
     );
 
     let cases = load_manifest_cases(&resolved)?;
     let repo_root = find_git_root(&resolved);
+    let outcomes = collect_observed_outcomes(&resolved);
+    let ctx = ServeContext {
+        ledger_path: &ledger_path,
+        cases: &cases,
+        outcomes: &outcomes,
+        repo_root: repo_root.as_deref(),
+        csrf_token: &csrf_token,
+    };
 
     for stream_res in listener.incoming() {
         let Ok(mut stream) = stream_res else {
             continue;
         };
-        let mut buf = vec![0u8; 64 * 1024];
-        let Ok(n) = stream.read(&mut buf) else {
-            continue;
-        };
-        if n == 0 {
+        if stream.set_read_timeout(Some(SERVE_IO_TIMEOUT)).is_err()
+            || stream.set_write_timeout(Some(SERVE_IO_TIMEOUT)).is_err()
+        {
             continue;
         }
-        let req = String::from_utf8_lossy(&buf[..n]);
-        let first_line = req.lines().next().unwrap_or("");
-        let mut parts = first_line.split_whitespace();
-        let method = parts.next().unwrap_or("GET");
-        let path = parts.next().unwrap_or("/");
-
-        if method == "GET" && (path == "/" || path.starts_with("/?")) {
-            let body = render_audit_html_with_token(&report, true, Some(&csrf_token));
-            write_http(&mut stream, "200 OK", "text/html; charset=utf-8", body.as_bytes());
-        } else if method == "GET" && path == "/api/report" {
-            let body = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned());
-            write_http(&mut stream, "200 OK", "application/json", body.as_bytes());
-        } else if method == "POST" && path == "/api/review" {
-            if !validate_review_post_csrf(&req, &csrf_token, &addr) {
-                write_http(
-                    &mut stream,
-                    "403 Forbidden",
-                    "text/plain",
-                    b"missing or invalid X-Kayo-Review-Token or Origin/Host header",
-                );
+        let (head, body) = match read_http_request(&mut stream) {
+            Ok(req) => req,
+            Err(e) => {
+                write_http(&mut stream, "400 Bad Request", "text/plain", e.as_bytes());
                 continue;
             }
-            let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
-            match serde_json::from_str::<ReviewApiPayload>(body_str) {
-                Ok(payload) => {
-                    let head = git_rev_short("HEAD", repo_root.as_deref());
-                    let reviewer = git_user_name(repo_root.as_deref());
-                    let outcomes: BTreeMap<String, String> = report
-                        .cases
-                        .iter()
-                        .filter(|c| !c.outcome_summary.is_empty())
-                        .map(|c| (c.id.clone(), c.outcome_summary.clone()))
-                        .collect();
-                    let res = handle_review_api(
-                        &ledger_path,
-                        &cases,
-                        &outcomes,
-                        &payload,
-                        head.as_deref(),
-                        reviewer.as_deref(),
-                    );
-                    match res {
-                        Ok(msg) => {
-                            if let Ok(fresh_ledger) = load_review_ledger(&ledger_path) {
-                                refresh_report_reviews(
-                                    &mut report,
-                                    &cases,
-                                    &outcomes,
-                                    &fresh_ledger,
-                                    repo_root.as_deref(),
-                                );
-                            }
-                            let _ = opts;
-                            let resp = serde_json::json!({ "ok": true, "message": msg }).to_string();
-                            write_http(&mut stream, "200 OK", "application/json", resp.as_bytes());
-                        }
-                        Err(e) => {
-                            write_http(&mut stream, "400 Bad Request", "text/plain", e.as_bytes());
-                        }
-                    }
-                }
-                Err(e) => {
-                    write_http(
-                        &mut stream,
-                        "400 Bad Request",
-                        "text/plain",
-                        format!("invalid JSON: {e}").as_bytes(),
-                    );
-                }
-            }
+        };
+        let Some(host) = matched_host(&head, &hosts) else {
+            write_http(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"missing or unexpected Host header",
+            );
+            continue;
+        };
+        let first_line = head.lines().next().unwrap_or("");
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("");
+
+        if method == "GET" && (path == "/" || path.starts_with("/?")) {
+            let html = render_audit_html_with_token(&report, true, Some(&csrf_token));
+            write_http(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes());
+        } else if method == "GET" && path == "/api/report" {
+            let json = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned());
+            write_http(&mut stream, "200 OK", "application/json", json.as_bytes());
+        } else if method == "POST" && path == "/api/review" {
+            let (status, content_type, resp) = ctx.handle_post(&mut report, &head, host, &body);
+            write_http(&mut stream, status, content_type, resp.as_bytes());
         } else {
             write_http(&mut stream, "404 Not Found", "text/plain", b"not found");
         }
     }
     Ok((true, String::new()))
+}
+
+struct ServeContext<'a> {
+    ledger_path: &'a Path,
+    cases: &'a [(String, PathBuf, String)],
+    outcomes: &'a BTreeMap<String, String>,
+    repo_root: Option<&'a Path>,
+    csrf_token: &'a str,
+}
+
+impl ServeContext<'_> {
+    fn handle_post(
+        &self,
+        report: &mut kayo_dsl::lang::audit::AuditReport,
+        head: &str,
+        host: &str,
+        body: &[u8],
+    ) -> (&'static str, &'static str, String) {
+        if !validate_review_post_csrf(head, self.csrf_token, host) {
+            return (
+                "403 Forbidden",
+                "text/plain",
+                "missing or invalid X-Kayo-Review-Token or Origin/Host header".to_owned(),
+            );
+        }
+        let payload = match serde_json::from_slice::<ReviewApiPayload>(body) {
+            Ok(payload) => payload,
+            Err(e) => return ("400 Bad Request", "text/plain", format!("invalid JSON: {e}")),
+        };
+        let head_rev = git_rev_short("HEAD", self.repo_root);
+        let reviewer = git_user_name(self.repo_root);
+        match handle_review_api(
+            self.ledger_path,
+            self.cases,
+            self.outcomes,
+            &payload,
+            head_rev.as_deref(),
+            reviewer.as_deref(),
+        ) {
+            Ok(msg) => {
+                if let Ok(fresh_ledger) = load_review_ledger(self.ledger_path) {
+                    refresh_report_reviews(
+                        report,
+                        self.cases,
+                        self.outcomes,
+                        &fresh_ledger,
+                        self.repo_root,
+                    );
+                }
+                let resp = serde_json::json!({ "ok": true, "message": msg }).to_string();
+                ("200 OK", "application/json", resp)
+            }
+            Err(e) => ("400 Bad Request", "text/plain", e),
+        }
+    }
 }
 
 fn handle_review_api(
@@ -600,6 +726,10 @@ fn handle_review_api(
     head: Option<&str>,
     reviewer: Option<&str>,
 ) -> Result<String, String> {
+    if payload.ids.is_empty() {
+        return Err("no case ids supplied".to_owned());
+    }
+    validate_requested_ids(&payload.ids, cases, payload.action != "revoke")?;
     let mut ledger = load_review_ledger(ledger_path).map_err(|e| e.to_string())?;
     let msg = match payload.action.as_str() {
         "approve" => {
@@ -703,8 +833,27 @@ fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_legs_csv, validate_review_post_csrf};
+    use super::{
+        SERVE_MAX_BODY_BYTES, allowed_hosts, generate_csrf_token, matched_host, parse_legs_csv,
+        read_http_request, validate_requested_ids, validate_review_post_csrf,
+    };
     use kayo_dsl::lang::compare::CompareLeg;
+    use std::path::PathBuf;
+
+    struct Dribble {
+        data: Vec<u8>,
+        pos: usize,
+        step: usize,
+    }
+
+    impl std::io::Read for Dribble {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.step.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
 
     #[test]
     fn parse_legs_csv_rejects_empty_and_parses_valid() {
@@ -717,6 +866,73 @@ mod tests {
             parse_legs_csv("core-eval, native, core-eval").expect("valid csv"),
             vec![CompareLeg::CoreEval, CompareLeg::Native]
         );
+    }
+
+    #[test]
+    fn serve_reads_headers_and_full_content_length_body_across_reads() {
+        let body = format!("{{\"action\":\"approve\",\"ids\":[\"{}\"]}}", "x".repeat(20_000));
+        let raw = format!(
+            "POST /api/review HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = Dribble {
+            data: raw.into_bytes(),
+            pos: 0,
+            step: 7,
+        };
+        let (head, got) = read_http_request(&mut stream).expect("request");
+        assert!(head.starts_with("POST /api/review"));
+        assert_eq!(got, body.as_bytes());
+
+        let oversized = format!(
+            "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            SERVE_MAX_BODY_BYTES + 1
+        );
+        let mut stream = Dribble {
+            data: oversized.into_bytes(),
+            pos: 0,
+            step: 4096,
+        };
+        assert!(read_http_request(&mut stream).is_err());
+
+        let truncated = "GET / HTTP/1.1\r\nHost: x".to_owned();
+        let mut stream = Dribble {
+            data: truncated.into_bytes(),
+            pos: 0,
+            step: 4096,
+        };
+        assert!(read_http_request(&mut stream).is_err());
+    }
+
+    #[test]
+    fn serve_host_check_uses_bound_port() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let bound = listener.local_addr().expect("addr");
+        assert_ne!(bound.port(), 0);
+        let hosts = allowed_hosts(bound);
+        let ok = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", bound.port());
+        assert!(matched_host(&ok, &hosts).is_some());
+        let local = format!("GET / HTTP/1.1\r\nHost: localhost:{}\r\n", bound.port());
+        assert!(matched_host(&local, &hosts).is_some());
+        assert!(matched_host("GET / HTTP/1.1\r\nHost: 127.0.0.1:0\r\n", &hosts).is_none());
+        let rebind = format!("GET / HTTP/1.1\r\nHost: evil.example:{}\r\n", bound.port());
+        assert!(matched_host(&rebind, &hosts).is_none());
+        assert!(matched_host("GET / HTTP/1.1\r\n", &hosts).is_none());
+    }
+
+    #[test]
+    fn serve_csrf_tokens_are_random_and_ids_are_validated() {
+        let a = generate_csrf_token();
+        let b = generate_csrf_token();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+
+        let cases = vec![("01-ok".to_owned(), PathBuf::from("a.kayo"), String::new())];
+        assert!(validate_requested_ids(&["01-ok".to_owned()], &cases, true).is_ok());
+        assert!(validate_requested_ids(&["missing".to_owned()], &cases, true).is_err());
+        assert!(validate_requested_ids(&["missing".to_owned()], &cases, false).is_ok());
+        assert!(validate_requested_ids(&["-rf".to_owned()], &cases, false).is_err());
+        assert!(validate_requested_ids(&["a;rm".to_owned()], &cases, false).is_err());
     }
 
     #[test]

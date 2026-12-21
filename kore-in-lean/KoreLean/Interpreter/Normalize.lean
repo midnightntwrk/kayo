@@ -2427,16 +2427,24 @@ def denyCase (ctx : Context) (check : List Pat → Pat → Pat) (cap : Nat) : Pa
   | .bin .conj s a b => if ctx.excluded check cap a b then some s else none
   | _ => none
 
+/-- The outcome of trying a conditional at its condition. A residual
+    conditional keeps the condition as evaluated and both branches as written. -/
+inductive BranchAttempt where
+  | ordinary
+  | selected (q : Pat)
+  | residual (q : Pat)
+  deriving Inhabited, Repr, BEq
+
 /-- Try the condition before expanding either branch. The host must
     still establish the discarded branch's inhabitation. -/
-def chooseBranch (ctx : Context) (f : Pat → Pat) : Pat → Option Pat
+def chooseBranch (ctx : Context) (f : Pat → Pat) : Pat → BranchAttempt
   | .app h [a,b,c] =>
     if (ctx.info.plain[h.name]?).bind (Builtin.hookName? ·.attrs) == some "KEQUAL.ite" then
       let tested := Pat.app h [f a,b,c]
       let q := ctx.simplifyRoot tested
-      if q == tested then none else some q
-    else none
-  | _ => none
+      if q == tested then .residual tested else .selected q
+    else .ordinary
+  | _ => .ordinary
 
 def spineHead (ctx : Context) : Pat → Option Head
   | .app h [_,_] =>
@@ -2447,19 +2455,25 @@ def spineHead (ctx : Context) : Pat → Option Head
 
 abbrev GroundFn := Option Head → GroundFrame → Pat → Pat
 
+/-- A residual conditional goes to its root step with the condition
+    already evaluated. Neither branch is evaluated before one is selected. -/
+def groundBranch (ctx : Context) (cap : Nat) (recur : GroundFn) (deferRoot : Bool)
+    (parent : Option Head) (done : GroundFrame) (p : Pat) : BranchAttempt → Pat
+  | .selected q => recur none done q
+  | .residual q => if deferRoot then q else ctx.groundRoot done (recur none) cap q
+  | .ordinary =>
+    let spine := ctx.spineHead p
+    let q := descend (recur spine done) p
+    if deferRoot || (spine.isSome && spine == parent) then q
+    else ctx.groundRoot done (recur none) cap q
+
 def groundStep (ctx : Context) (cap : Nat) (recur : GroundFn) (deferRoot : Bool)
     (parent : Option Head) (done : GroundFrame) (p : Pat) : Pat :=
   if done.values.contains p then p
   else match ctx.denyCase (fun vs => recur none {done with values := vs ++ done.values}) cap p with
   | some s => .bot s
   | none =>
-    match ctx.chooseBranch (recur none done) p with
-    | some q => recur none done q
-    | none =>
-      let spine := ctx.spineHead p
-      let q := descend (recur spine done) p
-      if deferRoot || (spine.isSome && spine == parent) then q
-      else ctx.groundRoot done (recur none) cap q
+    ctx.groundBranch cap recur deferRoot parent done p (ctx.chooseBranch (recur none done) p)
 
 def groundEval (ctx : Context) (cap : Nat) : Nat → GroundFn
   | 0 => fun _ _ p => p
@@ -2594,17 +2608,29 @@ def denyCaseM (ctx : Context) (check : List Pat → Pat → GroundM Pat) (cap : 
     return if ← ctx.excludedM check cap a b then some s else none
   | _ => pure none
 
-def chooseBranchM (ctx : Context) (f : Pat → GroundM Pat) : Pat → GroundM (Option Pat)
+def chooseBranchM (ctx : Context) (f : Pat → GroundM Pat) : Pat → GroundM BranchAttempt
   | .app h [a,b,c] => do
     if (ctx.info.plain[h.name]?).bind (Builtin.hookName? ·.attrs) == some "KEQUAL.ite" then
       let tested := Pat.app h [← probe (f a),b,c]
       spendOutput 1
       let q := ctx.simplifyRoot tested
-      if q == tested then return none
+      if q == tested then return .residual tested
       spendOutput 1
-      return some q
-    else return none
-  | _ => pure none
+      return .selected q
+    else return .ordinary
+  | _ => pure .ordinary
+
+def groundBranchM (ctx : Context) (cap : Nat)
+    (eval : Option Head → GroundFrame → Pat → GroundM Pat)
+    (parent : Option Head) (done : GroundFrame) (p : Pat) : BranchAttempt → GroundM Pat
+  | .selected q => eval none done q
+  | .residual q => deferProbe q (ctx.groundRootM done (eval none) cap q)
+  | .ordinary => do
+    let spine := ctx.spineHead p
+    let q ← descendM (eval spine done) p
+    if spine.isSome && spine == parent then
+      return q
+    deferProbe q (ctx.groundRootM done (eval none) cap q)
 
 def groundEvalM (ctx : Context) (cap : Nat) :
     Nat → Option Head → GroundFrame → Pat → GroundM Pat
@@ -2628,15 +2654,7 @@ def groundEvalM (ctx : Context) (cap : Nat) :
       | none =>
         let branch ← ctx.chooseBranchM
           (ctx.groundEvalM cap n none done) p
-        match branch with
-        | some q =>
-          ctx.groundEvalM cap n none done q
-        | none =>
-          let spine := ctx.spineHead p
-          let q ← descendM (ctx.groundEvalM cap n spine done) p
-          if spine.isSome && spine == parent then
-            return q
-          deferProbe q (ctx.groundRootM done (ctx.groundEvalM cap n none) cap q)
+        ctx.groundBranchM cap (ctx.groundEvalM cap n) parent done p branch
 
 def groundRoundsM (ctx : Context) (cap depth : Nat) :
     Nat → Pat → GroundM Pat
@@ -2659,6 +2677,23 @@ def groundChecked (ctx : Context) (p : Pat) : Option Pat :=
   match (ctx.groundRoundsM l.cap l.depth l.rounds p).run initial with
   | .ok (q, _) => some q
   | .error _ => none
+
+/-- How a ground normalization ended. Equations of one rank that give
+    different results are kept apart from an allowance that ended. -/
+inductive GroundOutcome where
+  | stable (p : Pat)
+  | conflict
+  | exhausted (cut : GroundCut)
+  deriving Inhabited, Repr
+
+def groundOutcome (ctx : Context) (p : Pat) : GroundOutcome :=
+  let l := groundLimits p
+  let initial : GroundAllowance :=
+    { work := l.work, output := l.output }
+  match (ctx.groundRoundsM l.cap l.depth l.rounds p).run initial with
+  | .ok (q, _) => .stable q
+  | .error .conflict => .conflict
+  | .error cut => .exhausted cut
 
 /-- Checked normalization that reports `none` when an internal evaluation cut
     (ground round cap or non-stable step/node limit) prevented stability. -/

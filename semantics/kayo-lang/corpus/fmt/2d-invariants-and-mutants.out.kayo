@@ -50,7 +50,7 @@ fn bit_nibble(b: U8) -> U8 {
     }
 }
 
-fn edge_invariants(x: U8, y: U8, opt: Option<Option<Int> >) -> Int {
+fn edge_invariants(x: U8, y: U8, opt: Option<Option<Int>>) -> Int {
     let e = new Empty {};
     let bx = new Boxed { a: 1, b: 2 };
     let so = new SteerOff {

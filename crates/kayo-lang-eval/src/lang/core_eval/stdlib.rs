@@ -17,7 +17,7 @@ pub(super) fn eval_qual_call(target: &QualTarget, args: Vec<Val>, w: &World<'_>)
             if let Some(rc) = &w.rich_cov {
                 rc.borrow_mut().record_effect_op(ns, op);
             }
-            if let Some(entry) = w.hooks.iter().find(|h| {
+            if let Some(entry) = w.hooks.bindings().find(|h| {
                 h.hook == *ns
                     && h.op == *op
                     && h.args.len() == args.len()

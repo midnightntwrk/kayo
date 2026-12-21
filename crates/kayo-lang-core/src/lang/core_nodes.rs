@@ -667,6 +667,10 @@ pub struct HandleArm {
     pub rule_name: String,
     /// Argument expression passed to the input rule.
     pub arg: Expr,
+    /// Enclosing-scope variables that `arg` reads, sorted by id without duplicates; excludes the
+    /// binders of `state_pat` and of `arg` itself.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub captures: Vec<VarId>,
 }
 
 /// Dense coverage site of an `if` or `match` inside a World-1 function.

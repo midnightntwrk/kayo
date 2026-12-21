@@ -6,7 +6,7 @@ struct WideRow {
     epsilon_field_five: Int,
 }
 
-fn merge_matrix(t: ((Int, Int), Int), opt: Option<Option<Int> >, flag: Bool, bits: U8) -> Int {
+fn merge_matrix(t: ((Int, Int), Int), opt: Option<Option<Int>>, flag: Bool, bits: U8) -> Int {
     let chained = t.0 .1;
     let neg = -chained;
     let not_flag = !flag;
@@ -14,7 +14,7 @@ fn merge_matrix(t: ((Int, Int), Int), opt: Option<Option<Int> >, flag: Bool, bit
         Option::Some(Option::Some(v)) => v,
         _ => 0,
     };
-    let cmp = if not_flag && (unwrapped <= 100) {
+    let cmp = if not_flag && (unwrapped <= 100) && 1.5 == 1.5 && (1.5 is 1.5) {
         unwrapped + 1
     } else {
         unwrapped

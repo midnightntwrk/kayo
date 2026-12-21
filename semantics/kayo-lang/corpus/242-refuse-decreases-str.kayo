@@ -1,0 +1,9 @@
+// 242 (Refusal): A `#[decreases(...)]` measure must range over a well-founded order; `Str` refuses (`type-mismatch`).
+#[decreases(s)]
+fn f(s: Str) -> Int {
+    1
+}
+
+test refuse_decreases_str {
+    f("ab")
+}

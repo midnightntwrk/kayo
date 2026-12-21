@@ -21,7 +21,8 @@ use crate::lang::fmt::lint::{
     update_fmt_off_interior_node,
 };
 use crate::lang::syntax_tree::{
-    ARENA_NO_TOKEN, ArenaChild, NodeId, SyntaxArena, TokenId, offset_to_line_col,
+    ARENA_NO_LR_STATE, ARENA_NO_TOKEN, ArenaChild, NodeId, SyntaxArena, TokenId,
+    offset_to_line_col,
 };
 use crate::lang::trivia::TriviaKind;
 
@@ -408,8 +409,9 @@ enum CommentEmitMode {
 struct PrevToken<'a> {
     text: &'a str,
     tid: u16,
+    /// LR state `text` was lexed in ([`ARENA_NO_LR_STATE`] for synthesized separators).
+    lr_state: u16,
     right_edge: EdgeSpacing,
-    had_trailing_trivia: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -666,7 +668,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         next_text: &str,
         next_left: EdgeSpacing,
         next_tok_for_lookahead: Option<TokenId>,
-        adjacent_raw: bool,
     ) -> bool {
         match self.left {
             LeftBoundary::LineStart => false,
@@ -676,7 +677,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 next_text,
                 next_left,
                 next_tok_for_lookahead,
-                adjacent_raw,
             ),
             LeftBoundary::InlineBlockComment {
                 prev_tok,
@@ -692,7 +692,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                         next_text,
                         next_left,
                         next_tok_for_lookahead,
-                        false,
                     );
                 }
                 if matches!(
@@ -721,18 +720,45 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 if let Some(lt) = last_tok {
                     let next2 =
                         next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
-                    return self
-                        .rt
-                        .tokens_merge_under_lexer(lt, next_text, next2, false);
+                    return self.rt.tokens_merge_under_lexer(lt, next_text, next2);
                 }
                 false
             }
         }
     }
 
+    /// Maximal-munch guard: `true` iff emitting `next` (then `next2`) directly after `prev` would
+    /// re-lex differently under either the context-free lexer or `prev`'s LR state, except for
+    /// nested-generic `>` `>` closers (`List<Option<Int>>`), which both `syntax.kayo` and the
+    /// Rust parser split in generic type position.
+    #[inline]
+    fn prev_merges_with(&self, prev: PrevToken<'a>, next_text: &str, next2: Option<&str>) -> bool {
+        if self.is_closing_angle_pair(prev, next_text) {
+            return false;
+        }
+        self.rt
+            .tokens_merge_under_lexer(prev.text, next_text, next2)
+    }
+
+    /// `true` when `prev` and `next_text` are two `>` tokens that `prev`'s own LR state lexes
+    /// separately (closing nested generics such as `List<Option<Int>>`), independent of whether
+    /// the input wrote `>>` or `> >`.
+    #[inline]
+    fn is_closing_angle_pair(&self, prev: PrevToken<'a>, next_text: &str) -> bool {
+        prev.text == ">"
+            && next_text == ">"
+            && prev.lr_state != ARENA_NO_LR_STATE
+            && !self
+                .rt
+                .tokens_merge_in_state(prev.lr_state, prev.tid, prev.text, next_text, None)
+    }
+
     /// Resolves exact asymmetric spacing between `prev` and `(next_tid, next_text, next_left)`
     /// with lazy `next2` lookup (only computed when `raw_decision == false`, saving ~70% of
     /// lookahead slices!).
+    ///
+    /// The decision depends only on the two tokens, their edges, and `prev`'s LR state — never on
+    /// the input spacing between them.
     #[inline]
     fn decide_space(
         &mut self,
@@ -741,12 +767,14 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         next_text: &str,
         next_left: EdgeSpacing,
         next_tok_for_lookahead: Option<TokenId>,
-        adjacent_raw: bool,
     ) -> bool {
         if self.collect_coverage {
             self.coverage
                 .token_pairs_hit
                 .insert((prev.text.to_owned(), next_text.to_owned()));
+            if prev.tid != u16::MAX && next_tid != u16::MAX {
+                self.coverage.token_term_pairs_hit.insert((prev.tid, next_tid));
+            }
         }
 
         // L1-resident 2-bit fast path when both edges are Default and neither coverage nor mutant is active.
@@ -754,7 +782,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             && self.mutant.is_none()
             && prev.right_edge == EdgeSpacing::Default
             && next_left == EdgeSpacing::Default
-            && !(prev.text == ">" && next_text == ">" && adjacent_raw)
+            && !(prev.text == ">" && next_text == ">")
             && let Some(mode) = self.policy.root_space_mode(prev.tid, next_tid)
         {
             return match mode {
@@ -763,19 +791,12 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 RootSpace::NoSpaceCheckMerge => {
                     let next2 =
                         next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
-                    self.rt
-                        .tokens_merge_under_lexer(prev.text, next_text, next2, adjacent_raw)
+                    self.prev_merges_with(prev, next_text, next2)
                 }
             };
         }
 
-        let raw_decision = self.decide_space_raw(
-            prev,
-            next_tid,
-            next_text,
-            next_left,
-            adjacent_raw,
-        );
+        let raw_decision = self.decide_space_raw(prev, next_tid, next_text, next_left);
         if raw_decision {
             return true;
         }
@@ -786,8 +807,14 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             return false;
         }
         let next2 = next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
-        self.rt
-            .tokens_merge_under_lexer(prev.text, next_text, next2, adjacent_raw)
+        let merges = self.prev_merges_with(prev, next_text, next2);
+        if merges && self.collect_coverage {
+            let policy = self.policy;
+            for h in formed_merge_hazards(&policy.merge_hazards, prev.text, next_text, next2) {
+                self.coverage.merge_hazards_hit.insert(h.clone());
+            }
+        }
+        merges
     }
 
     #[inline]
@@ -797,7 +824,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         next_tid: u16,
         next_text: &str,
         next_left: EdgeSpacing,
-        adjacent_raw: bool,
     ) -> bool {
         let break_tight = self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
 
@@ -823,8 +849,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         if prev.right_edge == EdgeSpacing::ShallowTight || next_left == EdgeSpacing::ShallowTight {
             return break_tight;
         }
-        // Step 4.5: Adjacent `>>` closing nested generics (`List<Option<Int>>`).
-        if prev.text == ">" && next_text == ">" && adjacent_raw {
+        // Step 4.5: `>` `>` closing nested generics (`List<Option<Int>>`), decided by `prev`'s LR
+        // state rather than by whether the input happened to write `>>` or `> >`.
+        if self.is_closing_angle_pair(prev, next_text) {
             return false;
         }
         // Step 5: Next token's named-scope `before` override.
@@ -833,15 +860,15 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             EdgeSpacing::ScopeTight => return break_tight,
             _ => {}
         }
-        // Step 6: Root scope + default spacing rules.
-        if !self.collect_coverage && self.mutant.is_none() {
-            if let Some(mode) = self.policy.root_space_mode(prev.tid, next_tid) {
-                return mode == RootSpace::Space;
+        // Step 6: Root scope + default spacing, decided by the single compiled `root_space_mode`
+        // table in every mode; coverage and the tight-pair mutant only annotate that decision.
+        if let Some(mode) = self.policy.root_space_mode(prev.tid, next_tid) {
+            if (self.collect_coverage || break_tight)
+                && self.annotate_root_scope_decision(prev.tid, next_tid, prev.text, next_text)
+            {
+                return break_tight;
             }
-        } else if let Some(d) =
-            self.check_root_scope_slow(prev.tid, next_tid, prev.text, next_text)
-        {
-            return d;
+            return mode == RootSpace::Space;
         }
         if let (Some(&pf), Some(&nf)) = (
             self.policy.default_term_flags.get(usize::from(prev.tid)),
@@ -853,98 +880,43 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         !(matches!(next_text, "," | ";" | ")" | "]") || matches!(prev.text, "(" | "["))
     }
 
-    fn check_root_scope_slow(
+    /// Classifies which root-scope directive compiled the `root_space_raw` bit for
+    /// `(prev_tid, next_tid)` (mirroring the bit compiler's precedence exactly), records it as a
+    /// coverage hit when collecting coverage, and returns `true` iff that directive was a tight one.
+    fn annotate_root_scope_decision(
         &mut self,
         prev_tid: u16,
         next_tid: u16,
         prev: &str,
         next: &str,
-    ) -> Option<bool> {
-        let sc = &self.policy.scopes[0];
-        let break_tight = self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
-        if let (Some(&pf), Some(&nf)) = (
-            sc.term_flags.get(usize::from(prev_tid)),
-            sc.term_flags.get(usize::from(next_tid)),
-        ) {
-            if (nf & TF_SPACE_BEFORE) != 0 {
-                if self.collect_coverage {
-                    self.coverage
-                        .directives_hit
-                        .insert(format!("space_before:{next}"));
-                }
-                return Some(true);
+    ) -> bool {
+        let root_tf = &self.policy.scopes[0].term_flags;
+        let (Some(&pf), Some(&nf)) = (
+            root_tf.get(usize::from(prev_tid)),
+            root_tf.get(usize::from(next_tid)),
+        ) else {
+            return false;
+        };
+        let (verb, lit, tight) = if (nf & TF_SPACE_BEFORE) != 0 {
+            ("space_before", next, false)
+        } else if (pf & TF_SPACE_AFTER) != 0 {
+            ("space_after", prev, false)
+        } else if (nf & TF_TIGHT_BEFORE) != 0 {
+            ("tight_before", next, true)
+        } else if (pf & TF_TIGHT_AFTER) != 0 {
+            ("tight_after", prev, true)
+        } else {
+            return false;
+        };
+        if self.collect_coverage {
+            self.coverage.directives_hit.insert(format!("{verb}:{lit}"));
+            if tight {
+                self.coverage
+                    .directives_hit
+                    .insert(format!("tight_around:{lit}"));
             }
-            if (pf & TF_SPACE_AFTER) != 0 {
-                if self.collect_coverage {
-                    self.coverage
-                        .directives_hit
-                        .insert(format!("space_after:{prev}"));
-                }
-                return Some(true);
-            }
-            if (nf & TF_TIGHT_BEFORE) != 0 {
-                if self.collect_coverage {
-                    self.coverage
-                        .directives_hit
-                        .insert(format!("tight_before:{next}"));
-                    self.coverage
-                        .directives_hit
-                        .insert(format!("tight_around:{next}"));
-                }
-                return Some(break_tight);
-            }
-            if (pf & TF_TIGHT_AFTER) != 0 {
-                if self.collect_coverage {
-                    self.coverage
-                        .directives_hit
-                        .insert(format!("tight_after:{prev}"));
-                    self.coverage
-                        .directives_hit
-                        .insert(format!("tight_around:{prev}"));
-                }
-                return Some(break_tight);
-            }
-            return None;
         }
-        if sc.raw.space_before.contains(next) {
-            if self.collect_coverage {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("space_before:{next}"));
-            }
-            return Some(true);
-        }
-        if sc.raw.space_after.contains(prev) {
-            if self.collect_coverage {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("space_after:{prev}"));
-            }
-            return Some(true);
-        }
-        if sc.raw.tight_before.contains(next) {
-            if self.collect_coverage {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("tight_before:{next}"));
-                self.coverage
-                    .directives_hit
-                    .insert(format!("tight_around:{next}"));
-            }
-            return Some(break_tight);
-        }
-        if sc.raw.tight_after.contains(prev) {
-            if self.collect_coverage {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("tight_after:{prev}"));
-                self.coverage
-                    .directives_hit
-                    .insert(format!("tight_around:{prev}"));
-            }
-            return Some(break_tight);
-        }
-        None
+        tight
     }
 
     /// Unified item-by-item leading / dangling / EOF trivia state machine.
@@ -1257,8 +1229,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             let prev_tok = PrevToken {
                 text,
                 tid: t.term_id,
+                lr_state: t.lr_state,
                 right_edge: edges.right(),
-                had_trailing_trivia: t.trail_len > 0,
             };
             self.emit_verbatim_trailing_trivia(id, prev_tok);
             self.block_open_mark = false;
@@ -1286,8 +1258,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             self.left = LeftBoundary::Token(PrevToken {
                 text,
                 tid: t.term_id,
+                lr_state: t.lr_state,
                 right_edge: edges.right(),
-                had_trailing_trivia: t.trail_len > 0,
             });
             if t.has_trailing_comment() {
                 self.pending_trailing = id.0;
@@ -1298,20 +1270,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let text = self.arena.token_text(id);
         if self.sink.at_line_start() {
             self.sink.push_indent_levels(self.effective_indent(), track);
-        } else {
-            let adjacent_raw = match self.left {
-                LeftBoundary::Token(prev) => !prev.had_trailing_trivia && t.lead_len == 0,
-                _ => false,
-            };
-            if self.decide_space_after_left(
-                t.term_id,
-                text,
-                edges.left(),
-                Some(id),
-                adjacent_raw,
-            ) {
-                self.sink.push_byte(b' ', track);
-            }
+        } else if self.decide_space_after_left(t.term_id, text, edges.left(), Some(id)) {
+            self.sink.push_byte(b' ', track);
         }
 
         self.sink.push_str(text, track);
@@ -1319,8 +1279,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         self.left = LeftBoundary::Token(PrevToken {
             text,
             tid: t.term_id,
+            lr_state: t.lr_state,
             right_edge: edges.right(),
-            had_trailing_trivia: t.trail_len > 0,
         });
         if t.has_trailing_comment() {
             self.pending_trailing = id.0;
@@ -1430,19 +1390,25 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         self.flush_pending_trailing();
         let track = self.track_span();
         if self.arena.token(first_err_tok).lead_len == 0 {
-            let prev_text = match self.left {
-                LeftBoundary::Token(p) => Some(p.text),
-                LeftBoundary::VerbatimInline { last_tok, ends_with_ws: false } => last_tok,
+            let next_text = self.arena.token_text(first_err_tok);
+            let merges = match self.left {
+                LeftBoundary::Token(p) => {
+                    let next2 = self.next_non_trivia_text_after(first_err_tok);
+                    self.prev_merges_with(p, next_text, next2)
+                }
+                LeftBoundary::VerbatimInline {
+                    last_tok: Some(pt),
+                    ends_with_ws: false,
+                } => {
+                    let next2 = self.next_non_trivia_text_after(first_err_tok);
+                    self.rt.tokens_merge_under_lexer(pt, next_text, next2)
+                }
                 LeftBoundary::LineStart
                 | LeftBoundary::InlineBlockComment { .. }
-                | LeftBoundary::VerbatimInline { ends_with_ws: true, .. } => None,
+                | LeftBoundary::VerbatimInline { .. } => false,
             };
-            if let Some(pt) = prev_text {
-                let next_text = self.arena.token_text(first_err_tok);
-                let next2 = self.next_non_trivia_text_after(first_err_tok);
-                if self.rt.tokens_merge_under_lexer(pt, next_text, next2, false) {
-                    self.sink.push_byte(b' ', track);
-                }
+            if merges {
+                self.sink.push_byte(b' ', track);
             }
         }
         let raw = self.arena.node_full_text(node);
@@ -1467,8 +1433,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 self.left = LeftBoundary::Token(PrevToken {
                     text: self.arena.token_text(last_tok),
                     tid: lt.term_id,
+                    lr_state: lt.lr_state,
                     right_edge: EdgeSpacing::Default,
-                    had_trailing_trivia: false,
                 });
             }
         } else {
@@ -1524,12 +1490,12 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 let ptok = PrevToken {
                     text: txt,
                     tid: tk.term_id,
+                    lr_state: tk.lr_state,
                     right_edge: if tidx == last.0 {
                         edges.right()
                     } else {
                         EdgeSpacing::Default
                     },
-                    had_trailing_trivia: tk.trail_len > 0,
                 };
                 self.left = LeftBoundary::VerbatimInline {
                     last_tok: Some(txt),
@@ -1575,13 +1541,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let first_tid = self.arena.token(first).term_id;
         if self.sink.at_line_start() {
             self.sink.push_indent_levels(self.effective_indent(), track);
-        } else if self.decide_space_after_left(
-            first_tid,
-            first_text,
-            edges.left(),
-            Some(first),
-            false,
-        ) {
+        } else if self.decide_space_after_left(first_tid, first_text, edges.left(), Some(first)) {
             self.sink.push_byte(b' ', track);
         }
         self.emit_node_trimmed_crlf_safe(node);
@@ -1591,8 +1551,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let last_ptok = PrevToken {
             text: self.arena.token_text(last),
             tid: lt.term_id,
+            lr_state: lt.lr_state,
             right_edge: edges.right(),
-            had_trailing_trivia: lt.trail_len > 0,
         };
         if !self.verbatim_off && interior_off {
             self.verbatim_off = true;
@@ -1642,7 +1602,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 let track = self.track_span();
                 if self.sink.at_line_start() {
                     self.sink.push_indent_levels(self.effective_indent(), track);
-                } else if self.decide_space_after_left(sep_tid, sep, EdgeSpacing::Default, None, false) {
+                } else if self.decide_space_after_left(sep_tid, sep, EdgeSpacing::Default, None) {
                     self.sink.push_byte(b' ', track);
                 }
                 self.sink.push_str(sep, track);
@@ -1650,8 +1610,8 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 self.left = LeftBoundary::Token(PrevToken {
                     text: sep,
                     tid: sep_tid,
+                    lr_state: ARENA_NO_LR_STATE,
                     right_edge: EdgeSpacing::Default,
-                    had_trailing_trivia: false,
                 });
             }
             FmtOp::Newline => {
@@ -1873,6 +1833,21 @@ impl<S: PrintSink> OpSink for Printer<'_, S> {
     fn aborted(&self) -> bool {
         self.sink.aborted()
     }
+}
+
+/// Yields every hazard in `hazards` that `prev ++ next (++ next2)` would form across the `prev`
+/// boundary (i.e. the maximal-munch guard is what kept the space there).
+fn formed_merge_hazards<'h>(
+    hazards: &'h std::collections::BTreeSet<String>,
+    prev: &str,
+    next: &str,
+    next2: Option<&str>,
+) -> impl Iterator<Item = &'h String> {
+    let joined = format!("{prev}{next}{}", next2.unwrap_or(""));
+    let p_len = prev.len();
+    hazards
+        .iter()
+        .filter(move |h| h.len() > p_len && joined.starts_with(h.as_str()))
 }
 
 fn has_giant_token(arena: &SyntaxArena, node: NodeId) -> bool {

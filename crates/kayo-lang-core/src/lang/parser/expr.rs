@@ -3,10 +3,19 @@
 
 use super::Parser;
 use super::pat::lhs_pat_span;
-use crate::lang::ast::{BinOp, Expr, HandleArm, Pat, QueryClause, UnOp};
+use crate::lang::ast::{BinOp, Expr, HandleArm, Pat, QueryClause, TypeExpr, UnOp};
 use crate::lang::desugar::{pat_as_ident_or_tmp, wrap_pat_let};
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::TokenKind;
+
+/// A parsed statement awaiting the rest of its block, folded right once the tail is known.
+struct StmtFrame {
+    sp: Span,
+    /// Pattern and annotation of `let pat: ty = value;` (`discard(e);` binds `_`); `None` for
+    /// `assert(value);`.
+    binding: Option<(Pat, Option<TypeExpr>)>,
+    value: Expr,
+}
 
 impl Parser {
     pub(super) fn parse_field_inits(&mut self) -> Result<Vec<(String, Expr)>, LangError> {
@@ -43,105 +52,113 @@ impl Parser {
         Ok(())
     }
 
+    /// Parses a statement sequence `s1; ...; sN; tail` and folds it right into the nested
+    /// `Expr::Let` / `Expr::Assert` spine.
+    ///
+    /// Sequential `let`, `assert(..);` and `discard(..);` statements are collected iteratively and
+    /// do not consume [`super::MAX_PARSE_DEPTH`]; each one is charged against
+    /// [`super::MAX_STATEMENT_SPINE`] instead. Statement values and the tail are nested
+    /// expressions and are depth-charged like any other nesting.
     pub(super) fn parse_expr(&mut self) -> Result<Expr, LangError> {
-        if self.peek().kind == TokenKind::KwLet {
-            let base = self.depth;
-            let res = self.parse_let_chain();
-            self.depth = base;
-            return res;
-        }
-        if self.peek().kind == TokenKind::KwDiscard {
-            let sp = self.span();
-            self.bump();
-            self.expect(&TokenKind::LParen, "`(`")?;
-            let inner = self.parse_expr()?;
-            let rp = self.expect(&TokenKind::RParen, "`)`")?;
-            let disc = Expr::Discard(Box::new(inner), sp.merge(rp));
-            if self.eat(&TokenKind::Semi) {
-                let rest = self.with_depth(Self::parse_expr)?;
-                let end = rest.span();
-                return Ok(Expr::Let {
-                    pat: Pat::Wild(sp.merge(rp)),
-                    ty: None,
-                    value: Box::new(disc),
-                    body: Box::new(rest),
-                    span: sp.merge(end),
-                });
-            }
-            return Ok(disc);
-        }
-        let sp = self.span();
-        if self.eat(&TokenKind::KwAssert) {
-            self.expect(&TokenKind::LParen, "`(`")?;
-            let cond = self.parse_expr()?;
-            self.eat(&TokenKind::Comma);
-            let rp = self.expect(&TokenKind::RParen, "`)`")?;
-            if self.eat(&TokenKind::Semi) {
-                let rest = self.with_depth(Self::parse_expr)?;
-                let end = rest.span();
-                return Ok(Expr::Assert {
-                    cond: Box::new(cond),
-                    rest: Some(Box::new(rest)),
-                    span: sp.merge(end),
-                });
-            }
-            return Ok(Expr::Assert {
-                cond: Box::new(cond),
-                rest: None,
-                span: sp.merge(rp),
-            });
-        }
-        if self.eat(&TokenKind::KwDiscard) {
-            self.expect(&TokenKind::LParen, "`(`")?;
-            let inner = self.parse_expr()?;
-            let rp = self.expect(&TokenKind::RParen, "`)`")?;
-            let disc = Expr::Discard(Box::new(inner), sp.merge(rp));
-            if self.eat(&TokenKind::Semi) {
-                let rest = self.with_depth(Self::parse_expr)?;
-                let end = rest.span();
-                return Ok(Expr::Let {
-                    pat: Pat::Wild(sp.merge(rp)),
-                    ty: None,
-                    value: Box::new(disc),
-                    body: Box::new(rest),
-                    span: sp.merge(end),
-                });
-            }
-            return Ok(disc);
-        }
-        self.parse_bp(1)
+        let base = self.statement_spine;
+        let res = self.parse_statements();
+        self.statement_spine = base;
+        res
     }
 
-    /// `let p = v; ... body`: each binding nests the body one level deeper.
-    fn parse_let_chain(&mut self) -> Result<Expr, LangError> {
-        let mut bindings = Vec::new();
-        while self.peek().kind == TokenKind::KwLet {
-            self.charge()?;
+    fn charge_statement(&mut self) -> Result<(), LangError> {
+        if self.statement_spine >= super::MAX_STATEMENT_SPINE {
+            return Err(LangError::parse(
+                self.span(),
+                format!(
+                    "sequential statement count exceeds limit ({})",
+                    super::MAX_STATEMENT_SPINE
+                ),
+            ));
+        }
+        self.statement_spine += 1;
+        Ok(())
+    }
+
+    fn parse_statements(&mut self) -> Result<Expr, LangError> {
+        let mut frames = Vec::new();
+        let tail = loop {
             let sp = self.span();
-            self.bump();
-            let pat = self.parse_pat()?;
-            let ty = if self.eat(&TokenKind::Colon) {
-                Some(self.parse_type()?)
-            } else {
-                None
-            };
-            self.expect(&TokenKind::Eq, "`=`")?;
-            let value = self.parse_expr()?;
-            self.expect(&TokenKind::Semi, "`;`")?;
-            bindings.push((sp, pat, ty, value));
-        }
-        let mut body = self.parse_expr()?;
-        for (sp, pat, ty, value) in bindings.into_iter().rev() {
-            let end = body.span();
-            body = Expr::Let {
-                pat,
-                ty: ty.map(Box::new),
-                value: Box::new(value),
-                body: Box::new(body),
-                span: sp.merge(end),
-            };
-        }
-        Ok(body)
+            match self.peek_kind() {
+                TokenKind::KwLet => {
+                    self.charge_statement()?;
+                    self.bump();
+                    let pat = self.parse_pat()?;
+                    let ty = if self.eat(&TokenKind::Colon) {
+                        Some(self.parse_type()?)
+                    } else {
+                        None
+                    };
+                    self.expect(&TokenKind::Eq, "`=`")?;
+                    let value = self.with_depth(Self::parse_expr)?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    frames.push(StmtFrame {
+                        sp,
+                        binding: Some((pat, ty)),
+                        value,
+                    });
+                }
+                TokenKind::KwAssert => {
+                    self.bump();
+                    self.expect(&TokenKind::LParen, "`(`")?;
+                    let cond = self.with_depth(Self::parse_expr)?;
+                    self.eat(&TokenKind::Comma);
+                    let rp = self.expect(&TokenKind::RParen, "`)`")?;
+                    if !self.eat(&TokenKind::Semi) {
+                        break Expr::Assert {
+                            cond: Box::new(cond),
+                            rest: None,
+                            span: sp.merge(rp),
+                        };
+                    }
+                    self.charge_statement()?;
+                    frames.push(StmtFrame {
+                        sp,
+                        binding: None,
+                        value: cond,
+                    });
+                }
+                TokenKind::KwDiscard => {
+                    self.bump();
+                    self.expect(&TokenKind::LParen, "`(`")?;
+                    let inner = self.with_depth(Self::parse_expr)?;
+                    let disc_span = sp.merge(self.expect(&TokenKind::RParen, "`)`")?);
+                    let disc = Expr::Discard(Box::new(inner), disc_span);
+                    if !self.eat(&TokenKind::Semi) {
+                        break disc;
+                    }
+                    self.charge_statement()?;
+                    frames.push(StmtFrame {
+                        sp,
+                        binding: Some((Pat::Wild(disc_span), None)),
+                        value: disc,
+                    });
+                }
+                _ => break self.parse_bp(1)?,
+            }
+        };
+        Ok(frames.into_iter().rev().fold(tail, |body, frame| {
+            let span = frame.sp.merge(body.span());
+            match frame.binding {
+                Some((pat, ty)) => Expr::Let {
+                    pat,
+                    ty: ty.map(Box::new),
+                    value: Box::new(frame.value),
+                    body: Box::new(body),
+                    span,
+                },
+                None => Expr::Assert {
+                    cond: Box::new(frame.value),
+                    rest: Some(Box::new(body)),
+                    span,
+                },
+            }
+        }))
     }
 
     pub(super) fn parse_bp(&mut self, min_bp: u8) -> Result<Expr, LangError> {
@@ -877,7 +894,8 @@ const fn infix_bp(kind: &TokenKind) -> Option<(BinOp, u8, u8)> {
 
 #[cfg(test)]
 mod parser_depth {
-    use super::super::parse_program;
+    use super::super::{MAX_STATEMENT_SPINE, parse_program};
+    use crate::lang::ast::{Expr, TopItem};
 
     const STACK_BYTES: usize = 16 << 20;
 
@@ -894,40 +912,46 @@ mod parser_depth {
             .expect("parser thread overflowed or panicked")
     }
 
-    fn assert_depth_refused(body: &str) {
-        let src = format!("fn f(x: U8) -> U8 {{ {body} }}");
-        let err = parse_on_small_stack(src).expect_err("chain must exceed the depth limit");
-        assert!(err.contains("nesting depth exceeds limit"), "{err}");
+    const DEPTH_LIMIT: &str = "nesting depth exceeds limit";
+    const STATEMENT_LIMIT: &str = "sequential statement count exceeds limit";
+
+    fn in_fn(body: &str) -> String {
+        format!("fn f(x: U8) -> U8 {{ {body} }}")
+    }
+
+    fn assert_refused(body: &str, limit: &str) {
+        let err = parse_on_small_stack(in_fn(body)).expect_err("chain must exceed a parser limit");
+        assert!(err.contains(limit), "{err}");
     }
 
     #[test]
     fn binary_chain_refused() {
-        assert_depth_refused(&format!("{}1", "1 + ".repeat(10_000)));
+        assert_refused(&format!("{}1", "1 + ".repeat(10_000)), DEPTH_LIMIT);
     }
 
     #[test]
     fn method_chain_refused() {
-        assert_depth_refused(&format!("x{}", ".f()".repeat(10_000)));
+        assert_refused(&format!("x{}", ".f()".repeat(10_000)), DEPTH_LIMIT);
     }
 
     #[test]
     fn pipe_chain_refused() {
-        assert_depth_refused(&format!("x{}", " |> g".repeat(10_000)));
+        assert_refused(&format!("x{}", " |> g".repeat(10_000)), DEPTH_LIMIT);
     }
 
     #[test]
     fn let_chain_refused() {
-        assert_depth_refused(&format!("{}x", "let x = 1; ".repeat(10_000)));
+        assert_refused(&format!("{}x", "let x = 1; ".repeat(10_000)), STATEMENT_LIMIT);
     }
 
     #[test]
     fn assert_chain_refused() {
-        assert_depth_refused(&format!("{}x", "assert(true); ".repeat(10_000)));
+        assert_refused(&format!("{}x", "assert(true); ".repeat(10_000)), STATEMENT_LIMIT);
     }
 
     #[test]
     fn discard_chain_refused() {
-        assert_depth_refused(&format!("{}x", "discard(x); ".repeat(10_000)));
+        assert_refused(&format!("{}x", "discard(x); ".repeat(10_000)), STATEMENT_LIMIT);
     }
 
     #[test]
@@ -937,8 +961,50 @@ mod parser_depth {
             format!("{}x", "let x = 1; ".repeat(200)),
             format!("x{}", ".f()".repeat(200)),
         ] {
-            let src = format!("fn f(x: U8) -> U8 {{ {body} }}");
-            parse_on_small_stack(src).expect("chain under the depth limit parses");
+            parse_on_small_stack(in_fn(&body)).expect("chain under the depth limit parses");
         }
+    }
+
+    #[test]
+    fn three_hundred_sequential_lets_parse_flat_without_consuming_depth() {
+        let lets = "let x = 1; ".repeat(300);
+        let program = parse_program(&in_fn(&format!("{lets}x"))).expect("300 sequential lets parse");
+        let TopItem::Fn(f) = &program.items[0] else {
+            panic!("expected a fn item, got {:?}", program.items);
+        };
+        let mut body = &f.body;
+        let mut spine = 0;
+        while let Expr::Let { body: rest, .. } = body {
+            spine += 1;
+            body = rest.as_ref();
+        }
+        assert_eq!(spine, 300);
+        assert!(matches!(body, Expr::Var(name, _) if name == "x"), "{body:?}");
+
+        let parens = format!("{lets}{}x{}", "(".repeat(200), ")".repeat(200));
+        parse_on_small_stack(in_fn(&parens)).expect("flat statements leave the depth budget untouched");
+        let mixed = "let x = 1; assert(true); discard(x); ".repeat(100);
+        parse_on_small_stack(in_fn(&format!("{mixed}x"))).expect("300 mixed statements parse");
+    }
+
+    #[test]
+    fn nested_blocks_and_parens_still_charge_depth() {
+        assert_refused(&format!("{}x{}", "{ ".repeat(300), " }".repeat(300)), DEPTH_LIMIT);
+        assert_refused(&format!("{}x{}", "(".repeat(300), ")".repeat(300)), DEPTH_LIMIT);
+        assert_refused(
+            &format!("let y = {}x{}; y", "(".repeat(300), ")".repeat(300)),
+            DEPTH_LIMIT,
+        );
+    }
+
+    #[test]
+    fn statement_spine_is_bounded_across_nested_blocks() {
+        let nested = |blocks: usize| {
+            let open = format!("{}{{ ", "let x = 1; ".repeat(300)).repeat(blocks);
+            format!("{open}x{}", " }".repeat(blocks))
+        };
+        let within = MAX_STATEMENT_SPINE / 300;
+        parse_on_small_stack(in_fn(&nested(within))).expect("statements within the spine budget parse");
+        assert_refused(&nested(within + 1), STATEMENT_LIMIT);
     }
 }

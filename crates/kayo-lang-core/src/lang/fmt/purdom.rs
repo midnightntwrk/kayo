@@ -188,7 +188,7 @@ pub(crate) fn op_dfa_lr_merge_hazard_sweep(
                     u32::try_from(idx).unwrap_or(0),
                 ))
             });
-            if !rt.tokens_merge_under_lexer(t0, t1, t2, false) {
+            if !rt.tokens_merge_under_lexer(t0, t1, t2) {
                 continue;
             }
             let key = (t0.to_owned(), t1.to_owned(), t2.unwrap_or("").to_owned());

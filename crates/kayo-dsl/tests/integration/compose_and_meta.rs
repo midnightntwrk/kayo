@@ -85,10 +85,15 @@ impl Package {
         file
     }
     fn generate(&self, file: &Path, machine: &str, kind: &str, args: &[&str], expected: &str) {
-        let expect_counterexample = matches!(
-            expected,
-            "theorem overlap" | "theorem noncommuting" | "theorem violation" | "theorem interference"
-        );
+        // A failed one-step commutation leaves confluence open: only `nonconfluent` refutes it.
+        let unproved_suffix = match expected {
+            "theorem overlap"
+            | "theorem nonconfluent"
+            | "theorem violation"
+            | "theorem interference" => Some("Counterexample.lean"),
+            "theorem noncommuting" => Some("Inconclusive.lean"),
+            _ => None,
+        };
         let out = kayo_process::run(
             &ProcessSpec::new(cli())
                 .args(["lean", "meta"])
@@ -98,10 +103,10 @@ impl Package {
                 .args(args),
         )
         .expect("generate proof");
-        if expect_counterexample {
+        if unproved_suffix.is_some() {
             assert!(
                 !out.success(),
-                "counterexample meta generation must exit non-zero: {}",
+                "meta generation without a proof must exit non-zero: {}",
                 out.stdout_lossy()
             );
         } else {
@@ -113,12 +118,25 @@ impl Package {
             .find(|e| {
                 let fname = e.file_name().to_string_lossy().into_owned();
                 fname.starts_with(&format!("{machine}Meta"))
-                    && (!expect_counterexample || fname.ends_with("Counterexample.lean"))
+                    && unproved_suffix.is_none_or(|suffix| fname.ends_with(suffix))
                     && fs::read_to_string(e.path()).is_ok_and(|s| s.contains(expected))
             })
             .expect("expected theorem")
             .path();
         let src = fs::read_to_string(proof).expect("proof");
+        if unproved_suffix == Some("Inconclusive.lean") {
+            assert!(
+                !src.contains("Confluent") && !src.contains("theorem nonconfluent"),
+                "an inconclusive module must not state a confluence verdict: {src}"
+            );
+            assert!(
+                fs::read_dir(&self.0).expect("package").flatten().all(|e| !e
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with("ConfluenceCounterexample.lean")),
+                "a failed one-step commutation must not be reported as a counterexample"
+            );
+        }
         assert_eq!(
             src.lines()
                 .filter(|l| l.contains("import "))
@@ -161,9 +179,12 @@ def Funded (c : TreasuryCfg) : Prop := 0 ≤ c.tapes.balance ∧ c.tapes.balance
 theorem funded (h : __KayoHooks) : Preserved (TreasuryStepRel h) Funded := by
   rintro a b ⟨ev, step⟩ hi
   cases step with
-  | rule_credit_0 hit =>
-    simp [Treasury_rule_credit_0, Bind.bind, Pure.pure, Funded, KayoLift.kLift, KayoInt.kAdd, kayoCheckInt] at *
-    grind
+  | auto ha =>
+    cases ha with
+    | rule_credit_0 hit =>
+      simp [Treasury_rule_credit_0, Bind.bind, Pure.pure, Funded, KayoLift.kLift, KayoInt.kAdd, kayoCheckInt, KayoStepOut.toRule] at *
+      grind
+    | skip_credit_0 _ next => cases next
 
 def Valid (p : Pool__Worker) : Prop :=
   ∀ k w, p.items.get k = some w → k < p.next_id ∧ 0 < w.toCfg.tapes.quota ∧ w.toCfg.state = .Ready
@@ -219,7 +240,7 @@ theorem good (h : __KayoHooks) : Preserved (Action h) Good := by
     exact ⟨money,pool⟩
   | c hit =>
     obtain ⟨rfl, rfl, paid⟩ := credit_rule h hit
-    exact ⟨funded h ⟨none, .rule_credit_0 paid⟩ money,pool⟩
+    exact ⟨funded h ⟨none, .auto (.rule_credit_0 paid)⟩ money,pool⟩
   | s hit =>
     simp [LedgerCoord_rule_spawn_worker_2, __kayo_fn_Pool__Worker__spawn,
       Bind.bind, Pure.pure, KayoLift.kLift, KayoRes.bind, KayoInt.kAdd] at hit
@@ -396,6 +417,38 @@ machine ReadConflict {
         "confluence",
         &[],
         "theorem noncommuting",
+    );
+    p.audit();
+}
+
+#[test]
+fn confluent_noncommuting_square_is_inconclusive_and_divergence_is_refuted() {
+    // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3 is confluent although `fork_a` and `fork_b` do not commute.
+    let square = r"
+machine Square {
+    tapes { node: Int, }
+    rule fork_a { node: 0 => 1, }
+    rule fork_b { node: 0 => 2, }
+    rule close_a { node: 1 => 3, }
+    rule close_b { node: 2 => 3, }
+}";
+    let p = Package::new("square");
+    p.generate(
+        &p.fixture(square),
+        "Square",
+        "confluence",
+        &[],
+        "theorem noncommuting",
+    );
+    p.audit();
+    // 1 -> 3 and 2 -> 4 end in distinct terminal configurations.
+    let p = Package::new("divergent-square");
+    p.generate(
+        &p.fixture(&square.replace("node: 2 => 3", "node: 2 => 4")),
+        "Square",
+        "confluence",
+        &[],
+        "theorem nonconfluent",
     );
     p.audit();
 }

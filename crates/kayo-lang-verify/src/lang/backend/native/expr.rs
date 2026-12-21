@@ -1037,7 +1037,7 @@ impl<'a> EmitCtx<'a> {
             ),
             B::BytesZeros => {
                 format!(
-                    "__kayo_bytes_zeros({})",
+                    "__kayo_bytes_zeros({})?",
                     self.emit_expr(&as_[0], Some(&TypeExpr::U64))
                 )
             }
@@ -2198,51 +2198,37 @@ impl<'a> EmitCtx<'a> {
             })
             .sum();
         let raw_v = self.fresh("bits");
-        let _ = write!(out, "let {raw_v}: u128 = ({val_var}) as u128; ");
+        let _ = write!(
+            out,
+            "let Some({raw_v}) = KayoBitsCarrier::k_bits(&({val_var})) else {{ {fail_stmt}; }}; "
+        );
         let mut rem = total;
         for bf in bfs {
             match bf {
                 BitField::Lit { value, width, .. } => {
                     rem = rem.saturating_sub(*width);
-                    let mask = (1u128 << *width) - 1;
-                    let _ = write!(
-                        out,
-                        "if (({raw_v} >> {rem}) & {mask}u128) != {value}u128 {{ {fail_stmt}; }} "
-                    );
+                    if let Some(lit) = crate::lang::u256::KayoU256::from_i128(*value) {
+                        let _ = write!(
+                            out,
+                            "if {raw_v}.extract_bits({rem}, {width}) != KayoU256({:?}) {{ {fail_stmt}; }} ",
+                            lit.0
+                        );
+                    } else {
+                        let _ = write!(out, "if true {{ {fail_stmt}; }} ");
+                    }
                 }
                 BitField::Var { name, width, .. } => {
                     rem = rem.saturating_sub(*width);
-                    let mask = if *width >= 128 {
-                        u128::MAX
-                    } else {
-                        (1u128 << *width) - 1
-                    };
                     let ext = self.fresh("bf");
-                    let field_w = crate::lang::core_ir::IntWidth::for_bit_width(*width);
-                    let (rty, conv) = match field_w {
-                        crate::lang::core_ir::IntWidth::U8 => {
-                            ("u8", format!("(({raw_v} >> {rem}) & {mask}u128) as u8"))
-                        }
-                        crate::lang::core_ir::IntWidth::U16 => {
-                            ("u16", format!("(({raw_v} >> {rem}) & {mask}u128) as u16"))
-                        }
-                        crate::lang::core_ir::IntWidth::U32 => {
-                            ("u32", format!("(({raw_v} >> {rem}) & {mask}u128) as u32"))
-                        }
-                        crate::lang::core_ir::IntWidth::U64 => {
-                            ("u64", format!("(({raw_v} >> {rem}) & {mask}u128) as u64"))
-                        }
-                        crate::lang::core_ir::IntWidth::U256 => (
-                            "KayoU256",
-                            format!("KayoU256::from_u128(({raw_v} >> {rem}) & {mask}u128)"),
-                        ),
-                        crate::lang::core_ir::IntWidth::I64 => {
-                            ("i64", format!("(({raw_v} >> {rem}) & {mask}u128) as i64"))
-                        }
-                        crate::lang::core_ir::IntWidth::Int => (
-                            "KayoInt",
-                            format!("KayoInt::from((({raw_v} >> {rem}) & {mask}u128) as i128)"),
-                        ),
+                    let bits = format!("{raw_v}.extract_bits({rem}, {width})");
+                    let (rty, conv) = match W::for_bit_width(*width) {
+                        W::U8 => ("u8", format!("{bits}.to_u8()")),
+                        W::U16 => ("u16", format!("{bits}.to_u16()")),
+                        W::U32 => ("u32", format!("{bits}.to_u32()")),
+                        W::U64 => ("u64", format!("{bits}.to_u64()")),
+                        W::U256 => ("KayoU256", bits),
+                        W::I64 => ("i64", format!("{bits}.to_u64() as i64")),
+                        W::Int => ("KayoInt", format!("KayoInt::from_words({bits}.0)")),
                     };
                     let _ = write!(out, "let {ext}: {rty} = {conv}; ");
                     let rn = bare_ident(name);

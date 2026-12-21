@@ -4,6 +4,9 @@
 //! Untrusted `.olean` files are never loaded into an in-process Lean verifier:
 //! - `lake check [--paranoid] --json` builds, exports via `leanexport`, replays through Lean's
 //!   kernel (and all bundled external checkers under `--paranoid`), and verifies axioms.
+//!   A paranoid audit replays one immutable export through the bundled checkers side by side,
+//!   each under the sandbox Lake gives it, while `lake check` checks the axioms and runs
+//!   `Lean default`.
 //! - `lake comparator --config <json> [--paranoid] --json` checks theorem statement preservation
 //!   and axioms in an isolated kernel.
 //! - A streaming Rust NDJSON pass over `leanexport` enforces Kayo's totality and isolation policy
@@ -13,17 +16,28 @@ mod inputs;
 pub use inputs::package_digest;
 
 use super::TOOLCHAIN;
+use crate::lang::cache::{
+    ArtifactCache, CacheKey, LeanReplayKey, detect_external_tools, load_outcome_record,
+    store_outcome_record,
+};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Error};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Environment variable that explicitly opts into `lake check/comparator --inadvisably-no-sandbox`
 /// for nested Linux sandbox environments where `bwrap` cannot create user namespaces.
 pub const KAYO_LEAN_NO_SANDBOX_ENV: &str = "KAYO_LEAN_NO_SANDBOX";
+
+/// Environment variable bounding how many kernel checkers replay one export at the same time.
+///
+/// The default is the available parallelism, at most one worker per pinned checker.
+/// `1` leaves the whole replay to `lake check --paranoid`, which runs its checkers in sequence.
+pub const KAYO_LEAN_KERNEL_JOBS_ENV: &str = "KAYO_LEAN_KERNEL_JOBS";
 
 /// Permitted standard Lean 4 kernel axioms.
 pub const PERMITTED_AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
@@ -36,6 +50,52 @@ pub const PARANOID_CHECKERS: [&str; 6] = [
     "nanoda",
     "con-leche",
     "con-ron",
+];
+
+/// The checker `lake check` always runs itself.
+const LEAN_DEFAULT: &str = "Lean default";
+
+/// A checker bundled with the pinned toolchain besides `leanchecker`.
+struct BundledKernel {
+    name: &'static str,
+    exe: &'static str,
+    args: &'static [&'static str],
+    /// The checker reads a configuration file that names the export, not the export path.
+    config: bool,
+}
+
+/// The commands of Lake 4.37 `Lake.CLI.Check.bundledKernels`, which `--paranoid` runs in sequence.
+static BUNDLED_KERNELS: [BundledKernel; 5] = [
+    BundledKernel {
+        name: "Lean paranoid",
+        exe: "leanchecker-paranoid",
+        args: &["--silent", "--from-export"],
+        config: false,
+    },
+    BundledKernel {
+        name: "lean4lean",
+        exe: "lean4lean",
+        args: &["--import"],
+        config: false,
+    },
+    BundledKernel {
+        name: "nanoda",
+        exe: "nanoda_bin",
+        args: &[],
+        config: true,
+    },
+    BundledKernel {
+        name: "con-leche",
+        exe: "con-leche",
+        args: &[],
+        config: false,
+    },
+    BundledKernel {
+        name: "con-ron",
+        exe: "con-ron",
+        args: &[],
+        config: false,
+    },
 ];
 
 /// Operation on a pinned Lake package.
@@ -185,10 +245,11 @@ fn check_toolchain(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Discover Lean modules, including declared source roots under the package tools directory.
+/// Discover Lean modules, including declared source roots under the package tools directory
+/// and declared source roots outside the package.
 pub(crate) fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
     collect_module_tree(dir, prefix, true, out)?;
-    for root in inputs::tools_roots(dir)? {
+    for root in inputs::extra_source_roots(dir)? {
         collect_module_tree(&root, "", false, out)?;
     }
     Ok(())
@@ -300,6 +361,43 @@ fn ensure_lake_manifest(dir: &Path, modules: &[String]) -> io::Result<()> {
     let out = spec.arg("build").run().map_err(proc_err)?;
     checked_output(&out, "lake build (manifest initialization)")?;
     Ok(())
+}
+
+/// Build exactly `targets` from their current sources.
+///
+/// The default targets of a package can omit a module, and an omitted module keeps whatever
+/// `.olean` an earlier build left behind. Naming every audited module makes Lake rebuild each
+/// one whose source changed, and fail for a module that no library of the package owns, before
+/// `leanexport` reads it. `sources` is the full module list of a `-Ksources` configuration.
+fn build_modules(
+    dir: &Path,
+    sources: &[String],
+    targets: &[String],
+    label: &str,
+) -> io::Result<()> {
+    if targets.is_empty() {
+        return Err(Error::other("no Lean modules found to audit"));
+    }
+    let mut spec = lake_command()
+        .current_dir(dir)
+        .timeout(std::time::Duration::from_secs(600));
+    if uses_sources_config(dir) && !sources.is_empty() {
+        spec = spec
+            .arg("-R")
+            .arg(format!("-Ksources={}", sources.join(",")));
+    }
+    let out = spec
+        .arg("build")
+        .args(module_targets(targets))
+        .run()
+        .map_err(proc_err)?;
+    checked_output(&out, label)?;
+    Ok(())
+}
+
+/// Lake target specifiers that select the Lean artifacts of each module.
+fn module_targets(modules: &[String]) -> Vec<String> {
+    modules.iter().map(|module| format!("+{module}")).collect()
 }
 
 fn parse_lake_json<T: for<'de> Deserialize<'de>>(stdout: &str, label: &str) -> io::Result<T> {
@@ -770,7 +868,7 @@ fn verify_all_modules_are_default_targets(dir: &Path, modules: &[String]) -> io:
     for root in top_roots {
         let covered = if lakefile_lean.is_file() {
             // Check if `@[default_target]` precedes a declaration mentioning `root` (as lib name,
-            // root, or glob), e.g. `lean_lib Spec`, `lean_lib KayoBridgeExamples where globs := #[.submodules `examples]`.
+            // root, or glob), e.g. `lean_lib Spec`, `lean_lib KayoBridgeExamples where globs := #[.submodules `examples, .one `KayoBridge.RuleOutcome]`.
             lakefile_lean_covers_root(&manifest_text, root)
         } else {
             // In lakefile.toml, check that `root` appears either directly in `defaultTargets` or
@@ -1053,28 +1151,603 @@ fn validate_lake_check_json(
     Ok((kernels, axioms))
 }
 
+/// Evidence requirements of one kernel replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReplayPolicy {
+    sandboxed: bool,
+    paranoid: bool,
+}
+
+/// Kernel verdicts on one immutable export, as stored in the replay cache.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+struct ReplayEvidence {
+    judgement: String,
+    sandboxed: bool,
+    /// Judgement of every checker that ran, by name.
+    kernels: BTreeMap<String, String>,
+    axioms: Vec<String>,
+}
+
+impl ReplayEvidence {
+    /// Names of the successful checkers.
+    ///
+    /// A fresh replay and a cached record pass through this one check,
+    /// so a cache hit never carries less evidence than a live run.
+    fn validate(&self, policy: ReplayPolicy) -> io::Result<Vec<String>> {
+        if policy.sandboxed && !self.sandboxed {
+            return Err(Error::other(
+                "kernel replay ran without the required sandbox",
+            ));
+        }
+        if self.judgement != "accepted" {
+            return Err(Error::other(format!(
+                "kernel replay rejected package: judgement={}",
+                self.judgement
+            )));
+        }
+        let reports = self
+            .kernels
+            .iter()
+            .map(|(name, judgement)| {
+                let step = StepOutcome {
+                    judgement: judgement.clone(),
+                    output: serde_json::Value::Null,
+                };
+                (name.clone(), step)
+            })
+            .collect();
+        let kernels = verify_kernel_reports(&reports, policy.paranoid, "kernel replay")?;
+        if let Some(axiom) = self
+            .axioms
+            .iter()
+            .find(|axiom| !PERMITTED_AXIOMS.contains(&axiom.as_str()))
+        {
+            return Err(Error::other(format!(
+                "kernel replay reported non-standard axiom `{axiom}`"
+            )));
+        }
+        Ok(kernels)
+    }
+}
+
+/// Replay through `run` unless `cache` holds evidence that satisfies `policy` in full.
+///
+/// Only validated evidence is stored, and an invalid record counts as a miss.
+fn replay_cached(
+    cache: Option<(&dyn ArtifactCache, &CacheKey)>,
+    policy: ReplayPolicy,
+    run: impl FnOnce() -> io::Result<ReplayEvidence>,
+) -> io::Result<(ReplayEvidence, Vec<String>)> {
+    if let Some((cache, key)) = cache
+        && let Some(hit) = load_outcome_record::<ReplayEvidence>(cache, key)
+        && let Ok(kernels) = hit.validate(policy)
+    {
+        return Ok((hit, kernels));
+    }
+    let evidence = run()?;
+    let kernels = evidence.validate(policy)?;
+    if let Some((cache, key)) = cache {
+        store_outcome_record(cache, key, &evidence);
+    }
+    Ok((evidence, kernels))
+}
+
+/// `bin` directory of the pinned toolchain, where Lake finds every bundled checker.
+fn toolchain_bin() -> io::Result<PathBuf> {
+    static BIN: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let output = kayo_process::ProcessSpec::new("lean")
+            .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+            .arg("--print-prefix")
+            .timeout(std::time::Duration::from_secs(30))
+            .run()
+            .map_err(|err| err.to_string())?;
+        if !output.success() {
+            return Err(format!(
+                "lean --print-prefix failed ({}): {}",
+                output.status,
+                output.stderr_lossy()
+            ));
+        }
+        let bin = Path::new(output.stdout_lossy().trim()).join("bin");
+        if bin.is_dir() {
+            Ok(bin)
+        } else {
+            Err(format!("Lean toolchain has no {}", bin.display()))
+        }
+    })
+    .clone()
+    .map_err(Error::other)
+}
+
+/// Resolve `name` as Lake's `whichExe` does, without leaving the result to a cleared `PATH`.
+fn resolve_executable(name: &OsStr) -> io::Result<PathBuf> {
+    let direct = Path::new(name);
+    if direct.components().count() > 1 {
+        return std::path::absolute(direct);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| {
+            Error::other(format!(
+                "`{}` was not found on PATH",
+                name.to_string_lossy()
+            ))
+        })
+}
+
+/// Executables that put a checker under Lake's `bwrap` sandbox.
+struct Sandbox {
+    env: PathBuf,
+    bwrap: PathBuf,
+}
+
+impl Sandbox {
+    fn resolve() -> io::Result<Self> {
+        let bwrap = std::env::var_os("COMPARATOR_BWRAP").unwrap_or_else(|| "bwrap".into());
+        Ok(Self {
+            env: resolve_executable(OsStr::new("env"))?,
+            bwrap: resolve_executable(&bwrap)?,
+        })
+    }
+}
+
+fn file_digest(domain: &[u8], path: &Path) -> io::Result<blake3::Hash> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    Ok(hasher.finalize())
+}
+
+/// Digest of an executable, memoized under its path, size and modification time.
+fn executable_digest(path: &Path) -> io::Result<String> {
+    type Stat = (u64, Option<std::time::SystemTime>);
+    static MEMO: Mutex<BTreeMap<PathBuf, (Stat, String)>> = Mutex::new(BTreeMap::new());
+
+    let meta = fs::metadata(path)?;
+    let stat: Stat = (meta.len(), meta.modified().ok());
+    let known = MEMO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(path)
+        .filter(|(seen, _)| *seen == stat)
+        .map(|(_, digest)| digest.clone());
+    if let Some(digest) = known {
+        return Ok(digest);
+    }
+    let digest = file_digest(b"kayo-lang-verify:v1:lean-checker\0", path)?
+        .to_hex()
+        .to_string();
+    MEMO.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(path.to_owned(), (stat, digest.clone()));
+    Ok(digest)
+}
+
+/// Executable digest of every tool whose verdict enters the replay evidence under `policy`.
+fn replay_tools(
+    policy: ReplayPolicy,
+    bin: &Path,
+    sandbox: Option<&Sandbox>,
+) -> io::Result<BTreeMap<String, String>> {
+    let mut tools = BTreeMap::new();
+    let mut add = |name: &str, path: &Path| -> io::Result<()> {
+        tools.insert(name.to_owned(), executable_digest(path)?);
+        Ok(())
+    };
+    add("lake", &bin.join("lake"))?;
+    add(LEAN_DEFAULT, &bin.join("leanchecker"))?;
+    if policy.paranoid {
+        for kernel in &BUNDLED_KERNELS {
+            add(kernel.name, &bin.join(kernel.exe))?;
+        }
+    }
+    if let Some(sandbox) = sandbox {
+        add("bwrap", &sandbox.bwrap)?;
+    }
+    Ok(tools)
+}
+
+/// Inputs shared by every checker that replays one export.
+struct KernelContext<'a> {
+    dir: &'a Path,
+    export: &'a Path,
+    bin: &'a Path,
+    sandbox: Option<&'a Sandbox>,
+    /// Working directory of the checker, as Lake's `osTmpdir`.
+    cwd: PathBuf,
+    threads: Option<OsString>,
+}
+
+/// Command line of one bundled checker, as Lake's `runExternalKernel` and `buildSandboxArgs`
+/// assemble it: the root is read-only, home and temporary directories are covered, the
+/// environment and every namespace are dropped, and only the checker's inputs are bound back.
+fn kernel_command(
+    kernel: &BundledKernel,
+    context: &KernelContext<'_>,
+    config: Option<&Path>,
+) -> Vec<OsString> {
+    let exe = context.bin.join(kernel.exe);
+    let prefix = context.bin.parent().unwrap_or(context.bin);
+    let mut argv = Vec::<OsString>::new();
+    if let Some(sandbox) = context.sandbox {
+        argv.extend([
+            sandbox.env.clone().into_os_string(),
+            "-i".into(),
+            sandbox.bwrap.clone().into_os_string(),
+        ]);
+        argv.extend(
+            [
+                "--ro-bind",
+                "/",
+                "/",
+                "--tmpfs",
+                "/home",
+                "--tmpfs",
+                "/root",
+                "--tmpfs",
+                "/run/user",
+                "--tmpfs",
+                "/tmp",
+                "--dir",
+                "/tmp/home",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--clearenv",
+                "--tmpfs",
+                "/run",
+                "--tmpfs",
+                "/var",
+            ]
+            .map(OsString::from),
+        );
+        for path in config
+            .into_iter()
+            .chain([context.export, exe.as_path(), prefix])
+        {
+            let path = path.as_os_str();
+            argv.extend([OsStr::new("--ro-bind"), path, path].map(OsStr::to_os_string));
+        }
+        if let Some(threads) = &context.threads {
+            argv.extend(
+                [
+                    OsStr::new("--setenv"),
+                    OsStr::new("LEAN_NUM_THREADS"),
+                    threads.as_os_str(),
+                ]
+                .map(OsStr::to_os_string),
+            );
+        }
+        argv.extend(
+            [
+                "--setenv",
+                "LEAN_ABORT_ON_PANIC",
+                "1",
+                "--setenv",
+                "HOME",
+                "/tmp/home",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--chdir",
+            ]
+            .map(OsString::from),
+        );
+        argv.extend([context.cwd.clone().into_os_string(), "--".into()]);
+    }
+    argv.push(exe.into_os_string());
+    argv.extend(kernel.args.iter().map(|arg| OsString::from(*arg)));
+    argv.push(config.unwrap_or(context.export).into());
+    argv
+}
+
+/// The configuration Lake writes for a checker that does not take the export path.
+fn kernel_config(export: &Path) -> io::Result<tempfile::NamedTempFile> {
+    use std::io::Write as _;
+    let export = export
+        .to_str()
+        .ok_or_else(|| Error::other("export path is not UTF-8"))?;
+    let mut file = tempfile::Builder::new()
+        .prefix("kayo-lean-kernel-")
+        .suffix(".json")
+        .tempfile()?;
+    let config = serde_json::json!({
+        "use_stdin": false,
+        "export_file_path": export,
+        "permitted_axioms": PERMITTED_AXIOMS,
+        "unpermitted_axiom_hard_error": false,
+        "num_threads": 4,
+        "nat_extension": true,
+        "string_extension": true,
+    });
+    file.write_all(config.to_string().as_bytes())?;
+    file.flush()?;
+    Ok(file)
+}
+
+fn run_kernel_process(
+    kernel: &BundledKernel,
+    context: &KernelContext<'_>,
+) -> io::Result<kayo_process::ProcessOutput> {
+    let config = kernel
+        .config
+        .then(|| kernel_config(context.export))
+        .transpose()?;
+    let command = kernel_command(
+        kernel,
+        context,
+        config.as_ref().map(tempfile::NamedTempFile::path),
+    );
+    let Some((program, args)) = command.split_first() else {
+        return Err(Error::other("empty kernel command"));
+    };
+    let mut spec = kayo_process::ProcessSpec::new(program)
+        .args(args)
+        .timeout(std::time::Duration::from_secs(600));
+    spec = if context.sandbox.is_some() {
+        spec.current_dir(context.dir)
+    } else {
+        spec.current_dir(&context.cwd)
+            .env("LEAN_ABORT_ON_PANIC", "1")
+    };
+    spec.run().map_err(proc_err)
+}
+
+/// Lake's verdict on one checker: it accepts the export exactly when it exits with status zero.
+fn run_kernel(kernel: &BundledKernel, context: &KernelContext<'_>) -> StepOutcome {
+    let (judgement, output) = match run_kernel_process(kernel, context) {
+        Ok(output) if output.success() => ("success", serde_json::Value::Null),
+        Ok(output) => (
+            "failure",
+            serde_json::json!({"proc": {
+                "stdout": output.stdout_lossy(),
+                "stderr": format!(
+                    "{}\n{} exited with {}",
+                    output.stderr_lossy(),
+                    kernel.name,
+                    output.status
+                ),
+            }}),
+        ),
+        Err(err) => (
+            "failure",
+            serde_json::json!({"str": {"string": format!(
+                "Error while interacting with {} kernel: {err}",
+                kernel.name
+            )}}),
+        ),
+    };
+    StepOutcome {
+        judgement: judgement.to_owned(),
+        output,
+    }
+}
+
+/// Run every job on at most `workers` threads and return the results in job order.
+fn run_bounded<T: Send, R: Send>(
+    jobs: Vec<T>,
+    workers: usize,
+    run: impl Fn(T) -> R + Sync,
+) -> io::Result<Vec<R>> {
+    let total = jobs.len();
+    let queue = Mutex::new(jobs.into_iter().enumerate());
+    let results = Mutex::new(Vec::with_capacity(total));
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..workers.clamp(1, total.max(1)) {
+            handles.push(scope.spawn(|| {
+                loop {
+                    let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                    let Some((index, job)) = next else {
+                        break;
+                    };
+                    let result = run(job);
+                    results
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((index, result));
+                }
+            }));
+        }
+        for handle in handles {
+            // A panic leaves its job without a result, which the count below reports.
+            let _ = handle.join();
+        }
+    });
+    let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if results.len() != total {
+        return Err(Error::other("a kernel checker thread panicked"));
+    }
+    results.sort_by_key(|(index, _)| *index);
+    Ok(results.into_iter().map(|(_, result)| result).collect())
+}
+
+/// Number of checkers that may replay one export at the same time.
+fn kernel_jobs() -> usize {
+    std::env::var(KAYO_LEAN_KERNEL_JOBS_ENV)
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&jobs| jobs > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        })
+        .min(PARANOID_CHECKERS.len())
+}
+
+/// Run `lake check --from-export <export> [--paranoid] --json` in `dir` and parse its report.
+fn lake_check_from_export(
+    dir: &Path,
+    export: &Path,
+    policy: ReplayPolicy,
+) -> io::Result<LakeCheckJson> {
+    let mut spec = lake_command()
+        .current_dir(dir)
+        .arg("check")
+        .arg("--from-export")
+        .arg(export)
+        .timeout(std::time::Duration::from_secs(600));
+    if policy.paranoid {
+        spec = spec.arg("--paranoid");
+    }
+    if !policy.sandboxed {
+        spec = spec.arg("--inadvisably-no-sandbox");
+    }
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
+        return Err(format_sandbox_hint(&output, "lake check --from-export"));
+    }
+    parse_lake_json(
+        &String::from_utf8_lossy(&output.stdout),
+        "lake check --from-export",
+    )
+}
+
+/// Replay with Lake alone, which runs every checker `policy` requires in sequence.
+fn replay_with_lake(dir: &Path, export: &Path, policy: ReplayPolicy) -> io::Result<ReplayEvidence> {
+    let parsed = lake_check_from_export(dir, export, policy)?;
+    let (_, axioms) = validate_lake_check_json(&parsed, policy.paranoid, true)?;
+    Ok(ReplayEvidence {
+        judgement: parsed.judgement,
+        sandboxed: parsed.sandboxed,
+        kernels: parsed
+            .report
+            .kernel_reports
+            .into_iter()
+            .map(|(name, step)| (name, step.judgement))
+            .collect(),
+        axioms,
+    })
+}
+
+enum ReplayOutput {
+    Lake(Box<io::Result<LakeCheckJson>>),
+    Kernel(&'static str, StepOutcome),
+}
+
+/// Replay the export through all six pinned checkers on at most `workers` threads.
+///
+/// `lake check` without `--paranoid` checks the axioms and runs `Lean default`,
+/// while each bundled checker runs beside it under the sandbox Lake would give it.
+fn replay_concurrently(
+    dir: &Path,
+    export: &Path,
+    policy: ReplayPolicy,
+    bin: &Path,
+    sandbox: Option<&Sandbox>,
+    workers: usize,
+) -> io::Result<ReplayEvidence> {
+    let export = fs::canonicalize(export)?;
+    let context = KernelContext {
+        dir,
+        export: &export,
+        bin,
+        sandbox,
+        cwd: std::env::temp_dir(),
+        threads: std::env::var_os("LEAN_NUM_THREADS"),
+    };
+    let lake_policy = ReplayPolicy {
+        paranoid: false,
+        ..policy
+    };
+    let jobs: Vec<Option<&'static BundledKernel>> = std::iter::once(None)
+        .chain(BUNDLED_KERNELS.iter().map(Some))
+        .collect();
+    let outputs = run_bounded(jobs, workers, |job| match job {
+        None => ReplayOutput::Lake(Box::new(lake_check_from_export(dir, &export, lake_policy))),
+        Some(kernel) => ReplayOutput::Kernel(kernel.name, run_kernel(kernel, &context)),
+    })?;
+
+    let mut lake = None;
+    let mut reports = BTreeMap::new();
+    for output in outputs {
+        match output {
+            ReplayOutput::Lake(parsed) => lake = Some((*parsed)?),
+            ReplayOutput::Kernel(name, step) => {
+                reports.insert(name.to_owned(), step);
+            }
+        }
+    }
+    let lake = lake.ok_or_else(|| Error::other("lake check produced no report"))?;
+    let (_, axioms) = validate_lake_check_json(&lake, false, true)?;
+    for (name, step) in lake.report.kernel_reports {
+        if reports.insert(name.clone(), step).is_some() {
+            return Err(Error::other(format!(
+                "lake check reported kernel `{name}` twice"
+            )));
+        }
+    }
+    verify_kernel_reports(&reports, true, "lake check")?;
+    Ok(ReplayEvidence {
+        judgement: lake.judgement,
+        sandboxed: lake.sandboxed && sandbox.is_some(),
+        kernels: reports
+            .into_iter()
+            .map(|(name, step)| (name, step.judgement))
+            .collect(),
+        axioms,
+    })
+}
+
+/// Replay one immutable export through every checker `policy` requires,
+/// reusing cached evidence for the same export, tools, policy and obligations.
+fn replay_export(
+    dir: &Path,
+    export: &Path,
+    policy: ReplayPolicy,
+    obligations: &[String],
+    cache: Option<&dyn ArtifactCache>,
+) -> io::Result<(ReplayEvidence, Vec<String>)> {
+    let workers = kernel_jobs();
+    let concurrent = policy.paranoid && workers > 1;
+    let tools = if concurrent || cache.is_some() {
+        let sandbox = policy.sandboxed.then(Sandbox::resolve).transpose()?;
+        Some((toolchain_bin()?, sandbox))
+    } else {
+        None
+    };
+    let key = match (cache, &tools) {
+        (Some(_), Some((bin, sandbox))) => {
+            let export_digest = file_digest(b"kayo-lang-verify:v1:lean-export\0", export)?;
+            let checkers = replay_tools(policy, bin, sandbox.as_ref())?;
+            let key = LeanReplayKey {
+                export_digest: kayo_kore::ContentDigest::from_bytes(*export_digest.as_bytes()),
+                checkers: &checkers,
+                sandboxed: policy.sandboxed,
+                paranoid: policy.paranoid,
+                permitted_axioms: &PERMITTED_AXIOMS,
+                obligations,
+            };
+            Some(key.to_cache_key(detect_external_tools()))
+        }
+        _ => None,
+    };
+    replay_cached(cache.zip(key.as_ref()), policy, || match &tools {
+        Some((bin, sandbox)) if concurrent => {
+            replay_concurrently(dir, export, policy, bin, sandbox.as_ref(), workers)
+        }
+        _ => replay_with_lake(dir, export, policy),
+    })
+}
+
 fn run_lake_check(
     dir: &Path,
     modules: &[String],
     paranoid: bool,
     policy: AuditPolicy,
+    cache: Option<&dyn ArtifactCache>,
 ) -> io::Result<AuditSummary> {
     verify_all_modules_are_default_targets(dir, modules)?;
     ensure_lake_manifest(dir, modules)?;
     scan_implemented_by(dir)?;
 
-    // Build once, export once to an immutable file (simultaneously enforcing the Rust policy pass),
-    // and replay that exact immutable export through `lake check --from-export [--paranoid] --json`.
-    let mut build_spec = lake_command()
-        .current_dir(dir)
-        .timeout(std::time::Duration::from_secs(600));
-    if uses_sources_config(dir) && !modules.is_empty() {
-        build_spec = build_spec
-            .arg("-R")
-            .arg(format!("-Ksources={}", modules.join(",")));
-    }
-    let build_out = build_spec.arg("build").run().map_err(proc_err)?;
-    checked_output(&build_out, "lake build (for single-export audit)")?;
+    // Build every audited module, export once to an immutable file (simultaneously enforcing the
+    // Rust policy pass), and replay that exact immutable export through every required checker.
+    build_modules(dir, modules, modules, "lake build (audited modules)")?;
 
     let export_tmp = tempfile::Builder::new()
         .prefix("kayo-lean-export-")
@@ -1083,41 +1756,26 @@ fn run_lake_check(
     let theorem_names = export_and_verify_policy(dir, modules, policy, export_tmp.path())?;
     let theorems = theorem_names.len();
 
-    let mut spec = lake_command()
-        .current_dir(dir)
-        .arg("check")
-        .arg("--from-export")
-        .arg(export_tmp.path())
-        .timeout(std::time::Duration::from_secs(600));
-    if paranoid {
-        spec = spec.arg("--paranoid");
-    }
-    if !sandbox_required() {
-        spec = spec.arg("--inadvisably-no-sandbox");
-    }
-    let output = spec.arg("--json").run().map_err(proc_err)?;
-    if !output.success() {
-        return Err(format_sandbox_hint(&output, "lake check --from-export"));
-    }
-    let parsed: LakeCheckJson = parse_lake_json(
-        &String::from_utf8_lossy(&output.stdout),
-        "lake check --from-export",
-    )?;
-    let (kernels, axioms) = validate_lake_check_json(&parsed, paranoid, true)?;
+    let replay = ReplayPolicy {
+        sandboxed: sandbox_required(),
+        paranoid,
+    };
+    let (evidence, kernels) =
+        replay_export(dir, export_tmp.path(), replay, &theorem_names, cache)?;
 
     let summary_line = format!(
         "lake check accepted ({} modules, {} theorems, kernels=[{}], axioms=[{}], sandboxed={})",
         modules.len(),
         theorems,
         kernels.join(", "),
-        axioms.join(", "),
-        parsed.sandboxed,
+        evidence.axioms.join(", "),
+        evidence.sandboxed,
     );
     Ok(AuditSummary {
-        judgement: parsed.judgement,
-        sandboxed: parsed.sandboxed,
+        judgement: evidence.judgement,
+        sandboxed: evidence.sandboxed,
         paranoid,
-        axioms,
+        axioms: evidence.axioms,
         kernels,
         modules: modules.len(),
         theorems,
@@ -1178,6 +1836,27 @@ fn validate_lake_comparator_json(
     verify_kernel_reports(&parsed.report.kernel_reports, paranoid, "lake comparator")
 }
 
+/// Run `lake comparator --config <config> [--paranoid] --json` in `dir` and parse its report.
+fn lake_comparator(dir: &Path, config: &Path, paranoid: bool) -> io::Result<LakeComparatorJson> {
+    let mut spec = lake_command()
+        .current_dir(dir)
+        .arg("comparator")
+        .arg("--config")
+        .arg(config)
+        .timeout(std::time::Duration::from_secs(600));
+    if paranoid {
+        spec = spec.arg("--paranoid");
+    }
+    if !sandbox_required() {
+        spec = spec.arg("--inadvisably-no-sandbox");
+    }
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
+        return Err(format_sandbox_hint(&output, "lake comparator"));
+    }
+    parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")
+}
+
 fn run_lake_comparator(
     dir: &Path,
     config: &Path,
@@ -1195,24 +1874,7 @@ fn run_lake_comparator(
     ensure_lake_manifest(dir, modules)?;
     scan_implemented_by(dir)?;
 
-    let mut spec = lake_command()
-        .current_dir(dir)
-        .arg("comparator")
-        .arg("--config")
-        .arg(config)
-        .timeout(std::time::Duration::from_secs(600));
-    if paranoid {
-        spec = spec.arg("--paranoid");
-    }
-    if !sandbox_required() {
-        spec = spec.arg("--inadvisably-no-sandbox");
-    }
-    let output = spec.arg("--json").run().map_err(proc_err)?;
-    if !output.success() {
-        return Err(format_sandbox_hint(&output, "lake comparator"));
-    }
-    let parsed: LakeComparatorJson =
-        parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")?;
+    let parsed = lake_comparator(dir, config, paranoid)?;
     let kernels = validate_lake_comparator_json(&parsed, paranoid, &expected.solution_module)?;
     if expected.theorem_names != parsed.report.config.theorem_names
         || expected.permitted_axioms != parsed.report.config.permitted_axioms
@@ -1222,6 +1884,12 @@ fn run_lake_comparator(
         ));
     }
     let solution_modules = vec![parsed.report.config.solution_module.clone()];
+    build_modules(
+        dir,
+        modules,
+        &solution_modules,
+        "lake build (comparator solution module)",
+    )?;
     let theorem_names = verify_leanexport_policy(dir, &solution_modules, policy)?;
     let theorems = theorem_names.len();
     let axioms = PERMITTED_AXIOMS
@@ -1266,6 +1934,24 @@ pub fn run_with_policy(
     mode: Mode<'_>,
     policy: AuditPolicy,
 ) -> io::Result<AuditSummary> {
+    run_with_cache(dir, mode, policy, None)
+}
+
+/// Run Lake in the pinned project, reusing kernel replay evidence stored in `cache`.
+///
+/// The package is still built and exported.
+/// A [`Mode::Audit`] replay is skipped only when `cache` holds evidence for the same export
+/// bytes, checker executables, sandbox and `--paranoid` policy, permitted axioms and package
+/// declarations, and that evidence passes the validation a live replay passes.
+///
+/// # Errors
+/// Returns diagnostics from the build, `lake check`, `lake comparator`, or `leanexport` policy pass.
+pub fn run_with_cache(
+    dir: &Path,
+    mode: Mode<'_>,
+    policy: AuditPolicy,
+    cache: Option<&dyn ArtifactCache>,
+) -> io::Result<AuditSummary> {
     check_toolchain(dir)?;
     let mut modules = Vec::new();
     collect_modules(dir, "", &mut modules)?;
@@ -1298,7 +1984,7 @@ pub fn run_with_policy(
                 summary_line: log,
             })
         }
-        Mode::Audit { paranoid } => run_lake_check(dir, &modules, paranoid, policy),
+        Mode::Audit { paranoid } => run_lake_check(dir, &modules, paranoid, policy, cache),
         Mode::Compare { config, paranoid } => {
             run_lake_comparator(dir, config, &modules, paranoid, policy)
         }
@@ -1325,9 +2011,143 @@ fn stage_pkg_tree(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Lake package and root module of the prelude that law statements are compared against.
+const PRELUDE_PACKAGE: &str = "kayo-prelude";
+const PRELUDE_MODULE: &str = "KayoPrelude";
+
+/// The prelude shipped with this toolchain. A law comparison never takes the prelude from the
+/// package under test.
+fn trusted_prelude() -> io::Result<PathBuf> {
+    kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+        .ok_or_else(|| {
+            Error::other("cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)")
+        })?
+        .canonicalize()
+}
+
+/// Lake configuration of the comparator workspace.
+///
+/// The workspace requires the trusted prelude itself and before the target, so the prelude
+/// requirement of the target configuration does not choose the prelude of either side.
+fn comparator_lakefile(prelude: &str, target: &str) -> io::Result<String> {
+    let prelude = serde_json::to_string(prelude).map_err(Error::other)?;
+    let target = serde_json::to_string(target).map_err(Error::other)?;
+    Ok(format!(
+        "import Lake\nopen Lake DSL\n\npackage «kayo-law-compare»\nrequire «{PRELUDE_PACKAGE}» from {prelude}\nrequire «kayo-target» from {target}\n\nlean_lib KayoLawChallenge\nlean_lib KayoLawSolution\n"
+    ))
+}
+
+/// Challenge module stating each law with a `sorry` proof.
+///
+/// It imports the trusted prelude before the generated spec. A target module that declares a
+/// prelude name again then fails to import, instead of defining that name for both sides.
+fn challenge_source(spec_mod: &str, spec_ns: &str, obligations: &[(String, String)]) -> String {
+    let mut src = format!("import {PRELUDE_MODULE}\nimport {spec_mod}\nopen {spec_ns}\n");
+    for (thm_name, spec_law_ident) in obligations {
+        if let Some((ns, leaf)) = thm_name.rsplit_once('.') {
+            let _ = writeln!(
+                src,
+                "namespace {ns}\ntheorem {leaf} : {spec_ns}.{spec_law_ident} := sorry\nend {ns}"
+            );
+        } else {
+            let _ = writeln!(
+                src,
+                "theorem {thm_name} : {spec_ns}.{spec_law_ident} := sorry"
+            );
+        }
+    }
+    src
+}
+
+#[derive(Deserialize)]
+struct ResolvedManifest {
+    #[serde(rename = "packagesDir")]
+    packages_dir: Option<PathBuf>,
+    #[serde(default)]
+    packages: Vec<ResolvedPackage>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedPackage {
+    name: String,
+    dir: Option<PathBuf>,
+}
+
+/// Whether `dir` holds a file or directory that Lake can resolve as the module `module`.
+fn declares_module(dir: &Path, module: &str) -> io::Result<bool> {
+    let source = format!("{module}.lean");
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".lake" || name == ".git" {
+            continue;
+        }
+        if name == module || name == source.as_str() {
+            return Ok(true);
+        }
+        let ty = entry.file_type()?;
+        if ty.is_symlink() && entry.path().is_dir() {
+            return Err(Error::other(format!(
+                "unsupported linked Lean directory {}",
+                entry.path().display()
+            )));
+        }
+        if ty.is_dir() && declares_module(&entry.path(), module)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Check the dependency resolution Lake recorded for the comparator workspace `ws`.
+///
+/// The prelude package must be the trusted prelude, and no other resolved package, including
+/// the target, may provide a `KayoPrelude` module. Otherwise a tampered target configuration
+/// or source tree could define the arithmetic of both the challenge and the solution.
+fn verify_prelude_resolution(ws: &Path, prelude: &Path) -> io::Result<()> {
+    let manifest: ResolvedManifest =
+        serde_json::from_slice(&fs::read(ws.join("lake-manifest.json"))?).map_err(Error::other)?;
+    let trusted = prelude.canonicalize()?;
+    let packages_dir = manifest
+        .packages_dir
+        .unwrap_or_else(|| PathBuf::from(".lake/packages"));
+    let mut pinned = false;
+    for package in &manifest.packages {
+        let name = package.name.trim_matches(['«', '»']);
+        let dir = ws.join(
+            package
+                .dir
+                .clone()
+                .unwrap_or_else(|| packages_dir.join(name)),
+        );
+        let resolved = dir.canonicalize()?;
+        if name == PRELUDE_PACKAGE {
+            if resolved != trusted {
+                return Err(Error::other(format!(
+                    "law comparison resolved {PRELUDE_PACKAGE} to {} instead of the trusted {}",
+                    resolved.display(),
+                    trusted.display()
+                )));
+            }
+            pinned = true;
+        } else if resolved != trusted && declares_module(&resolved, PRELUDE_MODULE)? {
+            return Err(Error::other(format!(
+                "package {name} shadows the trusted {PRELUDE_MODULE} module in a law comparison"
+            )));
+        }
+    }
+    if !pinned {
+        return Err(Error::other(format!(
+            "law comparison did not resolve the trusted {PRELUDE_PACKAGE} package"
+        )));
+    }
+    Ok(())
+}
+
 fn write_comparator_workspace(
     ws: &Path,
     pkg_abs: &Path,
+    prelude: &Path,
     solution_imports: &[&str],
     obligations: &[(String, String)],
 ) -> io::Result<PathBuf> {
@@ -1351,32 +2171,17 @@ fn write_comparator_workspace(
     } else {
         pkg_abs.to_string_lossy().into_owned()
     };
-    let pkg_lit = serde_json::to_string(&pkg_ref).map_err(Error::other)?;
     fs::write(
         ws.join("lakefile.lean"),
-        format!(
-            "import Lake\nopen Lake DSL\n\npackage «kayo-law-compare»\nrequire «kayo-target» from {pkg_lit}\n\nlean_lib KayoLawChallenge\nlean_lib KayoLawSolution\n"
-        ),
+        comparator_lakefile(&prelude.to_string_lossy(), &pkg_ref)?,
     )?;
 
     let (spec_mod, spec_ns) = detect_spec_root(pkg_abs);
-    let mut challenge_src = format!("import {spec_mod}\nopen {spec_ns}\n");
-    let mut theorem_names = Vec::with_capacity(obligations.len());
-    for (thm_name, spec_law_ident) in obligations {
-        theorem_names.push(thm_name.clone());
-        if let Some((ns, leaf)) = thm_name.rsplit_once('.') {
-            let _ = writeln!(
-                challenge_src,
-                "namespace {ns}\ntheorem {leaf} : {spec_ns}.{spec_law_ident} := sorry\nend {ns}"
-            );
-        } else {
-            let _ = writeln!(
-                challenge_src,
-                "theorem {thm_name} : {spec_ns}.{spec_law_ident} := sorry"
-            );
-        }
-    }
-    fs::write(ws.join("KayoLawChallenge.lean"), challenge_src)?;
+    let theorem_names: Vec<&String> = obligations.iter().map(|(name, _)| name).collect();
+    fs::write(
+        ws.join("KayoLawChallenge.lean"),
+        challenge_source(&spec_mod, &spec_ns, obligations),
+    )?;
 
     let mut sol_src = String::new();
     for m in solution_imports {
@@ -1411,11 +2216,18 @@ pub fn verify_law_statements(
         return run_with_policy(dir, Mode::Audit { paranoid }, AuditPolicy::default());
     }
     let pkg_abs = dir.canonicalize()?;
+    let prelude = trusted_prelude()?;
     let mut modules = Vec::new();
     collect_modules(&pkg_abs, "", &mut modules)?;
     modules.sort();
     ensure_lake_manifest(&pkg_abs, &modules)?;
     scan_implemented_by(&pkg_abs)?;
+    build_modules(
+        &pkg_abs,
+        &modules,
+        &modules,
+        "lake build (law proof modules)",
+    )?;
 
     let solution_imports: Vec<&str> = modules
         .iter()
@@ -1430,7 +2242,8 @@ pub fn verify_law_statements(
 
     let tmp = tempfile::tempdir()?;
     let ws = tmp.path();
-    let cfg_path = write_comparator_workspace(ws, &pkg_abs, &solution_imports, obligations)?;
+    let cfg_path =
+        write_comparator_workspace(ws, &pkg_abs, &prelude, &solution_imports, obligations)?;
     let upd = lake_command()
         .current_dir(ws)
         .arg("update")
@@ -1438,25 +2251,9 @@ pub fn verify_law_statements(
         .run()
         .map_err(proc_err)?;
     checked_output(&upd, "lake update (comparator workspace)")?;
+    verify_prelude_resolution(ws, &prelude)?;
 
-    let mut spec = lake_command()
-        .current_dir(ws)
-        .arg("comparator")
-        .arg("--config")
-        .arg(&cfg_path)
-        .timeout(std::time::Duration::from_secs(600));
-    if paranoid {
-        spec = spec.arg("--paranoid");
-    }
-    if !sandbox_required() {
-        spec = spec.arg("--inadvisably-no-sandbox");
-    }
-    let output = spec.arg("--json").run().map_err(proc_err)?;
-    if !output.success() {
-        return Err(format_sandbox_hint(&output, "lake comparator"));
-    }
-    let parsed: LakeComparatorJson =
-        parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")?;
+    let parsed = lake_comparator(ws, &cfg_path, paranoid)?;
     let kernels = validate_lake_comparator_json(&parsed, paranoid, "KayoLawSolution")?;
     if !parsed
         .report
@@ -1895,6 +2692,114 @@ def s : String := "implemented_by"
     }
 
     #[test]
+    fn comparator_workspace_pins_the_trusted_prelude_before_the_target() {
+        let lakefile = comparator_lakefile("/trusted/kayo-prelude", "kayo-target").unwrap();
+        let prelude = lakefile
+            .find("require «kayo-prelude» from \"/trusted/kayo-prelude\"")
+            .expect("trusted prelude requirement");
+        let target = lakefile
+            .find("require «kayo-target» from \"kayo-target\"")
+            .expect("target requirement");
+        assert!(prelude < target, "{lakefile}");
+        assert_eq!(lakefile.matches("require ").count(), 2, "{lakefile}");
+
+        let challenge = challenge_source(
+            "IrSpec",
+            "KayoSpec.IrSpec",
+            &[
+                ("Proofs.law_x".to_owned(), "law_x".to_owned()),
+                ("law_y".to_owned(), "law_y".to_owned()),
+            ],
+        );
+        assert_eq!(
+            challenge,
+            "import KayoPrelude\nimport IrSpec\nopen KayoSpec.IrSpec\n\
+             namespace Proofs\ntheorem law_x : KayoSpec.IrSpec.law_x := sorry\nend Proofs\n\
+             theorem law_y : KayoSpec.IrSpec.law_y := sorry\n"
+        );
+    }
+
+    #[test]
+    fn comparator_rejects_a_prelude_that_the_target_redirects_or_shadows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let trusted = tmp.path().join("trusted");
+        let target = tmp.path().join("target");
+        let tampered = tmp.path().join("tampered");
+        for dir in [&ws, &trusted, &target, &tampered] {
+            fs::create_dir(dir).unwrap();
+        }
+        for dir in [&trusted, &tampered] {
+            fs::write(dir.join("KayoPrelude.lean"), "").unwrap();
+        }
+        fs::write(target.join("Spec.lean"), "").unwrap();
+        let resolve = |packages: serde_json::Value| {
+            let manifest = serde_json::json!({
+                "version": "1.1.0",
+                "packagesDir": ".lake/packages",
+                "packages": packages,
+            });
+            fs::write(ws.join("lake-manifest.json"), manifest.to_string()).unwrap();
+            verify_prelude_resolution(&ws, &trusted)
+        };
+        let path = |name: &str, dir: &str| {
+            serde_json::json!({"type": "path", "name": name, "dir": dir})
+        };
+        let pinned = path("kayo-prelude", "../trusted");
+        let package = path("kayo-target", "../target");
+
+        resolve(serde_json::json!([pinned, package])).unwrap();
+        resolve(serde_json::json!([path("«kayo-prelude»", "../trusted"), package])).unwrap();
+
+        let redirected = resolve(serde_json::json!([path("kayo-prelude", "../tampered"), package]))
+            .unwrap_err()
+            .to_string();
+        assert!(redirected.contains("instead of the trusted"), "{redirected}");
+
+        let unpinned = resolve(serde_json::json!([package])).unwrap_err().to_string();
+        assert!(unpinned.contains("did not resolve"), "{unpinned}");
+
+        let renamed = resolve(serde_json::json!([pinned, package, path("helper", "../tampered")]))
+            .unwrap_err()
+            .to_string();
+        assert!(renamed.contains("helper shadows"), "{renamed}");
+
+        fs::create_dir_all(ws.join(".lake/packages/remote/src/KayoPrelude")).unwrap();
+        let remote = serde_json::json!({
+            "type": "git",
+            "name": "remote",
+            "url": "https://example.invalid/remote",
+        });
+        let fetched = resolve(serde_json::json!([pinned, package, remote]))
+            .unwrap_err()
+            .to_string();
+        assert!(fetched.contains("remote shadows"), "{fetched}");
+
+        fs::create_dir_all(target.join(".lake/build/KayoPrelude")).unwrap();
+        resolve(serde_json::json!([pinned, package])).unwrap();
+        fs::create_dir(target.join("Spec")).unwrap();
+        fs::write(target.join("Spec/KayoPrelude.lean"), "").unwrap();
+        let shadowed = resolve(serde_json::json!([pinned, package]))
+            .unwrap_err()
+            .to_string();
+        assert!(shadowed.contains("kayo-target shadows"), "{shadowed}");
+
+        fs::remove_file(ws.join("lake-manifest.json")).unwrap();
+        assert!(verify_prelude_resolution(&ws, &trusted).is_err());
+    }
+
+    #[test]
+    fn audited_modules_are_built_as_explicit_lake_targets() {
+        assert_eq!(
+            module_targets(&["Spec".to_owned(), "Proofs.Laws".to_owned()]),
+            ["+Spec", "+Proofs.Laws"]
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let err = build_modules(tmp.path(), &[], &[], "lake build").unwrap_err();
+        assert!(err.to_string().contains("no Lean modules"), "{err}");
+    }
+
+    #[test]
     fn duplicate_law_leaves_are_ambiguous() {
         let temp = tempfile::tempdir().unwrap();
         fs::write(
@@ -1942,5 +2847,318 @@ def s : String := "implemented_by"
         let err = validate_lake_check_json(&missing_one, true, true)
             .expect_err("omitted paranoid checker must fail closed");
         assert!(err.to_string().contains("nanoda"), "{err}");
+    }
+
+    const PARANOID: ReplayPolicy = ReplayPolicy {
+        sandboxed: true,
+        paranoid: true,
+    };
+
+    fn evidence(kernels: &[&str]) -> ReplayEvidence {
+        ReplayEvidence {
+            judgement: "accepted".to_owned(),
+            sandboxed: true,
+            kernels: kernels
+                .iter()
+                .map(|name| ((*name).to_owned(), "success".to_owned()))
+                .collect(),
+            axioms: vec!["propext".to_owned()],
+        }
+    }
+
+    fn replay_key(export: u8, nanoda: &str, policy: ReplayPolicy) -> CacheKey {
+        let checkers = BTreeMap::from([
+            ("lean4lean".to_owned(), "aa".to_owned()),
+            ("nanoda".to_owned(), nanoda.to_owned()),
+        ]);
+        LeanReplayKey {
+            export_digest: kayo_kore::ContentDigest::from_bytes([export; 32]),
+            checkers: &checkers,
+            sandboxed: policy.sandboxed,
+            paranoid: policy.paranoid,
+            permitted_axioms: &PERMITTED_AXIOMS,
+            obligations: &["Spec.law_a".to_owned()],
+        }
+        .to_cache_key(crate::lang::cache::ToolchainId::ephemeral())
+    }
+
+    fn replay(
+        cache: &crate::lang::cache::MemoryCache,
+        key: &CacheKey,
+        policy: ReplayPolicy,
+        runs: &std::cell::Cell<usize>,
+        fresh: &ReplayEvidence,
+    ) -> io::Result<(ReplayEvidence, Vec<String>)> {
+        let cache: &dyn ArtifactCache = cache;
+        replay_cached(Some((cache, key)), policy, || {
+            runs.set(runs.get() + 1);
+            Ok(fresh.clone())
+        })
+    }
+
+    #[test]
+    fn bundled_kernels_and_lean_default_are_the_paranoid_checkers() {
+        let mut names: Vec<&str> = BUNDLED_KERNELS.iter().map(|kernel| kernel.name).collect();
+        names.push(LEAN_DEFAULT);
+        names.sort_unstable();
+        let mut pinned = PARANOID_CHECKERS.to_vec();
+        pinned.sort_unstable();
+        assert_eq!(names, pinned);
+        let configured: Vec<&str> = BUNDLED_KERNELS
+            .iter()
+            .filter(|kernel| kernel.config)
+            .map(|kernel| kernel.name)
+            .collect();
+        assert_eq!(configured, ["nanoda"]);
+    }
+
+    #[test]
+    fn replay_cache_hit_skips_the_checkers_and_keeps_the_evidence() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let key = replay_key(1, "bb", PARANOID);
+        let runs = std::cell::Cell::new(0);
+        let fresh = evidence(&PARANOID_CHECKERS);
+
+        let (first, kernels) = replay(&cache, &key, PARANOID, &runs, &fresh).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(kernels.len(), PARANOID_CHECKERS.len());
+        let (second, cached_kernels) = replay(&cache, &key, PARANOID, &runs, &fresh).unwrap();
+        assert_eq!(runs.get(), 1, "a hit must not replay");
+        assert_eq!(first, second);
+        assert_eq!(kernels, cached_kernels);
+
+        let (uncached, _) = replay_cached(None, PARANOID, || {
+            runs.set(runs.get() + 1);
+            Ok(fresh.clone())
+        })
+        .unwrap();
+        assert_eq!(runs.get(), 2, "no cache always replays");
+        assert_eq!(uncached, fresh);
+    }
+
+    #[test]
+    fn replay_cache_misses_on_export_checker_and_policy_change() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let runs = std::cell::Cell::new(0);
+        let fresh = evidence(&PARANOID_CHECKERS);
+        replay(&cache, &replay_key(1, "bb", PARANOID), PARANOID, &runs, &fresh).unwrap();
+        assert_eq!(runs.get(), 1);
+
+        let unsandboxed = ReplayPolicy {
+            sandboxed: false,
+            ..PARANOID
+        };
+        let fast = ReplayPolicy {
+            paranoid: false,
+            ..PARANOID
+        };
+        let changed = [
+            (replay_key(2, "bb", PARANOID), PARANOID),
+            (replay_key(1, "cc", PARANOID), PARANOID),
+            (replay_key(1, "bb", unsandboxed), unsandboxed),
+            (replay_key(1, "bb", fast), fast),
+        ];
+        for (expected, (key, policy)) in (2..).zip(&changed) {
+            replay(&cache, key, *policy, &runs, &fresh).unwrap();
+            assert_eq!(runs.get(), expected, "{policy:?}");
+        }
+        for (key, policy) in &changed {
+            replay(&cache, key, *policy, &runs, &fresh).unwrap();
+        }
+        assert_eq!(runs.get(), 5, "each changed key holds its own evidence");
+    }
+
+    #[test]
+    fn replay_evidence_requires_every_paranoid_checker() {
+        let complete = evidence(&PARANOID_CHECKERS);
+        assert_eq!(
+            complete.validate(PARANOID).unwrap().len(),
+            PARANOID_CHECKERS.len()
+        );
+        for checker in PARANOID_CHECKERS {
+            let mut missing = complete.clone();
+            missing.kernels.remove(checker);
+            let err = missing.validate(PARANOID).unwrap_err().to_string();
+            assert!(err.contains(checker), "{err}");
+
+            let mut failed = complete.clone();
+            failed
+                .kernels
+                .insert(checker.to_owned(), "failure".to_owned());
+            let err = failed.validate(PARANOID).unwrap_err().to_string();
+            assert!(err.contains(checker), "{err}");
+        }
+
+        let mut extra = complete.clone();
+        extra
+            .kernels
+            .insert("unpinned".to_owned(), "failure".to_owned());
+        assert!(extra.validate(PARANOID).is_err());
+
+        let mut unsandboxed = complete.clone();
+        unsandboxed.sandboxed = false;
+        assert!(unsandboxed.validate(PARANOID).is_err());
+        let relaxed = ReplayPolicy {
+            sandboxed: false,
+            ..PARANOID
+        };
+        assert!(unsandboxed.validate(relaxed).is_ok());
+
+        let mut rejected = complete.clone();
+        rejected.judgement = "failure".to_owned();
+        assert!(rejected.validate(PARANOID).is_err());
+
+        let mut axiom = complete;
+        axiom.axioms.push("sorryAx".to_owned());
+        let err = axiom.validate(PARANOID).unwrap_err().to_string();
+        assert!(err.contains("sorryAx"), "{err}");
+
+        let fast = ReplayPolicy {
+            paranoid: false,
+            ..PARANOID
+        };
+        assert!(evidence(&[LEAN_DEFAULT]).validate(fast).is_ok());
+        assert!(evidence(&[LEAN_DEFAULT]).validate(PARANOID).is_err());
+        assert!(evidence(&[]).validate(fast).is_err());
+    }
+
+    #[test]
+    fn replay_cache_never_serves_or_stores_incomplete_evidence() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let key = replay_key(1, "bb", PARANOID);
+        let runs = std::cell::Cell::new(0);
+        let complete = evidence(&PARANOID_CHECKERS);
+
+        let partial = evidence(&[LEAN_DEFAULT]);
+        assert!(replay(&cache, &key, PARANOID, &runs, &partial).is_err());
+        assert_eq!(runs.get(), 1);
+        assert_eq!(cache.blob_count(), 0, "rejected evidence is not stored");
+
+        store_outcome_record(&cache, &key, &partial);
+        let (served, kernels) = replay(&cache, &key, PARANOID, &runs, &complete).unwrap();
+        assert_eq!(runs.get(), 2, "a record without all six checkers is a miss");
+        assert_eq!(served, complete);
+        assert_eq!(kernels.len(), PARANOID_CHECKERS.len());
+
+        let mut unsandboxed = complete.clone();
+        unsandboxed.sandboxed = false;
+        store_outcome_record(&cache, &key, &unsandboxed);
+        replay(&cache, &key, PARANOID, &runs, &complete).unwrap();
+        assert_eq!(runs.get(), 3, "an unsandboxed record is a miss");
+
+        replay(&cache, &key, PARANOID, &runs, &complete).unwrap();
+        assert_eq!(runs.get(), 3, "the replacement record is served");
+    }
+
+    #[test]
+    fn kernel_command_matches_the_lake_sandbox() {
+        let sandbox = Sandbox {
+            env: PathBuf::from("/usr/bin/env"),
+            bwrap: PathBuf::from("/usr/bin/bwrap"),
+        };
+        let mut context = KernelContext {
+            dir: Path::new("/pkg"),
+            export: Path::new("/tmp/export.ndjson"),
+            bin: Path::new("/toolchain/bin"),
+            sandbox: Some(&sandbox),
+            cwd: PathBuf::from("/tmp"),
+            threads: Some(OsString::from("8")),
+        };
+        let text = |argv: Vec<OsString>| -> Vec<String> {
+            argv.iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+
+        let lean4lean = &BUNDLED_KERNELS[1];
+        assert_eq!(lean4lean.name, "lean4lean");
+        let argv = text(kernel_command(lean4lean, &context, None));
+        let joined = argv.join(" ");
+        assert!(
+            joined.starts_with("/usr/bin/env -i /usr/bin/bwrap --ro-bind / / --tmpfs /home "),
+            "{joined}"
+        );
+        for needle in [
+            "--tmpfs /tmp --dir /tmp/home",
+            "--clearenv --tmpfs /run --tmpfs /var",
+            "--ro-bind /tmp/export.ndjson /tmp/export.ndjson",
+            "--ro-bind /toolchain/bin/lean4lean /toolchain/bin/lean4lean",
+            "--ro-bind /toolchain /toolchain",
+            "--setenv LEAN_NUM_THREADS 8",
+            "--setenv LEAN_ABORT_ON_PANIC 1",
+            "--setenv HOME /tmp/home --unshare-all --die-with-parent --new-session --chdir /tmp",
+        ] {
+            assert!(joined.contains(needle), "{needle}: {joined}");
+        }
+        assert!(!joined.contains("--bind "), "no writable path: {joined}");
+        assert!(!joined.contains("--share-net"), "no network: {joined}");
+        assert!(
+            joined.ends_with(" -- /toolchain/bin/lean4lean --import /tmp/export.ndjson"),
+            "{joined}"
+        );
+
+        let nanoda = &BUNDLED_KERNELS[2];
+        assert_eq!(nanoda.name, "nanoda");
+        let config = Path::new("/tmp/config.json");
+        let joined = text(kernel_command(nanoda, &context, Some(config))).join(" ");
+        assert!(
+            joined.contains("--ro-bind /tmp/config.json /tmp/config.json"),
+            "{joined}"
+        );
+        assert!(
+            joined.ends_with(" -- /toolchain/bin/nanoda_bin /tmp/config.json"),
+            "{joined}"
+        );
+
+        context.sandbox = None;
+        let paranoid = &BUNDLED_KERNELS[0];
+        assert_eq!(
+            text(kernel_command(paranoid, &context, None)),
+            [
+                "/toolchain/bin/leanchecker-paranoid",
+                "--silent",
+                "--from-export",
+                "/tmp/export.ndjson"
+            ]
+        );
+    }
+
+    #[test]
+    fn kernel_config_names_the_export_and_the_permitted_axioms() {
+        let file = kernel_config(Path::new("/tmp/export.ndjson")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({
+                "use_stdin": false,
+                "export_file_path": "/tmp/export.ndjson",
+                "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"],
+                "unpermitted_axiom_hard_error": false,
+                "num_threads": 4,
+                "nat_extension": true,
+                "string_extension": true,
+            })
+        );
+    }
+
+    #[test]
+    fn run_bounded_keeps_job_order_within_the_worker_bound() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let results = run_bounded((0..24_usize).collect(), 3, |job| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            active.fetch_sub(1, Ordering::SeqCst);
+            job * 2
+        })
+        .unwrap();
+        assert_eq!(results, (0..24_usize).map(|job| job * 2).collect::<Vec<_>>());
+        let peak = peak.load(Ordering::SeqCst);
+        assert!((1..=3).contains(&peak), "{peak}");
+        assert!(run_bounded(Vec::<usize>::new(), 3, |job| job).unwrap().is_empty());
+        assert!(run_bounded(vec![0_usize, 1], 2, |job| assert_eq!(job, 0)).is_err());
     }
 }

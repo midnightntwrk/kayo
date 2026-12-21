@@ -14,13 +14,15 @@ use crate::lang::ast::{
     StructDecl, TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, WhereClause,
 };
 use crate::lang::compose::{
-    SubmachineContext, check_fn_linearity, elaborate_hierarchical_machine, rewrite_submachine_inits,
+    SubmachineContext, check_fn_linearity, check_test_linearity, elaborate_hierarchical_machine,
+    rewrite_submachine_inits,
 };
 use crate::lang::core_ir::{
     CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
     GrammarSourceKind, IntWidth,
 };
 use crate::lang::span::{LangError, Span};
+use crate::lang::u256::KayoU256;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct PrePass {
@@ -35,6 +37,8 @@ struct PrePass {
     functional_ops: BTreeSet<(String, String)>,
     /// `fn`s whose body or precondition (transitively) is not functional.
     non_functional_fns: BTreeSet<String>,
+    /// Rule names that some machine declares with a (transitively) non-functional body.
+    non_functional_rules: BTreeSet<String>,
 }
 
 fn collect_prepass(program: &Program) -> PrePass {
@@ -48,6 +52,7 @@ fn collect_prepass(program: &Program) -> PrePass {
         enum_variants: BTreeMap::new(),
         functional_ops: BTreeSet::new(),
         non_functional_fns: BTreeSet::new(),
+        non_functional_rules: BTreeSet::new(),
     };
     for item in &program.items {
         match item {
@@ -88,6 +93,18 @@ fn collect_prepass(program: &Program) -> PrePass {
             _ => None,
         })
         .collect();
+    let rules: Vec<&RuleDecl> = program
+        .items
+        .iter()
+        .flat_map(|item| match item {
+            TopItem::Machine(m) => m.items.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|mi| match mi {
+            MachineItem::Rule(r) => Some(&**r),
+            _ => None,
+        })
+        .collect();
     loop {
         let fresh: Vec<String> = fns
             .iter()
@@ -102,12 +119,71 @@ fn collect_prepass(program: &Program) -> PrePass {
             })
             .map(|f| f.name.clone())
             .collect();
-        if fresh.is_empty() {
+        let fresh_rules: Vec<String> = rules
+            .iter()
+            .filter(|r| {
+                !pre.non_functional_rules.contains(&r.name) && !rule_is_functional(r, &pre)
+            })
+            .map(|r| r.name.clone())
+            .collect();
+        if fresh.is_empty() && fresh_rules.is_empty() {
             break;
         }
         pre.non_functional_fns.extend(fresh);
+        pre.non_functional_rules.extend(fresh_rules);
     }
     pre
+}
+
+fn state_expr_is_functional(st: &StateExpr, pre: &PrePass) -> bool {
+    match st {
+        StateExpr::Unit(_) => true,
+        StateExpr::Tuple(_, xs) => xs.iter().all(|x| expr_is_functional(x, pre)),
+        StateExpr::Struct(_, fs) => fs.iter().all(|(_, x)| expr_is_functional(x, pre)),
+        StateExpr::If {
+            cond,
+            then_st,
+            else_st,
+        } => {
+            expr_is_functional(cond, pre)
+                && state_expr_is_functional(then_st, pre)
+                && state_expr_is_functional(else_st, pre)
+        }
+        StateExpr::Match { scrutinee, arms } => {
+            expr_is_functional(scrutinee, pre)
+                && arms.iter().all(|(_, s)| state_expr_is_functional(s, pre))
+        }
+    }
+}
+
+/// `true` when every expression a rule evaluates (clauses, else arms, tape updates, return
+/// value and target state) is functional.
+fn rule_is_functional(rule: &RuleDecl, pre: &PrePass) -> bool {
+    let clauses = rule.where_clauses.iter().all(|wc| match wc {
+        WhereClause::Let(_, e, _) | WhereClause::Requires(e, _) | WhereClause::Emit(e, _) => {
+            expr_is_functional(e, pre)
+        }
+        WhereClause::RequiresElse(e, arm, _) | WhereClause::LetElse(_, e, arm, _) => {
+            expr_is_functional(e, pre)
+                && arm.items.iter().all(|item| match item {
+                    ElseItem::Let(_, x, _) | ElseItem::Emit(x, _) | ElseItem::Update(_, x, _) => {
+                        expr_is_functional(x, pre)
+                    }
+                    ElseItem::Goto(st, _) => state_expr_is_functional(st, pre),
+                })
+        }
+    });
+    clauses
+        && rule
+            .diffs
+            .iter()
+            .filter_map(|d| d.after.as_ref())
+            .chain(&rule.ret_expr)
+            .all(|e| expr_is_functional(e, pre))
+        && rule
+            .state_trans
+            .as_ref()
+            .is_none_or(|st| state_expr_is_functional(&st.to, pre))
 }
 
 /// Validate and elaborate a parsed [`Program`] into a sealed [`CoreProgram`].
@@ -347,7 +423,7 @@ pub(crate) fn check_and_elaborate_with_options(
 
     let mut tests = Vec::new();
     for t in &program.tests {
-        check_fn_linearity(&[], &t.body, struct_linearity, decls)?;
+        check_test_linearity(&t.hook_binds, &t.body, struct_linearity, decls)?;
         if need_stage_clones {
             let mut t_clean = t.clone();
             let rewritten = rewrite_submachine_inits(&t.body, &machine_map, typed.types());
@@ -463,7 +539,11 @@ pub(crate) fn check_and_elaborate_with_options(
         // Stamp fresh unique NodeIds well above existing parsed IDs so cloned/composed subtrees
         // inside `stage` never alias each other or `grammars` in `check_with_grammars`.
         crate::lang::ast::assign_node_ids_from(&mut stage, 0x4000_0000);
-        let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars)?;
+        let (checked, error) = super::typecheck::check_with_grammars(
+            &stage,
+            &grammars,
+            typed.decls.refinement.incompatible_names(),
+        )?;
         if let Some(e) = error {
             return Err(e);
         }
@@ -1047,12 +1127,7 @@ fn validate_mapping(
     let expected_bits = IntWidth::from_type(&m.src_ty).bit_width();
     for arm in &m.arms {
         if let (Some(target_bits), Pat::Bits(bfs, sp)) = (expected_bits, &arm.lhs) {
-            let sum: u32 = bfs
-                .iter()
-                .map(|bf| match bf {
-                    BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
-                })
-                .sum();
+            let sum = bit_fields_width(bfs);
             if sum != target_bits {
                 return Err(LangError::refusal(
                     "bits-width-mismatch",
@@ -1158,7 +1233,7 @@ fn synthesize_mapping_fns(m: &MappingDecl) -> (FnDecl, FnDecl) {
     let encode_arms: Vec<(Pat, Expr)> = m
         .arms
         .iter()
-        .map(|arm| (arm.rhs.clone(), pat_to_expr(&arm.lhs, sp)))
+        .map(|arm| (arm.rhs.clone(), src_pat_to_expr(&arm.lhs, &m.src_ty, sp)))
         .collect();
 
     let encode_fn = FnDecl {
@@ -1244,15 +1319,27 @@ fn pat_to_expr(pat: &Pat, sp: Span) -> Expr {
             span: sp,
         },
         Pat::Bits(bfs, _) => {
-            let total: u32 = bfs
-                .iter()
-                .map(|b| match b {
-                    BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
-                })
-                .sum();
-            encode_bit_fields(bfs, total, total, sp)
+            let total = bit_fields_width(bfs);
+            encode_bit_fields(bfs, total, &IntWidth::for_bit_width(total).to_type_expr(), sp)
         }
         _ => Expr::Int(0, sp),
+    }
+}
+
+fn bit_fields_width(bfs: &[BitField]) -> u32 {
+    bfs.iter().fold(0u32, |acc, b| match b {
+        BitField::Lit { width, .. } | BitField::Var { width, .. } => acc.saturating_add(*width),
+    })
+}
+
+/// Encode-direction expression for a mapping arm's source-side pattern of type `src_ty`.
+fn src_pat_to_expr(pat: &Pat, src_ty: &TypeExpr, sp: Span) -> Expr {
+    match (pat, IntWidth::from_type(src_ty)) {
+        (
+            Pat::Bits(bfs, _),
+            w @ (IntWidth::U8 | IntWidth::U16 | IntWidth::U32 | IntWidth::U64 | IntWidth::U256),
+        ) => encode_bit_fields(bfs, w.bit_width().unwrap_or(0), src_ty, sp),
+        _ => pat_to_expr(pat, sp),
     }
 }
 
@@ -1268,65 +1355,69 @@ fn field_pats_to_inits(fps: &[FieldPat], sp: Span) -> Vec<(String, Expr)> {
     out
 }
 
-fn encode_bit_fields(bfs: &[BitField], rem: u32, total: u32, sp: Span) -> Expr {
-    let literal = |n| Expr::Let {
+const fn width_namespace(w: IntWidth) -> (&'static str, &'static str) {
+    match w {
+        IntWidth::U8 => ("U8", "to_u8"),
+        IntWidth::U16 => ("U16", "to_u16"),
+        IntWidth::U32 => ("U32", "to_u32"),
+        IntWidth::U64 => ("U64", "to_u64"),
+        IntWidth::I64 => ("I64", "to_i64"),
+        IntWidth::U256 => ("U256", "to_u256"),
+        IntWidth::Int => ("Int", "to_int"),
+    }
+}
+
+fn convert_width(e: Expr, src: IntWidth, dst: IntWidth, sp: Span) -> Option<Expr> {
+    if src == dst {
+        return Some(e);
+    }
+    let (ns, _) = width_namespace(src);
+    let (_, op) = width_namespace(dst);
+    IntWidth::conversion(ns, op).map(|_| Expr::QualCall {
+        ns: ns.to_owned(),
+        op: op.to_owned(),
+        args: Some(vec![e]),
+        span: sp,
+    })
+}
+
+fn widen_bits_var(var: Expr, src: IntWidth, dst: IntWidth, sp: Span) -> Expr {
+    convert_width(var.clone(), src, dst, sp)
+        .or_else(|| {
+            convert_width(var.clone(), src, IntWidth::U64, sp)
+                .and_then(|e| convert_width(e, IntWidth::U64, dst, sp))
+        })
+        .unwrap_or(var)
+}
+
+fn encode_bit_fields(bfs: &[BitField], rem: u32, ty: &TypeExpr, sp: Span) -> Expr {
+    let literal = |n: KayoU256| Expr::Let {
         pat: Pat::Var("__bits".into(), sp),
-        ty: Some(Box::new(match total {
-            8 => TypeExpr::U8,
-            16 => TypeExpr::U16,
-            32 => TypeExpr::U32,
-            _ => TypeExpr::U64,
-        })),
-        value: Box::new(Expr::Int(n, sp)),
+        ty: Some(Box::new(ty.clone())),
+        value: Box::new(n.to_i128().map_or_else(
+            || Expr::BigInt(n.to_dec_string(), sp),
+            |v| Expr::Int(v, sp),
+        )),
         body: Box::new(Expr::Var("__bits".into(), sp)),
         span: sp,
     };
 
-    if bfs.is_empty() {
-        return literal(0);
-    }
-    let (val_expr, w) = match &bfs[0] {
-        BitField::Lit { value, width, .. } => (literal(*value), *width),
-        BitField::Var { name, width, .. } => {
-            let var = Expr::Var(name.clone(), sp);
-            let src_w = IntWidth::for_bit_width(*width);
-            let dst_w = IntWidth::for_bit_width(total);
-            let widened = if src_w == dst_w {
-                var
-            } else {
-                let ns = match src_w {
-                    IntWidth::U8 => "U8",
-                    IntWidth::U16 => "U16",
-                    IntWidth::U32 => "U32",
-                    IntWidth::U64 => "U64",
-                    IntWidth::I64 => "I64",
-                    IntWidth::U256 => "U256",
-                    IntWidth::Int => "Int",
-                };
-                let op = match dst_w {
-                    IntWidth::U8 => "to_u8",
-                    IntWidth::U16 => "to_u16",
-                    IntWidth::U32 => "to_u32",
-                    IntWidth::U64 => "to_u64",
-                    IntWidth::I64 => "to_i64",
-                    IntWidth::U256 => "to_u256",
-                    IntWidth::Int => "to_int",
-                };
-                if IntWidth::conversion(ns, op).is_some() {
-                    Expr::QualCall {
-                        ns: ns.to_owned(),
-                        op: op.to_owned(),
-                        args: Some(vec![var]),
-                        span: sp,
-                    }
-                } else {
-                    var
-                }
-            };
-            (widened, *width)
-        }
+    let Some((first, rest)) = bfs.split_first() else {
+        return literal(KayoU256::ZERO);
     };
-    let mask = (1i128 << w) - 1;
+    let (val_expr, w) = match first {
+        BitField::Lit { value, width, .. } => (literal(KayoU256::from_i128_mod(*value)), *width),
+        BitField::Var { name, width, .. } => (
+            widen_bits_var(
+                Expr::Var(name.clone(), sp),
+                IntWidth::for_bit_width(*width),
+                IntWidth::from_type(ty),
+                sp,
+            ),
+            *width,
+        ),
+    };
+    let mask = KayoU256::ONE.shl(w).wrapping_sub(KayoU256::ONE);
     let shift = rem.saturating_sub(w);
     let masked = Expr::Binary {
         op: BinOp::BitAnd,
@@ -1337,10 +1428,10 @@ fn encode_bit_fields(bfs: &[BitField], rem: u32, total: u32, sp: Span) -> Expr {
     let shifted = Expr::Binary {
         op: BinOp::Shl,
         lhs: Box::new(masked),
-        rhs: Box::new(literal(i128::from(shift))),
+        rhs: Box::new(literal(KayoU256::from_u64(u64::from(shift)))),
         span: sp,
     };
-    let rest = encode_bit_fields(&bfs[1..], shift, total, sp);
+    let rest = encode_bit_fields(rest, shift, ty, sp);
     Expr::Binary {
         op: BinOp::BitOr,
         lhs: Box::new(shifted),
@@ -2108,6 +2199,11 @@ fn expr_is_functional(expr: &Expr, pre: &PrePass) -> bool {
             pre.decl_hooks.contains(ns) && !pre.functional_ops.contains(&(ns.clone(), op.clone()))
         }
         Expr::Call { callee, .. } => pre.non_functional_fns.contains(callee),
+        Expr::MethodCall { method, .. } => {
+            pre.non_functional_rules.contains(method)
+                || (matches!(method.as_str(), "run" | "resume")
+                    && !pre.non_functional_rules.is_empty())
+        }
         _ => false,
     })
 }

@@ -354,7 +354,7 @@ pub(super) fn eval_machine_run_last(
                     halted = true;
                     break;
                 }
-                match try_handle_arms(handle_arms, m, &tapes, &cur_st, &w2) {
+                match try_handle_arms(handle_arms, env, m, &tapes, &cur_st, &w2) {
                     StepFlow::Stepped(step) => {
                         if let Some(cur_rid) = step.fired_rule_id {
                             if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w2.rich_cov) {
@@ -417,7 +417,7 @@ pub(super) fn eval_machine_run(
         state: Box::new(init_st.clone()),
         event: Box::new(Val::None),
     }]);
-    run_machine_loop(m, init_tapes, init_st, handle_arms, trace, 200_000, &w2)
+    run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, 200_000, &w2)
 }
 
 pub(super) fn eval_method_call(
@@ -457,7 +457,7 @@ pub(super) fn eval_method_call(
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
     if method == "resume" && arg_vals.is_empty() {
-        return run_machine_loop(m, tapes, *state, &[], trace, 200_000, w);
+        return run_machine_loop(m, tapes, *state, &[], env, trace, 200_000, w);
     }
     match invoke_input_rule(m, method, arg_vals, &tapes, &state, w) {
         StepFlow::Stepped(step) => {
@@ -1031,7 +1031,6 @@ pub(super) fn eval_call_expr(
             let Some(&f) = w.fns.get(name) else {
                 return EvalFlow::Refused("unknown-fn".to_owned());
             };
-            *w.fn_hits.borrow_mut().entry(name.clone()).or_default() += 1;
             if let Some((m, r)) = name.split_once("__call_") {
                 *w.rule_hits
                     .borrow_mut()
@@ -1045,7 +1044,6 @@ pub(super) fn eval_call_expr(
             let Some(&f) = w.fns.get(&fn_name) else {
                 return EvalFlow::Refused("unknown-fn".to_owned());
             };
-            *w.fn_hits.borrow_mut().entry(fn_name).or_default() += 1;
             eval_call_fn(f, vals, env, w)
         }
         CalleeTarget::Query(name) => {
@@ -1376,7 +1374,6 @@ pub(super) fn eval_call_fn(
         .as_ref()
         .filter(|(name, _)| name == &f.name)
         .map(|(_, m)| m.clone());
-    let mut iter = 0u64;
 
     loop {
         let rem = fn_world.call_fuel.get();
@@ -1384,14 +1381,11 @@ pub(super) fn eval_call_fn(
             return EvalFlow::Refused("call-fuel-exhausted".to_owned());
         }
         fn_world.call_fuel.set(rem - 1);
-        if iter > 0 {
-            *fn_world
-                .fn_hits
-                .borrow_mut()
-                .entry(f.name.clone())
-                .or_default() += 1;
-        }
-        iter += 1;
+        *fn_world
+            .fn_hits
+            .borrow_mut()
+            .entry(f.name.clone())
+            .or_default() += 1;
 
         let mut fenv = Env::with_frame(fn_world.frame_len(f));
         for (p, v) in f.params.iter().zip(cur_args) {

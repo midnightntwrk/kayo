@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,9 @@ use kayo_symbolic::native::prune::{
     DependencyTrace, SymbolAccessRecording, TheoryEditSummary, decide_prune,
 };
 use kayo_symbolic::native::rewrite::{NativeTheory, RewriteEngine};
-use kayo_symbolic::native::smt::{DEFAULT_SMT_CACHE_CAPACITY, ValidityDecider};
+use kayo_symbolic::native::smt::{
+    DEFAULT_SMT_CACHE_CAPACITY, SmtSatResult, SmtSolverFactory, SmtSolverSession, ValidityDecider,
+};
 use kayo_symbolic::native::symbol::{SortId, Symbol, SymbolTable};
 use kayo_symbolic::native::term::{Term, TermKind, cmp_term};
 use kayo_symbolic::native::{
@@ -44,7 +46,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::cas::{ArtifactKind, CasStore, current_exe_digest};
+use crate::cas::{ArtifactKind, CasStore, StoreError, current_exe_digest};
 use crate::frontend::{
     KBubbleKind, KCompileRequest, KFrontend, KPatchOutcome, KRuleBubble, KRulePatch, KSource,
     KSourceSet, KSyntaxParser, KWorkspace, RustKFrontend, SYNTAX_FALLBACK_UNAVAILABLE,
@@ -52,7 +54,6 @@ use crate::frontend::{
 use crate::lockfile::HintsFile;
 use crate::model::{CaseId, CheckError};
 use crate::mutation::{MutationCatalog, MutationExpectation, MutationSpec};
-use crate::model::CHECK_WORKER_STACK_BYTES;
 
 /// Default RAM headroom kept free when sizing parallel worker threads (20 GiB).
 pub const DEFAULT_RESERVE_RAM_GIB: u64 = 20;
@@ -4090,12 +4091,16 @@ fn flow_engine_identity_for(exe_digest: Option<&str>) -> Option<String> {
 
 fn persist_flow_gate_runs(
     store: &CasStore,
-    executed_misses: &[(usize, ContentDigest, CachedCaseRun)],
+    executed_misses: &[(usize, ContentDigest, CachedCaseRun, bool)],
 ) -> Result<(), CheckError> {
     let mut blobs = Vec::with_capacity(executed_misses.len());
     let mut keys = Vec::with_capacity(executed_misses.len());
-    for (_, run_key, run) in executed_misses {
-        // Never persist non-deterministic host-limit / timeout / host-refusal outcomes.
+    for (_, run_key, run, nondeterministic_smt) in executed_misses {
+        // Never persist non-deterministic host-limit / timeout / host-refusal outcomes, nor any
+        // run that observed a load-dependent solver answer (Z3 timeout / unexplained unknown).
+        if *nondeterministic_smt {
+            continue;
+        }
         if matches!(
             run.stop_reason,
             StopReason::DeadlineExceeded
@@ -4578,13 +4583,85 @@ impl FlowSmtBackend {
         }
     }
 
-    fn decider(&self, theory: &NativeTheory) -> Arc<Mutex<ValidityDecider>> {
+    /// Builds a per-case decider whose solver sessions raise `nondeterministic` whenever Z3
+    /// answers in a way that is not a pure function of the query and `rlimit`.
+    fn decider(
+        &self,
+        theory: &NativeTheory,
+        nondeterministic: &Arc<AtomicBool>,
+    ) -> Arc<Mutex<ValidityDecider>> {
+        let factory = NondeterminismProbe {
+            inner: self.factory.clone(),
+            tripped: Arc::clone(nondeterministic),
+        };
         Arc::new(Mutex::new(ValidityDecider::with_rlimit(
             theory.symbol_table.epoch(),
             self.rlimit,
-            Arc::new(self.factory.clone()),
+            Arc::new(factory),
             DEFAULT_SMT_CACHE_CAPACITY,
         )))
+    }
+}
+
+/// Solver factory decorator that records non-reproducible solver answers.
+///
+/// A wall-clock timeout, cancellation, unexplained `unknown`, or solver failure depends on host
+/// load rather than on the query, so a run that observed one must never be persisted to CAS:
+/// replaying it from cache would freeze a load-dependent `OpenReading` forever.
+struct NondeterminismProbe {
+    inner: SubprocessSmtFactory,
+    tripped: Arc<AtomicBool>,
+}
+
+impl SmtSolverFactory for NondeterminismProbe {
+    fn is_enabled(&self) -> bool {
+        self.inner.is_enabled()
+    }
+
+    fn new_scoped_session(
+        &self,
+        rlimit: u32,
+    ) -> Result<Box<dyn SmtSolverSession>, kayo_symbolic::SymbolicError> {
+        match self.inner.new_scoped_session(rlimit) {
+            Ok(inner) => Ok(Box::new(ProbedSmtSession {
+                inner,
+                tripped: Arc::clone(&self.tripped),
+            })),
+            Err(err) => {
+                self.tripped.store(true, Ordering::Relaxed);
+                Err(err)
+            }
+        }
+    }
+}
+
+struct ProbedSmtSession {
+    inner: Box<dyn SmtSolverSession>,
+    tripped: Arc<AtomicBool>,
+}
+
+impl SmtSolverSession for ProbedSmtSession {
+    fn push(&mut self) -> Result<(), kayo_symbolic::SymbolicError> {
+        self.inner.push()
+    }
+
+    fn pop(&mut self) -> Result<(), kayo_symbolic::SymbolicError> {
+        self.inner.pop()
+    }
+
+    fn assert_formula(
+        &mut self,
+        formula: &kayo_symbolic::native::Predicate,
+    ) -> Result<(), kayo_symbolic::SymbolicError> {
+        self.inner.assert_formula(formula)
+    }
+
+    fn check_sat(&mut self) -> Result<SmtSatResult, kayo_symbolic::SymbolicError> {
+        let result = self.inner.check_sat();
+        if !result.as_ref().is_ok_and(|r| r.is_cacheable()) {
+            self.tripped.store(true, Ordering::Relaxed);
+        }
+        result
     }
 }
 
@@ -4596,8 +4673,23 @@ fn execute_native_case(
     coverage: CoverageConfig,
     smt: Option<&FlowSmtBackend>,
 ) -> Result<CachedCaseRun, CheckError> {
-    let engine =
-        RewriteEngine::new(Arc::clone(theory)).with_smt(smt.map(|backend| backend.decider(theory)));
+    execute_native_case_tracked(kore_to_kast, theory, initial_term, budget, coverage, smt)
+        .map(|(run, _)| run)
+}
+
+/// Executes one case and reports whether any solver answer was non-reproducible
+/// (see [`NondeterminismProbe`]); such runs must not be persisted.
+fn execute_native_case_tracked(
+    kore_to_kast: &FxHashMap<String, String>,
+    theory: &Arc<NativeTheory>,
+    initial_term: Term,
+    budget: ExecutionBudget,
+    coverage: CoverageConfig,
+    smt: Option<&FlowSmtBackend>,
+) -> Result<(CachedCaseRun, bool), CheckError> {
+    let nondeterministic = Arc::new(AtomicBool::new(false));
+    let engine = RewriteEngine::new(Arc::clone(theory))
+        .with_smt(smt.map(|backend| backend.decider(theory, &nondeterministic)));
     let initial_state = PatternState::from_term(initial_term);
     let outcome = engine.execute_single_path(
         initial_state,
@@ -4640,7 +4732,7 @@ fn execute_native_case(
         |t| (t.hit_rules, t.consulted_buckets, t.poll_profile),
     );
 
-    Ok(CachedCaseRun {
+    let run = CachedCaseRun {
         answer,
         answer_kore,
         answer_kind,
@@ -4652,13 +4744,14 @@ fn execute_native_case(
         hit_rules,
         consulted_buckets,
         poll_profile,
-    })
+    };
+    Ok((run, nondeterministic.load(Ordering::Relaxed)))
 }
 
 fn build_worker_pool(workers: usize) -> Result<rayon::ThreadPool, CheckError> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(workers.max(1))
-        .stack_size(CHECK_WORKER_STACK_BYTES)
+        .stack_size(kayo_par::WORKER_STACK_BYTES)
         .build()
         .map_err(|err| CheckError::StoreIntegrity(format!("failed to create worker pool: {err}")))
 }
@@ -4852,12 +4945,12 @@ fn run_flow_gate_with_identity(
 
     // 2. Execute all CAS misses in parallel on the RAM-sized thread pool, reusing the texts
     //    already read in step 1.
-    let executed_misses: Vec<(usize, ContentDigest, CachedCaseRun)> = pool.install(|| {
+    let executed_misses: Vec<(usize, ContentDigest, CachedCaseRun, bool)> = pool.install(|| {
         misses
             .par_iter()
             .map(|(idx, run_key, inputs)| {
                 let init_term = compiled.build_initial_config_from_loaded(inputs)?;
-                let run = execute_native_case(
+                let (run, nondeterministic_smt) = execute_native_case_tracked(
                     &compiled.kore_to_kast,
                     &compiled.theory,
                     init_term,
@@ -4865,7 +4958,7 @@ fn run_flow_gate_with_identity(
                     coverage,
                     smt.as_ref(),
                 )?;
-                Ok((*idx, *run_key, run))
+                Ok((*idx, *run_key, run, nondeterministic_smt))
             })
             .collect::<Result<Vec<_>, CheckError>>()
     })?;
@@ -4878,7 +4971,7 @@ fn run_flow_gate_with_identity(
         persist_flow_gate_runs(store, &executed_misses)?;
     }
 
-    for (idx, _, run) in executed_misses {
+    for (idx, _, run, _) in executed_misses {
         runs_by_idx[idx] = Some((run, false));
     }
 
@@ -4971,9 +5064,24 @@ fn probe_flow_cache(
     let keys: Vec<ContentDigest> = loaded.iter().map(|(key, _, _)| *key).collect();
     let targets = store.get_refs_batch(FLOW_CACHE_NAMESPACE, &keys)?;
     let present: Vec<ContentDigest> = targets.iter().flatten().copied().collect();
-    let mut blobs = store
-        .get_typed_batch::<CachedCaseRun>(ArtifactKind::RunArtifact, &present)?
-        .into_iter();
+    // Corrupt blobs and refs are already quarantined as misses by the store; a verified blob
+    // whose payload no longer decodes is a per-case miss that re-execution overwrites.
+    let blobs = match store.get_typed_batch::<CachedCaseRun>(ArtifactKind::RunArtifact, &present) {
+        Ok(blobs) => blobs,
+        Err(StoreError::Integrity(detail)) => {
+            eprintln!("flow-gate cache: undecodable run entry treated as a miss: {detail}");
+            present
+                .iter()
+                .map(|digest| {
+                    store
+                        .get_typed::<CachedCaseRun>(ArtifactKind::RunArtifact, digest)
+                        .unwrap_or(None)
+                })
+                .collect()
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let mut blobs = blobs.into_iter();
     Ok(targets
         .into_iter()
         .map(|target| target.and_then(|_| blobs.next().flatten()))
@@ -6650,6 +6758,9 @@ pub fn run_flow_mutations(
                                     budget = budget
                                         .with_max_memory_bytes(mb.saturating_mul(1024 * 1024));
                                 }
+                                if let Some(ms) = flow.budget.time_ms {
+                                    budget = budget.with_wall_deadline(Duration::from_millis(ms));
+                                }
                                 let run = build_initial_config_from_preparsed(
                                     preparsed,
                                     &mutant_theory,
@@ -6743,22 +6854,26 @@ pub fn run_flow_mutations(
 
         let is_waived = flow.mutation_waiver(&spec.id).is_some() || spec.waived.is_some();
         let expectation = spec.effective_expectation();
+        let survived_without_evidence =
+            expectation == MutationExpectation::Survive && mutant_runs.is_empty();
         let (determination, used_waiver) = match (expectation, primary_class.is_kill()) {
             (MutationExpectation::Kill, true) => {
                 killed += 1;
                 (Determination::Holds, false)
             }
-            (MutationExpectation::Survive, false) if !had_inconclusive => {
+            (MutationExpectation::Survive, false)
+                if !had_inconclusive && !survived_without_evidence =>
+            {
                 equivalent_survived += 1;
                 (Determination::Holds, false)
+            }
+            (_, false) if had_inconclusive || survived_without_evidence => {
+                inconclusive += 1;
+                (Determination::Inconclusive, false)
             }
             (_, false) if is_waived => {
                 waived += 1;
                 (Determination::Holds, true)
-            }
-            (_, false) if had_inconclusive => {
-                inconclusive += 1;
-                (Determination::Inconclusive, false)
             }
             (MutationExpectation::Survive, true) | (_, false) => {
                 does_not_hold += 1;

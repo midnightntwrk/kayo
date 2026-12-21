@@ -76,14 +76,12 @@ impl<'a> Outcomes<'a> {
             return Ok(outs);
         };
         let key = batch.to_cache_key(toolchain.clone());
-        if let Some(digest) = cache.get_ref(key.domain, &key).map_err(error)?
-            && let Some(blob) = cache.get_blob(&digest).map_err(error)?
-        {
-            if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != key.schema_version {
-                return Err(error("invalid outcome envelope"));
-            }
-            let stored: Vec<PersistableOutcome> =
-                serde_json::from_slice(&blob.payload).map_err(error)?;
+        if let Some(stored) = Self::lookup::<Vec<PersistableOutcome>>(
+            cache,
+            key.domain,
+            key.schema_version,
+            &key,
+        ) {
             check_vector_len(expected_len, stored.len())?;
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(stored.into_iter().map(Into::into).collect());
@@ -98,6 +96,8 @@ impl<'a> Outcomes<'a> {
                 .collect::<Result<Vec<_>, _>>()
         {
             let bytes = serde_json::to_vec(&persistable).map_err(error)?;
+            // Hold a lease across blob + ref publication so a concurrent GC cannot sweep the
+            // fresh, still-unreferenced blob and leave a dangling ref behind.
             let lease = cache.acquire_lease(key.domain).map_err(error)?;
             let d = cache
                 .put_blob(
@@ -111,6 +111,36 @@ impl<'a> Outcomes<'a> {
             drop(lease);
         }
         Ok(outs)
+    }
+
+    /// Reads one cached outcome record, treating unreadable or malformed entries as misses.
+    ///
+    /// A torn or corrupt ref/blob must not wedge every later run: reporting it and recomputing
+    /// lets the following store overwrite the bad entry.
+    fn lookup<T: serde::de::DeserializeOwned>(
+        cache: &dyn ArtifactCache,
+        domain: &str,
+        schema: u16,
+        key: &CacheKey,
+    ) -> Option<T> {
+        let read = || -> Result<Option<T>, String> {
+            let Some(digest) = cache.get_ref(domain, key).map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            let Some(blob) = cache.get_blob(&digest).map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != schema {
+                return Err("invalid outcome envelope".into());
+            }
+            serde_json::from_slice(&blob.payload)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        };
+        read().unwrap_or_else(|err| {
+            eprintln!("artifact cache entry in `{domain}` unreadable, recomputing: {err}");
+            None
+        })
     }
 
     /// Caches one outcome per vector and executes only the misses as one batch.
@@ -148,9 +178,11 @@ impl<'a> Outcomes<'a> {
         let schema = shared.schema();
         let keys = shared.vector_keys(toolchain, vectors);
 
-        let mut results = Vec::with_capacity(keys.len());
+        let mut results: Vec<Option<CanonicalOutcome>> = Vec::with_capacity(keys.len());
         for key in &keys {
-            results.push(Self::lookup_vector(cache, domain, schema, key)?);
+            results.push(
+                Self::lookup::<PersistableOutcome>(cache, domain, schema, key).map(Into::into),
+            );
         }
         let misses: Vec<usize> = results
             .iter()
@@ -183,7 +215,6 @@ impl<'a> Outcomes<'a> {
             .map(|out| out.ok_or_else(|| error("per-vector outcome missing after batch")))
             .collect()
     }
-
     /// Reads a JSON-encoded summary record through the unified persistability guard, updating
     /// hit/miss accounting cleanly (returns `Ok(None)` when uncached or toolchain is ephemeral).
     pub fn read_json<T: serde::de::DeserializeOwned>(
@@ -238,25 +269,6 @@ impl<'a> Outcomes<'a> {
         cache.put_ref(key.domain, &key, digest).map_err(error)?;
         drop(lease);
         Ok(())
-    }
-
-    fn lookup_vector(
-        cache: &dyn ArtifactCache,
-        domain: &str,
-        schema: u16,
-        key: &CacheKey,
-    ) -> Result<Option<CanonicalOutcome>, LangError> {
-        let Some(digest) = cache.get_ref(domain, key).map_err(error)? else {
-            return Ok(None);
-        };
-        let Some(blob) = cache.get_blob(&digest).map_err(error)? else {
-            return Ok(None);
-        };
-        if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != schema {
-            return Err(error("invalid per-vector outcome envelope"));
-        }
-        let stored: PersistableOutcome = serde_json::from_slice(&blob.payload).map_err(error)?;
-        Ok(Some(stored.into()))
     }
 }
 
@@ -469,7 +481,7 @@ mod tests {
             crate::lang::cache::GrammarGenSummaryKey {
                 base_digest: "b",
                 grammar_name: "G",
-                grammar_digest: kayo_kore::ContentDigest::from_bytes([7u8; 32]),
+                grammar_digest: kayo_cas_core::ContentDigest::from_bytes([7u8; 32]),
                 eval_fn: "",
                 legs_tag: "core-eval,native",
                 hooks_digest: "",

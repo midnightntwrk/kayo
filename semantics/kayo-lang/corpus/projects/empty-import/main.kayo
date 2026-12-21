@@ -1,0 +1,1 @@
+import lib::{}; fn c() -> U8 { a() } test t { c() }

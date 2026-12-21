@@ -30,8 +30,16 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Default number of trailing stderr bytes retained under [`StderrMode::DrainTail`].
 pub const DEFAULT_STDERR_TAIL_BYTES: usize = 64 * 1024;
 
+/// Default per-stream capture bound applied by [`run`] to stdout and to stderr.
+pub const DEFAULT_MAX_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
+
 const STDERR_EOF_GRACE: Duration = Duration::from_millis(250);
 const STDERR_CHUNK_BYTES: usize = 8 * 1024;
+const CAPTURE_CHUNK_BYTES: usize = 64 * 1024;
+/// Bound on how long [`run`] waits for its pipes to reach EOF after the process group is gone.
+/// Only a `setsid`/`setpgid` escapee that inherited a pipe can hold one open past that point.
+const PIPE_EOF_GRACE: Duration = Duration::from_secs(2);
+const CAPTURE_POLL: Duration = Duration::from_millis(100);
 const POLL_BACKOFF_MIN: Duration = Duration::from_millis(1);
 const POLL_BACKOFF_MAX: Duration = Duration::from_millis(50);
 
@@ -73,6 +81,17 @@ pub enum ProcessError {
         program: String,
         /// Underlying OS error string.
         detail: String,
+    },
+    /// A captured stream exceeded [`ProcessSpec::max_capture_bytes`]; the process group was
+    /// killed.
+    #[error("`{program}` {stream} exceeded the {limit}-byte capture limit")]
+    OutputLimitExceeded {
+        /// Program name or path.
+        program: String,
+        /// `"stdout"` or `"stderr"`.
+        stream: &'static str,
+        /// Configured per-stream capture bound.
+        limit: usize,
     },
 }
 
@@ -157,6 +176,7 @@ pub struct ProcessSpec {
     stdin_bytes: Option<Vec<u8>>,
     timeout: Option<Duration>,
     stderr_mode: StderrMode,
+    max_capture_bytes: usize,
     use_semaphore: bool,
 }
 
@@ -174,6 +194,7 @@ impl ProcessSpec {
             stdin_bytes: None,
             timeout: None,
             stderr_mode: StderrMode::default(),
+            max_capture_bytes: DEFAULT_MAX_CAPTURE_BYTES,
             use_semaphore: true,
         }
     }
@@ -243,6 +264,16 @@ impl ProcessSpec {
     #[must_use]
     pub const fn stderr_mode(mut self, mode: StderrMode) -> Self {
         self.stderr_mode = mode;
+        self
+    }
+
+    /// Bound the bytes [`run`] captures from each of stdout and stderr.
+    ///
+    /// Once either stream exceeds `max_bytes`, [`run`] kills the process group and returns
+    /// [`ProcessError::OutputLimitExceeded`].
+    #[must_use]
+    pub const fn max_capture_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_capture_bytes = max_bytes;
         self
     }
 
@@ -510,11 +541,124 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+#[derive(Default)]
+struct CaptureState {
+    bytes: Vec<u8>,
+    done: bool,
+    overflow: bool,
+}
+
+/// Bytes drained from one child pipe by a detached reader thread, bounded by `max`.
+struct Capture {
+    state: Mutex<CaptureState>,
+    eof: Condvar,
+    max: usize,
+}
+
+impl Capture {
+    fn lock(&self) -> MutexGuard<'_, CaptureState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn overflowed(&self) -> bool {
+        self.lock().overflow
+    }
+
+    /// Waits until the reader reaches EOF or `deadline` passes.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "mutex guard is passed into Condvar::wait_timeout across loop iterations"
+    )]
+    fn wait_eof_until(&self, deadline: Instant) {
+        let mut state = self.lock();
+        while !state.done {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            state = self
+                .eof
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut self.lock().bytes)
+    }
+}
+
+/// Spawns a detached reader for `pipe`. The thread is never joined: a `setsid` escapee holding
+/// the pipe open must not block [`run`]. Bytes past `max` are drained and discarded so the child
+/// never blocks on a full pipe, and the overflow is recorded.
+fn spawn_capture<R: std::io::Read + Send + 'static>(
+    pipe: Option<R>,
+    max: usize,
+    name: String,
+) -> std::io::Result<Arc<Capture>> {
+    let capture = Arc::new(Capture {
+        state: Mutex::new(CaptureState::default()),
+        eof: Condvar::new(),
+        max,
+    });
+    let Some(mut pipe) = pipe else {
+        capture.lock().done = true;
+        return Ok(capture);
+    };
+    let sink = Arc::clone(&capture);
+    std::thread::Builder::new().name(name).spawn(move || {
+        let mut chunk = vec![0_u8; CAPTURE_CHUNK_BYTES];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut state = sink.lock();
+                    let room = sink.max.saturating_sub(state.bytes.len());
+                    state.bytes.extend_from_slice(&chunk[..n.min(room)]);
+                    state.overflow |= n > room;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        sink.lock().done = true;
+        sink.eof.notify_all();
+    })?;
+    Ok(capture)
+}
+
+/// Joins a detached helper thread if it signals completion before `deadline`; otherwise leaves
+/// it detached.
+fn join_until(
+    handle: std::thread::JoinHandle<()>,
+    done: &std::sync::mpsc::Receiver<()>,
+    deadline: Instant,
+) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if !matches!(
+        done.recv_timeout(remaining),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ) {
+        let _ = handle.join();
+    }
+}
+
 /// Run a subprocess to completion with process-group isolation, drained stdout/stderr pipes,
 /// concurrency bounding, kill-on-drop safety, and an explicit wall-clock deadline.
 ///
+/// Each captured stream is bounded by [`ProcessSpec::max_capture_bytes`]. Once the process group
+/// is gone, the pipes are given [`PIPE_EOF_GRACE`] to reach EOF; a `setsid`/`setpgid` escapee
+/// that still holds a pipe open past that bound is abandoned, and [`run`] returns what was
+/// captured so far.
+///
 /// # Errors
-/// Returns [`ProcessError`] if the binary is missing, fails to spawn, times out, or fails I/O.
+/// Returns [`ProcessError`] if the binary is missing, fails to spawn, times out, exceeds its
+/// capture bound, or fails I/O.
+#[expect(
+    clippy::too_many_lines,
+    reason = "single owner of the spawn, wait, kill, and bounded-drain sequence (I-PG)"
+)]
 pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
     let _permit = spec.use_semaphore.then(|| Semaphore::global().acquire());
     let program = spec.program_display();
@@ -532,36 +676,50 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
     let deadline = Instant::now().checked_add(timeout);
     let mut guard = ProcessGroupGuard::new(child);
     let pgid = guard.pgid;
+    let io_error = |err: std::io::Error| ProcessError::Io {
+        program: program.clone(),
+        detail: err.to_string(),
+    };
 
     let child_stdin = guard.child_mut().and_then(|c| c.stdin.take());
     let child_stdout = guard.child_mut().and_then(|c| c.stdout.take());
     let child_stderr = guard.child_mut().and_then(|c| c.stderr.take());
 
-    let stdin_thread = spec.stdin_bytes.clone().map(|bytes| {
-        std::thread::spawn(move || {
-            if let Some(mut stdin) = child_stdin {
-                let _ = stdin.write_all(&bytes);
-                let _ = stdin.flush();
-            }
-        })
-    });
-    let out_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut out) = child_stdout {
-            let _ = out.read_to_end(&mut buf);
+    let stdin_thread = match spec.stdin_bytes.clone() {
+        Some(bytes) => {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::Builder::new()
+                .name(format!("kayo-stdin-{pgid}"))
+                .spawn(move || {
+                    if let Some(mut stdin) = child_stdin {
+                        let _ = stdin.write_all(&bytes);
+                        let _ = stdin.flush();
+                    }
+                    let _ = done_tx.send(());
+                })
+                .map_err(io_error)?;
+            Some((handle, done_rx))
         }
-        buf
-    });
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut err) = child_stderr {
-            let _ = err.read_to_end(&mut buf);
+        None => None,
+    };
+    let max = spec.max_capture_bytes;
+    let stdout_capture =
+        spawn_capture(child_stdout, max, format!("kayo-stdout-{pgid}")).map_err(io_error)?;
+    let stderr_capture =
+        spawn_capture(child_stderr, max, format!("kayo-stderr-{pgid}")).map_err(io_error)?;
+    let overflowed_stream = || {
+        if stdout_capture.overflowed() {
+            Some("stdout")
+        } else if stderr_capture.overflowed() {
+            Some("stderr")
+        } else {
+            None
         }
-        buf
-    });
+    };
 
     let mut waiter = ExitWaiter::new(pgid);
     let mut outcome: std::io::Result<Option<ExitStatus>> = Ok(None);
+    let mut overflow = None;
     while let Some(child) = guard.child_mut() {
         match leader_exited(child, pgid) {
             Ok(true) => {
@@ -577,20 +735,37 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
                 break;
             }
         }
+        if let Some(stream) = overflowed_stream() {
+            guard.kill_and_reap();
+            overflow = Some(stream);
+            break;
+        }
         let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         if remaining.is_some_and(|r| r.is_zero()) {
             guard.kill_and_reap();
             break;
         }
-        waiter.park(remaining);
+        waiter.park(Some(remaining.map_or(CAPTURE_POLL, |r| r.min(CAPTURE_POLL))));
     }
 
-    if let Some(t) = stdin_thread {
-        let _ = t.join();
+    let now = Instant::now();
+    let drain_deadline = now.checked_add(PIPE_EOF_GRACE).unwrap_or(now);
+    stdout_capture.wait_eof_until(drain_deadline);
+    stderr_capture.wait_eof_until(drain_deadline);
+    if let Some((handle, done)) = stdin_thread {
+        join_until(handle, &done, drain_deadline);
     }
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    let overflow = overflow.or_else(overflowed_stream);
+    let stdout = stdout_capture.take();
+    let stderr = stderr_capture.take();
 
+    if let Some(stream) = overflow {
+        return Err(ProcessError::OutputLimitExceeded {
+            program,
+            stream,
+            limit: max,
+        });
+    }
     let status = match outcome {
         Ok(Some(status)) => status,
         Ok(None) => {
@@ -1078,6 +1253,99 @@ mod tests {
         };
         let pid: u32 = stdout.trim().parse().expect("grandchild pid");
         assert_gone_within(pid, Duration::from_secs(2));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn kill_escapee(stdout: &str) {
+        let pid = stdout
+            .lines()
+            .next()
+            .and_then(|line| line.trim().parse::<i32>().ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .expect("escapee pid line");
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_timeout_returns_promptly_when_setsid_escapee_holds_stdout() {
+        let start = Instant::now();
+        let err = run(
+            &ProcessSpec::new("sh")
+                .args(["-c", "setsid sleep 30 & echo $!; sleep 30"])
+                .timeout(Duration::from_millis(300)),
+        )
+        .expect_err("must time out");
+        let elapsed = start.elapsed();
+        let stdout = match err {
+            ProcessError::TimedOut { stdout, .. } => stdout,
+            other => panic!("expected TimedOut, got {other:?}"),
+        };
+        kill_escapee(&stdout);
+        assert!(
+            elapsed < PIPE_EOF_GRACE + Duration::from_secs(3),
+            "run blocked {elapsed:?} on a pipe held by a setsid escapee"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_exit_returns_promptly_when_backgrounded_escapee_holds_stdout() {
+        let start = Instant::now();
+        let out = run(
+            &ProcessSpec::new("sh")
+                .args(["-c", "setsid sleep 30 & echo $!; exit 0"])
+                .timeout(Duration::from_secs(20)),
+        )
+        .expect("leader exits normally");
+        let elapsed = start.elapsed();
+        kill_escapee(&out.stdout_lossy());
+        assert!(out.success());
+        assert!(
+            elapsed < PIPE_EOF_GRACE + Duration::from_secs(3),
+            "run blocked {elapsed:?} on a pipe held by a setsid escapee"
+        );
+    }
+
+    #[test]
+    fn run_capture_bound_kills_group_and_reports_stream() {
+        let start = Instant::now();
+        let err = run(
+            &ProcessSpec::new("sh")
+                .args(["-c", "while :; do head -c 65536 /dev/zero; done"])
+                .max_capture_bytes(4096)
+                .timeout(Duration::from_secs(20)),
+        )
+        .expect_err("capture bound must trip");
+        assert!(
+            matches!(
+                err,
+                ProcessError::OutputLimitExceeded {
+                    stream: "stdout",
+                    limit: 4096,
+                    ..
+                }
+            ),
+            "expected OutputLimitExceeded, got {err:?}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn run_capture_bound_applies_to_completed_runs() {
+        let err = run(
+            &ProcessSpec::new("sh")
+                .args(["-c", "head -c 10000 /dev/zero >&2"])
+                .max_capture_bytes(100),
+        )
+        .expect_err("stderr past the bound must be reported");
+        assert!(matches!(
+            err,
+            ProcessError::OutputLimitExceeded {
+                stream: "stderr",
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use super::print::{
 use crate::lang::core_ir::CoreGrammar;
 use crate::lang::cst::{
     GrammarCstResult, parse_grammar_cst_resilient, parse_grammar_cst_with_options,
+    rebuild_cst_for_trivia_rewrite,
 };
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
 use crate::lang::fmt::ResilientFormatResult;
@@ -211,25 +212,19 @@ fn format_parsed_cow_with_runtime<'a>(
         ));
     }
     let formatted = formatted_cow.into_owned();
-    let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &formatted, false);
-    if !after.is_ok() {
-        let diag = after
-            .diagnostics
-            .first()
-            .map_or_else(|| "unknown".to_owned(), |d| d.message.clone());
-        return Err(format!(
-            "generic formatter self-check failed: output did not re-parse ({diag}):\n{formatted}"
-        ));
-    }
-    let tokens_identical =
-        check_token_spelling_fidelity_arena(&before.arena, &after.arena, &policy.separators)
-            .map_err(|detail| {
-                format!("generic formatter self-check failed: token spelling drifted ({detail})")
-            })?;
-    if !tokens_identical && !ast_valid_after_separator_change(rt, src, &formatted) {
-        return Err("generic formatter self-check failed: AST drifted".to_owned());
-    }
-    if let Err(detail) = check_comment_attachment_fidelity_arena(&before.arena, &after.arena) {
+    let trivia_only = if mutant.is_none() {
+        rebuild_cst_for_trivia_rewrite(rt, before, &formatted)
+    } else {
+        None
+    };
+    let after = if let Some(after) = trivia_only {
+        after
+    } else {
+        reparse_and_check_tokens(rt, policy, src, before, &formatted)?
+    };
+    if let Err(detail) =
+        check_comment_attachment_fidelity_arena(&before.arena, &after.arena, policy.separators())
+    {
         return Err(format!(
             "generic formatter self-check failed: comments changed ({detail})"
         ));
@@ -253,6 +248,36 @@ fn format_parsed_cow_with_runtime<'a>(
         before_lints,
         after_lints,
     ))
+}
+
+/// Full verification path: reparses `formatted` and checks token spelling, falling back to AST
+/// equivalence when only steerable trailing separators were inserted or removed.
+fn reparse_and_check_tokens(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+    before: &GrammarCstResult,
+    formatted: &str,
+) -> Result<GrammarCstResult, String> {
+    let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, false);
+    if !after.is_ok() {
+        let diag = after
+            .diagnostics
+            .first()
+            .map_or_else(|| "unknown".to_owned(), |d| d.message.clone());
+        return Err(format!(
+            "generic formatter self-check failed: output did not re-parse ({diag}):\n{formatted}"
+        ));
+    }
+    let tokens_identical =
+        check_token_spelling_fidelity_arena(&before.arena, &after.arena, &policy.separators)
+            .map_err(|detail| {
+                format!("generic formatter self-check failed: token spelling drifted ({detail})")
+            })?;
+    if !tokens_identical && !ast_valid_after_separator_change(rt, src, formatted) {
+        return Err("generic formatter self-check failed: AST drifted".to_owned());
+    }
+    Ok(after)
 }
 
 /// Verifies AST equivalence when token spelling changed only in `policy.separators()` (only
@@ -324,7 +349,12 @@ pub(crate) fn format_resilient_from_parsed(
     let reparsed = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
     if check_resilient_token_preservation_arena(&parsed.arena, &reparsed.arena, &policy.separators)
         .is_ok()
-        && check_comment_attachment_fidelity_arena(&parsed.arena, &reparsed.arena).is_ok()
+        && check_comment_attachment_fidelity_arena(
+            &parsed.arena,
+            &reparsed.arena,
+            policy.separators(),
+        )
+        .is_ok()
         && crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(
             &parsed.arena,
             &reparsed.arena,
@@ -486,7 +516,9 @@ pub(crate) fn format_range_from_parsed(
     {
         return None;
     }
-    if check_comment_attachment_fidelity_arena(&parsed.arena, &after.arena).is_err() {
+    if check_comment_attachment_fidelity_arena(&parsed.arena, &after.arena, policy.separators())
+        .is_err()
+    {
         return None;
     }
     if crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(&parsed.arena, &after.arena)

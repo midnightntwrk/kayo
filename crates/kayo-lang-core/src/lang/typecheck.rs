@@ -299,6 +299,9 @@ impl<'d> Unifier<'d> {
         t.children(&mut |v| found |= Self::occurs(i, v));
         found
     }
+    /// Constrain `a` (the actual type) to be a subtype of `b` (the expected type) and return
+    /// the expected-side type.
+    #[expect(clippy::too_many_lines, reason = "bidirectional type unification table")]
     fn unify(&mut self, a: Ty, b: Ty, sp: Span, code: &'static str) -> Checked<Ty> {
         let a = self.resolve(a);
         let b = self.resolve(b);
@@ -343,10 +346,22 @@ impl<'d> Unifier<'d> {
                 return Ok(v.clone());
             }
             (Ty::Discarded, _) | (_, Ty::Discarded) => return Ok(Ty::Discarded),
-            (Ty::Trace(x), Ty::Trace(y)) if self.refines.refines(x, y) => return Ok(b),
-            (Ty::Trace(m), Ty::List(elem)) | (Ty::List(elem), Ty::Trace(m)) => {
-                self.unify(Ty::Step(m.clone()), *elem.clone(), sp, code)?;
-                return Ok(Ty::Trace(m.clone()));
+            (Ty::Trace(x), Ty::Trace(y)) if self.refines.subsumes(x, y) => return Ok(b),
+            (Ty::Trace(m), Ty::List(elem)) => {
+                let elem = self.unify(Ty::Step(m.clone()), *elem.clone(), sp, code)?;
+                return Ok(list(elem));
+            }
+            (Ty::Fn(pa, ra), Ty::Fn(pb, rb)) => {
+                if pa.len() != pb.len() {
+                    return Err(mismatch());
+                }
+                let mut params = Vec::with_capacity(pb.len());
+                for (x, y) in pa.iter().zip(pb) {
+                    self.unify(y.clone(), x.clone(), sp, code)?;
+                    params.push(self.resolve(y.clone()));
+                }
+                let ret = self.unify(*ra.clone(), *rb.clone(), sp, code)?;
+                return Ok(fun(params, ret));
             }
             (Ty::Machine(_), Ty::Update(value, output)) => {
                 self.unify(a.clone(), *value.clone(), sp, code)?;
@@ -364,8 +379,7 @@ impl<'d> Unifier<'d> {
             | (Ty::Result(..), Ty::Result(..))
             | (Ty::Option(_), Ty::Option(_))
             | (Ty::Pool(_), Ty::Pool(_))
-            | (Ty::Cst(_), Ty::Cst(_))
-            | (Ty::Fn(..), Ty::Fn(..)) => {}
+            | (Ty::Cst(_), Ty::Cst(_)) => {}
             _ => return Err(mismatch()),
         }
         let mut args = Vec::new();
@@ -408,7 +422,7 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
 pub(super) fn check_recovering(
     program: &Program,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
-    check_with_grammars(program, &[])
+    check_with_grammars(program, &[], &std::collections::BTreeSet::new())
 }
 
 // The sealed productions have their own node identities after precedence sorting.
@@ -417,8 +431,12 @@ pub(super) fn check_recovering(
 pub(super) fn check_with_grammars<'a>(
     program: &'a Program,
     grammars: &'a [super::stage::StageGrammar],
+    extra_incompatible_refinements: &std::collections::BTreeSet<String>,
 ) -> Checked<(TypedProgram<'a>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
+    decls
+        .refinement
+        .extend_incompatible(extra_incompatible_refinements);
     let names = resolve::resolve(program, &decls)?;
     let structs: Vec<_> = program
         .items
@@ -590,7 +608,7 @@ fn finish_typechecker<'a>(
         let resolved = u.resolve(ct);
         if !matches!(
             resolved,
-            Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Trace(_) | Ty::Var(_) | Ty::Discarded
+            Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Var(_) | Ty::Discarded
         ) {
             return Err(mismatch(
                 sp,
@@ -604,7 +622,7 @@ fn finish_typechecker<'a>(
             u.vars[j] = Some(Ty::Trace(m));
         } else if t != Ty::Machine(m.clone())
             && t != Ty::Trace(m.clone())
-            && !matches!(&t, Ty::Trace(base) if u.refines.refines(&m, base))
+            && !matches!(&t, Ty::Trace(base) if u.refines.subsumes(&m, base))
         {
             return Err(mismatch(
                 Span::default(),
@@ -660,6 +678,46 @@ fn resolve_numeric_types(
         }
     }
     Ok(())
+}
+
+/// A `bits![...]` pattern partitions a fixed-width integer scrutinee (`U8`..`U64`, `I64`, `U256`)
+/// into nonempty fields whose widths sum to the scrutinee width; every literal field fits its own width.
+/// `I64` uses 64-bit two's-complement representation across all legs.
+fn check_bit_fields(bs: &[BitField], scrutinee: &Ty, sp: Span) -> Checked<()> {
+    let refuse = |why: String| Err(LangError::refusal("bits-width-mismatch", sp, why));
+    let total = match scrutinee {
+        Ty::Int(w @ (W::U8 | W::U16 | W::U32 | W::U64 | W::I64 | W::U256)) => {
+            w.bit_width().unwrap_or(0)
+        }
+        other => {
+            return refuse(format!(
+                "`bits![...]` requires a fixed-width integer scrutinee (U8, U16, U32, U64, I64, or U256), found {other:?}"
+            ));
+        }
+    };
+    let mut sum = 0u64;
+    for b in bs {
+        let (BitField::Lit { width, .. } | BitField::Var { width, .. }) = b;
+        if *width == 0 {
+            return refuse("`bits![...]` fields must be at least 1 bit wide".to_owned());
+        }
+        if let BitField::Lit { value, .. } = b {
+            let fits = *value >= 0 && (*width >= 128 || (value.cast_unsigned() >> *width) == 0);
+            if !fits {
+                return refuse(format!(
+                    "`bits![...]` literal {value} does not fit in {width} bit(s)"
+                ));
+            }
+        }
+        sum = sum.saturating_add(u64::from(*width));
+    }
+    if sum == u64::from(total) {
+        Ok(())
+    } else {
+        refuse(format!(
+            "`bits![...]` widths sum to {sum}, expected {total} for {scrutinee:?}"
+        ))
+    }
 }
 
 fn check_integer_literal(n: &kayo_native_rt::KayoInt, width: W, span: Span) -> Checked<()> {
@@ -971,7 +1029,8 @@ impl<'a> TypeChecker<'a, '_> {
                     self.expr(r, &scope, Some(Ty::Bool))?;
                 }
                 if let Some(d) = &f.decreases {
-                    self.expr(d, &scope, None)?;
+                    let measure = self.expr(d, &scope, None)?;
+                    self.decreases_measure(measure, d.span())?;
                 }
                 let ret_ty = self.ty(&f.ret_ty);
                 self.current_ret_ty = Some(ret_ty.clone());
@@ -1541,7 +1600,7 @@ impl<'a> TypeChecker<'a, '_> {
                     .map_or_else(|| self.u.float_literal(), Ty::Float);
                 self.u.unify(t, want, *sp, code)?;
             }
-            Pat::Int(_, sp) | Pat::BigInt(_, sp) | Pat::Bits(_, sp) => {
+            Pat::Int(_, sp) | Pat::BigInt(_, sp) => {
                 let numeric = self.u.literal();
                 let ty = self.u.unify(t, numeric, *sp, code)?;
                 match p {
@@ -1553,16 +1612,19 @@ impl<'a> TypeChecker<'a, '_> {
                     )),
                     _ => {}
                 }
-                if let Pat::Bits(bs, _) = p {
-                    for b in bs {
-                        if let BitField::Var {
-                            name,
-                            width,
-                            span,
-                        } = b
-                        {
-                            self.name(out, name, Ty::Int(W::for_bit_width(*width)), *span)?;
-                        }
+            }
+            Pat::Bits(bs, sp) => {
+                let numeric = self.u.literal();
+                let ty = self.u.unify(t, numeric, *sp, code)?;
+                check_bit_fields(bs, &self.u.resolve(ty), *sp)?;
+                for b in bs {
+                    if let BitField::Var {
+                        name,
+                        width,
+                        span,
+                    } = b
+                    {
+                        self.name(out, name, Ty::Int(W::for_bit_width(*width)), *span)?;
                     }
                 }
             }
@@ -1924,6 +1986,29 @@ impl<'a> TypeChecker<'a, '_> {
             }
         }
     }
+    /// A `#[decreases(e)]` measure ranges over a well-founded order: `Int`, an unsigned
+    /// fixed-width integer, or a `List` (measured by its length).
+    fn decreases_measure(&mut self, t: Ty, sp: Span) -> Checked<()> {
+        match self.u.resolve(t) {
+            Ty::Int(W::Int | W::U8 | W::U16 | W::U32 | W::U64 | W::U256) | Ty::List(_) => Ok(()),
+            t @ Ty::Var(_) => {
+                let integer = self.u.literal();
+                self.u.unify(t, integer, sp, "type-mismatch").map(|_| ())
+            }
+            t => Err(mismatch(
+                sp,
+                format!(
+                    "`#[decreases(...)]` measure must be `Int`, `U8`, `U16`, `U32`, `U64`, `U256` or a `List`, found {t:?}"
+                ),
+            )),
+        }
+    }
+    fn trace_as_list(&self, t: Ty) -> Ty {
+        match self.u.resolve(t) {
+            Ty::Trace(m) => list(Ty::Step(m)),
+            t => t,
+        }
+    }
     fn binary(
         &mut self,
         op: BinOp,
@@ -1949,6 +2034,11 @@ impl<'a> TypeChecker<'a, '_> {
         };
         let x = self.expr(a, scope, want.clone())?;
         let y = self.expr(b, scope, want)?;
+        let (x, y) = if op == B::Concat {
+            (self.trace_as_list(x), self.trace_as_list(y))
+        } else {
+            (x, y)
+        };
 
         let t = self.u.unify(x, y, sp, "type-mismatch")?;
         if op == B::Concat {
@@ -1970,10 +2060,19 @@ impl<'a> TypeChecker<'a, '_> {
         let expected = expected.map(|t| self.u.resolve(t));
         let mut t = self.synth(e, scope, expected.clone())?;
         self.numeric_exprs.push((e, t.clone()));
+        let mut recorded = None;
         if let Some(want) = expected {
-            t = self.u.unify(t, want, e.span(), "type-mismatch")?;
+            let joined = self.u.unify(t.clone(), want, e.span(), "type-mismatch")?;
+            if let actual @ Ty::Trace(_) = self.u.resolve(t)
+                && matches!(joined, Ty::List(_))
+            {
+                recorded = Some(actual);
+            }
+            t = joined;
         }
-        self.table.expressions.insert(expr_id(e), t.clone());
+        self.table
+            .expressions
+            .insert(expr_id(e), recorded.unwrap_or_else(|| t.clone()));
         Ok(t)
     }
     #[expect(
@@ -2164,7 +2263,7 @@ impl<'a> TypeChecker<'a, '_> {
             } => {
                 let (owner, vars) = self.owner(name);
                 if let Some(t) = expected {
-                    self.u.unify(t, owner.clone(), sp, "type-mismatch")?;
+                    self.u.unify(owner.clone(), t, sp, "type-mismatch")?;
                 }
                 if let Some(b) = base {
                     self.expr(b, scope, Some(owner.clone()))?;
@@ -2442,7 +2541,20 @@ impl<'a> TypeChecker<'a, '_> {
                                 format!("handle target `{}` on `{machine}` is not an input rule", arm.rule_name),
                             ));
                         }
-                        let arg_ty = rule.input.as_ref().map(|(_, t)| self.ty(t));
+                        let mut params = rule.input.iter().chain(&rule.extra_inputs);
+                        let arg_ty = params.next().map(|(_, t)| self.ty(t));
+                        let extra = params.count();
+                        if arg_ty.is_none() || extra != 0 {
+                            return Err(LangError::refusal(
+                                "ctor-arity-mismatch",
+                                arm.span,
+                                format!(
+                                    "handle target `{}` on `{machine}` takes {} argument(s), found 1",
+                                    arm.rule_name,
+                                    usize::from(arg_ty.is_some()) + extra
+                                ),
+                            ));
+                        }
                         self.expr(&arm.arg, &inner, arg_ty)?;
                     }
                 }
@@ -2639,5 +2751,89 @@ mod refinement_tests {
             )
             .expect("D refines B");
         assert_eq!(joined, super::Ty::Trace("B".into()));
+    }
+
+    const BASE: &str = "machine B { tapes { done: Bool }
+        rule finish { done: false => true, }
+        rule extra { done: true => false, } }\n";
+
+    fn refused(src: &str) -> Option<&'static str> {
+        typecheck(src).err().and_then(|e| e.refusal_code())
+    }
+
+    #[test]
+    fn incompatible_refinement_is_not_a_trace_subtype() {
+        let upcast = "query q(t: Trace<D>) -> Bool { let u: Trace<B> = t; u.last.tapes.done }";
+        for sub in [
+            "machine D refines B { remove rule extra; }",
+            "machine D refines B { states { Start, terminal Done, } }",
+            "enum Ev { Tick } machine D refines B emits Ev { }",
+        ] {
+            assert_eq!(
+                refused(&format!("{BASE}{sub}\n{upcast}")),
+                Some("type-mismatch"),
+                "{sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn removed_rule_refinement_stays_usable_nominally() {
+        assert_eq!(
+            refused(&format!(
+                "{BASE}machine D refines B {{ remove rule extra; }}
+                 query q(t: Trace<D>) -> Bool {{ t.last.tapes.done }}"
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn list_of_steps_is_not_a_trace() {
+        assert_eq!(
+            refused(&format!(
+                "{BASE}query q(t: Trace<B>, c: Bool) -> Bool {{
+                     let xs = if c {{ t ++ [] }} else {{ t }};
+                     let u: Trace<B> = xs;
+                     u.last.tapes.done
+                 }}"
+            )),
+            Some("type-mismatch")
+        );
+    }
+
+    #[test]
+    fn type_namespace_collisions_are_refused() {
+        assert_eq!(
+            refused(&format!("enum B {{ A }}\n{BASE}")),
+            Some("duplicate-declaration")
+        );
+    }
+
+    #[test]
+    fn bits_pattern_requires_unsigned_fixed_width_scrutinee() {
+        assert_eq!(
+            refused(
+                "enum Tiny { Tag(U8) }
+                 mapping bad : Int <-> Tiny { bits![1:2, x:6] <-> Tiny::Tag(x), }"
+            ),
+            Some("bits-width-mismatch")
+        );
+        assert_eq!(
+            refused(
+                "enum Tiny { Tag(U8) }
+                 mapping bad : U8 <-> Tiny { bits![4:2, x:6] <-> Tiny::Tag(x), }"
+            ),
+            Some("bits-width-mismatch")
+        );
+    }
+
+    #[test]
+    fn decreases_measure_must_be_well_founded() {
+        assert_eq!(
+            refused("#[decreases(s)] fn f(s: Str) -> Str { s }"),
+            Some("type-mismatch")
+        );
+        assert_eq!(refused("#[decreases(n)] fn f(n: U64) -> U64 { n }"), None);
     }
 }

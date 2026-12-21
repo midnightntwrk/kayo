@@ -563,6 +563,53 @@ mod tests {
     }
 
     #[test]
+    fn plan_narrowing_flags_record_dropped_manifest_legs() {
+        let spec = [CompareLeg::CoreEval, CompareLeg::Native];
+        let oracle = [CompareLeg::Native];
+        let manifest = ManifestPlanInputs {
+            spec_legs: Some(&spec),
+            oracle_legs: Some(&oracle),
+            needs_proofs: false,
+            supports_fuzz: true,
+        };
+        let fast = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                fast: true,
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert_eq!(fast.unmet_manifest_requirements.len(), 2);
+        assert!(fast.unmet_manifest_requirements[0].contains("native"));
+        assert!(fast.unmet_manifest_requirements[0].contains("--fast"));
+        assert!(fast.unmet_manifest_requirements[1].contains("native"));
+
+        let subset = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                subject_legs: Some(vec![CompareLeg::CoreEval]),
+                object_legs: Some(Vec::new()),
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert_eq!(subset.unmet_manifest_requirements.len(), 2);
+        assert!(subset.unmet_manifest_requirements[0].contains("--legs"));
+        assert!(subset.unmet_manifest_requirements[1].contains("--object-legs"));
+
+        let superset = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                subject_legs: Some(vec![CompareLeg::CoreEval, CompareLeg::Native]),
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert!(superset.unmet_manifest_requirements.is_empty());
+
+        let manifest_only = EffectiveExecutionPlan::resolve(&PlanRequest::default(), &manifest);
+        assert!(manifest_only.unmet_manifest_requirements.is_empty());
+    }
+
+    #[test]
     fn plan_no_mutations_is_cli_sourced() {
         let plan = EffectiveExecutionPlan::resolve(
             &PlanRequest {

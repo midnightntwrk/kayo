@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Unified Kayo CLI (`core`, `lean`, `hillclimb`, `review`, `check`, `explain`, `fmt`, `lsp`,
-//! `inspect`, `diff`, `run`, `kore`, and `dsl`).
+//! `inspect`, `diff`, `run`, `kore`, `dsl`, and `cache`).
 
 pub mod audit_cmd;
 pub mod cache_adapter;
@@ -37,8 +37,8 @@ use kayo_dsl::lang::compare::{
     compare_core_all_tests_with_hooks, handle_adapter_request, load_kayo_cases,
 };
 use kayo_dsl::lang::flow::{
-    KayoFlowMutationInput, is_kayo_flow_manifest, resolve_hillclimb_manifest,
-    resolve_spec_root_dir, run_kayo_flow, run_kayo_flow_mutations,
+    KayoFlowMutationInput, has_kayo_spec_entry, is_kayo_flow_manifest, load_manifest_toml,
+    resolve_hillclimb_manifest, resolve_spec_root_dir, run_kayo_flow, run_kayo_flow_mutations,
 };
 use kayo_dsl::lang::hillclimb::{
     DifferentialMutantReport, HillclimbReport, MutationKillReport, generate_core_mutants,
@@ -99,6 +99,9 @@ pub enum CliError {
     /// Corpus checking, CAS, or lockfile error.
     #[error("check error: {0}")]
     Check(Box<CheckError>),
+    /// On-disk content-addressed store error.
+    #[error("{0}")]
+    Cas(Box<kayo_cas_core::store::StoreError>),
     /// KORE-in-K corpus maintenance command error.
     #[error("{0}")]
     Corpus(Box<kayo_kore_corpus::CorpusCommandError>),
@@ -143,6 +146,12 @@ impl From<KastBridgeError> for CliError {
 impl From<CheckError> for CliError {
     fn from(err: CheckError) -> Self {
         Self::Check(Box::new(err))
+    }
+}
+
+impl From<kayo_cas_core::store::StoreError> for CliError {
+    fn from(err: kayo_cas_core::store::StoreError) -> Self {
+        Self::Cas(Box::new(err))
     }
 }
 
@@ -640,9 +649,13 @@ pub struct KoreArgs {
 }
 
 /// Command-line arguments for `kayo run`.
+///
+/// Every flag applies only to compiled bundle and `.kore` targets; a `.kayo` or `kayo.toml`
+/// target rejects them.
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// Path to compiled bundle directory or textual `.kore` definition file.
+    /// Path to a compiled bundle directory, textual `.kore` definition, `.kayo` spec, or
+    /// `kayo.toml` project.
     pub bundle: PathBuf,
     /// Optional main module name when running directly from a textual `.kore` definition file.
     #[arg(long)]
@@ -650,9 +663,10 @@ pub struct RunArgs {
     /// Optional KORE initial pattern file path or inline KORE pattern text to execute natively.
     #[arg(long)]
     pub pattern: Option<String>,
-    /// Branch exploration mode (`single-path`, `final-states`, `all-states`).
-    #[arg(long, value_enum, default_value_t = SearchModeArg::SinglePath)]
-    pub search: SearchModeArg,
+    /// Branch exploration mode (`single-path`, `final-states`, `all-states`; default
+    /// `single-path`).
+    #[arg(long, value_enum)]
+    pub search: Option<SearchModeArg>,
     /// Deterministic maximum rewrite steps.
     #[arg(long)]
     pub max_steps: Option<u64>,
@@ -668,6 +682,24 @@ pub struct RunArgs {
     /// Attach an external WebAssembly hook plugin (`NAME=PATH.wasm[:ENTRY]`, repeatable).
     #[arg(long = "wasm-hook", value_name = "NAME=PATH.wasm[:ENTRY]")]
     pub wasm_hooks: Vec<String>,
+}
+
+impl RunArgs {
+    fn kore_only_flags(&self) -> Vec<&'static str> {
+        [
+            ("--module", self.module.is_some()),
+            ("--pattern", self.pattern.is_some()),
+            ("--search", self.search.is_some()),
+            ("--max-steps", self.max_steps.is_some()),
+            ("--max-polls", self.max_polls.is_some()),
+            ("--timeout", self.timeout.is_some()),
+            ("--coverage", self.coverage),
+            ("--wasm-hook", !self.wasm_hooks.is_empty()),
+        ]
+        .into_iter()
+        .filter_map(|(flag, given)| given.then_some(flag))
+        .collect()
+    }
 }
 
 /// Command-line arguments for `kayo check`.
@@ -784,6 +816,8 @@ pub enum Command {
     Kore(Box<KoreArgs>),
     /// Direct `.kayo` language commands (`check`, `emit`, `wit`, `prove`, `compare`, `build-component`, …).
     Dsl(Box<DslArgs>),
+    /// Maintain the content-addressed cache (`gc`, `verify`, `stats`).
+    Cache(cache_adapter::CacheArgs),
 }
 
 #[derive(Debug, Serialize)]
@@ -920,6 +954,8 @@ struct FlowCheckCommandReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline: Option<FlowGateReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mutation_selection: Option<MutationSelectionStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mutation_resolution: Option<MutationResolutionReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mutation_parse: Option<MutationParseReport>,
@@ -1005,14 +1041,9 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             Ok(clean)
         }
         Command::Run(args) => {
-            if is_kayo_spec_target(&args.bundle) {
-                let (clean, rendered) = run_dsl_run(&args.bundle, "core-eval", cli.json)?;
-                print!("{rendered}");
-                return Ok(clean);
-            }
-            let rendered = run_symbolic(args, cli.json)?;
+            let (clean, rendered) = run_command(args, cli.json)?;
             print!("{rendered}");
-            Ok(true)
+            Ok(clean)
         }
         Command::Check(args) => {
             let (clean, rendered) = run_check(args, cli.json)?;
@@ -1040,6 +1071,11 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         }
         Command::Diff(args) => {
             let (clean, rendered) = diff_cmd::run(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        Command::Cache(args) => {
+            let (clean, rendered) = cache_adapter::run_cache(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
@@ -1296,7 +1332,11 @@ fn run_dsl_mutations(file: &Path, json_output: bool) -> Result<(bool, String), C
     let parse_micros = duration_micros_u64(parse_start.elapsed());
 
     let gen_start = Instant::now();
-    let generated = generate_core_mutants(&core, 256);
+    let mut generated = generate_core_mutants(&core, 256);
+    let grammar_cap = 256_usize.saturating_sub(generated.len());
+    generated.extend(
+        kayo_dsl::lang::hillclimb::generate_grammar_auto_mutants_standalone(&core, grammar_cap),
+    );
     let generation_micros = duration_micros_u64(gen_start.elapsed());
 
     let rule_count: usize = core.machines.iter().map(|m| m.rules.len()).sum();
@@ -1734,7 +1774,7 @@ fn run_dsl_compare(
             parsed_legs.push(leg);
         }
     }
-    if target.is_file() && is_kayo_flow_manifest(target) {
+    if target.is_file() && is_kayo_flow_manifest(target)? {
         let oracle_argv: Option<Vec<String>> =
             oracle_cmd.map(|s| s.split_whitespace().map(str::to_owned).collect());
         let (_, _, report) = run_kayo_flow(target, Some(&parsed_legs), oracle_argv.as_deref())?;
@@ -2475,7 +2515,46 @@ fn execute_native_pattern(
     })
 }
 
-fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<String, CliError> {
+/// Executes `kayo run`, returning `(clean, rendered)`.
+///
+/// A `.kayo` or `kayo.toml` target runs under `core-eval` and rejects every KORE-only flag
+/// instead of silently ignoring it; any other target runs natively as a KORE bundle.
+fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    if !is_kayo_spec_target(&args.bundle) {
+        return run_symbolic(args, json_output);
+    }
+    let unsupported = args.kore_only_flags();
+    if !unsupported.is_empty() {
+        return Err(CliError::InvalidArgument(format!(
+            "`kayo run {}` evaluates a Kayo spec with core-eval, which does not support {}; \
+             these flags apply only to compiled bundle and `.kore` targets",
+            args.bundle.display(),
+            unsupported.join(", ")
+        )));
+    }
+    run_dsl_run(&args.bundle, "core-eval", json_output)
+}
+
+/// A native run is clean only when it reached a normal form with at least one result state;
+/// budget exhaustion, deadline, open readings, host refusal, memory limit, incomplete runs,
+/// and runs with no result state are not.
+const fn native_run_is_clean(stop_reason: Option<StopReason>, result_count: usize) -> bool {
+    match stop_reason {
+        None => true,
+        Some(StopReason::Finished) => result_count > 0,
+        Some(
+            StopReason::StepLimit
+            | StopReason::PollLimit
+            | StopReason::DeadlineExceeded
+            | StopReason::OpenReading
+            | StopReason::HostRefused
+            | StopReason::MemoryLimit
+            | StopReason::Incomplete,
+        ) => false,
+    }
+}
+
+fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let wasm_hook_specs: Vec<WasmHookSpec> = args
         .wasm_hooks
         .iter()
@@ -2506,11 +2585,12 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<String, CliError> {
         budget = budget.with_wall_deadline(timeout);
     }
 
+    let search = args.search.unwrap_or_default();
     let execution = match &args.pattern {
         Some(pattern_arg) => Some(execute_native_pattern(
             &bundle,
             pattern_arg,
-            args.search,
+            search,
             budget,
             args.coverage,
             &wasm_hook_specs,
@@ -2538,7 +2618,7 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<String, CliError> {
         main_module: bundle.manifest.main_module,
         definition_digest: bundle.manifest.definition_digest.to_string(),
         sentence_count: bundle.manifest.sentence_count,
-        search_mode: args.search,
+        search_mode: search,
         max_steps: args.max_steps,
         max_polls: args.max_polls,
         timeout_millis: args.timeout.map(duration_millis_u64),
@@ -2554,7 +2634,8 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<String, CliError> {
         total_micros: telemetry.total_micros(),
     };
 
-    render_run_report(&report, json_output)
+    let clean = native_run_is_clean(report.stop_reason, report.results.len());
+    Ok((clean, render_run_report(&report, json_output)?))
 }
 
 fn render_run_report(report: &RunSummaryReport, json_output: bool) -> Result<String, CliError> {
@@ -2591,20 +2672,37 @@ fn render_run_report(report: &RunSummaryReport, json_output: bool) -> Result<Str
     Ok(out)
 }
 
-fn manifest_has_spec_section(manifest_path: &Path) -> bool {
-    let Ok(content) = fs::read_to_string(manifest_path) else {
-        return false;
-    };
-    let Ok(val) = toml::from_str::<toml::Value>(&content) else {
-        return false;
-    };
-    val.get("spec").is_some_and(toml::Value::is_table)
+/// How `--mutation-filter`, `--mutation-ids`, and `--mutation-limit` narrowed the catalog.
+///
+/// A narrowed run can only fail the mutation gate, never pass it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct MutationSelectionStatus {
+    catalog_total: usize,
+    selected: usize,
+    narrowed_by: Vec<&'static str>,
+}
+
+impl MutationSelectionStatus {
+    const fn is_narrowed(&self) -> bool {
+        self.selected < self.catalog_total
+    }
+
+    fn render_line(&self) -> Option<String> {
+        self.is_narrowed().then(|| {
+            format!(
+                "mutation gate: PARTIAL, {}/{} mutations selected by {}; a narrowed run never passes the gate",
+                self.selected,
+                self.catalog_total,
+                self.narrowed_by.join(", ")
+            )
+        })
+    }
 }
 
 fn select_check_mutations(
     catalog: &MutationCatalog,
     args: &CheckArgs,
-) -> Result<(MutationCatalog, BTreeSet<String>), CliError> {
+) -> Result<(MutationCatalog, BTreeSet<String>, MutationSelectionStatus), CliError> {
     let explicit_ids: Option<BTreeSet<String>> = args.mutation_ids.as_ref().map(|raw| {
         raw.split(',')
             .map(str::trim)
@@ -2627,19 +2725,35 @@ fn select_check_mutations(
         }
     }
 
+    let mut status = MutationSelectionStatus {
+        catalog_total: catalog.mutation.len(),
+        ..MutationSelectionStatus::default()
+    };
     let mut filtered = filter_mutation_catalog(
         catalog,
         args.mutation_filter.as_deref(),
         None,
     );
+    if filtered.mutation.len() < status.catalog_total {
+        status.narrowed_by.push("--mutation-filter");
+    }
     if let Some(ids) = &explicit_ids {
+        let before = filtered.mutation.len();
         filtered.mutation.retain(|m| ids.contains(&m.id));
+        if filtered.mutation.len() < before {
+            status.narrowed_by.push("--mutation-ids");
+        }
     }
     if let Some(limit) = args.mutation_limit {
+        let before = filtered.mutation.len();
         filtered.mutation.truncate(limit);
+        if filtered.mutation.len() < before {
+            status.narrowed_by.push("--mutation-limit");
+        }
     }
+    status.selected = filtered.mutation.len();
     let selected_ids: BTreeSet<String> = filtered.mutation.iter().map(|m| m.id.clone()).collect();
-    Ok((filtered, selected_ids))
+    Ok((filtered, selected_ids, status))
 }
 
 #[inline(never)]
@@ -2665,7 +2779,7 @@ fn run_flow_check_resolve_only(
     })?;
     let full_catalog = MutationCatalog::load(mutations_path)?;
     full_catalog.validate()?;
-    let (selected_catalog, _) = select_check_mutations(&full_catalog, args)?;
+    let (selected_catalog, _, selection) = select_check_mutations(&full_catalog, args)?;
     let resolution = resolve_flow_mutations(flow, &selected_catalog)?;
     let parse_report = if args.parse {
         Some(parse_check_flow_mutations(flow, &selected_catalog)?)
@@ -2683,6 +2797,7 @@ fn run_flow_check_resolve_only(
         compile_ms: 0,
         cache,
         baseline: None,
+        mutation_selection: Some(selection),
         mutation_resolution: Some(resolution),
         mutation_parse: parse_report,
         mutations: None,
@@ -2700,10 +2815,19 @@ fn run_flow_check_mutations(
     compiled: &CompiledFlowSpec,
     baseline: &FlowGateReport,
     mutations_path: &Path,
-) -> Result<(MutationResolutionReport, MutationGateReport, bool), CliError> {
+) -> Result<
+    (
+        MutationSelectionStatus,
+        MutationResolutionReport,
+        MutationGateReport,
+        bool,
+    ),
+    CliError,
+> {
     let full_catalog = MutationCatalog::load(mutations_path)?;
     full_catalog.validate()?;
-    let (selected_catalog, selected_ids) = select_check_mutations(&full_catalog, args)?;
+    let (selected_catalog, selected_ids, selection) =
+        select_check_mutations(&full_catalog, args)?;
     let resolution = resolve_flow_mutations(flow, &selected_catalog)?;
     let hints = match &args.hints {
         Some(path) if path.is_file() => Some(HintsFile::load(path)?),
@@ -2718,8 +2842,9 @@ fn run_flow_check_mutations(
         ..MutationGateOptions::default()
     };
     let mut_report = run_flow_mutations(flow, compiled, baseline, &selected_catalog, &mut_opts)?;
-    let mut_ok = resolution.unresolved == 0 && mut_report.passed();
-    Ok((resolution, mut_report, mut_ok))
+    let mut_ok =
+        resolution.unresolved == 0 && mut_report.passed() && !selection.is_narrowed();
+    Ok((selection, resolution, mut_report, mut_ok))
 }
 
 fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
@@ -2784,13 +2909,13 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
     let baseline = run_flow_gate(&flow, &compiled, cas.as_ref(), &baseline_opts)?;
     let baseline_ok = baseline.passed();
 
-    let (mutation_resolution, mutations_report, mutations_ok) =
+    let (mutation_selection, mutation_resolution, mutations_report, mutations_ok) =
         if let Some(mutations_path) = &args.mutations {
-            let (res, mut_rep, ok) =
+            let (selection, res, mut_rep, ok) =
                 run_flow_check_mutations(args, &flow, &compiled, &baseline, mutations_path)?;
-            (Some(res), Some(mut_rep), ok)
+            (Some(selection), Some(res), Some(mut_rep), ok)
         } else {
-            (None, None, true)
+            (None, None, None, true)
         };
 
     let wall_ms = duration_millis_u64(total_started.elapsed());
@@ -2800,6 +2925,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
         compile_ms,
         cache: cache_status,
         baseline: Some(baseline),
+        mutation_selection,
         mutation_resolution,
         mutation_parse: None,
         mutations: mutations_report,
@@ -2891,6 +3017,13 @@ fn render_flow_check_report(
                 render_poll_profile_tables(&mut out, &case.id, case.steps, case.stop_reason, profile);
             }
         }
+    }
+    if let Some(line) = report
+        .mutation_selection
+        .as_ref()
+        .and_then(MutationSelectionStatus::render_line)
+    {
+        let _ = writeln!(out, "{line}");
     }
     if let Some(res) = &report.mutation_resolution {
         let _ = writeln!(
@@ -3151,10 +3284,12 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
         oracle_argv.as_deref(),
     )?;
 
+    let mut mutation_selection = None;
     let mut_report = if let Some(mutations_path) = &args.mutations {
         let full_catalog = MutationCatalog::load(mutations_path)?;
         full_catalog.validate()?;
-        let (selected_catalog, _) = select_check_mutations(&full_catalog, args)?;
+        let (selected_catalog, _, selection) = select_check_mutations(&full_catalog, args)?;
+        mutation_selection = Some(selection);
         let spec_root = resolve_spec_root_dir(&args.manifest, &manifest);
 
         let mut mut_inputs = Vec::with_capacity(selected_catalog.mutation.len());
@@ -3191,10 +3326,15 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
         None
     };
 
-    let clean = baseline.is_clean() && mut_report.as_ref().is_none_or(|m| m.does_not_hold == 0);
+    let clean = baseline.is_clean()
+        && mut_report.as_ref().is_none_or(|m| m.does_not_hold == 0)
+        && mutation_selection
+            .as_ref()
+            .is_none_or(|selection| !selection.is_narrowed());
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
             "baseline": baseline,
+            "mutation_selection": mutation_selection,
             "mutations": mut_report,
         }))?;
         out.push('\n');
@@ -3203,6 +3343,13 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
     let mut text = baseline.render_text();
     if let Some(m) = &mut_report {
         text.push_str(&m.render_text());
+    }
+    if let Some(line) = mutation_selection
+        .as_ref()
+        .and_then(MutationSelectionStatus::render_line)
+    {
+        text.push_str(&line);
+        text.push('\n');
     }
     Ok((clean, text))
 }
@@ -3231,16 +3378,33 @@ fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliE
         return run_check(&resolved_args, json_output);
     }
     enforce_check_lockfile_policy(args)?;
-    if is_kayo_flow_manifest(&args.manifest) {
-        return run_kayo_flow_check(args, json_output);
+    match classify_check_manifest(&args.manifest)? {
+        CheckManifestKind::KayoFlow => run_kayo_flow_check(args, json_output),
+        CheckManifestKind::KFlow => run_flow_check(args, json_output),
     }
-    if manifest_has_spec_section(&args.manifest) {
-        return run_flow_check(args, json_output);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckManifestKind {
+    KayoFlow,
+    KFlow,
+}
+
+fn classify_check_manifest(manifest_path: &Path) -> Result<CheckManifestKind, CliError> {
+    let not_a_manifest = || {
+        CliError::InvalidArgument(format!(
+            "`{}` is not a FLOW manifest: expected a `[spec]` table naming a `.kayo` or K entry",
+            manifest_path.display()
+        ))
+    };
+    let table = load_manifest_toml(manifest_path)?.ok_or_else(not_a_manifest)?;
+    if has_kayo_spec_entry(&table) {
+        Ok(CheckManifestKind::KayoFlow)
+    } else if table.get("spec").is_some_and(toml::Value::is_table) {
+        Ok(CheckManifestKind::KFlow)
+    } else {
+        Err(not_a_manifest())
     }
-    Err(CliError::InvalidArgument(format!(
-        "`{}` is not a FLOW manifest: expected a `[spec]` table naming a `.kayo` or K entry",
-        args.manifest.display()
-    )))
 }
 
 fn filter_mutation_catalog(
@@ -3304,15 +3468,18 @@ mod tests {
 
     use clap::Parser;
     use kayo_bundle::{BundleWriteOptions, CompiledBundle};
-    use kayo_check::{CasStore, Lockfile, ReachableAssumptions};
+    use kayo_check::{CasStore, Lockfile, MutationCatalog, ReachableAssumptions};
     use kayo_hooks::EntryIndex;
     use kayo_kore::{parse_definition, parse_pattern};
+    use kayo_symbolic::StopReason;
     use tempfile::tempdir;
 
     use super::{
-        CacheBypass, CheckArgs, Cli, CliError, Command, DslAction, DslArgs, KoreAction, KoreArgs,
-        RunArgs, SearchModeArg, dispatch_kore, parse_human_duration, parse_wasm_hook_spec,
-        resolve_check_cache, run_check, run_dsl, run_symbolic,
+        CacheBypass, CheckArgs, CheckManifestKind, Cli, CliError, Command, DslAction, DslArgs,
+        KoreAction, KoreArgs, RunArgs, SearchModeArg, classify_check_manifest, dispatch,
+        dispatch_kore, native_run_is_clean, parse_human_duration, parse_wasm_hook_spec,
+        resolve_check_cache, run_check, run_command, run_dsl, run_symbolic,
+        select_check_mutations,
     };
 
     fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
@@ -3475,7 +3642,7 @@ mod tests {
         match run_cli.command {
             Command::Run(args) => {
                 assert_eq!(args.bundle, PathBuf::from("build/bundle"));
-                assert_eq!(args.search, SearchModeArg::FinalStates);
+                assert_eq!(args.search, Some(SearchModeArg::FinalStates));
                 assert_eq!(args.timeout, Some(Duration::from_millis(500)));
                 assert_eq!(args.max_steps, Some(50));
             }
@@ -3620,6 +3787,48 @@ mod tests {
     }
 
     #[test]
+    fn check_manifest_classifier_surfaces_toml_parse_errors() {
+        let dir = tempdir().expect("create tempdir");
+        let malformed = dir.path().join("hillclimb.toml");
+        fs::write(&malformed, "[spec]\nentry = \"spec.kayo\nlegs = [\"core-eval\"]\n")
+            .expect("write malformed manifest");
+
+        let err = classify_check_manifest(&malformed).expect_err("malformed TOML must surface");
+        assert!(matches!(err, CliError::Lang(_)), "{err}");
+        let rendered = err.to_string();
+        assert!(rendered.contains("TOML parse error at line 2"), "{rendered}");
+        assert!(rendered.contains("column"), "{rendered}");
+        assert!(!rendered.contains("expected a `[spec]` table"), "{rendered}");
+
+        let manifest_arg = malformed.to_str().expect("utf-8 tempdir");
+        let Command::Check(args) = Cli::try_parse_from(["kayo", "check", manifest_arg])
+            .expect("parse kayo check")
+            .command
+        else {
+            panic!("expected Command::Check");
+        };
+        let err = run_check(&args, false).expect_err("kayo check must surface the TOML error");
+        assert!(err.to_string().contains("TOML parse error at line 2"), "{err}");
+
+        let kayo_flow = dir.path().join("FLOW.toml");
+        fs::write(&kayo_flow, "[spec]\nentry = \"spec.kayo\"\n").expect("write manifest");
+        assert_eq!(
+            classify_check_manifest(&kayo_flow).expect("valid manifest"),
+            CheckManifestKind::KayoFlow
+        );
+        let k_flow = dir.path().join("k-flow.toml");
+        fs::write(&k_flow, "[spec]\nentry = \"main.k\"\n").expect("write manifest");
+        assert_eq!(
+            classify_check_manifest(&k_flow).expect("valid manifest"),
+            CheckManifestKind::KFlow
+        );
+        let no_spec = dir.path().join("no-spec.toml");
+        fs::write(&no_spec, "[package]\nname = \"x\"\n").expect("write manifest");
+        let err = classify_check_manifest(&no_spec).expect_err("no [spec] table");
+        assert!(err.to_string().contains("expected a `[spec]` table"), "{err}");
+    }
+
+    #[test]
     fn end_to_end_native_run_executes_compiled_kore_bundle() {
         let dir = tempdir().expect("create tempdir");
         let bundle_dir = dir.path().join("native-bundle");
@@ -3638,12 +3847,12 @@ mod tests {
             .to_kore_string();
 
         // 1. Inline KORE pattern in single-path mode with coverage enabled (JSON output).
-        let json_out = run_symbolic(
+        let (clean, json_out) = run_symbolic(
             &RunArgs {
                 bundle: bundle_dir.clone(),
                 module: None,
                 pattern: Some(r#"st{}(\dv{SortInt{}}("0"))"#.to_owned()),
-                search: SearchModeArg::SinglePath,
+                search: Some(SearchModeArg::SinglePath),
                 max_steps: Some(10),
                 max_polls: Some(10_000),
                 timeout: None,
@@ -3653,6 +3862,7 @@ mod tests {
             true,
         )
         .expect("inline native run succeeds");
+        assert!(clean, "a finished native run exits zero");
         let parsed_json: serde_json::Value =
             serde_json::from_str(&json_out).expect("parse run JSON output");
         assert_eq!(parsed_json["stop_reason"], "Finished");
@@ -3667,12 +3877,12 @@ mod tests {
         // 2. File-based KORE pattern in final-states search mode (text output).
         let pattern_file = dir.path().join("start.kore");
         fs::write(&pattern_file, r#"st{}(\dv{SortInt{}}("0"))"#).expect("write start.kore");
-        let text_out = run_symbolic(
+        let (clean, text_out) = run_symbolic(
             &RunArgs {
                 bundle: bundle_dir,
                 module: None,
                 pattern: Some(pattern_file.display().to_string()),
-                search: SearchModeArg::FinalStates,
+                search: Some(SearchModeArg::FinalStates),
                 max_steps: Some(10),
                 max_polls: Some(10_000),
                 timeout: None,
@@ -3682,9 +3892,121 @@ mod tests {
             false,
         )
         .expect("file-based final-states native run succeeds");
+        assert!(clean, "a finished native search exits zero");
         assert!(text_out.contains("stop_reason: Finished"));
         assert!(text_out.contains(&expected_two));
         assert!(text_out.contains(&expected_three));
+    }
+
+    #[test]
+    fn native_run_exits_nonzero_unless_it_finishes_with_a_result() {
+        let dir = tempdir().expect("create tempdir");
+        let bundle_dir = dir.path().join("native-bundle");
+        let definition = parse_definition(EXECUTABLE_KORE).expect("parse executable KORE");
+        let _ = CompiledBundle::build("MAIN", definition, Vec::new(), Vec::new(), Vec::new())
+            .expect("build compiled bundle")
+            .save(&bundle_dir, None, BundleWriteOptions::default())
+            .expect("save compiled bundle");
+
+        let cli = Cli::try_parse_from([
+            "kayo",
+            "--json",
+            "run",
+            bundle_dir.to_str().expect("utf-8 tempdir"),
+            "--pattern",
+            r#"st{}(\dv{SortInt{}}("0"))"#,
+            "--max-steps",
+            "1",
+        ])
+        .expect("parse kayo run");
+        let Command::Run(args) = &cli.command else {
+            panic!("expected Command::Run");
+        };
+        let (clean, out) = run_command(args, true).expect("budget-limited run still reports");
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("parse run JSON");
+        assert_eq!(parsed["stop_reason"], "StepLimit", "{out}");
+        assert!(!clean, "a step-limited native run must exit non-zero");
+        assert!(!dispatch(&cli).expect("dispatch kayo run"), "dispatch maps it to failure");
+
+        let load_only = RunArgs {
+            bundle: bundle_dir,
+            module: None,
+            pattern: None,
+            search: None,
+            max_steps: None,
+            max_polls: None,
+            timeout: None,
+            coverage: false,
+            wasm_hooks: Vec::new(),
+        };
+        let (clean, _) = run_command(&load_only, false).expect("bundle load succeeds");
+        assert!(clean, "loading a bundle without a pattern exits zero");
+
+        assert!(native_run_is_clean(None, 0));
+        assert!(native_run_is_clean(Some(StopReason::Finished), 1));
+        assert!(!native_run_is_clean(Some(StopReason::Finished), 0));
+        for reason in [
+            StopReason::StepLimit,
+            StopReason::PollLimit,
+            StopReason::DeadlineExceeded,
+            StopReason::OpenReading,
+            StopReason::HostRefused,
+            StopReason::MemoryLimit,
+            StopReason::Incomplete,
+        ] {
+            assert!(!native_run_is_clean(Some(reason), 1), "{reason:?} must exit non-zero");
+        }
+    }
+
+    #[test]
+    fn kayo_run_rejects_kore_only_flags_on_kayo_spec_targets() {
+        let dir = tempdir().expect("create tempdir");
+        let spec = dir.path().join("smoke.kayo");
+        fs::write(&spec, "fn add1(x: Int) -> Int { x + 1 }\ntest t { add1(2) }\n")
+            .expect("write spec");
+        let spec_arg = spec.to_str().expect("utf-8 tempdir");
+        let parse_run = |extra: &[&str]| {
+            let argv = ["kayo", "run", spec_arg].into_iter().chain(extra.iter().copied());
+            match Cli::try_parse_from(argv).expect("parse kayo run").command {
+                Command::Run(run_args) => run_args,
+                other => panic!("expected Command::Run, got {other:?}"),
+            }
+        };
+
+        let flagged = parse_run(&[
+            "--pattern",
+            "x",
+            "--search",
+            "single-path",
+            "--timeout",
+            "1s",
+            "--coverage",
+        ]);
+        assert_eq!(
+            flagged.kore_only_flags(),
+            vec!["--pattern", "--search", "--timeout", "--coverage"]
+        );
+        let err = run_command(&flagged, false).expect_err("KORE-only flags must be rejected");
+        assert!(matches!(err, CliError::InvalidArgument(_)), "{err}");
+        let message = err.to_string();
+        for flag in ["--pattern", "--search", "--timeout", "--coverage"] {
+            assert!(message.contains(flag), "{message}");
+        }
+        assert!(!message.contains("--max-steps"), "{message}");
+
+        for extra in [
+            &["--module", "M"][..],
+            &["--max-steps", "5"],
+            &["--max-polls", "5"],
+            &["--wasm-hook", "H=hook.wasm"],
+        ] {
+            let args = parse_run(extra);
+            let err = run_command(&args, false).expect_err("KORE-only flag must be rejected");
+            assert!(err.to_string().contains(extra[0]), "{err}");
+        }
+
+        let (clean, _) = run_command(&parse_run(&[]), false).expect("plain Kayo run succeeds");
+        assert!(clean);
     }
 
     fn build_cli_test_oracle_wasm() -> Vec<u8> {
@@ -3793,7 +4115,7 @@ endmodule []
             bundle: bundle_dir,
             module: None,
             pattern: Some(r#"wasmOracle{}(\dv{SortInt{}}("1"))"#.to_owned()),
-            search: SearchModeArg::SinglePath,
+            search: Some(SearchModeArg::SinglePath),
             max_steps: Some(0),
             max_polls: Some(1_000),
             timeout: None,
@@ -3804,7 +4126,7 @@ endmodule []
         let result = run_symbolic(&run_args, true);
         #[cfg(feature = "wasm-hooks")]
         {
-            let json_out = result.expect("wasm-hook run succeeds when feature enabled");
+            let (_, json_out) = result.expect("wasm-hook run succeeds when feature enabled");
             let parsed_json: serde_json::Value =
                 serde_json::from_str(&json_out).expect("parse JSON");
             let expected_99 = parse_pattern(r#"\dv{SortInt{}}("99")"#)
@@ -4280,6 +4602,52 @@ test t_ok with { Hasher::hash_bytes(Bytes::empty()) => 7 } {
             Cli::try_parse_from(["kayo", "check", "FLOW.toml", "--workers", "0"]).is_err(),
             "--workers 0 must be rejected"
         );
+    }
+
+    #[test]
+    fn narrowed_mutation_selection_is_recorded_and_never_green() {
+        let catalog: MutationCatalog = toml::from_str(
+            r#"
+[[mutation]]
+id = "m1"
+misunderstanding = "alpha"
+[[mutation]]
+id = "m2"
+misunderstanding = "beta"
+[[mutation]]
+id = "m3"
+misunderstanding = "alpha again"
+"#,
+        )
+        .expect("catalog");
+        let select = |extra: &[&str]| {
+            let parsed = Cli::try_parse_from(
+                ["kayo", "check", "FLOW.toml"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+            .expect("parse kayo check");
+            let Command::Check(args) = parsed.command else {
+                panic!("expected Command::Check");
+            };
+            select_check_mutations(&catalog, &args).expect("select").2
+        };
+
+        let full = select(&[]);
+        assert!(!full.is_narrowed());
+        assert!(full.render_line().is_none());
+        assert_eq!(select(&["--mutation-limit", "3"]), full);
+
+        let narrowed = select(&["--mutation-filter", "alpha", "--mutation-limit", "1"]);
+        assert_eq!((narrowed.catalog_total, narrowed.selected), (3, 1));
+        assert_eq!(narrowed.narrowed_by, ["--mutation-filter", "--mutation-limit"]);
+        assert!(narrowed.is_narrowed());
+        assert!(
+            narrowed
+                .render_line()
+                .is_some_and(|line| line.contains("PARTIAL, 1/3"))
+        );
+        assert_eq!(select(&["--mutation-ids", "m2"]).narrowed_by, ["--mutation-ids"]);
     }
 
     #[test]

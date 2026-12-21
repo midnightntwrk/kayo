@@ -153,7 +153,9 @@ def meet (u : Env) (k : Kind) (c : Call) : Result :=
             apartKeys u.compare (rows.map Prod.fst) = true ∧ rows.length ≤ Meet.width ∧
             u.sig.result? p = some s ∧ p.every (P1.nodeOK u.sig []) = true ∧
             u.sig.result? q = some s ∧ q.every (P1.nodeOK u.sig []) = true then
-          .value (Meet.render s q (f.solve (Meet.depth p) p rows))
+          match f.solveBounded Meet.reach p rows with
+          | some sols => .value (Meet.render s q sols)
+          | none => .unknown
         else .unknown
   | _ => .unknown
 
@@ -443,10 +445,15 @@ theorem meet_correct {c : Call} (laws : Laws u.sig choice M)
             .inr (keys_lift v rows ▸ apartKeys_sound (reflects (f := f) b hv acc) distinct)
           have sort := fine.sort
           subst sort
-          change SameRegion (M.denotes ρ (.app c.op.head c.args)) _
-          rw [args, head]
-          exact A.meet b.basis.sorted b.basis.typed fine.elemP fine.concatP (reading b hv acc valid) _ outP
-            nodesP (b.basis.sorted.of_every _ _ nodesQ outQ ρ b.basis.typed)
+          split
+          next sols bounded =>
+            have whole := Shape.solveBounded_exact bounded
+            subst whole
+            change SameRegion (M.denotes ρ (.app c.op.head c.args)) _
+            rw [args, head]
+            exact A.meet b.basis.sorted b.basis.typed fine.elemP fine.concatP (reading b hv acc valid) _ outP
+              nodesP (b.basis.sorted.of_every _ _ nodesQ outQ ρ b.basis.typed)
+          next => exact True.intro
         next => exact True.intro
   next => exact True.intro
 

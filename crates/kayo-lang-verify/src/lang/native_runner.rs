@@ -8,6 +8,7 @@ use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl
 use super::coverage::RichCaseCoverage;
 use kayo_process::ProcessSpec;
 use serde_json::Value;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -201,10 +202,37 @@ fn key_with_flags(
 }
 
 fn cache_dir() -> Result<PathBuf, String> {
-    std::env::var_os("KAYO_NATIVE_RUNNER_CACHE")
+    cache_dir_from(
+        std::env::var_os("KAYO_NATIVE_RUNNER_CACHE"),
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::home_dir(),
+    )
+    .ok_or_else(|| "no native runner cache directory".to_owned())
+}
+
+/// Resolves the runner cache root: a non-empty `KAYO_NATIVE_RUNNER_CACHE` override, else
+/// `$XDG_CACHE_HOME/kayo/native-runners`, else `$HOME/.cache/kayo/native-runners`.
+/// Relative `XDG_CACHE_HOME` and home values are ignored, as the XDG Base Directory
+/// specification requires.
+fn cache_dir_from(
+    explicit: Option<OsString>,
+    xdg_cache_home: Option<OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let absolute = |path: PathBuf| path.is_absolute().then_some(path);
+    explicit
+        .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".cache/kayo/native-runners")))
-        .ok_or_else(|| "no native runner cache directory".to_owned())
+        .or_else(|| {
+            xdg_cache_home
+                .map(PathBuf::from)
+                .and_then(absolute)
+                .map(|cache| cache.join("kayo").join("native-runners"))
+        })
+        .or_else(|| {
+            home.and_then(absolute)
+                .map(|home| home.join(".cache").join("kayo").join("native-runners"))
+        })
 }
 
 const RUNTIME_RLIB: &str = "libkayo_native_rt.rlib";
@@ -364,9 +392,37 @@ pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<Ca
         .iter()
         .map(|t| request(core, t))
         .collect::<Option<Vec<_>>>()?;
+    let root = cache_dir();
+    evaluate_calls(
+        core,
+        &calls,
+        root.as_deref().map_err(String::as_str),
+        &mut compile,
+    )
+}
+
+/// Compiles a runner into its build directory from `(dir, lib, driver)`.
+type Build<'a> = dyn FnMut(&Path, &str, &str) -> Result<(), String> + 'a;
+
+/// Answers literal `calls` from the instrumented coverage runner whenever `core` supports one,
+/// so the Native leg, the coverage witness, and grammar parity probes of one program share a
+/// single compile. Uses the uninstrumented runner when the instrumented library is rejected or
+/// cannot be built or run.
+fn evaluate_calls(
+    core: &CoreProgram,
+    calls: &[Value],
+    root: Result<&Path, &str>,
+    build: &mut Build<'_>,
+) -> Option<Vec<CanonicalOutcome>> {
+    if coverage_runner_supported(core)
+        && let Ok(root) = root
+        && let Some(outcomes) = shared_coverage_outcomes(core, calls, root, build)
+    {
+        return Some(outcomes);
+    }
     let lib = emit_runner_lib(core);
     if let Err(outcome) = validate_native_lib(core, &lib) {
-        return Some(vec![outcome; tests.len()]);
+        return Some(vec![outcome; calls.len()]);
     }
     let driver = driver(core);
     let key = key(
@@ -379,10 +435,39 @@ pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<Ca
         &lib,
         &driver,
     );
-    let result = cache_dir()
-        .and_then(|root| cached_locked(&root, &key, |dir| compile(dir, &lib, &driver)))
-        .and_then(|path| run(&path, &calls));
-    Some(result.unwrap_or_else(|message| vec![CanonicalOutcome::Error { message }; tests.len()]))
+    let result = root
+        .map_err(str::to_owned)
+        .and_then(|root| cached_locked(root, &key, |dir| build(dir, &lib, &driver)))
+        .and_then(|path| run(&path, calls));
+    Some(result.unwrap_or_else(|message| vec![CanonicalOutcome::Error { message }; calls.len()]))
+}
+
+fn coverage_runner_supported(core: &CoreProgram) -> bool {
+    !core
+        .grammars
+        .iter()
+        .any(|g| g.scanner_machine().is_some() || g.is_data_dependent())
+}
+
+fn shared_coverage_outcomes(
+    core: &CoreProgram,
+    calls: &[Value],
+    root: &Path,
+    build: &mut Build<'_>,
+) -> Option<Vec<CanonicalOutcome>> {
+    let (lib, slots) = emit_coverage_lib(core);
+    validate_native_lib(core, &lib).ok()?;
+    let driver = driver_source(core, COVERAGE_RESPONSE);
+    let key = coverage_key(core, &lib, &driver, &slots.digest())?;
+    match cached_locked(root, &key, |dir| build(dir, &lib, &driver))
+        .and_then(|path| run::<Response>(&path, calls))
+    {
+        Ok(responses) => Some(responses.into_iter().map(|resp| resp.outcome).collect()),
+        Err(message) => {
+            eprintln!("shared coverage runner failed, using the uninstrumented runner: {message}");
+            None
+        }
+    }
 }
 
 const COVERAGE_RESPONSE: &str = r#"
@@ -464,12 +549,7 @@ pub fn evaluate_native_coverage(
     tests: &[&TestDecl],
     wasm_hooks: &std::collections::BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
 ) -> Result<Option<Vec<(CanonicalOutcome, RichCaseCoverage)>>, String> {
-    if !wasm_hooks.is_empty()
-        || core
-            .grammars
-            .iter()
-            .any(|g| g.scanner_machine().is_some() || g.is_data_dependent())
-    {
+    if !wasm_hooks.is_empty() || !coverage_runner_supported(core) {
         return Ok(None);
     }
     let Some(calls) = tests
@@ -613,20 +693,83 @@ fn response(request: &Arg) -> String {{
 #[cfg(test)]
 mod runtime_cache_tests {
     use super::{
-        CanonicalOutcome, FLOAT, RUNTIME, RUNTIME_FLAGS, RUNTIME_RLIB, build_runtime, cache_dir,
-        compile_with_runtime_root, driver, emit_runner_lib, request, run, runtime_key,
-        runtime_key_with, runtime_rlib_in,
+        COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, RUNTIME, RUNTIME_FLAGS, RUNTIME_RLIB,
+        build_runtime, cache_dir, cache_dir_from, compile, compile_with_runtime_root,
+        coverage_key, driver, driver_source, emit_coverage_lib, emit_runner_lib, evaluate_calls,
+        request, run, runtime_key, runtime_key_with, runtime_rlib_in,
     };
     use crate::lang::elaborate_spec;
     use std::cell::Cell;
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn scratch() -> tempfile::TempDir {
         let root = cache_dir().expect("cache root");
         fs::create_dir_all(&root).expect("create root");
         tempfile::tempdir_in(root).expect("isolated cache")
+    }
+
+    #[test]
+    fn cache_dir_prefers_override_then_absolute_xdg_cache_home_then_home() {
+        let os = |value: &str| Some(OsString::from(value));
+        let home = || Some(PathBuf::from("/home/u"));
+        let home_cache = Some(PathBuf::from("/home/u/.cache/kayo/native-runners"));
+        assert_eq!(
+            cache_dir_from(os("/override"), os("/xdg"), home()),
+            Some(PathBuf::from("/override"))
+        );
+        assert_eq!(
+            cache_dir_from(None, os("/xdg"), home()),
+            Some(PathBuf::from("/xdg/kayo/native-runners"))
+        );
+        assert_eq!(
+            cache_dir_from(os(""), os("/xdg"), home()),
+            Some(PathBuf::from("/xdg/kayo/native-runners"))
+        );
+        for ignored in [None, os(""), os("relative/cache")] {
+            assert_eq!(cache_dir_from(None, ignored, home()), home_cache);
+        }
+        assert_eq!(cache_dir_from(None, None, Some(PathBuf::from("relative"))), None);
+        assert_eq!(cache_dir_from(None, os("relative"), None), None);
+        assert_eq!(cache_dir_from(None, None, None), None);
+    }
+
+    #[test]
+    fn plain_requests_share_one_compile_with_the_coverage_runner() {
+        let core = elaborate_spec("fn add(x: Int) -> Int { x + 1 } test t { add(41) }")
+            .expect("spec");
+        let calls = [request(&core, &core.tests[0]).expect("entry call")];
+        let root = scratch();
+        let builds = Cell::new(0_u32);
+        let mut counting = |dir: &Path, lib: &str, driver: &str| {
+            builds.set(builds.get() + 1);
+            compile(dir, lib, driver)
+        };
+        let cold =
+            evaluate_calls(&core, &calls, Ok(root.path()), &mut counting).expect("cold runner");
+        assert_eq!(
+            cold,
+            [CanonicalOutcome::Finished {
+                value: "int(42)".into()
+            }]
+        );
+        let (lib, slots) = emit_coverage_lib(&core);
+        let shared = coverage_key(
+            &core,
+            &lib,
+            &driver_source(&core, COVERAGE_RESPONSE),
+            &slots.digest(),
+        )
+        .expect("rustc");
+        assert!(root.path().join(shared).join("runner").is_file());
+        let mut forbidden = |_: &Path, _: &str, _: &str| -> Result<(), String> {
+            panic!("warm shared runner invoked the compiler")
+        };
+        let warm =
+            evaluate_calls(&core, &calls, Ok(root.path()), &mut forbidden).expect("warm runner");
+        assert_eq!(warm, cold);
+        assert_eq!(builds.get(), 1);
     }
 
     #[test]

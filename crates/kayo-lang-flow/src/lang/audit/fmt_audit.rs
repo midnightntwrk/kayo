@@ -184,6 +184,13 @@ impl FmtAuditBackend<'_> {
         }
     }
 
+    fn production_ctor_map(self) -> BTreeMap<String, String> {
+        match self {
+            Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_production_ctor_map(),
+            Self::Generic(g) => crate::lang::cst::grammar_production_ctor_map(g),
+        }
+    }
+
     fn directive_keys(self) -> Vec<String> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_directive_keys().to_vec(),
@@ -367,6 +374,7 @@ impl Fmt2dAccumulator {
         &mut self,
         entry: &Fmt2dCacheEntry,
         prod_prefix: &str,
+        ctor_map: &BTreeMap<String, String>,
         credit_corpus_trivia_and_lints: bool,
         fmt_fired_rules: &mut BTreeSet<String>,
     ) {
@@ -379,6 +387,9 @@ impl Fmt2dAccumulator {
         }
         for p in &entry.prods_hit {
             fmt_fired_rules.insert(format!("{prod_prefix}{p}"));
+            if let Some(ctor) = ctor_map.get(p) {
+                fmt_fired_rules.insert(format!("{prod_prefix}{ctor}"));
+            }
             self.prods_hit_any.insert(p.clone());
         }
         for d in &entry.directives_hit {
@@ -516,6 +527,7 @@ fn run_fmt_audit(
     let combined_fp = backend.fingerprint();
     let combined_key = combined_fp.as_str();
     let prod_prefix = backend.prod_rule_prefix();
+    let ctor_map = backend.production_ctor_map();
 
     for case in case_entries.iter_mut() {
         let is_module = module_case_ids.contains(case.id.as_str());
@@ -536,7 +548,7 @@ fn run_fmt_audit(
         });
         if let Some(entry) = cached {
             valid_sources.push(case.source.clone());
-            acc.apply_entry(&entry, prod_prefix, true, fmt_fired_rules);
+            acc.apply_entry(&entry, prod_prefix, &ctor_map, true, fmt_fired_rules);
             if (fmt_property_cases.contains(&case.id)
                 || (!entry.unchanged && mutant_corpus.len() < 48))
                 && let Ok(canon) = backend.format_plain(&case.source)
@@ -575,7 +587,7 @@ fn run_fmt_audit(
                     det.has_lints,
                     case_lr_hits,
                 );
-                acc.apply_entry(&entry, prod_prefix, true, fmt_fired_rules);
+                acc.apply_entry(&entry, prod_prefix, &ctor_map, true, fmt_fired_rules);
                 if fmt_property_cases.contains(&case.id)
                     || (!det.unchanged && mutant_corpus.len() < 48)
                 {
@@ -612,22 +624,34 @@ fn run_fmt_audit(
         }
     }
 
-    // For `kayo-lang`, fold the spec's own `.kayo` files (e.g. `spec/syntax.kayo`) into
-    // production, directive, LR conflict, and token-pair coverage (leaving 2D trivia/merge
-    // hazards strictly owned by the fmt corpus).
-    if let FmtAuditBackend::KayoLang { spec_root } = backend
-        && let Ok(entries) = std::fs::read_dir(spec_root)
-    {
-        let mut spec_paths: Vec<_> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
+    // For `kayo-lang`, fold the spec's own `.kayo` files (e.g. `spec/syntax.kayo`) and multi-file
+    // corpus project sources (which exercise bare/selective `import` syntax) into production,
+    // directive, LR conflict, and token-pair coverage (leaving 2D trivia/merge hazards strictly
+    // owned by the fmt corpus).
+    if let FmtAuditBackend::KayoLang { spec_root } = backend {
+        let mut extra_paths: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(spec_root) {
+            extra_paths.extend(entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| {
                 p.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
-            })
-            .collect();
-        spec_paths.sort();
-        for sp in spec_paths {
+            }));
+        }
+        if let Some(projects_root) = spec_root.parent().map(|p| p.join("corpus/projects"))
+            && let Ok(dirs) = std::fs::read_dir(projects_root)
+        {
+            for dir in dirs.filter_map(Result::ok).map(|e| e.path()) {
+                if let Ok(files) = std::fs::read_dir(&dir) {
+                    extra_paths.extend(files.filter_map(Result::ok).map(|e| e.path()).filter(
+                        |p| {
+                            p.extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+                        },
+                    ));
+                }
+            }
+        }
+        extra_paths.sort();
+        for sp in extra_paths {
             if let Ok(src) = std::fs::read_to_string(&sp) {
                 let src_b3 = super::review::blake3_hex(&src);
                 let cache_id = format!("kayo-fmt-2d-spec::{}", sp.to_string_lossy());
@@ -636,7 +660,7 @@ fn run_fmt_audit(
                         .ok()
                         .flatten()
                 }) {
-                    acc.apply_entry(&entry, prod_prefix, false, fmt_fired_rules);
+                    acc.apply_entry(&entry, prod_prefix, &ctor_map, false, fmt_fired_rules);
                     continue;
                 }
                 let mut sp_lr_hits = BTreeSet::new();
@@ -649,7 +673,7 @@ fn run_fmt_audit(
                         det.has_lints,
                         sp_lr_hits,
                     );
-                    acc.apply_entry(&entry, prod_prefix, false, fmt_fired_rules);
+                    acc.apply_entry(&entry, prod_prefix, &ctor_map, false, fmt_fired_rules);
                     if let Some(c) = cache {
                         let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
                     }

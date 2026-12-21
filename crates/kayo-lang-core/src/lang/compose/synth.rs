@@ -585,55 +585,15 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
         out_elems.push(rv);
     }
     let ok_tuple = make_nary_tuple_expr(out_elems, sp);
-    let mut inner = if guarded {
+    let ok_val = if guarded {
         Expr::Some(Box::new(ok_tuple), sp)
     } else {
         ok_tuple
     };
-
-    for wc in threaded_where.iter().rev() {
-        match wc {
-            WhereClause::Requires(cond, _) => {
-                inner = Expr::If {
-                    cond: Box::new(cond.clone()),
-                    then_br: Box::new(inner),
-                    else_br: Box::new(Expr::None(sp)),
-                    span: sp,
-                };
-            }
-            WhereClause::Let(pat, val, _) => {
-                if pat_is_irrefutable(pat) {
-                    inner = Expr::Let {
-                        pat: pat.clone(),
-                        ty: None,
-                        value: Box::new(val.clone()),
-                        body: Box::new(inner),
-                        span: sp,
-                    };
-                } else {
-                    inner = Expr::Match {
-                        scrutinee: Box::new(val.clone()),
-                        arms: vec![(pat.clone(), inner), (Pat::Wild(sp), Expr::None(sp))],
-                        span: sp,
-                    };
-                }
-            }
-            WhereClause::Emit(ev, wsp) => {
-                inner = Expr::Let {
-                    pat: Pat::Wild(*wsp),
-                    ty: None,
-                    value: Box::new(ev.clone()),
-                    body: Box::new(inner),
-                    span: *wsp,
-                };
-            }
-            // Rewritten to `Requires` / `Let` while threading above.
-            WhereClause::RequiresElse(..) | WhereClause::LetElse(..) => {}
-        }
-    }
+    let inner = wrap_where_clauses(&threaded_where, ok_val, &|_| Expr::None(sp), ctx.types, sp);
 
     // Bind tape diffs + untouched tapes + state match
-    inner = wrap_rule_tape_and_state_binds(
+    let inner = wrap_rule_tape_and_state_binds(
         &sub_m,
         &rule,
         &state_enum_name,
@@ -1938,7 +1898,7 @@ fn build_rule_fn_body(
             wrap(else_twin_inst(arm, inst_name, state_enum_name, sp))
         }
     };
-    let inner = wrap_where_clauses(rule, wrap(ok_val), &else_value, types, sp);
+    let inner = wrap_where_clauses(&rule.where_clauses, wrap(ok_val), &else_value, types, sp);
 
     wrap_rule_tape_and_state_binds(
         m,
@@ -2275,20 +2235,20 @@ fn build_auto_rule_try_expr(
         Expr::Some(Box::new(else_twin_inst(arm, inst_name, state_enum_name, sp)), sp)
     };
     let inner = Expr::Some(Box::new(next_inst), sp);
-    let inner = wrap_where_clauses(rule, inner, &else_value, types, sp);
+    let inner = wrap_where_clauses(&rule.where_clauses, inner, &else_value, types, sp);
     wrap_rule_tape_and_state_binds(m, rule, state_enum_name, true, inner, || Expr::None(sp), sp)
 }
 
-/// Wrap `inner` in the `where` clauses of `rule`. A failing plain guard yields `None`; a failing
+/// Wrap `inner` in the `where` clauses `clauses`. A failing plain guard yields `None`; a failing
 /// `requires … else` / `let … else` clause yields `else_value(arm)`, the value of its twin.
 fn wrap_where_clauses(
-    rule: &RuleDecl,
+    clauses: &[WhereClause],
     mut inner: Expr,
     else_value: &dyn Fn(&ElseArm) -> Expr,
     types: &TypeTable,
     sp: Span,
 ) -> Expr {
-    for wc in rule.where_clauses.iter().rev() {
+    for wc in clauses.iter().rev() {
         match wc {
             WhereClause::Requires(cond, _) => {
                 inner = Expr::If {

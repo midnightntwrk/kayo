@@ -38,7 +38,7 @@ fn multifile_kayo_toml_diamond_imports_and_private_helpers_agree_across_all_legs
         dir.join("base.kayo"),
         r"
         fn double_u64(x: U64) -> U64 { x + x }
-        fn quad_u64(x: U64) -> U64 { double_u64(double_u64(x)) }
+        pub fn quad_u64(x: U64) -> U64 { double_u64(double_u64(x)) }
         test ignored_dep_test { 999 }
         ",
     )
@@ -48,7 +48,7 @@ fn multifile_kayo_toml_diamond_imports_and_private_helpers_agree_across_all_legs
         dir.join("mid.kayo"),
         r"
         import base::{quad_u64};
-        fn quad_plus_one(x: U64) -> U64 { quad_u64(x) + 1 }
+        pub fn quad_plus_one(x: U64) -> U64 { quad_u64(x) + 1 }
         ",
     )
     .expect("write mid.kayo");

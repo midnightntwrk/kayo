@@ -1,4 +1,26 @@
-import core_ast::{CoreProgram};
+import core_ast::{
+    Arm,
+    BitPart,
+    BuiltinOp,
+    CoreConst,
+    CoreExpr,
+    CoreFn,
+    CorePat,
+    CoreProgram,
+    CoreTest,
+    CoreTy,
+    DataDecl,
+    FieldExpr,
+    FieldPat,
+    FieldTy,
+    MaybeExpr,
+    Node,
+    Param,
+    ParamName,
+    Signed,
+    VarId,
+    Variant
+};
 
 tokens CoreLex {
     #[skip] Ws = "[ \\t\\r\\n]+",
@@ -7,7 +29,7 @@ tokens CoreLex {
     Name: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
 }
 
-grammar CoreDump: CoreLex <-> CoreProgram {
+pub grammar CoreDump: CoreLex <-> CoreProgram {
     CoreProgram {
         "core1" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest* <-> CoreProgram::Program(ss, cs, fs, ts);
     }

@@ -20,15 +20,29 @@ use wast::parser::{self, ParseBuffer};
 use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, Wat};
 
 use crate::HookError;
-use crate::guest::{DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_TABLES};
+use crate::guest::{
+    DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_TABLES, canonicalize_nan32,
+    canonicalize_nan64,
+};
 use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
 
 // Core modules linked by a script share a store. Allow two tables per
 // instance across the script, retaining the per-module table cap.
 const SCRIPT_TABLES: usize = 2 * DEFAULT_MAX_COMPONENT_INSTANCES;
 
+/// Fuel granted to every store before each executing directive (instantiation, `invoke`, or
+/// assertion), so a non-terminating guest exhausts its fuel instead of hanging the oracle.
+/// Exhaustion is a host limit ([`HookError::GuestResourceExhausted`]), never a WAST trap.
+pub const WAST_ACTION_FUEL: u64 = 100 * DEFAULT_FUEL_PER_CALL;
+
 struct OracleStoreState {
     limits: GuestLimits,
+}
+
+fn refuel<T>(store: &mut Store<T>) -> Result<(), HookError> {
+    store
+        .set_fuel(WAST_ACTION_FUEL)
+        .map_err(|e| HookError::GuestTrap(format!("set oracle fuel: {e}")))
 }
 
 fn new_oracle_store(engine: &Engine, tables: usize) -> Result<Store<OracleStoreState>, HookError> {
@@ -39,6 +53,7 @@ fn new_oracle_store(engine: &Engine, tables: usize) -> Result<Store<OracleStoreS
     let mut store = Store::try_new(engine, OracleStoreState { limits })
         .map_err(|e| classify_wasmtime_error(&e))?;
     store.limiter(|state| &mut state.limits);
+    refuel(&mut store)?;
     Ok(store)
 }
 
@@ -84,9 +99,9 @@ pub enum WastOracleVal {
     CS64(i64),
     /// Component `u64`.
     CU64(u64),
-    /// Component `f32` bits.
+    /// Component `f32` bits; a NaN is always [`crate::guest::CANONICAL_NAN32_BITS`].
     CF32(u32),
-    /// Component `f64` bits.
+    /// Component `f64` bits; a NaN is always [`crate::guest::CANONICAL_NAN64_BITS`].
     CF64(u64),
     /// Component `char` Unicode scalar value.
     CChar(u32),
@@ -137,7 +152,8 @@ fn build_wast_oracle_engine() -> Result<Engine, HookError> {
         .wasm_multi_value(true)
         .wasm_bulk_memory(true)
         .wasm_relaxed_simd(false)
-        .cranelift_nan_canonicalization(true);
+        .cranelift_nan_canonicalization(true)
+        .consume_fuel(true);
     #[cfg(target_family = "wasm")]
     {
         cfg.target("pulley32")
@@ -218,6 +234,7 @@ pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, Ho
                     {
                         core_store = new_oracle_store(&engine, SCRIPT_TABLES)?;
                     }
+                    refuel(&mut core_store)?;
                     let inst = core_linker
                         .instantiate(&mut core_store, &module)
                         .map_err(|e| classify_wasmtime_error(&e))?;
@@ -360,6 +377,7 @@ fn register_component_exports<'a>(
                         let mut guard = target_store.try_lock().map_err(|_| {
                             wasmtime::format_err!("cannot reenter registered component instance")
                         })?;
+                        guard.set_fuel(WAST_ACTION_FUEL)?;
                         func.call(&mut *guard, params, results)
                     })
                     .map_err(|e| HookError::GuestTrap(format!("link func `{export_name}`: {e}")))?;
@@ -465,6 +483,7 @@ fn run_execute(
                 let module = Module::new(engine, &bytes)
                     .map_err(|e| HookError::GuestTrap(format!("module compile: {e}")))?;
                 check_module_tables(&module)?;
+                refuel(core_store)?;
                 if let Err(err) = inline::instantiate(engine, core_linker, core_store, &module) {
                     return action_failure(&err);
                 }
@@ -513,6 +532,7 @@ fn run_invoke(
                 .map(|arg| wast_arg_to_core(core_store, arg))
                 .collect::<Result<_, _>>()?;
             let mut results = vec![CoreVal::I32(0); func.ty(&*core_store).results().len()];
+            refuel(core_store)?;
             let call = func.call(&mut *core_store, &args, &mut results);
             if let Err(err) = call {
                 return action_failure(&err);
@@ -537,6 +557,7 @@ fn run_invoke(
                 .collect::<Result<_, _>>()?;
             let n_results = func.ty(&*store).results().len();
             let mut results = vec![CompVal::Bool(false); n_results];
+            refuel(&mut *store)?;
             let call = func.call(&mut *store, &args, &mut results);
             drop(store);
             if let Err(err) = call {
@@ -619,6 +640,12 @@ fn wast_arg_to_core(core_store: &mut Store<OracleStoreState>, arg: &WastArg<'_>)
 fn wast_arg_to_comp(arg: &WastArg<'_>) -> Result<CompVal, HookError> {
     match arg {
         WastArg::Component(v) => wast_val_to_comp(v),
+        WastArg::Core(WastArgCore::F32(f)) => {
+            Ok(CompVal::Float32(f32::from_bits(canonicalize_nan32(f.bits))))
+        }
+        WastArg::Core(WastArgCore::F64(f)) => {
+            Ok(CompVal::Float64(f64::from_bits(canonicalize_nan64(f.bits))))
+        }
         WastArg::Core(c) => Err(HookError::GuestTrap(format!(
             "unexpected core arg in component invoke: {c:?}"
         ))),
@@ -637,8 +664,8 @@ fn wast_val_to_comp(v: &WastVal<'_>) -> Result<CompVal, HookError> {
         WastVal::S32(n) => CompVal::S32(*n),
         WastVal::U64(n) => CompVal::U64(*n),
         WastVal::S64(n) => CompVal::S64(*n),
-        WastVal::F32(f) => CompVal::Float32(f32::from_bits(f.bits)),
-        WastVal::F64(f) => CompVal::Float64(f64::from_bits(f.bits)),
+        WastVal::F32(f) => CompVal::Float32(f32::from_bits(canonicalize_nan32(f.bits))),
+        WastVal::F64(f) => CompVal::Float64(f64::from_bits(canonicalize_nan64(f.bits))),
         WastVal::Char(c) => CompVal::Char(*c),
         WastVal::String(s) => CompVal::String((*s).to_owned()),
         WastVal::List(xs) => {
@@ -727,8 +754,8 @@ fn comp_val_to_oracle(v: &CompVal) -> Result<WastOracleVal, HookError> {
         CompVal::U32(n) => WastOracleVal::CU32(*n),
         CompVal::S64(n) => WastOracleVal::CS64(*n),
         CompVal::U64(n) => WastOracleVal::CU64(*n),
-        CompVal::Float32(f) => WastOracleVal::CF32(f.to_bits()),
-        CompVal::Float64(f) => WastOracleVal::CF64(f.to_bits()),
+        CompVal::Float32(f) => WastOracleVal::CF32(canonicalize_nan32(f.to_bits())),
+        CompVal::Float64(f) => WastOracleVal::CF64(canonicalize_nan64(f.to_bits())),
         CompVal::Char(c) => WastOracleVal::CChar(u32::from(*c)),
         CompVal::String(s) => WastOracleVal::CString(s.clone()),
         CompVal::List(xs) => {
@@ -890,6 +917,69 @@ mod tests {
                 "{result:?}"
             );
         }
+    }
+
+    #[test]
+    fn non_terminating_guests_exhaust_fuel_instead_of_hanging() {
+        for script in [
+            r#"(module (func (export "spin") (loop (br 0))))
+               (invoke "spin")"#,
+            r#"(module (func (export "spin") (loop (br 0))))
+               (assert_trap (invoke "spin") "unreachable")"#,
+            r#"(module (func $spin (loop (br 0))) (start $spin))"#,
+            r#"(assert_trap (module (func $spin (loop (br 0))) (start $spin)) "unreachable")"#,
+            r#"(component
+                 (core module $m (func (export "spin") (loop (br 0))))
+                 (core instance $i (instantiate $m))
+                 (func (export "spin") (canon lift (core func $i "spin"))))
+               (invoke "spin")"#,
+        ] {
+            let result = run_wast_script_oracle(script);
+            assert!(
+                matches!(&result, Err(HookError::GuestResourceExhausted(msg)) if msg.contains("fuel")),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fuel_is_granted_per_action_not_per_script() {
+        let body = "(local $i i32) (local.set $i (i32.const 1000000)) \
+                    (loop (local.set $i (i32.sub (local.get $i) (i32.const 1))) \
+                    (br_if 0 (local.get $i)))";
+        let script = format!(
+            "(module (func (export \"burn\") {body}))\n{}",
+            "(invoke \"burn\")\n".repeat(200)
+        );
+        let outcomes = run_wast_script_oracle(&script).expect("each action is within budget");
+        assert_eq!(outcomes, vec![WastActionOutcome::Return(vec![]); 200]);
+    }
+
+    #[test]
+    fn component_floats_cross_the_boundary_with_canonical_nans() {
+        let script = r#"
+            (component
+                (core module $m
+                    (func (export "nan32") (result f32) (f32.reinterpret_i32 (i32.const 0xffa12345)))
+                    (func (export "nan64") (result f64) (f64.reinterpret_i64 (i64.const 0x7ff0000000000001)))
+                    (func (export "id32") (param f32) (result f32) (local.get 0)))
+                (core instance $i (instantiate $m))
+                (func (export "nan32") (result f32) (canon lift (core func $i "nan32")))
+                (func (export "nan64") (result f64) (canon lift (core func $i "nan64")))
+                (func (export "id32") (param "x" f32) (result f32) (canon lift (core func $i "id32"))))
+            (invoke "nan32")
+            (invoke "nan64")
+            (invoke "id32" (f32.const nan:0x123))
+            (invoke "id32" (f32.const -1.5))"#;
+        assert_eq!(
+            run_wast_script_oracle(script).expect("component floats"),
+            [
+                WastActionOutcome::Return(vec![WastOracleVal::CF32(crate::guest::CANONICAL_NAN32_BITS)]),
+                WastActionOutcome::Return(vec![WastOracleVal::CF64(crate::guest::CANONICAL_NAN64_BITS)]),
+                WastActionOutcome::Return(vec![WastOracleVal::CF32(crate::guest::CANONICAL_NAN32_BITS)]),
+                WastActionOutcome::Return(vec![WastOracleVal::CF32((-1.5f32).to_bits())]),
+            ]
+        );
     }
 
     #[test]

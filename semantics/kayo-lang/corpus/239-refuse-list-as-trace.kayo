@@ -1,0 +1,19 @@
+// 239 (Refusal): A `List` of steps is not a `Trace`; a filtered trace passed where `Trace<Base>`
+// is expected refuses (`type-mismatch`).
+machine Base {
+    tapes {
+        n: U8,
+    }
+
+    rule inc {
+        n: 0 => 1,
+    }
+}
+
+query q(t: Trace<Base>) -> U8 {
+    t.last.tapes.n
+}
+
+test refuse_list_as_trace {
+    q(List::filter(Base::init({ n: 0 }), |s| true))
+}

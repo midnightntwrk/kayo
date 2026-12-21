@@ -1,0 +1,11 @@
+// 235 (Refusal): `bits!` fields in a `match` on a `U16` must sum to 16 bits (`bits-width-mismatch`).
+fn f(x: U16) -> U8 {
+    match x {
+        bits![1:1, r:7] => r,
+        _ => 0,
+    }
+}
+
+test refuse_match_bits_width {
+    f(0x0185)
+}

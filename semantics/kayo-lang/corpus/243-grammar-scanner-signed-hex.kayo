@@ -1,0 +1,22 @@
+// 243: The generated string scanner (`_parse_str`) reads the signed hexadecimal token `-0x10`.
+
+tokens EdgeIntLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(number)]
+    Num: Int = "[-+0-9a-fA-FxX_]+",
+}
+
+enum EdgeInt {
+    N(Int),
+}
+
+grammar EdgeIntLang: EdgeIntLex <-> EdgeInt {
+    EdgeInt {
+        Num(n) <-> EdgeInt::N(n);
+    }
+}
+
+test grammar_scanner_signed_hex {
+    EdgeIntLang_parse_str("-0x10")
+}

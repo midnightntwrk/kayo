@@ -720,7 +720,7 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
         if let Some(tag) = t.fuel.get(name) {
             let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
             emit_group(out, core, t, tag, &fs);
-            let eqns = project.equation_source(name);
+            let eqns = project.equation_group(name);
             for f in &fs {
                 emit_dispatch_equations(eqns, t, tag, f);
             }
@@ -746,12 +746,12 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
             ("eval_expr_eff", EVAL_EQNS),
         ] {
             if language && t.fuel.contains_key(name) {
-                project.equation_source(name).push_str(equations);
+                project.dependent_equations(name).push_str(equations);
             }
         }
         if t.ir_machine {
             project
-                .equation_source("run_machine_loop")
+                .dependent_equations("run_machine_loop")
                 .push_str(MACHINE_EQNS);
         }
     }

@@ -54,7 +54,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -144,6 +143,10 @@ pub struct KayoFlowProgramEntry {
     /// Optional waiver reason (marks known upstream limitation without hiding it).
     #[serde(default)]
     pub waive: Option<String>,
+    /// Per-entry object comparison legs (leg names as accepted by `--object-legs`).
+    /// Empty means the entry inherits the plan-wide object legs.
+    #[serde(default)]
+    pub object_legs: Vec<String>,
 }
 
 /// `[budget]` execution limits in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
@@ -287,17 +290,37 @@ pub fn find_sibling_mutations_toml(manifest_path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Returns `true` when `manifest_path` is a TOML file with `[spec] entry` pointing to a `.kayo`
-/// file or `kayo.toml` project manifest.
+/// Parses `manifest_path` as a TOML table when it names a `.toml` file.
+///
+/// Returns `Ok(None)` for any other path (a `.kayo` source, a corpus directory), which is never
+/// a hillclimb manifest.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when a `.toml` path cannot be read or is not valid TOML; the detail
+/// carries the TOML parser's line and column.
+pub fn load_manifest_toml(manifest_path: &Path) -> Result<Option<toml::Table>, LangError> {
+    let is_toml = manifest_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+    if !is_toml {
+        return Ok(None);
+    }
+    let context = manifest_path.display().to_string();
+    let raw = fs::read_to_string(manifest_path).map_err(|e| LangError::Io {
+        context: context.clone(),
+        detail: e.to_string(),
+    })?;
+    toml::from_str(&raw).map(Some).map_err(|e| LangError::Io {
+        context,
+        detail: format!("manifest parse error: {e}"),
+    })
+}
+
+/// Returns `true` when `manifest` has a `[spec] entry` naming a `.kayo` file, a `kayo.toml`
+/// project manifest, or the project directory `.`.
 #[must_use]
-pub fn is_kayo_flow_manifest(manifest_path: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(manifest_path) else {
-        return false;
-    };
-    let Ok(val) = toml::from_str::<toml::Value>(&raw) else {
-        return false;
-    };
-    let Some(entry) = val
+pub fn has_kayo_spec_entry(manifest: &toml::Table) -> bool {
+    let Some(entry) = manifest
         .get("spec")
         .and_then(|s| s.get("entry"))
         .and_then(toml::Value::as_str)
@@ -309,6 +332,16 @@ pub fn is_kayo_flow_manifest(manifest_path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
         || entry.ends_with("kayo.toml")
         || entry == "."
+}
+
+/// Returns `true` when `manifest_path` is a `.toml` file whose `[spec] entry` names a `.kayo`
+/// file or `kayo.toml` project manifest.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when a `.toml` path cannot be read or is not valid TOML, so a
+/// syntax error surfaces with its line and column instead of misclassifying the manifest.
+pub fn is_kayo_flow_manifest(manifest_path: &Path) -> Result<bool, LangError> {
+    Ok(load_manifest_toml(manifest_path)?.is_some_and(|table| has_kayo_spec_entry(&table)))
 }
 
 /// Prepared runnable vector lowered by a domain driver (`wasm`, `mir`, `evm`, `kayo-tests`).
@@ -504,8 +537,11 @@ pub struct KayoFlowMutationEntry {
 pub struct KayoFlowMutationReport {
     /// Total mutants evaluated.
     pub total: usize,
-    /// Mutants killed by vectors (or statically refused).
+    /// Mutants killed by vectors or statically refused; `static_refused` counts the latter.
     pub killed: usize,
+    /// Subset of `killed` refused statically before any vector executed the mutant.
+    #[serde(default)]
+    pub static_refused: usize,
     /// Mutants that survived every vector.
     pub survived: usize,
     /// Mutants failing their declared expectation (`holds == false`).
@@ -524,8 +560,13 @@ impl KayoFlowMutationReport {
         let pct = (self.killed * 100).checked_div(self.total).unwrap_or(100);
         let _ = writeln!(
             out,
-            "mutations: {}/{} killed ({pct}%), {} survived, {} expectation failures in {} ms",
-            self.killed, self.total, self.survived, self.does_not_hold, self.wall_ms
+            "mutations: {}/{} killed ({pct}%; {} statically refused, not executed), {} survived, {} expectation failures in {} ms",
+            self.killed,
+            self.total,
+            self.static_refused,
+            self.survived,
+            self.does_not_hold,
+            self.wall_ms
         );
         for e in &self.entries {
             if !e.holds {
@@ -1147,12 +1188,17 @@ pub(crate) fn grade_curated(
     );
     let mut entries = Vec::with_capacity(mutations.len());
     let mut killed = 0_usize;
+    let mut static_refused = 0_usize;
     let mut survived = 0_usize;
     let mut does_not_hold = 0_usize;
 
     for entry in results {
         match entry.status.as_str() {
-            "killed" | "static_refused" => killed += 1,
+            "killed" => killed += 1,
+            "static_refused" => {
+                killed += 1;
+                static_refused += 1;
+            }
             "survived" => survived += 1,
             _ => {}
         }
@@ -1165,6 +1211,7 @@ pub(crate) fn grade_curated(
     KayoFlowMutationReport {
         total: mutations.len(),
         killed,
+        static_refused,
         survived,
         does_not_hold,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1422,7 +1469,7 @@ fn eval_single_mutation(
                 holds: !m.expect_survive,
                 killer_case: None,
                 killer_cases: Vec::new(),
-                detail: Some(err.to_string()),
+                detail: Some(format!("statically refused, no vector executed: {err}")),
             };
         }
     };
@@ -2090,65 +2137,68 @@ fn prepare_vectors_for_entry(
     Ok(vecs)
 }
 
+/// Wall-clock deadline for one external JSONL oracle query.
+pub const EXTERNAL_ORACLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Largest response an external JSONL oracle may write for one query.
+const EXTERNAL_ORACLE_MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
 /// Query an external JSONL reference oracle subprocess (`{"id","file","input"}\n` -> `{"outcome"}\n`).
+///
+/// The subprocess runs under [`EXTERNAL_ORACLE_TIMEOUT`]; its process group is killed once the
+/// deadline elapses.
 ///
 /// # Errors
 ///
-/// Returns [`LangError`] on spawn, I/O, or JSON protocol failure.
+/// Returns [`LangError`] on spawn, I/O, timeout, or JSON protocol failure.
 pub fn invoke_external_jsonl_oracle(
     argv: &[String],
     id: &str,
     file: &Path,
     input: &str,
 ) -> Result<String, LangError> {
+    invoke_external_jsonl_oracle_with_timeout(argv, id, file, input, EXTERNAL_ORACLE_TIMEOUT)
+}
+
+fn invoke_external_jsonl_oracle_with_timeout(
+    argv: &[String],
+    id: &str,
+    file: &Path,
+    input: &str,
+    timeout: std::time::Duration,
+) -> Result<String, LangError> {
     let (program, cmd_args) = argv.split_first().ok_or_else(|| LangError::Backend {
         backend: "oracle",
         detail: "empty oracle command".to_owned(),
     })?;
-    let mut child = kayo_process::StreamingChild::spawn(
-        &kayo_process::ProcessSpec::new(program).args(cmd_args),
-    )
-    .map_err(|e| LangError::Backend {
-        backend: "oracle",
-        detail: format!("spawn `{program}` failed: {e}"),
-    })?;
-    if let Some(mut stdin) = child.take_stdin() {
-        let req = serde_json::json!({
-            "id": id,
-            "file": file.display().to_string(),
-            "input": input,
-        });
-        let line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
-            backend: "oracle",
-            detail: e.to_string(),
-        })?;
-        writeln!(stdin, "{line}").map_err(|e| LangError::Backend {
-            backend: "oracle",
-            detail: e.to_string(),
-        })?;
-    }
-    let stdout = child.take_stdout().ok_or_else(|| LangError::Backend {
-        backend: "oracle",
-        detail: "missing oracle stdout pipe".to_owned(),
-    })?;
-    let mut reader = BufReader::new(stdout);
-    let mut resp_line = String::new();
-    let _ = reader
-        .read_line(&mut resp_line)
-        .map_err(|e| LangError::Backend {
-            backend: "oracle",
-            detail: e.to_string(),
-        })?;
-    let status = child.wait().map_err(|e| LangError::Backend {
+    let req = serde_json::json!({
+        "id": id,
+        "file": file.display().to_string(),
+        "input": input,
+    });
+    let mut line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
         backend: "oracle",
         detail: e.to_string(),
     })?;
-    if !status.success() {
+    line.push('\n');
+    let out = kayo_process::ProcessSpec::new(program)
+        .args(cmd_args)
+        .stdin_bytes(line)
+        .timeout(timeout)
+        .max_capture_bytes(EXTERNAL_ORACLE_MAX_OUTPUT)
+        .run()
+        .map_err(|e| LangError::Backend {
+            backend: "oracle",
+            detail: format!("oracle `{program}` failed: {e}"),
+        })?;
+    if !out.success() {
         return Err(LangError::Backend {
             backend: "oracle",
-            detail: format!("oracle `{program}` exited with {status}"),
+            detail: format!("oracle `{program}` exited with {}", out.status),
         });
     }
+    let stdout = out.stdout_lossy();
+    let resp_line = stdout.lines().next().unwrap_or_default();
     let parsed: serde_json::Value =
         serde_json::from_str(resp_line.trim()).map_err(|e| LangError::Backend {
             backend: "oracle",
@@ -3029,8 +3079,64 @@ pub(crate) fn grade_auto(
 mod tests {
     use super::{
         BTreeMap, CanonicalOutcome, CompareLeg, PreparedVector, VectorProjection,
-        grade_vector_leg_outcomes,
+        grade_vector_leg_outcomes, invoke_external_jsonl_oracle_with_timeout,
     };
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    #[test]
+    fn external_jsonl_oracle_answers_and_times_out() {
+        let argv = |script: &str| vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
+        let file = Path::new("vec.txt");
+        let answered = invoke_external_jsonl_oracle_with_timeout(
+            &argv(r#"read -r line; printf '{"outcome":"ok:1"}\n'"#),
+            "v",
+            file,
+            "input",
+            Duration::from_secs(20),
+        )
+        .expect("oracle answers");
+        assert_eq!(answered, "ok:1");
+
+        let start = Instant::now();
+        let err = invoke_external_jsonl_oracle_with_timeout(
+            &argv("read -r line; sleep 30"),
+            "v",
+            file,
+            "input",
+            Duration::from_millis(200),
+        )
+        .expect_err("hung oracle must time out");
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn manifest_classifier_surfaces_toml_parse_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let malformed = dir.path().join("hillclimb.toml");
+        std::fs::write(&malformed, "[spec\nentry = \"spec.kayo\"\n").expect("write manifest");
+        let err = super::is_kayo_flow_manifest(&malformed)
+            .expect_err("malformed TOML must not classify as `false`");
+        let rendered = err.to_string();
+        assert!(rendered.contains("TOML parse error"), "{rendered}");
+        assert!(rendered.contains("line 1"), "{rendered}");
+        assert!(rendered.contains("column"), "{rendered}");
+
+        let kayo_flow = dir.path().join("FLOW.toml");
+        std::fs::write(&kayo_flow, "[spec]\nentry = \"spec.kayo\"\n").expect("write manifest");
+        assert!(super::is_kayo_flow_manifest(&kayo_flow).expect("valid manifest"));
+
+        let k_flow = dir.path().join("k-flow.toml");
+        std::fs::write(&k_flow, "[spec]\nentry = \"main.k\"\n").expect("write manifest");
+        assert!(!super::is_kayo_flow_manifest(&k_flow).expect("valid manifest"));
+
+        let source = dir.path().join("spec.kayo");
+        std::fs::write(&source, "fn id(x: Int) -> Int { x }\n").expect("write source");
+        assert!(!super::is_kayo_flow_manifest(&source).expect("sources are not manifests"));
+        assert!(!super::is_kayo_flow_manifest(dir.path()).expect("directories are not manifests"));
+    }
 
     fn graded(oracle: &str, pin: Option<&str>, spec_value: &str) -> super::KayoFlowCaseReport {
         grade_outcome(

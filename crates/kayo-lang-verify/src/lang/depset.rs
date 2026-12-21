@@ -23,9 +23,33 @@ use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::cache::{
-    ArtifactCache, CacheArtifactKind, CacheError, CacheKey, CaseOutcomeWitnessKey,
+    ArtifactCache, CacheArtifactKind, CacheBlob, CacheError, CacheKey, CaseOutcomeWitnessKey,
     CaseRichCoverageKey, Fmt2dCoverageKey, MutantKillWitnessKey, ToolchainId,
 };
+
+/// Unified CAS read policy: integrity and decode failures are cache misses, so the caller
+/// recomputes and overwrites the entry; I/O and lock failures still propagate.
+fn miss_on_corruption<T>(read: Result<Option<T>, CacheError>) -> Result<Option<T>, CacheError> {
+    match read {
+        Err(CacheError::Integrity(_) | CacheError::Serialization(_)) => Ok(None),
+        other => other,
+    }
+}
+
+fn read_ref(
+    cache: &dyn ArtifactCache,
+    namespace: &str,
+    key: &CacheKey,
+) -> Result<Option<ContentDigest>, CacheError> {
+    miss_on_corruption(cache.get_ref(namespace, key))
+}
+
+fn read_blob(
+    cache: &dyn ArtifactCache,
+    digest: &ContentDigest,
+) -> Result<Option<CacheBlob>, CacheError> {
+    miss_on_corruption(cache.get_blob(digest))
+}
 use crate::lang::core_eval::{EvalOutcome, eval_program_all_tests_with_grammar_coverage};
 use crate::lang::core_hash::{
     CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test, collect_observer_refs,
@@ -491,17 +515,18 @@ impl MutantKillWitness {
         leg: &str,
     ) -> Result<Option<Self>, CacheError> {
         let key = Self::cache_key(toolchain.clone(), baseline_world1, mutant_world1, leg);
-        let Some(digest) = cache.get_ref(MUTANT_KILL_REF_NAMESPACE, &key)? else {
+        let Some(digest) = read_ref(cache, MUTANT_KILL_REF_NAMESPACE, &key)? else {
             return Ok(None);
         };
-        let Some(blob) = cache.get_blob(&digest)? else {
+        let Some(blob) = read_blob(cache, &digest)? else {
             return Ok(None);
         };
         if blob.kind != CacheArtifactKind::MutantKillWitness || blob.schema != MUTANT_KILL_SCHEMA {
             return Ok(None);
         }
-        let witness = serde_json::from_slice::<Self>(&blob.payload)
-            .map_err(|e| CacheError::Serialization(e.to_string()))?;
+        let Ok(witness) = serde_json::from_slice::<Self>(&blob.payload) else {
+            return Ok(None);
+        };
         if witness.baseline_world1_digest == baseline_world1
             && witness.mutant_world1_digest == mutant_world1
             && witness.leg == leg
@@ -584,12 +609,12 @@ pub fn eval_program_cached(
     let table = program.digest_table();
     let key = CaseOutcomeWitness::cache_key(toolchain.clone(), case_id);
 
-    if let Some(outcome_digest) = cache.get_ref(CASE_WITNESS_REF_NAMESPACE, &key)?
-        && let Some(outcome_blob) = cache.get_blob(&outcome_digest)?
+    if let Some(outcome_digest) = read_ref(cache, CASE_WITNESS_REF_NAMESPACE, &key)?
+        && let Some(outcome_blob) = read_blob(cache, &outcome_digest)?
         && outcome_blob.kind == CacheArtifactKind::OutcomeRecord
         && outcome_blob.schema == CASE_WITNESS_SCHEMA
         && let Ok(witness) = serde_json::from_slice::<CaseOutcomeWitness>(&outcome_blob.payload)
-        && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
+        && let Some(dep_blob) = read_blob(cache, &witness.dep_set_digest)?
         && dep_blob.kind == CacheArtifactKind::DepSet
         && dep_blob.schema == CASE_DEPSET_SCHEMA
         && let Ok(dep_set) = serde_json::from_slice::<CaseDepSet>(&dep_blob.payload)
@@ -762,12 +787,12 @@ pub fn lookup_test_rich_coverage_cached(
     case_id: &str,
 ) -> Result<Option<(CaseRichCoverageWitness, CaseDepSet)>, CacheError> {
     let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, schema);
-    if let Some(cov_digest) = cache.get_ref(CASE_COVERAGE_REF_NAMESPACE, &key)?
-        && let Some(cov_blob) = cache.get_blob(&cov_digest)?
+    if let Some(cov_digest) = read_ref(cache, CASE_COVERAGE_REF_NAMESPACE, &key)?
+        && let Some(cov_blob) = read_blob(cache, &cov_digest)?
         && cov_blob.kind == CacheArtifactKind::CaseCoverage
         && cov_blob.schema == CASE_COVERAGE_SCHEMA
         && let Some(witness) = CaseRichCoverageWitness::from_postcard(&cov_blob.payload, schema)
-        && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
+        && let Some(dep_blob) = read_blob(cache, &witness.dep_set_digest)?
         && dep_blob.kind == CacheArtifactKind::DepSet
         && dep_blob.schema == CASE_DEPSET_SCHEMA
         && let Ok(dep_set) = serde_json::from_slice::<CaseDepSet>(&dep_blob.payload)
@@ -992,12 +1017,12 @@ pub fn eval_program_rich_coverage_cached(
     let schema = crate::lang::coverage::CoverageSchema::from_program(program);
     let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, &schema);
 
-    if let Some(cov_digest) = cache.get_ref(CASE_COVERAGE_REF_NAMESPACE, &key)?
-        && let Some(cov_blob) = cache.get_blob(&cov_digest)?
+    if let Some(cov_digest) = read_ref(cache, CASE_COVERAGE_REF_NAMESPACE, &key)?
+        && let Some(cov_blob) = read_blob(cache, &cov_digest)?
         && cov_blob.kind == CacheArtifactKind::CaseCoverage
         && cov_blob.schema == CASE_COVERAGE_SCHEMA
         && let Some(witness) = CaseRichCoverageWitness::from_postcard(&cov_blob.payload, &schema)
-        && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
+        && let Some(dep_blob) = read_blob(cache, &witness.dep_set_digest)?
         && dep_blob.kind == CacheArtifactKind::DepSet
         && dep_blob.schema == CASE_DEPSET_SCHEMA
         && let Ok(dep_set) = serde_json::from_slice::<CaseDepSet>(&dep_blob.payload)
@@ -1150,17 +1175,18 @@ impl Fmt2dCacheEntry {
             source_blake3,
             fmt_policy_blake3,
         );
-        let Some(digest) = cache.get_ref(FMT_2D_REF_NAMESPACE, &key)? else {
+        let Some(digest) = read_ref(cache, FMT_2D_REF_NAMESPACE, &key)? else {
             return Ok(None);
         };
-        let Some(blob) = cache.get_blob(&digest)? else {
+        let Some(blob) = read_blob(cache, &digest)? else {
             return Ok(None);
         };
         if blob.kind != CacheArtifactKind::CaseCoverage || blob.schema != FMT_2D_CACHE_SCHEMA {
             return Ok(None);
         }
-        let entry = serde_json::from_slice::<Self>(&blob.payload)
-            .map_err(|e| CacheError::Serialization(e.to_string()))?;
+        let Ok(entry) = serde_json::from_slice::<Self>(&blob.payload) else {
+            return Ok(None);
+        };
         if entry.fmt_policy_blake3 == fmt_policy_blake3 {
             Ok(Some(entry))
         } else {
@@ -1485,13 +1511,24 @@ test t { f(5) }
 
         let cache = MemoryCache::new();
         let tc1 = ToolchainId::ephemeral();
-        let tc2 = ToolchainId::ephemeral().with_rustc_version("rustc 1.99.0");
+        let tc2 = ToolchainId {
+            eval_version: tc1.eval_version + 1,
+            ..ToolchainId::ephemeral()
+        };
+        let external = ToolchainId::ephemeral()
+            .with_rustc_version("rustc 1.99.0")
+            .with_lean_version("leanprover/lean4:v9.9.9");
 
         let base = elaborate_spec(base_src).expect("base");
         let first = eval_program_cached(&base, &cache, &tc1, "case/const").expect("first");
         assert!(!first.cache_hit);
 
-        // Toolchain upgrade misses even on identical CoreProgram.
+        // CoreEval never runs external tools, so their upgrades keep the witness.
+        let tool_hit =
+            eval_program_cached(&base, &cache, &external, "case/const").expect("tool hit");
+        assert!(tool_hit.cache_hit);
+
+        // Evaluator upgrade misses even on identical CoreProgram.
         let tc_miss = eval_program_cached(&base, &cache, &tc2, "case/const").expect("tc miss");
         assert!(!tc_miss.cache_hit);
 

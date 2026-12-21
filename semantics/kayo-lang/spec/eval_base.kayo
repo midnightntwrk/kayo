@@ -3,8 +3,37 @@
 // value coercion, pattern matching (non-linear, or, `@`, list, struct, `bits!`),
 // `mapping` codecs, and `grammar` expression parser + highlighter.
 
-import ast::{KProgram};
-import helpers::{format_val};
+import ast::{
+    KAttr,
+    KBitField,
+    KFieldPat,
+    KGrammarIdentTail,
+    KGrammarItemDecl,
+    KGrammarRhs,
+    KGrammarSym,
+    KListPatElem,
+    KMappingArm,
+    KPat,
+    KPrecLevel,
+    KProgram,
+    KQualCtor,
+    KTokenDecl,
+    KType,
+    KTypeList
+};
+import helpers::{
+    KVal,
+    KWidth,
+    bit_binder_width,
+    field_pat_list_unpack,
+    hex_integer,
+    id_list_vec,
+    list_pat_elem_list_vec,
+    ordered_entries,
+    parse_float_lit_bits,
+    pat_list_vec,
+    type_list_vec
+};
 
 // --- Integer Widths, Checked / Wrapping / Saturating Arithmetic, Checked Euclidean Div/Rem ---
 
@@ -477,10 +506,46 @@ pub partial fn vals_eq(a: KVal, b: KVal) -> Bool {
         (KVal::NTuple(xs), KVal::NTuple(ys)) => val_lists_eq(xs, ys),
         (KVal::List(xs), KVal::List(ys)) => val_lists_eq(xs, ys),
         (KVal::Ctor(e1, v1, a1), KVal::Ctor(e2, v2, a2)) => e1 == e2 && v1 == v2 && val_lists_eq(a1, a2),
-        (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && val_field_maps_eq(Map::entries(f1), f2),
-        (KVal::Struct(s1, f1), KVal::Struct(s2, f2)) => s1 == s2 && val_field_maps_eq(Map::entries(f1), f2),
-        (x, y) => format_val(x) == format_val(y),
+        (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
+        (KVal::Struct(s1, f1), KVal::Struct(s2, f2)) => s1 == s2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
+        (KVal::Map(m1), KVal::Map(m2)) => val_lists_eq(List::map(ordered_entries(m1), |p| KVal::Tuple(p.0, p.1)), List::map(ordered_entries(m2), |p| KVal::Tuple(p.0, p.1))),
+        (KVal::Set(s1), KVal::Set(s2)) => val_lists_eq(List::map(ordered_entries(s1), |p| p.0), List::map(ordered_entries(s2), |p| p.0)),
+        (KVal::Step(m1, t1, s1, e1), KVal::Step(m2, t2, s2, e2)) => m1 == m2 && vals_eq(s1, s2) && same_field_count(t1, t2) && val_field_maps_eq(Map::entries(t1), t2) && vals_eq(e1, e2),
+        (KVal::Closure(_, _, _), KVal::Closure(_, _, _)) => true,
+        (KVal::NTuple(xs), y) => vals_eq(ntuple_pair(xs), y),
+        (x, KVal::NTuple(ys)) => vals_eq(x, ntuple_pair(ys)),
+        (KVal::Pool(m, n, items), y) => vals_eq(pool_struct(m, n, items), y),
+        (x, KVal::Pool(m, n, items)) => vals_eq(x, pool_struct(m, n, items)),
+        _ => false,
     }
+}
+
+fn same_field_count(f1: Map<Str, KVal>, f2: Map<Str, KVal>) -> Bool {
+    List::len(Map::entries(f1)) == List::len(Map::entries(f2))
+}
+
+fn ntuple_pair(xs: List<KVal>) -> KVal {
+    match xs {
+        [] => KVal::Unit,
+        [x] => x,
+        [x, rest @ ..] => KVal::Tuple(x, KVal::NTuple(rest)),
+    }
+}
+
+fn pool_item(v: KVal) -> KVal {
+    match v {
+        KVal::List(steps) => match List::reverse(steps) {
+            [KVal::Step(mname, tps, KVal::Unit, _), ..] => KVal::Struct(mname ++ "__Inst", tps),
+            [KVal::Step(mname, tps, KVal::Ctor(en, vn, _), _), ..] => KVal::Struct(mname ++ "__Inst", Map::insert(tps, "__state", KVal::Ctor(en ++ "__State", vn, []))),
+            _ => v,
+        },
+        _ => v,
+    }
+}
+
+fn pool_struct(m: Str, n: Int, items: Map<Int, KVal>) -> KVal {
+    let entries = List::fold(Map::entries(items), Map::empty(), |acc, p| Map::insert(acc, KVal::Int(KWidth::Int, p.0), pool_item(p.1)));
+    KVal::Struct("Pool__" ++ m, Map::insert(Map::insert(Map::empty(), "items", KVal::Map(entries)), "next_id", KVal::Int(KWidth::Int, n)))
 }
 
 pub partial fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {
@@ -633,12 +698,13 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
             },
             _ => Option::None,
         },
-        KPat::Bits(bs) => match val {
-            KVal::Int(w, raw) => {
-                let total_w = sum_bit_widths(bs);
-                match_bit_fields(bs, total_w, mask_width(w, raw), w, env)
-            },
-            _ => Option::None,
+        KPat::Bits(bs) => {
+            let total_w = sum_bit_widths(bs);
+            match val {
+                KVal::Int(w, raw) => match_bit_fields(bs, total_w, euclid_mod(raw, pow2_int(total_w)), w, env),
+                KVal::U256Val(u) => match_bit_fields(bs, total_w, euclid_mod(U256::to_int(u), pow2_int(total_w)), KWidth::U256, env),
+                _ => Option::None,
+            }
         },
     }
 }
@@ -742,10 +808,17 @@ partial fn match_bit_fields(bs: List<KBitField>, rem: Int, raw: Int, w: KWidth, 
             },
             KBitField::Var(x, bw) => {
                 let extracted = raw / pow2_int(rem - bw) % pow2_int(bw);
-                let e1 = match_pat(KPat::Var(x), KVal::Int(w, extracted), env)?;
+                let e1 = match_pat(KPat::Var(x), decimal_value(extracted, bit_binder_width(bw)), env)?;
                 match_bit_fields(rest, rem - bw, raw, w, e1)
             },
         },
+    }
+}
+
+fn packed_bits_value(w: KWidth, packed: Int) -> KVal {
+    match w {
+        KWidth::U256 => KVal::U256Val(U256::from_int(packed)),
+        _ => KVal::Int(w, mask_width(w, packed)),
     }
 }
 
@@ -780,7 +853,7 @@ partial fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<
         },
         KPat::Bits(bs) => {
             let packed = pack_bit_fields(bs, env, 0)?;
-            Option::Some(KVal::Int(w, packed))
+            Option::Some(packed_bits_value(w, packed))
         },
         _ => Option::None,
     }
@@ -2835,6 +2908,50 @@ partial fn obj_lex_loop(
                     List::push(acc, Str::slice(s, idx, idx + ml)),
                     fuel - 1,
                 )
+            } else if (b == 45 || b == 43) && idx + 1 < len {
+                let nb = Str::byte_at(s, idx + 1)?;
+                if nb == 48 && idx + 2 < len && (Str::byte_at(s, idx + 2) == Option::Some(120) || Str::byte_at(s, idx + 2) == Option::Some(88)) {
+                    let end = scan_hex_end(s, idx + 3, len);
+                    obj_lex_loop(
+                        s,
+                        end,
+                        len,
+                        lits,
+                        line_comments,
+                        block_comments,
+                        List::push(acc, Str::slice(s, idx, end)),
+                        fuel - 1,
+                    )
+                } else if is_ascii_digit_b(nb) {
+                    let end = scan_digits_end(s, idx + 2, len);
+                    obj_lex_loop(
+                        s,
+                        end,
+                        len,
+                        lits,
+                        line_comments,
+                        block_comments,
+                        List::push(acc, Str::slice(s, idx, end)),
+                        fuel - 1,
+                    )
+                } else {
+                    let step = utf8_char_step(b);
+                    let end = if idx + step <= len {
+                        idx + step
+                    } else {
+                        len
+                    };
+                    obj_lex_loop(
+                        s,
+                        end,
+                        len,
+                        lits,
+                        line_comments,
+                        block_comments,
+                        List::push(acc, Str::slice(s, idx, end)),
+                        fuel - 1,
+                    )
+                }
             } else {
                 let step = utf8_char_step(b);
                 let end = if idx + step <= len {

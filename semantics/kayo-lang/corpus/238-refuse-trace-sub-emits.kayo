@@ -1,0 +1,37 @@
+// 238 (Refusal): A refinement that declares a different `emits` type does not produce traces of its base,
+// so `Trace<Sub>` is not accepted where `Trace<Base>` is expected (`type-mismatch`).
+enum EvA {
+    Tick,
+}
+
+enum EvB {
+    Tock,
+}
+
+machine Base emits EvA {
+    tapes {
+        n: U8,
+    }
+
+    rule inc {
+        n: 0 => 1,
+    } where {
+        emit EvA::Tick;
+    }
+}
+
+machine Sub refines Base emits EvB {
+    override rule inc {
+        n: 0 => 1,
+    } where {
+        emit EvB::Tock;
+    }
+}
+
+query q(t: Trace<Base>) -> U8 {
+    t.last.tapes.n
+}
+
+test refuse_trace_sub_emits {
+    q(Sub::init({ n: 0 }))
+}

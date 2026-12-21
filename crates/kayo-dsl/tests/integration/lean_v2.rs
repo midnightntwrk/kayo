@@ -276,7 +276,7 @@ example : checkHeads [.Rec "{}" [], .Ctor "X" []] ["X", "%{}"] := by decide +ker
             p.build();
             let value = p.parity(&imports);
             eprintln!("self_hosted_private_import {value}");
-            assert_eq!(value, r#"finished:tuple(err(str("private-import")), tuple(ok(str("ok")), tuple(ok(str("ok")), ok(str("ok")))))"#);
+            assert_eq!(value, r#"finished:tuple(err(str("private-import")), tuple(ok(str("ok")), tuple(err(str("private-import")), ok(str("ok")))))"#);
         })
         .expect("self-hosting thread")
         .join()

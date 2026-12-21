@@ -274,7 +274,12 @@ fn scan_direct_effects(
             op: UnOp::Neg,
             result_ty,
             ..
-        } if !matches!(result_ty, CoreTy::Int(W::Int)) => refuse("int-underflow"),
+        } if !matches!(result_ty, CoreTy::Int(W::Int)) => {
+            refuse("int-underflow");
+            if matches!(result_ty, CoreTy::Int(W::I64)) {
+                refuse("int-overflow");
+            }
+        }
         Expr::Binary {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             mode: BinaryMode::Numeric(w),
@@ -959,7 +964,7 @@ pub(crate) fn compute_module_digests_with_table(
             .iter()
             .map(|imp| (imp.as_str(), digests.get(imp).map_or("", String::as_str)))
             .collect();
-        let owned_defs: Vec<(crate::lang::core_ir::DeclKey, kayo_kore::ContentDigest)> = table
+        let owned_defs: Vec<(crate::lang::core_ir::DeclKey, kayo_cas_core::ContentDigest)> = table
             .defs
             .iter()
             .filter(|((ns, name), _)| owns(*ns, name))

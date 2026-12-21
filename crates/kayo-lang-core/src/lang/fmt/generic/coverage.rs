@@ -9,13 +9,13 @@ use super::lower::collect_separated_items_fast;
 use super::policy::{
     ChildBindingAction, CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP,
     PF_EBNF_SEP_TRAILING, PF_INLINE, PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE,
-    PF_STEERABLE_NO_TRAIL, PF_TIGHT, cached_format_policy,
+    PF_STEERABLE_NO_TRAIL, PF_TIGHT, RootSpace, cached_format_policy,
 };
 use crate::lang::core_ir::CoreGrammar;
 use crate::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_NT_BASE};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
 use crate::lang::fmt::lint::{arena_token_trailing_fmt_toggle, comment_toggles_fmt};
-use crate::lang::grammar_lr::{CfgAction, CfgTerm};
+use crate::lang::grammar_lr::{CfgAction, CfgSym, CfgTerm};
 use crate::lang::syntax_tree::{NodeId, SyntaxArena, SyntaxKind, TokenId};
 use crate::lang::trivia::TriviaKind;
 
@@ -737,9 +737,200 @@ pub fn grammar_applicable_fmt_mutants(g: &CoreGrammar) -> Vec<GenericFmtMutantKi
     out
 }
 
-/// Enumerates all user-declared production labels in `g` (used by `FMT-2` generic completeness).
+/// Per-production coverage key: the production's own `CfgProd::label` (`Nt: items => Variant`).
+///
+/// Keying by production rather than by AST constructor keeps productions of different
+/// nonterminals that build the same constructor apart (e.g. `KNoBraceExpr` and `KExpr` both
+/// building `KExpr::Bin`).
+///
+/// AOT static tables do not store `CfgProd::label`. There, constructor productions are keyed by
+/// a label rebuilt in the same `Nt: symbols => Variant` shape from the compiled CFG, and every
+/// other production keeps its stored `GrammarProdMeta::label`, which already equals its
+/// `CfgProd::label`.
+#[must_use]
+pub(crate) fn production_coverage_key(rt: &CompiledGrammarRuntime, prod_idx: usize) -> String {
+    let cfg = &rt.table.cfg;
+    let Some(prod) = cfg.prods.get(prod_idx) else {
+        return String::new();
+    };
+    if !prod.label.is_empty() {
+        return prod.label.clone();
+    }
+    let Some(meta) = rt.prod_meta.get(prod_idx) else {
+        return String::new();
+    };
+    let Some(ctor) = meta.ctor.as_deref() else {
+        return meta.label.clone();
+    };
+    let mut out = String::with_capacity(meta.nonterm.len() + 16 * (prod.rhs.len() + 1));
+    out.push_str(&meta.nonterm);
+    out.push(':');
+    for sym in &prod.rhs {
+        out.push(' ');
+        match *sym {
+            CfgSym::Term(t) => match cfg.terms.get(t) {
+                Some(CfgTerm::Lit(s)) => {
+                    out.push('"');
+                    out.push_str(s);
+                    out.push('"');
+                }
+                Some(CfgTerm::Tok(name)) => out.push_str(name),
+                Some(CfgTerm::Eof) | None => out.push('$'),
+            },
+            CfgSym::NonTerm(nt) => {
+                out.push_str(cfg.nonterms.get(nt).map_or("?", |n| n.name.as_str()));
+            }
+        }
+    }
+    out.push_str(" => ");
+    out.push_str(ctor.rsplit("::").next().unwrap_or(ctor));
+    out
+}
+
+/// [`production_coverage_key`] for every production of `rt`, indexed by `prod_idx`.
+#[must_use]
+pub(crate) fn production_coverage_keys(rt: &CompiledGrammarRuntime) -> Vec<String> {
+    (0..rt.table.cfg.prods.len())
+        .map(|idx| production_coverage_key(rt, idx))
+        .collect()
+}
+
+/// Coverage keys of the user-declared productions of a runtime decoded from AOT static tables,
+/// selected by membership of their stored `GrammarProdMeta::label` in the tables' legacy
+/// constructor-keyed catalog (`legacy_user_labels`).
+#[must_use]
+pub(crate) fn static_user_production_coverage_keys(
+    rt: &CompiledGrammarRuntime,
+    legacy_user_labels: &[String],
+) -> Vec<String> {
+    let legacy: BTreeSet<&str> = legacy_user_labels.iter().map(String::as_str).collect();
+    let mut keys = BTreeSet::new();
+    for (idx, meta) in rt.prod_meta.iter().enumerate() {
+        if legacy.contains(meta.label.as_str()) {
+            keys.insert(production_coverage_key(rt, idx));
+        }
+    }
+    keys.into_iter().collect()
+}
+
+/// Enumerates the coverage keys of all user-declared productions in `g` (used by `FMT-2` generic
+/// completeness; see [`production_coverage_key`]).
 #[must_use]
 pub fn grammar_production_labels(g: &CoreGrammar) -> Vec<String> {
+    let rt = g.runtime_cache.runtime(g);
+    let mut labels = BTreeSet::new();
+    for (idx, prod) in rt.table.cfg.prods.iter().enumerate() {
+        if matches!(prod.action, CfgAction::UserRule { .. }) {
+            labels.insert(production_coverage_key(&rt, idx));
+        }
+    }
+    labels.into_iter().collect()
+}
+
+/// Purdom '72 production coverage measured by set inclusion over production indices.
+#[cfg(test)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PurdomProductionCoverage {
+    /// Non-augmented productions whose LHS is reachable from the start symbol through
+    /// productive productions and whose RHS symbols are all productive.
+    pub(crate) targets: BTreeSet<usize>,
+    /// `targets ∩ fired`.
+    pub(crate) covered: BTreeSet<usize>,
+    /// `targets \ fired`.
+    pub(crate) missing: BTreeSet<usize>,
+}
+
+#[cfg(test)]
+impl PurdomProductionCoverage {
+    /// Returns `true` iff at least `pct` percent of `targets` are in `covered`.
+    #[must_use]
+    pub(crate) fn meets_percent(&self, pct: usize) -> bool {
+        self.covered.len().saturating_mul(100) >= self.targets.len().saturating_mul(pct)
+    }
+}
+
+/// Computes Purdom production coverage of `fired` (production indices observed in parsed
+/// sentences) against the reachable, productive productions of `rt` by set inclusion.
+///
+/// Fired productions outside the target set (augmented start, unproductive or unreachable
+/// productions) never inflate coverage, unlike a raw `fired.len() / reachable` ratio.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn purdom_production_coverage(
+    rt: &CompiledGrammarRuntime,
+    fired: &BTreeSet<usize>,
+) -> PurdomProductionCoverage {
+    let cfg = &rt.table.cfg;
+    let n_nt = cfg.nonterms.len();
+    let mut productive = vec![false; n_nt];
+    let sym_productive = |productive: &[bool], sym: CfgSym| match sym {
+        CfgSym::Term(_) => true,
+        CfgSym::NonTerm(nt) => productive.get(nt).copied().unwrap_or(false),
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for prod in &cfg.prods {
+            if prod.lhs < n_nt
+                && !productive[prod.lhs]
+                && prod.rhs.iter().all(|&s| sym_productive(&productive, s))
+            {
+                productive[prod.lhs] = true;
+                changed = true;
+            }
+        }
+    }
+    let prod_ok = |prod: &crate::lang::grammar_lr::CfgProd| {
+        prod.rhs.iter().all(|&s| sym_productive(&productive, s))
+    };
+
+    let mut reachable = vec![false; n_nt];
+    let mut work: Vec<usize> = Vec::new();
+    if let Some(start) = cfg.prods.first()
+        && start.lhs < n_nt
+    {
+        reachable[start.lhs] = true;
+        work.push(start.lhs);
+    }
+    while let Some(nt) = work.pop() {
+        for prod in cfg.prods.iter().filter(|p| p.lhs == nt && prod_ok(p)) {
+            for &sym in &prod.rhs {
+                if let CfgSym::NonTerm(child) = sym
+                    && child < n_nt
+                    && !reachable[child]
+                {
+                    reachable[child] = true;
+                    work.push(child);
+                }
+            }
+        }
+    }
+
+    let mut cov = PurdomProductionCoverage::default();
+    for (idx, prod) in cfg.prods.iter().enumerate() {
+        if idx == 0
+            || matches!(prod.action, CfgAction::Accept)
+            || prod.lhs >= n_nt
+            || !reachable[prod.lhs]
+            || !prod_ok(prod)
+        {
+            continue;
+        }
+        cov.targets.insert(idx);
+        if fired.contains(&idx) {
+            cov.covered.insert(idx);
+        } else {
+            cov.missing.insert(idx);
+        }
+    }
+    cov
+}
+
+/// Constructor-keyed (`GrammarProdMeta::label`) user production catalog, kept only so the AOT
+/// `kayo_lang_tables.bin` completeness-catalog section stays byte-identical.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn legacy_ctor_production_labels(g: &CoreGrammar) -> Vec<String> {
     let rt = g.runtime_cache.runtime(g);
     let mut labels = BTreeSet::new();
     for (idx, prod) in rt.table.cfg.prods.iter().enumerate() {
@@ -786,11 +977,142 @@ pub fn grammar_lr_conflict_skeletons(
     rt.synthesize_lr_conflict_skeletons(wanted_keys)
 }
 
+/// Maps each production coverage key (`CfgProd::label`) to its AST constructor label
+/// (`Enum::Variant`) when the production builds one.
+#[must_use]
+pub(crate) fn production_ctor_map(rt: &CompiledGrammarRuntime) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (idx, meta) in rt.prod_meta.iter().enumerate() {
+        if let Some(ctor) = &meta.ctor {
+            let key = production_coverage_key(rt, idx);
+            if !key.is_empty() {
+                out.insert(key, ctor.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Maps each production coverage key of `g` to its AST constructor label (`Enum::Variant`).
+#[must_use]
+pub fn grammar_production_ctor_map(g: &CoreGrammar) -> BTreeMap<String, String> {
+    let rt = g.runtime_cache.runtime(g);
+    production_ctor_map(&rt)
+}
+
+/// Enumerates multi-character token merge hazards in `rt` that can genuinely be formed during
+/// formatting under `policy`: comment openers (`//`, `/*`, ...) and multi-character literals
+/// whose prefix/suffix split corresponds to two terminals that can appear adjacent in the
+/// LALR(1) automaton AND can be emitted without an intervening space under `policy` (excluding
+/// nested-generic `>` `>` closers).
+#[must_use]
+pub(crate) fn formable_merge_hazards_for_policy(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+) -> Vec<String> {
+    let mut lit_tids: Vec<(usize, &str)> = Vec::new();
+    let mut all_lits: BTreeSet<&str> = BTreeSet::new();
+    for (tid, term) in rt.table.cfg.terms.iter().enumerate() {
+        if let CfgTerm::Lit(lit) = term {
+            lit_tids.push((tid, lit.as_str()));
+            all_lits.insert(lit.as_str());
+        }
+    }
+    let num_states = rt.table.actions.len();
+    let can_follow = |tid_a: usize, tid_b: usize| -> bool {
+        for state in 0..num_states {
+            if let crate::lang::cst_runtime::PackedAction::Shift(next_state) =
+                rt.action(state, tid_a)
+                && rt.action(next_state as usize, tid_b)
+                    != crate::lang::cst_runtime::PackedAction::Error
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let mut tight_prod_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (prod_idx, pf) in policy.prod_info.iter().enumerate() {
+        if (pf.flags & PF_TIGHT) != 0
+            && let Some(prod) = rt.table.cfg.prods.get(prod_idx)
+        {
+            for pair in prod.rhs.windows(2) {
+                if let [CfgSym::Term(a), CfgSym::Term(b)] = *pair {
+                    tight_prod_pairs.insert((a, b));
+                }
+            }
+        }
+    }
+    let can_be_tight = |tid_a: usize, a: &str, tid_b: usize, b: &str| -> bool {
+        if let (Ok(pa), Ok(pb)) = (u16::try_from(tid_a), u16::try_from(tid_b))
+            && matches!(
+                policy.root_space_mode(pa, pb),
+                Some(RootSpace::NoSpaceSafe | RootSpace::NoSpaceCheckMerge)
+            )
+        {
+            return true;
+        }
+        if tight_prod_pairs.contains(&(tid_a, tid_b)) {
+            return true;
+        }
+        policy.scopes.iter().any(|sc| {
+            sc.raw.tight_after.contains(a)
+                || sc.raw.tight_before.contains(b)
+                || sc
+                    .raw
+                    .tight_inside
+                    .iter()
+                    .any(|(open, close)| open == a && close == b)
+        })
+    };
+    let is_comment_hazard = |lit: &str| -> bool {
+        !all_lits.contains(lit)
+            && rt.comment_skips.iter().any(|c| {
+                c.dfa.longest_prefix(lit.as_bytes()).is_some()
+                    || c.dfa.longest_prefix(format!("{lit}\n").as_bytes()).is_some()
+                    || c.dfa.longest_prefix(format!("{lit}*/").as_bytes()).is_some()
+            })
+    };
+    rt.merge_hazards
+        .iter()
+        .filter(|lit| {
+            if lit.len() < 2
+                || lit
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return false;
+            }
+            if is_comment_hazard(lit) {
+                return true;
+            }
+            for &(tid_a, a) in &lit_tids {
+                if let Some(rest) = lit.strip_prefix(a)
+                    && !rest.is_empty()
+                {
+                    for &(tid_b, b) in &lit_tids {
+                        if (b.starts_with(rest) || rest.starts_with(b))
+                            && !(a == ">" && b == ">")
+                            && can_be_tight(tid_a, a, tid_b, b)
+                            && can_follow(tid_a, tid_b)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        })
+        .cloned()
+        .collect()
+}
+
 /// Enumerates all formable multi-character token merge hazards in `g`.
 #[must_use]
 pub fn grammar_formable_merge_hazards(g: &CoreGrammar) -> Vec<String> {
     let rt = g.runtime_cache.runtime(g);
-    rt.formable_merge_hazards()
+    let policy = cached_format_policy(g);
+    formable_merge_hazards_for_policy(&rt, &policy)
 }
 
 /// Enumerates all applicable [`FmtTriviaShape`] obligations for `g`, excluding comment-dependent
@@ -906,6 +1228,12 @@ pub fn grammar_observed_spacing_boundaries(
     observed_spacing_boundaries(&rt, term_pairs, &policy.declared_keys)
 }
 
+/// Records structural 2D trivia/container coverage and token-order terminal pairs of `arena`.
+///
+/// The formatter never reorders tokens, so input token order is output token order. Spacing
+/// *decision* coverage (root-scope `directives_hit`, `merge_hazards_hit`, and pairs involving
+/// synthesized separators) is recorded by the printer at its decision sites, never from input
+/// token texts.
 pub(super) fn collect_arena_2d_coverage(
     arena: &SyntaxArena,
     policy: &CompiledFormatPolicy,
@@ -1285,15 +1613,6 @@ fn record_token_2d_coverage(
     cov: &mut GenericFmtCoverage,
 ) {
     let t = *arena.token(tok);
-    let text = arena.token_text(tok);
-    if !text.is_empty()
-        && policy.merge_hazards.contains(text)
-        && !text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        cov.merge_hazards_hit.insert(text.to_owned());
-    }
 
     // Fast path: skip tokens with no comments, no newlines, and not Eof.
     if !t.has_comments() && !t.has_any_newline() && t.kind != GRAMMAR_EOF_KIND {

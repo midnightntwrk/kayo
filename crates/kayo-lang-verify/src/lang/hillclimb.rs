@@ -762,7 +762,9 @@ pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, Core
     out
 }
 
-/// Generate up to `cap` semantic Core-IR mutants for `core`.
+/// Generate up to `cap` semantic Core-IR mutants for `core` (consts, functions, machines).
+///
+/// Grammar auto-mutants are produced only by [`generate_grammar_auto_mutants_standalone`].
 #[must_use]
 pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
     let mut out = core_mutants(core, cap);
@@ -857,13 +859,6 @@ fn core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
                 }
             }
         }
-    }
-
-    // 4. Symmetric-Purdom CoreGrammar auto-mutants (`GGEN-4`):
-    //    precedence swap, associativity flip, rule drop, and EBNF quantifier flip, filtered by
-    //    Phase 1–3 distinguishability so equivalent/unwitnessed auto-mutants are NEVER emitted!
-    if out.len() < cap && !core.grammars.is_empty() {
-        generate_grammar_auto_mutants(core, cap, &mut out);
     }
     out
 }
@@ -984,22 +979,6 @@ impl<'a> PreparedGrammarBaseline<'a> {
 
         None
     }
-}
-
-/// Classifies a grammar mutant against its original [`CoreGrammar`] using Phase 1–3
-/// Symmetric-Purdom distinguishability (`GGEN-4`):
-/// - `Some("narrowing")`: original accepts a sentence that mutant rejects.
-/// - `Some("widening")`: mutant accepts a sentence (or original negative probe) that original rejects.
-/// - `Some("ast-changing")`: both accept the same sentence but produce different ASTs (e.g. prec/assoc swap).
-/// - `None`: no distinguishing witness found (equivalent or unreachable — prune from auto-mutants!).
-///
-/// Strictly returns an anti-anchored classification tag — NEVER leaks a copy-pasteable witness!
-#[must_use]
-pub fn classify_grammar_mutant_kind(
-    orig: &super::core_ir::CoreGrammar,
-    mutated: &super::core_ir::CoreGrammar,
-) -> Option<&'static str> {
-    PreparedGrammarBaseline::prepare(orig)?.classify(mutated)
 }
 
 fn rule_display_name(r: &super::core_ir::CoreGrammarRule, idx: usize) -> String {
@@ -1899,7 +1878,13 @@ grammar ExprG: Lex <-> Expr {
 }
 "#;
         let core = crate::lang::elaborate_spec(src).expect("elaborate ExprG");
-        let mutants = generate_core_mutants(&core, 12);
+        assert!(
+            generate_core_mutants(&core, 12)
+                .iter()
+                .all(|(tag, _)| !tag.starts_with("grammar.")),
+            "Core-IR mutants must not duplicate grammar auto-mutants"
+        );
+        let mutants = generate_grammar_auto_mutants_standalone(&core, 12);
         assert!(
             mutants.iter().any(|(tag, _)| tag.contains("prec-swap") && tag.ends_with("[ast-changing]")),
             "expected ast-changing prec-swap grammar mutant, got: {:?}",

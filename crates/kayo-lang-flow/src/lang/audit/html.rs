@@ -240,12 +240,12 @@ pub fn render_audit_html_with_token(
     let _ = writeln!(
         out,
         "const REVIEW_CSRF_TOKEN = {};",
-        serde_json::to_string(&csrf_token.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_owned())
+        script_json_string(csrf_token.unwrap_or(""))
     );
     let _ = writeln!(
         out,
         "const TARGET_MANIFEST = {};",
-        serde_json::to_string(&report.target).unwrap_or_else(|_| "\"hillclimb.toml\"".to_owned())
+        script_json_string(&report.target)
     );
     out.push_str(JS);
     out.push_str("\n</script>\n</body>\n</html>\n");
@@ -2258,8 +2258,8 @@ fn highlight_kayo(src: &str) -> String {
             let _ = write!(out, "<span class=\"tok-num\">{}</span>", &src[start..i]);
         } else if i + 1 < n
             && matches!(
-                &src[i..i + 2],
-                "=>" | "->" | "|>" | "::" | "==" | "!=" | "<=" | ">=" | ".."
+                &bytes[i..i + 2],
+                b"=>" | b"->" | b"|>" | b"::" | b"==" | b"!=" | b"<=" | b">=" | b".."
             )
         {
             let op = &src[i..i + 2];
@@ -2274,6 +2274,22 @@ fn highlight_kayo(src: &str) -> String {
             let ch = src[i..].chars().next().unwrap_or(' ');
             push_escaped_char(&mut out, ch);
             i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn script_json_string(s: &str) -> String {
+    let json = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned());
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(ch),
         }
     }
     out
@@ -2544,10 +2560,16 @@ document.getElementById("toggle-all-source").addEventListener("click", (e) => {
   });
 });
 
+function shQuote(s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
 async function submitReview(action, ids, reason) {
   if (!SERVE_MODE) {
-    let cmd = `kayo review ${TARGET_MANIFEST} ${action} ${ids.join(" ")}`;
-    if (action === "waive" && reason) cmd += ` --reason ${JSON.stringify(reason)}`;
+    const argv = ["kayo", "review", shQuote(TARGET_MANIFEST), shQuote(action)];
+    if (action === "waive" && reason) argv.push("--reason", shQuote(reason));
+    argv.push("--");
+    const cmd = argv.concat(ids.map(shQuote)).join(" ");
     try { await navigator.clipboard.writeText(cmd); showToast("Copied: " + cmd); }
     catch { prompt("Run to update REVIEW.toml:", cmd); }
     return;
@@ -2606,3 +2628,29 @@ document.getElementById("approve-visible-btn").addEventListener("click", () => {
 
 setPanel("review");
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::{highlight_kayo, script_json_string};
+
+    #[test]
+    fn highlight_kayo_handles_non_ascii_without_panicking() {
+        let lambda = highlight_kayo("(λx. x)");
+        assert!(lambda.contains('λ'));
+        let arrow = highlight_kayo("a→b");
+        assert!(arrow.contains('→'));
+        let mixed = highlight_kayo("λ->→::é..");
+        assert!(mixed.contains("tok-arrow"));
+        assert!(mixed.contains('é'));
+    }
+
+    #[test]
+    fn script_json_string_cannot_close_script_element() {
+        let s = script_json_string("</script><script>alert(1)</script>&");
+        assert!(!s.contains('<'));
+        assert!(!s.contains('>'));
+        assert!(!s.contains('&'));
+        let back: String = serde_json::from_str(&s).expect("valid JSON");
+        assert_eq!(back, "</script><script>alert(1)</script>&");
+    }
+}

@@ -13,6 +13,10 @@ use std::{
 
 /// Options for certifying the first test run of a machine.
 #[derive(Debug, clap::Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each field is an independent command-line flag"
+)]
 pub struct CertifyArgs {
     /// Source file or kayo.toml project.
     file: PathBuf,
@@ -28,6 +32,9 @@ pub struct CertifyArgs {
     /// Build, then check declarations, dependencies and source tokens.
     #[arg(long)]
     audit: bool,
+    /// Replay the audit through all six pinned kernel checkers.
+    #[arg(long, requires = "audit")]
+    paranoid: bool,
     /// Require compositional effect-handler simulation evidence.
     #[arg(long)]
     require_effect_composition: bool,
@@ -103,7 +110,9 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
         print!("{}", bridge.stdout_lossy());
         match audit::run_with_policy(
             &args.out,
-            Mode::Audit { paranoid: false },
+            Mode::Audit {
+                paranoid: args.paranoid,
+            },
             AuditPolicy {
                 allow_kore_lean: true,
             },
@@ -117,4 +126,32 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
     }
     println!("Wall time {:.3}s", start.elapsed().as_secs_f64());
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CertifyArgs;
+    use clap::Parser;
+
+    #[derive(Debug, Parser)]
+    struct Harness {
+        #[command(flatten)]
+        certify: CertifyArgs,
+    }
+
+    fn parse(extra: &[&str]) -> Result<CertifyArgs, clap::Error> {
+        let base = ["certify", "spec.kayo", "--machine", "Bank", "--out", "out"];
+        Harness::try_parse_from(base.iter().chain(extra).copied()).map(|harness| harness.certify)
+    }
+
+    #[test]
+    fn paranoid_is_opt_in_and_requires_an_audit() {
+        let fast = parse(&["--audit"]).expect("audit without paranoid");
+        assert!(fast.audit && !fast.paranoid);
+        let paranoid = parse(&["--audit", "--paranoid"]).expect("paranoid audit");
+        assert!(paranoid.audit && paranoid.paranoid);
+        assert!(!parse(&[]).expect("generate only").paranoid);
+        assert!(parse(&["--paranoid"]).is_err());
+        assert!(parse(&["--build", "--paranoid"]).is_err());
+    }
 }

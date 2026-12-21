@@ -14,7 +14,7 @@ fn   merge_matrix(t:((Int,Int),Int),opt:Option<Option<Int> >,flag:Bool,bits:U8)-
         Option::Some(Option::Some(v))=>v,
         _=>0,
     };
-    let   cmp=if   not_flag&&(unwrapped<=100){unwrapped+1}else{unwrapped};
+    let   cmp=if   not_flag&&(unwrapped<=100)&&1.5==1.5&&(1.5   is   1.5){unwrapped+1}else{unwrapped};
     let   shifted=U8::to_int(bits>>1);
     let   piped=[shifted]
     |>List::map(|n|n+10)

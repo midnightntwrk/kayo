@@ -10,9 +10,9 @@ pub mod mutation;
 
 pub use cas::{
     ActiveKeySource, ArtifactKind, CAS_BLOB_SCHEMA_VERSION, CAS_REF_SCHEMA_VERSION, CasLease,
-    CasStore, GC_REPORT_SCHEMA, GC_REPORT_SCHEMA_VERSION, GcOptions, GcReport, StoredBlob,
-    atomic_write, compute_blob_digest, compute_blob_digest_with_refs, current_exe_digest,
-    parse_digest_hex,
+    CasStore, GC_REPORT_SCHEMA, GC_REPORT_SCHEMA_VERSION, GcOptions, GcReport, StoreError,
+    StoredBlob, atomic_write, compute_blob_digest, compute_blob_digest_with_refs,
+    current_exe_digest, lockfile_source, parse_digest_hex, run_keys_source,
 };
 pub use flow_gate::{
     AnswerKind, AnswerTerm, BoundaryStatus, CaseGateOutcome, CaseInput, CompiledFlowSpec,
@@ -49,12 +49,11 @@ pub use lockfile::{
     LockVerdictEntry, Lockfile, ReachableAssumptions,
 };
 pub use model::{
-    ArtifactStore, CHECK_SUMMARY_SCHEMA, CHECK_SUMMARY_SCHEMA_VERSION, CHECK_WORKER_STACK_BYTES,
-    CaseId, CheckDefinition, CheckError, CheckEvidence, CheckSummary, EvaluatorId,
-    EvaluatorMismatch, JudgeMode, JudgePolicy, MetamorphicRelation, MutantOutcome, ProjectedValue,
-    Projection, ProjectionKind, PropertyCheck, PropertyEvidence, PropertyViolation, RunArtifact,
-    SpecId, Verdict, VerdictKind, check_thread_pool, evaluate_check, evaluate_property,
-    gate_passed,
+    ArtifactStore, CHECK_SUMMARY_SCHEMA, CHECK_SUMMARY_SCHEMA_VERSION, CaseId, CheckDefinition,
+    CheckError, CheckEvidence, CheckSummary, EvaluatorId, EvaluatorMismatch, JudgeMode,
+    JudgePolicy, MetamorphicRelation, MutantOutcome, ProjectedValue, Projection, ProjectionKind,
+    PropertyCheck, PropertyEvidence, PropertyViolation, RunArtifact, SpecId, Verdict, VerdictKind,
+    evaluate_check, evaluate_property, gate_passed,
 };
 pub use mutation::{
     DEFAULT_MUTATION_FILE, MutationCatalog, MutationCatalogStats, MutationEdit,

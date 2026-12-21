@@ -1514,7 +1514,7 @@ fn lookup_cached_outcome(
     let Some(blob_digest) = store.get_ref(BOUNDARY_CACHE_DIR, cache_key)? else {
         return Ok(None);
     };
-    store.get_typed::<CachedBoundaryOutcome>(ArtifactKind::ProjectionValue, &blob_digest)
+    Ok(store.get_typed::<CachedBoundaryOutcome>(ArtifactKind::ProjectionValue, &blob_digest)?)
 }
 
 fn persist_cached_outcomes(
@@ -1535,7 +1535,7 @@ fn persist_cached_outcomes(
         .zip(digests)
         .map(|((idx, _), blob_digest)| (loaded[*idx].cache_key, blob_digest))
         .collect();
-    store.put_refs_batch(BOUNDARY_CACHE_DIR, &refs)
+    Ok(store.put_refs_batch(BOUNDARY_CACHE_DIR, &refs)?)
 }
 
 // =============================================================================
