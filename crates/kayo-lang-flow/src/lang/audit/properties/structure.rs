@@ -219,7 +219,7 @@ impl Analysis {
             }
         }
         for g in &core.grammars {
-            for rule in &g.rules {
+            for rule in g.all_rules() {
                 for expr in rule
                     .guard
                     .iter()

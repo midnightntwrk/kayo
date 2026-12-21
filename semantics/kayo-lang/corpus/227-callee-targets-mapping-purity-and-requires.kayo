@@ -1,0 +1,33 @@
+// 227: Multi-leg parity for non-total `mapping` calls inside `fn` (must stay monadic in Lean,
+// never misclassified as pure) and helper calls inside `FnDecl::requires`.
+
+enum Tag {
+    A,
+    B,
+}
+
+mapping SparseCode : U8 <-> Tag {
+    1 <-> Tag::A,
+    2 <-> Tag::B,
+}
+
+fn positive_guard(x: Int) -> Bool {
+    x > 0
+}
+
+fn checked_inc(x: Int) -> Int
+    requires positive_guard(x)
+{
+    x + 1
+}
+
+fn lookup_tag(code: U8) -> Option<Tag> {
+    SparseCode_decode(code)
+}
+
+test callee_targets_mapping_purity_and_requires {
+    (
+        (lookup_tag(1), lookup_tag(2), lookup_tag(99)),
+        checked_inc(41),
+    )
+}

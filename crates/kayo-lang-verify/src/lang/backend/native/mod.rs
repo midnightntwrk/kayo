@@ -55,6 +55,7 @@ impl Backend for NativeBackend {
             backend: "native",
             detail,
         })?;
+        crate::lang::backend::check_backend_call_targets(core, "native", true)?;
         // The no_std library relies on its final host for allocation and
         // panic handling. Only the standalone component wrapper is a cdylib.
         let rt_path = resolve_native_rt_path();

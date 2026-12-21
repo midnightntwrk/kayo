@@ -602,3 +602,103 @@ fn cbv_resumes_long_calls_from_a_nullary_entry() {
         }
     }
 }
+
+#[test]
+fn p0_1_symbolic_van_wyk_dfa_scanner_and_p1_5_bad_parse_purity() {
+    // P0-1: Symbolic `_parse_str` uses Van Wyk context-aware DFA scanner (matching CoreEval,
+    // Native, and Lean):
+    // 1. `//` as a division operator alongside `#` comments via `#[skip]`,
+    // 2. floats (`1.5`), kebab-case (`foo-bar`), signed ints (`-42`),
+    // 3. unterminated `/*` block comment rejected cleanly as `none`.
+    let van_wyk_src = r##"
+enum Expr {
+    Num(Int),
+    Flt(Str),
+    Id(Str),
+    FDiv(Expr, Expr),
+}
+tokens VanWykLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] HashComment = "#[^\n]*",
+    FloatLit: Str = "[0-9]+\\.[0-9]+",
+    SignedInt: Int = "-?[0-9]+",
+    Kebab: Str = "[a-z]+-[a-z]+",
+}
+grammar VanWykG : VanWykLex <-> Expr {
+    Expr {
+        FloatLit(f) <-> Expr::Flt(f);
+        SignedInt(n) <-> Expr::Num(n);
+        Kebab(k) <-> Expr::Id(k);
+        a:Expr "//" b:Expr <-> Expr::FDiv(a, b);
+        precedence {
+            left Expr::FDiv;
+        }
+    }
+}
+tokens BlockLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] BlockComment = "/\\*([^*]|\\*+[^*/])*\\*+/",
+    Num: Int = "[0-9]+",
+}
+grammar BlockG : BlockLex <-> Expr {
+    Expr {
+        Num(n) <-> Expr::Num(n);
+    }
+}
+test main {
+    let a = VanWykG_parse_str("-42 // 1.5 # trailing comment\n");
+    let b = VanWykG_parse_str("foo-bar // -7");
+    let c = BlockG_parse_str("1 /* ok */");
+    let d = BlockG_parse_str("1 /* unterminated");
+    (a, b, c, d)
+}
+"##;
+    let core_out = evaluate_leg(CompareLeg::CoreEval, van_wyk_src);
+    let sym_out = evaluate_leg(CompareLeg::Symbolic, van_wyk_src);
+    let nat_out = evaluate_leg(CompareLeg::Native, van_wyk_src);
+    assert_eq!(sym_out, core_out, "P0-1: Symbolic Van Wyk _parse_str diverged from CoreEval");
+    assert_eq!(nat_out, core_out, "P0-1: Native Van Wyk _parse_str diverged from CoreEval");
+    if lean_toolchain_available() {
+        let lean_out = evaluate_leg(CompareLeg::Lean, van_wyk_src);
+        assert_eq!(lean_out, core_out, "P0-1: Lean Van Wyk _parse_str diverged from CoreEval");
+    }
+    if let CanonicalOutcome::Finished { ref value } = core_out {
+        assert!(
+            value.contains("FDiv")
+                && value.contains("foo-bar")
+                && value.contains("int(-42)")
+                && value.ends_with(", none)))"),
+            "unexpected Van Wyk result: {value}"
+        );
+    } else {
+        panic!("expected Finished outcome, got {core_out:?}");
+    }
+
+    // P1-5: A user function named `bad_parse` with checked division (`1 / x`) MUST NOT be
+    // misclassified as pure by Lean's `walk_core_purity` (`CalleeTarget` dispatch).
+    let bad_parse_src = r"
+fn bad_parse(x: Int) -> Int {
+    1 / x
+}
+fn caller(x: Int) -> Int {
+    bad_parse(x) + 1
+}
+test main {
+    caller(0)
+}
+";
+    let core_bp = evaluate_leg(CompareLeg::CoreEval, bad_parse_src);
+    let nat_bp = evaluate_leg(CompareLeg::Native, bad_parse_src);
+    assert!(
+        matches!(core_bp, CanonicalOutcome::Refused { phase: RefusalPhase::Runtime, .. }),
+        "bad_parse(0) must refuse at runtime: {core_bp:?}"
+    );
+    assert_eq!(nat_bp, core_bp);
+    if lean_toolchain_available() {
+        let lean_bp = evaluate_leg(CompareLeg::Lean, bad_parse_src);
+        assert_eq!(
+            lean_bp, core_bp,
+            "P1-5: Lean must emit monadic bad_parse and agree with CoreEval on refusal"
+        );
+    }
+}

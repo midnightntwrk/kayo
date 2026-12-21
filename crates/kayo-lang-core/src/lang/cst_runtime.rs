@@ -82,6 +82,34 @@ impl FastDfa {
         }
     }
 
+    /// Returns `true` if no transition in this DFA consumes any non-ASCII byte (`>= 0x80`).
+    #[inline]
+    pub(crate) fn is_ascii_only(&self) -> bool {
+        let num_states = self.accept.len();
+        for st in 0..num_states {
+            let row = &self.trans[st * 256 + 128..(st + 1) * 256];
+            if row.iter().any(|&next| next != u16::MAX) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns a 256-entry table marking every byte that has at least one live transition in this DFA.
+    pub(crate) fn active_bytes(&self) -> [bool; 256] {
+        let mut out = [false; 256];
+        let num_states = self.accept.len();
+        for st in 0..num_states {
+            let row = &self.trans[st * 256..(st + 1) * 256];
+            for (b, &next) in row.iter().enumerate() {
+                if next != u16::MAX {
+                    out[b] = true;
+                }
+            }
+        }
+        out
+    }
+
     /// Returns `true` if stepping `bytes` from `self.start` stays in a live (non-dead) DFA state.
     #[inline]
     pub(crate) fn is_live_prefix(&self, bytes: &[u8]) -> bool {
@@ -458,6 +486,13 @@ impl CompiledGrammarRuntime {
                 });
             }
         }
+        if comment_start_bytes[usize::from(b' ')]
+            || comment_start_bytes[usize::from(b'\t')]
+            || comment_start_bytes[usize::from(b'\r')]
+            || comment_start_bytes[usize::from(b'\n')]
+        {
+            has_ws_skip = false;
+        }
 
         let tok_dfas: Vec<CompiledTokDfa> = active_tok_dfas
             .into_iter()
@@ -510,6 +545,128 @@ impl CompiledGrammarRuntime {
     }
 
     /// Exact lexer-backed maximal-munch merge oracle (`FMT-25` Law 2): checks whether emitting
+    /// Sound Pass-0 static merge-freedom matrix (`stride * stride`, indexed by `prev_tid * stride + next_tid`).
+    ///
+    /// A `true` cell mathematically guarantees [`Self::tokens_merge_under_lexer`] returns `false`
+    /// for EVERY `(prev, next, next2, adjacent_raw)` realizing `(prev_tid, next_tid)` under this
+    /// grammar's compiled lexical/comment/hazard tables, letting Pass 2 return `false` in 1 L1 load.
+    #[must_use]
+    #[expect(clippy::too_many_lines, reason = "Pass-0 static merge-safety matrix prover over Lit/Tok pairs")]
+    pub(crate) fn build_pair_merge_safe_matrix(&self) -> Vec<bool> {
+        struct TokMergeInfo {
+            is_ascii: bool,
+            overlaps_comment_start: bool,
+            byte_in_any_matching_dfa: [bool; 256],
+        }
+        let terms = &self.table.cfg.terms;
+        let stride = terms.len();
+        let mut safe = vec![false; stride.saturating_mul(stride)];
+        if stride == 0 {
+            return safe;
+        }
+        let is_ascii_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+        // 1. Any byte appearing at index >= 1 of ANY merge hazard.
+        let mut hazard_tail_bytes = [false; 256];
+        for h in &self.merge_hazards {
+            for &b in h.as_bytes().iter().skip(1) {
+                hazard_tail_bytes[usize::from(b)] = true;
+            }
+        }
+
+        // 2. Per-Tok-DFA conservative reachability info.
+        let tok_active_bytes: Vec<[bool; 256]> = self
+            .tok_dfas
+            .iter()
+            .map(|td| td.dfa.active_bytes())
+            .collect();
+        let mut tok_info_by_tid: Vec<Option<TokMergeInfo>> = (0..stride).map(|_| None).collect();
+        for td in &self.tok_dfas {
+            let tid = usize::from(td.tid);
+            if tid >= stride {
+                continue;
+            }
+            let is_ascii = td.dfa.is_ascii_only();
+            let overlaps_comment_start = (0..256)
+                .any(|b| td.dfa.start_bytes[b] && self.comment_start_bytes[b]);
+            let mut byte_in_any_matching_dfa = [false; 256];
+            for (other_idx, other) in self.tok_dfas.iter().enumerate() {
+                let shares_start = (0..256)
+                    .any(|b| td.dfa.start_bytes[b] && other.dfa.start_bytes[b]);
+                if shares_start {
+                    let ab = &tok_active_bytes[other_idx];
+                    for b in 0..256 {
+                        if ab[b] {
+                            byte_in_any_matching_dfa[b] = true;
+                        }
+                    }
+                }
+            }
+            tok_info_by_tid[tid] = Some(TokMergeInfo {
+                is_ascii,
+                overlaps_comment_start,
+                byte_in_any_matching_dfa,
+            });
+        }
+
+        for p in 0..stride {
+            let row = p * stride;
+            match &terms[p] {
+                CfgTerm::Lit(ps) if !ps.is_empty() && ps.is_ascii() => {
+                    let pb = ps.as_bytes();
+                    let pb0 = usize::from(pb[0]);
+                    let pbl = pb[pb.len() - 1];
+                    let p_hazard_or_comment_or_tok = self.hazard_start_bytes[pb0]
+                        || self.hazard_start_bytes[usize::from(pbl)]
+                        || self.comment_start_bytes[pb0]
+                        || self.tok_start_bytes[pb0];
+                    if p_hazard_or_comment_or_tok {
+                        continue;
+                    }
+                    let p_ends_word = is_ascii_word(pbl);
+                    for n in 0..stride {
+                        match &terms[n] {
+                            CfgTerm::Lit(ns) if !ns.is_empty() && ns.is_ascii() => {
+                                let nb0 = ns.as_bytes()[0];
+                                if !(p_ends_word && is_ascii_word(nb0)) {
+                                    safe[row + n] = true;
+                                }
+                            }
+                            CfgTerm::Tok(_) if !p_ends_word => {
+                                safe[row + n] = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                CfgTerm::Tok(_) => {
+                    let Some(info) = tok_info_by_tid[p].as_ref() else {
+                        continue;
+                    };
+                    if !info.is_ascii || info.overlaps_comment_start {
+                        continue;
+                    }
+                    for n in 0..stride {
+                        if let CfgTerm::Lit(ns) = &terms[n]
+                            && !ns.is_empty()
+                            && ns.is_ascii()
+                        {
+                            let nb0 = ns.as_bytes()[0];
+                            if !is_ascii_word(nb0)
+                                && !hazard_tail_bytes[usize::from(nb0)]
+                                && !info.byte_in_any_matching_dfa[usize::from(nb0)]
+                            {
+                                safe[row + n] = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        safe
+    }
+
     /// `prev` and `next` with zero spaces (optionally followed by `next2`) would merge into a
     /// different literal, regex `Tok` (e.g. `1` + `.` + `0` -> `FloatLit` `1.0`), Unicode word,
     /// or comment opener (`//`, `/*`, `(*`, `{-`, `--`, ...).
@@ -959,10 +1116,26 @@ impl CompiledGrammarRuntime {
                 return (pos, had_non_ws);
             }
             let b = bytes[pos];
+            // Single-source-of-truth DFA skip step shared with `push_raw_trivia_items_arena`.
+            match self.next_skip_dfa_step(src, bytes, pos, len, true) {
+                SkipDfaStep::Comment { len: cm, .. } => {
+                    had_non_ws = true;
+                    pos += cm;
+                    continue;
+                }
+                SkipDfaStep::Ws { len: wm } => {
+                    pos += wm;
+                    continue;
+                }
+                SkipDfaStep::None => {}
+            }
             // Zero-skip implicit ASCII whitespace (matches `u8::is_ascii_whitespace` in CoreEval/Native/Lean, including `\x0c`).
             if self.has_implicit_ws_skip && b.is_ascii_whitespace() {
                 pos += 1;
-                while pos < len && bytes[pos].is_ascii_whitespace() {
+                while pos < len
+                    && bytes[pos].is_ascii_whitespace()
+                    && !self.comment_start_bytes[usize::from(bytes[pos])]
+                {
                     pos += 1;
                 }
                 continue;
@@ -970,39 +1143,13 @@ impl CompiledGrammarRuntime {
             // Fast path for ASCII whitespace when the grammar declares a sound `[ \t\r\n]+`-compatible skip token.
             if self.has_ws_skip && matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                 pos += 1;
-                while pos < len && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+                while pos < len
+                    && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n')
+                    && !self.comment_start_bytes[usize::from(bytes[pos])]
+                {
                     pos += 1;
                 }
                 continue;
-            }
-            if self.comment_start_bytes[usize::from(b)] {
-                let mut matched = 0usize;
-                for c in &self.comment_skips {
-                    if let Some(m) = c.dfa.longest_prefix(&bytes[pos..])
-                        && m > matched
-                    {
-                        matched = m;
-                    }
-                }
-                if matched > 0 {
-                    had_non_ws = true;
-                    pos += matched;
-                    continue;
-                }
-            }
-            if !self.ws_skips.is_empty() {
-                let mut matched = 0usize;
-                for w in &self.ws_skips {
-                    if let Some(m) = w.longest_prefix(&bytes[pos..])
-                        && m > matched
-                    {
-                        matched = m;
-                    }
-                }
-                if matched > 0 {
-                    pos += matched;
-                    continue;
-                }
             }
             return (pos, had_non_ws);
         }
@@ -1288,6 +1435,37 @@ impl CompiledGrammarRuntime {
         let bytes = src.as_bytes();
         let mut i = gap_start;
         while i < gap_end {
+            match self.next_skip_dfa_step(src, bytes, i, gap_end, had_non_ws) {
+                SkipDfaStep::Comment { len: m, is_block } => {
+                    let mut end = i + m;
+                    if !is_block {
+                        while end > i && matches!(bytes[end - 1], b'\n' | b'\r') {
+                            end -= 1;
+                        }
+                    }
+                    if end > i {
+                        let kind = if is_block || bytes[i..end].contains(&b'\n') {
+                            TriviaKind::BlockComment
+                        } else {
+                            TriviaKind::LineComment
+                        };
+                        out.push(ArenaTrivia {
+                            kind,
+                            start: u32::try_from(i).unwrap_or(u32::MAX),
+                            len: u32::try_from(end - i).unwrap_or(u32::MAX),
+                        });
+                        i = end;
+                        continue;
+                    }
+                }
+                SkipDfaStep::Ws { len: wm } => {
+                    let ws_end = (i + wm).min(gap_end);
+                    push_ws_span_arena(bytes, i, ws_end, out);
+                    i = ws_end;
+                    continue;
+                }
+                SkipDfaStep::None => {}
+            }
             let b = bytes[i];
             if b == b'\n' {
                 out.push(ArenaTrivia {
@@ -1311,7 +1489,10 @@ impl CompiledGrammarRuntime {
             } else if matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
                 let start = i;
                 i += 1;
-                while i < gap_end && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                while i < gap_end
+                    && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c')
+                    && !(had_non_ws && self.comment_start_bytes[usize::from(bytes[i])])
+                {
                     i += 1;
                 }
                 out.push(ArenaTrivia {
@@ -1320,45 +1501,10 @@ impl CompiledGrammarRuntime {
                     len: u32::try_from(i - start).unwrap_or(u32::MAX),
                 });
             } else {
-                // Zero-Drop Trivia Conservation: try comment DFAs, then fallback to LineComment!
-                let mut best: Option<(usize, bool)> = None;
-                if had_non_ws && self.comment_start_bytes[usize::from(b)] {
-                    for c in &self.comment_skips {
-                        if let Some(m) = c.dfa.longest_prefix(&bytes[i..gap_end])
-                            && best.is_none_or(|(bl, _)| m > bl)
-                        {
-                            best = Some((m, c.is_block));
-                        }
-                    }
-                }
-                if let Some((m, is_block)) = best {
-                    let mut end = i + m;
-                    if !is_block {
-                        while end > i && matches!(bytes[end - 1], b'\n' | b'\r') {
-                            end -= 1;
-                        }
-                    }
-                    if end > i {
-                        let kind = if is_block || bytes[i..end].contains(&b'\n') {
-                            TriviaKind::BlockComment
-                        } else {
-                            TriviaKind::LineComment
-                        };
-                        out.push(ArenaTrivia {
-                            kind,
-                            start: u32::try_from(i).unwrap_or(u32::MAX),
-                            len: u32::try_from(end - i).unwrap_or(u32::MAX),
-                        });
-                        i = end;
-                        continue;
-                    }
-                }
+                // Zero-Drop Trivia Conservation fallback: preserve unrecognized trivia as LineComment.
                 let start = i;
                 i += 1;
-                while i < gap_end
-                    && bytes[i] != b'\n'
-                    && !(bytes[i] == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n')
-                {
+                while i < gap_end && bytes[i] != b'\n' && bytes[i] != b'\r' {
                     i += 1;
                 }
                 out.push(ArenaTrivia {
@@ -1367,6 +1513,145 @@ impl CompiledGrammarRuntime {
                     len: u32::try_from(i - start).unwrap_or(u32::MAX),
                 });
             }
+        }
+    }
+
+    /// Single-source-of-truth DFA skip classification shared by `skip_trivia_fast_flagged` and
+    /// `push_raw_trivia_items_arena`. Resolves longest-match between `comment_skips` and
+    /// `ws_skips` while guaranteeing that a pure-ASCII-whitespace slice is NEVER classified as a
+    /// comment (even when matched by a combined `#[skip] WsOrCmt = "[ \t]+(#[^\n]*)?"` DFA).
+    #[inline]
+    fn next_skip_dfa_step(
+        &self,
+        src: &str,
+        bytes: &[u8],
+        pos: usize,
+        end: usize,
+        try_comments: bool,
+    ) -> SkipDfaStep {
+        let b = bytes[pos];
+        let check_comments = try_comments && self.comment_start_bytes[usize::from(b)];
+        if !check_comments
+            && (self.ws_skips.is_empty()
+                || !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c')
+                || (self.has_ws_skip && matches!(b, b' ' | b'\t' | b'\r' | b'\n')))
+        {
+            return SkipDfaStep::None;
+        }
+        let mut comment_best: Option<(usize, bool)> = None;
+        if check_comments {
+            for c in &self.comment_skips {
+                if let Some(m) = c.dfa.longest_prefix(&bytes[pos..end])
+                    && src.is_char_boundary(pos + m)
+                    && comment_best.is_none_or(|(bl, _)| m > bl)
+                {
+                    comment_best = Some((m, c.is_block));
+                }
+            }
+        }
+        let mut ws_matched = 0usize;
+        for w in &self.ws_skips {
+            if let Some(m) = w.longest_prefix(&bytes[pos..end])
+                && m > ws_matched
+                && src.is_char_boundary(pos + m)
+            {
+                ws_matched = m;
+            }
+        }
+        if let Some((cm, is_block)) = comment_best
+            && cm > 0
+            && cm >= ws_matched
+        {
+            if bytes[pos..pos + cm].iter().all(u8::is_ascii_whitespace) {
+                return SkipDfaStep::Ws { len: cm };
+            }
+            return SkipDfaStep::Comment { len: cm, is_block };
+        }
+        if ws_matched > 0 {
+            return SkipDfaStep::Ws { len: ws_matched };
+        }
+        SkipDfaStep::None
+    }
+
+    /// Returns the minimal horizontal separator to emit before a trailing comment `comment_text`
+    /// without causing a whitespace-overlapping `comment_skips` DFA (e.g. `" ?#[^\n]*"`) to
+    /// absorb the separator into the comment token on re-parse.
+    #[inline]
+    pub(crate) fn comment_sep_before(&self, comment_text: &str) -> &'static str {
+        if comment_text
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            return "";
+        }
+        if !self.comment_start_bytes[usize::from(b' ')] {
+            return " ";
+        }
+        if !self.space_prefix_merges_into_comment(1, comment_text) {
+            " "
+        } else if !self.space_prefix_merges_into_comment(2, comment_text) {
+            "  "
+        } else {
+            ""
+        }
+    }
+
+    fn space_prefix_merges_into_comment(&self, spaces: usize, comment_text: &str) -> bool {
+        let mut buf = Vec::with_capacity(spaces + comment_text.len());
+        buf.resize(spaces, b' ');
+        buf.extend_from_slice(comment_text.as_bytes());
+        let Ok(buf_str) = std::str::from_utf8(&buf) else {
+            return true;
+        };
+        match self.next_skip_dfa_step(buf_str, &buf, 0, buf.len(), true) {
+            SkipDfaStep::Ws { len } => len < spaces,
+            SkipDfaStep::Comment { .. } | SkipDfaStep::None => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkipDfaStep {
+    Comment { len: usize, is_block: bool },
+    Ws { len: usize },
+    None,
+}
+
+fn push_ws_span_arena(bytes: &[u8], start: usize, end: usize, out: &mut Vec<ArenaTrivia>) {
+    let mut i = start;
+    while i < end {
+        let b = bytes[i];
+        if b == b'\n' {
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len: 1,
+            });
+            i += 1;
+        } else if b == b'\r' {
+            let len = if i + 1 < end && bytes[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Newline,
+                start: u32::try_from(i).unwrap_or(u32::MAX),
+                len,
+            });
+            i += len as usize;
+        } else {
+            let run = i;
+            i += 1;
+            while i < end && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            out.push(ArenaTrivia {
+                kind: TriviaKind::Whitespace,
+                start: u32::try_from(run).unwrap_or(u32::MAX),
+                len: u32::try_from(i - run).unwrap_or(u32::MAX),
+            });
         }
     }
 }
@@ -1411,6 +1696,7 @@ fn compute_leading_trivia_flags(src: &str, items: &[ArenaTrivia]) -> u8 {
 
 /// Ultra-fast pure-whitespace Roslyn gap splitter (zero DFA calls, zero allocations).
 #[inline]
+#[expect(clippy::too_many_lines, reason = "fast pure-whitespace Roslyn trivia splitter handling LF, CRLF, and bare CR")]
 fn push_roslyn_ws_only_arena(
     bytes: &[u8],
     gap_start: usize,
@@ -1434,13 +1720,18 @@ fn push_roslyn_ws_only_arena(
             trail_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_TRAIL_NL;
             saw_nl = true;
             break;
-        } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+        } else if b == b'\r' {
+            let nl_len = if i + 1 < gap_end && bytes[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
             out.push(ArenaTrivia {
                 kind: TriviaKind::Newline,
                 start: u32::try_from(i).unwrap_or(u32::MAX),
-                len: 2,
+                len: nl_len,
             });
-            i += 2;
+            i += nl_len as usize;
             trail_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_TRAIL_NL;
             saw_nl = true;
             break;
@@ -1490,13 +1781,18 @@ fn push_roslyn_ws_only_arena(
             });
             i += 1;
             lead_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_LEAD_BLANK;
-        } else if b == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n' {
+        } else if b == b'\r' {
+            let nl_len = if i + 1 < gap_end && bytes[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
             out.push(ArenaTrivia {
                 kind: TriviaKind::Newline,
                 start: u32::try_from(i).unwrap_or(u32::MAX),
-                len: 2,
+                len: nl_len,
             });
-            i += 2;
+            i += nl_len as usize;
             lead_flags |= ARENA_FLAG_HAS_NEWLINE | ARENA_FLAG_HAS_LEAD_BLANK;
         } else {
             let start = i;
@@ -1679,6 +1975,13 @@ fn build_skip_classifiers(
                 is_block,
             });
         }
+    }
+    if comment_start_bytes[usize::from(b' ')]
+        || comment_start_bytes[usize::from(b'\t')]
+        || comment_start_bytes[usize::from(b'\r')]
+        || comment_start_bytes[usize::from(b'\n')]
+    {
+        has_ws_skip = false;
     }
 
     (false, has_ws_skip, ws_skips, comment_skips, comment_start_bytes)
@@ -2083,8 +2386,7 @@ fn find_rule_child_bindings(
                 .find(|r| &r.rhs == rhs && r.items.len() == rhs_len)
         })
         .or_else(|| {
-            g.rules
-                .iter()
+            g.all_rules()
                 .find(|r| &r.rhs == rhs && r.items.len() == rhs_len)
         });
     let Some(rule) = matching_rule else {

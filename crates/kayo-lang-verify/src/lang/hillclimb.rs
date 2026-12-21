@@ -967,12 +967,61 @@ fn rule_display_name(r: &super::core_ir::CoreGrammarRule, idx: usize) -> String 
     }
 }
 
-fn sync_grammar_rules_and_clear_table(g: &mut super::core_ir::CoreGrammar) {
-    g.rules = g
+fn grammar_nonterms_productive(g: &super::core_ir::CoreGrammar, required_nts: &[usize]) -> bool {
+    use super::core_ir::{GrammarItem, GrammarRepeat};
+    let n = g.nonterms.len();
+    if n == 0 {
+        return false;
+    }
+    let name_to_idx: std::collections::BTreeMap<&str, usize> = g
         .nonterms
         .iter()
-        .flat_map(|nt| nt.rules.iter().cloned())
+        .enumerate()
+        .map(|(i, nt)| (nt.name.as_str(), i))
         .collect();
+    let mut prod = vec![false; n];
+    loop {
+        let mut changed = false;
+        for (ni, nt) in g.nonterms.iter().enumerate() {
+            if prod[ni] {
+                continue;
+            }
+            let ok = nt.rules.iter().any(|r| {
+                r.items.iter().all(|it| match it {
+                    GrammarItem::NonTerm(_) => prod[ni],
+                    GrammarItem::TypedNonTerm {
+                        nonterm, repeat, ..
+                    } => match repeat {
+                        GrammarRepeat::Opt
+                        | GrammarRepeat::Many0
+                        | GrammarRepeat::Sep0(_)
+                        | GrammarRepeat::Sep0Trailing(_) => true,
+                        GrammarRepeat::One
+                        | GrammarRepeat::Many1
+                        | GrammarRepeat::Sep1(_)
+                        | GrammarRepeat::Sep1Trailing(_) => name_to_idx
+                            .get(nonterm.as_str())
+                            .is_none_or(|&idx| prod[idx]),
+                    },
+                    GrammarItem::Lit(_)
+                    | GrammarItem::TokCap { .. }
+                    | GrammarItem::TokVariant { .. }
+                    | GrammarItem::ByteRead { .. } => true,
+                })
+            });
+            if ok {
+                prod[ni] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    required_nts.iter().all(|&i| prod.get(i).copied().unwrap_or(false))
+}
+
+fn sync_grammar_rules_and_clear_table(g: &mut super::core_ir::CoreGrammar) {
     g.lr_table = None;
     g.clear_runtime_cache();
     g.lr_table = Some(crate::lang::grammar_lr::cached_lalr1_table(g));
@@ -1129,43 +1178,62 @@ fn generate_grammar_auto_mutants(
                     let GrammarItem::TypedNonTerm { repeat, .. } = it else {
                         continue;
                     };
-                    let flipped_rep = match repeat {
-                        GrammarRepeat::Many1 => GrammarRepeat::Many0,
-                        GrammarRepeat::Many0 => GrammarRepeat::Many1,
-                        GrammarRepeat::Sep1(s) => GrammarRepeat::Sep0(s.clone()),
-                        GrammarRepeat::Sep0(s) => GrammarRepeat::Sep1(s.clone()),
-                        GrammarRepeat::Sep1Trailing(s) => GrammarRepeat::Sep0Trailing(s.clone()),
-                        GrammarRepeat::Sep0Trailing(s) => GrammarRepeat::Sep1Trailing(s.clone()),
+                    let mut candidates: Vec<(&'static str, GrammarRepeat)> = Vec::new();
+                    match repeat {
+                        GrammarRepeat::Many1 => candidates.push(("ebnf-flip", GrammarRepeat::Many0)),
+                        GrammarRepeat::Many0 => candidates.push(("ebnf-flip", GrammarRepeat::Many1)),
+                        GrammarRepeat::Sep1(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep0(s.clone())));
+                        }
+                        GrammarRepeat::Sep0(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep1(s.clone())));
+                        }
+                        GrammarRepeat::Sep1Trailing(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep0Trailing(s.clone())));
+                            candidates.push(("trailing-drop", GrammarRepeat::Sep1(s.clone())));
+                        }
+                        GrammarRepeat::Sep0Trailing(s) => {
+                            candidates.push(("ebnf-flip", GrammarRepeat::Sep1Trailing(s.clone())));
+                            candidates.push(("trailing-drop", GrammarRepeat::Sep0(s.clone())));
+                        }
                         GrammarRepeat::Opt | GrammarRepeat::One => continue,
-                    };
-                    let mut dg = g.clone();
-                    if let GrammarItem::TypedNonTerm { repeat, .. } =
-                        &mut dg.nonterms[ni].rules[ri].items[ii]
-                    {
-                        *repeat = flipped_rep;
                     }
-                    sync_grammar_rules_and_clear_table(&mut dg);
                     let rn = rule_display_name(r, ri);
-                    if try_push_grammar_candidate(
-                        &baseline,
-                        gi,
-                        &format!("grammar.{}.{}.ebnf-flip-{rn}-{ii}", g.name, nt.name),
-                        dg,
-                        cap,
-                        &mut ebnf_flips,
-                    ) {
+                    let mut pushed_any = false;
+                    for (kind_tag, flipped_rep) in candidates {
+                        let mut dg = g.clone();
+                        if let GrammarItem::TypedNonTerm { repeat, .. } =
+                            &mut dg.nonterms[ni].rules[ri].items[ii]
+                        {
+                            *repeat = flipped_rep;
+                        }
+                        sync_grammar_rules_and_clear_table(&mut dg);
+                        if try_push_grammar_candidate(
+                            &baseline,
+                            gi,
+                            &format!("grammar.{}.{}.{kind_tag}-{rn}-{ii}", g.name, nt.name),
+                            dg,
+                            cap,
+                            &mut ebnf_flips,
+                        ) {
+                            pushed_any = true;
+                        }
+                    }
+                    if pushed_any {
                         break 'nt_ebnf;
                     }
                 }
             }
         }
 
-        // (d) Rule drop across distinct nonterminals with > 2 alternatives.
+        // (d) Rule drop across distinct nonterminals with >= 2 alternatives, filtering out any
+        //     drop that destroys CFG productivity of the mutated or start nonterminal via a
+        //     bottom-up productivity fixpoint across all nonterminals.
         for (ni, nt) in g.nonterms.iter().enumerate() {
             if drop_rules.len() >= cap {
                 break;
             }
-            if nt.rules.len() <= 2 {
+            if nt.rules.len() < 2 {
                 continue;
             }
             for drop_idx in (0..nt.rules.len()).rev() {
@@ -1175,6 +1243,9 @@ fn generate_grammar_auto_mutants(
                 let rn = rule_display_name(&nt.rules[drop_idx], drop_idx);
                 let mut dg = g.clone();
                 dg.nonterms[ni].rules.remove(drop_idx);
+                if !grammar_nonterms_productive(&dg, &[0, ni]) {
+                    continue;
+                }
                 sync_grammar_rules_and_clear_table(&mut dg);
                 if try_push_grammar_candidate(
                     &baseline,
@@ -1862,6 +1933,27 @@ grammar OptG: OptLex <-> OptWrap {
             !opt_muts.iter().any(|(t, _)| t.contains("ebnf-flip")),
             "Opt -> One must never be emitted as an auto-mutant: {:?}",
             opt_muts.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn grammar_nonterms_productive_accepts_terminal_typed_nonterm() {
+        let src = r#"
+enum TermList { Items(List<Str>) }
+tokens TermLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar TermG: TermLex <-> TermList {
+    TermList {
+        xs:Ident+ <-> TermList::Items(xs);
+    }
+}
+"#;
+        let core = crate::lang::elaborate_spec(src).expect("elaborate TermG");
+        assert!(
+            grammar_nonterms_productive(&core.grammars[0], &[0]),
+            "TypedNonTerm referencing a terminal token must be treated as productive"
         );
     }
 }

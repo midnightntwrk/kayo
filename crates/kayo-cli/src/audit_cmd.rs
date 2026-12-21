@@ -92,6 +92,8 @@ pub struct AuditCmdParams<'a> {
     pub no_mutations: bool,
     /// Skip live Z3 `law` proving.
     pub no_prove: bool,
+    /// Skip deterministic generated & grammar differential fuzzing.
+    pub no_fuzz: bool,
     /// Maximum surface mutants per valid spec.
     pub per_spec_mutants: usize,
     /// Replay Lean proofs through every bundled external kernel checker.
@@ -119,7 +121,9 @@ fn parse_legs_csv(csv: &str) -> Result<Vec<CompareLeg>, CliError> {
         }
     }
     if out.is_empty() {
-        out.push(CompareLeg::CoreEval);
+        return Err(CliError::InvalidArgument(
+            "legs list cannot be empty (pass a comma-separated list of leg names, or `none` for --object-legs)".to_owned(),
+        ));
     }
     Ok(out)
 }
@@ -162,6 +166,7 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         run_mutations: !p.no_mutations,
         mutation_cap: p.per_spec_mutants,
         run_prove: !p.no_prove,
+        run_fuzz: !p.no_fuzz,
         next_limit: p.next_limit,
         gate: p.gate,
         paranoid: p.paranoid,
@@ -829,9 +834,10 @@ fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &
 #[cfg(test)]
 mod tests {
     use super::{
-        SERVE_MAX_BODY_BYTES, allowed_hosts, generate_csrf_token, matched_host,
+        SERVE_MAX_BODY_BYTES, allowed_hosts, generate_csrf_token, matched_host, parse_legs_csv,
         read_http_request, validate_requested_ids, validate_review_post_csrf,
     };
+    use kayo_dsl::lang::compare::CompareLeg;
     use std::path::PathBuf;
 
     struct Dribble {
@@ -847,6 +853,19 @@ mod tests {
             self.pos += n;
             Ok(n)
         }
+    }
+
+    #[test]
+    fn parse_legs_csv_rejects_empty_and_parses_valid() {
+        assert!(parse_legs_csv("").is_err(), "empty --legs must be rejected");
+        assert!(
+            parse_legs_csv(" , , ").is_err(),
+            "whitespace/comma-only --legs must be rejected"
+        );
+        assert_eq!(
+            parse_legs_csv("core-eval, native, core-eval").expect("valid csv"),
+            vec![CompareLeg::CoreEval, CompareLeg::Native]
+        );
     }
 
     #[test]

@@ -1558,10 +1558,6 @@ impl<'a> Lower<'a> {
             source_kind: g.source_kind.clone(),
             ast_ty: g.ast_ty.clone(),
             tokens: g.tokens.clone(),
-            rules: nonterms
-                .iter()
-                .flat_map(|nt| nt.rules.iter().cloned())
-                .collect(),
             nonterms,
             token_dfas,
             lr_table: None,
@@ -2051,7 +2047,11 @@ pub fn verify_core(core: &CoreProgramData) -> Result<(), LangError> {
 
 /// Perform the same complete verification as replacing the test vector in a clone.
 #[doc(hidden)]
-#[expect(clippy::too_many_lines, reason = "exhaustive core invariant verifier")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "exhaustive core invariant verifier across all declaration namespaces"
+)]
 pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Result<(), LangError> {
     let mut fn_arities = BTreeMap::new();
     for f in &core.fns {
@@ -2069,25 +2069,28 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             return Err(invalid(&format!("duplicate core const `{}`", c.name)));
         }
     }
-    let query_arities: BTreeMap<&str, usize> = core
-        .queries
-        .iter()
-        .map(|q| (q.name.as_str(), q.params.len()))
-        .collect();
-    let law_arities: BTreeMap<&str, usize> = core
-        .laws
-        .iter()
-        .map(|l| {
-            let arity = match &l.body {
-                LawBody::Expr(_) => 0,
-                LawBody::ForallVal { params, .. } => params.len(),
-                LawBody::Steps { .. } | LawBody::Runs { .. } => 1,
-            };
-            (l.name.as_str(), arity)
-        })
-        .collect();
-    let grammars: BTreeSet<&str> = core.grammars.iter().map(|g| g.name.as_str()).collect();
+    let mut query_arities = BTreeMap::new();
+    for q in &core.queries {
+        if query_arities.insert(q.name.as_str(), q.params.len()).is_some() {
+            return Err(invalid(&format!("duplicate core query `{}`", q.name)));
+        }
+    }
+    let mut law_arities = BTreeMap::new();
+    for l in &core.laws {
+        let arity = match &l.body {
+            LawBody::Expr(_) => 0,
+            LawBody::ForallVal { params, .. } => params.len(),
+            LawBody::Steps { .. } | LawBody::Runs { .. } => 1,
+        };
+        if law_arities.insert(l.name.as_str(), arity).is_some() {
+            return Err(invalid(&format!("duplicate core law `{}`", l.name)));
+        }
+    }
+    let mut grammars = BTreeSet::new();
     for g in &core.grammars {
+        if !grammars.insert(g.name.as_str()) {
+            return Err(invalid(&format!("duplicate core grammar `{}`", g.name)));
+        }
         if let Some(table) = &g.lr_table
             && table.state_limit_exceeded
         {
@@ -2105,40 +2108,90 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             }
         }
     }
-    let mappings: BTreeSet<&str> = core.mappings.iter().map(|m| m.name.as_str()).collect();
-    let mut hook_ops = BTreeMap::new();
-    for h in &core.hooks {
-        for f in &h.fns {
-            hook_ops.insert((h.name.as_str(), f.name.as_str()), f.params.len());
+    let mut mappings = BTreeSet::new();
+    for m in &core.mappings {
+        if !mappings.insert(m.name.as_str()) {
+            return Err(invalid(&format!("duplicate core mapping `{}`", m.name)));
         }
     }
+    let mut hook_names = BTreeSet::new();
+    let mut hook_ops = BTreeMap::new();
+    for h in &core.hooks {
+        if !hook_names.insert(h.name.as_str()) {
+            return Err(invalid(&format!("duplicate core hook `{}`", h.name)));
+        }
+        for f in &h.fns {
+            if hook_ops
+                .insert((h.name.as_str(), f.name.as_str()), f.params.len())
+                .is_some()
+            {
+                return Err(invalid(&format!(
+                    "duplicate core hook operation `{}.{}`",
+                    h.name, f.name
+                )));
+            }
+        }
+    }
+    let mut structs = BTreeSet::new();
+    for s in &core.structs {
+        if !structs.insert(s.name.as_str()) {
+            return Err(invalid(&format!("duplicate core struct `{}`", s.name)));
+        }
+    }
+    let mut enums = BTreeSet::new();
     let mut ctors = BTreeMap::new();
     for e in &core.enums {
+        if !enums.insert(e.name.as_str()) {
+            return Err(invalid(&format!("duplicate core enum `{}`", e.name)));
+        }
+        if structs.contains(e.name.as_str()) {
+            return Err(invalid(&format!(
+                "core type name `{}` collides across struct and enum",
+                e.name
+            )));
+        }
         for v in &e.variants {
             let arity = match &v.kind {
                 VariantKind::Unit => Some(0),
                 VariantKind::Tuple(ts) => Some(ts.len()),
                 VariantKind::Struct(_) => None,
             };
-            ctors.insert((CtorOwner::Enum, e.name.as_str(), v.name.as_str()), arity);
+            if ctors
+                .insert((CtorOwner::Enum, e.name.as_str(), v.name.as_str()), arity)
+                .is_some()
+            {
+                return Err(invalid(&format!(
+                    "duplicate core enum variant `{}::{}`",
+                    e.name, v.name
+                )));
+            }
         }
     }
+    let mut machines = BTreeSet::new();
     for m in &core.machines {
+        if !machines.insert(m.name.as_str()) {
+            return Err(invalid(&format!("duplicate core machine `{}`", m.name)));
+        }
         for v in &m.states {
             let arity = match &v.kind {
                 VariantKind::Unit => Some(0),
                 VariantKind::Tuple(ts) => Some(ts.len()),
                 VariantKind::Struct(_) => None,
             };
-            ctors.insert(
-                (CtorOwner::MachineState, m.name.as_str(), v.name.as_str()),
-                arity,
-            );
+            if ctors
+                .insert(
+                    (CtorOwner::MachineState, m.name.as_str(), v.name.as_str()),
+                    arity,
+                )
+                .is_some()
+            {
+                return Err(invalid(&format!(
+                    "duplicate core machine state `{}::{}`",
+                    m.name, v.name
+                )));
+            }
         }
     }
-    let structs: BTreeSet<&str> = core.structs.iter().map(|s| s.name.as_str()).collect();
-    let enums: BTreeSet<&str> = core.enums.iter().map(|e| e.name.as_str()).collect();
-    let machines: BTreeSet<&str> = core.machines.iter().map(|m| m.name.as_str()).collect();
     let ctx = VerifyCtx {
         structs,
         enums,

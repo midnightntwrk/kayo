@@ -879,6 +879,7 @@ impl<'a, O: OpSink> Lowerer<'a, O> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Pass-1 delimited steerable lowering preserving head-tail items and trailing sep")]
     fn try_lower_delim_steerable(
         &mut self,
         node: NodeId,
@@ -918,18 +919,40 @@ impl<'a, O: OpSink> Lowerer<'a, O> {
 
         let items_base = self.items_pool.len();
         let seps_base = self.seps_pool.len();
-        for &el in &children[open_idx + 1..close_idx] {
-            if self.collect_coverage {
-                self.record_list_wrapper_prods(el);
+        if dp.is_head_tail && open_idx + 3 <= close_idx {
+            // In head-tail tuples (`"(" Head "," List ")"`), the head is ALWAYS a single item
+            // (never flatten a `PF_MAYBE_STEERABLE` head expression into the outer list!).
+            self.items_pool.push(children[open_idx + 1]);
+            if let Some(sep_tok) = children[open_idx + 2].as_token() {
+                self.seps_pool.push(sep_tok);
             }
-            collect_inner_steerable_elements(
-                self.arena,
-                self.policy,
-                el,
-                sep_str,
-                &mut self.items_pool,
-                &mut self.seps_pool,
-            );
+            for &el in &children[open_idx + 3..close_idx] {
+                if self.collect_coverage {
+                    self.record_list_wrapper_prods(el);
+                }
+                collect_inner_steerable_elements(
+                    self.arena,
+                    self.policy,
+                    el,
+                    sep_str,
+                    &mut self.items_pool,
+                    &mut self.seps_pool,
+                );
+            }
+        } else {
+            for &el in &children[open_idx + 1..close_idx] {
+                if self.collect_coverage {
+                    self.record_list_wrapper_prods(el);
+                }
+                collect_inner_steerable_elements(
+                    self.arena,
+                    self.policy,
+                    el,
+                    sep_str,
+                    &mut self.items_pool,
+                    &mut self.seps_pool,
+                );
+            }
         }
         let items_end = self.items_pool.len();
         let seps_end = self.seps_pool.len();
@@ -1091,7 +1114,7 @@ impl<'a, O: OpSink> Lowerer<'a, O> {
                     self.hint_fmt_off =
                         update_fmt_off_from_arena_child(self.arena, ArenaChild::node(item), true);
                 }
-                prev_group_info = None;
+                prev_group_info = item_group_info(self.arena, self.policy, item);
                 continue;
             }
 

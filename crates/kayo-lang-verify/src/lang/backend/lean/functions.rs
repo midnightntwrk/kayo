@@ -480,22 +480,39 @@ fn walk_core_purity(
                 walk_core_purity(types, body, expected, needs_res, needs_coercion);
             }
         }
-        Expr::Call { callee, args, .. } => {
-            let ptys = types
-                .fns
-                .get(callee)
-                .map(|(ps, _, _)| ps.clone())
-                .unwrap_or_default();
+        Expr::Call {
+            callee,
+            target,
+            args,
+            ..
+        } => {
+            use crate::lang::core_ir::{CalleeTarget, GrammarOp};
+            let ptys = match target {
+                CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => types
+                    .fns
+                    .get(callee)
+                    .map(|(ps, _, _)| ps.clone())
+                    .unwrap_or_default(),
+                CalleeTarget::Query(_) => types
+                    .queries
+                    .get(callee)
+                    .map(|(ps, _)| ps.clone())
+                    .unwrap_or_default(),
+                CalleeTarget::Law(_) => types.laws.get(callee).cloned().unwrap_or_default(),
+                CalleeTarget::Grammar { .. } | CalleeTarget::Builtin(_) => Vec::new(),
+            };
             for (i, a) in args.iter().enumerate() {
                 walk_core_purity(types, a, ptys.get(i), needs_res, needs_coercion);
             }
-            if !types.pure.contains(callee)
-                && !callee.ends_with("_parse")
-                && !callee.ends_with("_parse_str")
-                && !callee.ends_with("_highlight")
-                && !callee.ends_with("_encode")
-                && !callee.ends_with("_decode")
-            {
+            let is_pure_call = match target {
+                CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => types.pure.contains(callee),
+                CalleeTarget::Grammar { op, .. } => matches!(
+                    op,
+                    GrammarOp::Parse | GrammarOp::ParseStr | GrammarOp::Lex | GrammarOp::Highlight
+                ),
+                CalleeTarget::Query(_) | CalleeTarget::Law(_) | CalleeTarget::Builtin(_) => false,
+            };
+            if !is_pure_call {
                 *needs_res = true;
             }
         }

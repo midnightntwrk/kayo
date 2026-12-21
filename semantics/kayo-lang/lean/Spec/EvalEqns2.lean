@@ -1682,6 +1682,50 @@ theorem eval_block_request_run (__k : Nat) (b : KBlock) (w : EvalWorld) (env : (
   cases __kayo_fn_eval_block_fuel __k b w env <;> rfl
 
 
+theorem eval_call_user_decl_zero (callee : String) (args : (List KVal)) (w : EvalWorld) :
+    __kayo_fn_eval_call_user_decl_fuel 0 callee args w = .timeout := rfl
+
+theorem eval_call_user_decl_raw_succ (__k : Nat) (callee : String) (args : (List KVal)) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_eval_call_user_decl callee args w) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_eval_call_user_decl (KayoProg.run (__kayo_body_eval_call_user_decl callee args w) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_call_user_decl callee args w) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_eval_call_user_decl
+
+theorem eval_call_user_decl_succ (__k : Nat) (callee : String) (args : (List KVal)) (w : EvalWorld) :
+    __kayo_fn_eval_call_user_decl_fuel (__k + 1) callee args w = KayoProg.run (__kayo_body_eval_call_user_decl callee args w) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_eval_call_user_decl_fuel
+  rw [eval_call_user_decl_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_call_user_decl callee args w) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem eval_call_user_decl_dispatch (__k : Nat) (callee : String) (args : (List KVal)) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_eval_call_user_decl callee args w) = tagOutcome kayo_eval_trace_method_callOut.ret_eval_call_user_decl (__kayo_fn_eval_call_user_decl_fuel __k callee args w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_call_user_decl_raw_succ, eval_call_user_decl_succ]
+
+theorem eval_call_user_decl_return_tag (__k : Nat) (callee : String) (args : (List KVal)) (w : EvalWorld) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_eval_call_user_decl callee args w) = .ok __out) :
+    ∃ __v : EvalFlow, __out = .ret_eval_call_user_decl __v ∧ __kayo_fn_eval_call_user_decl_fuel __k callee args w = .ok __v := by
+  rw [eval_call_user_decl_dispatch] at __h
+  cases __r : __kayo_fn_eval_call_user_decl_fuel __k callee args w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_call_user_decl_request_eval {ε : Type} (__k : Nat) (callee : String) (args : (List KVal)) (w : EvalWorld) :
+    KayoProg.eval (__kayo_req_eval_call_user_decl (ε := ε) callee args w) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_eval_call_user_decl_fuel __k callee args w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval_call_user_decl KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_call_user_decl_dispatch]
+  cases __kayo_fn_eval_call_user_decl_fuel __k callee args w <;> rfl
+
+theorem eval_call_user_decl_request_run (__k : Nat) (callee : String) (args : (List KVal)) (w : EvalWorld) :
+    KayoProg.run (__kayo_req_eval_call_user_decl (ε := Empty) callee args w) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_eval_call_user_decl_fuel __k callee args w := by
+  unfold KayoProg.run
+  rw [eval_call_user_decl_request_eval]
+  cases __kayo_fn_eval_call_user_decl_fuel __k callee args w <;> rfl
+
+
 theorem eval_call_named_zero (callee : String) (args : (List KVal)) (w : EvalWorld) :
     __kayo_fn_eval_call_named_fuel 0 callee args w = .timeout := rfl
 

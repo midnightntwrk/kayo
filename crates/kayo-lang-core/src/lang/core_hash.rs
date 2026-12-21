@@ -1475,7 +1475,6 @@ fn encode_grammar_interface(sink: &mut CanonSink, g: &CoreGrammar) {
         source_kind,
         ast_ty,
         tokens,
-        rules: _,
         nonterms,
         token_dfas: _,
         lr_table: _,
@@ -1665,12 +1664,6 @@ fn encode_grammar_semantic(sink: &mut CanonSink, g: &CoreGrammar) {
         sink.write_usize(rules.len());
         for rule in rules {
             encode_grammar_rule(sink, params, rule);
-        }
-    }
-    if g.nonterms.is_empty() {
-        sink.write_usize(g.rules.len());
-        for rule in &g.rules {
-            encode_grammar_rule(sink, &[], rule);
         }
     }
 }

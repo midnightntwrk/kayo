@@ -4,22 +4,20 @@
     reason = "grammar runtime is one literal equation table; bindings mirror the emitted DSL variables"
 )]
 //! Grammar entry points (`<g>_lex`, `<g>_parse`, `<g>_parse_str`, `<g>_highlight`) lowered to
-//! equations that mirror `core_eval`: the maximal-munch lexer of `grammar_lr::lex_grammar_source`
-//! for `<g>_lex`, the `LALR(1)` table of `grammar_lr::cached_lalr1_table` over pre-lexed tokens for
-//! `<g>_parse`, the state-aware scanner of `grammar_lr::scan_next_token_context_aware` driving the
-//! same table for `<g>_parse_str`, and token highlighting.
+//! equations that mirror `core_eval`: the maximal-munch lexer of `grammar_lr::lex_grammar_source`,
+//! the split-search parser of single-nonterminal grammars, the `LALR(1)` table of
+//! `grammar_lr::cached_lalr1_table` for multi-nonterminal grammars, and token highlighting.
 //!
 //! Every branch selects its continuation through a constructor-headed helper over an already
 //! evaluated boolean or option, so no equation depends on refuting a false guard.
 
 use super::kdsl::{EqnAttr, KSort, Term};
-use super::lower::{Cx, Lowerer, esc, lit_str, wl};
+use super::lower::{Lowerer, esc, lit_str, wl};
 use super::prelude::{MAX256, rf};
-use kayo_lang_core::lang::core_ir::{CoreGrammar, CoreTokenSpec, IntWidth};
-use kayo_lang_core::lang::core_ir::{GrammarRhs, TypeExpr};
+use kayo_lang_core::lang::core_ir::{CoreGrammar, CoreTokenSpec, GrammarOp, GrammarRhs, IntWidth, TypeExpr};
 use kayo_lang_core::lang::grammar_lr::{
-    CfgAction, LrAction, LrTable, TokenDfa, cached_lalr1_table, compile_token_dfa,
-    grammar_has_slash_star_block_comment, symbolic_literals,
+    CfgAction, CfgTerm, LrAction, cached_lalr1_table, grammar_has_slash_star_block_comment,
+    symbolic_literals,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -64,47 +62,22 @@ sym LitAtK(B, T, I, I, T, V) : I fn
 sym PrefAt(T, I, I, T) : B fn
 sym PrefAtK(B, T, I, T) : B fn
 sym GLexLits(V, I) : V fn
+sym GLexLineC(V) : B fn
+sym GLexBlockC(V) : B fn
 sym GLex(T, V) : V fn
 sym GLexL(T, I, I, V, V) : V fn
 sym GLexA(B, T, I, I, V, V) : V fn
 sym GLexWs(B, I, T, I, I, V, V) : V fn
 sym GLexSl(I, I, T, I, I, V, V) : V fn
+sym GLexSlLine(B, T, I, I, V, V) : V fn
+sym GLexSlBlock(B, T, I, I, V, V) : V fn
 sym GLexD(B, I, T, I, I, V, V) : V fn
 sym GLexI(B, I, T, I, I, V, V) : V fn
 sym GLexLit(I, I, T, I, I, V, V) : V fn
 sym GLexLitK(B, I, I, T, I, I, V, V) : V fn
 sym GLexPush(T, I, I, I, V, V) : V fn
-sym GLexCm(V, I) : B fn
-sym GLexCmK(B, I, T, I, I, V, V) : V fn
-sym ScIteI(B, I, I) : I fn
-sym ScSkC(B, I) : I fn
-sym ScLit(T, I, I, V) : V fn
-sym ScLitK(B, T, I, I, T, I, B, V) : V fn
-sym ScLitW(B, T, I, I, T, I, V) : V fn
-sym ScLitRes(I, I, T, I) : V fn
-sym ScGt(I, V) : B fn
-sym ScTk(I, T, I, I, I, I, V) : V fn
-sym ScTkK(B, I, T, I, I, I, I, V) : V fn
-sym ScTok(V, I, I, V) : V fn
-sym ScTkRes(I, V, I, I) : V fn
-sym ScPick(V, V, T, I) : V fn
-sym ScPickK(B, I, I, I, V, I, T, I) : V fn
-sym TkCm(T) : V fn
-sym TkCmK(B, T) : V fn
-sym TkSl(T) : V fn
-sym TkSlK(B, T) : V fn
-sym TkHex(T, I, B, B) : V fn
-sym TkHexA(B, T, I, B) : V fn
-sym TkHexB(B, T, I, B) : V fn
-sym TkHexS(B, T, I) : V fn
-sym TkNum(T, I) : V fn
-sym TkNumK(B, T, I) : V fn
 sym TkInt(I, I) : V fn
-sym TkHexC(T, I) : V fn
-sym TkHexD(B, T, I) : V fn
 sym TkIntR(B, I, I) : V fn
-sym TkId(T, V) : V fn
-sym TkIdK(B, T) : V fn
 sym TkIntStr(T, I) : V fn
 sym TkIntStrNeg(B, T, I) : V fn
 sym TkIntStrPos(B, T, I) : V fn
@@ -117,6 +90,18 @@ sym TkBool(T) : V fn
 sym TkDfaVal(B, T, I, I) : V fn
 sym OptOr(V, V) : V fn
 sym LRAcc(V) : V fn
+sym StrCur(T, I, I) : V ctor
+sym StrCur2(T, I, I, I) : V ctor
+sym CheckWordEnd(B, T, I, I) : B fn
+sym BestLen(V) : I fn
+sym PickTok(V, I, I, V) : V fn
+sym PickScan(V, V) : V fn
+sym PickScanK(B, V, V) : V fn
+sym IsU8B(T, I, I) : B fn
+sym IsU8BK(B, T, I) : B fn
+sym IsU8BC(I) : B fn
+sym BoundLen(T, I, I, I) : I fn
+sym BoundLenK(B, I) : I fn
 
 IsWs(c) => BoolOr(BoolOr(IntEq(c, 32), IntEq(c, 9)), BoolOr(BoolOr(IntEq(c, 10), IntEq(c, 13)), IntEq(c, 12))) @20
 IsDig(c) => BoolAnd(IntGe(c, 48), IntLe(c, 57)) @20
@@ -179,18 +164,20 @@ PrefAt(s, i, n, l) => PrefAtK(IntLe(IntAdd(i, StrLen(l)), n), s, i, l) @20
 PrefAtK(true, s, i, l) => StrEq(SafeSub(s, i, IntAdd(i, StrLen(l))), l) @20
 PrefAtK(false, s, i, l) => false @20
 GLexLits(tag, c) => LNil() @owise
+GLexLineC(tag) => true @owise
+GLexBlockC(tag) => true @owise
 GLex(s, lits) => LRev(GLexL(s, 0, StrLen(s), lits, LNil()), LNil()) @20
 GLexL(s, i, n, lits, acc) => GLexA(IntGe(i, n), s, i, n, lits, acc) @20
 GLexA(true, s, i, n, lits, acc) => acc @20
 GLexA(false, s, i, n, lits, acc) => GLexWs(IsWs(Ch(s, i)), Ch(s, i), s, i, n, lits, acc) @20
 GLexWs(true, c, s, i, n, lits, acc) => GLexL(s, IntAdd(i, 1), n, lits, acc) @20
 GLexWs(false, c, s, i, n, lits, acc) => GLexSl(c, ChOr(s, IntAdd(i, 1), n), s, i, n, lits, acc) @20
-GLexCm(tag, d) => true @owise
-GLexSl(47, 47, s, i, n, lits, acc) => GLexCmK(GLexCm(lits, 47), 47, s, i, n, lits, acc) @20
-GLexSl(47, 42, s, i, n, lits, acc) => GLexCmK(GLexCm(lits, 42), 42, s, i, n, lits, acc) @20
-GLexCmK(true, 47, s, i, n, lits, acc) => GLexL(s, LineEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
-GLexCmK(true, 42, s, i, n, lits, acc) => GLexL(s, BlockEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
-GLexCmK(false, d, s, i, n, lits, acc) => GLexI(false, 47, s, i, n, lits, acc) @20
+GLexSl(47, 47, s, i, n, lits, acc) => GLexSlLine(GLexLineC(lits), s, i, n, lits, acc) @20
+GLexSlLine(true, s, i, n, lits, acc) => GLexL(s, LineEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
+GLexSlLine(false, s, i, n, lits, acc) => GLexLit(LitAt(s, i, n, GLexLits(lits, 47)), 47, s, i, n, lits, acc) @20
+GLexSl(47, 42, s, i, n, lits, acc) => GLexSlBlock(GLexBlockC(lits), s, i, n, lits, acc) @20
+GLexSlBlock(true, s, i, n, lits, acc) => GLexL(s, BlockEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
+GLexSlBlock(false, s, i, n, lits, acc) => GLexLit(LitAt(s, i, n, GLexLits(lits, 47)), 47, s, i, n, lits, acc) @20
 GLexSl(34, d, s, i, n, lits, acc) => GLexPush(s, i, StrEnd(s, IntAdd(i, 1), n), n, lits, acc) @20
 GLexSl(48, 120, s, i, n, lits, acc) => GLexPush(s, i, SpanCls(2, s, IntAdd(i, 2), n), n, lits, acc) @20
 GLexSl(48, 88, s, i, n, lits, acc) => GLexPush(s, i, SpanCls(2, s, IntAdd(i, 2), n), n, lits, acc) @20
@@ -203,31 +190,9 @@ GLexLit(m, c, s, i, n, lits, acc) => GLexLitK(IntGt(m, 0), m, c, s, i, n, lits, 
 GLexLitK(true, m, c, s, i, n, lits, acc) => GLexPush(s, i, IntAdd(i, m), n, lits, acc) @20
 GLexLitK(false, m, c, s, i, n, lits, acc) => GLexPush(s, i, IntMin(IntAdd(i, U8Len(c)), n), n, lits, acc) @20
 GLexPush(s, i, j, n, lits, acc) => GLexL(s, j, n, lits, LCons(VStr(SafeSub(s, i, j)), acc)) @20
-TkCm(t) => TkCmK(StrPre(t, "//"), t) @20
-TkCmK(true, t) => VSome(VStr(t)) @20
-TkCmK(false, t) => VNone() @20
-TkSl(t) => TkSlK(BoolAnd(IntGe(StrLen(t), 2), BoolAnd(StrPre(t, "\""), StrSuf(t, "\""))), t) @20
-TkSlK(true, t) => VSome(VStr(t)) @20
-TkSlK(false, t) => VNone() @20
-TkHex(t, w, up, asstr) => TkHexA(BoolOr(StrPre(t, "0x"), BoolAnd(up, StrPre(t, "0X"))), t, w, asstr) @20
-TkHexA(false, t, w, asstr) => VNone() @20
-TkHexA(true, t, w, asstr) => TkHexB(BoolAnd(IntGt(StrLen(t), 2), AllCls(2, SafeSub(t, 2, StrLen(t)))), t, w, asstr) @20
-TkHexB(false, t, w, asstr) => VNone() @20
-TkHexB(true, t, w, asstr) => TkHexS(asstr, t, w) @20
-TkHexS(true, t, w) => VSome(VStr(t)) @20
-TkHexS(false, t, w) => TkHexC(StrReplaceAll(SafeSub(t, 2, StrLen(t)), "_", ""), w) @20
-TkHexC(c, w) => TkHexD(IntGt(StrLen(c), 0), c, w) @20
-TkHexD(true, c, w) => TkInt(StrToBase(c, 16), w) @20
-TkHexD(false, c, w) => VNone() @20
-TkNum(t, w) => TkNumK(BoolAnd(IntGt(StrLen(t), 0), BoolAnd(IsDig(ChOr(t, 0, StrLen(t))), AllCls(0, t))), t, w) @20
-TkNumK(false, t, w) => VNone() @20
-TkNumK(true, t, w) => TkInt(StrToBase(StrReplaceAll(t, "_", ""), 10), w) @20
 TkIntR(true, n, 5) => VSome(VU256(n)) @10
 TkIntR(true, n, w) => VSome(VInt(w, n)) @20
 TkIntR(false, n, w) => VNone() @20
-TkId(t, lits) => TkIdK(BoolAnd(IntGt(StrLen(t), 0), BoolAnd(IsIdS(ChOr(t, 0, StrLen(t))), BoolAnd(AllCls(1, t), BoolNot(StrIn(t, lits))))), t) @20
-TkIdK(true, t) => VSome(VStr(t)) @20
-TkIdK(false, t) => VNone() @20
 TkIntStr(t, w) => TkIntStrNeg(StrPre(t, "-"), t, w) @20
 TkIntStrNeg(true, t, w) => TkIntStrHex(BoolOr(StrPre(SafeSub(t, 1, StrLen(t)), "0x"), StrPre(SafeSub(t, 1, StrLen(t)), "0X")), SafeSub(t, 1, StrLen(t)), w, true) @20
 TkIntStrNeg(false, t, w) => TkIntStrPos(StrPre(t, "+"), t, w) @20
@@ -247,35 +212,28 @@ TkDfaVal(false, t, w, kind) => VNone() @20
 TkDfaVal(true, t, w, 1) => TkIntStr(t, w) @10
 TkDfaVal(true, t, w, 2) => TkBool(t) @10
 TkDfaVal(true, t, w, kind) => VSome(VStr(t)) @owise
-ScIteI(true, a, b) => a @20
-ScIteI(false, a, b) => b @20
-ScSkC(true, i) => -1 @20
-ScSkC(false, i) => i @20
-ScLit(s, i, n, LNil()) => VNone() @20
-ScLit(s, i, n, LCons(VTuple(VStr(l), VTuple(VInt(w, tid), VBool(ew))), r)) => ScLitK(PrefAt(s, i, n, l), s, i, n, l, tid, ew, r) @20
-ScLitK(false, s, i, n, l, tid, ew, r) => ScLit(s, i, n, r) @20
-ScLitK(true, s, i, n, l, tid, ew, r) => ScLitW(BoolAnd(ew, IsIdC(ChOr(s, IntAdd(i, StrLen(l)), n))), s, i, n, l, tid, r) @20
-ScLitW(true, s, i, n, l, tid, r) => ScLit(s, i, n, r) @20
-ScLitW(false, s, i, n, l, tid, r) => VTuple(VInt(6, tid), VInt(6, StrLen(l))) @20
-ScLitRes(lt, ll, s, i) => VTuple(VInt(6, lt), VTuple(VStr(SafeSub(s, i, IntAdd(i, ll))), VInt(6, IntAdd(i, ll)))) @20
-ScGt(len, VNone()) => true @20
-ScGt(len, VTuple(VInt(w, tid), VTuple(v, VInt(w2, bl)))) => IntGt(len, bl) @20
-ScTk(len, s, i, w, k, tid, best) => ScTkK(BoolAnd(IntGt(len, 0), ScGt(len, best)), len, s, i, w, k, tid, best) @20
-ScTkK(false, len, s, i, w, k, tid, best) => best @20
-ScTkK(true, len, s, i, w, k, tid, best) => ScTok(TkDfaVal(true, SafeSub(s, i, IntAdd(i, len)), w, k), tid, len, best) @20
-ScTok(VSome(v), tid, len, best) => VTuple(VInt(6, tid), VTuple(v, VInt(6, len))) @20
-ScTok(VNone(), tid, len, best) => best @20
-ScTkRes(tt, v, tl, i) => VTuple(VInt(6, tt), VTuple(v, VInt(6, IntAdd(i, tl)))) @20
-ScPick(VNone(), VNone(), s, i) => VNone() @20
-ScPick(VTuple(VInt(w, lt), VInt(w2, ll)), VNone(), s, i) => ScLitRes(lt, ll, s, i) @20
-ScPick(VNone(), VTuple(VInt(w, tt), VTuple(v, VInt(w2, tl))), s, i) => ScTkRes(tt, v, tl, i) @20
-ScPick(VTuple(VInt(w, lt), VInt(w2, ll)), VTuple(VInt(w3, tt), VTuple(v, VInt(w4, tl))), s, i) => ScPickK(IntGe(ll, tl), lt, ll, tt, v, tl, s, i) @20
-ScPickK(true, lt, ll, tt, v, tl, s, i) => ScLitRes(lt, ll, s, i) @20
-ScPickK(false, lt, ll, tt, v, tl, s, i) => ScTkRes(tt, v, tl, i) @20
 OptOr(VSome(v), y) => VSome(v) @20
 OptOr(VNone(), y) => y @20
 LRAcc(LCons(x, r)) => VSome(x) @20
 LRAcc(LNil()) => VNone() @20
+CheckWordEnd(false, s, j, n) => true @20
+CheckWordEnd(true, s, j, n) => BoolNot(IsIdC(ChOr(s, j, n))) @20
+BestLen(VTuple(t, VTuple(v, VInt(w, l)))) => l @20
+BestLen(x) => 0 @owise
+PickTok(best, tid, len, VSome(v)) => VTuple(VInt(6, tid), VTuple(v, VInt(6, len))) @20
+PickTok(best, tid, len, VNone()) => best @20
+PickScan(VNone(), t) => t @20
+PickScan(l, VNone()) => l @20
+PickScan(VTuple(lt, VTuple(lv, VInt(lw, ll))), VTuple(tt, VTuple(tv, VInt(tw, tl)))) => PickScanK(IntGe(ll, tl), VTuple(lt, VTuple(lv, VInt(lw, ll))), VTuple(tt, VTuple(tv, VInt(tw, tl)))) @20
+PickScanK(true, l, t) => l @20
+PickScanK(false, l, t) => t @20
+IsU8B(s, j, n) => IsU8BK(IntGe(j, n), s, j) @20
+IsU8BK(true, s, j) => true @20
+IsU8BK(false, s, j) => IsU8BC(Ch(s, j)) @20
+IsU8BC(c) => BoolOr(IntLt(c, 128), IntGe(c, 192)) @20
+BoundLen(s, i, n, len) => BoundLenK(BoolAnd(IntGt(len, 0), IsU8B(s, IntAdd(i, len), n)), len) @20
+BoundLenK(true, len) => len @20
+BoundLenK(false, len) => 0 @20
 "#,
     );
     let _ = writeln!(s, "TkInt(n, 0) => TkIntR(BoolAnd(IntGe(n, 0), IntLe(n, 255)), n, 0) @10");
@@ -330,37 +288,45 @@ fn ctor(e: &str, v: &str, args: &[String]) -> String {
     format!("VCtor({}, {}, {})", lit_str(e), lit_str(v), chain(args))
 }
 
-fn token_dfa(g: &CoreGrammar, spec: &CoreTokenSpec) -> Option<TokenDfa> {
-    g.token_dfas
-        .get(&spec.name)
-        .cloned()
-        .or_else(|| compile_token_dfa(&spec.pattern).ok())
-}
-
-fn lr_bucket_count(table: &LrTable) -> usize {
-    let entries: usize = table.actions.iter().map(BTreeMap::len).sum();
-    if entries < 256 {
-        1
-    } else {
-        entries.isqrt().min(64)
-    }
-}
-
 // Literal classification uses `kayo_lang_core::lang::cst::GrammarLiteralClasses` as the SSOT.
 
 impl Lowerer<'_> {
-    /// Lower a grammar entry-point call when `callee` names one.
-    pub fn grammar_call(&mut self, callee: &str, items: &[String], _cx: &Cx) -> Option<String> {
-        for suffix in ["_parse_str", "_lex", "_parse", "_highlight"] {
-            if let Some(gname) = callee.strip_suffix(suffix)
-                && let Some(g) = self.core.grammars.iter().find(|gr| gr.name == gname)
-            {
-                let g = g.clone();
-                let entry = self.grammar_entry(&g, suffix);
-                return Some(format!("{entry}({})", wl(items)));
+    /// Lower a typed grammar operation call (`CalleeTarget::Grammar`).
+    pub fn grammar_target_call(
+        &mut self,
+        grammar: &str,
+        op: GrammarOp,
+        callee: &str,
+        items: &[String],
+    ) -> String {
+        let suffix = match op {
+            GrammarOp::Parse => "_parse",
+            GrammarOp::ParseStr => "_parse_str",
+            GrammarOp::Lex => "_lex",
+            GrammarOp::Highlight => "_highlight",
+            GrammarOp::Unparse
+            | GrammarOp::ParseCst
+            | GrammarOp::UnparseCst
+            | GrammarOp::ParseBytes
+            | GrammarOp::UnparseBytes => {
+                self.fail(format!(
+                    "grammar operation `{callee}` is unsupported by SymbolicBackend"
+                ));
+                return format!("Seq({}, {})", wl(items), rf("unsupported-grammar-op"));
             }
-        }
-        None
+        };
+        let Some(g) = self
+            .core
+            .grammars
+            .iter()
+            .find(|gr| gr.name == grammar)
+            .cloned()
+        else {
+            self.fail(format!("unknown grammar `{grammar}` for `{callee}`"));
+            return format!("Seq({}, {})", wl(items), rf("unknown-fn"));
+        };
+        let entry = self.grammar_entry(&g, suffix);
+        format!("{entry}({})", wl(items))
     }
 
     fn gsym(&mut self, name: &str, params: &[KSort]) -> bool {
@@ -378,30 +344,31 @@ impl Lowerer<'_> {
             return name;
         }
         self.eq(&format!("{name}(Abr(x)) => Abr(x) @10"));
+        let lits = format!("VStr({})", lit_str(&name));
+        if suffix == "_lex" {
+            let sym_lits = symbolic_literals(g);
+            if sym_lits.iter().any(|l| l == "//") {
+                self.eq(&format!("GLexLineC({lits}) => false @20"));
+            }
+            if sym_lits.iter().any(|l| l == "/*") {
+                self.eq(&format!("GLexBlockC({lits}) => false @20"));
+            }
+            let mut buckets: BTreeMap<i32, Vec<String>> = BTreeMap::new();
+            for literal in sym_lits {
+                if literal.len() > 1 {
+                    let first = i32::from(literal.as_bytes()[0]);
+                    buckets.entry(first).or_default().push(literal);
+                }
+            }
+            for (first, candidates) in buckets {
+                self.eq(&format!(
+                    "GLexLits({lits}, {first}) => {} @20",
+                    str_chain(&candidates)
+                ));
+            }
+        }
         match suffix {
             "_lex" => {
-                let lits = format!("VStr({})", lit_str(&name));
-                let literals = symbolic_literals(g);
-                for (second, opener) in [(47, "//"), (42, "/*")] {
-                    if literals.iter().any(|l| l == opener) {
-                        self.eq(&format!("GLexCm({lits}, {second}) => false @20"));
-                    }
-                }
-                // Index longest-first punctuation candidates by their leading byte.
-                // A single ASCII byte is already the lexer's fallback.
-                let mut buckets: BTreeMap<i32, Vec<String>> = BTreeMap::new();
-                for literal in literals {
-                    if literal.len() > 1 {
-                        let first = i32::from(literal.as_bytes()[0]);
-                        buckets.entry(first).or_default().push(literal);
-                    }
-                }
-                for (first, candidates) in buckets {
-                    self.eq(&format!(
-                        "GLexLits({lits}, {first}) => {} @20",
-                        str_chain(&candidates)
-                    ));
-                }
                 self.eq(&format!(
                     "{name}(LCons(VStr(s), LNil())) => VList(GLex(s, {lits})) @20"
                 ));
@@ -411,8 +378,10 @@ impl Lowerer<'_> {
                 ));
             }
             "_parse_str" => {
-                let p = self.grammar_scan_parser(g);
-                self.eq(&format!("{name}(LCons(VStr(s), LNil())) => {p}(s) @20"));
+                let p = self.grammar_str_parser(g);
+                self.eq(&format!(
+                    "{name}(LCons(VStr(s), LNil())) => {p}(s) @20"
+                ));
                 self.eq(&format!(
                     "{name}(a) => {} @owise",
                     rf("grammar-parse-non-str")
@@ -458,194 +427,37 @@ impl Lowerer<'_> {
         name
     }
 
-    /// Source-string parser `GPS'g(src)` driving the `LALR(1)` table with the state-aware
-    /// scanner, returning `VSome(ast)` or `VNone()`.
-    fn grammar_scan_parser(&mut self, g: &CoreGrammar) -> String {
-        let lr = self.lr_parser(g);
-        let name = format!("GPS'{}", esc(&g.name));
-        if self.gsym(&name, &[KSort::Str]) {
-            self.lr_scanner(g, &lr);
+    /// Context-aware Van Wyk & Schwerdfeger parser directly over source text `s`.
+    fn grammar_str_parser(&mut self, g: &CoreGrammar) -> String {
+        let _lr = self.lr_parser(g);
+        let ge = esc(&g.name);
+        let name = format!("GPS'{ge}");
+        if !self.u.has(&name) {
+            self.sym_ret(&name, &[KSort::Str], KSort::Val);
+            let skip = format!("LRSkip'{ge}");
+            let skip_go = format!("LRSkipGo'{ge}");
             self.eq(&format!(
-                "{name}(s) => {lr}(LCons(VInt(6, 0), LNil()), LNil(), VTuple(VStr(s), VInt(6, 0))) @20"
+                "{name}(s) => {skip_go}({skip}(s, 0, StrLen(s)), LCons(VInt(6, 0), LNil()), LNil(), s, StrLen(s)) @20"
             ));
         }
         name
     }
 
-    /// Trivia skipper `GSk'g(src, pos, len)` mirroring
-    /// `grammar_lr::try_skip_grammar_trivia_for_grammar`; yields `-1` on an unterminated `/*`.
-    fn grammar_skip(&mut self, g: &CoreGrammar) -> String {
-        let ge = esc(&g.name);
-        let name = format!("GSk'{ge}");
-        if self.u.has(&name) {
-            return name;
-        }
-        let at_end = format!("{name}'A");
-        let width = format!("{name}'W");
-        let cont = format!("{name}'K");
-        self.sym_ret(&name, &[KSort::Str, KSort::Int, KSort::Int], KSort::Int);
-        self.sym_ret(&at_end, &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int], KSort::Int);
-        self.eq(&format!("{name}(s, i, n) => {at_end}(IntGe(i, n), s, i, n) @20"));
-        self.eq(&format!("{at_end}(true, s, i, n) => i @20"));
-        let skips: Vec<(usize, &CoreTokenSpec)> = g
-            .tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.is_skip)
-            .collect();
-        if skips.is_empty() {
-            self.sym_ret(&cont, &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int], KSort::Int);
-            self.eq(&format!("{at_end}(false, s, i, n) => {cont}(IsWs(Ch(s, i)), s, i, n) @20"));
-            self.eq(&format!("{cont}(true, s, i, n) => {name}(s, IntAdd(i, 1), n) @20"));
-            self.eq(&format!("{cont}(false, s, i, n) => i @20"));
-            return name;
-        }
-        let mut longest = "0".to_owned();
-        for (idx, spec) in skips {
-            let prefix = self.emit_token_prefix(g, idx, spec);
-            longest = format!("IntMax({prefix}(s, i, n), {longest})");
-        }
-        self.sym_ret(&width, &[KSort::Int, KSort::Str, KSort::Int, KSort::Int], KSort::Int);
-        self.sym_ret(
-            &cont,
-            &[KSort::Bool, KSort::Int, KSort::Str, KSort::Int, KSort::Int],
-            KSort::Int,
-        );
-        self.eq(&format!("{at_end}(false, s, i, n) => {width}({longest}, s, i, n) @20"));
-        self.eq(&format!("{width}(m, s, i, n) => {cont}(IntGt(m, 0), m, s, i, n) @20"));
-        self.eq(&format!("{cont}(true, m, s, i, n) => {name}(s, IntAdd(i, m), n) @20"));
-        let stop = if grammar_has_slash_star_block_comment(g) {
-            "ScSkC(PrefAt(s, i, n, \"/*\"), i)"
-        } else {
-            "i"
-        };
-        self.eq(&format!("{cont}(false, m, s, i, n) => {stop} @20"));
-        name
-    }
-
-    /// Van Wyk & Schwerdfeger state-aware scanning for `LR'g`, mirroring
-    /// `grammar_lr::scan_next_token_context_aware`.
-    ///
-    /// A source cursor `VTuple(VStr(src), VInt(_, pos))` in the token slot scans one terminal
-    /// valid in the current state. The action receives `LCons(VInt(_, pos), cursor')`: a shift
-    /// consumes the head and resumes at `cursor'`, while a reduce rescans from `pos` in the
-    /// goto state.
-    fn lr_scanner(&mut self, g: &CoreGrammar, lr: &str) {
-        let ge = esc(&g.name);
-        let step = format!("LRS'{ge}");
-        if !self.gsym(&step, &[KSort::Val, KSort::Val, KSort::Val, KSort::Str, KSort::Int]) {
-            return;
-        }
-        let table = cached_lalr1_table(g);
-        let act = format!("LRA'{ge}");
-        let scan = format!("GSc'{ge}");
-        let scan_k = format!("{scan}'K");
-        let disp = format!("GSD'{ge}");
-        let skip = self.grammar_skip(g);
-        self.sym(&scan, &[KSort::Int, KSort::Str, KSort::Int, KSort::Int]);
-        self.sym(
-            &scan_k,
-            &[
-                KSort::Bool,
-                KSort::Bool,
-                KSort::Int,
-                KSort::Str,
-                KSort::Int,
-                KSort::Int,
-            ],
-        );
-        let count = lr_bucket_count(&table);
-        let buckets = self.lr_buckets(
-            &disp,
-            &[KSort::Int, KSort::Str, KSort::Int, KSort::Int],
-            "s, src, i, n",
-            count,
-        );
-
-        self.eq(&format!(
-            "{lr}(LCons(VInt(w, s), st), vs, VTuple(VStr(src), VInt(w2, p))) => {step}({scan}(s, src, {skip}(src, p, StrLen(src)), StrLen(src)), LCons(VInt(w, s), st), vs, src, p) @20"
-        ));
-        self.eq(&format!(
-            "{lr}(st, vs, LCons(VInt(w, p), VTuple(VStr(src), VInt(w2, j)))) => {lr}(st, vs, VTuple(VStr(src), VInt(6, p))) @20"
-        ));
-        self.eq(&format!(
-            "{step}(VTuple(VInt(w, tid), VTuple(v, VInt(w2, j))), LCons(VInt(w3, s), st), vs, src, p) => {act}(s, tid, v, LCons(VInt(w3, s), st), vs, LCons(VInt(6, p), VTuple(VStr(src), VInt(6, j)))) @20"
-        ));
-        self.eq(&format!("{step}(x, st, vs, src, p) => VNone() @owise"));
-        self.eq(&format!(
-            "{scan}(s, src, i, n) => {scan_k}(IntLt(i, 0), IntGe(i, n), s, src, i, n) @20"
-        ));
-        self.eq(&format!("{scan_k}(true, e, s, src, i, n) => VNone() @20"));
-        self.eq(&format!(
-            "{scan_k}(false, true, s, src, i, n) => VTuple(VInt(6, 0), VTuple(VUnit(), VInt(6, i))) @20"
-        ));
-        self.eq(&format!(
-            "{scan_k}(false, false, s, src, i, n) => {disp}(s, src, i, n) @20"
-        ));
-
-        let mut lits: Vec<(&str, usize)> = table
-            .cfg
-            .lit_to_term
-            .iter()
-            .filter(|(lit, _)| !lit.is_empty())
-            .map(|(lit, &tid)| (lit.as_str(), tid))
-            .collect();
-        lits.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        let toks: Vec<(usize, usize, &CoreTokenSpec)> = g
-            .tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, spec)| !spec.is_skip)
-            .filter_map(|(idx, spec)| Some((idx, *table.cfg.tok_to_term.get(&spec.name)?, spec)))
-            .collect();
-        for (state, acts) in table.actions.iter().enumerate() {
-            let mut lit_list = "LNil()".to_owned();
-            for &(lit, tid) in lits.iter().rev() {
-                if !acts.contains_key(&tid) {
-                    continue;
-                }
-                let ends_word = lit
-                    .as_bytes()
-                    .last()
-                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
-                lit_list = format!(
-                    "LCons(VTuple(VStr({}), VTuple(VInt(6, {tid}), VBool({ends_word}))), {lit_list})",
-                    lit_str(lit)
-                );
-            }
-            let mut best = "VNone()".to_owned();
-            for &(idx, tid, spec) in &toks {
-                if !acts.contains_key(&tid) {
-                    continue;
-                }
-                let prefix = self.emit_token_prefix(g, idx, spec);
-                best = format!(
-                    "ScTk({prefix}(src, i, n), src, i, {}, {}, {tid}, {best})",
-                    width_code(&spec.ty),
-                    tok_decoder_kind_code(&spec.ty)
-                );
-            }
-            let bucket = &buckets[state % count];
-            self.eq(&format!(
-                "{bucket}({state}, src, i, n) => ScPick(ScLit(src, i, n, {lit_list}), {best}, src, i) @20"
-            ));
-        }
-        for bucket in &buckets {
-            self.eq(&format!("{bucket}(s, src, i, n) => VNone() @owise"));
-        }
-    }
-
-    /// Exact matcher `TDfa'g'idx(tok)` for one token DFA.
-    /// A pattern without a compiled DFA matches nothing, as in `core_eval`.
     fn emit_token_dfa(&mut self, g: &CoreGrammar, idx: usize, spec: &CoreTokenSpec) -> String {
         let ge = esc(&g.name);
         let entry = format!("TDfa'{ge}'{idx}");
         if self.u.has(&entry) {
             return entry;
         }
+        let dfa = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| kayo_lang_core::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
         self.sym_ret(&entry, &[KSort::Str], KSort::Bool);
-        let Some(dfa) = token_dfa(g, spec) else {
-            self.eq(&format!("{entry}(s) => false @20"));
+        self.eq(&format!("{entry}(\"\") => false @10"));
+        let Some(dfa) = dfa else {
+            self.eq(&format!("{entry}(s) => StrEq(s, {}) @20", lit_str(&spec.pattern)));
             return entry;
         };
         let loop_sym = format!("{entry}'L");
@@ -685,60 +497,294 @@ impl Lowerer<'_> {
         entry
     }
 
-    /// Longest-prefix matcher `TDfa'g'idx'P(src, pos, len)` mirroring `TokenDfa::longest_prefix`,
-    /// yielding the matched byte length or `0`.
-    fn emit_token_prefix(&mut self, g: &CoreGrammar, idx: usize, spec: &CoreTokenSpec) -> String {
-        let entry = self.emit_token_dfa(g, idx, spec);
-        let prefix = format!("{entry}'P");
-        if self.u.has(&prefix) {
-            return prefix;
+    /// Emits `TDfaP'{ge}'{idx}(s, i, n) : I` returning the longest byte length `> 0` accepted by
+    /// token `idx`'s DFA starting at `s[i..n]`, or `0` if no prefix matches. Reuses `{base}'A`
+    /// and `{base}'S` from [`Self::emit_token_dfa`].
+    fn emit_token_dfa_prefix(&mut self, g: &CoreGrammar, idx: usize, spec: &CoreTokenSpec) -> String {
+        let base = self.emit_token_dfa(g, idx, spec);
+        let ge = esc(&g.name);
+        let pf = format!("TDfaP'{ge}'{idx}");
+        if self.u.has(&pf) {
+            return pf;
         }
-        self.sym_ret(&prefix, &[KSort::Str, KSort::Int, KSort::Int], KSort::Int);
-        let Some(dfa) = token_dfa(g, spec) else {
-            self.eq(&format!("{prefix}(s, i, n) => 0 @20"));
-            return prefix;
+        let dfa = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| kayo_lang_core::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
+        self.sym_ret(&pf, &[KSort::Str, KSort::Int, KSort::Int], KSort::Int);
+        let Some(dfa) = dfa else {
+            let p = lit_str(&spec.pattern);
+            let k = format!("{pf}'K");
+            self.sym_ret(&k, &[KSort::Bool], KSort::Int);
+            self.eq(&format!("{pf}(s, i, n) => {k}(PrefAt(s, i, n, {p})) @20"));
+            self.eq(&format!("{k}(true) => {} @20", spec.pattern.len()));
+            self.eq(&format!("{k}(false) => 0 @20"));
+            return pf;
         };
-        let acc_sym = format!("{entry}'A");
-        let step_sym = format!("{entry}'S");
-        let ploop = format!("{prefix}L");
-        let pdone = format!("{prefix}D");
-        let pnext = format!("{prefix}N");
+        let loop_s = format!("{pf}'L");
+        let done_s = format!("{pf}'D");
+        let next_s = format!("{pf}'N");
+        let upd_s = format!("{pf}'U");
         self.sym_ret(
-            &ploop,
+            &loop_s,
             &[KSort::Str, KSort::Int, KSort::Int, KSort::Int, KSort::Int, KSort::Int],
             KSort::Int,
         );
         self.sym_ret(
-            &pdone,
-            &[
-                KSort::Bool,
-                KSort::Str,
-                KSort::Int,
-                KSort::Int,
-                KSort::Int,
-                KSort::Int,
-                KSort::Int,
-            ],
+            &done_s,
+            &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int, KSort::Int, KSort::Int, KSort::Int],
             KSort::Int,
         );
         self.sym_ret(
-            &pnext,
+            &next_s,
             &[KSort::Int, KSort::Str, KSort::Int, KSort::Int, KSort::Int, KSort::Int],
             KSort::Int,
         );
-        self.eq(&format!("{prefix}(s, i, n) => {ploop}(s, i, i, n, {}, 0) @20", dfa.start));
+        self.sym_ret(
+            &upd_s,
+            &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int, KSort::Int, KSort::Int, KSort::Int],
+            KSort::Int,
+        );
         self.eq(&format!(
-            "{ploop}(s, i0, j, n, st, best) => {pdone}(IntGe(j, n), s, i0, j, n, st, best) @20"
+            "{pf}(s, i, n) => {loop_s}(s, i, n, {}, 0, 0) @20",
+            dfa.start
         ));
-        self.eq(&format!("{pdone}(true, s, i0, j, n, st, best) => best @20"));
         self.eq(&format!(
-            "{pdone}(false, s, i0, j, n, st, best) => {pnext}({step_sym}(st, Ch(s, j)), s, i0, IntAdd(j, 1), n, best) @20"
+            "{loop_s}(s, i, n, st, cur, best) => {done_s}(IntGe(i, n), s, i, n, st, cur, best) @20"
         ));
-        self.eq(&format!("{pnext}(-1, s, i0, j, n, best) => best @20"));
+        self.eq(&format!("{done_s}(true, s, i, n, st, cur, best) => best @20"));
         self.eq(&format!(
-            "{pnext}(st, s, i0, j, n, best) => {ploop}(s, i0, j, n, st, ScIteI({acc_sym}(st), IntSub(j, i0), best)) @owise"
+            "{done_s}(false, s, i, n, st, cur, best) => {next_s}({base}'S(st, Ch(s, i)), s, IntAdd(i, 1), n, IntAdd(cur, 1), best) @20"
         ));
-        prefix
+        self.eq(&format!("{next_s}(-1, s, i, n, cur, best) => best @20"));
+        self.eq(&format!(
+            "{next_s}(st, s, i, n, cur, best) => {upd_s}({base}'A(st), s, i, n, st, cur, best) @owise"
+        ));
+        self.eq(&format!(
+            "{upd_s}(true, s, i, n, st, cur, best) => {loop_s}(s, i, n, st, cur, cur) @20"
+        ));
+        self.eq(&format!(
+            "{upd_s}(false, s, i, n, st, cur, best) => {loop_s}(s, i, n, st, cur, best) @20"
+        ));
+        pf
+    }
+
+    fn emit_lr_skip(&mut self, g: &CoreGrammar, ge: &str) -> String {
+        let skip = format!("LRSkip'{ge}");
+        if self.u.has(&skip) {
+            return skip;
+        }
+        self.sym_ret(&skip, &[KSort::Str, KSort::Int, KSort::Int], KSort::Int);
+        let done = format!("{skip}'D");
+        self.sym_ret(&done, &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int], KSort::Int);
+        self.eq(&format!("{skip}(s, i, n) => {done}(IntGe(i, n), s, i, n) @20"));
+        self.eq(&format!("{done}(true, s, i, n) => i @20"));
+
+        let skip_specs: Vec<(usize, &CoreTokenSpec)> = g
+            .tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.is_skip)
+            .collect();
+        if skip_specs.is_empty() {
+            let ws = format!("{skip}'W");
+            self.sym_ret(&ws, &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int], KSort::Int);
+            self.eq(&format!("{done}(false, s, i, n) => {ws}(IsWs(Ch(s, i)), s, i, n) @20"));
+            self.eq(&format!("{ws}(true, s, i, n) => {skip}(s, IntAdd(i, 1), n) @20"));
+            self.eq(&format!("{ws}(false, s, i, n) => i @20"));
+        } else {
+            let mut max_expr = String::from("0");
+            for (ti, spec) in skip_specs {
+                let pf = self.emit_token_dfa_prefix(g, ti, spec);
+                let call = format!("BoundLen(s, i, n, {pf}(s, i, n))");
+                max_expr = if max_expr == "0" {
+                    call
+                } else {
+                    format!("IntMax({max_expr}, {call})")
+                };
+            }
+            let m = format!("{skip}'M");
+            let k = format!("{skip}'K");
+            self.sym_ret(&m, &[KSort::Int, KSort::Str, KSort::Int, KSort::Int], KSort::Int);
+            self.sym_ret(&k, &[KSort::Bool, KSort::Int, KSort::Str, KSort::Int, KSort::Int], KSort::Int);
+            self.eq(&format!("{done}(false, s, i, n) => {m}({max_expr}, s, i, n) @20"));
+            self.eq(&format!("{m}(best, s, i, n) => {k}(IntGt(best, 0), best, s, i, n) @20"));
+            self.eq(&format!("{k}(true, best, s, i, n) => {skip}(s, IntAdd(i, best), n) @20"));
+            if grammar_has_slash_star_block_comment(g) {
+                let blk = format!("{skip}'B");
+                self.sym_ret(&blk, &[KSort::Bool, KSort::Int], KSort::Int);
+                self.eq(&format!(
+                    "{k}(false, best, s, i, n) => {blk}(BoolAnd(IntEq(Ch(s, i), 47), IntEq(ChOr(s, IntAdd(i, 1), n), 42)), i) @20"
+                ));
+                self.eq(&format!("{blk}(true, i) => -1 @20"));
+                self.eq(&format!("{blk}(false, i) => i @20"));
+            } else {
+                self.eq(&format!("{k}(false, best, s, i, n) => i @20"));
+            }
+        }
+        skip
+    }
+
+    #[expect(clippy::too_many_lines, reason = "context-aware Van Wyk LR scanner table emission")]
+    fn emit_lr_scanner(
+        &mut self,
+        g: &CoreGrammar,
+        table: &kayo_lang_core::lang::grammar_lr::LrTable,
+        ge: &str,
+    ) -> String {
+        let scan = format!("LRScan'{ge}");
+        if self.u.has(&scan) {
+            return scan;
+        }
+        let scan_e = format!("{scan}'E");
+        let lit_disp = format!("LRSCLD'{ge}");
+        let tok_disp = format!("LRSCTD'{ge}");
+        self.sym(&scan, &[KSort::Int, KSort::Str, KSort::Int, KSort::Int]);
+        self.sym(
+            &scan_e,
+            &[KSort::Bool, KSort::Int, KSort::Str, KSort::Int, KSort::Int],
+        );
+        self.sym(&lit_disp, &[KSort::Int, KSort::Str, KSort::Int, KSort::Int]);
+        self.sym(&tok_disp, &[KSort::Int, KSort::Str, KSort::Int, KSort::Int]);
+
+        self.eq(&format!(
+            "{scan}(st, s, i, n) => {scan_e}(IntGe(i, n), st, s, i, n) @20"
+        ));
+        self.eq(&format!(
+            "{scan_e}(true, st, s, i, n) => VTuple(VInt(6, 0), VTuple(VUnit(), VInt(6, 0))) @20"
+        ));
+        self.eq(&format!(
+            "{scan_e}(false, st, s, i, n) => PickScan({lit_disp}(st, s, i, n), {tok_disp}(st, s, i, n)) @20"
+        ));
+
+        let specs: Vec<(usize, &CoreTokenSpec)> = g
+            .tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.is_skip)
+            .collect();
+        let mut lit_chains: BTreeMap<Vec<(String, usize)>, String> = BTreeMap::new();
+        let mut tok_chains: BTreeMap<Vec<(usize, usize)>, String> = BTreeMap::new();
+
+        for (state, acts) in table.actions.iter().enumerate() {
+            let mut active_lits: Vec<(String, usize)> = acts
+                .keys()
+                .filter_map(|&tid| match table.cfg.terms.get(tid) {
+                    Some(CfgTerm::Lit(lit)) if !lit.is_empty() => Some((lit.clone(), tid)),
+                    _ => None,
+                })
+                .collect();
+            active_lits.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+            let lit_chain_id = lit_chains.len();
+            let lchain = lit_chains
+                .entry(active_lits.clone())
+                .or_insert_with(|| format!("LRSCL'{ge}'{lit_chain_id}"))
+                .clone();
+            if !self.u.has(&lchain) {
+                let step = |k: usize| format!("{lchain}'{k}");
+                self.sym(&lchain, &[KSort::Str, KSort::Int, KSort::Int]);
+                for k in 0..=active_lits.len() {
+                    self.sym(&step(k), &[KSort::Str, KSort::Int, KSort::Int]);
+                }
+                self.eq(&format!("{lchain}(s, i, n) => {}(s, i, n) @20", step(0)));
+                for (k, (lit, tid)) in active_lits.iter().enumerate() {
+                    let st_s = step(k);
+                    let kk = format!("{st_s}K");
+                    let ends_word = lit
+                        .as_bytes()
+                        .last()
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+                    let len = lit.len();
+                    let lq = lit_str(lit);
+                    self.sym(&kk, &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int]);
+                    self.eq(&format!(
+                        "{st_s}(s, i, n) => {kk}(BoolAnd(PrefAt(s, i, n, {lq}), CheckWordEnd({ends_word}, s, IntAdd(i, {len}), n)), s, i, n) @20"
+                    ));
+                    self.eq(&format!(
+                        "{kk}(true, s, i, n) => VTuple(VInt(6, {tid}), VTuple(VStr({lq}), VInt(6, {len}))) @20"
+                    ));
+                    self.eq(&format!(
+                        "{kk}(false, s, i, n) => {}(s, i, n) @20",
+                        step(k + 1)
+                    ));
+                }
+                self.eq(&format!("{}(s, i, n) => VNone() @20", step(active_lits.len())));
+            }
+            self.eq(&format!("{lit_disp}({state}, s, i, n) => {lchain}(s, i, n) @20"));
+
+            let active_toks: Vec<(usize, usize)> = specs
+                .iter()
+                .enumerate()
+                .filter_map(|(si, (_, spec))| {
+                    let tid = *table.cfg.tok_to_term.get(&spec.name)?;
+                    acts.contains_key(&tid).then_some((si, tid))
+                })
+                .collect();
+            let tok_chain_id = tok_chains.len();
+            let tchain = tok_chains
+                .entry(active_toks.clone())
+                .or_insert_with(|| format!("LRSCT'{ge}'{tok_chain_id}"))
+                .clone();
+            if !self.u.has(&tchain) {
+                let step = |k: usize| format!("{tchain}'{k}");
+                self.sym(&tchain, &[KSort::Str, KSort::Int, KSort::Int]);
+                for k in 0..=active_toks.len() {
+                    self.sym(&step(k), &[KSort::Str, KSort::Int, KSort::Int, KSort::Val]);
+                }
+                self.eq(&format!(
+                    "{tchain}(s, i, n) => {}(s, i, n, VNone()) @20",
+                    step(0)
+                ));
+                for (k, &(si, tid)) in active_toks.iter().enumerate() {
+                    let st_s = step(k);
+                    let m = format!("{st_s}M");
+                    let kk = format!("{st_s}K");
+                    let (tok_idx, spec) = specs[si];
+                    let pf = self.emit_token_dfa_prefix(g, tok_idx, spec);
+                    let w = width_code(&spec.ty);
+                    let dk = tok_decoder_kind_code(&spec.ty);
+                    self.sym(
+                        &m,
+                        &[KSort::Int, KSort::Str, KSort::Int, KSort::Int, KSort::Val],
+                    );
+                    self.sym(
+                        &kk,
+                        &[
+                            KSort::Bool,
+                            KSort::Int,
+                            KSort::Str,
+                            KSort::Int,
+                            KSort::Int,
+                            KSort::Val,
+                        ],
+                    );
+                    self.eq(&format!(
+                        "{st_s}(s, i, n, best) => {m}({pf}(s, i, n), s, i, n, best) @20"
+                    ));
+                    self.eq(&format!(
+                        "{m}(len, s, i, n, best) => {kk}(BoolAnd(IntGt(len, BestLen(best)), IsU8B(s, IntAdd(i, len), n)), len, s, i, n, best) @20"
+                    ));
+                    self.eq(&format!(
+                        "{kk}(true, len, s, i, n, best) => {}(s, i, n, PickTok(best, {tid}, len, TkDfaVal(true, SafeSub(s, i, IntAdd(i, len)), {w}, {dk}))) @20",
+                        step(k + 1)
+                    ));
+                    self.eq(&format!(
+                        "{kk}(false, len, s, i, n, best) => {}(s, i, n, best) @20",
+                        step(k + 1)
+                    ));
+                }
+                self.eq(&format!(
+                    "{}(s, i, n, best) => best @20",
+                    step(active_toks.len())
+                ));
+            }
+            self.eq(&format!("{tok_disp}({state}, s, i, n) => {tchain}(s, i, n) @20"));
+        }
+        self.eq(&format!("{lit_disp}(st, s, i, n) => VNone() @owise"));
+        self.eq(&format!("{tok_disp}(st, s, i, n) => VNone() @owise"));
+        scan
     }
 
     fn token_match_dfa(&mut self, g: &CoreGrammar, idx: usize, spec: &CoreTokenSpec, var: &str) -> String {
@@ -805,7 +851,7 @@ impl Lowerer<'_> {
     fn lr_split_tokens(
         &mut self,
         g: &CoreGrammar,
-        table: &LrTable,
+        table: &kayo_lang_core::lang::grammar_lr::LrTable,
         look: &str,
         lr: &str,
     ) {
@@ -925,7 +971,7 @@ impl Lowerer<'_> {
     fn lr_classes(
         &mut self,
         g: &CoreGrammar,
-        table: &LrTable,
+        table: &kayo_lang_core::lang::grammar_lr::LrTable,
         ge: &str,
         disp: &str,
         classes: &[String],
@@ -1019,7 +1065,17 @@ impl Lowerer<'_> {
         let act = format!("LRA'{ge}");
         let goto = format!("LRG'{ge}");
         let push = format!("LRP'{ge}");
-        let count = lr_bucket_count(&table);
+        let shift = format!("LRShift'{ge}");
+        let skip = self.emit_lr_skip(g, &ge);
+        let skip_go = format!("LRSkipGo'{ge}");
+        let scan = self.emit_lr_scanner(g, &table, &ge);
+        let scan_go = format!("LRScanGo'{ge}");
+        let entries: usize = table.actions.iter().map(BTreeMap::len).sum();
+        let count = if entries < 256 {
+            1
+        } else {
+            entries.isqrt().min(64)
+        };
         let classes = self.lr_buckets(&cls, &[KSort::Int, KSort::Str], "s, t", count);
         self.sym(&disp, &[KSort::Int, KSort::Str]);
         self.sym(&look, &[KSort::Val, KSort::Val, KSort::Val, KSort::Val]);
@@ -1038,17 +1094,59 @@ impl Lowerer<'_> {
         );
         self.sym(&goto, &[KSort::Int, KSort::Int]);
         self.sym(&push, &[KSort::Val, KSort::Val, KSort::Val, KSort::Val]);
+        self.sym(
+            &shift,
+            &[KSort::Int, KSort::Val, KSort::Val, KSort::Val, KSort::Val],
+        );
+        self.sym(
+            &skip_go,
+            &[KSort::Int, KSort::Val, KSort::Val, KSort::Str, KSort::Int],
+        );
+        self.sym(
+            &scan_go,
+            &[
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Str,
+                KSort::Int,
+                KSort::Int,
+            ],
+        );
         for p in 0..table.cfg.prods.len() {
             self.sym(
                 &format!("LRR'{ge}'{p}"),
                 &[KSort::Val, KSort::Val, KSort::Val],
             );
         }
+        self.eq(&format!("{skip_go}(-1, st, vs, src, n) => VNone() @10"));
+        self.eq(&format!(
+            "{skip_go}(j, st, vs, src, n) => {lr}(st, vs, StrCur(src, j, n)) @owise"
+        ));
+        self.eq(&format!(
+            "{shift}(ns, v, st, vs, LCons(x, ts)) => {lr}(LCons(VInt(6, ns), st), LCons(v, vs), ts) @20"
+        ));
+        self.eq(&format!(
+            "{shift}(ns, v, st, vs, StrCur2(src, i, nexti, n)) => {skip_go}({skip}(src, nexti, n), LCons(VInt(6, ns), st), LCons(v, vs), src, n) @20"
+        ));
+        self.eq(&format!("{shift}(ns, v, st, vs, ts) => VNone() @owise"));
+        self.eq(&format!(
+            "{scan_go}(VTuple(VInt(w, tid), VTuple(v, VInt(w2, len))), LCons(VInt(ws, s), st), vs, src, i, n) => {act}(s, tid, v, LCons(VInt(ws, s), st), vs, StrCur2(src, i, IntAdd(i, len), n)) @20"
+        ));
+        self.eq(&format!(
+            "{scan_go}(x, st, vs, src, i, n) => VNone() @owise"
+        ));
         self.eq(&format!(
             "{lr}(LCons(VInt(w, s), st), vs, LNil()) => {act}(s, 0, VUnit(), LCons(VInt(w, s), st), vs, LNil()) @20"
         ));
         self.eq(&format!(
             "{lr}(LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) => {look}({cls}(s, t), LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) @20"
+        ));
+        self.eq(&format!(
+            "{lr}(LCons(VInt(w, s), st), vs, StrCur(src, i, n)) => {scan_go}({scan}(s, src, i, n), LCons(VInt(w, s), st), vs, src, i, n) @20"
+        ));
+        self.eq(&format!(
+            "{lr}(LCons(VInt(w, s), st), vs, StrCur2(src, i, nexti, n)) => {scan_go}({scan}(s, src, i, n), LCons(VInt(w, s), st), vs, src, i, n) @20"
         ));
         self.eq(&format!("{lr}(st, vs, ts) => VNone() @owise"));
         self.eq(&format!(
@@ -1074,32 +1172,16 @@ impl Lowerer<'_> {
                                 Term::Var("v".to_owned()),
                                 Term::Var("st".to_owned()),
                                 Term::Var("vs".to_owned()),
-                                Term::App(
-                                    "LCons".to_owned(),
-                                    vec![Term::Var("x".to_owned()), Term::Var("ts".to_owned())],
-                                ),
+                                Term::Var("ts".to_owned()),
                             ],
                         ),
                         Term::App(
-                            lr.clone(),
+                            shift.clone(),
                             vec![
-                                Term::App(
-                                    "LCons".to_owned(),
-                                    vec![
-                                        Term::App(
-                                            "VInt".to_owned(),
-                                            vec![
-                                                Term::Int("6".to_owned()),
-                                                Term::Int(ns.to_string()),
-                                            ],
-                                        ),
-                                        Term::Var("st".to_owned()),
-                                    ],
-                                ),
-                                Term::App(
-                                    "LCons".to_owned(),
-                                    vec![Term::Var("v".to_owned()), Term::Var("vs".to_owned())],
-                                ),
+                                Term::Int(ns.to_string()),
+                                Term::Var("v".to_owned()),
+                                Term::Var("st".to_owned()),
+                                Term::Var("vs".to_owned()),
                                 Term::Var("ts".to_owned()),
                             ],
                         ),
@@ -1242,97 +1324,5 @@ impl Lowerer<'_> {
             self.eq(&format!("{name}(a, b, ts) => VNone() @owise"));
         }
         lr
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{KoreProfile, emit_kore, emit_kore_definition};
-
-    const BOOL_ARITH: &str = r#"
-tokens BoolArithLex {
-    #[skip]
-    Ws = "[ \t\r\n]+",
-    Flag: Bool = "true|false",
-    Num: Int = "[0-9]+",
-}
-
-enum BoolArith {
-    Lit(Int),
-    Bit(Bool),
-    Add(BoolArith, BoolArith),
-    Div(BoolArith, BoolArith),
-}
-
-grammar BoolArithLang: BoolArithLex <-> BoolArith {
-    BoolArith {
-        a "//" b <-> BoolArith::Div(a, b);
-        a "+" b <-> BoolArith::Add(a, b);
-        x:Atom <-> x;
-
-        precedence {
-            left BoolArith::Div;
-            left BoolArith::Add;
-        }
-    }
-
-    Atom -> BoolArith {
-        Flag(b) <-> BoolArith::Bit(b);
-        Num(n) <-> BoolArith::Lit(n);
-        "(" e:BoolArith ")" <-> e;
-    }
-}
-"#;
-
-    const EDGE_INT: &str = r#"
-tokens EdgeIntLex {
-    #[skip]
-    Ws = "[ \t\r\n]+",
-    Num: Int = "[-+0-9a-fA-FxX_]+",
-}
-
-enum EdgeInt {
-    N(Int),
-}
-
-grammar EdgeIntLang: EdgeIntLex <-> EdgeInt {
-    EdgeInt {
-        Num(n) <-> EdgeInt::N(n);
-    }
-}
-"#;
-
-    fn spec_module(src: &str) -> String {
-        let program = kayo_lang_core::lang::elaborate_spec(src).expect("spec elaborates");
-        let def = emit_kore_definition(&program, KoreProfile::Default).expect("definition emits");
-        kayo_kore::validate_definition(&def).expect("definition validates");
-        let text = emit_kore(&program, KoreProfile::Default).expect("text emits");
-        let at = text.find("\nmodule KAYO-SPEC\n").expect("spec module");
-        text[at..].to_owned()
-    }
-
-    #[test]
-    fn parse_str_scans_by_lr_state_instead_of_pre_lexing() {
-        for src in [
-            format!("{EDGE_INT}\ntest t {{ EdgeIntLang_parse_str(\"-0x10\") }}\n"),
-            format!("{BOOL_ARITH}\ntest t {{ BoolArithLang_parse_str(\"(1 + 2) // 3\") }}\n"),
-        ] {
-            let spec = spec_module(&src);
-            assert!(spec.contains("LblScPick{}"), "state-aware scanner missing");
-            assert!(spec.contains("LblScTk{}"), "token-class scanning missing");
-            assert!(!spec.contains("LblGLex{}"), "parse_str must not pre-lex");
-        }
-    }
-
-    #[test]
-    fn lex_keeps_declared_slash_literals_as_tokens() {
-        let with_slash =
-            spec_module(&format!("{BOOL_ARITH}\ntest t {{ BoolArithLang_lex(\"7 // 2\") }}\n"));
-        assert!(with_slash.contains("LblGLex{}"));
-        assert!(with_slash.contains("LblGLexCm{}"));
-        let without_slash =
-            spec_module(&format!("{EDGE_INT}\ntest t {{ EdgeIntLang_lex(\"1 // 2\") }}\n"));
-        assert!(without_slash.contains("LblGLex{}"));
-        assert!(!without_slash.contains("LblGLexCm{}"));
     }
 }

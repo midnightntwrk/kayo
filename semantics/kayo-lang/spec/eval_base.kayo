@@ -1533,46 +1533,119 @@ fn is_ident_str(s: Str) -> Bool {
     }
 }
 
-// An integer token decodes at its declared width and fails to match when out of range.
-fn decode_int_token(ty: Option<KType>, n: Int) -> Option<KVal> {
-    let w = match ty {
-        Option::Some(t) => width_from_type(t),
-        Option::None => KWidth::Int,
-    };
-    match checked_int(w, n) {
-        Result::Ok(v) => Option::Some(v),
-        Result::Err(_) => Option::None,
+fn fit_obj_tok_int(ty: KType, n: Int) -> Option<KVal> {
+    match ty {
+        KType::Int => Option::Some(KVal::Int(KWidth::Int, n)),
+        KType::U256 => if n >= 0 && n <= 115792089237316195423570985008687907853269984665640564039457584007913129639935 {
+            Option::Some(KVal::U256Val(U256::from_int(n)))
+        } else {
+            Option::None
+        },
+        _ => {
+            let w = width_from_type(ty);
+            if n >= width_min(w) && n <= width_max(w) {
+                Option::Some(KVal::Int(w, n))
+            } else {
+                Option::None
+            }
+        },
     }
 }
 
+partial fn check_all_hex_chars(s: Str, idx: U64, len: U64, saw_digit: Bool) -> Bool {
+    if idx >= len {
+        saw_digit
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::Some(b) => if (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) {
+                check_all_hex_chars(s, idx + 1, len, true)
+            } else if b == 95 {
+                check_all_hex_chars(s, idx + 1, len, saw_digit)
+            } else {
+                false
+            },
+            Option::None => false,
+        }
+    }
+}
+
+fn pat_is_hex_prefix(pat: Str) -> Bool {
+    Str::starts_with(pat, "0x")
+        || Str::starts_with(pat, "0X")
+        || Str::starts_with(pat, "-0x")
+        || Str::starts_with(pat, "-0X")
+        || Str::starts_with(pat, "-?0x")
+        || Str::starts_with(pat, "-?0X")
+}
+
+fn tok_has_hex_prefix(tok: Str) -> Bool {
+    let rest = match Str::strip_prefix(tok, "-") {
+        Option::Some(r) => r,
+        Option::None => tok,
+    };
+    Str::starts_with(rest, "0x") || Str::starts_with(rest, "0X")
+}
+
+fn is_hex_str_tok(tok: Str) -> Bool {
+    let rest = match Str::strip_prefix(tok, "-") {
+        Option::Some(r) => r,
+        Option::None => tok,
+    };
+    let n = Str::len(rest);
+    (Str::starts_with(rest, "0x") || Str::starts_with(rest, "0X"))
+        && n > 2
+        && check_all_hex_chars(rest, 2, n, false)
+}
+
 fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal> {
-    if Str::starts_with(spec.pat, "0x") {
-        if Str::starts_with(tok, "0x") {
-            let u = U256::from_hex(tok)?;
-            decode_int_token(spec.ty, U256::to_int(u))
+    match spec.ty {
+        Option::Some(KType::Bool) => if tok == "true" {
+            Option::Some(KVal::Bool(true))
+        } else if tok == "false" {
+            Option::Some(KVal::Bool(false))
         } else {
             Option::None
-        }
-    } else {
-        match spec.ty {
-            Option::Some(KType::Bool) => if tok == "true" {
-                Option::Some(KVal::Bool(true))
-            } else if tok == "false" {
-                Option::Some(KVal::Bool(false))
+        },
+        Option::Some(ty @ (KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256)) => if pat_is_hex_prefix(spec.pat) {
+            if tok_has_hex_prefix(tok) {
+                let n = parse_dec_str(tok, true)?;
+                fit_obj_tok_int(ty, n)
             } else {
                 Option::None
-            },
-            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256) => {
-                let allow_hex = pat_has_hex_x(spec.pat, 0, Str::len(spec.pat));
-                let n = parse_dec_str(tok, allow_hex)?;
-                decode_int_token(spec.ty, n)
-            },
-            _ => if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            }
+        } else {
+            let allow_hex = pat_has_hex_x(spec.pat, 0, Str::len(spec.pat));
+            let n = parse_dec_str(tok, allow_hex)?;
+            fit_obj_tok_int(ty, n)
+        },
+        Option::Some(KType::Str) => if pat_is_hex_prefix(spec.pat) {
+            if is_hex_str_tok(tok) && !Set::contains(g.lits, tok) {
                 Option::Some(KVal::Str(tok))
             } else {
                 Option::None
-            },
-        }
+            }
+        } else if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            Option::Some(KVal::Str(tok))
+        } else {
+            Option::None
+        },
+        Option::None => if pat_is_hex_prefix(spec.pat) {
+            if tok_has_hex_prefix(tok) {
+                let n = parse_dec_str(tok, true)?;
+                Option::Some(KVal::Int(KWidth::Int, n))
+            } else {
+                Option::None
+            }
+        } else if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            Option::Some(KVal::Str(tok))
+        } else {
+            Option::None
+        },
+        _ => if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            Option::Some(KVal::Str(tok))
+        } else {
+            Option::None
+        },
     }
 }
 
@@ -2021,7 +2094,7 @@ pub fn obj_parse_tokens(g: ObjGrammar, toks: List<Str>) -> Option<KVal> {
 }
 
 fn is_ws_byte(b: U8) -> Bool {
-    b == 32 || b == 9 || b == 10 || b == 13
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 12
 }
 
 fn is_hex_byte(b: U8) -> Bool {
@@ -2088,7 +2161,71 @@ fn longest_lit_match(s: Str, idx: U64, len: U64, lits: List<Str>, best: U64) -> 
     }
 }
 
-partial fn obj_lex_loop(s: Str, idx: U64, len: U64, lits: List<Str>, acc: List<Str>, fuel: U64) -> Option<List<Str>> {
+partial fn scan_line_comment_end(s: Str, idx: U64, len: U64) -> U64 {
+    if idx >= len {
+        len
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::Some(b) => if b == 10 {
+                idx
+            } else {
+                scan_line_comment_end(s, idx + 1, len)
+            },
+            Option::None => idx,
+        }
+    }
+}
+
+partial fn scan_block_comment_end(s: Str, idx: U64, len: U64) -> U64 {
+    if idx + 1 >= len {
+        len
+    } else {
+        match (Str::byte_at(s, idx), Str::byte_at(s, idx + 1)) {
+            (Option::Some(42), Option::Some(47)) => idx + 2,
+            _ => scan_block_comment_end(s, idx + 1, len),
+        }
+    }
+}
+
+partial fn scan_str_lit_end(s: Str, idx: U64, len: U64) -> U64 {
+    if idx >= len {
+        len
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::Some(92) => if idx + 1 < len {
+                scan_str_lit_end(s, idx + 2, len)
+            } else {
+                len
+            },
+            Option::Some(34) => idx + 1,
+            Option::Some(_) => scan_str_lit_end(s, idx + 1, len),
+            Option::None => idx,
+        }
+    }
+}
+
+fn utf8_char_step(b: U8) -> U64 {
+    if b < 128 {
+        1
+    } else if b < 224 {
+        2
+    } else if b < 240 {
+        3
+    } else {
+        4
+    }
+}
+
+partial fn obj_lex_loop(
+    s: Str,
+    idx: U64,
+    len: U64,
+    lits: List<Str>,
+    line_comments: Bool,
+    block_comments: Bool,
+    acc: List<Str>,
+    fuel: U64,
+) -> Option<List<Str>> {
     if idx >= len {
         Option::Some(acc)
     } else if fuel == 0 {
@@ -2096,33 +2233,141 @@ partial fn obj_lex_loop(s: Str, idx: U64, len: U64, lits: List<Str>, acc: List<S
     } else {
         let b = Str::byte_at(s, idx)?;
         if is_ws_byte(b) {
-            obj_lex_loop(s, idx + 1, len, lits, acc, fuel - 1)
+            obj_lex_loop(s, idx + 1, len, lits, line_comments, block_comments, acc, fuel - 1)
+        } else if line_comments && b == 47 && idx + 1 < len && Str::byte_at(s, idx + 1) == Option::Some(47) {
+            let end = scan_line_comment_end(s, idx + 2, len);
+            obj_lex_loop(s, end, len, lits, line_comments, block_comments, acc, fuel - 1)
+        } else if block_comments && b == 47 && idx + 1 < len && Str::byte_at(s, idx + 1) == Option::Some(42) {
+            let end = scan_block_comment_end(s, idx + 2, len);
+            obj_lex_loop(s, end, len, lits, line_comments, block_comments, acc, fuel - 1)
+        } else if b == 34 {
+            let end = scan_str_lit_end(s, idx + 1, len);
+            obj_lex_loop(
+                s,
+                end,
+                len,
+                lits,
+                line_comments,
+                block_comments,
+                List::push(acc, Str::slice(s, idx, end)),
+                fuel - 1,
+            )
         } else if b == 48 && idx + 1 < len && (Str::byte_at(s, idx + 1) == Option::Some(120) || Str::byte_at(s, idx + 1) == Option::Some(88)) {
             let end = scan_hex_end(s, idx + 2, len);
-            obj_lex_loop(s, end, len, lits, List::push(acc, Str::slice(s, idx, end)), fuel - 1)
+            obj_lex_loop(
+                s,
+                end,
+                len,
+                lits,
+                line_comments,
+                block_comments,
+                List::push(acc, Str::slice(s, idx, end)),
+                fuel - 1,
+            )
         } else if is_ascii_digit_b(b) {
             let end = scan_digits_end(s, idx + 1, len);
-            obj_lex_loop(s, end, len, lits, List::push(acc, Str::slice(s, idx, end)), fuel - 1)
+            obj_lex_loop(
+                s,
+                end,
+                len,
+                lits,
+                line_comments,
+                block_comments,
+                List::push(acc, Str::slice(s, idx, end)),
+                fuel - 1,
+            )
         } else if is_ascii_alpha_b(b) {
-            let end = scan_ident_end(s, idx + 1, len);
-            obj_lex_loop(s, end, len, lits, List::push(acc, Str::slice(s, idx, end)), fuel - 1)
+            let ident_end = scan_ident_end(s, idx + 1, len);
+            let lit_ml = longest_lit_match(s, idx, len, lits, 0);
+            let end = if idx + lit_ml > ident_end {
+                idx + lit_ml
+            } else {
+                ident_end
+            };
+            obj_lex_loop(
+                s,
+                end,
+                len,
+                lits,
+                line_comments,
+                block_comments,
+                List::push(acc, Str::slice(s, idx, end)),
+                fuel - 1,
+            )
         } else {
             let ml = longest_lit_match(s, idx, len, lits, 0);
             if ml > 0 {
-                obj_lex_loop(s, idx + ml, len, lits, List::push(acc, Str::slice(s, idx, idx + ml)), fuel - 1)
+                obj_lex_loop(
+                    s,
+                    idx + ml,
+                    len,
+                    lits,
+                    line_comments,
+                    block_comments,
+                    List::push(acc, Str::slice(s, idx, idx + ml)),
+                    fuel - 1,
+                )
             } else if (b == 45 || b == 43) && idx + 1 < len {
                 let nb = Str::byte_at(s, idx + 1)?;
                 if nb == 48 && idx + 2 < len && (Str::byte_at(s, idx + 2) == Option::Some(120) || Str::byte_at(s, idx + 2) == Option::Some(88)) {
                     let end = scan_hex_end(s, idx + 3, len);
-                    obj_lex_loop(s, end, len, lits, List::push(acc, Str::slice(s, idx, end)), fuel - 1)
+                    obj_lex_loop(
+                        s,
+                        end,
+                        len,
+                        lits,
+                        line_comments,
+                        block_comments,
+                        List::push(acc, Str::slice(s, idx, end)),
+                        fuel - 1,
+                    )
                 } else if is_ascii_digit_b(nb) {
                     let end = scan_digits_end(s, idx + 2, len);
-                    obj_lex_loop(s, end, len, lits, List::push(acc, Str::slice(s, idx, end)), fuel - 1)
+                    obj_lex_loop(
+                        s,
+                        end,
+                        len,
+                        lits,
+                        line_comments,
+                        block_comments,
+                        List::push(acc, Str::slice(s, idx, end)),
+                        fuel - 1,
+                    )
                 } else {
-                    Option::None
+                    let step = utf8_char_step(b);
+                    let end = if idx + step <= len {
+                        idx + step
+                    } else {
+                        len
+                    };
+                    obj_lex_loop(
+                        s,
+                        end,
+                        len,
+                        lits,
+                        line_comments,
+                        block_comments,
+                        List::push(acc, Str::slice(s, idx, end)),
+                        fuel - 1,
+                    )
                 }
             } else {
-                Option::None
+                let step = utf8_char_step(b);
+                let end = if idx + step <= len {
+                    idx + step
+                } else {
+                    len
+                };
+                obj_lex_loop(
+                    s,
+                    end,
+                    len,
+                    lits,
+                    line_comments,
+                    block_comments,
+                    List::push(acc, Str::slice(s, idx, end)),
+                    fuel - 1,
+                )
             }
         }
     }
@@ -2130,7 +2375,9 @@ partial fn obj_lex_loop(s: Str, idx: U64, len: U64, lits: List<Str>, acc: List<S
 
 pub fn obj_lex_str(g: ObjGrammar, s: Str) -> Option<List<Str>> {
     let len = Str::len(s);
-    obj_lex_loop(s, 0, len, g.lit_list, [], len + 1)
+    let line_comments = !Set::contains(g.lits, "//");
+    let block_comments = !Set::contains(g.lits, "/*");
+    obj_lex_loop(s, 0, len, g.lit_list, line_comments, block_comments, [], len + 1)
 }
 
 pub fn obj_parse_str(g: ObjGrammar, s: Str) -> Option<KVal> {

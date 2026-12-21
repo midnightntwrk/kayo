@@ -159,11 +159,7 @@ pub fn grammar_codec_laws(
             tier: "Tier B",
             ..GrammarCodecReport::default()
         };
-        let uses_tok_variant = g
-            .rules
-            .iter()
-            .chain(g.nonterms.iter().flat_map(|nt| nt.rules.iter()))
-            .any(|r| {
+        let uses_tok_variant = g.all_rules().any(|r| {
                 r.items
                     .iter()
                     .any(|it| matches!(it, crate::lang::core_ir::GrammarItem::TokVariant { .. }))

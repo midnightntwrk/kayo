@@ -1982,10 +1982,14 @@ import Bar;
 // kayo-fmt: off
 struct Empty {}
 // kayo-fmt: on
-
+// doc stays attached after fmt: on
 struct S {
+    /* multi-line
+       block comment */
     x: Int,
+    // kayo-fmt: off
     y: Int,
+    // kayo-fmt: on
 }
 
 // soft-line own-line comment
@@ -2006,6 +2010,7 @@ fn demo(
     // kayo-fmt: off
     let e1 = g(a);
     // kayo-fmt: on
+    // line comment after fmt: on
     let i0 = new S {};
     let i1 = new S { x: 1 /* inline block */ }; // inline trailing
     let ch = true // chain trailing

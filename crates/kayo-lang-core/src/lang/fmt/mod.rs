@@ -33,11 +33,11 @@ pub use corpus_exclude::{
     register_corpus_files_resolver,
 };
 pub use generic::{
-    FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind,
+    FmtDirectiveKind, FmtTriviaShape, FormatCowOutput, GenericFmtCoverage, GenericFmtMutantKind,
     GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_range,
-    format_grammar_resilient, format_grammar_source, format_grammar_source_detailed,
-    format_grammar_source_detailed_with_lr_hits, format_grammar_source_with_lints,
-    format_grammar_source_with_mutant, grammar_directive_trivia_pairs,
+    format_grammar_resilient, format_grammar_source, format_grammar_source_cow_with_lints,
+    format_grammar_source_detailed, format_grammar_source_detailed_with_lr_hits,
+    format_grammar_source_with_lints, format_grammar_source_with_mutant, grammar_directive_trivia_pairs,
     grammar_formable_merge_hazards, grammar_format_directive_keys, grammar_lr_conflict_skeletons,
     grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
     grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts, grammar_production_labels,
@@ -50,7 +50,7 @@ pub use metrics::LintRule;
 pub use oracle::{synthesize_crlf, synthesize_crlf_from_arena};
 
 use generic::{
-    applicable_directive_trivia_pairs, format_grammar_cst_once, format_range_from_parsed,
+    applicable_directive_trivia_pairs, format_grammar_cst_cow, format_range_from_parsed,
     format_resilient_from_parsed, lint_arena_smashed_lines, observed_spacing_boundaries,
     reachable_lr_spacing_boundaries, verify_grammar_cst_idempotent,
 };
@@ -162,16 +162,16 @@ pub fn run_grammar_metamorphic_suite(
 }
 
 /// Computes the deterministic World-2 BLAKE3 policy digest of `syntax.kayo`'s active formatting
-/// specification (used for `O(1)` clean-index & CAS invalidation).
+/// specification (used for `O(1)` clean-index & CAS invalidation — zero table decode!).
 #[must_use]
 pub fn fmt_policy_blake3() -> &'static str {
-    &kayo_lang_engine().fmt_policy_blake3
+    kayo_tables::kayo_lang_fmt_policy_blake3_header()
 }
 
-/// Returns the freshness digest of the embedded static `syntax.kayo` tables.
+/// Returns the freshness digest of the embedded static `syntax.kayo` tables (zero table decode!).
 #[must_use]
 pub fn kayo_lang_tables_digest() -> [u8; 32] {
-    kayo_lang_engine().syntax_digest
+    kayo_tables::kayo_lang_tables_digest_header()
 }
 
 /// Returns all user-declared production labels in `syntax.kayo` (for `hillclimb` completeness).
@@ -278,6 +278,20 @@ pub fn format_source(src: &str) -> Result<String, FormatError> {
     format_parsed_detailed(src, &parsed, false).map(|d| d.formatted)
 }
 
+/// Fast production entry point returning `Cow::Borrowed(src)` on already-canonical inputs
+/// (zero output allocation) along with `(before_lints, post_lints)` without collecting coverage.
+///
+/// # Errors
+/// Returns [`FormatError`] if `src` fails to parse or if any self-check invariant fails.
+pub fn format_source_cow_with_lints(
+    src: &str,
+) -> Result<generic::FormatCowOutput<'_>, FormatError> {
+    let parsed = parse_kayo_cst(src);
+    let (cow, _, _, before_lints, lints) =
+        format_parsed_cow_with_mutant(src, &parsed, None, false)?;
+    Ok((cow, before_lints, lints))
+}
+
 /// Fast production entry point returning formatted text + lints WITHOUT collecting coverage sets.
 ///
 /// # Errors
@@ -355,6 +369,36 @@ fn format_parsed_detailed_with_mutant(
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
 ) -> Result<FormatDetailed, FormatError> {
+    let (formatted, unchanged, coverage, before_lints, lints) =
+        format_parsed_cow_with_mutant(src, before, mutant, collect_coverage)?;
+    Ok(FormatDetailed {
+        formatted: formatted.into_owned(),
+        unchanged,
+        coverage,
+        before_lints,
+        lints,
+    })
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "internal tuple shared between Cow and FormatDetailed wrappers"
+)]
+fn format_parsed_cow_with_mutant<'a>(
+    src: &'a str,
+    before: &GrammarCstResult,
+    mutant: Option<GenericFmtMutantKind>,
+    collect_coverage: bool,
+) -> Result<
+    (
+        std::borrow::Cow<'a, str>,
+        bool,
+        GenericFmtCoverage,
+        Vec<SmashedLineLint>,
+        Vec<SmashedLineLint>,
+    ),
+    FormatError,
+> {
     let eng = kayo_lang_engine();
     if !before.is_ok() {
         let err = parse_program(src).err().unwrap_or_else(|| {
@@ -375,19 +419,22 @@ fn format_parsed_detailed_with_mutant(
         return Err(FormatError::InputParse(err));
     }
 
-    let (formatted, coverage, before_lints) =
-        format_grammar_cst_once(&eng.runtime, before, &eng.policy, src, mutant, collect_coverage);
+    let (formatted_cow, coverage, before_lints) =
+        format_grammar_cst_cow(&eng.runtime, before, &eng.policy, src, mutant, collect_coverage);
 
     // O(1) fast path: when already canonical (and no mutant injected), all 5 invariants hold trivially!
-    if mutant.is_none() && formatted == src {
-        return Ok(FormatDetailed {
-            formatted,
-            unchanged: true,
+    let is_unchanged = matches!(&formatted_cow, std::borrow::Cow::Borrowed(_))
+        || formatted_cow.as_ref() == src;
+    if mutant.is_none() && is_unchanged {
+        return Ok((
+            std::borrow::Cow::Borrowed(src),
+            true,
             coverage,
-            lints: before_lints.clone(),
+            before_lints.clone(),
             before_lints,
-        });
+        ));
     }
+    let formatted = formatted_cow.into_owned();
 
     let (after, tokens_identical) = reparse_formatted(before, &formatted, mutant)?;
 
@@ -427,13 +474,13 @@ fn format_parsed_detailed_with_mutant(
             .map_err(|detail| FormatError::NotIdempotent { detail })?;
 
     let unchanged = formatted == src;
-    Ok(FormatDetailed {
-        formatted,
+    Ok((
+        std::borrow::Cow::Owned(formatted),
         unchanged,
         coverage,
         before_lints,
-        lints: after_lints,
-    })
+        after_lints,
+    ))
 }
 
 /// Formats a `.kayo` source string even when syntax errors are present: healthy sibling

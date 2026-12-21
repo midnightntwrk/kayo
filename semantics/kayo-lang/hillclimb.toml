@@ -1262,6 +1262,31 @@ file = "corpus/224-grammar-signed-hex-and-edge-ints.kayo"
 expect = "ok:tuple(tuple(some(ctor(EdgeInt::N(int(-16)))), some(ctor(EdgeInt::N(int(42))))), tuple(tuple(none, none), tuple(tuple(none, none), tuple(none, none))))"
 
 [[program]]
+id = "225-grammar-van-wyk-and-slash-ops"
+file = "corpus/225-grammar-van-wyk-and-slash-ops.kayo"
+expect = "ok:tuple(list([str(\"10\"), str(\"//\"), str(\"3\")]), some(ctor(DivExpr::FloorDiv(ctor(DivExpr::Lit(int(10))), ctor(DivExpr::Lit(int(3)))))))"
+
+[[program]]
+id = "226-grammar-hex-str-and-nullable-dfa"
+file = "corpus/226-grammar-hex-str-and-nullable-dfa.kayo"
+expect = "ok:tuple(tuple(tuple(some(ctor(HexNullAst::StrHex(str(\"0x1234567890abcdef1234567890abcdef\")))), some(ctor(HexNullAst::UpperStrHex(str(\"0XDEADBEEF\"))))), tuple(none, some(ctor(HexNullAst::Fixed4(int(255)))))), tuple(some(ctor(HexNullAst::UpperHex(int(171)))), tuple(some(ctor(HexNullAst::As(str(\"aaa\")))), none)))"
+
+[[program]]
+id = "227-callee-targets-mapping-purity-and-requires"
+file = "corpus/227-callee-targets-mapping-purity-and-requires.kayo"
+expect = "ok:tuple(tuple(some(ctor(Tag::A)), tuple(some(ctor(Tag::B)), none)), int(42))"
+
+[[program]]
+id = "228-multi-nt-precedence-and-shared-trailing-sep"
+file = "corpus/228-multi-nt-precedence-and-shared-trailing-sep.kayo"
+expect = "ok:tuple(some(ctor(MExpr::Add(ctor(MExpr::Lit(int(1))), ctor(MExpr::Mul(ctor(MExpr::Lit(int(2))), ctor(MExpr::Lit(int(3)))))))), tuple(some(ctor(MExpr::Call(str(\"f\"), list([ctor(MArg::Val(int(1))), ctor(MArg::Val(int(2)))])))), tuple(none, some(ctor(MExpr::Arr(list([ctor(MArg::Val(int(3))), ctor(MArg::Val(int(4)))])))))))"
+
+[[program]]
+id = "229-grammar-lex-comments-strings-and-suffix-fn-hygiene"
+file = "corpus/229-grammar-lex-comments-strings-and-suffix-fn-hygiene.kayo"
+expect = "ok:tuple(tuple(int(15), tuple(int(14), int(10))), tuple(list([str(\"1\"), str(\"+\"), str(\"2\")]), tuple(list([str(\"1\"), str(\"+\"), str(\"2\")]), list([str(\"\\\"hi\\\"\"), str(\"@\"), str(\"3\")]))))"
+
+[[program]]
 id = "225-rule-write-order-div-first"
 file = "corpus/225-rule-write-order-div-first.kayo"
 expect = "refused:div-by-zero"
@@ -1847,6 +1872,16 @@ id = "fmt-trailing-block-fmt-off-and-scopes-out"
 file = "corpus/fmt/trailing-block-fmt-off-and-scopes.out.kayo"
 expect = "ok:int(20)"
 
+[[program]]
+id = "fmt-off-doc-and-block-close-in"
+file = "corpus/fmt/fmt-off-doc-and-block-close.in.kayo"
+expect = "ok:list([int(2), int(4), int(6)])"
+
+[[program]]
+id = "fmt-off-doc-and-block-close-out"
+file = "corpus/fmt/fmt-off-doc-and-block-close.out.kayo"
+expect = "ok:list([int(2), int(4), int(6)])"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -2009,6 +2044,7 @@ cases = [
   "fmt-off-edge-topologies-out",
   "fmt-merge-hazards-and-lint-boundaries-out",
   "fmt-trailing-block-fmt-off-and-scopes-out",
+  "fmt-off-doc-and-block-close-out",
 ]
 
 [[property]]
@@ -2206,6 +2242,20 @@ description = "Messy and formatted merge-hazard and lint-boundary programs execu
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["fmt-merge-hazards-and-lint-boundaries-in", "fmt-merge-hazards-and-lint-boundaries-out"]
+
+[[property]]
+name = "fmt-converges-fmt-off-doc-and-block-close"
+description = "Own-line `// kayo-fmt: on` before doc comments, closing `}`, and EOF plus multi-line block comments and EOF blank lines converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-off-doc-and-block-close-in", "fmt-off-doc-and-block-close-out"]
+
+[[property]]
+name = "fmt-eval-equiv-fmt-off-doc-and-block-close"
+description = "Messy and formatted fmt-on doc/block-close/EOF programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-off-doc-and-block-close-in", "fmt-off-doc-and-block-close-out"]
 
 [[group]]
 key = "fmt"
@@ -2692,9 +2742,39 @@ rules = ["fmt::KTopItem::Grammar", "fmt::KTopItem::Machine", "fmt::KTopItem::Law
 [[obligation]]
 id = "fmt:grammar-format-fmt-off-and-lints"
 category = "CST Formatter"
-description = "Formatter covers co-located grammar format { ... }, own-line & trailing // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
-cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out", "fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out", "fmt-trailing-block-fmt-off-and-scopes-in", "fmt-trailing-block-fmt-off-and-scopes-out"]
-rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KPatList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing", "fmt_2d::steerable::fmt_off_own_line", "fmt_2d::group::blank_line"]
+description = "Formatter covers co-located grammar format { ... }, own-line & trailing // kayo-fmt: off/on regions, doc attachment, block close, multi-line block comments, EOF blank lines, and two-sided smashed-line lints"
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out", "fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out", "fmt-trailing-block-fmt-off-and-scopes-in", "fmt-trailing-block-fmt-off-and-scopes-out", "fmt-off-doc-and-block-close-in", "fmt-off-doc-and-block-close-out"]
+rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KPatList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_trivia::fmt_on_own_line", "fmt_trivia::fmt_on_before_comment", "fmt_trivia::fmt_on_before_close_brace", "fmt_trivia::fmt_on_before_eof", "fmt_trivia::multi_line_block_comment", "fmt_trivia::eof_blank_line", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing", "fmt_2d::block::fmt_on_own_line", "fmt_2d::block::fmt_on_before_close_brace", "fmt_2d::block::multi_line_block_comment", "fmt_2d::blank_line::fmt_on_before_comment", "fmt_2d::steerable::fmt_off_own_line", "fmt_2d::group::blank_line"]
+
+[[obligation]]
+id = "grammar:slash-operator-lex-and-parse"
+category = "Grammar & Lexer Parity"
+description = "Declared `//` operator literal is lexed and parsed as a token rather than stripped as a line comment across all legs"
+cases = ["225-grammar-van-wyk-and-slash-ops"]
+
+[[obligation]]
+id = "grammar:hex-str-widths-and-nullable-dfa"
+category = "Grammar & Lexer Parity"
+description = "Typed `HexStr: Str` preserves >64-bit hex strings, fixed-width/uppercase hex tokens parse cleanly, and nullable DFAs reject empty tokens across all legs"
+cases = ["226-grammar-hex-str-and-nullable-dfa"]
+
+[[obligation]]
+id = "backend:mapping-purity-and-requires-calls"
+category = "Backend Parity"
+description = "Non-total `mapping` calls stay monadic in Lean and helper calls inside `FnDecl::requires` are walked across all legs"
+cases = ["227-callee-targets-mapping-purity-and-requires"]
+
+[[obligation]]
+id = "grammar:multi-nt-prec-and-shared-trailing-sep"
+category = "Grammar & Lexer Parity"
+description = "Multi-nonterminal grammar with precedence and shared `Sep1` + `Sep1Trailing` rejects trailing sep in `Sep1`, accepts it in `Sep1Trailing`, and emits complete multi-NT unparse tables"
+cases = ["228-multi-nt-precedence-and-shared-trailing-sep"]
+
+[[obligation]]
+id = "grammar:lex-comments-strings-and-suffix-fn-hygiene"
+category = "Grammar & Lexer Parity"
+description = "Default `G_lex` skips `//` and `/* ... */`, scans `\"...\"` strings, falls back to single UTF-8 chars for undeclared punctuation, and user `*_lex`/`*_parse`/`*_decode` functions resolve cleanly across all legs"
+cases = ["229-grammar-lex-comments-strings-and-suffix-fn-hygiene"]
 
 [coverage]
 depth = 1
@@ -2774,3 +2854,24 @@ token = { text = "." }
 id = "fmt-pat:trailing-block-fmt-off"
 description = "Trailing block comment on statement terminator `;` exercising verbatim-tail preservation"
 token = { text = ";", trailing = ["inline_block_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-on-before-doc-comment"
+description = "Own-line `// kayo-fmt: on` immediately before a doc comment (pins blank-line placement before doc)"
+token = { leading = ["fmt_on_before_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-on-before-close-brace"
+description = "Own-line `// kayo-fmt: on` immediately before closing `}` (pins zero blank line before `}`)"
+token = { text = "}", leading = ["fmt_on_before_close_brace"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:multi-line-block-comment"
+description = "Multi-line `/* ... \\n ... */` block comment inside a formatted block"
+directive = "block"
+token = { leading = ["multi_line_block_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:eof-blank-line-and-fmt-on"
+description = "EOF blank lines combined with own-line `// kayo-fmt: on` before EOF"
+token = { leading = ["eof_blank_line", "fmt_on_before_eof"] }

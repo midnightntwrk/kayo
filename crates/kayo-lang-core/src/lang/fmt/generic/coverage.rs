@@ -9,12 +9,12 @@ use super::lower::collect_separated_items_fast;
 use super::policy::{
     ChildBindingAction, CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP,
     PF_EBNF_SEP_TRAILING, PF_INLINE, PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE,
-    PF_STEERABLE_NO_TRAIL, PF_TIGHT, cached_format_policy,
+    PF_STEERABLE_NO_TRAIL, PF_TIGHT, RootSpace, cached_format_policy,
 };
 use crate::lang::core_ir::CoreGrammar;
 use crate::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_NT_BASE};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::fmt::lint::{arena_token_leading_fmt_toggle, arena_token_trailing_fmt_toggle};
+use crate::lang::fmt::lint::{arena_token_trailing_fmt_toggle, comment_toggles_fmt};
 use crate::lang::grammar_lr::{CfgAction, CfgSym, CfgTerm};
 use crate::lang::syntax_tree::{NodeId, SyntaxArena, SyntaxKind, TokenId};
 use crate::lang::trivia::TriviaKind;
@@ -147,10 +147,22 @@ pub enum FmtTriviaShape {
     FmtOffOwnLine,
     /// Trailing `// kayo-fmt: off` directive on the same line as code.
     FmtOffTrailing,
+    /// Own-line `// kayo-fmt: on` directive in leading trivia.
+    FmtOnOwnLine,
+    /// Own-line `// kayo-fmt: on` followed by another comment in the same leading trivia slice.
+    FmtOnBeforeComment,
+    /// Own-line `// kayo-fmt: on` immediately before a closing `}` delimiter.
+    FmtOnBeforeCloseBrace,
+    /// Own-line `// kayo-fmt: on` attached to the synthetic `Eof` token.
+    FmtOnBeforeEof,
+    /// Multi-line `/* ... \n ... */` block comment spanning at least two lines.
+    MultiLineBlockComment,
     /// Preserved blank line in leading trivia.
     BlankLine,
     /// Comment attached to the synthetic `Eof` token.
     EofComment,
+    /// Blank line attached to the synthetic `Eof` token.
+    EofBlankLine,
     /// Empty container/list (0 elements).
     Empty,
     /// Single-element container/list.
@@ -168,8 +180,14 @@ impl FmtTriviaShape {
         Self::NewlineBlockComment,
         Self::FmtOffOwnLine,
         Self::FmtOffTrailing,
+        Self::FmtOnOwnLine,
+        Self::FmtOnBeforeComment,
+        Self::FmtOnBeforeCloseBrace,
+        Self::FmtOnBeforeEof,
+        Self::MultiLineBlockComment,
         Self::BlankLine,
         Self::EofComment,
+        Self::EofBlankLine,
         Self::Empty,
         Self::SingleElem,
         Self::MultiLine,
@@ -185,8 +203,14 @@ impl FmtTriviaShape {
             Self::NewlineBlockComment => "newline_block_comment",
             Self::FmtOffOwnLine => "fmt_off_own_line",
             Self::FmtOffTrailing => "fmt_off_trailing",
+            Self::FmtOnOwnLine => "fmt_on_own_line",
+            Self::FmtOnBeforeComment => "fmt_on_before_comment",
+            Self::FmtOnBeforeCloseBrace => "fmt_on_before_close_brace",
+            Self::FmtOnBeforeEof => "fmt_on_before_eof",
+            Self::MultiLineBlockComment => "multi_line_block_comment",
             Self::BlankLine => "blank_line",
             Self::EofComment => "eof_comment",
+            Self::EofBlankLine => "eof_blank_line",
             Self::Empty => "empty",
             Self::SingleElem => "single_elem",
             Self::MultiLine => "multi_line",
@@ -204,6 +228,11 @@ impl FmtTriviaShape {
                 | Self::NewlineBlockComment
                 | Self::FmtOffOwnLine
                 | Self::FmtOffTrailing
+                | Self::FmtOnOwnLine
+                | Self::FmtOnBeforeComment
+                | Self::FmtOnBeforeCloseBrace
+                | Self::FmtOnBeforeEof
+                | Self::MultiLineBlockComment
                 | Self::EofComment
         )
     }
@@ -278,7 +307,10 @@ pub fn applicable_directive_trivia_pairs(
                 FmtTriviaShape::TrailingLineComment,
                 FmtTriviaShape::InlineBlockComment,
                 FmtTriviaShape::NewlineBlockComment,
+                FmtTriviaShape::MultiLineBlockComment,
                 FmtTriviaShape::FmtOffOwnLine,
+                FmtTriviaShape::FmtOnOwnLine,
+                FmtTriviaShape::FmtOnBeforeCloseBrace,
                 FmtTriviaShape::BlankLine,
                 FmtTriviaShape::Empty,
                 FmtTriviaShape::MultiLine,
@@ -289,6 +321,7 @@ pub fn applicable_directive_trivia_pairs(
                 FmtTriviaShape::InlineBlockComment,
                 FmtTriviaShape::NewlineBlockComment,
                 FmtTriviaShape::FmtOffOwnLine,
+                FmtTriviaShape::FmtOnOwnLine,
                 FmtTriviaShape::Empty,
                 FmtTriviaShape::SingleElem,
                 FmtTriviaShape::MultiLine,
@@ -304,6 +337,8 @@ pub fn applicable_directive_trivia_pairs(
                 FmtTriviaShape::TrailingLineComment,
                 FmtTriviaShape::BlankLine,
                 FmtTriviaShape::FmtOffOwnLine,
+                FmtTriviaShape::FmtOnOwnLine,
+                FmtTriviaShape::FmtOnBeforeComment,
             ],
             FmtDirectiveKind::Chain => &[
                 FmtTriviaShape::OwnLineComment,
@@ -645,7 +680,9 @@ pub fn grammar_applicable_fmt_mutants(g: &CoreGrammar) -> Vec<GenericFmtMutantKi
         .iter()
         .any(|pf| (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0);
     let has_steerable_trail = policy.prod_info.iter().any(|pf| {
-        ((pf.flags & PF_STEERABLE) != 0 && (pf.flags & PF_STEERABLE_NO_TRAIL) == 0)
+        ((pf.flags & PF_STEERABLE) != 0
+            && (pf.flags & PF_STEERABLE_NO_TRAIL) == 0
+            && pf.can_trailing_sep)
             || (pf.flags & PF_EBNF_SEP_TRAILING) != 0
     });
     let has_block = policy
@@ -1008,7 +1045,10 @@ pub(crate) fn formable_merge_hazards_for_policy(
     }
     let can_be_tight = |tid_a: usize, a: &str, tid_b: usize, b: &str| -> bool {
         if let (Ok(pa), Ok(pb)) = (u16::try_from(tid_a), u16::try_from(tid_b))
-            && policy.root_space_raw(pa, pb) == Some(false)
+            && matches!(
+                policy.root_space_mode(pa, pb),
+                Some(RootSpace::NoSpaceSafe | RootSpace::NoSpaceCheckMerge)
+            )
         {
             return true;
         }
@@ -1082,16 +1122,24 @@ fn shape_supported_by_lexer(
     sh: FmtTriviaShape,
     has_line_comments: bool,
     has_block_comments: bool,
+    has_close_brace: bool,
 ) -> bool {
     match sh {
         FmtTriviaShape::OwnLineComment | FmtTriviaShape::TrailingLineComment => has_line_comments,
-        FmtTriviaShape::InlineBlockComment | FmtTriviaShape::NewlineBlockComment => {
-            has_block_comments
-        }
+        FmtTriviaShape::InlineBlockComment
+        | FmtTriviaShape::NewlineBlockComment
+        | FmtTriviaShape::MultiLineBlockComment => has_block_comments,
         FmtTriviaShape::FmtOffOwnLine
         | FmtTriviaShape::FmtOffTrailing
+        | FmtTriviaShape::FmtOnOwnLine
+        | FmtTriviaShape::FmtOnBeforeComment
+        | FmtTriviaShape::FmtOnBeforeEof
         | FmtTriviaShape::EofComment => has_line_comments || has_block_comments,
+        FmtTriviaShape::FmtOnBeforeCloseBrace => {
+            has_close_brace && (has_line_comments || has_block_comments)
+        }
         FmtTriviaShape::BlankLine
+        | FmtTriviaShape::EofBlankLine
         | FmtTriviaShape::Empty
         | FmtTriviaShape::SingleElem
         | FmtTriviaShape::MultiLine => true,
@@ -1106,6 +1154,7 @@ pub fn grammar_applicable_trivia_shapes(g: &CoreGrammar) -> Vec<FmtTriviaShape> 
     let rt = g.runtime_cache.runtime(g);
     let has_line_comments = rt.comment_skips.iter().any(|c| !c.is_block);
     let has_block_comments = rt.comment_skips.iter().any(|c| c.is_block);
+    let has_close_brace = rt.table.cfg.lit_to_term.contains_key("}");
     let policy = cached_format_policy(g);
     let has_container = policy
         .prod_info
@@ -1115,7 +1164,8 @@ pub fn grammar_applicable_trivia_shapes(g: &CoreGrammar) -> Vec<FmtTriviaShape> 
         .iter()
         .copied()
         .filter(|&sh| {
-            if !shape_supported_by_lexer(sh, has_line_comments, has_block_comments) {
+            if !shape_supported_by_lexer(sh, has_line_comments, has_block_comments, has_close_brace)
+            {
                 return false;
             }
             if matches!(
@@ -1137,10 +1187,13 @@ pub fn grammar_directive_trivia_pairs(g: &CoreGrammar) -> Vec<(FmtDirectiveKind,
     let rt = g.runtime_cache.runtime(g);
     let has_line_comments = rt.comment_skips.iter().any(|c| !c.is_block);
     let has_block_comments = rt.comment_skips.iter().any(|c| c.is_block);
+    let has_close_brace = rt.table.cfg.lit_to_term.contains_key("}");
     let policy = cached_format_policy(g);
     applicable_directive_trivia_pairs(&policy.declared_keys)
         .into_iter()
-        .filter(|&(_, sh)| shape_supported_by_lexer(sh, has_line_comments, has_block_comments))
+        .filter(|&(_, sh)| {
+            shape_supported_by_lexer(sh, has_line_comments, has_block_comments, has_close_brace)
+        })
         .collect()
 }
 
@@ -1202,6 +1255,7 @@ pub(super) fn collect_arena_2d_coverage(
 /// Single source of truth for classifying a token's leading and trailing [`FmtTriviaShape`]s
 /// over a [`SyntaxArena`] (shared by both 2D coverage accounting and `[[fmt_pattern]]` matching!).
 #[must_use]
+#[expect(clippy::too_many_lines, reason = "single source of truth classifying all leading and trailing FmtTriviaShape variants")]
 pub fn token_trivia_shapes(
     arena: &SyntaxArena,
     tok: TokenId,
@@ -1210,12 +1264,59 @@ pub fn token_trivia_shapes(
     let mut lead = Vec::new();
     let mut trail = Vec::new();
 
+    let leading_slice = arena.token_leading(tok);
+    let mut saw_fmt_off = false;
+    let mut saw_fmt_on = false;
+    let mut after_on_active = false;
+    let mut saw_comment_after_on = false;
+    let mut saw_any_comment = false;
+    let mut saw_multiline_block = false;
+    if t.has_leading_comment() || t.kind == GRAMMAR_EOF_KIND {
+        for tr in leading_slice {
+            if tr.is_comment() {
+                saw_any_comment = true;
+                let txt = arena.trivia_text(*tr);
+                if tr.kind == TriviaKind::BlockComment && txt.contains('\n') {
+                    saw_multiline_block = true;
+                }
+                let toggle = comment_toggles_fmt(txt);
+                if after_on_active && toggle.is_none() {
+                    saw_comment_after_on = true;
+                }
+                match toggle {
+                    Some(true) => {
+                        saw_fmt_off = true;
+                        after_on_active = false;
+                    }
+                    Some(false) => {
+                        saw_fmt_on = true;
+                        after_on_active = true;
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
     if t.kind == GRAMMAR_EOF_KIND {
-        if arena.token_leading(tok).iter().any(|tr| tr.is_comment()) {
+        if t.has_leading_blank_line() {
+            lead.push(FmtTriviaShape::EofBlankLine);
+        }
+        if saw_any_comment {
             lead.push(FmtTriviaShape::EofComment);
         }
-        if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
+        if saw_fmt_off {
             lead.push(FmtTriviaShape::FmtOffOwnLine);
+        }
+        if saw_fmt_on {
+            lead.push(FmtTriviaShape::FmtOnOwnLine);
+            lead.push(FmtTriviaShape::FmtOnBeforeEof);
+            if saw_comment_after_on {
+                lead.push(FmtTriviaShape::FmtOnBeforeComment);
+            }
+        }
+        if saw_multiline_block {
+            lead.push(FmtTriviaShape::MultiLineBlockComment);
         }
         return (lead, trail);
     }
@@ -1224,10 +1325,21 @@ pub fn token_trivia_shapes(
         lead.push(FmtTriviaShape::BlankLine);
     }
     if t.has_leading_comment() {
-        if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
+        if saw_fmt_off {
             lead.push(FmtTriviaShape::FmtOffOwnLine);
         }
-        let leading_slice = arena.token_leading(tok);
+        if saw_fmt_on {
+            lead.push(FmtTriviaShape::FmtOnOwnLine);
+            if saw_comment_after_on {
+                lead.push(FmtTriviaShape::FmtOnBeforeComment);
+            }
+            if arena.token_text(tok) == "}" {
+                lead.push(FmtTriviaShape::FmtOnBeforeCloseBrace);
+            }
+        }
+        if saw_multiline_block {
+            lead.push(FmtTriviaShape::MultiLineBlockComment);
+        }
         let has_leading_nl = leading_slice
             .iter()
             .any(|tr| tr.kind == TriviaKind::Newline);
@@ -1268,10 +1380,16 @@ pub fn token_trivia_shapes(
         }
         let mut saw_line = false;
         let mut saw_block = false;
+        let mut saw_trail_multiline = false;
         for tr in arena.token_trailing(tok) {
             match tr.kind {
                 TriviaKind::LineComment => saw_line = true,
-                TriviaKind::BlockComment => saw_block = true,
+                TriviaKind::BlockComment => {
+                    saw_block = true;
+                    if arena.trivia_text(*tr).contains('\n') {
+                        saw_trail_multiline = true;
+                    }
+                }
                 TriviaKind::Whitespace | TriviaKind::Newline => {}
             }
         }
@@ -1280,6 +1398,9 @@ pub fn token_trivia_shapes(
         }
         if saw_block {
             trail.push(FmtTriviaShape::InlineBlockComment);
+        }
+        if saw_trail_multiline {
+            trail.push(FmtTriviaShape::MultiLineBlockComment);
         }
     }
 

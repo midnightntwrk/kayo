@@ -505,9 +505,6 @@ pub struct CoreGrammar {
     pub ast_ty: String,
     /// Combined lexical tokens.
     pub tokens: Vec<CoreTokenSpec>,
-    /// Resolved productions (for single-nonterminal grammars, identical to `nonterms[0].rules`;
-    /// for multi-nonterminal grammars, flattened across all nonterminals for literal/scope lookup).
-    pub rules: Vec<CoreGrammarRule>,
     /// All sealed nonterminals (`nonterms[0]` is always the start nonterminal).
     pub nonterms: Vec<CoreNonTerm>,
     /// Compiled deterministic byte-level token DFAs keyed by token name.
@@ -526,6 +523,17 @@ pub struct CoreGrammar {
 }
 
 impl CoreGrammar {
+    /// Iterates over every sealed production across all nonterminals (`nonterms[0]` first).
+    pub fn all_rules(&self) -> impl Iterator<Item = &CoreGrammarRule> {
+        self.nonterms.iter().flat_map(|nt| nt.rules.iter())
+    }
+
+    /// Total number of sealed productions across all nonterminals.
+    #[must_use]
+    pub fn rule_count(&self) -> usize {
+        self.nonterms.iter().map(|nt| nt.rules.len()).sum()
+    }
+
     /// Resets the lazy compiled runtime and formatting policy cache (must be called after mutating
     /// grammar rules/precedence/tokens in place so stale `OnceLock` tables are never aliased).
     pub fn clear_runtime_cache(&mut self) {
@@ -756,6 +764,125 @@ pub struct CoreProgramData {
     pub cov_site_digest: [u8; 32],
 }
 
+impl CoreProgramData {
+    /// Visits every root [`Expr`] embedded anywhere in this program (consts, function
+    /// preconditions/measures/bodies, hook laws, grammar guards and item expressions, machine
+    /// rule diffs/where-clauses/state-transitions/return-expressions, laws, queries, and tests
+    /// including mock hook bindings).
+    #[expect(clippy::too_many_lines, reason = "exhaustive destructure over every CoreProgramData root Expr")]
+    pub fn for_each_expr(&self, mut f: impl FnMut(&Expr)) {
+        fn visit_law(body: &LawBody, f: &mut impl FnMut(&Expr)) {
+            match body {
+                LawBody::Expr(e)
+                | LawBody::ForallVal { body: e, .. }
+                | LawBody::Steps { body: e, .. }
+                | LawBody::Runs { body: e, .. } => f(e),
+            }
+        }
+        let Self {
+            smt: _,
+            semantic_digest: _,
+            structs: _,
+            enums: _,
+            consts,
+            hooks,
+            fns,
+            mappings: _,
+            grammars,
+            machines,
+            laws,
+            queries,
+            tests,
+            tape_groups: _,
+            overlaps: _,
+            modules: _,
+            decl_modules: _,
+            pub_decls: _,
+            fn_effects: _,
+            fn_recursion: _,
+            cov_site_digest: _,
+        } = self;
+        for c in consts {
+            f(&c.value);
+        }
+        for h in hooks {
+            for l in &h.laws {
+                visit_law(&l.body, &mut f);
+            }
+        }
+        for func in fns {
+            if let Some(req) = &func.requires {
+                f(req);
+            }
+            if let Some(dec) = &func.decreases {
+                f(dec);
+            }
+            f(&func.body);
+        }
+        for g in grammars {
+            for r in g.all_rules() {
+                if let Some(guard) = &r.guard {
+                    f(guard);
+                }
+                for item in &r.items {
+                    match item {
+                        GrammarItem::ByteRead {
+                            len_expr: Some(e), ..
+                        } => f(e),
+                        GrammarItem::TypedNonTerm { args, .. } => {
+                            for a in args {
+                                f(a);
+                            }
+                        }
+                        GrammarItem::Lit(_)
+                        | GrammarItem::TokCap { .. }
+                        | GrammarItem::TokVariant { .. }
+                        | GrammarItem::NonTerm(_)
+                        | GrammarItem::ByteRead { len_expr: None, .. } => {}
+                    }
+                }
+            }
+        }
+        for m in machines {
+            for r in &m.rules {
+                for d in &r.diffs {
+                    if let Some(after) = &d.after {
+                        f(after);
+                    }
+                }
+                for wc in &r.where_clauses {
+                    match wc {
+                        WhereClause::Requires(e)
+                        | WhereClause::Let(_, e)
+                        | WhereClause::Emit(e) => f(e),
+                    }
+                }
+                if let Some(st) = &r.state_trans {
+                    f(&st.to);
+                }
+                if let Some(out) = &r.ret_expr {
+                    f(out);
+                }
+            }
+        }
+        for l in laws {
+            visit_law(&l.body, &mut f);
+        }
+        for q in queries {
+            f(&q.body);
+        }
+        for t in tests {
+            for h in &t.hook_binds {
+                for a in &h.args {
+                    f(a);
+                }
+                f(&h.result);
+            }
+            f(&t.body);
+        }
+    }
+}
+
 /// Sealed, statically validated `kayo-lang` Core-IR program.
 ///
 /// Fields are private and readable via [`std::ops::Deref`]. The only ways to construct or modify a
@@ -807,9 +934,6 @@ impl CoreProgram {
         build_smt_plan: bool,
         precomputed: Option<super::core_hash::CoreDigestTable>,
     ) -> Result<Self, super::LangError> {
-        for g in &mut data.grammars {
-            g.clear_runtime_cache();
-        }
         super::lower::order_and_check_const_cycles(&mut data)?;
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
         let (verify_res, (table, (fn_effects, fn_recursion))) = kayo_par::join(
@@ -870,6 +994,35 @@ impl CoreProgram {
         Ok(sealed)
     }
 
+    fn refresh_mutated_grammars(old: &[CoreGrammar], draft: &mut [CoreGrammar]) {
+        for g in draft {
+            let old_match = old.iter().find(|og| og.name == g.name);
+            let unchanged = old_match.is_some_and(|og| {
+                super::core_hash::canon_core_grammar(og) == super::core_hash::canon_core_grammar(g)
+                    && og.nonterms == g.nonterms
+                    && og.tokens == g.tokens
+            });
+            if !unchanged {
+                g.token_dfas.clear();
+                for tok in &g.tokens {
+                    if let Ok(dfa) = super::grammar_lr::compile_token_dfa(&tok.pattern) {
+                        g.token_dfas.insert(tok.name.clone(), dfa);
+                    }
+                }
+                g.lr_table = None;
+                if !g.nonterms.is_empty() && g.source_kind != GrammarSourceKind::Bytes {
+                    g.lr_table = Some(super::grammar_lr::cached_lalr1_table(g));
+                }
+                g.clear_runtime_cache();
+            } else if old_match.is_some_and(|og| og != g) {
+                // World-2 `format` (or direct `token_dfas`/`lr_table` edits) must still break
+                // `Arc<OnceLock<...>>` aliasing on `runtime_cache` while untouched siblings keep
+                // their warm compiled runtime.
+                g.clear_runtime_cache();
+            }
+        }
+    }
+
     /// Apply a controlled transformation to a cloned [`CoreProgramData`] and re-seal it,
     /// verifying all Core-IR invariants and recomputing digests, effects, and SMT plans.
     ///
@@ -882,6 +1035,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         let mut draft = self.data.clone();
         edit(&mut draft);
+        Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
         Self::seal(draft)
     }
 
@@ -906,6 +1060,7 @@ impl CoreProgram {
     ) -> Result<Self, super::LangError> {
         let mut draft = self.data.clone();
         edit(&mut draft);
+        Self::refresh_mutated_grammars(&self.data.grammars, &mut draft.grammars);
         let delta = self.digests.as_deref().and_then(|old| {
             let changed = super::core_hash::changed_decl_keys(&self.data, &draft);
             super::core_hash::compute_digest_table_delta(&draft, old, &changed)
@@ -1210,5 +1365,81 @@ test t { uses_inc(1) == 5 }
         let delta = base.reseal_delta(break_it).map(|_| ()).map_err(|e| e.to_string());
         assert!(full.is_err(), "unbounded self-recursion through `inc` must be refused");
         assert_eq!(delta, full);
+    }
+
+    #[test]
+    fn reseal_invalidates_runtime_cache_on_format_only_grammar_mutation() {
+        let src = r#"
+enum NumAst { Lit(Int) }
+tokens NumLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar NumG: NumLex <-> NumAst {
+    Num(n) <-> NumAst::Lit(n);
+}
+grammar SiblingG: NumLex <-> NumAst {
+    Num(n) <-> NumAst::Lit(n);
+}
+"#;
+        let parsed = crate::lang::parser::parse_program(src).expect("parse");
+        let core = crate::lang::check_and_elaborate(&parsed).expect("elaborate");
+        // Populate cached runtime & fmt policy on both grammars before resealing.
+        let orig_policy = core.grammars[0].fmt_policy_blake3();
+        let orig_sibling_rt = core.grammars[1].runtime_cache.runtime(&core.grammars[1]);
+        let mutated = core
+            .reseal_delta(|d| {
+                d.grammars[0].format = Some(super::CoreFormatSpec {
+                    directives: vec![super::CoreFormatDirective::TightBefore(vec![",".to_owned()])],
+                });
+            })
+            .expect("reseal format-only mutation");
+        let new_policy = mutated.grammars[0].fmt_policy_blake3();
+        assert_ne!(
+            orig_policy, new_policy,
+            "format-only grammar mutation must invalidate cached fmt_policy_blake3"
+        );
+        // Unchanged sibling grammar preserves its warm compiled runtime across reseal.
+        let new_sibling_rt = mutated.grammars[1].runtime_cache.runtime(&mutated.grammars[1]);
+        assert!(
+            std::sync::Arc::ptr_eq(&orig_sibling_rt, &new_sibling_rt),
+            "unchanged sibling grammar should keep its warm CompiledGrammarRuntime across reseal"
+        );
+        // Alpha-renaming a capture variable (`n -> renamed_n`) is invariant under `canon_core_grammar`
+        // but must still invalidate `runtime_cache` so `child_bindings` updates cleanly.
+        let orig_rt = core.grammars[0].runtime_cache.runtime(&core.grammars[0]);
+        let renamed = core
+            .reseal_delta(|d| {
+                let rename_rule = |r: &mut super::CoreGrammarRule| {
+                    for item in &mut r.items {
+                        if let super::GrammarItem::TokCap { var, .. } = item {
+                            *var = "renamed_n".to_owned();
+                        }
+                    }
+                    if let super::GrammarRhs::Ctor { args, .. } = &mut r.rhs {
+                        args[0] = "renamed_n".to_owned();
+                    }
+                };
+                if let Some(nt) = d.grammars[0].nonterms.first_mut()
+                    && let Some(r) = nt.rules.first_mut()
+                {
+                    rename_rule(r);
+                }
+            })
+            .expect("reseal capture rename");
+        let renamed_rt = renamed.grammars[0].runtime_cache.runtime(&renamed.grammars[0]);
+        assert!(
+            !std::sync::Arc::ptr_eq(&orig_rt, &renamed_rt),
+            "alpha-renaming capture variable must invalidate cached CompiledGrammarRuntime"
+        );
+        assert!(
+            renamed_rt
+                .prod_meta
+                .iter()
+                .any(|m| m.child_bindings.iter().any(|b| b.as_deref() == Some("renamed_n"))),
+            "alpha-renaming capture variable must update cached child_bindings"
+        );
+        // Original CoreProgram's cached runtime must remain completely untouched.
+        assert_eq!(core.grammars[0].fmt_policy_blake3(), orig_policy);
     }
 }

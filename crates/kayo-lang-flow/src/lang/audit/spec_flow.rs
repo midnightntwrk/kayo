@@ -94,7 +94,7 @@ pub(super) fn run_kayo_corpus_audit(
         ..ProofAuditSummary::default()
     };
     clock.record(|t| &mut t.proofs_ms);
-    let plan = opts.resolve_plan(None, None, None, flow_meta);
+    let mut plan = opts.resolve_plan(None, None, None, flow_meta, false, false);
     let selected = plan.subject_legs.value.clone();
     let mut legs = selected.clone();
     if !legs.contains(&CompareLeg::CoreEval) {
@@ -190,6 +190,17 @@ pub(super) fn run_kayo_corpus_audit(
                         &mut proofs,
                     );
                 } else {
+                    if (!core.laws.is_empty()
+                        || core.hooks.iter().any(|h| !h.laws.is_empty())
+                        || core.grammars.iter().any(|g| g.scanner_machine().is_some()))
+                        && !plan
+                            .unmet_manifest_requirements
+                            .iter()
+                            .any(|m| m == super::plan::UNMET_PROOFS)
+                    {
+                        plan.unmet_manifest_requirements
+                            .push(super::plan::UNMET_PROOFS.to_owned());
+                    }
                     super::proofs::collect_grammar_proofs(
                         id,
                         &core,
@@ -600,11 +611,26 @@ fn audit_prepared_driver<'scope>(
     } else {
         None
     };
+    let extra_needs_proofs = (manifest.spec.driver == "source"
+        && (manifest.oracle.prove
+            || manifest.program.iter().any(|p| {
+                p.expected_laws.is_some()
+                    || p.expected_overlaps.is_some()
+                    || p.expected_bounds.is_some()
+            })))
+        || !base_core.laws.is_empty()
+        || base_core.hooks.iter().any(|h| !h.laws.is_empty())
+        || base_core
+            .grammars
+            .iter()
+            .any(|g| g.scanner_machine().is_some());
     let plan = opts.resolve_plan(
         objects.legs.as_deref(),
         Some(&spec_legs),
         oracle_legs.as_deref(),
         flow_meta,
+        extra_needs_proofs,
+        true,
     );
     let eff = plan.subject_legs.value.clone();
     let disabled = plan.subject_not_run_reason();
@@ -1052,6 +1078,7 @@ fn audit_prepared_driver<'scope>(
                     resolved_digest: lean_live_digest(base_core),
                     hooks_digest: &crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks),
                 }),
+                1,
                 || {
                     vec![crate::lang::compare::evaluate_core_leg_with_hooks(
                         CompareLeg::Lean,
@@ -1135,7 +1162,9 @@ fn audit_prepared_driver<'scope>(
                 row.outside_domain += 1;
                 continue;
             };
-            if cell.status == LegCellStatus::StaticRefusalAgree {
+            if cell.status == LegCellStatus::NotApplicable {
+                row.outside_domain += 1;
+            } else if cell.status == LegCellStatus::StaticRefusalAgree {
                 row.static_refusal_domain += 1;
                 row.static_refusal_holds += 1;
             } else {
@@ -1401,7 +1430,6 @@ fn audit_prepared_driver<'scope>(
         base_core,
         plan: &plan,
         outcomes: cache,
-        artifact_cache: objects.cache,
         spec_root: &spec_root,
         case_dep_sets: spec_cov.case_dep_sets.len(),
         active_universe: &active_universe,
@@ -1619,7 +1647,6 @@ struct AxisContext<'a, 'o> {
     base_core: &'a crate::lang::core_ir::CoreProgram,
     plan: &'a super::EffectiveExecutionPlan,
     outcomes: &'a Outcomes<'o>,
-    artifact_cache: Option<&'a dyn crate::lang::cache::ArtifactCache>,
     spec_root: &'a Path,
     case_dep_sets: usize,
     active_universe: &'a BTreeSet<String>,
@@ -1785,7 +1812,7 @@ impl AuditAxis for SemanticCoverageAxis {
         if coverage.syntax_paths.effective_depth(coverage.depth) >= 2 {
             let mut prec_labels: BTreeSet<String> = BTreeSet::new();
             for g in &ctx.base_core.grammars {
-                for r in &g.rules {
+                for r in g.all_rules() {
                     if r.level > 0 {
                         match &r.rhs {
                             crate::lang::core_ir::GrammarRhs::Ctor {
@@ -1954,15 +1981,14 @@ impl AuditAxis for GeneratedFuzzAxis {
         let (manifest, plan) = (ctx.manifest, ctx.plan);
         if manifest.spec.driver == "source"
             && manifest.oracle.kind == "kayo-dsl"
-            && plan.runs_fuzz()
+            && plan.fuzz_legs.value.contains(&CompareLeg::Native)
         {
-            let eval_fn = manifest.spec.eval.as_deref().unwrap_or("eval_kayo_source");
+            let eval_fn = manifest.primary_source_eval();
             let fuzz_summary = super::fuzz::run_generated_differential_fuzz(
                 ctx.base_core,
                 eval_fn,
                 &ctx.loaded.wasm_hooks,
                 ctx.outcomes,
-                ctx.artifact_cache,
                 plan.fuzz_includes_lean(),
             )?;
             report.axes.push(super::AxisScore::build(
@@ -2062,21 +2088,19 @@ struct GrammarGenParityAxis;
 
 impl AuditAxis for GrammarGenParityAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
-        let legs = &ctx.plan.subject_legs.value;
+        let legs = &ctx.plan.fuzz_legs.value;
         if ctx.base_core.grammars.is_empty() || legs.is_empty() {
             return Ok(());
         }
         let tier2_eval = (ctx.manifest.spec.driver == "source"
             && ctx.manifest.oracle.kind != "kayo-dsl")
-            .then_some(ctx.manifest.spec.eval.as_deref())
-            .flatten();
+            .then(|| ctx.manifest.primary_source_eval());
         let gf_summary = super::grammar_fuzz::run_grammar_cross_leg_parity(
             ctx.base_core,
             tier2_eval,
             legs,
             &ctx.loaded.wasm_hooks,
             ctx.outcomes,
-            ctx.artifact_cache,
         )?;
         if gf_summary.total_probes > 0 {
             report.axes.push(super::AxisScore::build(
@@ -3028,8 +3052,8 @@ test emi_probe { pick(5) }
             value: "int(42)".to_owned(),
         }];
         let probe = OutcomeBatchKey::Transform(TransformProbeKey);
-        let cold = outcomes.batch(probe, || clean.clone());
-        let warm = outcomes.batch(probe, || {
+        let cold = outcomes.batch(probe, clean.len(), || clean.clone());
+        let warm = outcomes.batch(probe, clean.len(), || {
             vec![CanonicalOutcome::Error {
                 message: "unexpected uncached re-execution on warm run".to_owned(),
             }]
@@ -3440,6 +3464,7 @@ fn self_test_batches(
                 timeout_secs: timeout.as_secs(),
                 budget: crate::lang::compare::KORE_LEAN_BUDGET,
             }),
+            tests.len(),
             || evaluate_batch_with_timeout(leg, core, &tests, hooks, timeout),
         )?;
         if results.len() != tests.len() {
@@ -4035,6 +4060,7 @@ refusals=["code"]"#,
                         timeout_secs: 30,
                         budget: crate::lang::compare::KORE_LEAN_BUDGET,
                     }),
+                    2,
                     || {
                         vec![
                             CanonicalOutcome::Finished {
@@ -4129,5 +4155,34 @@ refusals=["code"]"#,
         assert_eq!(timings["proofs_ms"], 2);
         assert_eq!(timings["flow_ms"], 90);
         assert_eq!(timings["total_ms"], 92);
+    }
+
+    #[test]
+    fn extern_hook_law_cannot_bypass_gate_with_no_prove() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hook_law.kayo");
+        std::fs::write(
+            &file,
+            "effect H {\n    fn f(x: Int) -> Int;\n    law bogus: forall x: Int . x == x + 1;\n}\ntest smoke { 1 + 1 == 2 }\n",
+        )
+        .expect("write hook_law.kayo");
+        let opts = crate::lang::audit::AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            legs_source: crate::lang::audit::LegsSource::Cli,
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..crate::lang::audit::AuditOptions::default()
+        };
+        let rep = crate::lang::audit::run_audit(&file, &opts).expect("run_audit corpus mode");
+        assert!(
+            !rep.gate_ok
+                && rep
+                    .gate_failures
+                    .iter()
+                    .any(|f| f == crate::lang::audit::plan::UNMET_PROOFS),
+            "extern hook law must fail --no-prove --gate in corpus mode: {:?}",
+            rep.gate_failures
+        );
     }
 }

@@ -297,7 +297,12 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::QualCall { ns, op, args, .. } => {
                 return self.emit_hook_or_ctor_qual(ns, op, args.as_deref().unwrap_or_default());
             }
-            Expr::Call { callee, args, .. } => return self.emit_call(callee, args),
+            Expr::Call {
+                callee,
+                target,
+                args,
+                ..
+            } => return self.emit_call(callee, target, args),
             Expr::Quantifier {
                 universal: true,
                 var,
@@ -1754,7 +1759,90 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     #[expect(clippy::too_many_lines, reason = "handles direct, recursive, fuel-threaded, and hook-scoped call emission")]
-    fn emit_call(&mut self, callee: &str, args: &[Expr]) -> Term {
+    fn emit_call(
+        &mut self,
+        callee: &str,
+        target: &crate::lang::core_ir::CalleeTarget,
+        args: &[Expr],
+    ) -> Term {
+        use crate::lang::core_ir::{CalleeTarget, GrammarOp};
+        match target {
+            CalleeTarget::Grammar { op, .. } => match op {
+                GrammarOp::Parse | GrammarOp::Highlight => {
+                    let ptys = vec![TypeExpr::List(Box::new(TypeExpr::Str)); args.len()];
+                    let (lets, vars) = self.emit_call_args(args, &ptys);
+                    let call = format!("(__kayo_fn_{callee} {})", vars.join(" "));
+                    return Term::finish(&lets, call);
+                }
+                GrammarOp::ParseStr | GrammarOp::Lex => {
+                    let ptys = vec![TypeExpr::Str; args.len()];
+                    let (lets, vars) = self.emit_call_args(args, &ptys);
+                    let call = format!("(__kayo_fn_{callee} {})", vars.join(" "));
+                    return Term::finish(&lets, call);
+                }
+                GrammarOp::Unparse
+                | GrammarOp::ParseCst
+                | GrammarOp::UnparseCst
+                | GrammarOp::ParseBytes
+                | GrammarOp::UnparseBytes => {
+                    let (lets, _) = self.emit_call_args(args, &[]);
+                    return Term::Action(wrap_call_lets(
+                        &lets,
+                        &format!("KayoLift.kRefuse \"unsupported-grammar-op:{callee}\""),
+                    ));
+                }
+            },
+            CalleeTarget::Builtin(_) => {
+                let (lets, _) = self.emit_call_args(args, &[]);
+                return Term::Action(wrap_call_lets(
+                    &lets,
+                    &format!("KayoLift.kRefuse \"unsupported-builtin:{callee}\""),
+                ));
+            }
+            CalleeTarget::Query(_) => {
+                if let Some((ptys, _)) = self.types.queries.get(callee).cloned() {
+                    let (lets, vars) = self.emit_call_args(args, &ptys);
+                    let call = format!(
+                        "__kayo_query_{}{} __kayo_hooks {}",
+                        lean_ident(callee),
+                        if self.law_fuel_param && self.types.world_fuel.contains(callee) {
+                            "_fuel __kayo_fuel"
+                        } else {
+                            ""
+                        },
+                        vars.join(" ")
+                    );
+                    return Term::Action(wrap_call_lets(&lets, &call));
+                }
+                let (lets, _) = self.emit_call_args(args, &[]);
+                return Term::Action(wrap_call_lets(
+                    &lets,
+                    &format!("KayoLift.kRefuse \"unknown-query:{callee}\""),
+                ));
+            }
+            CalleeTarget::Law(_) => {
+                if let Some(ptys) = self.types.laws.get(callee).cloned() {
+                    let (lets, vars) = self.emit_call_args(args, &ptys);
+                    let call = format!(
+                        "__kayo_law_{}{} __kayo_hooks {}",
+                        lean_ident(callee),
+                        if self.law_fuel_param && self.types.world_fuel.contains(callee) {
+                            "_fuel __kayo_fuel"
+                        } else {
+                            ""
+                        },
+                        vars.join(" ")
+                    );
+                    return Term::Action(wrap_call_lets(&lets, &call));
+                }
+                let (lets, _) = self.emit_call_args(args, &[]);
+                return Term::Action(wrap_call_lets(
+                    &lets,
+                    &format!("KayoLift.kRefuse \"unknown-law:{callee}\""),
+                ));
+            }
+            CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {}
+        }
         if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
             let (lets, mut vars) = self.emit_call_args(args, &ptys);
             let hooks = if self.types.hook_fns.contains(callee) {
@@ -1846,46 +1934,6 @@ impl<'a> LeanEmitCtx<'a> {
                 );
             }
             return Term::Action(wrap_call_lets(&lets, &tail));
-        }
-        if let Some((ptys, _)) = self.types.queries.get(callee).cloned() {
-            let (lets, vars) = self.emit_call_args(args, &ptys);
-            let call = format!(
-                "__kayo_query_{}{} __kayo_hooks {}",
-                lean_ident(callee),
-                if self.law_fuel_param && self.types.world_fuel.contains(callee) {
-                    "_fuel __kayo_fuel"
-                } else {
-                    ""
-                },
-                vars.join(" ")
-            );
-            return Term::Action(wrap_call_lets(&lets, &call));
-        }
-        if let Some(ptys) = self.types.laws.get(callee).cloned() {
-            let (lets, vars) = self.emit_call_args(args, &ptys);
-            let call = format!(
-                "__kayo_law_{}{} __kayo_hooks {}",
-                lean_ident(callee),
-                if self.law_fuel_param && self.types.world_fuel.contains(callee) {
-                    "_fuel __kayo_fuel"
-                } else {
-                    ""
-                },
-                vars.join(" ")
-            );
-            return Term::Action(wrap_call_lets(&lets, &call));
-        }
-        if callee.ends_with("_parse") || callee.ends_with("_highlight") {
-            let ptys = vec![TypeExpr::List(Box::new(TypeExpr::Str)); args.len()];
-            let (lets, vars) = self.emit_call_args(args, &ptys);
-            let call = format!("(__kayo_fn_{callee} {})", vars.join(" "));
-            return Term::finish(&lets, call);
-        }
-        if callee.ends_with("_parse_str") || callee.ends_with("_lex") {
-            let ptys = vec![TypeExpr::Str; args.len()];
-            let (lets, vars) = self.emit_call_args(args, &ptys);
-            let call = format!("(__kayo_fn_{callee} {})", vars.join(" "));
-            return Term::finish(&lets, call);
         }
         let (lets, vars) = self.emit_call_args(args, &[]);
         Term::finish(&lets, format!("({} {})", lean_ident(callee), vars.join(" ")))

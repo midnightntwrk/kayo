@@ -838,10 +838,10 @@ fn emit_native_van_wyk_scanner(
         for idx in &skip_idxs {
             let _ = writeln!(
                 out,
-                "        skip = skip.max(__kayo_prefix_{gname}_{idx}(&src[pos..]));"
+                "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ skip = skip.max(__m); }}"
             );
         }
-        out.push_str("        if skip > 0 && src.is_char_boundary(pos + skip) { pos += skip; continue; }\n");
+        out.push_str("        if skip > 0 { pos += skip; continue; }\n");
         if has_block_slash_star {
             out.push_str("        if b[pos..].starts_with(b\"/*\") { return None; }\n");
         }
@@ -1202,67 +1202,16 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                     }
                     GrammarItem::TokCap { tok_name, var } => {
                         let tok_pos = g.tokens.iter().position(|t| t.name == *tok_name);
-                        let is_hex = tok_pos
-                            .and_then(|ti| g.tokens.get(ti))
-                            .is_some_and(|t| crate::lang::cst::is_hex_token_spec(g, t));
                         let arg_idx = args.iter().position(|a| a == var);
                         let field_ty = arg_idx.and_then(|ai| field_tys.and_then(|ft| ft.get(ai)));
-                        if field_ty == Some(&TypeExpr::U256) {
-                            if is_hex {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        out.push({{ let __h = __a_{var}.to_hex_string(); let __t = __h.trim_start_matches('0'); alloc::format!(\"0x{{}}\", if __t.is_empty() {{ \"0\" }} else {{ __t }}) }});"
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        out.push(__a_{var}.to_dec_string());"
-                                );
-                            }
-                        } else if matches!(field_ty, Some(TypeExpr::Bool)) {
-                            if let Some(ti) = tok_pos {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        let __bs = if *__a_{var} {{ \"true\" }} else {{ \"false\" }}; if !__kayo_tok_dfa_{gname}_{ti}(__bs) {{ return false; }} out.push(String::from(__bs));"
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        out.push(String::from(if *__a_{var} {{ \"true\" }} else {{ \"false\" }}));"
-                                );
-                            }
-                        } else if matches!(field_ty, Some(TypeExpr::Str)) {
-                            if let Some(ti) = tok_pos {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        if !__kayo_tok_dfa_{gname}_{ti}(__a_{var}) {{ return false; }} out.push(__a_{var}.clone());"
-                                );
-                            } else {
-                                let _ = writeln!(trial_code, "        out.push(__a_{var}.clone());");
-                            }
-                        } else if is_hex {
-                            if matches!(field_ty, Some(TypeExpr::Int)) {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        if __a_{var}.negative() {{ return false; }} out.push(alloc::format!(\"0x{{:x}}\", __a_{var}));"
-                                );
-                            } else if matches!(field_ty, Some(TypeExpr::I64)) {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        if *__a_{var} < 0 {{ return false; }} out.push(alloc::format!(\"0x{{:x}}\", __a_{var}));"
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    trial_code,
-                                    "        out.push(alloc::format!(\"0x{{:x}}\", __a_{var}));"
-                                );
-                            }
-                        } else {
-                            let _ = writeln!(
-                                trial_code,
-                                "        out.push(alloc::format!(\"{{}}\", __a_{var}));"
-                            );
-                        }
+                        let expr = emit_native_unparse_tok(
+                            g,
+                            gname,
+                            tok_pos,
+                            NativeTokTy::from_type_expr(field_ty),
+                            &format!("__a_{var}"),
+                        );
+                        let _ = writeln!(trial_code, "        if !{expr} {{ return false; }}");
                     }
                     GrammarItem::NonTerm(var) => {
                         let is_r = first_nt_pos.is_some_and(|fp| idx > fp);
@@ -1291,18 +1240,12 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         let field_ty = arg_idx.and_then(|ai| field_tys.and_then(|ft| ft.get(ai)));
                         let boxed = field_ty.is_some_and(|ty| ctx.is_boxed_field(en, ty));
                         let tok_pos = g.tokens.iter().position(|t| t.name == *nonterm);
-                        let is_hex_tok = tok_pos
-                            .and_then(|ti| g.tokens.get(ti))
-                            .is_some_and(|t| crate::lang::cst::is_hex_token_spec(g, t));
                         let elem_ty = match field_ty {
                             Some(TypeExpr::Option(inner) | TypeExpr::List(inner)) => {
                                 Some(inner.as_ref())
                             }
                             other => other,
                         };
-                        let elem_is_u256 = matches!(elem_ty, Some(TypeExpr::U256));
-                        let elem_is_bool = matches!(elem_ty, Some(TypeExpr::Bool));
-                        let elem_is_str = matches!(elem_ty, Some(TypeExpr::Str));
                         let same_nt_single =
                             *repeat == GrammarRepeat::One && nonterm == &nt.name;
                         let is_r = first_nt_pos.is_some_and(|fp| idx > fp);
@@ -1321,49 +1264,13 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                                         "__kayo_unparse_{gname}_{nonterm}({elem_expr}, 0, 0, false, &mut Vec::new(), out)"
                                     )
                                 }
-                            } else if elem_is_bool {
-                                if let Some(ti) = tok_pos {
-                                    format!(
-                                        "{{ let __bs = if *({elem_expr}) {{ \"true\" }} else {{ \"false\" }}; if !__kayo_tok_dfa_{gname}_{ti}(__bs) {{ false }} else {{ out.push(String::from(__bs)); true }} }}"
-                                    )
-                                } else {
-                                    format!(
-                                        "{{ out.push(String::from(if *({elem_expr}) {{ \"true\" }} else {{ \"false\" }})); true }}"
-                                    )
-                                }
-                            } else if elem_is_str {
-                                if let Some(ti) = tok_pos {
-                                    format!(
-                                        "{{ if !__kayo_tok_dfa_{gname}_{ti}({elem_expr}) {{ false }} else {{ out.push(({elem_expr}).clone()); true }} }}"
-                                    )
-                                } else {
-                                    format!("{{ out.push(({elem_expr}).clone()); true }}")
-                                }
-                            } else if elem_is_u256 {
-                                if is_hex_tok {
-                                    format!(
-                                        "{{ let __h = ({elem_expr}).to_hex_string(); let __t = __h.trim_start_matches('0'); out.push(alloc::format!(\"0x{{}}\", if __t.is_empty() {{ \"0\" }} else {{ __t }})); true }}"
-                                    )
-                                } else {
-                                    format!("{{ out.push(({elem_expr}).to_dec_string()); true }}")
-                                }
-                            } else if is_hex_tok {
-                                if matches!(elem_ty, Some(TypeExpr::Int)) {
-                                    format!(
-                                        "{{ if ({elem_expr}).negative() {{ false }} else {{ out.push(alloc::format!(\"0x{{:x}}\", {elem_expr})); true }} }}"
-                                    )
-                                } else if matches!(elem_ty, Some(TypeExpr::I64)) {
-                                    format!(
-                                        "{{ if *({elem_expr}) < 0 {{ false }} else {{ out.push(alloc::format!(\"0x{{:x}}\", {elem_expr})); true }} }}"
-                                    )
-                                } else {
-                                    format!(
-                                        "{{ out.push(alloc::format!(\"0x{{:x}}\", {elem_expr})); true }}"
-                                    )
-                                }
                             } else {
-                                format!(
-                                    "{{ out.push(alloc::format!(\"{{}}\", {elem_expr})); true }}"
+                                emit_native_unparse_tok(
+                                    g,
+                                    gname,
+                                    tok_pos,
+                                    NativeTokTy::from_type_expr(elem_ty),
+                                    elem_expr,
                                 )
                             }
                         };
@@ -1519,23 +1426,13 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                     PtTarget::Nt(nonterm) => format!(
                         "__kayo_unparse_{gname}_{nonterm}(val, 0, 0, false, active_pt, out)"
                     ),
-                    PtTarget::Tok(ti) => {
-                        let is_hex = crate::lang::cst::is_hex_token_spec(g, &g.tokens[ti]);
-                        match nt.ast_ty.as_str() {
-                            "Bool" => format!(
-                                "{{ let __bs = if *val {{ \"true\" }} else {{ \"false\" }}; if !__kayo_tok_dfa_{gname}_{ti}(__bs) {{ false }} else {{ out.push(String::from(__bs)); true }} }}"
-                            ),
-                            "Str" => format!(
-                                "{{ if !__kayo_tok_dfa_{gname}_{ti}(val) {{ false }} else {{ out.push(val.clone()); true }} }}"
-                            ),
-                            "U256" if is_hex => "{ let __h = val.to_hex_string(); let __t = __h.trim_start_matches('0'); out.push(alloc::format!(\"0x{}\", if __t.is_empty() { \"0\" } else { __t })); true }".to_owned(),
-                            "U256" => "{ out.push(val.to_dec_string()); true }".to_owned(),
-                            "Int" if is_hex => "{ if val.negative() { false } else { out.push(alloc::format!(\"0x{:x}\", val)); true } }".to_owned(),
-                            "I64" if is_hex => "{ if *val < 0 { false } else { out.push(alloc::format!(\"0x{:x}\", val)); true } }".to_owned(),
-                            _ if is_hex => "{ out.push(alloc::format!(\"0x{:x}\", val)); true }".to_owned(),
-                            _ => "{ out.push(alloc::format!(\"{}\", val)); true }".to_owned(),
-                        }
-                    }
+                    PtTarget::Tok(ti) => emit_native_unparse_tok(
+                        g,
+                        gname,
+                        Some(ti),
+                        NativeTokTy::from_ast_ty(&nt.ast_ty),
+                        "val",
+                    ),
                 };
                 let _ = write!(out, "let __pt_ok = {ok_expr}; if __pt_ok {{ ");
                 for it in &r.items[target_pos + 1..] {
@@ -1572,6 +1469,176 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
         out,
         "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse(ast: {ast_rust}) -> Result<String, &'static str> {{\n    let mut toks: Vec<String> = Vec::new();\n    if !{unparse} {{ return Err(\"unparse-failed\"); }}\n    let mut __joined = String::new();\n    let mut __emitted = false;\n    for __t in &toks {{\n        if __t.is_empty() {{ continue; }}\n        if __emitted && !{join_sep:?}.is_empty() {{ __joined.push_str({join_sep:?}); }}\n        __joined.push_str(__t);\n        __emitted = true;\n    }}\n    Ok(__joined)\n}}\n"
     );
+}
+
+#[derive(Clone, Copy)]
+enum NativeTokTy {
+    U256,
+    Bool,
+    Str,
+    Int,
+    I64,
+    Other,
+}
+
+impl NativeTokTy {
+    const fn from_type_expr(ty: Option<&TypeExpr>) -> Self {
+        match ty {
+            Some(TypeExpr::U256) => Self::U256,
+            Some(TypeExpr::Bool) => Self::Bool,
+            Some(TypeExpr::Str) => Self::Str,
+            Some(TypeExpr::Int) => Self::Int,
+            Some(TypeExpr::I64) => Self::I64,
+            _ => Self::Other,
+        }
+    }
+
+    fn from_ast_ty(ast_ty: &str) -> Self {
+        match ast_ty {
+            "U256" => Self::U256,
+            "Bool" => Self::Bool,
+            "Str" => Self::Str,
+            "Int" => Self::Int,
+            "I64" => Self::I64,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Emits a `bool`-valued block expression formatting `val_expr` into a token string, validating
+/// the formatted text against `__kayo_tok_dfa_{gname}_{ti}` (for ALL token types including
+/// integers/hex/U256), and pushing it to `out`.
+fn emit_native_hex_unparse(
+    gname: &str,
+    ti: usize,
+    raw_expr: &str,
+    neg_expr: &str,
+    dec_expr: &str,
+    fmt: &crate::lang::cst::HexTokenFormat,
+) -> String {
+    let max_pad = fmt.max_pad;
+    let pos_cands: Vec<String> = fmt
+        .pos_candidates
+        .iter()
+        .map(|c| format!("({:?}, {})", c.prefix, c.uppercase))
+        .collect();
+    let neg_cands: Vec<String> = fmt
+        .neg_candidates
+        .iter()
+        .map(|c| format!("({:?}, {})", c.prefix, c.uppercase))
+        .collect();
+    let dec_fallback_code = if fmt.decimal_fallback {
+        format!(
+            "if !__ok {{ let __dec: String = {dec_expr}; if __kayo_tok_dfa_{gname}_{ti}(&__dec) {{ out.push(__dec); __ok = true; }} }}"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{{ let __neg: bool = {neg_expr}; \
+         let __cands: &[(&str, bool)] = if __neg {{ &[{}] }} else {{ &[{}] }}; \
+         let __raw: String = {raw_expr}; \
+         let __sign = if __neg {{ \"-\" }} else {{ \"\" }}; \
+         let mut __ok = false; \
+         'cand: for &(__prefix, __upper) in __cands {{ \
+             let __body = if __upper {{ __raw.to_ascii_uppercase() }} else {{ __raw.clone() }}; \
+             for __pad in 0..={max_pad}usize {{ \
+                 let mut __cand = String::with_capacity(__sign.len() + __prefix.len() + __pad + __body.len()); \
+                 __cand.push_str(__sign); \
+                 __cand.push_str(__prefix); \
+                 for _ in 0..__pad {{ __cand.push('0'); }} \
+                 __cand.push_str(&__body); \
+                 if __kayo_tok_dfa_{gname}_{ti}(&__cand) {{ out.push(__cand); __ok = true; break 'cand; }} \
+             }} \
+         }} \
+         {dec_fallback_code} \
+         __ok }}",
+        neg_cands.join(", "),
+        pos_cands.join(", "),
+    )
+}
+
+fn emit_native_unparse_tok(
+    g: &CoreGrammar,
+    gname: &str,
+    tok_pos: Option<usize>,
+    ty: NativeTokTy,
+    val_expr: &str,
+) -> String {
+    let hex_fmt = tok_pos
+        .and_then(|ti| g.tokens.get(ti))
+        .and_then(|t| crate::lang::cst::detect_hex_token_format(g, t));
+    let validate_and_push = |s_expr: &str, already_owned: bool| -> String {
+        let push_expr = if already_owned {
+            "out.push(__s);"
+        } else {
+            "out.push(String::from(__s));"
+        };
+        if let Some(ti) = tok_pos {
+            format!(
+                "{{ let __s = {s_expr}; if !__kayo_tok_dfa_{gname}_{ti}(&__s) {{ false }} else {{ {push_expr} true }} }}"
+            )
+        } else {
+            format!("{{ let __s = {s_expr}; {push_expr} true }}")
+        }
+    };
+    let emit_hex_from_raw = |raw_expr: &str,
+                             neg_expr: &str,
+                             dec_expr: &str,
+                             fmt: &crate::lang::cst::HexTokenFormat|
+     -> String {
+        let ti = tok_pos.expect("hex_fmt is derived from tok_pos");
+        emit_native_hex_unparse(gname, ti, raw_expr, neg_expr, dec_expr, fmt)
+    };
+    match (ty, hex_fmt.as_ref()) {
+        (NativeTokTy::Bool, _) => validate_and_push(
+            &format!("if *({val_expr}) {{ \"true\" }} else {{ \"false\" }}"),
+            false,
+        ),
+        (NativeTokTy::Str, _) => {
+            if let Some(ti) = tok_pos {
+                format!(
+                    "{{ if !__kayo_tok_dfa_{gname}_{ti}({val_expr}) {{ false }} else {{ out.push(({val_expr}).clone()); true }} }}"
+                )
+            } else {
+                format!("{{ out.push(({val_expr}).clone()); true }}")
+            }
+        }
+        (NativeTokTy::U256, Some(fmt)) => emit_hex_from_raw(
+            &format!(
+                "{{ let __h = ({val_expr}).to_hex_string(); let __t = __h.trim_start_matches('0'); String::from(if __t.is_empty() {{ \"0\" }} else {{ __t }}) }}"
+            ),
+            "false",
+            &format!("({val_expr}).to_dec_string()"),
+            fmt,
+        ),
+        (NativeTokTy::U256, None) => {
+            validate_and_push(&format!("({val_expr}).to_dec_string()"), true)
+        }
+        (NativeTokTy::Int, Some(fmt)) => emit_hex_from_raw(
+            &format!(
+                "{{ if ({val_expr}).negative() {{ alloc::format!(\"{{:x}}\", -({val_expr}).clone()) }} else {{ alloc::format!(\"{{:x}}\", {val_expr}) }} }}"
+            ),
+            &format!("({val_expr}).negative()"),
+            &format!("alloc::format!(\"{{}}\", {val_expr})"),
+            fmt,
+        ),
+        (NativeTokTy::I64, Some(fmt)) => emit_hex_from_raw(
+            &format!("alloc::format!(\"{{:x}}\", (*({val_expr})).unsigned_abs())"),
+            &format!("*({val_expr}) < 0"),
+            &format!("alloc::format!(\"{{}}\", {val_expr})"),
+            fmt,
+        ),
+        (NativeTokTy::Other, Some(fmt)) => emit_hex_from_raw(
+            &format!("alloc::format!(\"{{:x}}\", {val_expr})"),
+            "false",
+            &format!("alloc::format!(\"{{}}\", {val_expr})"),
+            fmt,
+        ),
+        (NativeTokTy::Int | NativeTokTy::I64 | NativeTokTy::Other, None) => {
+            validate_and_push(&format!("alloc::format!(\"{{}}\", {val_expr})"), true)
+        }
+    }
 }
 
 #[cfg(test)]

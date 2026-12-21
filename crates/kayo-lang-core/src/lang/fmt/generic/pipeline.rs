@@ -7,7 +7,7 @@ use super::coverage::{GenericFmtCoverage, GenericFmtMutantKind};
 use super::lower::items_in_same_group_family;
 use super::policy::{CompiledFormatPolicy, cached_format_policy};
 use super::print::{
-    format_grammar_cst_once, format_node_ir, lint_arena_smashed_lines,
+    format_grammar_cst_cow, format_grammar_cst_once, format_node_ir, lint_arena_smashed_lines,
     verify_grammar_cst_idempotent,
 };
 use crate::lang::core_ir::CoreGrammar;
@@ -22,7 +22,7 @@ use crate::lang::fmt::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
     check_token_spelling_fidelity_arena,
 };
-use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
+use crate::lang::syntax_tree::{NodeId, SyntaxArena};
 use crate::lang::trivia::TriviaKind;
 
 /// Detailed result of formatting a user-defined [`CoreGrammar`] source string.
@@ -85,6 +85,30 @@ pub fn format_grammar_source(g: &CoreGrammar, src: &str) -> Result<String, Strin
     format_grammar_internal(g, src, None, false).map(|d| d.formatted)
 }
 
+/// Formatted output (`Cow::Borrowed(src)` when unchanged) paired with `(before_lints, post_lints)`.
+pub type FormatCowOutput<'a> = (
+    std::borrow::Cow<'a, str>,
+    Vec<SmashedLineLint>,
+    Vec<SmashedLineLint>,
+);
+
+/// Fast production entry point returning `Cow::Borrowed(src)` on already-canonical inputs
+/// (zero output allocation) along with `(before_lints, post_lints)` without collecting coverage.
+///
+/// # Errors
+/// Returns an error message if `src` fails to parse or fails any preservation/idempotence check.
+pub fn format_grammar_source_cow_with_lints<'a>(
+    g: &CoreGrammar,
+    src: &'a str,
+) -> Result<FormatCowOutput<'a>, String> {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    let before = crate::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
+    let (cow, _, _, before_lints, lints) =
+        format_parsed_cow_with_runtime(&rt, &policy, src, &before, None, false)?;
+    Ok((cow, before_lints, lints))
+}
+
 /// Fast production entry point returning formatted text + lints WITHOUT collecting coverage sets
 /// (eliminates 2 `String` allocations per token boundary in `kayo fmt --spec`).
 ///
@@ -135,6 +159,38 @@ pub(crate) fn format_parsed_with_runtime(
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
 ) -> Result<GenericFormatDetailed, String> {
+    let (formatted, unchanged, coverage, before_lints, lints) =
+        format_parsed_cow_with_runtime(rt, policy, src, before, mutant, collect_coverage)?;
+    Ok(GenericFormatDetailed {
+        formatted: formatted.into_owned(),
+        unchanged,
+        coverage,
+        before_lints,
+        lints,
+    })
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "internal tuple shared between Cow and GenericFormatDetailed wrappers"
+)]
+fn format_parsed_cow_with_runtime<'a>(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &'a str,
+    before: &GrammarCstResult,
+    mutant: Option<GenericFmtMutantKind>,
+    collect_coverage: bool,
+) -> Result<
+    (
+        std::borrow::Cow<'a, str>,
+        bool,
+        GenericFmtCoverage,
+        Vec<SmashedLineLint>,
+        Vec<SmashedLineLint>,
+    ),
+    String,
+> {
     if !before.is_ok() {
         let first = before
             .diagnostics
@@ -142,17 +198,20 @@ pub(crate) fn format_parsed_with_runtime(
             .map_or_else(|| "parse failed".to_owned(), |d| d.message.clone());
         return Err(first);
     }
-    let (formatted, coverage, before_lints) =
-        format_grammar_cst_once(rt, before, policy, src, mutant, collect_coverage);
-    if formatted == src && mutant.is_none() {
-        return Ok(GenericFormatDetailed {
-            formatted,
-            unchanged: true,
+    let (formatted_cow, coverage, before_lints) =
+        format_grammar_cst_cow(rt, before, policy, src, mutant, collect_coverage);
+    let is_unchanged = matches!(&formatted_cow, std::borrow::Cow::Borrowed(_))
+        || formatted_cow.as_ref() == src;
+    if is_unchanged && mutant.is_none() {
+        return Ok((
+            std::borrow::Cow::Borrowed(src),
+            true,
             coverage,
-            lints: before_lints.clone(),
+            before_lints.clone(),
             before_lints,
-        });
+        ));
     }
+    let formatted = formatted_cow.into_owned();
     let trivia_only = if mutant.is_none() {
         rebuild_cst_for_trivia_rewrite(rt, before, &formatted)
     } else {
@@ -181,13 +240,14 @@ pub(crate) fn format_parsed_with_runtime(
         .map_err(|detail| {
             format!("generic formatter self-check failed: output is not idempotent ({detail})")
         })?;
-    Ok(GenericFormatDetailed {
-        formatted,
-        unchanged: false,
+    let unchanged = formatted == src;
+    Ok((
+        std::borrow::Cow::Owned(formatted),
+        unchanged,
         coverage,
         before_lints,
-        lints: after_lints,
-    })
+        after_lints,
+    ))
 }
 
 /// Full verification path: reparses `formatted` and checks token spelling, falling back to AST
@@ -214,48 +274,34 @@ fn reparse_and_check_tokens(
             .map_err(|detail| {
                 format!("generic formatter self-check failed: token spelling drifted ({detail})")
             })?;
-    if !tokens_identical
-        && !ast_valid_after_separator_change(
-            rt,
-            policy,
-            src,
-            &before.arena,
-            formatted,
-            &after.arena,
-        )
-    {
+    if !tokens_identical && !ast_valid_after_separator_change(rt, src, formatted) {
         return Err("generic formatter self-check failed: AST drifted".to_owned());
     }
     Ok(after)
 }
 
-/// Verifies AST equivalence when token spelling changed only in `policy.separators()` (used by
-/// both full-file formatting and `format_range_from_parsed`, guarding against `(None, None)`
-/// bypassing verification while respecting custom-separator DSLs).
+/// Verifies AST equivalence when token spelling changed only in `policy.separators()` (only
+/// invoked after `check_token_spelling_fidelity_arena` already proved all non-separator tokens are
+/// identical, so grammars without user AST actions or with `(None, None)` ASTs pass in `O(1)`).
 fn ast_valid_after_separator_change(
     rt: &CompiledGrammarRuntime,
-    policy: &CompiledFormatPolicy,
     src: &str,
-    before_arena: &SyntaxArena,
     formatted: &str,
-    after_arena: &SyntaxArena,
 ) -> bool {
+    let has_user_actions = rt.table.cfg.prods.iter().any(|p| {
+        matches!(
+            p.action,
+            crate::lang::grammar_lr::CfgAction::UserRule { .. }
+        )
+    });
+    if !has_user_actions {
+        return true;
+    }
     let before_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
     let after_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, true);
     match (before_ast.ast.as_ref(), after_ast.ast.as_ref()) {
         (Some(b), Some(a)) => b == a || asts_equivalent_modulo_trailing_sep(Some(b), Some(a)),
-        (None, None) => {
-            let seps = policy.separators();
-            let non_sep_before: Vec<&str> = (0..before_arena.tokens.len())
-                .map(|i| before_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-                .filter(|t| !seps.contains(*t))
-                .collect();
-            let non_sep_after: Vec<&str> = (0..after_arena.tokens.len())
-                .map(|i| after_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-                .filter(|t| !seps.contains(*t))
-                .collect();
-            non_sep_before == non_sep_after
-        }
+        (None, None) => true,
         _ => false,
     }
 }
@@ -380,17 +426,16 @@ pub(crate) fn format_range_from_parsed(
         return None;
     }
 
-    let mut items: Vec<NodeId> = Vec::new();
-    let mut top_join = TopLevelJoin::Inline;
+    let mut items: Vec<(NodeId, TopLevelJoin)> = Vec::new();
     collect_top_level_items_with_mode(
         parsed,
         policy,
         parsed.arena.root,
+        TopLevelJoin::Inline,
         &mut items,
-        &mut top_join,
     );
-    let mut selected: Vec<(usize, usize, NodeId)> = Vec::new();
-    for item in items {
+    let mut selected: Vec<(usize, usize, NodeId, TopLevelJoin)> = Vec::new();
+    for (item, item_join) in items {
         let item_start = item_range_start(&parsed.arena, item);
         let item_end = item_range_end(&parsed.arena, item);
         if item_start < clamped_end && item_end > start_byte {
@@ -401,7 +446,7 @@ pub(crate) fn format_range_from_parsed(
             if parsed.arena.node(item).has_error() {
                 return None;
             }
-            selected.push((item_start, item_end, item));
+            selected.push((item_start, item_end, item, item_join));
         }
     }
     if selected.is_empty() {
@@ -411,14 +456,14 @@ pub(crate) fn format_range_from_parsed(
     let snap_end = selected[selected.len() - 1].1;
     let orig_slice = src.get(snap_start..snap_end).unwrap_or("");
     let mut out = String::new();
-    for (idx, &(_, _, item)) in selected.iter().enumerate() {
+    for (idx, &(_, _, item, item_join)) in selected.iter().enumerate() {
         if idx > 0 {
             let author_blank = parsed
                 .arena
                 .first_token(item)
                 .is_some_and(|t| parsed.arena.token(t).has_leading_blank_line());
             let grouped = items_in_same_group_family(&parsed.arena, policy, selected[idx - 1].2, item);
-            match top_join {
+            match item_join {
                 TopLevelJoin::Inline => out.push(' '),
                 TopLevelJoin::Line => {
                     if author_blank {
@@ -456,14 +501,7 @@ pub(crate) fn format_range_from_parsed(
         {
             Ok(true) => {}
             Ok(false) => {
-                if !ast_valid_after_separator_change(
-                    rt,
-                    policy,
-                    src,
-                    &parsed.arena,
-                    &candidate,
-                    &after.arena,
-                ) {
+                if !ast_valid_after_separator_change(rt, src, &candidate) {
                     return None;
                 }
             }
@@ -544,16 +582,17 @@ pub(super) fn collect_top_level_items(
     node: NodeId,
     out: &mut Vec<NodeId>,
 ) {
-    let mut top_join = TopLevelJoin::Inline;
-    collect_top_level_items_with_mode(cst, policy, node, out, &mut top_join);
+    let mut with_mode = Vec::new();
+    collect_top_level_items_with_mode(cst, policy, node, TopLevelJoin::Inline, &mut with_mode);
+    out.extend(with_mode.into_iter().map(|(id, _)| id));
 }
 
 fn collect_top_level_items_with_mode(
     cst: &GrammarCstResult,
     policy: &CompiledFormatPolicy,
     node: NodeId,
-    out: &mut Vec<NodeId>,
-    top_join: &mut TopLevelJoin,
+    mut cur_join: TopLevelJoin,
+    out: &mut Vec<(NodeId, TopLevelJoin)>,
 ) {
     let has_blocking_policy = |kind: crate::lang::syntax_tree::SyntaxKind| -> bool {
         policy.prod_info_for(kind).is_some_and(|(prod_idx, pf)| {
@@ -591,14 +630,14 @@ fn collect_top_level_items_with_mode(
     let node_kind = cst.arena.node(node).kind;
     if has_blocking_policy(node_kind) {
         if cst.arena.node(node).full_len > 0 {
-            out.push(node);
+            out.push((node, cur_join));
         }
         return;
     }
     if let Some((_, pf)) = policy.prod_info_for(node_kind)
         && (pf.flags & super::policy::PF_LINE_NT) != 0
     {
-        *top_join = TopLevelJoin::Line;
+        cur_join = TopLevelJoin::Line;
     }
     for (ci, &el) in cst.arena.node_children(node).iter().enumerate() {
         if let Some(child) = el.as_node() {
@@ -616,22 +655,23 @@ fn collect_top_level_items_with_mode(
                             .is_some_and(|gcn| is_unwrappable_list(cst.arena.node(gcn).kind))
                     }));
             if is_wrapper {
+                let mut child_join = cur_join;
                 if let Some((prod_idx, _)) = policy.prod_info_for(node_kind)
                     && let Some(acts) = policy.prod_child_actions.get(prod_idx)
                 {
                     match acts.get(ci).map(|&(a, _)| a) {
                         Some(super::policy::ChildBindingAction::Line) => {
-                            *top_join = TopLevelJoin::Line;
+                            child_join = TopLevelJoin::Line;
                         }
                         Some(super::policy::ChildBindingAction::BlankLine) => {
-                            *top_join = TopLevelJoin::BlankLine;
+                            child_join = TopLevelJoin::BlankLine;
                         }
                         _ => {}
                     }
                 }
-                collect_top_level_items_with_mode(cst, policy, child, out, top_join);
+                collect_top_level_items_with_mode(cst, policy, child, child_join, out);
             } else if cn.full_len > 0 {
-                out.push(child);
+                out.push((child, cur_join));
             }
         }
     }

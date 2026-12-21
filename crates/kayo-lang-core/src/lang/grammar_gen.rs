@@ -166,12 +166,14 @@ impl GrammarGenCorpus {
     }
 }
 
-/// Probes `rt.ws_skips` for the shortest safe token separator (`" "`, `"\t"`, or `"\n"`),
-/// returning `None` for whitespace-free grammars (`GGEN-1`).
+/// Probes `rt.ws_skips` for the shortest safe token separator (`" "`, `"\t"`, `"\n"`, or
+/// shortest string accepted by any whitespace skip DFA), returning `None` for whitespace-free
+/// grammars (`GGEN-1`).
 #[must_use]
-pub(crate) fn probe_ws_separator(rt: &CompiledGrammarRuntime) -> Option<&'static str> {
+pub(crate) fn probe_ws_separator(rt: &CompiledGrammarRuntime) -> Option<std::borrow::Cow<'static, str>> {
+    use std::borrow::Cow;
     if rt.has_ws_skip || rt.has_implicit_ws_skip {
-        return Some(" ");
+        return Some(Cow::Borrowed(" "));
     }
     for cand in [" ", "\t", "\n"] {
         let bytes = cand.as_bytes();
@@ -180,7 +182,15 @@ pub(crate) fn probe_ws_separator(rt: &CompiledGrammarRuntime) -> Option<&'static
             .iter()
             .any(|dfa| dfa.longest_prefix(bytes) == Some(bytes.len()))
         {
-            return Some(cand);
+            return Some(Cow::Borrowed(cand));
+        }
+    }
+    let empty = BTreeSet::new();
+    for dfa in &rt.ws_skips {
+        if let Some(s) = dfa.find_shortest_accepted(&empty)
+            && !s.is_empty()
+        {
+            return Some(Cow::Owned(s));
         }
     }
     None
@@ -206,8 +216,9 @@ pub(crate) fn join_tokens_for_grammar(
     toks: &[String],
     trailing_newline: bool,
 ) -> String {
-    let sep = probe_ws_separator(rt).unwrap_or("");
-    let mut s = toks.join(sep);
+    let sep = probe_ws_separator(rt);
+    let sep_str = sep.as_deref().unwrap_or("");
+    let mut s = toks.join(sep_str);
     if trailing_newline && grammar_skips_newline(rt) && !s.ends_with('\n') {
         s.push('\n');
     }
@@ -460,23 +471,57 @@ fn compute_parent_paths(
     ctx
 }
 
-/// Detects nonterminals that have a `A -> "(" A ")"` parenthesization production.
+/// Detects nonterminals that have a `A ->* "(" A ")"` parenthesization production (directly or
+/// through single-symbol pass-through nonterminals like `Expr -> Atom -> "(" Expr ")"`).
 fn find_paren_wrappable_nts(
     rt: &CompiledGrammarRuntime,
     term_text: &[Option<String>],
 ) -> Vec<bool> {
     let cfg = &rt.table.cfg;
-    let mut wrappable = vec![false; cfg.nonterms.len()];
+    let num_nt = cfg.nonterms.len();
+    let mut wrappable = vec![false; num_nt];
+    // Collect `(owner_nt, inner_nt)` for every `owner_nt -> "(" inner_nt ")"` production.
+    let mut paren_edges: Vec<(usize, usize)> = Vec::new();
+    let mut unit_edges: Vec<Vec<usize>> = vec![Vec::new(); num_nt];
     for prod in &cfg.prods {
-        if prod.lhs < wrappable.len()
-            && prod.rhs.len() == 3
+        if prod.lhs >= num_nt {
+            continue;
+        }
+        if prod.rhs.len() == 1
+            && let CfgSym::NonTerm(child) = prod.rhs[0]
+            && child < num_nt
+        {
+            unit_edges[prod.lhs].push(child);
+        } else if prod.rhs.len() == 3
             && let (CfgSym::Term(t_open), CfgSym::NonTerm(mid), CfgSym::Term(t_close)) =
                 (prod.rhs[0], prod.rhs[1], prod.rhs[2])
-            && mid == prod.lhs
+            && mid < num_nt
             && term_text.get(t_open).and_then(Option::as_deref) == Some("(")
             && term_text.get(t_close).and_then(Option::as_deref) == Some(")")
         {
-            wrappable[prod.lhs] = true;
+            paren_edges.push((prod.lhs, mid));
+        }
+    }
+    let mut reach: Vec<Vec<bool>> = vec![vec![false; num_nt]; num_nt];
+    for (start, row) in reach.iter_mut().enumerate() {
+        let mut stack = vec![start];
+        row[start] = true;
+        while let Some(cur) = stack.pop() {
+            for &next in &unit_edges[cur] {
+                if !row[next] {
+                    row[next] = true;
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    for nt in 0..num_nt {
+        // `nt` is paren-wrappable iff `nt ->* owner -> "(" inner ")"` AND `inner ->* nt`.
+        if paren_edges
+            .iter()
+            .any(|&(owner, inner)| reach[nt][owner] && reach[inner][nt])
+        {
+            wrappable[nt] = true;
         }
     }
     wrappable
@@ -693,6 +738,56 @@ fn synthesize_purdom_with_tables(
                             text: cand2,
                         });
                     }
+                }
+            }
+        }
+    }
+
+    // Also synthesize 2-element trailing-separator derivations for `__sep1t` / `__sep0t`
+    // (`trailing_sep == true`) so both `a, b` and `a, b,` arities are exercised!
+    for (nt_idx, nt) in cfg.nonterms.iter().enumerate() {
+        if !nt.trailing_sep {
+            continue;
+        }
+        let crate::lang::grammar_lr::EbnfNtKind::Sep0(sep1_id) = nt.ebnf_kind else {
+            continue;
+        };
+        let Some(crate::lang::grammar_lr::EbnfNtKind::Sep1(elem_sym, sep_tid)) =
+            cfg.nonterms.get(sep1_id).map(|s| s.ebnf_kind)
+        else {
+            continue;
+        };
+        let Some((pre, suf)) = ctx.get(nt_idx).and_then(Option::as_ref) else {
+            continue;
+        };
+        let Some(sep_txt) = term_text.get(sep_tid).and_then(Option::as_ref) else {
+            continue;
+        };
+        let mut elem_toks = Vec::new();
+        if !push_sym_tokens(elem_sym, term_text, short, &mut elem_toks) || elem_toks.is_empty() {
+            continue;
+        }
+        let prod_idx = cfg
+            .prods
+            .iter()
+            .position(|p| p.lhs == nt_idx && p.rhs.len() == 2)
+            .unwrap_or(0);
+        let mut toks2t = pre.clone();
+        toks2t.extend(elem_toks.iter().cloned());
+        toks2t.push(sep_txt.clone());
+        toks2t.extend(elem_toks);
+        toks2t.push(sep_txt.clone());
+        toks2t.extend(suf.iter().cloned());
+        let cand2t = join_tokens_for_grammar(rt, &toks2t, trailing_newline);
+        if crate::lang::cst::accepts_grammar_str(rt, &cand2t) {
+            let p2t = parse_grammar_cst_with_runtime(rt, &cand2t, false);
+            if p2t.is_ok() {
+                collect_fired_prods(&p2t, &mut report.fired_prods);
+                if seen_texts.insert(cand2t.clone()) {
+                    report.sentences.push(PurdomSentence {
+                        prod_idx,
+                        text: cand2t,
+                    });
                 }
             }
         }
@@ -1184,7 +1279,8 @@ fn synthesize_negative_probes_with_tables(
         .iter()
         .find_map(|t| t.as_deref())
         .unwrap_or("0");
-    let sep = probe_ws_separator(rt).unwrap_or("");
+    let sep_cow = probe_ws_separator(rt);
+    let sep = sep_cow.as_deref().unwrap_or("");
     for sent in purdom.sentences.iter().take(24) {
         if out.len() >= max_negatives {
             break;
@@ -1253,8 +1349,12 @@ fn synthesize_negative_probes_with_tables(
                 cand,
             );
         }
-        // (d) Trailing junk
-        let mut junk = sent.text.trim_end().to_owned();
+        // (d) Trailing junk — preserve significant trailing `\n` in newline-delimited grammars!
+        let mut junk = if grammar_skips_newline(rt) {
+            sent.text.trim_end().to_owned()
+        } else {
+            sent.text.clone()
+        };
         junk.push_str(sep);
         junk.push_str(junk_tok);
         try_push_negative(
@@ -1278,6 +1378,9 @@ pub(crate) fn synthesize_grammar_corpus(
     rt: &CompiledGrammarRuntime,
     cfg: &GrammarGenConfig,
 ) -> GrammarGenCorpus {
+    if rt.table.state_limit_exceeded {
+        return GrammarGenCorpus::default();
+    }
     let term_text = build_concrete_terminals(rt);
     let short = compute_short_derivations(rt, &term_text);
     let ctx = compute_parent_paths(rt, &term_text, &short);

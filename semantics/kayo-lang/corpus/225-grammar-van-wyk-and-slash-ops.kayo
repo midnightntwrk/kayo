@@ -1,0 +1,29 @@
+// 225: Multi-leg parity for grammars declaring `"//"` as an operator literal (`G_lex` +
+// `G_parse_str` must emit `"//"` as a token rather than stripping the rest of the line as a comment).
+
+tokens DivLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(number)]
+    Num: Int = "[0-9]+",
+}
+
+enum DivExpr {
+    Lit(Int),
+    FloorDiv(DivExpr, DivExpr),
+}
+
+grammar DivLang: DivLex <-> DivExpr {
+    a:DivExpr "//" b:DivExpr <-> DivExpr::FloorDiv(a, b);
+    Num(n) <-> DivExpr::Lit(n);
+    precedence {
+        left DivExpr::FloorDiv;
+    }
+}
+
+test grammar_slash_operator_lex_and_parse {
+    (
+        DivLang_lex("10 // 3"),
+        DivLang_parse_str("10 // 3"),
+    )
+}

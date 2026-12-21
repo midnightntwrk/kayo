@@ -53,10 +53,10 @@ impl TokenDfa {
         None
     }
 
-    /// Returns `true` iff the entire byte slice of `s` is accepted by this DFA.
+    /// Returns `true` iff the entire non-empty byte slice of `s` is accepted by this DFA.
     #[must_use]
     pub fn matches_exact(&self, s: &str) -> bool {
-        if self.states.is_empty() {
+        if s.is_empty() || self.states.is_empty() {
             return false;
         }
         let mut st = self.start;
@@ -352,19 +352,52 @@ impl GrammarDigest {
     }
 }
 
+fn lr_table_cache_key(grammar: &CoreGrammar) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(GrammarDigest::of(grammar).as_bytes());
+    // Include concrete rule capture variable names in the in-process `LrTable` cache key so
+    // alpha-equivalent grammars with different capture names never alias `GrammarRhs` / `child_bindings`.
+    for nt in &grammar.nonterms {
+        h.update(b"\0nt:");
+        h.update(nt.name.as_bytes());
+        for rule in &nt.rules {
+            h.update(b"\0r:");
+            for item in &rule.items {
+                match item {
+                    GrammarItem::TokCap { var, .. }
+                    | GrammarItem::NonTerm(var)
+                    | GrammarItem::TypedNonTerm { var, .. }
+                    | GrammarItem::ByteRead { var, .. } => {
+                        h.update(var.as_bytes());
+                        h.update(b",");
+                    }
+                    GrammarItem::TokVariant { vars, .. } => {
+                        for v in vars {
+                            h.update(v.as_bytes());
+                            h.update(b",");
+                        }
+                    }
+                    GrammarItem::Lit(_) => {}
+                }
+            }
+        }
+    }
+    *h.finalize().as_bytes()
+}
+
 /// Build or fetch a cached `LALR(1)` parse table for `grammar` keyed by its span-free
-/// [`GrammarDigest`].
+/// [`GrammarDigest`] plus concrete capture variable names.
 ///
 /// Keying strictly by the grammar's structural content digest ensures mutated grammars always
 /// rebuild their table while repeated parses against an unchanged grammar reuse the compiled
 /// automaton in `O(1)` without ever falling back to grammar names.
 #[must_use]
 pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
-    static CACHE: OnceLock<Mutex<BTreeMap<GrammarDigest, Arc<LrTable>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<BTreeMap<[u8; 32], Arc<LrTable>>>> = OnceLock::new();
     if let Some(table) = &grammar.lr_table {
         return Arc::clone(table);
     }
-    let key = GrammarDigest::of(grammar);
+    let key = lr_table_cache_key(grammar);
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
@@ -1381,14 +1414,59 @@ pub fn check_cfg_ll1(cfg: &CfgGrammar) -> bool {
     for (nt_idx, nt) in cfg.nonterms.iter().enumerate().skip(1) {
         match nt.ebnf_kind {
             EbnfNtKind::Many0(elem) | EbnfNtKind::Many1(elem) => {
+                if matches!(elem, CfgSym::NonTerm(e) if cfg.nullable[e]) {
+                    return false;
+                }
                 let elem_first = first_of_sym(elem, &cfg.first);
                 if elem_first.intersection(&cfg.follow[nt_idx]).next().is_some() {
                     return false;
                 }
             }
             EbnfNtKind::Sep1(_, sep_tid) => {
-                if cfg.follow[nt_idx].contains(&sep_tid) {
+                // When `__sep1` is shared with a `__sep1t` trailing-sep wrapper
+                // (`__sep1t -> __sep1 | __sep1 sep`), `sep_tid` enters `FOLLOW(__sep1)` purely
+                // through `__sep1t`. Check whether any non-`trailing_sep` occurrence of `__sep1`
+                // can be followed by `sep_tid` (`__sep1t` itself is checked in the arm below).
+                let has_non_trailing_sep_follow = cfg.prods.iter().skip(1).any(|p| {
+                    if p.lhs == nt_idx
+                        || cfg
+                            .nonterms
+                            .get(p.lhs)
+                            .is_some_and(|parent| parent.trailing_sep)
+                    {
+                        return false;
+                    }
+                    p.rhs.iter().enumerate().any(|(k, sym)| {
+                        if *sym != CfgSym::NonTerm(nt_idx) {
+                            return false;
+                        }
+                        let (suff_null, suff_first) =
+                            first_of_seq(&p.rhs[k + 1..], &cfg.nullable, &cfg.first);
+                        suff_first.contains(&sep_tid)
+                            || (suff_null && cfg.follow[p.lhs].contains(&sep_tid))
+                    })
+                });
+                if has_non_trailing_sep_follow {
                     return false;
+                }
+            }
+            EbnfNtKind::Sep0(sep1_id) if nt.trailing_sep => {
+                // `__sep1t -> __sep1 | __sep1 sep` is LL(1)-equivalent (right-recursive
+                // `Elem (sep (Elem ... | ε))?`) iff `Elem` is non-nullable (otherwise `sep`
+                // followed by `ε` vs `Elem =>* ε` is ambiguous), `FIRST(Elem) ∩ FOLLOW(nt) == ∅`,
+                // and `sep_tid ∉ FOLLOW(nt)`.
+                if let Some(EbnfNtKind::Sep1(elem, sep_tid)) =
+                    cfg.nonterms.get(sep1_id).map(|s| s.ebnf_kind)
+                {
+                    if matches!(elem, CfgSym::NonTerm(e) if cfg.nullable[e]) {
+                        return false;
+                    }
+                    let elem_first = first_of_sym(elem, &cfg.first);
+                    if cfg.follow[nt_idx].contains(&sep_tid)
+                        || elem_first.intersection(&cfg.follow[nt_idx]).next().is_some()
+                    {
+                        return false;
+                    }
                 }
             }
             EbnfNtKind::User | EbnfNtKind::Opt | EbnfNtKind::Sep0(_) => {
@@ -2203,7 +2281,7 @@ pub fn symbolic_literals(grammar: &CoreGrammar) -> Vec<String> {
 ///
 /// Automatically skips whitespace (`#[skip]`) and line/block comments (`//...`, `/*...*/`),
 /// recognizes string literals, hex literals, decimal numbers, identifiers, and longest-match
-/// literal punctuation/operators declared in `grammar.rules`.
+/// literal punctuation/operators declared in `grammar.nonterms`.
 #[must_use]
 pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
     let sym_lits = symbolic_literals(grammar);
@@ -2349,6 +2427,9 @@ pub fn try_skip_grammar_trivia_for_grammar(
         .collect();
 
     while pos < bytes.len() {
+        if !src.is_char_boundary(pos) {
+            return Ok(pos);
+        }
         let rest = &src[pos..];
         let mut best_len = 0usize;
         for spec in &trivia_specs {
@@ -2356,7 +2437,9 @@ pub fn try_skip_grammar_trivia_for_grammar(
                 .token_dfas
                 .get(&spec.name)
                 .map_or_else(|| match_token_prefix(spec, rest), |dfa| dfa.longest_prefix(rest));
-            if let Some(len) = len {
+            if let Some(len) = len
+                && rest.is_char_boundary(len)
+            {
                 best_len = best_len.max(len);
             }
         }
@@ -2470,6 +2553,9 @@ pub fn scan_next_token_context_aware(
     if tok_start >= src.len() {
         return Some((0usize, String::new(), tok_start, tok_start));
     }
+    if !src.is_char_boundary(tok_start) {
+        return None;
+    }
     let rest = &src[tok_start..];
     let state_acts = &table.actions[state];
 
@@ -2515,6 +2601,7 @@ pub fn scan_next_token_context_aware(
             .get(&spec.name)
             .map_or_else(|| match_token_prefix(spec, rest), |dfa| dfa.longest_prefix(rest));
         if let Some(len) = len
+            && rest.is_char_boundary(len)
             && best_tok.is_none_or(|(_, bl)| len > bl)
         {
             let valid = match token_decoder_for_type(&spec.ty) {
@@ -2543,6 +2630,9 @@ pub fn scan_next_token_context_aware(
     };
 
     let tok_end = tok_start + chosen_len;
+    if !src.is_char_boundary(tok_end) {
+        return None;
+    }
     Some((
         chosen_tid,
         src[tok_start..tok_end].to_owned(),
@@ -2599,23 +2689,6 @@ pub fn token_matches_spec(spec: &CoreTokenSpec, tok: &str) -> bool {
             && bs.all(|b| b.is_ascii_alphanumeric() || b == b'_');
     }
     tok == pat
-}
-
-/// Parse a matched token text into an integer if `ty` is numeric, otherwise `None`.
-#[must_use]
-pub fn parse_token_int(ty: &TypeExpr, tok: &str) -> Option<i128> {
-    if !matches!(
-        ty,
-        TypeExpr::Int | TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
-    ) {
-        return None;
-    }
-    let clean = tok.replace('_', "");
-    if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
-        i128::from_str_radix(hex, 16).ok()
-    } else {
-        clean.parse::<i128>().ok()
-    }
 }
 
 #[cfg(test)]
@@ -2765,16 +2838,6 @@ test ok_comment {
                 scope: "whitespace".to_owned(),
                 is_skip: true,
             }],
-            rules: vec![CoreGrammarRule { bindings:std::collections::BTreeMap::default(),
-                level: 0,
-                assoc: Assoc::Left,
-                items: vec![GrammarItem::Lit(lit.to_owned())],
-                rhs: GrammarRhs::UnitCtor {
-                    enum_name: "Ast".to_owned(),
-                    variant: "Unit".to_owned(),
-                },
-                guard: Some(Expr::Bool(true, crate::lang::core_ir::CoreTy::Bool)),
-            }],
             nonterms: vec![CoreNonTerm {
                 name: "Start".to_owned(),
                 params: Vec::new(),
@@ -2817,5 +2880,187 @@ test ok_comment {
             t1.cfg.terms, t2.cfg.terms,
             "cached LALR tables for same-named grammars must never collide"
         );
+    }
+
+    #[test]
+    fn p1_2_p1_4_p1_6_p2_9_unparse_dfa_reseal_utf8_and_ll1_regressions() {
+        let src = r#"
+enum NumAst { TwoDigit(Int), Hex4(U64), Items(List<Int>) }
+tokens NumLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    TwoDig: Int = "[1-9][0-9]",
+    Hex4Tok: U64 = "0x[0-9a-fA-F]{4}",
+}
+grammar NumG : NumLex <-> NumAst {
+    NumAst {
+        TwoDig(n) <-> NumAst::TwoDigit(n);
+        Hex4Tok(h) <-> NumAst::Hex4(h);
+        "[" xs:{TwoDig ","?}+ "]" <-> NumAst::Items(xs);
+    }
+}
+"#;
+        let core = elaborate_spec(src).expect("elaborate NumG");
+        let g = core.grammars.iter().find(|g| g.name == "NumG").expect("NumG");
+
+        // P1-2: Numeric unparse MUST validate formatted text against the token's compiled DFA!
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(g, "TwoDig", &crate::lang::val::Val::Z(42.into())),
+            Some("42".to_owned())
+        );
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(g, "TwoDig", &crate::lang::val::Val::Z(5.into())),
+            None,
+            "P1-2: single-digit 5 must be rejected by [1-9][0-9] DFA"
+        );
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(g, "TwoDig", &crate::lang::val::Val::Z((-12).into())),
+            None,
+            "P1-2: negative -12 must be rejected by [1-9][0-9] DFA"
+        );
+        assert!(
+            crate::lang::cst::is_hex_token_spec(g, &g.tokens[2]),
+            "P1-2: fixed-width 0x[0-9a-fA-F]{{4}} must be recognized as hex"
+        );
+
+        // P2-9: `check_cfg_ll1` accepts trailing-separator `__sep1t` list grammars (`[10, 20,]`).
+        let table = cached_lalr1_table(g);
+        assert!(
+            super::check_cfg_ll1(&table.cfg),
+            "P2-9: trailing-separator Sep1Trailing grammar should pass check_cfg_ll1"
+        );
+
+        // P1-6: non-UTF-8-boundary byte offset must NEVER panic in trivia skip or scanner!
+        let utf8_src = "é42";
+        assert!(!utf8_src.is_char_boundary(1));
+        assert!(try_skip_grammar_trivia_for_grammar(g, utf8_src, 1).is_ok());
+        assert!(super::scan_next_token_context_aware(g, &table, 0, utf8_src, 1).is_none());
+
+        // P1-4a: `reseal_delta` mutating a grammar's token pattern refreshes `token_dfas` & `lr_table`.
+        let resealed = core
+            .reseal_delta(|draft| {
+                draft.grammars[0].tokens[1].pattern = "[1-9][0-9][0-9]".to_owned();
+            })
+            .expect("reseal_delta grammar mutation");
+        let g_new = &resealed.grammars[0];
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(
+                g_new,
+                "TwoDig",
+                &crate::lang::val::Val::Z(42.into()),
+            ),
+            None,
+            "P1-4a: reseal_delta must refresh token_dfas so 42 no longer matches [1-9][0-9][0-9]"
+        );
+        assert_eq!(
+            crate::lang::cst::unparse_token_val(
+                g_new,
+                "TwoDig",
+                &crate::lang::val::Val::Z(123.into()),
+            ),
+            Some("123".to_owned())
+        );
+
+        // P1-4b: `verify_core` rejects duplicate enum declarations.
+        let dup_res = core.try_reseal(|draft| {
+            let clone_e = draft.enums[0].clone();
+            draft.enums.push(clone_e);
+        });
+        assert!(
+            dup_res.is_err(),
+            "P1-4b: duplicate enum declaration must be refused by verify_core"
+        );
+    }
+
+    #[test]
+    fn nullable_dfa_and_trailing_sep_ll1_regressions() {
+        let nullable_dfa = super::compile_token_dfa("a*").expect("compile nullable DFA");
+        assert!(
+            !nullable_dfa.matches_exact(""),
+            "nullable DFA must reject empty string to stay in parity with Native/Lean/Symbolic"
+        );
+        assert!(nullable_dfa.matches_exact("aaa"));
+
+        // Shared `(Elem, ",")` used by BOTH non-trailing `Sep1` and trailing `Sep1Trailing`
+        // must still be recognized as LL(1).
+        let shared_src = r#"
+enum Elem { Id(Str) }
+enum Root { Call(List<Elem>), Arr(List<Elem>) }
+tokens SharedLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar SharedG: SharedLex <-> Root {
+    Root {
+        "(" xs:{Elem ","}+ ")" <-> Root::Call(xs);
+        "[" xs:{Elem ","?}+ "]" <-> Root::Arr(xs);
+    }
+    Elem {
+        Id(x) <-> Elem::Id(x);
+    }
+}
+"#;
+        let parsed = crate::lang::parser::parse_program(shared_src).expect("parse shared");
+        let core = crate::lang::check_and_elaborate(&parsed).expect("elaborate shared");
+        let table = cached_lalr1_table(&core.grammars[0]);
+        assert!(
+            table.is_ll1,
+            "shared Sep1 + Sep1Trailing on non-nullable Elem must pass check_cfg_ll1"
+        );
+
+        // Trailing-separator list over a nullable element (`OptElem -> Id?`) is ambiguous
+        // (`[ , ]` = 1 elem + trailing comma vs 2 elems) and must NOT be classified LL(1).
+        let null_elem_src = r#"
+enum OptElem { Maybe(Option<Str>) }
+enum Root { Arr(List<OptElem>) }
+tokens NullLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar NullTrailingG: NullLex <-> Root {
+    Root {
+        "[" xs:{OptElem ","?}+ "]" <-> Root::Arr(xs);
+    }
+    OptElem {
+        x:Id? <-> OptElem::Maybe(x);
+    }
+}
+"#;
+        let p2 = crate::lang::parser::parse_program(null_elem_src).expect("parse null_elem");
+        let c2 = crate::lang::check_and_elaborate(&p2).expect("elaborate null_elem");
+        let t2 = cached_lalr1_table(&c2.grammars[0]);
+        assert!(
+            !t2.is_ll1,
+            "Sep1Trailing over nullable OptElem must be rejected by check_cfg_ll1"
+        );
+
+        // Unseparated `Many0` and `Many1` over a nullable element are infinitely ambiguous and
+        // must also be rejected by `check_cfg_ll1`.
+        for (quant, label) in [("*", "Many0"), ("+", "Many1")] {
+            let null_many_src = format!(
+                r#"
+enum OptElem {{ Maybe(Option<Str>) }}
+enum Root {{ Seq(List<OptElem>) }}
+tokens NullManyLex {{
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}}
+grammar NullManyG: NullManyLex <-> Root {{
+    Root {{
+        "[" xs:OptElem{quant} "]" <-> Root::Seq(xs);
+    }}
+    OptElem {{
+        x:Id? <-> OptElem::Maybe(x);
+    }}
+}}
+"#
+            );
+            let pm = crate::lang::parser::parse_program(&null_many_src).expect("parse null many");
+            let cm = crate::lang::check_and_elaborate(&pm).expect("elaborate null many");
+            let tm = cached_lalr1_table(&cm.grammars[0]);
+            assert!(
+                !tm.is_ll1,
+                "{label} over nullable OptElem must be rejected by check_cfg_ll1"
+            );
+        }
     }
 }

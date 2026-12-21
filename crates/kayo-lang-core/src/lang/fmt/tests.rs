@@ -2145,3 +2145,69 @@ grammar InlineDsl : InlineLex <-> InlineMod {
         "format_grammar_range(0..len) must NOT inject blank lines into an unadorned inline list"
     );
 }
+
+#[test]
+fn fmt32_hardening_and_cow_perf_regressions() {
+    // F1: Multi-line leading block comments MUST stay on separate lines (never smashed onto one line).
+    let f1_src = "fn f() -> Int {\n    /* a */\n    /* b */\n    1\n}\n";
+    let f1_out = super::format_source(f1_src).expect("F1 multi-line block comments");
+    assert_eq!(f1_out, f1_src, "F1: multi-line block comments must not smash");
+
+    // F2: Inline `/* kayo-fmt: off */ /* kayo-fmt: on */` preserves spacing and newline before
+    //     subsequent active comment.
+    let f2_src = "fn f(a: Int, b: Int) -> Int {\n    /* kayo-fmt: off */ /* kayo-fmt: on */\n    // active comment\n    a + b\n}\n";
+    let f2_out = super::format_source(f2_src).expect("F2 inline on + newline + comment");
+    assert_eq!(f2_out, f2_src, "F2: inline off..on followed by newline + comment drifted");
+
+    // F4: Whitespace-prefixed comment DFA (`" #[^\n]*"`) must NOT be swallowed by `has_ws_skip`.
+    let ws_comment_spec = r#"
+enum Doc { Pair(Str, Str) }
+tokens WsCommentLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] SpHashComment = " #[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar WsCommentG : WsCommentLex <-> Doc {
+    Doc {
+        a:Ident b:Ident <-> Doc::Pair(a, b);
+    }
+}
+"#;
+    let ws_core = crate::lang::elaborate_spec(ws_comment_spec).expect("elaborate WsCommentG");
+    let ws_g = ws_core
+        .grammars
+        .iter()
+        .find(|g| g.name == "WsCommentG")
+        .expect("WsCommentG");
+    let ws_src = "foo # keep this comment\nbar\n";
+    let ws_out = super::format_grammar_source(ws_g, ws_src).expect("F4 format WsCommentG");
+    assert!(
+        ws_out.contains("# keep this comment"),
+        "F4: whitespace-prefixed comment was dropped: {ws_out:?}"
+    );
+
+    // F5: Bare `\r` line endings inside pure-whitespace gaps normalize cleanly to `\n`.
+    let f5_src = "fn f() -> Int {\r    1\r}\r";
+    let f5_out = super::format_source(f5_src).expect("F5 bare CR");
+    assert!(!f5_out.contains('\r'), "F5: bare CR remained in {f5_out:?}");
+    assert_eq!(f5_out, "fn f() -> Int {\n    1\n}\n");
+
+    // F7: No spurious blank line injected inside `// kayo-fmt: off .. // kayo-fmt: on`, AND
+    //     tightened verbatim oracle rejects interior blank-line drift!
+    let f7_src = "struct S {\n    a: U8,\n}\n\n// kayo-fmt: off\nfn  raw( x : U8 ) -> U8 {  x  }\n// kayo-fmt: on\n\nfn ok(x: U8) -> U8 {\n    x\n}\n";
+    let f7_out = super::format_source(f7_src).expect("F7 verbatim off..on");
+    assert_eq!(
+        f7_out, f7_src,
+        "F7: formatter must not inject blank line before `// kayo-fmt: on`"
+    );
+
+    // Copy-on-write `VerifyThenEmitSink`: clean file returns `Cow::Borrowed` (zero output alloc!).
+    let eng = super::kayo_tables::kayo_lang_engine();
+    let parsed = super::parse_kayo_cst(f7_src);
+    let (cow, _, _) =
+        super::generic::format_grammar_cst_cow(&eng.runtime, &parsed, &eng.policy, f7_src, None, false);
+    assert!(
+        matches!(cow, std::borrow::Cow::Borrowed(_)),
+        "clean canonical input must return Cow::Borrowed without allocating output String"
+    );
+}

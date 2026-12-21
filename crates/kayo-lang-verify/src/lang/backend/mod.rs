@@ -11,12 +11,13 @@ pub use kayo_lang_core::lang::backend_api::{Backend, BackendOutput, EmittedFile}
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
 
-/// Runs lightweight dry-run backend refusal checks (Lean, Native, Tooling) without materializing
-/// full emitted Lean/Rust source text.
+/// Runs lightweight dry-run backend refusal checks (const evaluation, Tier B/C grammar guards,
+/// and Native call targets) without materializing full emitted Lean/Rust source text.
+/// Lean-specific call-target checks run inside [`lean::LeanBackend::emit`] whenever Lean is active.
 ///
 /// # Errors
-/// Returns [`LangError::Backend`] if any sibling backend would refuse `core` (for example Tier
-/// B/C grammars unsupported by Native/Lean, or invalid const evaluation for Lean).
+/// Returns [`LangError::Backend`] if `core` would be refused by Native/const checks (for example
+/// Tier B/C grammars unsupported by `NativeBackend`, unqualified intrinsics, or invalid const eval).
 pub fn dry_check_backends(core: &CoreProgram) -> Result<(), LangError> {
     if !core.consts.is_empty() {
         crate::lang::core_eval::check_constants(core).map_err(|detail| LangError::Backend {
@@ -34,6 +35,92 @@ pub fn dry_check_backends(core: &CoreProgram) -> Result<(), LangError> {
                 ),
             });
         }
+    }
+    check_backend_call_targets(core, "native", true)?;
+    Ok(())
+}
+
+/// Checks that every `Expr::Call` target in `core` is supported by `backend` (returning a clean
+/// [`LangError::Backend`] instead of letting unsupported operations emit broken target code).
+pub(crate) fn check_backend_call_targets(
+    core: &CoreProgram,
+    backend: &'static str,
+    allow_unparse_and_cst: bool,
+) -> Result<(), LangError> {
+    use crate::lang::core_ir::{CalleeTarget, Expr, GrammarOp, GrammarSourceKind, for_each_child};
+
+    fn walk(
+        core: &CoreProgram,
+        e: &Expr,
+        backend: &'static str,
+        allow_unparse_and_cst: bool,
+        err: &mut Option<LangError>,
+    ) {
+        if err.is_some() {
+            return;
+        }
+        if let Expr::Call {
+            callee, target, ..
+        } = e
+        {
+            match target {
+                CalleeTarget::Fn(_)
+                | CalleeTarget::Query(_)
+                | CalleeTarget::Law(_)
+                | CalleeTarget::Mapping { .. } => {}
+                CalleeTarget::Grammar { grammar, op } => match op {
+                    GrammarOp::Parse
+                    | GrammarOp::ParseStr
+                    | GrammarOp::Lex
+                    | GrammarOp::Highlight => {}
+                    GrammarOp::Unparse | GrammarOp::ParseCst | GrammarOp::UnparseCst => {
+                        if !allow_unparse_and_cst {
+                            *err = Some(LangError::Backend {
+                                backend,
+                                detail: format!(
+                                    "grammar operation `{callee}` is unsupported by `{backend}` backend"
+                                ),
+                            });
+                            return;
+                        }
+                    }
+                    GrammarOp::ParseBytes | GrammarOp::UnparseBytes => {
+                        let is_bytes_grammar = core
+                            .grammars
+                            .iter()
+                            .find(|g| g.name == *grammar)
+                            .is_some_and(|g| g.source_kind == GrammarSourceKind::Bytes);
+                        if !allow_unparse_and_cst || !is_bytes_grammar {
+                            *err = Some(LangError::Backend {
+                                backend,
+                                detail: format!(
+                                    "grammar operation `{callee}` is unsupported by `{backend}` backend"
+                                ),
+                            });
+                            return;
+                        }
+                    }
+                },
+                CalleeTarget::Builtin(op) => {
+                    *err = Some(LangError::Backend {
+                        backend,
+                        detail: format!(
+                            "unqualified intrinsic `{callee}` ({op:?}) is unsupported by `{backend}` backend"
+                        ),
+                    });
+                    return;
+                }
+            }
+        }
+        for_each_child(e, &mut |child| {
+            walk(core, child, backend, allow_unparse_and_cst, err);
+        });
+    }
+
+    let mut err = None;
+    core.for_each_expr(|e| walk(core, e, backend, allow_unparse_and_cst, &mut err));
+    if let Some(e) = err {
+        return Err(e);
     }
     Ok(())
 }

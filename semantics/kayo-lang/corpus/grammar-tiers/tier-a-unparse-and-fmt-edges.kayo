@@ -255,6 +255,27 @@ grammar BracketScope: EdgeLex <-> BScopeExpr {
     }
 }
 
+// 12. DFA-native multi-candidate hex prefix/sign-case + decimal fallback in `G_unparse`.
+tokens HexFallbackLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    HexMix: U32 = "0x0|0X[1-9a-f][0-9a-f]*",
+    HexSignCase: Int = "0x[0-9A-F]+|-0x[0-9a-f]+",
+    HexOrNegDec: Int = "0x[0-9a-f]+|-[0-9]+",
+}
+
+enum HexFallbackVal {
+    Mix(U32),
+    SignCase(Int),
+    OrNegDec(Int),
+}
+
+grammar HexFallbackLang: HexFallbackLex <-> HexFallbackVal {
+    "m" HexMix(v) <-> HexFallbackVal::Mix(v);
+    "s" HexSignCase(v) <-> HexFallbackVal::SignCase(v);
+    "d" HexOrNegDec(v) <-> HexFallbackVal::OrNegDec(v);
+}
+
 test edge_unparse_highlight_and_passthrough {
     let ast = EProg::Run(EExpr::Mul(
         EExpr::Add(EExpr::Lit(1), EExpr::Lit(2)),
@@ -303,6 +324,20 @@ test edge_unparse_highlight_and_passthrough {
     let bs_txt = BracketScope_unparse(bs_ast);
     let rt_bs = bs_txt == "( 1 + 2 ) * 3" && BracketScope_parse_str(bs_txt) == Option::Some(bs_ast);
 
+    let hf_mix0 = HexFallbackLang_unparse(HexFallbackVal::Mix(0));
+    let hf_mix1a = HexFallbackLang_unparse(HexFallbackVal::Mix(26));
+    let hf_pos = HexFallbackLang_unparse(HexFallbackVal::SignCase(10));
+    let hf_neg = HexFallbackLang_unparse(HexFallbackVal::SignCase(-10));
+    let hf_dec = HexFallbackLang_unparse(HexFallbackVal::OrNegDec(-5));
+    let rt_hf = hf_mix0 == "m 0x0"
+        && hf_mix1a == "m 0X1a"
+        && hf_pos == "s 0xA"
+        && hf_neg == "s -0xa"
+        && hf_dec == "d -5"
+        && HexFallbackLang_parse_str(hf_mix1a) == Option::Some(HexFallbackVal::Mix(26))
+        && HexFallbackLang_parse_str(hf_neg) == Option::Some(HexFallbackVal::SignCase(-10))
+        && HexFallbackLang_parse_str(hf_dec) == Option::Some(HexFallbackVal::OrNegDec(-5));
+
     let hl = EdgeLang_highlight(["u8", "f32", "foo", "(", "1", ",", "2", ")"]);
-    ((((rt_prec, rt_hex), (rt_mp, rt_strat)), ((rt_ret, rt_sp), rt_bt)), (((rt_sb, rt_prim), rt_bs), hl))
+    ((((rt_prec, rt_hex), (rt_mp, rt_strat)), ((rt_ret, rt_sp), rt_bt)), (((rt_sb, rt_prim), (rt_bs, rt_hf)), hl))
 }

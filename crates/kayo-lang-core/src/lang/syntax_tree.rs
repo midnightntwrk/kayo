@@ -379,6 +379,9 @@ pub struct SyntaxArena {
     pub children: Vec<ArenaChild>,
     /// Flat trivia pool sliced by `ArenaToken::{lead,trail}_{start,len}`.
     pub trivia: Vec<ArenaTrivia>,
+    /// Conservative `O(1)` hint: `false` guarantees zero `kayo-fmt: off/on` toggles exist anywhere
+    /// in this arena so verbatim-region checks and `off_ranges` scans short-circuit in `O(1)`.
+    pub has_fmt_toggle: bool,
 }
 
 impl SyntaxArena {
@@ -393,7 +396,15 @@ impl SyntaxArena {
             tokens: Vec::with_capacity(approx_toks),
             children: Vec::with_capacity(approx_toks * 4),
             trivia: Vec::with_capacity(approx_toks * 2),
+            has_fmt_toggle: false,
         }
+    }
+
+    /// Pushes the root node and computes the `O(1)` `has_fmt_toggle` hint once per file.
+    pub fn finalize_root(&mut self, kind: SyntaxKind, children: &[ArenaChild]) {
+        self.root = self.push_node(kind, children, 0, false);
+        self.has_fmt_toggle =
+            self.node(self.root).has_comments() && self.src.contains("kayo-fmt:");
     }
 
     /// Returns the backing source text.

@@ -314,6 +314,8 @@ pub struct AuditOptions {
     pub mutation_cap: usize,
     /// Run live Z3 proofs (laws, overlaps, bounds).
     pub run_prove: bool,
+    /// Run deterministic generated differential & grammar parity fuzzing (`--no-fuzz` disables).
+    pub run_fuzz: bool,
     /// Maximum number of gaps emitted by `--next`.
     pub next_limit: usize,
     /// Enforce soundness and configured gate requirements.
@@ -333,6 +335,7 @@ impl AuditOptions {
             object_legs: object_legs.map(<[CompareLeg]>::to_vec),
             prove: (!self.run_prove).then_some(false),
             mutations: (!self.run_mutations).then_some(false),
+            fuzz: (!self.run_fuzz).then_some(false),
         }
     }
 
@@ -342,13 +345,16 @@ impl AuditOptions {
         spec_legs: Option<&[CompareLeg]>,
         oracle_legs: Option<&[CompareLeg]>,
         flow_meta: &FlowAuditMetadata,
+        extra_needs_proofs: bool,
+        supports_fuzz: bool,
     ) -> EffectiveExecutionPlan {
         EffectiveExecutionPlan::resolve(
             &self.plan_request(object_legs),
             &ManifestPlanInputs {
                 spec_legs,
                 oracle_legs,
-                needs_proofs: flow_meta.audit.needs_proofs(),
+                needs_proofs: flow_meta.audit.needs_proofs() || extra_needs_proofs,
+                supports_fuzz,
             },
         )
     }
@@ -365,6 +371,7 @@ impl Default for AuditOptions {
             run_mutations: true,
             mutation_cap: 8,
             run_prove: true,
+            run_fuzz: true,
             next_limit: 15,
             gate: false,
             paranoid: false,

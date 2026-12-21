@@ -579,13 +579,6 @@ fn make_syntax_corrupted_twin(src: &str, idx: usize) -> String {
     }
 }
 
-fn summary_error(err: impl std::fmt::Display) -> LangError {
-    LangError::Backend {
-        backend: "fuzz",
-        detail: format!("fuzz summary cache failure: {err}"),
-    }
-}
-
 fn check_batch_length(leg: &str, expected: usize, actual: usize) -> Result<(), LangError> {
     if expected != actual {
         return Err(LangError::Backend {
@@ -593,61 +586,6 @@ fn check_batch_length(leg: &str, expected: usize, actual: usize) -> Result<(), L
             detail: format!("{leg} batch length mismatch (expected {expected}, got {actual})"),
         });
     }
-    Ok(())
-}
-
-fn read_summary(
-    cache: &dyn crate::lang::cache::ArtifactCache,
-    key: &crate::lang::cache::CacheKey,
-) -> Result<Option<FuzzAuditSummary>, LangError> {
-    use crate::lang::cache::CacheError;
-    let miss_on_corruption = |err: CacheError| match err {
-        CacheError::Integrity(_) | CacheError::Serialization(_) => Ok(None),
-        other => Err(summary_error(other)),
-    };
-    let digest = match cache.get_ref(key.domain, key) {
-        Ok(Some(digest)) => digest,
-        Ok(None) => return Ok(None),
-        Err(err) => return miss_on_corruption(err),
-    };
-    let blob = match cache.get_blob(&digest) {
-        Ok(Some(blob)) => blob,
-        Ok(None) => return Ok(None),
-        Err(err) => return miss_on_corruption(err),
-    };
-    if blob.kind != crate::lang::cache::CacheArtifactKind::OutcomeRecord
-        || blob.schema != key.schema_version
-    {
-        return Ok(None);
-    }
-    let Ok(cached) = serde_json::from_slice::<FuzzAuditSummary>(&blob.payload) else {
-        return Ok(None);
-    };
-    if cached.total_programs != WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2 {
-        return Ok(None);
-    }
-    Ok(Some(cached))
-}
-
-fn store_summary(
-    cache: &dyn crate::lang::cache::ArtifactCache,
-    key: &crate::lang::cache::CacheKey,
-    summary: &FuzzAuditSummary,
-) -> Result<(), LangError> {
-    let bytes = serde_json::to_vec(summary).map_err(summary_error)?;
-    let lease = cache.acquire_lease(key.domain).map_err(summary_error)?;
-    let digest = cache
-        .put_blob(
-            crate::lang::cache::CacheArtifactKind::OutcomeRecord,
-            key.schema_version,
-            &[],
-            &bytes,
-        )
-        .map_err(summary_error)?;
-    cache
-        .put_ref(key.domain, key, digest)
-        .map_err(summary_error)?;
-    drop(lease);
     Ok(())
 }
 
@@ -699,30 +637,25 @@ pub(super) fn run_generated_differential_fuzz(
     eval_fn: &str,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     outcomes_cache: &Outcomes<'_>,
-    artifact_cache: Option<&dyn crate::lang::cache::ArtifactCache>,
     include_lean: bool,
 ) -> Result<FuzzAuditSummary, LangError> {
     let seed = active_seed();
     let lean = include_lean && crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none();
     let hooks_digest = compute_hooks_digest(wasm_hooks);
-    let toolchain = artifact_cache.map(|_| crate::lang::cache::detect_external_tools());
-    let artifact_cache = artifact_cache.filter(|cache| {
-        !cache.is_persistent() || toolchain.as_ref().is_some_and(ToolchainId::is_persistable)
-    });
-    let summary_cache_key = toolchain.filter(|_| artifact_cache.is_some()).map(|tc| {
+    let expected_total = WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2;
+    let make_summary_key = |tc: &ToolchainId| {
         summary_key(
-            tc,
+            tc.clone(),
             &base_core.semantic_digest,
             eval_fn,
             seed,
             &hooks_digest,
             lean,
         )
-    });
+    };
 
-    if let (Some(cache), Some(key)) = (artifact_cache, summary_cache_key.as_ref())
-        && let Some(cached) = read_summary(cache, key)?
-    {
+    if let Some(cached) = outcomes_cache.read_json::<FuzzAuditSummary>(make_summary_key)? {
+        check_batch_length("cached fuzz", expected_total, cached.total_programs)?;
         return Ok(cached);
     }
 
@@ -914,6 +847,7 @@ pub(super) fn run_generated_differential_fuzz(
                         seed,
                         chunk_index: chunk_id as u64,
                     }),
+                    test_refs.len(),
                     || {
                         evaluate_core_leg_batch_with_hooks(
                             leg.leg(),
@@ -973,10 +907,8 @@ pub(super) fn run_generated_differential_fuzz(
         failures,
     };
 
-    if summary.failed == 0
-        && let (Some(cache), Some(key)) = (artifact_cache, summary_cache_key.as_ref())
-    {
-        store_summary(cache, key, &summary)?;
+    if summary.failed == 0 {
+        outcomes_cache.store_json(make_summary_key, &summary)?;
     }
 
     Ok(summary)
@@ -1059,29 +991,48 @@ mod tests {
     fn cached_fuzz_summary_must_account_for_the_entire_batch() {
         use crate::lang::cache::MemoryCache;
         let cache = MemoryCache::new();
-        let key = FuzzSummaryKey {
-            base_digest: "test",
-            eval_fn: "eval",
-            seed: DEFAULT_FUZZ_SEED,
-            tables_digest: [0; 32],
-            lean_leg: false,
-            hooks_digest: "",
-        }
-        .to_cache_key(ToolchainId::ephemeral());
-        assert!(read_summary(&cache, &key).expect("miss").is_none());
-        store_summary(&cache, &key, &FuzzAuditSummary::default()).expect("write");
+        let outcomes = Outcomes::new(Some(&cache));
+        let make_key = |tc: &ToolchainId| {
+            FuzzSummaryKey {
+                base_digest: "test",
+                eval_fn: "eval",
+                seed: DEFAULT_FUZZ_SEED,
+                tables_digest: [0; 32],
+                lean_leg: false,
+                hooks_digest: "",
+            }
+            .to_cache_key(tc.clone())
+        };
         assert!(
-            read_summary(&cache, &key)
-                .expect("a partial summary is a miss, not a failure")
+            outcomes
+                .read_json::<FuzzAuditSummary>(make_key)
+                .expect("miss")
                 .is_none()
         );
+        outcomes
+            .store_json(make_key, &FuzzAuditSummary::default())
+            .expect("write");
+        let cached = outcomes
+            .read_json::<FuzzAuditSummary>(make_key)
+            .expect("read")
+            .expect("present");
+        let err = check_batch_length(
+            "cached fuzz",
+            WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2,
+            cached.total_programs,
+        )
+        .expect_err("partial summary");
+        assert!(err.to_string().contains("batch length mismatch"));
         let full = FuzzAuditSummary {
             total_programs: WELL_TYPED_COUNT + CORRUPTED_COUNT + ALPHA_PAIR_COUNT * 2,
             ..FuzzAuditSummary::default()
         };
-        store_summary(&cache, &key, &full).expect("rewrite");
+        outcomes.store_json(make_key, &full).expect("rewrite");
         assert_eq!(
-            read_summary(&cache, &key).expect("hit").map(|s| s.total_programs),
+            outcomes
+                .read_json::<FuzzAuditSummary>(make_key)
+                .expect("hit")
+                .map(|s| s.total_programs),
             Some(full.total_programs)
         );
     }

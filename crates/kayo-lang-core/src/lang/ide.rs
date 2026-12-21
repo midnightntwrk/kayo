@@ -811,10 +811,7 @@ fn collect_kayo_top_items(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<No
         if let Some(child) = el.as_node() {
             let cn = cst.arena.node(child);
             let is_wrapper = cst.prod_info(cn.kind).is_some_and(|m| {
-                m.is_recursive_list
-                    || m.nonterm == "KProgram"
-                    || m.nonterm == "KTopItemList"
-                    || m.nonterm.starts_with("__many")
+                m.is_recursive_list || m.nonterm == "KProgram" || m.nonterm.starts_with("__many")
             });
             if is_wrapper {
                 collect_kayo_top_items(cst, child, out);

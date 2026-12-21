@@ -55,7 +55,17 @@ impl Direct<'_> {
             Expr::ListCons { head, tail, .. } => {
                 format!("({} :: {})", self.emit(head)?, self.emit(tail)?)
             }
-            Expr::Call { callee, args, .. } if self.types.pure.contains(callee) => {
+            Expr::Call {
+                callee,
+                target,
+                args,
+                ..
+            } if matches!(
+                target,
+                crate::lang::core_ir::CalleeTarget::Fn(_)
+                    | crate::lang::core_ir::CalleeTarget::Mapping { .. }
+            ) && self.types.pure.contains(callee) =>
+            {
                 format!("(__kayo_fn_{callee} {})", self.args(args, " ")?)
             }
             Expr::QualCall {

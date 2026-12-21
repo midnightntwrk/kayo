@@ -371,12 +371,12 @@ def dfaScan (trans : ByteArray) (bn : Nat) : Nat → Nat → Option Nat
     else dfaScan trans bn fuel (k + 1)
 
 def runDfa (start : Nat) (stateOff trans accept : ByteArray) (tok : String) : Bool :=
-  let step (st : Nat) (b : UInt8) : Option Nat :=
-    let lo := readU24 stateOff st
-    let hi := readU24 stateOff (st + 1)
-    dfaScan trans b.toNat (hi - lo) lo
   if tok.isEmpty then false
   else
+    let step (st : Nat) (b : UInt8) : Option Nat :=
+      let lo := readU24 stateOff st
+      let hi := readU24 stateOff (st + 1)
+      dfaScan trans b.toNat (hi - lo) lo
     match tok.toUTF8.toList.foldlM step start with
     | some st => accept[st]?.getD 48 == 49
     | none => false
@@ -540,6 +540,11 @@ def parseLoop : Nat → List Nat → List Value → List String → KayoParseSta
           | none => .rejected
           | some (states', vs') => parseLoop n states' vs' ts'
 
+def isUtf8Boundary (bs : ByteArray) (p : Nat) : Bool :=
+  match bs[p]? with
+  | none => true
+  | some b => b < 128 || b ≥ 192
+
 def skipTrivia (bs : ByteArray) (pos : Nat) : Option Nat :=
   let rec go : Nat → Nat → Option Nat
     | 0, p => some p
@@ -550,7 +555,9 @@ def skipTrivia (bs : ByteArray) (pos : Nat) : Option Nat :=
         | some b => if isAsciiWsByte b then go fuel (p + 1) else some p
         | none => some p
       else
-        let best := skipDfas.foldl (fun acc f => match f bs p with | some len => max acc len | none => acc) 0
+        let best := skipDfas.foldl (fun acc f => match f bs p with
+          | some len => if len > 0 && isUtf8Boundary bs (p + len) then max acc len else acc
+          | none => acc) 0
         if best > 0 then go fuel (p + best)
         else if hasBlockSlashStar && bs[p]? == some 47 && bs[p + 1]? == some 42 then none
         else some p

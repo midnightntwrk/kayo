@@ -1,0 +1,47 @@
+// 229: Multi-leg parity for `G_lex` skipping `//` & `/* ... */` comments (when undeclared),
+// scanning `"..."` strings, single-UTF8-char fallback for undeclared punctuation (`@`),
+// and user functions named `*_lex` / `*_parse` / `*_decode` falling through to `w.fns`.
+
+tokens LexHygieneLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(number)]
+    Num: Int = "[0-9]+",
+}
+
+enum LexHygieneExpr {
+    Lit(Int),
+    Add(LexHygieneExpr, LexHygieneExpr),
+}
+
+grammar LexHygieneLang: LexHygieneLex <-> LexHygieneExpr {
+    a "+" b <-> LexHygieneExpr::Add(a, b);
+    Num(n) <-> LexHygieneExpr::Lit(n);
+
+    precedence {
+        left LexHygieneExpr::Add;
+    }
+}
+
+fn my_lex(x: Int) -> Int {
+    x + 10
+}
+
+fn my_parse(x: Int) -> Int {
+    x * 2
+}
+
+fn my_decode(x: Int) -> Int {
+    x + 1
+}
+
+test grammar_lex_comments_strings_and_suffix_fn_hygiene {
+    (
+        (my_lex(5), my_parse(7), my_decode(9)),
+        (
+            LexHygieneLang_lex("1 + 2 // comment"),
+            LexHygieneLang_lex("1 /* skip */ + 2"),
+            LexHygieneLang_lex("\"hi\" @ 3"),
+        ),
+    )
+}

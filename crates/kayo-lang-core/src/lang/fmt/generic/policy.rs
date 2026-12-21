@@ -163,6 +163,19 @@ pub struct ProdFormatInfo {
     pub(super) verbatim_cov_key: Option<String>,
 }
 
+/// 2-bit L1-resident spacing & merge-safety classification for `(prev_tid, next_tid)` pairs at
+/// root scope (`FMT-32`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum RootSpace {
+    /// Tight (`no space`) AND statically proven merge-free under every lexer/comment/hazard DFA!
+    NoSpaceSafe = 0b00,
+    /// Space required.
+    Space = 0b01,
+    /// Tight (`no space`), but Pass 2 must check `tokens_merge_under_lexer` dynamically.
+    NoSpaceCheckMerge = 0b10,
+}
+
 #[doc(hidden)]
 #[derive(Debug, Default, Clone)]
 pub struct CompiledFormatPolicy {
@@ -731,7 +744,7 @@ impl CompiledFormatPolicy {
         }
         for _ in 0..4 {
             let mut changed = false;
-            for (pidx, prod) in rt.table.cfg.prods.iter().enumerate() {
+            for prod in &rt.table.cfg.prods {
                 if prod.rhs.len() == 1
                     && let crate::lang::grammar_lr::CfgSym::NonTerm(child_nt) = prod.rhs[0]
                     && prod.lhs < nt_sep.len()
@@ -742,7 +755,6 @@ impl CompiledFormatPolicy {
                     nt_sep[prod.lhs] = Some(s);
                     changed = true;
                 }
-                let _ = pidx;
             }
             if !changed {
                 break;
@@ -764,10 +776,12 @@ impl CompiledFormatPolicy {
             }
         }
 
-        // Precompute L1-resident bitmatrix for root-scope + default spacing (`FMT-27`).
+        // Precompute L1-resident 2-bit matrix for root-scope spacing + static merge-freedom
+        // (`FMT-27`/`FMT-32`): eliminates >95% of `tokens_merge_under_lexer` DFA walks in Pass 2!
         let root_space_stride = terms.len();
-        let total_bits = root_space_stride.saturating_mul(root_space_stride);
-        let mut root_space_bits = vec![0u64; total_bits.div_ceil(64)];
+        let merge_safe = rt.build_pair_merge_safe_matrix();
+        let total_2bits = root_space_stride.saturating_mul(root_space_stride);
+        let mut root_space_bits = vec![0u64; total_2bits.div_ceil(32)];
         let root_tf = &scopes[0].term_flags;
         for p in 0..root_space_stride {
             let pf_root = root_tf[p];
@@ -785,9 +799,16 @@ impl CompiledFormatPolicy {
                     !((nf_def & TF_DEFAULT_NO_SPACE_BEFORE) != 0
                         || (pf_def & TF_DEFAULT_NO_SPACE_AFTER) != 0)
                 };
-                if want_space {
-                    let bit_idx = row_base + n;
-                    root_space_bits[bit_idx >> 6] |= 1u64 << (bit_idx & 63);
+                let cell_idx = row_base + n;
+                let code: u64 = if want_space {
+                    u64::from(RootSpace::Space as u8)
+                } else if merge_safe[cell_idx] {
+                    u64::from(RootSpace::NoSpaceSafe as u8)
+                } else {
+                    u64::from(RootSpace::NoSpaceCheckMerge as u8)
+                };
+                if code != 0 {
+                    root_space_bits[cell_idx >> 5] |= code << ((cell_idx & 31) * 2);
                 }
             }
         }
@@ -864,16 +885,21 @@ impl CompiledFormatPolicy {
         self.prod_plans.get(prod_idx)
     }
 
-    /// `O(1)` L1-resident lookup for root-scope + default spacing (`None` if either terminal ID is
-    /// synthetic `u16::MAX` / out of bounds).
+    /// `O(1)` L1-resident 2-bit lookup for root-scope spacing + static merge-safety (`None` if
+    /// either terminal ID is synthetic `u16::MAX` / out of bounds).
     #[inline]
-    pub(super) fn root_space_raw(&self, prev_tid: u16, next_tid: u16) -> Option<bool> {
+    pub(super) fn root_space_mode(&self, prev_tid: u16, next_tid: u16) -> Option<RootSpace> {
         let p = usize::from(prev_tid);
         let n = usize::from(next_tid);
         let stride = self.root_space_stride;
         if p < stride && n < stride {
-            let bit_idx = p * stride + n;
-            Some((self.root_space_bits[bit_idx >> 6] & (1u64 << (bit_idx & 63))) != 0)
+            let cell_idx = p * stride + n;
+            let bits = ((self.root_space_bits[cell_idx >> 5] >> ((cell_idx & 31) * 2)) & 0b11) as u8;
+            Some(match bits {
+                0b00 => RootSpace::NoSpaceSafe,
+                0b01 => RootSpace::Space,
+                _ => RootSpace::NoSpaceCheckMerge,
+            })
         } else {
             None
         }

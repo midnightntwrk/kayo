@@ -12,8 +12,9 @@ pub mod store;
 
 pub use digest::{ContentDigest, digest_bytes};
 pub use exe::{
-    EPHEMERAL_EXE_DIGEST, ExeFingerprintError, WASM32_EXE_DIGEST, exe_fingerprint,
-    exe_fingerprint_status, is_dynamic_loader_name, is_lower_hex_digest, pin_current_exe,
+    EPHEMERAL_EXE_DIGEST, ExeFingerprintError, ExeStat, FileStat, WASM32_EXE_DIGEST,
+    exe_fingerprint, exe_fingerprint_status, is_dynamic_loader_name, is_lower_hex_digest,
+    pin_current_exe, pinned_exe_stat,
 };
 
 use std::any::Any;

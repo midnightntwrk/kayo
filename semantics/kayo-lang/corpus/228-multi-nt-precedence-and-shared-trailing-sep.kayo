@@ -1,0 +1,52 @@
+// 228: Multi-nonterminal grammar with precedence and BOTH non-trailing `Sep1` (`call(a, b)`)
+// and trailing-separator `Sep1Trailing` (`[a, b,]`) sharing the same `(Arg, ",")` separator
+// (verifies `CoreGrammar::all_rules`, multi-NT unparse table emission, and `check_cfg_ll1`).
+
+tokens MultiSepLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(number)]
+    Num: Int = "[0-9]+",
+    #[highlight(identifier)]
+    Id: Str = "[a-z]+",
+}
+
+enum MArg {
+    Val(Int),
+}
+
+enum MExpr {
+    Lit(Int),
+    Add(MExpr, MExpr),
+    Mul(MExpr, MExpr),
+    Call(Str, List<MArg>),
+    Arr(List<MArg>),
+}
+
+grammar MultiSepLang: MultiSepLex <-> MExpr {
+    MExpr {
+        a "+" b <-> MExpr::Add(a, b);
+        a "*" b <-> MExpr::Mul(a, b);
+        Id(f) "(" xs:{MArg ","}+ ")" <-> MExpr::Call(f, xs);
+        "[" xs:{MArg ","?}+ "]" <-> MExpr::Arr(xs);
+        Num(n) <-> MExpr::Lit(n);
+
+        precedence {
+            left MExpr::Mul;
+            left MExpr::Add;
+        }
+    }
+
+    MArg {
+        Num(n) <-> MArg::Val(n);
+    }
+}
+
+test multi_nt_prec_and_shared_trailing_sep {
+    (
+        MultiSepLang_parse_str("1 + 2 * 3"),
+        MultiSepLang_parse_str("f(1, 2)"),
+        MultiSepLang_parse_str("f(1, 2,)"),
+        MultiSepLang_parse_str("[3, 4,]"),
+    )
+}

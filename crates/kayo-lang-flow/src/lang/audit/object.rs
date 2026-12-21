@@ -202,10 +202,10 @@ impl Driver<'_> {
                 case.legs.insert(
                     format!("object:{}", leg.as_str()),
                     LegCell {
-                        status: LegCellStatus::NotRun,
+                        status: LegCellStatus::NotApplicable,
                         output: None,
                         detail: Some(format!(
-                            "not run: elaboration refused statically ({})",
+                            "not applicable: elaboration refused statically ({})",
                             super::spec_flow::describe_canonical_outcome(&reference).1
                         )),
                     },
@@ -223,6 +223,7 @@ impl Driver<'_> {
                         timeout_secs: self.timeout.as_secs(),
                         budget: KORE_LEAN_BUDGET,
                     }),
+                    1,
                     || {
                         vec![match leg {
                             CompareLeg::CoreEval => reference.clone(),

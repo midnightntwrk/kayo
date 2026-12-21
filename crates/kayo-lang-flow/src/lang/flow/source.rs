@@ -63,6 +63,25 @@ impl KayoFlowManifest {
             None
         }
     }
+
+    /// Resolves the primary `driver = "source"` single-file evaluation function name consistently
+    /// across corpus preparation and grammar/fuzz parity checks (preferring `kind == "end"` over
+    /// `kind == "check"`, skipping host-tool `kind == "fmt"` and module-graph `applies_to = "modules"`
+    /// projections, and falling back to `[spec].eval`).
+    #[must_use]
+    pub fn primary_source_eval(&self) -> &str {
+        self.projection
+            .iter()
+            .find(|p| p.kind == "end" && p.applies_to != Domain::Modules)
+            .or_else(|| {
+                self.projection
+                    .iter()
+                    .find(|p| p.kind != "fmt" && p.applies_to != Domain::Modules)
+            })
+            .and_then(|p| p.eval.as_deref())
+            .or(self.spec.eval.as_deref())
+            .unwrap_or("eval_source")
+    }
 }
 
 pub(crate) struct ReviewInput {

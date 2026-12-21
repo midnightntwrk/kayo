@@ -41,6 +41,7 @@ Spec/EvalBaseEqns4.lean
 Spec/EvalBaseEqns5.lean
 Spec/EvalBaseEqns6.lean
 Spec/EvalBaseEqns7.lean
+Spec/EvalBaseEqns8.lean
 Spec/EvalCanon.lean
 Spec/EvalCmp.lean
 Spec/EvalDecls.lean

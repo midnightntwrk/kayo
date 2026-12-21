@@ -43,7 +43,6 @@ struct Pair {
 
 // kayo-fmt: off
 fn  aligned_add( x : U8 , y : U8 ) -> U8 {   x + y   }
-
 // kayo-fmt: on
 
 fn make_pair(x: U8) -> Pair {

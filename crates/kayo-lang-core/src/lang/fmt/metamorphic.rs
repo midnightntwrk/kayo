@@ -1365,6 +1365,209 @@ grammar HLang: HLex <-> HExpr {
                 // Exercises `{- -}` non-C block comment (no `*`, no `block` in name) + `<` + `-` + `>` 3-token literal merge!
                 "{- haskell\nblock -} < - a > <-> b\n",
             ),
+            (
+                "whitespace-prefixed-comment-dsl",
+                r#"
+enum WItem { Id(Str) }
+enum WProg { Block(List<WItem>) }
+tokens WLex {
+    #[skip] Nl = "[\r\n]+",
+    #[skip] SpHash = " #[^\n]*",
+    #[skip] Sp = "[ \t]+",
+    Ident: Str = "[a-z]+",
+}
+grammar WLang: WLex <-> WProg {
+    WProg -> WProg {
+        "{" xs:WItem+ "}" <-> WProg::Block(xs);
+    }
+    WItem -> WItem {
+        Ident(x) <-> WItem::Id(x);
+    }
+    format {
+        block WProg::Block;
+        line WProg::Block.xs;
+    }
+}
+"#,
+                "WLang",
+                // Exercises whitespace-prefixed `#[skip] SpHash = " #[^\n]*"` both inline and on own line INSIDE an indented block (`ind = 1`).
+                "{\nfoo # keep inline\n # keep own\nbar\n}\n",
+            ),
+            (
+                "ws-overlapping-comment-dsl",
+                r#"
+enum OItem { Id(Str) }
+enum OProg { Items(List<OItem>) }
+tokens OOverlapLex {
+    #[skip] Nl = "[\r\n]+",
+    #[skip] OptSpHash = " ?#[^\n]*",
+    #[skip] Sp = "[ \t]+",
+    Ident: Str = "[a-z]+",
+}
+grammar OOverlapLang: OOverlapLex <-> OProg {
+    OProg -> OProg {
+        xs:OItem+ <-> OProg::Items(xs);
+    }
+    OItem -> OItem {
+        Ident(x) <-> OItem::Id(x);
+    }
+    format {
+        line OProg::Items.xs;
+    }
+}
+"#,
+                "OOverlapLang",
+                // Exercises `ws_skips` vs `comment_skips` longest-match parity on BOTH own-line
+                // (`"   # keep"`) AND trailing (`"foo#trailing"`, `"bar  # two spaces"`) comments.
+                "   # keep\nfoo#trailing\n  # second\nbar  # two spaces\n",
+            ),
+            (
+                "opt-space-comment-dsl",
+                r#"
+enum OptItem { Id(Str) }
+enum OptProg { Items(List<OptItem>) }
+tokens OptLex {
+    #[skip] Sp = "[ \t]+",
+    #[skip] Nl = "[\r\n]+",
+    #[skip] OptCmt = " (#[^\n]*)?",
+    Ident: Str = "[a-z]+",
+}
+grammar OptSpaceLang: OptLex <-> OptProg {
+    OptProg -> OptProg {
+        xs:OptItem+ <-> OptProg::Items(xs);
+    }
+    OptItem -> OptItem {
+        Ident(x) <-> OptItem::Id(x);
+    }
+    format {
+        line OptProg::Items.xs;
+    }
+}
+"#,
+                "OptSpaceLang",
+                // Exercises pure-whitespace tie-break (`" "` between `a` and `b` must NOT become
+                // `LineComment(" ")`) alongside real `" # hello"` comments.
+                "a b\n # hello\nc\n",
+            ),
+            (
+                "newline-ws-overlapping-comment-dsl",
+                r#"
+enum NlItem { Id(Str) }
+enum NlProg { Items(List<NlItem>) }
+tokens NlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] OptSpHash = " ?#[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar NlOverlapLang: NlLex <-> NlProg {
+    NlProg -> NlProg {
+        xs:NlItem+ <-> NlProg::Items(xs);
+    }
+    NlItem -> NlItem {
+        Ident(x) <-> NlItem::Id(x);
+    }
+    format {
+        line NlProg::Items.xs;
+    }
+}
+"#,
+                "NlOverlapLang",
+                // Exercises newline/tab-spanning `Ws = "[ \t\r\n]+"` starting on bytes outside
+                // `comment_start_bytes` (`\n` and `\t` before `" #"`).
+                "a\n # hello\nb\t # tab\nc\n",
+            ),
+            (
+                "combined-ws-or-comment-dsl",
+                r#"
+enum CombItem { Id(Str) }
+enum CombProg { Items(List<CombItem>) }
+tokens CombLex {
+    #[skip] Nl = "[\r\n]+",
+    #[skip] WsOrCmt = "[ \t]+(#[^\n]*)?",
+    #[skip] Block = "/\\*[^*]*\\*/",
+    Ident: Str = "[a-z]+",
+}
+grammar CombSkipLang: CombLex <-> CombProg {
+    CombProg -> CombProg {
+        xs:CombItem+ <-> CombProg::Items(xs);
+    }
+    CombItem -> CombItem {
+        Ident(x) <-> CombItem::Id(x);
+    }
+    format {
+        line CombProg::Items.xs;
+    }
+}
+"#,
+                "CombSkipLang",
+                // Exercises pure-ASCII-whitespace matches winning `comment_m > ws_m` (0) under
+                // `WsOrCmt = "[ \t]+(#[^\n]*)?"` without ever becoming `LineComment(" ")`, plus
+                // inline `/* kayo-fmt: off */ ... /* kayo-fmt: on */` before a ws-prefixed comment.
+                "a b\n # keep\n/* kayo-fmt: off */ c /* kayo-fmt: on */ # after\nd\n",
+            ),
+            (
+                "bare-cr-and-trailing-sep-eof-blank-dsl",
+                r#"
+enum BItem { Id(Str) }
+enum BList { Arr(List<BItem>) }
+tokens BLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\r\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar BLang: BLex <-> BList {
+    BList -> BList {
+        "[" xs:{BItem ","?}+ "]" <-> BList::Arr(xs);
+    }
+    BItem -> BItem {
+        Ident(x) <-> BItem::Id(x);
+    }
+    format {
+        tight_before ",";
+        tight_inside "[" "]";
+        steerable BList::Arr.xs;
+    }
+}
+"#,
+                "BLang",
+                // Compound 2-axis probe: bare `\r` line endings + trailing separator + EOF blank lines!
+                "[\r a , // keep bare cr\rb , \r]\r\n\r\n",
+            ),
+            (
+                "fmt-on-doc-and-block-close-dsl",
+                r#"
+enum DStmt { Val(Str) }
+enum DDecl { Fn(Str, List<DStmt>) }
+enum DProg { Decls(List<DDecl>) }
+tokens DLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar DLang: DLex <-> DProg {
+    DProg -> DProg {
+        ds:DDecl+ <-> DProg::Decls(ds);
+    }
+    DDecl -> DDecl {
+        "fn" Ident(name) "(" ")" "{" body:DStmt+ "}" <-> DDecl::Fn(name, body);
+    }
+    DStmt -> DStmt {
+        Ident(x) ";" <-> DStmt::Val(x);
+    }
+    format {
+        blank_line DProg::Decls.ds;
+        block DDecl::Fn;
+        line DDecl::Fn.body;
+        tight_before ";";
+        tight_before "(";
+        tight_inside "(" ")";
+    }
+}
+"#,
+                "DLang",
+                // Compound 2-axis probe: `fmt: on` immediately before doc comment AND immediately before `}`!
+                "// kayo-fmt: off\nfn a(){x;}\n// kayo-fmt: on\n// doc stays attached\nfn b() {\n// kayo-fmt: off\ny;\n// kayo-fmt: on\n}\n",
+            ),
         ];
 
         let mut out = Vec::with_capacity(specs.len());
@@ -1408,6 +1611,26 @@ grammar HLang: HLex <-> HExpr {
                 };
             }
         };
+        if *label == "fmt-on-doc-and-block-close-dsl" {
+            if !formatted.contains("// kayo-fmt: on\n\n// doc stays attached\nfn b()") {
+                return MetamorphicOpResult {
+                    id: ID,
+                    probes,
+                    failure: Some(format!(
+                        "synthetic DSL `{label}` detached doc comment after `kayo-fmt: on`:\n{formatted}"
+                    )),
+                };
+            }
+            if formatted.contains("// kayo-fmt: on\n\n}") {
+                return MetamorphicOpResult {
+                    id: ID,
+                    probes,
+                    failure: Some(format!(
+                        "synthetic DSL `{label}` injected blank line before `}}` after `kayo-fmt: on`:\n{formatted}"
+                    )),
+                };
+            }
+        }
         // Resilient & range formatting + lint parity must also succeed cleanly on non-C DSLs.
         let rt = g.runtime_cache.runtime(g);
         let policy = super::generic::cached_format_policy_for(g);
