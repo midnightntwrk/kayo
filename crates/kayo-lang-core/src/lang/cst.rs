@@ -811,6 +811,9 @@ pub enum EbnfListKind {
     Many,
     /// Separated repetition (`{E sep}*` / `{E sep}+`) carrying its literal separator.
     Sep(String),
+    /// Separated repetition with one optional trailing separator (`{E sep?}*` / `{E sep?}+`)
+    /// carrying its literal separator.
+    SepTrailing(String),
 }
 
 /// Precedence operator arity classification for a CFG production.
@@ -837,7 +840,7 @@ pub struct GrammarProdMeta {
     pub ctor: Option<String>,
     /// Optional child binding names aligned 1:1 with `GreenNode::children`.
     pub child_bindings: Vec<Option<String>>,
-    /// EBNF repetition classification (`None` / `Many` / `Sep(lit)`).
+    /// EBNF repetition classification (`None` / `Many` / `Sep(lit)` / `SepTrailing(lit)`).
     pub ebnf_list: EbnfListKind,
     /// Structural recursion classification (true iff EBNF list OR self-recursive list nonterminal).
     pub is_recursive_list: bool,

@@ -1347,3 +1347,127 @@ fn fmt30c_ir_size_lint_only_parity_verify_sink_and_before_lints() {
         .unwrap_or_else(|e| panic!("VerifySink failed in {}: {e}", path.display()));
     }
 }
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "pins grammar, plan, layout, and mutant contracts for one DSL")]
+fn fmt30_trailing_optional_ebnf_sep_lists_synthesize_trailing_sep_without_steerable() {
+    use std::collections::BTreeSet;
+
+    use super::GenericFmtMutantKind as M;
+    use super::{FmtDirectiveKind, FmtTriviaShape};
+    use crate::lang::cst::{EbnfListKind, format_grammar_source, parse_grammar_cst_resilient};
+
+    let spec = r#"
+enum Item { N(Str) }
+enum Doc { Star(List<Item>), Plus(List<Item>), Plain(List<Item>) }
+tokens TrailLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Num: Str = "[0-9]+",
+}
+grammar TrailSep: TrailLex <-> Doc {
+    Doc {
+        "[" xs:{Item ","?}* "]" <-> Doc::Star(xs);
+        "(" xs:{Item ","?}+ ")" <-> Doc::Plus(xs);
+        "plain" "[" xs:{Item ","}* "]" <-> Doc::Plain(xs);
+    }
+    Item {
+        Num(n) <-> Item::N(n);
+    }
+}
+"#;
+    let core = crate::lang::elaborate_spec(spec).expect("elaborate TrailSep DSL");
+    let g = &core.grammars[0];
+
+    let rt = g.runtime_cache.runtime(g);
+    assert!(
+        rt.prod_meta
+            .iter()
+            .any(|m| m.ebnf_list == EbnfListKind::SepTrailing(",".to_owned())),
+        "`{{Item \",\"?}}*` / `{{Item \",\"?}}+` must be tagged `EbnfListKind::SepTrailing`"
+    );
+    assert!(
+        rt.prod_meta
+            .iter()
+            .any(|m| m.ebnf_list == EbnfListKind::Sep(",".to_owned())),
+        "`{{Item \",\"}}*` must stay `EbnfListKind::Sep`"
+    );
+    let policy = super::generic::cached_format_policy_for(g);
+    let no_trailing_sep_of = |ctor: &str| {
+        let idx = rt
+            .prod_meta
+            .iter()
+            .position(|m| m.ctor.as_deref() == Some(ctor))
+            .unwrap_or_else(|| panic!("missing prod `{ctor}`"));
+        let plan = policy
+            .layout_plan(idx)
+            .unwrap_or_else(|| panic!("missing layout_plan for `{ctor}`"));
+        assert_eq!(plan.delim_steerables.len(), 1, "{ctor}: {:?}", plan.delim_steerables);
+        assert!(plan.delim_steerables[0].is_ebnf_sep, "{ctor} must resolve via `PF_EBNF_SEP`");
+        plan.delim_steerables[0].no_trailing_sep
+    };
+    assert!(!no_trailing_sep_of("Doc::Star"));
+    assert!(!no_trailing_sep_of("Doc::Plus"));
+    assert!(no_trailing_sep_of("Doc::Plain"));
+
+    let ast_of = |s: &str| {
+        let r = parse_grammar_cst_resilient(g, s);
+        assert!(r.diagnostics.is_empty(), "parse diagnostics for {s:?}: {:?}", r.diagnostics);
+        r.ast
+    };
+    let check = |src: &str, want: &str| {
+        let out = format_grammar_source(g, src).unwrap_or_else(|e| panic!("format {src:?}: {e}"));
+        assert_eq!(out, want, "format {src:?}");
+        assert_eq!(format_grammar_source(g, &out).as_deref(), Ok(want), "idempotence {src:?}");
+        assert_eq!(ast_of(src), ast_of(&out), "AST drift {src:?}");
+    };
+
+    // a. Trailing-optional lists: flat without trailing sep, multiline with trailing sep.
+    check("[1, 2]\n", "[1, 2]\n");
+    check("[ 1 ,2 ]\n", "[1, 2]\n");
+    check("[]\n", "[]\n");
+    check("[1, 2,]\n", "[\n    1,\n    2,\n]\n");
+    check("[\n1,\n2\n]\n", "[\n    1,\n    2,\n]\n");
+    check("(1, 2)\n", "(1, 2)\n");
+    check("(1,)\n", "(\n    1,\n)\n");
+    check("(\n1,\n2\n)\n", "(\n    1,\n    2,\n)\n");
+    check("(\n1,\n2 // tail\n)\n", "(\n    1,\n    2, // tail\n)\n");
+
+    // b. Plain separated lists reject a trailing sep and never synthesize one.
+    assert!(
+        !parse_grammar_cst_resilient(g, "plain [1, 2,]\n").diagnostics.is_empty(),
+        "`{{Item \",\"}}*` must reject a trailing separator"
+    );
+    assert!(format_grammar_source(g, "plain [1, 2,]\n").is_err());
+    check("plain [1, 2]\n", "plain [1, 2]\n");
+    check("plain [\n1,\n2\n]\n", "plain [\n    1,\n    2\n]\n");
+
+    // c. `FMT-2D` / mutant coverage: trailing-sep mutants are applicable and killed.
+    let applicable = super::generic::grammar_applicable_fmt_mutants(g);
+    let kill_corpus = ["[\n1,\n2\n]\n", "(\n1,\n2 // tail\n)\n", "plain [\n1,\n2\n]\n"];
+    for m in [M::DropSteerableTrailingSep, M::DropTrailingSepBeforeComment] {
+        assert!(applicable.contains(&m), "{} must be applicable: {applicable:?}", m.id());
+        let killed = kill_corpus.iter().any(|src| {
+            let canon = format_grammar_source(g, src).expect("canonical format");
+            match super::format_grammar_source_with_mutant(g, src, m) {
+                Err(_) => true,
+                Ok(out) => out != canon,
+            }
+        });
+        assert!(killed, "{} survived the trailing-sep corpus", m.id());
+    }
+    let mut dir_trivia_hit = BTreeSet::new();
+    for src in kill_corpus {
+        let det = super::format_grammar_source_detailed(g, src).expect("detailed format");
+        dir_trivia_hit.extend(det.coverage.directive_trivia_hits.iter().copied());
+    }
+    assert!(
+        dir_trivia_hit.contains(&(FmtDirectiveKind::Steerable, FmtTriviaShape::MultiLine)),
+        "EBNF separated lists must credit (Steerable, MultiLine): {dir_trivia_hit:?}"
+    );
+    let miss_dt: Vec<_> = super::grammar_directive_trivia_pairs(g)
+        .into_iter()
+        .filter(|p| !dir_trivia_hit.contains(p))
+        .collect();
+    assert!(miss_dt.is_empty(), "missing 2D dir x trivia cells: {miss_dt:?}");
+}

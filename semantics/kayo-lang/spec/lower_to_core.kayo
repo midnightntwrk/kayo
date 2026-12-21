@@ -11,10 +11,9 @@ import ast::{
     KFieldDecl,
     KVariantDecl,
     KParam,
-    KParamList,
     KFnDecl,
     KTestDecl,
-    KHookBindList,
+    KOptWith,
     KPat,
     KListPatElem,
     KFieldPat,
@@ -46,22 +45,13 @@ import check::{
     variant_name
 };
 import helpers::{
-    bit_field_list_vec,
-    expr_list_vec,
-    field_decl_list_vec,
-    field_init_list_vec,
     field_pat_list_unpack,
     hex_integer,
-    hook_bind_list_vec,
     id_list_vec,
-    list_elem_list_vec,
     list_pat_elem_list_vec,
-    match_arm_list_vec,
-    param_list_vec,
     parse_float_lit_bits,
     pat_list_vec,
-    type_list_vec,
-    variant_list_vec
+    type_list_vec
 };
 
 struct LowerCtx {
@@ -377,7 +367,7 @@ fn variant_tuple_types(en: Str, vn: Str, env: CheckEnv) -> List<KType> {
 
 fn variant_field_decls(en: Str, vn: Str, env: CheckEnv) -> List<KFieldDecl> {
     match variant_decl(en, vn, env) {
-        Option::Some(KVariantDecl::Struct(_, fs)) | Option::Some(KVariantDecl::TermStruct(_, fs)) => field_decl_list_vec(fs),
+        Option::Some(KVariantDecl::Struct(_, fs)) | Option::Some(KVariantDecl::TermStruct(_, fs)) => fs,
         _ => [],
     }
 }
@@ -452,7 +442,7 @@ partial fn lower_pat_in(p: KPat, hint: Option<KType>, ps: PatScope) -> Result<(S
             Result::Ok(("(record _" ++ spaced(parts) ++ ")", ps1))
         },
         KPat::Bits(bfs) => {
-            let (parts, ps1) = lower_bit_parts(bit_field_list_vec(bfs), ps, [])?;
+            let (parts, ps1) = lower_bit_parts(bfs, ps, [])?;
             Result::Ok(("(bits" ++ spaced(parts) ++ ")", ps1))
         },
         KPat::At(name, inner) => {
@@ -1172,13 +1162,13 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
         KExpr::StrLit(s) => Result::Ok("(Str str " ++ s ++ ")"),
         KExpr::Var(name) => lower_var(name, ctx),
         KExpr::Block(b) => lower_block(b, ctx),
-        KExpr::Tuple(first, rest) => lower_tuple_expr([first] ++ expr_list_vec(rest), tuple_parts(expected_or_inferred(e, ctx)), ctx),
-        KExpr::List(elems) => lower_list(e, list_elem_list_vec(elems), ctx),
+        KExpr::Tuple(first, rest) => lower_tuple_expr([first] ++ rest, tuple_parts(expected_or_inferred(e, ctx)), ctx),
+        KExpr::List(elems) => lower_list(e, elems, ctx),
         KExpr::StructLit(sn, fs) => {
-            let (base, fields) = lower_field_inits(field_init_list_vec(fs), Map::get_or(ctx.env.struct_fields, sn, []), ctx, "_", [])?;
+            let (base, fields) = lower_field_inits(fs, Map::get_or(ctx.env.struct_fields, sn, []), ctx, "_", [])?;
             Result::Ok("(" ++ data_ty(sn, [], ctx) ++ " record " ++ sn ++ " " ++ base ++ spaced(fields) ++ ")")
         },
-        KExpr::Call(name, args) => lower_call(name, expr_list_vec(args), ctx),
+        KExpr::Call(name, args) => lower_call(name, args, ctx),
         KExpr::QualPath(en, vn) => if en == "Option" && vn == "None" {
             Result::Ok("(" ++ expr_ty(ctx.expected, ctx) ++ " none)")
         } else if Map::contains(ctx.env.variants, en) {
@@ -1186,9 +1176,9 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
         } else {
             Result::Err("unsupported:qualpath:" ++ en ++ "::" ++ vn)
         },
-        KExpr::QualCall(ns, op, args) => lower_qual_call(ns, op, expr_list_vec(args), ctx),
+        KExpr::QualCall(ns, op, args) => lower_qual_call(ns, op, args, ctx),
         KExpr::QualStruct(en, vn, fs) => {
-            let (base, fields) = lower_field_inits(field_init_list_vec(fs), variant_field_decls(en, vn, ctx.env), ctx, "_", [])?;
+            let (base, fields) = lower_field_inits(fs, variant_field_decls(en, vn, ctx.env), ctx, "_", [])?;
             if base != "_" {
                 Result::Err("unsupported:variant-spread")
             } else {
@@ -1236,11 +1226,11 @@ partial fn lower_expr(e: KExpr, ctx: LowerCtx) -> Result<Str, Str> {
         KExpr::And(a, b) => lower_logical("And", a, b, ctx),
         KExpr::Or(a, b) => lower_logical("Or", a, b, ctx),
         KExpr::Implies(a, b) => lower_logical("Implies", a, b, ctx),
-        KExpr::Pipe(a, KExpr::QualCall(ns, op, args)) => lower_qual_call(ns, op, [a] ++ expr_list_vec(args), ctx),
-        KExpr::Pipe(a, KExpr::Call(name, args)) => lower_call(name, [a] ++ expr_list_vec(args), ctx),
+        KExpr::Pipe(a, KExpr::QualCall(ns, op, args)) => lower_qual_call(ns, op, [a] ++ args, ctx),
+        KExpr::Pipe(a, KExpr::Call(name, args)) => lower_call(name, [a] ++ args, ctx),
         KExpr::Pipe(_, _) => Result::Err("unsupported:pipe-target"),
         KExpr::If(KCondExpr::Wrap(cond), then_b, else_opt) => lower_if(e, cond, then_b, else_opt, ctx),
-        KExpr::Match(KCondExpr::Wrap(scrut), arms) => lower_match(e, scrut, match_arm_list_vec(arms), ctx),
+        KExpr::Match(KCondExpr::Wrap(scrut), arms) => lower_match(e, scrut, arms, ctx),
         KExpr::Let(p, ann, rhs, body) => {
             let (lp, ty_s, lrhs, c1) = lower_let_head(p, ann, rhs, ctx)?;
             let lb = lower_expr(body, c1)?;
@@ -1291,13 +1281,13 @@ partial fn lower_fn_parts(
     attrs: List<KAttr>,
     name: Str,
     tps: KOptTypeParams,
-    ps: KParamList,
+    ps: List<KParam>,
     ret_ty: KType,
     req_opt: Option<KExpr>,
     body: KBlock,
     base: LowerCtx,
 ) -> Result<Str, Str> {
-    let (p_strs, c1) = lower_fn_params(param_list_vec(ps), base, []);
+    let (p_strs, c1) = lower_fn_params(ps, base, []);
     let req_s = match req_opt {
         Option::None => "_",
         Option::Some(re) => lower_expr(re, expecting_ty(c1, KType::Bool))?,
@@ -1325,7 +1315,7 @@ partial fn variant_sig(vd: KVariantDecl) -> Str {
     match vd {
         KVariantDecl::Unit(vn) | KVariantDecl::TermUnit(vn) => "(" ++ vn ++ " unit)",
         KVariantDecl::Tuple(vn, ts) | KVariantDecl::TermTuple(vn, ts) => "(" ++ vn ++ " tuple" ++ spaced(List::map(type_list_vec(ts), |t| sig_ty(t))) ++ ")",
-        KVariantDecl::Struct(vn, fs) | KVariantDecl::TermStruct(vn, fs) => "(" ++ vn ++ " record" ++ spaced(field_decl_sigs(field_decl_list_vec(fs))) ++ ")",
+        KVariantDecl::Struct(vn, fs) | KVariantDecl::TermStruct(vn, fs) => "(" ++ vn ++ " record" ++ spaced(field_decl_sigs(fs)) ++ ")",
     }
 }
 
@@ -1335,11 +1325,11 @@ partial fn lower_items(items: List<KTopItem>, base: LowerCtx, datas: List<Str>, 
         [raw, rest @ ..] => match unwrap_pub(raw) {
             KTopItem::Import(_, _) | KTopItem::TokensGroup(_, _) => lower_items(rest, base, datas, c_decls, f_decls),
             KTopItem::Struct(n, tps, fs) | KTopItem::LinearStruct(n, tps, fs) | KTopItem::AffineStruct(n, tps, fs) => {
-                let decl = "struct " ++ n ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(field_decl_sigs(field_decl_list_vec(fs))) ++ "]";
+                let decl = "struct " ++ n ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(field_decl_sigs(fs)) ++ "]";
                 lower_items(rest, base, List::push(datas, decl), c_decls, f_decls)
             },
             KTopItem::Enum(n, tps, vs) => {
-                let decl = "enum " ++ n ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(List::map(variant_list_vec(vs), |vd| variant_sig(vd))) ++ "]";
+                let decl = "enum " ++ n ++ " " ++ lower_type_params(tps) ++ " [" ++ join_space(List::map(vs, |vd| variant_sig(vd))) ++ "]";
                 lower_items(rest, base, List::push(datas, decl), c_decls, f_decls)
             },
             KTopItem::Const(n, ty, val) => {
@@ -1362,10 +1352,10 @@ partial fn lower_items(items: List<KTopItem>, base: LowerCtx, datas: List<Str>, 
     }
 }
 
-fn no_hook_binds(binds: Option<KHookBindList>) -> Result<Unit, Str> {
+fn no_hook_binds(binds: Option<KOptWith>) -> Result<Unit, Str> {
     match binds {
         Option::None => Result::Ok(()),
-        Option::Some(bl) => if List::len(hook_bind_list_vec(bl)) == 0 {
+        Option::Some(KOptWith::With(bl)) => if List::len(bl) == 0 {
             Result::Ok(())
         } else {
             Result::Err("unsupported:test-hook-binds")

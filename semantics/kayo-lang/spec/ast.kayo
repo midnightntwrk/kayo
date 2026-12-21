@@ -8,19 +8,19 @@ pub enum KProgram {
 pub enum KTopItem {
     Import(Str, KIdList),
     Const(Str, KType, KExpr),
-    Struct(Str, KOptTypeParams, KFieldDeclList),
-    LinearStruct(Str, KOptTypeParams, KFieldDeclList),
-    AffineStruct(Str, KOptTypeParams, KFieldDeclList),
-    Enum(Str, KOptTypeParams, KVariantList),
+    Struct(Str, KOptTypeParams, List<KFieldDecl>),
+    LinearStruct(Str, KOptTypeParams, List<KFieldDecl>),
+    AffineStruct(Str, KOptTypeParams, List<KFieldDecl>),
+    Enum(Str, KOptTypeParams, List<KVariantDecl>),
     Fn(KFnDecl),
-    TapesGroup(Str, KTapeDeclList),
+    TapesGroup(Str, List<KTapeDecl>),
     Machine(KMachineDecl),
     Effect(Str, List<KHookItem>),
     Law(KLawDecl),
-    Mapping(Str, KType, KType, KMappingArmList),
-    TokensGroup(Str, KTokenDeclList),
+    Mapping(Str, KType, KType, List<KMappingArm>),
+    TokensGroup(Str, List<KTokenDecl>),
     Grammar(Str, Str, Str, List<KGrammarItemDecl>),
-    Query(Str, KParamList, KType, KBlock),
+    Query(Str, List<KParam>, KType, KBlock),
     Pub(KTopItem),
 }
 
@@ -33,6 +33,7 @@ pub enum KAttr {
     Flag(Str),
     Arg(Str, Str),
     Decreases(KExpr),
+    Stuck(Str, Str, Str, Str, Str),
 }
 
 pub enum KType {
@@ -66,10 +67,10 @@ pub enum KFieldDecl {
 pub enum KVariantDecl {
     Unit(Str),
     Tuple(Str, KTypeList),
-    Struct(Str, KFieldDeclList),
+    Struct(Str, List<KFieldDecl>),
     TermUnit(Str),
     TermTuple(Str, KTypeList),
-    TermStruct(Str, KFieldDeclList),
+    TermStruct(Str, List<KFieldDecl>),
 }
 
 pub enum KParam {
@@ -77,8 +78,8 @@ pub enum KParam {
 }
 
 pub enum KFnDecl {
-    Fn(List<KAttr>, Str, KOptTypeParams, KParamList, KType, Option<KExpr>, KBlock),
-    PartialFn(List<KAttr>, Str, KOptTypeParams, KParamList, KType, Option<KExpr>, KBlock),
+    Fn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
+    PartialFn(List<KAttr>, Str, KOptTypeParams, List<KParam>, KType, Option<KExpr>, KBlock),
 }
 
 pub enum KTapeDecl {
@@ -88,32 +89,36 @@ pub enum KTapeDecl {
 }
 
 pub enum KMachineDecl {
-    Machine(Str, Option<KIdList>, Option<Str>, Option<Str>, List<KMachineItem>),
+    Machine(List<KAttr>, Str, Option<KIdList>, Option<Str>, Option<Str>, List<KMachineItem>),
 }
 
 pub enum KMachineItem {
-    Tapes(KTapeDeclList),
-    States(KVariantList),
+    Tapes(List<KTapeDecl>),
+    States(List<KVariantDecl>),
     Rule(KRuleDecl),
     RemoveRule(Str),
 }
 
 pub enum KRuleDecl {
-    Rule(Str, Option<KParamList>, Option<KType>, KRuleBody, Option<KBlock>),
-    OverrideRule(Str, Option<KParamList>, Option<KType>, KRuleBody, Option<KBlock>),
+    Rule(Str, Option<KOptRuleParams>, Option<KType>, KRuleBody, Option<KBlock>),
+    OverrideRule(Str, Option<KOptRuleParams>, Option<KType>, KRuleBody, Option<KBlock>),
+}
+
+pub enum KOptRuleParams {
+    Params(List<KParam>),
 }
 
 pub enum KRuleBody {
-    Plain(KTapeDiffList),
-    TransTuple(KStatePat, Str, KExprList, KTapeDiffList),
-    TransIf(KStatePat, KCondExpr, KStateExpr, KStateExpr, KTapeDiffList),
-    TransMatch(KStatePat, KCondExpr, KStateMatchArmList, KTapeDiffList),
-    TransBrace(KStatePat, Str, KTapeOrInitList, KRuleSecondBrace),
+    Plain(List<KTapeDiff>),
+    TransTuple(KStatePat, Str, List<KExpr>, List<KTapeDiff>),
+    TransIf(KStatePat, KCondExpr, KStateExpr, KStateExpr, List<KTapeDiff>),
+    TransMatch(KStatePat, KCondExpr, List<KStateMatchArm>, List<KTapeDiff>),
+    TransBrace(KStatePat, Str, List<KTapeOrInit>, KRuleSecondBrace),
 }
 
 pub enum KRuleSecondBrace {
     None,
-    Diffs(KTapeDiffList),
+    Diffs(List<KTapeDiff>),
 }
 
 pub enum KTapeOrInit {
@@ -121,12 +126,6 @@ pub enum KTapeOrInit {
     ReadWild(Str),
     WriteExpr(Str, KExpr, KExpr),
     WriteWild(Str, KExpr),
-}
-
-pub enum KTapeOrInitList {
-    Nil,
-    Single(KTapeOrInit),
-    Cons(KTapeOrInit, KTapeOrInitList),
 }
 
 pub enum KStatePat {
@@ -137,19 +136,14 @@ pub enum KStatePat {
 
 pub enum KStateExpr {
     Unit(Str),
-    Tuple(Str, KExprList),
-    Struct(Str, KFieldInitList),
+    Tuple(Str, List<KExpr>),
+    Struct(Str, List<KFieldInit>),
     If(KCondExpr, KStateExpr, KStateExpr),
-    Match(KCondExpr, KStateMatchArmList),
+    Match(KCondExpr, List<KStateMatchArm>),
 }
 
 pub enum KStateMatchArm {
     Arm(KPat, KStateExpr),
-}
-
-pub enum KStateMatchArmList {
-    Single(KStateMatchArm),
-    Cons(KStateMatchArm, KStateMatchArmList),
 }
 
 pub enum KTapeDiff {
@@ -161,15 +155,13 @@ pub enum KEffectBind {
     Bind(Str, Str),
 }
 
-pub enum KEffectBindList {
-    Nil,
-    One(Str, Str),
-    Single(KEffectBind),
-    Cons(KEffectBind, KEffectBindList),
+pub enum KEffectBinds {
+    One(KEffectBind),
+    Many(List<KEffectBind>),
 }
 
 pub enum KHookItem {
-    FnSig(Str, KParamList, KType),
+    FnSig(List<KAttr>, Str, List<KParam>, KType),
     Law(KLawDecl),
 }
 
@@ -180,7 +172,7 @@ pub enum KLawDecl {
 pub enum KLawBody {
     Expr(KExpr),
     ForallSlice(KListPatElemList, Str, Str, KExpr),
-    ForallVals(KParamList, KExpr),
+    ForallVals(List<KParam>, KExpr),
 }
 
 pub enum KMappingArm {
@@ -202,15 +194,15 @@ pub enum KGrammarItemDecl {
 }
 
 pub enum KFormatDir {
-    Scoped(KFormatTargetList, List<KFormatDir>),
+    Scoped(List<KFormatTarget>, List<KFormatDir>),
     Rule(Str, KFormatArgs),
 }
 
 pub enum KFormatArgs {
-    Lits(KStrLitList),
+    Lits(List<Str>),
     Inside(Str, Str),
-    Targets(KFormatTargetList),
-    OptTargets(Str, KFormatTargetList),
+    Targets(List<KFormatTarget>),
+    OptTargets(Str, List<KFormatTarget>),
 }
 
 pub enum KFormatTarget {
@@ -219,20 +211,10 @@ pub enum KFormatTarget {
     CtorField(Str, Str, Str),
 }
 
-pub enum KFormatTargetList {
-    Single(KFormatTarget),
-    Cons(KFormatTarget, KFormatTargetList),
-}
-
-pub enum KStrLitList {
-    Single(Str),
-    Cons(Str, KStrLitList),
-}
-
 pub enum KGrammarIdentTail {
     NonTermBlock(Str, List<KGrammarItemDecl>),
     NonTermBlockSelf(List<KGrammarItemDecl>),
-    ParamNonTermBlock(KParamList, Str, List<KGrammarItemDecl>),
+    ParamNonTermBlock(List<KParam>, Str, List<KGrammarItemDecl>),
     TokCapRule(Str, List<KGrammarSym>, KGrammarRhs),
     TokVariantRule(Str, KIdList, List<KGrammarSym>, KGrammarRhs),
     TypedOneRule(Str, List<KGrammarSym>, KGrammarRhs),
@@ -243,25 +225,25 @@ pub enum KGrammarIdentTail {
     TypedSep1Rule(Str, Str, List<KGrammarSym>, KGrammarRhs),
     TypedSep0TrailingRule(Str, Str, List<KGrammarSym>, KGrammarRhs),
     TypedSep1TrailingRule(Str, Str, List<KGrammarSym>, KGrammarRhs),
-    TypedCallRule(Str, KExprList, List<KGrammarSym>, KGrammarRhs),
-    ByteReadRule(Str, Str, KExprList, List<KGrammarSym>, KGrammarRhs),
+    TypedCallRule(Str, List<KExpr>, List<KGrammarSym>, KGrammarRhs),
+    ByteReadRule(Str, Str, KOptCallArgs, List<KGrammarSym>, KGrammarRhs),
     NonTermRule(List<KGrammarSym>, KGrammarRhs),
 }
 
+pub enum KOptCallArgs {
+    None,
+    Some(List<KExpr>),
+}
+
 pub enum KPrecLevel {
-    Left(KQualCtorList),
-    Right(KQualCtorList),
-    NonAssoc(KQualCtorList),
-    Default(KQualCtorList),
+    Left(List<KQualCtor>),
+    Right(List<KQualCtor>),
+    NonAssoc(List<KQualCtor>),
+    Default(List<KQualCtor>),
 }
 
 pub enum KQualCtor {
     Ctor(Str, Str),
-}
-
-pub enum KQualCtorList {
-    Single(KQualCtor),
-    Cons(KQualCtor, KQualCtorList),
 }
 
 pub enum KGrammarSym {
@@ -277,8 +259,8 @@ pub enum KGrammarSym {
     TypedSep1(Str, Str, Str),
     TypedSep0Trailing(Str, Str, Str),
     TypedSep1Trailing(Str, Str, Str),
-    TypedCall(Str, Str, KExprList),
-    ByteRead(Str, Str, Str, KExprList),
+    TypedCall(Str, Str, List<KExpr>),
+    ByteRead(Str, Str, Str, KOptCallArgs),
 }
 
 pub enum KGrammarRhs {
@@ -288,11 +270,15 @@ pub enum KGrammarRhs {
 }
 
 pub enum KTestDecl {
-    Test(Str, Option<KHookBindList>, KBlock),
+    Test(Str, Option<KOptWith>, KBlock),
+}
+
+pub enum KOptWith {
+    With(List<KHookBind>),
 }
 
 pub enum KHookBind {
-    Bind(Str, Str, KExprList, KExpr),
+    Bind(Str, Str, List<KExpr>, KExpr),
 }
 
 pub enum KPat {
@@ -313,7 +299,7 @@ pub enum KPat {
     CtorUnit(Str, Str),
     Struct(Str, KFieldPatList),
     AnonStruct(KFieldPatList),
-    Bits(KBitFieldList),
+    Bits(List<KBitField>),
     At(Str, KPat),
     Or(KPat, KPat),
 }
@@ -344,12 +330,6 @@ pub enum KFieldInit {
 pub enum KListElem {
     Expr(KExpr),
     Spread(KExpr),
-}
-
-pub enum KListElemList {
-    Nil,
-    Single(KListElem),
-    Cons(KListElem, KListElemList),
 }
 
 pub enum KBlock {
@@ -393,21 +373,21 @@ pub enum KExpr {
     StrLit(Str),
     Var(Str),
     Block(KBlock),
-    Tuple(KExpr, KExprList),
-    List(KListElemList),
-    StructLit(Str, KFieldInitList),
-    Call(Str, KExprList),
+    Tuple(KExpr, List<KExpr>),
+    List(List<KListElem>),
+    StructLit(Str, List<KFieldInit>),
+    Call(Str, List<KExpr>),
     QualPath(Str, Str),
-    QualCall(Str, Str, KExprList),
-    QualStruct(Str, Str, KFieldInitList),
-    MachineInit(Str, KFieldInitList),
-    MachineRun(Str, KFieldInitList),
+    QualCall(Str, Str, List<KExpr>),
+    QualStruct(Str, Str, List<KFieldInit>),
+    MachineInit(Str, List<KFieldInit>),
+    MachineRun(Str, List<KFieldInit>),
     Field(KExpr, Str),
     Index(KExpr, Int),
-    MethodCall(KExpr, Str, KExprList),
+    MethodCall(KExpr, Str, List<KExpr>),
     Try(KExpr),
-    Handle(KExpr, KHandleArmList),
-    HandleEffect(KExpr, KEffectBindList),
+    Handle(KExpr, List<KHandleArm>),
+    HandleEffect(KExpr, KEffectBinds),
     IsPat(KExpr, KPat),
     Neg(KExpr),
     Not(KExpr),
@@ -433,7 +413,7 @@ pub enum KExpr {
     Implies(KExpr, KExpr),
     Pipe(KExpr, KExpr),
     If(KCondExpr, KBlock, Option<KExpr>),
-    Match(KCondExpr, KMatchArmList),
+    Match(KCondExpr, List<KMatchArm>),
     Lambda(KPatList, KExpr),
     Forall(Str, Str, KExpr),
     Exists(Str, Str, KExpr),
@@ -450,54 +430,6 @@ pub enum KTypeList {
     Nil,
     Single(KType),
     Cons(KType, KTypeList),
-}
-
-pub enum KFieldDeclList {
-    Nil,
-    Single(KFieldDecl),
-    Cons(KFieldDecl, KFieldDeclList),
-}
-
-pub enum KVariantList {
-    Nil,
-    Single(KVariantDecl),
-    Cons(KVariantDecl, KVariantList),
-}
-
-pub enum KParamList {
-    Nil,
-    Single(KParam),
-    Cons(KParam, KParamList),
-}
-
-pub enum KTapeDeclList {
-    Nil,
-    Single(KTapeDecl),
-    Cons(KTapeDecl, KTapeDeclList),
-}
-
-pub enum KTapeDiffList {
-    Nil,
-    Single(KTapeDiff),
-    Cons(KTapeDiff, KTapeDiffList),
-}
-
-pub enum KMappingArmList {
-    Nil,
-    Single(KMappingArm),
-    Cons(KMappingArm, KMappingArmList),
-}
-
-pub enum KTokenDeclList {
-    Nil,
-    Single(KTokenDecl),
-    Cons(KTokenDecl, KTokenDeclList),
-}
-
-pub enum KHookBindList {
-    Nil,
-    Single(KHookBind),
-    Cons(KHookBind, KHookBindList),
 }
 
 pub enum KPatList {
@@ -517,34 +449,4 @@ pub enum KFieldPatList {
     Rest,
     Single(KFieldPat),
     Cons(KFieldPat, KFieldPatList),
-}
-
-pub enum KBitFieldList {
-    Nil,
-    Single(KBitField),
-    Cons(KBitField, KBitFieldList),
-}
-
-pub enum KFieldInitList {
-    Nil,
-    Single(KFieldInit),
-    Cons(KFieldInit, KFieldInitList),
-}
-
-pub enum KExprList {
-    Nil,
-    Single(KExpr),
-    Cons(KExpr, KExprList),
-}
-
-pub enum KMatchArmList {
-    Nil,
-    Single(KMatchArm),
-    Cons(KMatchArm, KMatchArmList),
-}
-
-pub enum KHandleArmList {
-    Nil,
-    Single(KHandleArm),
-    Cons(KHandleArm, KHandleArmList),
 }

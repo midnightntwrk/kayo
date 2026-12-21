@@ -10,10 +10,10 @@ use super::coverage::{GenericFmtCoverage, GenericFmtMutantKind};
 use super::ir::{EdgeSpacing, FmtOp, ListSpanMeta, LoweredStream, TokenEdges};
 use super::policy::{
     BracePlanKind, ChildBindingAction, CompiledFormatPolicy, DelimSteerablePlan, NO_SCOPE,
-    PF_CHAIN, PF_EBNF_SEP, PF_INLINE, PF_LINE_NT, PF_MAYBE_STEERABLE, PF_RECURSIVE_LIST,
-    PF_SOFT_LINE, PF_STEERABLE, PF_STEERABLE_NO_TRAIL, PF_TIGHT, PF_VERBATIM, ProdFormatInfo,
-    TF_SPACE_AFTER, TF_SPACE_BEFORE, TF_SPACE_INSIDE_OPEN, TF_TIGHT_AFTER, TF_TIGHT_BEFORE,
-    TF_TIGHT_INSIDE_OPEN,
+    PF_CHAIN, PF_EBNF_SEP, PF_EBNF_SEP_TRAILING, PF_INLINE, PF_LINE_NT, PF_MAYBE_STEERABLE,
+    PF_RECURSIVE_LIST, PF_SOFT_LINE, PF_STEERABLE, PF_STEERABLE_NO_TRAIL, PF_TIGHT, PF_VERBATIM,
+    ProdFormatInfo, TF_SPACE_AFTER, TF_SPACE_BEFORE, TF_SPACE_INSIDE_OPEN, TF_TIGHT_AFTER,
+    TF_TIGHT_BEFORE, TF_TIGHT_INSIDE_OPEN,
 };
 use crate::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GrammarCstResult};
 use crate::lang::fmt::lint::{
@@ -1075,7 +1075,8 @@ impl<'a> Lowerer<'a> {
             }
         } else if (pf.flags & PF_EBNF_SEP) != 0 {
             let sep: &'a str = pf.sep_str.as_deref().unwrap_or(",");
-            if self.try_lower_steerable_list(node, sep, true, list_mode) {
+            let no_trailing_sep = (pf.flags & PF_EBNF_SEP_TRAILING) == 0;
+            if self.try_lower_steerable_list(node, sep, no_trailing_sep, list_mode) {
                 return true;
             }
         }

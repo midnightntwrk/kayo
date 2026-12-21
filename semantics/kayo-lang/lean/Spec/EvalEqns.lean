@@ -1288,34 +1288,34 @@ theorem eval_list_elems_eff_request_run (__k : Nat) (es : (List KListElem)) (w :
   cases __kayo_fn_eval_list_elems_eff_fuel __k es w env effs <;> rfl
 
 
-theorem eval_state_match_arms_zero (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
+theorem eval_state_match_arms_zero (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
     __kayo_fn_eval_state_match_arms_fuel 0 arms sv sm w env = .timeout := rfl
 
-theorem eval_state_match_arms_raw_succ (__k : Nat) (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
+theorem eval_state_match_arms_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
     runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_eval_state_match_arms arms sv sm w env) =
       tagOutcome kayo_eval_trace_method_callOut.ret_eval_state_match_arms (KayoProg.run (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_eval_trace_method_call_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_eval_state_match_arms
 
-theorem eval_state_match_arms_succ (__k : Nat) (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
+theorem eval_state_match_arms_succ (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
     __kayo_fn_eval_state_match_arms_fuel (__k + 1) arms sv sm w env = KayoProg.run (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_eval_trace_method_call_step __k) := by
   unfold __kayo_fn_eval_state_match_arms_fuel
   rw [eval_state_match_arms_raw_succ]
   cases KayoProg.run (__kayo_body_eval_state_match_arms arms sv sm w env) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
 
-theorem eval_state_match_arms_dispatch (__k : Nat) (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
+theorem eval_state_match_arms_dispatch (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
     runFuel kayo_eval_trace_method_call_step __k (.call_eval_state_match_arms arms sv sm w env) = tagOutcome kayo_eval_trace_method_callOut.ret_eval_state_match_arms (__kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env) := by
   cases __k with
   | zero => rfl
   | succ k => rw [eval_state_match_arms_raw_succ, eval_state_match_arms_succ]
 
-theorem eval_state_match_arms_return_tag (__k : Nat) (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_eval_trace_method_callOut)
+theorem eval_state_match_arms_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_eval_trace_method_callOut)
     (__h : runFuel kayo_eval_trace_method_call_step __k (.call_eval_state_match_arms arms sv sm w env) = .ok __out) :
     ∃ __v : EvalFlow, __out = .ret_eval_state_match_arms __v ∧ __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env = .ok __v := by
   rw [eval_state_match_arms_dispatch] at __h
   cases __r : __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem eval_state_match_arms_request_eval {ε : Type} (__k : Nat) (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
+theorem eval_state_match_arms_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
     KayoProg.eval (__kayo_req_eval_state_match_arms (ε := ε) arms sv sm w env) (runFuel kayo_eval_trace_method_call_step __k) =
       match __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env with
       | .ok __v => .ok (.ok __v)
@@ -1325,7 +1325,7 @@ theorem eval_state_match_arms_request_eval {ε : Type} (__k : Nat) (arms : KStat
   rw [KayoProg.eval_request_bind, eval_state_match_arms_dispatch]
   cases __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env <;> rfl
 
-theorem eval_state_match_arms_request_run (__k : Nat) (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
+theorem eval_state_match_arms_request_run (__k : Nat) (arms : (List KStateMatchArm)) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) :
     KayoProg.run (__kayo_req_eval_state_match_arms (ε := Empty) arms sv sm w env) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_eval_state_match_arms_fuel __k arms sv sm w env := by
   unfold KayoProg.run
   rw [eval_state_match_arms_request_eval]

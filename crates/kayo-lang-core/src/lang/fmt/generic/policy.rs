@@ -56,6 +56,10 @@ pub(super) const PF_HAS_DELIM_PAIR: u16 = 1 << 12;
 /// Production is steerable in root scope, any named `in` scope, or is an EBNF separated list
 /// (enables `O(N)` zero-alloc arena-flag fast path for `smashed-line` linting).
 pub(super) const PF_MAYBE_STEERABLE: u16 = 1 << 13;
+/// EBNF separated list whose grammar admits one optional trailing separator (`{E sep?}*` /
+/// `{E sep?}+`); always set together with [`PF_EBNF_SEP`] (`FMT-30`).
+#[doc(hidden)]
+pub const PF_EBNF_SEP_TRAILING: u16 = 1 << 14;
 
 pub(super) const NO_SCOPE: u16 = u16::MAX;
 
@@ -636,8 +640,10 @@ impl CompiledFormatPolicy {
                     flags |= PF_STEERABLE_NO_TRAIL;
                 }
             }
-            if matches!(m.ebnf_list, EbnfListKind::Sep(_)) {
-                flags |= PF_EBNF_SEP;
+            match &m.ebnf_list {
+                EbnfListKind::Sep(_) => flags |= PF_EBNF_SEP,
+                EbnfListKind::SepTrailing(_) => flags |= PF_EBNF_SEP | PF_EBNF_SEP_TRAILING,
+                EbnfListKind::None | EbnfListKind::Many => {}
             }
             if (flags & PF_MAYBE_STEERABLE) != 0 && m.default_sep.is_none() {
                 separators.insert(",".to_owned());
@@ -975,11 +981,15 @@ fn compile_prod_layout_plans(
         }
         prods_by_lhs.get(list_nt).is_some_and(|pids| {
             pids.iter().any(|&pi| {
-                cfg.prods
+                prod_info
                     .get(pi)
-                    .and_then(|p| p.rhs.last().copied())
-                    .and_then(term_lit)
-                    == Some(sep)
+                    .is_some_and(|lpf| (lpf.flags & PF_EBNF_SEP_TRAILING) != 0)
+                    || cfg
+                        .prods
+                        .get(pi)
+                        .and_then(|p| p.rhs.last().copied())
+                        .and_then(term_lit)
+                        == Some(sep)
             })
         })
     };
@@ -1182,7 +1192,8 @@ fn compile_prod_layout_plans(
                             .prod_meta
                             .get(lpi)
                             .map_or_else(String::new, |m| m.nonterm.clone());
-                        resolved = Some((sep, true, None, nonterm, true));
+                        let explicit_no_trail = (lpf.flags & PF_EBNF_SEP_TRAILING) == 0;
+                        resolved = Some((sep, explicit_no_trail, None, nonterm, true));
                         break;
                     }
                 }

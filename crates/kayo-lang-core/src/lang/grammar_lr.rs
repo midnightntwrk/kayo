@@ -320,6 +320,10 @@ pub struct CfgNonTerm {
     pub ast_ty: String,
     /// Synthetic EBNF descriptor used so `check_ll1` handles left-recursive LR list sugar accurately.
     pub ebnf_kind: EbnfNtKind,
+    /// `true` iff this synthetic `Sep0` helper wraps a trailing-optional separated list
+    /// (`{X "sep"?}*` / `{X "sep"?}+`), so one trailing separator is grammatically legal (`FMT-30`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trailing_sep: bool,
 }
 
 /// Marks whether a CFG nonterminal is user-defined or an EBNF desugaring helper.
@@ -592,6 +596,7 @@ pub fn lower_to_cfg(grammar: &CoreGrammar) -> CfgGrammar {
         name: "$Start".to_owned(),
         ast_ty: grammar.ast_ty.clone(),
         ebnf_kind: EbnfNtKind::User,
+        trailing_sep: false,
     }];
     let mut nt_index: BTreeMap<String, usize> = BTreeMap::new();
     for nt in &grammar.nonterms {
@@ -601,6 +606,7 @@ pub fn lower_to_cfg(grammar: &CoreGrammar) -> CfgGrammar {
             name: nt.name.clone(),
             ast_ty: nt.ast_ty.clone(),
             ebnf_kind: EbnfNtKind::User,
+            trailing_sep: false,
         });
     }
 
@@ -780,6 +786,7 @@ fn lower_repeat(
                 name: key.clone(),
                 ast_ty: String::new(),
                 ebnf_kind: EbnfNtKind::Opt,
+                trailing_sep: false,
             });
             synth_cache.insert(key.clone(), id);
             synth_prods.push(CfgProd {
@@ -810,6 +817,7 @@ fn lower_repeat(
                 name: key.clone(),
                 ast_ty: String::new(),
                 ebnf_kind: EbnfNtKind::Many0(base_sym),
+                trailing_sep: false,
             });
             synth_cache.insert(key.clone(), id);
             synth_prods.push(CfgProd {
@@ -840,6 +848,7 @@ fn lower_repeat(
                 name: key.clone(),
                 ast_ty: String::new(),
                 ebnf_kind: EbnfNtKind::Many1(base_sym),
+                trailing_sep: false,
             });
             synth_cache.insert(key.clone(), id);
             synth_prods.push(CfgProd {
@@ -893,6 +902,7 @@ fn lower_repeat(
                 name: key.clone(),
                 ast_ty: String::new(),
                 ebnf_kind: EbnfNtKind::Sep0(sep1_id),
+                trailing_sep: false,
             });
             synth_cache.insert(key.clone(), id);
             synth_prods.push(CfgProd {
@@ -964,6 +974,7 @@ fn lower_repeat(
                 ast_ty: String::new(),
                 // Same value shape as `Sep0`: a list delegating to the `Sep1` helper.
                 ebnf_kind: EbnfNtKind::Sep0(sep1_id),
+                trailing_sep: true,
             });
             synth_cache.insert(key.clone(), id);
             synth_prods.push(CfgProd {
@@ -1010,6 +1021,7 @@ fn ensure_sep1_trailing(
         name: key.clone(),
         ast_ty: String::new(),
         ebnf_kind: EbnfNtKind::Sep0(sep1_id),
+        trailing_sep: true,
     });
     synth_cache.insert(key.clone(), id);
     synth_prods.push(CfgProd {
@@ -1059,6 +1071,7 @@ fn ensure_sep1(
         name: key.clone(),
         ast_ty: String::new(),
         ebnf_kind: EbnfNtKind::Sep1(base_sym, sep_tid),
+        trailing_sep: false,
     });
     synth_cache.insert(key.clone(), id);
     synth_prods.push(CfgProd {

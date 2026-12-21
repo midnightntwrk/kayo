@@ -39,19 +39,13 @@ inductive KTypeList where
 end
 inductive KEffectBind where
   | Bind : String → String → KEffectBind
-inductive KEffectBindList where
-  | Nil : KEffectBindList
-  | One : String → String → KEffectBindList
-  | Single : KEffectBind → KEffectBindList
-  | Cons : KEffectBind → KEffectBindList → KEffectBindList
+inductive KEffectBinds where
+  | One : KEffectBind → KEffectBinds
+  | Many : (List KEffectBind) → KEffectBinds
 inductive KBitField where
   | Lit : Int → Int → KBitField
   | HexLit : String → Int → KBitField
   | Var : String → Int → KBitField
-inductive KBitFieldList where
-  | Nil : KBitFieldList
-  | Single : KBitField → KBitFieldList
-  | Cons : KBitField → KBitFieldList → KBitFieldList
 mutual
 inductive KFieldPat where
   | Shorthand : String → KFieldPat
@@ -87,7 +81,7 @@ inductive KPat where
   | CtorUnit : String → String → KPat
   | Struct : String → KFieldPatList → KPat
   | AnonStruct : KFieldPatList → KPat
-  | Bits : KBitFieldList → KPat
+  | Bits : (List KBitField) → KPat
   | At : String → KPat → KPat
   | Or : KPat → KPat → KPat
 inductive KPatList where
@@ -119,21 +113,21 @@ inductive KExpr where
   | StrLit : String → KExpr
   | Var : String → KExpr
   | Block : KBlock → KExpr
-  | Tuple : KExpr → KExprList → KExpr
-  | List : KListElemList → KExpr
-  | StructLit : String → KFieldInitList → KExpr
-  | Call : String → KExprList → KExpr
+  | Tuple : KExpr → (List KExpr) → KExpr
+  | List : (List KListElem) → KExpr
+  | StructLit : String → (List KFieldInit) → KExpr
+  | Call : String → (List KExpr) → KExpr
   | QualPath : String → String → KExpr
-  | QualCall : String → String → KExprList → KExpr
-  | QualStruct : String → String → KFieldInitList → KExpr
-  | MachineInit : String → KFieldInitList → KExpr
-  | MachineRun : String → KFieldInitList → KExpr
+  | QualCall : String → String → (List KExpr) → KExpr
+  | QualStruct : String → String → (List KFieldInit) → KExpr
+  | MachineInit : String → (List KFieldInit) → KExpr
+  | MachineRun : String → (List KFieldInit) → KExpr
   | Field : KExpr → String → KExpr
   | Index : KExpr → Int → KExpr
-  | MethodCall : KExpr → String → KExprList → KExpr
+  | MethodCall : KExpr → String → (List KExpr) → KExpr
   | Try : KExpr → KExpr
-  | Handle : KExpr → KHandleArmList → KExpr
-  | HandleEffect : KExpr → KEffectBindList → KExpr
+  | Handle : KExpr → (List KHandleArm) → KExpr
+  | HandleEffect : KExpr → KEffectBinds → KExpr
   | IsPat : KExpr → KPat → KExpr
   | Neg : KExpr → KExpr
   | Not : KExpr → KExpr
@@ -159,42 +153,22 @@ inductive KExpr where
   | Implies : KExpr → KExpr → KExpr
   | Pipe : KExpr → KExpr → KExpr
   | If : KCondExpr → KBlock → (Option KExpr) → KExpr
-  | Match : KCondExpr → KMatchArmList → KExpr
+  | Match : KCondExpr → (List KMatchArm) → KExpr
   | Lambda : KPatList → KExpr → KExpr
   | Forall : String → String → KExpr → KExpr
   | Exists : String → String → KExpr → KExpr
   | Let : KPat → (Option KType) → KExpr → KExpr → KExpr
-inductive KExprList where
-  | Nil : KExprList
-  | Single : KExpr → KExprList
-  | Cons : KExpr → KExprList → KExprList
 inductive KFieldInit where
   | Shorthand : String → KFieldInit
   | Init : String → KExpr → KFieldInit
   | Spread : KExpr → KFieldInit
-inductive KFieldInitList where
-  | Nil : KFieldInitList
-  | Single : KFieldInit → KFieldInitList
-  | Cons : KFieldInit → KFieldInitList → KFieldInitList
 inductive KHandleArm where
   | Arm : KStatePat → KExpr → KHandleArm
-inductive KHandleArmList where
-  | Nil : KHandleArmList
-  | Single : KHandleArm → KHandleArmList
-  | Cons : KHandleArm → KHandleArmList → KHandleArmList
 inductive KListElem where
   | Expr : KExpr → KListElem
   | Spread : KExpr → KListElem
-inductive KListElemList where
-  | Nil : KListElemList
-  | Single : KListElem → KListElemList
-  | Cons : KListElem → KListElemList → KListElemList
 inductive KMatchArm where
   | Arm : KPat → (Option KBlock) → KExpr → KMatchArm
-inductive KMatchArmList where
-  | Nil : KMatchArmList
-  | Single : KMatchArm → KMatchArmList
-  | Cons : KMatchArm → KMatchArmList → KMatchArmList
 inductive KStmt where
   | Let : KPat → (Option KType) → KExpr → KStmt
   | Requires : KExpr → KStmt
@@ -204,99 +178,73 @@ inductive KStmt where
 end
 inductive KParam where
   | Param : String → KType → KParam
-inductive KParamList where
-  | Nil : KParamList
-  | Single : KParam → KParamList
-  | Cons : KParam → KParamList → KParamList
+inductive KOptRuleParams where
+  | Params : (List KParam) → KOptRuleParams
 inductive KTapeDiff where
   | Read : String → KPat → KTapeDiff
   | Write : String → KPat → KExpr → KTapeDiff
-inductive KTapeDiffList where
-  | Nil : KTapeDiffList
-  | Single : KTapeDiff → KTapeDiffList
-  | Cons : KTapeDiff → KTapeDiffList → KTapeDiffList
 inductive KRuleSecondBrace where
   | None : KRuleSecondBrace
-  | Diffs : KTapeDiffList → KRuleSecondBrace
+  | Diffs : (List KTapeDiff) → KRuleSecondBrace
 mutual
 inductive KStateExpr where
   | Unit : String → KStateExpr
-  | Tuple : String → KExprList → KStateExpr
-  | Struct : String → KFieldInitList → KStateExpr
+  | Tuple : String → (List KExpr) → KStateExpr
+  | Struct : String → (List KFieldInit) → KStateExpr
   | If : KCondExpr → KStateExpr → KStateExpr → KStateExpr
-  | Match : KCondExpr → KStateMatchArmList → KStateExpr
+  | Match : KCondExpr → (List KStateMatchArm) → KStateExpr
 inductive KStateMatchArm where
   | Arm : KPat → KStateExpr → KStateMatchArm
-inductive KStateMatchArmList where
-  | Single : KStateMatchArm → KStateMatchArmList
-  | Cons : KStateMatchArm → KStateMatchArmList → KStateMatchArmList
 end
 inductive KTapeOrInit where
   | ReadOrInit : String → KExpr → KTapeOrInit
   | ReadWild : String → KTapeOrInit
   | WriteExpr : String → KExpr → KExpr → KTapeOrInit
   | WriteWild : String → KExpr → KTapeOrInit
-inductive KTapeOrInitList where
-  | Nil : KTapeOrInitList
-  | Single : KTapeOrInit → KTapeOrInitList
-  | Cons : KTapeOrInit → KTapeOrInitList → KTapeOrInitList
 inductive KRuleBody where
-  | Plain : KTapeDiffList → KRuleBody
-  | TransTuple : KStatePat → String → KExprList → KTapeDiffList → KRuleBody
-  | TransIf : KStatePat → KCondExpr → KStateExpr → KStateExpr → KTapeDiffList → KRuleBody
-  | TransMatch : KStatePat → KCondExpr → KStateMatchArmList → KTapeDiffList → KRuleBody
-  | TransBrace : KStatePat → String → KTapeOrInitList → KRuleSecondBrace → KRuleBody
+  | Plain : (List KTapeDiff) → KRuleBody
+  | TransTuple : KStatePat → String → (List KExpr) → (List KTapeDiff) → KRuleBody
+  | TransIf : KStatePat → KCondExpr → KStateExpr → KStateExpr → (List KTapeDiff) → KRuleBody
+  | TransMatch : KStatePat → KCondExpr → (List KStateMatchArm) → (List KTapeDiff) → KRuleBody
+  | TransBrace : KStatePat → String → (List KTapeOrInit) → KRuleSecondBrace → KRuleBody
 inductive KRuleDecl where
-  | Rule : String → (Option KParamList) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
-  | OverrideRule : String → (Option KParamList) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
+  | Rule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
+  | OverrideRule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
 inductive KFieldDecl where
   | Field : String → KType → KFieldDecl
 inductive KTapeDecl where
   | Rw : String → KType → KTapeDecl
   | Ro : String → KType → KTapeDecl
   | Spread : String → KTapeDecl
-inductive KTapeDeclList where
-  | Nil : KTapeDeclList
-  | Single : KTapeDecl → KTapeDeclList
-  | Cons : KTapeDecl → KTapeDeclList → KTapeDeclList
-inductive KFieldDeclList where
-  | Nil : KFieldDeclList
-  | Single : KFieldDecl → KFieldDeclList
-  | Cons : KFieldDecl → KFieldDeclList → KFieldDeclList
 inductive KVariantDecl where
   | Unit : String → KVariantDecl
   | Tuple : String → KTypeList → KVariantDecl
-  | Struct : String → KFieldDeclList → KVariantDecl
+  | Struct : String → (List KFieldDecl) → KVariantDecl
   | TermUnit : String → KVariantDecl
   | TermTuple : String → KTypeList → KVariantDecl
-  | TermStruct : String → KFieldDeclList → KVariantDecl
-inductive KVariantList where
-  | Nil : KVariantList
-  | Single : KVariantDecl → KVariantList
-  | Cons : KVariantDecl → KVariantList → KVariantList
+  | TermStruct : String → (List KFieldDecl) → KVariantDecl
 inductive KMachineItem where
-  | Tapes : KTapeDeclList → KMachineItem
-  | States : KVariantList → KMachineItem
+  | Tapes : (List KTapeDecl) → KMachineItem
+  | States : (List KVariantDecl) → KMachineItem
   | Rule : KRuleDecl → KMachineItem
   | RemoveRule : String → KMachineItem
 inductive KLawBody where
   | Expr : KExpr → KLawBody
   | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
-  | ForallVals : KParamList → KExpr → KLawBody
+  | ForallVals : (List KParam) → KExpr → KLawBody
 inductive KMappingArm where
   | Arm : KPat → KPat → KMappingArm
 inductive KAttr where
   | Flag : String → KAttr
   | Arg : String → String → KAttr
   | Decreases : KExpr → KAttr
+  | Stuck : String → String → String → String → String → KAttr
 inductive KHookBind where
-  | Bind : String → String → KExprList → KExpr → KHookBind
-inductive KHookBindList where
-  | Nil : KHookBindList
-  | Single : KHookBind → KHookBindList
-  | Cons : KHookBind → KHookBindList → KHookBindList
+  | Bind : String → String → (List KExpr) → KExpr → KHookBind
+inductive KOptWith where
+  | With : (List KHookBind) → KOptWith
 inductive KTestDecl where
-  | Test : String → (Option KHookBindList) → KBlock → KTestDecl
+  | Test : String → (Option KOptWith) → KBlock → KTestDecl
 inductive KIdList where
   | Nil : KIdList
   | Single : String → KIdList
@@ -305,30 +253,27 @@ inductive KOptTypeParams where
   | None : KOptTypeParams
   | Some : KIdList → KOptTypeParams
 inductive KFnDecl where
-  | Fn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
-  | PartialFn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
+  | Fn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
+  | PartialFn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
 inductive KFormatTarget where
   | NonTerm : String → KFormatTarget
   | Ctor : String → String → KFormatTarget
   | CtorField : String → String → String → KFormatTarget
-inductive KFormatTargetList where
-  | Single : KFormatTarget → KFormatTargetList
-  | Cons : KFormatTarget → KFormatTargetList → KFormatTargetList
-inductive KStrLitList where
-  | Single : String → KStrLitList
-  | Cons : String → KStrLitList → KStrLitList
 inductive KFormatArgs where
-  | Lits : KStrLitList → KFormatArgs
+  | Lits : (List String) → KFormatArgs
   | Inside : String → String → KFormatArgs
-  | Targets : KFormatTargetList → KFormatArgs
-  | OptTargets : String → KFormatTargetList → KFormatArgs
+  | Targets : (List KFormatTarget) → KFormatArgs
+  | OptTargets : String → (List KFormatTarget) → KFormatArgs
 inductive KFormatDir where
-  | Scoped : KFormatTargetList → (List KFormatDir) → KFormatDir
+  | Scoped : (List KFormatTarget) → (List KFormatDir) → KFormatDir
   | Rule : String → KFormatArgs → KFormatDir
 inductive KGrammarRhs where
   | Ctor : String → String → KIdList → KGrammarRhs
   | UnitCtor : String → String → KGrammarRhs
   | BracketVar : String → KGrammarRhs
+inductive KOptCallArgs where
+  | None : KOptCallArgs
+  | Some : (List KExpr) → KOptCallArgs
 inductive KGrammarSym where
   | Lit : String → KGrammarSym
   | TokCap : String → String → KGrammarSym
@@ -342,23 +287,20 @@ inductive KGrammarSym where
   | TypedSep1 : String → String → String → KGrammarSym
   | TypedSep0Trailing : String → String → String → KGrammarSym
   | TypedSep1Trailing : String → String → String → KGrammarSym
-  | TypedCall : String → String → KExprList → KGrammarSym
-  | ByteRead : String → String → String → KExprList → KGrammarSym
+  | TypedCall : String → String → (List KExpr) → KGrammarSym
+  | ByteRead : String → String → String → KOptCallArgs → KGrammarSym
 inductive KQualCtor where
   | Ctor : String → String → KQualCtor
-inductive KQualCtorList where
-  | Single : KQualCtor → KQualCtorList
-  | Cons : KQualCtor → KQualCtorList → KQualCtorList
 inductive KPrecLevel where
-  | Left : KQualCtorList → KPrecLevel
-  | Right : KQualCtorList → KPrecLevel
-  | NonAssoc : KQualCtorList → KPrecLevel
-  | Default : KQualCtorList → KPrecLevel
+  | Left : (List KQualCtor) → KPrecLevel
+  | Right : (List KQualCtor) → KPrecLevel
+  | NonAssoc : (List KQualCtor) → KPrecLevel
+  | Default : (List KQualCtor) → KPrecLevel
 mutual
 inductive KGrammarIdentTail where
   | NonTermBlock : String → (List KGrammarItemDecl) → KGrammarIdentTail
   | NonTermBlockSelf : (List KGrammarItemDecl) → KGrammarIdentTail
-  | ParamNonTermBlock : KParamList → String → (List KGrammarItemDecl) → KGrammarIdentTail
+  | ParamNonTermBlock : (List KParam) → String → (List KGrammarItemDecl) → KGrammarIdentTail
   | TokCapRule : String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TokVariantRule : String → KIdList → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedOneRule : String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
@@ -369,8 +311,8 @@ inductive KGrammarIdentTail where
   | TypedSep1Rule : String → String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedSep0TrailingRule : String → String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | TypedSep1TrailingRule : String → String → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
-  | TypedCallRule : String → KExprList → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
-  | ByteReadRule : String → String → KExprList → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
+  | TypedCallRule : String → (List KExpr) → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
+  | ByteReadRule : String → String → KOptCallArgs → (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
   | NonTermRule : (List KGrammarSym) → KGrammarRhs → KGrammarIdentTail
 inductive KGrammarItemDecl where
   | InlineToken : (List KAttr) → String → (Option KType) → String → KGrammarItemDecl
@@ -383,37 +325,29 @@ end
 inductive KLawDecl where
   | Law : String → KLawBody → KLawDecl
 inductive KHookItem where
-  | FnSig : String → KParamList → KType → KHookItem
+  | FnSig : (List KAttr) → String → (List KParam) → KType → KHookItem
   | Law : KLawDecl → KHookItem
 inductive KMachineDecl where
-  | Machine : String → (Option KIdList) → (Option String) → (Option String) → (List KMachineItem) → KMachineDecl
-inductive KMappingArmList where
-  | Nil : KMappingArmList
-  | Single : KMappingArm → KMappingArmList
-  | Cons : KMappingArm → KMappingArmList → KMappingArmList
+  | Machine : (List KAttr) → String → (Option KIdList) → (Option String) → (Option String) → (List KMachineItem) → KMachineDecl
 inductive KTokenDecl where
   | Spread : String → KTokenDecl
   | Token : (List KAttr) → String → (Option KType) → String → KTokenDecl
-inductive KTokenDeclList where
-  | Nil : KTokenDeclList
-  | Single : KTokenDecl → KTokenDeclList
-  | Cons : KTokenDecl → KTokenDeclList → KTokenDeclList
 inductive KTopItem where
   | Import : String → KIdList → KTopItem
   | Const : String → KType → KExpr → KTopItem
-  | Struct : String → KOptTypeParams → KFieldDeclList → KTopItem
-  | LinearStruct : String → KOptTypeParams → KFieldDeclList → KTopItem
-  | AffineStruct : String → KOptTypeParams → KFieldDeclList → KTopItem
-  | Enum : String → KOptTypeParams → KVariantList → KTopItem
+  | Struct : String → KOptTypeParams → (List KFieldDecl) → KTopItem
+  | LinearStruct : String → KOptTypeParams → (List KFieldDecl) → KTopItem
+  | AffineStruct : String → KOptTypeParams → (List KFieldDecl) → KTopItem
+  | Enum : String → KOptTypeParams → (List KVariantDecl) → KTopItem
   | Fn : KFnDecl → KTopItem
-  | TapesGroup : String → KTapeDeclList → KTopItem
+  | TapesGroup : String → (List KTapeDecl) → KTopItem
   | Machine : KMachineDecl → KTopItem
   | Effect : String → (List KHookItem) → KTopItem
   | Law : KLawDecl → KTopItem
-  | Mapping : String → KType → KType → KMappingArmList → KTopItem
-  | TokensGroup : String → KTokenDeclList → KTopItem
+  | Mapping : String → KType → KType → (List KMappingArm) → KTopItem
+  | TokensGroup : String → (List KTokenDecl) → KTopItem
   | Grammar : String → String → String → (List KGrammarItemDecl) → KTopItem
-  | Query : String → KParamList → KType → KBlock → KTopItem
+  | Query : String → (List KParam) → KType → KBlock → KTopItem
   | Pub : KTopItem → KTopItem
 inductive KProgram where
   | Program : (List KTopItem) → (List KTestDecl) → KProgram

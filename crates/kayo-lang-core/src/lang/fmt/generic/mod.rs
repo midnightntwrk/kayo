@@ -41,6 +41,6 @@ pub(crate) use pipeline::{
     format_parsed_with_runtime, format_range_from_parsed, format_resilient_from_parsed,
 };
 pub use policy::{
-    CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP, PF_INLINE, PF_LINE_NT, PF_SOFT_LINE,
-    PF_STEERABLE, PF_TIGHT, ProdFormatInfo, cached_format_policy_for,
+    CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP, PF_EBNF_SEP_TRAILING, PF_INLINE,
+    PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE, PF_TIGHT, ProdFormatInfo, cached_format_policy_for,
 };

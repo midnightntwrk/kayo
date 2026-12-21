@@ -1847,7 +1847,11 @@ fn build_prod_meta(g: &CoreGrammar, table: &LrTable) -> Vec<GrammarProdMeta> {
                     },
                     _ => ",".to_owned(),
                 };
-                EbnfListKind::Sep(lit)
+                if nt.trailing_sep {
+                    EbnfListKind::SepTrailing(lit)
+                } else {
+                    EbnfListKind::Sep(lit)
+                }
             }
             EbnfNtKind::Sep1(_, sep_tid) => {
                 let lit = match &table.cfg.terms[sep_tid] {
@@ -1862,7 +1866,7 @@ fn build_prod_meta(g: &CoreGrammar, table: &LrTable) -> Vec<GrammarProdMeta> {
         let is_recursive_list = !matches!(ebnf_list, EbnfListKind::None)
             || (nt_has_base[prod.lhs] && nt_has_rec[prod.lhs] && !nt_multi_rec[prod.lhs]);
         let default_sep = match &ebnf_list {
-            EbnfListKind::Sep(s) => Some(s.clone()),
+            EbnfListKind::Sep(s) | EbnfListKind::SepTrailing(s) => Some(s.clone()),
             _ => nt_rec_sep[prod.lhs].clone(),
         };
 

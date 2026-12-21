@@ -327,6 +327,7 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
             name: r.read_str()?,
             ast_ty: String::new(),
             ebnf_kind: EbnfNtKind::User,
+            trailing_sep: false,
         });
     }
 

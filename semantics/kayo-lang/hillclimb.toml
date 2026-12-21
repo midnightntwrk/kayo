@@ -2479,7 +2479,7 @@ id = "fmt:token-spelling-and-steering"
 category = "CST Formatter"
 description = "Formatter preserves raw hex literals, pipe chains, nested generics, right-shifts, bits!, and steerable trailing-comma / newline structs"
 cases = ["fmt-hex-and-pipes-in", "fmt-hex-and-pipes-out", "fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out", "fmt-trailing-comma-and-3tok-merge-in", "fmt-trailing-comma-and-3tok-merge-out", "fmt-machine-init-and-multiline-delims-in", "fmt-machine-init-and-multiline-delims-out", "fmt-merge-hazards-and-lint-boundaries-in", "fmt-merge-hazards-and-lint-boundaries-out"]
-rules = ["fmt::KExpr::HexLit", "fmt::KExpr::Pipe", "fmt::KType::Generic", "fmt::KExpr::Shr", "fmt::KPat::Bits", "fmt::KExpr::StructLit", "fmt_dir::chain:KExpr::Pipe", "fmt_dir::inline:KExpr::StructLit", "fmt_dir::steerable:KFieldInitList"]
+rules = ["fmt::KExpr::HexLit", "fmt::KExpr::Pipe", "fmt::KType::Generic", "fmt::KExpr::Shr", "fmt::KPat::Bits", "fmt::KExpr::StructLit", "fmt_dir::chain:KExpr::Pipe", "fmt_dir::inline:KExpr::StructLit", "fmt_dir::steerable:KTypeList"]
 
 [[obligation]]
 id = "fmt:comments-and-surface"
@@ -2493,7 +2493,7 @@ id = "fmt:grammar-format-fmt-off-and-lints"
 category = "CST Formatter"
 description = "Formatter covers co-located grammar format { ... }, own-line & trailing // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
 cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out", "fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out"]
-rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KFieldDeclList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing", "fmt_2d::steerable::fmt_off_own_line", "fmt_2d::group::blank_line"]
+rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KPatList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing", "fmt_2d::steerable::fmt_off_own_line", "fmt_2d::group::blank_line"]
 
 [coverage]
 depth = 1

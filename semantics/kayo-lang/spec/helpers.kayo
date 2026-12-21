@@ -19,91 +19,12 @@ fn type_list_vec(xs: KTypeList) -> List<KType> {
     }
 }
 
-fn field_decl_list_vec(xs: KFieldDeclList) -> List<KFieldDecl> {
-    match xs {
-        KFieldDeclList::Nil => [],
-        KFieldDeclList::Single(x) => [x],
-        KFieldDeclList::Cons(x, rest) => List::concat([x], field_decl_list_vec(rest)),
-    }
-}
-
-fn variant_list_vec(xs: KVariantList) -> List<KVariantDecl> {
-    match xs {
-        KVariantList::Nil => [],
-        KVariantList::Single(x) => [x],
-        KVariantList::Cons(x, rest) => List::concat([x], variant_list_vec(rest)),
-    }
-}
-
-fn param_list_vec(xs: KParamList) -> List<KParam> {
-    match xs {
-        KParamList::Nil => [],
-        KParamList::Single(x) => [x],
-        KParamList::Cons(x, rest) => List::concat([x], param_list_vec(rest)),
-    }
-}
-
-fn tape_decl_list_vec(xs: KTapeDeclList) -> List<KTapeDecl> {
-    match xs {
-        KTapeDeclList::Nil => [],
-        KTapeDeclList::Single(x) => [x],
-        KTapeDeclList::Cons(x, rest) => List::concat([x], tape_decl_list_vec(rest)),
-    }
-}
-
-fn tape_diff_list_vec(xs: KTapeDiffList) -> List<KTapeDiff> {
-    match xs {
-        KTapeDiffList::Nil => [],
-        KTapeDiffList::Single(x) => [x],
-        KTapeDiffList::Cons(x, rest) => List::concat([x], tape_diff_list_vec(rest)),
-    }
-}
-
-fn tape_or_init_list_vec(xs: KTapeOrInitList) -> List<KTapeOrInit> {
-    match xs {
-        KTapeOrInitList::Nil => [],
-        KTapeOrInitList::Single(x) => [x],
-        KTapeOrInitList::Cons(x, rest) => List::concat([x], tape_or_init_list_vec(rest)),
-    }
-}
-
-fn mapping_arm_list_vec(xs: KMappingArmList) -> List<KMappingArm> {
-    match xs {
-        KMappingArmList::Nil => [],
-        KMappingArmList::Single(x) => [x],
-        KMappingArmList::Cons(x, rest) => List::concat([x], mapping_arm_list_vec(rest)),
-    }
-}
-
-fn token_decl_list_vec(xs: KTokenDeclList) -> List<KTokenDecl> {
-    match xs {
-        KTokenDeclList::Nil => [],
-        KTokenDeclList::Single(x) => [x],
-        KTokenDeclList::Cons(x, rest) => List::concat([x], token_decl_list_vec(rest)),
-    }
-}
-
-fn qual_ctor_list_vec(xs: KQualCtorList) -> List<KQualCtor> {
-    match xs {
-        KQualCtorList::Single(x) => [x],
-        KQualCtorList::Cons(x, rest) => List::concat([x], qual_ctor_list_vec(rest)),
-    }
-}
-
-fn effect_bind_list_vec(xs: KEffectBindList) -> List<(Str, Str)> {
-    match xs {
-        KEffectBindList::Nil => [],
-        KEffectBindList::One(e, h) => [(e, h)],
-        KEffectBindList::Single(KEffectBind::Bind(e, h)) => [(e, h)],
-        KEffectBindList::Cons(KEffectBind::Bind(e, h), rest) => List::concat([(e, h)], effect_bind_list_vec(rest)),
-    }
-}
-
-fn hook_bind_list_vec(xs: KHookBindList) -> List<KHookBind> {
-    match xs {
-        KHookBindList::Nil => [],
-        KHookBindList::Single(x) => [x],
-        KHookBindList::Cons(x, rest) => List::concat([x], hook_bind_list_vec(rest)),
+fn effect_binds_vec(bs: KEffectBinds) -> List<(Str, Str)> {
+    match bs {
+        KEffectBinds::One(KEffectBind::Bind(e, h)) => [(e, h)],
+        KEffectBinds::Many(xs) => List::map(xs, |b| match b {
+            KEffectBind::Bind(e, h) => (e, h),
+        }),
     }
 }
 
@@ -131,54 +52,6 @@ fn field_pat_list_unpack(xs: KFieldPatList) -> (List<KFieldPat>, Bool) {
         KFieldPatList::Cons(x, rest) => match field_pat_list_unpack(rest) {
             (ys, has_rest) => (List::concat([x], ys), has_rest),
         },
-    }
-}
-
-fn bit_field_list_vec(xs: KBitFieldList) -> List<KBitField> {
-    match xs {
-        KBitFieldList::Nil => [],
-        KBitFieldList::Single(x) => [x],
-        KBitFieldList::Cons(x, rest) => List::concat([x], bit_field_list_vec(rest)),
-    }
-}
-
-fn field_init_list_vec(xs: KFieldInitList) -> List<KFieldInit> {
-    match xs {
-        KFieldInitList::Nil => [],
-        KFieldInitList::Single(x) => [x],
-        KFieldInitList::Cons(x, rest) => List::concat([x], field_init_list_vec(rest)),
-    }
-}
-
-fn list_elem_list_vec(xs: KListElemList) -> List<KListElem> {
-    match xs {
-        KListElemList::Nil => [],
-        KListElemList::Single(x) => [x],
-        KListElemList::Cons(x, rest) => List::concat([x], list_elem_list_vec(rest)),
-    }
-}
-
-fn expr_list_vec(xs: KExprList) -> List<KExpr> {
-    match xs {
-        KExprList::Nil => [],
-        KExprList::Single(x) => [x],
-        KExprList::Cons(x, rest) => List::concat([x], expr_list_vec(rest)),
-    }
-}
-
-fn match_arm_list_vec(xs: KMatchArmList) -> List<KMatchArm> {
-    match xs {
-        KMatchArmList::Nil => [],
-        KMatchArmList::Single(x) => [x],
-        KMatchArmList::Cons(x, rest) => List::concat([x], match_arm_list_vec(rest)),
-    }
-}
-
-fn handle_arm_list_vec(xs: KHandleArmList) -> List<KHandleArm> {
-    match xs {
-        KHandleArmList::Nil => [],
-        KHandleArmList::Single(x) => [x],
-        KHandleArmList::Cons(x, rest) => List::concat([x], handle_arm_list_vec(rest)),
     }
 }
 
@@ -212,19 +85,19 @@ fn expr_to_pat(e: KExpr) -> KPat {
     }
 }
 
-fn exprs_to_pat_list(xs: KExprList) -> KPatList {
+fn exprs_to_pat_list(xs: List<KExpr>) -> KPatList {
     match xs {
-        KExprList::Nil => KPatList::Nil,
-        KExprList::Single(e) => KPatList::Single(expr_to_pat(e)),
-        KExprList::Cons(e, rest) => KPatList::Cons(expr_to_pat(e), exprs_to_pat_list(rest)),
+        [] => KPatList::Nil,
+        [e] => KPatList::Single(expr_to_pat(e)),
+        [e, rest @ ..] => KPatList::Cons(expr_to_pat(e), exprs_to_pat_list(rest)),
     }
 }
 
-fn list_elems_to_pat_list(xs: KListElemList) -> KListPatElemList {
+fn list_elems_to_pat_list(xs: List<KListElem>) -> KListPatElemList {
     match xs {
-        KListElemList::Nil => KListPatElemList::Nil,
-        KListElemList::Single(el) => KListPatElemList::Single(list_elem_to_pat(el)),
-        KListElemList::Cons(el, rest) => KListPatElemList::Cons(list_elem_to_pat(el), list_elems_to_pat_list(rest)),
+        [] => KListPatElemList::Nil,
+        [el] => KListPatElemList::Single(list_elem_to_pat(el)),
+        [el, rest @ ..] => KListPatElemList::Cons(list_elem_to_pat(el), list_elems_to_pat_list(rest)),
     }
 }
 
@@ -236,15 +109,15 @@ fn list_elem_to_pat(el: KListElem) -> KListPatElem {
     }
 }
 
-fn inits_to_field_pat_list(xs: KFieldInitList) -> KFieldPatList {
+fn inits_to_field_pat_list(xs: List<KFieldInit>) -> KFieldPatList {
     match xs {
-        KFieldInitList::Nil => KFieldPatList::Nil,
-        KFieldInitList::Single(fi) => match fi {
+        [] => KFieldPatList::Nil,
+        [fi] => match fi {
             KFieldInit::Shorthand(n) => KFieldPatList::Single(KFieldPat::Shorthand(n)),
             KFieldInit::Init(n, e) => KFieldPatList::Single(KFieldPat::Field(n, expr_to_pat(e))),
             KFieldInit::Spread(_) => KFieldPatList::Rest,
         },
-        KFieldInitList::Cons(fi, rest) => match fi {
+        [fi, rest @ ..] => match fi {
             KFieldInit::Shorthand(n) => KFieldPatList::Cons(KFieldPat::Shorthand(n), inits_to_field_pat_list(rest)),
             KFieldInit::Init(n, e) => KFieldPatList::Cons(KFieldPat::Field(n, expr_to_pat(e)), inits_to_field_pat_list(rest)),
             KFieldInit::Spread(_) => KFieldPatList::Rest,
@@ -282,14 +155,28 @@ fn tape_or_inits_to_field_inits(xs: List<KTapeOrInit>) -> List<KFieldInit> {
 
 fn rule_body_diffs(rb: KRuleBody) -> List<KTapeDiff> {
     match rb {
-        KRuleBody::Plain(ds) => tape_diff_list_vec(ds),
-        KRuleBody::TransTuple(_, _, _, ds) => tape_diff_list_vec(ds),
-        KRuleBody::TransIf(_, _, _, _, ds) => tape_diff_list_vec(ds),
-        KRuleBody::TransMatch(_, _, _, ds) => tape_diff_list_vec(ds),
+        KRuleBody::Plain(ds) => ds,
+        KRuleBody::TransTuple(_, _, _, ds) => ds,
+        KRuleBody::TransIf(_, _, _, _, ds) => ds,
+        KRuleBody::TransMatch(_, _, _, ds) => ds,
         KRuleBody::TransBrace(_, _, first, tail) => match tail {
-            KRuleSecondBrace::None => tape_or_inits_to_diffs(tape_or_init_list_vec(first)),
-            KRuleSecondBrace::Diffs(ds) => tape_diff_list_vec(ds),
+            KRuleSecondBrace::None => tape_or_inits_to_diffs(first),
+            KRuleSecondBrace::Diffs(ds) => ds,
         },
+    }
+}
+
+fn rule_params_vec(ps: Option<KOptRuleParams>) -> List<KParam> {
+    match ps {
+        Option::Some(KOptRuleParams::Params(xs)) => xs,
+        Option::None => [],
+    }
+}
+
+fn opt_with_binds(wh: Option<KOptWith>) -> List<KHookBind> {
+    match wh {
+        Option::Some(KOptWith::With(bs)) => bs,
+        Option::None => [],
     }
 }
 
@@ -301,16 +188,8 @@ fn rule_body_trans(rb: KRuleBody) -> Option<(KStatePat, KStateExpr)> {
         KRuleBody::TransMatch(from, scr, arms, _) => Option::Some((from, KStateExpr::Match(scr, arms))),
         KRuleBody::TransBrace(from, to, first, tail) => match tail {
             KRuleSecondBrace::None => Option::Some((from, KStateExpr::Unit(to))),
-            KRuleSecondBrace::Diffs(_) => Option::Some((from, KStateExpr::Struct(to, vec_to_field_init_list(tape_or_inits_to_field_inits(tape_or_init_list_vec(first)))))),
+            KRuleSecondBrace::Diffs(_) => Option::Some((from, KStateExpr::Struct(to, tape_or_inits_to_field_inits(first)))),
         },
-    }
-}
-
-fn vec_to_field_init_list(xs: List<KFieldInit>) -> KFieldInitList {
-    match xs {
-        [] => KFieldInitList::Nil,
-        [x] => KFieldInitList::Single(x),
-        [x, rest @ ..] => KFieldInitList::Cons(x, vec_to_field_init_list(rest)),
     }
 }
 
@@ -887,8 +766,8 @@ partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
                 Option::None => Option::None,
             }),
             _ => match (t, e) {
-                (KType::Generic("Map", KTypeList::Cons(kt, KTypeList::Single(vt))), KExpr::QualCall("Map", "insert", KExprList::Cons(m, KExprList::Cons(k, KExprList::Single(v))))) => KExpr::QualCall("Map", "insert", KExprList::Cons(resolve_literals(m, expected), KExprList::Cons(resolve_literals(k, Option::Some(kt)), KExprList::Single(resolve_literals(v, Option::Some(vt)))))),
-                (KType::Generic("Set", KTypeList::Single(et)), KExpr::QualCall("Set", "insert", KExprList::Cons(s, KExprList::Single(x)))) => KExpr::QualCall("Set", "insert", KExprList::Cons(resolve_literals(s, expected), KExprList::Single(resolve_literals(x, Option::Some(et))))),
+                (KType::Generic("Map", KTypeList::Cons(kt, KTypeList::Single(vt))), KExpr::QualCall("Map", "insert", [m, k, v])) => KExpr::QualCall("Map", "insert", [resolve_literals(m, expected), resolve_literals(k, Option::Some(kt)), resolve_literals(v, Option::Some(vt))]),
+                (KType::Generic("Set", KTypeList::Single(et)), KExpr::QualCall("Set", "insert", [s, x])) => KExpr::QualCall("Set", "insert", [resolve_literals(s, expected), resolve_literals(x, Option::Some(et))]),
                 (KType::Generic("List", KTypeList::Single(et)), KExpr::List(xs)) => KExpr::List(resolve_list_literals(xs, et)),
                 _ => match t {
                     KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => fixed_literals(e, t),
@@ -899,18 +778,11 @@ partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
     }
 }
 
-partial fn resolve_list_literals(xs: KListElemList, t: KType) -> KListElemList {
-    match xs {
-        KListElemList::Single(KListElem::Expr(x)) => KListElemList::Single(KListElem::Expr(resolve_literals(x, Option::Some(t)))),
-        KListElemList::Cons(x, rest) => {
-            let head = match x {
-                KListElem::Expr(e) => KListElem::Expr(resolve_literals(e, Option::Some(t))),
-                KListElem::Spread(_) => x,
-            };
-            KListElemList::Cons(head, resolve_list_literals(rest, t))
-        },
-        _ => xs,
-    }
+partial fn resolve_list_literals(xs: List<KListElem>, t: KType) -> List<KListElem> {
+    List::map(xs, |x| match x {
+        KListElem::Expr(e) => KListElem::Expr(resolve_literals(e, Option::Some(t))),
+        KListElem::Spread(_) => x,
+    })
 }
 
 partial fn fixed_literals(e: KExpr, t: KType) -> KExpr {

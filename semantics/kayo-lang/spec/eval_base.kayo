@@ -633,9 +633,8 @@ pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Ma
             },
             _ => Option::None,
         },
-        KPat::Bits(bs_l) => match val {
+        KPat::Bits(bs) => match val {
             KVal::Int(w, raw) => {
-                let bs = bit_field_list_vec(bs_l);
                 let total_w = sum_bit_widths(bs);
                 match_bit_fields(bs, total_w, mask_width(w, raw), w, env)
             },
@@ -779,8 +778,7 @@ partial fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<
             let fm = instantiate_field_pats(fp_vec, env, w, Map::empty())?;
             Option::Some(KVal::CtorStruct(en, vn, fm))
         },
-        KPat::Bits(bs_l) => {
-            let bs = bit_field_list_vec(bs_l);
+        KPat::Bits(bs) => {
             let packed = pack_bit_fields(bs, env, 0)?;
             Option::Some(KVal::Int(w, packed))
         },
@@ -974,10 +972,10 @@ fn build_prec_map(lvls: List<KPrecLevel>, next_lvl: Int, acc: Map<Str, (Int, Str
         [] => acc,
         [lvl, rest @ ..] => {
             let (assoc, cs) = match lvl {
-                KPrecLevel::Left(l) => ("left", qual_ctor_list_vec(l)),
-                KPrecLevel::Right(l) => ("right", qual_ctor_list_vec(l)),
-                KPrecLevel::NonAssoc(l) => ("non_assoc", qual_ctor_list_vec(l)),
-                KPrecLevel::Default(l) => ("right", qual_ctor_list_vec(l)),
+                KPrecLevel::Left(l) => ("left", l),
+                KPrecLevel::Right(l) => ("right", l),
+                KPrecLevel::NonAssoc(l) => ("non_assoc", l),
+                KPrecLevel::Default(l) => ("right", l),
             };
             let acc2 = insert_prec_ctors(cs, next_lvl, assoc, acc);
             build_prec_map(rest, next_lvl + 1, acc2)

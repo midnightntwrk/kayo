@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::lower::collect_separated_items_fast;
 use super::policy::{
-    ChildBindingAction, CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP, PF_INLINE,
-    PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE, PF_STEERABLE_NO_TRAIL, PF_TIGHT, cached_format_policy,
+    ChildBindingAction, CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP,
+    PF_EBNF_SEP_TRAILING, PF_INLINE, PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE,
+    PF_STEERABLE_NO_TRAIL, PF_TIGHT, cached_format_policy,
 };
 use crate::lang::core_ir::CoreGrammar;
 use crate::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_NT_BASE};
@@ -643,10 +644,10 @@ pub fn grammar_applicable_fmt_mutants(g: &CoreGrammar) -> Vec<GenericFmtMutantKi
         .prod_info
         .iter()
         .any(|pf| (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0);
-    let has_steerable_trail = policy
-        .prod_info
-        .iter()
-        .any(|pf| (pf.flags & PF_STEERABLE) != 0 && (pf.flags & PF_STEERABLE_NO_TRAIL) == 0);
+    let has_steerable_trail = policy.prod_info.iter().any(|pf| {
+        ((pf.flags & PF_STEERABLE) != 0 && (pf.flags & PF_STEERABLE_NO_TRAIL) == 0)
+            || (pf.flags & PF_EBNF_SEP_TRAILING) != 0
+    });
     let has_block = policy
         .prod_info
         .iter()

@@ -1111,34 +1111,34 @@ theorem unify_types_request_run (__k : Nat) (xs : (List KType)) (ys : (List KTyp
   cases __kayo_fn_unify_types_fuel __k xs ys inferred <;> rfl
 
 
-theorem infer_record_zero (n : String) (ds : (List KFieldDecl)) (fs : KFieldInitList) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+theorem infer_record_zero (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
     __kayo_fn_infer_record_fuel 0 n ds fs env ls cur_tapes = .timeout := rfl
 
-theorem infer_record_raw_succ (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : KFieldInitList) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+theorem infer_record_raw_succ (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
     runFuel kayo_infer_record_step (__k + 1) (.call_infer_record n ds fs env ls cur_tapes) =
       tagOutcome kayo_infer_recordOut.ret_infer_record (KayoProg.run (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) kayo_infer_recordOut.ret_infer_record
 
-theorem infer_record_succ (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : KFieldInitList) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+theorem infer_record_succ (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
     __kayo_fn_infer_record_fuel (__k + 1) n ds fs env ls cur_tapes = KayoProg.run (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) := by
   unfold __kayo_fn_infer_record_fuel
   rw [infer_record_raw_succ]
   cases KayoProg.run (__kayo_body_infer_record n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) <;> rfl
 
-theorem infer_record_dispatch (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : KFieldInitList) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+theorem infer_record_dispatch (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
     runFuel kayo_infer_record_step __k (.call_infer_record n ds fs env ls cur_tapes) = tagOutcome kayo_infer_recordOut.ret_infer_record (__kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes) := by
   cases __k with
   | zero => rfl
   | succ k => rw [infer_record_raw_succ, infer_record_succ]
 
-theorem infer_record_return_tag (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : KFieldInitList) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) (__out : kayo_infer_recordOut)
+theorem infer_record_return_tag (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) (__out : kayo_infer_recordOut)
     (__h : runFuel kayo_infer_record_step __k (.call_infer_record n ds fs env ls cur_tapes) = .ok __out) :
     ∃ __v : KType, __out = .ret_infer_record __v ∧ __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes = .ok __v := by
   rw [infer_record_dispatch] at __h
   cases __r : __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem infer_record_request_eval {ε : Type} (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : KFieldInitList) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+theorem infer_record_request_eval {ε : Type} (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
     KayoProg.eval (__kayo_req_infer_record (ε := ε) n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) =
       match __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes with
       | .ok __v => .ok (.ok __v)
@@ -1148,7 +1148,7 @@ theorem infer_record_request_eval {ε : Type} (__k : Nat) (n : String) (ds : (Li
   rw [KayoProg.eval_request_bind, infer_record_dispatch]
   cases __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes <;> rfl
 
-theorem infer_record_request_run (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : KFieldInitList) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
+theorem infer_record_request_run (__k : Nat) (n : String) (ds : (List KFieldDecl)) (fs : (List KFieldInit)) (env : CheckEnv) (ls : (KayoMap String KType)) (cur_tapes : (KayoMap String (Bool × KType))) :
     KayoProg.run (__kayo_req_infer_record (ε := Empty) n ds fs env ls cur_tapes) (runFuel kayo_infer_record_step __k) = __kayo_fn_infer_record_fuel __k n ds fs env ls cur_tapes := by
   unfold KayoProg.run
   rw [infer_record_request_eval]
@@ -3047,34 +3047,34 @@ theorem check_hier_block_request_run (__k : Nat) (b : KBlock) (env : CheckEnv) (
   cases __kayo_fn_check_hier_block_fuel __k b env vars <;> rfl
 
 
-theorem check_hier_state_arms_zero (arms : KStateMatchArmList) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+theorem check_hier_state_arms_zero (arms : (List KStateMatchArm)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
     __kayo_fn_check_hier_state_arms_fuel 0 arms env vars = .timeout := rfl
 
-theorem check_hier_state_arms_raw_succ (__k : Nat) (arms : KStateMatchArmList) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+theorem check_hier_state_arms_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
     runFuel kayo_check_hier_state_arms_step (__k + 1) (.call_check_hier_state_arms arms env vars) =
       tagOutcome kayo_check_hier_state_armsOut.ret_check_hier_state_arms (KayoProg.run (__kayo_body_check_hier_state_arms arms env vars) (runFuel kayo_check_hier_state_arms_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_check_hier_state_arms arms env vars) (runFuel kayo_check_hier_state_arms_step __k) kayo_check_hier_state_armsOut.ret_check_hier_state_arms
 
-theorem check_hier_state_arms_succ (__k : Nat) (arms : KStateMatchArmList) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+theorem check_hier_state_arms_succ (__k : Nat) (arms : (List KStateMatchArm)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
     __kayo_fn_check_hier_state_arms_fuel (__k + 1) arms env vars = KayoProg.run (__kayo_body_check_hier_state_arms arms env vars) (runFuel kayo_check_hier_state_arms_step __k) := by
   unfold __kayo_fn_check_hier_state_arms_fuel
   rw [check_hier_state_arms_raw_succ]
   cases KayoProg.run (__kayo_body_check_hier_state_arms arms env vars) (runFuel kayo_check_hier_state_arms_step __k) <;> rfl
 
-theorem check_hier_state_arms_dispatch (__k : Nat) (arms : KStateMatchArmList) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+theorem check_hier_state_arms_dispatch (__k : Nat) (arms : (List KStateMatchArm)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
     runFuel kayo_check_hier_state_arms_step __k (.call_check_hier_state_arms arms env vars) = tagOutcome kayo_check_hier_state_armsOut.ret_check_hier_state_arms (__kayo_fn_check_hier_state_arms_fuel __k arms env vars) := by
   cases __k with
   | zero => rfl
   | succ k => rw [check_hier_state_arms_raw_succ, check_hier_state_arms_succ]
 
-theorem check_hier_state_arms_return_tag (__k : Nat) (arms : KStateMatchArmList) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_check_hier_state_armsOut)
+theorem check_hier_state_arms_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) (__out : kayo_check_hier_state_armsOut)
     (__h : runFuel kayo_check_hier_state_arms_step __k (.call_check_hier_state_arms arms env vars) = .ok __out) :
     ∃ __v : (Except String Unit), __out = .ret_check_hier_state_arms __v ∧ __kayo_fn_check_hier_state_arms_fuel __k arms env vars = .ok __v := by
   rw [check_hier_state_arms_dispatch] at __h
   cases __r : __kayo_fn_check_hier_state_arms_fuel __k arms env vars <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_hier_state_arms_request_eval {ε : Type} (__k : Nat) (arms : KStateMatchArmList) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+theorem check_hier_state_arms_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
     KayoProg.eval (__kayo_req_check_hier_state_arms (ε := ε) arms env vars) (runFuel kayo_check_hier_state_arms_step __k) =
       match __kayo_fn_check_hier_state_arms_fuel __k arms env vars with
       | .ok __v => .ok (.ok __v)
@@ -3084,7 +3084,7 @@ theorem check_hier_state_arms_request_eval {ε : Type} (__k : Nat) (arms : KStat
   rw [KayoProg.eval_request_bind, check_hier_state_arms_dispatch]
   cases __kayo_fn_check_hier_state_arms_fuel __k arms env vars <;> rfl
 
-theorem check_hier_state_arms_request_run (__k : Nat) (arms : KStateMatchArmList) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
+theorem check_hier_state_arms_request_run (__k : Nat) (arms : (List KStateMatchArm)) (env : CheckEnv) (vars : (KayoMap String SubValShape)) :
     KayoProg.run (__kayo_req_check_hier_state_arms (ε := Empty) arms env vars) (runFuel kayo_check_hier_state_arms_step __k) = __kayo_fn_check_hier_state_arms_fuel __k arms env vars := by
   unfold KayoProg.run
   rw [check_hier_state_arms_request_eval]
@@ -3135,34 +3135,34 @@ theorem check_hier_state_expr_request_run (__k : Nat) (se : KStateExpr) (env : C
   cases __kayo_fn_check_hier_state_expr_fuel __k se env vars <;> rfl
 
 
-theorem state_match_arms_targets_zero (arms : KStateMatchArmList) :
+theorem state_match_arms_targets_zero (arms : (List KStateMatchArm)) :
     __kayo_fn_state_match_arms_targets_fuel 0 arms = .timeout := rfl
 
-theorem state_match_arms_targets_raw_succ (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_targets_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) :
     runFuel kayo_state_match_arms_targets_step (__k + 1) (.call_state_match_arms_targets arms) =
       tagOutcome kayo_state_match_arms_targetsOut.ret_state_match_arms_targets (KayoProg.run (__kayo_body_state_match_arms_targets arms) (runFuel kayo_state_match_arms_targets_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_state_match_arms_targets arms) (runFuel kayo_state_match_arms_targets_step __k) kayo_state_match_arms_targetsOut.ret_state_match_arms_targets
 
-theorem state_match_arms_targets_succ (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_targets_succ (__k : Nat) (arms : (List KStateMatchArm)) :
     __kayo_fn_state_match_arms_targets_fuel (__k + 1) arms = KayoProg.run (__kayo_body_state_match_arms_targets arms) (runFuel kayo_state_match_arms_targets_step __k) := by
   unfold __kayo_fn_state_match_arms_targets_fuel
   rw [state_match_arms_targets_raw_succ]
   cases KayoProg.run (__kayo_body_state_match_arms_targets arms) (runFuel kayo_state_match_arms_targets_step __k) <;> rfl
 
-theorem state_match_arms_targets_dispatch (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_targets_dispatch (__k : Nat) (arms : (List KStateMatchArm)) :
     runFuel kayo_state_match_arms_targets_step __k (.call_state_match_arms_targets arms) = tagOutcome kayo_state_match_arms_targetsOut.ret_state_match_arms_targets (__kayo_fn_state_match_arms_targets_fuel __k arms) := by
   cases __k with
   | zero => rfl
   | succ k => rw [state_match_arms_targets_raw_succ, state_match_arms_targets_succ]
 
-theorem state_match_arms_targets_return_tag (__k : Nat) (arms : KStateMatchArmList) (__out : kayo_state_match_arms_targetsOut)
+theorem state_match_arms_targets_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (__out : kayo_state_match_arms_targetsOut)
     (__h : runFuel kayo_state_match_arms_targets_step __k (.call_state_match_arms_targets arms) = .ok __out) :
     ∃ __v : (List String), __out = .ret_state_match_arms_targets __v ∧ __kayo_fn_state_match_arms_targets_fuel __k arms = .ok __v := by
   rw [state_match_arms_targets_dispatch] at __h
   cases __r : __kayo_fn_state_match_arms_targets_fuel __k arms <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem state_match_arms_targets_request_eval {ε : Type} (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_targets_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) :
     KayoProg.eval (__kayo_req_state_match_arms_targets (ε := ε) arms) (runFuel kayo_state_match_arms_targets_step __k) =
       match __kayo_fn_state_match_arms_targets_fuel __k arms with
       | .ok __v => .ok (.ok __v)
@@ -3172,7 +3172,7 @@ theorem state_match_arms_targets_request_eval {ε : Type} (__k : Nat) (arms : KS
   rw [KayoProg.eval_request_bind, state_match_arms_targets_dispatch]
   cases __kayo_fn_state_match_arms_targets_fuel __k arms <;> rfl
 
-theorem state_match_arms_targets_request_run (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_targets_request_run (__k : Nat) (arms : (List KStateMatchArm)) :
     KayoProg.run (__kayo_req_state_match_arms_targets (ε := Empty) arms) (runFuel kayo_state_match_arms_targets_step __k) = __kayo_fn_state_match_arms_targets_fuel __k arms := by
   unfold KayoProg.run
   rw [state_match_arms_targets_request_eval]
@@ -3311,34 +3311,34 @@ theorem expand_tapes_request_run (__k : Nat) (ts : (List KTapeDecl)) (env : Chec
   cases __kayo_fn_expand_tapes_fuel __k ts env acc check_pools <;> rfl
 
 
-theorem state_match_arms_value_zero (arms : KStateMatchArmList) :
+theorem state_match_arms_value_zero (arms : (List KStateMatchArm)) :
     __kayo_fn_state_match_arms_value_fuel 0 arms = .timeout := rfl
 
-theorem state_match_arms_value_raw_succ (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_value_raw_succ (__k : Nat) (arms : (List KStateMatchArm)) :
     runFuel kayo_state_match_arms_value_step (__k + 1) (.call_state_match_arms_value arms) =
       tagOutcome kayo_state_match_arms_valueOut.ret_state_match_arms_value (KayoProg.run (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k)) :=
   KayoProg.run_map_ret (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k) kayo_state_match_arms_valueOut.ret_state_match_arms_value
 
-theorem state_match_arms_value_succ (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_value_succ (__k : Nat) (arms : (List KStateMatchArm)) :
     __kayo_fn_state_match_arms_value_fuel (__k + 1) arms = KayoProg.run (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k) := by
   unfold __kayo_fn_state_match_arms_value_fuel
   rw [state_match_arms_value_raw_succ]
   cases KayoProg.run (__kayo_body_state_match_arms_value arms) (runFuel kayo_state_match_arms_value_step __k) <;> rfl
 
-theorem state_match_arms_value_dispatch (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_value_dispatch (__k : Nat) (arms : (List KStateMatchArm)) :
     runFuel kayo_state_match_arms_value_step __k (.call_state_match_arms_value arms) = tagOutcome kayo_state_match_arms_valueOut.ret_state_match_arms_value (__kayo_fn_state_match_arms_value_fuel __k arms) := by
   cases __k with
   | zero => rfl
   | succ k => rw [state_match_arms_value_raw_succ, state_match_arms_value_succ]
 
-theorem state_match_arms_value_return_tag (__k : Nat) (arms : KStateMatchArmList) (__out : kayo_state_match_arms_valueOut)
+theorem state_match_arms_value_return_tag (__k : Nat) (arms : (List KStateMatchArm)) (__out : kayo_state_match_arms_valueOut)
     (__h : runFuel kayo_state_match_arms_value_step __k (.call_state_match_arms_value arms) = .ok __out) :
-    ∃ __v : KMatchArmList, __out = .ret_state_match_arms_value __v ∧ __kayo_fn_state_match_arms_value_fuel __k arms = .ok __v := by
+    ∃ __v : (List KMatchArm), __out = .ret_state_match_arms_value __v ∧ __kayo_fn_state_match_arms_value_fuel __k arms = .ok __v := by
   rw [state_match_arms_value_dispatch] at __h
   cases __r : __kayo_fn_state_match_arms_value_fuel __k arms <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem state_match_arms_value_request_eval {ε : Type} (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_value_request_eval {ε : Type} (__k : Nat) (arms : (List KStateMatchArm)) :
     KayoProg.eval (__kayo_req_state_match_arms_value (ε := ε) arms) (runFuel kayo_state_match_arms_value_step __k) =
       match __kayo_fn_state_match_arms_value_fuel __k arms with
       | .ok __v => .ok (.ok __v)
@@ -3348,7 +3348,7 @@ theorem state_match_arms_value_request_eval {ε : Type} (__k : Nat) (arms : KSta
   rw [KayoProg.eval_request_bind, state_match_arms_value_dispatch]
   cases __kayo_fn_state_match_arms_value_fuel __k arms <;> rfl
 
-theorem state_match_arms_value_request_run (__k : Nat) (arms : KStateMatchArmList) :
+theorem state_match_arms_value_request_run (__k : Nat) (arms : (List KStateMatchArm)) :
     KayoProg.run (__kayo_req_state_match_arms_value (ε := Empty) arms) (runFuel kayo_state_match_arms_value_step __k) = __kayo_fn_state_match_arms_value_fuel __k arms := by
   unfold KayoProg.run
   rw [state_match_arms_value_request_eval]
