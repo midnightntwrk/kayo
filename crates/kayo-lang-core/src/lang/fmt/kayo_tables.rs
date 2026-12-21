@@ -11,9 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use super::generic::CompiledFormatPolicy;
+use super::generic::{CompiledFormatPolicy, static_user_production_coverage_keys};
 #[cfg(test)]
-use super::generic::{grammar_production_labels, reachable_terminal_pairs};
+use super::generic::{legacy_ctor_production_labels, reachable_terminal_pairs};
 use crate::lang::core_ir::{Assoc, CoreFormatSpec, CoreGrammar};
 use crate::lang::cst::GrammarProdMeta;
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
@@ -39,7 +39,8 @@ pub(crate) struct KayoLangEngine {
     pub(crate) runtime: Arc<CompiledGrammarRuntime>,
     /// Precompiled integer-indexed `format { ... }` policy.
     pub(crate) policy: Arc<CompiledFormatPolicy>,
-    /// User-declared production labels (`syntax.kayo`) for `hillclimb` completeness.
+    /// Per-production coverage keys of the user-declared `syntax.kayo` productions for `hillclimb`
+    /// completeness (derived from the tables' constructor-keyed catalog at decode time).
     pub(crate) user_prod_labels: Vec<String>,
     /// Declared `format { ... }` directive keys (`syntax.kayo`) for `hillclimb` completeness.
     pub(crate) declared_directive_keys: Vec<String>,
@@ -242,7 +243,7 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
     out.extend_from_slice(&fmt_json);
 
     // 12. Completeness catalogs (user production labels + reachable terminal ID pairs)
-    let prod_labels = grammar_production_labels(g);
+    let prod_labels = legacy_ctor_production_labels(g);
     write_u16(&mut out, prod_labels.len());
     for l in &prod_labels {
         write_str(&mut out, l);
@@ -529,6 +530,7 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
         &runtime,
     ));
     let declared_directive_keys = policy.declared_keys_cloned();
+    let user_prod_labels = static_user_production_coverage_keys(&runtime, &user_prod_labels);
 
     Ok(KayoLangEngine {
         syntax_digest,

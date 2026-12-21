@@ -187,8 +187,8 @@ impl<'a, O: OpSink> Lowerer<'a, O> {
         if let Some((prod_idx, pf)) = self.policy.prod_info_for(kind)
             && (pf.flags & (PF_RECURSIVE_LIST | PF_EBNF_SEP)) != 0
         {
-            if let Some(m) = self.cst.prod_meta.get(prod_idx) {
-                self.sink.coverage_mut().prods_hit.insert(m.label.clone());
+            if let Some(key) = self.policy.prod_cov_keys.get(prod_idx) {
+                self.sink.coverage_mut().prods_hit.insert(key.clone());
             }
             let n = *self.arena.node(nid);
             let s = n.child_start as usize;
@@ -540,9 +540,9 @@ impl<'a, O: OpSink> Lowerer<'a, O> {
         let pinfo = self.policy.prod_info_for(n.kind);
         if let Some((prod_idx, pf)) = pinfo {
             if self.collect_coverage
-                && let Some(m) = self.cst.prod_meta.get(prod_idx)
+                && let Some(key) = self.policy.prod_cov_keys.get(prod_idx)
             {
-                self.sink.coverage_mut().prods_hit.insert(m.label.clone());
+                self.sink.coverage_mut().prods_hit.insert(key.clone());
             }
             if self.try_lower_verbatim_or_steerable(node, prod_idx, pf, list_mode) {
                 return;

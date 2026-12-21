@@ -26,7 +26,12 @@ pub use coverage::{
     grammar_positive_resolved_conflicts, grammar_production_labels, reachable_terminal_pairs,
     scoped_node_directives, token_trivia_shapes,
 };
-pub(crate) use coverage::{observed_spacing_boundaries, reachable_lr_spacing_boundaries};
+#[cfg(test)]
+pub(crate) use coverage::legacy_ctor_production_labels;
+pub(crate) use coverage::{
+    observed_spacing_boundaries, reachable_lr_spacing_boundaries,
+    static_user_production_coverage_keys,
+};
 pub(crate) use print::{
     format_grammar_cst_once, lint_arena_smashed_lines, verify_grammar_cst_idempotent,
 };

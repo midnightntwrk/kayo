@@ -335,19 +335,56 @@ impl FloatLiteral {
 
     /// Compares two float literals by semantic IEEE value and format (treating overflow-to-infinity
     /// literals as equal to the matching signed infinity in the same format).
+    ///
+    /// Two computed data compare by their canonical binary representation, which is equivalent
+    /// to comparing their [`Self::format_exact_decimal`] spellings without rendering them.
     #[must_use]
     pub fn semantic_eq(&self, other: &Self) -> bool {
         if self.format != other.format {
             return false;
         }
-        if let (Some(neg_a), Some(neg_b)) = (self.infinity_sign(), other.infinity_sign()) {
-            return neg_a == neg_b;
+        match (self.canonical_class(), other.canonical_class()) {
+            (CanonicalClass::Infinite(neg_a), CanonicalClass::Infinite(neg_b)) => neg_a == neg_b,
+            (CanonicalClass::Infinite(_), _) | (_, CanonicalClass::Infinite(_)) => false,
+            (CanonicalClass::Datum(a), CanonicalClass::Datum(b))
+                if self.format.exponent_bits() <= MAX_CANONICAL_SPELL_EXPONENT_BITS =>
+            {
+                a == b
+            }
+            _ => self.format_exact_decimal() == other.format_exact_decimal(),
         }
-        if self.infinity_sign().is_some() || other.infinity_sign().is_some() {
-            return false;
-        }
-        self.format_exact_decimal() == other.format_exact_decimal()
     }
+
+    /// Classifies the literal as [`Self::infinity_sign`] does, and otherwise as the exact datum
+    /// whose [`ExactFloat::to_kore_string`] is the [`Self::format_exact_decimal`] spelling.
+    fn canonical_class(&self) -> CanonicalClass {
+        match &self.kind {
+            FloatValueKind::Infinity { negative } => CanonicalClass::Infinite(*negative),
+            FloatValueKind::NaN => CanonicalClass::Datum(ExactFloat::nan(self.format)),
+            FloatValueKind::Zero { negative } => {
+                CanonicalClass::Datum(ExactFloat::zero(self.format, *negative))
+            }
+            FloatValueKind::Finite(body) => {
+                match ExactFloat::parse_decimal_for_canonical(body, self.format) {
+                    Some(RationalRound::Overflow { negative }) => {
+                        CanonicalClass::Infinite(negative)
+                    }
+                    Some(RationalRound::Finite(datum)) => CanonicalClass::Datum(datum),
+                    Some(RationalRound::UnruledP1Tie) | None => CanonicalClass::Spelled,
+                }
+            }
+        }
+    }
+}
+
+/// Semantic class of a [`FloatLiteral`] used by [`FloatLiteral::semantic_eq`].
+enum CanonicalClass {
+    /// Infinity, or a decimal past the format's overflow threshold.
+    Infinite(bool),
+    /// Exactly rounded datum (`NaN`, signed zero, or finite).
+    Datum(ExactFloat),
+    /// Kept as written (unruled `p == 1` tie or an uncomputed decimal).
+    Spelled,
 }
 
 /// Formats any valid finite nonzero decimal body in canonical scientific notation
@@ -560,6 +597,57 @@ mod tests {
         assert_eq!(f128, FloatFormat::F128);
         assert_eq!(f128.bias(), 16_383);
         assert_eq!(f128.min_exponent(), -16_382);
+    }
+
+    #[test]
+    fn semantic_eq_matches_exact_decimal_spelling_equality() {
+        let spellings = [
+            "1.0p53x11",
+            "1.00p53x11",
+            "0.1p53x11",
+            "0.1000000000000000055511151231257827021181583404541015625p53x11",
+            "0.2p53x11",
+            "0.0p53x11",
+            "-0.0p53x11",
+            "1e-400p53x11",
+            "-1e-400p53x11",
+            "NaNp53x11",
+            "Infinityp53x11",
+            "-Infinityp53x11",
+            "1e400p53x11",
+            "-1e400p53x11",
+            "1.5p24x8",
+            "1.5f",
+            "1.5d",
+            "3.0p1x8",
+            "4.0p1x8",
+            "1.5p53x25",
+            "1.50p53x25",
+        ];
+        let lits: Vec<FloatLiteral> = spellings
+            .iter()
+            .filter_map(|s| FloatLiteral::parse(s).ok())
+            .collect();
+        assert!(
+            lits.len() >= 17,
+            "{} of {} spellings parsed",
+            lits.len(),
+            spellings.len()
+        );
+        for a in &lits {
+            for b in &lits {
+                let by_spelling = a.format == b.format
+                    && match (a.infinity_sign(), b.infinity_sign()) {
+                        (Some(x), Some(y)) => x == y,
+                        (None, None) => a.format_exact_decimal() == b.format_exact_decimal(),
+                        _ => false,
+                    };
+                assert_eq!(a.semantic_eq(b), by_spelling, "{a:?} vs {b:?}");
+            }
+        }
+        let one = FloatLiteral::parse("1.0p53x11").expect("1.0");
+        assert!(one.semantic_eq(&FloatLiteral::parse("1.00p53x11").expect("1.00")));
+        assert!(!one.semantic_eq(&FloatLiteral::parse("1.5d").expect("1.5d")));
     }
 
     #[test]

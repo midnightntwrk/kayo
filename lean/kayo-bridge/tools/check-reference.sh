@@ -66,13 +66,13 @@ extract_reference() {
 
 extract_reference > "$root/Reference.lean"
 if [[ ${2:-} == --refresh ]]; then
-  lake build KayoBridge
+  lake build KayoBridge +KayoBridge.RuleOutcome
   lake env lean "$root/Reference.lean"
   cp "$root/Reference.lean" examples/Reference.lean
 else
   diff -u examples/Reference.lean "$root/Reference.lean"
 fi
-lake build KayoBridge KayoBridgeExamples KoreLean.Parser
+lake build KayoBridge KayoBridgeCertificates KayoBridgeExamples KoreLean.Parser
 for m in Sm83Coroutine TokenBank DisjointStepper Guarded Utxo; do
   (cd "$root/$m" && lake build && lake env lean --run tools/AuditBridge.lean)
 done

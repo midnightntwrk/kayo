@@ -560,7 +560,7 @@ tokens MLex {
 }
 grammar MergeG: MLex <-> M {
     "|" "|" Ident(a) Ident(b) <-> M::Two(a, b);
-    Ident(a) "||" Ident(b) <-> M::Or(a, b);
+    "||" Ident(a) Ident(b) <-> M::Or(a, b);
     format {
         tight M::Two;
     }
@@ -1019,12 +1019,13 @@ fn fmt29_lint_parity_3tok_merge_trailing_comma_and_sort_imports() {
         assert_eq!(fast.len(), expected_count, "unexpected lint count on `{label}`");
     }
 
-    // 2. 3-token FloatLit merge guard (`x.0. 1` -> `x.0 .1`, NEVER `x.0.1`)!
+    // 2. The 3-token merge guard keeps `0` `.` `1` separated (`t.0 .1`) so context-free lexers
+    //    (including Rust's `lexer.rs`) do not re-lex `0.1` as a `FloatLit`.
     let tuple_src = "fn f(t: ((Int, Int), Int)) -> Int {\n    t.0. 1\n}\n";
     let tuple_fmt = format_source(tuple_src).expect("chained tuple index must format cleanly");
     assert!(
-        tuple_fmt.contains("t.0 .1"),
-        "expected `t.0 .1` space preservation, got:\n{tuple_fmt}"
+        tuple_fmt.contains("t.0 .1\n"),
+        "expected canonical `t.0 .1`, got:\n{tuple_fmt}"
     );
     assert_eq!(
         format_source(&tuple_fmt).expect("idempotent"),
@@ -1044,6 +1045,93 @@ fn fmt29_lint_parity_3tok_merge_trailing_comma_and_sort_imports() {
         1,
         "mid-import fmt-off import must not be duplicated:\n{sorted}"
     );
+}
+
+#[test]
+fn fmt31_lr_state_merge_guard_closes_nested_generics_and_keeps_tuple_chains() {
+    let tight = "fn f(x: List<Option<Int>>) -> Int {\n    0\n}\n";
+    let spaced = "fn f(x: List<Option<Int> >) -> Int {\n    0\n}\n";
+    let from_tight = format_source(tight).expect("tight `>>` formats");
+    let from_spaced = format_source(spaced).expect("spaced `> >` formats");
+    assert_eq!(from_tight, from_spaced, "`> >` and `>>` must canonicalize identically");
+    assert!(
+        from_tight.contains("List<Option<Int>>)"),
+        "nested generic closers must be tight:\n{from_tight}"
+    );
+    assert_eq!(format_source(&from_tight).expect("idempotent"), from_tight);
+
+    let chain = "fn f(t: ((Int, Int), Int)) -> Int {\n    t.0 .1\n}\n";
+    let chain_fmt = format_source(chain).expect("tuple chain formats");
+    assert_eq!(
+        chain_fmt, chain,
+        "`t.0 .1` stays separated so `lexer.rs` does not lex `0.1` as a FloatLit"
+    );
+    assert!(
+        crate::lang::parse_program(&chain_fmt).is_ok(),
+        "formatted tuple chain must parse in Rust parser"
+    );
+}
+
+#[test]
+fn fmt31_lr_driver_never_reports_ok_without_ast() {
+    use crate::lang::cst::parse_grammar_cst_with_runtime;
+
+    let eng = super::kayo_lang_engine();
+    for src in [
+        "",
+        "// only a comment\n",
+        "fn f() -> Int {\n    0\n}\n",
+        "fn f( -> {",
+        "}}}",
+        "fn f() -> Int { 0 } trailing junk",
+    ] {
+        let r = parse_grammar_cst_with_runtime(&eng.runtime, src, true);
+        assert!(!r.is_ok() || r.ast.is_some(), "is_ok() without an AST for {src:?}");
+        assert_eq!(r.arena.full_text(), src);
+    }
+}
+
+#[test]
+fn fmt31_trivia_only_rebuild_matches_full_reparse() {
+    use crate::lang::cst::{parse_grammar_cst_with_runtime, rebuild_cst_for_trivia_rewrite};
+
+    let eng = super::kayo_lang_engine();
+    let cases = [
+        // pure re-indentation and spacing
+        ("fn  f( x :Int )->Int{\n  x+1\n}\n", true),
+        // comments move between trailing and leading slots, blank lines collapse
+        ("// head\nfn f() -> Int { // tail\n\n\n    0 /* b */\n}\n\n\n// eof\n", true),
+        // EOF token kept (comment-only tail) and dropped (blank-line tail)
+        ("fn f() -> Int {\n    0\n}\n// eof", true),
+        ("fn f() -> Int {\n    0\n}\n\n\n", true),
+        // structural edit: trailing comma synthesized, never a trivia-only rewrite
+        ("fn f() -> S {\n    new S {\n        a: 1,\n        b: 2\n    }\n}\n", false),
+    ];
+    for (src, expect_trivia_only) in cases {
+        let before = parse_kayo_cst(src);
+        assert!(before.is_ok(), "case must parse:\n{src}");
+        let formatted = format_source(src).expect("formats");
+        let fast = rebuild_cst_for_trivia_rewrite(&eng.runtime, &before, &formatted);
+        assert_eq!(fast.is_some(), expect_trivia_only, "fast-path eligibility for:\n{src}");
+        if let Some(fast) = fast {
+            let full = parse_grammar_cst_with_runtime(&eng.runtime, &formatted, false);
+            assert!(full.is_ok());
+            assert_eq!(fast.arena, full.arena, "rebuilt CST must equal reparse of:\n{formatted}");
+            assert_eq!(fast.arena.full_text(), formatted);
+        }
+    }
+
+    // A merge that the state-aware lexer would see must be rejected, not rebuilt.
+    let src = "fn f(a: Int, b: Int) -> Int {\n    a + b\n}\n";
+    let before = parse_kayo_cst(src);
+    let glued = src.replace("a + b", "a +b").replace("Int, b", "Int,b");
+    assert!(rebuild_cst_for_trivia_rewrite(&eng.runtime, &before, &glued).is_some());
+    let merged = src.replace("fn f", "fnf");
+    assert!(rebuild_cst_for_trivia_rewrite(&eng.runtime, &before, &merged).is_none());
+    let dropped = src.replace("a + b", "a b");
+    assert!(rebuild_cst_for_trivia_rewrite(&eng.runtime, &before, &dropped).is_none());
+    let unterminated = src.replace("a + b", "a + /* b");
+    assert!(rebuild_cst_for_trivia_rewrite(&eng.runtime, &before, &unterminated).is_none());
 }
 
 #[test]
@@ -1144,11 +1232,21 @@ fn fmt30b_purdom_synthesis_coverage_and_universal_delim_sweep() {
         "expected >=200 reachable productions in syntax.kayo KLT3, got {}",
         rep.reachable_prods
     );
+    let purdom_cov = super::generic::coverage::purdom_production_coverage(
+        &eng.runtime,
+        &rep.fired_prods,
+    );
     assert!(
-        rep.fired_prods.len() * 100 >= rep.reachable_prods * 80,
-        "Purdom fired {}/{} reachable productions (<80%)",
-        rep.fired_prods.len(),
-        rep.reachable_prods
+        purdom_cov.covered.is_subset(&purdom_cov.targets)
+            && purdom_cov.covered.is_subset(&rep.fired_prods),
+        "Purdom covered set must be targets ∩ fired"
+    );
+    assert!(
+        purdom_cov.meets_percent(80),
+        "Purdom covered {}/{} reachable productive productions (<80%); first missing: {:?}",
+        purdom_cov.covered.len(),
+        purdom_cov.targets.len(),
+        purdom_cov.missing.iter().take(10).collect::<Vec<_>>()
     );
     assert!(
         !rep.sentences.is_empty(),

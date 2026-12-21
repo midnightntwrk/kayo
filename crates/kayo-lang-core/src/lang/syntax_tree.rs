@@ -180,6 +180,13 @@ impl ArenaChild {
 /// Sentinel for `ArenaNode::first_tok` / `ArenaNode::last_tok` on empty productions.
 pub const ARENA_NO_TOKEN: u32 = u32::MAX;
 
+/// Sentinel for [`ArenaToken::lr_state`] on EOF, synthetic, recovery-inserted, and error tokens.
+///
+/// Runtime-built grammars are not capped at `u16` states, so a real state index `>= u16::MAX`
+/// also maps to this sentinel; consumers must treat it as "state unknown" and fall back to a
+/// state-independent (conservative) check.
+pub const ARENA_NO_LR_STATE: u16 = u16::MAX;
+
 /// Bitflag: token or descendant subtree contains any newline (`\n`).
 pub const ARENA_FLAG_HAS_NEWLINE: u8 = 1 << 0;
 /// Bitflag (token): leading trivia contains a blank line before any comment.
@@ -239,6 +246,10 @@ pub struct ArenaToken {
     pub kind: SyntaxKind,
     /// Compiled terminal ID in `CompiledGrammarRuntime` (`u16::MAX` for synthetic/EOF/error).
     pub term_id: u16,
+    /// LR state on top of the parse stack when this token was lexed and shifted
+    /// ([`ARENA_NO_LR_STATE`] for EOF, synthetic, recovery-inserted, and error tokens, and for any
+    /// state index that does not fit below the sentinel). In-memory only; never serialized.
+    pub lr_state: u16,
     /// Precomputed token trivia bitflags (`ARENA_FLAG_*`).
     pub flags: u8,
     /// Start byte offset of raw non-trivia token text in `src`.
@@ -252,9 +263,9 @@ pub struct ArenaToken {
     /// Start index in [`SyntaxArena::trivia`] for leading trivia.
     pub lead_start: u32,
     /// Number of leading trivia items.
-    pub lead_len: u16,
+    pub lead_len: u32,
     /// Number of trailing trivia items (immediately follows leading trivia in `trivia` or at `trail_start`).
-    pub trail_len: u16,
+    pub trail_len: u32,
     /// Start index in [`SyntaxArena::trivia`] for trailing trivia.
     pub trail_start: u32,
 }
@@ -416,7 +427,7 @@ impl SyntaxArena {
     pub fn token_leading(&self, id: TokenId) -> &[ArenaTrivia] {
         let t = &self.tokens[id.0 as usize];
         let s = t.lead_start as usize;
-        &self.trivia[s..s + usize::from(t.lead_len)]
+        &self.trivia[s..s + t.lead_len as usize]
     }
 
     /// Returns the trailing trivia slice of `id`.
@@ -424,7 +435,7 @@ impl SyntaxArena {
     pub fn token_trailing(&self, id: TokenId) -> &[ArenaTrivia] {
         let t = &self.tokens[id.0 as usize];
         let s = t.trail_start as usize;
-        &self.trivia[s..s + usize::from(t.trail_len)]
+        &self.trivia[s..s + t.trail_len as usize]
     }
 
     /// Returns the raw non-trivia text of `id`.
@@ -589,7 +600,33 @@ impl SyntaxArena {
         let child_start = u32::try_from(self.children.len()).unwrap_or(u32::MAX);
         self.children.extend_from_slice(children_slice);
         let child_len = u32::try_from(children_slice.len()).unwrap_or(u32::MAX);
+        let node = self.summarize_node(kind, child_start, child_len, fallback_offset, is_error);
+        let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
+        self.nodes.push(node);
+        id
+    }
 
+    /// Recomputes `full_start`, `full_len`, `first_tok`, `last_tok`, and propagated `flags` of the
+    /// existing node `id` from its current children, exactly as [`Self::push_node`] would.
+    ///
+    /// Children must already be up to date. The node's `ARENA_FLAG_HAS_ERROR` bit is kept.
+    pub(crate) fn refresh_node(&mut self, id: NodeId, fallback_offset: usize) {
+        let n = self.nodes[id.0 as usize];
+        let is_error = (n.flags & ARENA_FLAG_HAS_ERROR) != 0;
+        self.nodes[id.0 as usize] =
+            self.summarize_node(n.kind, n.child_start, n.child_len, fallback_offset, is_error);
+    }
+
+    fn summarize_node(
+        &self,
+        kind: SyntaxKind,
+        child_start: u32,
+        child_len: u32,
+        fallback_offset: usize,
+        is_error: bool,
+    ) -> ArenaNode {
+        let cs = child_start as usize;
+        let children_slice = &self.children[cs..cs + child_len as usize];
         let mut flags = if is_error { ARENA_FLAG_HAS_ERROR } else { 0 };
         let mut first_tok = ARENA_NO_TOKEN;
         let mut last_tok = ARENA_NO_TOKEN;
@@ -633,8 +670,7 @@ impl SyntaxArena {
             }
         }
 
-        let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
-        self.nodes.push(ArenaNode {
+        ArenaNode {
             kind,
             flags,
             child_start,
@@ -643,8 +679,7 @@ impl SyntaxArena {
             full_len: full_end.saturating_sub(full_start),
             first_tok,
             last_tok,
-        });
-        id
+        }
     }
 
     /// Finds the leaf [`TokenId`] covering `byte_offset` in `O(log N)` using binary search over
@@ -829,5 +864,44 @@ mod tests {
                 .any(|tr| tr.text(src) == "// eof"),
             "EOF owns `// eof`"
         );
+    }
+
+    #[test]
+    fn arena_preserves_forty_thousand_comments_in_one_gap() {
+        const N: usize = 40_000;
+        let mut src = String::from("fn f() -> Int {\n    0\n");
+        for i in 0..N {
+            src.push_str("    // c");
+            src.push_str(&i.to_string());
+            src.push('\n');
+        }
+        src.push_str("}\n");
+        let cst = crate::lang::fmt::parse_kayo_cst(&src);
+        assert!(cst.is_ok(), "{:?}", cst.diagnostics.first());
+        assert_eq!(cst.arena.full_text(), src);
+
+        let close = cst
+            .arena
+            .tokens
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, t)| {
+                let tid = TokenId(u32::try_from(i).expect("token index fits u32"));
+                (t.text_len > 0 && cst.arena.token_text(tid) == "}").then_some(tid)
+            })
+            .expect("closing `}`");
+        let leading = cst.arena.token_leading(close);
+        assert!(leading.len() > usize::from(u16::MAX), "gap must exceed the old u16 item cap");
+        let comments: Vec<&str> = leading
+            .iter()
+            .filter(|tr| tr.is_comment())
+            .map(|tr| tr.text(&src))
+            .collect();
+        assert_eq!(comments.len(), N);
+        assert_eq!(comments.first().copied(), Some("// c0"));
+        assert_eq!(comments.last().copied(), Some("// c39999"));
+        assert_eq!(cst.arena.comment_texts().len(), N);
+        assert!(cst.arena.token(close).has_leading_comment());
     }
 }

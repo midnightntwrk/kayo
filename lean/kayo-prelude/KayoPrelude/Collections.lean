@@ -395,4 +395,19 @@ theorem kayoListGet_eq (xs : List α) (i : UInt64) : kayoListGet xs i = xs[i.toN
 
 @[simp] theorem kayoListLast_singleton (x : α) : kayoListLast [x] = .ok x := rfl
 
+theorem kayoListLast_cons_cons (x y : α) (xs : List α) :
+    kayoListLast (x :: y :: xs) = kayoListLast (y :: xs) := rfl
+
+theorem kayoListLast_append_singleton (xs : List α) (x : α) :
+    kayoListLast (xs ++ [x]) = .ok x := by
+  induction xs with
+  | nil => rfl
+  | cons y ys ih =>
+    cases ys with
+    | nil => rfl
+    | cons z zs =>
+      show kayoListLast (y :: z :: (zs ++ [x])) = .ok x
+      rw [kayoListLast_cons_cons]
+      exact ih
+
 end KayoSpec

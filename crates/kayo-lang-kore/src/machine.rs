@@ -88,26 +88,64 @@ impl Lowerer<'_> {
         format!("R'{}'{idx}", esc(m))
     }
 
-    fn pick_call(m: &CoreMachine, t: &str, s: &str, h: &str, d: &str) -> String {
-        fn pick(calls: &[String]) -> String {
-            match calls {
-                [] => "StepStuck()".to_owned(),
-                [only] => only.clone(),
-                _ => {
-                    let (left, right) = calls.split_at(calls.len() / 2);
-                    format!("PickStep({}, {})", pick(left), pick(right))
-                }
-            }
-        }
+    fn pick_sym(m: &str, idx: usize) -> String {
+        format!("Pk'{}'{idx}", esc(m))
+    }
 
-        let calls: Vec<_> = m
-            .rules
+    /// Indices of the automatic (non-input) rules of `m`, in declaration order.
+    fn auto_rules(m: &CoreMachine) -> Vec<usize> {
+        m.rules
             .iter()
             .enumerate()
             .filter(|(_, rule)| !is_input(rule))
-            .map(|(i, _)| format!("{}({t}, {s}, {h}, {d})", Self::rule_sym(&m.name, i)))
-            .collect();
-        pick(&calls)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Ordered rule selection over `order`: `Pk'm'i(R'm'i(..), ..)` evaluates only rule `i`, and
+    /// the `Pk'm'i` continuation evaluates the next rule only when rule `i` is `StepStuck()`.
+    fn pick_from(m: &str, order: &[usize], t: &str, s: &str, h: &str, d: &str) -> String {
+        match order {
+            [] => "StepStuck()".to_owned(),
+            [only] => format!("{}({t}, {s}, {h}, {d})", Self::rule_sym(m, *only)),
+            [first, ..] => format!(
+                "{}({}({t}, {s}, {h}, {d}), {t}, {s}, {h}, {d})",
+                Self::pick_sym(m, *first),
+                Self::rule_sym(m, *first)
+            ),
+        }
+    }
+
+    fn pick_call(m: &CoreMachine, t: &str, s: &str, h: &str, d: &str) -> String {
+        Self::pick_from(&m.name, &Self::auto_rules(m), t, s, h, d)
+    }
+
+    /// Declare the `Pk'm'i` continuations used by [`Self::pick_call`].
+    fn lower_pick_chain(&mut self, m: &CoreMachine) {
+        let order = Self::auto_rules(m);
+        for (k, &i) in order.iter().enumerate() {
+            if k + 1 >= order.len() {
+                break;
+            }
+            let pk = Self::pick_sym(&m.name, i);
+            self.sym(
+                &pk,
+                &[KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int],
+            );
+        }
+        for (k, &i) in order.iter().enumerate() {
+            let rest = &order[k + 1..];
+            if rest.is_empty() {
+                break;
+            }
+            let pk = Self::pick_sym(&m.name, i);
+            self.eq(&format!(
+                "{pk}(StepOk(t2, s2, e2), t, s, h, d) => StepOk(t2, s2, e2) @20"
+            ));
+            self.eq(&format!("{pk}(Abr(x), t, s, h, d) => Abr(x) @20"));
+            let next = Self::pick_from(&m.name, rest, "t", "s", "h", "d");
+            self.eq(&format!("{pk}(StepStuck(), t, s, h, d) => {next} @20"));
+        }
     }
 
     /// Lower every machine (rule evaluators, pick, plain loops).
@@ -129,6 +167,7 @@ impl Lowerer<'_> {
             };
             self.lower_rule(m, r, &sym, &inputs);
         }
+        self.lower_pick_chain(m);
         self.gen_loop(m, None, false, "Run", &[]);
         self.gen_loop(m, None, true, "RunL", &[]);
     }
@@ -1061,6 +1100,7 @@ mod machine_unit_tests {
     use super::super::prelude::prelude_unit;
     use super::{StepEquations, push_machine_step_equations, push_textual_machine_step_equations};
     use kayo_lang_core::lang::core_ir::CoreProgram;
+    use std::collections::BTreeMap;
 
     const MACHINES: &str = r"
         machine Counter {
@@ -1143,6 +1183,200 @@ mod machine_unit_tests {
         let err = err.expect("failure surfaces");
         assert!(err.contains("MStep'Counter"), "{err}");
         assert!(!err.contains("MStep'Pair"), "{err}");
+    }
+
+    const ORDERED: &str = r"
+        machine Tri {
+            tapes { n: Int }
+            rule first { n: x => x + 1 } where { requires x < 5; }
+            rule poke(v: Int) { n: _ => v }
+            rule second { n: x => x + 2 }
+            rule third { n: x => x + 3 }
+        }
+
+        test t { 1 }
+    ";
+
+    fn bind(p: &Term, v: &Term, env: &mut BTreeMap<String, Term>) -> bool {
+        match (p, v) {
+            (Term::Var(x), _) => {
+                if let Some(prev) = env.get(x) {
+                    prev == v
+                } else {
+                    env.insert(x.clone(), v.clone());
+                    true
+                }
+            }
+            (Term::App(f, ps), Term::App(g, vs)) => {
+                f == g && ps.len() == vs.len() && ps.iter().zip(vs).all(|(p, v)| bind(p, v, env))
+            }
+            _ => p == v,
+        }
+    }
+
+    fn instantiate(t: &Term, env: &BTreeMap<String, Term>) -> Term {
+        match t {
+            Term::Var(x) => env.get(x).cloned().unwrap_or_else(|| t.clone()),
+            Term::App(f, args) => {
+                Term::App(f.clone(), args.iter().map(|a| instantiate(a, env)).collect())
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Call-by-value evaluation of the emitted equations, with every `R'Tri'i` rule evaluator
+    /// replaced by `script(i)` and logged in `calls`.
+    struct Cbv<'a> {
+        unit: &'a Unit,
+        script: &'a dyn Fn(usize) -> Term,
+        calls: Vec<usize>,
+    }
+
+    impl Cbv<'_> {
+        fn eval(&mut self, t: &Term) -> Term {
+            let Term::App(head, args) = t else {
+                return t.clone();
+            };
+            let value = Term::App(head.clone(), args.iter().map(|a| self.eval(a)).collect());
+            if let Some(idx) = head.strip_prefix("R'Tri'") {
+                let idx: usize = idx.parse().expect("rule index");
+                self.calls.push(idx);
+                return (self.script)(idx);
+            }
+            let mut eqs = self.unit.test_equations(head);
+            if eqs.is_empty() {
+                return value;
+            }
+            eqs.sort_by_key(|(_, _, _, attr)| match attr {
+                EqnAttr::Priority(p) => *p,
+                EqnAttr::Owise => u32::MAX,
+            });
+            for (lhs, rhs, guard, _) in eqs {
+                assert!(guard.is_none(), "unexpected guard on `{head}`");
+                let mut env = BTreeMap::new();
+                if bind(lhs, &value, &mut env) {
+                    return self.eval(&instantiate(rhs, &env));
+                }
+            }
+            panic!("no `{head}` equation matches {value:?}");
+        }
+    }
+
+    fn run(unit: &Unit, root: &Term, script: &dyn Fn(usize) -> Term) -> (Term, Vec<usize>) {
+        let mut cbv = Cbv {
+            unit,
+            script,
+            calls: Vec::new(),
+        };
+        let out = cbv.eval(root);
+        (out, cbv.calls)
+    }
+
+    fn ctor(name: &str, args: Vec<Term>) -> Term {
+        Term::app(name, args)
+    }
+
+    fn step_ok(tag: &str) -> Term {
+        ctor(
+            "StepOk",
+            vec![
+                ctor("VStr", vec![Term::Str(tag.to_owned())]),
+                Term::var("s"),
+                ctor("VNone", Vec::new()),
+            ],
+        )
+    }
+
+    #[test]
+    fn automatic_rule_dispatch_is_lazy_and_ordered() {
+        let core = kayo_lang_core::lang::elaborate_spec(ORDERED).expect("machine elaborates");
+        let prelude = prelude_unit().expect("prelude");
+        let mut lw = Lowerer::new(&core, &prelude, KoreProfile::Default);
+        lw.declare_decls();
+        lw.lower_machines();
+        let mu = lw.machine_unit();
+        assert_eq!(lw.error(), None);
+
+        let rewrites = mu.test_rewrites();
+        assert_eq!(rewrites.len(), 1);
+        let Term::App(step, step_args) = rewrites[0].1 else {
+            panic!("machine rewrite RHS is not an application");
+        };
+        assert_eq!(step, "MStep'Tri");
+        let root = &step_args[0];
+        let mut root_heads = Vec::new();
+        let mut work = vec![root];
+        while let Some(t) = work.pop() {
+            if let Term::App(f, args) = t {
+                root_heads.push(f.as_str());
+                work.extend(args);
+            }
+        }
+        assert!(root_heads.contains(&"R'Tri'0"), "{root_heads:?}");
+        assert!(
+            !root_heads.iter().any(|h| ["R'Tri'1", "R'Tri'2", "R'Tri'3"].contains(h)),
+            "only the first automatic rule is an eager argument: {root_heads:?}"
+        );
+
+        let stuck = || ctor("StepStuck", Vec::new());
+        let abr = |x: Term| ctor("Abr", vec![x]);
+
+        let (out, calls) = run(&lw.u, root, &|i: usize| step_ok(&i.to_string()));
+        assert_eq!(out, step_ok("0"));
+        assert_eq!(calls, [0], "rule 2 must not be evaluated once rule 1 fires");
+
+        let (out, calls) = run(&lw.u, root, &|i: usize| {
+            if i == 0 {
+                stuck()
+            } else {
+                step_ok(&i.to_string())
+            }
+        });
+        assert_eq!(out, step_ok("2"));
+        assert_eq!(calls, [0, 2], "a stuck rule 1 falls through to rule 2");
+
+        let (out, calls) = run(&lw.u, root, &|_: usize| stuck());
+        assert_eq!(out, stuck());
+        assert_eq!(calls, [0, 2, 3], "input rule `poke` never takes part");
+
+        let refused = abr(ctor("Refused", vec![Term::Str("boom".to_owned())]));
+        let (out, calls) = run(&lw.u, root, &|i: usize| {
+            if i == 0 { refused.clone() } else { stuck() }
+        });
+        assert_eq!(out, refused);
+        assert_eq!(calls, [0], "a refusal short-circuits");
+
+        let prop_none = abr(ctor("PropNone", Vec::new()));
+        let (out, calls) = run(&lw.u, root, &|i: usize| {
+            if i == 0 { prop_none.clone() } else { stuck() }
+        });
+        assert_eq!(out, prop_none);
+        assert_eq!(calls, [0], "an escaped abrupt value short-circuits as before");
+
+        let requires: Vec<&str> = lw
+            .u
+            .test_equation_heads()
+            .into_iter()
+            .filter(|h| h.starts_with("Wr'"))
+            .collect();
+        assert!(!requires.is_empty());
+        for head in requires {
+            let (lhs, _, _, _) = lw.u.test_equations(head)[0];
+            let Term::App(_, args) = lhs else {
+                panic!("equation LHS is not an application");
+            };
+            let mut probe = args.clone();
+            probe[0] = prop_none.clone();
+            let (out, calls) = run(&lw.u, &Term::App(head.to_owned(), probe), &|_: usize| {
+                stuck()
+            });
+            assert_eq!(
+                out,
+                stuck(),
+                "`requires` over PropNone makes the rule StepStuck, so dispatch falls through"
+            );
+            assert!(calls.is_empty());
+        }
     }
 
     #[test]

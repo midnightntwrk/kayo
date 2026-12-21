@@ -88,73 +88,239 @@ theorem unary_hit {en vn ps p c t} (one : __kayo_fn_pat_list_vec ps = [p])
   cases a with
   | cons h _ => exact h
 
-theorem fits_safe {env k xs j} (wf : Fits env k xs j) : Safe k xs j := by
-  induction wf with
-  | wild | unit | nil | rest | noArgs | noneVal | done => exact .pass (fun _ => rfl)
-  | var => exact var_safe _ _ _
-  | atPat ne _ ih => exact at_safe ih ne
-  | either same _ _ l r => exact or_safe l r same
-  | @yes _ b | @no _ b =>
-    cases b <;> first | exact .pass (fun _ => rfl) | skip
-    refine Safe.miss ?_ (fun _ => rfl)
-    rintro ⟨m, ⟨_ | n, a, eq, i, mem⟩, h⟩
+section Leaves
+variable {k : Nat}
+
+theorem wild_safe {v : KVal} {t : Value} : Safe (k + 1) [] (pat .Wild v t) :=
+  Safe.pass (fun _ => rfl)
+
+theorem unit_safe : Safe (k + 1) [] (pat .Unit .Unit (.node "()" [] [])) :=
+  Safe.pass (fun _ => rfl)
+
+theorem bool_true_safe (b : Bool) :
+    Safe (k + 1) [] (pat .BoolTrue (.Bool b) (.node (if b then "true" else "false") [] [])) := by
+  cases b <;> first | exact .pass (fun _ => rfl) | skip
+  refine Safe.miss ?_ (fun _ => rfl)
+  rintro ⟨m, ⟨_ | n, a, eq, i, mem⟩, h⟩
+  · contradiction
+  cases eq
+  obtain ⟨rfl, _⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+  exact absurd (ctor_payload h).1 (by decide)
+
+theorem bool_false_safe (b : Bool) :
+    Safe (k + 1) [] (pat .BoolFalse (.Bool b) (.node (if b then "true" else "false") [] [])) := by
+  cases b <;> first | exact .pass (fun _ => rfl) | skip
+  refine Safe.miss ?_ (fun _ => rfl)
+  rintro ⟨m, ⟨_ | n, a, eq, i, mem⟩, h⟩
+  · contradiction
+  cases eq
+  obtain ⟨rfl, _⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
+  exact absurd (ctor_payload h).1 (by decide)
+
+theorem none_val_safe :
+    Safe (k + 1) [] (pat (.CtorUnit "Option" "None") .NoneVal (.node "Option::None" [] [])) :=
+  Safe.pass (fun _ => rfl)
+
+theorem not_none_safe {v : KVal} {t : Value} :
+    Safe (k + 1) []
+      (pat (.CtorUnit "Option" "None") (.SomeVal v) (.node "Option::Some" [] [t])) :=
+  Safe.miss (fun h => absurd (unit_hit h).1 (by decide)) (fun _ => rfl)
+
+end Leaves
+
+section Tuples
+variable {k : Nat} {xs ys : Names} {p q : KPat} {v w : KVal} {t u : Value} {ps : List KPat}
+
+theorem tuple_pat_safe {rest} (ih : Safe k xs (tuple (p :: __kayo_fn_pat_list_vec rest) v t)) :
+    Safe (k + 1) xs (pat (.Tuple p rest) v t) :=
+  ih.wrap tuple_hit (by intros; match_step)
+
+theorem tuple_last_safe (ih : Safe k xs (pat p v t)) : Safe (k + 1) xs (tuple [p] v t) :=
+  ih.wrap singleton_hit (by intros; match_step)
+
+theorem tuple_pair_safe (dis : Separate xs ys) (l : Safe k xs (pat p v t))
+    (r : Safe k ys (tuple (q :: ps) w u)) :
+    Safe (k + 1) (xs ++ ys) (tuple (p :: q :: ps) (.Tuple v w) (.node "(,)" [] [t, u])) :=
+  l.seq r dis pair_hit (by intros; match_step) (by intros; match_step)
+
+end Tuples
+
+section Lists
+variable {k : Nat} {xs ys : Names} {p : KPat} {v : KVal} {t u : Value}
+  {ps : List KListPatElem} {vs : List KVal}
+
+theorem list_pat_safe {es}
+    (ih : Safe k xs (elems (__kayo_fn_list_pat_elem_list_vec es) vs t)) :
+    Safe (k + 1) xs (pat (.List es) (.List vs) t) :=
+  ih.wrap list_hit (by intros; match_step)
+
+theorem elems_nil_safe : Safe (k + 1) [] (elems [] [] (.node "[]" [] [])) :=
+  Safe.pass (fun _ => rfl)
+
+theorem elems_excess_safe (ne : UInt64.ofNat (v :: vs).length ≠ 0) :
+    Safe (k + 1) [] (elems [] (v :: vs) (.node "::" [] [t, u])) := by
+  apply Safe.miss
+  · rintro ⟨m, ⟨_ | n, a, eq, i, mem⟩, h⟩
     · contradiction
     cases eq
     obtain ⟨rfl, _⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
     exact absurd (ctor_payload h).1 (by decide)
+  · have diff := beq_eq_false_iff_ne.mpr ne
+    intro e; match_step
+
+theorem elems_short_safe : Safe (k + 1) xs (elems (.Elem p :: ps) [] (.node "[]" [] [])) :=
+  Safe.miss (fun h => absurd (cons_hit h).1 (by decide)) (fun _ => rfl)
+
+theorem elems_rest_safe : Safe (k + 1) [] (elems [.RestWild] vs t) :=
+  Safe.pass (fun _ => rfl)
+
+theorem elems_bind_rest_safe (x : String) (vs : List KVal) (t : Value) :
+    Safe (k + 2) [x] (elems [.RestBind x] vs t) := by
+  intro e f
+  have h := f x (.head _)
+  refine .inr ⟨_, ?_, fresh_insert e x (.List vs) h⟩
+  have r : Returns (k + 1) (pat (.Var x) (.List vs) t) e (some (e.insert x (.List vs))) := by match_step
+  match_step
+
+theorem elems_cons_safe (dis : Separate xs ys) (l : Safe k xs (pat p v t))
+    (r : Safe k ys (elems ps vs u)) :
+    Safe (k + 1) (xs ++ ys) (elems (.Elem p :: ps) (v :: vs) (.node "::" [] [t, u])) := by
+  apply l.seq r dis _ (by intros; match_step) (by intros; match_step)
+  intro h
+  obtain ⟨_, _, _, eq, hx, hy⟩ := cons_hit h
+  cases eq
+  exact ⟨hx, hy⟩
+
+end Lists
+
+section Constructors
+variable {k : Nat} {xs ys : Names} {p : KPat} {v : KVal} {t : Value}
+  {ps : List KPat} {vs : List KVal} {ts : List Value}
+
+theorem args_nil_safe : Safe (k + 1) [] (args [] [] []) :=
+  Safe.pass (fun _ => rfl)
+
+theorem args_cons_safe (dis : Separate xs ys) (l : Safe k xs (pat p v t))
+    (r : Safe k ys (args ps vs ts)) :
+    Safe (k + 1) (xs ++ ys) (args (p :: ps) (v :: vs) (t :: ts)) := by
+  apply l.seq r dis _ (by intros; match_step) (by intros; match_step)
+  intro h
+  cases h with
+  | cons a b => exact ⟨a, b⟩
+
+theorem some_val_safe {pl} (one : __kayo_fn_pat_list_vec pl = [p]) (ih : Safe k xs (pat p v t)) :
+    Safe (k + 1) xs
+      (pat (.CtorTuple "Option" "Some" pl) (.SomeVal v) (.node "Option::Some" [] [t])) :=
+  ih.wrap (unary_hit one) (by intros; match_step)
+
+theorem ok_val_safe {pl} (one : __kayo_fn_pat_list_vec pl = [p]) (ih : Safe k xs (pat p v t)) :
+    Safe (k + 1) xs
+      (pat (.CtorTuple "Result" "Ok" pl) (.OkVal v) (.node "Result::Ok" [] [t])) :=
+  ih.wrap (unary_hit one) (by intros; match_step)
+
+theorem err_val_safe {pl} (one : __kayo_fn_pat_list_vec pl = [p]) (ih : Safe k xs (pat p v t)) :
+    Safe (k + 1) xs
+      (pat (.CtorTuple "Result" "Err" pl) (.ErrVal v) (.node "Result::Err" [] [t])) :=
+  ih.wrap (unary_hit one) (by intros; match_step)
+
+theorem not_some_safe {pl} :
+    Safe (k + 1) xs
+      (pat (.CtorTuple "Option" "Some" pl) .NoneVal (.node "Option::None" [] [])) := by
+  refine .miss (fun h => absurd (ctor_hit h).1 (by decide)) ?_
+  intro e
+  cases hp : __kayo_fn_pat_list_vec pl with
+  | nil => match_step
+  | cons p tail => cases tail <;> match_step
+
+theorem not_ok_safe {pl} :
+    Safe (k + 1) xs
+      (pat (.CtorTuple "Result" "Ok" pl) (.ErrVal v) (.node "Result::Err" [] [t])) := by
+  refine .miss (fun h => absurd (ctor_hit h).1 (by decide)) ?_
+  intro e
+  cases hp : __kayo_fn_pat_list_vec pl with
+  | nil => match_step
+  | cons p tail => cases tail <;> match_step
+
+theorem not_err_safe {pl} :
+    Safe (k + 1) xs
+      (pat (.CtorTuple "Result" "Err" pl) (.OkVal v) (.node "Result::Ok" [] [t])) := by
+  refine .miss (fun h => absurd (ctor_hit h).1 (by decide)) ?_
+  intro e
+  cases hp : __kayo_fn_pat_list_vec pl with
+  | nil => match_step
+  | cons p tail => cases tail <;> match_step
+
+end Constructors
+
+section Records
+variable {env : CheckEnv} {k : Nat} {xs ys : Names} {s : String} {fps : KFieldPatList}
+  {vals : Bindings} {ns : Names} {vs : List Value}
+
+theorem struct_named_safe (shape : RecordLayout env s fps vals ns vs)
+    (ih : Safe k xs (fields (unpack fps) vals (ns.zip vs))) :
+    Safe (k + 1) xs (pat (.Struct s fps) (.Struct s vals) (.node ("%" ++ s) ns vs)) :=
+  ih.wrap (struct_hit shape.1) (by intros; match_step)
+
+theorem struct_anon_safe (shape : RecordLayout env s fps vals ns vs)
+    (ih : Safe k xs (fields (unpack fps) vals (ns.zip vs))) :
+    Safe (k + 1) xs (pat (.AnonStruct fps) (.Struct s vals) (.node ("%" ++ s) ns vs)) :=
+  ih.wrap (anon_hit shape.1) (by intros; match_step)
+
+theorem fields_nil_safe {layout : List (String × Value)} :
+    Safe (k + 1) [] (fields [] vals layout) :=
+  Safe.pass (fun _ => rfl)
+
+theorem fields_cons_safe {f : KFieldPat} {v : KVal} {t : Value}
+    {layout : List (String × Value)} {fs : List KFieldPat}
+    (dis : Separate xs ys) (get : vals.get (entry f).1 = some v)
+    (mem : ((entry f).1, t) ∈ layout) (l : Safe k xs (pat (entry f).2 v t))
+    (r : Safe k ys (fields fs vals layout)) :
+    Safe (k + 1) (xs ++ ys) (fields (f :: fs) vals layout) := by
+  apply l.seq r dis
+  · intro h
+    exact ⟨h f (.head _) t mem, fun a ha => h a (.tail _ ha)⟩
+  · intros; cases f <;> simp only [entry] at * <;> match_step
+  · intros; cases f <;> simp only [entry] at * <;> match_step
+
+end Records
+
+theorem fits_safe {env k xs j} (wf : Fits env k xs j) : Safe k xs j := by
+  induction wf with
+  | wild => exact wild_safe
+  | var => exact var_safe _ _ _
+  | atPat ne _ ih => exact at_safe ih ne
+  | either same _ _ l r => exact or_safe l r same
+  | unit => exact unit_safe
+  | yes => exact bool_true_safe _
+  | no => exact bool_false_safe _
   | int => exact int_safe _ _ _
   | str => exact str_safe _ _
-  | tuplePat _ ih => exact ih.wrap tuple_hit (by intros; match_step)
-  | last _ ih => exact ih.wrap singleton_hit (by intros; match_step)
-  | pair dis _ _ l r =>
-    exact l.seq r dis pair_hit (by intros; match_step) (by intros; match_step)
-  | listPat _ ih => exact ih.wrap list_hit (by intros; match_step)
-  | excess ne =>
-    apply Safe.miss
-    · rintro ⟨m, ⟨_ | n, a, eq, i, mem⟩, h⟩
-      · contradiction
-      cases eq
-      obtain ⟨rfl, _⟩ := Prod.mk.inj (List.mem_singleton.mp mem)
-      exact absurd (ctor_payload h).1 (by decide)
-    · have diff := beq_eq_false_iff_ne.mpr ne
-      intro e; match_step
-  | short => exact .miss (fun h => absurd (cons_hit h).1 (by decide)) (fun _ => rfl)
-  | @bindRest k x vs t =>
-    intro e f
-    have h := f x (.head _)
-    refine .inr ⟨_, ?_, fresh_insert e x (.List vs) h⟩
-    have r : Returns (k + 1) (pat (.Var x) (.List vs) t) e (some (e.insert x (.List vs))) := by match_step
-    match_step
-  | cons dis _ _ l r =>
-    apply l.seq r dis _ (by intros; match_step) (by intros; match_step)
-    intro h
-    obtain ⟨_, _, _, eq, hx, hy⟩ := cons_hit h
-    cases eq
-    exact ⟨hx, hy⟩
+  | tuplePat _ ih => exact tuple_pat_safe ih
+  | last _ ih => exact tuple_last_safe ih
+  | pair dis _ _ l r => exact tuple_pair_safe dis l r
+  | listPat _ ih => exact list_pat_safe ih
+  | nil => exact elems_nil_safe
+  | excess ne => exact elems_excess_safe ne
+  | short => exact elems_short_safe
+  | rest => exact elems_rest_safe
+  | bindRest => exact elems_bind_rest_safe _ _ _
+  | cons dis _ _ l r => exact elems_cons_safe dis l r
   | ctorUnit _ _ len => exact ctor_unit_safe len
   | ctorTuple _ _ _ ih => exact ctor_args_safe ih
   | other ne => exact ctor_other_safe ne
-  | arg dis _ _ l r =>
-    apply l.seq r dis _ (by intros; match_step) (by intros; match_step)
-    intro h
-    cases h with
-    | cons a b => exact ⟨a, b⟩
-  | someVal one _ ih | okVal one _ ih | errVal one _ ih =>
-    exact ih.wrap (unary_hit one) (by intros; match_step)
-  | notNone => exact .miss (fun h => absurd (unit_hit h).1 (by decide)) (fun _ => rfl)
-  | @notSome ps | @notOk ps | @notErr ps =>
-    refine .miss (fun h => absurd (ctor_hit h).1 (by decide)) ?_
-    intro e
-    cases hp : __kayo_fn_pat_list_vec ps with
-    | nil => match_step
-    | cons p tail => cases tail <;> match_step
-  | named shape _ ih => exact ih.wrap (struct_hit shape.1) (by intros; match_step)
-  | anon shape _ ih => exact ih.wrap (anon_hit shape.1) (by intros; match_step)
-  | @field xs ys v layout f t k fs vals dis get mem _ _ l r =>
-    apply l.seq r dis
-    · intro h
-      exact ⟨h f (.head _) t mem, fun a ha => h a (.tail _ ha)⟩
-    · intros; cases f <;> simp only [entry] at * <;> match_step
-    · intros; cases f <;> simp only [entry] at * <;> match_step
+  | noArgs => exact args_nil_safe
+  | arg dis _ _ l r => exact args_cons_safe dis l r
+  | noneVal => exact none_val_safe
+  | someVal one _ ih => exact some_val_safe one ih
+  | okVal one _ ih => exact ok_val_safe one ih
+  | errVal one _ ih => exact err_val_safe one ih
+  | notNone => exact not_none_safe
+  | notSome => exact not_some_safe
+  | notOk => exact not_ok_safe
+  | notErr => exact not_err_safe
+  | named shape _ ih => exact struct_named_safe shape ih
+  | anon shape _ ih => exact struct_anon_safe shape ih
+  | done => exact fields_nil_safe
+  | field dis get mem _ _ l r => exact fields_cons_safe dis get mem l r
 
 end KayoLangProofs.Bridge

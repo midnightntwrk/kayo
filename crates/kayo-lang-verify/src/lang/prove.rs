@@ -2035,8 +2035,19 @@ mod tests {
             prove_core_laws_with_z3_cached(&core, &cache, &stale_z3).expect("stale z3 label");
         assert_eq!(overridden.cache_hits, 2);
 
-        // Toolchain change misses CAS cleanly.
-        let tc2 = ToolchainId::ephemeral().with_rustc_version("rustc 9.99.9");
+        // Tools the solver path never runs keep the verdicts.
+        let other_tools = ToolchainId::ephemeral()
+            .with_rustc_version("rustc 9.99.9")
+            .with_lean_version("leanprover/lean4:v9.9.9");
+        let unrelated =
+            prove_core_laws_with_z3_cached(&core, &cache, &other_tools).expect("unrelated tools");
+        assert_eq!(unrelated.cache_hits, 2);
+
+        // Evaluator change misses CAS cleanly.
+        let tc2 = ToolchainId {
+            eval_version: tc.eval_version + 1,
+            ..ToolchainId::ephemeral()
+        };
         let third = prove_core_laws_with_z3_cached(&core, &cache, &tc2).expect("third z3");
         assert_eq!(third.cache_hits, 0);
     }

@@ -221,12 +221,17 @@ pub(super) struct LiveAudit {
     result: Result<audit::AuditSummary, String>,
 }
 
-fn audit_package(dir: &Path, paranoid: bool) -> Result<audit::AuditSummary, String> {
+fn audit_package(
+    dir: &Path,
+    paranoid: bool,
+    cache: Option<&dyn ArtifactCache>,
+) -> Result<audit::AuditSummary, String> {
     let _timer = crate::lang::Profile::start("proof.audit");
-    audit::run_with_policy(
+    audit::run_with_cache(
         dir,
         audit::Mode::Audit { paranoid },
         audit::AuditPolicy::default(),
+        cache,
     )
     .map_err(|e| e.to_string())
 }
@@ -239,7 +244,7 @@ pub(super) fn live_audit(
     let digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
     let generated = generated_package(core)?;
     check_sources(dir, &generated)?;
-    let result = audit_package(dir, paranoid);
+    let result = audit_package(dir, paranoid, None);
     check_sources(dir, &generated)?;
     Ok(LiveAudit { digest, result })
 }
@@ -825,7 +830,7 @@ impl Assertions {
             }
             checked.result.clone()?
         } else {
-            audit_package(dir, self.paranoid)?
+            audit_package(dir, self.paranoid, cache.as_ref().map(|c| c.cache))?
         };
         if let Some(gap) = policy.evidence_gap(&summary) {
             return Err(gap);

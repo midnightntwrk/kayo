@@ -1507,13 +1507,24 @@ test t { f(5) }
 
         let cache = MemoryCache::new();
         let tc1 = ToolchainId::ephemeral();
-        let tc2 = ToolchainId::ephemeral().with_rustc_version("rustc 1.99.0");
+        let tc2 = ToolchainId {
+            eval_version: tc1.eval_version + 1,
+            ..ToolchainId::ephemeral()
+        };
+        let external = ToolchainId::ephemeral()
+            .with_rustc_version("rustc 1.99.0")
+            .with_lean_version("leanprover/lean4:v9.9.9");
 
         let base = elaborate_spec(base_src).expect("base");
         let first = eval_program_cached(&base, &cache, &tc1, "case/const").expect("first");
         assert!(!first.cache_hit);
 
-        // Toolchain upgrade misses even on identical CoreProgram.
+        // CoreEval never runs external tools, so their upgrades keep the witness.
+        let tool_hit =
+            eval_program_cached(&base, &cache, &external, "case/const").expect("tool hit");
+        assert!(tool_hit.cache_hit);
+
+        // Evaluator upgrade misses even on identical CoreProgram.
         let tc_miss = eval_program_cached(&base, &cache, &tc2, "case/const").expect("tc miss");
         assert!(!tc_miss.cache_hit);
 

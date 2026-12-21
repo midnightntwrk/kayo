@@ -115,26 +115,57 @@ enum StreamCommentSlot {
     Eof,
 }
 
+/// One comment in source order with its anchor: the number of non-empty, non-separator tokens
+/// preceding the comment's position in the token stream.
+///
+/// The anchor is invariant under a comment switching between the trailing slot of one token and
+/// the leading slot of the next, and under insertion or removal of separator tokens, but changes
+/// whenever a comment drifts across a real token.
+type AnchoredComment<'a> = (usize, StreamCommentSlot, TriviaKind, &'a str);
+
 struct ArenaCommentIter<'a> {
     arena: &'a SyntaxArena,
+    allowed_seps: &'a BTreeSet<String>,
     tok_idx: usize,
     in_trailing: bool,
     tr_idx: usize,
+    /// Non-empty, non-separator tokens strictly before `tok_idx`.
+    anchor: usize,
 }
 
 impl<'a> ArenaCommentIter<'a> {
-    const fn new(arena: &'a SyntaxArena) -> Self {
+    const fn new(arena: &'a SyntaxArena, allowed_seps: &'a BTreeSet<String>) -> Self {
         Self {
             arena,
+            allowed_seps,
             tok_idx: 0,
             in_trailing: false,
             tr_idx: 0,
+            anchor: 0,
         }
+    }
+
+    /// Returns `true` when token `i` is non-empty and not a separator (i.e. it advances anchors).
+    fn is_anchor_token(&self, i: usize) -> bool {
+        let t = self.arena.tokens[i];
+        t.text_len > 0
+            && !self
+                .allowed_seps
+                .contains(self.arena.token_text(TokenId(u32::try_from(i).unwrap_or(u32::MAX))))
+    }
+
+    fn advance_token(&mut self) {
+        if self.is_anchor_token(self.tok_idx) {
+            self.anchor += 1;
+        }
+        self.tok_idx += 1;
+        self.in_trailing = false;
+        self.tr_idx = 0;
     }
 }
 
 impl<'a> Iterator for ArenaCommentIter<'a> {
-    type Item = (StreamCommentSlot, TriviaKind, &'a str);
+    type Item = AnchoredComment<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let src = self.arena.source();
@@ -143,9 +174,7 @@ impl<'a> Iterator for ArenaCommentIter<'a> {
             let tid = TokenId(u32::try_from(self.tok_idx).unwrap_or(u32::MAX));
             let t = self.arena.tokens[self.tok_idx];
             if !t.has_comments() {
-                self.tok_idx += 1;
-                self.in_trailing = false;
-                self.tr_idx = 0;
+                self.advance_token();
                 continue;
             }
             if !self.in_trailing {
@@ -159,7 +188,7 @@ impl<'a> Iterator for ArenaCommentIter<'a> {
                         } else {
                             StreamCommentSlot::Leading
                         };
-                        return Some((slot, tr.kind, tr.text(src)));
+                        return Some((self.anchor, slot, tr.kind, tr.text(src)));
                     }
                 }
                 self.in_trailing = true;
@@ -170,34 +199,44 @@ impl<'a> Iterator for ArenaCommentIter<'a> {
                 let tr = slice[self.tr_idx];
                 self.tr_idx += 1;
                 if tr.is_comment() {
-                    return Some((StreamCommentSlot::Trailing, tr.kind, tr.text(src)));
+                    let anchor = self.anchor + usize::from(self.is_anchor_token(self.tok_idx));
+                    return Some((anchor, StreamCommentSlot::Trailing, tr.kind, tr.text(src)));
                 }
             }
-            self.tok_idx += 1;
-            self.in_trailing = false;
-            self.tr_idx = 0;
+            self.advance_token();
         }
         None
     }
 }
 
 /// Zero-allocation two-pointer flat-arena comment attachment fidelity check (`FMT-20`, `FMT-25`, `FMT-27`).
+///
+/// Compares each comment's text, its anchor (non-separator token position, see
+/// [`AnchoredComment`]), and for single-line line comments its slot. Separators in
+/// `allowed_seps` are excluded from anchors so steerable trailing-separator edits never count as
+/// comment drift.
 pub(crate) fn check_comment_attachment_fidelity_arena(
     before: &SyntaxArena,
     after: &SyntaxArena,
+    allowed_seps: &BTreeSet<String>,
 ) -> Result<(), String> {
     if !before.node(before.root).has_comments() && !after.node(after.root).has_comments() {
         return Ok(());
     }
-    let mut ib = ArenaCommentIter::new(before);
-    let mut ia = ArenaCommentIter::new(after);
+    let mut ib = ArenaCommentIter::new(before, allowed_seps);
+    let mut ia = ArenaCommentIter::new(after, allowed_seps);
     let mut idx = 0usize;
     loop {
         match (ib.next(), ia.next()) {
-            (Some((bslot, bkind, btext)), Some((aslot, _akind, atext))) => {
+            (Some((banchor, bslot, bkind, btext)), Some((aanchor, aslot, _akind, atext))) => {
                 if btext != atext {
                     return Err(format!(
                         "comment #{idx} text drifted: `{btext}` -> `{atext}`"
+                    ));
+                }
+                if banchor != aanchor {
+                    return Err(format!(
+                        "comment #{idx} `{btext}` drifted across tokens: anchored after non-separator token #{banchor} -> #{aanchor}"
                     ));
                 }
                 if bslot != aslot
@@ -430,4 +469,40 @@ pub fn synthesize_crlf_from_arena(arena: &SyntaxArena) -> String {
 pub fn synthesize_crlf(src: &str) -> String {
     let parsed = super::parse_kayo_cst(src);
     synthesize_crlf_from_arena(&parsed.arena)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::check_comment_attachment_fidelity_arena;
+    use crate::lang::fmt::parse_kayo_cst;
+
+    fn check(before: &str, after: &str, seps: &BTreeSet<String>) -> Result<(), String> {
+        let b = parse_kayo_cst(before);
+        let a = parse_kayo_cst(after);
+        assert!(b.is_ok(), "before must parse:\n{before}");
+        assert!(a.is_ok(), "after must parse:\n{after}");
+        check_comment_attachment_fidelity_arena(&b.arena, &a.arena, seps)
+    }
+
+    #[test]
+    fn comment_anchor_rejects_drift_across_tokens_only() {
+        let commas: BTreeSet<String> = std::iter::once(",".to_owned()).collect();
+        let base = "fn f(a: Int, b: Int) -> Int {\n    a /* c */ + b\n}\n";
+
+        let drifted = "fn f(a: Int, b: Int) -> Int {\n    a + /* c */ b\n}\n";
+        let err = check(base, drifted, &commas).expect_err("block comment moved past `+`");
+        assert!(err.contains("drifted across tokens"), "{err}");
+
+        let reslotted = "fn f(a: Int, b: Int) -> Int {\n    a\n    /* c */ + b\n}\n";
+        check(base, reslotted, &commas).expect("trailing `a` -> leading `+` keeps the anchor");
+
+        let no_comma = "fn f() -> S {\n    new S {\n        a: 1,\n        b: 2 // c\n    }\n}\n";
+        let comma = "fn f() -> S {\n    new S {\n        a: 1,\n        b: 2, // c\n    }\n}\n";
+        check(no_comma, comma, &commas).expect("inserted trailing separator is not drift");
+        let err = check(no_comma, comma, &BTreeSet::new())
+            .expect_err("without the separator set, `,` is a real anchor token");
+        assert!(err.contains("drifted across tokens"), "{err}");
+    }
 }

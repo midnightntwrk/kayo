@@ -155,7 +155,6 @@ sym HNil() : V ctor
 sym HBind(T, T, V, V, V) : V ctor
 sym StepOk(V, V, V) : V ctor
 sym StepStuck() : V ctor
-sym PickStep(V, V) : V fn
 
 sym EqB(V, V) : B fn
 sym LEq(V, V) : B fn
@@ -1115,9 +1114,6 @@ fn coercions_and_hooks(p: &mut P) {
     p.l("IT(Abr(Refused(c))) => Abr(Refused(c)) @10");
     p.l(format!("IT(Abr(x)) => {} @11", rf("init-tape-eval-error")));
     p.l("IT(v) => v @20");
-    p.l("PickStep(StepStuck(), rest) => rest @20");
-    p.l("PickStep(StepOk(t, s, e), rest) => StepOk(t, s, e) @20");
-    p.l("PickStep(Abr(x), rest) => Abr(x) @20");
     p.l("InvK(StepStuck()) => Abr(Refused(\"input-rule-not-enabled\")) @20");
     p.l("InvK(x) => x @owise");
     p.l("HAppend(HBind(a, b, c, e, r), h) => HBind(a, b, c, e, HAppend(r, h)) @20");

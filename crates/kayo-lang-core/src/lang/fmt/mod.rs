@@ -311,6 +311,37 @@ pub fn format_parsed_detailed(
     format_parsed_detailed_with_mutant(src, before, None, collect_coverage)
 }
 
+/// Produces the CST of `formatted` and whether its token stream is identical to `before`'s.
+///
+/// Pure trivia-gap rewrites (no mutant) are rebuilt from `before` in `O(n)` without running the LR
+/// driver; any other output, including trailing-separator edits, is fully reparsed and its token
+/// spelling checked against `before`.
+fn reparse_formatted(
+    before: &GrammarCstResult,
+    formatted: &str,
+    mutant: Option<GenericFmtMutantKind>,
+) -> Result<(GrammarCstResult, bool), FormatError> {
+    let eng = kayo_lang_engine();
+    if mutant.is_none()
+        && let Some(after) =
+            crate::lang::cst::rebuild_cst_for_trivia_rewrite(&eng.runtime, before, formatted)
+    {
+        return Ok((after, true));
+    }
+    let after = parse_grammar_cst_with_runtime(&eng.runtime, formatted, false);
+    if !after.is_ok() {
+        let msg = after
+            .diagnostics
+            .first()
+            .map_or_else(|| "unknown re-parse error".to_owned(), |d| d.message.clone());
+        return Err(FormatError::ReparseFailed(msg));
+    }
+    let tokens_identical =
+        check_token_spelling_fidelity_arena(&before.arena, &after.arena, eng.policy.separators())
+            .map_err(|detail| FormatError::TokenSpellingMismatch { detail })?;
+    Ok((after, tokens_identical))
+}
+
 fn format_parsed_detailed_with_mutant(
     src: &str,
     before: &GrammarCstResult,
@@ -351,23 +382,13 @@ fn format_parsed_detailed_with_mutant(
         });
     }
 
-    let after = parse_grammar_cst_with_runtime(&eng.runtime, &formatted, false);
-    if !after.is_ok() {
-        let msg = after
-            .diagnostics
-            .first()
-            .map_or_else(|| "unknown re-parse error".to_owned(), |d| d.message.clone());
-        return Err(FormatError::ReparseFailed(msg));
-    }
+    let (after, tokens_identical) = reparse_formatted(before, &formatted, mutant)?;
 
-    let tokens_identical = check_token_spelling_fidelity_arena(
+    if let Err(detail) = check_comment_attachment_fidelity_arena(
         &before.arena,
         &after.arena,
         eng.policy.separators(),
-    )
-    .map_err(|detail| FormatError::TokenSpellingMismatch { detail })?;
-
-    if let Err(detail) = check_comment_attachment_fidelity_arena(&before.arena, &after.arena) {
+    ) {
         return Err(FormatError::CommentMismatch { detail });
     }
     if let Err(detail) =

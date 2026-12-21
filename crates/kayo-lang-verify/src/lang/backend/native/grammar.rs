@@ -4,19 +4,255 @@
 
 use crate::lang::backend::native::types::{TypeCtx, rust_ident};
 use crate::lang::core_ir::{Assoc, CoreGrammar, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
-use crate::lang::grammar_lr::{CfgAction, CfgSym, LrAction, cached_lalr1_table};
-use std::collections::BTreeSet;
+use crate::lang::grammar_lr::{CfgAction, CfgSym, LrAction, LrTable, TokenDfa, cached_lalr1_table};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+
+macro_rules! packed_table_runtime {
+    ($($src:tt)*) => {
+        #[cfg(test)]
+        mod packed_rt {
+            $($src)*
+        }
+
+        const PACKED_RUNTIME_SRC: &str = stringify!($($src)*);
+    };
+}
+
+packed_table_runtime! {
+    pub(super) fn csr_find(rows: &[u32], keys: &[u32], at: usize, wanted: usize) -> Option<usize> {
+        let from = usize::try_from(*rows.get(at)?).ok()?;
+        let to = usize::try_from(*rows.get(at.checked_add(1)?)?).ok()?;
+        let wanted = u32::try_from(wanted).ok()?;
+        let found = keys.get(from..to)?.binary_search(&wanted).ok()?;
+        from.checked_add(found)
+    }
+
+    pub(super) fn dfa_step(rows: &[u32], trans: &[(u8, u8, u32)], state: u32, byte: u8) -> Option<u32> {
+        let state = usize::try_from(state).ok()?;
+        let from = usize::try_from(*rows.get(state)?).ok()?;
+        let to = usize::try_from(*rows.get(state.checked_add(1)?)?).ok()?;
+        let ranges = trans.get(from..to)?;
+        let &(first, _, next) = ranges.get(ranges.partition_point(|&(_, last, _)| last < byte))?;
+        (first <= byte).then_some(next)
+    }
+
+    pub(super) fn dfa_prefix(rows: &[u32], trans: &[(u8, u8, u32)], accept: &[bool], start: u32, s: &str) -> usize {
+        let mut state = start;
+        let mut end = 0;
+        for (i, byte) in s.bytes().enumerate() {
+            let Some(next) = dfa_step(rows, trans, state, byte) else { break; };
+            state = next;
+            if usize::try_from(state).ok().and_then(|ix| accept.get(ix)) == Some(&true) {
+                end = i + 1;
+            }
+        }
+        end
+    }
+}
+
+/// Target of DFA transitions whose declared next state does not exist; it has no row and never
+/// accepts, so scanning stops after it exactly as an unmatched transition would.
+const DEAD_DFA_STATE: u32 = u32::MAX;
+
+/// Row-compressed sparse table: row `r` owns the ascending `keys[rows[r]..rows[r + 1]]` and the
+/// parallel slice of `vals`.
+struct Csr<V> {
+    rows: Vec<u32>,
+    keys: Vec<u32>,
+    vals: Vec<V>,
+}
+
+impl<V> Csr<V> {
+    fn pack<T>(table: &[BTreeMap<usize, T>], mut encode: impl FnMut(&T) -> V) -> Self {
+        let mut csr = Self {
+            rows: vec![0],
+            keys: Vec::new(),
+            vals: Vec::new(),
+        };
+        for row in table {
+            for (&key, cell) in row {
+                csr.keys.push(table_index(key));
+                csr.vals.push(encode(cell));
+            }
+            csr.rows.push(table_index(csr.keys.len()));
+        }
+        csr
+    }
+}
+
+fn table_index(n: usize) -> u32 {
+    u32::try_from(n).expect("native grammar table index fits in u32")
+}
+
+/// `0` = error, `> 0` = `Shift(n - 1)`, `< 0` = `Reduce(-n - 1)`, `i32::MAX` = accept,
+/// `i32::MIN` = non-associative error.
+fn lr_action_code(act: LrAction) -> i32 {
+    let offset = |n: usize| {
+        i32::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .expect("LR table index fits in i32")
+    };
+    match act {
+        LrAction::Shift(target) => offset(target),
+        LrAction::Reduce(prod) => -offset(prod),
+        LrAction::Accept => i32::MAX,
+        LrAction::NonAssocError => i32::MIN,
+    }
+}
+
+/// Token automata of one grammar packed into one shared transition table, with the states of
+/// each automaton offset by the states packed before it.
+struct PackedDfas {
+    rows: Vec<u32>,
+    trans: Vec<(u8, u8, u32)>,
+    accept: Vec<bool>,
+    /// Global start state per token, or `None` when the token has no DFA.
+    starts: Vec<Option<u32>>,
+}
+
+impl PackedDfas {
+    fn from_grammar(g: &CoreGrammar) -> Self {
+        let mut packed = Self {
+            rows: vec![0],
+            trans: Vec::new(),
+            accept: Vec::new(),
+            starts: Vec::with_capacity(g.tokens.len()),
+        };
+        for spec in &g.tokens {
+            let compiled;
+            let dfa = if let Some(dfa) = g.token_dfas.get(&spec.name) {
+                Some(dfa)
+            } else {
+                compiled = crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok();
+                compiled.as_ref()
+            };
+            let start = dfa.map(|dfa| packed.push(dfa));
+            packed.starts.push(start);
+        }
+        packed
+    }
+
+    /// Appends `dfa` and returns its global start state. Each state's transitions are normalized
+    /// to the disjoint ascending byte ranges that first-match selection over the declared ranges
+    /// yields.
+    fn push(&mut self, dfa: &TokenDfa) -> u32 {
+        let base = self.accept.len();
+        let len = dfa.states.len();
+        let global = |local: u32| {
+            usize::try_from(local)
+                .ok()
+                .filter(|&local| local < len)
+                .map_or(DEAD_DFA_STATE, |local| table_index(base + local))
+        };
+        for state in &dfa.states {
+            let mut next_by_byte = [None; 256];
+            for &(lo, hi, next) in state.transitions.iter().rev() {
+                for byte in lo..=hi {
+                    next_by_byte[usize::from(byte)] = Some(global(next));
+                }
+            }
+            let row_start = self.trans.len();
+            for (byte, target) in (0..=u8::MAX).zip(next_by_byte) {
+                let Some(next) = target else {
+                    continue;
+                };
+                let extends = self.trans.len() > row_start
+                    && self.trans.last().is_some_and(|&(_, hi, prev)| {
+                        prev == next && hi.checked_add(1) == Some(byte)
+                    });
+                if extends && let Some(last) = self.trans.last_mut() {
+                    last.1 = byte;
+                } else {
+                    self.trans.push((byte, byte, next));
+                }
+            }
+            self.accept.push(state.accept);
+            self.rows.push(table_index(self.trans.len()));
+        }
+        global(dfa.start)
+    }
+}
+
+fn emit_static_slice<T: std::fmt::Display>(
+    out: &mut String,
+    name: &str,
+    ty: &str,
+    items: impl IntoIterator<Item = T>,
+) {
+    let _ = write!(out, "pub(super) static {name}: &[{ty}] = &[");
+    for (i, item) in items.into_iter().enumerate() {
+        if i.is_multiple_of(24) {
+            out.push_str("\n    ");
+        }
+        let _ = write!(out, "{item},");
+    }
+    out.push_str("\n];\n");
+}
+
+/// Emits `mod __kayo_tables_<G>`: the `LALR(1)` action and goto tables, the literal terminal map,
+/// and every token DFA as static arrays plus their lookup helpers, so emitted code size and rustc
+/// work stay linear in the table size.
+fn emit_packed_tables(out: &mut String, g: &CoreGrammar, table: &LrTable, dfas: &PackedDfas) {
+    let actions = Csr::pack(&table.actions, |&act| lr_action_code(act));
+    let gotos = Csr::pack(&table.gotos, |&target| table_index(target));
+    let mut literals: Vec<(&str, usize)> = table
+        .cfg
+        .lit_to_term
+        .iter()
+        .map(|(lit, &tid)| (lit.as_str(), tid))
+        .collect();
+    literals.sort_unstable();
+    let _ = writeln!(out, "#[allow(dead_code)]\nmod __kayo_tables_{} {{", g.name);
+    out.push_str(PACKED_RUNTIME_SRC);
+    out.push('\n');
+    emit_static_slice(out, "ACT_ROWS", "u32", &actions.rows);
+    emit_static_slice(out, "ACT_KEYS", "u32", &actions.keys);
+    emit_static_slice(
+        out,
+        "ACT_VALS",
+        "i32",
+        actions.vals.iter().map(|&code| match code {
+            i32::MIN => "i32::MIN".to_owned(),
+            i32::MAX => "i32::MAX".to_owned(),
+            _ => code.to_string(),
+        }),
+    );
+    emit_static_slice(out, "GOTO_ROWS", "u32", &gotos.rows);
+    emit_static_slice(out, "GOTO_KEYS", "u32", &gotos.keys);
+    emit_static_slice(out, "GOTO_VALS", "u32", &gotos.vals);
+    emit_static_slice(
+        out,
+        "LITS",
+        "(&str, u32)",
+        literals.iter().map(|(lit, tid)| format!("({lit:?}, {tid})")),
+    );
+    emit_static_slice(out, "DFA_ROWS", "u32", &dfas.rows);
+    emit_static_slice(
+        out,
+        "DFA_TRANS",
+        "(u8, u8, u32)",
+        dfas.trans
+            .iter()
+            .map(|(lo, hi, next)| format!("({lo}, {hi}, {next})")),
+    );
+    emit_static_slice(out, "DFA_ACCEPT", "bool", &dfas.accept);
+    out.push_str("}\n\n");
+}
 
 /// Emit `<Grammar>_parse`, `<Grammar>_parse_str`, `<Grammar>_lex`, and `<Grammar>_highlight`
 /// (plus internal `__kayo_fn_` wrappers) for `g`.
 pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let gname = &g.name;
     let ast_rust = grammar_ast_rust_type(&g.ast_ty);
-    emit_token_matcher_helpers(out, g);
+    let table = cached_lalr1_table(g);
+    let dfas = PackedDfas::from_grammar(g);
+    emit_packed_tables(out, g, &table, &dfas);
+    emit_token_matcher_helpers(out, g, &dfas.starts);
     emit_lex_fn(out, g);
     emit_highlight_fn(out, g);
-    emit_multi_nonterm_lr_parser(out, g, ctx);
+    emit_multi_nonterm_lr_parser(out, g, ctx, &table);
     let _ = writeln!(
         out,
         "fn __kayo_fn_{gname}_parse_str(src: String) -> Result<Option<{ast_rust}>, &'static str> {{\n    Ok(__kayo_parse_str_with_span_{gname}(&src)?.map(|(ast, _, _)| ast))\n}}\n"
@@ -151,41 +387,18 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
     );
 }
 
-fn emit_token_matcher_helpers(out: &mut String, g: &CoreGrammar) {
+fn emit_token_matcher_helpers(out: &mut String, g: &CoreGrammar, starts: &[Option<u32>]) {
     let gname = &g.name;
+    let t = format!("__kayo_tables_{gname}");
     for (idx, spec) in g.tokens.iter().enumerate() {
-        let dfa = g
-            .token_dfas
-            .get(&spec.name)
-            .cloned()
-            .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
         let _ = writeln!(out, "fn __kayo_tok_dfa_{gname}_{idx}(s: &str) -> bool {{");
         let _ = writeln!(out, "    !s.is_empty() && __kayo_prefix_{gname}_{idx}(s) == s.len()\n}}");
         let _ = writeln!(out, "fn __kayo_prefix_{gname}_{idx}(s: &str) -> usize {{");
-        if let Some(dfa) = dfa {
-            let _ = writeln!(out, "    let mut st: u32 = {};", dfa.start);
-            out.push_str("    let mut end = 0;\n    for (i, b) in s.bytes().enumerate() {\n        st = match (st, b) {\n");
-            for (sid, st) in dfa.states.iter().enumerate() {
-                for &(lo, hi, next) in &st.transitions {
-                    if lo == hi {
-                        let _ = writeln!(out, "            ({sid}, {lo}) => {next},");
-                    } else {
-                        let _ = writeln!(out, "            ({sid}, {lo}..={hi}) => {next},");
-                    }
-                }
-            }
-            out.push_str("            _ => break,\n        };\n");
-            let accepts: Vec<String> = dfa
-                .states
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.accept)
-                .map(|(i, _)| i.to_string())
-                .collect();
-            if !accepts.is_empty() {
-                let _ = writeln!(out, "        if matches!(st, {}) {{ end = i + 1; }}", accepts.join(" | "));
-            }
-            out.push_str("    }\n    end\n}\n\n");
+        if let Some(start) = starts.get(idx).copied().flatten() {
+            let _ = writeln!(
+                out,
+                "    {t}::dfa_prefix({t}::DFA_ROWS, {t}::DFA_TRANS, {t}::DFA_ACCEPT, {start}, s)\n}}\n"
+            );
         } else {
             let _ = writeln!(out, "    if s.starts_with({:?}) {{ {} }} else {{ 0 }}\n}}\n", spec.pattern, spec.pattern.len());
         }
@@ -253,11 +466,11 @@ fn emit_highlight_fn(out: &mut String, g: &CoreGrammar) {
     clippy::too_many_lines,
     reason = "self-contained table-driven LALR(1) Rust codegen for multi-nonterminal grammars"
 )]
-fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
+fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, table: &LrTable) {
     let gname = &g.name;
     let ast = &g.ast_ty;
     let ast_rust = grammar_ast_rust_type(ast);
-    let table = cached_lalr1_table(g);
+    let t = format!("__kayo_tables_{gname}");
     let val_enum = format!("__KayoLrVal_{gname}");
 
     // 1. Emit tagged stack value enum (keyed by unique AST type name so nonterminals sharing an
@@ -307,48 +520,27 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         out.push_str("_ => {} } } }\n");
     }
 
-    // 2. Emit action lookup: (state, tid) -> i32 (0=err, >0 = Shift(n-1), <0 = Reduce(-n-1), i32::MAX = Accept)
+    // 2. Action lookup over the packed table: (state, tid) -> `lr_action_code`, 0 when absent.
     let _ = writeln!(
         out,
-        "fn __kayo_lr_act_{gname}(state: usize, tid: usize) -> i32 {{"
+        "fn __kayo_lr_act_{gname}(state: usize, tid: usize) -> i32 {{\n    {t}::csr_find({t}::ACT_ROWS, {t}::ACT_KEYS, state, tid).and_then(|i| {t}::ACT_VALS.get(i).copied()).unwrap_or(0)\n}}\n"
     );
-    out.push_str("    match (state, tid) {\n");
-    for (sid, row) in table.actions.iter().enumerate() {
-        for (&tid, &act) in row {
-            let code = match act {
-                LrAction::Shift(t) => format!("{}", t + 1),
-                LrAction::Reduce(p) => format!("-{}", p + 1),
-                LrAction::Accept => "i32::MAX".to_owned(),
-                LrAction::NonAssocError => "i32::MIN".to_owned(),
-            };
-            let _ = writeln!(out, "        ({sid}, {tid}) => {code},");
-        }
-    }
-    out.push_str("        _ => 0,\n    }\n}\n\n");
 
-    // 3. Emit goto lookup: (state, nt_idx) -> usize
+    // 3. Goto lookup over the packed table: (state, nt_idx) -> next state.
     let _ = writeln!(
         out,
-        "fn __kayo_lr_goto_{gname}(state: usize, nt: usize) -> Option<usize> {{"
+        "fn __kayo_lr_goto_{gname}(state: usize, nt: usize) -> Option<usize> {{\n    {t}::csr_find({t}::GOTO_ROWS, {t}::GOTO_KEYS, state, nt).and_then(|i| {t}::GOTO_VALS.get(i)).map(|&next| next as usize)\n}}\n"
     );
-    out.push_str("    match (state, nt) {\n");
-    for (sid, row) in table.gotos.iter().enumerate() {
-        for (&nt, &target) in row {
-            let _ = writeln!(out, "        ({sid}, {nt}) => Some({target}),");
-        }
-    }
-    out.push_str("        _ => None,\n    }\n}\n\n");
 
     // 4. Emit contextual token classifier with exact integer width range checks
     let _ = writeln!(
         out,
         "fn __kayo_lr_classify_{gname}(state: usize, tok: &str) -> Option<(usize, {val_enum})> {{"
     );
-    out.push_str("    let lit_tid: Option<usize> = match tok {\n");
-    for (lit, &tid) in &table.cfg.lit_to_term {
-        let _ = writeln!(out, "        {lit:?} => Some({tid}),");
-    }
-    out.push_str("        _ => None,\n    };\n");
+    let _ = writeln!(
+        out,
+        "    let lit_tid: Option<usize> = {t}::LITS.binary_search_by(|&(lit, _)| str::cmp(lit, tok)).ok().map(|i| {t}::LITS[i].1 as usize);"
+    );
     let _ = writeln!(
         out,
         "    if let Some(tid) = lit_tid {{ if __kayo_lr_act_{gname}(state, tid) != 0 {{ return Some((tid, {val_enum}::Str(String::from(tok)))); }} }}"
@@ -371,10 +563,10 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
 
     // 4b. Emit Van Wyk & Schwerdfeger (2007) context-aware DFA scanner & trivia skipper for
     //     `G_parse_str` and `G_parse_cst` (100% parity with `CoreEval`, `CST`, and `Lean`).
-    emit_native_van_wyk_scanner(out, g, &table, &val_enum);
+    emit_native_van_wyk_scanner(out, g, table, &val_enum);
 
     // 5. Shared LR reduction helper + pre-tokenized `G_parse` + context-aware `G_parse_str`
-    emit_native_lr_reduce(out, g, &table, ctx, &val_enum);
+    emit_native_lr_reduce(out, g, table, ctx, &val_enum);
 
     let accept_unpack = emit_accept_unpack(&val_enum, ast);
 
@@ -1380,4 +1572,222 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
         out,
         "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse(ast: {ast_rust}) -> Result<String, &'static str> {{\n    let mut toks: Vec<String> = Vec::new();\n    if !{unparse} {{ return Err(\"unparse-failed\"); }}\n    let mut __joined = String::new();\n    let mut __emitted = false;\n    for __t in &toks {{\n        if __t.is_empty() {{ continue; }}\n        if __emitted && !{join_sep:?}.is_empty() {{ __joined.push_str({join_sep:?}); }}\n        __joined.push_str(__t);\n        __emitted = true;\n    }}\n    Ok(__joined)\n}}\n"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Csr, DEAD_DFA_STATE, PackedDfas, lr_action_code, packed_rt, table_index};
+    use crate::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks};
+    use crate::lang::grammar_lr::{
+        LrAction, TokenDfa, TokenDfaState, cached_lalr1_table, compile_token_dfa,
+    };
+    use std::collections::BTreeMap;
+
+    const EXPR_SPEC: &str = r#"
+enum Expr { Num(Int), Add(Expr, Expr), Mul(Expr, Expr) }
+tokens Lex {
+    #[skip] LineComment = "//[^\n]*",
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar ExprG: Lex <-> Expr {
+    Expr {
+        Num(n) <-> Expr::Num(n);
+        a:Expr "*" b:Expr <-> Expr::Mul(a, b);
+        a:Expr "+" b:Expr <-> Expr::Add(a, b);
+        "(" e:Expr ")" <-> e;
+        precedence {
+            left Expr::Mul;
+            left Expr::Add;
+        }
+    }
+}
+fn parse(s: Str) -> Option<Expr> { ExprG_parse_str(s) }
+fn lex(s: Str) -> List<Str> { ExprG_lex(s) }
+fn hl(s: Str) -> List<(Str, Str)> { ExprG_highlight(ExprG_lex(s)) }
+fn rt(s: Str) -> Str {
+    match ExprG_parse_str(s) {
+        Option::Some(e) => ExprG_unparse(e),
+        Option::None => "",
+    }
+}
+test a { parse("1 + 2 * (3 + 4)") }
+test b { parse("1 +") }
+test c { lex("12+ 3 // c") }
+test d { hl(" (1 * 2) ") }
+test e { rt("(1+2)*3 // trailing") }
+test f { parse("") }
+"#;
+
+    fn widest_key<T>(table: &[BTreeMap<usize, T>]) -> usize {
+        table
+            .iter()
+            .filter_map(|cells| cells.keys().next_back())
+            .max()
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// First-matching-arm semantics of the former per-token `match (st, b)` scanner.
+    fn reference_prefix(dfa: &TokenDfa, s: &str) -> usize {
+        let state_at = |state: u32| usize::try_from(state).ok().and_then(|ix| dfa.states.get(ix));
+        let mut state = dfa.start;
+        let mut end = 0;
+        for (i, byte) in s.bytes().enumerate() {
+            let Some(&(_, _, next)) = state_at(state).and_then(|st| {
+                st.transitions
+                    .iter()
+                    .find(|&&(lo, hi, _)| (lo..=hi).contains(&byte))
+            }) else {
+                break;
+            };
+            state = next;
+            if state_at(state).is_some_and(|st| st.accept) {
+                end = i + 1;
+            }
+        }
+        end
+    }
+
+    #[test]
+    fn packed_dfas_match_first_arm_byte_dispatch() {
+        let state = |accept: bool, transitions: Vec<(u8, u8, u32)>| TokenDfaState {
+            accept,
+            transitions,
+        };
+        let mut automata: Vec<TokenDfa> = [
+            "[0-9]+",
+            "[a-zA-Z_][a-zA-Z0-9_]*",
+            "0[xX][0-9a-fA-F_]+",
+            "//[^\n]*",
+            "\"([^\"\\\\]|\\\\.)*\"",
+            "λ+",
+            "[ \t\r\n]+",
+        ]
+        .iter()
+        .map(|pattern| compile_token_dfa(pattern).expect("token regex"))
+        .collect();
+        automata.push(TokenDfa {
+            start: 0,
+            states: vec![
+                state(false, vec![(b'a', b'z', 1), (b'm', b'p', 2), (b'0', b'9', 7)]),
+                state(true, vec![(b'z', b'a', 2), (b'a', b'z', 1), (b'q', b'q', 2)]),
+                state(true, Vec::new()),
+            ],
+        });
+        automata.push(TokenDfa {
+            start: 5,
+            states: vec![state(true, vec![(0, u8::MAX, 0)])],
+        });
+        automata.push(TokenDfa {
+            start: 0,
+            states: Vec::new(),
+        });
+        let mut packed = PackedDfas {
+            rows: vec![0],
+            trans: Vec::new(),
+            accept: Vec::new(),
+            starts: Vec::new(),
+        };
+        let entry_states: Vec<u32> = automata.iter().map(|dfa| packed.push(dfa)).collect();
+        assert_eq!(entry_states[automata.len() - 2], DEAD_DFA_STATE);
+        assert_eq!(entry_states[automata.len() - 1], DEAD_DFA_STATE);
+        for bounds in packed.rows.windows(2) {
+            let from = usize::try_from(bounds[0]).expect("row start");
+            let to = usize::try_from(bounds[1]).expect("row end");
+            for pair in packed.trans[from..to].windows(2) {
+                assert!(pair[0].0 <= pair[0].1 && pair[0].1 < pair[1].0, "{pair:?}");
+            }
+        }
+        let samples = [
+            "",
+            "0",
+            "123abc",
+            "abc_1 x",
+            "0x1F_z",
+            "// c\nx",
+            "\"a\\\"b\" rest",
+            "λλx",
+            "  \t\nx",
+            "mnoz9",
+            "a9",
+            "zq",
+            "\u{0}\u{7f}é",
+        ];
+        for (dfa, &start) in automata.iter().zip(&entry_states) {
+            for sample in samples {
+                for cut in (0..=sample.len()).filter(|&cut| sample.is_char_boundary(cut)) {
+                    let s = &sample[..cut];
+                    assert_eq!(
+                        packed_rt::dfa_prefix(&packed.rows, &packed.trans, &packed.accept, start, s),
+                        reference_prefix(dfa, s),
+                        "{s:?} from {dfa:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_lr_tables_match_lalr_action_and_goto_maps() {
+        let core = crate::lang::elaborate_spec(EXPR_SPEC).expect("ExprG spec");
+        let table = cached_lalr1_table(&core.grammars[0]);
+        let actions = Csr::pack(&table.actions, |&act| lr_action_code(act));
+        let gotos = Csr::pack(&table.gotos, |&target| table_index(target));
+        let max_tid = widest_key(&table.actions);
+        let max_nt = widest_key(&table.gotos);
+        assert!(max_tid > 0 && max_nt > 0);
+        for state in 0..table.actions.len().max(table.gotos.len()) + 2 {
+            for tid in 0..max_tid + 3 {
+                let expected = table
+                    .actions
+                    .get(state)
+                    .and_then(|row| row.get(&tid))
+                    .map_or(0, |&act| lr_action_code(act));
+                let packed = packed_rt::csr_find(&actions.rows, &actions.keys, state, tid)
+                    .and_then(|i| actions.vals.get(i).copied())
+                    .unwrap_or(0);
+                assert_eq!(packed, expected, "action({state}, {tid})");
+            }
+            for nt in 0..max_nt + 3 {
+                let expected = table
+                    .gotos
+                    .get(state)
+                    .and_then(|row| row.get(&nt))
+                    .map(|&next| table_index(next));
+                let packed = packed_rt::csr_find(&gotos.rows, &gotos.keys, state, nt)
+                    .and_then(|i| gotos.vals.get(i).copied());
+                assert_eq!(packed, expected, "goto({state}, {nt})");
+            }
+        }
+        assert_eq!(packed_rt::csr_find(&actions.rows, &actions.keys, 0, usize::MAX), None);
+        assert_eq!(packed_rt::csr_find(&actions.rows, &actions.keys, usize::MAX, 0), None);
+        assert_eq!(lr_action_code(LrAction::Shift(3)), 4);
+        assert_eq!(lr_action_code(LrAction::Reduce(2)), -3);
+        assert_eq!(lr_action_code(LrAction::Accept), i32::MAX);
+        assert_eq!(lr_action_code(LrAction::NonAssocError), i32::MIN);
+    }
+
+    #[test]
+    fn packed_tables_drive_native_lex_parse_highlight_and_unparse_like_core_eval() {
+        let core = crate::lang::elaborate_spec(EXPR_SPEC).expect("ExprG spec");
+        let lib = crate::lang::backend::native::emit_runner_lib(&core);
+        assert!(lib.contains("mod __kayo_tables_ExprG"));
+        assert!(!lib.contains("match (state, tid)"));
+        assert!(!lib.contains("match (st, b)"));
+        let tests: Vec<_> = core.tests.iter().collect();
+        let hooks = BTreeMap::new();
+        let expected =
+            evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &hooks);
+        assert!(
+            expected
+                .iter()
+                .all(|outcome| matches!(outcome, CanonicalOutcome::Finished { .. })),
+            "{expected:?}"
+        );
+        assert_eq!(
+            evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &core, &tests, &hooks),
+            expected
+        );
+    }
 }

@@ -18,6 +18,133 @@ fn tagged(value: Option<&[u8]>) -> Vec<u8> {
     )
 }
 
+/// External tools whose identity can change a cached outcome.
+///
+/// A key hashes only the [`ToolchainId`] tool fields it names,
+/// so upgrading Lean leaves `CoreEval` and native outcomes warm.
+/// The executable digest and Kayo version fields are always hashed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolDeps(u8);
+
+impl ToolDeps {
+    /// In-process evaluation only.
+    pub const NONE: Self = Self(0);
+    /// `rustc -vV` identity.
+    pub const RUSTC: Self = Self(1);
+    /// Z3 solver version.
+    pub const Z3: Self = Self(1 << 1);
+    /// Lean 4 toolchain version.
+    pub const LEAN: Self = Self(1 << 2);
+    /// `kore-lean` checker digest.
+    pub const KORE_LEAN: Self = Self(1 << 3);
+    /// Every external tool, for outcomes of unknown provenance.
+    pub const ALL: Self = Self(Self::RUSTC.0 | Self::Z3.0 | Self::LEAN.0 | Self::KORE_LEAN.0);
+
+    /// Tools needed by either set.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether every tool in `other` is in `self`.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Tools a backend leg runs.
+    #[must_use]
+    pub const fn for_leg(leg: CompareLeg) -> Self {
+        match leg {
+            CompareLeg::CoreEval | CompareLeg::Tooling => Self::NONE,
+            CompareLeg::Symbolic => Self::Z3,
+            CompareLeg::Native => Self::RUSTC,
+            CompareLeg::Lean => Self::LEAN,
+            CompareLeg::KoreLean => Self::KORE_LEAN,
+        }
+    }
+
+    /// Union over comma-separated leg names; an unknown name depends on every tool.
+    fn for_leg_names(names: &str) -> Self {
+        names.split(',').fold(Self::NONE, |deps, name| {
+            deps.union(CompareLeg::parse_name(name).map_or(Self::ALL, Self::for_leg))
+        })
+    }
+
+    /// Erase the identities of tools outside this set.
+    #[must_use]
+    pub fn project(self, mut toolchain: ToolchainId) -> ToolchainId {
+        for (tool, identity) in [
+            (Self::RUSTC, &mut toolchain.rustc_version),
+            (Self::Z3, &mut toolchain.z3_version),
+            (Self::LEAN, &mut toolchain.lean_version),
+            (Self::KORE_LEAN, &mut toolchain.kore_lean_digest),
+        ] {
+            if !self.contains(tool) {
+                *identity = None;
+            }
+        }
+        toolchain
+    }
+}
+
+/// A typed key that names the external tools its outcome depends on.
+pub trait ToolDependent {
+    /// Tools whose identities the key hashes.
+    #[must_use]
+    fn tool_deps(&self) -> ToolDeps;
+}
+
+macro_rules! tool_deps {
+    ($($ty:ty => |$key:pat_param| $deps:expr;)+) => {$(
+        impl ToolDependent for $ty {
+            fn tool_deps(&self) -> ToolDeps {
+                let $key = self;
+                $deps
+            }
+        }
+    )+};
+}
+
+tool_deps! {
+    SpecOutcomeKey<'_> => |k| ToolDeps::for_leg(k.leg);
+    ObjectOutcomeKey<'_> => |k| ToolDeps::for_leg(k.leg);
+    SelfTestOutcomeKey<'_> => |k| ToolDeps::for_leg(k.leg);
+    LeanLiveProbeKey<'_> => |_| ToolDeps::LEAN;
+    FuzzSummaryKey<'_> => |k| {
+        ToolDeps::RUSTC.union(if k.lean_leg { ToolDeps::LEAN } else { ToolDeps::NONE })
+    };
+    OutcomeVectorSharedKey<'_> => |k| ToolDeps::for_leg(k.leg());
+    FuzzRustChunkKey<'_> => |k| ToolDeps::for_leg(k.leg.leg());
+    TransformProbeKey => |_| ToolDeps::NONE;
+    GrammarGenBatchKey<'_> => |k| ToolDeps::for_leg(k.leg);
+    GrammarGenSummaryKey<'_> => |k| ToolDeps::for_leg_names(k.legs_tag);
+    LeanPackageAuditKey<'_> => |_| ToolDeps::LEAN;
+    LeanReplayKey<'_> => |_| ToolDeps::LEAN;
+    LeanObligationsKey<'_> => |_| ToolDeps::LEAN.union(ToolDeps::KORE_LEAN);
+    MutantKillWitnessKey<'_> => |k| ToolDeps::for_leg_names(k.leg);
+    CaseOutcomeWitnessKey<'_> => |_| ToolDeps::NONE;
+    CaseRichCoverageKey<'_> => |_| ToolDeps::NONE;
+    Fmt2dCoverageKey<'_> => |_| ToolDeps::NONE;
+    Z3QueryOutcomeKey<'_> => |_| ToolDeps::Z3;
+    Z3LawVerdictKey<'_> => |_| ToolDeps::Z3;
+    Z3RuleWindowKey<'_> => |_| ToolDeps::Z3;
+}
+
+impl ToolDependent for OutcomeBatchKey<'_> {
+    fn tool_deps(&self) -> ToolDeps {
+        match self {
+            Self::Spec(k) => k.tool_deps(),
+            Self::Object(k) => k.tool_deps(),
+            Self::SelfTests(k) => k.tool_deps(),
+            Self::LeanLive(k) => k.tool_deps(),
+            Self::FuzzRust(k) => k.tool_deps(),
+            Self::GrammarGen(k) => k.tool_deps(),
+            Self::Transform(k) => k.tool_deps(),
+        }
+    }
+}
+
 macro_rules! namespace {
     ($domain:literal, $schema:literal) => {
         /// CAS reference namespace.
@@ -70,7 +197,12 @@ impl SpecOutcomeKey<'_> {
             &budget,
         ];
         parts.extend(self.sources.iter().map(|s| s.as_bytes()));
-        CacheKey::from_parts(Self::DOMAIN, Self::SCHEMA, toolchain, &parts)
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &parts,
+        )
     }
 }
 
@@ -99,7 +231,7 @@ impl ObjectOutcomeKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 self.leg.as_str().as_bytes(),
                 self.source.as_bytes(),
@@ -137,7 +269,7 @@ impl SelfTestOutcomeKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 self.leg.as_str().as_bytes(),
                 self.base_digest.as_bytes(),
@@ -170,7 +302,7 @@ impl LeanLiveProbeKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 CompareLeg::Lean.as_str().as_bytes(),
                 self.base_digest.as_bytes(),
@@ -212,7 +344,7 @@ impl FuzzSummaryKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:fuzz-summary-key\0",
                 self.base_digest.as_bytes(),
@@ -295,6 +427,7 @@ impl OutcomeVectorSharedKey<'_> {
         let shared = match self {
             Self::FuzzSpec(k) => k.shared_digest(),
         };
+        let toolchain = self.tool_deps().project(toolchain.clone());
         vectors
             .iter()
             .map(|&vector| {
@@ -360,7 +493,7 @@ impl FuzzRustChunkKey<'_> {
         CacheKey::from_parts(
             domain,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 self.leg.leg().as_str().as_bytes(),
                 self.bundle_digest.as_bytes(),
@@ -384,7 +517,7 @@ impl TransformProbeKey {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[CompareLeg::CoreEval.as_str().as_bytes(), b"k"],
         )
     }
@@ -457,7 +590,7 @@ impl GrammarGenBatchKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v2:grammar-gen-batch\0",
                 self.leg.as_str().as_bytes(),
@@ -504,7 +637,7 @@ impl GrammarGenSummaryKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v2:grammar-gen-summary\0",
                 self.base_digest.as_bytes(),
@@ -544,7 +677,56 @@ impl LeanPackageAuditKey<'_> {
         for (id, statement) in self.statements {
             parts.extend([id.as_bytes(), statement.as_bytes()]);
         }
-        CacheKey::from_parts(Self::DOMAIN, Self::SCHEMA, toolchain, &parts)
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &parts,
+        )
+    }
+}
+
+/// Kernel replay of one immutable `leanexport` file.
+#[derive(Clone, Copy)]
+pub struct LeanReplayKey<'a> {
+    /// Digest of the exact export bytes handed to every checker.
+    pub export_digest: ContentDigest,
+    /// Executable digest of every tool that produces replay evidence, by name.
+    pub checkers: &'a BTreeMap<String, String>,
+    /// Whether sandbox evidence is required.
+    pub sandboxed: bool,
+    /// Whether every external kernel checker must have replayed the export (`--paranoid`).
+    pub paranoid: bool,
+    /// Axioms the replayed declarations may rest on.
+    pub permitted_axioms: &'a [&'a str],
+    /// Package declarations the export must discharge, in sorted order.
+    pub obligations: &'a [String],
+}
+
+impl LeanReplayKey<'_> {
+    namespace!("lean-kernel-replay", 1);
+
+    /// Encode each list under its own count so no entry can move between lists.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let policy = [u8::from(self.sandboxed), u8::from(self.paranoid)];
+        let checkers = (self.checkers.len() as u64).to_le_bytes();
+        let axioms = (self.permitted_axioms.len() as u64).to_le_bytes();
+        let obligations = (self.obligations.len() as u64).to_le_bytes();
+        let mut parts: Vec<&[u8]> = vec![self.export_digest.as_bytes(), &policy, &checkers];
+        for (name, digest) in self.checkers {
+            parts.extend([name.as_bytes(), digest.as_bytes()]);
+        }
+        parts.push(&axioms);
+        parts.extend(self.permitted_axioms.iter().map(|axiom| axiom.as_bytes()));
+        parts.push(&obligations);
+        parts.extend(self.obligations.iter().map(String::as_bytes));
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &parts,
+        )
     }
 }
 
@@ -564,7 +746,7 @@ impl LeanObligationsKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[self.executable_key.as_bytes()],
         )
     }
@@ -590,7 +772,7 @@ impl MutantKillWitnessKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:mutant-kill-key\0",
                 self.baseline_world1.as_bytes(),
@@ -619,7 +801,7 @@ impl CaseOutcomeWitnessKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[DOMAIN_CASE_ID, self.case_id.as_bytes()],
         )
     }
@@ -644,7 +826,7 @@ impl CaseRichCoverageKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 DOMAIN_CASE_ID,
                 self.case_id.as_bytes(),
@@ -674,7 +856,7 @@ impl Fmt2dCoverageKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:fmt-2d-key\0",
                 self.case_id.as_bytes(),
@@ -729,7 +911,7 @@ impl Z3QueryOutcomeKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v1:z3-query-key\0",
                 self.class.tag(),
@@ -809,7 +991,12 @@ impl Z3LawVerdictKey<'_> {
                 premises.as_slice(),
             ]);
         }
-        CacheKey::from_parts(Self::DOMAIN, Self::SCHEMA, toolchain, &parts)
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            self.tool_deps().project(toolchain),
+            &parts,
+        )
     }
 }
 
@@ -841,7 +1028,7 @@ impl Z3RuleWindowKey<'_> {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
-            toolchain,
+            self.tool_deps().project(toolchain),
             &[
                 b"kayo-dsl:v3:z3-rule-window-key\0",
                 self.machine_digest.as_bytes(),

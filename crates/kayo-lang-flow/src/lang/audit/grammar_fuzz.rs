@@ -7,7 +7,9 @@
 //!   over cached Purdom $k=1$, Tribble $k=2$, and Pottier/Lämmel/DFA negative probes, checking
 //!   `G_parse_str` (positive + negative), `G_unparse` roundtrip (`G_unparse(ast)` + re-parse),
 //!   and `G_highlight(G_lex(s))` across `CoreEval` vs `Native` (plus a capped 12-probe `Lean`
-//!   Tier-1 batch when `eff` includes `CompareLeg::Lean`).
+//!   Tier-1 batch when `eff` includes `CompareLeg::Lean`). Native probes are literal calls to
+//!   synthesized `fn(Str)` wrappers, so the persistent native runner compiles each grammar once
+//!   per emitted program and reuses it for every probe set.
 //! - **Tier 2 (`driver = "source"` Spec-Eval Batch):** for any `driver = "source"` spec whose
 //!   `eval_fn` accepts a single `Str` (with ANY return type, e.g. `CoreDump`, `EvalResult`, etc.),
 //!   runs ONE batched `eval_fn(s)` across `CoreEval` vs `Native` on the synthesized probes.
@@ -42,7 +44,7 @@ use crate::lang::compare::{
 use crate::lang::core_hash::canon_core_grammar;
 use crate::lang::core_ir::{
     BinaryMode, CalleeTarget, CoreGrammar, CoreProgram, CoreTy, DeclNamespace, Expr, FloatWidth,
-    GrammarOp, IntWidth, Pat, TestDecl, TypeExpr, VarId,
+    FnDecl, FnOrigin, GrammarOp, IntWidth, Param, Pat, TestDecl, TypeExpr, VarId,
 };
 use crate::lang::flow::artifacts::Outcomes;
 use crate::lang::grammar_gen::{GrammarGenConfig, cached_default_synthesis};
@@ -247,26 +249,76 @@ fn resolve_grammar_ast_ty(core: &CoreProgram, ast_ty: &str) -> CoreTy {
     }
 }
 
+fn grammar_ast_type_expr(ast_ty: &str) -> TypeExpr {
+    match ast_ty {
+        "Unit" => TypeExpr::Unit,
+        "Bool" => TypeExpr::Bool,
+        "Str" => TypeExpr::Str,
+        "Bytes" => TypeExpr::Bytes,
+        "Int" => TypeExpr::Int,
+        "U8" => TypeExpr::U8,
+        "U16" => TypeExpr::U16,
+        "U32" => TypeExpr::U32,
+        "U64" => TypeExpr::U64,
+        "I64" => TypeExpr::I64,
+        "U256" => TypeExpr::U256,
+        "F32" => TypeExpr::F32,
+        "F64" => TypeExpr::F64,
+        other => TypeExpr::Named(other.to_owned(), Vec::new()),
+    }
+}
+
+fn str_lit(src: &str) -> Expr {
+    Expr::Str(src.to_owned(), CoreTy::Str)
+}
+
+fn roundtrip_result_ty() -> CoreTy {
+    CoreTy::Option(Box::new(CoreTy::Pair(
+        Box::new(CoreTy::Str),
+        Box::new(CoreTy::Bool),
+    )))
+}
+
+fn highlight_result_ty() -> CoreTy {
+    CoreTy::List(Box::new(CoreTy::Pair(
+        Box::new(CoreTy::Str),
+        Box::new(CoreTy::Str),
+    )))
+}
+
+fn grammar_call(g: &CoreGrammar, op: GrammarOp, arg: Expr, result_ty: CoreTy) -> Expr {
+    Expr::Call {
+        builtin: None,
+        target: CalleeTarget::Grammar {
+            grammar: g.name.clone(),
+            op,
+        },
+        callee: format!("{}{}", g.name, op.suffix()),
+        args: vec![arg],
+        result_ty,
+    }
+}
+
+fn parse_str_expr(core: &CoreProgram, g: &CoreGrammar, src: Expr) -> Expr {
+    let ast_ty = resolve_grammar_ast_ty(core, &g.ast_ty);
+    grammar_call(g, GrammarOp::ParseStr, src, CoreTy::Option(Box::new(ast_ty)))
+}
+
+fn highlight_lex_expr(g: &CoreGrammar, src: Expr) -> Expr {
+    let lex = grammar_call(g, GrammarOp::Lex, src, CoreTy::List(Box::new(CoreTy::Str)));
+    grammar_call(g, GrammarOp::Highlight, lex, highlight_result_ty())
+}
+
 fn build_parse_str_test(
     core: &CoreProgram,
     g: &CoreGrammar,
     name: String,
     src: &str,
 ) -> TestDecl {
-    let ast_ty = resolve_grammar_ast_ty(core, &g.ast_ty);
     TestDecl {
         name,
         hook_binds: Vec::new(),
-        body: Expr::Call {
-            builtin: None,
-            target: CalleeTarget::Grammar {
-                grammar: g.name.clone(),
-                op: GrammarOp::ParseStr,
-            },
-            callee: format!("{}_parse_str", g.name),
-            args: vec![Expr::Str(src.to_owned(), CoreTy::Str)],
-            result_ty: CoreTy::Option(Box::new(ast_ty)),
-        },
+        body: parse_str_expr(core, g, str_lit(src)),
     }
 }
 
@@ -276,48 +328,46 @@ fn build_unparse_roundtrip_test(
     name: String,
     src: &str,
 ) -> TestDecl {
+    TestDecl {
+        name,
+        hook_binds: Vec::new(),
+        body: unparse_roundtrip_expr(core, g, str_lit(src), 0),
+    }
+}
+
+/// `parse_str(src)` re-parsed through `unparse`, yielding `Some((text, reparse == Some(ast)))`,
+/// with its two local binders numbered from `first_binder`.
+fn unparse_roundtrip_expr(
+    core: &CoreProgram,
+    g: &CoreGrammar,
+    src: Expr,
+    first_binder: u32,
+) -> Expr {
     let ast_ty = resolve_grammar_ast_ty(core, &g.ast_ty);
     let opt_ast_ty = CoreTy::Option(Box::new(ast_ty.clone()));
     let pair_ty = CoreTy::Pair(Box::new(CoreTy::Str), Box::new(CoreTy::Bool));
-    let res_ty = CoreTy::Option(Box::new(pair_ty.clone()));
+    let res_ty = roundtrip_result_ty();
     let ast_var = VarId {
-        id: 0,
+        id: first_binder,
         name_hint: "__ggen_ast".to_owned(),
     };
     let txt_var = VarId {
-        id: 1,
+        id: first_binder + 1,
         name_hint: "__ggen_txt".to_owned(),
     };
-    let parse_src = Expr::Call {
-        builtin: None,
-        target: CalleeTarget::Grammar {
-            grammar: g.name.clone(),
-            op: GrammarOp::ParseStr,
-        },
-        callee: format!("{}_parse_str", g.name),
-        args: vec![Expr::Str(src.to_owned(), CoreTy::Str)],
-        result_ty: opt_ast_ty.clone(),
-    };
-    let unparse_call = Expr::Call {
-        builtin: None,
-        target: CalleeTarget::Grammar {
-            grammar: g.name.clone(),
-            op: GrammarOp::Unparse,
-        },
-        callee: format!("{}_unparse", g.name),
-        args: vec![Expr::Var(ast_var.clone(), ast_ty.clone())],
-        result_ty: CoreTy::Str,
-    };
-    let reparse_call = Expr::Call {
-        builtin: None,
-        target: CalleeTarget::Grammar {
-            grammar: g.name.clone(),
-            op: GrammarOp::ParseStr,
-        },
-        callee: format!("{}_parse_str", g.name),
-        args: vec![Expr::Var(txt_var.clone(), CoreTy::Str)],
-        result_ty: opt_ast_ty.clone(),
-    };
+    let parse_src = grammar_call(g, GrammarOp::ParseStr, src, opt_ast_ty.clone());
+    let unparse_call = grammar_call(
+        g,
+        GrammarOp::Unparse,
+        Expr::Var(ast_var.clone(), ast_ty.clone()),
+        CoreTy::Str,
+    );
+    let reparse_call = grammar_call(
+        g,
+        GrammarOp::ParseStr,
+        Expr::Var(txt_var.clone(), CoreTy::Str),
+        opt_ast_ty.clone(),
+    );
     let rt_eq = Expr::Binary {
         op: BinOp::Eq,
         mode: BinaryMode::Comparison,
@@ -342,48 +392,22 @@ fn build_unparse_roundtrip_test(
         )),
         result_ty: res_ty.clone(),
     };
-    TestDecl {
-        name,
-        hook_binds: Vec::new(),
-        body: Expr::Match {
-            scrutinee: Box::new(parse_src),
-            arms: vec![
-                (Pat::Some(Box::new(Pat::Bind(ast_var))), some_body),
-                (Pat::None, Expr::None(res_ty.clone())),
-            ],
-            site: crate::lang::core_ir::CovSite::UNASSIGNED,
-            result_ty: res_ty,
-        },
+    Expr::Match {
+        scrutinee: Box::new(parse_src),
+        arms: vec![
+            (Pat::Some(Box::new(Pat::Bind(ast_var))), some_body),
+            (Pat::None, Expr::None(res_ty.clone())),
+        ],
+        site: crate::lang::core_ir::CovSite::UNASSIGNED,
+        result_ty: res_ty,
     }
 }
 
 fn build_highlight_lex_test(g: &CoreGrammar, name: String, src: &str) -> TestDecl {
-    let lex_call = Expr::Call {
-        builtin: None,
-        target: CalleeTarget::Grammar {
-            grammar: g.name.clone(),
-            op: GrammarOp::Lex,
-        },
-        callee: format!("{}_lex", g.name),
-        args: vec![Expr::Str(src.to_owned(), CoreTy::Str)],
-        result_ty: CoreTy::List(Box::new(CoreTy::Str)),
-    };
     TestDecl {
         name,
         hook_binds: Vec::new(),
-        body: Expr::Call {
-            builtin: None,
-            target: CalleeTarget::Grammar {
-                grammar: g.name.clone(),
-                op: GrammarOp::Highlight,
-            },
-            callee: format!("{}_highlight", g.name),
-            args: vec![lex_call],
-            result_ty: CoreTy::List(Box::new(CoreTy::Pair(
-                Box::new(CoreTy::Str),
-                Box::new(CoreTy::Str),
-            ))),
-        },
+        body: highlight_lex_expr(g, str_lit(src)),
     }
 }
 
@@ -395,9 +419,104 @@ fn build_eval_fn_test(eval_fn: &str, ret_ty: &CoreTy, name: String, src: &str) -
             builtin: None,
             target: CalleeTarget::Fn(eval_fn.to_owned()),
             callee: eval_fn.to_owned(),
-            args: vec![Expr::Str(src.to_owned(), CoreTy::Str)],
+            args: vec![str_lit(src)],
             result_ty: ret_ty.clone(),
         },
+    }
+}
+
+const PROBE_PARAM: &str = "kayo_ggen_src";
+const PROBE_PARSE_FN: &str = "kayo_ggen_parse_str";
+const PROBE_UNPARSE_FN: &str = "kayo_ggen_unparse_rt";
+const PROBE_HIGHLIGHT_FN: &str = "kayo_ggen_highlight";
+
+/// Tier-1 native probe shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tier1Probe {
+    Parse,
+    UnparseRoundtrip,
+    Highlight,
+}
+
+/// Returns `core` plus one synthesized `fn(Str)` wrapper per [`Tier1Probe`] shape, so every Tier-1
+/// native probe is a literal call: the persistent native runner then compiles the grammar once
+/// per emitted program and reuses that runner for any probe set, instead of compiling a fresh
+/// probe-specific batch crate. Returns `None` when the wrappers do not reseal (for example on a
+/// name clash with a spec function), in which case probes stay inline grammar operations.
+fn with_tier1_probe_fns(core: &CoreProgram, g: &CoreGrammar) -> Option<CoreProgram> {
+    let src = || {
+        Expr::Var(
+            VarId {
+                id: 0,
+                name_hint: PROBE_PARAM.to_owned(),
+            },
+            CoreTy::Str,
+        )
+    };
+    let pair = |b: TypeExpr| TypeExpr::pair(Box::new(TypeExpr::Str), Box::new(b));
+    let probe_fns = [
+        (
+            PROBE_PARSE_FN,
+            TypeExpr::Option(Box::new(grammar_ast_type_expr(&g.ast_ty))),
+            parse_str_expr(core, g, src()),
+        ),
+        (
+            PROBE_UNPARSE_FN,
+            TypeExpr::Option(Box::new(pair(TypeExpr::Bool))),
+            unparse_roundtrip_expr(core, g, src(), 1),
+        ),
+        (
+            PROBE_HIGHLIGHT_FN,
+            TypeExpr::List(Box::new(pair(TypeExpr::Str))),
+            highlight_lex_expr(g, src()),
+        ),
+    ];
+    core.try_reseal(|draft| {
+        draft
+            .fns
+            .extend(probe_fns.into_iter().map(|(name, ret_ty, body)| FnDecl {
+                name: name.to_owned(),
+                origin: FnOrigin::Synthesized,
+                type_params: Vec::new(),
+                is_partial: false,
+                decreases: None,
+                requires: None,
+                params: vec![Param {
+                    name: PROBE_PARAM.to_owned(),
+                    id: 0,
+                    ty: TypeExpr::Str,
+                }],
+                ret_ty,
+                body,
+            }));
+    })
+    .ok()
+}
+
+/// Builds one Tier-1 native probe on `src`: a literal call to the [`with_tier1_probe_fns`] wrapper
+/// when `wrapped`, otherwise the equivalent inline grammar operation on `core`.
+fn tier1_native_test(
+    core: &CoreProgram,
+    g: &CoreGrammar,
+    wrapped: bool,
+    probe: Tier1Probe,
+    name: String,
+    src: &str,
+) -> TestDecl {
+    match (probe, wrapped) {
+        (Tier1Probe::Parse, true) => {
+            let ast_ty = resolve_grammar_ast_ty(core, &g.ast_ty);
+            build_eval_fn_test(PROBE_PARSE_FN, &CoreTy::Option(Box::new(ast_ty)), name, src)
+        }
+        (Tier1Probe::Parse, false) => build_parse_str_test(core, g, name, src),
+        (Tier1Probe::UnparseRoundtrip, true) => {
+            build_eval_fn_test(PROBE_UNPARSE_FN, &roundtrip_result_ty(), name, src)
+        }
+        (Tier1Probe::UnparseRoundtrip, false) => build_unparse_roundtrip_test(core, g, name, src),
+        (Tier1Probe::Highlight, true) => {
+            build_eval_fn_test(PROBE_HIGHLIGHT_FN, &highlight_result_ty(), name, src)
+        }
+        (Tier1Probe::Highlight, false) => build_highlight_lex_test(g, name, src),
     }
 }
 
@@ -743,12 +862,16 @@ pub(super) fn run_grammar_cross_leg_parity(
 
         // --- Tier 1 (Native): `G_parse_str` + `G_unparse` roundtrip + `G_highlight(G_lex)` ---
         if run_native {
+            let probe_core = with_tier1_probe_fns(tier1_core, g).map(Box::new);
+            let wrapped = probe_core.is_some();
             let mut t1_tests: Vec<TestDecl> = Vec::new();
             let mut t1_meta: Vec<(String, String, ProbeExpectation)> = Vec::new();
             for (i, src) in pos_probes.iter().enumerate() {
-                t1_tests.push(build_parse_str_test(
+                t1_tests.push(tier1_native_test(
                     tier1_core,
                     g,
+                    wrapped,
+                    Tier1Probe::Parse,
                     format!("__ggen_pos_{i}"),
                     src,
                 ));
@@ -757,9 +880,11 @@ pub(super) fn run_grammar_cross_leg_parity(
                     src.clone(),
                     ProbeExpectation::PositiveParseSome,
                 ));
-                t1_tests.push(build_unparse_roundtrip_test(
+                t1_tests.push(tier1_native_test(
                     tier1_core,
                     g,
+                    wrapped,
+                    Tier1Probe::UnparseRoundtrip,
                     format!("__ggen_unp_{i}"),
                     src,
                 ));
@@ -768,7 +893,14 @@ pub(super) fn run_grammar_cross_leg_parity(
                     src.clone(),
                     ProbeExpectation::PositiveUnparseRoundtrip,
                 ));
-                t1_tests.push(build_highlight_lex_test(g, format!("__ggen_hl_{i}"), src));
+                t1_tests.push(tier1_native_test(
+                    tier1_core,
+                    g,
+                    wrapped,
+                    Tier1Probe::Highlight,
+                    format!("__ggen_hl_{i}"),
+                    src,
+                ));
                 t1_meta.push((
                     format!("{}::highlight(lex(pos#{i}))", g.name),
                     src.clone(),
@@ -776,9 +908,11 @@ pub(super) fn run_grammar_cross_leg_parity(
                 ));
             }
             for (i, src) in neg_probes.iter().enumerate() {
-                t1_tests.push(build_parse_str_test(
+                t1_tests.push(tier1_native_test(
                     tier1_core,
                     g,
+                    wrapped,
+                    Tier1Probe::Parse,
                     format!("__ggen_neg_{i}"),
                     src,
                 ));
@@ -789,7 +923,7 @@ pub(super) fn run_grammar_cross_leg_parity(
                 ));
             }
             run_parity_batch(
-                tier1_core,
+                probe_core.as_deref().unwrap_or(tier1_core),
                 g,
                 g_digest,
                 CompareLeg::Native,
@@ -1018,6 +1152,74 @@ fn run_source(s: Str) -> Option<Int> {
         )
         .expect("warm grammar cross-leg parity");
         assert_eq!(s1, s2);
+    }
+
+    #[test]
+    fn tier1_native_probes_are_literal_wrapper_calls_matching_inline_grammar_ops() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+enum Expr { Num(Int), Add(Expr, Expr) }
+tokens Lex { #[skip] Ws = "[ \t\r\n]+", Num: Int = "[0-9]+", }
+grammar G: Lex <-> Expr {
+    Expr {
+        Num(n) <-> Expr::Num(n);
+        a:Expr "+" b:Expr <-> Expr::Add(a, b);
+        "(" e:Expr ")" <-> e;
+        precedence { left Expr::Add; }
+    }
+}
+fn unrelated() -> Int { 1 }
+"#,
+        )
+        .expect("spec");
+        let g = &core.grammars[0];
+        let sliced = slice_core_for_tier1_grammar(&core, g).expect("grammar closure is isolated");
+        let probe_core = with_tier1_probe_fns(&sliced, g).expect("probe wrappers reseal");
+        let shapes = [
+            Tier1Probe::Parse,
+            Tier1Probe::UnparseRoundtrip,
+            Tier1Probe::Highlight,
+        ];
+        let mut wrapped = Vec::new();
+        let mut inline = Vec::new();
+        for src in ["1 + (2 + 3)", "1 +", "", " ( 4 ) "] {
+            for probe in shapes {
+                let n = wrapped.len();
+                let wrapped_test =
+                    tier1_native_test(&sliced, g, true, probe, format!("__ggen_w{n}"), src);
+                assert!(
+                    crate::lang::compare::supports_native_request(&probe_core, &wrapped_test),
+                    "{probe:?} on {src:?} must be a literal native runner request"
+                );
+                wrapped.push(wrapped_test);
+                inline.push(tier1_native_test(
+                    &sliced,
+                    g,
+                    false,
+                    probe,
+                    format!("__ggen_i{n}"),
+                    src,
+                ));
+            }
+        }
+        let hooks = BTreeMap::new();
+        let wrapped_refs: Vec<&TestDecl> = wrapped.iter().collect();
+        let inline_refs: Vec<&TestDecl> = inline.iter().collect();
+        let inline_outs =
+            evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &sliced, &inline_refs, &hooks);
+        assert!(
+            inline_outs
+                .iter()
+                .all(|o| matches!(o, CanonicalOutcome::Finished { .. })),
+            "{inline_outs:?}"
+        );
+        for leg in [CompareLeg::CoreEval, CompareLeg::Native] {
+            assert_eq!(
+                evaluate_core_leg_batch_with_hooks(leg, &probe_core, &wrapped_refs, &hooks),
+                inline_outs,
+                "{leg:?}"
+            );
+        }
     }
 
     #[test]

@@ -1943,7 +1943,6 @@ fn compile_and_exec_native(
             reason: missing_tool("rustc"),
         };
     };
-    let incr_dir = dir.join(format!("incr-{}", &core.semantic_digest[..16.min(core.semantic_digest.len())]));
     let build_lib = command
         .args([
             "--edition=2024",
@@ -1955,10 +1954,10 @@ fn compile_and_exec_native(
             "overflow-checks=off",
             "-C",
             "debug-assertions=off",
-            "-C",
+            "-D",
+            "warnings",
+            "-o",
         ])
-        .arg(format!("incremental={}", incr_dir.display()))
-        .args(["-D", "warnings", "-o"])
         .arg(&rlib_path)
         .arg(&lib_path)
         .run();
@@ -2265,14 +2264,13 @@ fn eval_core_native_batch_with_hooks(
 fn compile_native_batch_binary(
     dir: &Path,
     lib_src: &str,
-    world1_digest: &str,
+    _world1_digest: &str,
     has_hooks: bool,
 ) -> Result<PathBuf, CanonicalOutcome> {
     let lib_path = dir.join("spec.rs");
     let rlib_path = dir.join("libspec.rlib");
     let driver_path = dir.join("driver.rs");
     let bin_path = dir.join("driver");
-    let incr_dir = dir.join(format!("incr-{}", &world1_digest[..16.min(world1_digest.len())]));
     fs::write(&lib_path, lib_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write spec.rs: {e}"),
     })?;
@@ -2288,10 +2286,10 @@ fn compile_native_batch_binary(
             "overflow-checks=off",
             "-C",
             "debug-assertions=off",
-            "-C",
+            "-D",
+            "warnings",
+            "-o",
         ])
-        .arg(format!("incremental={}", incr_dir.display()))
-        .args(["-D", "warnings", "-o"])
         .arg(&rlib_path)
         .arg(&lib_path)
         .run()

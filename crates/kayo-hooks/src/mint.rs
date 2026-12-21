@@ -31,6 +31,12 @@ impl MIntValue {
                 "MInt bitwidth must be at least 1".to_owned(),
             ));
         }
+        if !value.is_negative() && value.bits() <= u64::from(width) {
+            return Ok(Self {
+                width,
+                unsigned: value,
+            });
+        }
         let modulus = BigInt::one() << width;
         let mut rem = value % &modulus;
         if rem.is_negative() {
@@ -53,6 +59,12 @@ impl MIntValue {
         let width = width_str.parse::<u32>().map_err(|_| {
             HookError::DomainError(format!("invalid MInt width in `{token}`"))
         })?;
+        if !val_str.is_empty()
+            && val_str.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(raw) = val_str.parse::<u128>()
+        {
+            return Self::from_bigint(width, BigInt::from(raw));
+        }
         let parsed = SmallInt::parse_radix(val_str, 10)?;
         Self::from_int(width, &parsed)
     }

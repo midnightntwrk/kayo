@@ -27,7 +27,7 @@ use crate::lang::grammar_lr::{
 use crate::lang::syntax_tree::{
     ARENA_FLAG_HAS_COMMENT, ARENA_FLAG_HAS_LEAD_BLANK, ARENA_FLAG_HAS_LEAD_COMMENT,
     ARENA_FLAG_HAS_LINE_COMMENT, ARENA_FLAG_HAS_NEWLINE, ARENA_FLAG_HAS_TRAIL_COMMENT,
-    ARENA_FLAG_HAS_TRAIL_NL, ArenaTrivia,
+    ARENA_FLAG_HAS_TRAIL_NL, ARENA_NO_LR_STATE, ArenaTrivia,
 };
 use crate::lang::trivia::TriviaKind;
 
@@ -35,7 +35,7 @@ use crate::lang::trivia::TriviaKind;
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ArenaTriviaSpan {
     pub(crate) start: u32,
-    pub(crate) len: u16,
+    pub(crate) len: u32,
     pub(crate) byte_start: u32,
     pub(crate) byte_len: u32,
     pub(crate) flags: u8,
@@ -521,7 +521,6 @@ impl CompiledGrammarRuntime {
         prev: &str,
         next: &str,
         next2: Option<&str>,
-        adjacent_raw: bool,
     ) -> bool {
         let p_bytes = prev.as_bytes();
         let n_bytes = next.as_bytes();
@@ -540,9 +539,6 @@ impl CompiledGrammarRuntime {
             && (nc.is_alphanumeric() || nc == '_')
         {
             return true;
-        }
-        if prev == ">" && next == ">" && adjacent_raw {
-            return false;
         }
 
         let first_b = usize::from(p_bytes[0]);
@@ -602,47 +598,8 @@ impl CompiledGrammarRuntime {
 
         // 2. Exact comment-opener check against the grammar's own compiled `comment_skips` DFAs
         //    (covers both 2-token and 3-token openers like `/*`, `(*`, `{-`, `<!--`).
-        if check_comment {
-            let mut stack = [0u8; 64];
-            let joined_owned: String;
-            let joined: &[u8] = if p_len + n_len <= stack.len() {
-                stack[..p_len].copy_from_slice(p_bytes);
-                stack[p_len..p_len + n_len].copy_from_slice(n_bytes);
-                &stack[..p_len + n_len]
-            } else {
-                joined_owned = format!("{prev}{next}");
-                joined_owned.as_bytes()
-            };
-            for c in &self.comment_skips {
-                if c.dfa.longest_prefix(joined).is_some_and(|m| m > p_len) {
-                    return true;
-                }
-                if c.is_block && c.dfa.is_live_prefix(joined) {
-                    return true;
-                }
-            }
-            if let Some(tb) = third_bytes {
-                let mut stack3 = [0u8; 96];
-                let triple_owned: String;
-                let total3 = p_len + n_len + tb.len();
-                let triple_bytes: &[u8] = if total3 <= stack3.len() {
-                    stack3[..p_len].copy_from_slice(p_bytes);
-                    stack3[p_len..p_len + n_len].copy_from_slice(n_bytes);
-                    stack3[p_len + n_len..total3].copy_from_slice(tb);
-                    &stack3[..total3]
-                } else {
-                    triple_owned = format!("{prev}{next}{}", next2.unwrap_or(""));
-                    triple_owned.as_bytes()
-                };
-                for c in &self.comment_skips {
-                    if c.dfa.longest_prefix(triple_bytes).is_some_and(|m| m > p_len) {
-                        return true;
-                    }
-                    if c.is_block && c.dfa.is_live_prefix(triple_bytes) {
-                        return true;
-                    }
-                }
-            }
+        if check_comment && self.comment_opens_across(p_bytes, n_bytes, third_bytes) {
+            return true;
         }
 
         // 3. Single-pass zero-copy regex `Tok` DFA merge check (handles both 2-token and 3-token
@@ -688,6 +645,101 @@ impl CompiledGrammarRuntime {
             }
         }
         false
+    }
+
+    /// Returns `true` when gluing `p_bytes ++ n_bytes` (and optionally `++ third`) makes a
+    /// `#[skip]` comment DFA consume past `p_bytes` from `p_bytes`' first byte, or leaves a live
+    /// block-comment prefix open (`/*`, `(*`, `{-`, `<!--`).
+    fn comment_opens_across(&self, p_bytes: &[u8], n_bytes: &[u8], third: Option<&[u8]>) -> bool {
+        let p_len = p_bytes.len();
+        let total2 = p_len + n_bytes.len();
+        let total3 = total2 + third.map_or(0, <[u8]>::len);
+        let mut stack = [0u8; 96];
+        let mut heap: Vec<u8> = Vec::new();
+        let buf: &mut [u8] = if total3 <= stack.len() {
+            &mut stack[..total3]
+        } else {
+            heap.resize(total3, 0);
+            heap.as_mut_slice()
+        };
+        buf[..p_len].copy_from_slice(p_bytes);
+        buf[p_len..total2].copy_from_slice(n_bytes);
+        if let Some(tb) = third {
+            buf[total2..total3].copy_from_slice(tb);
+        }
+        let opens = |joined: &[u8]| {
+            self.comment_skips.iter().any(|c| {
+                c.dfa.longest_prefix(joined).is_some_and(|m| m > p_len)
+                    || (c.is_block && c.dfa.is_live_prefix(joined))
+            })
+        };
+        opens(&buf[..total2]) || (third.is_some() && opens(&buf[..total3]))
+    }
+
+    /// Exact LR-state-aware maximal-munch merge oracle.
+    ///
+    /// `prev` was lexed as terminal `prev_tid` while LR state `prev_state` was on top of the parse
+    /// stack. Gluing `prev ++ next (++ next2)` merges iff:
+    /// - the two boundary characters are both word characters, or
+    /// - a `#[skip]` comment opens at `prev`'s first byte, or
+    /// - the per-state context-aware scanner no longer returns exactly `(prev_tid, prev.len())`
+    ///   at `prev`'s first byte.
+    ///
+    /// The result depends only on `(prev_state, prev_tid, prev, next, next2)` and never on the
+    /// input spacing, so `List<Option<Int> >` and `List<Option<Int>>` decide identically, and a
+    /// tuple index `t.0.1` whose `0` is lexed in a state without float literals stays glued.
+    ///
+    /// Falls back to the state-independent [`Self::tokens_merge_under_lexer`] when the state is
+    /// unknown ([`ARENA_NO_LR_STATE`]) or `prev` has no real terminal.
+    #[must_use]
+    pub(crate) fn tokens_merge_in_state(
+        &self,
+        prev_state: u16,
+        prev_tid: u16,
+        prev: &str,
+        next: &str,
+        next2: Option<&str>,
+    ) -> bool {
+        let state = usize::from(prev_state);
+        if prev_state == ARENA_NO_LR_STATE
+            || prev_tid == u16::MAX
+            || state >= self.lex_class.len()
+            || usize::from(prev_tid) >= self.num_terms
+        {
+            return self.tokens_merge_under_lexer(prev, next, next2);
+        }
+        let (Some(pc), Some(nc)) = (prev.chars().last(), next.chars().next()) else {
+            return false;
+        };
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        if is_word(pc) && is_word(nc) {
+            return true;
+        }
+        let third = next2.filter(|s| !s.is_empty());
+        let p_bytes = prev.as_bytes();
+        if self.comment_start_bytes[usize::from(p_bytes[0])]
+            && self.comment_opens_across(p_bytes, next.as_bytes(), third.map(str::as_bytes))
+        {
+            return true;
+        }
+        let total = prev.len() + next.len() + third.map_or(0, str::len);
+        let mut stack = [0u8; 96];
+        let joined_owned: String;
+        let joined: &str = if total <= stack.len() {
+            stack[..prev.len()].copy_from_slice(p_bytes);
+            stack[prev.len()..prev.len() + next.len()].copy_from_slice(next.as_bytes());
+            if let Some(n2) = third {
+                stack[prev.len() + next.len()..total].copy_from_slice(n2.as_bytes());
+            }
+            let Ok(s) = std::str::from_utf8(&stack[..total]) else {
+                return true;
+            };
+            s
+        } else {
+            joined_owned = format!("{prev}{next}{}", third.unwrap_or(""));
+            joined_owned.as_str()
+        };
+        self.scan_token_at(state, joined, 0) != Some((usize::from(prev_tid), prev.len()))
     }
 
     /// Returns the resolved precedence/associativity conflict key triggered by `(state, tid)`, if any.
@@ -1156,7 +1208,7 @@ impl CompiledGrammarRuntime {
         let flags = compute_leading_trivia_flags(src, items);
         ArenaTriviaSpan {
             start: start_idx,
-            len: u16::try_from(items.len()).unwrap_or(u16::MAX),
+            len: trivia_count_u32(items.len()),
             byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
             byte_len: u32::try_from(gap_end - gap_start).unwrap_or(u32::MAX),
             flags,
@@ -1220,7 +1272,7 @@ impl CompiledGrammarRuntime {
         }
         let trail_span = ArenaTriviaSpan {
             start: trail_idx,
-            len: u16::try_from(split).unwrap_or(u16::MAX),
+            len: trivia_count_u32(split),
             byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
             byte_len: trail_bytes,
             flags: trail_flags,
@@ -1231,7 +1283,7 @@ impl CompiledGrammarRuntime {
         let lead_flags = compute_leading_trivia_flags(src, lead_items);
         let lead_span = ArenaTriviaSpan {
             start: u32::try_from(lead_base).unwrap_or(u32::MAX),
-            len: u16::try_from(lead_items.len()).unwrap_or(u16::MAX),
+            len: trivia_count_u32(lead_items.len()),
             byte_start: u32::try_from(lead_byte_start).unwrap_or(u32::MAX),
             byte_len: u32::try_from(gap_end.saturating_sub(lead_byte_start)).unwrap_or(u32::MAX),
             flags: lead_flags,
@@ -1333,6 +1385,13 @@ impl CompiledGrammarRuntime {
     }
 }
 
+/// Trivia item count of one gap side; bounded by the gap's byte length, which already fits the
+/// `u32` byte offsets the arena uses for every span.
+#[inline]
+fn trivia_count_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 #[inline]
 fn compute_leading_trivia_flags(src: &str, items: &[ArenaTrivia]) -> u8 {
     let mut flags = 0u8;
@@ -1415,7 +1474,7 @@ fn push_roslyn_ws_only_arena(
     let trail_end_idx = out.len();
     let trail_span = ArenaTriviaSpan {
         start: trail_idx,
-        len: u16::try_from(trail_end_idx - trail_idx as usize).unwrap_or(u16::MAX),
+        len: trivia_count_u32(trail_end_idx - trail_idx as usize),
         byte_start: u32::try_from(gap_start).unwrap_or(u32::MAX),
         byte_len: u32::try_from(i - gap_start).unwrap_or(u32::MAX),
         flags: trail_flags,
@@ -1469,7 +1528,7 @@ fn push_roslyn_ws_only_arena(
 
     let lead_span = ArenaTriviaSpan {
         start: lead_idx,
-        len: u16::try_from(out.len() - lead_idx as usize).unwrap_or(u16::MAX),
+        len: trivia_count_u32(out.len() - lead_idx as usize),
         byte_start: u32::try_from(lead_byte_start).unwrap_or(u32::MAX),
         byte_len: u32::try_from(gap_end - lead_byte_start).unwrap_or(u32::MAX),
         flags: lead_flags,

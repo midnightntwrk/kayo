@@ -1221,9 +1221,11 @@ fn op_format_range_boundary_sweep(
                                 )),
                             };
                         }
-                        if let Err(err) =
-                            check_comment_attachment_fidelity_arena(&parsed.arena, &after.arena)
-                        {
+                        if let Err(err) = check_comment_attachment_fidelity_arena(
+                            &parsed.arena,
+                            &after.arena,
+                            policy.separators(),
+                        ) {
                             return MetamorphicOpResult {
                                 id: ID,
                                 probes,

@@ -25,7 +25,9 @@ use crate::lang::grammar_lr::{
     try_skip_grammar_trivia_for_grammar,
 };
 use crate::lang::syntax_tree::{
-    ArenaChild, ArenaToken, NodeId, SyntaxArena, SyntaxKind, TokenId, offset_to_line_col,
+    ARENA_NO_LR_STATE, ARENA_NO_TOKEN, ArenaChild, ArenaToken, NodeId, SyntaxArena, SyntaxKind,
+    TokenId,
+    offset_to_line_col,
 };
 
 pub use crate::lang::fmt::generic::{
@@ -1830,6 +1832,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                     &mut arena,
                     GRAMMAR_TOKEN_KIND,
                     u16::try_from(tid).unwrap_or(u16::MAX),
+                    arena_lr_state(state),
                     pending_leading,
                     tok_start,
                     next_pos,
@@ -1846,11 +1849,21 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                 let prod = &rt.table.cfg.prods[prod_idx];
                 let pop_n = prod.rhs.len();
                 if state_stack.len() <= pop_n || child_stack.len() < pop_n {
+                    diagnostics.push(lr_driver_stop_diagnostic(
+                        src,
+                        tok_start,
+                        format!(
+                            "internal LR stack underflow reducing `{}` ({pop_n} symbols, stack depth {})",
+                            prod.label,
+                            child_stack.len()
+                        ),
+                    ));
                     break;
                 }
                 let start_idx = child_stack.len() - pop_n;
                 state_stack.truncate(state_stack.len() - pop_n);
 
+                let building_ast = val_stack.is_some();
                 let reduced_val = if let Some(vs) = &mut val_stack {
                     if vs.len() >= pop_n {
                         let vstart = vs.len() - pop_n;
@@ -1863,6 +1876,13 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                     None
                 };
                 if reduced_val.is_none() {
+                    if building_ast && diagnostics.is_empty() {
+                        diagnostics.push(lr_driver_stop_diagnostic(
+                            src,
+                            tok_start,
+                            format!("AST reduction failed for production `{}`", prod.label),
+                        ));
+                    }
                     val_stack = None;
                 }
 
@@ -1876,6 +1896,13 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                     } else {
                         None
                     };
+                    if build_ast && ast.is_none() && diagnostics.is_empty() {
+                        diagnostics.push(lr_driver_stop_diagnostic(
+                            src,
+                            tok_start,
+                            "accepted input produced no AST value".to_owned(),
+                        ));
+                    }
                     return GrammarCstResult {
                         arena,
                         ast,
@@ -1898,6 +1925,14 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
 
                 let top = *state_stack.last().unwrap_or(&0);
                 let Some(next_state) = rt.goto(top, prod.lhs) else {
+                    diagnostics.push(lr_driver_stop_diagnostic(
+                        src,
+                        tok_start,
+                        format!(
+                            "internal LR table has no goto from state {top} after reducing `{}`",
+                            prod.label
+                        ),
+                    ));
                     child_stack.push(ArenaChild::node(node_id));
                     break;
                 };
@@ -1917,6 +1952,13 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                 } else {
                     None
                 };
+                if build_ast && ast.is_none() && diagnostics.is_empty() {
+                    diagnostics.push(lr_driver_stop_diagnostic(
+                        src,
+                        tok_start,
+                        "accepted input produced no AST value".to_owned(),
+                    ));
+                }
                 return GrammarCstResult {
                     arena,
                     ast,
@@ -2048,6 +2090,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                                     &mut arena,
                                     GRAMMAR_ERROR_KIND,
                                     u16::MAX,
+                                    ARENA_NO_LR_STATE,
                                     pending_leading,
                                     tok_start,
                                     del_end,
@@ -2105,6 +2148,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
                             &mut arena,
                             GRAMMAR_ERROR_KIND,
                             u16::MAX,
+                            ARENA_NO_LR_STATE,
                             pending_leading,
                             tok_start,
                             sync_pos,
@@ -2143,6 +2187,18 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
         }
     }
 
+    if steps >= max_steps {
+        diagnostics.push(lr_driver_stop_diagnostic(
+            src,
+            tok_start,
+            format!("parser step budget ({max_steps}) exhausted before accepting input"),
+        ));
+    }
+    debug_assert!(
+        !diagnostics.is_empty(),
+        "every non-accepting LR driver exit must carry a diagnostic"
+    );
+
     let mut root_children = flatten_arena_stack_with_extras(&mut child_stack, &mut extras);
     if tok_start < src.len() {
         let empty_trail = ArenaTriviaSpan {
@@ -2156,6 +2212,7 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
             &mut arena,
             GRAMMAR_ERROR_KIND,
             u16::MAX,
+            ARENA_NO_LR_STATE,
             pending_leading,
             tok_start,
             src.len(),
@@ -2181,11 +2238,37 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
     }
 }
 
+/// Packs an LR state index into [`ArenaToken::lr_state`] (states `>= u16::MAX` become the
+/// [`ARENA_NO_LR_STATE`] sentinel, so consumers fall back to a state-independent check).
 #[inline]
+fn arena_lr_state(state: usize) -> u16 {
+    u16::try_from(state).unwrap_or(ARENA_NO_LR_STATE)
+}
+
+/// Builds a parse diagnostic for an internal LR driver stop at `pos` that would otherwise leave
+/// `ast == None` with an empty diagnostic list.
+fn lr_driver_stop_diagnostic(src: &str, pos: usize, message: String) -> GrammarParseDiagnostic {
+    let start = pos.min(src.len());
+    let (line, col) = line_col_at(src, start);
+    GrammarParseDiagnostic {
+        message,
+        span: NodeSpan {
+            start,
+            end: src.len(),
+            line,
+            col,
+        },
+        repair: String::new(),
+    }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments, reason = "flat arena token constructor")]
 fn push_arena_token(
     arena: &mut SyntaxArena,
     kind: SyntaxKind,
     term_id: u16,
+    lr_state: u16,
     lead: ArenaTriviaSpan,
     text_start: usize,
     text_end: usize,
@@ -2203,6 +2286,7 @@ fn push_arena_token(
     arena.tokens.push(ArenaToken {
         kind,
         term_id,
+        lr_state,
         flags: lead.flags | trail.flags,
         text_start: text_start_u32,
         text_len: text_len_u32,
@@ -2225,6 +2309,15 @@ fn append_eof_arena_token(
     if pending_leading.len == 0 {
         return;
     }
+    let eof_tok = push_eof_arena_token(arena, pending_leading, eof_pos);
+    root_children.push(ArenaChild::token(eof_tok));
+}
+
+fn push_eof_arena_token(
+    arena: &mut SyntaxArena,
+    pending_leading: ArenaTriviaSpan,
+    eof_pos: usize,
+) -> TokenId {
     let empty_trail = ArenaTriviaSpan {
         start: u32::try_from(arena.trivia.len()).unwrap_or(u32::MAX),
         len: 0,
@@ -2232,16 +2325,173 @@ fn append_eof_arena_token(
         byte_len: 0,
         flags: 0,
     };
-    let eof_tok = push_arena_token(
+    push_arena_token(
         arena,
         GRAMMAR_EOF_KIND,
         u16::MAX,
+        ARENA_NO_LR_STATE,
         pending_leading,
         eof_pos,
         eof_pos,
         empty_trail,
+    )
+}
+
+/// Rebuilds the CST of `formatted` from the error-free parse `before` without running the LR
+/// driver, for outputs that differ from `before`'s source only inside trivia gaps.
+///
+/// Each token is re-scanned at its new offset in its recorded [`ArenaToken::lr_state`] and must
+/// reproduce the same terminal with the same extent, which rejects maximal-munch merges and
+/// splits under that state's context-aware lexer. Each gap is re-skipped and re-partitioned by the
+/// parser's own trivia skipper and Roslyn ownership rules, so token flags (`HAS_TRAIL_NL`, comment
+/// and blank-line bits), the optional EOF token, and every node span and propagated flag are
+/// recomputed from the emitted gaps.
+///
+/// Returns `None`, and the caller must reparse, when `before` has diagnostics or error nodes, when
+/// a token lacks a recorded LR state, when a synthetic token appears anywhere but the final EOF
+/// slot, or when any token in `formatted` is missing, moved, merged, split, re-classified, or
+/// preceded by an unterminated block comment.
+pub(crate) fn rebuild_cst_for_trivia_rewrite(
+    rt: &CompiledGrammarRuntime,
+    before: &GrammarCstResult,
+    formatted: &str,
+) -> Option<GrammarCstResult> {
+    let old = &before.arena;
+    let root_idx = old.root.0 as usize;
+    if !before.is_ok()
+        || old.node(old.root).has_error()
+        || root_idx + 1 != old.nodes.len()
+        || old.node(old.root).child_start as usize + old.node(old.root).child_len as usize
+            != old.children.len()
+    {
+        return None;
+    }
+    let n_toks = old.tokens.len();
+    let had_eof = old
+        .tokens
+        .last()
+        .is_some_and(|t| t.kind == GRAMMAR_EOF_KIND && t.text_len == 0);
+    let real_toks = if had_eof { n_toks - 1 } else { n_toks };
+    if had_eof
+        && old.children.last().copied().and_then(ArenaChild::as_token)
+            != Some(TokenId(u32::try_from(real_toks).ok()?))
+    {
+        return None;
+    }
+
+    let mut arena = SyntaxArena {
+        src: Arc::from(formatted),
+        root: old.root,
+        nodes: old.nodes.clone(),
+        tokens: Vec::with_capacity(n_toks + 1),
+        children: old.children.clone(),
+        trivia: Vec::with_capacity(old.trivia.len()),
+    };
+    let (mut pos, lead_non_ws) = rt.skip_trivia_fast_flagged(formatted, 0);
+    if rt.has_unterminated_block_comment_at(formatted, pos) {
+        return None;
+    }
+    let mut pending =
+        rt.push_leading_trivia_arena(formatted, 0, pos, lead_non_ws, &mut arena.trivia);
+    for (i, bt) in old.tokens[..real_toks].iter().enumerate() {
+        let state = usize::from(bt.lr_state);
+        if bt.text_len == 0
+            || bt.lr_state == ARENA_NO_LR_STATE
+            || bt.term_id == u16::MAX
+            || state >= rt.lex_class.len()
+        {
+            return None;
+        }
+        let text = old.token_text(TokenId(u32::try_from(i).ok()?));
+        let end = pos + text.len();
+        if formatted.get(pos..end) != Some(text)
+            || rt.scan_token_at(state, formatted, pos) != Some((usize::from(bt.term_id), end))
+        {
+            return None;
+        }
+        let (after_gap, gap_non_ws) = rt.skip_trivia_fast_flagged(formatted, end);
+        if rt.has_unterminated_block_comment_at(formatted, after_gap) {
+            return None;
+        }
+        let (trail, next_lead) =
+            rt.push_roslyn_gap_arena(formatted, end, after_gap, gap_non_ws, &mut arena.trivia);
+        push_arena_token(&mut arena, bt.kind, bt.term_id, bt.lr_state, pending, pos, end, trail);
+        pending = next_lead;
+        pos = after_gap;
+    }
+    if pos != formatted.len() {
+        return None;
+    }
+    let needs_eof = pending.len > 0;
+    if needs_eof {
+        let eof_tok = push_eof_arena_token(&mut arena, pending, pos);
+        if !had_eof {
+            arena.children.push(ArenaChild::token(eof_tok));
+            arena.nodes[root_idx].child_len += 1;
+        }
+    } else if had_eof {
+        arena.children.pop();
+        arena.nodes[root_idx].child_len -= 1;
+    }
+    refresh_rebuilt_arena_nodes(old, &mut arena, real_toks)?;
+    let rebuilt = GrammarCstResult {
+        arena,
+        ast: None,
+        diagnostics: Vec::new(),
+        prod_meta: Arc::clone(&before.prod_meta),
+    };
+    debug_assert!(
+        {
+            let full = parse_grammar_cst_with_runtime(rt, formatted, false);
+            full.is_ok() && full.arena == rebuilt.arena
+        },
+        "trivia-only CST rebuild diverged from a full reparse of:\n{formatted}"
     );
-    root_children.push(ArenaChild::token(eof_tok));
+    Some(rebuilt)
+}
+
+/// Recomputes every node summary of `arena` (whose first `real_toks` tokens correspond one-to-one
+/// with `old`'s) bottom-up in push order.
+///
+/// Empty non-root nodes take their offset from the parser's reduce-time lookahead position, which
+/// is the text start of the next real token in `old` (or `old`'s end); that position is mapped to
+/// the same token's new text start.
+fn refresh_rebuilt_arena_nodes(
+    old: &SyntaxArena,
+    arena: &mut SyntaxArena,
+    real_toks: usize,
+) -> Option<()> {
+    let root_idx = old.root.0 as usize;
+    let old_len = old.source().len();
+    let new_len = arena.source().len();
+    let mut fallbacks = Vec::with_capacity(old.nodes.len());
+    for (idx, n) in old.nodes.iter().enumerate() {
+        let fallback = if idx == root_idx || n.first_tok != ARENA_NO_TOKEN {
+            0
+        } else if n.full_start as usize == old_len {
+            new_len
+        } else {
+            let o = n.full_start;
+            let k = old.tokens[..real_toks].partition_point(|t| t.text_start < o);
+            if k >= real_toks || old.tokens[k].text_start != o {
+                return None;
+            }
+            arena.tokens[k].text_start as usize
+        };
+        fallbacks.push(fallback);
+    }
+    for (idx, fallback) in fallbacks.into_iter().enumerate() {
+        let id = NodeId(u32::try_from(idx).ok()?);
+        if arena
+            .node_children(id)
+            .iter()
+            .any(|c| c.as_node().is_some_and(|cid| cid.0 as usize >= idx))
+        {
+            return None;
+        }
+        arena.refresh_node(id, fallback);
+    }
+    Some(())
 }
 
 fn next_char_boundary(src: &str, byte_pos: usize) -> usize {
@@ -2627,9 +2877,13 @@ grammar Kore: KoreLex <-> KoreDef {
         let det = format_grammar_source_detailed(g_with_fmt, messy).expect("format KORE");
         assert!(det.formatted.contains("import A\nimport B\n\nsort S\n"), "{}", det.formatted);
         assert!(det.formatted.contains("axiom{R}(x, y) [\"a\", \"b\"]"), "{}", det.formatted);
+        let axiom_key = grammar_production_labels(g_with_fmt)
+            .into_iter()
+            .find(|k| k.contains("\"axiom\"") && k.ends_with("=> Axiom"))
+            .expect("per-production coverage key for the `axiom` rule");
         assert!(
-            det.coverage.prods_hit.contains("KoreSentence::Axiom"),
-            "{:?}",
+            det.coverage.prods_hit.contains(&axiom_key),
+            "{axiom_key:?} not in {:?}",
             det.coverage.prods_hit
         );
 

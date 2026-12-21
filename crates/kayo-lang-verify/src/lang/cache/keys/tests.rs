@@ -12,9 +12,43 @@ macro_rules! sensitive {
             assert_ne!(key.digest(), variant.to_cache_key(ToolchainId::ephemeral()).digest(),
                 "{}.{}", stringify!($ty), stringify!($field));
         )+
-        assert_ne!(key.digest(), base.to_cache_key(ToolchainId::ephemeral().with_rustc_version("other")).digest());
+        let deps = base.tool_deps();
+        for (tool, toolchain) in tool_bumps(ToolchainId::ephemeral()) {
+            assert_eq!(key.digest() != base.to_cache_key(toolchain).digest(), deps.contains(tool),
+                "{} hashes {tool:?} exactly when it depends on it", stringify!($ty));
+        }
+        assert_ne!(key.digest(), base.to_cache_key(rebuilt(ToolchainId::ephemeral())).digest());
         base
     }};
+}
+
+fn tool_bumps(toolchain: ToolchainId) -> [(ToolDeps, ToolchainId); 4] {
+    [
+        (ToolDeps::RUSTC, toolchain.clone().with_rustc_version("other")),
+        (ToolDeps::Z3, toolchain.clone().with_z3_version("other")),
+        (ToolDeps::LEAN, toolchain.clone().with_lean_version("other")),
+        (ToolDeps::KORE_LEAN, toolchain.with_kore_lean_digest("other")),
+    ]
+}
+
+fn rebuilt(toolchain: ToolchainId) -> ToolchainId {
+    ToolchainId {
+        exe_digest: "rebuilt".to_owned(),
+        ..toolchain
+    }
+}
+
+fn installed_tools() -> ToolchainId {
+    ToolchainId::ephemeral()
+        .with_rustc_version("rustc 1.90.0")
+        .with_z3_version("4.13.0")
+        .with_lean_version("leanprover/lean4:v4.20.0")
+        .with_kore_lean_digest("kore-lean")
+}
+
+fn survives_lean_bump(key: &dyn Fn(ToolchainId) -> CacheKey) -> bool {
+    let toolchain = installed_tools();
+    key(toolchain.clone()) == key(toolchain.with_lean_version("leanprover/lean4:v4.21.0"))
 }
 
 fn upgraded(key: &CacheKey, old: &CacheKey) {
@@ -317,12 +351,231 @@ fn fuzz_rust_keeps_both_leg_namespaces() {
 fn transform_probe_is_fixed_except_for_toolchain() {
     let key = TransformProbeKey.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(key, legacy("transform-probe", 2, &[b"core-eval", b"k"]));
+    for (_, toolchain) in tool_bumps(ToolchainId::ephemeral()) {
+        assert_eq!(key, TransformProbeKey.to_cache_key(toolchain));
+    }
     assert_ne!(
         key.digest(),
         TransformProbeKey
-            .to_cache_key(ToolchainId::ephemeral().with_lean_version("other"))
+            .to_cache_key(rebuilt(ToolchainId::ephemeral()))
             .digest()
     );
+}
+
+#[test]
+fn legs_depend_on_exactly_the_tools_they_run() {
+    let expected = [
+        (CompareLeg::CoreEval, ToolDeps::NONE),
+        (CompareLeg::Tooling, ToolDeps::NONE),
+        (CompareLeg::Native, ToolDeps::RUSTC),
+        (CompareLeg::Symbolic, ToolDeps::Z3),
+        (CompareLeg::Lean, ToolDeps::LEAN),
+        (CompareLeg::KoreLean, ToolDeps::KORE_LEAN),
+    ];
+    for (leg, deps) in expected {
+        let name = leg.as_str();
+        assert_eq!(ToolDeps::for_leg(leg), deps, "{name}");
+        assert_eq!(ToolDeps::for_leg_names(name), deps, "{name}");
+        let projected = deps.project(installed_tools());
+        assert_eq!(projected.exe_digest, installed_tools().exe_digest, "{name}");
+        for (tool, bumped) in tool_bumps(installed_tools()) {
+            assert_eq!(
+                deps.project(bumped) != projected,
+                deps.contains(tool),
+                "{name} {tool:?}"
+            );
+        }
+    }
+    assert_eq!(
+        ToolDeps::for_leg_names("core-eval,native,lean"),
+        ToolDeps::RUSTC.union(ToolDeps::LEAN)
+    );
+    assert_eq!(ToolDeps::for_leg_names("core-eval,mystery"), ToolDeps::ALL);
+    assert_eq!(ToolDeps::ALL.project(installed_tools()), installed_tools());
+}
+
+type KeyFor<'a> = &'a dyn Fn(ToolchainId) -> CacheKey;
+
+fn spec_on(leg: CompareLeg) -> SpecOutcomeKey<'static> {
+    SpecOutcomeKey {
+        leg,
+        base_digest: "base",
+        resolved_digest: blake3::hash(b"tests"),
+        driver: "source",
+        hooks_digest: "hooks",
+        oracle_timeout_secs: 0,
+        timeout_secs: 180,
+        budget: 100_000,
+        sources: &["a"],
+    }
+}
+
+const fn object_on(leg: CompareLeg) -> ObjectOutcomeKey<'static> {
+    ObjectOutcomeKey {
+        leg,
+        source: "src",
+        oracle_timeout_secs: None,
+        timeout_secs: 180,
+        budget: 100_000,
+    }
+}
+
+fn self_tests_on(leg: CompareLeg) -> SelfTestOutcomeKey<'static> {
+    SelfTestOutcomeKey {
+        leg,
+        base_digest: "base",
+        resolved_digest: blake3::hash(b"tests"),
+        hooks_digest: "hooks",
+        timeout_secs: 180,
+        budget: 100_000,
+    }
+}
+
+fn grammar_on(leg: CompareLeg) -> GrammarGenBatchKey<'static> {
+    GrammarGenBatchKey {
+        leg,
+        base_digest: "base",
+        grammar_name: "KayoLang",
+        grammar_digest: digest(1),
+        tier: "tier2-source-eval",
+        eval_fn: "eval_src",
+        probe_count: 64,
+        probes_digest: digest(2),
+        hooks_digest: "hooks",
+    }
+}
+
+fn grammar_summary_over(legs_tag: &'static str) -> GrammarGenSummaryKey<'static> {
+    GrammarGenSummaryKey {
+        base_digest: "base",
+        grammar_name: "KayoLang",
+        grammar_digest: digest(1),
+        eval_fn: "eval_src",
+        legs_tag,
+        hooks_digest: "hooks",
+        max_k2: 96,
+        max_negatives: 48,
+    }
+}
+
+fn killer_on(leg: &'static str) -> MutantKillWitnessKey<'static> {
+    MutantKillWitnessKey {
+        baseline_world1: digest(1),
+        mutant_world1: digest(2),
+        leg,
+    }
+}
+
+const fn fuzz_rust_on(leg: FuzzRustLeg) -> FuzzRustChunkKey<'static> {
+    FuzzRustChunkKey {
+        leg,
+        bundle_digest: "bundle",
+        seed: 42,
+        chunk_index: 0,
+    }
+}
+
+const fn fuzz_summary_with(lean_leg: bool) -> FuzzSummaryKey<'static> {
+    FuzzSummaryKey {
+        base_digest: "base",
+        eval_fn: "eval",
+        seed: 42,
+        tables_digest: [7; 32],
+        lean_leg,
+        hooks_digest: "hooks",
+    }
+}
+
+#[test]
+fn lean_bump_keeps_core_eval_and_native_keys() {
+    for leg in [CompareLeg::CoreEval, CompareLeg::Native] {
+        let name = leg.as_str();
+        let keys: [(&str, KeyFor<'_>); 6] = [
+            ("spec", &|tc| spec_on(leg).to_cache_key(tc)),
+            ("object", &|tc| object_on(leg).to_cache_key(tc)),
+            ("self-tests", &|tc| self_tests_on(leg).to_cache_key(tc)),
+            ("grammar", &|tc| grammar_on(leg).to_cache_key(tc)),
+            ("batch", &|tc| OutcomeBatchKey::Spec(spec_on(leg)).to_cache_key(tc)),
+            ("killer", &|tc| killer_on(name).to_cache_key(tc)),
+        ];
+        for (kind, key) in keys {
+            assert!(survives_lean_bump(key), "{kind} on {name}");
+        }
+    }
+    let vectors = OutcomeVectorSharedKey::FuzzSpec(FuzzSpecVectorSharedKey {
+        base_digest: "base",
+        eval_fn: "eval",
+        hooks_digest: "hooks",
+    });
+    let vector: &[u8] = b"v";
+    let keys: [(&str, KeyFor<'_>); 8] = [
+        ("transform probe", &|tc| TransformProbeKey.to_cache_key(tc)),
+        ("case outcome", &|tc| {
+            CaseOutcomeWitnessKey { case_id: "a" }.to_cache_key(tc)
+        }),
+        ("case coverage", &|tc| {
+            let key = CaseRichCoverageKey {
+                case_id: "a",
+                schema_dense_digest: [9; 32],
+            };
+            key.to_cache_key(tc)
+        }),
+        ("formatter", &|tc| {
+            let key = Fmt2dCoverageKey {
+                case_id: "a",
+                source_blake3: "ab",
+                fingerprint: "g",
+            };
+            key.to_cache_key(tc)
+        }),
+        ("native fuzz chunk", &|tc| {
+            fuzz_rust_on(FuzzRustLeg::Native).to_cache_key(tc)
+        }),
+        ("native fuzz summary", &|tc| fuzz_summary_with(false).to_cache_key(tc)),
+        ("native fuzz vector", &|tc| vectors.vector_keys(&tc, &[vector]).remove(0)),
+        ("grammar summary", &|tc| {
+            grammar_summary_over("core-eval,native").to_cache_key(tc)
+        }),
+    ];
+    for (kind, key) in keys {
+        assert!(survives_lean_bump(key), "{kind}");
+    }
+}
+
+#[test]
+fn lean_bump_invalidates_lean_keys() {
+    let statements = BTreeMap::from([("law".to_owned(), "statement".to_owned())]);
+    let live = LeanLiveProbeKey {
+        base_digest: "base",
+        resolved_digest: blake3::hash(b"first"),
+        hooks_digest: "hooks",
+    };
+    let audit = LeanPackageAuditKey {
+        package_digest: digest(1),
+        sandboxed: true,
+        paranoid: false,
+        statements: &statements,
+    };
+    let keys: [(&str, KeyFor<'_>); 11] = [
+        ("spec", &|tc| spec_on(CompareLeg::Lean).to_cache_key(tc)),
+        ("object", &|tc| object_on(CompareLeg::Lean).to_cache_key(tc)),
+        ("self-tests", &|tc| self_tests_on(CompareLeg::Lean).to_cache_key(tc)),
+        ("grammar", &|tc| grammar_on(CompareLeg::Lean).to_cache_key(tc)),
+        ("grammar summary", &|tc| {
+            grammar_summary_over("core-eval,native,lean").to_cache_key(tc)
+        }),
+        ("killer", &|tc| killer_on("lean").to_cache_key(tc)),
+        ("fuzz chunk", &|tc| fuzz_rust_on(FuzzRustLeg::Lean).to_cache_key(tc)),
+        ("fuzz summary", &|tc| fuzz_summary_with(true).to_cache_key(tc)),
+        ("live probe", &|tc| live.to_cache_key(tc)),
+        ("package audit", &|tc| audit.to_cache_key(tc)),
+        ("obligations", &|tc| {
+            LeanObligationsKey { executable_key: "affe" }.to_cache_key(tc)
+        }),
+    ];
+    for (kind, key) in keys {
+        assert!(!survives_lean_bump(key), "{kind}");
+    }
 }
 
 fn digest(byte: u8) -> ContentDigest {
@@ -378,6 +631,65 @@ fn package_audit_binds_sandbox_paranoid_and_sorted_statement_pairs() {
     assert_ne!(
         key.digest(),
         renamed.to_cache_key(ToolchainId::ephemeral()).digest()
+    );
+}
+
+#[test]
+fn lean_replay_binds_export_checkers_policy_axioms_and_obligations() {
+    let checkers = |nanoda: &str| {
+        BTreeMap::from([
+            ("lean4lean".to_owned(), "aa".to_owned()),
+            ("nanoda".to_owned(), nanoda.to_owned()),
+        ])
+    };
+    let original = checkers("bb");
+    let rebuilt = checkers("cc");
+    let obligations = ["Spec.law_a".to_owned(), "Spec.law_b".to_owned()];
+    let fewer = ["Spec.law_a".to_owned()];
+    let input = sensitive!(LeanReplayKey {
+        export_digest: digest(1) => digest(2),
+        checkers: &original => &rebuilt,
+        sandboxed: true => false,
+        paranoid: true => false,
+        permitted_axioms: &["propext", "Quot.sound"] => &["propext"],
+        obligations: &obligations => &fewer,
+    });
+    let key = input.to_cache_key(ToolchainId::ephemeral());
+    assert_eq!(key.domain, "lean-kernel-replay");
+    let swapped = LeanReplayKey {
+        sandboxed: false,
+        paranoid: false,
+        ..input
+    };
+    let relaxed = LeanReplayKey {
+        paranoid: false,
+        ..input
+    };
+    assert_ne!(
+        swapped.to_cache_key(ToolchainId::ephemeral()).digest(),
+        relaxed.to_cache_key(ToolchainId::ephemeral()).digest()
+    );
+    let moved_axiom = ["Quot.sound".to_owned(), "Spec.law_a".to_owned(), "Spec.law_b".to_owned()];
+    let moved = LeanReplayKey {
+        permitted_axioms: &["propext"],
+        obligations: &moved_axiom,
+        ..input
+    };
+    assert_ne!(
+        key.digest(),
+        moved.to_cache_key(ToolchainId::ephemeral()).digest()
+    );
+    let renamed = BTreeMap::from([
+        ("lean4lean".to_owned(), "aa".to_owned()),
+        ("con-ron".to_owned(), "bb".to_owned()),
+    ]);
+    let other_checker = LeanReplayKey {
+        checkers: &renamed,
+        ..input
+    };
+    assert_ne!(
+        key.digest(),
+        other_checker.to_cache_key(ToolchainId::ephemeral()).digest()
     );
 }
 
