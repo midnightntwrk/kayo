@@ -217,7 +217,7 @@ fn generated_package(core: &CoreProgram) -> Result<crate::lang::backend::Backend
 }
 
 pub(super) struct LiveAudit {
-    digest: kayo_kore::ContentDigest,
+    digest: kayo_cas_core::ContentDigest,
     result: Result<audit::AuditSummary, String>,
 }
 
@@ -1010,7 +1010,7 @@ struct ProofCache<'a> {
 impl<'a> ProofCache<'a> {
     fn new(
         cache: &'a dyn ArtifactCache,
-        digest: &kayo_kore::ContentDigest,
+        digest: &kayo_cas_core::ContentDigest,
         statements: &BTreeMap<String, String>,
         policy: ProofPolicy,
     ) -> Self {
@@ -1050,7 +1050,7 @@ const MIN_WAIVER_DIGEST_HEX: usize = 8;
 fn statement_digest(statements: &BTreeMap<String, String>, id: &str) -> Option<String> {
     statements
         .get(id)
-        .map(|s| kayo_kore::digest::digest_bytes(s.as_bytes()).to_string())
+        .map(|s| kayo_cas_core::digest_bytes(s.as_bytes()).to_string())
 }
 
 enum LawWaiver<'a> {
@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn unsandboxed_evidence_cannot_satisfy_a_sandboxed_request() {
         let cache = crate::lang::cache::MemoryCache::new();
-        let digest = kayo_kore::ContentDigest::from_bytes([1; 32]);
+        let digest = kayo_cas_core::ContentDigest::from_bytes([1; 32]);
         let statements = BTreeMap::new();
         let opt_out = ProofCache::new(&cache, &digest, &statements, ProofPolicy::default());
         let required = ProofCache::new(
@@ -1252,7 +1252,7 @@ mod tests {
     #[test]
     fn default_kernel_evidence_cannot_satisfy_a_paranoid_request() {
         let cache = crate::lang::cache::MemoryCache::new();
-        let digest = kayo_kore::ContentDigest::from_bytes([2; 32]);
+        let digest = kayo_cas_core::ContentDigest::from_bytes([2; 32]);
         let statements = BTreeMap::new();
         let default_kernels = ProofCache::new(&cache, &digest, &statements, ProofPolicy::default());
         let paranoid = ProofCache::new(

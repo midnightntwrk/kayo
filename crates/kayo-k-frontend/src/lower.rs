@@ -1,11 +1,9 @@
-//! Persistent 64 MiB Rayon compilation pool and fused parallel K-to-KORE lowering.
+//! Fused parallel K-to-KORE lowering on the shared `kayo_par` pool.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::OnceLock;
 
 use kayo_bundle::{
     ColdProvenanceTable, CompiledBundle, NodeOrigin, SentenceProvenance, StageTimer, TelemetrySink,
@@ -39,9 +37,6 @@ use crate::sort_dag::{SortDag, SortId};
 use crate::span::NoSpan;
 use crate::{CompileOptions, FrontendError};
 
-/// Stack size (64 MiB) configured on each persistent frontend worker thread.
-pub const FRONTEND_WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
-
 const RULE_GRAMMAR_MODULE: &str = "$KAYO-RULE-GRAMMAR";
 const RULE_ROOT_SORT: &str = "$KRuleRoot";
 const VAR_NAME_SORT: &str = "$KVarName";
@@ -62,33 +57,6 @@ const CONTAINER_LABEL_PREFIX: &str = "$kcontainer:";
 const CELLBAG_ITEM_PREFIX: &str = "$kcellbag_item:";
 const CELLBAG_DOTS_PREFIX: &str = "$kcellbag_dots:";
 const CELLBAG_SEQ_PREFIX: &str = "$kcellbag_seq:";
-
-#[cfg(not(target_arch = "wasm32"))]
-static FRONTEND_POOL: OnceLock<Result<rayon::ThreadPool, String>> = OnceLock::new();
-
-/// Returns the process-wide persistent Rayon compilation pool configured with 64 MiB stacks.
-///
-/// The pool is initialized at most once per process so compilations never spawn per-call OS
-/// threads.
-///
-/// # Errors
-/// Returns [`FrontendError::Lowering`] if creating the thread pool fails.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn frontend_thread_pool() -> Result<&'static rayon::ThreadPool, FrontendError> {
-    let pool_result = FRONTEND_POOL.get_or_init(|| {
-        let num_threads = std::thread::available_parallelism().map_or(8, |n| n.get().min(16));
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(num_threads)
-            .stack_size(FRONTEND_WORKER_STACK_BYTES)
-            .thread_name(|idx| format!("kayo-k-frontend-{idx}"))
-            .build()
-            .map_err(|err| format!("failed to initialize frontend thread pool: {err}"))
-    });
-    match pool_result {
-        Ok(pool) => Ok(pool),
-        Err(msg) => Err(FrontendError::Lowering(msg.clone())),
-    }
-}
 
 /// An in-memory `.k` source buffer paired with its logical or filesystem path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -851,8 +819,7 @@ fn parse_and_resolve_sources(
 
     #[cfg(not(target_arch = "wasm32"))]
     let initial_parsed: Vec<Result<OuterFile, FrontendError>> = if expanded.len() > 1 {
-        let pool = frontend_thread_pool()?;
-        pool.install(|| {
+        kayo_par::install(|| {
             expanded
                 .par_iter()
                 .map(|src| parse_k_source(&src.path.to_string_lossy(), &src.contents))
@@ -5532,37 +5499,34 @@ fn lower_bubbles_in_parallel(
         return Ok(Vec::new());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let results: Vec<Result<RuleLoweringRecord, FrontendError>> = {
-        let pool = frontend_thread_pool()?;
-        pool.install(|| {
-            bubbles
-                .par_iter()
-                .enumerate()
-                .map_init(
-                    || (lexer.create_cache(), Vec::<LexToken>::new()),
-                    |(cache, token_buf), (idx, item)| {
-                        let sentence_index = base_sentence_index
-                            .checked_add(u32::try_from(idx).map_err(|_| {
-                                FrontendError::Lowering("rule index exceeds u32::MAX".to_owned())
-                            })?)
-                            .ok_or_else(|| {
-                                FrontendError::Lowering("sentence index overflow".to_owned())
-                            })?;
-                        lower_single_bubble(
-                            sentence_index,
-                            item.file_index,
-                            &item.bubble,
-                            grammar,
-                            lexer,
-                            context,
-                            cache,
-                            token_buf,
-                        )
-                    },
-                )
-                .collect()
-        })
-    };
+    let results: Vec<Result<RuleLoweringRecord, FrontendError>> = kayo_par::install(|| {
+        bubbles
+            .par_iter()
+            .enumerate()
+            .map_init(
+                || (lexer.create_cache(), Vec::<LexToken>::new()),
+                |(cache, token_buf), (idx, item)| {
+                    let sentence_index = base_sentence_index
+                        .checked_add(u32::try_from(idx).map_err(|_| {
+                            FrontendError::Lowering("rule index exceeds u32::MAX".to_owned())
+                        })?)
+                        .ok_or_else(|| {
+                            FrontendError::Lowering("sentence index overflow".to_owned())
+                        })?;
+                    lower_single_bubble(
+                        sentence_index,
+                        item.file_index,
+                        &item.bubble,
+                        grammar,
+                        lexer,
+                        context,
+                        cache,
+                        token_buf,
+                    )
+                },
+            )
+            .collect()
+    });
     #[cfg(target_arch = "wasm32")]
     let results: Vec<Result<RuleLoweringRecord, FrontendError>> = {
         let mut cache = lexer.create_cache();
@@ -10889,16 +10853,9 @@ mod tests {
 
     use super::{
         RuleKind, SourceFile, encode_kore_ident, encode_sort_name, encode_symbol_name,
-        frontend_thread_pool, lower_modules_parallel,
+        lower_modules_parallel,
     };
     use crate::CompileOptions;
-
-    #[test]
-    fn persistent_thread_pool_reuses_single_instance() {
-        let first = frontend_thread_pool().expect("thread pool initializes");
-        let second = frontend_thread_pool().expect("thread pool reuses singleton");
-        assert!(std::ptr::eq(first, second));
-    }
 
     #[test]
     fn kore_identifier_encoding_handles_operators_and_keywords() {

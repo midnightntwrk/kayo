@@ -26,10 +26,10 @@ import helpers::{
     KWidth,
     bit_binder_width,
     field_pat_list_unpack,
-    format_val,
     hex_integer,
     id_list_vec,
     list_pat_elem_list_vec,
+    ordered_entries,
     parse_float_lit_bits,
     pat_list_vec,
     type_list_vec
@@ -506,10 +506,46 @@ pub partial fn vals_eq(a: KVal, b: KVal) -> Bool {
         (KVal::NTuple(xs), KVal::NTuple(ys)) => val_lists_eq(xs, ys),
         (KVal::List(xs), KVal::List(ys)) => val_lists_eq(xs, ys),
         (KVal::Ctor(e1, v1, a1), KVal::Ctor(e2, v2, a2)) => e1 == e2 && v1 == v2 && val_lists_eq(a1, a2),
-        (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && val_field_maps_eq(Map::entries(f1), f2),
-        (KVal::Struct(s1, f1), KVal::Struct(s2, f2)) => s1 == s2 && val_field_maps_eq(Map::entries(f1), f2),
-        (x, y) => format_val(x) == format_val(y),
+        (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
+        (KVal::Struct(s1, f1), KVal::Struct(s2, f2)) => s1 == s2 && same_field_count(f1, f2) && val_field_maps_eq(Map::entries(f1), f2),
+        (KVal::Map(m1), KVal::Map(m2)) => val_lists_eq(List::map(ordered_entries(m1), |p| KVal::Tuple(p.0, p.1)), List::map(ordered_entries(m2), |p| KVal::Tuple(p.0, p.1))),
+        (KVal::Set(s1), KVal::Set(s2)) => val_lists_eq(List::map(ordered_entries(s1), |p| p.0), List::map(ordered_entries(s2), |p| p.0)),
+        (KVal::Step(m1, t1, s1, e1), KVal::Step(m2, t2, s2, e2)) => m1 == m2 && vals_eq(s1, s2) && same_field_count(t1, t2) && val_field_maps_eq(Map::entries(t1), t2) && vals_eq(e1, e2),
+        (KVal::Closure(_, _, _), KVal::Closure(_, _, _)) => true,
+        (KVal::NTuple(xs), y) => vals_eq(ntuple_pair(xs), y),
+        (x, KVal::NTuple(ys)) => vals_eq(x, ntuple_pair(ys)),
+        (KVal::Pool(m, n, items), y) => vals_eq(pool_struct(m, n, items), y),
+        (x, KVal::Pool(m, n, items)) => vals_eq(x, pool_struct(m, n, items)),
+        _ => false,
     }
+}
+
+fn same_field_count(f1: Map<Str, KVal>, f2: Map<Str, KVal>) -> Bool {
+    List::len(Map::entries(f1)) == List::len(Map::entries(f2))
+}
+
+fn ntuple_pair(xs: List<KVal>) -> KVal {
+    match xs {
+        [] => KVal::Unit,
+        [x] => x,
+        [x, rest @ ..] => KVal::Tuple(x, KVal::NTuple(rest)),
+    }
+}
+
+fn pool_item(v: KVal) -> KVal {
+    match v {
+        KVal::List(steps) => match List::reverse(steps) {
+            [KVal::Step(mname, tps, KVal::Unit, _), ..] => KVal::Struct(mname ++ "__Inst", tps),
+            [KVal::Step(mname, tps, KVal::Ctor(en, vn, _), _), ..] => KVal::Struct(mname ++ "__Inst", Map::insert(tps, "__state", KVal::Ctor(en ++ "__State", vn, []))),
+            _ => v,
+        },
+        _ => v,
+    }
+}
+
+fn pool_struct(m: Str, n: Int, items: Map<Int, KVal>) -> KVal {
+    let entries = List::fold(Map::entries(items), Map::empty(), |acc, p| Map::insert(acc, KVal::Int(KWidth::Int, p.0), pool_item(p.1)));
+    KVal::Struct("Pool__" ++ m, Map::insert(Map::insert(Map::empty(), "items", KVal::Map(entries)), "next_id", KVal::Int(KWidth::Int, n)))
 }
 
 pub partial fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {

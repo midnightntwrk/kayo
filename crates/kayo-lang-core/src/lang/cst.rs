@@ -40,7 +40,8 @@ pub use crate::lang::fmt::generic::{
     grammar_format_directive_keys,
     grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
     grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts,
-    grammar_production_labels, lint_grammar_smashed_lines, reachable_terminal_pairs,
+    grammar_production_ctor_map, grammar_production_labels, lint_grammar_smashed_lines,
+    reachable_terminal_pairs,
     try_format_grammar_source_detailed_with_lr_hits,
 };
 

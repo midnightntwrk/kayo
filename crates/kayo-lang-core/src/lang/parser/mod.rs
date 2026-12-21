@@ -33,7 +33,17 @@ pub fn parse_tokens(tokens: Vec<Token>) -> Result<Program, LangError> {
 }
 
 /// Maximum syntactic nesting depth allowed by [`Parser`] and [`parse_cst`].
+///
+/// Sequential block statements (`let`, `assert(..);`, `discard(..);`) are not nesting and never
+/// consume this budget; they are bounded by [`MAX_STATEMENT_SPINE`].
 pub const MAX_PARSE_DEPTH: usize = 256;
+
+/// Maximum number of sequential block statements enclosing any single expression, summed over
+/// all enclosing blocks.
+///
+/// A statement sequence folds into a right-nested `Expr::Let` / `Expr::Assert` spine, so this
+/// bound together with [`MAX_PARSE_DEPTH`] bounds the depth of every parsed AST.
+pub const MAX_STATEMENT_SPINE: usize = 1024;
 
 pub(super) struct Parser {
     pub(super) tokens: Vec<Token>,
@@ -42,6 +52,8 @@ pub(super) struct Parser {
     pub(super) no_struct_brace: bool,
     /// Current recursion nesting depth (capped at [`MAX_PARSE_DEPTH`]).
     pub(super) depth: usize,
+    /// Sequential statements enclosing the current position (capped at [`MAX_STATEMENT_SPINE`]).
+    pub(super) statement_spine: usize,
 }
 
 impl Parser {
@@ -51,6 +63,7 @@ impl Parser {
             pos: 0,
             no_struct_brace: false,
             depth: 0,
+            statement_spine: 0,
         }
     }
 

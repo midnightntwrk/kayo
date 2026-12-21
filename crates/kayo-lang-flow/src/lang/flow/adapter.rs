@@ -6,11 +6,10 @@
 //! vector decoders remain strictly disjoint from the specifications under test.
 
 use crate::lang::compare::CanonicalOutcome;
-use crate::lang::flow::{PreparedVector, VectorProjection};
+use crate::lang::flow::{EXTERNAL_ORACLE_TIMEOUT, PreparedVector, VectorProjection};
 use crate::lang::span::LangError;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -135,50 +134,34 @@ pub fn prepare_command_vectors(
         backend: "flow-adapter",
         detail: "driver = \"command\" requires non-empty `[spec] driver_cmd = [...]`".to_owned(),
     })?;
-    let mut child =
-        kayo_process::StreamingChild::spawn(&kayo_process::ProcessSpec::new(program).args(args))
-            .map_err(|e| LangError::Backend {
-                backend: "flow-adapter",
-                detail: format!("spawn driver_cmd `{program}` failed: {e}"),
-            })?;
-    if let Some(mut stdin) = child.take_stdin() {
-        let req = serde_json::json!({
-            "action": "prepare",
-            "id": id,
-            "file": vec_path.display().to_string(),
-            "oracle": oracle_kind,
-        });
-        let line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
-            backend: "flow-adapter",
-            detail: e.to_string(),
-        })?;
-        writeln!(stdin, "{line}").map_err(|e| LangError::Backend {
-            backend: "flow-adapter",
-            detail: e.to_string(),
-        })?;
-    }
-    let stdout = child.take_stdout().ok_or_else(|| LangError::Backend {
+    let req = serde_json::json!({
+        "action": "prepare",
+        "id": id,
+        "file": vec_path.display().to_string(),
+        "oracle": oracle_kind,
+    });
+    let mut line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
         backend: "flow-adapter",
-        detail: format!("driver_cmd `{program}` missing stdout pipe"),
+        detail: e.to_string(),
     })?;
-    let mut reader = BufReader::new(stdout);
-    let mut resp_line = String::new();
-    reader
-        .read_line(&mut resp_line)
+    line.push('\n');
+    let out = kayo_process::ProcessSpec::new(program)
+        .args(args)
+        .stdin_bytes(line)
+        .timeout(EXTERNAL_ORACLE_TIMEOUT)
+        .run()
         .map_err(|e| LangError::Backend {
             backend: "flow-adapter",
-            detail: format!("read driver_cmd `{program}` stdout failed: {e}"),
+            detail: format!("driver_cmd `{program}` failed: {e}"),
         })?;
-    let status = child.wait().map_err(|e| LangError::Backend {
-        backend: "flow-adapter",
-        detail: format!("wait driver_cmd `{program}` failed: {e}"),
-    })?;
-    if !status.success() {
+    if !out.success() {
         return Err(LangError::Backend {
             backend: "flow-adapter",
-            detail: format!("driver_cmd `{program}` exited with {status}"),
+            detail: format!("driver_cmd `{program}` exited with {}", out.status),
         });
     }
+    let stdout = out.stdout_lossy();
+    let resp_line = stdout.lines().next().unwrap_or_default();
     let parsed: CommandDriverResponse =
         serde_json::from_str(resp_line.trim()).map_err(|e| LangError::Backend {
             backend: "flow-adapter",

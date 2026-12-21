@@ -3,8 +3,10 @@
 //! pinned-executable fingerprint ([`exe_fingerprint`]), canonical framing helpers, and
 //! `wasm32`-clean [`ArtifactCache`] traits shared across the entire Kayo workspace.
 
+mod digest;
 mod exe;
 
+pub use digest::{ContentDigest, digest_bytes};
 pub use exe::{
     EPHEMERAL_EXE_DIGEST, ExeFingerprintError, WASM32_EXE_DIGEST, exe_fingerprint,
     exe_fingerprint_status, is_dynamic_loader_name, is_lower_hex_digest, pin_current_exe,
@@ -14,7 +16,6 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

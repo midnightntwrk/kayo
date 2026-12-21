@@ -34,10 +34,8 @@ pub use grammar::{
     TokenKindId, TokenPattern,
 };
 pub use lexer::{LexToken, Lexer, LexerCache};
-#[cfg(not(target_arch = "wasm32"))]
-pub use lower::frontend_thread_pool;
 pub use lower::{
-    FRONTEND_WORKER_STACK_BYTES, LoweredDefinition, LoweredSentence, RuleGlobalFlags, RuleKind,
+    LoweredDefinition, LoweredSentence, RuleGlobalFlags, RuleKind,
     SourceFile, encode_kore_ident, encode_sort_name, encode_symbol_name, encode_variable_name,
     load_sources_from_disk, lower_modules_parallel,
 };

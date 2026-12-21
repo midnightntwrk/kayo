@@ -4,15 +4,15 @@ open KayoSpec
 open KayoSpec.IrSpec
 namespace CoreIrProofs
 
-theorem numeric_before (fuel : Nat) (u v : String) (a b : Int) :
-    __kayo_fn_before_fuel (fuel + 1) (.Num u a) (.Num v b) = .ok true ↔ a < b := by
+theorem numeric_before (fuel : Nat) (ds : List DataDecl) (u v : String) (a b : Int) :
+    __kayo_fn_before_fuel (fuel + 1) ds (.Num u a) (.Num v b) = .ok true ↔ a < b := by
   change Outcome.ok (decide (a < b)) = .ok true ↔ _
   simp
 
-theorem insert_numeric (fuel : Nat) (u v : String) (a b : Int) (x y : CoreVal) :
+theorem insert_numeric (fuel : Nat) (ds : List DataDecl) (u v : String) (a b : Int) (x y : CoreVal) :
     let p := (CoreVal.Num u a, x)
     let q := (CoreVal.Num v b, y)
-    __kayo_fn_insert_entry_fuel (fuel + 2) p [q] =
+    __kayo_fn_insert_entry_fuel (fuel + 2) ds p [q] =
       .ok (if a < b then [p, q] else [q, p]) := by
   intro p q
   simp only [__kayo_fn_insert_entry_fuel, runFuel, kayo_lex_before_step, kayo_lex_before_body,
@@ -21,8 +21,8 @@ theorem insert_numeric (fuel : Nat) (u v : String) (a b : Int) (x y : CoreVal) :
     Outcome.bind, bind, pure, p, q, decide_eq_true_eq]
   by_cases h : a < b <;> simp only [h, ↓reduceIte, KayoProg.eval] <;> rfl
 
-theorem render_number (fuel : Nat) (w : String) (a : Int) :
-    __kayo_fn_render_fuel (fuel + 1) (.Num w a) = .ok ("int(" ++ toString a ++ ")") := by
+theorem render_number (fuel : Nat) (ds : List DataDecl) (w : String) (a : Int) :
+    __kayo_fn_render_fuel (fuel + 1) ds (.Num w a) = .ok ("int(" ++ toString a ++ ")") := by
   rfl
 
 end CoreIrProofs

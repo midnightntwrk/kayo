@@ -16,13 +16,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
-use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker, Val};
+use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker, Type, Val};
 use wasmtime::{Config, Engine, Store};
 
 use crate::HookError;
 use crate::guest::{
     COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, ComponentVal, GUEST_ENGINE_ID,
-    GuestPoolConfig, WasmBinaryKind, guest_module_identity, guest_runtime_digest, to_wit_kebab,
+    GuestPoolConfig, WasmBinaryKind, canonicalize_nan32, canonicalize_nan64,
+    guest_module_identity, guest_runtime_digest, to_wit_kebab,
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
@@ -47,7 +48,34 @@ struct ExportedHookFn {
     interface: Option<String>,
     name: String,
     index: ComponentExportIndex,
-    result_count: usize,
+    params: Vec<Type>,
+    results: Vec<Type>,
+}
+
+impl ExportedHookFn {
+    fn new(interface: Option<String>, name: &str, index: ComponentExportIndex, ty: &ComponentFunc) -> Self {
+        Self {
+            interface,
+            name: name.to_owned(),
+            index,
+            params: ty.params().map(|(_, param)| param).collect(),
+            results: ty.results().collect(),
+        }
+    }
+
+    fn label(&self) -> String {
+        self.interface.as_ref().map_or_else(
+            || self.name.clone(),
+            |iface| format!("{iface}#{}", self.name),
+        )
+    }
+}
+
+fn unique_export<'a>(
+    mut matches: impl Iterator<Item = &'a ExportedHookFn>,
+) -> Option<&'a ExportedHookFn> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 /// Pure, fuel-metered WebAssembly Component Model hook dispatcher powered by `wasmtime`.
@@ -304,10 +332,19 @@ impl WasmComponentDispatcher {
     ///
     /// Interface and function names are matched in canonical WIT kebab-case (e.g., `EvmCrypto`
     /// matches `evm-crypto` or `kayo:evm/evm-crypto@0.1.0`; `f32_add` matches `f32-add`).
+    /// An explicitly requested interface must export the function; lookup never falls back to a
+    /// top-level export or to another interface.
+    ///
+    /// Arguments and results are converted against the export's WIT parameter and result types:
+    /// `list<u8>` is always [`ComponentVal::Bytes`] (including the empty list), an absent
+    /// `result` payload is [`ComponentVal::Unit`], `s8`/`s16`/`s32`/`s64` are
+    /// [`ComponentVal::S64`] range-checked against the WIT width, `char` is a one-scalar
+    /// [`ComponentVal::String`], and `f32`/`f64` NaNs are canonicalized in both directions.
     ///
     /// # Errors
     ///
     /// Returns [`HookError::UnknownHook`] if no matching export exists,
+    /// [`HookError::DomainError`] if an argument does not fit its WIT parameter type,
     /// [`HookError::GuestResourceExhausted`] if fuel/memory/pool limits are exceeded, or
     /// [`HookError::GuestTrap`] if the component traps or returns an unsupported WIT value.
     pub fn invoke_typed(
@@ -316,42 +353,54 @@ impl WasmComponentDispatcher {
         func_name: &str,
         args: &[ComponentVal],
     ) -> Result<ComponentVal, HookError> {
-        let target = self.resolve_export(interface, func_name).ok_or_else(|| {
-            let label = interface.map_or_else(
+        let target = self.resolve_or_unknown(interface, func_name)?;
+        if args.len() != target.params.len() {
+            return Err(HookError::DomainError(format!(
+                "`{}` expects {} arguments, got {}",
+                target.label(),
+                target.params.len(),
+                args.len()
+            )));
+        }
+        let params = args
+            .iter()
+            .zip(&target.params)
+            .map(|(arg, ty)| component_val_to_wasmtime(arg, ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut results = vec![Val::Bool(false); target.results.len()];
+        let _remaining_fuel =
+            self.invoke_resolved(target, &params, &mut results, self.config.fuel_per_call)?;
+
+        let values = results
+            .iter()
+            .zip(&target.results)
+            .map(|(value, ty)| wasmtime_val_to_component(value, ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(match <[ComponentVal; 1]>::try_from(values) {
+            Ok([single]) => single,
+            Err(values) if values.is_empty() => ComponentVal::Unit,
+            Err(values) => ComponentVal::Tuple(values),
+        })
+    }
+
+    fn resolve_or_unknown(
+        &self,
+        interface: Option<&str>,
+        func_name: &str,
+    ) -> Result<&ExportedHookFn, HookError> {
+        self.resolve_export(interface, func_name).ok_or_else(|| {
+            HookError::UnknownHook(interface.map_or_else(
                 || func_name.to_owned(),
                 |iface| format!("{iface}::{func_name}"),
-            );
-            HookError::UnknownHook(label)
-        })?;
-
-        let params: Vec<Val> = args.iter().map(component_val_to_wasmtime).collect();
-        let mut results = vec![Val::Bool(false); target.result_count];
-        let _remaining_fuel = self.invoke_raw_with_fuel(
-            interface,
-            func_name,
-            &params,
-            &mut results,
-            self.config.fuel_per_call,
-        )?;
-
-        match results.as_slice() {
-            [] => Ok(ComponentVal::Unit),
-            [single] => wasmtime_val_to_component(single),
-            many => {
-                let mut items = Vec::with_capacity(many.len());
-                for v in many {
-                    items.push(wasmtime_val_to_component(v)?);
-                }
-                Ok(ComponentVal::Tuple(items))
-            }
-        }
+            ))
+        })
     }
 
     /// Invokes an exported WIT function directly on `wasmtime::component::Val` slices using the
     /// supplied `fuel_budget`, returning the remaining fuel after the call.
     ///
-    /// Used both by [`Self::invoke_typed`] and by linked-component trampolines so cross-component
-    /// calls share the caller's single fuel budget and avoid lossy `ComponentVal` round-trips.
+    /// Used by linked-component trampolines so cross-component calls share the caller's single
+    /// fuel budget and avoid lossy `ComponentVal` round-trips.
     fn invoke_raw_with_fuel(
         &self,
         interface: Option<&str>,
@@ -360,14 +409,27 @@ impl WasmComponentDispatcher {
         results: &mut [Val],
         fuel_budget: u64,
     ) -> Result<u64, HookError> {
-        let target = self.resolve_export(interface, func_name).ok_or_else(|| {
-            let label = interface.map_or_else(
-                || func_name.to_owned(),
-                |iface| format!("{iface}::{func_name}"),
-            );
-            HookError::UnknownHook(label)
-        })?;
+        let target = self.resolve_or_unknown(interface, func_name)?;
+        let params: Vec<Val> = params
+            .iter()
+            .cloned()
+            .map(|mut param| {
+                canonicalize_val_nans(&mut param);
+                param
+            })
+            .collect();
+        let remaining = self.invoke_resolved(target, &params, results, fuel_budget)?;
+        results.iter_mut().for_each(canonicalize_val_nans);
+        Ok(remaining)
+    }
 
+    fn invoke_resolved(
+        &self,
+        target: &ExportedHookFn,
+        params: &[Val],
+        results: &mut [Val],
+        fuel_budget: u64,
+    ) -> Result<u64, HookError> {
         let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
         let _guard = ActiveCallGuard {
             counter: &self.active_calls,
@@ -406,46 +468,37 @@ impl WasmComponentDispatcher {
             .map_err(|err| HookError::GuestTrap(format!("failed to read remaining fuel: {err}")))
     }
 
+    /// Resolves `func_name`, inside `interface` when one is given.
+    ///
+    /// A requested interface fails closed: the function must be exported by exactly one matching
+    /// interface (exact equality for a fully-qualified `ns:pkg/iface@version`, a unique short-name
+    /// match otherwise). Without an interface, a top-level export wins, and otherwise the function
+    /// must be exported by exactly one interface.
     fn resolve_export(&self, interface: Option<&str>, func_name: &str) -> Option<&ExportedHookFn> {
         let kebab_fn = to_wit_kebab(func_name);
-        if let Some(iface) = interface {
-            let is_qualified = iface.contains(':') || iface.contains('/') || iface.contains('@');
-            if is_qualified {
-                // Fully-qualified `ns:pkg/iface@version` lookups require exact equality.
-                return self.exports.iter().find(|e| {
-                    e.interface.as_deref() == Some(iface)
-                        && (e.name == kebab_fn || e.name == func_name)
-                });
-            }
-            let kebab_iface = to_wit_kebab(iface);
-            let mut matches = self.exports.iter().filter(|e| {
-                e.interface
-                    .as_deref()
-                    .is_some_and(|exp_iface| interface_matches(exp_iface, iface, &kebab_iface))
-                    && (e.name == kebab_fn || e.name == func_name)
-            });
-            if let Some(first) = matches.next() {
-                // Reject ambiguous short-name collisions across multiple packages or versions.
-                return matches.next().is_none().then_some(first);
-            }
-        }
-        // Fallback: top-level exported function with matching name.
-        self.exports
-            .iter()
-            .find(|e| e.interface.is_none() && (e.name == kebab_fn || e.name == func_name))
-            .or_else(|| {
-                // If only a single exported interface provides this function, allow unqualified lookup.
-                let mut matches = self
-                    .exports
+        let named = |e: &&ExportedHookFn| e.name == kebab_fn || e.name == func_name;
+        let Some(iface) = interface else {
+            return self
+                .exports
+                .iter()
+                .filter(named)
+                .find(|e| e.interface.is_none())
+                .or_else(|| unique_export(self.exports.iter().filter(named)));
+        };
+        if iface.contains([':', '/', '@']) {
+            return unique_export(
+                self.exports
                     .iter()
-                    .filter(|e| e.name == kebab_fn || e.name == func_name);
-                let first = matches.next()?;
-                if matches.next().is_none() {
-                    Some(first)
-                } else {
-                    None
-                }
-            })
+                    .filter(named)
+                    .filter(|e| e.interface.as_deref() == Some(iface)),
+            );
+        }
+        let kebab_iface = to_wit_kebab(iface);
+        unique_export(self.exports.iter().filter(named).filter(|e| {
+            e.interface
+                .as_deref()
+                .is_some_and(|exported| interface_matches(exported, iface, &kebab_iface))
+        }))
     }
 }
 
@@ -600,12 +653,7 @@ fn index_component_exports(engine: &Engine, component: &Component) -> Vec<Export
         match item.ty {
             ComponentItem::ComponentFunc(func_ty) => {
                 if let Some(index) = component.get_export_index(None, name) {
-                    out.push(ExportedHookFn {
-                        interface: None,
-                        name: name.to_owned(),
-                        index,
-                        result_count: count_func_results(&func_ty),
-                    });
+                    out.push(ExportedHookFn::new(None, name, index, &func_ty));
                 }
             }
             ComponentItem::ComponentInstance(inst_ty) => {
@@ -614,12 +662,12 @@ fn index_component_exports(engine: &Engine, component: &Component) -> Vec<Export
                         if let ComponentItem::ComponentFunc(func_ty) = fn_item.ty
                             && let Some(fn_idx) = component.get_export_index(Some(&inst_idx), fn_name)
                         {
-                            out.push(ExportedHookFn {
-                                interface: Some(name.to_owned()),
-                                name: fn_name.to_owned(),
-                                index: fn_idx,
-                                result_count: count_func_results(&func_ty),
-                            });
+                            out.push(ExportedHookFn::new(
+                                Some(name.to_owned()),
+                                fn_name,
+                                fn_idx,
+                                &func_ty,
+                            ));
                         }
                     }
                 }
@@ -628,10 +676,6 @@ fn index_component_exports(engine: &Engine, component: &Component) -> Vec<Export
         }
     }
     out
-}
-
-fn count_func_results(func_ty: &ComponentFunc) -> usize {
-    func_ty.results().len()
 }
 
 fn find_provider_for_interface<'a>(
@@ -671,121 +715,308 @@ fn interface_matches(exported: &str, raw: &str, kebab: &str) -> bool {
     short == raw || short == kebab
 }
 
-fn component_val_to_wasmtime(v: &ComponentVal) -> Val {
+/// Canonicalizes every `f32`/`f64` NaN inside `v`, as every component boundary does.
+fn canonicalize_val_nans(v: &mut Val) {
     match v {
-        ComponentVal::Unit => Val::Tuple(Vec::new()),
-        ComponentVal::Bool(b) => Val::Bool(*b),
-        ComponentVal::U8(n) => Val::U8(*n),
-        ComponentVal::U16(n) => Val::U16(*n),
-        ComponentVal::U32(n) => Val::U32(*n),
-        ComponentVal::U64(n) => Val::U64(*n),
-        ComponentVal::S64(n) => Val::S64(*n),
-        ComponentVal::U256(limbs) => Val::Tuple(vec![
-            Val::U64(limbs[0]),
-            Val::U64(limbs[1]),
-            Val::U64(limbs[2]),
-            Val::U64(limbs[3]),
-        ]),
-        ComponentVal::String(s) => Val::String(s.clone()),
-        ComponentVal::Bytes(bs) => Val::List(bs.iter().copied().map(Val::U8).collect()),
-        ComponentVal::List(xs) => Val::List(xs.iter().map(component_val_to_wasmtime).collect()),
-        ComponentVal::Option(opt) => Val::Option(
-            opt.as_deref()
-                .map(|inner| Box::new(component_val_to_wasmtime(inner))),
-        ),
-        ComponentVal::Result(res) => match res {
-            Ok(ok_v) => Val::Result(Ok(Some(Box::new(component_val_to_wasmtime(ok_v))))),
-            Err(err_v) => Val::Result(Err(Some(Box::new(component_val_to_wasmtime(err_v))))),
-        },
-        ComponentVal::Tuple(xs) => Val::Tuple(xs.iter().map(component_val_to_wasmtime).collect()),
-        ComponentVal::Record(fs) => Val::Record(
-            fs.iter()
-                .map(|(k, fv)| (to_wit_kebab(k), component_val_to_wasmtime(fv)))
-                .collect(),
-        ),
-        ComponentVal::Variant(tag, payload) => Val::Variant(
-            to_wit_kebab(tag),
-            payload
-                .as_deref()
-                .map(|p| Box::new(component_val_to_wasmtime(p))),
-        ),
-        ComponentVal::Enum(tag) => Val::Enum(to_wit_kebab(tag)),
+        Val::Float32(f) => *f = f32::from_bits(canonicalize_nan32(f.to_bits())),
+        Val::Float64(f) => *f = f64::from_bits(canonicalize_nan64(f.to_bits())),
+        Val::List(xs) | Val::Tuple(xs) => xs.iter_mut().for_each(canonicalize_val_nans),
+        Val::Record(fields) => fields.iter_mut().for_each(|(_, x)| canonicalize_val_nans(x)),
+        Val::Map(entries) => entries.iter_mut().for_each(|(k, x)| {
+            canonicalize_val_nans(k);
+            canonicalize_val_nans(x);
+        }),
+        Val::Variant(_, Some(x))
+        | Val::Option(Some(x))
+        | Val::Result(Ok(Some(x)) | Err(Some(x))) => canonicalize_val_nans(x),
+        _ => {}
     }
 }
 
-fn wasmtime_val_to_component(v: &Val) -> Result<ComponentVal, HookError> {
+fn encode_mismatch(v: &ComponentVal, ty: &Type) -> HookError {
+    HookError::DomainError(format!("cannot encode {v:?} as WIT type {ty:?}"))
+}
+
+fn wit_name_matches(wit: &str, name: &str) -> bool {
+    wit == name || wit == to_wit_kebab(name)
+}
+
+fn component_int(v: &ComponentVal) -> Option<i128> {
     match v {
-        Val::Bool(b) => Ok(ComponentVal::Bool(*b)),
-        Val::U8(n) => Ok(ComponentVal::U8(*n)),
-        Val::U16(n) => Ok(ComponentVal::U16(*n)),
-        Val::U32(n) => Ok(ComponentVal::U32(*n)),
-        Val::U64(n) => Ok(ComponentVal::U64(*n)),
-        Val::S64(n) => Ok(ComponentVal::S64(*n)),
-        Val::S8(n) => Ok(ComponentVal::S64(i64::from(*n))),
-        Val::S16(n) => Ok(ComponentVal::S64(i64::from(*n))),
-        Val::S32(n) => Ok(ComponentVal::S64(i64::from(*n))),
-        Val::String(s) => Ok(ComponentVal::String(s.clone())),
-        Val::List(xs) => {
-            if !xs.is_empty() && xs.iter().all(|x| matches!(x, Val::U8(_))) {
-                let mut bytes = Vec::with_capacity(xs.len());
-                for x in xs {
-                    if let Val::U8(b) = x {
-                        bytes.push(*b);
-                    }
-                }
-                return Ok(ComponentVal::Bytes(bytes));
-            }
-            let mut out = Vec::with_capacity(xs.len());
-            for x in xs {
-                out.push(wasmtime_val_to_component(x)?);
-            }
-            Ok(ComponentVal::List(out))
+        ComponentVal::U8(n) => Some(i128::from(*n)),
+        ComponentVal::U16(n) => Some(i128::from(*n)),
+        ComponentVal::U32(n) => Some(i128::from(*n)),
+        ComponentVal::U64(n) => Some(i128::from(*n)),
+        ComponentVal::S64(n) => Some(i128::from(*n)),
+        ComponentVal::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn component_char(v: &ComponentVal) -> Option<char> {
+    match v {
+        ComponentVal::String(s) => {
+            let mut chars = s.chars();
+            let c = chars.next()?;
+            chars.next().is_none().then_some(c)
         }
-        Val::Option(opt) => match opt {
-            Some(inner) => Ok(ComponentVal::Option(Some(Box::new(
-                wasmtime_val_to_component(inner)?,
-            )))),
-            None => Ok(ComponentVal::Option(None)),
-        },
-        Val::Result(res) => match res {
-            Ok(Some(inner)) => Ok(ComponentVal::Result(Ok(Box::new(
-                wasmtime_val_to_component(inner)?,
-            )))),
-            Ok(None) => Ok(ComponentVal::Result(Ok(Box::new(ComponentVal::Unit)))),
-            Err(Some(inner)) => Ok(ComponentVal::Result(Err(Box::new(
-                wasmtime_val_to_component(inner)?,
-            )))),
-            Err(None) => Ok(ComponentVal::Result(Err(Box::new(ComponentVal::Unit)))),
-        },
-        Val::Tuple(xs) => {
-            if let [Val::U64(l0), Val::U64(l1), Val::U64(l2), Val::U64(l3)] = xs.as_slice() {
-                return Ok(ComponentVal::U256([*l0, *l1, *l2, *l3]));
-            }
-            let mut out = Vec::with_capacity(xs.len());
-            for x in xs {
-                out.push(wasmtime_val_to_component(x)?);
-            }
-            Ok(ComponentVal::Tuple(out))
+        ComponentVal::U32(n) => char::from_u32(*n),
+        _ => None,
+    }
+}
+
+/// Encodes a scalar WIT value; integers are range-checked against the exact WIT width.
+fn scalar_to_wasmtime(v: &ComponentVal, ty: &Type) -> Result<Val, HookError> {
+    let mismatch = || encode_mismatch(v, ty);
+    let int = || component_int(v).ok_or_else(mismatch);
+    Ok(match (ty, v) {
+        (Type::Bool, ComponentVal::Bool(b)) => Val::Bool(*b),
+        (Type::U8, _) => Val::U8(u8::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::U16, _) => Val::U16(u16::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::U32, _) => Val::U32(u32::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::U64, _) => Val::U64(u64::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::S8, _) => Val::S8(i8::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::S16, _) => Val::S16(i16::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::S32, _) => Val::S32(i32::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::S64, _) => Val::S64(i64::try_from(int()?).map_err(|_| mismatch())?),
+        (Type::Float32, ComponentVal::F32(bits)) => {
+            Val::Float32(f32::from_bits(canonicalize_nan32(*bits)))
         }
-        Val::Record(fs) => {
-            let mut out = Vec::with_capacity(fs.len());
-            for (k, fv) in fs {
-                out.push((k.clone(), wasmtime_val_to_component(fv)?));
-            }
-            Ok(ComponentVal::Record(out))
+        (Type::Float64, ComponentVal::F64(bits)) => {
+            Val::Float64(f64::from_bits(canonicalize_nan64(*bits)))
         }
-        Val::Variant(tag, payload) => {
-            let p = match payload {
-                Some(inner) => Some(Box::new(wasmtime_val_to_component(inner)?)),
-                None => None,
-            };
-            Ok(ComponentVal::Variant(tag.clone(), p))
-        }
-        Val::Enum(tag) => Ok(ComponentVal::Enum(tag.clone())),
-        other => Err(HookError::GuestTrap(format!(
-            "unsupported WIT return value from component: {other:?}"
+        (Type::Char, _) => Val::Char(component_char(v).ok_or_else(mismatch)?),
+        (Type::String, ComponentVal::String(s)) => Val::String(s.clone()),
+        _ => return Err(mismatch()),
+    })
+}
+
+fn payload_to_wasmtime(v: &ComponentVal, ty: Option<Type>) -> Result<Option<Box<Val>>, HookError> {
+    match (ty, v) {
+        (Some(ty), _) => Ok(Some(Box::new(component_val_to_wasmtime(v, &ty)?))),
+        (None, ComponentVal::Unit) => Ok(None),
+        (None, _) => Err(HookError::DomainError(format!(
+            "cannot encode {v:?} as an absent WIT payload"
         ))),
     }
+}
+
+/// Encodes `v` as a value of the WIT type `ty`, failing closed on any shape or range mismatch.
+fn component_val_to_wasmtime(v: &ComponentVal, ty: &Type) -> Result<Val, HookError> {
+    let mismatch = || encode_mismatch(v, ty);
+    Ok(match ty {
+        Type::List(list) => {
+            let elem = list.ty();
+            match v {
+                ComponentVal::Bytes(bs) => Val::List(
+                    bs.iter()
+                        .map(|b| scalar_to_wasmtime(&ComponentVal::U8(*b), &elem))
+                        .collect::<Result<_, _>>()?,
+                ),
+                ComponentVal::List(xs) => Val::List(
+                    xs.iter()
+                        .map(|x| component_val_to_wasmtime(x, &elem))
+                        .collect::<Result<_, _>>()?,
+                ),
+                _ => return Err(mismatch()),
+            }
+        }
+        Type::Record(record) => {
+            let ComponentVal::Record(fs) = v else {
+                return Err(mismatch());
+            };
+            if fs.len() != record.fields().len() {
+                return Err(mismatch());
+            }
+            let mut out = Vec::with_capacity(fs.len());
+            for field in record.fields() {
+                let (_, fv) = fs
+                    .iter()
+                    .find(|(k, _)| wit_name_matches(field.name, k))
+                    .ok_or_else(mismatch)?;
+                out.push((field.name.to_owned(), component_val_to_wasmtime(fv, &field.ty)?));
+            }
+            Val::Record(out)
+        }
+        Type::Tuple(tuple) => {
+            let limbs;
+            let items: &[ComponentVal] = match v {
+                ComponentVal::Tuple(xs) => xs,
+                ComponentVal::Unit => &[],
+                ComponentVal::U256(words) => {
+                    limbs = words.map(ComponentVal::U64);
+                    &limbs
+                }
+                _ => return Err(mismatch()),
+            };
+            if items.len() != tuple.types().len() {
+                return Err(mismatch());
+            }
+            Val::Tuple(
+                items
+                    .iter()
+                    .zip(tuple.types())
+                    .map(|(x, ty)| component_val_to_wasmtime(x, &ty))
+                    .collect::<Result<_, _>>()?,
+            )
+        }
+        Type::Variant(variant) => {
+            let (tag, payload) = match v {
+                ComponentVal::Variant(tag, payload) => (tag, payload.as_deref()),
+                ComponentVal::Enum(tag) => (tag, None),
+                _ => return Err(mismatch()),
+            };
+            let case = variant
+                .cases()
+                .find(|case| wit_name_matches(case.name, tag))
+                .ok_or_else(mismatch)?;
+            let payload = match (case.ty, payload) {
+                (Some(ty), Some(p)) => Some(Box::new(component_val_to_wasmtime(p, &ty)?)),
+                (None, None | Some(ComponentVal::Unit)) => None,
+                _ => return Err(mismatch()),
+            };
+            Val::Variant(case.name.to_owned(), payload)
+        }
+        Type::Enum(cases) => {
+            let (ComponentVal::Enum(tag) | ComponentVal::Variant(tag, None)) = v else {
+                return Err(mismatch());
+            };
+            let name = cases
+                .names()
+                .find(|name| wit_name_matches(name, tag))
+                .ok_or_else(mismatch)?;
+            Val::Enum(name.to_owned())
+        }
+        Type::Option(option) => match v {
+            ComponentVal::Option(None) => Val::Option(None),
+            ComponentVal::Option(Some(inner)) => {
+                Val::Option(Some(Box::new(component_val_to_wasmtime(inner, &option.ty())?)))
+            }
+            _ => return Err(mismatch()),
+        },
+        Type::Result(result) => match v {
+            ComponentVal::Result(Ok(inner)) => Val::Result(Ok(payload_to_wasmtime(inner, result.ok())?)),
+            ComponentVal::Result(Err(inner)) => {
+                Val::Result(Err(payload_to_wasmtime(inner, result.err())?))
+            }
+            _ => return Err(mismatch()),
+        },
+        _ => scalar_to_wasmtime(v, ty)?,
+    })
+}
+
+fn decode_mismatch(v: &Val, ty: &Type) -> HookError {
+    HookError::GuestTrap(format!("component returned {v:?} for WIT type {ty:?}"))
+}
+
+fn payload_to_component(
+    payload: Option<&Val>,
+    ty: Option<Type>,
+) -> Result<Option<ComponentVal>, HookError> {
+    match (payload, ty) {
+        (None, None) => Ok(None),
+        (Some(p), Some(ty)) => wasmtime_val_to_component(p, &ty).map(Some),
+        (p, ty) => Err(HookError::GuestTrap(format!(
+            "component returned payload {p:?} for WIT payload type {ty:?}"
+        ))),
+    }
+}
+
+/// Decodes a value returned by the component as the WIT type `ty`.
+///
+/// `list<u8>` always decodes to [`ComponentVal::Bytes`], `tuple<>` to [`ComponentVal::Unit`],
+/// `tuple<u64, u64, u64, u64>` to [`ComponentVal::U256`], and an absent `result` payload to
+/// [`ComponentVal::Unit`].
+fn wasmtime_val_to_component(v: &Val, ty: &Type) -> Result<ComponentVal, HookError> {
+    let mismatch = || decode_mismatch(v, ty);
+    Ok(match (v, ty) {
+        (Val::Bool(b), Type::Bool) => ComponentVal::Bool(*b),
+        (Val::U8(n), Type::U8) => ComponentVal::U8(*n),
+        (Val::U16(n), Type::U16) => ComponentVal::U16(*n),
+        (Val::U32(n), Type::U32) => ComponentVal::U32(*n),
+        (Val::U64(n), Type::U64) => ComponentVal::U64(*n),
+        (Val::S8(n), Type::S8) => ComponentVal::S64(i64::from(*n)),
+        (Val::S16(n), Type::S16) => ComponentVal::S64(i64::from(*n)),
+        (Val::S32(n), Type::S32) => ComponentVal::S64(i64::from(*n)),
+        (Val::S64(n), Type::S64) => ComponentVal::S64(*n),
+        (Val::Float32(f), Type::Float32) => ComponentVal::F32(canonicalize_nan32(f.to_bits())),
+        (Val::Float64(f), Type::Float64) => ComponentVal::F64(canonicalize_nan64(f.to_bits())),
+        (Val::Char(c), Type::Char) => ComponentVal::String(c.to_string()),
+        (Val::String(s), Type::String) => ComponentVal::String(s.clone()),
+        (Val::List(xs), Type::List(list)) => {
+            let elem = list.ty();
+            if matches!(elem, Type::U8) {
+                ComponentVal::Bytes(
+                    xs.iter()
+                        .map(|x| match x {
+                            Val::U8(b) => Ok(*b),
+                            _ => Err(mismatch()),
+                        })
+                        .collect::<Result<_, _>>()?,
+                )
+            } else {
+                ComponentVal::List(
+                    xs.iter()
+                        .map(|x| wasmtime_val_to_component(x, &elem))
+                        .collect::<Result<_, _>>()?,
+                )
+            }
+        }
+        (Val::Option(opt), Type::Option(option)) => ComponentVal::Option(match opt {
+            None => None,
+            Some(inner) => Some(Box::new(wasmtime_val_to_component(inner, &option.ty())?)),
+        }),
+        (Val::Result(res), Type::Result(result)) => ComponentVal::Result(match res {
+            Ok(p) => Ok(Box::new(
+                payload_to_component(p.as_deref(), result.ok())?.unwrap_or(ComponentVal::Unit),
+            )),
+            Err(p) => Err(Box::new(
+                payload_to_component(p.as_deref(), result.err())?.unwrap_or(ComponentVal::Unit),
+            )),
+        }),
+        (Val::Tuple(xs), Type::Tuple(tuple)) => {
+            if xs.len() != tuple.types().len() {
+                return Err(mismatch());
+            }
+            match xs.as_slice() {
+                [] => ComponentVal::Unit,
+                [Val::U64(l0), Val::U64(l1), Val::U64(l2), Val::U64(l3)] => {
+                    ComponentVal::U256([*l0, *l1, *l2, *l3])
+                }
+                _ => ComponentVal::Tuple(
+                    xs.iter()
+                        .zip(tuple.types())
+                        .map(|(x, ty)| wasmtime_val_to_component(x, &ty))
+                        .collect::<Result<_, _>>()?,
+                ),
+            }
+        }
+        (Val::Record(fs), Type::Record(record)) => {
+            if fs.len() != record.fields().len() {
+                return Err(mismatch());
+            }
+            let mut out = Vec::with_capacity(fs.len());
+            for ((name, fv), field) in fs.iter().zip(record.fields()) {
+                if name != field.name {
+                    return Err(mismatch());
+                }
+                out.push((name.clone(), wasmtime_val_to_component(fv, &field.ty)?));
+            }
+            ComponentVal::Record(out)
+        }
+        (Val::Variant(tag, payload), Type::Variant(variant)) => {
+            let case = variant
+                .cases()
+                .find(|case| case.name == tag.as_str())
+                .ok_or_else(mismatch)?;
+            let payload = payload_to_component(payload.as_deref(), case.ty)?;
+            ComponentVal::Variant(tag.clone(), payload.map(Box::new))
+        }
+        (Val::Enum(tag), Type::Enum(cases)) if cases.names().any(|name| name == tag.as_str()) => {
+            ComponentVal::Enum(tag.clone())
+        }
+        _ => return Err(mismatch()),
+    })
 }
 
 /// Wraps a `wit-bindgen` core WebAssembly module (compiled for `wasm32-unknown-unknown`) into a
@@ -846,7 +1077,6 @@ pub fn run_core_wasm_sequence(
     let mut cfg = Config::new();
     cfg.consume_fuel(true);
     cfg.wasm_relaxed_simd(false);
-    #[cfg(not(target_arch = "wasm32"))]
     cfg.cranelift_nan_canonicalization(true);
     #[cfg(target_arch = "wasm32")]
     {
@@ -919,7 +1149,9 @@ pub fn run_core_wasm_sequence(
 mod tests {
     use super::{WasmBinaryKind, WasmComponentDispatcher, WasmHookRuntime, interface_matches};
     use crate::HookError;
-    use crate::guest::{GuestPoolConfig, to_wit_kebab};
+    use crate::guest::{
+        CANONICAL_NAN32_BITS, CANONICAL_NAN64_BITS, ComponentVal, GuestPoolConfig, to_wit_kebab,
+    };
 
     #[test]
     fn binary_kind_and_wit_naming_match_component_model_conventions() {
@@ -1359,5 +1591,177 @@ mod tests {
             .invoke_typed(None, "check-nan", &[])
             .expect("canonical NaN call succeeds");
         assert_eq!(nan_res, crate::guest::ComponentVal::U32(0x7fc0_0000));
+    }
+
+    #[test]
+    fn explicit_interface_lookup_fails_closed() {
+        let component = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "one") (result i32) (i32.const 1))
+                    (func (export "two") (result i32) (i32.const 2))
+                )
+                (core instance $i (instantiate $m))
+                (func (export "f") (result u32) (canon lift (core func $i "one")))
+                (func $g (result u32) (canon lift (core func $i "two")))
+                (instance $a (export "g" (func $g)))
+                (export "kayo:t/a@0.1.0" (instance $a))
+            )"#,
+        );
+        let dispatcher = WasmComponentDispatcher::from_wasm_bytes(&component, GuestPoolConfig::default())
+            .expect("component compiles");
+        let call = |iface: Option<&str>, name: &str| dispatcher.invoke_typed(iface, name, &[]);
+
+        assert_eq!(call(None, "f").expect("top-level"), ComponentVal::U32(1));
+        assert_eq!(call(None, "g").expect("unique interface export"), ComponentVal::U32(2));
+        assert_eq!(call(Some("kayo:t/a@0.1.0"), "g").expect("qualified"), ComponentVal::U32(2));
+        assert_eq!(call(Some("a"), "g").expect("short name"), ComponentVal::U32(2));
+
+        for (iface, name) in [
+            (Some("missing"), "f"),
+            (Some("missing"), "g"),
+            (Some("kayo:t/b@0.1.0"), "g"),
+            (Some("kayo:t/a@0.2.0"), "g"),
+            (Some("kayo:t/a@0.1.0"), "f"),
+            (Some("a"), "f"),
+            (None, "h"),
+        ] {
+            let result = call(iface, name);
+            assert!(
+                matches!(result, Err(HookError::UnknownHook(_))),
+                "{iface:?}::{name} must be refused, got {result:?}"
+            );
+        }
+        assert!(matches!(
+            dispatcher.invoke_raw_with_fuel(Some("missing"), "f", &[], &mut [], 1_000),
+            Err(HookError::UnknownHook(_))
+        ));
+    }
+
+    const TYPED_ECHO_COMPONENT: &str = r#"(component
+        (core module $m
+            (memory (export "mem") 1)
+            (global $bump (mut i32) (i32.const 1024))
+            (func (export "alloc") (param i32 i32 i32 i32) (result i32)
+                (local $p i32)
+                (local.set $p
+                    (i32.and
+                        (i32.add (global.get $bump) (i32.sub (local.get 2) (i32.const 1)))
+                        (i32.sub (i32.const 0) (local.get 2))))
+                (global.set $bump (i32.add (local.get $p) (local.get 3)))
+                (local.get $p))
+            (func (export "echo_pair") (param i32 i32) (result i32)
+                (i32.store (i32.const 0) (local.get 0))
+                (i32.store (i32.const 4) (local.get 1))
+                (i32.const 0))
+            (func (export "echo_result") (param i32 i32 i32) (result i32)
+                (i32.store8 (i32.const 16) (local.get 0))
+                (i32.store (i32.const 20) (local.get 1))
+                (i32.store (i32.const 24) (local.get 2))
+                (i32.const 16))
+            (func (export "echo_i32") (param i32) (result i32) (local.get 0))
+            (func (export "echo_f32") (param f32) (result f32) (local.get 0))
+            (func (export "echo_f64") (param f64) (result f64) (local.get 0))
+            (func (export "nan32") (result f32) (f32.reinterpret_i32 (i32.const 0xffa12345)))
+            (func (export "nan64") (result f64) (f64.reinterpret_i64 (i64.const 0x7ff0000000000001)))
+        )
+        (core instance $i (instantiate $m))
+        (func (export "echo-bytes") (param "v" (list u8)) (result (list u8))
+            (canon lift (core func $i "echo_pair")
+                (memory (core memory $i "mem")) (realloc (core func $i "alloc"))))
+        (func (export "echo-result") (param "v" (result (error string))) (result (result (error string)))
+            (canon lift (core func $i "echo_result")
+                (memory (core memory $i "mem")) (realloc (core func $i "alloc"))))
+        (func (export "echo-s8") (param "v" s8) (result s8) (canon lift (core func $i "echo_i32")))
+        (func (export "echo-s16") (param "v" s16) (result s16) (canon lift (core func $i "echo_i32")))
+        (func (export "echo-s32") (param "v" s32) (result s32) (canon lift (core func $i "echo_i32")))
+        (func (export "echo-char") (param "v" char) (result char) (canon lift (core func $i "echo_i32")))
+        (func (export "echo-f32") (param "v" f32) (result f32) (canon lift (core func $i "echo_f32")))
+        (func (export "echo-f64") (param "v" f64) (result f64) (canon lift (core func $i "echo_f64")))
+        (func (export "nan32") (result f32) (canon lift (core func $i "nan32")))
+        (func (export "nan64") (result f64) (canon lift (core func $i "nan64")))
+    )"#;
+
+    #[test]
+    fn wit_typed_values_round_trip_through_component_exports() {
+        let echo = WasmComponentDispatcher::from_wasm_bytes(
+            &encode_wat(TYPED_ECHO_COMPONENT),
+            GuestPoolConfig::default(),
+        )
+        .expect("echo component compiles");
+        let call = |name: &str, v: ComponentVal| echo.invoke_typed(None, name, &[v]);
+        let refused = |name: &str, v: ComponentVal| {
+            let result = call(name, v);
+            assert!(
+                matches!(result, Err(HookError::DomainError(_))),
+                "{name} must refuse the argument, got {result:?}"
+            );
+        };
+
+        for v in [ComponentVal::Bytes(Vec::new()), ComponentVal::Bytes(vec![0, 7, 255])] {
+            assert_eq!(call("echo-bytes", v.clone()).expect("list<u8>"), v);
+        }
+        for v in [
+            ComponentVal::Result(Ok(Box::new(ComponentVal::Unit))),
+            ComponentVal::Result(Err(Box::new(ComponentVal::String("bad".to_owned())))),
+        ] {
+            assert_eq!(call("echo-result", v.clone()).expect("result<_, string>"), v);
+        }
+        refused(
+            "echo-result",
+            ComponentVal::Result(Ok(Box::new(ComponentVal::U32(1)))),
+        );
+
+        for (name, lo, hi) in [
+            ("echo-s8", i64::from(i8::MIN), i64::from(i8::MAX)),
+            ("echo-s16", i64::from(i16::MIN), i64::from(i16::MAX)),
+            ("echo-s32", i64::from(i32::MIN), i64::from(i32::MAX)),
+        ] {
+            for n in [lo, -1, 0, 1, hi] {
+                assert_eq!(call(name, ComponentVal::S64(n)).expect(name), ComponentVal::S64(n));
+            }
+            refused(name, ComponentVal::S64(lo - 1));
+            refused(name, ComponentVal::S64(hi + 1));
+        }
+        assert_eq!(
+            call("echo-s32", ComponentVal::String("-7".to_owned())).expect("decimal s32"),
+            ComponentVal::S64(-7)
+        );
+
+        for c in ["a", "\u{e9}", "\u{1f980}"] {
+            let v = ComponentVal::String(c.to_owned());
+            assert_eq!(call("echo-char", v.clone()).expect("char"), v);
+        }
+        refused("echo-char", ComponentVal::String("ab".to_owned()));
+        refused("echo-char", ComponentVal::String(String::new()));
+
+        for bits in [0, 0x8000_0000, 1.5f32.to_bits(), f32::INFINITY.to_bits()] {
+            assert_eq!(call("echo-f32", ComponentVal::F32(bits)).expect("f32"), ComponentVal::F32(bits));
+        }
+        for bits in [0, 0x8000_0000_0000_0000, (-2.25f64).to_bits(), f64::NEG_INFINITY.to_bits()] {
+            assert_eq!(call("echo-f64", ComponentVal::F64(bits)).expect("f64"), ComponentVal::F64(bits));
+        }
+        assert_eq!(
+            call("echo-f32", ComponentVal::F32(0x7fc1_2345)).expect("f32 NaN"),
+            ComponentVal::F32(CANONICAL_NAN32_BITS)
+        );
+        assert_eq!(
+            call("echo-f64", ComponentVal::F64(0xfff8_0000_0000_0001)).expect("f64 NaN"),
+            ComponentVal::F64(CANONICAL_NAN64_BITS)
+        );
+        assert_eq!(
+            echo.invoke_typed(None, "nan32", &[]).expect("guest f32 NaN"),
+            ComponentVal::F32(CANONICAL_NAN32_BITS)
+        );
+        assert_eq!(
+            echo.invoke_typed(None, "nan64", &[]).expect("guest f64 NaN"),
+            ComponentVal::F64(CANONICAL_NAN64_BITS)
+        );
+
+        refused("echo-f32", ComponentVal::U32(0));
+        refused("echo-f64", ComponentVal::F32(0));
+        refused("echo-bytes", ComponentVal::String("x".to_owned()));
+        let arity = echo.invoke_typed(None, "echo-s8", &[]);
+        assert!(matches!(arity, Err(HookError::DomainError(_))), "{arity:?}");
     }
 }

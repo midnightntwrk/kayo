@@ -1,0 +1,4 @@
+// 244: Zero-argument lambda `| | 1` exercises the `||` maximal-munch guard and refuses `type-mismatch`.
+test refuse_zero_arg_lambda {
+    List::map([1], | | 1)
+}

@@ -29,5 +29,6 @@ structure World where
   constants : (KayoMap String CoreVal)
   functions : (KayoMap String CoreFn)
   hooks : (List EvalHookEntry)
+  decls : (List DataDecl)
 
 end KayoSpec.IrSpec

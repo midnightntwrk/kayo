@@ -9,6 +9,7 @@ description = "Interned KORE AST, streaming lexer/parser, canonical printer, BLA
 
 [dependencies]
 blake3 = { workspace = true }
+kayo-cas-core = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

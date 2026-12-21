@@ -917,20 +917,6 @@ impl CompiledGrammarRuntime {
     /// Filters `merge_hazards` to multi-character non-alphanumeric punctuation tokens and comment
     /// openers (excluding alphabetic keywords like `non_assoc` or `precedence` that cannot be
     /// formed by concatenating adjacent non-word tokens).
-    #[must_use]
-    pub(crate) fn formable_merge_hazards(&self) -> Vec<String> {
-        self.merge_hazards
-            .iter()
-            .filter(|lit| {
-                lit.len() >= 2
-                    && !lit
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-            .cloned()
-            .collect()
-    }
-
     #[inline]
     pub(crate) fn action(&self, state: usize, tid: usize) -> PackedAction {
         let raw = self

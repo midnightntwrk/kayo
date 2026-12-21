@@ -3822,6 +3822,29 @@ mod tests {
     }
 
     #[test]
+    fn native_mint_hooks_refuse_widths_above_cap() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(6));
+        let sort = table.intern_sort("SortMInt").id();
+        let huge = Term::domain_value(sort, "1p4294967295");
+        let over = Term::domain_value(sort, format!("1p{}", kayo_hooks::MAX_MINT_WIDTH + 1));
+        for arg in [&huge, &over] {
+            for name in ["MINT.neg", "MINT.not", "MINT.svalue", "MINT.uvalue", "MINT.MInt2bytes"] {
+                assert!(
+                    matches!(
+                        eval_mint_hook(name, sort, std::slice::from_ref(arg), &table),
+                        HookEval::Symbolic
+                    ),
+                    "{name}({arg:?}) must stay unevaluated"
+                );
+            }
+            assert!(matches!(
+                eval_mint_hook("MINT.add", sort, &[arg.clone(), arg.clone()], &table),
+                HookEval::Symbolic
+            ));
+        }
+    }
+
+    #[test]
     fn set_list2set_handles_empty_duplicates_and_symbolic_lists() {
         let mut table = SymbolTable::new(DefinitionEpoch::new(1));
         let sort_int = table.intern_sort("SortInt").id();

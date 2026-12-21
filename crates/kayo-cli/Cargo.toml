@@ -40,6 +40,7 @@ kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-kore-corpus = { workspace = true, default-features = false }
+kayo-par = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
 kayo-verify-kore = { workspace = true, default-features = false }

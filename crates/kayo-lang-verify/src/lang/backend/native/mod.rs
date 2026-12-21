@@ -568,6 +568,12 @@ fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
     out.push_str("use alloc::vec;\n");
     out.push_str("use alloc::vec::Vec;\n\n");
     let _ = writeln!(out, "pub const SEMANTIC_DIGEST: &str = \"{digest}\";\n");
+    let _ = writeln!(
+        out,
+        "const __KAYO_MAX_BYTES_ALLOC: u64 = {};\nconst __KAYO_BYTES_ALLOC_LIMIT: &str = \"__kayo_incomplete:{}\";\n",
+        crate::lang::stdlib_pure::MAX_BYTES_ALLOC,
+        crate::lang::stdlib_pure::BYTES_ALLOC_LIMIT_REASON,
+    );
     out.push_str(PRELUDE_CANON_AND_MEASURE);
     out.push_str(PRELUDE_INT_AND_HELPERS);
 }
@@ -1186,7 +1192,12 @@ fn __kayo_bytes_slice(b: &KayoBytes, off: u64, len: u64) -> KayoBytes {
 fn __kayo_bytes_concat(mut a: KayoBytes, mut b: KayoBytes) -> KayoBytes { a.0.append(&mut b.0); a }
 fn __kayo_bytes_get(b: &KayoBytes, idx: u64) -> Option<u8> { usize::try_from(idx).ok().and_then(|i| b.0.get(i).copied()) }
 fn __kayo_bytes_get_or(b: &KayoBytes, idx: u64, def: u8) -> u8 { __kayo_bytes_get(b, idx).unwrap_or(def) }
-fn __kayo_bytes_zeros(n: u64) -> KayoBytes { KayoBytes(vec![0u8; usize::try_from(n).unwrap_or(0)]) }
+fn __kayo_bytes_zeros(n: u64) -> Result<KayoBytes, &'static str> {
+    match usize::try_from(n) {
+        Ok(len) if n <= __KAYO_MAX_BYTES_ALLOC => Ok(KayoBytes(vec![0u8; len])),
+        _ => Err(__KAYO_BYTES_ALLOC_LIMIT),
+    }
+}
 
 pub type KayoExtHookFn = fn(&str, &str, &[String]) -> Option<String>;
 

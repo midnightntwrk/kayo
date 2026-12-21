@@ -7,7 +7,8 @@ use kayo_dsl::lang::{
     core_ir::CoreProgram,
 };
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 fn call_str_fn(core: &CoreProgram, fn_name: &str, arg: &str) -> Result<String, String> {
     let hooks = BTreeMap::new();
@@ -166,6 +167,7 @@ fn self_hosted_lower_to_core_matches_eval_kayo_source() {
         "generic_param_keeps_width_tag",
         "saturating_int_is_unbounded",
         "non_bool_conditions_refuse",
+        "keys_follow_declaration_order",
     ] {
         let outcome = ir_tests
             .iter()
@@ -179,4 +181,130 @@ fn self_hosted_lower_to_core_matches_eval_kayo_source() {
             "kayo-lang-ir self-test `{required}` failed: {outcome:?}"
         );
     }
+}
+
+fn try_str_fn(core: &CoreProgram, fn_name: &str, arg: &str) -> Result<String, String> {
+    let hooks = BTreeMap::new();
+    match eval_fn_with_coverage(core, fn_name, vec![Val::Str(arg.to_owned())], &hooks).0 {
+        EvalOutcome::Finished(Val::Ok(inner)) => match *inner {
+            Val::Str(s) => Ok(s),
+            other => Err(format!("non-Str payload {other:?}")),
+        },
+        EvalOutcome::Finished(Val::Err(inner)) => Err(format!("{inner:?}")),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+fn eval_dump(ir_core: &CoreProgram, dump: &str) -> EvalOutcome {
+    let hooks = BTreeMap::new();
+    eval_fn_with_coverage(ir_core, "eval_core_dump", vec![Val::Str(dump.to_owned())], &hooks).0
+}
+
+fn mirror_source(root: &Path, stem: &str) -> Option<PathBuf> {
+    [
+        root.join("semantics/kayo-lang/corpus"),
+        root.join("semantics/kayo-lang-ir/examples"),
+    ]
+    .into_iter()
+    .map(|dir| dir.join(format!("{stem}.kayo")))
+    .find(|path| path.is_file())
+}
+
+#[test]
+fn self_hosted_lowering_matches_pinned_core_mirrors() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lang_core =
+        compile_project_or_path(&root.join("semantics/kayo-lang/spec/kayo.toml"))
+            .expect("compile kayo-lang")
+            .core;
+    let ir_core =
+        compile_project_or_path(&root.join("semantics/kayo-lang-ir/kayo.toml"))
+            .expect("compile kayo-lang-ir")
+            .core;
+    let mut pinned: Vec<PathBuf> = fs::read_dir(root.join("semantics/kayo-lang-ir/corpus"))
+        .expect("read kayo-lang-ir corpus")
+        .map(|entry| entry.expect("corpus entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "core"))
+        .collect();
+    pinned.sort();
+
+    // Cases that require backward Hindley-Milner unification across unannotated `let` or
+    // collection literals (which single-pass top-down `lower_to_core.kayo` does not yet infer).
+    // Ratcheted strictly: any new drift fails, and any case fixed here must be removed.
+    let known_hm_inference_gaps: &[&str] = &[
+        "156-numeric-keys",
+        "160-composite-keys",
+        "161-refuse-let-overflow",
+        "162-refuse-let-underflow",
+        "163-refuse-branch-overflow",
+        "165-nested-keys",
+        "209-numeric-map-u256",
+        "210-numeric-map-u8",
+        "211-numeric-nested-map",
+        "218-refuse-map-get-or-overflow",
+        "43-collections-extended-and-patterns",
+    ];
+
+    let mut compared = 0_usize;
+    let mut identical = 0_usize;
+    let mut unlowered = Vec::new();
+    let mut drift = Vec::new();
+    let mut fixed_gaps = Vec::new();
+    for path in &pinned {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .expect("utf-8 corpus name");
+        let Some(source) = mirror_source(&root, stem) else {
+            continue;
+        };
+        let src = fs::read_to_string(&source).expect("mirror source");
+        let dump = fs::read_to_string(path).expect("pinned dump");
+        let lowered = match try_str_fn(&lang_core, "lower_kayo_to_core", &src) {
+            Ok(lowered) => lowered,
+            Err(reason) => {
+                unlowered.push(format!("{stem}: {reason}"));
+                continue;
+            }
+        };
+        compared += 1;
+        if lowered.split_whitespace().eq(dump.split_whitespace()) {
+            identical += 1;
+        }
+        let want = eval_dump(&ir_core, &dump);
+        let got = eval_dump(&ir_core, &lowered);
+        let is_known_gap = known_hm_inference_gaps.contains(&stem);
+        if want != got {
+            if !is_known_gap {
+                drift.push(format!(
+                    "{stem}:\n  pinned={want:?}\n  relowered={got:?}\n  lowered={lowered}"
+                ));
+            }
+        } else if is_known_gap {
+            fixed_gaps.push(stem.to_owned());
+        }
+    }
+
+    eprintln!(
+        "self-hosted lowering vs pinned .core mirrors: {compared} compared, {identical} token-identical, {} known HM gaps, {} not lowered",
+        known_hm_inference_gaps.len(),
+        unlowered.len()
+    );
+    for reason in &unlowered {
+        eprintln!("  not lowered: {reason}");
+    }
+    assert!(
+        compared > 0,
+        "no pinned .core mirror could be re-lowered: {unlowered:#?}"
+    );
+    assert!(
+        drift.is_empty(),
+        "self-hosted lowering drifted from {} pinned .core mirror(s):\n{}",
+        drift.len(),
+        drift.join("\n")
+    );
+    assert!(
+        fixed_gaps.is_empty(),
+        "remove newly fixed cases from KNOWN_HM_INFERENCE_GAPS: {fixed_gaps:?}"
+    );
 }

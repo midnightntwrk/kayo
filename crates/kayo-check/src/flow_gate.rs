@@ -54,7 +54,6 @@ use crate::frontend::{
 use crate::lockfile::HintsFile;
 use crate::model::{CaseId, CheckError};
 use crate::mutation::{MutationCatalog, MutationExpectation, MutationSpec};
-use crate::model::CHECK_WORKER_STACK_BYTES;
 
 /// Default RAM headroom kept free when sizing parallel worker threads (20 GiB).
 pub const DEFAULT_RESERVE_RAM_GIB: u64 = 20;
@@ -4752,7 +4751,7 @@ fn execute_native_case_tracked(
 fn build_worker_pool(workers: usize) -> Result<rayon::ThreadPool, CheckError> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(workers.max(1))
-        .stack_size(CHECK_WORKER_STACK_BYTES)
+        .stack_size(kayo_par::WORKER_STACK_BYTES)
         .build()
         .map_err(|err| CheckError::StoreIntegrity(format!("failed to create worker pool: {err}")))
 }

@@ -35,7 +35,7 @@ instance : KayoCanon Exit := ⟨__kayo_canon_Exit⟩
 instance : Repr Exit where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_World (x : World) : String :=
   match x with
-  | .mk a0 a1 a2 => "struct(World{" ++ String.intercalate ", " [("constants: " ++ (KayoCanon.kCanon a0)), ("functions: " ++ (KayoCanon.kCanon a1)), ("hooks: " ++ (KayoCanon.kCanon a2))] ++ "})"
+  | .mk a0 a1 a2 a3 => "struct(World{" ++ String.intercalate ", " [("constants: " ++ (KayoCanon.kCanon a0)), ("decls: " ++ (KayoCanon.kCanon a3)), ("functions: " ++ (KayoCanon.kCanon a1)), ("hooks: " ++ (KayoCanon.kCanon a2))] ++ "})"
 instance : KayoCanon World := ⟨__kayo_canon_World⟩
 instance : Repr World where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

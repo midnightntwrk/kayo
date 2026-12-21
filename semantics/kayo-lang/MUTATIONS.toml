@@ -468,11 +468,11 @@ misunderstanding = "`U256::to_int` truncates to signed 64 bits before comparison
 
 [[mutation]]
 id = "i64-div-overflow-wraps"
-misunderstanding = "`I64::MIN / -1` wraps instead of refusing"
+misunderstanding = "`I64` results above `I64::MAX`, such as `I64::MIN / -1`, wrap instead of refusing"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "        checked_int(w, a / b)"
-  replace = "        Result::Ok(KVal::Int(w, mask_width(w, a / b)))"
+  find = "            } else if n > mx {\n                Result::Err(\"int-overflow\")"
+  replace = "            } else if n > mx {\n                Result::Ok(KVal::Int(KWidth::I64, mask_width(KWidth::I64, n)))"
 
 [[mutation]]
 id = "u256-shift-count-truncated"

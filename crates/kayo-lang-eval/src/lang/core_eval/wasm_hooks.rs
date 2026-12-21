@@ -131,6 +131,8 @@ pub fn val_to_component_val(
     match (v, expected) {
         (Val::Unit, _) => Ok(ComponentVal::Unit),
         (Val::Bool(b), _) => Ok(ComponentVal::Bool(*b)),
+        (Val::F32(x), _) => Ok(ComponentVal::F32(x.to_bits())),
+        (Val::F64(x), _) => Ok(ComponentVal::F64(x.to_bits())),
         (Val::Str(s), _) => Ok(ComponentVal::String(s.clone())),
         (Val::Bytes(bs), _) => Ok(ComponentVal::Bytes((**bs).clone())),
         (Val::U256(u), _) => Ok(ComponentVal::U256(u.0)),
@@ -270,6 +272,8 @@ pub fn component_val_to_val(cv: &ComponentVal, ret_ty: &TypeExpr) -> Result<Val,
     match cv {
         ComponentVal::Unit => Ok(Val::Unit),
         ComponentVal::Bool(b) => Ok(Val::Bool(*b)),
+        ComponentVal::F32(bits) => Ok(Val::F32(kayo_native_rt::KayoF32::from_bits(*bits))),
+        ComponentVal::F64(bits) => Ok(Val::F64(kayo_native_rt::KayoF64::from_bits(*bits))),
         ComponentVal::U8(n) => Ok(coerce_type(ret_ty, Val::Int(IntWidth::U8, i128::from(*n)))),
         ComponentVal::U16(n) => Ok(coerce_type(ret_ty, Val::Int(IntWidth::U16, i128::from(*n)))),
         ComponentVal::U32(n) => Ok(coerce_type(ret_ty, Val::Int(IntWidth::U32, i128::from(*n)))),

@@ -60,6 +60,46 @@ pub fn map_chunks<'a, T: Sync, R: Send>(
     vec![f(items)]
 }
 
+/// Maps every item of `items` with `f` on [`pool`], with workers claiming one item at a time in
+/// slice order, so a slice sorted by descending cost gets longest-processing-time-first scheduling.
+///
+/// Runs inline when `items` has fewer than two elements or no multi-threaded pool is available.
+/// The returned vector is in slice order.
+pub fn map_dynamic<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if items.len() > 1
+        && let Some(p) = pool()
+        && p.current_num_threads() > 1
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Mutex, PoisonError};
+
+        let next = &AtomicUsize::new(0);
+        let done = &Mutex::new(Vec::with_capacity(items.len()));
+        let f = &f;
+        p.scope(|s| {
+            for _ in 0..p.current_num_threads().min(items.len()) {
+                s.spawn(move |_| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(idx) else { break };
+                        local.push((idx, f(item)));
+                    }
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .append(&mut local);
+                });
+            }
+        });
+        let mut results =
+            std::mem::take(&mut *done.lock().unwrap_or_else(PoisonError::into_inner));
+        results.sort_unstable_by_key(|&(idx, _)| idx);
+        return results.into_iter().map(|(_, r)| r).collect();
+    }
+    items.iter().map(f).collect()
+}
+
 /// Runs `a` and `b`, potentially in parallel on [`pool`], and returns both results.
 pub fn join<RA: Send, RB: Send>(
     a: impl FnOnce() -> RA + Send,
@@ -119,5 +159,26 @@ mod tests {
     #[test]
     fn join_returns_both() {
         assert_eq!(super::join(|| 1, || "b"), (1, "b"));
+    }
+
+    #[test]
+    fn map_dynamic_preserves_order_and_maps_each_item_once() {
+        let items: Vec<u64> = (0..500).collect();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let doubled = super::map_dynamic(&items, |&x| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            x * 2
+        });
+        assert_eq!(doubled, items.iter().map(|x| x * 2).collect::<Vec<_>>());
+        assert_eq!(calls.into_inner(), items.len());
+        assert!(super::map_dynamic::<u8, u8>(&[], |&x| x).is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pool_is_a_process_singleton() {
+        let first = super::pool().expect("pool initializes");
+        let second = super::pool().expect("pool is reused");
+        assert!(std::ptr::eq(first, second));
     }
 }

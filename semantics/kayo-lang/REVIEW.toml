@@ -9,12 +9,6 @@ status = "approved"
 commit = "1f507f0a"
 reviewer = "Sebastien Guillemot"
 
-[cases.02-total-div-rem]
-blake3 = "155bc02d1e5ab4561ea35254bf75806d8bb21c13fbceaed7f3aea355d007d7b3"
-status = "approved"
-commit = "1f507f0a"
-reviewer = "Sebastien Guillemot"
-
 [cases.03-adt-and-struct-update]
 blake3 = "f1875e8cd34a2393e1c70898cbe7ccd244f6d9ea805cdfde47b6426e8b1325f4"
 status = "approved"

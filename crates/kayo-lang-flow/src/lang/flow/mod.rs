@@ -54,7 +54,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -1995,65 +1994,68 @@ fn prepare_vectors_for_entry(
     Ok(vecs)
 }
 
+/// Wall-clock deadline for one external JSONL oracle query.
+pub const EXTERNAL_ORACLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Largest response an external JSONL oracle may write for one query.
+const EXTERNAL_ORACLE_MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
 /// Query an external JSONL reference oracle subprocess (`{"id","file","input"}\n` -> `{"outcome"}\n`).
+///
+/// The subprocess runs under [`EXTERNAL_ORACLE_TIMEOUT`]; its process group is killed once the
+/// deadline elapses.
 ///
 /// # Errors
 ///
-/// Returns [`LangError`] on spawn, I/O, or JSON protocol failure.
+/// Returns [`LangError`] on spawn, I/O, timeout, or JSON protocol failure.
 pub fn invoke_external_jsonl_oracle(
     argv: &[String],
     id: &str,
     file: &Path,
     input: &str,
 ) -> Result<String, LangError> {
+    invoke_external_jsonl_oracle_with_timeout(argv, id, file, input, EXTERNAL_ORACLE_TIMEOUT)
+}
+
+fn invoke_external_jsonl_oracle_with_timeout(
+    argv: &[String],
+    id: &str,
+    file: &Path,
+    input: &str,
+    timeout: std::time::Duration,
+) -> Result<String, LangError> {
     let (program, cmd_args) = argv.split_first().ok_or_else(|| LangError::Backend {
         backend: "oracle",
         detail: "empty oracle command".to_owned(),
     })?;
-    let mut child = kayo_process::StreamingChild::spawn(
-        &kayo_process::ProcessSpec::new(program).args(cmd_args),
-    )
-    .map_err(|e| LangError::Backend {
-        backend: "oracle",
-        detail: format!("spawn `{program}` failed: {e}"),
-    })?;
-    if let Some(mut stdin) = child.take_stdin() {
-        let req = serde_json::json!({
-            "id": id,
-            "file": file.display().to_string(),
-            "input": input,
-        });
-        let line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
-            backend: "oracle",
-            detail: e.to_string(),
-        })?;
-        writeln!(stdin, "{line}").map_err(|e| LangError::Backend {
-            backend: "oracle",
-            detail: e.to_string(),
-        })?;
-    }
-    let stdout = child.take_stdout().ok_or_else(|| LangError::Backend {
-        backend: "oracle",
-        detail: "missing oracle stdout pipe".to_owned(),
-    })?;
-    let mut reader = BufReader::new(stdout);
-    let mut resp_line = String::new();
-    let _ = reader
-        .read_line(&mut resp_line)
-        .map_err(|e| LangError::Backend {
-            backend: "oracle",
-            detail: e.to_string(),
-        })?;
-    let status = child.wait().map_err(|e| LangError::Backend {
+    let req = serde_json::json!({
+        "id": id,
+        "file": file.display().to_string(),
+        "input": input,
+    });
+    let mut line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
         backend: "oracle",
         detail: e.to_string(),
     })?;
-    if !status.success() {
+    line.push('\n');
+    let out = kayo_process::ProcessSpec::new(program)
+        .args(cmd_args)
+        .stdin_bytes(line)
+        .timeout(timeout)
+        .max_capture_bytes(EXTERNAL_ORACLE_MAX_OUTPUT)
+        .run()
+        .map_err(|e| LangError::Backend {
+            backend: "oracle",
+            detail: format!("oracle `{program}` failed: {e}"),
+        })?;
+    if !out.success() {
         return Err(LangError::Backend {
             backend: "oracle",
-            detail: format!("oracle `{program}` exited with {status}"),
+            detail: format!("oracle `{program}` exited with {}", out.status),
         });
     }
+    let stdout = out.stdout_lossy();
+    let resp_line = stdout.lines().next().unwrap_or_default();
     let parsed: serde_json::Value =
         serde_json::from_str(resp_line.trim()).map_err(|e| LangError::Backend {
             backend: "oracle",
@@ -2894,8 +2896,38 @@ pub(crate) fn grade_auto(
 mod tests {
     use super::{
         BTreeMap, CanonicalOutcome, CompareLeg, PreparedVector, VectorProjection,
-        grade_vector_leg_outcomes,
+        grade_vector_leg_outcomes, invoke_external_jsonl_oracle_with_timeout,
     };
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    #[test]
+    fn external_jsonl_oracle_answers_and_times_out() {
+        let argv = |script: &str| vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
+        let file = Path::new("vec.txt");
+        let answered = invoke_external_jsonl_oracle_with_timeout(
+            &argv(r#"read -r line; printf '{"outcome":"ok:1"}\n'"#),
+            "v",
+            file,
+            "input",
+            Duration::from_secs(20),
+        )
+        .expect("oracle answers");
+        assert_eq!(answered, "ok:1");
+
+        let start = Instant::now();
+        let err = invoke_external_jsonl_oracle_with_timeout(
+            &argv("read -r line; sleep 30"),
+            "v",
+            file,
+            "input",
+            Duration::from_millis(200),
+        )
+        .expect_err("hung oracle must time out");
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
 
     fn graded(oracle: &str, pin: Option<&str>, spec_value: &str) -> super::KayoFlowCaseReport {
         grade_outcome(

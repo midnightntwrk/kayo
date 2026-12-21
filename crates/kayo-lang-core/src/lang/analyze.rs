@@ -964,7 +964,7 @@ pub(crate) fn compute_module_digests_with_table(
             .iter()
             .map(|imp| (imp.as_str(), digests.get(imp).map_or("", String::as_str)))
             .collect();
-        let owned_defs: Vec<(crate::lang::core_ir::DeclKey, kayo_kore::ContentDigest)> = table
+        let owned_defs: Vec<(crate::lang::core_ir::DeclKey, kayo_cas_core::ContentDigest)> = table
             .defs
             .iter()
             .filter(|((ns, name), _)| owns(*ns, name))

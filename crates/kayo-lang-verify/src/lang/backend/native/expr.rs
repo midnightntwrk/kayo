@@ -1032,7 +1032,7 @@ impl<'a> EmitCtx<'a> {
             ),
             B::BytesZeros => {
                 format!(
-                    "__kayo_bytes_zeros({})",
+                    "__kayo_bytes_zeros({})?",
                     self.emit_expr(&as_[0], Some(&TypeExpr::U64))
                 )
             }

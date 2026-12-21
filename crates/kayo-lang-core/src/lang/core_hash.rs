@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kayo_kore::ContentDigest;
+use kayo_cas_core::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::core_ir::{

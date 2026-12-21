@@ -1325,6 +1325,9 @@ impl SymbolTable {
     }
 
     /// Extracts the bitwidth `N` from a concrete `MINT.MInt`-hooked sort such as `SortMInt{SortN{}}`.
+    ///
+    /// Returns `None` for a width above [`kayo_hooks::MAX_MINT_WIDTH`]: such a sort has no
+    /// executable width.
     #[must_use]
     pub fn mint_bitwidth(&self, sort: SortId) -> Option<u32> {
         let sort_ref = self.sorts.get(sort.index())?;
@@ -1337,10 +1340,11 @@ impl SymbolTable {
             return None;
         }
         let param = &sort_ref.params()[0];
-        if let Some(w) = self.nat_sorts.get(&param.id()) {
-            return Some(*w);
-        }
-        param.name().strip_prefix("Sort")?.parse::<u32>().ok()
+        let width = match self.nat_sorts.get(&param.id()) {
+            Some(w) => *w,
+            None => param.name().strip_prefix("Sort")?.parse::<u32>().ok()?,
+        };
+        (width <= kayo_hooks::MAX_MINT_WIDTH).then_some(width)
     }
 
     /// Returns the number of interned symbols.

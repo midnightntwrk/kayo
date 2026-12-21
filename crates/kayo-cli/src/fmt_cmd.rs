@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -1202,16 +1202,16 @@ fn assemble_report(
     report
 }
 
-/// Executes `process` across `files` using Longest-Processing-Time-first (LPT, sorted by byte size
-/// descending) dynamic work-stealing, then restores original path order.
+/// Executes `process` across `files` on the shared `kayo_par` pool using
+/// Longest-Processing-Time-first (LPT, sorted by byte size descending) dynamic claiming, then
+/// restores original path order.
+///
+/// A panic while processing one file becomes that file's [`FileOutcome::Error`].
 fn run_parallel_lpt<F>(files: &[PathBuf], process: F) -> Vec<(PathBuf, FileOutcome)>
 where
     F: Fn(&Path) -> FileOutcome + Sync,
 {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(8);
-    if files.len() <= 2 || workers <= 1 {
+    if files.len() <= 2 {
         return files.iter().map(|p| (p.clone(), process(p))).collect();
     }
 
@@ -1222,53 +1222,20 @@ where
         .collect();
     order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    let next_job = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<FileOutcome>>> =
-        (0..files.len()).map(|_| Mutex::new(None)).collect();
-    let order_ref = &order;
-    let next_ref = &next_job;
-    let slots_ref = &slots;
-    let process_ref = &process;
-
-    let mut panicked_workers = 0usize;
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(scope.spawn(move || {
-                loop {
-                    let job = next_ref.fetch_add(1, Ordering::Relaxed);
-                    let Some(&(orig_idx, _)) = order_ref.get(job) else {
-                        break;
-                    };
-                    let outcome = process_ref(&files[orig_idx]);
-                    if let Ok(mut guard) = slots_ref[orig_idx].lock() {
-                        *guard = Some(outcome);
-                    }
-                }
-            }));
-        }
-        for handle in handles {
-            if handle.join().is_err() {
-                panicked_workers += 1;
-            }
-        }
+    let mut outcomes = kayo_par::map_dynamic(&order, |&(idx, _)| {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            process(&files[idx])
+        }))
+        .unwrap_or_else(|_| {
+            FileOutcome::Error(FmtErrorDetail::plain("formatter worker panicked on this file"))
+        });
+        (idx, outcome)
     });
-
+    outcomes.sort_unstable_by_key(|&(idx, _)| idx);
     files
         .iter()
-        .enumerate()
-        .map(|(idx, path)| {
-            let outcome = slots[idx]
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_else(|| {
-                    FileOutcome::Error(FmtErrorDetail::plain(format!(
-                        "formatter worker panicked ({panicked_workers} worker(s) failed)"
-                    )))
-                });
-            (path.clone(), outcome)
-        })
+        .cloned()
+        .zip(outcomes.into_iter().map(|(_, outcome)| outcome))
         .collect()
 }
 

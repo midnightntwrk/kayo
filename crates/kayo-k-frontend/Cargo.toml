@@ -17,6 +17,7 @@ kayo-bundle = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-k-prelude = { workspace = true, optional = true }
 kayo-kore = { workspace = true }
+kayo-par = { workspace = true }
 regex-automata = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }

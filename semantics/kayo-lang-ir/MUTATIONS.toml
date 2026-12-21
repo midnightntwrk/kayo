@@ -187,8 +187,8 @@ id = "pair-key-prefix"
 misunderstanding = "Ordered entries with the same first tuple component represent a single key"
 [[mutation.edit]]
 file = "spec/eval_core.kayo"
-find = "if before(p.0, head.0) {"
-replace = "if match (p.0, head.0) { (CoreVal::Pair(a, _), CoreVal::Pair(b, _)) => a == b, _ => false } { xs } else if before(p.0, head.0) {"
+find = "if before(ds, p.0, head.0) {"
+replace = "if match (p.0, head.0) { (CoreVal::Pair(a, _), CoreVal::Pair(b, _)) => a == b, _ => false } { xs } else if before(ds, p.0, head.0) {"
 
 [[mutation]]
 id = "remove-no-op"

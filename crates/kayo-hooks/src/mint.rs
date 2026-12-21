@@ -5,6 +5,11 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::{HookError, SmallInt};
 
+/// Largest executable `MInt` bitwidth (kore-in-lean `KoreLean.Builtin.MInt.maxWidth`).
+///
+/// A wider sort has no executable width, so no [`MIntValue`] of it is ever built.
+pub const MAX_MINT_WIDTH: u32 = 65_536;
+
 /// Fixed-width unsigned-normalized machine integer (`0 <= unsigned < 2^width`, `width >= 1`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MIntValue {
@@ -24,12 +29,18 @@ impl MIntValue {
     /// Constructs a machine integer of `width` bits from a `BigInt` modulo `2^width`.
     ///
     /// # Errors
-    /// Returns [`HookError::DomainError`] if `width == 0`.
+    /// Returns [`HookError::DomainError`] if `width == 0`, or [`HookError::ResultTooLarge`] if
+    /// `width > MAX_MINT_WIDTH`.
     pub fn from_bigint(width: u32, value: BigInt) -> Result<Self, HookError> {
         if width == 0 {
             return Err(HookError::DomainError(
                 "MInt bitwidth must be at least 1".to_owned(),
             ));
+        }
+        if width > MAX_MINT_WIDTH {
+            return Err(HookError::ResultTooLarge {
+                detail: format!("MInt bitwidth {width} exceeds maximum {MAX_MINT_WIDTH}"),
+            });
         }
         if !value.is_negative() && value.bits() <= u64::from(width) {
             return Ok(Self {
@@ -51,7 +62,8 @@ impl MIntValue {
     /// Parses a K `MInt` domain value literal (`<int>p<width>` or `<int>P<width>`).
     ///
     /// # Errors
-    /// Returns [`HookError::DomainError`] on malformed syntax or zero width.
+    /// Returns [`HookError::DomainError`] on malformed syntax or zero width, or
+    /// [`HookError::ResultTooLarge`] if the width exceeds [`MAX_MINT_WIDTH`].
     pub fn parse_literal(token: &str) -> Result<Self, HookError> {
         let (val_str, width_str) = token.rsplit_once(['p', 'P']).ok_or_else(|| {
             HookError::DomainError(format!("invalid MInt literal `{token}`"))
@@ -59,6 +71,11 @@ impl MIntValue {
         let width = width_str.parse::<u32>().map_err(|_| {
             HookError::DomainError(format!("invalid MInt width in `{token}`"))
         })?;
+        if width > MAX_MINT_WIDTH {
+            return Err(HookError::ResultTooLarge {
+                detail: format!("MInt bitwidth {width} exceeds maximum {MAX_MINT_WIDTH}"),
+            });
+        }
         if !val_str.is_empty()
             && val_str.bytes().all(|b| b.is_ascii_digit())
             && let Ok(raw) = val_str.parse::<u128>()
@@ -463,5 +480,39 @@ mod tests {
         assert!(matches!(one.sdiv(&zero), Err(HookError::DivisionByZero)));
         assert!(matches!(one.urem(&zero), Err(HookError::DivisionByZero)));
         assert!(matches!(one.srem(&zero), Err(HookError::DivisionByZero)));
+    }
+
+    #[test]
+    fn mint_width_above_cap_is_refused_without_allocating() {
+        assert!(matches!(
+            MIntValue::parse_literal("1p4294967295"),
+            Err(HookError::ResultTooLarge { .. })
+        ));
+        let over = format!("1p{}", MAX_MINT_WIDTH + 1);
+        assert!(matches!(
+            MIntValue::parse_literal(&over),
+            Err(HookError::ResultTooLarge { .. })
+        ));
+        assert!(matches!(
+            MIntValue::from_int(u32::MAX, &SmallInt::ONE),
+            Err(HookError::ResultTooLarge { .. })
+        ));
+        let one = MIntValue::from_int(8, &SmallInt::ONE).expect("1p8");
+        assert!(matches!(
+            one.round(MAX_MINT_WIDTH + 1),
+            Err(HookError::ResultTooLarge { .. })
+        ));
+        assert!(matches!(
+            one.sext(u32::MAX),
+            Err(HookError::ResultTooLarge { .. })
+        ));
+        assert!(matches!(
+            MIntValue::from_bytes_be(u32::MAX, &[1]),
+            Err(HookError::ResultTooLarge { .. })
+        ));
+
+        let max = MIntValue::parse_literal(&format!("1p{MAX_MINT_WIDTH}")).expect("max width");
+        assert_eq!(max.width(), MAX_MINT_WIDTH);
+        assert_eq!(max.neg().bit_not().uvalue(), SmallInt::ZERO);
     }
 }

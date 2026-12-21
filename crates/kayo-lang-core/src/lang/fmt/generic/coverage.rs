@@ -940,11 +940,139 @@ pub fn grammar_lr_conflict_skeletons(
     rt.synthesize_lr_conflict_skeletons(wanted_keys)
 }
 
+/// Maps each production coverage key (`CfgProd::label`) to its AST constructor label
+/// (`Enum::Variant`) when the production builds one.
+#[must_use]
+pub(crate) fn production_ctor_map(rt: &CompiledGrammarRuntime) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (idx, meta) in rt.prod_meta.iter().enumerate() {
+        if let Some(ctor) = &meta.ctor {
+            let key = production_coverage_key(rt, idx);
+            if !key.is_empty() {
+                out.insert(key, ctor.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Maps each production coverage key of `g` to its AST constructor label (`Enum::Variant`).
+#[must_use]
+pub fn grammar_production_ctor_map(g: &CoreGrammar) -> BTreeMap<String, String> {
+    let rt = g.runtime_cache.runtime(g);
+    production_ctor_map(&rt)
+}
+
+/// Enumerates multi-character token merge hazards in `rt` that can genuinely be formed during
+/// formatting under `policy`: comment openers (`//`, `/*`, ...) and multi-character literals
+/// whose prefix/suffix split corresponds to two terminals that can appear adjacent in the
+/// LALR(1) automaton AND can be emitted without an intervening space under `policy` (excluding
+/// nested-generic `>` `>` closers).
+#[must_use]
+pub(crate) fn formable_merge_hazards_for_policy(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+) -> Vec<String> {
+    let mut lit_tids: Vec<(usize, &str)> = Vec::new();
+    let mut all_lits: BTreeSet<&str> = BTreeSet::new();
+    for (tid, term) in rt.table.cfg.terms.iter().enumerate() {
+        if let CfgTerm::Lit(lit) = term {
+            lit_tids.push((tid, lit.as_str()));
+            all_lits.insert(lit.as_str());
+        }
+    }
+    let num_states = rt.table.actions.len();
+    let can_follow = |tid_a: usize, tid_b: usize| -> bool {
+        for state in 0..num_states {
+            if let crate::lang::cst_runtime::PackedAction::Shift(next_state) =
+                rt.action(state, tid_a)
+                && rt.action(next_state as usize, tid_b)
+                    != crate::lang::cst_runtime::PackedAction::Error
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let mut tight_prod_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (prod_idx, pf) in policy.prod_info.iter().enumerate() {
+        if (pf.flags & PF_TIGHT) != 0
+            && let Some(prod) = rt.table.cfg.prods.get(prod_idx)
+        {
+            for pair in prod.rhs.windows(2) {
+                if let [CfgSym::Term(a), CfgSym::Term(b)] = *pair {
+                    tight_prod_pairs.insert((a, b));
+                }
+            }
+        }
+    }
+    let can_be_tight = |tid_a: usize, a: &str, tid_b: usize, b: &str| -> bool {
+        if let (Ok(pa), Ok(pb)) = (u16::try_from(tid_a), u16::try_from(tid_b))
+            && policy.root_space_raw(pa, pb) == Some(false)
+        {
+            return true;
+        }
+        if tight_prod_pairs.contains(&(tid_a, tid_b)) {
+            return true;
+        }
+        policy.scopes.iter().any(|sc| {
+            sc.raw.tight_after.contains(a)
+                || sc.raw.tight_before.contains(b)
+                || sc
+                    .raw
+                    .tight_inside
+                    .iter()
+                    .any(|(open, close)| open == a && close == b)
+        })
+    };
+    let is_comment_hazard = |lit: &str| -> bool {
+        !all_lits.contains(lit)
+            && rt.comment_skips.iter().any(|c| {
+                c.dfa.longest_prefix(lit.as_bytes()).is_some()
+                    || c.dfa.longest_prefix(format!("{lit}\n").as_bytes()).is_some()
+                    || c.dfa.longest_prefix(format!("{lit}*/").as_bytes()).is_some()
+            })
+    };
+    rt.merge_hazards
+        .iter()
+        .filter(|lit| {
+            if lit.len() < 2
+                || lit
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return false;
+            }
+            if is_comment_hazard(lit) {
+                return true;
+            }
+            for &(tid_a, a) in &lit_tids {
+                if let Some(rest) = lit.strip_prefix(a)
+                    && !rest.is_empty()
+                {
+                    for &(tid_b, b) in &lit_tids {
+                        if (b.starts_with(rest) || rest.starts_with(b))
+                            && !(a == ">" && b == ">")
+                            && can_be_tight(tid_a, a, tid_b, b)
+                            && can_follow(tid_a, tid_b)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        })
+        .cloned()
+        .collect()
+}
+
 /// Enumerates all formable multi-character token merge hazards in `g`.
 #[must_use]
 pub fn grammar_formable_merge_hazards(g: &CoreGrammar) -> Vec<String> {
     let rt = g.runtime_cache.runtime(g);
-    rt.formable_merge_hazards()
+    let policy = cached_format_policy(g);
+    formable_merge_hazards_for_policy(&rt, &policy)
 }
 
 /// Enumerates all applicable [`FmtTriviaShape`] obligations for `g`, excluding comment-dependent

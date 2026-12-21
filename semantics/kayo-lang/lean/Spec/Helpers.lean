@@ -195,79 +195,6 @@ end
   (match xs with | (KPatList.Nil ) => [] | (KPatList.Single x) => [x] | (KPatList.Cons x rest) => (x :: (__kayo_fn_pat_list_vec rest)))
 termination_by structural xs
 @[expose] section
-inductive kayo_escape_canon_str_loopIn where
-  | call_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64)
-inductive kayo_escape_canon_str_loopOut where
-  | ret_escape_canon_str_loop : String → kayo_escape_canon_str_loopOut
-abbrev __kayo_req_escape_canon_str_loop {ε : Type} (s : String) (start : UInt64) (idx : UInt64) : KayoBody kayo_escape_canon_str_loopIn kayo_escape_canon_str_loopOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_escape_canon_str_loop s start idx)) fun
-    | .ret_escape_canon_str_loop v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64) : KayoBody kayo_escape_canon_str_loopIn kayo_escape_canon_str_loopOut Empty String :=
-  (if (decide (idx >= (UInt64.ofNat (s).utf8ByteSize))) then (pure (kayoStrSlice s start idx)) else (do let __k_lv_1 ← (let __k_scrut_0 := (kayoStrByteAt s idx); (match __k_scrut_0 with | (Option.some 92) => (pure "\\\\") | (Option.some 34) => (pure "\\\"") | (Option.some 10) => (pure "\\n") | (Option.some 13) => (pure "\\r") | (Option.some 9) => (pure "\\t") | (Option.some 0) => (pure "\\0") | _ => (pure ""))); (let piece := __k_lv_1; (if (piece == "") then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); (__kayo_req_escape_canon_str_loop s start __k_arg_2)) else (do let __k_b_5 ← (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); (__kayo_req_escape_canon_str_loop s __k_arg_3 __k_arg_4)); pure (KayoConcat.kConcat (KayoConcat.kConcat (kayoStrSlice s start idx) piece) __k_b_5))))))
-def kayo_escape_canon_str_loop_body : kayo_escape_canon_str_loopIn → KayoBody kayo_escape_canon_str_loopIn kayo_escape_canon_str_loopOut Empty kayo_escape_canon_str_loopOut
-  | .call_escape_canon_str_loop s start idx => do let v ← __kayo_body_escape_canon_str_loop s start idx; pure (.ret_escape_canon_str_loop v)
-def kayo_escape_canon_str_loop_step (r : kayo_escape_canon_str_loopIn → Outcome kayo_escape_canon_str_loopOut) (s : kayo_escape_canon_str_loopIn) := (kayo_escape_canon_str_loop_body s).run r
-theorem kayo_escape_canon_str_loop_fuel_mono : FuelMono (runFuel kayo_escape_canon_str_loop_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_escape_canon_str_loop_body)
-def __kayo_fn_escape_canon_str_loop_fuel (fuel : Nat) (s : String) (start : UInt64) (idx : UInt64) : Outcome String := do
-  match ← runFuel kayo_escape_canon_str_loop_step fuel (.call_escape_canon_str_loop s start idx) with
-  | .ret_escape_canon_str_loop v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_escape_canon_str_loop := @__kayo_fn_escape_canon_str_loop_fuel
-def __kayo_fn_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64) : Outcome String := __kayo_fn_escape_canon_str_loop_fuel defaultFuel s start idx
-end
-def __kayo_fn_join_strs (xs : (List String)) (sep : String) : KayoRes String :=
-  (match xs with | [] => (pure "") | [x] => (pure x) | (x :: rest) => (do let __k_b_0 ← (KayoLift.kLift (__kayo_fn_join_strs rest sep)); pure (KayoConcat.kConcat (KayoConcat.kConcat x sep) __k_b_0)))
-@[expose] section
-inductive kayo_format_bytes_decIn where
-  | call_format_bytes_dec (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String))
-inductive kayo_format_bytes_decOut where
-  | ret_format_bytes_dec : String → kayo_format_bytes_decOut
-abbrev __kayo_req_format_bytes_dec {ε : Type} (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : KayoBody kayo_format_bytes_decIn kayo_format_bytes_decOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_bytes_dec bs idx len acc)) fun
-    | .ret_format_bytes_dec v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_format_bytes_dec (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : KayoBody kayo_format_bytes_decIn kayo_format_bytes_decOut Empty String :=
-  (if (decide (idx >= len)) then (KayoLift.kLift (__kayo_fn_join_strs acc ", ")) else (let b := (KayoBytes.getOr bs idx (0 : UInt8)); (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); (__kayo_req_format_bytes_dec bs __k_arg_1 len (acc ++ [(toString (b : UInt8))])))))
-def kayo_format_bytes_dec_body : kayo_format_bytes_decIn → KayoBody kayo_format_bytes_decIn kayo_format_bytes_decOut Empty kayo_format_bytes_decOut
-  | .call_format_bytes_dec bs idx len acc => do let v ← __kayo_body_format_bytes_dec bs idx len acc; pure (.ret_format_bytes_dec v)
-def kayo_format_bytes_dec_step (r : kayo_format_bytes_decIn → Outcome kayo_format_bytes_decOut) (s : kayo_format_bytes_decIn) := (kayo_format_bytes_dec_body s).run r
-theorem kayo_format_bytes_dec_fuel_mono : FuelMono (runFuel kayo_format_bytes_dec_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_format_bytes_dec_body)
-def __kayo_fn_format_bytes_dec_fuel (fuel : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : Outcome String := do
-  match ← runFuel kayo_format_bytes_dec_step fuel (.call_format_bytes_dec bs idx len acc) with
-  | .ret_format_bytes_dec v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_bytes_dec := @__kayo_fn_format_bytes_dec_fuel
-def __kayo_fn_format_bytes_dec (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : Outcome String := __kayo_fn_format_bytes_dec_fuel defaultFuel bs idx len acc
-end
-def __kayo_fn_hex_digit_lower (d : Int) : String :=
-  (match d with | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4" | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | 9 => "9" | 10 => "a" | 11 => "b" | 12 => "c" | 13 => "d" | 14 => "e" | _ => "f")
-@[expose] section
-inductive kayo_hex_fixed_lowerIn where
-  | call_hex_fixed_lower (n : Int) (digits : Int)
-inductive kayo_hex_fixed_lowerOut where
-  | ret_hex_fixed_lower : String → kayo_hex_fixed_lowerOut
-abbrev __kayo_req_hex_fixed_lower {ε : Type} (n : Int) (digits : Int) : KayoBody kayo_hex_fixed_lowerIn kayo_hex_fixed_lowerOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_hex_fixed_lower n digits)) fun
-    | .ret_hex_fixed_lower v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_hex_fixed_lower (n : Int) (digits : Int) : KayoBody kayo_hex_fixed_lowerIn kayo_hex_fixed_lowerOut Empty String :=
-  (if (decide (digits <= (0 : Int))) then (pure "") else (do let __k_a_2 ← (do let __k_arg_0 ← (KayoLift.kLift (KayoInt.kDiv n (16 : Int))); let __k_arg_1 ← (KayoLift.kLift (KayoInt.kSub digits (1 : Int))); (__kayo_req_hex_fixed_lower __k_arg_0 __k_arg_1)); let __k_b_4 ← (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kRem n (16 : Int))); pure (__kayo_fn_hex_digit_lower __k_arg_3)); pure (KayoConcat.kConcat __k_a_2 __k_b_4)))
-def kayo_hex_fixed_lower_body : kayo_hex_fixed_lowerIn → KayoBody kayo_hex_fixed_lowerIn kayo_hex_fixed_lowerOut Empty kayo_hex_fixed_lowerOut
-  | .call_hex_fixed_lower n digits => do let v ← __kayo_body_hex_fixed_lower n digits; pure (.ret_hex_fixed_lower v)
-def kayo_hex_fixed_lower_step (r : kayo_hex_fixed_lowerIn → Outcome kayo_hex_fixed_lowerOut) (s : kayo_hex_fixed_lowerIn) := (kayo_hex_fixed_lower_body s).run r
-theorem kayo_hex_fixed_lower_fuel_mono : FuelMono (runFuel kayo_hex_fixed_lower_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_hex_fixed_lower_body)
-def __kayo_fn_hex_fixed_lower_fuel (fuel : Nat) (n : Int) (digits : Int) : Outcome String := do
-  match ← runFuel kayo_hex_fixed_lower_step fuel (.call_hex_fixed_lower n digits) with
-  | .ret_hex_fixed_lower v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_hex_fixed_lower := @__kayo_fn_hex_fixed_lower_fuel
-def __kayo_fn_hex_fixed_lower (n : Int) (digits : Int) : Outcome String := __kayo_fn_hex_fixed_lower_fuel defaultFuel n digits
-end
-@[expose] section
 inductive kayo_byte_key_beforeIn where
   | call_byte_key_before (a : KayoBytes) (b : KayoBytes) (i : UInt64)
 inductive kayo_byte_key_beforeOut where
@@ -332,134 +259,6 @@ def __kayo_fn_insert_entry {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] [Kayo
   ((match entries with | [] => (pure [pair]) | (head :: rest) => (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_key_before (pair).fst (head).fst)); if __k_if_0 then (pure ([pair] ++ entries)) else (do let __k_b_1 ← (KayoBody.lift (__kayo_fn_insert_entry pair rest)); pure ([head] ++ __k_b_1)))) : KayoBody Unit Unit Empty (List (KVal × V))).run (fun _ => .timeout)
 @[expose] def __kayo_fn_ordered_entries {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] [KayoCmp V] (m : (KayoMap KVal V)) : Outcome (List (KVal × V)) :=
   ((do let __k_fl_0 ← (pure (m).entries); let __k_fi_1 ← (pure ([] : List (KVal × V))); __k_fl_0.foldlM (fun acc pair => (KayoBody.lift (__kayo_fn_insert_entry pair acc))) __k_fi_1) : KayoBody Unit Unit Empty (List (KVal × V))).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_format_val_listIn where
-  | call_format_val_list (xs : (List KVal))
-  | call_format_set_entries (entries : (List (KVal × Bool)))
-  | call_format_struct_fields (entries : (List (String × KVal)))
-  | call_format_pool_item (v : KVal)
-  | call_format_pool_entries (entries : (List (Int × KVal)))
-  | call_format_ntuple (xs : (List KVal))
-  | call_format_map_entries (entries : (List (KVal × KVal)))
-  | call_format_val (v : KVal)
-inductive kayo_format_val_listOut where
-  | ret_format_val_list : String → kayo_format_val_listOut
-  | ret_format_set_entries : String → kayo_format_val_listOut
-  | ret_format_struct_fields : String → kayo_format_val_listOut
-  | ret_format_pool_item : String → kayo_format_val_listOut
-  | ret_format_pool_entries : String → kayo_format_val_listOut
-  | ret_format_ntuple : String → kayo_format_val_listOut
-  | ret_format_map_entries : String → kayo_format_val_listOut
-  | ret_format_val : String → kayo_format_val_listOut
-abbrev __kayo_req_format_val_list {ε : Type} (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_val_list xs)) fun
-    | .ret_format_val_list v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_set_entries {ε : Type} (entries : (List (KVal × Bool))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_set_entries entries)) fun
-    | .ret_format_set_entries v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_struct_fields {ε : Type} (entries : (List (String × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_struct_fields entries)) fun
-    | .ret_format_struct_fields v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_pool_item {ε : Type} (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_pool_item v)) fun
-    | .ret_format_pool_item v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_pool_entries {ε : Type} (entries : (List (Int × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_pool_entries entries)) fun
-    | .ret_format_pool_entries v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_ntuple {ε : Type} (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_ntuple xs)) fun
-    | .ret_format_ntuple v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_map_entries {ε : Type} (entries : (List (KVal × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_map_entries entries)) fun
-    | .ret_format_map_entries v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_format_val {ε : Type} (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_format_val v)) fun
-    | .ret_format_val v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_format_val_list (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (do let __k_arg_4 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let v := __fold_el_1; (do let __k_e_3 ← ((__kayo_req_format_val v)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_4 ", "))
-def __kayo_body_format_set_entries (entries : (List (KVal × Bool))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (do let __k_arg_4 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_3 ← (match p with | (k, _) => ((__kayo_req_format_val k))); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_4 ", "))
-def __kayo_body_format_struct_fields (entries : (List (String × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (do let __k_arg_5 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_4 ← (match p with | (k, v) => (do let __k_b_3 ← ((__kayo_req_format_val v)); pure (KayoConcat.kConcat (KayoConcat.kConcat k ": ") __k_b_3))); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_5 ", "))
-def __kayo_body_format_pool_item (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (match v with | (KVal.List steps) => (let __k_scrut_0 := (steps).reverse; (match __k_scrut_0 with | ((KVal.Step mname tps st _) :: _) => (match st with | (KVal.Unit ) => (do let __k_a_2 ← (do let __k_b_1 ← ((__kayo_req_format_struct_fields (tps).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" mname) "__Inst{") __k_b_1)); pure (KayoConcat.kConcat __k_a_2 "})")) | (KVal.Ctor en vn _) => (let with_st := (KayoMap.insert tps "__state" (KVal.Ctor (KayoConcat.kConcat en "__State") vn ([] : List KVal))); (do let __k_a_5 ← (do let __k_b_4 ← ((__kayo_req_format_struct_fields (with_st).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" mname) "__Inst{") __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "})"))) | _ => ((__kayo_req_format_val v))) | _ => ((__kayo_req_format_val v)))) | _ => ((__kayo_req_format_val v)))
-def __kayo_body_format_pool_entries (entries : (List (Int × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (do let __k_arg_5 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_4 ← (match p with | (k, v) => (do let __k_b_3 ← ((__kayo_req_format_pool_item v)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (k : Int))) ") => ") __k_b_3))); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_5 ", "))
-def __kayo_body_format_ntuple (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (match xs with | [] => (pure "unit") | [x] => ((__kayo_req_format_val x)) | (x :: rest) => (do let __k_a_4 ← (do let __k_a_2 ← (do let __k_a_1 ← (do let __k_b_0 ← ((__kayo_req_format_val x)); pure (KayoConcat.kConcat "tuple(" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 ", ")); let __k_b_3 ← ((__kayo_req_format_ntuple rest)); pure (KayoConcat.kConcat __k_a_2 __k_b_3)); pure (KayoConcat.kConcat __k_a_4 ")")))
-def __kayo_body_format_map_entries (entries : (List (KVal × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (do let __k_arg_7 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_6 ← (match p with | (k, v) => (do let __k_a_4 ← (do let __k_a_3 ← ((__kayo_req_format_val k)); pure (KayoConcat.kConcat __k_a_3 " => ")); let __k_b_5 ← ((__kayo_req_format_val v)); pure (KayoConcat.kConcat __k_a_4 __k_b_5))); pure (__fold_acc_0 ++ [__k_e_6])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_7 ", "))
-def __kayo_body_format_val (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
-  (match v with | (KVal.Unit ) => (pure "unit") | (KVal.Bool b) => (if b then (pure "bool(true)") else (pure "bool(false)")) | (KVal.Int _ n) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (n : Int))) ")")) | (KVal.U256Val u) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (KayoU256.toStr u)) ")")) | (KVal.F32Val f) => (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF32.toBits f).toNat) (8 : Int))); pure (KayoConcat.kConcat "f32(0x" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 ")")) | (KVal.F64Val f) => (do let __k_a_3 ← (do let __k_b_2 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF64.toBits f).toNat) (16 : Int))); pure (KayoConcat.kConcat "f64(0x" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ")")) | (KVal.Str s) => (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_escape_canon_str_loop s (0 : UInt64) (0 : UInt64))); pure (KayoConcat.kConcat "str(\"" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "\")")) | (KVal.Bytes bs) => (do let __k_a_7 ← (do let __k_b_6 ← (KayoBody.lift (__kayo_fn_format_bytes_dec bs (0 : UInt64) (KayoBytes.len bs) ([] : List String))); pure (KayoConcat.kConcat "bytes([" __k_b_6)); pure (KayoConcat.kConcat __k_a_7 "])")) | (KVal.NoneVal ) => (pure "none") | (KVal.SomeVal inner) => (do let __k_a_9 ← (do let __k_b_8 ← ((__kayo_req_format_val inner)); pure (KayoConcat.kConcat "some(" __k_b_8)); pure (KayoConcat.kConcat __k_a_9 ")")) | (KVal.OkVal inner) => (do let __k_a_11 ← (do let __k_b_10 ← ((__kayo_req_format_val inner)); pure (KayoConcat.kConcat "ok(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 ")")) | (KVal.ErrVal inner) => (do let __k_a_13 ← (do let __k_b_12 ← ((__kayo_req_format_val inner)); pure (KayoConcat.kConcat "err(" __k_b_12)); pure (KayoConcat.kConcat __k_a_13 ")")) | (KVal.Tuple a b) => (do let __k_a_18 ← (do let __k_a_16 ← (do let __k_a_15 ← (do let __k_b_14 ← ((__kayo_req_format_val a)); pure (KayoConcat.kConcat "tuple(" __k_b_14)); pure (KayoConcat.kConcat __k_a_15 ", ")); let __k_b_17 ← ((__kayo_req_format_val b)); pure (KayoConcat.kConcat __k_a_16 __k_b_17)); pure (KayoConcat.kConcat __k_a_18 ")")) | (KVal.NTuple xs) => ((__kayo_req_format_ntuple xs)) | (KVal.List xs) => (do let __k_a_20 ← (do let __k_b_19 ← ((__kayo_req_format_val_list xs)); pure (KayoConcat.kConcat "list([" __k_b_19)); pure (KayoConcat.kConcat __k_a_20 "])")) | (KVal.Map m) => (do let __k_a_23 ← (do let __k_b_22 ← (do let __k_arg_21 ← (KayoBody.lift (__kayo_fn_ordered_entries m)); (__kayo_req_format_map_entries __k_arg_21)); pure (KayoConcat.kConcat "map({" __k_b_22)); pure (KayoConcat.kConcat __k_a_23 "})")) | (KVal.Set s) => (do let __k_a_26 ← (do let __k_b_25 ← (do let __k_arg_24 ← (KayoBody.lift (__kayo_fn_ordered_entries s)); (__kayo_req_format_set_entries __k_arg_24)); pure (KayoConcat.kConcat "set({" __k_b_25)); pure (KayoConcat.kConcat __k_a_26 "})")) | (KVal.Struct name fs) => (do let __k_a_28 ← (do let __k_b_27 ← ((__kayo_req_format_struct_fields (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" name) "{") __k_b_27)); pure (KayoConcat.kConcat __k_a_28 "})")) | (KVal.Ctor en vn args) => (if ((UInt64.ofNat (args).length) == (0 : UInt64)) then (pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) ")")) else (do let __k_a_30 ← (do let __k_b_29 ← ((__kayo_req_format_val_list args)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) "(") __k_b_29)); pure (KayoConcat.kConcat __k_a_30 "))"))) | (KVal.CtorStruct en vn fs) => (do let __k_a_32 ← (do let __k_b_31 ← ((__kayo_req_format_struct_fields (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor_struct(" en) "::") vn) "{") __k_b_31)); pure (KayoConcat.kConcat __k_a_32 "})")) | (KVal.Step m tps st ev) => (do let __k_a_40 ← (do let __k_a_38 ← (do let __k_a_37 ← (do let __k_a_35 ← (do let __k_a_34 ← (do let __k_b_33 ← ((__kayo_req_format_val st)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "step(" m) ", state=") __k_b_33)); pure (KayoConcat.kConcat __k_a_34 ", tapes={")); let __k_b_36 ← ((__kayo_req_format_struct_fields (tps).entries)); pure (KayoConcat.kConcat __k_a_35 __k_b_36)); pure (KayoConcat.kConcat __k_a_37 "}, event=")); let __k_b_39 ← ((__kayo_req_format_val ev)); pure (KayoConcat.kConcat __k_a_38 __k_b_39)); pure (KayoConcat.kConcat __k_a_40 ")")) | (KVal.Pool m next_id items) => (do let __k_a_44 ← (do let __k_a_43 ← (do let __k_a_42 ← (do let __k_b_41 ← ((__kayo_req_format_pool_entries (items).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(Pool__" m) "{items: map({") __k_b_41)); pure (KayoConcat.kConcat __k_a_42 "}), next_id: int(")); pure (KayoConcat.kConcat __k_a_43 (toString (next_id : Int)))); pure (KayoConcat.kConcat __k_a_44 ")})")) | (KVal.Closure _ _ _) => (pure "closure"))
-def kayo_format_val_list_body : kayo_format_val_listIn → KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty kayo_format_val_listOut
-  | .call_format_val_list xs => do let v ← __kayo_body_format_val_list xs; pure (.ret_format_val_list v)
-  | .call_format_set_entries entries => do let v ← __kayo_body_format_set_entries entries; pure (.ret_format_set_entries v)
-  | .call_format_struct_fields entries => do let v ← __kayo_body_format_struct_fields entries; pure (.ret_format_struct_fields v)
-  | .call_format_pool_item v => do let v ← __kayo_body_format_pool_item v; pure (.ret_format_pool_item v)
-  | .call_format_pool_entries entries => do let v ← __kayo_body_format_pool_entries entries; pure (.ret_format_pool_entries v)
-  | .call_format_ntuple xs => do let v ← __kayo_body_format_ntuple xs; pure (.ret_format_ntuple v)
-  | .call_format_map_entries entries => do let v ← __kayo_body_format_map_entries entries; pure (.ret_format_map_entries v)
-  | .call_format_val v => do let v ← __kayo_body_format_val v; pure (.ret_format_val v)
-def kayo_format_val_list_step (r : kayo_format_val_listIn → Outcome kayo_format_val_listOut) (s : kayo_format_val_listIn) := (kayo_format_val_list_body s).run r
-theorem kayo_format_val_list_fuel_mono : FuelMono (runFuel kayo_format_val_list_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_format_val_list_body)
-def __kayo_fn_format_val_list_fuel (fuel : Nat) (xs : (List KVal)) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_val_list xs) with
-  | .ret_format_val_list v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_val_list := @__kayo_fn_format_val_list_fuel
-def __kayo_fn_format_val_list (xs : (List KVal)) : Outcome String := __kayo_fn_format_val_list_fuel defaultFuel xs
-def __kayo_fn_format_set_entries_fuel (fuel : Nat) (entries : (List (KVal × Bool))) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_set_entries entries) with
-  | .ret_format_set_entries v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_set_entries := @__kayo_fn_format_set_entries_fuel
-def __kayo_fn_format_set_entries (entries : (List (KVal × Bool))) : Outcome String := __kayo_fn_format_set_entries_fuel defaultFuel entries
-def __kayo_fn_format_struct_fields_fuel (fuel : Nat) (entries : (List (String × KVal))) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_struct_fields entries) with
-  | .ret_format_struct_fields v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_struct_fields := @__kayo_fn_format_struct_fields_fuel
-def __kayo_fn_format_struct_fields (entries : (List (String × KVal))) : Outcome String := __kayo_fn_format_struct_fields_fuel defaultFuel entries
-def __kayo_fn_format_pool_item_fuel (fuel : Nat) (v : KVal) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_pool_item v) with
-  | .ret_format_pool_item v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_pool_item := @__kayo_fn_format_pool_item_fuel
-def __kayo_fn_format_pool_item (v : KVal) : Outcome String := __kayo_fn_format_pool_item_fuel defaultFuel v
-def __kayo_fn_format_pool_entries_fuel (fuel : Nat) (entries : (List (Int × KVal))) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_pool_entries entries) with
-  | .ret_format_pool_entries v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_pool_entries := @__kayo_fn_format_pool_entries_fuel
-def __kayo_fn_format_pool_entries (entries : (List (Int × KVal))) : Outcome String := __kayo_fn_format_pool_entries_fuel defaultFuel entries
-def __kayo_fn_format_ntuple_fuel (fuel : Nat) (xs : (List KVal)) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_ntuple xs) with
-  | .ret_format_ntuple v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_ntuple := @__kayo_fn_format_ntuple_fuel
-def __kayo_fn_format_ntuple (xs : (List KVal)) : Outcome String := __kayo_fn_format_ntuple_fuel defaultFuel xs
-def __kayo_fn_format_map_entries_fuel (fuel : Nat) (entries : (List (KVal × KVal))) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_map_entries entries) with
-  | .ret_format_map_entries v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_map_entries := @__kayo_fn_format_map_entries_fuel
-def __kayo_fn_format_map_entries (entries : (List (KVal × KVal))) : Outcome String := __kayo_fn_format_map_entries_fuel defaultFuel entries
-def __kayo_fn_format_val_fuel (fuel : Nat) (v : KVal) : Outcome String := do
-  match ← runFuel kayo_format_val_list_step fuel (.call_format_val v) with
-  | .ret_format_val v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_format_val := @__kayo_fn_format_val_fuel
-def __kayo_fn_format_val (v : KVal) : Outcome String := __kayo_fn_format_val_fuel defaultFuel v
-end
 def __kayo_fn_join_hint (a : WidthHint) (b : WidthHint) : WidthHint :=
   Id.run ((let __k_scrut_0 := (a, b); (match __k_scrut_0 with | ((WidthHint.Required _), _) => (pure a) | (_, (WidthHint.Required _)) => (pure b) | ((WidthHint.Binding ), (WidthHint.Fixed t)) | ((WidthHint.Fixed t), (WidthHint.Binding )) => (pure (WidthHint.Required t)) | ((WidthHint.Unknown ), _) => (pure b) | _ => (pure a))) : Id WidthHint)
 def __kayo_fn_only_constraint (h : WidthHint) : WidthHint :=
@@ -680,6 +479,207 @@ def __kayo_fn_tape_or_inits_to_field_inits (xs : (List KTapeOrInit)) : KayoRes (
 termination_by structural xs
 @[expose] def __kayo_fn_rule_params_vec (ps : (Option KOptRuleParams)) : KayoRes (List KParam) :=
   (match ps with | (Option.some (KOptRuleParams.Params xs)) => (pure xs) | Option.none => (pure ([] : List KParam)))
+@[expose] section
+inductive kayo_escape_canon_str_loopIn where
+  | call_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64)
+inductive kayo_escape_canon_str_loopOut where
+  | ret_escape_canon_str_loop : String → kayo_escape_canon_str_loopOut
+abbrev __kayo_req_escape_canon_str_loop {ε : Type} (s : String) (start : UInt64) (idx : UInt64) : KayoBody kayo_escape_canon_str_loopIn kayo_escape_canon_str_loopOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_escape_canon_str_loop s start idx)) fun
+    | .ret_escape_canon_str_loop v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64) : KayoBody kayo_escape_canon_str_loopIn kayo_escape_canon_str_loopOut Empty String :=
+  (if (decide (idx >= (UInt64.ofNat (s).utf8ByteSize))) then (pure (kayoStrSlice s start idx)) else (do let __k_lv_1 ← (let __k_scrut_0 := (kayoStrByteAt s idx); (match __k_scrut_0 with | (Option.some 92) => (pure "\\\\") | (Option.some 34) => (pure "\\\"") | (Option.some 10) => (pure "\\n") | (Option.some 13) => (pure "\\r") | (Option.some 9) => (pure "\\t") | (Option.some 0) => (pure "\\0") | _ => (pure ""))); (let piece := __k_lv_1; (if (piece == "") then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); (__kayo_req_escape_canon_str_loop s start __k_arg_2)) else (do let __k_b_5 ← (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); let __k_arg_4 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); (__kayo_req_escape_canon_str_loop s __k_arg_3 __k_arg_4)); pure (KayoConcat.kConcat (KayoConcat.kConcat (kayoStrSlice s start idx) piece) __k_b_5))))))
+def kayo_escape_canon_str_loop_body : kayo_escape_canon_str_loopIn → KayoBody kayo_escape_canon_str_loopIn kayo_escape_canon_str_loopOut Empty kayo_escape_canon_str_loopOut
+  | .call_escape_canon_str_loop s start idx => do let v ← __kayo_body_escape_canon_str_loop s start idx; pure (.ret_escape_canon_str_loop v)
+def kayo_escape_canon_str_loop_step (r : kayo_escape_canon_str_loopIn → Outcome kayo_escape_canon_str_loopOut) (s : kayo_escape_canon_str_loopIn) := (kayo_escape_canon_str_loop_body s).run r
+theorem kayo_escape_canon_str_loop_fuel_mono : FuelMono (runFuel kayo_escape_canon_str_loop_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_escape_canon_str_loop_body)
+def __kayo_fn_escape_canon_str_loop_fuel (fuel : Nat) (s : String) (start : UInt64) (idx : UInt64) : Outcome String := do
+  match ← runFuel kayo_escape_canon_str_loop_step fuel (.call_escape_canon_str_loop s start idx) with
+  | .ret_escape_canon_str_loop v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_escape_canon_str_loop := @__kayo_fn_escape_canon_str_loop_fuel
+def __kayo_fn_escape_canon_str_loop (s : String) (start : UInt64) (idx : UInt64) : Outcome String := __kayo_fn_escape_canon_str_loop_fuel defaultFuel s start idx
+end
+def __kayo_fn_join_strs (xs : (List String)) (sep : String) : KayoRes String :=
+  (match xs with | [] => (pure "") | [x] => (pure x) | (x :: rest) => (do let __k_b_0 ← (KayoLift.kLift (__kayo_fn_join_strs rest sep)); pure (KayoConcat.kConcat (KayoConcat.kConcat x sep) __k_b_0)))
+@[expose] section
+inductive kayo_format_bytes_decIn where
+  | call_format_bytes_dec (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String))
+inductive kayo_format_bytes_decOut where
+  | ret_format_bytes_dec : String → kayo_format_bytes_decOut
+abbrev __kayo_req_format_bytes_dec {ε : Type} (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : KayoBody kayo_format_bytes_decIn kayo_format_bytes_decOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_bytes_dec bs idx len acc)) fun
+    | .ret_format_bytes_dec v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_format_bytes_dec (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : KayoBody kayo_format_bytes_decIn kayo_format_bytes_decOut Empty String :=
+  (if (decide (idx >= len)) then (KayoLift.kLift (__kayo_fn_join_strs acc ", ")) else (let b := (KayoBytes.getOr bs idx (0 : UInt8)); (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kAdd idx (1 : UInt64))); (__kayo_req_format_bytes_dec bs __k_arg_1 len (acc ++ [(toString (b : UInt8))])))))
+def kayo_format_bytes_dec_body : kayo_format_bytes_decIn → KayoBody kayo_format_bytes_decIn kayo_format_bytes_decOut Empty kayo_format_bytes_decOut
+  | .call_format_bytes_dec bs idx len acc => do let v ← __kayo_body_format_bytes_dec bs idx len acc; pure (.ret_format_bytes_dec v)
+def kayo_format_bytes_dec_step (r : kayo_format_bytes_decIn → Outcome kayo_format_bytes_decOut) (s : kayo_format_bytes_decIn) := (kayo_format_bytes_dec_body s).run r
+theorem kayo_format_bytes_dec_fuel_mono : FuelMono (runFuel kayo_format_bytes_dec_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_format_bytes_dec_body)
+def __kayo_fn_format_bytes_dec_fuel (fuel : Nat) (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : Outcome String := do
+  match ← runFuel kayo_format_bytes_dec_step fuel (.call_format_bytes_dec bs idx len acc) with
+  | .ret_format_bytes_dec v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_bytes_dec := @__kayo_fn_format_bytes_dec_fuel
+def __kayo_fn_format_bytes_dec (bs : KayoBytes) (idx : UInt64) (len : UInt64) (acc : (List String)) : Outcome String := __kayo_fn_format_bytes_dec_fuel defaultFuel bs idx len acc
+end
+def __kayo_fn_hex_digit_lower (d : Int) : String :=
+  (match d with | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4" | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | 9 => "9" | 10 => "a" | 11 => "b" | 12 => "c" | 13 => "d" | 14 => "e" | _ => "f")
+@[expose] section
+inductive kayo_hex_fixed_lowerIn where
+  | call_hex_fixed_lower (n : Int) (digits : Int)
+inductive kayo_hex_fixed_lowerOut where
+  | ret_hex_fixed_lower : String → kayo_hex_fixed_lowerOut
+abbrev __kayo_req_hex_fixed_lower {ε : Type} (n : Int) (digits : Int) : KayoBody kayo_hex_fixed_lowerIn kayo_hex_fixed_lowerOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_hex_fixed_lower n digits)) fun
+    | .ret_hex_fixed_lower v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_hex_fixed_lower (n : Int) (digits : Int) : KayoBody kayo_hex_fixed_lowerIn kayo_hex_fixed_lowerOut Empty String :=
+  (if (decide (digits <= (0 : Int))) then (pure "") else (do let __k_a_2 ← (do let __k_arg_0 ← (KayoLift.kLift (KayoInt.kDiv n (16 : Int))); let __k_arg_1 ← (KayoLift.kLift (KayoInt.kSub digits (1 : Int))); (__kayo_req_hex_fixed_lower __k_arg_0 __k_arg_1)); let __k_b_4 ← (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kRem n (16 : Int))); pure (__kayo_fn_hex_digit_lower __k_arg_3)); pure (KayoConcat.kConcat __k_a_2 __k_b_4)))
+def kayo_hex_fixed_lower_body : kayo_hex_fixed_lowerIn → KayoBody kayo_hex_fixed_lowerIn kayo_hex_fixed_lowerOut Empty kayo_hex_fixed_lowerOut
+  | .call_hex_fixed_lower n digits => do let v ← __kayo_body_hex_fixed_lower n digits; pure (.ret_hex_fixed_lower v)
+def kayo_hex_fixed_lower_step (r : kayo_hex_fixed_lowerIn → Outcome kayo_hex_fixed_lowerOut) (s : kayo_hex_fixed_lowerIn) := (kayo_hex_fixed_lower_body s).run r
+theorem kayo_hex_fixed_lower_fuel_mono : FuelMono (runFuel kayo_hex_fixed_lower_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_hex_fixed_lower_body)
+def __kayo_fn_hex_fixed_lower_fuel (fuel : Nat) (n : Int) (digits : Int) : Outcome String := do
+  match ← runFuel kayo_hex_fixed_lower_step fuel (.call_hex_fixed_lower n digits) with
+  | .ret_hex_fixed_lower v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_hex_fixed_lower := @__kayo_fn_hex_fixed_lower_fuel
+def __kayo_fn_hex_fixed_lower (n : Int) (digits : Int) : Outcome String := __kayo_fn_hex_fixed_lower_fuel defaultFuel n digits
+end
+@[expose] section
+inductive kayo_format_val_listIn where
+  | call_format_val_list (xs : (List KVal))
+  | call_format_set_entries (entries : (List (KVal × Bool)))
+  | call_format_struct_fields (entries : (List (String × KVal)))
+  | call_format_pool_item (v : KVal)
+  | call_format_pool_entries (entries : (List (Int × KVal)))
+  | call_format_ntuple (xs : (List KVal))
+  | call_format_map_entries (entries : (List (KVal × KVal)))
+  | call_format_val (v : KVal)
+inductive kayo_format_val_listOut where
+  | ret_format_val_list : String → kayo_format_val_listOut
+  | ret_format_set_entries : String → kayo_format_val_listOut
+  | ret_format_struct_fields : String → kayo_format_val_listOut
+  | ret_format_pool_item : String → kayo_format_val_listOut
+  | ret_format_pool_entries : String → kayo_format_val_listOut
+  | ret_format_ntuple : String → kayo_format_val_listOut
+  | ret_format_map_entries : String → kayo_format_val_listOut
+  | ret_format_val : String → kayo_format_val_listOut
+abbrev __kayo_req_format_val_list {ε : Type} (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_val_list xs)) fun
+    | .ret_format_val_list v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_format_set_entries {ε : Type} (entries : (List (KVal × Bool))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_set_entries entries)) fun
+    | .ret_format_set_entries v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_format_struct_fields {ε : Type} (entries : (List (String × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_struct_fields entries)) fun
+    | .ret_format_struct_fields v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_format_pool_item {ε : Type} (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_pool_item v)) fun
+    | .ret_format_pool_item v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_format_pool_entries {ε : Type} (entries : (List (Int × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_pool_entries entries)) fun
+    | .ret_format_pool_entries v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_format_ntuple {ε : Type} (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_ntuple xs)) fun
+    | .ret_format_ntuple v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_format_map_entries {ε : Type} (entries : (List (KVal × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_map_entries entries)) fun
+    | .ret_format_map_entries v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_format_val {ε : Type} (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_format_val v)) fun
+    | .ret_format_val v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_format_val_list (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (do let __k_arg_4 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let v := __fold_el_1; (do let __k_e_3 ← ((__kayo_req_format_val v)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_4 ", "))
+def __kayo_body_format_set_entries (entries : (List (KVal × Bool))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (do let __k_arg_4 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_3 ← (match p with | (k, _) => ((__kayo_req_format_val k))); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_4 ", "))
+def __kayo_body_format_struct_fields (entries : (List (String × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (do let __k_arg_5 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_4 ← (match p with | (k, v) => (do let __k_b_3 ← ((__kayo_req_format_val v)); pure (KayoConcat.kConcat (KayoConcat.kConcat k ": ") __k_b_3))); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_5 ", "))
+def __kayo_body_format_pool_item (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (match v with | (KVal.List steps) => (let __k_scrut_0 := (steps).reverse; (match __k_scrut_0 with | ((KVal.Step mname tps st _) :: _) => (match st with | (KVal.Unit ) => (do let __k_a_2 ← (do let __k_b_1 ← ((__kayo_req_format_struct_fields (tps).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" mname) "__Inst{") __k_b_1)); pure (KayoConcat.kConcat __k_a_2 "})")) | (KVal.Ctor en vn _) => (let with_st := (KayoMap.insert tps "__state" (KVal.Ctor (KayoConcat.kConcat en "__State") vn ([] : List KVal))); (do let __k_a_5 ← (do let __k_b_4 ← ((__kayo_req_format_struct_fields (with_st).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" mname) "__Inst{") __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "})"))) | _ => ((__kayo_req_format_val v))) | _ => ((__kayo_req_format_val v)))) | _ => ((__kayo_req_format_val v)))
+def __kayo_body_format_pool_entries (entries : (List (Int × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (do let __k_arg_5 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_4 ← (match p with | (k, v) => (do let __k_b_3 ← ((__kayo_req_format_pool_item v)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (k : Int))) ") => ") __k_b_3))); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_5 ", "))
+def __kayo_body_format_ntuple (xs : (List KVal)) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (match xs with | [] => (pure "unit") | [x] => ((__kayo_req_format_val x)) | (x :: rest) => (do let __k_a_4 ← (do let __k_a_2 ← (do let __k_a_1 ← (do let __k_b_0 ← ((__kayo_req_format_val x)); pure (KayoConcat.kConcat "tuple(" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 ", ")); let __k_b_3 ← ((__kayo_req_format_ntuple rest)); pure (KayoConcat.kConcat __k_a_2 __k_b_3)); pure (KayoConcat.kConcat __k_a_4 ")")))
+def __kayo_body_format_map_entries (entries : (List (KVal × KVal))) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (do let __k_arg_7 ← (do let __k_fl_0 ← (pure entries); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_6 ← (match p with | (k, v) => (do let __k_a_4 ← (do let __k_a_3 ← ((__kayo_req_format_val k)); pure (KayoConcat.kConcat __k_a_3 " => ")); let __k_b_5 ← ((__kayo_req_format_val v)); pure (KayoConcat.kConcat __k_a_4 __k_b_5))); pure (__fold_acc_0 ++ [__k_e_6])))) __k_fi_1); KayoLift.kLift (__kayo_fn_join_strs __k_arg_7 ", "))
+def __kayo_body_format_val (v : KVal) : KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty String :=
+  (match v with | (KVal.Unit ) => (pure "unit") | (KVal.Bool b) => (if b then (pure "bool(true)") else (pure "bool(false)")) | (KVal.Int _ n) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (toString (n : Int))) ")")) | (KVal.U256Val u) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "int(" (KayoU256.toStr u)) ")")) | (KVal.F32Val f) => (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF32.toBits f).toNat) (8 : Int))); pure (KayoConcat.kConcat "f32(0x" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 ")")) | (KVal.F64Val f) => (do let __k_a_3 ← (do let __k_b_2 ← (KayoBody.lift (__kayo_fn_hex_fixed_lower (Int.ofNat (KayoF64.toBits f).toNat) (16 : Int))); pure (KayoConcat.kConcat "f64(0x" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ")")) | (KVal.Str s) => (do let __k_a_5 ← (do let __k_b_4 ← (KayoBody.lift (__kayo_fn_escape_canon_str_loop s (0 : UInt64) (0 : UInt64))); pure (KayoConcat.kConcat "str(\"" __k_b_4)); pure (KayoConcat.kConcat __k_a_5 "\")")) | (KVal.Bytes bs) => (do let __k_a_7 ← (do let __k_b_6 ← (KayoBody.lift (__kayo_fn_format_bytes_dec bs (0 : UInt64) (KayoBytes.len bs) ([] : List String))); pure (KayoConcat.kConcat "bytes([" __k_b_6)); pure (KayoConcat.kConcat __k_a_7 "])")) | (KVal.NoneVal ) => (pure "none") | (KVal.SomeVal inner) => (do let __k_a_9 ← (do let __k_b_8 ← ((__kayo_req_format_val inner)); pure (KayoConcat.kConcat "some(" __k_b_8)); pure (KayoConcat.kConcat __k_a_9 ")")) | (KVal.OkVal inner) => (do let __k_a_11 ← (do let __k_b_10 ← ((__kayo_req_format_val inner)); pure (KayoConcat.kConcat "ok(" __k_b_10)); pure (KayoConcat.kConcat __k_a_11 ")")) | (KVal.ErrVal inner) => (do let __k_a_13 ← (do let __k_b_12 ← ((__kayo_req_format_val inner)); pure (KayoConcat.kConcat "err(" __k_b_12)); pure (KayoConcat.kConcat __k_a_13 ")")) | (KVal.Tuple a b) => (do let __k_a_18 ← (do let __k_a_16 ← (do let __k_a_15 ← (do let __k_b_14 ← ((__kayo_req_format_val a)); pure (KayoConcat.kConcat "tuple(" __k_b_14)); pure (KayoConcat.kConcat __k_a_15 ", ")); let __k_b_17 ← ((__kayo_req_format_val b)); pure (KayoConcat.kConcat __k_a_16 __k_b_17)); pure (KayoConcat.kConcat __k_a_18 ")")) | (KVal.NTuple xs) => ((__kayo_req_format_ntuple xs)) | (KVal.List xs) => (do let __k_a_20 ← (do let __k_b_19 ← ((__kayo_req_format_val_list xs)); pure (KayoConcat.kConcat "list([" __k_b_19)); pure (KayoConcat.kConcat __k_a_20 "])")) | (KVal.Map m) => (do let __k_a_23 ← (do let __k_b_22 ← (do let __k_arg_21 ← (KayoBody.lift (__kayo_fn_ordered_entries m)); (__kayo_req_format_map_entries __k_arg_21)); pure (KayoConcat.kConcat "map({" __k_b_22)); pure (KayoConcat.kConcat __k_a_23 "})")) | (KVal.Set s) => (do let __k_a_26 ← (do let __k_b_25 ← (do let __k_arg_24 ← (KayoBody.lift (__kayo_fn_ordered_entries s)); (__kayo_req_format_set_entries __k_arg_24)); pure (KayoConcat.kConcat "set({" __k_b_25)); pure (KayoConcat.kConcat __k_a_26 "})")) | (KVal.Struct name fs) => (do let __k_a_28 ← (do let __k_b_27 ← ((__kayo_req_format_struct_fields (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(" name) "{") __k_b_27)); pure (KayoConcat.kConcat __k_a_28 "})")) | (KVal.Ctor en vn args) => (if ((UInt64.ofNat (args).length) == (0 : UInt64)) then (pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) ")")) else (do let __k_a_30 ← (do let __k_b_29 ← ((__kayo_req_format_val_list args)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor(" en) "::") vn) "(") __k_b_29)); pure (KayoConcat.kConcat __k_a_30 "))"))) | (KVal.CtorStruct en vn fs) => (do let __k_a_32 ← (do let __k_b_31 ← ((__kayo_req_format_struct_fields (fs).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "ctor_struct(" en) "::") vn) "{") __k_b_31)); pure (KayoConcat.kConcat __k_a_32 "})")) | (KVal.Step m tps st ev) => (do let __k_a_40 ← (do let __k_a_38 ← (do let __k_a_37 ← (do let __k_a_35 ← (do let __k_a_34 ← (do let __k_b_33 ← ((__kayo_req_format_val st)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "step(" m) ", state=") __k_b_33)); pure (KayoConcat.kConcat __k_a_34 ", tapes={")); let __k_b_36 ← ((__kayo_req_format_struct_fields (tps).entries)); pure (KayoConcat.kConcat __k_a_35 __k_b_36)); pure (KayoConcat.kConcat __k_a_37 "}, event=")); let __k_b_39 ← ((__kayo_req_format_val ev)); pure (KayoConcat.kConcat __k_a_38 __k_b_39)); pure (KayoConcat.kConcat __k_a_40 ")")) | (KVal.Pool m next_id items) => (do let __k_a_44 ← (do let __k_a_43 ← (do let __k_a_42 ← (do let __k_b_41 ← ((__kayo_req_format_pool_entries (items).entries)); pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "struct(Pool__" m) "{items: map({") __k_b_41)); pure (KayoConcat.kConcat __k_a_42 "}), next_id: int(")); pure (KayoConcat.kConcat __k_a_43 (toString (next_id : Int)))); pure (KayoConcat.kConcat __k_a_44 ")})")) | (KVal.Closure _ _ _) => (pure "closure"))
+def kayo_format_val_list_body : kayo_format_val_listIn → KayoBody kayo_format_val_listIn kayo_format_val_listOut Empty kayo_format_val_listOut
+  | .call_format_val_list xs => do let v ← __kayo_body_format_val_list xs; pure (.ret_format_val_list v)
+  | .call_format_set_entries entries => do let v ← __kayo_body_format_set_entries entries; pure (.ret_format_set_entries v)
+  | .call_format_struct_fields entries => do let v ← __kayo_body_format_struct_fields entries; pure (.ret_format_struct_fields v)
+  | .call_format_pool_item v => do let v ← __kayo_body_format_pool_item v; pure (.ret_format_pool_item v)
+  | .call_format_pool_entries entries => do let v ← __kayo_body_format_pool_entries entries; pure (.ret_format_pool_entries v)
+  | .call_format_ntuple xs => do let v ← __kayo_body_format_ntuple xs; pure (.ret_format_ntuple v)
+  | .call_format_map_entries entries => do let v ← __kayo_body_format_map_entries entries; pure (.ret_format_map_entries v)
+  | .call_format_val v => do let v ← __kayo_body_format_val v; pure (.ret_format_val v)
+def kayo_format_val_list_step (r : kayo_format_val_listIn → Outcome kayo_format_val_listOut) (s : kayo_format_val_listIn) := (kayo_format_val_list_body s).run r
+theorem kayo_format_val_list_fuel_mono : FuelMono (runFuel kayo_format_val_list_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_format_val_list_body)
+def __kayo_fn_format_val_list_fuel (fuel : Nat) (xs : (List KVal)) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_val_list xs) with
+  | .ret_format_val_list v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_val_list := @__kayo_fn_format_val_list_fuel
+def __kayo_fn_format_val_list (xs : (List KVal)) : Outcome String := __kayo_fn_format_val_list_fuel defaultFuel xs
+def __kayo_fn_format_set_entries_fuel (fuel : Nat) (entries : (List (KVal × Bool))) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_set_entries entries) with
+  | .ret_format_set_entries v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_set_entries := @__kayo_fn_format_set_entries_fuel
+def __kayo_fn_format_set_entries (entries : (List (KVal × Bool))) : Outcome String := __kayo_fn_format_set_entries_fuel defaultFuel entries
+def __kayo_fn_format_struct_fields_fuel (fuel : Nat) (entries : (List (String × KVal))) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_struct_fields entries) with
+  | .ret_format_struct_fields v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_struct_fields := @__kayo_fn_format_struct_fields_fuel
+def __kayo_fn_format_struct_fields (entries : (List (String × KVal))) : Outcome String := __kayo_fn_format_struct_fields_fuel defaultFuel entries
+def __kayo_fn_format_pool_item_fuel (fuel : Nat) (v : KVal) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_pool_item v) with
+  | .ret_format_pool_item v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_pool_item := @__kayo_fn_format_pool_item_fuel
+def __kayo_fn_format_pool_item (v : KVal) : Outcome String := __kayo_fn_format_pool_item_fuel defaultFuel v
+def __kayo_fn_format_pool_entries_fuel (fuel : Nat) (entries : (List (Int × KVal))) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_pool_entries entries) with
+  | .ret_format_pool_entries v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_pool_entries := @__kayo_fn_format_pool_entries_fuel
+def __kayo_fn_format_pool_entries (entries : (List (Int × KVal))) : Outcome String := __kayo_fn_format_pool_entries_fuel defaultFuel entries
+def __kayo_fn_format_ntuple_fuel (fuel : Nat) (xs : (List KVal)) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_ntuple xs) with
+  | .ret_format_ntuple v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_ntuple := @__kayo_fn_format_ntuple_fuel
+def __kayo_fn_format_ntuple (xs : (List KVal)) : Outcome String := __kayo_fn_format_ntuple_fuel defaultFuel xs
+def __kayo_fn_format_map_entries_fuel (fuel : Nat) (entries : (List (KVal × KVal))) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_map_entries entries) with
+  | .ret_format_map_entries v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_map_entries := @__kayo_fn_format_map_entries_fuel
+def __kayo_fn_format_map_entries (entries : (List (KVal × KVal))) : Outcome String := __kayo_fn_format_map_entries_fuel defaultFuel entries
+def __kayo_fn_format_val_fuel (fuel : Nat) (v : KVal) : Outcome String := do
+  match ← runFuel kayo_format_val_list_step fuel (.call_format_val v) with
+  | .ret_format_val v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_format_val := @__kayo_fn_format_val_fuel
+def __kayo_fn_format_val (v : KVal) : Outcome String := __kayo_fn_format_val_fuel defaultFuel v
+end
 def __kayo_fn_opt_with_binds (wh : (Option KOptWith)) : KayoRes (List KHookBind) :=
   (match wh with | (Option.some (KOptWith.With bs)) => (pure bs) | Option.none => (pure ([] : List KHookBind)))
 

@@ -10,13 +10,16 @@ import core_ast::{
     CoreTest,
     CoreTy,
     CoreVal,
+    DataDecl,
     FieldExpr,
     FieldPat,
+    FieldTy,
     MaybeExpr,
     Node,
     Param,
     Signed,
-    VarId
+    VarId,
+    Variant
 };
 
 enum Exit {
@@ -40,6 +43,7 @@ pub struct World {
     constants: Map<Str, CoreVal>,
     functions: Map<Str, CoreFn>,
     hooks: List<EvalHookEntry>,
+    decls: List<DataDecl>,
 }
 
 pub enum CoreFlow {
@@ -387,19 +391,117 @@ partial fn bytes_before(a: Bytes, b: Bytes, i: U64) -> Bool {
     }
 }
 
-partial fn lex_before(xs: List<CoreVal>, ys: List<CoreVal>) -> Bool {
+fn variant_name(v: Variant) -> Str {
+    match v {
+        Variant::Unit(k) | Variant::Tuple(k, _) | Variant::Record(k, _) => k,
+    }
+}
+
+fn variant_rank(vs: List<Variant>, k: Str, i: Int) -> Int {
+    match vs {
+        [] => (-1),
+        [v, rest @ ..] => if variant_name(v) == k {
+            i
+        } else {
+            variant_rank(rest, k, i + 1)
+        },
+    }
+}
+
+fn ctor_rank(ds: List<DataDecl>, n: Str, k: Str) -> Int {
+    match ds {
+        [] => (-1),
+        [DataDecl::Enum(m, _, vs), rest @ ..] => {
+            let r = if m == n {
+                variant_rank(vs, k, 0)
+            } else {
+                (-1)
+            };
+            if r >= 0 {
+                r
+            } else {
+                ctor_rank(rest, n, k)
+            }
+        },
+        [_, rest @ ..] => ctor_rank(rest, n, k),
+    }
+}
+
+fn field_name(f: FieldTy) -> Str {
+    let FieldTy::Field(x, _) = f;
+    x
+}
+
+fn struct_fields(ds: List<DataDecl>, n: Str) -> List<Str> {
+    match ds {
+        [] => [],
+        [DataDecl::Struct(m, _, fs), rest @ ..] => if m == n {
+            List::map(fs, |f| field_name(f))
+        } else {
+            struct_fields(rest, n)
+        },
+        [_, rest @ ..] => struct_fields(rest, n),
+    }
+}
+
+fn record_fields(vs: List<Variant>, k: Str) -> List<Str> {
+    match vs {
+        [] => [],
+        [Variant::Record(x, fs), rest @ ..] => if x == k {
+            List::map(fs, |f| field_name(f))
+        } else {
+            record_fields(rest, k)
+        },
+        [_, rest @ ..] => record_fields(rest, k),
+    }
+}
+
+fn variant_fields(ds: List<DataDecl>, n: Str, k: Str) -> List<Str> {
+    match ds {
+        [] => [],
+        [DataDecl::Enum(m, _, vs), rest @ ..] => if m == n {
+            record_fields(vs, k)
+        } else {
+            variant_fields(rest, n, k)
+        },
+        [_, rest @ ..] => variant_fields(rest, n, k),
+    }
+}
+
+fn ordered_fields(names: List<Str>, fs: Map<Str, CoreVal>) -> List<CoreVal> {
+    match names {
+        [] => field_values(fs),
+        _ => List::filter_map(names, |x| Map::get(fs, x)),
+    }
+}
+
+fn tag_before(ds: List<DataDecl>, n: Str, x: Str, m: Str, y: Str) -> Bool {
+    if n != m {
+        text_before(n, m, 0)
+    } else {
+        let i = ctor_rank(ds, n, x);
+        let j = ctor_rank(ds, m, y);
+        if i != j {
+            i < j
+        } else {
+            text_before(x, y, 0)
+        }
+    }
+}
+
+partial fn lex_before(ds: List<DataDecl>, xs: List<CoreVal>, ys: List<CoreVal>) -> Bool {
     match (xs, ys) {
         ([a, xt @ ..], [b, yt @ ..]) => if a == b {
-            lex_before(xt, yt)
+            lex_before(ds, xt, yt)
         } else {
-            before(a, b)
+            before(ds, a, b)
         },
         ([], [_, ..]) => true,
         _ => false,
     }
 }
 
-partial fn before(a: CoreVal, b: CoreVal) -> Bool {
+partial fn before(ds: List<DataDecl>, a: CoreVal, b: CoreVal) -> Bool {
     match (a, b) {
         (CoreVal::Num(_, x), CoreVal::Num(_, y)) => x < y,
         (CoreVal::Float(w, x), CoreVal::Float(_, y)) => float_total_order_key(w, x) < float_total_order_key(w, y),
@@ -408,26 +510,39 @@ partial fn before(a: CoreVal, b: CoreVal) -> Bool {
         (CoreVal::Raw(x), CoreVal::Raw(y)) => bytes_before(x, y, 0),
         (CoreVal::Opt(Option::Some(_)), CoreVal::Opt(Option::None)) => true,
         (CoreVal::Outcome(Result::Ok(_)), CoreVal::Outcome(Result::Err(_))) => true,
-        (CoreVal::Opt(Option::Some(x)), CoreVal::Opt(Option::Some(y))) | (CoreVal::Outcome(Result::Ok(x)), CoreVal::Outcome(Result::Ok(y))) | (CoreVal::Outcome(Result::Err(x)), CoreVal::Outcome(Result::Err(y))) => before(x, y),
+        (CoreVal::Opt(Option::Some(x)), CoreVal::Opt(Option::Some(y))) | (CoreVal::Outcome(Result::Ok(x)), CoreVal::Outcome(Result::Ok(y))) | (CoreVal::Outcome(Result::Err(x)), CoreVal::Outcome(Result::Err(y))) => before(ds, x, y),
         (CoreVal::Pair(x, u), CoreVal::Pair(y, v)) => if x == y {
-            before(u, v)
+            before(ds, u, v)
         } else {
-            before(x, y)
+            before(ds, x, y)
         },
-        (CoreVal::Seq(xs), CoreVal::Seq(ys)) => lex_before(xs, ys),
-        (CoreVal::Ctor(_, x, xs), CoreVal::Ctor(_, y, ys)) => if x == y {
-            lex_before(xs, ys)
+        (CoreVal::Seq(xs), CoreVal::Seq(ys)) => lex_before(ds, xs, ys),
+        (CoreVal::Ctor(n, x, xs), CoreVal::Ctor(m, y, ys)) => if n == m && x == y {
+            lex_before(ds, xs, ys)
         } else {
-            text_before(x, y, 0)
+            tag_before(ds, n, x, m, y)
         },
-        (CoreVal::Ctor(_, _, _), CoreVal::Variant(_, _, _)) => true,
-        (CoreVal::Variant(_, x, xs), CoreVal::Variant(_, y, ys)) => if x == y {
-            lex_before(field_values(xs), field_values(ys))
+        (CoreVal::Ctor(n, x, _), CoreVal::Variant(m, y, _)) => if n == m && x == y {
+            true
         } else {
-            text_before(x, y, 0)
+            tag_before(ds, n, x, m, y)
         },
-        (CoreVal::Record(_, xs), CoreVal::Record(_, ys)) => lex_before(field_values(xs), field_values(ys)),
-        (CoreVal::Dict(xs), CoreVal::Dict(ys)) | (CoreVal::Keys(xs), CoreVal::Keys(ys)) => lex_before(entry_pairs(xs), entry_pairs(ys)),
+        (CoreVal::Variant(n, x, _), CoreVal::Ctor(m, y, _)) => if n == m && x == y {
+            false
+        } else {
+            tag_before(ds, n, x, m, y)
+        },
+        (CoreVal::Variant(n, x, xs), CoreVal::Variant(m, y, ys)) => if n == m && x == y {
+            lex_before(ds, ordered_fields(variant_fields(ds, n, x), xs), ordered_fields(variant_fields(ds, m, y), ys))
+        } else {
+            tag_before(ds, n, x, m, y)
+        },
+        (CoreVal::Record(n, xs), CoreVal::Record(m, ys)) => if n == m {
+            lex_before(ds, ordered_fields(struct_fields(ds, n), xs), ordered_fields(struct_fields(ds, m), ys))
+        } else {
+            text_before(n, m, 0)
+        },
+        (CoreVal::Dict(xs), CoreVal::Dict(ys)) | (CoreVal::Keys(xs), CoreVal::Keys(ys)) => lex_before(ds, entry_pairs(ds, xs), entry_pairs(ds, ys)),
         _ => false,
     }
 }
@@ -436,23 +551,23 @@ fn field_values(m: Map<Str, CoreVal>) -> List<CoreVal> {
     List::map(Map::entries(m), |p| p.1)
 }
 
-partial fn insert_entry(p: (CoreVal, CoreVal), xs: List<(CoreVal, CoreVal)>) -> List<(CoreVal, CoreVal)> {
+partial fn insert_entry(ds: List<DataDecl>, p: (CoreVal, CoreVal), xs: List<(CoreVal, CoreVal)>) -> List<(CoreVal, CoreVal)> {
     match xs {
         [] => [p],
-        [head, rest @ ..] => if before(p.0, head.0) {
+        [head, rest @ ..] => if before(ds, p.0, head.0) {
             [p, xs @ ..]
         } else {
-            [head, insert_entry(p, rest) @ ..]
+            [head, insert_entry(ds, p, rest) @ ..]
         },
     }
 }
 
-partial fn ordered(m: Map<CoreVal, CoreVal>) -> List<(CoreVal, CoreVal)> {
-    List::fold(Map::entries(m), [], |xs, p| insert_entry(p, xs))
+partial fn ordered(ds: List<DataDecl>, m: Map<CoreVal, CoreVal>) -> List<(CoreVal, CoreVal)> {
+    List::fold(Map::entries(m), [], |xs, p| insert_entry(ds, p, xs))
 }
 
-partial fn entry_pairs(m: Map<CoreVal, CoreVal>) -> List<CoreVal> {
-    List::map(ordered(m), |p| CoreVal::Pair(p.0, p.1))
+partial fn entry_pairs(ds: List<DataDecl>, m: Map<CoreVal, CoreVal>) -> List<CoreVal> {
+    List::map(ordered(ds, m), |p| CoreVal::Pair(p.0, p.1))
 }
 
 // --- Two's-complement fixed-width bit builtins on U8/U16/U32/U64/U256 ---
@@ -582,7 +697,7 @@ fn fw_clamp_shift(n: Int, k: Int) -> Int {
     }
 }
 
-fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
+fn builtin(ds: List<DataDecl>, op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
     let bad = Result::Err(Exit::Fault("invalid-builtin-arguments"));
     match (op, args) {
         (BuiltinOp::MapEmpty, []) => Result::Ok(CoreVal::Dict(Map::empty())),
@@ -591,7 +706,7 @@ fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
         (BuiltinOp::MapGetOr, [CoreVal::Dict(m), k, d]) => Result::Ok(Map::get_or(m, k, d)),
         (BuiltinOp::MapContains, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Bool(Map::contains(m, k))),
         (BuiltinOp::MapRemove, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Dict(Map::remove(m, k))),
-        (BuiltinOp::MapEntries, [CoreVal::Dict(m)]) => Result::Ok(CoreVal::Seq(entry_pairs(m))),
+        (BuiltinOp::MapEntries, [CoreVal::Dict(m)]) => Result::Ok(CoreVal::Seq(entry_pairs(ds, m))),
         (BuiltinOp::SetEmpty, []) => Result::Ok(CoreVal::Keys(Map::empty())),
         (BuiltinOp::SetInsert, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Keys(Map::insert(m, k, CoreVal::Unit))),
         (BuiltinOp::SetContains, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Bool(Map::contains(m, k))),
@@ -1036,7 +1151,7 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
             quantify(q == "true", xs, v, b, e, w)
         },
         Node::Call(n, xs) => invoke(n, arguments(xs, e, w)?, e, w),
-        Node::Builtin(op, xs) => builtin(op, arguments(xs, e, w)?),
+        Node::Builtin(op, xs) => builtin(w.decls, op, arguments(xs, e, w)?),
         Node::Ctor(n, k, xs) => Result::Ok(CoreVal::Ctor(n, k, arguments(xs, e, w)?)),
         Node::Variant(n, k, fs) => Result::Ok(CoreVal::Variant(n, k, assign(fs, Map::empty(), e, w)?)),
         Node::Record(n, base, fs) => {
@@ -1157,15 +1272,15 @@ partial fn escape(s: Str, start: U64, i: U64) -> Str {
     }
 }
 
-partial fn render_fields(fs: Map<Str, CoreVal>) -> Str {
-    "{" ++ join(List::map(Map::entries(fs), |p| p.0 ++ ": " ++ render(p.1))) ++ "}"
+partial fn render_fields(ds: List<DataDecl>, fs: Map<Str, CoreVal>) -> Str {
+    "{" ++ join(List::map(Map::entries(fs), |p| p.0 ++ ": " ++ render(ds, p.1))) ++ "}"
 }
 
-partial fn render_list(xs: List<CoreVal>) -> Str {
-    join(List::map(xs, |x| render(x)))
+partial fn render_list(ds: List<DataDecl>, xs: List<CoreVal>) -> Str {
+    join(List::map(xs, |x| render(ds, x)))
 }
 
-partial fn render(v: CoreVal) -> Str {
+partial fn render(ds: List<DataDecl>, v: CoreVal) -> Str {
     match v {
         CoreVal::Unit => "unit",
         CoreVal::Bool(b) => if b {
@@ -1178,43 +1293,39 @@ partial fn render(v: CoreVal) -> Str {
         CoreVal::Float(_, b) => "f64(0x" ++ hex_fixed(b, 16) ++ ")",
         CoreVal::Text(s) => "str(\"" ++ escape(s, 0, 0) ++ "\")",
         CoreVal::Raw(bs) => "bytes([" ++ render_bytes(bs, 0) ++ "])",
-        CoreVal::Pair(a, b) => "tuple(" ++ render(a) ++ ", " ++ render(b) ++ ")",
-        CoreVal::Opt(Option::Some(x)) => "some(" ++ render(x) ++ ")",
+        CoreVal::Pair(a, b) => "tuple(" ++ render(ds, a) ++ ", " ++ render(ds, b) ++ ")",
+        CoreVal::Opt(Option::Some(x)) => "some(" ++ render(ds, x) ++ ")",
         CoreVal::Opt(Option::None) => "none",
-        CoreVal::Outcome(Result::Ok(x)) => "ok(" ++ render(x) ++ ")",
-        CoreVal::Outcome(Result::Err(x)) => "err(" ++ render(x) ++ ")",
-        CoreVal::Seq(xs) => "list([" ++ render_list(xs) ++ "])",
-        CoreVal::Dict(m) => "map({" ++ join(List::map(ordered(m), |p| render(p.0) ++ " => " ++ render(p.1))) ++ "})",
-        CoreVal::Keys(m) => "set({" ++ join(List::map(ordered(m), |p| render(p.0))) ++ "})",
+        CoreVal::Outcome(Result::Ok(x)) => "ok(" ++ render(ds, x) ++ ")",
+        CoreVal::Outcome(Result::Err(x)) => "err(" ++ render(ds, x) ++ ")",
+        CoreVal::Seq(xs) => "list([" ++ render_list(ds, xs) ++ "])",
+        CoreVal::Dict(m) => "map({" ++ join(List::map(ordered(ds, m), |p| render(ds, p.0) ++ " => " ++ render(ds, p.1))) ++ "})",
+        CoreVal::Keys(m) => "set({" ++ join(List::map(ordered(ds, m), |p| render(ds, p.0))) ++ "})",
         CoreVal::Ctor(n, k, xs) => "ctor(" ++ n ++ "::" ++ k ++ (if xs == [] {
             ""
         } else {
-            "(" ++ render_list(xs) ++ ")"
+            "(" ++ render_list(ds, xs) ++ ")"
         }) ++ ")",
-        CoreVal::Record(n, fs) => "struct(" ++ n ++ render_fields(fs) ++ ")",
-        CoreVal::Variant(n, k, fs) => "ctor_struct(" ++ n ++ "::" ++ k ++ render_fields(fs) ++ ")",
+        CoreVal::Record(n, fs) => "struct(" ++ n ++ render_fields(ds, fs) ++ ")",
+        CoreVal::Variant(n, k, fs) => "ctor_struct(" ++ n ++ "::" ++ k ++ render_fields(ds, fs) ++ ")",
     }
 }
 
 pub fn eval_program(program: CoreProgram) -> Result<Str, Str> {
-    let CoreProgram::Program(_, cs, fs, ts) = program;
-    let fns: Map<Str, CoreFn> = List::fold(fs, Map::empty(), |m, f| {
-        let CoreFn::Fn(n, _, _, _, _, _, _, _) = f;
-        Map::insert(m, n, f)
-    });
-    let w = new World { constants: Map::empty(), functions: fns, hooks: [] };
+    let CoreProgram::Program(ds, cs, fs, ts) = program;
+    let w = make_world(ds, fs, Map::empty());
     match execute(cs, ts, w) {
-        Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(render(v)),
+        Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(render(ds, v)),
         Result::Err(Exit::Fault(code)) => Result::Err(code),
     }
 }
 
-pub fn make_world(fs: List<CoreFn>, cs: Map<Str, CoreVal>) -> World {
+pub fn make_world(ds: List<DataDecl>, fs: List<CoreFn>, cs: Map<Str, CoreVal>) -> World {
     let fns: Map<Str, CoreFn> = List::fold(fs, Map::empty(), |m, f| {
         let CoreFn::Fn(n, _, _, _, _, _, _, _) = f;
         Map::insert(m, n, f)
     });
-    new World { constants: cs, functions: fns, hooks: [] }
+    new World { constants: cs, functions: fns, hooks: [], decls: ds }
 }
 
 pub fn eval_core_expr_with_locals(x: CoreExpr, locals: Map<Int, CoreVal>, w: World) -> Result<CoreVal, Str> {
@@ -1255,8 +1366,8 @@ pub fn annotate_core_val(t: CoreTy, v: CoreVal) -> CoreVal {
     annotate(t, v)
 }
 
-pub fn render_core_val(v: CoreVal) -> Str {
-    render(v)
+pub fn render_core_val(w: World, v: CoreVal) -> Str {
+    render(w.decls, v)
 }
 
 pub fn lookup_hook_bind(entries: List<EvalHookEntry>, hook_ns: Str, op_name: Str, args: List<CoreVal>) -> Option<CoreVal> {

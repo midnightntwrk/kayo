@@ -1356,6 +1356,11 @@ expect = "ok:some(ctor(EdgeInt::N(int(-16))))"
 object_legs = ["kore-lean"]
 
 [[program]]
+id = "244-refuse-zero-arg-lambda"
+file = "corpus/244-refuse-zero-arg-lambda.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"

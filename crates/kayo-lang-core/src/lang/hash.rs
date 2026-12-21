@@ -6,7 +6,7 @@
 //! enum match arms (`#[deny(clippy::wildcard_enum_match_arm)]`), while [`Span`] deliberately
 //! does **not** implement [`CanonEncode`] so source locations can never leak into digests.
 
-use kayo_kore::ContentDigest;
+use kayo_cas_core::ContentDigest;
 
 use crate::lang::ast::{
     Assoc, AttrItem, BinOp, BitField, ByteReadKind, DeclKey, DeclNamespace, ElseArm, ElseItem,

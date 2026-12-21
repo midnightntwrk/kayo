@@ -108,7 +108,14 @@ pub fn kayo_lang_lr_conflict_skeletons(
 /// Returns all formable multi-character token merge hazards in `syntax.kayo`.
 #[must_use]
 pub fn kayo_lang_formable_merge_hazards() -> Vec<String> {
-    kayo_lang_engine().runtime.formable_merge_hazards()
+    let eng = kayo_lang_engine();
+    generic::formable_merge_hazards_for_policy(&eng.runtime, &eng.policy)
+}
+
+/// Maps each `syntax.kayo` production coverage key to its AST constructor label (`Enum::Variant`).
+#[must_use]
+pub fn kayo_lang_production_ctor_map() -> std::collections::BTreeMap<String, String> {
+    generic::production_ctor_map(&kayo_lang_engine().runtime)
 }
 
 /// Returns all applicable `(FmtDirectiveKind, FmtTriviaShape)` 2D obligations for `syntax.kayo`.

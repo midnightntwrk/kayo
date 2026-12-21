@@ -23,14 +23,14 @@ pub use coverage::{
     grammar_directive_trivia_pairs, grammar_formable_merge_hazards, grammar_format_directive_keys,
     grammar_lr_conflict_skeletons, grammar_lr_spacing_boundaries,
     grammar_observed_spacing_boundaries, grammar_observed_terminal_pairs,
-    grammar_positive_resolved_conflicts, grammar_production_labels, reachable_terminal_pairs,
-    scoped_node_directives, token_trivia_shapes,
+    grammar_positive_resolved_conflicts, grammar_production_ctor_map, grammar_production_labels,
+    reachable_terminal_pairs, scoped_node_directives, token_trivia_shapes,
 };
 #[cfg(test)]
 pub(crate) use coverage::legacy_ctor_production_labels;
 pub(crate) use coverage::{
-    observed_spacing_boundaries, reachable_lr_spacing_boundaries,
-    static_user_production_coverage_keys,
+    formable_merge_hazards_for_policy, observed_spacing_boundaries, production_ctor_map,
+    reachable_lr_spacing_boundaries, static_user_production_coverage_keys,
 };
 pub(crate) use print::{
     format_grammar_cst_once, lint_arena_smashed_lines, verify_grammar_cst_idempotent,

@@ -2266,8 +2266,12 @@ partial fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: 
                         KExpr::Lambda(ps_l, body) => {
                             let pats = pat_list_vec(ps_l);
                             let types = callback_types(ns, op, es, pats, env, env.local_types);
-                            let scope = lambda_pats_scope(pats, types, env)?;
-                            check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks)
+                            if List::len(pats) != List::len(types) {
+                                Result::Err("type-mismatch")
+                            } else {
+                                let scope = lambda_pats_scope(pats, types, env)?;
+                                check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks)
+                            }
                         },
                         _ => check_expr_static(arg, env, in_world1, in_rule, has_emits, allowed_hooks),
                     }
