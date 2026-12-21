@@ -1814,6 +1814,11 @@ impl<'a> LeanEmitCtx<'a> {
                     );
                     return Term::Action(wrap_call_lets(&lets, &call));
                 }
+                let (lets, _) = self.emit_call_args(args, &[]);
+                return Term::Action(wrap_call_lets(
+                    &lets,
+                    &format!("KayoLift.kRefuse \"unknown-query:{callee}\""),
+                ));
             }
             CalleeTarget::Law(_) => {
                 if let Some(ptys) = self.types.laws.get(callee).cloned() {
@@ -1830,6 +1835,11 @@ impl<'a> LeanEmitCtx<'a> {
                     );
                     return Term::Action(wrap_call_lets(&lets, &call));
                 }
+                let (lets, _) = self.emit_call_args(args, &[]);
+                return Term::Action(wrap_call_lets(
+                    &lets,
+                    &format!("KayoLift.kRefuse \"unknown-law:{callee}\""),
+                ));
             }
             CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {}
         }
@@ -1924,34 +1934,6 @@ impl<'a> LeanEmitCtx<'a> {
                 );
             }
             return Term::Action(wrap_call_lets(&lets, &tail));
-        }
-        if let Some((ptys, _)) = self.types.queries.get(callee).cloned() {
-            let (lets, vars) = self.emit_call_args(args, &ptys);
-            let call = format!(
-                "__kayo_query_{}{} __kayo_hooks {}",
-                lean_ident(callee),
-                if self.law_fuel_param && self.types.world_fuel.contains(callee) {
-                    "_fuel __kayo_fuel"
-                } else {
-                    ""
-                },
-                vars.join(" ")
-            );
-            return Term::Action(wrap_call_lets(&lets, &call));
-        }
-        if let Some(ptys) = self.types.laws.get(callee).cloned() {
-            let (lets, vars) = self.emit_call_args(args, &ptys);
-            let call = format!(
-                "__kayo_law_{}{} __kayo_hooks {}",
-                lean_ident(callee),
-                if self.law_fuel_param && self.types.world_fuel.contains(callee) {
-                    "_fuel __kayo_fuel"
-                } else {
-                    ""
-                },
-                vars.join(" ")
-            );
-            return Term::Action(wrap_call_lets(&lets, &call));
         }
         let (lets, vars) = self.emit_call_args(args, &[]);
         Term::finish(&lets, format!("({} {})", lean_ident(callee), vars.join(" ")))

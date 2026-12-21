@@ -120,7 +120,9 @@ fn parse_legs_csv(csv: &str) -> Result<Vec<CompareLeg>, CliError> {
         }
     }
     if out.is_empty() {
-        out.push(CompareLeg::CoreEval);
+        return Err(CliError::InvalidArgument(
+            "legs list cannot be empty (pass a comma-separated list of leg names, or `none` for --object-legs)".to_owned(),
+        ));
     }
     Ok(out)
 }
@@ -701,7 +703,21 @@ fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &
 
 #[cfg(test)]
 mod tests {
-    use super::validate_review_post_csrf;
+    use super::{parse_legs_csv, validate_review_post_csrf};
+    use kayo_dsl::lang::compare::CompareLeg;
+
+    #[test]
+    fn parse_legs_csv_rejects_empty_and_parses_valid() {
+        assert!(parse_legs_csv("").is_err(), "empty --legs must be rejected");
+        assert!(
+            parse_legs_csv(" , , ").is_err(),
+            "whitespace/comma-only --legs must be rejected"
+        );
+        assert_eq!(
+            parse_legs_csv("core-eval, native, core-eval").expect("valid csv"),
+            vec![CompareLeg::CoreEval, CompareLeg::Native]
+        );
+    }
 
     #[test]
     fn serve_csrf_rejects_missing_token_wrong_host_and_cross_origin() {

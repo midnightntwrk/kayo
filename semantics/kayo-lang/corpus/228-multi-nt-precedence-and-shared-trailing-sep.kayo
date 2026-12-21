@@ -36,6 +36,7 @@ grammar MultiSepLang: MultiSepLex <-> MExpr {
             left MExpr::Add;
         }
     }
+
     MArg {
         Num(n) <-> MArg::Val(n);
     }
@@ -45,6 +46,7 @@ test multi_nt_prec_and_shared_trailing_sep {
     (
         MultiSepLang_parse_str("1 + 2 * 3"),
         MultiSepLang_parse_str("f(1, 2)"),
+        MultiSepLang_parse_str("f(1, 2,)"),
         MultiSepLang_parse_str("[3, 4,]"),
     )
 }

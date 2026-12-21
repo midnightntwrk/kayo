@@ -999,13 +999,10 @@ impl CoreProgram {
 
     fn refresh_mutated_grammars(old: &[CoreGrammar], draft: &mut [CoreGrammar]) {
         for g in draft {
-            let unchanged = old
-                .iter()
-                .find(|og| og.name == g.name)
-                .is_some_and(|og| {
-                    super::core_hash::canon_core_grammar(og)
-                        == super::core_hash::canon_core_grammar(g)
-                });
+            let old_match = old.iter().find(|og| og.name == g.name);
+            let unchanged = old_match.is_some_and(|og| {
+                super::core_hash::canon_core_grammar(og) == super::core_hash::canon_core_grammar(g)
+            });
             if !unchanged {
                 g.token_dfas.clear();
                 for tok in &g.tokens {
@@ -1017,6 +1014,10 @@ impl CoreProgram {
                 if !g.nonterms.is_empty() && g.source_kind != GrammarSourceKind::Bytes {
                     g.lr_table = Some(super::grammar_lr::cached_lalr1_table(g));
                 }
+                g.clear_runtime_cache();
+            } else if old_match.is_some_and(|og| og.format != g.format) {
+                // World-2 `format` is excluded from `canon_core_grammar`, so a format-only
+                // mutation must still break `Arc<OnceLock<...>>` aliasing on `runtime_cache`.
                 g.clear_runtime_cache();
             }
         }
@@ -1364,5 +1365,37 @@ test t { uses_inc(1) == 5 }
         let delta = base.reseal_delta(break_it).map(|_| ()).map_err(|e| e.to_string());
         assert!(full.is_err(), "unbounded self-recursion through `inc` must be refused");
         assert_eq!(delta, full);
+    }
+
+    #[test]
+    fn reseal_invalidates_runtime_cache_on_format_only_grammar_mutation() {
+        let src = r#"
+enum NumAst { Lit(Int) }
+tokens NumLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar NumG: NumLex <-> NumAst {
+    Num(n) <-> NumAst::Lit(n);
+}
+"#;
+        let parsed = crate::lang::parser::parse_program(src).expect("parse");
+        let core = crate::lang::check_and_elaborate(&parsed).expect("elaborate");
+        // Populate the cached runtime & fmt policy before resealing.
+        let orig_policy = core.grammars[0].fmt_policy_blake3();
+        let mutated = core
+            .reseal_delta(|d| {
+                d.grammars[0].format = Some(super::CoreFormatSpec {
+                    directives: vec![super::CoreFormatDirective::TightBefore(vec![",".to_owned()])],
+                });
+            })
+            .expect("reseal format-only mutation");
+        let new_policy = mutated.grammars[0].fmt_policy_blake3();
+        assert_ne!(
+            orig_policy, new_policy,
+            "format-only grammar mutation must invalidate cached fmt_policy_blake3"
+        );
+        // Original CoreProgram's cached runtime must remain completely untouched.
+        assert_eq!(core.grammars[0].fmt_policy_blake3(), orig_policy);
     }
 }

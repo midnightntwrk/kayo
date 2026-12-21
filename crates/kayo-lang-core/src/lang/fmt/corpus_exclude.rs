@@ -72,7 +72,32 @@ impl SourceCorpusExclusionCache {
         } else {
             None
         };
-        let effective_path = resolved_symlink.as_deref().unwrap_or(path);
+        match resolved_symlink {
+            Some(canon) => self.is_excluded_resolved(&canon, Some(canon.clone())),
+            None => self.is_excluded_resolved(path, None),
+        }
+    }
+
+    /// Fast path for callers that already hold the canonical target path (eliminating redundant
+    /// per-file `symlink_metadata` / `canonicalize` syscalls during directory walks).
+    #[cfg(target_arch = "wasm32")]
+    pub fn is_excluded_canonical(&mut self, _canonical_path: &Path) -> bool {
+        false
+    }
+
+    /// Fast path for callers that already hold the canonical target path (eliminating redundant
+    /// per-file `symlink_metadata` / `canonicalize` syscalls during directory walks).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn is_excluded_canonical(&mut self, canonical_path: &Path) -> bool {
+        self.is_excluded_resolved(canonical_path, Some(canonical_path.to_path_buf()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_excluded_resolved(
+        &mut self,
+        effective_path: &Path,
+        resolved_canonical: Option<PathBuf>,
+    ) -> bool {
         let Some(raw_parent) = effective_path.parent() else {
             return false;
         };
@@ -112,7 +137,7 @@ impl SourceCorpusExclusionCache {
         if manifest_paths.is_empty() {
             return false;
         }
-        let abs_path = resolved_symlink.unwrap_or_else(|| canon_parent.join(file_name));
+        let abs_path = resolved_canonical.unwrap_or_else(|| canon_parent.join(file_name));
         for manifest_path in manifest_paths {
             let mdir = manifest_path
                 .parent()

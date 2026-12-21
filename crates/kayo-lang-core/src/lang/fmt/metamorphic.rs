@@ -1367,7 +1367,7 @@ grammar HLang: HLex <-> HExpr {
                 "whitespace-prefixed-comment-dsl",
                 r#"
 enum WItem { Id(Str) }
-enum WProg { Items(List<WItem>) }
+enum WProg { Block(List<WItem>) }
 tokens WLex {
     #[skip] Nl = "[\r\n]+",
     #[skip] SpHash = " #[^\n]*",
@@ -1376,19 +1376,47 @@ tokens WLex {
 }
 grammar WLang: WLex <-> WProg {
     WProg -> WProg {
-        xs:WItem+ <-> WProg::Items(xs);
+        "{" xs:WItem+ "}" <-> WProg::Block(xs);
     }
     WItem -> WItem {
         Ident(x) <-> WItem::Id(x);
     }
     format {
-        line WProg::Items.xs;
+        block WProg::Block;
+        line WProg::Block.xs;
     }
 }
 "#,
                 "WLang",
-                // Exercises whitespace-prefixed `#[skip] SpHash = " #[^\n]*"` both inline and on own line.
-                "foo # keep inline\n # keep own\nbar\n",
+                // Exercises whitespace-prefixed `#[skip] SpHash = " #[^\n]*"` both inline and on own line INSIDE an indented block (`ind = 1`).
+                "{\nfoo # keep inline\n # keep own\nbar\n}\n",
+            ),
+            (
+                "ws-overlapping-comment-dsl",
+                r#"
+enum OItem { Id(Str) }
+enum OProg { Items(List<OItem>) }
+tokens OOverlapLex {
+    #[skip] Nl = "[\r\n]+",
+    #[skip] OptSpHash = " ?#[^\n]*",
+    #[skip] Sp = "[ \t]+",
+    Ident: Str = "[a-z]+",
+}
+grammar OOverlapLang: OOverlapLex <-> OProg {
+    OProg -> OProg {
+        xs:OItem+ <-> OProg::Items(xs);
+    }
+    OItem -> OItem {
+        Ident(x) <-> OItem::Id(x);
+    }
+    format {
+        line OProg::Items.xs;
+    }
+}
+"#,
+                "OOverlapLang",
+                // Exercises `ws_skips` vs `comment_skips` longest-match parity (`"   # keep"` -> Ws("   ") + Comment("# keep")).
+                "   # keep\nfoo\n  # second\nbar\n",
             ),
             (
                 "bare-cr-and-trailing-sep-eof-blank-dsl",

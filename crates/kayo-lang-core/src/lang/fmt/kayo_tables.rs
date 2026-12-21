@@ -64,10 +64,24 @@ pub(crate) fn kayo_lang_engine() -> &'static KayoLangEngine {
     })
 }
 
+// Compile-time validation of the embedded `KLT3` binary header layout (zero runtime cost).
+const _: () = {
+    assert!(KAYO_LANG_TABLES_BIN.len() >= 38);
+    assert!(
+        KAYO_LANG_TABLES_BIN[0] == MAGIC[0]
+            && KAYO_LANG_TABLES_BIN[1] == MAGIC[1]
+            && KAYO_LANG_TABLES_BIN[2] == MAGIC[2]
+            && KAYO_LANG_TABLES_BIN[3] == MAGIC[3]
+    );
+    let policy_len =
+        u16::from_le_bytes([KAYO_LANG_TABLES_BIN[36], KAYO_LANG_TABLES_BIN[37]]) as usize;
+    assert!(policy_len == 64);
+    assert!(38 + policy_len <= KAYO_LANG_TABLES_BIN.len());
+};
+
 /// Reads the 32-byte `syntax_digest` directly from the `KLT3` header without decoding tables.
 #[must_use]
 pub(crate) fn kayo_lang_tables_digest_header() -> [u8; 32] {
-    debug_assert!(KAYO_LANG_TABLES_BIN.len() >= 38 && &KAYO_LANG_TABLES_BIN[..4] == MAGIC);
     let mut out = [0u8; 32];
     out.copy_from_slice(&KAYO_LANG_TABLES_BIN[4..36]);
     out
@@ -76,7 +90,6 @@ pub(crate) fn kayo_lang_tables_digest_header() -> [u8; 32] {
 /// Reads `fmt_policy_blake3` directly from the `KLT3` header without decoding tables (~10 ns).
 #[must_use]
 pub(crate) fn kayo_lang_fmt_policy_blake3_header() -> &'static str {
-    debug_assert!(KAYO_LANG_TABLES_BIN.len() >= 38 && &KAYO_LANG_TABLES_BIN[..4] == MAGIC);
     let len = usize::from(u16::from_le_bytes([
         KAYO_LANG_TABLES_BIN[36],
         KAYO_LANG_TABLES_BIN[37],

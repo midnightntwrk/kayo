@@ -1342,29 +1342,32 @@ fn emit_native_unparse_tok(
     };
     let emit_hex_from_raw = |raw_expr: &str, neg_expr: &str, fmt: crate::lang::cst::HexTokenFormat| -> String {
         let prefix = fmt.prefix;
-        let min_w = fmt.min_digits;
+        let max_pad = fmt.max_pad;
         let upper = fmt.uppercase;
         let allows_neg = fmt.allows_negative;
         let check_expr = if let Some(ti) = tok_pos {
             format!(
-                "let __cand = alloc::format!(\"{{}}{{}}{{}}\", __sign, {prefix:?}, __digits); \
-                 if __kayo_tok_dfa_{gname}_{ti}(&__cand) {{ out.push(__cand); true }} else {{ \
-                     let __cand2 = alloc::format!(\"{{}}{{}}0{{}}\", __sign, {prefix:?}, __digits); \
-                     if __kayo_tok_dfa_{gname}_{ti}(&__cand2) {{ out.push(__cand2); true }} else {{ false }} \
-                 }}"
+                "{{ let mut __ok = false; \
+                 for __pad in 0..={max_pad}usize {{ \
+                     let mut __cand = String::with_capacity(__sign.len() + {prefix_len} + __pad + __body.len()); \
+                     __cand.push_str(__sign); \
+                     __cand.push_str({prefix:?}); \
+                     for _ in 0..__pad {{ __cand.push('0'); }} \
+                     __cand.push_str(&__body); \
+                     if __kayo_tok_dfa_{gname}_{ti}(&__cand) {{ out.push(__cand); __ok = true; break; }} \
+                 }} \
+                 __ok }}",
+                prefix_len = prefix.len(),
             )
         } else {
             format!(
-                "out.push(alloc::format!(\"{{}}{{}}{{}}\", __sign, {prefix:?}, __digits)); true"
+                "out.push(alloc::format!(\"{{}}{{}}{{}}\", __sign, {prefix:?}, __body)); true"
             )
         };
         format!(
             "{{ let __neg: bool = {neg_expr}; if __neg && !{allows_neg} {{ false }} else {{ \
                 let __raw: String = {raw_expr}; \
-                let __pad = {min_w}usize.saturating_sub(__raw.len()); \
-                let mut __digits = String::with_capacity(__pad + __raw.len()); \
-                for _ in 0..__pad {{ __digits.push('0'); }} \
-                if {upper} {{ __digits.push_str(&__raw.to_ascii_uppercase()); }} else {{ __digits.push_str(&__raw); }} \
+                let __body = if {upper} {{ __raw.to_ascii_uppercase() }} else {{ __raw }}; \
                 let __sign = if __neg {{ \"-\" }} else {{ \"\" }}; \
                 {check_expr} \
             }} }}"

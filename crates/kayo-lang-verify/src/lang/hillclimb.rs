@@ -1022,7 +1022,7 @@ fn grammar_nonterms_productive(g: &super::core_ir::CoreGrammar, required_nts: &[
                         | GrammarRepeat::Sep1(_)
                         | GrammarRepeat::Sep1Trailing(_) => name_to_idx
                             .get(nonterm.as_str())
-                            .is_some_and(|&idx| prod[idx]),
+                            .is_none_or(|&idx| prod[idx]),
                     },
                     GrammarItem::Lit(_)
                     | GrammarItem::TokCap { .. }
@@ -1948,6 +1948,27 @@ grammar OptG: OptLex <-> OptWrap {
             !opt_muts.iter().any(|(t, _)| t.contains("ebnf-flip")),
             "Opt -> One must never be emitted as an auto-mutant: {:?}",
             opt_muts.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn grammar_nonterms_productive_accepts_terminal_typed_nonterm() {
+        let src = r#"
+enum TermList { Items(List<Str>) }
+tokens TermLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar TermG: TermLex <-> TermList {
+    TermList {
+        xs:Ident+ <-> TermList::Items(xs);
+    }
+}
+"#;
+        let core = crate::lang::elaborate_spec(src).expect("elaborate TermG");
+        assert!(
+            grammar_nonterms_productive(&core.grammars[0], &[0]),
+            "TypedNonTerm referencing a terminal token must be treated as productive"
         );
     }
 }

@@ -1263,7 +1263,7 @@ expect = "ok:tuple(list([str(\"10\"), str(\"//\"), str(\"3\")]), some(ctor(DivEx
 [[program]]
 id = "226-grammar-hex-str-and-nullable-dfa"
 file = "corpus/226-grammar-hex-str-and-nullable-dfa.kayo"
-expect = "ok:tuple(tuple(some(ctor(HexNullAst::StrHex(str(\"0x1234567890abcdef1234567890abcdef\")))), some(ctor(HexNullAst::Fixed4(int(255))))), tuple(some(ctor(HexNullAst::UpperHex(int(171)))), tuple(some(ctor(HexNullAst::As(str(\"aaa\")))), none)))"
+expect = "ok:tuple(tuple(tuple(some(ctor(HexNullAst::StrHex(str(\"0x1234567890abcdef1234567890abcdef\")))), some(ctor(HexNullAst::UpperStrHex(str(\"0XDEADBEEF\"))))), tuple(none, some(ctor(HexNullAst::Fixed4(int(255)))))), tuple(some(ctor(HexNullAst::UpperHex(int(171)))), tuple(some(ctor(HexNullAst::As(str(\"aaa\")))), none)))"
 
 [[program]]
 id = "227-callee-targets-mapping-purity-and-requires"
@@ -1273,7 +1273,12 @@ expect = "ok:tuple(tuple(some(ctor(Tag::A)), tuple(some(ctor(Tag::B)), none)), i
 [[program]]
 id = "228-multi-nt-precedence-and-shared-trailing-sep"
 file = "corpus/228-multi-nt-precedence-and-shared-trailing-sep.kayo"
-expect = "ok:tuple(some(ctor(MExpr::Add(ctor(MExpr::Lit(int(1))), ctor(MExpr::Mul(ctor(MExpr::Lit(int(2))), ctor(MExpr::Lit(int(3)))))))), tuple(some(ctor(MExpr::Call(str(\"f\"), list([ctor(MArg::Val(int(1))), ctor(MArg::Val(int(2)))])))), some(ctor(MExpr::Arr(list([ctor(MArg::Val(int(3))), ctor(MArg::Val(int(4)))]))))))"
+expect = "ok:tuple(some(ctor(MExpr::Add(ctor(MExpr::Lit(int(1))), ctor(MExpr::Mul(ctor(MExpr::Lit(int(2))), ctor(MExpr::Lit(int(3)))))))), tuple(some(ctor(MExpr::Call(str(\"f\"), list([ctor(MArg::Val(int(1))), ctor(MArg::Val(int(2)))])))), tuple(none, some(ctor(MExpr::Arr(list([ctor(MArg::Val(int(3))), ctor(MArg::Val(int(4)))])))))))"
+
+[[program]]
+id = "229-grammar-lex-comments-strings-and-suffix-fn-hygiene"
+file = "corpus/229-grammar-lex-comments-strings-and-suffix-fn-hygiene.kayo"
+expect = "ok:tuple(tuple(int(15), tuple(int(14), int(10))), tuple(list([str(\"1\"), str(\"+\"), str(\"2\")]), tuple(list([str(\"1\"), str(\"+\"), str(\"2\")]), list([str(\"\\\"hi\\\"\"), str(\"@\"), str(\"3\")]))))"
 
 [[program]]
 id = "visibility-machine-init"
@@ -2627,8 +2632,14 @@ cases = ["227-callee-targets-mapping-purity-and-requires"]
 [[obligation]]
 id = "grammar:multi-nt-prec-and-shared-trailing-sep"
 category = "Grammar & Lexer Parity"
-description = "Multi-nonterminal grammar with precedence and shared `Sep1` + `Sep1Trailing` parses identically and emits complete multi-NT unparse tables"
+description = "Multi-nonterminal grammar with precedence and shared `Sep1` + `Sep1Trailing` rejects trailing sep in `Sep1`, accepts it in `Sep1Trailing`, and emits complete multi-NT unparse tables"
 cases = ["228-multi-nt-precedence-and-shared-trailing-sep"]
+
+[[obligation]]
+id = "grammar:lex-comments-strings-and-suffix-fn-hygiene"
+category = "Grammar & Lexer Parity"
+description = "Default `G_lex` skips `//` and `/* ... */`, scans `\"...\"` strings, falls back to single UTF-8 chars for undeclared punctuation, and user `*_lex`/`*_parse`/`*_decode` functions resolve cleanly across all legs"
+cases = ["229-grammar-lex-comments-strings-and-suffix-fn-hygiene"]
 
 [coverage]
 depth = 1

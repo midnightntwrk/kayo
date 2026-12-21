@@ -999,7 +999,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                         // Flush immediately AFTER `kayo-fmt: on\n` for regular leading tokens so
                         // subsequent doc comments stay attached to their declaration, and discard
                         // any queued break before `}` or EOF (`Dangling` / `Eof`).
-                        self.sink.push_indent_levels(ind, track);
+                        if !text.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+                            self.sink.push_indent_levels(ind, track);
+                        }
                         self.sink.push_str(text, track);
                         self.sink.push_byte(b'\n', track);
                         self.left = LeftBoundary::LineStart;
@@ -1110,7 +1112,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 } else {
                     self.sink.ensure_newline(track);
                 }
-                self.sink.push_indent_levels(ind, track);
+                if !text.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+                    self.sink.push_indent_levels(ind, track);
+                }
                 self.sink.push_str(text, track);
                 self.block_open_mark = false;
                 if toggle == Some(true) {
@@ -1779,8 +1783,10 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let mut has_line = false;
         for &item in self.arena.token_trailing(tok) {
             if item.is_comment() {
-                let (c, nl) = count_chars_and_nls(item.text(src));
-                chars += 1 + c;
+                let s = item.text(src);
+                let (c, nl) = count_chars_and_nls(s);
+                let sep = usize::from(!s.as_bytes().first().is_some_and(u8::is_ascii_whitespace));
+                chars += sep + c;
                 nls = nls.saturating_add(nl);
                 if item.kind == TriviaKind::LineComment {
                     has_line = true;

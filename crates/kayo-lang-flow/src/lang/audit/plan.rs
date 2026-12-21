@@ -81,8 +81,6 @@ pub struct ManifestPlanInputs<'a> {
 pub const UNMET_PROOFS: &str = "manifest requires proofs; disabled by --no-prove";
 /// Unmet-requirement message recorded when `--no-fuzz` disables strict differential fuzzing.
 pub const UNMET_FUZZ: &str = "differential fuzzing disabled by --no-fuzz";
-/// Unmet-requirement message recorded when `--fast` drops full verification legs.
-pub const UNMET_FAST: &str = "full verification legs disabled by --fast";
 
 /// Single source of truth for which legs and axes an audit executes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +109,64 @@ fn default_subject_legs() -> Vec<CompareLeg> {
         .into_iter()
         .chain([CompareLeg::Tooling])
         .collect()
+}
+
+fn format_dropped_legs(required: &[CompareLeg], actual: &[CompareLeg]) -> Option<String> {
+    let missing: Vec<&str> = required
+        .iter()
+        .filter(|leg| !actual.contains(leg))
+        .map(|leg| leg.as_str())
+        .collect();
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
+fn compute_unmet_manifest_requirements(
+    req: &PlanRequest,
+    manifest: &ManifestPlanInputs<'_>,
+    subject_legs: &[CompareLeg],
+    object_legs: &[CompareLeg],
+    lean_live: bool,
+    z3_proofs: bool,
+) -> Vec<String> {
+    let mut unmet = Vec::new();
+    if let Some(req_spec) = manifest.spec_legs {
+        if let Some(dropped) = format_dropped_legs(req_spec, subject_legs) {
+            let via = if req.fast { "--fast" } else { "--legs" };
+            unmet.push(format!(
+                "manifest [spec].legs requires {dropped}; disabled by {via}"
+            ));
+        } else if req_spec.contains(&CompareLeg::Lean) && !lean_live {
+            unmet.push(
+                "manifest [spec].legs requires live lean verification; disabled by --no-prove"
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(req_oracle) = manifest.oracle_legs
+        && let Some(dropped) = format_dropped_legs(req_oracle, object_legs)
+    {
+        let via = if req.object_legs.is_some() {
+            "--object-legs"
+        } else if req.fast {
+            "--fast"
+        } else {
+            "--legs"
+        };
+        unmet.push(format!(
+            "manifest [oracle].legs requires {dropped}; disabled by {via}"
+        ));
+    }
+    if manifest.needs_proofs && !z3_proofs {
+        unmet.push(UNMET_PROOFS.to_owned());
+    }
+    let baseline_has_fuzz = manifest.spec_legs.is_none_or(|legs| {
+        legs.iter()
+            .any(|leg| matches!(leg, CompareLeg::Native | CompareLeg::Lean))
+    });
+    if req.fuzz == Some(false) && baseline_has_fuzz {
+        unmet.push(UNMET_FUZZ.to_owned());
+    }
+    unmet
 }
 
 impl EffectiveExecutionPlan {
@@ -188,16 +244,14 @@ impl EffectiveExecutionPlan {
             |value| Axis::new(value, PlanSource::Cli),
         );
 
-        let mut unmet_manifest_requirements = Vec::new();
-        if manifest.needs_proofs && !z3_proofs.value {
-            unmet_manifest_requirements.push(UNMET_PROOFS.to_owned());
-        }
-        if req.fast {
-            unmet_manifest_requirements.push(UNMET_FAST.to_owned());
-        }
-        if req.fuzz == Some(false) {
-            unmet_manifest_requirements.push(UNMET_FUZZ.to_owned());
-        }
+        let unmet_manifest_requirements = compute_unmet_manifest_requirements(
+            req,
+            manifest,
+            &subject_legs.value,
+            &object_legs.value,
+            lean_live.value,
+            z3_proofs.value,
+        );
 
         Self {
             subject_legs,
@@ -339,7 +393,87 @@ mod tests {
         assert!(plan.z3_proofs.value);
         assert!(!plan.runs_fuzz());
         assert_eq!(plan.subject_not_run_reason(), NotRunReason::FastMode);
-        assert_eq!(plan.unmet_manifest_requirements, vec![UNMET_FAST.to_owned()]);
+        assert_eq!(
+            plan.unmet_manifest_requirements,
+            vec![
+                "manifest [spec].legs requires native, symbolic, kore-lean, lean; disabled by --fast"
+                    .to_owned(),
+                "manifest [oracle].legs requires native; disabled by --fast".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_gate_monotonicity_rejects_dropped_manifest_legs_and_proofs() {
+        let spec = [CompareLeg::CoreEval, CompareLeg::Native, CompareLeg::Lean];
+        let oracle = [CompareLeg::CoreEval, CompareLeg::Native, CompareLeg::Lean];
+        let manifest = ManifestPlanInputs {
+            spec_legs: Some(&spec),
+            oracle_legs: Some(&oracle),
+            needs_proofs: false,
+        };
+
+        // `--legs core-eval` drops both `[spec].legs` and `[oracle].legs`.
+        let restricted = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                subject_legs: Some(vec![CompareLeg::CoreEval]),
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert_eq!(
+            restricted.unmet_manifest_requirements,
+            vec![
+                "manifest [spec].legs requires native, lean; disabled by --legs".to_owned(),
+                "manifest [oracle].legs requires native, lean; disabled by --legs".to_owned(),
+            ]
+        );
+
+        // `--object-legs none` drops `[oracle].legs`.
+        let no_oracle = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                object_legs: Some(Vec::new()),
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert_eq!(
+            no_oracle.unmet_manifest_requirements,
+            vec![
+                "manifest [oracle].legs requires core-eval, native, lean; disabled by --object-legs"
+                    .to_owned(),
+            ]
+        );
+
+        // `--no-prove` disables live Lean required by `[spec].legs`.
+        let no_prove = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                prove: Some(false),
+                ..PlanRequest::default()
+            },
+            &manifest,
+        );
+        assert_eq!(
+            no_prove.unmet_manifest_requirements,
+            vec![
+                "manifest [spec].legs requires live lean verification; disabled by --no-prove"
+                    .to_owned(),
+            ]
+        );
+
+        // A manifest that only declares `legs = ["core-eval"]` has no unmet requirements under `--fast`.
+        let core_only = EffectiveExecutionPlan::resolve(
+            &PlanRequest {
+                fast: true,
+                ..PlanRequest::default()
+            },
+            &ManifestPlanInputs {
+                spec_legs: Some(&[CompareLeg::CoreEval]),
+                oracle_legs: None,
+                needs_proofs: false,
+            },
+        );
+        assert!(core_only.unmet_manifest_requirements.is_empty());
     }
 
     #[test]

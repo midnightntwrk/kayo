@@ -613,7 +613,8 @@ fn run_fmt_audit(
     }
 
     // For `kayo-lang`, fold the spec's own `.kayo` files (e.g. `spec/syntax.kayo`) into
-    // production, directive, 2D trivia, LR conflict, merge hazard, and token-pair coverage.
+    // production, directive, LR conflict, and token-pair coverage (leaving 2D trivia/merge
+    // hazards strictly owned by the fmt corpus).
     if let FmtAuditBackend::KayoLang { spec_root } = backend
         && let Ok(entries) = std::fs::read_dir(spec_root)
     {

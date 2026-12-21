@@ -764,7 +764,7 @@ impl Lowerer<'_> {
                         "{st_s}(s, i, n, best) => {m}({pf}(s, i, n), s, i, n, best) @20"
                     ));
                     self.eq(&format!(
-                        "{m}(len, s, i, n, best) => {kk}(BoolAnd(IntGt(len, BestLen(best)), IsBound(s, IntAdd(i, len))), len, s, i, n, best) @20"
+                        "{m}(len, s, i, n, best) => {kk}(BoolAnd(IntGt(len, BestLen(best)), IsU8B(s, IntAdd(i, len), n)), len, s, i, n, best) @20"
                     ));
                     self.eq(&format!(
                         "{kk}(true, len, s, i, n, best) => {}(s, i, n, PickTok(best, {tid}, len, TkDfaVal(true, SafeSub(s, i, IntAdd(i, len)), {w}, {dk}))) @20",

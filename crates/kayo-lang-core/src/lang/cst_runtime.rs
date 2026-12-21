@@ -1417,6 +1417,10 @@ impl CompiledGrammarRuntime {
         (trail_span, lead_span)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "splits raw trivia gap into arena items with longest-match ws vs comment parity"
+    )]
     fn push_raw_trivia_items_arena(
         &self,
         src: &str,
@@ -1439,7 +1443,22 @@ impl CompiledGrammarRuntime {
                         best = Some((m, c.is_block));
                     }
                 }
-                if let Some((m, is_block)) = best {
+                // Match `skip_trivia_fast_flagged` longest-match semantics between `comment_skips`
+                // and `ws_skips` so whitespace-overlapping comment DFAs (`" ?#[^\n]*"`,
+                // `" (#[^\n]*)?"`) never misclassify leading spaces as comments.
+                let mut ws_matched = 0usize;
+                for w in &self.ws_skips {
+                    if let Some(m) = w.longest_prefix(&bytes[i..gap_end])
+                        && src.is_char_boundary(i + m)
+                        && m > ws_matched
+                    {
+                        ws_matched = m;
+                    }
+                }
+                if let Some((m, is_block)) = best
+                    && m > 0
+                    && m >= ws_matched
+                {
                     let mut end = i + m;
                     if !is_block {
                         while end > i && matches!(bytes[end - 1], b'\n' | b'\r') {
@@ -1458,6 +1477,23 @@ impl CompiledGrammarRuntime {
                             len: u32::try_from(end - i).unwrap_or(u32::MAX),
                         });
                         i = end;
+                        continue;
+                    }
+                }
+                if ws_matched > 0 && matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                    // Emit the horizontal portion of `ws_matched` as Whitespace (newlines handled
+                    // by the dedicated newline branches on subsequent iterations).
+                    let start = i;
+                    let ws_limit = (i + ws_matched).min(gap_end);
+                    while i < ws_limit && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c') {
+                        i += 1;
+                    }
+                    if i > start {
+                        out.push(ArenaTrivia {
+                            kind: TriviaKind::Whitespace,
+                            start: u32::try_from(start).unwrap_or(u32::MAX),
+                            len: u32::try_from(i - start).unwrap_or(u32::MAX),
+                        });
                         continue;
                     }
                 }

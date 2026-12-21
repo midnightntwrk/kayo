@@ -95,6 +95,62 @@ pub fn is_dynamic_loader_name(name: &str) -> bool {
     (base.starts_with("ld-") && base.contains(".so")) || base.starts_with("ld.so")
 }
 
+/// Pinned running-executable filesystem metadata (`fstat` on the pinned executable fd, including
+/// Unix `dev`/`ino`/`mtime`/`ctime`/`len`) so warm clean-index checks avoid re-hashing the binary
+/// on every invocation without path-replace TOCTOU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExeStat {
+    /// Device id (`0` on non-Unix).
+    pub dev: u64,
+    /// Inode number (`0` on non-Unix).
+    pub ino: u64,
+    /// Modification timestamp seconds since Unix epoch.
+    pub mtime_secs: u64,
+    /// Modification timestamp sub-second nanoseconds.
+    pub mtime_nanos: u32,
+    /// Status-change timestamp seconds (`0` on non-Unix).
+    pub ctime_secs: i64,
+    /// Status-change timestamp sub-second nanoseconds (`0` on non-Unix).
+    pub ctime_nanos: i64,
+    /// Executable byte length.
+    pub len: u64,
+}
+
+/// Returns [`ExeStat`] from `fstat` on the pinned running-executable file descriptor (honoring
+/// [`is_dynamic_loader_name`] and avoiding path-replace TOCTOU across platforms).
+#[must_use]
+pub fn pinned_exe_stat() -> Option<ExeStat> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let meta = pinned_file().ok()?.metadata().ok()?;
+        let mtime = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        #[cfg(unix)]
+        let (dev, ino, ctime_secs, ctime_nanos) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let (dev, ino, ctime_secs, ctime_nanos) = (0u64, 0u64, 0i64, 0i64);
+        Some(ExeStat {
+            dev,
+            ino,
+            mtime_secs: mtime.as_secs(),
+            mtime_nanos: mtime.subsec_nanos(),
+            ctime_secs,
+            ctime_nanos,
+            len: meta.len(),
+        })
+    }
+}
+
 /// Returns `true` when `text` is exactly 64 lowercase hexadecimal characters.
 #[must_use]
 pub fn is_lower_hex_digest(text: &str) -> bool {
@@ -106,7 +162,7 @@ pub fn is_lower_hex_digest(text: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn digest_reader(file: &File) -> Result<String, ExeFingerprintError> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
+    use std::io::{Seek as _, SeekFrom};
 
     let mut reader: &File = file;
     reader
@@ -114,16 +170,9 @@ pub(crate) fn digest_reader(file: &File) -> Result<String, ExeFingerprintError> 
         .map_err(|e| ExeFingerprintError::Read(e.to_string()))?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(EXE_DIGEST_DOMAIN);
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| ExeFingerprintError::Read(e.to_string()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
+    hasher
+        .update_reader(&mut reader)
+        .map_err(|e| ExeFingerprintError::Read(e.to_string()))?;
     Ok(hasher.finalize().to_hex().to_string())
 }
 

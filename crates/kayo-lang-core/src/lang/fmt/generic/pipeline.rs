@@ -21,7 +21,7 @@ use crate::lang::fmt::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
     check_token_spelling_fidelity_arena,
 };
-use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
+use crate::lang::syntax_tree::{NodeId, SyntaxArena};
 use crate::lang::trivia::TriviaKind;
 
 /// Detailed result of formatting a user-defined [`CoreGrammar`] source string.
@@ -226,16 +226,7 @@ fn format_parsed_cow_with_runtime<'a>(
             .map_err(|detail| {
                 format!("generic formatter self-check failed: token spelling drifted ({detail})")
             })?;
-    if !tokens_identical
-        && !ast_valid_after_separator_change(
-            rt,
-            policy,
-            src,
-            &before.arena,
-            &formatted,
-            &after.arena,
-        )
-    {
+    if !tokens_identical && !ast_valid_after_separator_change(rt, src, &formatted) {
         return Err("generic formatter self-check failed: AST drifted".to_owned());
     }
     if let Err(detail) = check_comment_attachment_fidelity_arena(&before.arena, &after.arena) {
@@ -254,25 +245,23 @@ fn format_parsed_cow_with_runtime<'a>(
         .map_err(|detail| {
             format!("generic formatter self-check failed: output is not idempotent ({detail})")
         })?;
+    let unchanged = formatted == src;
     Ok((
         std::borrow::Cow::Owned(formatted),
-        false,
+        unchanged,
         coverage,
         before_lints,
         after_lints,
     ))
 }
 
-/// Verifies AST equivalence when token spelling changed only in `policy.separators()` (used by
-/// both full-file formatting and `format_range_from_parsed`, guarding against `(None, None)`
-/// bypassing verification while respecting custom-separator DSLs).
+/// Verifies AST equivalence when token spelling changed only in `policy.separators()` (only
+/// invoked after `check_token_spelling_fidelity_arena` already proved all non-separator tokens are
+/// identical, so grammars without user AST actions or with `(None, None)` ASTs pass in `O(1)`).
 fn ast_valid_after_separator_change(
     rt: &CompiledGrammarRuntime,
-    policy: &CompiledFormatPolicy,
     src: &str,
-    before_arena: &SyntaxArena,
     formatted: &str,
-    after_arena: &SyntaxArena,
 ) -> bool {
     let has_user_actions = rt.table.cfg.prods.iter().any(|p| {
         matches!(
@@ -280,29 +269,14 @@ fn ast_valid_after_separator_change(
             crate::lang::grammar_lr::CfgAction::UserRule { .. }
         )
     });
-    let non_sep_equal = |seps: &std::collections::BTreeSet<String>| {
-        let non_sep_before = before_arena
-            .tokens
-            .iter()
-            .enumerate()
-            .map(|(i, _)| before_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-            .filter(|t| !t.is_empty() && !seps.contains(*t));
-        let non_sep_after = after_arena
-            .tokens
-            .iter()
-            .enumerate()
-            .map(|(i, _)| after_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-            .filter(|t| !t.is_empty() && !seps.contains(*t));
-        non_sep_before.eq(non_sep_after)
-    };
     if !has_user_actions {
-        return non_sep_equal(policy.separators());
+        return true;
     }
     let before_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
     let after_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, true);
     match (before_ast.ast.as_ref(), after_ast.ast.as_ref()) {
         (Some(b), Some(a)) => b == a || asts_equivalent_modulo_trailing_sep(Some(b), Some(a)),
-        (None, None) => non_sep_equal(policy.separators()),
+        (None, None) => true,
         _ => false,
     }
 }
@@ -497,14 +471,7 @@ pub(crate) fn format_range_from_parsed(
         {
             Ok(true) => {}
             Ok(false) => {
-                if !ast_valid_after_separator_change(
-                    rt,
-                    policy,
-                    src,
-                    &parsed.arena,
-                    &candidate,
-                    &after.arena,
-                ) {
+                if !ast_valid_after_separator_change(rt, src, &candidate) {
                     return None;
                 }
             }

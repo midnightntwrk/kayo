@@ -941,19 +941,22 @@ pub fn token_trivia_shapes(
     let mut saw_fmt_on = false;
     let mut saw_comment_after_on = false;
     let mut saw_multiline_block = false;
-    for tr in leading_slice {
-        if tr.is_comment() {
-            let txt = arena.trivia_text(*tr);
-            if tr.kind == TriviaKind::BlockComment && txt.contains('\n') {
-                saw_multiline_block = true;
-            }
-            if saw_fmt_on {
-                saw_comment_after_on = true;
-            }
-            match comment_toggles_fmt(txt) {
-                Some(true) => saw_fmt_off = true,
-                Some(false) => saw_fmt_on = true,
-                None => {}
+    if t.has_leading_comment() || t.kind == GRAMMAR_EOF_KIND {
+        for tr in leading_slice {
+            if tr.is_comment() {
+                let txt = arena.trivia_text(*tr);
+                if tr.kind == TriviaKind::BlockComment && txt.contains('\n') {
+                    saw_multiline_block = true;
+                }
+                let toggle = comment_toggles_fmt(txt);
+                if saw_fmt_on && toggle.is_none() {
+                    saw_comment_after_on = true;
+                }
+                match toggle {
+                    Some(true) => saw_fmt_off = true,
+                    Some(false) => saw_fmt_on = true,
+                    None => {}
+                }
             }
         }
     }

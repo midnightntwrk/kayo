@@ -487,11 +487,20 @@ fn walk_core_purity(
             ..
         } => {
             use crate::lang::core_ir::{CalleeTarget, GrammarOp};
-            let ptys = types
-                .fns
-                .get(callee)
-                .map(|(ps, _, _)| ps.clone())
-                .unwrap_or_default();
+            let ptys = match target {
+                CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => types
+                    .fns
+                    .get(callee)
+                    .map(|(ps, _, _)| ps.clone())
+                    .unwrap_or_default(),
+                CalleeTarget::Query(_) => types
+                    .queries
+                    .get(callee)
+                    .map(|(ps, _)| ps.clone())
+                    .unwrap_or_default(),
+                CalleeTarget::Law(_) => types.laws.get(callee).cloned().unwrap_or_default(),
+                CalleeTarget::Grammar { .. } | CalleeTarget::Builtin(_) => Vec::new(),
+            };
             for (i, a) in args.iter().enumerate() {
                 walk_core_purity(types, a, ptys.get(i), needs_res, needs_coercion);
             }

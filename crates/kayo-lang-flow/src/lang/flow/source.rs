@@ -63,14 +63,15 @@ impl KayoFlowManifest {
         }
     }
 
-    /// Resolves the primary `driver = "source"` evaluation function name consistently across
-    /// corpus preparation and grammar parity checks (skipping host-tool `kind == "fmt"`
-    /// projections and honoring per-projection `eval` overrides before `[spec].eval`).
+    /// Resolves the primary `driver = "source"` single-file evaluation function name consistently
+    /// across corpus preparation and grammar parity checks (skipping host-tool `kind == "fmt"`
+    /// projections and module-graph `applies_to = "modules"` projections, and honoring
+    /// per-projection `eval` overrides before `[spec].eval`).
     #[must_use]
     pub fn primary_source_eval(&self) -> &str {
         self.projection
             .iter()
-            .find(|p| p.kind != "fmt")
+            .find(|p| p.kind != "fmt" && p.applies_to != Domain::Modules)
             .and_then(|p| p.eval.as_deref())
             .or(self.spec.eval.as_deref())
             .unwrap_or("eval_source")

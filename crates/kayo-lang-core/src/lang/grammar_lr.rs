@@ -1381,6 +1381,9 @@ pub fn check_cfg_ll1(cfg: &CfgGrammar) -> bool {
     for (nt_idx, nt) in cfg.nonterms.iter().enumerate().skip(1) {
         match nt.ebnf_kind {
             EbnfNtKind::Many0(elem) | EbnfNtKind::Many1(elem) => {
+                if matches!(elem, CfgSym::NonTerm(e) if cfg.nullable[e]) {
+                    return false;
+                }
                 let elem_first = first_of_sym(elem, &cfg.first);
                 if elem_first.intersection(&cfg.follow[nt_idx]).next().is_some() {
                     return false;
@@ -2996,5 +2999,35 @@ grammar NullTrailingG: NullLex <-> Root {
             !t2.is_ll1,
             "Sep1Trailing over nullable OptElem must be rejected by check_cfg_ll1"
         );
+
+        // Unseparated `Many0` and `Many1` over a nullable element are infinitely ambiguous and
+        // must also be rejected by `check_cfg_ll1`.
+        for (quant, label) in [("*", "Many0"), ("+", "Many1")] {
+            let null_many_src = format!(
+                r#"
+enum OptElem {{ Maybe(Option<Str>) }}
+enum Root {{ Seq(List<OptElem>) }}
+tokens NullManyLex {{
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}}
+grammar NullManyG: NullManyLex <-> Root {{
+    Root {{
+        "[" xs:OptElem{quant} "]" <-> Root::Seq(xs);
+    }}
+    OptElem {{
+        x:Id? <-> OptElem::Maybe(x);
+    }}
+}}
+"#
+            );
+            let pm = crate::lang::parser::parse_program(&null_many_src).expect("parse null many");
+            let cm = crate::lang::check_and_elaborate(&pm).expect("elaborate null many");
+            let tm = cached_lalr1_table(&cm.grammars[0]);
+            assert!(
+                !tm.is_ll1,
+                "{label} over nullable OptElem must be rejected by check_cfg_ll1"
+            );
+        }
     }
 }

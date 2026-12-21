@@ -33,7 +33,7 @@ fn check_vector_len(expected: usize, actual: usize) -> Result<(), LangError> {
         Ok(())
     } else {
         Err(error(format!(
-            "per-vector batch length mismatch (expected {expected}, got {actual})"
+            "outcome batch length mismatch (expected {expected}, got {actual})"
         )))
     }
 }
@@ -413,7 +413,7 @@ mod tests {
                 })
                 .expect_err("short batch");
             assert!(
-                err.to_string().contains("per-vector batch length mismatch"),
+                err.to_string().contains("outcome batch length mismatch"),
                 "{err}"
             );
         }

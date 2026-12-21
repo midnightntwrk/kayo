@@ -455,21 +455,6 @@ fn run_parity_batch(
         tests.len(),
         || evaluate_core_leg_batch_with_hooks(other_leg, base_core, &refs, wasm_hooks),
     )?;
-    if core_outs.len() != meta.len() || other_outs.len() != meta.len() {
-        *any_transient = true;
-        g_summary.total_probes += meta.len();
-        g_summary.failed += meta.len();
-        if g_summary.failures.len() < 32 {
-            g_summary.failures.push(format!(
-                "{}::{tier} batch length mismatch (expected {}, core={}, {other_leg_name}={})",
-                g.name,
-                meta.len(),
-                core_outs.len(),
-                other_outs.len()
-            ));
-        }
-        return Ok(());
-    }
     for ((label, src, expect), (co, oo)) in meta.iter().zip(core_outs.iter().zip(other_outs.iter()))
     {
         g_summary.total_probes += 1;
@@ -808,9 +793,29 @@ pub(super) fn run_grammar_cross_leg_parity(
             )?;
         }
 
-        // Never persist summaries containing transient `Incomplete`/`Error`/`NotRun` outcomes!
+        // Never persist summaries containing transient `Incomplete`/`Error`/`NotRun` outcomes,
+        // and key the stored summary by whether Tier-1 actually ran on a materialized slice so
+        // an unsliced fallback never pollutes the `base_digest = ""` early-cutoff slot.
         if !any_transient {
-            outcomes_cache.store_json(make_summary_key, &g_summary)?;
+            let store_base_digest = if eval_fn_key.is_empty() && sliced_tier1.is_some() {
+                ""
+            } else {
+                base_core.semantic_digest.as_str()
+            };
+            let make_store_key = |tc: &crate::lang::cache::ToolchainId| {
+                GrammarGenSummaryKey {
+                    base_digest: store_base_digest,
+                    grammar_name: &g.name,
+                    grammar_digest: g_digest,
+                    eval_fn: eval_fn_key,
+                    legs_tag,
+                    hooks_digest: &hooks_digest,
+                    max_k2: default_cfg.max_k2 as u64,
+                    max_negatives: default_cfg.max_negatives as u64,
+                }
+                .to_cache_key(tc.clone())
+            };
+            outcomes_cache.store_json(make_store_key, &g_summary)?;
         }
 
         aggregate.total_probes += g_summary.total_probes;

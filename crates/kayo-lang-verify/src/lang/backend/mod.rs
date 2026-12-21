@@ -11,12 +11,13 @@ pub use kayo_lang_core::lang::backend_api::{Backend, BackendOutput, EmittedFile}
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
 
-/// Runs lightweight dry-run backend refusal checks (Lean, Native, Tooling) without materializing
-/// full emitted Lean/Rust source text.
+/// Runs lightweight dry-run backend refusal checks (const evaluation, Tier B/C grammar guards,
+/// and Native call targets) without materializing full emitted Lean/Rust source text.
+/// Lean-specific call-target checks run inside [`lean::LeanBackend::emit`] whenever Lean is active.
 ///
 /// # Errors
-/// Returns [`LangError::Backend`] if any sibling backend would refuse `core` (for example Tier
-/// B/C grammars unsupported by Native/Lean, or invalid const evaluation for Lean).
+/// Returns [`LangError::Backend`] if `core` would be refused by Native/const checks (for example
+/// Tier B/C grammars unsupported by `NativeBackend`, unqualified intrinsics, or invalid const eval).
 pub fn dry_check_backends(core: &CoreProgram) -> Result<(), LangError> {
     if !core.consts.is_empty() {
         crate::lang::core_eval::check_constants(core).map_err(|detail| LangError::Backend {
