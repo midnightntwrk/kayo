@@ -999,6 +999,8 @@ impl CoreProgram {
             let old_match = old.iter().find(|og| og.name == g.name);
             let unchanged = old_match.is_some_and(|og| {
                 super::core_hash::canon_core_grammar(og) == super::core_hash::canon_core_grammar(g)
+                    && og.nonterms == g.nonterms
+                    && og.tokens == g.tokens
             });
             if !unchanged {
                 g.token_dfas.clear();
@@ -1012,9 +1014,10 @@ impl CoreProgram {
                     g.lr_table = Some(super::grammar_lr::cached_lalr1_table(g));
                 }
                 g.clear_runtime_cache();
-            } else if old_match.is_some_and(|og| og.format != g.format) {
-                // World-2 `format` is excluded from `canon_core_grammar`, so a format-only
-                // mutation must still break `Arc<OnceLock<...>>` aliasing on `runtime_cache`.
+            } else if old_match.is_some_and(|og| og != g) {
+                // World-2 `format` (or direct `token_dfas`/`lr_table` edits) must still break
+                // `Arc<OnceLock<...>>` aliasing on `runtime_cache` while untouched siblings keep
+                // their warm compiled runtime.
                 g.clear_runtime_cache();
             }
         }
@@ -1401,6 +1404,40 @@ grammar SiblingG: NumLex <-> NumAst {
         assert!(
             std::sync::Arc::ptr_eq(&orig_sibling_rt, &new_sibling_rt),
             "unchanged sibling grammar should keep its warm CompiledGrammarRuntime across reseal"
+        );
+        // Alpha-renaming a capture variable (`n -> renamed_n`) is invariant under `canon_core_grammar`
+        // but must still invalidate `runtime_cache` so `child_bindings` updates cleanly.
+        let orig_rt = core.grammars[0].runtime_cache.runtime(&core.grammars[0]);
+        let renamed = core
+            .reseal_delta(|d| {
+                let rename_rule = |r: &mut super::CoreGrammarRule| {
+                    for item in &mut r.items {
+                        if let super::GrammarItem::TokCap { var, .. } = item {
+                            *var = "renamed_n".to_owned();
+                        }
+                    }
+                    if let super::GrammarRhs::Ctor { args, .. } = &mut r.rhs {
+                        args[0] = "renamed_n".to_owned();
+                    }
+                };
+                if let Some(nt) = d.grammars[0].nonterms.first_mut()
+                    && let Some(r) = nt.rules.first_mut()
+                {
+                    rename_rule(r);
+                }
+            })
+            .expect("reseal capture rename");
+        let renamed_rt = renamed.grammars[0].runtime_cache.runtime(&renamed.grammars[0]);
+        assert!(
+            !std::sync::Arc::ptr_eq(&orig_rt, &renamed_rt),
+            "alpha-renaming capture variable must invalidate cached CompiledGrammarRuntime"
+        );
+        assert!(
+            renamed_rt
+                .prod_meta
+                .iter()
+                .any(|m| m.child_bindings.iter().any(|b| b.as_deref() == Some("renamed_n"))),
+            "alpha-renaming capture variable must update cached child_bindings"
         );
         // Original CoreProgram's cached runtime must remain completely untouched.
         assert_eq!(core.grammars[0].fmt_policy_blake3(), orig_policy);

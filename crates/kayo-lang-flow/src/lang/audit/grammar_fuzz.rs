@@ -105,7 +105,7 @@ fn select_even<T: Clone>(items: &[T], max: usize) -> Vec<T> {
 /// Returns `None` if `g` transitively depends on any machine, function, constant, hook, mapping,
 /// query, law, or sibling grammar.
 fn tier1_needed_types(
-    base_core: &CoreProgram,
+    base_table: &crate::lang::core_hash::CoreDigestTable,
     g: &CoreGrammar,
 ) -> Option<std::collections::BTreeSet<String>> {
     use crate::lang::core_ir::DeclNamespace;
@@ -113,7 +113,7 @@ fn tier1_needed_types(
 
     let mut roots = BTreeSet::new();
     roots.insert((DeclNamespace::Grammar, g.name.clone()));
-    let closure = base_core.digest_table().transitive_closure(&roots);
+    let closure = base_table.transitive_closure(&roots);
 
     let mut needed_types: BTreeSet<String> = BTreeSet::new();
     for (ns, name) in &closure {
@@ -541,7 +541,7 @@ pub(super) fn run_grammar_cross_leg_parity(
             .map_or_else(|| canon_core_grammar(g), |d| d.transitive);
         // Cheap read-only slice eligibility check BEFORE `read_json` so warm CAS hits never
         // clone or reseal `base_core`!
-        let needed_types = tier1_needed_types(base_core, g);
+        let needed_types = tier1_needed_types(&base_table, g);
         let summary_base_digest = if eval_fn_key.is_empty() && needed_types.is_some() {
             ""
         } else {

@@ -1078,38 +1078,18 @@ impl CompiledGrammarRuntime {
                 return (pos, had_non_ws);
             }
             let b = bytes[pos];
-            if self.comment_start_bytes[usize::from(b)] {
-                let mut comment_matched = 0usize;
-                for c in &self.comment_skips {
-                    if let Some(m) = c.dfa.longest_prefix(&bytes[pos..])
-                        && m > comment_matched
-                        && src.is_char_boundary(pos + m)
-                    {
-                        comment_matched = m;
-                    }
-                }
-                let mut ws_matched = 0usize;
-                for w in &self.ws_skips {
-                    if let Some(m) = w.longest_prefix(&bytes[pos..])
-                        && m > ws_matched
-                        && src.is_char_boundary(pos + m)
-                    {
-                        ws_matched = m;
-                    }
-                }
-                if comment_beats_ws(
-                    comment_matched,
-                    ws_matched,
-                    &bytes[pos..pos + comment_matched],
-                ) {
+            // Single-source-of-truth DFA skip step shared with `push_raw_trivia_items_arena`.
+            match self.next_skip_dfa_step(src, bytes, pos, len, true) {
+                SkipDfaStep::Comment { len: cm, .. } => {
                     had_non_ws = true;
-                    pos += comment_matched;
+                    pos += cm;
                     continue;
                 }
-                if ws_matched > 0 {
-                    pos += ws_matched;
+                SkipDfaStep::Ws { len: wm } => {
+                    pos += wm;
                     continue;
                 }
+                SkipDfaStep::None => {}
             }
             // Zero-skip implicit ASCII whitespace (matches `u8::is_ascii_whitespace` in CoreEval/Native/Lean, including `\x0c`).
             if self.has_implicit_ws_skip && b.is_ascii_whitespace() {
@@ -1132,21 +1112,6 @@ impl CompiledGrammarRuntime {
                     pos += 1;
                 }
                 continue;
-            }
-            if !self.ws_skips.is_empty() {
-                let mut matched = 0usize;
-                for w in &self.ws_skips {
-                    if let Some(m) = w.longest_prefix(&bytes[pos..])
-                        && m > matched
-                        && src.is_char_boundary(pos + m)
-                    {
-                        matched = m;
-                    }
-                }
-                if matched > 0 {
-                    pos += matched;
-                    continue;
-                }
             }
             return (pos, had_non_ws);
         }
@@ -1432,32 +1397,8 @@ impl CompiledGrammarRuntime {
         let bytes = src.as_bytes();
         let mut i = gap_start;
         while i < gap_end {
-            let b = bytes[i];
-            if had_non_ws && self.comment_start_bytes[usize::from(b)] {
-                let mut best: Option<(usize, bool)> = None;
-                for c in &self.comment_skips {
-                    if let Some(m) = c.dfa.longest_prefix(&bytes[i..gap_end])
-                        && src.is_char_boundary(i + m)
-                        && best.is_none_or(|(bl, _)| m > bl)
-                    {
-                        best = Some((m, c.is_block));
-                    }
-                }
-                // Match `skip_trivia_fast_flagged` longest-match semantics between `comment_skips`
-                // and `ws_skips` so whitespace-overlapping comment DFAs (`" ?#[^\n]*"`,
-                // `" (#[^\n]*)?"`) never misclassify leading spaces as comments.
-                let mut ws_matched = 0usize;
-                for w in &self.ws_skips {
-                    if let Some(m) = w.longest_prefix(&bytes[i..gap_end])
-                        && src.is_char_boundary(i + m)
-                        && m > ws_matched
-                    {
-                        ws_matched = m;
-                    }
-                }
-                if let Some((m, is_block)) = best
-                    && comment_beats_ws(m, ws_matched, &bytes[i..i + m])
-                {
+            match self.next_skip_dfa_step(src, bytes, i, gap_end, had_non_ws) {
+                SkipDfaStep::Comment { len: m, is_block } => {
                     let mut end = i + m;
                     if !is_block {
                         while end > i && matches!(bytes[end - 1], b'\n' | b'\r') {
@@ -1479,16 +1420,15 @@ impl CompiledGrammarRuntime {
                         continue;
                     }
                 }
-                if ws_matched > 0 {
-                    // Emit the entire `ws_matched` span (including internal newlines) atomically
-                    // so arena trivia boundaries match `skip_trivia_fast_flagged` on newline-spanning
-                    // whitespace DFAs (e.g. `Ws = "[ \t\r\n]+"` + `OptSpHash = " ?#[^\n]*"`).
-                    let ws_end = (i + ws_matched).min(gap_end);
+                SkipDfaStep::Ws { len: wm } => {
+                    let ws_end = (i + wm).min(gap_end);
                     push_ws_span_arena(bytes, i, ws_end, out);
                     i = ws_end;
                     continue;
                 }
+                SkipDfaStep::None => {}
             }
+            let b = bytes[i];
             if b == b'\n' {
                 out.push(ArenaTrivia {
                     kind: TriviaKind::Newline,
@@ -1538,6 +1478,59 @@ impl CompiledGrammarRuntime {
         }
     }
 
+    /// Single-source-of-truth DFA skip classification shared by `skip_trivia_fast_flagged` and
+    /// `push_raw_trivia_items_arena`. Resolves longest-match between `comment_skips` and
+    /// `ws_skips` while guaranteeing that a pure-ASCII-whitespace slice is NEVER classified as a
+    /// comment (even when matched by a combined `#[skip] WsOrCmt = "[ \t]+(#[^\n]*)?"` DFA).
+    #[inline]
+    fn next_skip_dfa_step(
+        &self,
+        src: &str,
+        bytes: &[u8],
+        pos: usize,
+        end: usize,
+        try_comments: bool,
+    ) -> SkipDfaStep {
+        let b = bytes[pos];
+        let check_comments = try_comments && self.comment_start_bytes[usize::from(b)];
+        if !check_comments && (self.has_ws_skip || self.ws_skips.is_empty()) {
+            return SkipDfaStep::None;
+        }
+        let mut comment_best: Option<(usize, bool)> = None;
+        if check_comments {
+            for c in &self.comment_skips {
+                if let Some(m) = c.dfa.longest_prefix(&bytes[pos..end])
+                    && src.is_char_boundary(pos + m)
+                    && comment_best.is_none_or(|(bl, _)| m > bl)
+                {
+                    comment_best = Some((m, c.is_block));
+                }
+            }
+        }
+        let mut ws_matched = 0usize;
+        for w in &self.ws_skips {
+            if let Some(m) = w.longest_prefix(&bytes[pos..end])
+                && m > ws_matched
+                && src.is_char_boundary(pos + m)
+            {
+                ws_matched = m;
+            }
+        }
+        if let Some((cm, is_block)) = comment_best
+            && cm > 0
+            && cm >= ws_matched
+        {
+            if bytes[pos..pos + cm].iter().all(u8::is_ascii_whitespace) {
+                return SkipDfaStep::Ws { len: cm };
+            }
+            return SkipDfaStep::Comment { len: cm, is_block };
+        }
+        if ws_matched > 0 {
+            return SkipDfaStep::Ws { len: ws_matched };
+        }
+        SkipDfaStep::None
+    }
+
     /// Returns the minimal horizontal separator to emit before a trailing comment `comment_text`
     /// without causing a whitespace-overlapping `comment_skips` DFA (e.g. `" ?#[^\n]*"`) to
     /// absorb the separator into the comment token on re-parse.
@@ -1566,37 +1559,21 @@ impl CompiledGrammarRuntime {
         let mut buf = Vec::with_capacity(spaces + comment_text.len());
         buf.resize(spaces, b' ');
         buf.extend_from_slice(comment_text.as_bytes());
-        let mut comment_m = 0usize;
-        for c in &self.comment_skips {
-            if let Some(m) = c.dfa.longest_prefix(&buf)
-                && m > comment_m
-            {
-                comment_m = m;
-            }
+        let Ok(buf_str) = std::str::from_utf8(&buf) else {
+            return true;
+        };
+        match self.next_skip_dfa_step(buf_str, &buf, 0, buf.len(), true) {
+            SkipDfaStep::Ws { len } => len < spaces,
+            SkipDfaStep::Comment { .. } | SkipDfaStep::None => true,
         }
-        let mut ws_m = 0usize;
-        for w in &self.ws_skips {
-            if let Some(m) = w.longest_prefix(&buf)
-                && m > ws_m
-            {
-                ws_m = m;
-            }
-        }
-        if ws_m == 0 && (self.has_ws_skip || self.has_implicit_ws_skip) {
-            ws_m = spaces;
-        }
-        comment_beats_ws(comment_m, ws_m, &buf[..comment_m]) || ws_m < spaces
     }
 }
 
-/// Shared longest-match tie-breaker between `comment_skips` and `ws_skips`: a pure-ASCII-whitespace
-/// match that ties `ws_skips` (e.g. `" (#[^\n]*)?"` matching `" "`) must never be classified as a
-/// comment.
-#[inline]
-fn comment_beats_ws(comment_m: usize, ws_m: usize, slice: &[u8]) -> bool {
-    comment_m > 0
-        && (comment_m > ws_m
-            || (comment_m == ws_m && !slice.iter().all(u8::is_ascii_whitespace)))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkipDfaStep {
+    Comment { len: usize, is_block: bool },
+    Ws { len: usize },
+    None,
 }
 
 fn push_ws_span_arena(bytes: &[u8], start: usize, end: usize, out: &mut Vec<ArenaTrivia>) {

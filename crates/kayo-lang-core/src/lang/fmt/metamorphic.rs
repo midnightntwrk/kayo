@@ -1470,9 +1470,38 @@ grammar NlOverlapLang: NlLex <-> NlProg {
 }
 "#,
                 "NlOverlapLang",
-                // Exercises newline-spanning `Ws = "[ \t\r\n]+"` atomic emission parity with
-                // `skip_trivia_fast_flagged` on `" \n # hello\n"`.
-                "a\n \n # hello\nb\n",
+                // Exercises newline/tab-spanning `Ws = "[ \t\r\n]+"` starting on bytes outside
+                // `comment_start_bytes` (`\n` and `\t` before `" #"`).
+                "a\n # hello\nb\t # tab\nc\n",
+            ),
+            (
+                "combined-ws-or-comment-dsl",
+                r#"
+enum CombItem { Id(Str) }
+enum CombProg { Items(List<CombItem>) }
+tokens CombLex {
+    #[skip] Nl = "[\r\n]+",
+    #[skip] WsOrCmt = "[ \t]+(#[^\n]*)?",
+    #[skip] Block = "/\\*[^*]*\\*/",
+    Ident: Str = "[a-z]+",
+}
+grammar CombSkipLang: CombLex <-> CombProg {
+    CombProg -> CombProg {
+        xs:CombItem+ <-> CombProg::Items(xs);
+    }
+    CombItem -> CombItem {
+        Ident(x) <-> CombItem::Id(x);
+    }
+    format {
+        line CombProg::Items.xs;
+    }
+}
+"#,
+                "CombSkipLang",
+                // Exercises pure-ASCII-whitespace matches winning `comment_m > ws_m` (0) under
+                // `WsOrCmt = "[ \t]+(#[^\n]*)?"` without ever becoming `LineComment(" ")`, plus
+                // inline `/* kayo-fmt: off */ ... /* kayo-fmt: on */` before a ws-prefixed comment.
+                "a b\n # keep\n/* kayo-fmt: off */ c /* kayo-fmt: on */ # after\nd\n",
             ),
             (
                 "bare-cr-and-trailing-sep-eof-blank-dsl",

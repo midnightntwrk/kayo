@@ -1074,8 +1074,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                     && !has_following_nl
                     && !text.contains('\n')
                 {
-                    if !text.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
-                        self.sink.push_byte(b' ', track);
+                    let sep = self.rt.comment_sep_before(text);
+                    if !sep.is_empty() {
+                        self.sink.push_str(sep, track);
                     }
                     self.sink.push_str(text, track);
                     self.block_open_mark = false;
@@ -1187,8 +1188,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 }
             } else if item.is_comment() {
                 let s = item.text(src);
-                if !s.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
-                    self.sink.push_byte(b' ', track);
+                let sep = self.rt.comment_sep_before(s);
+                if !sep.is_empty() {
+                    self.sink.push_str(sep, track);
                 }
                 self.sink.push_str(s, track);
                 if item.kind == TriviaKind::LineComment {
@@ -1785,11 +1787,14 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let mut chars = 0usize;
         let mut nls = 0u32;
         let mut has_line = false;
+        let mut emitted_newline = false;
         let mut in_verbatim_tail = false;
         for &item in self.arena.token_trailing(tok) {
             if in_verbatim_tail {
                 if item.kind == TriviaKind::Newline {
+                    chars += 1;
                     nls = nls.saturating_add(1);
+                    emitted_newline = true;
                 } else {
                     let s = item.text(src);
                     let (c, nl) = count_chars_and_nls(s);
@@ -1816,7 +1821,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 }
             }
         }
-        if has_line {
+        if has_line && !emitted_newline && !in_verbatim_tail {
             chars += 1;
             nls = nls.saturating_add(1);
         }

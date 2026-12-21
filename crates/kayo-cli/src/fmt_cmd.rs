@@ -370,7 +370,9 @@ impl CleanIndexStore {
         let key = Self::key(policy_hash, canonical_path);
         let entry = self.entries.get(&key)?;
         if entry.content_blake3 == content_hash {
-            if let Some(cur) = stat {
+            if let Some(cur) = stat
+                && entry.stat != cur
+            {
                 self.record_entry(
                     key,
                     CleanIndexEntry {
@@ -415,33 +417,35 @@ impl CleanIndexStore {
         }
     }
 
-    /// Seeds `excl_cache` with stat-validated manifest exclusions from this clean index so warm
-    /// invocations avoid re-parsing `hillclimb.toml`.
-    fn seed_exclusion_cache(&self, excl_cache: &mut SourceCorpusExclusionCache) {
-        for (manifest_key, cached) in &self.manifest_exclusions {
-            let mpath = PathBuf::from(manifest_key);
-            if FileStat::from_path(&mpath) == Some(cached.stat) {
-                excl_cache.seed_manifest(
-                    mpath,
-                    cached.files.iter().cloned().collect(),
-                    cached.dirs.clone(),
-                );
-            }
+    /// Lazy stat-validated manifest exclusion lookup with fail-closed Git-style racily-clean guard
+    /// (`mtime < index_mtime`): only stats ancestor manifests actually encountered on this run.
+    fn lookup_manifest_exclusion(&self, manifest_path: &Path) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let im = self.index_mtime?;
+        let key = manifest_path.display().to_string();
+        let cached = self.manifest_exclusions.get(&key)?;
+        let cur = FileStat::from_path(manifest_path)?;
+        if (cur.mtime_secs, cur.mtime_nanos) >= im || cur != cached.stat {
+            return None;
         }
+        Some((cached.files.clone(), cached.dirs.clone()))
     }
 
-    /// Records any newly loaded or changed manifest exclusions for persistence on `flush()`.
-    fn capture_exclusion_cache(&self, excl_cache: &SourceCorpusExclusionCache) {
-        for (manifest_path, files, dirs) in excl_cache.loaded_manifests() {
-            let Some(stat) = FileStat::from_path(manifest_path) else {
-                continue;
-            };
-            let key = manifest_path.display().to_string();
-            let cand = CachedManifestExclusion { stat, files, dirs };
-            if self.manifest_exclusions.get(&key) != Some(&cand)
-                && let Ok(mut guard) = self.manifest_updates.lock()
-            {
-                guard.push((key, cand));
+    /// Records manifests freshly opened and parsed during this session using their post-open
+    /// `fstat` [`FileStat`] captured before reading bytes (zero read-then-late-stat TOCTOU).
+    fn record_loaded_manifest_exclusions(
+        &self,
+        loaded: Vec<(PathBuf, FileStat, Vec<PathBuf>, Vec<PathBuf>)>,
+    ) {
+        if loaded.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.manifest_updates.lock() {
+            for (manifest_path, stat, files, dirs) in loaded {
+                let key = manifest_path.display().to_string();
+                let cand = CachedManifestExclusion { stat, files, dirs };
+                if self.manifest_exclusions.get(&key) != Some(&cand) {
+                    guard.push((key, cand));
+                }
             }
         }
     }
@@ -499,6 +503,16 @@ impl CleanIndexStore {
                 let keys: Vec<String> = merged.keys().take(excess).cloned().collect();
                 for k in keys {
                     merged.remove(&k);
+                }
+            }
+            if merged_manifests.len() > 256 {
+                merged_manifests.retain(|k, _| Path::new(k).is_file());
+                if merged_manifests.len() > 512 {
+                    let excess = merged_manifests.len() - 256;
+                    let keys: Vec<String> = merged_manifests.keys().take(excess).cloned().collect();
+                    for k in keys {
+                        merged_manifests.remove(&k);
+                    }
                 }
             }
             let file = CleanIndexFile {
@@ -1322,18 +1336,22 @@ fn discover_active_files(
     let mut skipped = 0usize;
     let mut active = Vec::with_capacity(files.len());
     let mut excl_cache = SourceCorpusExclusionCache::new();
-    if let Some(store) = index {
-        store.seed_exclusion_cache(&mut excl_cache);
-    }
     for file in files {
-        if excl_cache.is_excluded_canonical(&file.canonical) {
+        let excluded = if let Some(store) = index {
+            excl_cache.is_excluded_canonical_with_cache(&file.canonical, &|mpath| {
+                store.lookup_manifest_exclusion(mpath)
+            })
+        } else {
+            excl_cache.is_excluded_canonical(&file.canonical)
+        };
+        if excluded {
             skipped += 1;
         } else {
             active.push(file);
         }
     }
     if let Some(store) = index {
-        store.capture_exclusion_cache(&excl_cache);
+        store.record_loaded_manifest_exclusions(excl_cache.take_newly_loaded());
     }
     Ok((active, skipped))
 }
@@ -2598,7 +2616,11 @@ grammar MiniB: Lex <-> Expr {
                 .is_none(),
             "file replacement with identical (mtime, len) but different inode must fail closed"
         );
+    }
 
+    #[test]
+    fn manifest_exclusion_cache_racily_clean_and_symlink_corpus() {
+        let tmp = tempfile::tempdir().expect("tempdir");
         // 5. Persisted `hillclimb.toml` exclusion cache + recursive nested `project` dir exclusion.
         let hc_dir = tmp.path().join("hc_cached");
         fs::create_dir_all(hc_dir.join("corpus/pkg/sub")).expect("mkdir pkg");
@@ -2635,5 +2657,53 @@ grammar MiniB: Lex <-> Expr {
             1,
             "manifest exclusions must persist in clean index"
         );
+
+        // 6. Racily-clean manifest guard: `lookup_manifest_exclusion` fails closed when
+        //    manifest `mtime >= index_mtime`.
+        let hc_manifest = fs::canonicalize(hc_dir.join("hillclimb.toml")).expect("canon hc");
+        let hc_stat = super::FileStat::from_path(&hc_manifest).expect("hc stat");
+        let mut racy_hc = CleanIndexStore::open(&hc_cache_dir, "tc-hc".to_owned());
+        racy_hc.index_mtime = Some((hc_stat.mtime_secs, hc_stat.mtime_nanos));
+        assert!(
+            racy_hc.lookup_manifest_exclusion(&hc_manifest).is_none(),
+            "racily-clean hillclimb.toml (mtime >= index_mtime) must decline cached exclusions"
+        );
+        racy_hc.index_mtime = Some((hc_stat.mtime_secs + 10, hc_stat.mtime_nanos));
+        assert!(
+            racy_hc.lookup_manifest_exclusion(&hc_manifest).is_some(),
+            "older hillclimb.toml (mtime < index_mtime) must hit cached exclusions"
+        );
+
+        // 7. Symlinked relative corpus file (`corpus/link.kayo -> real.kayo`) must be excluded!
+        #[cfg(unix)]
+        {
+            let sym_dir = tmp.path().join("hc_symlink_corpus");
+            fs::create_dir_all(sym_dir.join("corpus")).expect("mkdir corpus");
+            fs::create_dir_all(sym_dir.join("spec")).expect("mkdir spec");
+            fs::write(sym_dir.join("corpus/real.kayo"), "fn x()->Int{1}\n").expect("write real");
+            std::os::unix::fs::symlink(
+                sym_dir.join("corpus/real.kayo"),
+                sym_dir.join("corpus/link.kayo"),
+            )
+            .expect("symlink");
+            fs::write(sym_dir.join("spec/main.kayo"), "fn main() -> Int {\n    1\n}\n")
+                .expect("write spec");
+            fs::write(
+                sym_dir.join("hillclimb.toml"),
+                "[spec]\nentry = \"spec/main.kayo\"\ndriver = \"source\"\n\n[[program]]\nid = \"s1\"\nfile = \"corpus/link.kayo\"\n",
+            )
+            .expect("write hillclimb.toml");
+            let router_sym = super::WorkspaceRouter::for_args(&FmtArgs::default()).expect("router");
+            let (active_sym, skipped_sym) = super::discover_active_files(
+                &router_sym,
+                std::slice::from_ref(&sym_dir),
+                &FmtArgs::default(),
+                None,
+            )
+            .expect("discover symlink corpus");
+            assert_eq!(skipped_sym, 1, "symlinked relative corpus file must be excluded");
+            assert_eq!(active_sym.len(), 1);
+            assert!(active_sym[0].display.ends_with("spec/main.kayo"));
+        }
     }
 }

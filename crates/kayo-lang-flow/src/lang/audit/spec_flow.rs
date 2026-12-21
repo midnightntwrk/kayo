@@ -189,6 +189,7 @@ pub(super) fn run_kayo_corpus_audit(
                     );
                 } else {
                     if (!core.laws.is_empty()
+                        || core.hooks.iter().any(|h| !h.laws.is_empty())
                         || core.grammars.iter().any(|g| g.scanner_machine().is_some()))
                         && !plan
                             .unmet_manifest_requirements
@@ -616,6 +617,7 @@ fn audit_prepared_driver<'scope>(
                     || p.expected_bounds.is_some()
             })))
         || !base_core.laws.is_empty()
+        || base_core.hooks.iter().any(|h| !h.laws.is_empty())
         || base_core
             .grammars
             .iter()
@@ -4129,5 +4131,34 @@ refusals=["code"]"#,
         assert_eq!(timings["proofs_ms"], 2);
         assert_eq!(timings["flow_ms"], 90);
         assert_eq!(timings["total_ms"], 92);
+    }
+
+    #[test]
+    fn extern_hook_law_cannot_bypass_gate_with_no_prove() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hook_law.kayo");
+        std::fs::write(
+            &file,
+            "effect H {\n    fn f(x: Int) -> Int;\n    law bogus: forall x: Int . x == x + 1;\n}\ntest smoke { 1 + 1 == 2 }\n",
+        )
+        .expect("write hook_law.kayo");
+        let opts = crate::lang::audit::AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            legs_source: crate::lang::audit::LegsSource::Cli,
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..crate::lang::audit::AuditOptions::default()
+        };
+        let rep = crate::lang::audit::run_audit(&file, &opts).expect("run_audit corpus mode");
+        assert!(
+            !rep.gate_ok
+                && rep
+                    .gate_failures
+                    .iter()
+                    .any(|f| f == crate::lang::audit::plan::UNMET_PROOFS),
+            "extern hook law must fail --no-prove --gate in corpus mode: {:?}",
+            rep.gate_failures
+        );
     }
 }

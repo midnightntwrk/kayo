@@ -352,19 +352,52 @@ impl GrammarDigest {
     }
 }
 
+fn lr_table_cache_key(grammar: &CoreGrammar) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(GrammarDigest::of(grammar).as_bytes());
+    // Include concrete rule capture variable names in the in-process `LrTable` cache key so
+    // alpha-equivalent grammars with different capture names never alias `GrammarRhs` / `child_bindings`.
+    for nt in &grammar.nonterms {
+        h.update(b"\0nt:");
+        h.update(nt.name.as_bytes());
+        for rule in &nt.rules {
+            h.update(b"\0r:");
+            for item in &rule.items {
+                match item {
+                    GrammarItem::TokCap { var, .. }
+                    | GrammarItem::NonTerm(var)
+                    | GrammarItem::TypedNonTerm { var, .. }
+                    | GrammarItem::ByteRead { var, .. } => {
+                        h.update(var.as_bytes());
+                        h.update(b",");
+                    }
+                    GrammarItem::TokVariant { vars, .. } => {
+                        for v in vars {
+                            h.update(v.as_bytes());
+                            h.update(b",");
+                        }
+                    }
+                    GrammarItem::Lit(_) => {}
+                }
+            }
+        }
+    }
+    *h.finalize().as_bytes()
+}
+
 /// Build or fetch a cached `LALR(1)` parse table for `grammar` keyed by its span-free
-/// [`GrammarDigest`].
+/// [`GrammarDigest`] plus concrete capture variable names.
 ///
 /// Keying strictly by the grammar's structural content digest ensures mutated grammars always
 /// rebuild their table while repeated parses against an unchanged grammar reuse the compiled
 /// automaton in `O(1)` without ever falling back to grammar names.
 #[must_use]
 pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
-    static CACHE: OnceLock<Mutex<BTreeMap<GrammarDigest, Arc<LrTable>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<BTreeMap<[u8; 32], Arc<LrTable>>>> = OnceLock::new();
     if let Some(table) = &grammar.lr_table {
         return Arc::clone(table);
     }
-    let key = GrammarDigest::of(grammar);
+    let key = lr_table_cache_key(grammar);
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
