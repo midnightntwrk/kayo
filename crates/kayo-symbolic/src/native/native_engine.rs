@@ -5,12 +5,12 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kayo_bundle::{MonotonicClock, TelemetryEvent, TelemetrySink};
 use kayo_hooks::lookup_hook;
 use kayo_kore::{
     Attributes, ContentDigest, Definition, Identifier, Module, Pattern, Sentence, Sort as KoreSort,
     Variable, digest_definition,
 };
+use kayo_telemetry::{MonotonicClock, TelemetryEvent, TelemetrySink};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,15 +74,17 @@ impl VarAllocator {
         }
     }
 
-    fn intern(&mut self, name: &str, sort: SortId, is_set: bool) -> u32 {
+    fn intern(&mut self, name: &str, sort: SortId, is_set: bool) -> Result<u32, SymbolicError> {
         let key = (name.to_owned(), sort, is_set);
         if let Some(&id) = self.ids.get(&key) {
-            return id;
+            return Ok(id);
         }
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+            SymbolicError::InvalidRequest("variable id space exhausted".to_owned())
+        })?;
         self.ids.insert(key, id);
-        id
+        Ok(id)
     }
 
     fn register_names(&self, table: &mut SymbolTable) {
@@ -3504,7 +3506,7 @@ fn compile_equation_lhs_and_antecedent<'a>(
             let inner = internalize_term_mut(bound_pat, table, vars)?;
             if referenced_elsewhere.contains(name.as_str()) {
                 let sort_id = intern_kore_sort_mut(sort, table)?;
-                let var_id = vars.intern(name.as_str(), sort_id, false);
+                let var_id = vars.intern(name.as_str(), sort_id, false)?;
                 built_args.push(Term::as_pattern(var_id, sort_id, inner));
             } else {
                 built_args.push(inner);
@@ -3734,7 +3736,9 @@ fn internalize_kore_state(
     pat: &Pattern,
     table: &SymbolTable,
 ) -> Result<(PatternState, FxHashMap<u32, String>), SymbolicError> {
-    let mut vars = VarAllocator::starting_at(table.next_variable_id());
+    let mut vars = VarAllocator::starting_at(table.next_variable_id().ok_or_else(|| {
+        SymbolicError::InvalidRequest("variable id space exhausted".to_owned())
+    })?);
     if let Some((term_pat, pred_pats)) = split_term_and_predicates(pat) {
         let term = internalize_term_with_vars(term_pat, table, &mut vars)?;
         let predicate = internalize_predicate_conjunction(&pred_pats, table, &mut vars)?;
@@ -4086,12 +4090,12 @@ fn descend_term_pattern<'a>(
     match pat {
         Pattern::ElementVariable { name, sort } => {
             let sort_id = resolve_kore_sort(sort, table)?;
-            let var_id = vars.intern(name.as_str(), sort_id, false);
+            let var_id = vars.intern(name.as_str(), sort_id, false)?;
             Ok(TermDescend::Leaf(Term::element_variable(var_id, sort_id)))
         }
         Pattern::SetVariable { name, sort } => {
             let sort_id = resolve_kore_sort(sort, table)?;
-            let var_id = vars.intern(name.as_str(), sort_id, true);
+            let var_id = vars.intern(name.as_str(), sort_id, true)?;
             Ok(TermDescend::Leaf(Term::set_variable(var_id, sort_id)))
         }
         Pattern::DomainValue { sort, value } => {
@@ -4189,7 +4193,7 @@ fn descend_term_pattern<'a>(
                 let mut frames = Vec::with_capacity(alias_vars.len());
                 for (name, sort) in alias_vars {
                     let sort_id = resolve_kore_sort(sort, table)?;
-                    let var_id = vars.intern(name, sort_id, false);
+                    let var_id = vars.intern(name, sort_id, false)?;
                     frames.push(TermBuildFrame::As {
                         var_id,
                         sort: sort_id,
@@ -4200,11 +4204,11 @@ fn descend_term_pattern<'a>(
             if non_vars.is_empty() && alias_vars.len() >= 2 {
                 let (base_name, base_sort) = alias_vars[0];
                 let base_sort_id = resolve_kore_sort(base_sort, table)?;
-                let base_var_id = vars.intern(base_name, base_sort_id, false);
+                let base_var_id = vars.intern(base_name, base_sort_id, false)?;
                 let mut term = Term::element_variable(base_var_id, base_sort_id);
                 for (name, sort) in &alias_vars[1..] {
                     let sort_id = resolve_kore_sort(sort, table)?;
-                    let var_id = vars.intern(name, sort_id, false);
+                    let var_id = vars.intern(name, sort_id, false)?;
                     term = Term::as_pattern(var_id, sort_id, term);
                 }
                 return Ok(TermDescend::Leaf(term));
@@ -4740,7 +4744,7 @@ fn descend_predicate_pattern<'a>(
         }
         Pattern::Exists { variable, body, .. } => {
             let sort = resolve_kore_sort(&variable.sort, table)?;
-            let var_id = vars.intern(variable.name.as_str(), sort, false);
+            let var_id = vars.intern(variable.name.as_str(), sort, false)?;
             Ok(PredDescend::Push(
                 PredBuildFrame::Exists { var_id, sort },
                 body,
@@ -4748,7 +4752,7 @@ fn descend_predicate_pattern<'a>(
         }
         Pattern::Forall { variable, body, .. } => {
             let sort = resolve_kore_sort(&variable.sort, table)?;
-            let var_id = vars.intern(variable.name.as_str(), sort, false);
+            let var_id = vars.intern(variable.name.as_str(), sort, false)?;
             let inner = internalize_predicate_with_vars(body, table, vars)?;
             Ok(PredDescend::Leaf(Predicate::not(Predicate::exists(
                 var_id,
@@ -4766,8 +4770,8 @@ fn descend_predicate_pattern<'a>(
 mod tests {
     use std::sync::{Mutex, PoisonError};
 
-    use kayo_bundle::{TelemetryEvent, TelemetrySink};
     use kayo_kore::{parse_definition, parse_pattern};
+    use kayo_telemetry::{TelemetryEvent, TelemetrySink};
 
     use super::{NativeSymbolicEngine, internalize_kore_definition, internalize_kore_pattern};
     use crate::config::{RuntimeConfig, TelemetryVerbosity};

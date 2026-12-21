@@ -415,6 +415,159 @@ impl KayoU256 {
         }
     }
 
+    /// Number of leading zero bits (`256` for zero).
+    #[must_use]
+    pub const fn leading_zeros(self) -> u32 {
+        let mut i = 4;
+        let mut acc = 0;
+        while i > 0 {
+            i -= 1;
+            if self.0[i] != 0 {
+                return acc + self.0[i].leading_zeros();
+            }
+            acc += 64;
+        }
+        acc
+    }
+
+    /// Number of trailing zero bits (`256` for zero).
+    #[must_use]
+    pub const fn trailing_zeros(self) -> u32 {
+        let mut i = 0;
+        let mut acc = 0;
+        while i < 4 {
+            if self.0[i] != 0 {
+                return acc + self.0[i].trailing_zeros();
+            }
+            acc += 64;
+            i += 1;
+        }
+        acc
+    }
+
+    /// Number of one bits.
+    #[must_use]
+    pub const fn count_ones(self) -> u32 {
+        self.0[0].count_ones()
+            + self.0[1].count_ones()
+            + self.0[2].count_ones()
+            + self.0[3].count_ones()
+    }
+
+    /// Rotate left by `k mod 256`.
+    #[must_use]
+    pub const fn rotl(self, k: u32) -> Self {
+        let k = k % 256;
+        if k == 0 {
+            return self;
+        }
+        self.shl(k).bitor(self.shr(256 - k))
+    }
+
+    /// Rotate right by `k mod 256`.
+    #[must_use]
+    pub const fn rotr(self, k: u32) -> Self {
+        let k = k % 256;
+        if k == 0 {
+            return self;
+        }
+        self.shr(k).bitor(self.shl(256 - k))
+    }
+
+    /// Whether the two's-complement sign bit (bit 255) is set.
+    #[must_use]
+    pub const fn is_negative(self) -> bool {
+        self.bit(255)
+    }
+
+    /// Two's-complement negation modulo `2^256`.
+    #[must_use]
+    pub const fn wrapping_neg(self) -> Self {
+        Self::ZERO.wrapping_sub(self)
+    }
+
+    /// Arithmetic (sign-propagating) right shift; `shift >= 256` yields all ones or zero.
+    #[must_use]
+    pub const fn sar(self, shift: u32) -> Self {
+        if !self.is_negative() {
+            return self.shr(shift);
+        }
+        if shift >= 256 {
+            return Self::MAX;
+        }
+        if shift == 0 {
+            return self;
+        }
+        self.shr(shift).bitor(Self::MAX.shl(256 - shift))
+    }
+
+    /// Two's-complement signed less-than.
+    #[must_use]
+    pub fn slt(self, rhs: Self) -> bool {
+        match (self.is_negative(), rhs.is_negative()) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => self < rhs,
+        }
+    }
+
+    const fn signed_abs(self) -> Self {
+        if self.is_negative() {
+            self.wrapping_neg()
+        } else {
+            self
+        }
+    }
+
+    /// Truncating two's-complement signed division.
+    ///
+    /// # Errors
+    ///
+    /// Returns `div-by-zero` for a zero divisor and `signed-div-overflow` for `MIN / -1`.
+    pub fn sdiv_checked(self, rhs: Self) -> Result<Self, &'static str> {
+        if rhs.is_zero() {
+            return Err("div-by-zero");
+        }
+        if self == Self::ONE.shl(255) && rhs == Self::MAX {
+            return Err("signed-div-overflow");
+        }
+        let q = self.signed_abs().div_rem(rhs.signed_abs()).0;
+        Ok(if self.is_negative() == rhs.is_negative() {
+            q
+        } else {
+            q.wrapping_neg()
+        })
+    }
+
+    /// Truncating two's-complement signed remainder (`MIN % -1 = 0`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `div-by-zero` for a zero divisor.
+    pub fn srem_checked(self, rhs: Self) -> Result<Self, &'static str> {
+        if rhs.is_zero() {
+            return Err("div-by-zero");
+        }
+        let r = self.signed_abs().div_rem(rhs.signed_abs()).1;
+        Ok(if self.is_negative() { r.wrapping_neg() } else { r })
+    }
+
+    /// Sign-extend from the low `n` bits (`n >= 256` returns `self`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `sext-zero-width` when `n == 0`.
+    pub const fn sext_from_bit(self, n: u32) -> Result<Self, &'static str> {
+        if n == 0 {
+            return Err("sext-zero-width");
+        }
+        if n >= 256 {
+            return Ok(self);
+        }
+        let shift = 256 - n;
+        Ok(self.shl(shift).sar(shift))
+    }
+
     /// Unsigned division and remainder (`rhs == 0` yields `(0, self)`).
     #[must_use]
     pub fn div_rem(self, rhs: Self) -> (Self, Self) {

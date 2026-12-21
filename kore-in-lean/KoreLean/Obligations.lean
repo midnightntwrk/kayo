@@ -42,7 +42,7 @@ structure Catalogue where
   standard : Standard
   valid : Request → Prop
   reason : Request → String → Prop
-  ticket : String → Prop
+  ticket : Request → String → Prop
   cites : Request → String → Prop
   reached : Request → Point → Prop
   stated : String → KSort → String → (w : Frame) → Region w.M.Val
@@ -89,7 +89,7 @@ def Holds (k : Catalogue) (x : Request) : End → Prop
   | .openPoints ids => ∀ id ∈ ids.entries, ∃ p : Point, p.entry = id ∧
       k.reached x p ∧ selected x.readings p = none
   | .refused id => ¬ k.valid x ∧ k.reason x id
-  | .unsupported t => k.ticket t
+  | .unsupported t => k.ticket x t
 
 end Catalogue
 

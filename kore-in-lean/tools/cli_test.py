@@ -4,6 +4,63 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from check_report import validate_report
+
+
+def check_reports():
+    def reject(raw):
+        try:
+            validate_report(raw)
+        except SystemExit:
+            return
+        raise AssertionError(f"accepted invalid lake check report: {raw}")
+
+    # D-22
+    names = ["Lean default", "Lean paranoid", "lean4lean", "nanoda", "con-ron", "con-leche"]
+    kernels = {name: {"judgement": "success"} for name in names}
+    output = {"string": "Uses no axioms"}
+    body = {
+        "resolve_dependencies": {"judgement": "skipped"},
+        "build_report": {"judgement": "skipped"},
+        "check_axioms": {"judgement": "success", "output": {"str": output}},
+        "kernel_reports": kernels,
+    }
+    report = {"judgement": "accepted", "sandboxed": True, "report": body}
+    assert validate_report(json.dumps(report)) == (True, sorted(names), [])
+    for raw in ("{", "null", "[]", "{}", '{"judgement":"accepted"}'):
+        reject(raw)
+    reject('{"judgement":"failure",' + json.dumps(report)[1:])
+    reject('{"extra":NaN,' + json.dumps(report)[1:])
+    reject(json.dumps({**report, "sandboxed": False}))
+    for key in body:
+        reject(json.dumps({**report, "report": {k: v for k, v in body.items() if k != key}}))
+    for name in names:
+        step = kernels.pop(name)
+        reject(json.dumps(report))
+        kernels[name] = {"judgement": "skipped"}
+        reject(json.dumps(report))
+        kernels[name] = step
+    default = {"Lean default": kernels["Lean default"]}
+    fast = json.dumps({**report, "report": {**body, "kernel_reports": default}})
+    validate_report(fast, fast_mode=True)
+    reject(fast)
+    body["check_axioms"]["judgement"] = "skipped"
+    reject(json.dumps(report))
+    body["check_axioms"]["judgement"] = "success"
+    for message in (None, "unknown", "Uses axioms: ", "Uses axioms: propext,"):
+        output["string"] = message
+        reject(json.dumps(report))
+
+    # D-23
+    output["string"] = "Uses axioms: propext, Classical.choice, Quot.sound"
+    assert validate_report(json.dumps(report))[2] == ["Classical.choice", "Quot.sound", "propext"]
+    output["string"] += ", Additional.assumption"
+    reject(json.dumps(report))
+
+
+check_reports()
+
+
 def run(cmd, *args, status=0):
     p = subprocess.run([Path(".lake/build/bin") / cmd[0], *cmd[1:], *args], text=True, capture_output=True)
     assert p.returncode == status, (cmd, args, p)
@@ -38,6 +95,29 @@ with tempfile.TemporaryDirectory() as tmp:
         assert json.loads(run(main, *tiny, "--eval-mode=cbv", *replay).stdout) == {"finals": ["zero{}()"]}
     for mode in ([], ["--eval-mode=auto"], ["--eval-mode=step"]):
         assert json.loads(run(main, *tiny, *mode, "--verify").stdout) == {"unsupported": "unsupported:search-bound"}
+    # D-01 through D-03. The recursive definition already contributes one indexed head.
+    many = Path(tmp) / "many.kore"
+    base = Path("tools/recursive.kore").read_text()
+    for count in (256, 257):
+        extra = "\n".join([
+            "  symbol f0{}() : Nat{} [function{}()]",
+            r"  axiom{R} \equals{Nat{},R}(f0{}(), zero{}()) []",
+            *("  symbol f%d{}(Nat{}) : Nat{} [function{}()]\n" % i
+              + r"  axiom{R} \equals{Nat{},R}(f%d{}(X:Nat{}), X:Nat{}) []" % i
+              for i in range(1, count - 1)),
+        ])
+        many.write_text(base.replace("endmodule", extra + "\nendmodule"))
+        for mode in ("auto", "cbv"):
+            start.write_text(call)
+            result = run(main, many, *tiny[1:], "--eval-mode=" + mode, "--verify")
+            expected = ({"unsupported": "unsupported:search-bound"} if count == 256 and mode == "auto"
+                        else {"finals": ["zero{}()"]})
+            assert json.loads(result.stdout) == expected, (count, mode, result.stdout)
+            if count == 257:
+                start.write_text("f0{}()")
+                result = run(main, many, *tiny[1:], "--eval-mode=" + mode, "--verify")
+                assert json.loads(result.stdout) == {"finals": ["zero{}()"]}
+    start.write_text(call)
     assert "--eval-mode" in run(main, *tiny, "--eval-mode=other", status=2).stderr
     assert "--eval-mode" in run(model, *tiny, "--eval-mode=cbv", status=2).stderr
     table = Path(tmp) / "priority.kore"

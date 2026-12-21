@@ -1,0 +1,271 @@
+use super::*;
+use std::hash::{Hash, Hasher};
+
+fn sample_vals() -> Vec<Val> {
+    vec![
+        Val::Unit,
+        Val::Bool(true),
+        Val::Int(IntWidth::U8, 7),
+        Val::Z(kayo_native_rt::KayoInt::from(-3_i64)),
+        Val::Str("a".into()),
+        Val::List(vec![Val::Int(IntWidth::U8, 1), Val::Int(IntWidth::U8, 2)].into()),
+        Val::Tuple(Box::new(Val::None), Box::new(Val::Bool(false))),
+    ]
+}
+
+fn fixed_hash<H: Hash + ?Sized>(h: &H) -> u64 {
+    let mut st = std::collections::hash_map::DefaultHasher::new();
+    h.hash(&mut st);
+    st.finish()
+}
+
+fn windows(v: &[Val]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for a in 0..=v.len() {
+        for b in a..=v.len() {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+#[test]
+fn list_val_agrees_with_vec_on_every_window() {
+    let full = sample_vals();
+    let lv: ListVal = full.clone().into();
+    for (a, b) in windows(&full) {
+        let reference: Vec<Val> = full[a..b].to_vec();
+        let window = lv.slice(a, b);
+        assert_eq!(&*window, reference.as_slice());
+        assert_eq!(format!("{window:?}"), format!("{reference:?}"));
+        assert_eq!(fixed_hash(&window), fixed_hash(&reference));
+        let rebuilt: ListVal = reference.clone().into();
+        assert_eq!(window, rebuilt);
+        assert_eq!(fixed_hash(&window), fixed_hash(&rebuilt));
+        for (c, d) in windows(&full) {
+            let other_ref: Vec<Val> = full[c..d].to_vec();
+            let other = lv.slice(c, d);
+            assert_eq!(window.cmp(&other), reference.cmp(&other_ref), "{a}..{b} vs {c}..{d}");
+            assert_eq!(window == other, reference == other_ref);
+            assert_eq!(
+                Val::List(window.clone()).cmp(&Val::List(other.clone())),
+                reference.cmp(&other_ref),
+            );
+        }
+    }
+}
+
+#[test]
+fn list_val_decl_order_matches_vec_backed_lists() {
+    let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+    let full = sample_vals();
+    let lv: ListVal = full.clone().into();
+    for (a, b) in windows(&full) {
+        for (c, d) in windows(&full) {
+            let x = Val::List(lv.slice(a, b));
+            let y = Val::List(lv.slice(c, d));
+            let x2 = Val::List(full[a..b].to_vec().into());
+            let y2 = Val::List(full[c..d].to_vec().into());
+            assert_eq!(
+                cmp_val_decl_order(&x, &y, &program),
+                cmp_val_decl_order(&x2, &y2, &program)
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_slice_serde_matches_vec_bit_for_bit() {
+    let full: Vec<u32> = (0..9).collect();
+    let s: SharedSlice<u32> = full.clone().into();
+    for a in 0..=full.len() {
+        for b in a..=full.len() {
+            let w = s.slice(a, b);
+            let json = serde_json::to_vec(&w).expect("ser");
+            assert_eq!(json, serde_json::to_vec(&full[a..b]).expect("ser"));
+            let back: SharedSlice<u32> = serde_json::from_slice(&json).expect("de");
+            assert_eq!(back, w);
+        }
+    }
+    let strings: SharedSlice<String> = vec!["x".to_owned(), "y".to_owned()].into();
+    assert_eq!(
+        serde_json::to_string(&strings.tail_from(1)).expect("ser"),
+        serde_json::to_string(&vec!["y".to_owned()]).expect("ser")
+    );
+}
+
+#[test]
+fn unique_push_is_in_place_and_amortized() {
+    let mut s: SharedSlice<u64> = SharedSlice::new();
+    let mut reallocs = 0_usize;
+    let mut cap = s.buffer_capacity();
+    for i in 0..100_000_u64 {
+        s.push(i);
+        if s.buffer_capacity() != cap {
+            reallocs += 1;
+            cap = s.buffer_capacity();
+        }
+        assert!(s.is_unique());
+    }
+    assert_eq!(s.len(), 100_000);
+    assert!(reallocs <= 20, "{reallocs} reallocations");
+    assert!(s.iter().copied().eq(0..100_000));
+}
+
+#[test]
+fn push_on_a_shared_buffer_copies_only_the_window() {
+    let base: SharedSlice<u32> = (0..10).collect();
+    let mut tail = base.tail_from(7);
+    assert!(!tail.is_unique());
+    tail.push(99);
+    assert!(tail.is_unique());
+    assert_eq!(&*tail, &[7, 8, 9, 99]);
+    assert_eq!(&*base, &(0..10_u32).collect::<Vec<_>>()[..]);
+    assert!(base.is_unique());
+}
+
+#[test]
+fn push_on_a_unique_prefix_window_drops_the_hidden_suffix() {
+    let mut head = SharedSlice::<u32>::from((0..10).collect::<Vec<_>>()).slice(0, 3);
+    assert!(head.is_unique());
+    head.push(42);
+    assert_eq!(&*head, &[0, 1, 2, 42]);
+    assert_eq!(head.into_vec(), vec![0, 1, 2, 42]);
+}
+
+#[test]
+fn push_on_a_unique_suffix_window_compacts_the_dead_prefix() {
+    let mut tail = SharedSlice::<u32>::from((0..10).collect::<Vec<_>>()).tail_from(8);
+    tail.push(10);
+    assert_eq!(&*tail, &[8, 9, 10]);
+    assert_eq!(tail.slice(1, 2).as_slice(), &[9]);
+}
+
+#[test]
+fn slices_share_and_clamp() {
+    let s: SharedSlice<u32> = (0..5).collect();
+    let mid = s.slice(1, 4);
+    assert_eq!(&*mid, &[1, 2, 3]);
+    assert_eq!(&*mid.tail_from(1), &[2, 3]);
+    assert_eq!(&*mid.slice(2, 100), &[3]);
+    assert!(mid.slice(5, 2).is_empty());
+    assert!(mid.tail_from(9).is_empty());
+    assert!(!s.is_unique());
+    drop(mid);
+    assert!(s.is_unique());
+}
+
+#[test]
+fn mutation_through_deref_mut_never_leaks_into_other_views() {
+    let base: SharedSlice<u32> = (0..4).collect();
+    let mut view = base.slice(1, 3);
+    view[0] = 77;
+    assert_eq!(&*view, &[77, 2]);
+    assert_eq!(&*base, &[0, 1, 2, 3]);
+    let mut ext = base.tail_from(2);
+    ext.extend([8, 9]);
+    assert_eq!(&*ext, &[2, 3, 8, 9]);
+    assert_eq!(base.len(), 4);
+    assert_eq!(base.clone().into_iter().collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn env_undo_restores_values_and_nodes() {
+    let mut env = Env::with_frame(4);
+    assert_eq!(env.frame_len(), 4);
+    env.insert_with_node(0, Val::Bool(true), Some(10));
+    let m = env.mark();
+    env.insert_with_node(0, Val::Bool(false), Some(11));
+    env.insert(1, Val::Unit);
+    env.insert(6, Val::None);
+    assert_eq!(env.get(0), Some(&Val::Bool(false)));
+    assert_eq!(env.get_node_id(0), Some(11));
+    assert_eq!(env.get(6), Some(&Val::None));
+    env.undo_to(m);
+    assert_eq!(env.get(0), Some(&Val::Bool(true)));
+    assert_eq!(env.get_node_id(0), Some(10));
+    assert_eq!(env.get(1), None);
+    assert_eq!(env.get(6), None);
+    assert_eq!(env.mark(), m);
+}
+
+#[test]
+fn env_scoped_undoes_nested_rebinding() {
+    let mut env = Env::new();
+    env.insert(2, Val::Int(IntWidth::U8, 1));
+    let seen = env.scoped(|e| {
+        e.insert(2, Val::Int(IntWidth::U8, 2));
+        e.scoped(|inner| {
+            inner.insert(2, Val::Int(IntWidth::U8, 3));
+            inner.get(2).cloned()
+        })
+        .zip(e.get(2).cloned())
+    });
+    assert_eq!(
+        seen,
+        Some((Val::Int(IntWidth::U8, 3), Val::Int(IntWidth::U8, 2)))
+    );
+    assert_eq!(env.get(2), Some(&Val::Int(IntWidth::U8, 1)));
+}
+
+#[test]
+fn env_get_since_sees_only_bindings_after_the_mark() {
+    let mut env = Env::new();
+    env.insert(0, Val::Bool(true));
+    let m = env.mark();
+    assert_eq!(env.get_since(m, 0), None);
+    env.insert(1, Val::Unit);
+    assert_eq!(env.get_since(m, 1), Some(&Val::Unit));
+    assert_eq!(env.get_since(m, 0), None);
+    env.insert(0, Val::Bool(false));
+    assert_eq!(env.get_since(m, 0), Some(&Val::Bool(false)));
+    env.undo_to(m);
+    assert_eq!(env.get_since(m, 1), None);
+}
+
+#[test]
+fn env_bind_keep_node_and_absorb_merge_nodes_independently() {
+    let mut env = Env::new();
+    env.insert_with_node(0, Val::Unit, Some(5));
+    env.bind_keep_node(0, Val::Bool(true), None);
+    assert_eq!(env.get_node_id(0), Some(5));
+    env.bind_keep_node(0, Val::Bool(false), Some(6));
+    assert_eq!(env.get_node_id(0), Some(6));
+
+    let mut other = Env::new();
+    other.insert(0, Val::None);
+    other.insert_with_node(3, Val::Unit, Some(9));
+    let m = env.mark();
+    env.absorb(&other);
+    assert_eq!(env.get(0), Some(&Val::None));
+    assert_eq!(env.get_node_id(0), Some(6));
+    assert_eq!(env.get_node_id(3), Some(9));
+    env.undo_to(m);
+    assert_eq!(env.get(0), Some(&Val::Bool(false)));
+    assert_eq!(env.get(3), None);
+}
+
+#[test]
+fn frame_len_covers_every_local_and_stays_dense() {
+    let program = crate::lang::elaborate_spec(
+        "fn a(x: Int) -> Int { x }
+         fn b(x: Int, y: Int) -> Int { let z = x + y; match z { 0 => y, w => w + x } }",
+    )
+    .expect("spec");
+    for f in &program.fns {
+        let exprs = [Some(&f.body), f.requires.as_ref(), f.decreases.as_ref()];
+        let n = frame_len_of(f.params.iter().map(|p| p.id), exprs.into_iter().flatten());
+        let mut ids = std::collections::BTreeSet::new();
+        for p in &f.params {
+            ids.insert(p.id);
+        }
+        frame_expr(&f.body, &mut |id| {
+            ids.insert(id);
+        });
+        let max = ids.iter().copied().max().map_or(0, |m| m + 1);
+        assert_eq!(n, max, "{}", f.name);
+        assert_eq!(ids.first().copied(), Some(0), "{}: ids restart per declaration", f.name);
+        assert!(n < 16, "{}: frame {n} for {} locals", f.name, ids.len());
+    }
+    assert_eq!(frame_len_of(std::iter::empty(), std::iter::empty()), 0);
+}

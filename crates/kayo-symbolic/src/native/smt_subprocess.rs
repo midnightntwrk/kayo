@@ -3,10 +3,10 @@
 //! Spawns one fresh, process-group-isolated solver subprocess (such as `z3` or `cvc5`) per
 //! uncached validity decision via [`SubprocessSmtFactory`], translates [`Predicate`] and [`Term`]
 //! trees into typed SMT-LIB2 declarations and assertions with scoped `push`/`pop` tracking, and
-//! guarantees safe process-group teardown on drop without `unsafe` code.
+//! guarantees safe process-group teardown on drop without `unsafe` code. Z3 factories may opt
+//! into a persistent worker pool ([`SubprocessSmtFactory::with_worker_pool`]) whose processes are
+//! `(reset)` and resynchronized between calls and discarded on any failure.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::ffi::OsStr;
 use std::fmt::Write as _;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -30,18 +30,7 @@ use crate::native::term::{Term, TermKind};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::request::SymbolicError;
 
-#[cfg(not(target_arch = "wasm32"))]
-const ENV_Z3_BIN: &str = "KAYO_Z3_BIN";
-
-#[cfg(not(target_arch = "wasm32"))]
-const Z3_FALLBACK_PATHS: &[&str] = &[
-    "/run/current-system/sw/bin/z3",
-    "/nix/var/nix/profiles/default/bin/z3",
-    "/nix/var/nix/profiles/common-tools/bin/z3",
-    "/usr/local/bin/z3",
-    "/usr/bin/z3",
-    "/opt/homebrew/bin/z3",
-];
+pub use kayo_process::tools::{ResolvedZ3, resolved_z3};
 
 const MAX_SANITIZED_SYMBOL_LEN: usize = 40;
 
@@ -136,30 +125,13 @@ impl SubprocessSmtConfig {
         })
     }
 
-    /// Discovers a `z3` executable by checking `KAYO_Z3_BIN`, searching `PATH`, and probing
-    /// common Nix and system installation paths without panicking.
+    /// Uses the process-wide [`resolved_z3`] binary (`KAYO_Z3_BIN`, then `PATH`, then common Nix
+    /// and system installation paths, canonicalized and version-probed once).
     ///
     /// Always returns `None` on `wasm32` targets where OS subprocesses are unavailable.
     #[must_use]
     pub fn discover_z3() -> Option<Self> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            None
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let env_override = std::env::var_os(ENV_Z3_BIN);
-            let path_env = std::env::var_os("PATH");
-            let home_fallback = std::env::var_os("HOME")
-                .map(|home| PathBuf::from(home).join(".nix-profile/bin/z3"));
-
-            let mut fallbacks: Vec<&Path> = Z3_FALLBACK_PATHS.iter().map(Path::new).collect();
-            if let Some(home_path) = &home_fallback {
-                fallbacks.push(home_path.as_path());
-            }
-
-            discover_z3_with(env_override.as_deref(), path_env.as_deref(), &fallbacks).map(Self::z3)
-        }
+        resolved_z3().map(|z3| Self::z3(z3.path.clone()))
     }
 
     /// Sets the deterministic `rlimit` value.
@@ -195,62 +167,6 @@ impl SubprocessSmtConfig {
     pub fn with_default_logic(mut self, logic: impl Into<String>) -> Self {
         self.default_logic = Some(logic.into());
         self
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn discover_z3_with(
-    env_override: Option<&OsStr>,
-    path_env: Option<&OsStr>,
-    fallbacks: &[&Path],
-) -> Option<PathBuf> {
-    if let Some(override_val) = env_override
-        && !override_val.is_empty()
-    {
-        let candidate = PathBuf::from(override_val);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    let binary_name = if cfg!(windows) { "z3.exe" } else { "z3" };
-    if let Some(paths) = path_env {
-        for dir in std::env::split_paths(paths) {
-            if dir.as_os_str().is_empty() {
-                continue;
-            }
-            let candidate = dir.join(binary_name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-
-    for &fallback in fallbacks {
-        if is_executable_file(fallback) {
-            return Some(fallback.to_path_buf());
-        }
-    }
-
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
     }
 }
 
@@ -338,12 +254,87 @@ struct FunSignature {
     result_sort: SmtSort,
 }
 
+/// Matching-logic definedness of an encoded term: `⟦t⟧ ≠ ∅` holds always, never, or exactly when
+/// the SMT-LIB2 Boolean expression holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Def {
+    Always,
+    Never,
+    When(String),
+}
+
+impl Def {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Never, _) | (_, Self::Never) => Self::Never,
+            (Self::Always, d) | (d, Self::Always) => d,
+            (Self::When(a), Self::When(b)) if a == b => Self::When(a),
+            (Self::When(a), Self::When(b)) => Self::When(format!("(and {a} {b})")),
+        }
+    }
+
+    fn to_smt(&self) -> String {
+        match self {
+            Self::Always => "true".to_owned(),
+            Self::Never => "false".to_owned(),
+            Self::When(d) => d.clone(),
+        }
+    }
+}
+
+/// `\equals(l, r)` for functional-or-bottom patterns: `(def_l ↔ def_r) ∧ (def_l → l = r)`.
+fn ml_equals(dl: &Def, dr: &Def, eq: impl FnOnce() -> String) -> String {
+    match (dl, dr) {
+        (Def::Never, Def::Never) => "true".to_owned(),
+        (Def::Never, Def::Always) | (Def::Always, Def::Never) => "false".to_owned(),
+        (Def::Never, Def::When(d)) | (Def::When(d), Def::Never) => format!("(not {d})"),
+        (Def::Always, Def::Always) => eq(),
+        (Def::Always, Def::When(d)) | (Def::When(d), Def::Always) => {
+            format!("(and {d} {})", eq())
+        }
+        (Def::When(a), Def::When(b)) if a == b => format!("(=> {a} {})", eq()),
+        (Def::When(a), Def::When(b)) => format!("(and (= {a} {b}) (=> {a} {}))", eq()),
+    }
+}
+
+fn partial_div_hook(symbol: &Symbol) -> bool {
+    symbol
+        .hook()
+        .and_then(descriptor)
+        .is_some_and(|desc| {
+            matches!(
+                desc.canonical_name,
+                "INT.ediv" | "INT.emod" | "INT.tdiv" | "INT.tmod"
+            )
+        })
+}
+
+fn term_children(term: &Term) -> Vec<&Term> {
+    match term.kind() {
+        TermKind::Application { args, .. } => args.iter().collect(),
+        TermKind::BuiltinList { items, .. } => items.iter().collect(),
+        TermKind::BuiltinSet { elements, .. } => elements.iter().collect(),
+        TermKind::BuiltinMap { entries, .. } => {
+            entries.iter().flat_map(|(key, value)| [key, value]).collect()
+        }
+        TermKind::Injection { child, .. } | TermKind::As { pattern: child, .. } => vec![child],
+        TermKind::Variable { .. }
+        | TermKind::Bool(_)
+        | TermKind::Int(_)
+        | TermKind::String(_)
+        | TermKind::Bytes(_)
+        | TermKind::DomainValue { .. }
+        | TermKind::Bottom { .. } => Vec::new(),
+    }
+}
+
 #[derive(Default, Debug)]
 struct ScopeDeclarations {
     inferred_sorts: Vec<SortId>,
     declared_sorts: Vec<SortId>,
     declared_vars: Vec<String>,
     declared_funs: Vec<String>,
+    def_terms: Vec<Term>,
 }
 
 #[derive(Debug)]
@@ -354,6 +345,9 @@ struct SmtEncoderState {
     declared_funs: FxHashMap<String, FunSignature>,
     scopes: Vec<ScopeDeclarations>,
     bound_vars: FxHashMap<u32, usize>,
+    meet_aliases: FxHashMap<u32, usize>,
+    def_memo: FxHashMap<Term, Def>,
+    opaque_defs: u64,
 }
 
 impl SmtEncoderState {
@@ -365,6 +359,9 @@ impl SmtEncoderState {
             declared_funs: FxHashMap::default(),
             scopes: vec![ScopeDeclarations::default()],
             bound_vars: FxHashMap::default(),
+            meet_aliases: FxHashMap::default(),
+            def_memo: FxHashMap::default(),
+            opaque_defs: 0,
         }
     }
 
@@ -424,6 +421,9 @@ impl SmtEncoderState {
         }
         for fun_name in frame.declared_funs {
             self.declared_funs.remove(&fun_name);
+        }
+        for term in frame.def_terms {
+            self.def_memo.remove(&term);
         }
         Ok(())
     }
@@ -665,6 +665,21 @@ impl SmtEncoderState {
         self.bound_vars.contains_key(&var_id)
     }
 
+    fn bind_meet_alias(&mut self, var_id: u32) {
+        let count = self.meet_aliases.entry(var_id).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
+    fn unbind_meet_alias(&mut self, var_id: u32) {
+        if let Some(count) = self.meet_aliases.get_mut(&var_id) {
+            if *count <= 1 {
+                self.meet_aliases.remove(&var_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
     fn translate_predicate(&mut self, predicate: &Predicate, decls: &mut Vec<String>) -> String {
         let mut stack = vec![PredFrame::Enter(predicate)];
         let mut results: Vec<String> = Vec::new();
@@ -774,15 +789,20 @@ impl SmtEncoderState {
                 }
             }
             PredicateKind::Meet(payload) => {
+                // `lhs_vars` bind only inside `lhs`; `subject` is outside the binder. The binders
+                // are rendered in the reserved `mv_` namespace so a free (or outer-bound) `v_i`
+                // in `subject` is never captured once both sides sit under one `exists`.
                 let (subj_expr, subj_sort) = self.translate_term(&payload.subject, decls);
                 let mut binders = Vec::with_capacity(payload.lhs_vars.len());
                 for &(var_id, sort_id) in &payload.lhs_vars {
                     let var_sort = self.resolve_sort(sort_id, decls);
                     self.bind_var(var_id);
+                    self.bind_meet_alias(var_id);
                     binders.push((var_id, var_sort));
                 }
                 let (lhs_expr, lhs_sort) = self.translate_term(&payload.lhs, decls);
                 for &(var_id, _) in payload.lhs_vars.iter().rev() {
+                    self.unbind_meet_alias(var_id);
                     self.unbind_var(var_id);
                 }
                 let base_name = format!(
@@ -805,7 +825,7 @@ impl SmtEncoderState {
                         if idx > 0 {
                             binder_list.push(' ');
                         }
-                        let _ = write!(binder_list, "(v_{vid} {})", vsort.name_string());
+                        let _ = write!(binder_list, "(mv_{vid} {})", vsort.name_string());
                     }
                     results.push(format!("(exists ({binder_list}) {call})"));
                 }
@@ -839,114 +859,27 @@ impl SmtEncoderState {
         right: &Term,
         decls: &mut Vec<String>,
     ) -> String {
-        match (
-            matches!(left.kind(), TermKind::Bottom { .. }),
-            matches!(right.kind(), TermKind::Bottom { .. }),
-        ) {
-            (true, true) => return "true".to_owned(),
-            (true, false) => {
-                let c = self.encode_ceil_predicate(right, decls);
-                return format!("(not {c})");
+        let dl = self.definedness(left, decls);
+        let dr = self.definedness(right, decls);
+        ml_equals(&dl, &dr, || {
+            let (left_expr, left_sort) = self.translate_term(left, decls);
+            let (right_expr, right_sort) = self.translate_term(right, decls);
+            if left_sort == right_sort {
+                return format!("(= {left_expr} {right_expr})");
             }
-            (false, true) => {
-                let c = self.encode_ceil_predicate(left, decls);
-                return format!("(not {c})");
-            }
-            (false, false) => {}
-        }
-        let (left_expr, left_sort) = self.translate_term(left, decls);
-        let (right_expr, right_sort) = self.translate_term(right, decls);
-        if left_sort == right_sort {
-            return format!("(= {left_expr} {right_expr})");
-        }
-        let base_name = format!(
-            "__kayo_eq_{}_{}",
-            left_sort.name_string(),
-            right_sort.name_string()
-        );
-        let fun_name = self.declare_fun(&base_name, &[left_sort, right_sort], SmtSort::Bool, decls);
-        format!("({fun_name} {left_expr} {right_expr})")
+            let base_name = format!(
+                "__kayo_eq_{}_{}",
+                left_sort.name_string(),
+                right_sort.name_string()
+            );
+            let fun_name =
+                self.declare_fun(&base_name, &[left_sort, right_sort], SmtSort::Bool, decls);
+            format!("({fun_name} {left_expr} {right_expr})")
+        })
     }
 
     fn encode_ceil_predicate(&mut self, term: &Term, decls: &mut Vec<String>) -> String {
-        if matches!(term.kind(), TermKind::Bottom { .. }) {
-            return "false".to_owned();
-        }
-        if term.is_ceil_free() {
-            return "true".to_owned();
-        }
-        let mut guards = Vec::new();
-        self.collect_partial_div_guards(term, decls, &mut guards);
-        let (term_expr, term_sort) = self.translate_term(term, decls);
-        let base_name = format!("__kayo_ceil_{}", term_sort.name_string());
-        let fun_name = self.declare_fun(&base_name, &[term_sort], SmtSort::Bool, decls);
-        let ceil_call = format!("({fun_name} {term_expr})");
-        if guards.is_empty() {
-            ceil_call
-        } else {
-            let mut out = String::from("(and");
-            for g in guards {
-                out.push(' ');
-                out.push_str(&g);
-            }
-            out.push(' ');
-            out.push_str(&ceil_call);
-            out.push(')');
-            out
-        }
-    }
-
-    fn collect_partial_div_guards(
-        &mut self,
-        term: &Term,
-        decls: &mut Vec<String>,
-        out: &mut Vec<String>,
-    ) {
-        let mut work = vec![term];
-        while let Some(node) = work.pop() {
-            match node.kind() {
-                TermKind::Application { symbol, args } => {
-                    if let Some(hook_id) = symbol.hook()
-                        && let Some(desc) = descriptor(hook_id)
-                        && matches!(
-                            desc.canonical_name,
-                            "INT.ediv" | "INT.emod" | "INT.tdiv" | "INT.tmod"
-                        )
-                        && args.len() == 2
-                    {
-                        let (div_expr, div_sort) = self.translate_term(&args[1], decls);
-                        if div_sort == SmtSort::Int {
-                            out.push(format!("(not (= {div_expr} 0))"));
-                        }
-                    }
-                    for arg in args.iter().rev() {
-                        work.push(arg);
-                    }
-                }
-                TermKind::Injection { child, .. } | TermKind::As { pattern: child, .. } => {
-                    work.push(child);
-                }
-                TermKind::BuiltinList { items, .. } => {
-                    for item in items.iter().rev() {
-                        work.push(item);
-                    }
-                }
-                TermKind::BuiltinSet { elements, .. } => {
-                    let start = work.len();
-                    work.extend(elements.iter());
-                    work[start..].reverse();
-                }
-                TermKind::BuiltinMap { entries, .. } => {
-                    let start = work.len();
-                    for (k, v) in entries {
-                        work.push(k);
-                        work.push(v);
-                    }
-                    work[start..].reverse();
-                }
-                _ => {}
-            }
-        }
+        self.definedness(term, decls).to_smt()
     }
 
     fn encode_in_predicate(
@@ -955,6 +888,12 @@ impl SmtEncoderState {
         container: &Term,
         decls: &mut Vec<String>,
     ) -> String {
+        let defined = self
+            .definedness(element, decls)
+            .and(self.definedness(container, decls));
+        if defined == Def::Never {
+            return "false".to_owned();
+        }
         let (elem_expr, elem_sort) = self.translate_term(element, decls);
         let (cont_expr, cont_sort) = self.translate_term(container, decls);
         let base_name = format!(
@@ -963,7 +902,220 @@ impl SmtEncoderState {
             cont_sort.name_string()
         );
         let fun_name = self.declare_fun(&base_name, &[elem_sort, cont_sort], SmtSort::Bool, decls);
-        format!("({fun_name} {elem_expr} {cont_expr})")
+        let membership = format!("({fun_name} {elem_expr} {cont_expr})");
+        match defined {
+            Def::When(d) => format!("(and {d} {membership})"),
+            Def::Always | Def::Never => membership,
+        }
+    }
+
+    /// Computes `def_root` bottom-up, naming each distinct partial subterm's definedness once.
+    ///
+    /// Under a quantifier binder the definedness is kept inline and unmemoized, because a
+    /// top-level `define-fun` cannot mention bound variables.
+    fn definedness(&mut self, root: &Term, decls: &mut Vec<String>) -> Def {
+        if root.is_ceil_free() {
+            return Def::Always;
+        }
+        let persistent = self.bound_vars.is_empty();
+        let mut local: FxHashMap<Term, Def> = FxHashMap::default();
+        let mut stack: Vec<(&Term, bool)> = vec![(root, false)];
+        while let Some((node, expanded)) = stack.pop() {
+            if node.is_ceil_free()
+                || local.contains_key(node)
+                || (persistent && self.def_memo.contains_key(node))
+            {
+                continue;
+            }
+            if !expanded {
+                stack.push((node, true));
+                stack.extend(term_children(node).into_iter().map(|child| (child, false)));
+                continue;
+            }
+            let def = self.local_def(node, &local, decls);
+            if persistent {
+                let named = self.name_def(def, decls);
+                self.def_memo.insert(node.clone(), named);
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.def_terms.push(node.clone());
+                }
+            } else {
+                local.insert(node.clone(), def);
+            }
+        }
+        self.child_def(root, &local, decls)
+    }
+
+    fn child_def(
+        &mut self,
+        child: &Term,
+        local: &FxHashMap<Term, Def>,
+        decls: &mut Vec<String>,
+    ) -> Def {
+        if child.is_ceil_free() {
+            return Def::Always;
+        }
+        let memo = if self.bound_vars.is_empty() {
+            self.def_memo.get(child)
+        } else {
+            None
+        };
+        if let Some(def) = local.get(child).or(memo) {
+            return def.clone();
+        }
+        self.opaque_defs = self.opaque_defs.saturating_add(1);
+        let name = format!("__kayo_def_opaque_{}", self.opaque_defs);
+        Def::When(self.declare_const(&name, SmtSort::Bool, decls))
+    }
+
+    fn local_def(
+        &mut self,
+        node: &Term,
+        local: &FxHashMap<Term, Def>,
+        decls: &mut Vec<String>,
+    ) -> Def {
+        match node.kind() {
+            TermKind::Bottom { .. } => Def::Never,
+            TermKind::Variable {
+                id,
+                sort,
+                is_set: true,
+            } => {
+                let name = format!("__kayo_def_setvar_{id}_{}", sort.raw());
+                Def::When(self.declare_const(&name, SmtSort::Bool, decls))
+            }
+            TermKind::DomainValue { sort, value } => {
+                let digest = short_blake3_hex(b"kayo-smt-def-dv", value.as_bytes());
+                let name = format!("__kayo_def_dv_{}_{digest}", sort.raw());
+                Def::When(self.declare_const(&name, SmtSort::Bool, decls))
+            }
+            TermKind::Variable { is_set: false, .. }
+            | TermKind::Bool(_)
+            | TermKind::Int(_)
+            | TermKind::String(_)
+            | TermKind::Bytes(_) => Def::Always,
+            TermKind::Injection { child, .. } | TermKind::As { pattern: child, .. } => {
+                self.child_def(child, local, decls)
+            }
+            TermKind::Application { symbol, args } => {
+                let mut def = Def::Always;
+                for arg in args {
+                    def = def.and(self.child_def(arg, local, decls));
+                }
+                if def == Def::Never {
+                    return def;
+                }
+                def.and(self.symbol_local_def(symbol, args, decls))
+            }
+            TermKind::BuiltinList { items, .. } => {
+                let mut def = Def::Always;
+                for item in items {
+                    def = def.and(self.child_def(item, local, decls));
+                }
+                def
+            }
+            TermKind::BuiltinSet { sort, elements } => {
+                let mut def = Def::Always;
+                for elem in elements {
+                    def = def.and(self.child_def(elem, local, decls));
+                }
+                if def == Def::Never || elements.is_validated_distinct() || elements.len() <= 1 {
+                    return def;
+                }
+                let keys: Vec<&Term> = elements.iter().collect();
+                def.and(self.distinct_keys_def(node, *sort, &keys, decls))
+            }
+            TermKind::BuiltinMap { sort, entries } => {
+                let mut def = Def::Always;
+                for (key, value) in entries {
+                    def = def
+                        .and(self.child_def(key, local, decls))
+                        .and(self.child_def(value, local, decls));
+                }
+                if def == Def::Never || entries.is_validated_distinct() || entries.len() <= 1 {
+                    return def;
+                }
+                let keys: Vec<&Term> = entries.iter().map(|(key, _)| key).collect();
+                def.and(self.distinct_keys_def(node, *sort, &keys, decls))
+            }
+        }
+    }
+
+    fn symbol_local_def(&mut self, symbol: &Symbol, args: &[Term], decls: &mut Vec<String>) -> Def {
+        if partial_div_hook(symbol)
+            && let [_, divisor] = args
+        {
+            let (div_expr, div_sort) = self.translate_term(divisor, decls);
+            if div_sort == SmtSort::Int {
+                return Def::When(format!("(not (= {div_expr} 0))"));
+            }
+        }
+        if symbol.is_locally_ceil_free() {
+            return Def::Always;
+        }
+        let mut encoded_args = Vec::with_capacity(args.len());
+        for arg in args {
+            encoded_args.push(self.translate_term(arg, decls));
+        }
+        let arg_sorts: Vec<SmtSort> = encoded_args.iter().map(|(_, sort)| *sort).collect();
+        let base_name = format!("__kayo_defsym_{}", symbol.id().raw());
+        let fun_name = self.declare_fun(&base_name, &arg_sorts, SmtSort::Bool, decls);
+        Def::When(format_fun_call(&fun_name, &encoded_args))
+    }
+
+    fn distinct_keys_def(
+        &mut self,
+        collection: &Term,
+        sort: SortId,
+        keys: &[&Term],
+        decls: &mut Vec<String>,
+    ) -> Def {
+        let mut encoded = Vec::with_capacity(keys.len());
+        for key in keys {
+            encoded.push(self.translate_term(key, decls));
+        }
+        let shared_sort = encoded.first().map(|(_, sort)| *sort);
+        if encoded.iter().all(|(_, key_sort)| Some(*key_sort) == shared_sort) {
+            let mut out = String::from("(distinct");
+            for (expr, _) in &encoded {
+                out.push(' ');
+                out.push_str(expr);
+            }
+            out.push(')');
+            return Def::When(out);
+        }
+        let (coll_expr, coll_sort) = self.translate_term(collection, decls);
+        let base_name = format!("__kayo_defsym_coll_{}", sort.raw());
+        let fun_name = self.declare_fun(&base_name, &[coll_sort], SmtSort::Bool, decls);
+        Def::When(format!("({fun_name} {coll_expr})"))
+    }
+
+    /// Replaces a compound `When(s)` with a scoped `(define-fun __kayo_def_<digest> () Bool s)`.
+    fn name_def(&mut self, def: Def, decls: &mut Vec<String>) -> Def {
+        let Def::When(body) = def else {
+            return def;
+        };
+        if !body.starts_with('(') {
+            return Def::When(body);
+        }
+        let name = format!(
+            "__kayo_def_{}",
+            short_blake3_hex(b"kayo-smt-def", body.as_bytes())
+        );
+        if !self.declared_funs.contains_key(&name) {
+            decls.push(format!("(define-fun {name} () Bool {body})"));
+            self.declared_funs.insert(
+                name.clone(),
+                FunSignature {
+                    arg_sorts: Vec::new(),
+                    result_sort: SmtSort::Bool,
+                },
+            );
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.declared_funs.push(name.clone());
+            }
+        }
+        Def::When(name)
     }
 
     fn translate_term(&mut self, term: &Term, decls: &mut Vec<String>) -> (String, SmtSort) {
@@ -1115,6 +1267,9 @@ impl SmtEncoderState {
         decls: &mut Vec<String>,
     ) -> (String, SmtSort) {
         let smt_sort = self.resolve_sort(sort, decls);
+        if !is_set && self.meet_aliases.contains_key(&id) {
+            return (format!("mv_{id}"), smt_sort);
+        }
         if !is_set && self.is_bound(id) {
             return (format!("v_{id}"), smt_sort);
         }
@@ -1166,11 +1321,8 @@ impl SmtEncoderState {
         decls: &mut Vec<String>,
     ) -> (String, SmtSort) {
         let smt_sort = self.resolve_sort(sort, decls);
-        if value.chars().any(|ch| u32::from(ch) > 0x2FFFF) {
-            let digest = short_blake3_hex(b"kayo-smt-wide-str", value.as_bytes());
-            let base_name = format!("__kayo_wide_str_{digest}");
-            let name = self.declare_const(&base_name, smt_sort, decls);
-            return (name, smt_sort);
+        if has_wide_codepoint(value) {
+            return (self.encode_string_value(smt_sort, value, decls), smt_sort);
         }
         let lit = format_string_smt2(value);
         if smt_sort == SmtSort::String {
@@ -1179,6 +1331,23 @@ impl SmtEncoderState {
         let coerce = format!("__kayo_str_{}", smt_sort.name_string());
         let fun = self.declare_fun(&coerce, &[SmtSort::String], smt_sort, decls);
         (format!("({fun} {lit})"), smt_sort)
+    }
+
+    /// Single string-value path shared by string literals and `String`-sorted domain values.
+    ///
+    /// SMT-LIB2 string escapes only reach `\u{2FFFF}`, so a value containing a wider code point
+    /// becomes an unconstrained constant named by its content digest, identical on both paths.
+    fn encode_string_value(
+        &mut self,
+        smt_sort: SmtSort,
+        value: &str,
+        decls: &mut Vec<String>,
+    ) -> String {
+        if has_wide_codepoint(value) {
+            let digest = short_blake3_hex(b"kayo-smt-wide-str", value.as_bytes());
+            return self.declare_const(&format!("__kayo_wide_str_{digest}"), smt_sort, decls);
+        }
+        format_string_smt2(value)
     }
 
     fn encode_bytes_literal(
@@ -1213,7 +1382,10 @@ impl SmtEncoderState {
                 }
             }
             SmtSort::String => {
-                return (format_string_smt2(value), SmtSort::String);
+                return (
+                    self.encode_string_value(SmtSort::String, value, decls),
+                    SmtSort::String,
+                );
             }
             SmtSort::Uninterpreted(_) => {}
         }
@@ -1255,6 +1427,31 @@ impl SmtEncoderState {
                         decls,
                     );
                     return format!("(ite (= {b} 0) ({undef} {a} {b}) (mod {a} {b}))");
+                }
+                ("INT.tdiv" | "INT.tmod", [(a, SmtSort::Int), (b, SmtSort::Int)])
+                    if result_sort == SmtSort::Int =>
+                {
+                    let is_div = desc.canonical_name == "INT.tdiv";
+                    let undef = self.declare_fun(
+                        if is_div {
+                            "__kayo_partial_tdiv"
+                        } else {
+                            "__kayo_partial_tmod"
+                        },
+                        &[SmtSort::Int, SmtSort::Int],
+                        SmtSort::Int,
+                        decls,
+                    );
+                    let quotient = format!(
+                        "(ite (>= {a} 0) (ite (> {b} 0) (div {a} {b}) (- (div {a} (- {b})))) \
+                         (ite (> {b} 0) (- (div (- {a}) {b})) (div (- {a}) (- {b}))))"
+                    );
+                    let defined = if is_div {
+                        quotient
+                    } else {
+                        format!("(- {a} (* {b} {quotient}))")
+                    };
+                    return format!("(ite (= {b} 0) ({undef} {a} {b}) {defined})");
                 }
                 _ => {}
             }
@@ -1468,6 +1665,10 @@ fn format_small_int_smt2(value: &SmallInt) -> String {
     }
 }
 
+fn has_wide_codepoint(value: &str) -> bool {
+    value.chars().any(|ch| u32::from(ch) > 0x2FFFF)
+}
+
 fn format_string_smt2(value: &str) -> String {
     let mut out = String::with_capacity(value.len().saturating_add(2));
     out.push('"');
@@ -1534,27 +1735,348 @@ fn short_blake3_hex(domain: &[u8], payload: &[u8]) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 mod host_subprocess {
     use std::fmt::Write as _;
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::sync::{Mutex, PoisonError};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use super::{
         Arc, AtomicU64, BufRead, BufReader, BufWriter, ChildStderr, ChildStdin, ChildStdout,
         Ordering, Predicate, Read, SmtEncoderState, SmtSatResult, SmtSolverFactory,
         SmtSolverSession, SubprocessSmtConfig, SymbolTable, SymbolicError, Write,
     };
+    use crate::native::smt::UnknownReason;
+
+    const STDERR_TAIL_BYTES: usize = 8 * 1024;
+    const POOL_SYNC_DEADLINE: Duration = Duration::from_secs(10);
+    static NEXT_FRAME_NONCE: AtomicU64 = AtomicU64::new(0);
+
+    fn next_frame_nonce() -> String {
+        format!(
+            "kayo-{}-{}",
+            std::process::id(),
+            NEXT_FRAME_NONCE.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    /// Parent-side wall-clock bound on one solver answer: the solver's own `:timeout` plus a
+    /// grace period of the same length (at least one second).
+    fn parent_deadline(config: &SubprocessSmtConfig) -> Option<Duration> {
+        config
+            .timeout_ms
+            .filter(|&ms| ms > 0)
+            .map(|ms| Duration::from_millis(ms.saturating_add(ms.max(1_000))))
+    }
+
+    enum ReadFailure {
+        Eof,
+        Deadline,
+        Io(String),
+    }
+
+    enum CheckFailure {
+        Deadline,
+        Fatal(SymbolicError),
+    }
+
+    impl From<SymbolicError> for CheckFailure {
+        fn from(err: SymbolicError) -> Self {
+            Self::Fatal(err)
+        }
+    }
+
+    fn drain_stderr(mut stderr: ChildStderr, tail: &Mutex<Vec<u8>>) {
+        let mut chunk = [0_u8; 1024];
+        loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    let mut buf = tail.lock().unwrap_or_else(PoisonError::into_inner);
+                    buf.extend_from_slice(&chunk[..n]);
+                    let excess = buf.len().saturating_sub(STDERR_TAIL_BYTES);
+                    buf.drain(..excess);
+                }
+            }
+        }
+    }
+
+    fn forward_stdout(stdout: ChildStdout, lines: &mpsc::Sender<Result<String, String>>) {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => return,
+                Ok(_) => {
+                    if lines.send(Ok(line)).is_err() {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    let _ = lines.send(Err(err.to_string()));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// One live solver process: piped stdin, a thread forwarding stdout lines, and a thread
+    /// draining stderr into a bounded tail so the solver can never block on a full pipe.
+    #[derive(Debug)]
+    struct SolverProcess {
+        child: kayo_process::StreamingChild,
+        stdin: Option<BufWriter<ChildStdin>>,
+        lines: Receiver<Result<String, String>>,
+        stderr_tail: Arc<Mutex<Vec<u8>>>,
+        reaped: bool,
+    }
+
+    impl SolverProcess {
+        fn spawn(config: &SubprocessSmtConfig) -> Result<Self, SymbolicError> {
+            let spec = kayo_process::ProcessSpec::new(config.solver.program())
+                .args(config.solver.default_args())
+                .args(&config.extra_args)
+                .without_concurrency_limit();
+
+            let mut child = kayo_process::StreamingChild::spawn(&spec).map_err(|err| {
+                SymbolicError::Engine(format!(
+                    "failed to spawn SMT solver `{}`: {err}",
+                    config.solver.program().display()
+                ))
+            })?;
+            let fail = |child: &mut kayo_process::StreamingChild, msg: String| {
+                child.kill_and_reap();
+                SymbolicError::Engine(msg)
+            };
+
+            let Some(stdin) = child.take_stdin() else {
+                return Err(fail(&mut child, "spawned SMT solver did not expose piped stdin".to_owned()));
+            };
+            let Some(stdout) = child.take_stdout() else {
+                return Err(fail(&mut child, "spawned SMT solver did not expose piped stdout".to_owned()));
+            };
+            let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+            if let Some(stderr) = child.take_stderr() {
+                let tail = Arc::clone(&stderr_tail);
+                if let Err(err) = thread::Builder::new()
+                    .name("kayo-smt-stderr".to_owned())
+                    .spawn(move || drain_stderr(stderr, &tail))
+                {
+                    return Err(fail(&mut child, format!("failed to start SMT stderr drain: {err}")));
+                }
+            }
+            let (tx, lines) = mpsc::channel();
+            if let Err(err) = thread::Builder::new()
+                .name("kayo-smt-stdout".to_owned())
+                .spawn(move || forward_stdout(stdout, &tx))
+            {
+                return Err(fail(&mut child, format!("failed to start SMT stdout reader: {err}")));
+            }
+
+            Ok(Self {
+                child,
+                stdin: Some(BufWriter::new(stdin)),
+                lines,
+                stderr_tail,
+                reaped: false,
+            })
+        }
+
+        fn write_line(&mut self, line: &str) -> Result<(), SymbolicError> {
+            let Some(stdin) = self.stdin.as_mut() else {
+                return Err(SymbolicError::Engine("SMT solver stdin is closed".to_owned()));
+            };
+            stdin
+                .write_all(line.as_bytes())
+                .and_then(|()| stdin.write_all(b"\n"))
+                .map_err(|err| {
+                    SymbolicError::Engine(format!("failed writing to SMT solver stdin: {err}"))
+                })
+        }
+
+        fn flush(&mut self) -> Result<(), SymbolicError> {
+            let Some(stdin) = self.stdin.as_mut() else {
+                return Err(SymbolicError::Engine("SMT solver stdin is closed".to_owned()));
+            };
+            stdin.flush().map_err(|err| {
+                SymbolicError::Engine(format!("failed flushing SMT solver stdin: {err}"))
+            })
+        }
+
+        fn write_preamble(&mut self, config: &SubprocessSmtConfig, rlimit: u32) -> Result<(), SymbolicError> {
+            self.write_line("(set-option :print-success false)")?;
+            if let Some(logic) = config.default_logic.as_deref().map(str::trim)
+                && !logic.is_empty()
+            {
+                self.write_line(&format!("(set-logic {logic})"))?;
+            }
+            if rlimit > 0 && config.solver.is_z3() {
+                self.write_line(&format!("(set-option :rlimit {rlimit})"))?;
+            }
+            if let Some(timeout_ms) = config.timeout_ms
+                && timeout_ms > 0
+                && config.solver.is_z3()
+            {
+                self.write_line(&format!("(set-option :timeout {timeout_ms})"))?;
+            }
+            self.flush()
+        }
+
+        fn read_nonempty(&mut self, deadline: Option<Instant>) -> Result<String, ReadFailure> {
+            loop {
+                let received = match deadline {
+                    Some(at) => self
+                        .lines
+                        .recv_timeout(at.saturating_duration_since(Instant::now()))
+                        .map_err(|err| match err {
+                            RecvTimeoutError::Timeout => ReadFailure::Deadline,
+                            RecvTimeoutError::Disconnected => ReadFailure::Eof,
+                        })?,
+                    None => self.lines.recv().map_err(|_| ReadFailure::Eof)?,
+                };
+                let line = received.map_err(ReadFailure::Io)?;
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    return Ok(trimmed.to_owned());
+                }
+            }
+        }
+
+        /// Reads every non-empty line up to the `(echo "<nonce>")` frame terminator.
+        fn read_frame(&mut self, nonce: &str, deadline: Option<Instant>) -> Result<Vec<String>, CheckFailure> {
+            let mut body = Vec::new();
+            loop {
+                let line = self.read_nonempty(deadline).map_err(|f| self.read_failure(f))?;
+                if line == nonce || line.strip_prefix('"').and_then(|l| l.strip_suffix('"')) == Some(nonce) {
+                    return Ok(body);
+                }
+                body.push(line);
+            }
+        }
+
+        fn read_failure(&mut self, failure: ReadFailure) -> CheckFailure {
+            match failure {
+                ReadFailure::Deadline => CheckFailure::Deadline,
+                ReadFailure::Eof => CheckFailure::Fatal(SymbolicError::Engine(self.describe_eof())),
+                ReadFailure::Io(err) => CheckFailure::Fatal(SymbolicError::Engine(format!(
+                    "failed reading SMT solver stdout: {err}"
+                ))),
+            }
+        }
+
+        /// Resets a pooled process to its start-up state and proves the stream is in sync.
+        fn reset_for_reuse(&mut self, config: &SubprocessSmtConfig, rlimit: u32) -> Result<(), SymbolicError> {
+            self.write_line("(reset)")?;
+            self.write_preamble(config, rlimit)?;
+            let nonce = next_frame_nonce();
+            self.write_line(&format!("(echo \"{nonce}\")"))?;
+            self.flush()?;
+            match self.read_frame(&nonce, Some(Instant::now() + POOL_SYNC_DEADLINE)) {
+                Ok(stray) if stray.is_empty() => Ok(()),
+                Ok(stray) => Err(SymbolicError::Engine(format!(
+                    "pooled SMT solver emitted unexpected output after reset: {}",
+                    stray.join(" | ")
+                ))),
+                Err(CheckFailure::Deadline) => Err(SymbolicError::Engine(
+                    "pooled SMT solver did not acknowledge reset in time".to_owned(),
+                )),
+                Err(CheckFailure::Fatal(err)) => Err(err),
+            }
+        }
+
+        fn describe_eof(&mut self) -> String {
+            let mut detail = String::from(
+                "SMT solver closed stdout unexpectedly before answering `(check-sat)`",
+            );
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.reaped = true;
+                let _ = write!(detail, " (exit status: {status})");
+            }
+            let tail = String::from_utf8_lossy(
+                &self.stderr_tail.lock().unwrap_or_else(PoisonError::into_inner),
+            )
+            .into_owned();
+            let trimmed = tail.trim();
+            if !trimmed.is_empty() {
+                let _ = write!(detail, ": {trimmed}");
+            }
+            detail
+        }
+
+        fn terminate(&mut self) {
+            if !self.reaped {
+                self.child.kill_and_reap();
+                self.reaped = true;
+            }
+        }
+    }
+
+    impl Drop for SolverProcess {
+        fn drop(&mut self) {
+            if let Some(mut stdin) = self.stdin.take() {
+                let _ = stdin.write_all(b"(exit)\n");
+                let _ = stdin.flush();
+            }
+            if self.reaped {
+                return;
+            }
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                self.reaped = true;
+                return;
+            }
+            self.terminate();
+        }
+    }
+
+    /// Idle Z3 processes kept alive between validity calls.
+    #[derive(Debug)]
+    struct WorkerPool {
+        idle: Mutex<Vec<SolverProcess>>,
+        max_idle: usize,
+        reused: AtomicU64,
+    }
+
+    impl WorkerPool {
+        fn take(&self) -> Option<SolverProcess> {
+            self.idle.lock().unwrap_or_else(PoisonError::into_inner).pop()
+        }
+
+        fn give_back(&self, process: SolverProcess) {
+            let rejected = {
+                let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+                if idle.len() < self.max_idle {
+                    idle.push(process);
+                    drop(idle);
+                    None
+                } else {
+                    drop(idle);
+                    Some(process)
+                }
+            };
+            drop(rejected);
+        }
+    }
 
 /// Process-group-guarded SMT-LIB2 solver subprocess implementing [`SmtSolverSession`].
 ///
 /// On Unix, the solver is spawned into its own process group (`process_group(0)`). Dropping the
 /// session sends `(exit)`, closes standard input, and terminates the entire process group if the
 /// child has not yet exited, without any `unsafe` code.
+///
+/// Sessions created by a pooled [`SubprocessSmtFactory`] (Z3 only) return their process to the
+/// pool on drop when every exchange succeeded; the next session sends `(reset)`, re-emits the
+/// full preamble, and synchronizes on an `(echo "kayo-<nonce>")` frame before use. Any error,
+/// parse failure, protocol desynchronization, or deadline discards the process.
 #[derive(Debug)]
 pub struct SubprocessSmtSession {
-    child: kayo_process::StreamingChild,
-    stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
-    stderr: Option<ChildStderr>,
-    reaped: bool,
+    process: Option<SolverProcess>,
+    pid: u32,
+    framed: bool,
+    answer_deadline: Option<Duration>,
+    healthy: bool,
+    expired: bool,
     scope_depth: usize,
     encoder: SmtEncoderState,
+    pool: Option<Arc<WorkerPool>>,
 }
 
 impl SubprocessSmtSession {
@@ -1570,68 +2092,63 @@ impl SubprocessSmtSession {
         rlimit_override: Option<u32>,
         symbol_table: Option<&SymbolTable>,
     ) -> Result<Self, SymbolicError> {
-        let spec = kayo_process::ProcessSpec::new(config.solver.program())
-            .args(config.solver.default_args())
-            .args(&config.extra_args)
-            .without_concurrency_limit();
-
-        let mut child = kayo_process::StreamingChild::spawn(&spec).map_err(|err| {
-            SymbolicError::Engine(format!(
-                "failed to spawn SMT solver `{}`: {err}",
-                config.solver.program().display()
-            ))
-        })?;
-
-        let Some(stdin) = child.take_stdin() else {
-            child.kill_and_reap();
-            return Err(SymbolicError::Engine(
-                "spawned SMT solver did not expose piped stdin".to_owned(),
-            ));
-        };
-        let Some(stdout) = child.take_stdout() else {
-            child.kill_and_reap();
-            return Err(SymbolicError::Engine(
-                "spawned SMT solver did not expose piped stdout".to_owned(),
-            ));
-        };
-        let stderr = child.take_stderr();
-
-        let encoder =
-            symbol_table.map_or_else(SmtEncoderState::new, SmtEncoderState::with_symbol_table);
-        let mut session = Self {
-            child,
-            stdin: Some(BufWriter::new(stdin)),
-            stdout: BufReader::new(stdout),
-            stderr,
-            reaped: false,
-            scope_depth: 0,
-            encoder,
-        };
-
-        session.write_line("(set-option :print-success false)")?;
-        if let Some(logic) = config.default_logic.as_deref().map(str::trim)
-            && !logic.is_empty()
-        {
-            session.write_line(&format!("(set-logic {logic})"))?;
-        }
-        let effective_rlimit = rlimit_override.unwrap_or(config.rlimit);
-        if effective_rlimit > 0 && config.solver.is_z3() {
-            session.write_line(&format!("(set-option :rlimit {effective_rlimit})"))?;
-        }
-        if let Some(timeout_ms) = config.timeout_ms
-            && timeout_ms > 0
-            && config.solver.is_z3()
-        {
-            session.write_line(&format!("(set-option :timeout {timeout_ms})"))?;
-        }
-        session.flush_stdin()?;
-        Ok(session)
+        let rlimit = rlimit_override.unwrap_or(config.rlimit);
+        let mut process = SolverProcess::spawn(config)?;
+        process.write_preamble(config, rlimit)?;
+        Ok(Self::with_process(process, config, symbol_table, None))
     }
 
-    /// Returns the OS process identifier of the running solver child process.
+    fn with_process(
+        process: SolverProcess,
+        config: &SubprocessSmtConfig,
+        symbol_table: Option<&SymbolTable>,
+        pool: Option<Arc<WorkerPool>>,
+    ) -> Self {
+        Self {
+            pid: process.child.id(),
+            process: Some(process),
+            framed: config.solver.is_z3(),
+            answer_deadline: parent_deadline(config),
+            healthy: true,
+            expired: false,
+            scope_depth: 0,
+            encoder: symbol_table
+                .map_or_else(SmtEncoderState::new, SmtEncoderState::with_symbol_table),
+            pool,
+        }
+    }
+
+    /// Takes an idle pooled process that survives `(reset)` and resynchronization.
+    fn reuse(
+        pool: &Arc<WorkerPool>,
+        config: &SubprocessSmtConfig,
+        rlimit: u32,
+        symbol_table: Option<&SymbolTable>,
+    ) -> Option<Self> {
+        while let Some(mut process) = pool.take() {
+            if process.reset_for_reuse(config, rlimit).is_ok() {
+                pool.reused.fetch_add(1, Ordering::Relaxed);
+                return Some(Self::with_process(process, config, symbol_table, Some(Arc::clone(pool))));
+            }
+        }
+        None
+    }
+
+    fn spawn_pooled(
+        pool: &Arc<WorkerPool>,
+        config: &SubprocessSmtConfig,
+        rlimit: u32,
+        symbol_table: Option<&SymbolTable>,
+    ) -> Result<Self, SymbolicError> {
+        let mut process = SolverProcess::spawn(config)?;
+        process.write_preamble(config, rlimit)?;
+        Ok(Self::with_process(process, config, symbol_table, Some(Arc::clone(pool))))
+    }
+
+    /// Returns the OS process identifier of the solver child process.
     #[must_use]
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+    pub const fn pid(&self) -> u32 {
+        self.pid
     }
 
     /// Returns the current `push`/`pop` assertion scope depth.
@@ -1640,63 +2157,93 @@ impl SubprocessSmtSession {
         self.scope_depth
     }
 
+    /// Returns `true` once a parent-side deadline expired and the solver process was discarded;
+    /// every later `check_sat` answers `unknown` (timeout) without contacting a solver.
+    #[must_use]
+    pub const fn is_expired(&self) -> bool {
+        self.expired
+    }
+
+    fn process_mut(&mut self) -> Result<&mut SolverProcess, SymbolicError> {
+        self.process
+            .as_mut()
+            .ok_or_else(|| SymbolicError::Engine("SMT solver process was discarded".to_owned()))
+    }
+
+    fn track<T>(&mut self, result: Result<T, SymbolicError>) -> Result<T, SymbolicError> {
+        if result.is_err() {
+            self.healthy = false;
+        }
+        result
+    }
+
     fn write_line(&mut self, line: &str) -> Result<(), SymbolicError> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(SymbolicError::Engine(
-                "SMT solver stdin is closed".to_owned(),
-            ));
-        };
-        stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| stdin.write_all(b"\n"))
-            .map_err(|err| {
-                SymbolicError::Engine(format!("failed writing to SMT solver stdin: {err}"))
-            })
+        let result = self.process_mut().and_then(|p| p.write_line(line));
+        self.track(result)
     }
 
-    fn flush_stdin(&mut self) -> Result<(), SymbolicError> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(SymbolicError::Engine(
-                "SMT solver stdin is closed".to_owned(),
-            ));
-        };
-        stdin.flush().map_err(|err| {
-            SymbolicError::Engine(format!("failed flushing SMT solver stdin: {err}"))
-        })
+    fn expire(&mut self) {
+        self.expired = true;
+        self.healthy = false;
+        if let Some(mut process) = self.process.take() {
+            process.terminate();
+        }
     }
 
-    fn format_unexpected_eof(&mut self) -> String {
-        let mut detail = String::from(
-            "SMT solver closed stdout unexpectedly before answering `(check-sat)`",
-        );
-        if let Ok(Some(status)) = self.child.try_wait() {
-            self.reaped = true;
-            let _ = write!(detail, " (exit status: {status})");
-            if let Some(mut stderr) = self.stderr.take() {
-                let mut err_buf = String::new();
-                if stderr.read_to_string(&mut err_buf).is_ok() {
-                    let trimmed = err_buf.trim();
-                    if !trimmed.is_empty() {
-                        let _ = write!(detail, ": {trimmed}");
-                    }
-                }
+    fn check_sat_framed(&mut self, deadline: Option<Instant>) -> Result<SmtSatResult, CheckFailure> {
+        let framed = self.framed;
+        let process = self.process_mut()?;
+        process.write_line("(check-sat)")?;
+        let nonce = framed.then(next_frame_nonce);
+        if let Some(nonce) = &nonce {
+            process.write_line(&format!("(echo \"{nonce}\")"))?;
+        }
+        process.flush()?;
+
+        let answer = process.read_nonempty(deadline).map_err(|f| process.read_failure(f))?;
+        let result = match answer.as_str() {
+            "sat" => SmtSatResult::Sat,
+            "unsat" => SmtSatResult::Unsat,
+            "unknown" => SmtSatResult::Unknown(UnknownReason::Unspecified),
+            other => {
+                return Err(CheckFailure::Fatal(SymbolicError::Engine(format!(
+                    "SMT solver returned unexpected response to `(check-sat)`: {other}"
+                ))));
             }
+        };
+        let Some(nonce) = nonce else {
+            return Ok(result);
+        };
+        let stray = process.read_frame(&nonce, deadline)?;
+        if !stray.is_empty() {
+            return Err(CheckFailure::Fatal(SymbolicError::Engine(format!(
+                "SMT solver emitted unexpected output after `(check-sat)`: {}",
+                stray.join(" | ")
+            ))));
         }
-        detail
-    }
+        if !matches!(result, SmtSatResult::Unknown(_)) {
+            return Ok(result);
+        }
 
-    fn terminate_process_group(&mut self) {
-        if self.reaped {
-            return;
+        let reason_nonce = next_frame_nonce();
+        process.write_line("(get-info :reason-unknown)")?;
+        process.write_line(&format!("(echo \"{reason_nonce}\")"))?;
+        process.flush()?;
+        let reason = process.read_frame(&reason_nonce, deadline)?.join(" ");
+        if reason.starts_with("(error") {
+            return Err(CheckFailure::Fatal(SymbolicError::Engine(format!(
+                "SMT solver rejected `(get-info :reason-unknown)`: {reason}"
+            ))));
         }
-        self.child.kill_and_reap();
-        self.reaped = true;
+        Ok(SmtSatResult::Unknown(UnknownReason::classify(&reason)))
     }
 }
 
 impl SmtSolverSession for SubprocessSmtSession {
     fn push(&mut self) -> Result<(), SymbolicError> {
-        self.write_line("(push 1)")?;
+        if !self.expired {
+            self.write_line("(push 1)")?;
+        }
         self.encoder.push_scope();
         self.scope_depth = self.scope_depth.saturating_add(1);
         Ok(())
@@ -1704,18 +2251,25 @@ impl SmtSolverSession for SubprocessSmtSession {
 
     fn pop(&mut self) -> Result<(), SymbolicError> {
         if self.scope_depth == 0 {
+            self.healthy = false;
             return Err(SymbolicError::Engine(
                 "cannot pop SMT solver scope at depth 0".to_owned(),
             ));
         }
-        self.write_line("(pop 1)")?;
-        self.encoder.pop_scope()?;
+        if !self.expired {
+            self.write_line("(pop 1)")?;
+        }
+        let popped = self.encoder.pop_scope();
+        self.track(popped)?;
         self.scope_depth -= 1;
         Ok(())
     }
 
     fn assert_formula(&mut self, formula: &Predicate) -> Result<(), SymbolicError> {
         let encoded = self.encoder.encode_predicate(formula);
+        if self.expired {
+            return Ok(());
+        }
         for decl in &encoded.declarations {
             self.write_line(decl)?;
         }
@@ -1723,59 +2277,47 @@ impl SmtSolverSession for SubprocessSmtSession {
     }
 
     fn check_sat(&mut self) -> Result<SmtSatResult, SymbolicError> {
-        self.write_line("(check-sat)")?;
-        self.flush_stdin()?;
-
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let bytes_read = self.stdout.read_line(&mut line).map_err(|err| {
-                SymbolicError::Engine(format!("failed reading SMT solver stdout: {err}"))
-            })?;
-            if bytes_read == 0 {
-                let detail = self.format_unexpected_eof();
-                return Err(SymbolicError::Engine(detail));
+        if self.expired {
+            return Ok(SmtSatResult::Unknown(UnknownReason::Timeout));
+        }
+        let deadline = self.answer_deadline.map(|d| Instant::now() + d);
+        match self.check_sat_framed(deadline) {
+            Ok(result) => Ok(result),
+            Err(CheckFailure::Deadline) => {
+                self.expire();
+                Ok(SmtSatResult::Unknown(UnknownReason::Timeout))
             }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+            Err(CheckFailure::Fatal(err)) => {
+                self.healthy = false;
+                Err(err)
             }
-            return match trimmed {
-                "sat" => Ok(SmtSatResult::Sat),
-                "unsat" => Ok(SmtSatResult::Unsat),
-                "unknown" => Ok(SmtSatResult::Unknown),
-                other => Err(SymbolicError::Engine(format!(
-                    "SMT solver returned unexpected response to `(check-sat)`: {other}"
-                ))),
-            };
         }
     }
 }
 
 impl Drop for SubprocessSmtSession {
     fn drop(&mut self) {
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = stdin.write_all(b"(exit)\n");
-            let _ = stdin.flush();
-        }
-        if self.reaped {
+        let Some(process) = self.process.take() else {
             return;
+        };
+        match &self.pool {
+            Some(pool) if self.healthy && !self.expired => pool.give_back(process),
+            _ => drop(process),
         }
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            self.reaped = true;
-            return;
-        }
-        self.terminate_process_group();
     }
 }
 
 /// [`SmtSolverFactory`] spawning one fresh isolated [`SubprocessSmtSession`] per uncached validity
 /// call so solver `rlimit` budgets, learned lemmas, and declarations can never leak across calls.
+///
+/// With [`Self::with_worker_pool`] (Z3 only), idle processes are instead kept alive and fully
+/// reset between calls; see [`SubprocessSmtSession`] for the reuse protocol.
 #[derive(Clone, Debug)]
 pub struct SubprocessSmtFactory {
     config: SubprocessSmtConfig,
     symbol_table: Option<Arc<SymbolTable>>,
     sessions_spawned: Arc<AtomicU64>,
+    pool: Option<Arc<WorkerPool>>,
 }
 
 impl SubprocessSmtFactory {
@@ -1786,7 +2328,44 @@ impl SubprocessSmtFactory {
             config,
             symbol_table: None,
             sessions_spawned: Arc::new(AtomicU64::new(0)),
+            pool: None,
         }
+    }
+
+    /// Keeps up to `max_idle` healthy Z3 processes alive between validity calls. Ignored for
+    /// non-Z3 solvers and when `max_idle == 0`.
+    #[must_use]
+    pub fn with_worker_pool(mut self, max_idle: usize) -> Self {
+        self.pool = (max_idle > 0 && self.config.solver.is_z3()).then(|| {
+            Arc::new(WorkerPool {
+                idle: Mutex::new(Vec::with_capacity(max_idle)),
+                max_idle,
+                reused: AtomicU64::new(0),
+            })
+        });
+        self
+    }
+
+    /// Returns `true` when this factory reuses pooled solver processes.
+    #[must_use]
+    pub const fn is_pooled(&self) -> bool {
+        self.pool.is_some()
+    }
+
+    /// Returns how many sessions were served by a reset, pooled process.
+    #[must_use]
+    pub fn workers_reused(&self) -> u64 {
+        self.pool
+            .as_ref()
+            .map_or(0, |pool| pool.reused.load(Ordering::SeqCst))
+    }
+
+    /// Returns the number of idle pooled processes.
+    #[must_use]
+    pub fn idle_workers(&self) -> usize {
+        self.pool.as_ref().map_or(0, |pool| {
+            pool.idle.lock().unwrap_or_else(PoisonError::into_inner).len()
+        })
     }
 
     /// Creates a subprocess factory using auto-discovered `z3`, returning `None` if unavailable.
@@ -1826,11 +2405,18 @@ impl SmtSolverFactory for SubprocessSmtFactory {
         } else {
             self.config.rlimit
         };
-        let session = SubprocessSmtSession::spawn(
-            &self.config,
-            Some(effective_rlimit),
-            self.symbol_table.as_deref(),
-        )?;
+        let table = self.symbol_table.as_deref();
+        let session = match &self.pool {
+            Some(pool) => {
+                if let Some(session) =
+                    SubprocessSmtSession::reuse(pool, &self.config, effective_rlimit, table)
+                {
+                    return Ok(Box::new(session));
+                }
+                SubprocessSmtSession::spawn_pooled(pool, &self.config, effective_rlimit, table)?
+            }
+            None => SubprocessSmtSession::spawn(&self.config, Some(effective_rlimit), table)?,
+        };
         self.sessions_spawned.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(session))
     }
@@ -1842,20 +2428,21 @@ pub use host_subprocess::{SubprocessSmtFactory, SubprocessSmtSession};
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
-    use std::path::Path;
     use std::sync::Arc;
 
     use kayo_hooks::{SmallInt, lookup_hook};
 
     use super::{
         SmtEncoderState, SmtSolverBinary, SubprocessSmtConfig, SubprocessSmtFactory,
-        discover_z3_with, encode_predicate_smt2, encode_predicate_smt2_with_table,
-        encode_term_smt2,
+        encode_predicate_smt2, encode_predicate_smt2_with_table, encode_term_smt2,
+        encode_term_smt2_with_table,
     };
     use crate::config::SmtMode;
     use crate::native::predicate::Predicate;
-    use crate::native::smt::{SmtOutcome, SmtSolverFactory, ValidityDecider};
+    use crate::native::smt::{
+        SmtOutcome, SmtSatResult, SmtSolverFactory, SmtSolverSession, UnknownReason,
+        ValidityDecider,
+    };
     use crate::native::symbol::{DefinitionEpoch, SortId, Symbol, SymbolFlags, SymbolTable};
     use crate::native::term::Term;
 
@@ -2048,11 +2635,27 @@ mod tests {
 
         let encoded = encode_predicate_smt2_with_table(&exists, &s.table);
         let expected_fn = format!("sym_{}_custom_Hash_Fn", s.uninterp_fn.id().raw());
+        let expected_def = format!("__kayo_defsym_{}", s.uninterp_fn.id().raw());
         let expected_sort = format!("Sort_{}", s.sort_kitem.raw());
 
         assert_eq!(
             encoded.expression,
-            format!("(exists ((v_0 Int)) (= ({expected_fn} v_0 \"k\") v_2))")
+            format!(
+                "(exists ((v_0 Int)) (and ({expected_def} v_0 \"k\") (= ({expected_fn} v_0 \"k\") v_2)))"
+            ),
+            "a partial function under a binder carries its inline definedness guard"
+        );
+        assert!(
+            encoded
+                .declarations
+                .contains(&format!("(declare-fun {expected_def} (Int String) Bool)"))
+        );
+        assert!(
+            !encoded
+                .declarations
+                .iter()
+                .any(|decl| decl.starts_with("(define-fun")),
+            "definedness under a binder is never hoisted into a top-level define-fun"
         );
         assert!(
             encoded
@@ -2098,32 +2701,257 @@ mod tests {
         assert!(stateful.pop_scope().is_err());
     }
 
+    struct PartialSymbols {
+        tdiv: Symbol,
+        int_eq: Symbol,
+    }
+
+    fn intern_partial_symbols(table: &mut SymbolTable, sort_int: SortId, sort_bool: SortId) -> PartialSymbols {
+        let hook = |name: &str| lookup_hook(name).expect("builtin hook must exist").id;
+        let tdiv = table.intern_symbol(
+            "tdivInt",
+            &[sort_int, sort_int],
+            sort_int,
+            SymbolFlags::FUNCTION,
+            Some(hook("INT.tdiv")),
+        );
+        let int_eq = table.intern_symbol(
+            "eqInt",
+            &[sort_int, sort_int],
+            sort_bool,
+            SymbolFlags::FUNCTION | SymbolFlags::TOTAL,
+            Some(hook("INT.eq")),
+        );
+        PartialSymbols { tdiv, int_eq }
+    }
+
     #[test]
-    fn discover_z3_helper_prioritizes_env_then_path_then_fallbacks() {
-        let current_exe = std::env::current_exe().expect("current test executable path");
-        let found_env = discover_z3_with(Some(current_exe.as_os_str()), None, &[]);
-        assert_eq!(found_env, Some(current_exe.clone()));
-
-        let found_fallback = discover_z3_with(
-            Some(OsStr::new("/nonexistent/kayo-missing-z3")),
-            None,
-            &[Path::new("/nonexistent/z3"), current_exe.as_path()],
+    fn ceil_free_equals_encoding_is_unchanged() {
+        let s = TestSymbols::build();
+        let x = Term::element_variable(0, s.sort_int);
+        let y = Term::element_variable(1, s.sort_int);
+        let sum = Term::application(s.int_add.clone(), [x, y]);
+        assert!(sum.is_ceil_free());
+        let encoded = encode_predicate_smt2_with_table(
+            &Predicate::equals(sum, Term::int_literal(s.sort_int, 3_i64)),
+            &s.table,
         );
-        assert_eq!(found_fallback, Some(current_exe));
-
-        let missing = discover_z3_with(
-            Some(OsStr::new("/nonexistent/kayo-missing-z3")),
-            Some(OsStr::new("/nonexistent/dir")),
-            &[Path::new("/nonexistent/z3")],
+        assert_eq!(encoded.expression, "(= (+ v_0 v_1) 3)");
+        assert_eq!(
+            encoded.declarations,
+            vec!["(declare-const v_0 Int)", "(declare-const v_1 Int)"]
         );
-        assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn partial_division_equals_names_definedness_once() {
+        let mut s = TestSymbols::build();
+        let p = intern_partial_symbols(&mut s.table, s.sort_int, s.sort_bool);
+        let x = Term::element_variable(0, s.sort_int);
+        let y = Term::element_variable(1, s.sort_int);
+        let quotient = Term::application(p.tdiv, [x, y]);
+        assert!(!quotient.is_ceil_free());
+
+        let encoded = encode_predicate_smt2_with_table(
+            &Predicate::equals(quotient.clone(), quotient),
+            &s.table,
+        );
+        let defs: Vec<&String> = encoded
+            .declarations
+            .iter()
+            .filter(|decl| decl.starts_with("(define-fun __kayo_def_"))
+            .collect();
+        assert_eq!(defs.len(), 1, "declarations: {:?}", encoded.declarations);
+        assert!(defs[0].ends_with(" () Bool (not (= v_1 0)))"), "{}", defs[0]);
+        let name = defs[0]
+            .strip_prefix("(define-fun ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .expect("define-fun name");
+        assert!(
+            encoded.expression.starts_with(&format!("(=> {name} (= ")),
+            "{}",
+            encoded.expression
+        );
+
+        let ceil = encode_predicate_smt2_with_table(
+            &Predicate::ceil(Term::application(
+                s.int_sub.clone(),
+                [Term::element_variable(0, s.sort_int), Term::int_literal(s.sort_int, 1_i64)],
+            )),
+            &s.table,
+        );
+        assert_eq!(ceil.expression, "true");
+
+        let bottom = Term::bottom(s.sort_int);
+        let both_bottom = encode_predicate_smt2_with_table(
+            &Predicate::equals(bottom.clone(), bottom.clone()),
+            &s.table,
+        );
+        assert_eq!(both_bottom.expression, "true");
+        let one_bottom = encode_predicate_smt2_with_table(
+            &Predicate::equals(bottom, Term::int_literal(s.sort_int, 0_i64)),
+            &s.table,
+        );
+        assert_eq!(one_bottom.expression, "false");
+    }
+
+    #[test]
+    fn wide_string_literal_and_domain_value_share_one_constant() {
+        let s = TestSymbols::build();
+        let wide = "\u{30000}";
+        let literal = encode_term_smt2_with_table(&Term::string_literal(s.sort_string, wide), &s.table);
+        let dv = encode_term_smt2_with_table(&Term::valid_domain_value(s.sort_string, wide), &s.table);
+        assert!(literal.expression.starts_with("__kayo_wide_str_"), "{}", literal.expression);
+        assert_eq!(literal.expression, dv.expression);
+        assert_eq!(literal.declarations, dv.declarations);
+
+        let narrow = encode_term_smt2_with_table(&Term::valid_domain_value(s.sort_string, "abc"), &s.table);
+        assert_eq!(narrow.expression, "\"abc\"");
+    }
+
+    #[test]
+    fn meet_binders_never_capture_free_subject_variables() {
+        let s = TestSymbols::build();
+        let shared_id = 0;
+        let bound = Term::element_variable(shared_id, s.sort_int);
+        let lhs = Term::application(
+            s.int_add.clone(),
+            [bound.clone(), Term::int_literal(s.sort_int, 1_i64)],
+        );
+        let free_subject = Term::application(
+            s.int_add.clone(),
+            [Term::element_variable(shared_id, s.sort_int), Term::int_literal(s.sort_int, 2_i64)],
+        );
+        let meet = Predicate::meet(vec![(shared_id, s.sort_int)], lhs, free_subject);
+        let encoded = encode_predicate_smt2_with_table(&meet, &s.table);
+        assert!(
+            encoded.expression.starts_with("(exists ((mv_0 Int))"),
+            "{}",
+            encoded.expression
+        );
+        assert!(encoded.expression.contains("(+ mv_0 1)"), "{}", encoded.expression);
+        assert!(
+            encoded.expression.contains("(+ v_0 2)"),
+            "free subject variable must stay free: {}",
+            encoded.expression
+        );
+        assert!(!encoded.expression.contains("(+ v_0 1)"), "{}", encoded.expression);
+        assert!(encoded.declarations.contains(&"(declare-const v_0 Int)".to_owned()));
+
+        let outer = Predicate::exists(
+            shared_id,
+            s.sort_int,
+            Predicate::meet(
+                vec![(shared_id, s.sort_int)],
+                Term::application(s.int_add.clone(), [bound, Term::int_literal(s.sort_int, 3_i64)]),
+                Term::element_variable(shared_id, s.sort_int),
+            ),
+        );
+        let nested = encode_predicate_smt2_with_table(&outer, &s.table);
+        assert!(
+            nested.expression.starts_with("(exists ((v_0 Int)) (exists ((mv_0 Int))"),
+            "{}",
+            nested.expression
+        );
+        assert!(nested.expression.contains("(+ mv_0 3)"), "{}", nested.expression);
+        assert!(nested.expression.contains(" v_0)"), "outer binder still reaches subject: {}", nested.expression);
+    }
+
+    fn live_z3_or_skip() -> Option<SubprocessSmtConfig> {
+        let config = SubprocessSmtConfig::discover_z3();
+        assert!(
+            !(config.is_none() && std::env::var("KAYO_REQUIRE_Z3").as_deref() == Ok("1")),
+            "KAYO_REQUIRE_Z3=1 but no z3 binary was found"
+        );
+        config
+    }
+
+    fn live_decider(config: SubprocessSmtConfig, table: &SymbolTable) -> ValidityDecider {
+        let factory = Arc::new(
+            SubprocessSmtFactory::new(config.with_rlimit(370_000))
+                .with_symbol_table(Arc::new(table.clone())),
+        );
+        ValidityDecider::new(
+            table.epoch(),
+            SmtMode::Z3 {
+                rlimit: 370_000,
+                timeout_ms: None,
+            },
+            factory as Arc<dyn SmtSolverFactory>,
+            16,
+        )
+    }
+
+    #[test]
+    fn live_z3_respects_partial_division_definedness() {
+        let Some(config) = live_z3_or_skip() else {
+            return;
+        };
+        let mut s = TestSymbols::build();
+        let p = intern_partial_symbols(&mut s.table, s.sort_int, s.sort_bool);
+        let mut decider = live_decider(config, &s.table);
+        let x = Term::element_variable(0, s.sort_int);
+        let y = Term::element_variable(1, s.sort_int);
+        let zero = Term::int_literal(s.sort_int, 0_i64);
+        let quotient = Term::application(p.tdiv.clone(), [x.clone(), y.clone()]);
+        let y_is_zero = Predicate::equals(y.clone(), zero.clone());
+
+        let self_eq = Term::application(p.int_eq, [quotient.clone(), quotient.clone()]);
+        let acceptance = decider
+            .decide_validity(
+                &y_is_zero,
+                &Predicate::equals(self_eq, Term::bool_literal(s.sort_bool, true)),
+            )
+            .expect("acceptance query");
+        assert_ne!(acceptance, SmtOutcome::Valid, "INT.eq over an undefined quotient is bottom");
+
+        let by_zero = Term::application(p.tdiv, [x, zero]);
+        let bottom_eq_bottom = decider
+            .decide_validity(&Predicate::truth(), &Predicate::equals(by_zero.clone(), by_zero))
+            .expect("bottom equals bottom query");
+        assert_eq!(bottom_eq_bottom, SmtOutcome::Valid);
+
+        let defined = decider
+            .decide_validity(&Predicate::not(y_is_zero), &Predicate::ceil(quotient.clone()))
+            .expect("guarded ceil query");
+        assert_eq!(defined, SmtOutcome::Valid);
+        let unguarded = decider
+            .decide_validity(&Predicate::truth(), &Predicate::ceil(quotient))
+            .expect("unguarded ceil query");
+        assert_ne!(unguarded, SmtOutcome::Valid);
+    }
+
+    #[test]
+    fn live_z3_wide_strings_do_not_collide_with_escape_text() {
+        let Some(config) = live_z3_or_skip() else {
+            return;
+        };
+        let s = TestSymbols::build();
+        let mut decider = live_decider(config, &s.table);
+
+        let wide_dv = Term::valid_domain_value(s.sort_string, "\u{30000}");
+        let escape_text = Term::string_literal(s.sort_string, "\\u{30000}");
+        let collision = decider
+            .decide_validity(&Predicate::truth(), &Predicate::equals(wide_dv, escape_text))
+            .expect("wide string query");
+        assert_ne!(collision, SmtOutcome::Valid);
+
+        let same = decider
+            .decide_validity(
+                &Predicate::truth(),
+                &Predicate::equals(
+                    Term::valid_domain_value(s.sort_string, "abc"),
+                    Term::string_literal(s.sort_string, "abc"),
+                ),
+            )
+            .expect("narrow string query");
+        assert_eq!(same, SmtOutcome::Valid);
     }
 
     #[cfg(unix)]
     #[test]
     fn mock_subprocess_integrates_with_validity_decider_cache_and_clean_drop() {
         use super::SubprocessSmtSession;
-        use crate::native::smt::SmtSolverSession;
         use crate::request::SymbolicError;
 
         let s = TestSymbols::build();
@@ -2280,5 +3108,242 @@ done
         assert_eq!(outcome_invalid, SmtOutcome::Invalid);
         assert_eq!(factory.sessions_spawned(), 2);
         assert_eq!(decider.smt_queries(), 3);
+    }
+
+    /// Executable stand-in for `z3` that understands the pool protocol: `(echo "...")` frames,
+    /// `(get-info :reason-unknown)`, `(reset)` (counted in `<script>.resets`), and `(exit)`.
+    #[cfg(unix)]
+    struct MockZ3 {
+        path: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl MockZ3 {
+        fn new(check_sat_action: &str, reason: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "kayo-mock-z3-{}-{}.sh",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let script = format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    "(check-sat)") {check_sat_action} ;;
+    "(get-info :reason-unknown)") printf '%s\n' '(:reason-unknown "{reason}")' ;;
+    '(echo "'*) n=${{line#'(echo "'}}; n=${{n%'")'}}; printf '%s\n' "$n" ;;
+    "(reset)") echo r >> "$0.resets" ;;
+    "(exit)") exit 0 ;;
+  esac
+done
+"#
+            );
+            std::fs::write(&path, script).expect("write mock z3");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("make mock z3 executable");
+            Self { path }
+        }
+
+        fn config(&self) -> SubprocessSmtConfig {
+            SubprocessSmtConfig::z3(&self.path)
+        }
+
+        fn resets(&self) -> usize {
+            std::fs::read_to_string(self.resets_path()).map_or(0, |s| s.lines().count())
+        }
+
+        fn resets_path(&self) -> std::path::PathBuf {
+            let mut name = self.path.clone().into_os_string();
+            name.push(".resets");
+            name.into()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for MockZ3 {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(self.resets_path());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pooled_mock_z3_reuses_reset_processes() {
+        let mock = MockZ3::new("printf 'unsat\\n'", "");
+        let factory = SubprocessSmtFactory::new(mock.config()).with_worker_pool(2);
+        assert!(factory.is_pooled());
+        let mut idle_after_each = Vec::new();
+        for _ in 0..3 {
+            let mut session = factory.new_scoped_session(1_000).expect("session");
+            session.push().expect("push");
+            assert_eq!(session.check_sat().expect("check"), SmtSatResult::Unsat);
+            session.pop().expect("pop");
+            drop(session);
+            idle_after_each.push(factory.idle_workers());
+        }
+        assert_eq!(factory.sessions_spawned(), 1, "one process serves every call");
+        assert_eq!(factory.workers_reused(), 2);
+        assert_eq!(idle_after_each, vec![1, 1, 1]);
+        assert_eq!(mock.resets(), 2, "each reuse sends `(reset)` first");
+
+        let unpooled = SubprocessSmtFactory::new(SubprocessSmtConfig::custom("sh", vec![]))
+            .with_worker_pool(4);
+        assert!(!unpooled.is_pooled(), "pooling is Z3-only");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pooled_mock_z3_classifies_unknown_reasons_and_keeps_worker() {
+        for (reason, expected) in [
+            ("max. resource limit exceeded", UnknownReason::ResourceLimit),
+            ("(incomplete quantifiers)", UnknownReason::Incomplete),
+            ("timeout", UnknownReason::Timeout),
+            ("smt tactic failed", UnknownReason::Unspecified),
+        ] {
+            let mock = MockZ3::new("printf 'unknown\\n'", reason);
+            let factory = SubprocessSmtFactory::new(mock.config()).with_worker_pool(1);
+            let mut session = factory.new_scoped_session(1_000).expect("session");
+            assert_eq!(
+                session.check_sat().expect("check"),
+                SmtSatResult::Unknown(expected),
+                "{reason}"
+            );
+            drop(session);
+            assert_eq!(factory.idle_workers(), 1, "an unknown answer is not a protocol error");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pooled_mock_z3_discards_desynchronized_or_failed_processes() {
+        let mock = MockZ3::new("printf 'sat\\nstray\\n'", "");
+        let factory = SubprocessSmtFactory::new(mock.config()).with_worker_pool(2);
+        for round in 1..=2 {
+            let mut session = factory.new_scoped_session(1_000).expect("session");
+            let err = session.check_sat().expect_err("stray output inside a frame is fatal");
+            assert!(err.to_string().contains("stray"), "{err}");
+            drop(session);
+            assert_eq!(factory.idle_workers(), 0, "desynchronized process is never pooled");
+            assert_eq!(factory.sessions_spawned(), round);
+        }
+        assert_eq!(factory.workers_reused(), 0);
+
+        let garbage = MockZ3::new("printf 'maybe\\n'", "");
+        let factory = SubprocessSmtFactory::new(garbage.config()).with_worker_pool(2);
+        let mut session = factory.new_scoped_session(1_000).expect("session");
+        assert!(session.check_sat().is_err());
+        drop(session);
+        assert_eq!(factory.idle_workers(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_deadline_expires_hung_solver_without_pooling_it() {
+        use super::SubprocessSmtSession;
+
+        let mock = MockZ3::new("sleep 30", "");
+        let config = mock.config().with_timeout_ms(Some(50));
+        let started = std::time::Instant::now();
+        let mut session = SubprocessSmtSession::spawn(&config, None, None).expect("spawn");
+        assert_eq!(
+            session.check_sat().expect("deadline yields unknown"),
+            SmtSatResult::Unknown(UnknownReason::Timeout)
+        );
+        assert!(session.is_expired());
+        session.push().expect("push after expiry");
+        session.assert_formula(&Predicate::truth()).expect("assert after expiry");
+        assert_eq!(
+            session.check_sat().expect("expired session"),
+            SmtSatResult::Unknown(UnknownReason::Timeout)
+        );
+        session.pop().expect("pop after expiry");
+        drop(session);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+
+        let factory = SubprocessSmtFactory::new(config).with_worker_pool(2);
+        let mut pooled = factory.new_scoped_session(1_000).expect("session");
+        assert_eq!(
+            pooled.check_sat().expect("deadline"),
+            SmtSatResult::Unknown(UnknownReason::Timeout)
+        );
+        drop(pooled);
+        assert_eq!(factory.idle_workers(), 0, "timed-out process is discarded");
+    }
+
+    #[test]
+    fn live_z3_pooled_and_fresh_workers_agree() {
+        let Some(config) = live_z3_or_skip() else {
+            return;
+        };
+        let s = TestSymbols::build();
+        let x = Term::element_variable(0, s.sort_int);
+        let y = Term::element_variable(1, s.sort_int);
+        let b = Term::element_variable(0, s.sort_bool);
+        let zero = Term::int_literal(s.sort_int, 0_i64);
+        let ten = Term::int_literal(s.sort_int, 10_i64);
+        let tt = Term::bool_literal(s.sort_bool, true);
+        let gt = |l: &Term, r: &Term| {
+            Predicate::equals(Term::application(s.int_gt.clone(), [l.clone(), r.clone()]), tt.clone())
+        };
+        let sum = Term::application(s.int_add.clone(), [x.clone(), y.clone()]);
+        let queries = vec![
+            (Predicate::and([gt(&x, &zero), gt(&y, &zero)]), gt(&sum, &zero)),
+            (gt(&x, &zero), gt(&x, &ten)),
+            (Predicate::truth(), Predicate::equals(b.clone(), tt.clone())),
+            (gt(&x, &zero), gt(&sum, &y)),
+            (Predicate::equals(b, tt.clone()), gt(&x, &x)),
+            (Predicate::and([gt(&x, &zero), gt(&y, &zero)]), gt(&sum, &zero)),
+        ];
+
+        let decider_for = |factory: &Arc<SubprocessSmtFactory>| {
+            ValidityDecider::new(
+                s.table.epoch(),
+                SmtMode::Z3 {
+                    rlimit: 370_000,
+                    timeout_ms: None,
+                },
+                Arc::clone(factory) as Arc<dyn SmtSolverFactory>,
+                16,
+            )
+        };
+        let base = config.with_rlimit(370_000);
+        let fresh = Arc::new(
+            SubprocessSmtFactory::new(base.clone()).with_symbol_table(Arc::new(s.table.clone())),
+        );
+        let pooled = Arc::new(
+            SubprocessSmtFactory::new(base)
+                .with_symbol_table(Arc::new(s.table.clone()))
+                .with_worker_pool(1),
+        );
+        let mut fresh_decider = decider_for(&fresh);
+        let mut pooled_decider = decider_for(&pooled);
+
+        let mut fresh_outcomes = Vec::new();
+        let mut pooled_outcomes = Vec::new();
+        for (premise, goal) in &queries {
+            fresh_outcomes.push(fresh_decider.decide_validity_uncached(premise, goal).expect("fresh"));
+            pooled_outcomes.push(pooled_decider.decide_validity_uncached(premise, goal).expect("pooled"));
+        }
+        assert_eq!(pooled_outcomes, fresh_outcomes);
+        assert_eq!(
+            fresh_outcomes,
+            vec![
+                SmtOutcome::Valid,
+                SmtOutcome::Invalid,
+                SmtOutcome::Invalid,
+                SmtOutcome::Valid,
+                SmtOutcome::Invalid,
+                SmtOutcome::Valid,
+            ]
+        );
+        let solver_calls = u64::try_from(queries.len()).expect("small");
+        assert_eq!(fresh.sessions_spawned(), solver_calls);
+        assert_eq!(pooled.sessions_spawned(), 1, "re-declaring v_0 at a new sort needs `(reset)`");
+        assert_eq!(pooled.workers_reused(), solver_calls - 1);
     }
 }

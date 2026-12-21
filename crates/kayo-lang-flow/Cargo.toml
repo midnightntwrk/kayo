@@ -13,18 +13,17 @@ wasm-hooks = ["kayo-lang-verify/wasm-hooks", "kayo-lang-eval/wasm-hooks", "kayo-
 
 [dependencies]
 blake3 = { workspace = true }
-kayo-cas-core = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-lang-core = { workspace = true }
 kayo-lang-eval = { workspace = true }
 kayo-lang-verify = { workspace = true }
+kayo-par = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
 kayo-verify = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tempfile = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 

@@ -9,7 +9,7 @@ namespace KoreLean.CellErratum.Source
 def run (b : Backend) (text root start : String) (rs : Readings) (budget : Nat) :
     Except String (Input × Option Exec.Report) := do
   let x ← read text root start rs
-  return (x, Exec.runValid (b.host x.request) x.request budget)
+  return (x, Exec.runValid b.host x.request budget)
 
 variable {b : Backend} {text root start : String} {rs : Readings} {budget : Nat}
     {x : Input} {report : Exec.Report} {fs : List Pat} {base : Standard}
@@ -22,7 +22,7 @@ theorem observed {answer : Option Exec.Report}
   | error _ => rw [got] at ran; contradiction
   | ok y =>
     rw [got] at ran
-    have eq : (y, Exec.runValid (b.host y.request) y.request budget) = (x, answer) :=
+    have eq : (y, Exec.runValid b.host y.request budget) = (x, answer) :=
       Except.ok.inj ran
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
     have loaded := from_text got

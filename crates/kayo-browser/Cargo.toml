@@ -1,0 +1,21 @@
+[package]
+name = "kayo-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Browser-safe (wasm32-unknown-unknown) JSON playground facade over kayo-lang elaboration, KORE lowering, CoreEval, and native symbolic execution"
+
+[dependencies]
+kayo-kore = { workspace = true }
+kayo-lang-core = { workspace = true }
+kayo-lang-eval = { workspace = true }
+kayo-lang-kore = { workspace = true }
+kayo-symbolic = { workspace = true, default-features = false }
+kayo-telemetry = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

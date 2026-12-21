@@ -25,6 +25,7 @@ pub(super) enum LeanMonad {
 }
 
 /// Stateful Lean 4 expression emission context.
+#[expect(clippy::struct_excessive_bools, reason = "independent emitter mode flags")]
 pub(super) struct LeanEmitCtx<'a> {
     pub core: &'a CoreProgram,
     pub types: &'a TypeCtx,
@@ -35,6 +36,7 @@ pub(super) struct LeanEmitCtx<'a> {
     pub needs_coercion: bool,
     pub function: Option<&'a str>,
     pub law_fuel_param: bool,
+    pub in_contract: bool,
     pub next_id: usize,
     renamed: BTreeSet<u32>,
 }
@@ -74,6 +76,7 @@ impl<'a> LeanEmitCtx<'a> {
             locals: BTreeMap::new(),
             function: None,
             law_fuel_param: false,
+            in_contract: false,
             needs_res: false,
             needs_coercion: false,
             next_id: 0,
@@ -181,10 +184,10 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::Int(n, ty) => {
                 return Term::Value(lean_int_lit(*n, expected.or(ty.repr().as_ref())));
             }
-            Expr::BigInt(u, _) => {
+            Expr::BigInt(u, ty) => {
                 return Term::Value(format!(
                     "(({u} : {}))",
-                    lean_type(expected.unwrap_or(&TypeExpr::Int))
+                    lean_type(expected.or(ty.repr().as_ref()).unwrap_or(&TypeExpr::Int))
                 ));
             }
             Expr::Float(crate::lang::core_ir::FloatWidth::F32, bits, _) => {
@@ -595,9 +598,9 @@ impl<'a> LeanEmitCtx<'a> {
                 ) =>
             {
                 let f = if field == "last" {
-                    "kayoListLast"
+                    "kayoFieldLast"
                 } else {
-                    "kayoListFirst"
+                    "kayoFieldFirst"
                 };
                 return Term::Action(wrap_call_lets(
                     &lets,
@@ -879,7 +882,7 @@ impl<'a> LeanEmitCtx<'a> {
             Pat::Str(s) => lean_str_lit(s),
             Pat::Int(n) if *n >= 0 => n.to_string(),
             Pat::Int(n) => format!("({n})"),
-            Pat::BigInt(n) => format!("({n})"),
+            Pat::BigZ(n) => format!("({n})"),
             Pat::None => "Option.none".to_owned(),
             Pat::Some(p) => format!("(Option.some {})", Self::native_pat(types, p, bound)?),
             Pat::Ok(p) => format!("(Except.ok {})", Self::native_pat(types, p, bound)?),
@@ -1126,8 +1129,63 @@ impl<'a> LeanEmitCtx<'a> {
             | B::FloatIeeeGt(_)
             | B::FloatIeeeGe(_)
             | B::FloatCast(_, _) => Some(self.emit_float_call(code, as_)),
+            B::IntClz(_)
+            | B::IntCtz(_)
+            | B::IntPopcnt(_)
+            | B::IntRotl(_)
+            | B::IntRotr(_)
+            | B::IntLtS(_)
+            | B::IntLeS(_)
+            | B::IntGtS(_)
+            | B::IntGeS(_)
+            | B::IntDivS(_)
+            | B::IntRemS(_)
+            | B::IntCheckedDivS(_)
+            | B::IntCheckedRemS(_)
+            | B::IntShrSMasked(_)
+            | B::IntShrSSat(_)
+            | B::IntSext(_) => Some(self.emit_fixed_width_call(code, as_)),
         }
         .expect("verified builtin")
+    }
+
+    fn emit_fixed_width_call(&mut self, op: B, as_: &[Expr]) -> Term {
+        let wty = op.width().expect("fixed-width builtin").repr();
+        let name = match op {
+            B::IntClz(_) => "kClz",
+            B::IntCtz(_) => "kCtz",
+            B::IntPopcnt(_) => "kPopcnt",
+            B::IntRotl(_) => "kRotl",
+            B::IntRotr(_) => "kRotr",
+            B::IntLtS(_) => "kLtS",
+            B::IntLeS(_) => "kLeS",
+            B::IntGtS(_) => "kGtS",
+            B::IntGeS(_) => "kGeS",
+            B::IntDivS(_) => "kDivS",
+            B::IntRemS(_) => "kRemS",
+            B::IntCheckedDivS(_) => "kCheckedDivS",
+            B::IntCheckedRemS(_) => "kCheckedRemS",
+            B::IntShrSMasked(_) => "kShrSMasked",
+            B::IntShrSSat(_) => "kShrSSat",
+            _ => "kSext",
+        };
+        let mut lets = Vec::new();
+        let mut vals = Vec::with_capacity(as_.len());
+        for (i, arg) in as_.iter().enumerate() {
+            let ty = if matches!(op, B::IntSext(_)) && i == 1 {
+                TypeExpr::U32
+            } else {
+                wty.clone()
+            };
+            let prefix = if i == 0 { "fw0" } else { "fw1" };
+            vals.push(self.operand(&mut lets, prefix, arg, Some(&ty)));
+        }
+        let call = format!("(KayoFixedWidth.{name} {})", vals.join(" "));
+        if matches!(op, B::IntDivS(_) | B::IntRemS(_) | B::IntSext(_)) {
+            self.needs_res = true;
+            return Term::Action(wrap_call_lets(&lets, &format!("KayoLift.kLift {call}")));
+        }
+        Term::finish(&lets, call)
     }
 
     fn emit_float_call(&mut self, op: B, as_: &[Expr]) -> Term {
@@ -1695,6 +1753,7 @@ impl<'a> LeanEmitCtx<'a> {
         Term::finish(&lets, format!("({owner}.{op} {})", vars.join(" ")))
     }
 
+    #[expect(clippy::too_many_lines, reason = "handles direct, recursive, fuel-threaded, and hook-scoped call emission")]
     fn emit_call(&mut self, callee: &str, args: &[Expr]) -> Term {
         if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
             let (lets, mut vars) = self.emit_call_args(args, &ptys);
@@ -1704,12 +1763,17 @@ impl<'a> LeanEmitCtx<'a> {
                 ""
             };
             let args = vars.join(" ");
-            let call = if self.law_fuel_param && self.types.fuel.contains_key(callee) {
+            let here = self.function.unwrap_or_default();
+            let call = if self.types.ir_machine
+                && here == "run_core_machine"
+                && callee == "run_machine_loop"
+            {
+                format!("__kayo_fn_{callee}_fuel irMachineDispatcherFuel{hooks} {args}")
+            } else if self.law_fuel_param && self.types.timeout.contains(callee) {
                 format!("__kayo_fn_{callee}_fuel __kayo_fuel{hooks} {args}")
             } else {
                 format!("{}{hooks} {args}", self.types.fn_ident(callee))
             };
-            let here = self.function.unwrap_or_default();
             if self.types.pure.contains(callee)
                 && !(here == callee && self.types.measured.contains_key(here))
             {
@@ -1721,7 +1785,7 @@ impl<'a> LeanEmitCtx<'a> {
                 && self.types.fuel.get(here) == self.types.fuel.get(callee)
             {
                 if has_dec {
-                    vars.push(if here == callee {
+                    vars.push(if here == callee && !self.in_contract {
                         "(some __dec)".into()
                     } else {
                         "none".into()
@@ -1756,9 +1820,29 @@ impl<'a> LeanEmitCtx<'a> {
                     id: f.params[i].id,
                     name_hint: f.params[i].name.clone(),
                 });
+                let measure = format!("KayoMeasure.kMeasure {}", vars[i]);
+                let code = format!(
+                    "(if {measure} < 0 then \"decreases-negative\" else \"decreases-not-decreasing\")"
+                );
+                let reject = if let Some(req) = &f.requires {
+                    let mut pre = LeanEmitCtx::new(self.core, self.types, self.monad);
+                    pre.function = self.function;
+                    pre.law_fuel_param = self.law_fuel_param;
+                    let mut binders = String::new();
+                    for p in &f.params {
+                        pre.locals.insert(p.name.clone(), p.ty.clone());
+                        let _ =
+                            write!(binders, " ({} : {})", lean_ident(&p.name), lean_type(&p.ty));
+                    }
+                    let check = pre.emit_expr(req, Some(&TypeExpr::Bool));
+                    format!(
+                        "((fun{binders} (__why : String) => do let __ok ← {check}; KayoLift.kRefuse (if __ok then __why else \"fn-requires-failed\")) {args} {code})"
+                    )
+                } else {
+                    format!("KayoLift.kRefuse {code}")
+                };
                 tail = format!(
-                    "(if KayoMeasure.kMeasure {0} < 0 then KayoLift.kRefuse \"decreases-negative\" else if __lt : 0 ≤ KayoMeasure.kMeasure {0} ∧ KayoMeasure.kMeasure {0} < KayoMeasure.kMeasure {old} then {tail} else KayoLift.kRefuse \"decreases-not-decreasing\")",
-                    vars[i]
+                    "(if __lt : 0 ≤ {measure} ∧ {measure} < KayoMeasure.kMeasure {old} then {tail} else {reject})"
                 );
             }
             return Term::Action(wrap_call_lets(&lets, &tail));
@@ -1766,8 +1850,13 @@ impl<'a> LeanEmitCtx<'a> {
         if let Some((ptys, _)) = self.types.queries.get(callee).cloned() {
             let (lets, vars) = self.emit_call_args(args, &ptys);
             let call = format!(
-                "__kayo_query_{} __kayo_hooks {}",
+                "__kayo_query_{}{} __kayo_hooks {}",
                 lean_ident(callee),
+                if self.law_fuel_param && self.types.world_fuel.contains(callee) {
+                    "_fuel __kayo_fuel"
+                } else {
+                    ""
+                },
                 vars.join(" ")
             );
             return Term::Action(wrap_call_lets(&lets, &call));
@@ -1775,8 +1864,13 @@ impl<'a> LeanEmitCtx<'a> {
         if let Some(ptys) = self.types.laws.get(callee).cloned() {
             let (lets, vars) = self.emit_call_args(args, &ptys);
             let call = format!(
-                "__kayo_law_{} __kayo_hooks {}",
+                "__kayo_law_{}{} __kayo_hooks {}",
                 lean_ident(callee),
+                if self.law_fuel_param && self.types.world_fuel.contains(callee) {
+                    "_fuel __kayo_fuel"
+                } else {
+                    ""
+                },
                 vars.join(" ")
             );
             return Term::Action(wrap_call_lets(&lets, &call));
@@ -1802,7 +1896,14 @@ impl<'a> LeanEmitCtx<'a> {
         let mut vars = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let expected = ptys.get(i);
-            let actual_ty = a.ty().repr();
+            let actual_ty = match a {
+                Expr::Var(v, _) => self
+                    .locals
+                    .get(&v.name_hint)
+                    .cloned()
+                    .or_else(|| a.ty().repr()),
+                _ => a.ty().repr(),
+            };
             let av = if let Some(n) = self.reference(a)
                 && !actual_ty
                     .as_ref()
@@ -1829,14 +1930,30 @@ impl<'a> LeanEmitCtx<'a> {
             && let (TypeExpr::Named(base_name, _), TypeExpr::Named(child_name, _)) =
                 (exp_m.as_ref(), act_m.as_ref())
             && base_name != child_name
-            && self
-                .types
-                .machines
-                .get(child_name)
-                .and_then(|m| m.refines.as_ref())
-                .is_some_and(|b| b == base_name)
         {
-            return format!("({child_name}_into_base {var})");
+            let mut chain: Vec<&str> = Vec::new();
+            let mut cur = child_name.as_str();
+            let mut visited = BTreeSet::new();
+            while cur != base_name.as_str() && visited.insert(cur) {
+                let Some(parent) = self
+                    .types
+                    .machines
+                    .get(cur)
+                    .and_then(|m| m.refines.as_deref())
+                else {
+                    chain.clear();
+                    break;
+                };
+                chain.push(cur);
+                cur = parent;
+            }
+            if cur == base_name.as_str() && !chain.is_empty() {
+                let mut expr = var.to_owned();
+                for step in chain {
+                    expr = format!("({step}_into_base {expr})");
+                }
+                return expr;
+            }
         }
         var.to_owned()
     }
@@ -2017,18 +2134,8 @@ impl<'a> LeanEmitCtx<'a> {
         fields: &[(String, Expr)],
         hook_binds: &[HookBind],
     ) -> String {
-        let (lets, tapes_expr) = self.emit_machine_tapes_lit(machine, fields);
-        let hooks_expr = self.emit_hooks_override(hook_binds);
-        let hv = self.fresh("hk");
-        let tv = self.fresh("tp");
-        format!(
-            "(do {}; let {hv} ← {hooks_expr}; let {tv} := {tapes_expr}; pure ({machine}_init_trace {tv}))",
-            if lets.is_empty() {
-                "let __k_nop := ()".to_owned()
-            } else {
-                lets.join("; ")
-            }
-        )
+        let (setup, _, tapes) = self.emit_machine_setup(machine, fields, hook_binds);
+        format!("(do {setup}; pure ({machine}_init_trace {tapes}))")
     }
 
     fn emit_machine_run(
@@ -2038,31 +2145,28 @@ impl<'a> LeanEmitCtx<'a> {
         handle_arms: &[HandleArm],
         hook_binds: &[HookBind],
     ) -> String {
-        let (lets, tapes_expr) = self.emit_machine_tapes_lit(machine, fields);
-        let hooks_expr = self.emit_hooks_override(hook_binds);
-        let hv = self.fresh("hk");
-        let tv = self.fresh("tp");
-        let handler = self.emit_handle_closure(machine, handle_arms, &hv);
-        let prefix = if lets.is_empty() {
-            String::new()
-        } else {
-            format!("{}; ", lets.join("; "))
-        };
-        format!(
-            "(do {prefix}let {hv} ← {hooks_expr}; let {tv} := {tapes_expr}; ({machine}_run_with {hv} {tv} {handler}))"
-        )
+        let (setup, hooks, tapes) = self.emit_machine_setup(machine, fields, hook_binds);
+        let handler = self.emit_handle_closure(machine, handle_arms, &hooks);
+        format!("(do {setup}; ({machine}_run_with {hooks} {tapes} {handler}))")
     }
 
-    fn emit_machine_tapes_lit(
+    fn emit_machine_setup(
         &mut self,
         machine: &str,
         fields: &[(String, Expr)],
-    ) -> (Vec<String>, String) {
-        let mut lets = Vec::new();
+        hook_binds: &[HookBind],
+    ) -> (String, String, String) {
+        let overrides = self.emit_hooks_override(hook_binds);
+        let hooks = self.fresh("hk");
+        let tapes = self.fresh("tp");
+        let mut lets = vec![
+            format!("let {hooks} ← {overrides}"),
+            format!("let __kayo_hooks := {hooks}"),
+        ];
         let mut assigns = Vec::new();
         if let Some(m) = self.types.machines.get(machine).cloned() {
-            for t in &m.tapes {
-                if let Some((_, e)) = fields.iter().find(|(k, _)| k == &t.name) {
+            for (name, e) in fields {
+                if let Some(t) = m.tapes.iter().find(|t| &t.name == name) {
                     let fv = self.fresh("mt");
                     let ef = self.emit_expr(e, Some(&t.ty));
                     lets.push(format!("let {fv} ← {ef}"));
@@ -2070,10 +2174,11 @@ impl<'a> LeanEmitCtx<'a> {
                 }
             }
         }
-        (
-            lets,
-            format!("({{ {} }} : {machine}Tapes)", assigns.join(", ")),
-        )
+        lets.push(format!(
+            "let {tapes} := ({{ {} }} : {machine}Tapes)",
+            assigns.join(", ")
+        ));
+        (lets.join("; "), hooks, tapes)
     }
 
     fn emit_handle_closure(&mut self, machine: &str, arms: &[HandleArm], hvar: &str) -> String {
@@ -2234,9 +2339,10 @@ impl<'a> LeanEmitCtx<'a> {
                 "(if {val_var} == {} then {ok_k} else {fail_k})",
                 lean_int_lit(*n, ty)
             ),
-            Pat::BigInt(u) => format!(
-                "(if {val_var} == ({u} : {}) then {ok_k} else {fail_k})",
-                lean_type(ty.unwrap_or(&TypeExpr::Int))
+            Pat::BigZ(u) => format!("(if {val_var} == ({u} : Int) then {ok_k} else {fail_k})"),
+            Pat::U256(u) => format!(
+                "(if {val_var} == ({} : KayoU256) then {ok_k} else {fail_k})",
+                u.to_dec_string()
             ),
             Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits) => format!(
                 "(if {val_var} == (KayoF32.fromBits 0x{:08x}) then {ok_k} else {fail_k})",
@@ -2414,7 +2520,7 @@ impl<'a> LeanEmitCtx<'a> {
         let mut lets = Vec::new();
         for (bf, sh, width, fresh) in ops {
             let extract = format!(
-                "(Nat.land (Nat.shiftRight (KayoInt.kToNat {val_var}) {sh}) (2^{width} - 1))"
+                "(Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat {val_var}) {sh}) (2^{width} - 1))"
             );
             let tmp = self.fresh("bf");
             match bf {
@@ -2538,7 +2644,8 @@ impl<'a> LeanEmitCtx<'a> {
         let ordered = self.ctor_struct_field_order(enum_name, variant);
         let vars: Vec<String> = ordered.iter().map(|_| self.fresh("sv")).collect();
         let mut acc = ok_k.to_owned();
-        for fp in fields.iter().rev() {
+        let mut stages = field_bound_stages(fields, bound);
+        for (fp, bound) in fields.iter().zip(stages.iter_mut()).rev() {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
@@ -2594,7 +2701,8 @@ impl<'a> LeanEmitCtx<'a> {
         fail_k: &str,
     ) -> String {
         let mut acc = ok_k.to_owned();
-        for fp in fields.iter().rev() {
+        let mut stages = field_bound_stages(fields, bound);
+        for (fp, bound) in fields.iter().zip(stages.iter_mut()).rev() {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
@@ -2757,7 +2865,8 @@ fn collect_pat_vars_into(pat: &Pat, out: &mut BTreeSet<String>) {
         }
         Pat::Wild
         | Pat::Int(_)
-        | Pat::BigInt(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
         | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)
@@ -3030,4 +3139,21 @@ pub(super) fn captures(v: &crate::lang::core_ir::VarId, body: &Expr) -> bool {
     let mut found = matches!(body,Expr::Var(x,_) if x.id<v.id && x.name_hint==v.name_hint);
     crate::lang::core_ir::for_each_child(body, &mut |e| found = found || captures(v, e));
     found
+}
+
+fn field_bound_stages(fields: &[FieldPat], bound: &mut BTreeSet<String>) -> Vec<BTreeSet<String>> {
+    fields
+        .iter()
+        .map(|field| {
+            let before = bound.clone();
+            match field {
+                FieldPat::Rest => (),
+                FieldPat::Shorthand(f) => {
+                    bound.insert(f.name_hint.clone());
+                }
+                FieldPat::Named(_, pat) => collect_pat_vars_into(pat, bound),
+            }
+            before
+        })
+        .collect()
 }

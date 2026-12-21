@@ -496,7 +496,7 @@ impl<'a> MatchState<'a> {
                 },
             ) => self.match_builtin_map(pat, subj, *ps, pe, *ss, se, true),
             (_, TermKind::Application { symbol: ssym, .. })
-                if !is_root && pat.sort() == subj.sort() && !is_pure_constructor(ssym) =>
+                if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() =>
             {
                 self.has_symbolic_guard = true;
                 self.side_conditions
@@ -616,7 +616,7 @@ impl<'a> MatchState<'a> {
                 },
             ) => self.match_builtin_map(pat, subj, *ps, pe, *ss, se, false),
             (_, TermKind::Application { symbol: ssym, .. })
-                if !is_root && pat.sort() == subj.sort() && !is_pure_constructor(ssym) =>
+                if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() =>
             {
                 self.has_symbolic_guard = true;
                 self.side_conditions
@@ -1511,7 +1511,7 @@ impl<'a> MatchState<'a> {
             return false;
         }
 
-        if !is_root && pat.sort() == subj.sort() && !is_pure_constructor(ssym) {
+        if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() {
             self.has_symbolic_guard = true;
             self.side_conditions
                 .push(Predicate::equals(subj.clone(), pat.clone()));
@@ -1578,7 +1578,7 @@ impl<'a> MatchState<'a> {
             return false;
         }
 
-        if !is_root && pat.sort() == subj.sort() && !is_pure_constructor(ssym) {
+        if !is_root && pat.sort() == subj.sort() && !ssym.is_pure_constructor() {
             self.has_symbolic_guard = true;
             self.side_conditions
                 .push(Predicate::equals(subj.clone(), pat.clone()));
@@ -2662,10 +2662,6 @@ fn match_term_all_inner(
     }
 
     (outcomes, total_alloc, false)
-}
-
-fn is_pure_constructor(symbol: &Symbol) -> bool {
-    symbol.is_constructor() && !symbol.is_function() && !symbol.is_macro()
 }
 
 fn term_addr(term: &Term) -> usize {

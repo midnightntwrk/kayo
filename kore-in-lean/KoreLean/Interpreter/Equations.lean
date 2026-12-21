@@ -242,13 +242,41 @@ def better (sig : Signature) (v w : Pat) : Bool :=
   (ctorOnly sig v && !ctorOnly sig w) ||
     (ctorOnly sig v == ctorOnly sig w && sideNodes v < sideNodes w)
 
-/-- The values of the best keyed class of applying held equations, met
-    order-free: their representative, or none where two tie at the top. -/
-def heldChoice (sig : Signature) (hits : List ((Nat × Nat × Nat) × Pat)) : Option Pat := do
-  let first ← hits.head?
-  let best := hits.foldl (fun m h => if keyLe h.1 m then h.1 else m) first.1
-  let vals := ((hits.filter fun h => h.1 == best).map Prod.snd).eraseDups
-  vals.find? fun v => vals.all fun w => w == v || better sig v w
+inductive Selection (α : Type) where
+  | NoMatch
+  | Unique (value : α)
+  | Conflict
+  deriving Inhabited, Repr, BEq, DecidableEq
+
+def uniqueMatch {α β : Type} (key : β → Pat) (rankOf : α → Option Int) :
+    List α → (α → Option β) → Selection β :=
+  fun xs f => go xs f none
+where
+  go : List α → (α → Option β) → Option (β × Option Int) → Selection β
+    | [], _, acc => match acc with
+      | none => .NoMatch
+      | some (v, _) => .Unique v
+    | x :: xs, f, acc =>
+      match acc with
+      | none =>
+        match f x with
+        | none => go xs f none
+        | some v => go xs f (some (v, rankOf x))
+      | some (prev, prevRank) =>
+        if rankOf x != prevRank then go xs f (some (prev, prevRank))
+        else match f x with
+          | none => go xs f (some (prev, prevRank))
+          | some v => if key v == key prev then go xs f (some (prev, prevRank)) else .Conflict
+
+def heldChoice (sig : Signature) (hits : List ((Nat × Nat × Nat) × Pat)) : Selection Pat :=
+  match hits.head? with
+  | none => .NoMatch
+  | some first =>
+    let best := hits.foldl (fun m h => if keyLe h.1 m then h.1 else m) first.1
+    let vals := ((hits.filter fun h => h.1 == best).map Prod.snd).eraseDups
+    match vals.find? (fun v => vals.all fun w => w == v || better sig v w) with
+    | some v => .Unique v
+    | none => .Conflict
 
 def derived (sig : Signature) (f : Formula) : List Equation :=
   (derivedBodies sig f).filterMap fun b =>

@@ -1,3 +1,4 @@
+import KoreLean.Proofs.Normalize.Meter
 import KoreLean.Proofs.Match.Solve
 import KoreLean.Proofs.Normalize.Algebra
 import KoreLean.Proofs.Normalize.Carrier
@@ -179,11 +180,11 @@ theorem applied_meaning (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equatio
 
 private theorem uniqueMatch_go_eq {α β : Type} {key : β → Pat} {rankOf : α → Option Int}
     {xs : List α} {f : α → Option β} {acc v : β} {r : Option Int}
-    (h : Context.uniqueMatch.go key rankOf xs f (some (acc, r)) = some v) : v = acc := by
+    (h : Equation.uniqueMatch.go key rankOf xs f (some (acc, r)) = .Unique v) : v = acc := by
   induction xs with
-  | nil => exact (Option.some.inj h).symm
+  | nil => cases h; rfl
   | cons x xs ih =>
-    unfold Context.uniqueMatch.go at h
+    unfold Equation.uniqueMatch.go at h
     dsimp only at h
     split at h
     · exact ih h
@@ -200,13 +201,13 @@ private theorem uniqueMatch_go_eq {α β : Type} {key : β → Pat} {rankOf : α
 
 private theorem uniqueMatch_mem {α β : Type} {key : β → Pat} {rankOf : α → Option Int}
     {xs : List α} {f : α → Option β} {v : β}
-    (h : Context.uniqueMatch key rankOf xs f = some v) :
+    (h : Equation.uniqueMatch key rankOf xs f = .Unique v) :
     ∃ x ∈ xs, f x = some v := by
-  unfold Context.uniqueMatch at h
+  unfold Equation.uniqueMatch at h
   induction xs with
   | nil => cases h
   | cons x xs ih =>
-    unfold Context.uniqueMatch.go at h
+    unfold Equation.uniqueMatch.go at h
     cases fx : f x with
     | none =>
       rw [fx] at h
@@ -245,26 +246,24 @@ theorem equationRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations 
           split
           · exact .refl hp
           split at chosen
-          · cases direct : Context.uniqueMatch id Equation.rank (entries.filter (ctx.directed h))
-                (ctx.applyEquation? check cap h args) with
-            | some r =>
-              rw [direct] at chosen
-              cases Option.some.inj chosen
-              obtain ⟨eqn, mem, hit⟩ := uniqueMatch_mem direct
-              exact apply eqn (List.mem_filter.mp mem).1 _ hit
-            | none =>
-              rw [direct] at chosen
-              change (if Equation.callable ctx.sig h then _ else none) = some q at chosen
-              split at chosen
-              · exact retain hp (splitCall_meaning b guarded
-                  (fun e mem => eqs.normal _ _ found e (List.mem_filter.mp mem).1) hp chosen)
-              · cases chosen
+          · obtain ⟨eqn, mem, hit⟩ := uniqueMatch_mem chosen
+            exact apply eqn (List.mem_filter.mp mem).1 _ hit
           · obtain ⟨k, held⟩ := heldChoice_mem chosen
             obtain ⟨eqn, mem, hit⟩ := List.mem_filterMap.mp held
             obtain ⟨r, hr, same⟩ := Option.map_eq_some_iff.mp hit
             cases same
             exact apply eqn (List.mem_filter.mp mem).1 _ hr
         next => exact .refl hp
+        next =>
+          split
+          · split
+            next _ hit =>
+              split
+              · exact .refl hp
+              exact retain hp (splitCall_meaning b guarded
+                (fun e mem => eqs.normal _ _ found e (List.mem_filter.mp mem).1) hp hit)
+            · exact .refl hp
+          · exact .refl hp
   | _ => exact .refl hp
 
 theorem projectGuard (b : Basis ctx M) : Preserves ctx.sig M ctx.projectGuard := by
@@ -1200,7 +1199,7 @@ theorem groundRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
       split
       next ds q found =>
         obtain ⟨e,mem,hit⟩ := uniqueMatch_mem found
-        obtain ⟨rd,rep⟩ := groundCall b prior safe hp (eqs.normal _ _ lookup e mem) hit
+        obtain ⟨rd,rep⟩ := groundCall b prior safe hp (eqs.normal _ _ lookup e (List.mem_filter.mp mem).1) hit
         exact rep.trans (safe ds rd _ _ rep.checked)
       · exact .refl hp
     · exact .refl hp
@@ -1343,14 +1342,17 @@ theorem chooseBranch (b : Basis ctx M) (sep : Separates ctx M)
     · contradiction
   · contradiction
 
-theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
-    (cap n : Nat) (parent : Option Head) (ds : Context.GroundFrame) (ready : ReadyValues ctx ds.values) :
-    Preserves ctx.sig M (ctx.groundEval cap n parent ds) := by
-  induction n generalizing parent ds with
+theorem GroundPass.sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    {n : Nat} {f : Context.GroundFn} (pass : GroundPass ctx cap n f)
+    (parent : Option Head) (ds : Context.GroundFrame) (ready : ReadyValues ctx ds.values) :
+    Preserves ctx.sig M (f parent ds) := by
+  induction pass generalizing parent ds with
   | zero => exact fun _ _ hp => .refl hp
-  | succ n ih =>
+  | step prev step ih =>
     intro s p hp
-    rw [Context.groundEval]
+    rcases step parent ds p with same | ⟨d, eq⟩
+    · rw [same]; exact .refl hp
+    rw [eq, Context.groundStep]
     split
     · exact .refl hp
     split
@@ -1366,6 +1368,14 @@ theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
       split
       · exact sub
       · exact sub.trans (groundRoot b sep eqs ready (ih none) cap _ _ sub.checked)
+
+theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    (cap n : Nat) (parent : Option Head) (ds : Context.GroundFrame) (ready : ReadyValues ctx ds.values) :
+    Preserves ctx.sig M (ctx.groundEval cap n parent ds) := by
+  apply GroundPass.sound b sep eqs (n := n) (cap := cap) _ parent ds ready
+  induction n with
+  | zero => exact .zero
+  | succ n ih => exact .step ih (fun _ _ _ => .inr ⟨false, rfl⟩)
 
 theorem groundRounds (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     (cap depth rounds : Nat) : Preserves ctx.sig M (ctx.groundRounds cap depth rounds) := by
@@ -1395,6 +1405,24 @@ theorem groundRoundsChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equ
     · have rep := groundEval b sep eqs cap depth none {} (by simp [ReadyValues]) _ _ hp
       exact rep.trans (ih rep.checked h)
 
+theorem groundEvalM_sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    (cap n : Nat) (parent : Option Head) (ds : Context.GroundFrame) (ready : ReadyValues ctx ds.values)
+    {a a' : Context.GroundAllowance} {s : KSort} {p q : Pat}
+    (hp : Checked ctx.sig [] s p) (h : Returns (ctx.groundEvalM cap n parent ds p) a q a') :
+    Replaces ctx.sig M s p q := by
+  obtain ⟨_, pass, refines⟩ := groundEvalM_refines ctx cap n
+  rw [((refines parent ds p).returns h).1]
+  exact pass.sound b sep eqs parent ds ready _ _ hp
+
+theorem groundRoundsM_sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    (cap depth rounds : Nat) {a a' : Context.GroundAllowance} {s : KSort} {p q : Pat}
+    (hp : Checked ctx.sig [] s p)
+    (h : Returns (ctx.groundRoundsM cap depth rounds p) a q a') :
+    Replaces ctx.sig M s p q := by
+  refine (groundRoundsM_refines (P := Replaces ctx.sig M s p) (.refl hp) ?_ h).1
+  intro f pass r rep
+  exact rep.trans (pass.sound b sep eqs none {} (by simp [ReadyValues]) _ _ rep.checked)
+
 theorem normalizeChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     {s : KSort} {p q : Pat} (hp : Checked ctx.sig [] s p)
     (h : ctx.normalizeChecked p = some q) :
@@ -1402,7 +1430,13 @@ theorem normalizeChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equati
   unfold Context.normalizeChecked at h
   split at h
   · split at h
-    · exact groundRoundsChecked b sep eqs _ _ _ hp h
+    · unfold Context.groundChecked at h
+      dsimp only at h
+      split at h
+      next _ _ ok =>
+        cases Option.some.inj h
+        exact groundRoundsM_sound b sep eqs _ _ _ hp ok
+      · contradiction
     · cases Option.some.inj h; exact .refl hp
   split at h
   · cases Option.some.inj h; exact .refl hp

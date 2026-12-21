@@ -433,7 +433,7 @@ theorem sound (h : Checked q x) (modelExists : P3 (Structural.standard (Split.st
       ⟨initial_zero (more := m) h σ ρ z,initial_zero (more := m) h σ ρ z⟩,
     fun {m} => right (more := m) h⟩
 
-theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
+theorem verified {id : String} {host : Exec.HostCompiler} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.unfixed q⟩ = true) :
     (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with

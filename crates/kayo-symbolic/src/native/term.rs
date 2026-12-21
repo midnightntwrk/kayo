@@ -1,6 +1,7 @@
 //! Compact immutable symbolic terms with single-pass bitfield attribute synthesis,
 //! `Arc::ptr_eq` DAG equality, visited-set traversal, and iterative stack-safe destruction.
 
+use std::cell::Cell;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, ControlFlow};
@@ -276,13 +277,6 @@ impl Term {
         }))
     }
 
-    /// Constructs a term from its sort and structural kind, always recomputing its cached hash
-    /// and synthesized [`TermFlags`].
-    #[must_use]
-    pub fn from_parts(sort: SortId, kind: TermKind) -> Self {
-        Self::allocate(sort, kind)
-    }
-
     /// Constructs a symbolic element or set variable.
     #[must_use]
     pub fn variable(id: u32, sort: SortId, is_set: bool) -> Self {
@@ -325,13 +319,15 @@ impl Term {
         Self::allocate(sort, TermKind::Bytes(value.into()))
     }
 
-    /// Constructs a general domain value `\dv{sort}("value")`.
+    /// Constructs a general domain value `\dv{sort}("value")` whose payload is already in the
+    /// canonical spelling produced by its hook (for example a hook result rendered by
+    /// `format_canonical` or `to_kore_string`).
     ///
     /// Conservatively sets [`TermFlags::MAY_CONTAIN_HELD_INVALID_DV`] because the sort's hook is
-    /// not checked here. Prefer [`Term::canonical_domain_value`] when a [`SymbolTable`] is
-    /// available, or [`Term::valid_domain_value`] when the payload is already known valid.
+    /// not checked here. Code outside this crate must use [`Term::canonical_domain_value`].
+    #[cfg(test)]
     #[must_use]
-    pub fn domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
+    pub(crate) fn domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
         Self::allocate(
             sort,
             TermKind::DomainValue {
@@ -344,7 +340,7 @@ impl Term {
     /// Constructs a known-valid canonical domain value `\dv{sort}("value")` without
     /// [`TermFlags::MAY_CONTAIN_HELD_INVALID_DV`].
     #[must_use]
-    pub fn valid_domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
+    pub(crate) fn valid_domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
         let kind = TermKind::DomainValue {
             sort,
             value: value.into(),
@@ -361,7 +357,7 @@ impl Term {
     /// Constructs a held invalid domain value on a hooked sort (not ceil-free, marked with
     /// [`TermFlags::MAY_CONTAIN_HELD_INVALID_DV`]).
     #[must_use]
-    pub fn held_invalid_domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
+    pub(crate) fn held_invalid_domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
         let kind = TermKind::DomainValue {
             sort,
             value: value.into(),
@@ -413,9 +409,7 @@ impl Term {
                 Self::bytes_literal(sort_id, raw)
             }
             Some("FLOAT.Float") => match FloatLiteral::parse(value) {
-                Ok(lit) => {
-                    Self::valid_domain_value(sort_id, lit.format_exact_decimal_preserving(value))
-                }
+                Ok(lit) => Self::canonical_float_domain_value(sort_id, &lit, value),
                 Err(_) => Self::held_invalid_domain_value(sort_id, value),
             },
             Some("MINT.MInt") => match MIntValue::parse_literal(value) {
@@ -424,6 +418,18 @@ impl Term {
             },
             _ => Self::valid_domain_value(sort_id, value),
         }
+    }
+
+    /// Constructs the `FLOAT.Float` domain value of `lit` in its `KDFLOATCANON` spelling:
+    /// canonical exact decimal for every computed finite/special literal, rational decimal spelling
+    /// for out-of-range literals, and preserved spelling for uncomputed formats / unruled `p=1` ties.
+    #[must_use]
+    pub(crate) fn canonical_float_domain_value(
+        sort_id: SortId,
+        lit: &FloatLiteral,
+        raw: &str,
+    ) -> Self {
+        Self::valid_domain_value(sort_id, lit.format_exact_decimal_preserving(raw))
     }
 
     /// Constructs a symbol application `symbol(args...)`.
@@ -526,6 +532,23 @@ impl Term {
             sort: self.0.sort,
             kind: self.0.kind.clone(),
         }))
+    }
+
+    /// Consuming variant of [`Self::with_evaluated`] that flips [`TermFlags::IS_EVALUATED`] in
+    /// place when `self` is the unique owner of its allocation, and copies otherwise.
+    ///
+    /// Uniqueness excludes every container, cache, and `ptr_addr`-keyed table, since each of
+    /// those holds a strong reference; `Hash`/`Eq` ignore provenance flags.
+    #[must_use]
+    pub fn into_evaluated(mut self) -> Self {
+        if self.is_evaluated() {
+            return self;
+        }
+        if let Some(data) = Arc::get_mut(&mut self.0) {
+            data.flags |= TermFlags::IS_EVALUATED;
+            return self;
+        }
+        self.with_evaluated()
     }
 
     /// Returns a term identical to `self` with [`TermFlags::IS_CEIL_FREE`] cleared.
@@ -634,6 +657,16 @@ impl Term {
         self.0.flags.contains(TermFlags::IS_CONSTRUCTOR_LIKE)
     }
 
+    /// Returns `true` when the term may key a validated `Set`/`Map`: ground, constructor-like,
+    /// ceil-free, and free of overloaded symbols, so structural equality is semantic equality.
+    #[must_use]
+    pub(crate) fn is_canonical_key(&self) -> bool {
+        self.is_ground()
+            && self.is_constructor_like()
+            && self.is_ceil_free()
+            && !self.contains_overloaded()
+    }
+
     /// Returns `true` when the term is marked as evaluated.
     #[must_use]
     pub fn is_evaluated(&self) -> bool {
@@ -720,22 +753,42 @@ impl Term {
     }
 }
 
+const DROP_STACK_RETAIN: usize = 4096;
+
+thread_local! {
+    static DROP_STACK: Cell<Vec<Term>> = const { Cell::new(Vec::new()) };
+}
+
 impl Drop for Term {
     fn drop(&mut self) {
+        if !self.0.kind.has_children() || Arc::strong_count(&self.0) != 1 {
+            return;
+        }
         let Some(data) = Arc::get_mut(&mut self.0) else {
             return;
         };
-        if !data.kind.has_children() {
-            return;
-        }
-        let mut work = Vec::new();
+        let mut work = DROP_STACK.try_with(Cell::take).unwrap_or_default();
         let fallback_sort = data.sort;
         data.kind.detach_children(fallback_sort, &mut work);
         while let Some(mut child) = work.pop() {
+            if !child.0.kind.has_children() || Arc::strong_count(&child.0) != 1 {
+                continue;
+            }
             if let Some(child_data) = Arc::get_mut(&mut child.0) {
                 let child_sort = child_data.sort;
                 child_data.kind.detach_children(child_sort, &mut work);
             }
+        }
+        debug_assert!(work.is_empty());
+        if work.capacity() <= DROP_STACK_RETAIN {
+            let _ = DROP_STACK.try_with(|slot| {
+                let previous = slot.take();
+                slot.set(if previous.capacity() >= work.capacity() {
+                    previous
+                } else {
+                    work
+                });
+            });
         }
     }
 }
@@ -1355,5 +1408,151 @@ const fn term_kind_discriminant(kind: &TermKind) -> u8 {
         TermKind::Injection { .. } => 10,
         TermKind::As { .. } => 11,
         TermKind::Bottom { .. } => 12,
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use std::cell::RefCell;
+
+    use super::{DROP_STACK, Term, TermKind};
+    use crate::native::symbol::{DefinitionEpoch, SortId, Symbol, SymbolFlags, SymbolTable};
+
+    struct Fx {
+        s: SortId,
+        c0: Symbol,
+        c1: Symbol,
+        p2: Symbol,
+        f: Symbol,
+    }
+
+    fn fx() -> Fx {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(1));
+        let s = table.intern_sort("SortS").id();
+        let c0 = table.intern_symbol("Lblc0", &[], s, SymbolFlags::CONSTRUCTOR, None);
+        let c1 = table.intern_symbol("Lblc1", &[s], s, SymbolFlags::CONSTRUCTOR, None);
+        let p2 = table.intern_symbol("Lblp2", &[s, s], s, SymbolFlags::CONSTRUCTOR, None);
+        let f = table.intern_symbol("Lblf", &[s], s, SymbolFlags::FUNCTION, None);
+        Fx { s, c0, c1, p2, f }
+    }
+
+    fn chain(fx: &Fx, depth: usize, leaf: Term) -> Term {
+        let mut t = leaf;
+        for _ in 0..depth {
+            t = Term::application(fx.c1.clone(), vec![t]);
+        }
+        t
+    }
+
+    fn drop_stack_is_empty() -> bool {
+        DROP_STACK.with(|slot| {
+            let v = slot.take();
+            let empty = v.is_empty();
+            slot.set(v);
+            empty
+        })
+    }
+
+    fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(f)
+            .expect("spawn small-stack thread")
+            .join()
+            .expect("small-stack thread must not panic or overflow");
+    }
+
+    #[test]
+    fn drop_deep_chain_no_stack_overflow() {
+        on_small_stack(|| {
+            let fx = fx();
+            let leaf = Term::application(fx.c0.clone(), Vec::new());
+            let deep = chain(&fx, 200_000, leaf);
+            drop(deep);
+            assert!(drop_stack_is_empty(), "I-DROP-1: only empty vectors are retained");
+        });
+    }
+
+    #[test]
+    fn drop_reenters_through_persistent_set() {
+        on_small_stack(|| {
+            let fx = fx();
+            let leaf = Term::application(fx.c0.clone(), Vec::new());
+            let mut spine = leaf.clone();
+            for i in 0..2_000_usize {
+                let inner = chain(&fx, 50 + (i % 7), leaf.clone());
+                let set = Term::builtin_set(fx.s, vec![inner]);
+                spine = Term::application(fx.p2.clone(), vec![set, spine]);
+            }
+            let mut nested = chain(&fx, 1_000, leaf.clone());
+            for _ in 0..32 {
+                let set = Term::builtin_set(fx.s, vec![chain(&fx, 100, nested)]);
+                nested = Term::application(fx.c1.clone(), vec![set]);
+            }
+            let root = Term::application(fx.p2.clone(), vec![spine, nested]);
+            drop(root);
+            assert!(drop_stack_is_empty());
+        });
+    }
+
+    thread_local! {
+        static HELD: RefCell<Option<Term>> = const { RefCell::new(None) };
+    }
+
+    #[test]
+    fn drop_during_tls_teardown() {
+        on_small_stack(|| {
+            let fx = fx();
+            let leaf = Term::application(fx.c0.clone(), Vec::new());
+            let warm = chain(&fx, 10_000, leaf.clone());
+            drop(warm);
+            let deep = chain(&fx, 100_000, leaf);
+            HELD.with(|slot| *slot.borrow_mut() = Some(deep));
+        });
+    }
+
+    #[test]
+    fn drop_shared_child_survives() {
+        let fx = fx();
+        let leaf = Term::application(fx.c0.clone(), Vec::new());
+        let shared = chain(&fx, 5_000, leaf.clone());
+        let parent_a = Term::application(fx.p2.clone(), vec![shared.clone(), leaf.clone()]);
+        let parent_b = Term::application(fx.c1.clone(), vec![shared.clone()]);
+        let independent_copy =
+            Term::application(fx.c1.clone(), vec![chain(&fx, 5_000, leaf.clone())]);
+        drop(shared);
+        drop(parent_a);
+        assert!(!parent_b.ptr_eq(&independent_copy));
+        assert_eq!(parent_b, independent_copy);
+        let TermKind::Application { args, .. } = parent_b.kind() else {
+            panic!("parent_b is an application");
+        };
+        assert_eq!(args[0].strong_count(), 1, "parent_b is now the sole owner");
+        assert!(drop_stack_is_empty());
+    }
+
+    #[test]
+    fn into_evaluated_in_place_when_unique() {
+        let fx = fx();
+        let leaf = Term::application(fx.c0.clone(), Vec::new());
+        let unique = Term::application(fx.f.clone(), vec![leaf.clone()]);
+        assert!(!unique.is_evaluated());
+        let addr = unique.ptr_addr();
+        let flipped = unique.into_evaluated();
+        assert!(flipped.is_evaluated());
+        assert_eq!(flipped.ptr_addr(), addr, "unique owner flips the flag in place");
+
+        let shared = Term::application(fx.f.clone(), vec![leaf]);
+        let witness = shared.clone();
+        let shared_addr = shared.ptr_addr();
+        let copied = shared.into_evaluated();
+        assert!(copied.is_evaluated());
+        assert_ne!(copied.ptr_addr(), shared_addr, "shared allocation is copied");
+        assert!(!witness.is_evaluated(), "other owners never observe the flip");
+        assert_eq!(copied, witness, "Eq ignores provenance flags");
+        assert_eq!(copied.cached_hash(), witness.cached_hash());
+
+        let again = copied.clone().into_evaluated();
+        assert!(again.ptr_eq(&copied), "already-evaluated terms are returned unchanged");
     }
 }

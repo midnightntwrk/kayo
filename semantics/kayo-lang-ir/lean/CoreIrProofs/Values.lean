@@ -1,6 +1,7 @@
-import Spec.EvalCore
+import IrSpec.EvalCore
 
 open KayoSpec
+open KayoSpec.IrSpec
 namespace CoreIrProofs
 
 theorem numeric_before (fuel : Nat) (u v : String) (a b : Int) :

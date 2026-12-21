@@ -1,5 +1,6 @@
+import Spec.CheckEqns
 import KayoLangProofs.MatchShape
-import Spec.Eval
+import Spec.EvalEqns
 
 open KayoSpec
 namespace KayoLangProofs
@@ -53,13 +54,9 @@ theorem normalize_pat_matches_implies_eval_match_pat
     (mem : ([m], false) ∈ rows) (hit : Matches [m] [t]) :
     ∃ bound, __kayo_fn_match_pat p v .empty = .ok (some bound) := by
   have origin : FromPat p m := by
-    unfold __kayo_fn_normalize_pat __kayo_fn_normalize_pat_fuel at norm
-    cases r : runFuel kayo_tuple_malts_step defaultFuel (.call_normalize_pat p) with
-    | ok ans =>
-      rw [r] at norm
-      cases ans <;> cases norm
-      exact ⟨_, _, r, (unguarded_origin guard mem).2⟩
-    | _ => rw [r] at norm; contradiction
+    unfold __kayo_fn_normalize_pat at norm
+    refine ⟨defaultFuel, a, ?_, (unguarded_origin guard mem).2⟩
+    simp only [normRun, normalize_pat_dispatch, norm, tagOutcome]
   rcases fits_safe wf .empty (fun _ _ => rfl) with ⟨_, no⟩ | ⟨out, h, _⟩
   · exact False.elim (no ⟨_, origin, hit⟩)
   refine ⟨out, ?_⟩
@@ -93,10 +90,10 @@ theorem covered_arm_available (core : CoreArms env v t arms) (norm : Normalizes 
     exact ⟨q, b, out, .tail _ mq, r⟩
 
 inductive Choice (k : Nat) (p : KPat) (v : KVal) (w : EvalWorld) (e : Bindings) :
-    Option KBlock → Option Bindings → Prop where
-  | miss {wh : Option KBlock} : __kayo_fn_match_pat p v .empty = .ok none → Choice k p v w e wh none
+    Option KBlock → Except String (Option Bindings) → Prop where
+  | miss {wh : Option KBlock} : __kayo_fn_match_pat p v .empty = .ok none → Choice k p v w e wh (.ok none)
   | plain : __kayo_fn_match_pat p v .empty = .ok (some bound) →
-      __kayo_fn_merge_str_maps e bound = .ok localEnv → Choice k p v w e none (some localEnv)
+      __kayo_fn_merge_str_maps e bound = .ok localEnv → Choice k p v w e none (.ok (some localEnv))
   | guarded : __kayo_fn_match_pat p v .empty = .ok (some bound) →
       __kayo_fn_merge_str_maps e bound = .ok localEnv →
       __kayo_fn_eval_where_guard_fuel k b w localEnv = .ok result →
@@ -135,59 +132,43 @@ theorem choose_arm (wf : Fits env defaultFuel xs (pat p v t))
     exact ⟨_, .guarded mat merged guard⟩
 
 macro "dispatch_step" : tactic => `(tactic|
-  (unfold __kayo_fn_eval_match_arms_eff_fuel
-   rw [runFuel]
-   simp only [kayo_eval_trace_method_call_step, kayo_eval_trace_method_call_body,
-     __kayo_body_eval_match_arms_eff, KayoProg.run, KayoProg.eval_bind, KayoProg.eval_request,
-     KayoProg.eval_lift, KayoProg.eval_kLift, KayoProg.eval, Bind.bind, pure, *]))
+  (rw [eval_match_arms_eff_succ]
+   simp only [__kayo_body_eval_match_arms_eff, KayoProg.run_bind, KayoBody.lift,
+     KayoProg.run_lift, KayoProg.run_kLift, KayoProg.run_pure, eval_match_arms_eff_request_run,
+     eval_expr_eff_request_run, eval_where_guard_request_run, *]))
 
 theorem dispatch_choice {result} {effs : Bindings} (regular : __kayo_fn_is_temporal_pat p = none)
     (choice : Choice k p v w e wh result) :
     __kayo_fn_eval_match_arms_eff_fuel (k + 1) (.Arm p wh rhs :: arms) v w e effs =
       match result with
-      | none => __kayo_fn_eval_match_arms_eff_fuel k arms v w e effs
-      | some locals => __kayo_fn_eval_expr_eff_fuel k rhs w locals effs := by
+      | .error code => .ok (.Refused code, effs)
+      | .ok none => __kayo_fn_eval_match_arms_eff_fuel k arms v w e effs
+      | .ok (some locals) => __kayo_fn_eval_expr_eff_fuel k rhs w locals effs := by
   cases choice with
-  | miss h =>
-    dispatch_step
-    cases runFuel kayo_eval_trace_method_call_step k (.call_eval_match_arms_eff arms v w e effs) with
-    | ok a => cases a <;> rfl
-    | _ => rfl
-  | @plain bound locals h g =>
-    dispatch_step
-    unfold __kayo_fn_eval_expr_eff_fuel
-    cases runFuel kayo_eval_trace_method_call_step k (.call_eval_expr_eff rhs w locals effs) with
-    | ok a => cases a <;> rfl
-    | _ => rfl
-  | @guarded bound locals b opt h g guard =>
-    unfold __kayo_fn_eval_where_guard_fuel at guard
-    cases r : runFuel kayo_eval_trace_method_call_step k (.call_eval_where_guard b w locals) with
-    | ok a =>
-      rw [r] at guard
-      cases a <;> cases guard
-      cases result with
-      | none =>
-        dispatch_step
-        cases runFuel kayo_eval_trace_method_call_step k (.call_eval_match_arms_eff arms v w e effs) with
-        | ok a => cases a <;> rfl
-        | _ => rfl
-      | some out =>
-        dispatch_step
-        unfold __kayo_fn_eval_expr_eff_fuel
-        cases runFuel kayo_eval_trace_method_call_step k (.call_eval_expr_eff rhs w out effs) with
-        | ok a => cases a <;> rfl
-        | _ => rfl
-    | _ => rw [r] at guard; contradiction
+  | miss h => exact eval_match_arms_eff_miss _ _ _ _ _ _ _ _ _ regular h
+  | plain h g => dispatch_step
+  | guarded h g guard =>
+    rcases result with code | (_ | locals) <;> dispatch_step
 
 def Selected (fuel : Nat) (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e effs : Bindings)
     (result : Outcome (EvalFlow × Bindings)) :=
   ∃ pre p wh rhs rest locals, arms = pre ++ .Arm p wh rhs :: rest ∧
-    Choice (fuel - pre.length - 1) p v w e wh (some locals) ∧
+    Choice (fuel - pre.length - 1) p v w e wh (.ok (some locals)) ∧
     result = __kayo_fn_eval_expr_eff_fuel (fuel - pre.length - 1) rhs w locals effs
+
+def GuardRefused (fuel : Nat) (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e : Bindings)
+    (code : String) :=
+  ∃ pre p b rhs rest, arms = pre ++ .Arm p (some b) rhs :: rest ∧
+    Choice (fuel - pre.length - 1) p v w e (some b) (.error code)
+
+def Dispatched (fuel : Nat) (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e effs : Bindings)
+    (result : Outcome (EvalFlow × Bindings)) :=
+  Selected fuel arms v w e effs result ∨
+    ∃ code, GuardRefused fuel arms v w e code ∧ result = .ok (.Refused code, effs)
 
 theorem dispatch_available {effs : Bindings} (core : CoreArms env v t arms) (avail : Available arms v)
     (fuel : arms.length ≤ k) (guards : GuardsReady k arms v w e) :
-    Selected k arms v w e effs (__kayo_fn_eval_match_arms_eff_fuel k arms v w e effs) := by
+    Dispatched k arms v w e effs (__kayo_fn_eval_match_arms_eff_fuel k arms v w e effs) := by
   induction arms generalizing k with
   | nil => obtain ⟨_, _, _, mem, _⟩ := avail; contradiction
   | cons arm rest ih =>
@@ -197,11 +178,15 @@ theorem dispatch_available {effs : Bindings} (core : CoreArms env v t arms) (ava
       | zero => simp at fuel
       | succ k =>
         obtain ⟨regular, _, wf⟩ := core _ _ _ (.head _)
-        obtain ⟨opt, choice⟩ := choose_arm wf guards
+        obtain ⟨result, choice⟩ := choose_arm wf guards
         rw [dispatch_choice regular choice]
-        cases opt with
-        | some out => exact ⟨[], p, wh, rhs, rest, out, rfl, choice, rfl⟩
-        | none =>
+        match result with
+        | .error code =>
+          cases wh with
+          | none => cases choice
+          | some b => exact .inr ⟨code, ⟨[], p, b, rhs, rest, rfl, choice⟩, rfl⟩
+        | .ok (some out) => exact .inl ⟨[], p, wh, rhs, rest, out, rfl, choice, rfl⟩
+        | .ok none =>
           have later : Available rest v := by
             obtain ⟨q, b, out, mem, r⟩ := avail
             rcases List.mem_cons.mp mem with same | tail
@@ -212,9 +197,12 @@ theorem dispatch_available {effs : Bindings} (core : CoreArms env v t arms) (ava
           have ready : GuardsReady k rest v w e := by
             intro pre q g b tail h
             simpa using guards (.Arm p wh rhs :: pre) q g b tail (by simp [h])
-          obtain ⟨pre, q, g, b, tail, out, eq, c, h⟩ :=
+          rcases
             ih (fun _ _ _ m => core _ _ _ (.tail _ m)) later (Nat.le_of_succ_le_succ fuel) ready
-          exact ⟨.Arm p wh rhs :: pre, q, g, b, tail, out, by simp [eq], by simpa using c, by simpa using h⟩
+            with ⟨pre, q, g, b, tail, out, eq, c, h⟩ | ⟨code, ⟨pre, q, g, b, tail, eq, c⟩, h⟩
+          · exact .inl ⟨.Arm p wh rhs :: pre, q, g, b, tail, out, by simp [eq],
+              by simpa using c, by simpa using h⟩
+          · exact .inr ⟨code, ⟨.Arm p wh rhs :: pre, q, g, b, tail, by simp [eq], by simpa using c⟩, h⟩
 
 variable {red : List UInt64}
 
@@ -223,13 +211,13 @@ theorem exhaustive_dispatch {effs : Bindings}
     (core : CoreArms env v t arms)
     (coverage : __kayo_fn_match_coverage arms env = .ok (true, red))
     (fuel : arms.length ≤ defaultFuel) (guards : GuardsReady defaultFuel arms v w e) :
-    Selected defaultFuel arms v w e effs (__kayo_fn_eval_match_arms_eff arms v w e effs) := by
+    Dispatched defaultFuel arms v w e effs (__kayo_fn_eval_match_arms_eff arms v w e effs) := by
   obtain ⟨_, _, norm, mem, hit⟩ := match_coverage_sound layout coverage
   exact dispatch_available core (covered_arm_available core norm mem hit) fuel guards
 
 def BodiesSafe (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e effs : Bindings) :=
   ∀ pre p wh rhs rest locals effs', arms = pre ++ .Arm p wh rhs :: rest →
-    Choice (defaultFuel - pre.length - 1) p v w e wh (some locals) →
+    Choice (defaultFuel - pre.length - 1) p v w e wh (.ok (some locals)) →
     __kayo_fn_eval_expr_eff_fuel (defaultFuel - pre.length - 1) rhs w locals effs ≠
       .ok (.Refused "non-exhaustive-match", effs')
 
@@ -238,14 +226,19 @@ theorem exhaustive_check_never_non_exhaustive {effs effs' : Bindings}
     (core : CoreArms env v t arms)
     (coverage : __kayo_fn_match_coverage arms env = .ok (true, red))
     (fuel : arms.length ≤ defaultFuel) (guards : GuardsReady defaultFuel arms v w e)
+    (safe : ¬ GuardRefused defaultFuel arms v w e "non-exhaustive-match")
     (bodies : BodiesSafe arms v w e effs) :
-    Selected defaultFuel arms v w e effs (__kayo_fn_eval_match_arms_eff arms v w e effs) ∧
+    Dispatched defaultFuel arms v w e effs (__kayo_fn_eval_match_arms_eff arms v w e effs) ∧
     __kayo_fn_eval_match_arms_eff arms v w e effs ≠ .ok (.Refused "non-exhaustive-match", effs') := by
-  have selected := exhaustive_dispatch (effs := effs) layout core coverage fuel guards
-  refine ⟨selected, ?_⟩
-  obtain ⟨pre, q, g, b, tail, out, eq, c, h⟩ := selected
-  rw [h]
-  exact bodies pre q g b tail out effs' eq c
+  have dispatched := exhaustive_dispatch (effs := effs) layout core coverage fuel guards
+  refine ⟨dispatched, ?_⟩
+  rcases dispatched with ⟨pre, q, g, b, tail, out, eq, c, h⟩ | ⟨code, refused, h⟩
+  · rw [h]
+    exact bodies pre q g b tail out effs' eq c
+  · rw [h]
+    intro eq
+    cases eq
+    exact safe refused
 
 def boolArms := [arm .BoolTrue, arm .BoolFalse]
 
@@ -258,8 +251,18 @@ theorem boolean_dispatch (b : Bool) (w : EvalWorld) (e effs effs' : Bindings) :
     __kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs ≠ .ok (.Refused "non-exhaustive-match", effs') := by
   have coverage : __kayo_fn_match_coverage boolArms __kayo_fn_empty_check_env = .ok (true, []) := by
     decide +kernel
-  refine ⟨rfl, coverage, exhaustive_check_never_non_exhaustive
-    (t := .node (if b then "true" else "false") [] []) ?_ ?_ coverage (by decide) ?_ ?_⟩
+  have unguarded (pre p g rhs tail) (eq : boolArms = pre ++ .Arm p (some g) rhs :: tail) : False := by
+    have mem : KMatchArm.Arm p (some g) rhs ∈ boolArms := eq ▸ List.mem_append_right _ (.head _)
+    simp [boolArms, arm] at mem
+  have safe (code) : ¬ GuardRefused defaultFuel boolArms (.Bool b) w e code := by
+    rintro ⟨pre, p, g, rhs, tail, eq, _⟩
+    exact unguarded pre p g rhs tail eq
+  suffices Dispatched defaultFuel boolArms (.Bool b) w e effs
+      (__kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs) ∧
+      __kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs ≠ .ok (.Refused "non-exhaustive-match", effs') by
+    exact ⟨rfl, coverage, this.1.resolve_right (fun ⟨code, h, _⟩ => safe code h), this.2⟩
+  refine exhaustive_check_never_non_exhaustive
+    (t := .node (if b then "true" else "false") [] []) ?_ ?_ coverage (by decide) ?_ (safe _) ?_
   · intro rows norm
     cases norm with
     | cons a g tail =>
@@ -297,9 +300,7 @@ theorem boolean_dispatch (b : Bool) (w : EvalWorld) (e effs effs' : Bindings) :
     rcases mem with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
     · exact ⟨rfl, [], .yes⟩
     · exact ⟨rfl, [], .no⟩
-  · intro pre p g rhs tail eq
-    have mem : KMatchArm.Arm p (some g) rhs ∈ boolArms := eq ▸ List.mem_append_right _ (.head _)
-    simp [boolArms, arm] at mem
+  · exact fun pre p g rhs tail eq => (unguarded pre p g rhs tail eq).elim
   · intro pre p wh rhs tail locals effs'' eq _
     have mem : KMatchArm.Arm p wh rhs ∈ boolArms := eq ▸ List.mem_append_right _ (.head _)
     simp [boolArms, arm] at mem

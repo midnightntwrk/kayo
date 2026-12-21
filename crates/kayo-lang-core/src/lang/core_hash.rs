@@ -93,197 +93,318 @@ impl CoreDigestTable {
         }
         visited
     }
+
+    /// Computes `roots` plus every World-1 declaration that transitively depends on one of them:
+    /// exactly the declarations whose transitive digest an edit to `roots` can move.
+    #[must_use]
+    pub fn reverse_closure(&self, roots: &BTreeSet<DeclKey>) -> BTreeSet<DeclKey> {
+        let mut dependents: BTreeMap<&DeclKey, Vec<&DeclKey>> = BTreeMap::new();
+        for (key, deps) in &self.direct_deps {
+            for dep in deps {
+                dependents.entry(dep).or_default().push(key);
+            }
+        }
+        let mut visited: BTreeSet<DeclKey> = BTreeSet::new();
+        let mut stack: Vec<&DeclKey> = roots.iter().collect();
+        while let Some(key) = stack.pop() {
+            if !visited.insert(key.clone()) {
+                continue;
+            }
+            if let Some(users) = dependents.get(key) {
+                stack.extend(users.iter().copied().filter(|u| !visited.contains(*u)));
+            }
+        }
+        visited
+    }
 }
 
 /// Computes the complete per-declaration Merkle-SCC [`CoreDigestTable`] for `program`.
 ///
 /// # Panics
 ///
-/// Panics if a scoped digest worker thread panics.
+/// Panics if a digest worker panics.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "registers all 9 World-1 declaration namespaces into one deterministic Merkle-SCC graph"
-)]
 pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
-    let mut known_keys: BTreeSet<DeclKey> = BTreeSet::new();
-    for s in &program.structs {
-        known_keys.insert((DeclNamespace::Type, s.name.clone()));
-    }
-    for e in &program.enums {
-        known_keys.insert((DeclNamespace::Type, e.name.clone()));
-    }
-    for c in &program.consts {
-        known_keys.insert((DeclNamespace::Constant, c.name.clone()));
-    }
-    for h in &program.hooks {
-        known_keys.insert((DeclNamespace::Effect, h.name.clone()));
-    }
-    for f in &program.fns {
-        known_keys.insert((DeclNamespace::Value, f.name.clone()));
-    }
-    for m in &program.mappings {
-        known_keys.insert((DeclNamespace::Mapping, m.name.clone()));
-    }
-    for g in &program.grammars {
-        known_keys.insert((DeclNamespace::Grammar, g.name.clone()));
-    }
-    for m in &program.machines {
-        known_keys.insert((DeclNamespace::Machine, m.name.clone()));
-    }
-    for l in &program.laws {
-        known_keys.insert((DeclNamespace::Law, l.name.clone()));
-    }
-
+    let known = known_decl_keys(program);
     let mut local_digests: BTreeMap<DeclKey, (ContentDigest, ContentDigest)> = BTreeMap::new();
     let mut direct_deps: BTreeMap<DeclKey, BTreeSet<DeclKey>> = BTreeMap::new();
+    let mut put = |(key, (iface, sem, deps)): (DeclKey, LocalDeclEntry)| {
+        local_digests.insert(key.clone(), (iface, sem));
+        direct_deps.insert(key, deps);
+    };
 
     for s in &program.structs {
-        let key = (DeclNamespace::Type, s.name.clone());
-        let iface = hash_interface(|sink| encode_struct_decl(sink, s));
-        let sem = hash_semantic(|sink| encode_struct_decl(sink, s));
-        let mut deps = BTreeSet::new();
-        collect_struct_deps(s, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(STRUCT_HASHERS.entry(&s.name, s, &known));
     }
     for e in &program.enums {
-        let key = (DeclNamespace::Type, e.name.clone());
-        let iface = hash_interface(|sink| encode_enum_decl(sink, e));
-        let sem = hash_semantic(|sink| encode_enum_decl(sink, e));
-        let mut deps = BTreeSet::new();
-        collect_enum_deps(e, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(ENUM_HASHERS.entry(&e.name, e, &known));
     }
     for c in &program.consts {
-        let key = (DeclNamespace::Constant, c.name.clone());
-        let iface = hash_interface(|sink| encode_const_interface(sink, c));
-        let sem = hash_semantic(|sink| encode_const_semantic(sink, c));
-        let mut deps = BTreeSet::new();
-        collect_const_deps(c, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(CONST_HASHERS.entry(&c.name, c, &known));
     }
     for h in &program.hooks {
-        let key = (DeclNamespace::Effect, h.name.clone());
-        let iface = hash_interface(|sink| encode_hook_interface(sink, h));
-        let sem = hash_semantic(|sink| encode_hook_semantic(sink, h));
-        let mut deps = BTreeSet::new();
-        collect_hook_deps(h, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(HOOK_HASHERS.entry(&h.name, h, &known));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if program.fns.len() >= 64 {
-        type FnDigestEntry = (DeclKey, ContentDigest, ContentDigest, BTreeSet<DeclKey>);
-        let chunks = 4usize;
-        let chunk_len = program.fns.len().div_ceil(chunks);
-        let parts: Vec<Vec<FnDigestEntry>> = std::thread::scope(|s| {
-                #[expect(
-                    clippy::needless_collect,
-                    reason = "must spawn all worker threads before joining"
-                )]
-                let handles: Vec<_> = program
-                    .fns
-                    .chunks(chunk_len)
-                    .map(|chunk| {
-                        let known = &known_keys;
-                        s.spawn(move || {
-                            chunk
-                                .iter()
-                                .map(|f| {
-                                    let key = (DeclNamespace::Value, f.name.clone());
-                                    let iface = hash_interface(|sink| encode_fn_interface(sink, f));
-                                    let sem = hash_semantic(|sink| encode_fn_semantic(sink, f));
-                                    let mut deps = BTreeSet::new();
-                                    collect_fn_deps(f, known, &mut deps);
-                                    deps.remove(&key);
-                                    (key, iface, sem, deps)
-                                })
-                                .collect()
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("core_hash worker panicked"))
-                    .collect()
-            });
-        for part in parts {
-            for (key, iface, sem, deps) in part {
-                local_digests.insert(key.clone(), (iface, sem));
-                direct_deps.insert(key, deps);
-            }
-        }
-    } else {
-        for f in &program.fns {
-            let key = (DeclNamespace::Value, f.name.clone());
-            let iface = hash_interface(|sink| encode_fn_interface(sink, f));
-            let sem = hash_semantic(|sink| encode_fn_semantic(sink, f));
-            let mut deps = BTreeSet::new();
-            collect_fn_deps(f, &known_keys, &mut deps);
-            deps.remove(&key);
-            local_digests.insert(key.clone(), (iface, sem));
-            direct_deps.insert(key, deps);
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    for f in &program.fns {
-        let key = (DeclNamespace::Value, f.name.clone());
-        let iface = hash_interface(|sink| encode_fn_interface(sink, f));
-        let sem = hash_semantic(|sink| encode_fn_semantic(sink, f));
-        let mut deps = BTreeSet::new();
-        collect_fn_deps(f, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+    let parts = kayo_par::map_chunks(&program.fns, 64, 4, |chunk| {
+        chunk
+            .iter()
+            .map(|f| FN_HASHERS.entry(&f.name, f, &known))
+            .collect::<Vec<_>>()
+    });
+    for entry in parts.into_iter().flatten() {
+        put(entry);
     }
     for m in &program.mappings {
-        let key = (DeclNamespace::Mapping, m.name.clone());
-        let iface = hash_interface(|sink| encode_mapping_interface(sink, m));
-        let sem = hash_semantic(|sink| encode_mapping_semantic(sink, m));
-        let mut deps = BTreeSet::new();
-        collect_mapping_deps(m, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(MAPPING_HASHERS.entry(&m.name, m, &known));
     }
     for g in &program.grammars {
-        let key = (DeclNamespace::Grammar, g.name.clone());
-        let iface = hash_interface(|sink| encode_grammar_interface(sink, g));
-        let sem = hash_semantic(|sink| encode_grammar_semantic(sink, g));
-        let mut deps = BTreeSet::new();
-        collect_grammar_deps(g, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(GRAMMAR_HASHERS.entry(&g.name, g, &known));
     }
     for m in &program.machines {
-        let key = (DeclNamespace::Machine, m.name.clone());
-        let iface = hash_interface(|sink| encode_machine_interface(sink, m));
-        let sem = hash_semantic(|sink| encode_machine_semantic(sink, m));
-        let mut deps = BTreeSet::new();
-        collect_machine_deps(m, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(MACHINE_HASHERS.entry(&m.name, m, &known));
     }
     for l in &program.laws {
-        let key = (DeclNamespace::Law, l.name.clone());
-        let iface = hash_interface(|sink| encode_law_interface(sink, l));
-        let sem = hash_semantic(|sink| encode_law_semantic(sink, l));
-        let mut deps = BTreeSet::new();
-        collect_law_deps(l, &known_keys, &mut deps);
-        deps.remove(&key);
-        local_digests.insert(key.clone(), (iface, sem));
-        direct_deps.insert(key, deps);
+        put(LAW_HASHERS.entry(&l.name, l, &known));
     }
 
+    finish_digest_table(program, &local_digests, direct_deps)
+}
+
+type LocalDeclEntry = (ContentDigest, ContentDigest, BTreeSet<DeclKey>);
+
+struct DeclHashers<T> {
+    ns: DeclNamespace,
+    interface: fn(&mut CanonSink, &T),
+    semantic: fn(&mut CanonSink, &T),
+    deps: fn(&T, &BTreeSet<DeclKey>, &mut BTreeSet<DeclKey>),
+}
+
+impl<T> DeclHashers<T> {
+    fn entry(&self, name: &str, decl: &T, known: &BTreeSet<DeclKey>) -> (DeclKey, LocalDeclEntry) {
+        let key = (self.ns, name.to_owned());
+        let mut deps = BTreeSet::new();
+        (self.deps)(decl, known, &mut deps);
+        deps.remove(&key);
+        let iface = hash_interface(|sink| (self.interface)(sink, decl));
+        let sem = hash_semantic(|sink| (self.semantic)(sink, decl));
+        (key, (iface, sem, deps))
+    }
+}
+
+const STRUCT_HASHERS: DeclHashers<StructDecl> = DeclHashers {
+    ns: DeclNamespace::Type,
+    interface: encode_struct_decl,
+    semantic: encode_struct_decl,
+    deps: collect_struct_deps,
+};
+const ENUM_HASHERS: DeclHashers<EnumDecl> = DeclHashers {
+    ns: DeclNamespace::Type,
+    interface: encode_enum_decl,
+    semantic: encode_enum_decl,
+    deps: collect_enum_deps,
+};
+const CONST_HASHERS: DeclHashers<CoreConst> = DeclHashers {
+    ns: DeclNamespace::Constant,
+    interface: encode_const_interface,
+    semantic: encode_const_semantic,
+    deps: collect_const_deps,
+};
+const HOOK_HASHERS: DeclHashers<HookDecl> = DeclHashers {
+    ns: DeclNamespace::Effect,
+    interface: encode_hook_interface,
+    semantic: encode_hook_semantic,
+    deps: collect_hook_deps,
+};
+const FN_HASHERS: DeclHashers<FnDecl> = DeclHashers {
+    ns: DeclNamespace::Value,
+    interface: encode_fn_interface,
+    semantic: encode_fn_semantic,
+    deps: collect_fn_deps,
+};
+const MAPPING_HASHERS: DeclHashers<MappingDecl> = DeclHashers {
+    ns: DeclNamespace::Mapping,
+    interface: encode_mapping_interface,
+    semantic: encode_mapping_semantic,
+    deps: collect_mapping_deps,
+};
+const GRAMMAR_HASHERS: DeclHashers<CoreGrammar> = DeclHashers {
+    ns: DeclNamespace::Grammar,
+    interface: encode_grammar_interface,
+    semantic: encode_grammar_semantic,
+    deps: collect_grammar_deps,
+};
+const MACHINE_HASHERS: DeclHashers<CoreMachine> = DeclHashers {
+    ns: DeclNamespace::Machine,
+    interface: encode_machine_interface,
+    semantic: encode_machine_semantic,
+    deps: collect_machine_deps,
+};
+const LAW_HASHERS: DeclHashers<LawDecl> = DeclHashers {
+    ns: DeclNamespace::Law,
+    interface: encode_law_interface,
+    semantic: encode_law_semantic,
+    deps: collect_law_deps,
+};
+
+fn world1_decl_count(program: &CoreProgramData) -> usize {
+    program.structs.len()
+        + program.enums.len()
+        + program.consts.len()
+        + program.hooks.len()
+        + program.fns.len()
+        + program.mappings.len()
+        + program.grammars.len()
+        + program.machines.len()
+        + program.laws.len()
+}
+
+fn known_decl_keys(program: &CoreProgramData) -> BTreeSet<DeclKey> {
+    fn add<'a>(
+        out: &mut BTreeSet<DeclKey>,
+        ns: DeclNamespace,
+        names: impl Iterator<Item = &'a String>,
+    ) {
+        out.extend(names.map(|n| (ns, n.clone())));
+    }
+    let mut known = BTreeSet::new();
+    add(&mut known, DeclNamespace::Type, program.structs.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Type, program.enums.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Constant, program.consts.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Effect, program.hooks.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Value, program.fns.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Mapping, program.mappings.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Grammar, program.grammars.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Machine, program.machines.iter().map(|d| &d.name));
+    add(&mut known, DeclNamespace::Law, program.laws.iter().map(|d| &d.name));
+    known
+}
+
+/// World-1 declarations whose content differs between `old` and `new`, paired by namespace and name.
+///
+/// Declarations present on only one side are reported too,
+/// so an empty result means every World-1 declaration is structurally unchanged.
+#[must_use]
+pub fn changed_decl_keys(old: &CoreProgramData, new: &CoreProgramData) -> BTreeSet<DeclKey> {
+    fn diff<T: PartialEq>(
+        ns: DeclNamespace,
+        old: &[T],
+        new: &[T],
+        name: fn(&T) -> &str,
+        out: &mut BTreeSet<DeclKey>,
+    ) {
+        let old_by: BTreeMap<&str, &T> = old.iter().map(|d| (name(d), d)).collect();
+        let new_by: BTreeMap<&str, &T> = new.iter().map(|d| (name(d), d)).collect();
+        for (n, d) in &new_by {
+            if old_by.get(n).is_none_or(|o| o != d) {
+                out.insert((ns, (*n).to_owned()));
+            }
+        }
+        for n in old_by.keys() {
+            if !new_by.contains_key(n) {
+                out.insert((ns, (*n).to_owned()));
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    diff(DeclNamespace::Type, &old.structs, &new.structs, |d| &d.name, &mut out);
+    diff(DeclNamespace::Type, &old.enums, &new.enums, |d| &d.name, &mut out);
+    diff(DeclNamespace::Constant, &old.consts, &new.consts, |d| &d.name, &mut out);
+    diff(DeclNamespace::Effect, &old.hooks, &new.hooks, |d| &d.name, &mut out);
+    diff(DeclNamespace::Value, &old.fns, &new.fns, |d| &d.name, &mut out);
+    diff(DeclNamespace::Mapping, &old.mappings, &new.mappings, |d| &d.name, &mut out);
+    diff(DeclNamespace::Grammar, &old.grammars, &new.grammars, |d| &d.name, &mut out);
+    diff(DeclNamespace::Machine, &old.machines, &new.machines, |d| &d.name, &mut out);
+    diff(DeclNamespace::Law, &old.laws, &new.laws, |d| &d.name, &mut out);
+    out
+}
+
+fn local_decl_entry(
+    program: &CoreProgramData,
+    key: &DeclKey,
+    known: &BTreeSet<DeclKey>,
+) -> Option<LocalDeclEntry> {
+    fn find<'a, T>(decls: &'a [T], name: &str, name_of: fn(&T) -> &str) -> Option<&'a T> {
+        decls.iter().find(|d| name_of(d) == name)
+    }
+    let name = key.1.as_str();
+    let (_, entry) = match key.0 {
+        DeclNamespace::Type => match find(&program.enums, name, |d| &d.name) {
+            Some(e) => ENUM_HASHERS.entry(name, e, known),
+            None => STRUCT_HASHERS.entry(name, find(&program.structs, name, |d| &d.name)?, known),
+        },
+        DeclNamespace::Constant => {
+            CONST_HASHERS.entry(name, find(&program.consts, name, |d| &d.name)?, known)
+        }
+        DeclNamespace::Effect => {
+            HOOK_HASHERS.entry(name, find(&program.hooks, name, |d| &d.name)?, known)
+        }
+        DeclNamespace::Value => FN_HASHERS.entry(name, find(&program.fns, name, |d| &d.name)?, known),
+        DeclNamespace::Mapping => {
+            MAPPING_HASHERS.entry(name, find(&program.mappings, name, |d| &d.name)?, known)
+        }
+        DeclNamespace::Grammar => {
+            GRAMMAR_HASHERS.entry(name, find(&program.grammars, name, |d| &d.name)?, known)
+        }
+        DeclNamespace::Machine => {
+            MACHINE_HASHERS.entry(name, find(&program.machines, name, |d| &d.name)?, known)
+        }
+        DeclNamespace::Law => LAW_HASHERS.entry(name, find(&program.laws, name, |d| &d.name)?, known),
+        DeclNamespace::Query | DeclNamespace::Tapes | DeclNamespace::Tokens => return None,
+    };
+    Some(entry)
+}
+
+/// Recomputes the digest table of `program` from `old` by rehashing only the `changed` declarations.
+///
+/// Unchanged declarations reuse their interface digest, semantic digest and direct dependencies from `old`;
+/// the Merkle-SCC stage then reruns over the whole graph,
+/// so the result equals [`compute_digest_table`] whenever this returns `Some`.
+/// Returns `None`, and the caller must fall back to a full computation,
+/// when the World-1 key set differs from `old`, a name is declared twice,
+/// or a changed declaration's interface digest moved.
+#[must_use]
+pub fn compute_digest_table_delta(
+    program: &CoreProgramData,
+    old: &CoreDigestTable,
+    changed: &BTreeSet<DeclKey>,
+) -> Option<CoreDigestTable> {
+    let known = known_decl_keys(program);
+    if known.len() != world1_decl_count(program) || !known.iter().eq(old.defs.keys()) {
+        return None;
+    }
+    let mut local_digests: BTreeMap<DeclKey, (ContentDigest, ContentDigest)> = old
+        .defs
+        .iter()
+        .map(|(k, d)| (k.clone(), (d.interface, d.semantic)))
+        .collect();
+    let mut direct_deps = old.direct_deps.clone();
+    for key in changed {
+        let (iface, sem, deps) = local_decl_entry(program, key, &known)?;
+        if local_digests.get(key).is_none_or(|(old_iface, _)| *old_iface != iface) {
+            return None;
+        }
+        local_digests.insert(key.clone(), (iface, sem));
+        direct_deps.insert(key.clone(), deps);
+    }
+    let table = finish_digest_table(program, &local_digests, direct_deps);
+    debug_assert!(
+        {
+            let dependents = old.reverse_closure(changed);
+            table.defs.iter().all(|(k, d)| {
+                dependents.contains(k)
+                    || old.defs.get(k).is_some_and(|o| o.transitive == d.transitive)
+            })
+        },
+        "a transitive digest moved outside the reverse-dependency closure of the edit"
+    );
+    Some(table)
+}
+
+fn finish_digest_table(
+    program: &CoreProgramData,
+    local_digests: &BTreeMap<DeclKey, (ContentDigest, ContentDigest)>,
+    direct_deps: BTreeMap<DeclKey, BTreeSet<DeclKey>>,
+) -> CoreDigestTable {
     let keys: Vec<DeclKey> = local_digests.keys().cloned().collect();
     let key_to_idx: BTreeMap<&DeclKey, usize> = keys
         .iter()
@@ -327,7 +448,7 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
             }
         }
 
-        scc_digest[scc_idx] = hash_scc_closure(&members, &keys, &local_digests, &child_sccs);
+        scc_digest[scc_idx] = hash_scc_closure(&members, &keys, local_digests, &child_sccs);
     }
 
     let mut defs: BTreeMap<DeclKey, DefDigest> = BTreeMap::new();
@@ -927,7 +1048,28 @@ fn encode_builtin_op(sink: &mut CanonSink, op: BuiltinOp) {
             encode_float_width(sink, src);
             encode_float_width(sink, dst);
         }
+        BuiltinOp::IntClz(w) => encode_tagged_width(sink, 76, w),
+        BuiltinOp::IntCtz(w) => encode_tagged_width(sink, 77, w),
+        BuiltinOp::IntPopcnt(w) => encode_tagged_width(sink, 78, w),
+        BuiltinOp::IntRotl(w) => encode_tagged_width(sink, 79, w),
+        BuiltinOp::IntRotr(w) => encode_tagged_width(sink, 80, w),
+        BuiltinOp::IntLtS(w) => encode_tagged_width(sink, 81, w),
+        BuiltinOp::IntLeS(w) => encode_tagged_width(sink, 82, w),
+        BuiltinOp::IntGtS(w) => encode_tagged_width(sink, 83, w),
+        BuiltinOp::IntGeS(w) => encode_tagged_width(sink, 84, w),
+        BuiltinOp::IntDivS(w) => encode_tagged_width(sink, 85, w),
+        BuiltinOp::IntRemS(w) => encode_tagged_width(sink, 86, w),
+        BuiltinOp::IntCheckedDivS(w) => encode_tagged_width(sink, 87, w),
+        BuiltinOp::IntCheckedRemS(w) => encode_tagged_width(sink, 88, w),
+        BuiltinOp::IntShrSMasked(w) => encode_tagged_width(sink, 89, w),
+        BuiltinOp::IntShrSSat(w) => encode_tagged_width(sink, 90, w),
+        BuiltinOp::IntSext(w) => encode_tagged_width(sink, 91, w),
     }
+}
+
+fn encode_tagged_width(sink: &mut CanonSink, tag: u8, w: IntWidth) {
+    sink.write_tag(tag);
+    encode_int_width(sink, w);
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
@@ -1551,8 +1693,17 @@ fn encode_rule_interface(sink: &mut CanonSink, r: &RuleDecl, ty_params: &TypePar
         diffs: _,
         where_clauses: _,
         ret_expr: _,
+        else_of,
     } = r;
-    sink.write_str(name);
+    // Twin provenance is folded into the name with NUL separators (never valid in identifiers),
+    // which keeps the encoding injective and leaves every pre-EF-10 digest unchanged.
+    match else_of {
+        Some(origin) => sink.write_str(&format!(
+            "{name}\u{0}else\u{0}{}\u{0}{}",
+            origin.rule, origin.index
+        )),
+        None => sink.write_str(name),
+    }
     sink.write_bool(*is_override);
     sink.write_bool(*has_input_parens);
     match input {
@@ -1863,9 +2014,13 @@ fn encode_pat(sink: &mut CanonSink, pat: &Pat, renamer: &mut AlphaRenamer) {
             sink.write_tag(2);
             sink.write_i128(*n);
         }
-        Pat::BigInt(s) => {
+        Pat::BigZ(n) => {
             sink.write_tag(3);
-            sink.write_str(s);
+            sink.write_str(&n.to_string());
+        }
+        Pat::U256(n) => {
+            sink.write_tag(3);
+            sink.write_str(&n.to_dec_string());
         }
         Pat::Float(w, bits) => {
             sink.write_tag(22);
@@ -2005,9 +2160,13 @@ fn encode_pat_by_name(sink: &mut CanonSink, pat: &Pat, names: &mut NameRenamer) 
             sink.write_tag(2);
             sink.write_i128(*n);
         }
-        Pat::BigInt(s) => {
+        Pat::BigZ(n) => {
             sink.write_tag(3);
-            sink.write_str(s);
+            sink.write_str(&n.to_string());
+        }
+        Pat::U256(n) => {
+            sink.write_tag(3);
+            sink.write_str(&n.to_dec_string());
         }
         Pat::Float(w, bits) => {
             sink.write_tag(22);
@@ -2550,6 +2709,7 @@ fn encode_expr(
             then_br,
             else_br,
             result_ty,
+            site: _,
         } => {
             sink.write_tag(29);
             encode_expr(sink, cond, ty_params, renamer);
@@ -2561,6 +2721,7 @@ fn encode_expr(
             scrutinee,
             arms,
             result_ty,
+            site: _,
         } => {
             sink.write_tag(30);
             encode_expr(sink, scrutinee, ty_params, renamer);
@@ -2988,7 +3149,8 @@ fn collect_pat_deps(pat: &Pat, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeS
     match pat {
         Pat::Wild
         | Pat::Int(_)
-        | Pat::BigInt(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
         | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)

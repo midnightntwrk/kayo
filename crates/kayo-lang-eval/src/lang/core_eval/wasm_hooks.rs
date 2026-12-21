@@ -377,7 +377,7 @@ pub(super) fn component_list_to_val(xs: &[ComponentVal], ret_ty: &TypeExpr) -> R
     for x in xs {
         out.push(component_val_to_val(x, elem_ty)?);
     }
-    Ok(Val::List(out))
+    Ok(Val::List(out.into()))
 }
 
 pub(super) fn component_record_to_val(

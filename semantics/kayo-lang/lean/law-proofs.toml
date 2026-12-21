@@ -1,0 +1,6 @@
+namespace = "KayoLangProofs"
+
+[[proof]]
+law = "kayo_u256_wrapping_add_sub_inverse"
+module = "KayoLangProofs.Arithmetic"
+theorem = "KayoLangProofs.kayo_u256_wrapping_add_sub_inverse"

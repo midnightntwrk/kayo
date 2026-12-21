@@ -5,7 +5,9 @@ use std::fmt;
 use blake3::Hasher as Blake3Hasher;
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{Attributes, Definition, Identifier, Module, Pattern, Sentence, Sort, VariableKind};
+use crate::ast::{
+    Attributes, Definition, Identifier, Module, Pattern, Sentence, Sort, Variable, VariableKind,
+};
 
 struct Hasher {
     inner: Blake3Hasher,
@@ -92,15 +94,62 @@ pub fn digest_bytes(bytes: &[u8]) -> ContentDigest {
     ContentDigest::from_bytes(*hash.as_bytes())
 }
 
-/// Streams a [`Definition`] directly into a domain-separated BLAKE3 hasher.
+/// Version of the canonical KORE digest byte schema.
+///
+/// Version 2 hashes the binder [`VariableKind`] of `\exists`, `\forall`, `\mu`, and `\nu`, matches
+/// alpha-invariant binder occurrences on kind, name, and sort, and composes the definition digest
+/// from per-module digests. Every cache key derived from a KORE digest should include this value.
+pub const KORE_DIGEST_SCHEMA: u32 = 2;
+
+/// Domain separator of [`digest_definition`] (schema [`KORE_DIGEST_SCHEMA`]).
+pub const DEFINITION_DIGEST_DOMAIN: &[u8] = b"kayo-kore:v2:definition";
+/// Domain separator of [`digest_module`] (schema [`KORE_DIGEST_SCHEMA`]).
+pub const MODULE_DIGEST_DOMAIN: &[u8] = b"kayo-kore:v2:module";
+
+/// Binder kind tag for [`VariableKind::Element`] in schema v2 binder heads.
+pub const BINDER_KIND_ELEMENT_TAG: u8 = 0x50;
+/// Binder kind tag for [`VariableKind::Set`] in schema v2 binder heads.
+pub const BINDER_KIND_SET_TAG: u8 = 0x51;
+
+/// Returns the schema v2 binder kind tag of `kind`.
+#[must_use]
+pub const fn binder_kind_tag(kind: VariableKind) -> u8 {
+    match kind {
+        VariableKind::Element => BINDER_KIND_ELEMENT_TAG,
+        VariableKind::Set => BINDER_KIND_SET_TAG,
+    }
+}
+
+/// Computes the canonical [`ContentDigest`] of a [`Definition`].
+///
+/// The digest covers the definition attributes, the module count, and the
+/// [`digest_module`] digest of every module in order.
 #[must_use]
 pub fn digest_definition(definition: &Definition) -> ContentDigest {
-    let mut hasher = new_domain_hasher(b"kayo-kore:v1:definition");
+    digest_definition_from_modules(
+        &definition.attributes,
+        definition.modules.iter().map(digest_module),
+    )
+}
+
+/// Composes a definition digest from its attributes and the ordered [`digest_module`] digests of
+/// its modules.
+///
+/// `digest_definition_from_modules(&d.attributes, d.modules.iter().map(digest_module))` equals
+/// `digest_definition(&d)`, so callers may reuse cached module digests of unchanged modules.
+#[must_use]
+pub fn digest_definition_from_modules<I>(attributes: &Attributes, module_digests: I) -> ContentDigest
+where
+    I: IntoIterator<Item = ContentDigest>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let module_digests = module_digests.into_iter();
+    let mut hasher = new_domain_hasher(DEFINITION_DIGEST_DOMAIN);
     let mut pat_stack = Vec::new();
-    hash_attributes(&mut hasher, &definition.attributes, &mut pat_stack);
-    hash_len(&mut hasher, definition.modules.len());
-    for module in &definition.modules {
-        hash_module(&mut hasher, module, &mut pat_stack);
+    hash_attributes(&mut hasher, attributes, &mut pat_stack);
+    hash_len(&mut hasher, module_digests.len());
+    for digest in module_digests {
+        hasher.update(digest.as_bytes());
     }
     finalize(hasher)
 }
@@ -108,7 +157,7 @@ pub fn digest_definition(definition: &Definition) -> ContentDigest {
 /// Streams a single [`Module`] directly into a domain-separated BLAKE3 hasher.
 #[must_use]
 pub fn digest_module(module: &Module) -> ContentDigest {
-    let mut hasher = new_domain_hasher(b"kayo-kore:v1:module");
+    let mut hasher = new_domain_hasher(MODULE_DIGEST_DOMAIN);
     let mut pat_stack = Vec::new();
     hash_module(&mut hasher, module, &mut pat_stack);
     finalize(hasher)
@@ -117,7 +166,7 @@ pub fn digest_module(module: &Module) -> ContentDigest {
 /// Streams a single [`Sentence`] directly into a domain-separated BLAKE3 hasher.
 #[must_use]
 pub fn digest_sentence(sentence: &Sentence) -> ContentDigest {
-    let mut hasher = new_domain_hasher(b"kayo-kore:v1:sentence");
+    let mut hasher = new_domain_hasher(b"kayo-kore:v2:sentence");
     let mut pat_stack = Vec::new();
     hash_sentence(&mut hasher, sentence, &mut pat_stack);
     finalize(hasher)
@@ -126,7 +175,7 @@ pub fn digest_sentence(sentence: &Sentence) -> ContentDigest {
 /// Streams a [`Pattern`] iteratively into a domain-separated BLAKE3 hasher (exact structure and variable names).
 #[must_use]
 pub fn digest_pattern(pattern: &Pattern) -> ContentDigest {
-    let mut hasher = new_domain_hasher(b"kayo-kore:v1:pattern");
+    let mut hasher = new_domain_hasher(b"kayo-kore:v2:pattern");
     let mut pat_stack = Vec::new();
     hash_pattern_exact(&mut hasher, pattern, &mut pat_stack);
     finalize(hasher)
@@ -134,9 +183,12 @@ pub fn digest_pattern(pattern: &Pattern) -> ContentDigest {
 
 /// Streams a [`Pattern`] iteratively into a domain-separated BLAKE3 hasher, canonically indexing
 /// bound variables by de Bruijn depth so alpha-equivalent bound patterns produce identical digests.
+///
+/// A variable occurrence refers to a binder only when kind, name, and sort all agree; any other
+/// occurrence is hashed as a free variable by name and sort.
 #[must_use]
 pub fn digest_pattern_alpha_invariant(pattern: &Pattern) -> ContentDigest {
-    let mut hasher = new_domain_hasher(b"kayo-kore:v1:pattern-alpha");
+    let mut hasher = new_domain_hasher(b"kayo-kore:v2:pattern-alpha");
     hash_pattern_alpha(&mut hasher, pattern);
     finalize(hasher)
 }
@@ -144,7 +196,7 @@ pub fn digest_pattern_alpha_invariant(pattern: &Pattern) -> ContentDigest {
 /// Streams a [`Sort`] iteratively into a domain-separated BLAKE3 hasher.
 #[must_use]
 pub fn digest_sort(sort: &Sort) -> ContentDigest {
-    let mut hasher = new_domain_hasher(b"kayo-kore:v1:sort");
+    let mut hasher = new_domain_hasher(b"kayo-kore:v2:sort");
     hash_sort(&mut hasher, sort);
     finalize(hasher)
 }
@@ -411,28 +463,37 @@ fn hash_pattern_head_exact(hasher: &mut Hasher, node: &Pattern) {
         Pattern::Exists { sort, variable, .. } => {
             hash_tag(hasher, 0x3C);
             hash_sort(hasher, sort);
-            hash_ident(hasher, &variable.name);
-            hash_sort(hasher, &variable.sort);
+            hash_binder_exact(hasher, variable);
         }
         Pattern::Forall { sort, variable, .. } => {
             hash_tag(hasher, 0x3D);
             hash_sort(hasher, sort);
-            hash_ident(hasher, &variable.name);
-            hash_sort(hasher, &variable.sort);
+            hash_binder_exact(hasher, variable);
         }
         Pattern::Mu { variable, .. } => {
             hash_tag(hasher, 0x3E);
-            hash_ident(hasher, &variable.name);
-            hash_sort(hasher, &variable.sort);
+            hash_binder_exact(hasher, variable);
         }
         Pattern::Nu { variable, .. } => {
             hash_tag(hasher, 0x3F);
-            hash_ident(hasher, &variable.name);
-            hash_sort(hasher, &variable.sort);
+            hash_binder_exact(hasher, variable);
         }
         other => hash_pattern_head_shared(hasher, other),
     }
 }
+
+fn hash_binder_exact(hasher: &mut Hasher, variable: &Variable) {
+    hash_tag(hasher, binder_kind_tag(variable.kind));
+    hash_ident(hasher, &variable.name);
+    hash_sort(hasher, &variable.sort);
+}
+
+fn hash_binder_alpha(hasher: &mut Hasher, variable: &Variable) {
+    hash_tag(hasher, binder_kind_tag(variable.kind));
+    hash_sort(hasher, &variable.sort);
+}
+
+type AlphaBinder<'a> = (VariableKind, &'a str, &'a Sort);
 
 fn hash_pattern_alpha(hasher: &mut Hasher, pattern: &Pattern) {
     enum Step<'a> {
@@ -441,7 +502,7 @@ fn hash_pattern_alpha(hasher: &mut Hasher, pattern: &Pattern) {
     }
 
     let mut stack = vec![Step::Enter(pattern)];
-    let mut binders: Vec<(VariableKind, &str)> = Vec::new();
+    let mut binders: Vec<AlphaBinder<'_>> = Vec::new();
     let mut children = Vec::new();
 
     while let Some(step) = stack.pop() {
@@ -453,40 +514,38 @@ fn hash_pattern_alpha(hasher: &mut Hasher, pattern: &Pattern) {
                 let pushed_binder = match node {
                     Pattern::ElementVariable { name, sort } => {
                         hash_tag(hasher, 0x30);
-                        hash_var_occurrence(hasher, &binders, VariableKind::Element, name);
+                        hash_var_occurrence(hasher, &binders, VariableKind::Element, name, sort);
                         hash_sort(hasher, sort);
                         false
                     }
                     Pattern::SetVariable { name, sort } => {
                         hash_tag(hasher, 0x31);
-                        hash_var_occurrence(hasher, &binders, VariableKind::Set, name);
+                        hash_var_occurrence(hasher, &binders, VariableKind::Set, name, sort);
                         hash_sort(hasher, sort);
                         false
                     }
-                    Pattern::Exists { sort, variable, .. } => {
-                        hash_tag(hasher, 0x3C);
+                    Pattern::Exists { sort, variable, .. }
+                    | Pattern::Forall { sort, variable, .. } => {
+                        let tag = if matches!(node, Pattern::Exists { .. }) {
+                            0x3C
+                        } else {
+                            0x3D
+                        };
+                        hash_tag(hasher, tag);
                         hash_sort(hasher, sort);
-                        hash_sort(hasher, &variable.sort);
-                        binders.push((variable.kind, variable.name.as_str()));
+                        hash_binder_alpha(hasher, variable);
+                        binders.push((variable.kind, variable.name.as_str(), &variable.sort));
                         true
                     }
-                    Pattern::Forall { sort, variable, .. } => {
-                        hash_tag(hasher, 0x3D);
-                        hash_sort(hasher, sort);
-                        hash_sort(hasher, &variable.sort);
-                        binders.push((variable.kind, variable.name.as_str()));
-                        true
-                    }
-                    Pattern::Mu { variable, .. } => {
-                        hash_tag(hasher, 0x3E);
-                        hash_sort(hasher, &variable.sort);
-                        binders.push((variable.kind, variable.name.as_str()));
-                        true
-                    }
-                    Pattern::Nu { variable, .. } => {
-                        hash_tag(hasher, 0x3F);
-                        hash_sort(hasher, &variable.sort);
-                        binders.push((variable.kind, variable.name.as_str()));
+                    Pattern::Mu { variable, .. } | Pattern::Nu { variable, .. } => {
+                        let tag = if matches!(node, Pattern::Mu { .. }) {
+                            0x3E
+                        } else {
+                            0x3F
+                        };
+                        hash_tag(hasher, tag);
+                        hash_binder_alpha(hasher, variable);
+                        binders.push((variable.kind, variable.name.as_str(), &variable.sort));
                         true
                     }
                     other => {
@@ -509,15 +568,14 @@ fn hash_pattern_alpha(hasher: &mut Hasher, pattern: &Pattern) {
 
 fn hash_var_occurrence(
     hasher: &mut Hasher,
-    binders: &[(VariableKind, &str)],
+    binders: &[AlphaBinder<'_>],
     kind: VariableKind,
     name: &Identifier,
+    sort: &Sort,
 ) {
-    if let Some(depth) = binders
-        .iter()
-        .rev()
-        .position(|&(b_kind, b_name)| b_kind == kind && b_name == name.as_str())
-    {
+    if let Some(depth) = binders.iter().rev().position(|&(b_kind, b_name, b_sort)| {
+        b_kind == kind && b_name == name.as_str() && b_sort == sort
+    }) {
         hash_tag(hasher, 0xF0);
         hash_len(hasher, depth);
     } else {
@@ -648,5 +706,139 @@ fn hash_pattern_head_predicate_or_assoc(hasher: &mut Hasher, node: &Pattern) {
             hash_len(hasher, args.len());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod v2_tests {
+    use super::{
+        DEFINITION_DIGEST_DOMAIN, KORE_DIGEST_SCHEMA, MODULE_DIGEST_DOMAIN, digest_definition,
+        digest_definition_from_modules, digest_module, digest_pattern,
+        digest_pattern_alpha_invariant,
+    };
+    use crate::ast::{Pattern, Sort, Variable, VariableKind};
+    use crate::parser::{parse_definition, parse_pattern};
+
+    #[expect(clippy::unnecessary_box_returns, reason = "helper constructs boxed AST field directly for test patterns")]
+    fn top(sort: &Sort) -> Box<Pattern> {
+        Box::new(Pattern::Top { sort: sort.clone() })
+    }
+
+    #[expect(clippy::unnecessary_box_returns, reason = "helper constructs boxed AST field directly for test patterns")]
+    fn with_kind(kind: VariableKind, name: &str, sort: &Sort) -> Box<Variable> {
+        Box::new(Variable {
+            kind,
+            name: name.into(),
+            sort: sort.clone(),
+        })
+    }
+
+    fn binder_pair(make: impl Fn(Box<Variable>) -> Pattern) -> (Pattern, Pattern) {
+        let s = Sort::concrete("S");
+        (
+            make(with_kind(VariableKind::Element, "X", &s)),
+            make(with_kind(VariableKind::Set, "X", &s)),
+        )
+    }
+
+    #[test]
+    fn schema_version_and_domains_are_v2() {
+        assert_eq!(KORE_DIGEST_SCHEMA, 2);
+        assert!(DEFINITION_DIGEST_DOMAIN.starts_with(b"kayo-kore:v2:"));
+        assert!(MODULE_DIGEST_DOMAIN.starts_with(b"kayo-kore:v2:"));
+    }
+
+    #[test]
+    fn binder_variable_kind_is_hashed_for_every_binder() {
+        let s = Sort::concrete("S");
+        let cases = [
+            binder_pair(|variable| Pattern::Exists {
+                sort: s.clone(),
+                variable,
+                body: top(&s),
+            }),
+            binder_pair(|variable| Pattern::Forall {
+                sort: s.clone(),
+                variable,
+                body: top(&s),
+            }),
+            binder_pair(|variable| Pattern::Mu {
+                variable,
+                body: top(&s),
+            }),
+            binder_pair(|variable| Pattern::Nu {
+                variable,
+                body: top(&s),
+            }),
+        ];
+        for (element, set) in &cases {
+            assert_ne!(element, set);
+            assert_ne!(digest_pattern(element), digest_pattern(set), "{element:?}");
+            assert_ne!(
+                digest_pattern_alpha_invariant(element),
+                digest_pattern_alpha_invariant(set),
+                "{element:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn alpha_invariant_binders_match_on_sort() {
+        let bound_same_sort_x =
+            parse_pattern(r"\exists{S{}}(X:A{}, f{}(X:A{}))").expect("pattern parses");
+        let bound_same_sort_y =
+            parse_pattern(r"\exists{S{}}(Y:A{}, f{}(Y:A{}))").expect("pattern parses");
+        assert_eq!(
+            digest_pattern_alpha_invariant(&bound_same_sort_x),
+            digest_pattern_alpha_invariant(&bound_same_sort_y)
+        );
+
+        let free_other_sort_x =
+            parse_pattern(r"\exists{S{}}(X:A{}, f{}(X:B{}))").expect("pattern parses");
+        let free_other_sort_y =
+            parse_pattern(r"\exists{S{}}(Y:A{}, f{}(Y:B{}))").expect("pattern parses");
+        assert_ne!(
+            digest_pattern_alpha_invariant(&free_other_sort_x),
+            digest_pattern_alpha_invariant(&free_other_sort_y),
+            "occurrences at a different sort are free variables and must keep their names"
+        );
+        assert_ne!(
+            digest_pattern_alpha_invariant(&bound_same_sort_x),
+            digest_pattern_alpha_invariant(&free_other_sort_x)
+        );
+
+        let shadow_inner =
+            parse_pattern(r"\exists{S{}}(X:A{}, \exists{S{}}(X:B{}, f{}(X:A{})))")
+                .expect("pattern parses");
+        let shadow_renamed =
+            parse_pattern(r"\exists{S{}}(Y:A{}, \exists{S{}}(Z:B{}, f{}(Y:A{})))")
+                .expect("pattern parses");
+        assert_eq!(
+            digest_pattern_alpha_invariant(&shadow_inner),
+            digest_pattern_alpha_invariant(&shadow_renamed),
+            "an inner binder at another sort must not capture an outer-sorted occurrence"
+        );
+    }
+
+    #[test]
+    fn definition_digest_composes_module_digests_in_order() {
+        let def = parse_definition(
+            r"[a{}()]
+            module A sort S{} [] endmodule []
+            module B import A [] axiom{} \mu{}(@X:S{}, @X:S{}) [] endmodule []
+            module C import B [] endmodule [main{}()]",
+        )
+        .expect("definition parses");
+        let composed =
+            digest_definition_from_modules(&def.attributes, def.modules.iter().map(digest_module));
+        assert_eq!(digest_definition(&def), composed);
+
+        let mut swapped = def.clone();
+        swapped.modules.swap(1, 2);
+        assert_ne!(digest_definition(&def), digest_definition(&swapped));
+
+        let mut no_attrs = def.clone();
+        no_attrs.attributes.0.clear();
+        assert_ne!(digest_definition(&def), digest_definition(&no_attrs));
     }
 }

@@ -278,104 +278,154 @@ impl Clone for Sort {
     }
 }
 
-impl PartialEq for Sort {
-    fn eq(&self, other: &Self) -> bool {
-        let mut work = vec![(self, other)];
-        while let Some((left, right)) = work.pop() {
-            match (left, right) {
-                (Self::Variable(a), Self::Variable(b)) => {
-                    if a != b {
-                        return false;
-                    }
+pub(crate) fn sort_eq_slow(lhs: &Sort, rhs: &Sort) -> bool {
+    let mut work = vec![(lhs, rhs)];
+    while let Some((left, right)) = work.pop() {
+        match (left, right) {
+            (Sort::Variable(a), Sort::Variable(b)) => {
+                if a != b {
+                    return false;
                 }
-                (
-                    Self::Actual {
-                        name: left_name,
-                        args: left_args,
-                    },
-                    Self::Actual {
-                        name: right_name,
-                        args: right_args,
-                    },
-                ) => {
-                    if left_name != right_name || left_args.len() != right_args.len() {
-                        return false;
-                    }
+            }
+            (
+                Sort::Actual {
+                    name: left_name,
+                    args: left_args,
+                },
+                Sort::Actual {
+                    name: right_name,
+                    args: right_args,
+                },
+            ) => {
+                if left_name != right_name || left_args.len() != right_args.len() {
+                    return false;
+                }
+                for (la, ra) in left_args.iter().zip(right_args.iter()).rev() {
+                    work.push((la, ra));
+                }
+            }
+            (Sort::Variable(_), Sort::Actual { .. }) | (Sort::Actual { .. }, Sort::Variable(_)) => {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn sort_cmp_slow(lhs: &Sort, rhs: &Sort) -> Ordering {
+    let mut work = vec![(lhs, rhs)];
+    while let Some((left, right)) = work.pop() {
+        let ord = match (left, right) {
+            (Sort::Variable(a), Sort::Variable(b)) => a.cmp(b),
+            (Sort::Variable(_), Sort::Actual { .. }) => Ordering::Less,
+            (Sort::Actual { .. }, Sort::Variable(_)) => Ordering::Greater,
+            (
+                Sort::Actual {
+                    name: left_name,
+                    args: left_args,
+                },
+                Sort::Actual {
+                    name: right_name,
+                    args: right_args,
+                },
+            ) => {
+                let ord = left_name
+                    .cmp(right_name)
+                    .then_with(|| left_args.len().cmp(&right_args.len()));
+                if ord.is_eq() {
                     for (la, ra) in left_args.iter().zip(right_args.iter()).rev() {
                         work.push((la, ra));
                     }
                 }
-                (Self::Variable(_), Self::Actual { .. })
-                | (Self::Actual { .. }, Self::Variable(_)) => return false,
+                ord
+            }
+        };
+        if !ord.is_eq() {
+            return ord;
+        }
+    }
+    Ordering::Equal
+}
+
+pub(crate) fn sort_hash_slow<H: Hasher>(sort: &Sort, state: &mut H) {
+    let mut work = vec![sort];
+    while let Some(node) = work.pop() {
+        match node {
+            Sort::Variable(name) => {
+                0_u8.hash(state);
+                name.hash(state);
+            }
+            Sort::Actual { name, args } => {
+                1_u8.hash(state);
+                name.hash(state);
+                args.len().hash(state);
+                for arg in args.iter().rev() {
+                    work.push(arg);
+                }
             }
         }
-        true
+    }
+}
+
+impl PartialEq for Sort {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Variable(a), Self::Variable(b)) => a == b,
+            (Self::Variable(_), Self::Actual { .. }) | (Self::Actual { .. }, Self::Variable(_)) => {
+                false
+            }
+            (Self::Actual { name: a, args: x }, Self::Actual { name: b, args: y })
+                if x.is_empty() || y.is_empty() =>
+            {
+                x.len() == y.len() && a == b
+            }
+            _ => sort_eq_slow(self, other),
+        }
     }
 }
 
 impl Eq for Sort {}
 
 impl PartialOrd for Sort {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for Sort {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        let mut work = vec![(self, other)];
-        while let Some((left, right)) = work.pop() {
-            let ord = match (left, right) {
-                (Self::Variable(a), Self::Variable(b)) => a.cmp(b),
-                (Self::Variable(_), Self::Actual { .. }) => std::cmp::Ordering::Less,
-                (Self::Actual { .. }, Self::Variable(_)) => std::cmp::Ordering::Greater,
-                (
-                    Self::Actual {
-                        name: left_name,
-                        args: left_args,
-                    },
-                    Self::Actual {
-                        name: right_name,
-                        args: right_args,
-                    },
-                ) => {
-                    let ord = left_name
-                        .cmp(right_name)
-                        .then_with(|| left_args.len().cmp(&right_args.len()));
-                    if ord.is_eq() {
-                        for (la, ra) in left_args.iter().zip(right_args.iter()).rev() {
-                            work.push((la, ra));
-                        }
-                    }
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Variable(a), Self::Variable(b)) => a.cmp(b),
+            (Self::Variable(_), Self::Actual { .. }) => Ordering::Less,
+            (Self::Actual { .. }, Self::Variable(_)) => Ordering::Greater,
+            (Self::Actual { name: a, args: x }, Self::Actual { name: b, args: y }) => {
+                let ord = a.cmp(b).then_with(|| x.len().cmp(&y.len()));
+                if ord.is_ne() || x.is_empty() {
                     ord
+                } else {
+                    sort_cmp_slow(self, other)
                 }
-            };
-            if !ord.is_eq() {
-                return ord;
             }
         }
-        std::cmp::Ordering::Equal
     }
 }
 
 impl Hash for Sort {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let mut work = vec![self];
-        while let Some(sort) = work.pop() {
-            match sort {
-                Self::Variable(name) => {
-                    0_u8.hash(state);
-                    name.hash(state);
-                }
-                Self::Actual { name, args } => {
-                    1_u8.hash(state);
-                    name.hash(state);
-                    args.len().hash(state);
-                    for arg in args.iter().rev() {
-                        work.push(arg);
-                    }
-                }
+        match self {
+            Self::Variable(name) => {
+                0_u8.hash(state);
+                name.hash(state);
             }
+            Self::Actual { name, args } if args.is_empty() => {
+                1_u8.hash(state);
+                name.hash(state);
+                0_usize.hash(state);
+            }
+            Self::Actual { .. } => sort_hash_slow(self, state),
         }
     }
 }
@@ -1956,5 +2006,104 @@ mod intern_tests {
         let bytes = postcard::to_allocvec(&a).expect("serialize");
         let decoded: Identifier = postcard::from_bytes(&bytes).expect("deserialize");
         assert!(decoded.ptr_eq(&a));
+    }
+}
+
+#[cfg(test)]
+mod sort_fast_path_tests {
+    use super::{Sort, sort_cmp_slow, sort_eq_slow, sort_hash_slow};
+    use std::hash::{Hash, Hasher};
+
+    #[derive(Default)]
+    struct RecordingHasher(Vec<u8>);
+
+    impl Hasher for RecordingHasher {
+        fn finish(&self) -> u64 {
+            0
+        }
+
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % bound
+        }
+    }
+
+    const NAMES: [&str; 4] = ["SortA", "SortB", "S", "T"];
+
+    fn random_sort(rng: &mut Lcg, depth: u32) -> Sort {
+        let name = NAMES[usize::try_from(rng.below(4)).expect("index fits usize")];
+        if depth == 0 || rng.below(3) == 0 {
+            return if rng.below(2) == 0 {
+                Sort::variable(name)
+            } else {
+                Sort::concrete(name)
+            };
+        }
+        let arity = rng.below(3);
+        let args: Vec<Sort> = (0..arity).map(|_| random_sort(rng, depth - 1)).collect();
+        Sort::actual(name, args)
+    }
+
+    fn fast_stream(sort: &Sort) -> Vec<u8> {
+        let mut h = RecordingHasher::default();
+        sort.hash(&mut h);
+        h.0
+    }
+
+    fn slow_stream(sort: &Sort) -> Vec<u8> {
+        let mut h = RecordingHasher::default();
+        sort_hash_slow(sort, &mut h);
+        h.0
+    }
+
+    #[test]
+    fn fast_paths_match_structural_slow_paths_on_random_sorts() {
+        let mut rng = Lcg(0x5eed_1234_abcd_0001);
+        let mut equal_pairs = 0_usize;
+        for _ in 0..10_000 {
+            let a = random_sort(&mut rng, 6);
+            let b = if rng.below(4) == 0 {
+                a.clone()
+            } else {
+                random_sort(&mut rng, 6)
+            };
+            assert_eq!(a == b, sort_eq_slow(&a, &b), "eq mismatch for {a:?} vs {b:?}");
+            assert_eq!(a.cmp(&b), sort_cmp_slow(&a, &b), "cmp mismatch for {a:?} vs {b:?}");
+            assert_eq!(b.cmp(&a), sort_cmp_slow(&b, &a), "cmp mismatch for {b:?} vs {a:?}");
+            assert_eq!(fast_stream(&a), slow_stream(&a), "hash stream mismatch for {a:?}");
+            if a == b {
+                equal_pairs += 1;
+                assert_eq!(fast_stream(&a), fast_stream(&b));
+            }
+        }
+        assert!(equal_pairs > 0, "generator must exercise equal pairs");
+    }
+
+    #[test]
+    fn nullary_and_variable_fast_paths_are_exact() {
+        let int = Sort::concrete("SortInt");
+        let int2 = Sort::concrete(String::from("SortInt"));
+        let var = Sort::variable("SortInt");
+        let list = Sort::actual("SortInt", [Sort::concrete("SortInt")]);
+        assert_eq!(int, int2);
+        assert_ne!(int, var);
+        assert_ne!(int, list);
+        assert_ne!(list, int);
+        assert!(var < int, "variables order before actual sorts");
+        assert!(int < list, "nullary orders before same-name applied sort");
+        assert_eq!(fast_stream(&int), slow_stream(&int));
+        assert_eq!(fast_stream(&var), slow_stream(&var));
+        assert_ne!(fast_stream(&int), fast_stream(&var));
     }
 }

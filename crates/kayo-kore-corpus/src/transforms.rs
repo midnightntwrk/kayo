@@ -362,7 +362,9 @@ pub fn apply_kore_transform_pair_text(
 /// `seed` and `config`.
 ///
 /// # Errors
-/// Returns [`KoreError`] if `source` fails to parse as a KORE definition.
+/// Returns [`KoreError`] if `source` fails to parse as a KORE definition, or if `start_source`
+/// is given and fails to parse as a KORE pattern (for every transform, so a malformed
+/// `start.kore` is never silently dropped).
 pub fn apply_kore_transform_pair_text_with_config(
     source: &str,
     start_source: Option<&str>,
@@ -371,6 +373,7 @@ pub fn apply_kore_transform_pair_text_with_config(
     config: &KoreTransformConfig,
 ) -> Result<Option<TransformedPair>, KoreError> {
     let def = parse_definition(source)?;
+    let parsed_start = start_source.map(parse_pattern).transpose()?;
     if transform == KoreTransform::Reprint {
         let kore_text = def.to_kore_string();
         if kore_text == source {
@@ -387,14 +390,6 @@ pub fn apply_kore_transform_pair_text_with_config(
             summary: format!("reprinted {} module(s) canonically", def.modules.len()),
         }));
     }
-    let parsed_start = match start_source {
-        Some(text) => match parse_pattern(text) {
-            Ok(pat) => Some(pat),
-            Err(err) if transform == KoreTransform::RenameSorts => return Err(err),
-            Err(_) => None,
-        },
-        None => None,
-    };
     Ok(apply_kore_transform_pair_with_config(
         &def,
         parsed_start.as_ref(),
@@ -4007,6 +4002,17 @@ mod tests {
         );
         assert_eq!(KoreTransform::parse("unknown-transform"), None);
         assert!("unknown-transform".parse::<KoreTransform>().is_err());
+    }
+
+    #[test]
+    fn malformed_start_kore_fails_closed_for_every_transform() {
+        for &transform in all_kore_transforms() {
+            assert!(
+                apply_kore_transform_pair_text(SAMPLE_SOURCE, Some("Lblgo{}(("), transform, 7)
+                    .is_err(),
+                "{transform:?} must reject a malformed start pattern"
+            );
+        }
     }
 
     #[test]

@@ -57,6 +57,46 @@ pub fn lookup_vector_driver(name: &str) -> Option<Arc<dyn VectorDriver>> {
         .and_then(|map| map.get(name).cloned())
 }
 
+/// Driver names handled inside `kayo-lang-flow` without the [`VectorDriver`] registry.
+pub const INLINE_VECTOR_DRIVERS: [&str; 3] = ["kayo-tests", "source", "command"];
+
+/// Driver names registered by the `kayo-flow-adapters` crate (`--features flow-adapters`).
+pub const FLOW_ADAPTER_DRIVERS: [&str; 3] = ["wasm", "mir", "evm"];
+
+/// Fail-closed resolution of a non-inline `[spec] driver` name to its registered [`VectorDriver`].
+///
+/// # Errors
+/// Returns [`LangError::Backend`] when `name` is not registered.
+/// For the `kayo-flow-adapters` drivers the error names the `flow-adapters` build feature.
+pub fn resolve_vector_driver(name: &str) -> Result<Arc<dyn VectorDriver>, LangError> {
+    lookup_vector_driver(name).ok_or_else(|| LangError::Backend {
+        backend: "flow",
+        detail: unregistered_driver_detail(name),
+    })
+}
+
+/// Fail-closed check that a `[spec] driver` name is inline or registered.
+///
+/// # Errors
+/// Returns [`LangError::Backend`] when `name` is neither inline nor registered.
+pub fn ensure_vector_driver_available(name: &str) -> Result<(), LangError> {
+    if INLINE_VECTOR_DRIVERS.contains(&name) {
+        return Ok(());
+    }
+    resolve_vector_driver(name).map(|_| ())
+}
+
+fn unregistered_driver_detail(name: &str) -> String {
+    if FLOW_ADAPTER_DRIVERS.contains(&name) {
+        format!("adapter {name} requires a kayo build with --features flow-adapters")
+    } else {
+        format!(
+            "vector driver `{name}` is not registered (known adapters: {}; or use `driver = \"command\"`)",
+            FLOW_ADAPTER_DRIVERS.join(", ")
+        )
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct CommandDriverResponse {
     vectors: Vec<CommandDriverVector>,
@@ -163,4 +203,54 @@ pub fn prepare_command_vectors(
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        FLOW_ADAPTER_DRIVERS, INLINE_VECTOR_DRIVERS, ensure_vector_driver_available,
+        resolve_vector_driver,
+    };
+
+    #[test]
+    fn unregistered_flow_adapter_fails_closed_with_feature_hint() {
+        for name in FLOW_ADAPTER_DRIVERS {
+            let Err(err) = resolve_vector_driver(name) else {
+                panic!("adapter `{name}` must be unregistered in kayo-lang-flow");
+            };
+            let expected =
+                format!("adapter {name} requires a kayo build with --features flow-adapters");
+            assert!(err.to_string().contains(&expected), "got: {err}");
+            assert!(ensure_vector_driver_available(name).is_err());
+        }
+        let Err(typo) = resolve_vector_driver("wsam") else {
+            panic!("unknown driver must fail");
+        };
+        assert!(
+            typo.to_string().contains("vector driver `wsam` is not registered"),
+            "got: {typo}"
+        );
+        for name in INLINE_VECTOR_DRIVERS {
+            assert!(ensure_vector_driver_available(name).is_ok());
+        }
+    }
+
+    #[test]
+    fn prepare_kayo_flow_rejects_unregistered_adapter_before_loading_vectors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = dir.path().join("FLOW.toml");
+        std::fs::write(
+            &manifest,
+            "[spec]\nentry = \"missing.kayo\"\ndriver = \"evm\"\n\n[[program]]\nid = \"v1\"\nfile = \"v1.json\"\n",
+        )
+        .expect("write FLOW.toml");
+        let Err(err) = crate::lang::flow::prepare_kayo_flow(&manifest, None) else {
+            panic!("unregistered evm adapter must fail closed");
+        };
+        assert!(
+            err.to_string()
+                .contains("adapter evm requires a kayo build with --features flow-adapters"),
+            "got: {err}"
+        );
+    }
 }

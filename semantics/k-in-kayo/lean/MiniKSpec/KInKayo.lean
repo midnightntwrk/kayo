@@ -1,58 +1,15 @@
 module
+public import MiniKSpec.KInKayoDecls
+public import MiniKSpec.KInKayoCmp
+public import MiniKSpec.KInKayoCanon
 public import MiniKSpec.Types
 
-@[expose] public section
-set_option autoImplicit false
-set_option linter.unusedVariables false
-set_option linter.constructorNameAsVariable false
-set_option match.ignoreUnusedAlts true
-set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
-
-namespace KayoSpec.MiniKSpec
-inductive KEvent where
-  | Compiled : (kore : String) → KEvent
-  | Rewrote : (term : KAst) → KEvent
-
-end KayoSpec.MiniKSpec
-end
-
 public section
 set_option autoImplicit false
 set_option linter.unusedVariables false
 set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
-
-namespace KayoSpec.MiniKSpec
-def __kayo_canon_KEvent (x : KEvent) : String :=
-  match x with
-  | .Compiled a0 => "ctor_struct(KEvent::Compiled{" ++ String.intercalate ", " [("kore: " ++ (KayoCanon.kCanon a0))] ++ "})"
-  | .Rewrote a0 => "ctor_struct(KEvent::Rewrote{" ++ String.intercalate ", " [("term: " ++ (KayoCanon.kCanon a0))] ++ "})"
-instance : KayoCanon KEvent := ⟨__kayo_canon_KEvent⟩
-instance : Repr KEvent where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_tag_KEvent : KEvent → Nat
-  | .Compiled _ => 0
-  | .Rewrote _ => 1
-def __kayo_cmp_KEvent (x y : KEvent) : Ordering :=
-  match x with
-  | .Compiled a0 => match y with | .Compiled b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KEvent y)
-  | .Rewrote a0 => match y with | .Rewrote b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KEvent y)
-instance : KayoCmp KEvent := ⟨__kayo_cmp_KEvent⟩
-instance : BEq KEvent := ⟨fun x y => __kayo_cmp_KEvent x y == .eq⟩
-instance : KayoKeyOrd KEvent := ⟨fun x y => __kayo_cmp_KEvent x y == .lt⟩
-
-end KayoSpec.MiniKSpec
-end
-
-public section
-set_option autoImplicit false
-set_option linter.unusedVariables false
-set_option linter.constructorNameAsVariable false
-set_option match.ignoreUnusedAlts true
-set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
 
 namespace KayoSpec.MiniKSpec
 namespace MiniKLR
@@ -235,7 +192,7 @@ def __kayo_fn_MiniK_highlight (toks : List String) : List (String × String) :=
     (t, cls))
 
 def __kayo_fn_int_digit (n : Int) : String :=
-  (match n with | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4" | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | 9 => "9" | _ => "?")
+  Id.run ((pure (toString (n : Int))) : Id String)
 def __kayo_fn_emit_kore_term (t : KAst) : String :=
   Id.run ((match t with | (KAst.Lit n) => (pure (KayoConcat.kConcat (KayoConcat.kConcat "\\dv{SortInt{}}(\"" (__kayo_fn_int_digit n)) "\")")) | (KAst.Var x) => (pure (KayoConcat.kConcat x ":SortInt{}")) | (KAst.Add a b) => (pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "Lbl'_Plus_'{}(" (__kayo_fn_emit_kore_term a)) ", ") (__kayo_fn_emit_kore_term b)) ")")) | (KAst.Rule l r) => (pure (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat (KayoConcat.kConcat "axiom{} \\rewrites{SortInt{}}(" (__kayo_fn_emit_kore_term l)) ", ") (__kayo_fn_emit_kore_term r)) ")"))) : Id String)
 termination_by structural t
@@ -282,7 +239,9 @@ structure MiniKCompilerStepRec where
   deriving Repr, BEq
 
 instance : KayoCanon MiniKCompilerStepRec where
-  kCanon s := s!"step(MiniKCompiler, {KayoCanon.kCanon s.tapes}, {KayoCanon.kCanon s.state}, {KayoCanon.kCanon s.event})"
+  kCanon s :=
+    let x := s.tapes
+    s!"step(MiniKCompiler, state={KayoCanon.kCanon s.state}, tapes=\{{String.intercalate ", " [s!"kore_out: {KayoCanon.kCanon x.kore_out}", s!"parsed_rules: {KayoCanon.kCanon x.parsed_rules}", s!"rewritten: {KayoCanon.kCanon x.rewritten}", s!"src_rules: {KayoCanon.kCanon x.src_rules}", s!"term: {KayoCanon.kCanon x.term}"]}}, event={KayoCanon.kCanon s.event})"
 
 instance : KayoCmp MiniKCompilerStepRec where
   kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => (match KayoCmp.kCmp a.state b.state with | .eq => KayoCmp.kCmp a.event b.event | o => o) | o => o
@@ -466,13 +425,13 @@ theorem MiniKCompiler_run_with_sound (hooks : __KayoHooks) (tapes : MiniKCompile
     200000 (MiniKCompiler_init_trace tapes) tr (KayoRun.single ⟨rfl, rfl⟩) h_run
 
 def __kayo_query_compiled_kore_and_term (__kayo_hooks : __KayoHooks) (trace : (List MiniKCompilerStepRec)) : Outcome ((List String) × (KAst × (List (String × String)))) :=
-  (do let __k_lv_1 ← (do let __k_fb_0 ← (KayoLift.kLift (kayoListLast trace)); pure (__k_fb_0).tapes); (let last := __k_lv_1; (pure ((last).kore_out, ((last).term, (__kayo_fn_MiniK_highlight ["rule", "X", "+", "0", "=>", "X"]))))))
+  (do let __k_lv_1 ← (do let __k_fb_0 ← (KayoLift.kLift (kayoFieldLast trace)); pure (__k_fb_0).tapes); (let last := __k_lv_1; (pure ((last).kore_out, ((last).term, (__kayo_fn_MiniK_highlight ["rule", "X", "+", "0", "=>", "X"]))))))
 
 def __kayo_test_main : String :=
   let res : Outcome _ := do
     let __kayo_hooks := __KayoHooks.empty
     let __kayo_hooks ← (pure __kayo_hooks)
-    (do let __k_lv_7 ← (do let __k_mt_0 ← (pure [["rule", "X", "+", "0", "=>", "X"]]); let __k_mt_1 ← (pure ([] : List String)); let __k_mt_2 ← (pure ([] : List KAst)); let __k_mt_3 ← (pure (KAst.Add (KAst.Lit (7 : Int)) (KAst.Lit (0 : Int)))); let __k_mt_4 ← (pure false); let __k_hk_5 ← (pure __kayo_hooks); let __k_tp_6 := ({ src_rules := __k_mt_0, kore_out := __k_mt_1, parsed_rules := __k_mt_2, term := __k_mt_3, rewritten := __k_mt_4 } : MiniKCompilerTapes); (MiniKCompiler_run_with __k_hk_5 __k_tp_6 (fun _ => pure Option.none))); (let t := __k_lv_7; (__kayo_query_compiled_kore_and_term __kayo_hooks t)))
+    (do let __k_lv_7 ← (do let __k_hk_0 ← (pure __kayo_hooks); let __kayo_hooks := __k_hk_0; let __k_mt_2 ← (pure [["rule", "X", "+", "0", "=>", "X"]]); let __k_mt_3 ← (pure ([] : List String)); let __k_mt_4 ← (pure ([] : List KAst)); let __k_mt_5 ← (pure (KAst.Add (KAst.Lit (7 : Int)) (KAst.Lit (0 : Int)))); let __k_mt_6 ← (pure false); let __k_tp_1 := ({ src_rules := __k_mt_2, kore_out := __k_mt_3, parsed_rules := __k_mt_4, term := __k_mt_5, rewritten := __k_mt_6 } : MiniKCompilerTapes); (MiniKCompiler_run_with __k_hk_0 __k_tp_1 (fun _ => pure Option.none))); (let t := __k_lv_7; (__kayo_query_compiled_kore_and_term __kayo_hooks t)))
   kayoFormatOutcome res
 
 

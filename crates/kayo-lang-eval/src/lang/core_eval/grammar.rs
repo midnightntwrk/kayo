@@ -184,8 +184,8 @@ pub(super) fn reduce_lr_prod(
         CfgAction::Accept => return children.into_iter().next(),
         CfgAction::OptNone => Val::None,
         CfgAction::OptSome => Val::Some(Box::new(children.into_iter().next()?)),
-        CfgAction::ListEmpty => Val::List(Vec::new()),
-        CfgAction::ListSingle => Val::List(vec![children.into_iter().next()?]),
+        CfgAction::ListEmpty => Val::List(crate::lang::val::ListVal::default()),
+        CfgAction::ListSingle => Val::List(vec![children.into_iter().next()?].into()),
         CfgAction::ListPush => {
             let mut it = children.into_iter();
             let Val::List(mut xs) = it.next()? else {

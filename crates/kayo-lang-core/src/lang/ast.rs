@@ -385,6 +385,9 @@ pub struct HookFnSig {
     pub params: Vec<Param>,
     /// Return type.
     pub ret_ty: TypeExpr,
+    /// `#[functional]`: the operation is a deterministic function of its arguments, so it may
+    /// appear in the condition of a rule-local `requires … else` / `let … else` clause.
+    pub functional: bool,
     /// Source span.
     pub span: Span,
 }
@@ -566,6 +569,31 @@ pub enum GrammarRepeat {
     Sep0(String),
     /// One or more separated by `sep`: `x:{Nt "sep"}+` -> `List<NtAst>`
     Sep1(String),
+    /// Zero or more separated by `sep`, optional trailing `sep`: `x:{Nt "sep"?}*`
+    /// (accepts `ε | Nt (sep Nt)* sep?`) -> `List<NtAst>`
+    Sep0Trailing(String),
+    /// One or more separated by `sep`, optional trailing `sep`: `x:{Nt "sep"?}+`
+    /// (accepts `Nt (sep Nt)* sep?`) -> `List<NtAst>`
+    Sep1Trailing(String),
+}
+
+impl GrammarRepeat {
+    /// The separator of any separated-list repeat (trailing or not).
+    #[must_use]
+    pub fn separator(&self) -> Option<&str> {
+        match self {
+            Self::Sep0(s) | Self::Sep1(s) | Self::Sep0Trailing(s) | Self::Sep1Trailing(s) => {
+                Some(s)
+            }
+            Self::One | Self::Opt | Self::Many0 | Self::Many1 => None,
+        }
+    }
+
+    /// `true` for the one-or-more separated forms (`Sep1`, `Sep1Trailing`).
+    #[must_use]
+    pub const fn is_sep1(&self) -> bool {
+        matches!(self, Self::Sep1(_) | Self::Sep1Trailing(_))
+    }
 }
 
 /// Built-in binary wire-stream read primitive inside `grammar G : Bytes <-> Ast`.
@@ -874,6 +902,57 @@ pub enum WhereClause {
     Let(Pat, Expr, Span),
     /// `emit expr;`
     Emit(Expr, Span),
+    /// `requires expr else name? { ... };` — the arm lowers to a disjoint twin rule.
+    RequiresElse(Expr, ElseArm, Span),
+    /// `let pat = expr else name? { ... };` — the arm lowers to a disjoint twin rule.
+    LetElse(Pat, Expr, ElseArm, Span),
+}
+
+impl WhereClause {
+    /// Source span of the clause.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Requires(_, sp)
+            | Self::Let(_, _, sp)
+            | Self::Emit(_, sp)
+            | Self::RequiresElse(_, _, sp)
+            | Self::LetElse(_, _, _, sp) => *sp,
+        }
+    }
+
+    /// Else arm of a `requires … else` / `let … else` clause.
+    #[must_use]
+    pub const fn else_arm(&self) -> Option<&ElseArm> {
+        match self {
+            Self::RequiresElse(_, arm, _) | Self::LetElse(_, _, arm, _) => Some(arm),
+            Self::Requires(..) | Self::Let(..) | Self::Emit(..) => None,
+        }
+    }
+}
+
+/// Else arm `name? { item* }` of a rule-local `requires … else` / `let … else` clause.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ElseArm {
+    /// Optional explicit twin-rule name (defaults to `{rule}__else{k}`).
+    pub name: Option<String>,
+    /// Arm items in source order.
+    pub items: Vec<ElseItem>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Item inside an else arm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum ElseItem {
+    /// `let pat = expr;` (must be irrefutable and `?`-free).
+    Let(Pat, Expr, Span),
+    /// `emit expr;`
+    Emit(Expr, Span),
+    /// `tape => expr;` tape update (unmentioned tapes keep their value).
+    Update(String, Expr, Span),
+    /// `-> state_expr;` typestate target.
+    Goto(StateExpr, Span),
 }
 
 /// Rule declaration (regular or `override`).
@@ -935,7 +1014,23 @@ pub struct MachineDecl {
     pub emits: Option<TypeExpr>,
     /// Machine items.
     pub items: Vec<MachineItem>,
+    /// `#[stuck(E::c, reason = "…")]` opt-outs from the decoded-but-unhandled variant check.
+    pub stuck: Vec<StuckOptOut>,
     /// Source span.
+    pub span: Span,
+}
+
+/// `#[stuck(E::c, reason = "…")]` before a `machine`: variant `E::c` may be decoded without any
+/// rule of the machine being able to step it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StuckOptOut {
+    /// Enum name `E`.
+    pub enum_name: String,
+    /// Variant name `c`.
+    pub variant: String,
+    /// Mandatory human justification.
+    pub reason: String,
+    /// Source span of the attribute.
     pub span: Span,
 }
 
@@ -1946,6 +2041,19 @@ pub(crate) fn assign_node_ids_from(program: &mut Program, start_id: u32) {
     stamp_program_node_ids(program, start_id, false);
 }
 
+fn stamp_else_arm(s: &mut NodeIdStamper, arm: &mut ElseArm) {
+    for item in &mut arm.items {
+        match item {
+            ElseItem::Let(p, e, _) => {
+                s.pat(p);
+                s.expr(e);
+            }
+            ElseItem::Emit(e, _) | ElseItem::Update(_, e, _) => s.expr(e),
+            ElseItem::Goto(st, _) => s.state_expr(st),
+        }
+    }
+}
+
 fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bool) {
     let mut s = NodeIdStamper {
         next: start_id,
@@ -1999,6 +2107,15 @@ fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bo
                                 WhereClause::Let(p, e, _) => {
                                     s.pat(p);
                                     s.expr(e);
+                                }
+                                WhereClause::RequiresElse(e, arm, _) => {
+                                    s.expr(e);
+                                    stamp_else_arm(&mut s, arm);
+                                }
+                                WhereClause::LetElse(p, e, arm, _) => {
+                                    s.pat(p);
+                                    s.expr(e);
+                                    stamp_else_arm(&mut s, arm);
                                 }
                             }
                         }

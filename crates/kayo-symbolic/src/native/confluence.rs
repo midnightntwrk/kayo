@@ -251,7 +251,8 @@ impl ConfluenceChecker<'_> {
             | StopReason::StepLimit
             | StopReason::DeadlineExceeded
             | StopReason::HostRefused
-            | StopReason::MemoryLimit => {
+            | StopReason::MemoryLimit
+            | StopReason::Incomplete => {
                 Err(SymbolicError::Engine(format!(
                     "incremental confluence check exceeded budget: {:?}",
                     outcome.stop_reason

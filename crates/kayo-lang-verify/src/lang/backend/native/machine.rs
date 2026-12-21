@@ -294,7 +294,6 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     }
 
     // 2. Match all tape `before` patterns directly through `&*__tapes.<t>` (zero full-tape clones!)
-    bound.clear();
     for diff in &rule.diffs {
         let t_ty = m
             .tapes

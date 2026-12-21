@@ -1,7 +1,8 @@
 //! Verified backend outcomes shared by source and specification audits.
 use crate::lang::LangError;
 use crate::lang::cache::{
-    ArtifactCache, CacheArtifactKind, OutcomeBatchKey, PersistableOutcome, ToolchainId,
+    ArtifactCache, CacheArtifactKind, CacheKey, OutcomeBatchKey, OutcomeVectorSharedKey,
+    PersistableOutcome, ToolchainId,
 };
 use crate::lang::compare::CanonicalOutcome;
 use std::sync::OnceLock;
@@ -22,6 +23,21 @@ fn error(e: impl std::fmt::Display) -> LangError {
     }
 }
 
+/// A persistent store accepts refs only under a persistable toolchain identity.
+fn persistable(cache: &dyn ArtifactCache, toolchain: &ToolchainId) -> bool {
+    !cache.is_persistent() || toolchain.is_persistable()
+}
+
+fn check_vector_len(expected: usize, actual: usize) -> Result<(), LangError> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(error(format!(
+            "per-vector batch length mismatch (expected {expected}, got {actual})"
+        )))
+    }
+}
+
 impl<'a> Outcomes<'a> {
     pub fn new(cache: Option<&'a dyn ArtifactCache>) -> Self {
         Self {
@@ -30,17 +46,30 @@ impl<'a> Outcomes<'a> {
         }
     }
 
+    fn toolchain(&self) -> &ToolchainId {
+        self.identity
+            .get_or_init(crate::lang::cache::detect_external_tools)
+    }
+
+    /// Returns the cache only when it may serve and store entries under the current identity.
+    fn usable_cache(&self) -> Option<(&'a dyn ArtifactCache, &ToolchainId)> {
+        let cache = self.cache?;
+        let toolchain = self.toolchain();
+        persistable(cache, toolchain).then_some((cache, toolchain))
+    }
+
     pub fn batch(
         &self,
         batch: OutcomeBatchKey<'_>,
         run: impl FnOnce() -> Vec<CanonicalOutcome>,
     ) -> Result<Vec<CanonicalOutcome>, LangError> {
-        let Some(cache) = self.cache else {
+        if self.cache.is_none() {
+            return Ok(run());
+        }
+        let Some((cache, toolchain)) = self.usable_cache() else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             return Ok(run());
         };
-        let toolchain = self
-            .identity
-            .get_or_init(crate::lang::cache::detect_external_tools);
         let key = batch.to_cache_key(toolchain.clone());
         if let Some(digest) = cache.get_ref(key.domain, &key).map_err(error)?
             && let Some(blob) = cache.get_blob(&digest).map_err(error)?
@@ -74,31 +103,122 @@ impl<'a> Outcomes<'a> {
         }
         Ok(outs)
     }
+
+    /// Caches one outcome per vector and executes only the misses as one batch.
+    ///
+    /// `run_misses` receives the ascending miss indices and must return exactly one outcome per
+    /// index, in the same order. Each outcome must not depend on which other vectors share the
+    /// batch. Only `Finished` and `Refused` outcomes are persisted, so one `Incomplete` or `Error`
+    /// vector never invalidates the cached outcomes of the others.
+    ///
+    /// # Errors
+    /// Returns cache errors and a length mismatch between misses and outcomes.
+    pub fn per_vector<F>(
+        &self,
+        shared: OutcomeVectorSharedKey<'_>,
+        vectors: &[&[u8]],
+        run_misses: F,
+    ) -> Result<Vec<CanonicalOutcome>, LangError>
+    where
+        F: FnOnce(&[usize]) -> Vec<CanonicalOutcome>,
+    {
+        let all: Vec<usize> = (0..vectors.len()).collect();
+        if self.cache.is_none() {
+            let outs = run_misses(&all);
+            check_vector_len(all.len(), outs.len())?;
+            return Ok(outs);
+        }
+        let Some((cache, toolchain)) = self.usable_cache() else {
+            self.misses.fetch_add(all.len(), Ordering::Relaxed);
+            let outs = run_misses(&all);
+            check_vector_len(all.len(), outs.len())?;
+            return Ok(outs);
+        };
+
+        let domain = shared.domain();
+        let schema = shared.schema();
+        let keys = shared.vector_keys(toolchain, vectors);
+
+        let mut results = Vec::with_capacity(keys.len());
+        for key in &keys {
+            results.push(Self::lookup_vector(cache, domain, schema, key)?);
+        }
+        let misses: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, hit)| hit.is_none().then_some(i))
+            .collect();
+        self.hits
+            .fetch_add(keys.len() - misses.len(), Ordering::Relaxed);
+        self.misses.fetch_add(misses.len(), Ordering::Relaxed);
+
+        if !misses.is_empty() {
+            let outs = run_misses(&misses);
+            check_vector_len(misses.len(), outs.len())?;
+            let lease = cache.acquire_lease(domain).map_err(error)?;
+            for (&idx, out) in misses.iter().zip(outs) {
+                if let Ok(stored) = PersistableOutcome::try_from(&out) {
+                    let bytes = serde_json::to_vec(&stored).map_err(error)?;
+                    let digest = cache
+                        .put_blob(CacheArtifactKind::OutcomeRecord, schema, &[], &bytes)
+                        .map_err(error)?;
+                    cache.put_ref(domain, &keys[idx], digest).map_err(error)?;
+                }
+                results[idx] = Some(out);
+            }
+            drop(lease);
+        }
+
+        results
+            .into_iter()
+            .map(|out| out.ok_or_else(|| error("per-vector outcome missing after batch")))
+            .collect()
+    }
+
+    fn lookup_vector(
+        cache: &dyn ArtifactCache,
+        domain: &str,
+        schema: u16,
+        key: &CacheKey,
+    ) -> Result<Option<CanonicalOutcome>, LangError> {
+        let Some(digest) = cache.get_ref(domain, key).map_err(error)? else {
+            return Ok(None);
+        };
+        let Some(blob) = cache.get_blob(&digest).map_err(error)? else {
+            return Ok(None);
+        };
+        if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != schema {
+            return Err(error("invalid per-vector outcome envelope"));
+        }
+        let stored: PersistableOutcome = serde_json::from_slice(&blob.payload).map_err(error)?;
+        Ok(Some(stored.into()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::cache::{FuzzSpecBatchKey, MemoryCache, TransformProbeKey};
+    use crate::lang::cache::{
+        FuzzSpecVectorSharedKey, LeanLiveProbeKey, MemoryCache, TransformProbeKey,
+    };
+    use std::cell::RefCell;
 
     #[test]
     fn outcome_envelopes_follow_each_batch_schema() {
         let store = MemoryCache::new();
         let cache = Outcomes::new(Some(&store));
-        let toolchain = cache.identity.get_or_init(ToolchainId::dev);
-        let fuzz = |hooks_digest| {
-            OutcomeBatchKey::FuzzSpec(FuzzSpecBatchKey {
+        let toolchain = cache.identity.get_or_init(ToolchainId::ephemeral);
+        let live = |hooks_digest| {
+            OutcomeBatchKey::LeanLive(LeanLiveProbeKey {
                 base_digest: "base",
-                eval_fn: "eval",
-                seed: 1,
-                count: 1,
+                resolved_digest: blake3::hash(b"probe"),
                 hooks_digest,
             })
         };
         for batch in [
             OutcomeBatchKey::Transform(TransformProbeKey),
-            fuzz("first"),
-            fuzz("second"),
+            live("first"),
+            live("second"),
         ] {
             let key = batch.to_cache_key(toolchain.clone());
             let expected = vec![CanonicalOutcome::Finished {
@@ -120,5 +240,140 @@ mod tests {
         }
         assert_eq!(cache.hits.load(Ordering::Relaxed), 3);
         assert_eq!(cache.misses.load(Ordering::Relaxed), 3);
+    }
+
+    fn finished(i: usize) -> CanonicalOutcome {
+        CanonicalOutcome::Finished {
+            value: format!("v{i}"),
+        }
+    }
+
+    fn vectors() -> Vec<Vec<u8>> {
+        (0..5).map(|i| format!("vector-{i}").into_bytes()).collect()
+    }
+
+    fn fuzz_spec<'a>(
+        base_digest: &'a str,
+        eval_fn: &'a str,
+        hooks_digest: &'a str,
+    ) -> OutcomeVectorSharedKey<'a> {
+        OutcomeVectorSharedKey::FuzzSpec(FuzzSpecVectorSharedKey {
+            base_digest,
+            eval_fn,
+            hooks_digest,
+        })
+    }
+
+    #[test]
+    fn per_vector_single_incomplete_preserves_other_hits() {
+        let cache = MemoryCache::new();
+        let raw = vectors();
+        let refs: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+        let calls = RefCell::new(Vec::new());
+        let run = |flaky: bool| {
+            let outcomes = Outcomes::new(Some(&cache));
+            let outs = outcomes
+                .per_vector(fuzz_spec("spec", "eval", ""), &refs, |miss| {
+                    calls.borrow_mut().push(miss.to_vec());
+                    miss.iter()
+                        .map(|&i| {
+                            if flaky && i == 2 {
+                                CanonicalOutcome::Incomplete {
+                                    reason: "budget".to_owned(),
+                                }
+                            } else {
+                                finished(i)
+                            }
+                        })
+                        .collect()
+                })
+                .expect("per-vector");
+            (
+                outs,
+                outcomes.hits.load(Ordering::Relaxed),
+                outcomes.misses.load(Ordering::Relaxed),
+            )
+        };
+        let (cold, cold_hits, cold_misses) = run(true);
+        assert!(matches!(cold[2], CanonicalOutcome::Incomplete { .. }));
+        assert_eq!((cold_hits, cold_misses), (0, 5));
+        let (warm, warm_hits, warm_misses) = run(false);
+        assert_eq!((warm_hits, warm_misses), (4, 1));
+        assert_eq!(calls.borrow().as_slice(), &[vec![0, 1, 2, 3, 4], vec![2]]);
+        assert_eq!(warm, (0..5).map(finished).collect::<Vec<_>>());
+        let (_, hot_hits, hot_misses) = run(false);
+        assert_eq!((hot_hits, hot_misses), (5, 0));
+        assert_eq!(calls.borrow().len(), 2, "a full hit must not execute the batch");
+    }
+
+    #[test]
+    fn per_vector_error_never_persisted() {
+        let cache = MemoryCache::new();
+        let raw = vectors();
+        let refs: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+        let outcomes = Outcomes::new(Some(&cache));
+        let shared = fuzz_spec("spec-error", "eval", "");
+        outcomes
+            .per_vector(shared, &refs, |miss| {
+                miss.iter()
+                    .map(|&i| {
+                        if i == 3 {
+                            CanonicalOutcome::Error {
+                                message: "crash".to_owned(),
+                            }
+                        } else {
+                            finished(i)
+                        }
+                    })
+                    .collect()
+            })
+            .expect("cold");
+        let keys = shared.vector_keys(outcomes.toolchain(), &refs);
+        let domain = shared.domain();
+        assert!(cache.get_ref(domain, &keys[3]).expect("ref").is_none());
+        assert!(cache.get_ref(domain, &keys[0]).expect("ref").is_some());
+    }
+
+    #[test]
+    fn per_vector_length_mismatch_fails_closed() {
+        let raw = vectors();
+        let refs: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+        let cache = MemoryCache::new();
+        for store in [None, Some(&cache as &dyn ArtifactCache)] {
+            let err = Outcomes::new(store)
+                .per_vector(fuzz_spec("spec-len", "eval", ""), &refs, |miss| {
+                    miss.iter().skip(1).map(|&i| finished(i)).collect()
+                })
+                .expect_err("short batch");
+            assert!(
+                err.to_string().contains("per-vector batch length mismatch"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn per_vector_keys_isolate_shared_inputs() {
+        let cache = MemoryCache::new();
+        let raw = vectors();
+        let refs: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+        let runs = std::cell::Cell::new(0_usize);
+        let run = |shared| {
+            Outcomes::new(Some(&cache))
+                .per_vector(shared, &refs, |miss| {
+                    runs.set(runs.get() + miss.len());
+                    miss.iter().map(|&i| finished(i)).collect()
+                })
+                .expect("run");
+        };
+        run(fuzz_spec("spec-iso", "eval", "hooks-a"));
+        run(fuzz_spec("spec-iso", "eval", "hooks-a"));
+        assert_eq!(runs.get(), 5);
+        run(fuzz_spec("spec-iso", "eval", "hooks-b"));
+        assert_eq!(runs.get(), 10);
+        run(fuzz_spec("spec-iso", "other", "hooks-a"));
+        assert_eq!(runs.get(), 15);
+        run(fuzz_spec("spec-iso-2", "eval", "hooks-a"));
+        assert_eq!(runs.get(), 20);
     }
 }

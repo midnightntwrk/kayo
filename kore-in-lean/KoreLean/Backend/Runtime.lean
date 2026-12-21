@@ -141,6 +141,11 @@ def runtimePlugin (x : Request) (cache : Equality.Cache) : Plugin :=
 theorem runtimePlugin_eq (x : Request) :
     runtimePlugin x (Equality.prepare x.signature x.readings) = runtime.compile x := rfl
 
+def runtimeCompiler : Exec.HostCompiler :=
+  fun x => (runtimePlugin x (cache x)).host
+
+theorem runtimeCompiler_eq : runtimeCompiler = runtime.host := rfl
+
 theorem baseLibrary_sound : baseLibrary.Sound :=
   (((collections_sound.extend octetsPlugin_sound).extend radixPlugin_sound).extend
     wordBytesPlugin_sound).extend bufferPlugin_sound

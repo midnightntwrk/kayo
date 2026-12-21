@@ -5,16 +5,14 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Dependency-free content-addressed cache primitives, unified ArtifactKind, atomic replacement, and workspace BuildFingerprint"
+description = "Dependency-free content-addressed cache primitives, unified ArtifactKind, atomic replacement, and the pinned running-executable fingerprint"
+build = false
 
 [dependencies]
 blake3 = { workspace = true }
 kayo-kore = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-
-[build-dependencies]
-blake3 = { workspace = true }
 
 [lints]
 workspace = true

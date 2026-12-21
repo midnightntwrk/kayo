@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::LangError;
 use crate::lang::cache::{
-    FuzzRustChunkKey, FuzzRustLeg, FuzzSpecBatchKey, FuzzSummaryKey, OutcomeBatchKey,
-    compute_hooks_digest,
+    CacheKey, FuzzRustChunkKey, FuzzRustLeg, FuzzSpecVectorSharedKey, FuzzSummaryKey,
+    OutcomeBatchKey, OutcomeVectorSharedKey, ToolchainId, compute_hooks_digest,
 };
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
@@ -645,6 +645,40 @@ fn store_summary(
     Ok(())
 }
 
+/// Fuzz summary key over every input that determines the summary, including the hook providers
+/// and the effective fuzz legs.
+fn summary_key(
+    toolchain: ToolchainId,
+    semantic_digest: &str,
+    eval_fn: &str,
+    seed: u64,
+    hooks_digest: &str,
+    lean: bool,
+) -> CacheKey {
+    FuzzSummaryKey {
+        base_digest: semantic_digest,
+        eval_fn,
+        seed,
+        tables_digest: crate::lang::fmt::kayo_lang_tables_digest(),
+        lean_leg: lean,
+        hooks_digest,
+    }
+    .to_cache_key(toolchain)
+}
+
+/// Inputs shared by every per-vector `hillclimb-fuzz-spec` key.
+const fn spec_shared_key<'a>(
+    semantic_digest: &'a str,
+    eval_fn: &'a str,
+    hooks_digest: &'a str,
+) -> OutcomeVectorSharedKey<'a> {
+    OutcomeVectorSharedKey::FuzzSpec(FuzzSpecVectorSharedKey {
+        base_digest: semantic_digest,
+        eval_fn,
+        hooks_digest,
+    })
+}
+
 /// Run the 1,024-program deterministic Generated Differential Fuzzing axis against the
 /// self-hosted `[spec]` (`base_core`) and Rust `{core-eval, native, lean}`.
 ///
@@ -660,23 +694,25 @@ pub(super) fn run_generated_differential_fuzz(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     outcomes_cache: &Outcomes<'_>,
     artifact_cache: Option<&dyn crate::lang::cache::ArtifactCache>,
+    include_lean: bool,
 ) -> Result<FuzzAuditSummary, LangError> {
     let seed = active_seed();
-    let lean_available = crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none();
-    let summary_cache_key = if wasm_hooks.is_empty() && artifact_cache.is_some() {
-        Some(
-            FuzzSummaryKey {
-                base_digest: &base_core.semantic_digest,
-                eval_fn,
-                seed,
-                tables_digest: crate::lang::fmt::kayo_lang_tables_digest(),
-                lean_available,
-            }
-            .to_cache_key(crate::lang::cache::detect_external_tools()),
+    let lean = include_lean && crate::lang::compare::unavailable_reason(CompareLeg::Lean).is_none();
+    let hooks_digest = compute_hooks_digest(wasm_hooks);
+    let toolchain = artifact_cache.map(|_| crate::lang::cache::detect_external_tools());
+    let artifact_cache = artifact_cache.filter(|cache| {
+        !cache.is_persistent() || toolchain.as_ref().is_some_and(ToolchainId::is_persistable)
+    });
+    let summary_cache_key = toolchain.filter(|_| artifact_cache.is_some()).map(|tc| {
+        summary_key(
+            tc,
+            &base_core.semantic_digest,
+            eval_fn,
+            seed,
+            &hooks_digest,
+            lean,
         )
-    } else {
-        None
-    };
+    });
 
     if let (Some(cache), Some(key)) = (artifact_cache, summary_cache_key.as_ref())
         && let Some(cached) = read_summary(cache, key)?
@@ -757,30 +793,22 @@ pub(super) fn run_generated_differential_fuzz(
         .map(|(i, c)| build_spec_fuzz_test(eval_fn, i, &c.src))
         .collect();
     let spec_test_refs: Vec<&TestDecl> = spec_tests.iter().collect();
+    let spec_sources: Vec<&[u8]> = cases.iter().map(|c| c.src.as_bytes()).collect();
     let timer = crate::lang::Profile::start("fuzz.spec");
-    let spec_outcomes = outcomes_cache.batch(
-        OutcomeBatchKey::FuzzSpec(FuzzSpecBatchKey {
-            base_digest: &base_core.semantic_digest,
-            eval_fn,
-            seed,
-            count: total_programs as u64,
-            hooks_digest: &compute_hooks_digest(wasm_hooks),
-        }),
-        || {
+    let spec_outcomes = outcomes_cache.per_vector(
+        spec_shared_key(&base_core.semantic_digest, eval_fn, &hooks_digest),
+        &spec_sources,
+        |miss| {
+            let subset: Vec<&TestDecl> = miss.iter().map(|&i| spec_test_refs[i]).collect();
             if let Some(rows) = crate::lang::flow::native_coverage_or_fallback(
                 base_core,
-                &spec_test_refs,
+                &subset,
                 wasm_hooks,
                 "ordinary Native fuzz execution",
             ) {
                 return rows.into_iter().map(|(out, _)| out).collect();
             }
-            evaluate_core_leg_batch_with_hooks(
-                CompareLeg::Native,
-                base_core,
-                &spec_test_refs,
-                wasm_hooks,
-            )
+            evaluate_core_leg_batch_with_hooks(CompareLeg::Native, base_core, &subset, wasm_hooks)
         },
     )?;
 
@@ -891,7 +919,7 @@ pub(super) fn run_generated_differential_fuzz(
                 )
             };
             let native = run(FuzzRustLeg::Native, "fuzz.native")?;
-            let compiled = lean_available
+            let compiled = lean
                 .then(|| run(FuzzRustLeg::Lean, "fuzz.lean"))
                 .transpose()?;
             Ok::<_, LangError>((native, compiled))
@@ -919,7 +947,7 @@ pub(super) fn run_generated_differential_fuzz(
             }
         }
         legs_checked.push("rust-native".to_owned());
-        if lean_available {
+        if lean {
             legs_checked.push("rust-lean".to_owned());
         }
     }
@@ -976,17 +1004,64 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_keys_fold_hooks_digest_and_effective_legs() {
+        let empty_hooks = compute_hooks_digest(&BTreeMap::new());
+        let other_hooks = "f".repeat(64);
+        let key = |hooks: &str, lean: bool| {
+            summary_key(ToolchainId::ephemeral(), "spec", "eval", 7, hooks, lean).digest()
+        };
+        assert_eq!(key(&empty_hooks, false), key(&empty_hooks, false));
+        assert_ne!(key(&empty_hooks, false), key(&other_hooks, false));
+        assert_ne!(key(&empty_hooks, false), key(&empty_hooks, true));
+        assert_eq!(FuzzSummaryKey::SCHEMA, 3);
+
+        let vector: &[u8] = b"fn a() -> U8 { 1 }";
+        let vector_key = |hooks: &str| {
+            spec_shared_key("spec", "eval", hooks).vector_keys(&ToolchainId::ephemeral(), &[vector])
+        };
+        assert_eq!(vector_key(&empty_hooks), vector_key(&empty_hooks));
+        assert_ne!(vector_key(&empty_hooks), vector_key(&other_hooks));
+    }
+
+    #[test]
+    fn spec_fuzz_vectors_are_cached_per_hooks_digest() {
+        use crate::lang::cache::MemoryCache;
+        let cache = MemoryCache::new();
+        let sources: [&[u8]; 2] = [b"fn a() -> U8 { 1 }", b"fn bb() -> U8 { 2 }"];
+        let runs = std::cell::Cell::new(0_usize);
+        let run = |hooks: &str| {
+            Outcomes::new(Some(&cache))
+                .per_vector(spec_shared_key("spec", "eval", hooks), &sources, |miss| {
+                    runs.set(runs.get() + miss.len());
+                    miss.iter()
+                        .map(|&i| CanonicalOutcome::Finished {
+                            value: format!("v{i}"),
+                        })
+                        .collect()
+                })
+                .expect("per-vector");
+        };
+        let empty_hooks = compute_hooks_digest(&BTreeMap::new());
+        run(&empty_hooks);
+        run(&empty_hooks);
+        assert_eq!(runs.get(), 2);
+        run(&"0".repeat(64));
+        assert_eq!(runs.get(), 4, "a different hook provider must miss");
+    }
+
+    #[test]
     fn cached_fuzz_summary_must_account_for_the_entire_batch() {
-        use crate::lang::cache::{MemoryCache, ToolchainId};
+        use crate::lang::cache::MemoryCache;
         let cache = MemoryCache::new();
         let key = FuzzSummaryKey {
             base_digest: "test",
             eval_fn: "eval",
             seed: DEFAULT_FUZZ_SEED,
             tables_digest: [0; 32],
-            lean_available: false,
+            lean_leg: false,
+            hooks_digest: "",
         }
-        .to_cache_key(ToolchainId::dev());
+        .to_cache_key(ToolchainId::ephemeral());
         assert!(read_summary(&cache, &key).expect("miss").is_none());
         store_summary(&cache, &key, &FuzzAuditSummary::default()).expect("write");
         let err = read_summary(&cache, &key).expect_err("partial summary");

@@ -2,4 +2,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ../../emit-lean.sh
-emit ../spec/main.kayo Spec
+emit ../spec/main.kayo IrSpec

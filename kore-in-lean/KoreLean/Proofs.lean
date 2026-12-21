@@ -13,6 +13,7 @@ import KoreLean.Proofs.Conditions
 import KoreLean.Proofs.OutputSet
 import KoreLean.Bridge.Execution
 import KoreLean.Proofs.Ground
+import KoreLean.Proofs.RowWitness
 import KoreLean.Proofs.Support
 import KoreLean.Bridge.Ground
 import KoreLean.Proofs.Parser

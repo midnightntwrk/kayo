@@ -18,23 +18,20 @@ wasm-hooks = [
 ]
 
 [dependencies]
-kayo-bundle = { workspace = true }
-kayo-cas-core = { workspace = true }
+kayo-browser = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
-kayo-lang-core = { workspace = true }
 kayo-lang-eval = { workspace = true }
 kayo-lang-flow = { workspace = true }
 kayo-lang-verify = { workspace = true }
-kayo-native-rt = { workspace = true }
-kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
+kayo-telemetry = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-blake3 = { workspace = true }
 kayo-flow-adapters = { workspace = true }
+kayo-process = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }
 wast = { workspace = true }

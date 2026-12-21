@@ -23,12 +23,11 @@ import core_ast::{
     CoreMappingArm,
 };
 import core_syntax::{CoreDump};
-import eval_core::{eval_program, residue, make_world, render_core_val};
+import eval_core::{eval_program, residue, make_world, render_core_val, lookup_hook_bind};
 import eval_full::{
     eval_full_program,
     run_core_machine,
     eval_hook_binds,
-    lookup_hook_bind,
     eval_core_mapping_decode,
     eval_core_mapping_encode,
 };
@@ -226,6 +225,128 @@ test full_surface_eager_consts_machine_and_hooks {
             Result::Ok(Option::Some(back)) => render_core_val(back) == "int(1)",
             _ => false,
         },
+        _ => false,
+    })
+}
+
+test machine_try_none_rolls_back_rule {
+    let opt_int = CoreTy::App("Option", [CoreTy::Atom("Int")]);
+    let take_rule = new CoreRule {
+        name: "take",
+        is_input: false,
+        params: [],
+        ret_ty: Option::None,
+        trans: Option::None,
+        diffs: [
+            new CoreTapeDiff {
+                tape: "src",
+                pat: CorePat::Bind(VarId::Id(1)),
+                after: MaybeExpr::Present(CoreExpr::Typed(opt_int, Node::None)),
+            },
+            new CoreTapeDiff {
+                tape: "out",
+                pat: CorePat::Wild,
+                after: MaybeExpr::Present(CoreExpr::Typed(CoreTy::Atom("Int"), Node::Var(VarId::Id(3)))),
+            },
+        ],
+        wheres: [CoreWhere::Let(
+            CorePat::Bind(VarId::Id(3)),
+            CoreTy::Atom("Int"),
+            CoreExpr::Typed(
+                CoreTy::Atom("Int"),
+                Node::Try("Option", CoreExpr::Typed(opt_int, Node::Var(VarId::Id(1)))),
+            ),
+        )],
+    };
+    let m = new CoreMachine {
+        name: "Drain",
+        emits_ty: Option::None,
+        refines_base: Option::None,
+        tape_decls: [
+            new CoreTape { name: "src", ty: opt_int, is_readonly: false},
+            new CoreTape { name: "out", ty: CoreTy::Atom("Int"), is_readonly: false},
+        ],
+        state_decls: [],
+        terminals: [],
+        rules: [take_rule],
+    };
+    let init_tapes = Map::insert(
+        Map::insert(Map::empty(), "src", CoreVal::Opt(Option::Some(CoreVal::Num("Int", 5)))),
+        "out",
+        CoreVal::Num("Int", 0),
+    );
+    assert(match run_core_machine(m, init_tapes, make_world([], Map::empty())) {
+        Result::Ok([_, last]) => Map::get(last.tape_vals, "out") == Option::Some(CoreVal::Num("Int", 5)),
+        _ => false,
+    })
+}
+
+test full_program_installs_test_hook_binds {
+    let seven = CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(7)));
+    let call = CoreExpr::Typed(CoreTy::Atom("Int"), Node::HookCall("Oracle", "read", [seven]));
+    let prog = new CoreProgramFull {
+        semantic_digest: "",
+        structs: [],
+        enums: [],
+        consts: [],
+        hooks: [],
+        fns: [],
+        mappings: [],
+        grammars: [],
+        machines: [],
+        laws: [],
+        queries: [],
+        tests: [
+            new CoreTestFull {
+                name: "bound",
+                hook_binds: [new CoreHookBind {
+                    hook_ns: "Oracle",
+                    op_name: "read",
+                    args: [seven],
+                    result: CoreExpr::Typed(CoreTy::Atom("Int"), Node::Num(Signed::Positive(99))),
+                }],
+                body: call,
+            },
+            new CoreTestFull { name: "unbound", hook_binds: [], body: call },
+        ],
+        tape_groups: [],
+        overlaps: [],
+        modules: [],
+        decl_modules: [],
+    };
+    assert(match eval_full_program(prog) {
+        Result::Ok([(a, Result::Ok(x)), (b, Result::Err(y))]) => a == "bound" && x == "int(99)" && b == "unbound" && y == "hook-unbound",
+        _ => false,
+    })
+}
+
+test generic_param_keeps_width_tag {
+    let out = eval_core_dump("core1 fn id false [T] [(0 T)] T _ _ (T var 0) test t (Bool binary Eq Comparison (T call id (U8 num 1)) (U8 num 1))");
+    assert(match out {
+        Result::Ok(s) => s == "bool(true)",
+        _ => false,
+    })
+}
+
+test saturating_int_is_unbounded {
+    let out = eval_core_dump("core1 test t (Int builtin IntSaturatingAdd Int (Int num 5) (Int num 7))");
+    assert(match out {
+        Result::Ok(s) => s == "int(12)",
+        _ => false,
+    })
+}
+
+test non_bool_conditions_refuse {
+    assert(match eval_core_dump("core1 test t (Bool binary And Logical (Int num 1) (Bool true))") {
+        Result::Err(s) => s == "and-non-bool",
+        _ => false,
+    });
+    assert(match eval_core_dump("core1 test t (Int if (Int num 1) (Int num 2) (Int num 3))") {
+        Result::Err(s) => s == "if-non-bool",
+        _ => false,
+    });
+    assert(match eval_core_dump("core1 test t (Unit assert (Int num 1) _)") {
+        Result::Err(s) => s == "assert-non-bool",
         _ => false,
     })
 }

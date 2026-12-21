@@ -224,6 +224,22 @@ grammar CoreDump: CoreLex <-> CoreProgram {
         "FloatIeeeGt" Name(w) <-> BuiltinOp::FloatIeeeGt(w);
         "FloatIeeeGe" Name(w) <-> BuiltinOp::FloatIeeeGe(w);
         "FloatCast" Name(a) Name(b) <-> BuiltinOp::FloatCast(a, b);
+        "IntClz" Name(w) <-> BuiltinOp::IntClz(w);
+        "IntCtz" Name(w) <-> BuiltinOp::IntCtz(w);
+        "IntPopcnt" Name(w) <-> BuiltinOp::IntPopcnt(w);
+        "IntRotl" Name(w) <-> BuiltinOp::IntRotl(w);
+        "IntRotr" Name(w) <-> BuiltinOp::IntRotr(w);
+        "IntLtS" Name(w) <-> BuiltinOp::IntLtS(w);
+        "IntLeS" Name(w) <-> BuiltinOp::IntLeS(w);
+        "IntGtS" Name(w) <-> BuiltinOp::IntGtS(w);
+        "IntGeS" Name(w) <-> BuiltinOp::IntGeS(w);
+        "IntDivS" Name(w) <-> BuiltinOp::IntDivS(w);
+        "IntRemS" Name(w) <-> BuiltinOp::IntRemS(w);
+        "IntCheckedDivS" Name(w) <-> BuiltinOp::IntCheckedDivS(w);
+        "IntCheckedRemS" Name(w) <-> BuiltinOp::IntCheckedRemS(w);
+        "IntShrSMasked" Name(w) <-> BuiltinOp::IntShrSMasked(w);
+        "IntShrSSat" Name(w) <-> BuiltinOp::IntShrSSat(w);
+        "IntSext" Name(w) <-> BuiltinOp::IntSext(w);
     }
 
     format {

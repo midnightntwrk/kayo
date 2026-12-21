@@ -5,7 +5,6 @@
 //! 2. `semantics/kayo-in-kayo/kayo-in-kayo.kayo`: self-hosted `kayo-lang` Core-IR evaluator &
 //!    machine stepper verified across all 4 legs + `hillclimb` Core-IR mutation killing!
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_dsl::lang::compare::{
     CanonicalOutcome, CompareLeg, evaluate_leg, lean_toolchain_available,
 };
@@ -16,6 +15,7 @@ use kayo_kore::{parse_definition, parse_pattern, validate_definition, validate_p
 use kayo_symbolic::{
     ExecutionBudget, NativeSymbolicEngine, RunRequest, RuntimeConfig, StopReason, SymbolicEngine,
 };
+use kayo_telemetry::NullTelemetrySink;
 use std::fs;
 use std::path::{Path, PathBuf};
 

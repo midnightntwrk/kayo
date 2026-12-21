@@ -549,6 +549,28 @@ impl Symbol {
         self.0.flags.contains(SymbolFlags::CONSTRUCTOR)
     }
 
+    /// Returns `true` when `SymbolFlags::CONSTRUCTOR` is set and neither `SymbolFlags::FUNCTION`
+    /// nor `SymbolFlags::MACRO` is set.
+    #[must_use]
+    pub fn is_pure_constructor(&self) -> bool {
+        self.is_constructor() && !self.is_function() && !self.is_macro()
+    }
+
+    /// Returns `true` when an application of this symbol is defined whenever its arguments are:
+    /// a pure constructor, or a non-macro symbol flagged `CEIL_FREE`, `TOTAL`, or `FUNCTIONAL`.
+    ///
+    /// This is the per-symbol predicate behind the term-level `IS_CEIL_FREE` flag.
+    #[must_use]
+    pub fn is_locally_ceil_free(&self) -> bool {
+        self.is_pure_constructor()
+            || (!self.is_macro()
+                && self.0.flags.intersects(
+                    SymbolFlags::CEIL_FREE
+                        .union(SymbolFlags::TOTAL)
+                        .union(SymbolFlags::FUNCTIONAL),
+                ))
+    }
+
     /// Returns `true` when `SymbolFlags::FUNCTION` is set.
     #[must_use]
     pub fn is_function(&self) -> bool {
@@ -1358,14 +1380,15 @@ impl SymbolTable {
         self.keyword_symbols.get(keyword)
     }
 
-    /// Returns the next variable id strictly greater than all registered variable ids.
+    /// Returns the next variable id strictly greater than all registered variable ids, or `None`
+    /// when `u32::MAX` is registered and no strictly greater id exists.
     #[must_use]
-    pub fn next_variable_id(&self) -> u32 {
+    pub fn next_variable_id(&self) -> Option<u32> {
         self.variable_names
             .keys()
             .copied()
             .max()
-            .map_or(0, |id| id.saturating_add(1))
+            .map_or(Some(0), |id| id.checked_add(1))
     }
 
     /// Registers custom KORE externalization symbols for a builtin collection sort.

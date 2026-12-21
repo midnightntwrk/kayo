@@ -60,6 +60,42 @@ impl From<KoreError> for CorpusCommandError {
     }
 }
 
+/// Replaces `path` with `contents` via a sibling temp file and `rename`, so readers and
+/// crashes observe either the old or the new bytes, never a truncated file.
+pub(crate) fn write_file_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    fn write_and_rename(tmp: &Path, path: &Path, contents: &[u8]) -> io::Result<()> {
+        let mut file = fs::File::create(tmp)?;
+        io::Write::write_all(&mut file, contents)?;
+        file.sync_all()?;
+        fs::rename(tmp, path)
+    }
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no file name", path.display()),
+        )
+    })?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let tmp = parent.join(tmp_name);
+    let result = write_and_rename(&tmp, path, contents);
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 impl From<CheckError> for CorpusCommandError {
     fn from(err: CheckError) -> Self {
         Self::Check(Box::new(err))
@@ -1051,24 +1087,21 @@ pub fn run_rulings(args: &RulingsCommandOptions, json_output: bool) -> Result<(b
     };
 
     let current_snapshot = catalogue.snapshot();
-    if let Some(write_path) = &args.write_digests {
-        let json = current_snapshot.to_json_pretty()?;
-        if let Some(parent) = write_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(write_path, json)?;
-    }
-
-    let stale_evidence = match &args.diff_digests {
+    let prev_snapshot = match &args.diff_digests {
         Some(prev_path) => {
             let raw = fs::read_to_string(prev_path)?;
-            let prev = RulingDigestSnapshot::from_json_str(&raw)?;
-            Some(detect_stale_evidence(&prev, &current_snapshot, &cite_report.index))
+            Some(RulingDigestSnapshot::from_json_str(&raw)?)
         }
         None => None,
     };
+    let stale_evidence = prev_snapshot
+        .as_ref()
+        .map(|prev| detect_stale_evidence(prev, &current_snapshot, &cite_report.index));
+
+    if let Some(write_path) = &args.write_digests {
+        let json = current_snapshot.to_json_pretty()?;
+        write_file_atomic(write_path, json.as_bytes())?;
+    }
 
     let catalogue_clean = catalogue_summary.fault_count == 0;
     let citations_clean = cite_report.is_clean();

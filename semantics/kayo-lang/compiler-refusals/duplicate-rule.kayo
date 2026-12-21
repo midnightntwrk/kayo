@@ -1,0 +1,15 @@
+machine Counter {
+    tapes { n: Int, fuel: Int }
+    rule tick {
+        n: x => x + 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0 else reset { n => 0; };
+    }
+    rule reset {
+        n: x => x + 2,
+        fuel: f => f,
+    } where {
+        requires f < 0;
+    }
+}

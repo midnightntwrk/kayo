@@ -1,12 +1,15 @@
 //! Source inputs shared by Lean policy scans and Lake package fingerprints.
 
-use super::{TOOLCHAIN, checked_output, proc_err};
+use super::{checked_output, lake_command, proc_err};
 use kayo_cas_core::update_len_prefixed;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Error};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+type TranslateConfigMemo = Mutex<BTreeMap<(PathBuf, [u8; 32]), String>>;
 
 #[derive(Deserialize)]
 struct Lakefile {
@@ -35,6 +38,8 @@ struct Requirement {
 enum Source {
     Path { dir: PathBuf },
     Git,
+    #[serde(other)]
+    Remote,
 }
 
 #[derive(Deserialize)]
@@ -49,17 +54,27 @@ struct PackageInputs {
     tools_roots: BTreeSet<PathBuf>,
 }
 
+fn requirement_dependencies(config: Vec<Requirement>, deps: &mut BTreeSet<PathBuf>) {
+    for req in config {
+        if let Some(path) = req.path {
+            deps.insert(path);
+        }
+        if let Some(Source::Path { dir }) = req.source {
+            deps.insert(dir);
+        }
+    }
+}
+
+fn toml_dependencies(src: &str, deps: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+    let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
+    requirement_dependencies(config.require, deps);
+    Ok(())
+}
+
 impl PackageInputs {
     fn add_toml(&mut self, root: &Path, src: &str) -> io::Result<()> {
         let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
-        for req in config.require {
-            if let Some(path) = req.path {
-                self.deps.insert(path);
-            }
-            if let Some(Source::Path { dir }) = req.source {
-                self.deps.insert(dir);
-            }
-        }
+        requirement_dependencies(config.require, &mut self.deps);
         let package = root.join(config.src_dir);
         let libraries = config
             .libraries
@@ -93,21 +108,84 @@ impl PackageInputs {
     }
 }
 
+fn translate_config_memo() -> &'static TranslateConfigMemo {
+    static MEMO: OnceLock<TranslateConfigMemo> = OnceLock::new();
+    MEMO.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 fn lean_config(root: &Path) -> io::Result<String> {
+    translate_config(root, &fs::read(root.join("lakefile.lean"))?)
+}
+
+/// TOML translation of `dir/lakefile.lean`, memoized per process on
+/// `(dir, blake3(lakefile.lean))` under the pinned toolchain.
+fn translate_config(dir: &Path, lakefile: &[u8]) -> io::Result<String> {
+    let key = (dir.to_owned(), *blake3::hash(lakefile).as_bytes());
+    if let Some(hit) = translate_config_memo()
+        .lock()
+        .ok()
+        .and_then(|memo| memo.get(&key).cloned())
+    {
+        return Ok(hit);
+    }
     // A Lake path is a Lean term. Ask the pinned Lake to elaborate the local
     // configuration without resolving packages or updating the manifest.
     let tmp = tempfile::tempdir()?;
     let config = tmp.path().join("lakefile.toml");
-    let out = kayo_process::ProcessSpec::new("lake")
-        .current_dir(root)
-        .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+    let out = lake_command()
+        .current_dir(dir)
         .args(["-R", "-f", "lakefile.lean", "translate-config", "toml"])
         .arg(&config)
         .timeout(std::time::Duration::from_secs(60))
         .run()
         .map_err(proc_err)?;
     checked_output(&out, "lake translate-config")?;
-    fs::read_to_string(config)
+    let translated = fs::read_to_string(config)?;
+    if let Ok(mut memo) = translate_config_memo().lock() {
+        memo.insert(key, translated.clone());
+    }
+    Ok(translated)
+}
+
+/// Records the local dependencies declared by the Lake input at `rel` (relative to `root`).
+///
+/// Nested subpackage configurations resolve their paths against their own directory, so every
+/// recorded dependency is relative to `root`.
+fn dependencies(
+    root: &Path,
+    rel: &Path,
+    bytes: &[u8],
+    deps: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
+    let base = rel.parent().unwrap_or_else(|| Path::new(""));
+    let mut local = BTreeSet::new();
+    match rel.file_name().and_then(|name| name.to_str()) {
+        Some("lakefile.toml") => {
+            toml_dependencies(std::str::from_utf8(bytes).map_err(Error::other)?, &mut local)?;
+        }
+        Some("lakefile.lean") => {
+            toml_dependencies(&translate_config(&root.join(base), bytes)?, &mut local)?;
+        }
+        Some("lake-manifest.json") => {
+            let manifest: Manifest = serde_json::from_slice(bytes).map_err(Error::other)?;
+            for package in manifest.packages {
+                if let Source::Path { dir } = package {
+                    local.insert(dir);
+                }
+            }
+        }
+        _ => {}
+    }
+    for dep in local {
+        if dep.as_os_str().is_empty() {
+            return Err(Error::other(format!(
+                "empty Lake dependency path in {}",
+                root.join(base).display()
+            )));
+        }
+        deps.insert(base.join(dep));
+    }
+    Ok(())
 }
 
 pub(super) fn tools_roots(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
@@ -189,15 +267,7 @@ pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
             let bytes = fs::read(&file).map_err(|e| at(&file, &e))?;
             update_len_prefixed(&mut h, rel.as_os_str().as_encoded_bytes());
             update_len_prefixed(&mut h, &bytes);
-            if rel == Path::new("lake-manifest.json") {
-                let manifest: Manifest =
-                    serde_json::from_slice(&bytes).map_err(|e| at(&file, &Error::other(e)))?;
-                for package in manifest.packages {
-                    if let Source::Path { dir } = package {
-                        deps.insert(dir);
-                    }
-                }
-            }
+            dependencies(&root, rel, &bytes, &mut deps).map_err(|e| at(&file, &e))?;
         }
         h.update(&(deps.len() as u64).to_le_bytes());
         for dep in deps {
@@ -330,6 +400,65 @@ require helper from
         fs::remove_dir_all(&leaf)?;
         let err = package_digest(&root).expect_err("missing transitive dependency");
         assert!(err.to_string().contains("leaf"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn nested_subpackage_dependencies_resolve_against_their_parent() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("root");
+        let helper = tmp.path().join("helper");
+        let leaf = tmp.path().join("leaf");
+        for dir in [&root, &root.join("Spec"), &helper, &leaf] {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(root.join("lakefile.toml"), "name='root'")?;
+        fs::write(
+            root.join("Spec/lakefile.toml"),
+            "[[require]]\nname='helper'\npath='../../helper'",
+        )?;
+        fs::write(
+            root.join("Spec/lake-manifest.json"),
+            r#"{"packages":[{"type":"path","name":"leaf","dir":"../../leaf"},{"type":"reservoir","name":"remote"}]}"#,
+        )?;
+        let helper_proof = helper.join("Proof.lean");
+        let leaf_proof = leaf.join("Proof.lean");
+        fs::write(&helper_proof, "def n := 1")?;
+        fs::write(&leaf_proof, "def m := 1")?;
+        let initial = package_digest(&root)?;
+        assert_eq!(initial, package_digest(&root)?);
+        fs::write(&helper_proof, "def n := 2")?;
+        let helper_changed = package_digest(&root)?;
+        assert_ne!(initial, helper_changed);
+        fs::write(&leaf_proof, "def m := 2")?;
+        assert_ne!(helper_changed, package_digest(&root)?);
+
+        let mut deps = BTreeSet::new();
+        dependencies(
+            &root,
+            Path::new("Spec/lakefile.toml"),
+            b"[[require]]\nname='helper'\npath='../../helper'",
+            &mut deps,
+        )?;
+        assert_eq!(deps, BTreeSet::from([PathBuf::from("Spec/../../helper")]));
+        Ok(())
+    }
+
+    #[test]
+    fn translate_config_is_memoized_on_directory_and_lakefile_digest() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("pkg");
+        fs::create_dir(&dir)?;
+        let lakefile = b"import Lake\nopen Lake DSL\npackage pkg\n";
+        let seeded = "[[require]]\nname='seeded'\npath='../seeded'\n".to_owned();
+        translate_config_memo()
+            .lock()
+            .expect("memo")
+            .insert((dir.clone(), *blake3::hash(lakefile).as_bytes()), seeded.clone());
+        assert_eq!(translate_config(&dir, lakefile)?, seeded);
+        let mut deps = BTreeSet::new();
+        dependencies(tmp.path(), Path::new("pkg/lakefile.lean"), lakefile, &mut deps)?;
+        assert_eq!(deps, BTreeSet::from([PathBuf::from("pkg/../seeded")]));
         Ok(())
     }
 

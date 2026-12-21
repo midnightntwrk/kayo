@@ -91,9 +91,25 @@ pub(super) struct World<'a> {
     pub(super) call_fuel: Rc<Cell<u64>>,
     /// Opt-in dense semantic coverage collector (`None` during normal evaluation = zero overhead).
     pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
+    /// Lazily computed local slot count per function, used to presize call frames.
+    pub(super) frame_lens: Rc<RefCell<BTreeMap<String, u32>>>,
 }
 
 impl World<'_> {
+    /// Number of local slots a call frame of `f` needs.
+    pub(super) fn frame_len(&self, f: &FnDecl) -> u32 {
+        if let Some(&n) = self.frame_lens.borrow().get(f.name.as_str()) {
+            return n;
+        }
+        let exprs = [Some(&f.body), f.requires.as_ref(), f.decreases.as_ref()];
+        let n = crate::lang::val::frame_len_of(
+            f.params.iter().map(|p| p.id),
+            exprs.into_iter().flatten(),
+        );
+        self.frame_lens.borrow_mut().insert(f.name.clone(), n);
+        n
+    }
+
     /// Lazily evaluate and memoize a top-level `const` in `mode = 0` (`World-1` purity).
     pub(super) fn resolve_const(&self, name: &str) -> EvalFlow {
         let Some(&idx) = self.const_index.get(name) else {
@@ -117,7 +133,7 @@ impl World<'_> {
             owned_world = with_mode(self, 0);
             &owned_world
         };
-        let res = eval_expr(&c.value, eval_world, &Env::new());
+        let res = eval_expr(&c.value, eval_world, &mut Env::new());
         self.const_active.borrow_mut()[idx] = false;
         match res {
             EvalFlow::Ok(v) => {
@@ -281,11 +297,11 @@ pub fn eval_tests_batch_with_wasm_hooks(
 
 fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'_>) -> EvalOutcome {
     world.mode = 2;
-    let env = Env::new();
-    let result = match eval_hook_binds(&test.hook_binds, world, &env) {
+    let mut env = Env::new();
+    let result = match eval_hook_binds(&test.hook_binds, world, &mut env) {
         Ok(hooks) => {
             world.hooks = hooks;
-            eval_expr(&test.body, world, &env)
+            eval_expr(&test.body, world, &mut env)
         }
         Err(flow) => flow,
     };
@@ -301,9 +317,9 @@ fn eval_test_in_world(test: &crate::lang::core_ir::TestDecl, world: &mut World<'
 pub(super) fn eval_hook_binds(
     binds: &[HookBind],
     w: &World<'_>,
-    env: &Env,
+    env: &mut Env,
 ) -> Result<Vec<HookEntry>, EvalFlow> {
-    let value = |expr, error: &str| match eval_expr(expr, w, env) {
+    let mut value = |expr, error: &str| match eval_expr(expr, w, env) {
         EvalFlow::Ok(v) => Ok(v),
         EvalFlow::PropNone | EvalFlow::PropErr(_) => Err(EvalFlow::Refused(error.to_owned())),
         flow => Err(flow),
@@ -392,6 +408,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         call_depth: Rc::clone(&w.call_depth),
         call_fuel: Rc::clone(&w.call_fuel),
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
+        frame_lens: Rc::clone(&w.frame_lens),
     }
 }
 
@@ -420,6 +437,7 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         call_depth: Rc::clone(&w.call_depth),
         call_fuel: Rc::clone(&w.call_fuel),
         rich_cov: w.rich_cov.as_ref().map(Rc::clone),
+        frame_lens: Rc::clone(&w.frame_lens),
     }
 }
 
@@ -480,12 +498,17 @@ fn function_world<'a>(
         call_depth: Rc::new(Cell::new(0)),
         call_fuel: Rc::new(Cell::new(DEFAULT_CALL_FUEL)),
         rich_cov: None,
+        frame_lens: Rc::new(RefCell::new(BTreeMap::new())),
     }
 }
 
 /// Evaluate a single [`crate::lang::core_ir::TestDecl`] against a pinned `base_program` using
-/// a prebuilt `Arc<CoverageSchema>` (ZERO World-1 cloning and ZERO `CoverageSchema` rebuild per
-/// corpus vector!).
+/// a prebuilt `Arc<CoverageSchema>` (no World-1 cloning and no `CoverageSchema` rebuild per
+/// corpus vector).
+///
+/// When `schema` was built for a program with a different coverage site layout,
+/// a schema for `base_program` is built instead,
+/// so dense site IDs never attribute hits to another program's branches.
 #[must_use]
 pub fn eval_test_with_shared_schema(
     base_program: &CoreProgram,
@@ -493,8 +516,13 @@ pub fn eval_test_with_shared_schema(
     schema: &Arc<crate::lang::coverage::CoverageSchema>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
+    let schema = if schema.matches_program(base_program) {
+        Arc::clone(schema)
+    } else {
+        Arc::new(crate::lang::coverage::CoverageSchema::from_program(base_program))
+    };
     let collector = Rc::new(RefCell::new(
-        crate::lang::coverage::RichCoverageCollector::from_shared(Arc::clone(schema)),
+        crate::lang::coverage::RichCoverageCollector::from_shared(schema),
     ));
     let mut world = function_world(base_program, wasm_hooks);
     world.rich_cov = Some(Rc::clone(&collector));
@@ -600,7 +628,7 @@ pub fn eval_query_by_name(
     for (p, v) in q.params.iter().zip(args) {
         qenv.insert(p.id, coerce_type(&p.ty, v));
     }
-    match eval_expr(&q.body, &world, &qenv) {
+    match eval_expr(&q.body, &world, &mut qenv) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(coerce_type(&q.ret_ty, v)),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),
         EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
@@ -647,7 +675,7 @@ pub fn grammar_roundtrip(
     if grammar::grammar_parse_str(g, &text, &world) != Val::Some(ast) {
         return Err(format!("AST roundtrip mismatch on {text:?}"));
     }
-    let tree = crate::lang::cst::parse_cst_lr(g, source).ok_or("CST parse refused")?;
+    let tree = crate::lang::cst::cst_tree_from_green(g, source).ok_or("CST parse refused")?;
     if crate::lang::cst::unparse_cst(&tree) != source {
         return Err("CST roundtrip mismatch".into());
     }

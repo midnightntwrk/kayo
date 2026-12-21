@@ -559,6 +559,13 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
                     "                let __elem = __ch.pop().unwrap_or({val_enum}::Unit); let _ = __ch.pop(); let mut __xs = match __ch.pop() {{ Some({val_enum}::List(v)) => v, _ => return Ok(None) }}; __xs.push(__elem); ({lhs}, {pop_n}, {val_enum}::List(__xs))"
                 );
             }
+            CfgAction::PassThrough if pop_n > 1 => {
+                // Trailing-separator production `L -> L sep`: pass slot 0, drop the separator.
+                let _ = writeln!(
+                    out,
+                    "                let __v = __ch.drain(..).next().unwrap_or({val_enum}::Unit); ({lhs}, {pop_n}, __v)"
+                );
+            }
             CfgAction::PassThrough => {
                 let _ = writeln!(
                     out,
@@ -925,7 +932,10 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                                     call_single("__el")
                                 );
                             }
-                            GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep) => {
+                            GrammarRepeat::Sep0(sep)
+                            | GrammarRepeat::Sep1(sep)
+                            | GrammarRepeat::Sep0Trailing(sep)
+                            | GrammarRepeat::Sep1Trailing(sep) => {
                                 let _ = writeln!(
                                     trial_code,
                                     "        for (__i, __el) in __a_{var}.iter().enumerate() {{ if __i > 0 {{ out.push(String::from({sep:?})); }} if !{} {{ return false; }} }}",

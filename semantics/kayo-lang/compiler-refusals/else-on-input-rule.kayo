@@ -1,0 +1,8 @@
+machine Counter {
+    tapes { n: Int }
+    rule bump() {
+        n: x => x + 1,
+    } where {
+        requires x < 10 else { n => 0; };
+    }
+}

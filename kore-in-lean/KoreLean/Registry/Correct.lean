@@ -112,4 +112,75 @@ theorem withDefaults_fresh {ps : Table} (hv : rs.lookup k = none) :
     · have miss : (k == key) = false := Bool.eq_false_iff.mpr (fun he => same (eq_of_beq he))
       cases eq : rs.lookup key <;> simp [eq, List.lookup_cons, miss, ih]
 
+theorem Parameter.policy_default_iff {p : Parameter} {name : String} {picks : List String}
+    (hd : p.decision = .policy name picks) :
+    p.executionDefault? = some name ↔ recognizedPolicy name = true := by
+  simp [executionDefault?, policy?, hd]
+
+theorem Parameter.wellFormed_policy {p : Parameter} {name : String} {picks : List String}
+    (wf : p.wellFormed = true) (hd : p.decision = .policy name picks) :
+    p.executionDefault? = some name ∧ name ∈ p.values ∧ picks ≠ [] ∧
+    ∀ v ∈ picks, v ∈ p.alternatives := by
+  simp [Parameter.wellFormed, hd] at wf
+  have ok := wf.2.1.1.2
+  exact ⟨(policy_default_iff hd).2 ok, by simp [values, policy?, hd, ok],
+    wf.2.1.2, wf.2.2⟩
+
+theorem Parameter.executionDefault_allowed {p : Parameter} {v : String}
+    (wf : p.wellFormed = true) (h : p.executionDefault? = some v) : v ∈ p.values := by
+  cases hd : p.decision with
+  | fixed x =>
+    simp [executionDefault?, hd] at h
+    simp [Parameter.wellFormed, hd] at wf
+    exact List.mem_append_left _ (h ▸ wf.2)
+  | policy name picks =>
+    have ok := wellFormed_policy wf hd
+    rw [ok.1] at h
+    exact Option.some.inj h ▸ ok.2.1
+  | undecided => simp [executionDefault?, hd] at h
+
+theorem executionDefaults_valid_of_keys
+    (keys : (ps.map fun p => p.point.key).Nodup)
+    (ok : ps.all Parameter.wellFormed = true) : Valid ps (executionDefaults ps) := by
+  have sub (rows : Table) : ((executionDefaults rows).map Prod.fst).Sublist
+      (rows.map fun p => p.point.key) := by
+    induction rows with
+    | nil => exact .slnil
+    | cons p rows ih =>
+      simp only [executionDefaults, List.filterMap_cons, List.map_cons]
+      cases p.executionDefault? <;> first | exact .cons_cons _ ih | exact .cons _ ih
+  refine ⟨keys.sublist (sub _), ?_⟩
+  intro kv mem
+  obtain ⟨p, hp, found⟩ := List.mem_filterMap.mp mem
+  obtain ⟨v, hv, rfl⟩ := Option.map_eq_some_iff.mp found
+  exact ⟨p, hp, rfl, Parameter.executionDefault_allowed (List.all_eq_true.mp ok p hp) hv⟩
+
+theorem executionDefaults_valid (wf : wellFormed ps = true) : Valid ps (executionDefaults ps) := by
+  simp only [wellFormed, Bool.and_eq_true, decide_eq_true_eq] at wf
+  exact executionDefaults_valid_of_keys wf.1.2 wf.1.1
+
+theorem executionDefaults_lookup {p : Parameter} (wf : wellFormed ps = true) (hp : p ∈ ps) :
+    (executionDefaults ps).lookup p.point.key = p.executionDefault? := by
+  cases hd : p.executionDefault? with
+  | some v =>
+    exact (executionDefaults_valid wf).lookup.mpr
+      (List.mem_filterMap.mpr ⟨p, hp, by simp [hd]⟩)
+  | none =>
+    cases hl : (executionDefaults ps).lookup p.point.key with
+    | none => rfl
+    | some v =>
+      obtain ⟨q, hq, found⟩ := List.mem_filterMap.mp (lookup_mem hl)
+      obtain ⟨w, hw, eq⟩ := Option.map_eq_some_iff.mp found
+      simp only [wellFormed, Bool.and_eq_true, decide_eq_true_eq] at wf
+      obtain rfl := by_key wf.1.2 hq hp (Prod.mk.inj eq).1
+      rw [hd] at hw
+      contradiction
+
+theorem policy_resolution_iff {p : Parameter} {name : String} {picks : List String}
+    (wf : wellFormed ps = true) (hp : p ∈ ps) (hd : p.decision = .policy name picks) :
+    resolve p [] true = .consult name picks ↔
+      (executionDefaults ps).lookup p.point.key = some name := by
+  rw [executionDefaults_lookup wf hp, Parameter.policy_default_iff hd]
+  simp [resolve, selected, hd]
+
 end KoreLean.Registry

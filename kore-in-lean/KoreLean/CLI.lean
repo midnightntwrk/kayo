@@ -73,7 +73,7 @@ def evaluate (text root initial : String) (readings : Readings) (limit : Option 
     let x := { request with evalMode := mode }
     if !Registry.accepts Registry.parameters x.readings then
       let r : Exec.Report := ⟨.unsupported "unsupported:readings-inadmissible", .inadmissible⟩
-      return .answer r.answer (replay && Exec.verify Builtin.defaultHost x r)
+      return .answer r.answer (replay && Exec.verify Exec.defaultCompiler x r)
     let some budget := limit <|> Exec.Ground.budget? x
       | return .error "option_error" "no ground bound for this request and readings, use a numeric budget"
     let cache := Builtin.Equality.prepare x.signature x.readings
@@ -84,12 +84,12 @@ def evaluate (text root initial : String) (readings : Readings) (limit : Option 
         return .error "input_error" "inconsistent equation index"
       if (ctx.sig.result? x.start).isNone then return .error "input_error" "missing start sort"
       return .exhausted
-    if let some e := Rulings.Structural.beforeSearch host x then
+    if let some e := Rulings.Structural.beforeSearch Backend.runtimeCompiler x then
       return .answer e (replay && Rulings.Structural.replay host x e)
-    let detect := Rulings.Structural.detector text cache host
-    let some r := Exec.concludeValid detect host x budget | return .exhausted
-    let r := if (Exec.gate x).isSome then r else Exec.refineEnd host x r
-    let r := Exec.retry host x budget r
-    return .answer r.answer (replay && Exec.confirm detect host x r)
+    let detect := Rulings.Structural.detector ⟨text, initial⟩ cache host
+    let some r := Exec.concludeValid detect Backend.runtimeCompiler x budget | return .exhausted
+    let r := if (Exec.gate x).isSome then r else Exec.refineEnd Backend.runtimeCompiler x r
+    let r := Exec.retry Backend.runtimeCompiler x budget r
+    return .answer r.answer (replay && Exec.confirm detect Backend.runtimeCompiler x r)
 
 end KoreLean.CLI

@@ -4,7 +4,7 @@
 use super::grammar_analysis::GrammarClassRequirement;
 use super::review::CaseReviewStatus;
 use super::{
-    AuditOptions, AuditReport, AxisScore, CaseAuditEntry, CuratedMutationSummary,
+    AuditReport, AxisScore, CaseAuditEntry, CuratedMutationSummary, EffectiveExecutionPlan,
     FlowAuditMetadata, FlowPropertyResult, GapItem, GapSeverity, LegCellStatus, LegHeader,
     LegRunStatus, ProofAuditSummary, SpecCoverageReport, SubjectRow,
 };
@@ -24,7 +24,7 @@ pub(super) fn finalize_audit_report(
     mode: String,
     git_head: Option<String>,
     flow_meta: &FlowAuditMetadata,
-    opts: &AuditOptions,
+    plan: &EffectiveExecutionPlan,
     subjects: Vec<SubjectRow>,
     no_tests: bool,
     corpus_len: usize,
@@ -398,7 +398,7 @@ pub(super) fn finalize_audit_report(
             });
         }
     }
-    if opts.run_mutations {
+    if plan.mutations.value {
         axes.push(AxisScore::build(
             "coverage",
             "mutations",
@@ -498,7 +498,7 @@ pub(super) fn finalize_audit_report(
             "proofs",
         ));
     }
-    if opts.run_prove {
+    if plan.z3_proofs.value {
         if proofs.laws_total > 0 {
             axes.push(AxisScore::build(
                 "proofs",
@@ -508,7 +508,7 @@ pub(super) fn finalize_audit_report(
                 proofs.laws_proved,
                 proofs.laws_refuted,
                 0,
-                proofs.laws_unknown,
+                proofs.laws_unknown + proofs.laws_tool_error,
                 "proofs",
             ));
             for (law, status) in &proofs.lean_checks {
@@ -904,11 +904,14 @@ pub(super) fn finalize_audit_report(
         ));
     }
 
+    gate_failures.extend(plan.unmet_manifest_requirements.iter().cloned());
+
     let soundness_ok = soundness_failures.is_empty();
     let gate_ok = gate_failures.is_empty();
 
     AuditReport {
         phase_timings_ms: None,
+        plan: Some(Box::new(plan.clone())),
         canonical_legs,
         cache_hits: 0,
         cache_misses: 0,

@@ -292,9 +292,9 @@ def heldRefused (label body root start : String) : IO Unit := do
   let x ← written body root start invalid
   let host := Backend.runtime.host x
   expect (label ++ " validity") (P1.refusal x == some "kk:t815-dv-outside-domain" &&
-    (Exec.run host x 200).map (·.answer) == some refusal815)
+    (Exec.run Backend.runtimeCompiler x 200).map (·.answer) == some refusal815)
   let some early := SetImage.detect host x <|> SetImage.sliced host x | fail (label ++ " route")
-  expect (label ++ " structural") ((Structural.beforeSearch host x).isNone &&
+  expect (label ++ " structural") ((Structural.beforeSearch Backend.runtimeCompiler x).isNone &&
     !Structural.replay host x early)
   expect (label ++ " default")
     ((← answer (label ++ " default") body root start (← readings [])) matches .finals [_])
@@ -338,23 +338,22 @@ def wordRuleBothFrames : IO Unit := do
 
 def structuralVersusGraphReplay : IO Unit := do
   let rs ← readings []
+  let compile := Backend.runtimeCompiler
   for id in ["c7600-endkind-und-setvar-hooked-sort","c9200-r13sound-set-image",
       "c10806-held-dv-sibling-rule-at-head","c10807-held-dv-sibling-constant-argument"] do
     let (text,root,start) ← control id
     let x ← elaborated text root start rs
-    let host := (Backend.runtimePlugin x (Builtin.Equality.prepare x.signature x.readings)).host
-    let some e := Structural.beforeSearch host x | fail s!"{id} structural route"
+    let some e := Structural.beforeSearch compile x | fail s!"{id} structural route"
     let graph := match e with
-      | .finals fs => Exec.verify host x ⟨e,.graph (fs.map fun p => ⟨x.start,⟨[p],[]⟩⟩)⟩
+      | .finals fs => Exec.verify compile x ⟨e,.graph (fs.map fun p => ⟨x.start,⟨[p],[]⟩⟩)⟩
       | _ => false
-    expect ("structuralVersusGraphReplay " ++ id) (Structural.replay host x e && !graph &&
+    expect ("structuralVersusGraphReplay " ++ id) (Structural.replay (compile x) x e && !graph &&
       (← answer ("structuralVersusGraphReplay " ++ id) text root start rs) == e)
   let (text,root,start) ← control "c91-alias-applied"
   let x ← elaborated text root start rs
-  let host := (Backend.runtimePlugin x (Builtin.Equality.prepare x.signature x.readings)).host
-  let some r := Exec.runValid host x 200 | fail "graph route"
-  expect "structuralVersusGraphReplay graph" ((Structural.beforeSearch host x).isNone &&
-    r.answer == .finals [b] && Exec.verify host x r && !Structural.replay host x r.answer)
+  let some r := Exec.runValid compile x 200 | fail "graph route"
+  expect "structuralVersusGraphReplay graph" ((Structural.beforeSearch compile x).isNone &&
+    r.answer == .finals [b] && Exec.verify compile x r && !Structural.replay (compile x) x r.answer)
   IO.println "structuralVersusGraphReplay  both certificate routes"
 
 def strictFormals : IO Unit := do

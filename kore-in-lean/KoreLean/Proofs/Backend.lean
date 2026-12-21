@@ -297,28 +297,14 @@ theorem Sound.prepared (h : b.Sound) (ok : b.Supports std) (valid : P1.Answerabl
     ∀ step, prepare x (b.host x) = .ok step → StepSound std x step :=
   Sweep.prepared valid (Sweep.valid_of_basis valid (h.basis ok valid))
 
--- Keep the evaluator opaque while checking the pointwise choice of host.
--- Unfolding Answers at two different evaluator heads can otherwise expand
--- the entire interpreter during kernel conversion.
-private theorem select_t1 (family : Request → Evaluator) (k : Catalogue)
-    (each : ∀ r, Obligations.T1 k (family r)) :
-    Obligations.T1 k (fun r => family r r) :=
-  fun r => each r r
-
-private theorem selected_answer (family : Request → Evaluator) {a : End}
-    (h : Answers (fun r => family r r) x a) : Answers (family x) x a := h
-
 theorem t1 (b : Backend) (k : Catalogue) : Obligations.T1 k.withSourceValidity b.evaluate :=
-  select_t1 (fun r => Exec.evaluator (b.host r)) k.withSourceValidity
-    (fun r => Exec.t1_source k (b.host r))
+  Exec.t1_source k b.host
 
 theorem t2 (b : Backend) : Obligations.T2 b.evaluate :=
-  fun x => Exec.t2 (b.host x) x
+  Exec.t2 b.host
 
 theorem unique {a d : End} (ha : Answers b.evaluate x a) (hd : Answers b.evaluate x d) :
     a = d :=
-  Exec.answer_unique (host := b.host x) (x := x)
-    (selected_answer (fun r => Exec.evaluator (b.host r)) ha)
-    (selected_answer (fun r => Exec.evaluator (b.host r)) hd)
+  Exec.answer_unique (host := b.host) (x := x) ha hd
 
 end KoreLean.Backend

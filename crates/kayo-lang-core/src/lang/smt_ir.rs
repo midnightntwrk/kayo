@@ -99,6 +99,59 @@ enum SmtArithOp {
     TruncRem,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmtBvOp {
+    Clz,
+    Ctz,
+    Popcnt,
+    Rotl,
+    Rotr,
+    LtS,
+    LeS,
+    GtS,
+    GeS,
+    DivS,
+    RemS,
+    ShrSMasked,
+    ShrSSat,
+    Sext,
+}
+
+impl SmtBvOp {
+    const fn of(op: B) -> Option<(Self, Mode)> {
+        Some(match op {
+            B::IntClz(_) => (Self::Clz, Mode::Wrapping),
+            B::IntCtz(_) => (Self::Ctz, Mode::Wrapping),
+            B::IntPopcnt(_) => (Self::Popcnt, Mode::Wrapping),
+            B::IntRotl(_) => (Self::Rotl, Mode::Wrapping),
+            B::IntRotr(_) => (Self::Rotr, Mode::Wrapping),
+            B::IntLtS(_) => (Self::LtS, Mode::Wrapping),
+            B::IntLeS(_) => (Self::LeS, Mode::Wrapping),
+            B::IntGtS(_) => (Self::GtS, Mode::Wrapping),
+            B::IntGeS(_) => (Self::GeS, Mode::Wrapping),
+            B::IntDivS(_) => (Self::DivS, Mode::Checked),
+            B::IntRemS(_) => (Self::RemS, Mode::Checked),
+            B::IntCheckedDivS(_) => (Self::DivS, Mode::Optional),
+            B::IntCheckedRemS(_) => (Self::RemS, Mode::Optional),
+            B::IntShrSMasked(_) => (Self::ShrSMasked, Mode::Wrapping),
+            B::IntShrSSat(_) => (Self::ShrSSat, Mode::Wrapping),
+            B::IntSext(_) => (Self::Sext, Mode::Checked),
+            _ => return None,
+        })
+    }
+
+    const fn is_comparison(self) -> bool {
+        matches!(self, Self::LtS | Self::LeS | Self::GtS | Self::GeS)
+    }
+
+    const fn arity(self) -> usize {
+        match self {
+            Self::Clz | Self::Ctz | Self::Popcnt => 1,
+            _ => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Checked,
     Wrapping,
@@ -131,6 +184,7 @@ enum SmtExpr {
     Coerce(IntWidth, IntWidth, Box<SmtExpr>),
     Ite(Box<SmtExpr>, Box<SmtExpr>, Box<SmtExpr>),
     Let(SmtVarId, SmtSort, Box<SmtExpr>, Box<SmtExpr>),
+    Bv(Mode, SmtBvOp, W, Vec<SmtExpr>),
 }
 
 fn scalar(ty: &TypeExpr) -> Result<SmtSort, ()> {
@@ -200,6 +254,13 @@ impl E {
             | Self::BoolBin(..)
             | Self::Cmp(..) => SmtSort::Bool,
             Self::Ite(_, t, _) | Self::Let(_, _, _, t) => t.sort(),
+            Self::Bv(_, op, w, _) => {
+                if op.is_comparison() {
+                    SmtSort::Bool
+                } else {
+                    SmtSort::Int(*w)
+                }
+            }
         }
     }
     fn width(&self) -> Option<W> {
@@ -549,6 +610,23 @@ impl<'a> Lower<'a> {
     fn width_op(&mut self, op: B, args: &[Expr], env: &Scope, depth: usize) -> Option<E> {
         if let Some(e) = self.float_op(op, args, env, depth) {
             return Some(e);
+        }
+        if let Some((bv, mode)) = SmtBvOp::of(op) {
+            let w = op.width()?;
+            if !w.supports_fixed_width_bits() || args.len() != bv.arity() {
+                return None;
+            }
+            let mut lowered = Vec::with_capacity(args.len());
+            for (i, arg) in args.iter().enumerate() {
+                let raw = self.lower_to_smt_ir(arg, env, depth)?;
+                let target = if bv == SmtBvOp::Sext && i == 1 {
+                    TypeExpr::U32
+                } else {
+                    w.to_type_expr()
+                };
+                lowered.push(raw.coerce(&target)?);
+            }
+            return Some(E::Bv(mode, bv, w, lowered));
         }
         let [a, b] = args else { return None };
         let w = op.width()?;
@@ -953,6 +1031,20 @@ impl<'a> Lower<'a> {
         }
         Some(env)
     }
+    /// A `VarId` already bound in the same head or pattern is a non-linear occurrence: it
+    /// constrains equality instead of rebinding.
+    fn bind_or_guard(&mut self, id: u32, v: Binding, bindings: &mut Scope) -> Option<()> {
+        if let Some(prev) = bindings.get(&id) {
+            let (a, b) = (prev.expr()?, v.expr()?);
+            if a.sort() != b.sort() {
+                return None;
+            }
+            self.query.guards.push(a.equal(b));
+        } else {
+            bindings.insert(id, v);
+        }
+        Some(())
+    }
     fn pattern(&mut self, p: &Pat, v: &Binding, bindings: &mut Scope) -> Option<()> {
         match p {
             Pat::EqVar(n) => {
@@ -962,16 +1054,21 @@ impl<'a> Lower<'a> {
                 }
                 self.query.guards.push(prev.expr()?.equal(v.expr()?));
             }
-            Pat::Bind(n) | Pat::At(n, ..) => {
+            Pat::Bind(n) => {
                 bindings.insert(n.id, v.clone());
-                if let Pat::At(_, inner) = p {
-                    self.pattern(inner, v, bindings)?;
-                }
             }
-            Pat::BigInt(n) => self
+            Pat::At(n, inner) => {
+                self.bind_or_guard(n.id, v.clone(), bindings)?;
+                self.pattern(inner, v, bindings)?;
+            }
+            Pat::BigZ(n) => self
                 .query
                 .guards
-                .push(v.expr()?.equal(E::IntLit(n.clone(), W::Int))),
+                .push(v.expr()?.equal(E::IntLit(n.to_string(), W::Int))),
+            Pat::U256(n) => self
+                .query
+                .guards
+                .push(v.expr()?.equal(E::IntLit(n.to_dec_string(), W::Int))),
             Pat::Int(n) => self
                 .query
                 .guards
@@ -1011,8 +1108,7 @@ impl<'a> Lower<'a> {
         Some(())
     }
 
-    fn state(&mut self, m: &CoreMachine, p: &StatePat) -> Option<Scope> {
-        let mut scope = Scope::new();
+    fn state(&mut self, m: &CoreMachine, p: &StatePat, scope: &mut Scope) -> Option<()> {
         match p {
             StatePat::Unit(_) => {}
             StatePat::Tuple(name, ps) => {
@@ -1022,7 +1118,7 @@ impl<'a> Lower<'a> {
                 }
                 for (i, (pat, ty)) in ps.iter().zip(types).enumerate() {
                     let v = Binding::Scalar(self.shared_input(format!("state.{i}"), ty)?);
-                    self.pattern(pat, &v, &mut scope)?;
+                    self.pattern(pat, &v, scope)?;
                 }
             }
             StatePat::Struct(name, fields) => {
@@ -1035,7 +1131,7 @@ impl<'a> Lower<'a> {
                     let f = m.state_fields(name).iter().find(|f| f.name == *key)?;
                     let v = Binding::Scalar(self.shared_input(format!("state.{key}"), &f.ty)?);
                     if let FieldPat::Named(_, pat) = field {
-                        self.pattern(pat, &v, &mut scope)?;
+                        self.pattern(pat, &v, scope)?;
                     } else if let FieldPat::Shorthand(n) = field
                         && scope.insert(n.id, v).is_some()
                     {
@@ -1044,7 +1140,7 @@ impl<'a> Lower<'a> {
                 }
             }
         }
-        Some(scope)
+        Some(())
     }
 
     #[expect(
@@ -1068,7 +1164,7 @@ impl<'a> Lower<'a> {
             Pat::At(v, inner) => {
                 let sort = scalar(ty).unwrap_or(SmtSort::Int(W::Int));
                 if let Some(e) = self.application(path.to_owned(), vec![], sort) {
-                    bindings.insert(v.id, Binding::Scalar(e));
+                    let _ = self.bind_or_guard(v.id, Binding::Scalar(e), bindings);
                 }
                 self.bind_projected_pattern(inner, ty, path, bindings);
             }
@@ -1085,12 +1181,13 @@ impl<'a> Lower<'a> {
                     self.query.guards.push(e.equal(E::IntLit(n.to_string(), w)));
                 }
             }
-            Pat::BigInt(s) => {
+            p @ (Pat::BigZ(_) | Pat::U256(_)) => {
+                let s = p.big_decimal().unwrap_or_default();
                 if let Ok(sort) = scalar(ty)
                     && let Some(w) = sort.int_width()
                     && let Some(e) = self.application(path.to_owned(), vec![], sort)
                 {
-                    self.query.guards.push(e.equal(E::IntLit(s.clone(), w)));
+                    self.query.guards.push(e.equal(E::IntLit(s, w)));
                 }
             }
             Pat::Some(inner) => {
@@ -1252,7 +1349,7 @@ impl<'a> Lower<'a> {
                 true
             }
             Pat::At(v, inner) => {
-                bindings.insert(v.id, Binding::Scalar(val.clone()));
+                let _ = self.bind_or_guard(v.id, Binding::Scalar(val.clone()), bindings);
                 self.bind_projected_val_pat(inner, ty, val, bindings)
             }
             Pat::Tuple(a, b) => {
@@ -1457,6 +1554,44 @@ impl<'a> Lower<'a> {
         }
     }
 
+    fn unconstrained(&mut self, sort: SmtSort) -> E {
+        let id = self.fresh();
+        self.query.inputs.push((id, sort));
+        E::variable(id, sort)
+    }
+
+    /// Lowers the payload arm `pat => body` of a recognized two-arm match. A strict identity
+    /// projection `x => x` is the payload itself; any other body is lowered under the
+    /// projected bindings of `pat`, and `None` means the caller must not constrain the value.
+    fn lower_arm_body(
+        &mut self,
+        pat: &Pat,
+        payload_ty: &TypeExpr,
+        payload: E,
+        body: &Expr,
+        env: &Scope,
+        depth: usize,
+    ) -> Option<E> {
+        if let (Pat::Bind(x), Expr::Var(y, _)) = (pat, body)
+            && x.id == y.id
+        {
+            return Some(payload);
+        }
+        let saved = self.query.guards.len();
+        let mut bindings = Scope::new();
+        let lowered = if self.bind_projected_val_pat(pat, payload_ty, &payload, &mut bindings) {
+            let mut env2 = env.clone();
+            env2.extend(bindings);
+            self.lower_to_smt_ir(body, &env2, depth + 2)
+        } else {
+            None
+        };
+        if lowered.is_none() {
+            self.query.guards.truncate(saved);
+        }
+        lowered
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "abstract overlap lowering handles match-on-Result, List::get, and generic Option/Result try forms"
@@ -1477,20 +1612,36 @@ impl<'a> Lower<'a> {
         if let Expr::Match {
             scrutinee, arms, ..
         } = inner
-            && arms.len() == 2
+            && simple_two_arm_match(arms)
         {
             let sv = self.lower_to_smt_ir(scrutinee, env, depth + 1)?;
             let is_ok = self.application("res:ok".to_owned(), vec![sv.clone()], SmtSort::Bool)?;
+            let (ok_ty, err_ty) = match scrutinee.ty().repr() {
+                Some(TypeExpr::Result(t, e)) => (*t, *e),
+                _ => (TypeExpr::Int, TypeExpr::Int),
+            };
             match (&arms[0], &arms[1]) {
-                ((Pat::Ok(_), Expr::Some(..)), (Pat::Err(_) | Pat::Wild, Expr::None(_)))
-                | ((Pat::Err(_) | Pat::Wild, Expr::None(_)), (Pat::Ok(_), Expr::Some(..))) => {
+                ((Pat::Ok(p), Expr::Some(body, _)), (Pat::Err(_) | Pat::Wild, Expr::None(_)))
+                | ((Pat::Err(_), Expr::None(_)), (Pat::Ok(p), Expr::Some(body, _))) => {
                     self.query.guards.push(is_ok);
-                    return self.application("res:val".to_owned(), vec![sv], sort);
+                    let payload_sort = scalar(&ok_ty).unwrap_or(SmtSort::Int(W::Int));
+                    let payload =
+                        self.application("res:val".to_owned(), vec![sv], payload_sort)?;
+                    let v = self
+                        .lower_arm_body(p, &ok_ty, payload, body, env, depth)
+                        .filter(|v| v.sort() == sort);
+                    return Some(v.unwrap_or_else(|| self.unconstrained(sort)));
                 }
-                ((Pat::Err(_), Expr::Some(..)), (Pat::Ok(_) | Pat::Wild, Expr::None(_)))
-                | ((Pat::Ok(_) | Pat::Wild, Expr::None(_)), (Pat::Err(_), Expr::Some(..))) => {
+                ((Pat::Err(p), Expr::Some(body, _)), (Pat::Ok(_) | Pat::Wild, Expr::None(_)))
+                | ((Pat::Ok(_), Expr::None(_)), (Pat::Err(p), Expr::Some(body, _))) => {
                     self.query.guards.push(E::Not(is_ok.into()));
-                    return self.application("res:err".to_owned(), vec![sv], sort);
+                    let payload_sort = scalar(&err_ty).unwrap_or(SmtSort::Int(W::Int));
+                    let payload =
+                        self.application("res:err".to_owned(), vec![sv], payload_sort)?;
+                    let v = self
+                        .lower_arm_body(p, &err_ty, payload, body, env, depth)
+                        .filter(|v| v.sort() == sort);
+                    return Some(v.unwrap_or_else(|| self.unconstrained(sort)));
                 }
                 (
                     (Pat::Err(_), Expr::Some(..)),
@@ -1502,11 +1653,7 @@ impl<'a> Lower<'a> {
                             ..
                         },
                     ),
-                ) if inner_arms.len() == 2 => {
-                    let ok_ty = match scrutinee.ty().repr() {
-                        Some(TypeExpr::Result(t, _)) => *t,
-                        _ => TypeExpr::Int,
-                    };
+                ) if simple_two_arm_match(inner_arms) => {
                     let ok_val = self.application(
                         "res:val".to_owned(),
                         vec![sv],
@@ -1522,21 +1669,18 @@ impl<'a> Lower<'a> {
                                 (
                                     (Pat::Err(_), Expr::Some(..)),
                                     (Pat::Ok(_) | Pat::Wild, Expr::None(_))
-                                ) | (
-                                    (Pat::Ok(_) | Pat::Wild, Expr::None(_)),
-                                    (Pat::Err(_), Expr::Some(..))
-                                )
+                                ) | ((Pat::Ok(_), Expr::None(_)), (Pat::Err(_), Expr::Some(..)))
                             )
                         {
                             let is_ok2 = self.application(
                                 "res:ok".to_owned(),
-                                vec![sv2.clone()],
+                                vec![sv2],
                                 SmtSort::Bool,
                             )?;
                             self.query.guards.push(E::Not(
                                 E::BoolBin(SmtBoolOp::And, is_ok.into(), is_ok2.into()).into(),
                             ));
-                            return self.application("res:err2".to_owned(), vec![sv2], sort);
+                            return Some(self.unconstrained(sort));
                         }
                     }
                 }
@@ -1583,37 +1727,33 @@ impl<'a> Lower<'a> {
         env: &Scope,
         depth: usize,
     ) -> Option<E> {
-        if !matches!(ty, Ty::Bool) || arms.len() != 2 {
+        if !matches!(ty, Ty::Bool) || !simple_two_arm_match(arms) {
             return None;
         }
         let sv = self.lower_to_smt_ir(scrutinee, env, depth + 1)?;
         match (&arms[0], &arms[1]) {
             ((Pat::Some(_), Expr::Bool(true, _)), (Pat::None | Pat::Wild, Expr::Bool(false, _)))
-            | (
-                (Pat::None | Pat::Wild, Expr::Bool(false, _)),
-                (Pat::Some(_), Expr::Bool(true, _)),
-            ) => self.application("opt:some".to_owned(), vec![sv], SmtSort::Bool),
+            | ((Pat::None, Expr::Bool(false, _)), (Pat::Some(_), Expr::Bool(true, _))) => {
+                self.application("opt:some".to_owned(), vec![sv], SmtSort::Bool)
+            }
             ((Pat::None, Expr::Bool(true, _)), (Pat::Some(_) | Pat::Wild, Expr::Bool(false, _)))
-            | (
-                (Pat::Some(_) | Pat::Wild, Expr::Bool(false, _)),
-                (Pat::None, Expr::Bool(true, _)),
-            ) => Some(E::Not(
-                self.application("opt:some".to_owned(), vec![sv], SmtSort::Bool)?
-                    .into(),
-            )),
+            | ((Pat::Some(_), Expr::Bool(false, _)), (Pat::None, Expr::Bool(true, _))) => {
+                Some(E::Not(
+                    self.application("opt:some".to_owned(), vec![sv], SmtSort::Bool)?
+                        .into(),
+                ))
+            }
             ((Pat::Ok(_), Expr::Bool(true, _)), (Pat::Err(_) | Pat::Wild, Expr::Bool(false, _)))
-            | (
-                (Pat::Err(_) | Pat::Wild, Expr::Bool(false, _)),
-                (Pat::Ok(_), Expr::Bool(true, _)),
-            ) => self.application("res:ok".to_owned(), vec![sv], SmtSort::Bool),
+            | ((Pat::Err(_), Expr::Bool(false, _)), (Pat::Ok(_), Expr::Bool(true, _))) => {
+                self.application("res:ok".to_owned(), vec![sv], SmtSort::Bool)
+            }
             ((Pat::Err(_), Expr::Bool(true, _)), (Pat::Ok(_) | Pat::Wild, Expr::Bool(false, _)))
-            | (
-                (Pat::Ok(_) | Pat::Wild, Expr::Bool(false, _)),
-                (Pat::Err(_), Expr::Bool(true, _)),
-            ) => Some(E::Not(
-                self.application("res:ok".to_owned(), vec![sv], SmtSort::Bool)?
-                    .into(),
-            )),
+            | ((Pat::Ok(_), Expr::Bool(false, _)), (Pat::Err(_), Expr::Bool(true, _))) => {
+                Some(E::Not(
+                    self.application("res:ok".to_owned(), vec![sv], SmtSort::Bool)?
+                        .into(),
+                ))
+            }
             _ => None,
         }
     }
@@ -1623,24 +1763,24 @@ impl<'a> Lower<'a> {
         for (name, tape) in pre {
             scope.insert(*r.inputs.get(name)?, tape.clone());
         }
-        let mut pats = Scope::new();
+        if let Some(st) = &r.state_trans {
+            self.state(m, &st.from, &mut scope)?;
+        }
         for diff in &r.diffs {
             let tape = pre.get(&diff.tape)?;
-            if matches!(tape, Binding::Tape(_)) && !matches!(diff.pat, Pat::Bind(..) | Pat::Wild) {
+            if let Binding::Tape(tape_id) = tape
+                && !matches!(diff.pat, Pat::Bind(..) | Pat::Wild)
+            {
                 self.projected_pattern = true;
                 if self.abstract_non_scalar
                     && let Some(tdecl) = m.tapes.iter().find(|t| t.name == diff.tape)
                 {
-                    let base = format!("tape:{}", diff.tape);
-                    self.bind_projected_pattern(&diff.pat, &tdecl.ty, &base, &mut pats);
+                    let base = format!("tape:{tape_id}");
+                    self.bind_projected_pattern(&diff.pat, &tdecl.ty, &base, &mut scope);
                 }
             } else {
-                self.pattern(&diff.pat, tape, &mut pats)?;
+                self.pattern(&diff.pat, tape, &mut scope)?;
             }
-        }
-        scope.extend(pats);
-        if let Some(st) = &r.state_trans {
-            scope.extend(self.state(m, &st.from)?);
         }
         for (name, ty) in r.input.iter().chain(&r.extra_inputs) {
             scope.insert(
@@ -1843,6 +1983,9 @@ impl<'a> Lower<'a> {
         if let Some(st) = &r.state_trans {
             self.payload(m, &st.to, &env)?;
         }
+        if let Some(ret) = &r.ret_expr {
+            self.lower_emit_expr(ret, &env)?;
+        }
         let mut post = BTreeMap::new();
         for t in &m.tapes {
             let mut after = pre.get(&t.name)?.expr()?;
@@ -1907,6 +2050,49 @@ impl<'a> Lower<'a> {
         ctx.query.goal = Some(ctx.lower_to_smt_ir(body, &scope, 0)?);
         Some(vec![(String::new(), ctx.query)])
     }
+}
+
+/// Irrefutable without guards: wildcards, fresh binders, tuples and struct records thereof. A
+/// repeated `x @ p` is a non-linear equality constraint and therefore refutable.
+fn pat_is_irrefutable_simple(p: &Pat) -> bool {
+    fn go(p: &Pat, seen: &mut Vec<u32>) -> bool {
+        match p {
+            Pat::Wild => true,
+            Pat::Bind(v) => {
+                seen.push(v.id);
+                true
+            }
+            Pat::At(v, inner) => {
+                if seen.contains(&v.id) {
+                    return false;
+                }
+                seen.push(v.id);
+                go(inner, seen)
+            }
+            Pat::Tuple(a, b) => go(a, seen) && go(b, seen),
+            Pat::Struct { fields, .. } => fields.iter().all(|f| match f {
+                FieldPat::Named(_, q) => go(q, seen),
+                FieldPat::Shorthand(v) => {
+                    seen.push(v.id);
+                    true
+                }
+                FieldPat::Rest => true,
+            }),
+            _ => false,
+        }
+    }
+    go(p, &mut Vec::new())
+}
+
+/// A two-arm `Option`/`Result` match whose arms are distinguished only by their outer
+/// constructor, so the arm taken is exactly the constructor tag of the scrutinee.
+fn simple_two_arm_match(arms: &[(Pat, Expr)]) -> bool {
+    let simple = |p: &Pat| match p {
+        Pat::Wild | Pat::None => true,
+        Pat::Some(q) | Pat::Ok(q) | Pat::Err(q) => pat_is_irrefutable_simple(q),
+        _ => false,
+    };
+    arms.len() == 2 && !matches!(arms[0].0, Pat::Wild) && arms.iter().all(|(p, _)| simple(p))
 }
 
 fn flatten_conjuncts(expr: &E, out: &mut Vec<E>) {
@@ -2113,7 +2299,13 @@ fn has_checked_arithmetic(e: &Expr) -> bool {
             ..
         } | Expr::Unary { op: UnOp::Neg, .. }
             | Expr::QualCall {
-                builtin: Some(B::IntTruncDiv(_) | B::IntTruncRem(_)),
+                builtin: Some(
+                    B::IntTruncDiv(_)
+                        | B::IntTruncRem(_)
+                        | B::IntDivS(_)
+                        | B::IntRemS(_)
+                        | B::IntSext(_)
+                ),
                 ..
             }
     ) && matches!(e.ty(), Ty::Int(w) if *w != W::Int)
@@ -2556,6 +2748,12 @@ pub fn lower_rule_window(
                 // Frame condition: untouched scalar tape stays equal to pre_e.
                 post.insert(t.name.clone(), Binding::Scalar(pre_e.clone()));
             }
+        } else if r_a
+            .diffs
+            .iter()
+            .any(|d| d.tape == t.name && d.after.is_some())
+        {
+            post.insert(t.name.clone(), Binding::Tape(format!("post:{}", t.name)));
         } else {
             post.insert(t.name.clone(), Binding::Tape(t.name.clone()));
         }
@@ -2702,4 +2900,114 @@ pub fn lower_rule_window(
     let abstracted =
         has_non_scalar_tape || dropped_guard || c.projected_pattern || !c.query.functions.is_empty();
     Some((c.query, abstracted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::core_ir::VarId;
+
+    fn elaborate(src: &str) -> CoreProgram {
+        crate::lang::elaborate_spec(src).expect("valid spec")
+    }
+
+    fn var(id: u32, name: &str) -> VarId {
+        VarId {
+            id,
+            name_hint: name.into(),
+        }
+    }
+
+    #[test]
+    fn irrefutable_simple_patterns() {
+        let x = var(1, "x");
+        let y = var(2, "y");
+        assert!(pat_is_irrefutable_simple(&Pat::Wild));
+        assert!(pat_is_irrefutable_simple(&Pat::Tuple(
+            Pat::Bind(x.clone()).into(),
+            Pat::Bind(y).into(),
+        )));
+        assert!(!pat_is_irrefutable_simple(&Pat::Int(1)));
+        assert!(!pat_is_irrefutable_simple(&Pat::Some(Pat::Wild.into())));
+        assert!(!pat_is_irrefutable_simple(&Pat::Tuple(
+            Pat::Bind(x.clone()).into(),
+            Pat::At(x, Pat::Wild.into()).into(),
+        )));
+    }
+
+    #[test]
+    fn rule_window_reads_updated_non_scalar_tape_through_fresh_binding() {
+        let core = elaborate(
+            "machine Q {
+                 tapes { q: List<U8>, }
+                 rule fill() { q: _ => [1], }
+                 rule drain() { q: q => [], } where { requires List::len(q) == 0; }
+             }",
+        );
+        let (query, abstracted) = lower_rule_window(&core, "Q", "fill", "drain").expect("window");
+        assert!(abstracted);
+        let names: Vec<&str> = query.functions.iter().map(|(n, ..)| n.as_str()).collect();
+        assert!(names.contains(&"tape:post:q"), "{names:?}");
+        assert!(!names.contains(&"tape:q"), "{names:?}");
+    }
+
+    #[test]
+    fn rule_bounds_cover_the_return_expression() {
+        let core = elaborate(
+            "machine R {
+                 tapes { v: U8, }
+                 rule read(a: U8) -> U8 { v: cur, } where { cur + a }
+             }",
+        );
+        let (plan, _) = Plan::lower(&core);
+        let (_, query) = plan
+            .bounds
+            .iter()
+            .find(|(n, _)| n == "R::read")
+            .expect("bounded rule");
+        assert!(
+            query
+                .updates
+                .iter()
+                .any(|(_, e)| matches!(e, E::Arith(Mode::Checked, SmtArithOp::Add, ..))),
+            "{query:?}"
+        );
+    }
+
+    #[test]
+    fn match_try_payload_is_not_assumed_to_be_identity() {
+        let core = elaborate(
+            "machine O {
+                 tapes { r: Result<U8, U8>, n: U8, }
+                 rule a { n: k => k, } where {
+                     requires (match r { Result::Ok(x) => Option::Some(x - 1), _ => Option::None })? == 0;
+                 }
+                 rule b { n: k => k, } where {
+                     requires (match r { Result::Ok(x) => Option::Some(x), _ => Option::None })? == 1;
+                 }
+             }",
+        );
+        let (_, overlaps) = Plan::lower_overlaps_only(&core);
+        assert_eq!(overlaps.proven_disjoint, 0, "{:?}", overlaps.unresolved);
+        assert_eq!(overlaps.unresolved, vec!["O: a <-> b".to_owned()]);
+    }
+
+    #[test]
+    fn rule_head_name_shared_by_state_and_tape_is_guarded() {
+        let core = elaborate(
+            "machine M {
+                 tapes { x: U8, }
+                 states { Start, Ready { v: U8 }, terminal Done, }
+                 rule begin(): Start -> Ready { v: 7 } { x: n => n, }
+                 rule set(): Ready { v } -> Done { x: v => 1, }
+             }",
+        );
+        let m = core.machines.iter().find(|m| m.name == "M").expect("M");
+        let r = m.rules.iter().find(|r| r.name == "set").expect("set");
+        let mut c = Lower::new(&core);
+        let pre = c.tapes(m).expect("scalar tapes");
+        c.head(m, r, &pre).expect("lowerable head");
+        assert_eq!(c.query.guards.len(), 1, "{:?}", c.query.guards);
+        assert!(matches!(c.query.guards[0], E::Cmp(SmtCmpOp::Eq, ..)));
+    }
 }

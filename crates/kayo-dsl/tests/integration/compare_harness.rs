@@ -224,7 +224,7 @@ fn k_in_kayo_exact_output() {
         Val::Tuple(
             Box::new(Val::List(vec![Val::Str(
                 "axiom{} \\rewrites{SortInt{}}(Lbl'_Plus_'{}(X:SortInt{}, \\dv{SortInt{}}(\"0\")), X:SortInt{})".into()
-            )])),
+            )].into())),
             Box::new(Val::Tuple(
                 Box::new(Val::Ctor("KAst".into(), "Lit".into(), vec![Val::Z(7.into())])),
                 Box::new(Val::List(vec![
@@ -234,7 +234,7 @@ fn k_in_kayo_exact_output() {
                     tok_pair("0", "number"),
                     tok_pair("=>", "operator"),
                     tok_pair("X", "ident"),
-                ])),
+                ].into())),
             )),
         )
     );

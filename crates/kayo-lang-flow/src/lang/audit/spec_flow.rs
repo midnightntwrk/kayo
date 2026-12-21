@@ -11,8 +11,8 @@ use super::review::{ReviewLedger, reconcile_case, reconcile_case_with_outcome};
 use super::{
     AuditOptions, AuditReport, CaseAuditEntry, CuratedMutationRow, CuratedMutationSummary,
     FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus,
-    LegsSource, ObligationRow, ObligationSpec, ProofAuditSummary, PropertyRelation,
-    RuleCoverageRow, SpecCoverageReport, SubjectRow, format_projection_label,
+    ObligationRow, ObligationSpec, ProofAuditSummary, PropertyRelation, RuleCoverageRow,
+    SpecCoverageReport, SubjectRow, format_projection_label,
 };
 use crate::lang::LangError;
 use crate::lang::cache::{
@@ -77,7 +77,7 @@ pub(super) fn run_kayo_corpus_audit(
     opts: &AuditOptions,
     cache: Option<&dyn crate::lang::cache::ArtifactCache>,
 ) -> Result<AuditReport, LangError> {
-    let mut assertions = Assertions::default();
+    let mut assertions = Assertions::with_paranoid(opts.paranoid);
     let entry = if target.join("kayo.toml").is_file() {
         KayoManifest::load(target)?.entry_path()
     } else {
@@ -92,7 +92,9 @@ pub(super) fn run_kayo_corpus_audit(
         ..ProofAuditSummary::default()
     };
     clock.record(|t| &mut t.proofs_ms);
-    let mut legs = opts.legs.clone();
+    let plan = opts.resolve_plan(None, None, None, flow_meta);
+    let selected = plan.subject_legs.value.clone();
+    let mut legs = selected.clone();
     if !legs.contains(&CompareLeg::CoreEval) {
         legs.push(CompareLeg::CoreEval);
     }
@@ -100,7 +102,7 @@ pub(super) fn run_kayo_corpus_audit(
     clock.record(|t| &mut t.flow_ms);
     proofs.lean_proof_package = proof_package(target, None);
     clock.record(|t| &mut t.proofs_ms);
-    let disabled = disabled_reason(opts.legs_source, false);
+    let disabled = plan.subject_not_run_reason();
 
     // Dynamic rule/step & grammar-production execution coverage + observed refusal codes
     let mut rule_rows = Vec::new();
@@ -119,7 +121,7 @@ pub(super) fn run_kayo_corpus_audit(
         let survived_start = mutations.survived.len();
         let checked = loaded.and_then(|prog| {
             let core = check_and_elaborate(&prog)?;
-            if opts.run_mutations && !core.tests.is_empty() {
+            if plan.mutations.value && !core.tests.is_empty() {
                 clock.record(|t| &mut t.flow_ms);
                 mutate_program(id, &prog, &core, opts.mutation_cap, &mut mutations);
                 clock.record(|t| &mut t.auto_mutations_ms);
@@ -166,7 +168,7 @@ pub(super) fn run_kayo_corpus_audit(
                     }
                 }
                 clock.record(|t| &mut t.flow_ms);
-                if opts.run_prove {
+                if plan.z3_proofs.value {
                     let lean_ok = !outcomes.is_empty()
                         && outcomes.iter().all(|(_, row)| {
                             row.get(&CompareLeg::Lean).is_some_and(|v| {
@@ -258,8 +260,7 @@ pub(super) fn run_kayo_corpus_audit(
         clock.record(|t| &mut t.coverage_ms);
         for (id, (_, row)) in case_ids.iter().zip(outcomes) {
             let reference = &row[&CompareLeg::CoreEval];
-            let verdicts = opts
-                .legs
+            let verdicts = selected
                 .iter()
                 .map(|&leg| {
                     (
@@ -331,7 +332,7 @@ pub(super) fn run_kayo_corpus_audit(
             let (group_key, group_label) = classify_case_group(id, abs_path, flow_meta);
             let desc = extract_first_comment(src);
             let (outcome_kind, outcome_summary) = describe_canonical_outcome(reference);
-            let leg_map = leg_cells(&verdicts, &opts.legs, &disabled, |name, verdict| {
+            let leg_map = leg_cells(&verdicts, &selected, &disabled, |name, verdict| {
                 if name == "tooling" {
                     return None;
                 }
@@ -373,7 +374,7 @@ pub(super) fn run_kayo_corpus_audit(
     let projection_label = format_projection_label(flow_meta, "CanonicalOutput");
     let subjects = subject_rows(
         &case_entries,
-        &opts.legs,
+        &selected,
         &disabled,
         &projection_label,
         None,
@@ -387,7 +388,7 @@ pub(super) fn run_kayo_corpus_audit(
         &runtime_refusals,
         &fired_rule_names,
     );
-    let leg_names: Vec<String> = opts.legs.iter().map(|l| l.as_str().to_owned()).collect();
+    let leg_names: Vec<String> = selected.iter().map(|l| l.as_str().to_owned()).collect();
     let obligation_leg_matrix = super::patterns::build_obligation_leg_matrix(
         &obligations,
         &corpus_per_case_rich,
@@ -467,7 +468,7 @@ pub(super) fn run_kayo_corpus_audit(
         "kayo-corpus".to_owned(),
         git_head,
         flow_meta,
-        opts,
+        &plan,
         subjects,
         no_tests,
         case_entries.len(),
@@ -538,6 +539,24 @@ pub(super) fn run_external_driver_audit(
     })
 }
 
+fn curated_kills(
+    curated: Option<&CuratedMutationSummary>,
+) -> impl Iterator<Item = (&str, &str)> {
+    curated
+        .into_iter()
+        .flat_map(|c| &c.entries)
+        .filter(|e| matches!(e.status.as_str(), "killed" | "static_refused"))
+        .filter_map(|e| Some((e.id.as_str(), e.killer_case.as_deref()?)))
+}
+
+fn auto_kills(mutations: &MutationKillReport) -> impl Iterator<Item = (&str, &str)> {
+    mutations
+        .killed_tags
+        .iter()
+        .zip(&mutations.killed_by)
+        .filter_map(|(tag, killer)| Some((tag.as_str(), killer.as_deref()?)))
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -565,11 +584,21 @@ fn audit_prepared_driver<'scope>(
         base_core,
     } = prepared;
     let started = std::time::Instant::now();
-    let eff = match opts.legs_source {
-        LegsSource::Default => resolve_legs(&manifest.spec.legs, None)?,
-        LegsSource::Cli | LegsSource::Fast => opts.legs.clone(),
+    let spec_legs = resolve_legs(&manifest.spec.legs, None)?;
+    let oracle_legs = if manifest.spec.driver == "source" && !manifest.oracle.legs.is_empty() {
+        Some(resolve_legs(&manifest.oracle.legs, None)?)
+    } else {
+        None
     };
-    let disabled = disabled_reason(opts.legs_source, true);
+    let plan = opts.resolve_plan(
+        objects.legs.as_deref(),
+        Some(&spec_legs),
+        oracle_legs.as_deref(),
+        flow_meta,
+    );
+    let eff = plan.subject_legs.value.clone();
+    let disabled = plan.subject_not_run_reason();
+    let run_mutations = plan.mutations.value;
     let live = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref())
         .filter(|dir| {
             dir.join("lake-manifest.json").is_file()
@@ -579,7 +608,7 @@ fn audit_prepared_driver<'scope>(
         .map(|dir| {
             scope.spawn(move || {
                 let start = std::time::Instant::now();
-                let result = super::properties::live_audit(&dir, base_core);
+                let result = super::properties::live_audit(&dir, base_core, opts.paranoid);
                 (result, start.elapsed())
             })
         });
@@ -592,8 +621,7 @@ fn audit_prepared_driver<'scope>(
         .stack_size(128 * 1024 * 1024)
         .spawn_scoped(scope, move || {
             let _timer = crate::lang::Profile::start("mutation.prepare");
-            let catalog = opts
-                .run_mutations
+            let catalog = run_mutations
                 .then(|| find_sibling_mutations_toml(target))
                 .flatten();
             let mut_inputs = catalog
@@ -601,7 +629,7 @@ fn audit_prepared_driver<'scope>(
                 .map(|path| load_mutations_toml(path, &resolve_spec_root_dir(target, manifest)))
                 .transpose()?
                 .unwrap_or_default();
-            let auto = if opts.run_mutations {
+            let auto = if run_mutations {
                 generate_auto(base_core, loaded, opts.mutation_cap)
             } else {
                 Vec::new()
@@ -806,7 +834,14 @@ fn audit_prepared_driver<'scope>(
             })
             .expect("spawn native proposals");
         let timer = crate::lang::Profile::start("flow.objects");
-        super::object::compare(manifest, &mut case_entries, objects, cache, opts.run_prove)?;
+        super::object::compare(
+            manifest,
+            &mut case_entries,
+            objects,
+            cache,
+            &plan.object_legs.value,
+            plan.z3_proofs.value,
+        )?;
         drop(timer);
         clock.record(|t| &mut t.flow_ms);
         proposals.join().expect("native proposals")
@@ -982,8 +1017,7 @@ fn audit_prepared_driver<'scope>(
     clock.record(|t| &mut t.auto_mutations_ms);
     // Live Lean 4 verification of `[spec]`'s emitted theorems when `Lean` leg is requested
     let timer = crate::lang::Profile::start("proof.live");
-    let lean_live_ok = if opts.run_prove
-        && eff.contains(&CompareLeg::Lean)
+    let lean_live_ok = if plan.lean_live.value
         && (!base_core.mappings.is_empty() || !base_core.machines.is_empty())
     {
         let outcomes_cache = crate::lang::flow::artifacts::Outcomes::new(objects.cache);
@@ -1013,7 +1047,7 @@ fn audit_prepared_driver<'scope>(
     };
 
     drop(timer);
-    let mut proofs = if opts.run_prove {
+    let mut proofs = if plan.z3_proofs.value {
         run_single_core_proof(
             &spec_label,
             base_core,
@@ -1088,110 +1122,8 @@ fn audit_prepared_driver<'scope>(
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, manifest);
 
     clock.record(|t| &mut t.flow_ms);
-    // Statically validate and evaluate host-side `[[fmt_pattern]]` obligations directly over
-    // parsed `SyntaxArena`s, parsing each corpus (and optional `[spec]`) file ONCE per grammar.
-    for pat in &flow_meta.fmt_pattern {
-        if let Err(msg) = super::patterns::validate_fmt_pattern_for_program(base_core, pat) {
-            return Err(LangError::Io {
-                context: format!(
-                    "invalid [[fmt_pattern]] `{}` in {}",
-                    pat.id,
-                    target.display()
-                ),
-                detail: msg,
-            });
-        }
-    }
-    let mut fmt_pattern_hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if !flow_meta.fmt_pattern.is_empty() {
-        let any_include_spec = flow_meta.fmt_pattern.iter().any(|p| p.include_spec);
-        let mut spec_sources: Vec<(String, String)> = Vec::new();
-        if any_include_spec && let Ok(entries) = std::fs::read_dir(&spec_root) {
-            let mut files: Vec<std::path::PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kayo"))
-                .collect();
-            files.sort();
-            for file in files {
-                if let Ok(src) = std::fs::read_to_string(&file)
-                    && !src.trim().is_empty()
-                {
-                    let label = format!(
-                        "spec:{}",
-                        file.file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("spec.kayo")
-                    );
-                    spec_sources.push((label, src));
-                }
-            }
-        }
-        // Parse each source file once per distinct grammar key (`None` => kayo-lang).
-        // Each entry is `(case_id, is_spec, parsed_cst)`.
-        let mut parsed_cache: BTreeMap<
-            Option<String>,
-            Vec<(String, bool, crate::lang::cst::GrammarCstResult)>,
-        > = BTreeMap::new();
-
-        for pat in &flow_meta.fmt_pattern {
-            let gkey = pat.grammar.clone();
-            let target_grammar = pat
-                .grammar
-                .as_deref()
-                .and_then(|gn| base_core.grammars.iter().find(|g| g.name == gn));
-            let entries = parsed_cache.entry(gkey).or_insert_with(|| {
-                let mut parsed = Vec::new();
-                for c in &case_entries {
-                    if !c.parity_ok || c.outcome_kind == "waived" || c.source.trim().is_empty() {
-                        continue;
-                    }
-                    let cst = if let Some(g) = target_grammar {
-                        crate::lang::cst::parse_grammar_cst_resilient(g, &c.source)
-                    } else {
-                        crate::lang::fmt::parse_kayo_cst(&c.source)
-                    };
-                    if cst.is_ok() {
-                        parsed.push((c.id.clone(), false, cst));
-                    }
-                }
-                if any_include_spec {
-                    for (label, src) in &spec_sources {
-                        let cst = if let Some(g) = target_grammar {
-                            crate::lang::cst::parse_grammar_cst_resilient(g, src)
-                        } else {
-                            crate::lang::fmt::parse_kayo_cst(src)
-                        };
-                        if cst.is_ok() {
-                            parsed.push((label.clone(), true, cst));
-                        }
-                    }
-                }
-                parsed
-            });
-
-            let policy_arc;
-            let policy: &crate::lang::fmt::generic::CompiledFormatPolicy =
-                if let Some(g) = target_grammar {
-                    policy_arc = crate::lang::fmt::generic::cached_format_policy_for(g);
-                    &policy_arc
-                } else {
-                    crate::lang::fmt::kayo_lang_policy()
-                };
-
-            let mut matched_cases: Vec<String> = entries
-                .iter()
-                .filter(|(_, is_spec, cst)| {
-                    (!*is_spec || pat.include_spec)
-                        && super::patterns::match_fmt_pattern_in_cst(cst, policy, pat)
-                })
-                .map(|(cid, _, _)| cid.clone())
-                .collect();
-            matched_cases.sort();
-            matched_cases.dedup();
-            fmt_pattern_hits.insert(pat.id.clone(), matched_cases);
-        }
-    }
+    let fmt_pattern_hits =
+        collect_fmt_pattern_hits(target, flow_meta, base_core, &case_entries, &spec_root)?;
 
     clock.record(|t| &mut t.fmt_ms);
     // Statically validate harness-bound World-2 `[[obligation]] query` declarations against driver.
@@ -1294,43 +1226,17 @@ fn audit_prepared_driver<'scope>(
         .rule_windows
         .effective_depth(flow_meta.coverage.depth)
         >= 2
-        && opts.run_prove
+        && plan.z3_proofs.value
         && z3_available()
     {
-        let base_table = base_core.digest_table();
-        let z3_tc = crate::lang::cache::detect_external_tools();
-        for obl in &active_universe {
-            if rich_hits.contains(obl) || waived_obligation_ids.contains(obl) {
-                continue;
-            }
-            if let Some(rest) = obl.strip_prefix("rule_win::")
-                && let Some((machine, pair)) = rest.split_once("::")
-                && let Some((r1, r2)) = pair.split_once("->")
-            {
-                let (status, detail) = crate::lang::prove::check_rule_window_reachability_cached(
-                    base_core,
-                    &base_table,
-                    machine,
-                    r1,
-                    r2,
-                    objects.cache,
-                    &z3_tc,
-                );
-                if status == crate::lang::prove::RuleWindowProofStatus::Unreachable {
-                    waived_obligation_ids.insert(obl.clone());
-                    waiver_rows.push(super::patterns::WaiverAuditRow {
-                        id: obl.clone(),
-                        scope: super::patterns::WaiverScope::Item,
-                        standing: super::patterns::WaiverStanding::Proved,
-                        matched_obligations: 1,
-                        auto_lapsed: false,
-                        stale_digest: false,
-                        current_digest: None,
-                        detail: format!("Z3-proved unreachable: {detail}"),
-                    });
-                }
-            }
-        }
+        prune_unreachable_rule_windows(
+            base_core,
+            objects.cache,
+            &active_universe,
+            &rich_hits,
+            &mut waived_obligation_ids,
+            &mut waiver_rows,
+        );
     }
 
     drop(timer);
@@ -1369,6 +1275,10 @@ fn audit_prepared_driver<'scope>(
     let obligation_leg_blind_spots =
         super::patterns::find_obligation_leg_blind_spots(&active_matrix_rows, &active_legs);
 
+    super::patterns::backfill_mutants_killed(
+        &mut case_entries,
+        curated_kills(curated.as_ref()).chain(auto_kills(&mutations)),
+    );
     let corpus_minimization = super::patterns::compute_corpus_minimization(
         &case_entries,
         &spec_cov.per_case_rich,
@@ -1406,7 +1316,7 @@ fn audit_prepared_driver<'scope>(
         evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
     clock.record(|t| &mut t.flow_ms);
-    let mut assertions = Assertions::default();
+    let mut assertions = Assertions::with_paranoid(opts.paranoid);
     let timer = crate::lang::Profile::start("proof.assert");
     if let Some(job) = live {
         let (result, elapsed) = job.join().expect("Lean audit worker");
@@ -1434,7 +1344,7 @@ fn audit_prepared_driver<'scope>(
         "spec-flow".to_owned(),
         git_head,
         flow_meta,
-        opts,
+        &plan,
         subjects,
         false,
         corpus_len,
@@ -1449,27 +1359,321 @@ fn audit_prepared_driver<'scope>(
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
     report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
 
+    let axes = AxisContext {
+        target,
+        repo_root,
+        flow_meta,
+        manifest,
+        loaded,
+        base_core,
+        plan: &plan,
+        outcomes: cache,
+        artifact_cache: objects.cache,
+        spec_root: &spec_root,
+        case_dep_sets: spec_cov.case_dep_sets.len(),
+        active_universe: &active_universe,
+        rich_hits: &rich_hits,
+        waived: &waived_obligation_ids,
+    };
     clock.record(|t| &mut t.flow_ms);
-    // Attach 4-bucket Depth-1/Depth-2 semantic coverage & unified `[[waiver]]` scorecard row
-    // (Invariant I-1: waived obligations stay in `waived` and NEVER shrink `total`).
-    let show_semantic_cov = flow_meta.coverage.depth >= 2
-        || flow_meta.coverage.fn_branches != crate::lang::coverage::FnBranchMode::Off
-        || !flow_meta.waiver.is_empty();
-    if show_semantic_cov && !active_universe.is_empty() {
-        let total = active_universe.len();
-        let passed = active_universe
+    SemanticCoverageAxis.attach(&axes, &mut report)?;
+    LegBlindSpotAxis.attach(&axes, &mut report)?;
+    WaiverGateAxis {
+        failures: waiver_gate_failures,
+    }
+    .attach(&axes, &mut report)?;
+    clock.record(|t| &mut t.coverage_ms);
+    GeneratedFuzzAxis.attach(&axes, &mut report)?;
+    clock.record(|t| &mut t.fuzz_ms);
+    TransformAxis.attach(&axes, &mut report)?;
+    clock.record(|t| &mut t.flow_ms);
+    FmtCompletenessAxis {
+        completeness: fmt_completeness,
+    }
+    .attach(&axes, &mut report)?;
+    clock.record(|t| &mut t.fmt_ms);
+    report.gaps.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| a.axis.cmp(&b.axis))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(report)
+}
+
+/// Statically validates and evaluates host-side `[[fmt_pattern]]` obligations over parsed
+/// `SyntaxArena`s, parsing each corpus (and optional `[spec]`) file once per grammar.
+fn collect_fmt_pattern_hits(
+    target: &Path,
+    flow_meta: &FlowAuditMetadata,
+    base_core: &crate::lang::core_ir::CoreProgram,
+    case_entries: &[CaseAuditEntry],
+    spec_root: &Path,
+) -> Result<BTreeMap<String, Vec<String>>, LangError> {
+    for pat in &flow_meta.fmt_pattern {
+        if let Err(msg) = super::patterns::validate_fmt_pattern_for_program(base_core, pat) {
+            return Err(LangError::Io {
+                context: format!(
+                    "invalid [[fmt_pattern]] `{}` in {}",
+                    pat.id,
+                    target.display()
+                ),
+                detail: msg,
+            });
+        }
+    }
+    let mut fmt_pattern_hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if flow_meta.fmt_pattern.is_empty() {
+        return Ok(fmt_pattern_hits);
+    }
+    let any_include_spec = flow_meta.fmt_pattern.iter().any(|p| p.include_spec);
+    let spec_sources = if any_include_spec {
+        spec_kayo_sources(spec_root)
+    } else {
+        Vec::new()
+    };
+    // Keyed by grammar (`None` is kayo-lang); each entry is `(case_id, is_spec, parsed_cst)`.
+    let mut parsed_cache: BTreeMap<
+        Option<String>,
+        Vec<(String, bool, crate::lang::cst::GrammarCstResult)>,
+    > = BTreeMap::new();
+
+    for pat in &flow_meta.fmt_pattern {
+        let gkey = pat.grammar.clone();
+        let target_grammar = pat
+            .grammar
+            .as_deref()
+            .and_then(|gn| base_core.grammars.iter().find(|g| g.name == gn));
+        let entries = parsed_cache.entry(gkey).or_insert_with(|| {
+            let mut parsed = Vec::new();
+            for c in case_entries {
+                if !c.parity_ok || c.outcome_kind == "waived" || c.source.trim().is_empty() {
+                    continue;
+                }
+                let cst = if let Some(g) = target_grammar {
+                    crate::lang::cst::parse_grammar_cst_resilient(g, &c.source)
+                } else {
+                    crate::lang::fmt::parse_kayo_cst(&c.source)
+                };
+                if cst.is_ok() {
+                    parsed.push((c.id.clone(), false, cst));
+                }
+            }
+            if any_include_spec {
+                for (label, src) in &spec_sources {
+                    let cst = if let Some(g) = target_grammar {
+                        crate::lang::cst::parse_grammar_cst_resilient(g, src)
+                    } else {
+                        crate::lang::fmt::parse_kayo_cst(src)
+                    };
+                    if cst.is_ok() {
+                        parsed.push((label.clone(), true, cst));
+                    }
+                }
+            }
+            parsed
+        });
+
+        let policy_arc;
+        let policy: &crate::lang::fmt::generic::CompiledFormatPolicy =
+            if let Some(g) = target_grammar {
+                policy_arc = crate::lang::fmt::generic::cached_format_policy_for(g);
+                &policy_arc
+            } else {
+                crate::lang::fmt::kayo_lang_policy()
+            };
+
+        let mut matched_cases: Vec<String> = entries
             .iter()
-            .filter(|id| rich_hits.contains(*id))
+            .filter(|(_, is_spec, cst)| {
+                (!*is_spec || pat.include_spec)
+                    && super::patterns::match_fmt_pattern_in_cst(cst, policy, pat)
+            })
+            .map(|(cid, _, _)| cid.clone())
+            .collect();
+        matched_cases.sort();
+        matched_cases.dedup();
+        fmt_pattern_hits.insert(pat.id.clone(), matched_cases);
+    }
+    Ok(fmt_pattern_hits)
+}
+
+/// Trustless Z3 `Unsat` pruning of uncovered depth-2 rule windows.
+///
+/// Proved-unreachable windows move into `waived` and never shrink `total`;
+/// results are cached by machine digest, rule pair, and Z3 identity.
+fn prune_unreachable_rule_windows(
+    base_core: &crate::lang::core_ir::CoreProgram,
+    cache: Option<&dyn crate::lang::cache::ArtifactCache>,
+    active_universe: &BTreeSet<String>,
+    rich_hits: &BTreeSet<String>,
+    waived_obligation_ids: &mut BTreeSet<String>,
+    waiver_rows: &mut Vec<super::patterns::WaiverAuditRow>,
+) {
+    let base_table = base_core.digest_table();
+    let z3_tc = crate::lang::cache::detect_external_tools();
+    for obl in active_universe {
+        if rich_hits.contains(obl) || waived_obligation_ids.contains(obl) {
+            continue;
+        }
+        if let Some(rest) = obl.strip_prefix("rule_win::")
+            && let Some((machine, pair)) = rest.split_once("::")
+            && let Some((r1, r2)) = pair.split_once("->")
+        {
+            let (status, detail) = crate::lang::prove::check_rule_window_reachability_cached(
+                base_core,
+                &base_table,
+                machine,
+                r1,
+                r2,
+                cache,
+                &z3_tc,
+            );
+            if status == crate::lang::prove::RuleWindowProofStatus::Unreachable {
+                waived_obligation_ids.insert(obl.clone());
+                waiver_rows.push(super::patterns::WaiverAuditRow {
+                    id: obl.clone(),
+                    scope: super::patterns::WaiverScope::Item,
+                    standing: super::patterns::WaiverStanding::Proved,
+                    matched_obligations: 1,
+                    auto_lapsed: false,
+                    stale_digest: false,
+                    current_digest: None,
+                    detail: format!("Z3-proved unreachable: {detail}"),
+                });
+            }
+        }
+    }
+}
+
+/// Non-empty `.kayo` files directly under `spec_root`, sorted by path and labelled `spec:<name>`.
+fn spec_kayo_sources(spec_root: &Path) -> Vec<(String, String)> {
+    let mut spec_sources: Vec<(String, String)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(spec_root) {
+        let mut files: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kayo"))
+            .collect();
+        files.sort();
+        for file in files {
+            if let Ok(src) = std::fs::read_to_string(&file)
+                && !src.trim().is_empty()
+            {
+                let label = format!(
+                    "spec:{}",
+                    file.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("spec.kayo")
+                );
+                spec_sources.push((label, src));
+            }
+        }
+    }
+    spec_sources
+}
+
+/// Inputs shared by the report-level axes of a spec-driven audit.
+struct AxisContext<'a, 'o> {
+    target: &'a Path,
+    repo_root: Option<&'a Path>,
+    flow_meta: &'a FlowAuditMetadata,
+    manifest: &'a KayoFlowManifest,
+    loaded: &'a LoadedFlowSpec,
+    base_core: &'a crate::lang::core_ir::CoreProgram,
+    plan: &'a super::EffectiveExecutionPlan,
+    outcomes: &'a Outcomes<'o>,
+    artifact_cache: Option<&'a dyn crate::lang::cache::ArtifactCache>,
+    spec_root: &'a Path,
+    case_dep_sets: usize,
+    active_universe: &'a BTreeSet<String>,
+    rich_hits: &'a BTreeSet<String>,
+    waived: &'a BTreeSet<String>,
+}
+
+impl AxisContext<'_, '_> {
+    fn uncovered(&self, id: &str) -> bool {
+        !self.rich_hits.contains(id) && !self.waived.contains(id)
+    }
+
+    fn gap(
+        &self,
+        severity: super::GapSeverity,
+        axis: &str,
+        id: String,
+        summary: String,
+        action: String,
+    ) -> super::GapItem {
+        super::GapItem {
+            severity,
+            axis: axis.to_owned(),
+            id,
+            file: Some(rel_display(self.target, self.repo_root)),
+            summary,
+            action,
+        }
+    }
+
+    fn soundness_failure(
+        &self,
+        report: &mut AuditReport,
+        axis: &str,
+        id: &str,
+        failure: &str,
+        action: &str,
+    ) {
+        report.soundness_ok = false;
+        report.gate_ok = false;
+        report.soundness_failures.push(failure.to_owned());
+        report.gate_failures.push(failure.to_owned());
+        report.gaps.push(self.gap(
+            super::GapSeverity::Soundness,
+            axis,
+            id.to_owned(),
+            failure.to_owned(),
+            action.to_owned(),
+        ));
+    }
+}
+
+/// One report-level axis of a spec-driven audit.
+///
+/// Axes run after [`finalize_audit_report`] in a fixed order,
+/// each adding its scorecard row, `--next` gaps, and gate or soundness failures.
+/// Every axis consults the [`super::EffectiveExecutionPlan`] in [`AxisContext`]
+/// exactly where the monolithic pipeline did.
+trait AuditAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError>;
+}
+
+/// 4-bucket depth-1/depth-2 semantic coverage (waived obligations never shrink `total`).
+struct SemanticCoverageAxis;
+
+impl AuditAxis for SemanticCoverageAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        let coverage = &ctx.flow_meta.coverage;
+        let show_semantic_cov = coverage.depth >= 2
+            || coverage.fn_branches != crate::lang::coverage::FnBranchMode::Off
+            || !ctx.flow_meta.waiver.is_empty();
+        if !show_semantic_cov || ctx.active_universe.is_empty() {
+            return Ok(());
+        }
+        let total = ctx.active_universe.len();
+        let passed = ctx
+            .active_universe
+            .iter()
+            .filter(|id| ctx.rich_hits.contains(*id))
             .count();
-        let waived = active_universe
+        let waived = ctx
+            .active_universe
             .iter()
-            .filter(|id| !rich_hits.contains(*id) && waived_obligation_ids.contains(*id))
+            .filter(|id| !ctx.rich_hits.contains(*id) && ctx.waived.contains(*id))
             .count();
         let uncovered = total.saturating_sub(passed + waived);
         report.axes.push(super::AxisScore::build(
             "coverage",
             "semantic-depth-coverage",
-            format!("Semantic Coverage (depth={})", flow_meta.coverage.depth),
+            format!("Semantic Coverage (depth={})", coverage.depth),
             false,
             passed,
             0,
@@ -1478,16 +1682,14 @@ fn audit_prepared_driver<'scope>(
             "coverage",
         ));
 
-        // Enforce `fn_branches = "strict"` on `--gate` and emit actionable `--next` gaps.
-        let uncovered_branches: Vec<&String> = active_universe
+        let uncovered_branches: Vec<&String> = ctx
+            .active_universe
             .iter()
             .filter(|id| {
-                (id.starts_with("fn_arm::") || id.starts_with("fn_if::"))
-                    && !rich_hits.contains(*id)
-                    && !waived_obligation_ids.contains(*id)
+                (id.starts_with("fn_arm::") || id.starts_with("fn_if::")) && ctx.uncovered(id)
             })
             .collect();
-        if flow_meta.coverage.fn_branches == crate::lang::coverage::FnBranchMode::Strict
+        if coverage.fn_branches == crate::lang::coverage::FnBranchMode::Strict
             && !uncovered_branches.is_empty()
         {
             report.gate_ok = false;
@@ -1497,22 +1699,21 @@ fn audit_prepared_driver<'scope>(
                 uncovered_branches[0]
             ));
             for bid in uncovered_branches.iter().take(20) {
-                report.gaps.push(super::GapItem {
-                severity: super::GapSeverity::Coverage,
-                axis: "semantic-depth-coverage".to_owned(),
-                id: (*bid).clone(),
-                file: Some(rel_display(target, repo_root)),
-                summary: format!("Strict function branch `{bid}` has 0 corpus hits"),
-                action: format!(
-                    "Add a Holds corpus case exercising `{bid}` or declare an explicit `[[waiver]]`"
-                ),
-            });
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "semantic-depth-coverage",
+                    (*bid).clone(),
+                    format!("Strict function branch `{bid}` has 0 corpus hits"),
+                    format!(
+                        "Add a Holds corpus case exercising `{bid}` or declare an explicit `[[waiver]]`"
+                    ),
+                ));
             }
         }
 
-        // Emit actionable `--next` gaps for uncovered depth-2 obligations (capped for readability).
-        if flow_meta.coverage.depth >= 2 {
-            let uncovered_d2: Vec<&String> = active_universe
+        if coverage.depth >= 2 {
+            let uncovered_d2: Vec<&String> = ctx
+                .active_universe
                 .iter()
                 .filter(|id| {
                     (id.starts_with("rule_win::")
@@ -1520,457 +1721,502 @@ fn audit_prepared_driver<'scope>(
                         || id.starts_with("effect_edge::")
                         || id.starts_with("syntax_path::")
                         || id.starts_with("bits::"))
-                        && !rich_hits.contains(*id)
-                        && !waived_obligation_ids.contains(*id)
+                        && ctx.uncovered(id)
                 })
                 .collect();
             for oid in uncovered_d2.iter().take(15) {
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "semantic-depth-coverage".to_owned(),
-                    id: (*oid).clone(),
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Depth-2 obligation `{oid}` has 0 corpus hits"),
-                    action: format!(
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "semantic-depth-coverage",
+                    (*oid).clone(),
+                    format!("Depth-2 obligation `{oid}` has 0 corpus hits"),
+                    format!(
                         "Add a Holds corpus case exercising `{oid}` or add a justified `[[waiver]]`"
                     ),
-                });
-            }
-        }
-    }
-
-    // Surface `Obligation × Leg` differential blind spots directly in `--next` (zero extra eval!).
-    for spot in report.coverage.obligation_leg_blind_spots.iter().take(10) {
-        report.gaps.push(super::GapItem {
-            severity: super::GapSeverity::Coverage,
-            axis: "differential-coverage".to_owned(),
-            id: format!("leg-blindspot:{}", spot.obligation_id),
-            file: Some(rel_display(target, repo_root)),
-            summary: format!(
-                "Obligation `{}` covered on core-eval (e.g. {}) has 0 Agree hits on leg(s): {}",
-                spot.obligation_id,
-                spot.witness_cases.join(", "),
-                spot.uncovered_legs.join(", "),
-            ),
-            action: format!(
-                "Investigate why leg(s) [{}] do not Agree on `{}` witness case(s)",
-                spot.uncovered_legs.join(", "),
-                spot.obligation_id,
-            ),
-        });
-    }
-
-    for wf in waiver_gate_failures {
-        report.gate_ok = false;
-        report.gate_failures.push(wf.clone());
-        report.gaps.push(super::GapItem {
-            severity: super::GapSeverity::Hygiene,
-            axis: "waivers".to_owned(),
-            id: "waiver-audit".to_owned(),
-            file: Some(rel_display(target, repo_root)),
-            summary: wf,
-            action: "Update or remove the stale/auto-lapsed `[[waiver]]` in hillclimb.toml"
-                .to_owned(),
-        });
-    }
-
-    clock.record(|t| &mut t.coverage_ms);
-    // Deterministic seeded Generated Differential Fuzzing axis (1,024 generated well-typed,
-    // mutation-corrupted, and alpha-renamed programs across spec-Native + Rust core/native/lean).
-    if manifest.spec.driver == "source"
-        && manifest.oracle.kind == "kayo-dsl"
-        && !opts.legs.is_empty()
-    {
-        let eval_fn = manifest.spec.eval.as_deref().unwrap_or("eval_kayo_source");
-        let fuzz_summary = super::fuzz::run_generated_differential_fuzz(
-            base_core,
-            eval_fn,
-            &loaded.wasm_hooks,
-            cache,
-            objects.cache,
-        )?;
-        report.axes.push(super::AxisScore::build(
-            "checks",
-            "generated-fuzz",
-            format!(
-                "Generated Differential Fuzzing (seed 0x{:x})",
-                fuzz_summary.seed
-            ),
-            true,
-            fuzz_summary.passed,
-            fuzz_summary.failed,
-            0,
-            0,
-            "overview",
-        ));
-        for fail in &fuzz_summary.failures {
-            report.soundness_ok = false;
-            report.gate_ok = false;
-            report.soundness_failures.push(fail.clone());
-            report.gate_failures.push(fail.clone());
-            report.gaps.push(super::GapItem {
-                severity: super::GapSeverity::Soundness,
-                axis: "generated-fuzz".to_owned(),
-                id: "generated-differential-fuzz".to_owned(),
-                file: Some(rel_display(target, repo_root)),
-                summary: fail.clone(),
-                action: "Fix differential or type-soundness mismatch exposed by generated fuzzer"
-                    .to_owned(),
-            });
-        }
-        report.fuzz = Some(fuzz_summary);
-        report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
-        report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
-    }
-
-    clock.record(|t| &mut t.fuzz_ms);
-    let valid_corpus_sources: Vec<(String, String)> = report
-        .cases
-        .iter()
-        .filter(|c| {
-            Path::new(&c.path)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
-                && !c.source.trim().is_empty()
-                && !c.source.starts_with("// entry ")
-                && !c.id.contains("::")
-                && c.outcome_kind != "waived"
-                && crate::lang::parser::parse_cst(&c.source).is_ok()
-        })
-        .map(|c| (c.id.clone(), c.source.clone()))
-        .collect();
-    let transform_summary = audit_core_transforms(
-        base_core,
-        spec_cov.case_dep_sets.len(),
-        &spec_root,
-        flow_meta.audit.require_fmt,
-        &valid_corpus_sources,
-    );
-    let tf_failed = transform_summary.failures.len();
-    report.axes.push(super::AxisScore::build(
-        "checks",
-        "transforms",
-        "Digest & Blast-Radius Invariants",
-        false,
-        transform_summary.checks_passed,
-        tf_failed,
-        0,
-        0,
-        "overview",
-    ));
-    for fail in &transform_summary.failures {
-        report.soundness_ok = false;
-        report.gate_ok = false;
-        report.soundness_failures.push(fail.clone());
-        report.gate_failures.push(fail.clone());
-        report.gaps.push(super::GapItem {
-            severity: super::GapSeverity::Soundness,
-            axis: "transforms".to_owned(),
-            id: "digest-invariance".to_owned(),
-            file: Some(rel_display(target, repo_root)),
-            summary: fail.clone(),
-            action: "Fix canonical Core-IR hashing or blast-radius isolation regression".to_owned(),
-        });
-    }
-    report.transforms = Some(transform_summary);
-
-    clock.record(|t| &mut t.flow_ms);
-    // Attach 5-axis Formatter & Lint Completeness (`FMT-2`) axis + `--next` gaps + `--gate`
-    // (4-bucket accounting: waived formatter items move to `waived`, NEVER shrink `total`).
-    if let Some(fc) = fmt_completeness {
-        let total_checks = fc.constructs_total
-            + fc.slots_total
-            + fc.pairs_total
-            + fc.lint_checks_total
-            + fc.mutants_total;
-        let passed_checks = fc.constructs_hit
-            + fc.slots_hit
-            + fc.pairs_hit
-            + fc.lint_checks_passed
-            + fc.mutants_killed;
-        let waived_comp = fc
-            .missing_constructs
-            .iter()
-            .filter(|c| waived_obligation_ids.contains(&format!("fmt-construct:{c}")))
-            .count()
-            + fc.missing_slots
-                .iter()
-                .filter(|s| waived_obligation_ids.contains(&format!("fmt-slot:{s}")))
-                .count()
-            + fc.missing_pairs
-                .iter()
-                .filter(|p| waived_obligation_ids.contains(&format!("fmt-pair:{p}")))
-                .count();
-        let uncovered_checks = total_checks.saturating_sub(passed_checks + waived_comp);
-        report.axes.push(super::AxisScore::build(
-            "coverage",
-            "fmt-completeness",
-            format!("Formatter & Lint Completeness ({})", fc.mode),
-            false,
-            passed_checks,
-            0,
-            waived_comp,
-            uncovered_checks,
-            "coverage",
-        ));
-        if flow_meta.audit.require_fmt_completeness {
-            for c in &fc.missing_constructs {
-                let id = format!("fmt-construct:{c}");
-                if waived_obligation_ids.contains(&id) {
-                    continue;
-                }
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "fmt-completeness".to_owned(),
-                    id,
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("CST construct `{c}` has 0 dirty-to-clean `fmt` corpus hits"),
-                    action: format!(
-                        "Add a messy->canonical pair exercising `{c}` in `corpus/fmt/`"
-                    ),
-                });
-            }
-            for s in &fc.missing_slots {
-                let id = format!("fmt-slot:{s}");
-                if waived_obligation_ids.contains(&id) {
-                    continue;
-                }
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "fmt-completeness".to_owned(),
-                    id,
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Formatting slot/directive `{s}` has 0 `fmt` corpus hits"),
-                    action: format!("Add a `corpus/fmt/` case exercising `{s}`"),
-                });
-            }
-            for p in &fc.missing_pairs {
-                let id = format!("fmt-pair:{p}");
-                if waived_obligation_ids.contains(&id) {
-                    continue;
-                }
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "fmt-completeness".to_owned(),
-                    id,
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!(
-                        "Token-boundary spacing class `{p}` has 0 dirty-to-clean `fmt` hits"
-                    ),
-                    action: format!("Add a messy->canonical `corpus/fmt/` pair exercising `{p}`"),
-                });
-            }
-            for l in &fc.missing_lint_checks {
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "fmt-completeness".to_owned(),
-                    id: format!("fmt-lint:{l}"),
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Lint completeness check `{l}` is uncovered"),
-                    action: format!("Add a `corpus/fmt/` case covering `{l}`"),
-                });
-            }
-            for m in &fc.survived_mutants {
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "fmt-completeness".to_owned(),
-                    id: m.clone(),
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Formatter mutant `{m}` survived `corpus/fmt/`"),
-                    action: format!("Pin a dirty->canonical `corpus/fmt/` pair that kills `{m}`"),
-                });
-            }
-            if uncovered_checks > 0 {
-                report.gate_ok = false;
-                report.gate_failures.push(format!(
-                "Formatter & lint completeness ({passed_checks}/{total_checks}, {waived_comp} waived) has {uncovered_checks} gap(s) (constructs {}/{}, slots {}/{}, pairs {}/{}, lints {}/{}, mutants {}/{})",
-                fc.constructs_hit,
-                fc.constructs_total,
-                fc.slots_hit,
-                fc.slots_total,
-                fc.pairs_hit,
-                fc.pairs_total,
-                fc.lint_checks_passed,
-                fc.lint_checks_total,
-                fc.mutants_killed,
-                fc.mutants_total,
-            ));
-            }
-        }
-        // 2D Formatter Completeness axis (trivia shapes, directive x trivia, and formable merge
-        // hazards): hard-gated when `require_fmt_completeness = true` (`FMT-28b`)!
-        let total_2d =
-            fc.trivia_shapes_total + fc.directive_trivia_total + fc.merge_hazards_total;
-        let passed_2d =
-            fc.trivia_shapes_hit + fc.directive_trivia_hit + fc.merge_hazards_hit;
-        let waived_2d = fc
-            .missing_trivia_shapes
-            .iter()
-            .filter(|sh| waived_obligation_ids.contains(&format!("fmt-trivia:{sh}")))
-            .count()
-            + fc.missing_directive_trivia
-                .iter()
-                .filter(|dt| waived_obligation_ids.contains(*dt))
-                .count()
-            + fc.missing_merge_hazards
-                .iter()
-                .filter(|mh| waived_obligation_ids.contains(&format!("fmt-hazard:{mh}")))
-                .count();
-        let uncovered_2d = total_2d.saturating_sub(passed_2d + waived_2d);
-        let gate_2d = flow_meta.audit.require_fmt_completeness;
-        if total_2d > 0 {
-            report.axes.push(super::AxisScore::build(
-                "coverage",
-                "fmt-2d",
-                format!("Formatter 2D ({})", fc.mode),
-                gate_2d,
-                passed_2d,
-                if gate_2d { uncovered_2d } else { 0 },
-                waived_2d,
-                if gate_2d { 0 } else { uncovered_2d },
-                "coverage",
-            ));
-            let sev = if gate_2d {
-                super::GapSeverity::Soundness
-            } else {
-                super::GapSeverity::Coverage
-            };
-            for sh in &fc.missing_trivia_shapes {
-                let id = format!("fmt-trivia:{sh}");
-                if waived_obligation_ids.contains(&id) {
-                    continue;
-                }
-                report.gaps.push(super::GapItem {
-                    severity: sev,
-                    axis: "fmt-2d".to_owned(),
-                    id,
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Trivia shape `{sh}` has 0 formatter corpus hits"),
-                    action: format!("Add a corpus case exercising trivia shape `{sh}`"),
-                });
-            }
-            for dt in &fc.missing_directive_trivia {
-                if waived_obligation_ids.contains(dt) {
-                    continue;
-                }
-                report.gaps.push(super::GapItem {
-                    severity: sev,
-                    axis: "fmt-2d".to_owned(),
-                    id: dt.clone(),
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("2D formatter cell `{dt}` has 0 corpus hits"),
-                    action: format!("Add a corpus case exercising `{dt}`"),
-                });
-            }
-            for mh in &fc.missing_merge_hazards {
-                let id = format!("fmt-hazard:{mh}");
-                if waived_obligation_ids.contains(&id) {
-                    continue;
-                }
-                report.gaps.push(super::GapItem {
-                    severity: sev,
-                    axis: "fmt-2d".to_owned(),
-                    id,
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Token merge hazard `{mh}` has 0 formatter corpus hits"),
-                    action: format!("Add a corpus case exercising multi-char hazard `{mh}`"),
-                });
-            }
-            if gate_2d && uncovered_2d > 0 {
-                report.gate_ok = false;
-                report.gate_failures.push(format!(
-                    "formatter 2D completeness failed (`require_fmt_completeness = true`): \
-                     {uncovered_2d} uncovered cell(s) across trivia shapes, directive x trivia, and merge hazards"
                 ));
             }
         }
+        Ok(())
+    }
+}
 
-        // Advisory Grammar LR(1) conflict coverage axis (separated from gated `fmt-2d`, with
-        // minimal KLT3 LALR(1) BFS token skeletons guiding corpus expansion).
-        if fc.lr_conflicts_total > 0 {
-            let waived_lr = fc
-                .missing_lr_conflicts
-                .iter()
-                .filter(|lr| waived_obligation_ids.contains(&format!("fmt-lr:{lr}")))
-                .count();
-            let uncovered_lr = fc
-                .lr_conflicts_total
-                .saturating_sub(fc.lr_conflicts_hit + waived_lr);
-            report.axes.push(super::AxisScore::build(
-                "coverage",
-                "fmt-lr",
-                format!("Grammar LR(1) Conflicts ({})", fc.mode),
-                false,
-                fc.lr_conflicts_hit,
-                0,
-                waived_lr,
-                uncovered_lr,
-                "coverage",
+/// `Obligation × Leg` differential blind spots surfaced in `--next`.
+struct LegBlindSpotAxis;
+
+impl AuditAxis for LegBlindSpotAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        for spot in report.coverage.obligation_leg_blind_spots.iter().take(10) {
+            report.gaps.push(ctx.gap(
+                super::GapSeverity::Coverage,
+                "differential-coverage",
+                format!("leg-blindspot:{}", spot.obligation_id),
+                format!(
+                    "Obligation `{}` covered on core-eval (e.g. {}) has 0 Agree hits on leg(s): {}",
+                    spot.obligation_id,
+                    spot.witness_cases.join(", "),
+                    spot.uncovered_legs.join(", "),
+                ),
+                format!(
+                    "Investigate why leg(s) [{}] do not Agree on `{}` witness case(s)",
+                    spot.uncovered_legs.join(", "),
+                    spot.obligation_id,
+                ),
             ));
-            for lr in &fc.missing_lr_conflicts {
-                let id = format!("fmt-lr:{lr}");
-                if waived_obligation_ids.contains(&id) {
-                    continue;
-                }
-                let action = fc.lr_conflict_skeletons.get(lr).map_or_else(
-                || format!("Add a corpus case exercising precedence/associativity `{lr}`"),
-                |skel| {
-                    format!(
-                        "Add a corpus case exercising `{lr}` (minimal LR(1) token skeleton: `{skel}`)"
-                    )
-                },
-            );
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Coverage,
-                    axis: "fmt-lr".to_owned(),
-                    id,
-                    file: Some(rel_display(target, repo_root)),
-                    summary: format!("Resolved LR(1) conflict `{lr}` has 0 corpus hits"),
-                    action,
-                });
-            }
         }
+        Ok(())
+    }
+}
 
-        // Strict Soundness axis for the 5 Universal Metamorphic Formatter Operators.
-        if fc.metamorphic_total > 0 {
-            let meta_failed = fc.metamorphic_total.saturating_sub(fc.metamorphic_passed);
+/// Stale or auto-lapsed `[[waiver]]` entries, which fail the gate.
+struct WaiverGateAxis {
+    failures: Vec<String>,
+}
+
+impl AuditAxis for WaiverGateAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        for wf in self.failures {
+            report.gate_ok = false;
+            report.gate_failures.push(wf.clone());
+            report.gaps.push(ctx.gap(
+                super::GapSeverity::Hygiene,
+                "waivers",
+                "waiver-audit".to_owned(),
+                wf,
+                "Update or remove the stale/auto-lapsed `[[waiver]]` in hillclimb.toml".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Deterministic seeded generated differential fuzzing (generated well-typed,
+/// mutation-corrupted, and alpha-renamed programs across spec-Native and the Rust legs).
+struct GeneratedFuzzAxis;
+
+impl AuditAxis for GeneratedFuzzAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        let (manifest, plan) = (ctx.manifest, ctx.plan);
+        if manifest.spec.driver == "source"
+            && manifest.oracle.kind == "kayo-dsl"
+            && plan.runs_fuzz()
+        {
+            let eval_fn = manifest.spec.eval.as_deref().unwrap_or("eval_kayo_source");
+            let fuzz_summary = super::fuzz::run_generated_differential_fuzz(
+                ctx.base_core,
+                eval_fn,
+                &ctx.loaded.wasm_hooks,
+                ctx.outcomes,
+                ctx.artifact_cache,
+                plan.fuzz_includes_lean(),
+            )?;
             report.axes.push(super::AxisScore::build(
                 "checks",
-                "fmt-metamorphic",
-                format!("Universal Metamorphic Formatter Operators ({})", fc.mode),
+                "generated-fuzz",
+                format!(
+                    "Generated Differential Fuzzing (seed 0x{:x})",
+                    fuzz_summary.seed
+                ),
                 true,
-                fc.metamorphic_passed,
-                meta_failed,
+                fuzz_summary.passed,
+                fuzz_summary.failed,
                 0,
                 0,
                 "overview",
             ));
-            for fail in &fc.metamorphic_failures {
-                report.soundness_ok = false;
-                report.gate_ok = false;
-                report.soundness_failures.push(fail.clone());
-                report.gate_failures.push(fail.clone());
-                report.gaps.push(super::GapItem {
-                    severity: super::GapSeverity::Soundness,
-                    axis: "fmt-metamorphic".to_owned(),
-                    id: "fmt-metamorphic".to_owned(),
-                    file: Some(rel_display(target, repo_root)),
-                    summary: fail.clone(),
-                    action: "Fix universal metamorphic formatter invariant regression".to_owned(),
-                });
+            for fail in &fuzz_summary.failures {
+                ctx.soundness_failure(
+                    report,
+                    "generated-fuzz",
+                    "generated-differential-fuzz",
+                    fail,
+                    "Fix differential or type-soundness mismatch exposed by generated fuzzer",
+                );
             }
+            report.fuzz = Some(fuzz_summary);
+            report.cache_hits = ctx.outcomes.hits.load(std::sync::atomic::Ordering::Relaxed);
+            report.cache_misses = ctx
+                .outcomes
+                .misses
+                .load(std::sync::atomic::Ordering::Relaxed);
         }
-
-        report.fmt_completeness = Some(Box::new(fc));
+        Ok(())
     }
-    clock.record(|t| &mut t.fmt_ms);
-    report.gaps.sort_by(|a, b| {
-        a.severity
-            .cmp(&b.severity)
-            .then_with(|| a.axis.cmp(&b.axis))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    Ok(report)
+}
+
+/// Digest and blast-radius invariants over the sealed Core-IR and the valid corpus sources.
+struct TransformAxis;
+
+impl AuditAxis for TransformAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        let valid_corpus_sources: Vec<(String, String)> = report
+            .cases
+            .iter()
+            .filter(|c| {
+                Path::new(&c.path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+                    && !c.source.trim().is_empty()
+                    && !c.source.starts_with("// entry ")
+                    && !c.id.contains("::")
+                    && c.outcome_kind != "waived"
+                    && crate::lang::parser::parse_cst(&c.source).is_ok()
+            })
+            .map(|c| (c.id.clone(), c.source.clone()))
+            .collect();
+        let transform_summary = audit_core_transforms(
+            ctx.base_core,
+            ctx.case_dep_sets,
+            ctx.spec_root,
+            ctx.flow_meta.audit.require_fmt,
+            &valid_corpus_sources,
+        );
+        let tf_failed = transform_summary.failures.len();
+        report.axes.push(super::AxisScore::build(
+            "checks",
+            "transforms",
+            "Digest & Blast-Radius Invariants",
+            false,
+            transform_summary.checks_passed,
+            tf_failed,
+            0,
+            0,
+            "overview",
+        ));
+        for fail in &transform_summary.failures {
+            ctx.soundness_failure(
+                report,
+                "transforms",
+                "digest-invariance",
+                fail,
+                "Fix canonical Core-IR hashing or blast-radius isolation regression",
+            );
+        }
+        report.transforms = Some(transform_summary);
+        Ok(())
+    }
+}
+
+/// Formatter and lint completeness (`FMT-2`), 2D formatter cells, LR(1) conflicts,
+/// and the metamorphic formatter operators.
+/// Waived formatter items move to `waived` and never shrink `total`.
+struct FmtCompletenessAxis {
+    completeness: Option<super::FmtCompletenessSummary>,
+}
+
+impl AuditAxis for FmtCompletenessAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        if let Some(fc) = self.completeness {
+            fmt_completeness_row(ctx, report, &fc);
+            fmt_2d_row(ctx, report, &fc);
+            fmt_lr_row(ctx, report, &fc);
+            fmt_metamorphic_row(ctx, report, &fc);
+            report.fmt_completeness = Some(Box::new(fc));
+        }
+        Ok(())
+    }
+}
+
+fn fmt_completeness_row(
+    ctx: &AxisContext<'_, '_>,
+    report: &mut AuditReport,
+    fc: &super::FmtCompletenessSummary,
+) {
+    let waived = ctx.waived;
+    let total_checks = fc.constructs_total
+        + fc.slots_total
+        + fc.pairs_total
+        + fc.lint_checks_total
+        + fc.mutants_total;
+    let passed_checks = fc.constructs_hit
+        + fc.slots_hit
+        + fc.pairs_hit
+        + fc.lint_checks_passed
+        + fc.mutants_killed;
+    let waived_comp = fc
+        .missing_constructs
+        .iter()
+        .filter(|c| waived.contains(&format!("fmt-construct:{c}")))
+        .count()
+        + fc.missing_slots
+            .iter()
+            .filter(|s| waived.contains(&format!("fmt-slot:{s}")))
+            .count()
+        + fc.missing_pairs
+            .iter()
+            .filter(|p| waived.contains(&format!("fmt-pair:{p}")))
+            .count();
+    let uncovered_checks = total_checks.saturating_sub(passed_checks + waived_comp);
+    report.axes.push(super::AxisScore::build(
+        "coverage",
+        "fmt-completeness",
+        format!("Formatter & Lint Completeness ({})", fc.mode),
+        false,
+        passed_checks,
+        0,
+        waived_comp,
+        uncovered_checks,
+        "coverage",
+    ));
+    if !ctx.flow_meta.audit.require_fmt_completeness {
+        return;
+    }
+    fmt_completeness_gaps(ctx, report, fc);
+    if uncovered_checks > 0 {
+        report.gate_ok = false;
+        report.gate_failures.push(format!(
+            "Formatter & lint completeness ({passed_checks}/{total_checks}, {waived_comp} waived) has {uncovered_checks} gap(s) (constructs {}/{}, slots {}/{}, pairs {}/{}, lints {}/{}, mutants {}/{})",
+            fc.constructs_hit,
+            fc.constructs_total,
+            fc.slots_hit,
+            fc.slots_total,
+            fc.pairs_hit,
+            fc.pairs_total,
+            fc.lint_checks_passed,
+            fc.lint_checks_total,
+            fc.mutants_killed,
+            fc.mutants_total,
+        ));
+    }
+}
+
+fn fmt_completeness_gaps(
+    ctx: &AxisContext<'_, '_>,
+    report: &mut AuditReport,
+    fc: &super::FmtCompletenessSummary,
+) {
+    let coverage = super::GapSeverity::Coverage;
+    for c in &fc.missing_constructs {
+        let id = format!("fmt-construct:{c}");
+        if ctx.waived.contains(&id) {
+            continue;
+        }
+        report.gaps.push(ctx.gap(
+            coverage,
+            "fmt-completeness",
+            id,
+            format!("CST construct `{c}` has 0 dirty-to-clean `fmt` corpus hits"),
+            format!("Add a messy->canonical pair exercising `{c}` in `corpus/fmt/`"),
+        ));
+    }
+    for s in &fc.missing_slots {
+        let id = format!("fmt-slot:{s}");
+        if ctx.waived.contains(&id) {
+            continue;
+        }
+        report.gaps.push(ctx.gap(
+            coverage,
+            "fmt-completeness",
+            id,
+            format!("Formatting slot/directive `{s}` has 0 `fmt` corpus hits"),
+            format!("Add a `corpus/fmt/` case exercising `{s}`"),
+        ));
+    }
+    for p in &fc.missing_pairs {
+        let id = format!("fmt-pair:{p}");
+        if ctx.waived.contains(&id) {
+            continue;
+        }
+        report.gaps.push(ctx.gap(
+            coverage,
+            "fmt-completeness",
+            id,
+            format!("Token-boundary spacing class `{p}` has 0 dirty-to-clean `fmt` hits"),
+            format!("Add a messy->canonical `corpus/fmt/` pair exercising `{p}`"),
+        ));
+    }
+    for l in &fc.missing_lint_checks {
+        report.gaps.push(ctx.gap(
+            coverage,
+            "fmt-completeness",
+            format!("fmt-lint:{l}"),
+            format!("Lint completeness check `{l}` is uncovered"),
+            format!("Add a `corpus/fmt/` case covering `{l}`"),
+        ));
+    }
+    for m in &fc.survived_mutants {
+        report.gaps.push(ctx.gap(
+            coverage,
+            "fmt-completeness",
+            m.clone(),
+            format!("Formatter mutant `{m}` survived `corpus/fmt/`"),
+            format!("Pin a dirty->canonical `corpus/fmt/` pair that kills `{m}`"),
+        ));
+    }
+}
+
+/// 2D formatter completeness (trivia shapes, directive × trivia, formable merge hazards),
+/// hard-gated when `require_fmt_completeness = true` (`FMT-28b`).
+fn fmt_2d_row(
+    ctx: &AxisContext<'_, '_>,
+    report: &mut AuditReport,
+    fc: &super::FmtCompletenessSummary,
+) {
+    let waived = ctx.waived;
+    let total_2d = fc.trivia_shapes_total + fc.directive_trivia_total + fc.merge_hazards_total;
+    let passed_2d = fc.trivia_shapes_hit + fc.directive_trivia_hit + fc.merge_hazards_hit;
+    let waived_2d = fc
+        .missing_trivia_shapes
+        .iter()
+        .filter(|sh| waived.contains(&format!("fmt-trivia:{sh}")))
+        .count()
+        + fc.missing_directive_trivia
+            .iter()
+            .filter(|dt| waived.contains(*dt))
+            .count()
+        + fc.missing_merge_hazards
+            .iter()
+            .filter(|mh| waived.contains(&format!("fmt-hazard:{mh}")))
+            .count();
+    let uncovered_2d = total_2d.saturating_sub(passed_2d + waived_2d);
+    let gate_2d = ctx.flow_meta.audit.require_fmt_completeness;
+    if total_2d == 0 {
+        return;
+    }
+    report.axes.push(super::AxisScore::build(
+        "coverage",
+        "fmt-2d",
+        format!("Formatter 2D ({})", fc.mode),
+        gate_2d,
+        passed_2d,
+        if gate_2d { uncovered_2d } else { 0 },
+        waived_2d,
+        if gate_2d { 0 } else { uncovered_2d },
+        "coverage",
+    ));
+    let sev = if gate_2d {
+        super::GapSeverity::Soundness
+    } else {
+        super::GapSeverity::Coverage
+    };
+    for sh in &fc.missing_trivia_shapes {
+        let id = format!("fmt-trivia:{sh}");
+        if waived.contains(&id) {
+            continue;
+        }
+        report.gaps.push(ctx.gap(
+            sev,
+            "fmt-2d",
+            id,
+            format!("Trivia shape `{sh}` has 0 formatter corpus hits"),
+            format!("Add a corpus case exercising trivia shape `{sh}`"),
+        ));
+    }
+    for dt in &fc.missing_directive_trivia {
+        if waived.contains(dt) {
+            continue;
+        }
+        report.gaps.push(ctx.gap(
+            sev,
+            "fmt-2d",
+            dt.clone(),
+            format!("2D formatter cell `{dt}` has 0 corpus hits"),
+            format!("Add a corpus case exercising `{dt}`"),
+        ));
+    }
+    for mh in &fc.missing_merge_hazards {
+        let id = format!("fmt-hazard:{mh}");
+        if waived.contains(&id) {
+            continue;
+        }
+        report.gaps.push(ctx.gap(
+            sev,
+            "fmt-2d",
+            id,
+            format!("Token merge hazard `{mh}` has 0 formatter corpus hits"),
+            format!("Add a corpus case exercising multi-char hazard `{mh}`"),
+        ));
+    }
+    if gate_2d && uncovered_2d > 0 {
+        report.gate_ok = false;
+        report.gate_failures.push(format!(
+            "formatter 2D completeness failed (`require_fmt_completeness = true`): \
+             {uncovered_2d} uncovered cell(s) across trivia shapes, directive x trivia, and merge hazards"
+        ));
+    }
+}
+
+/// Advisory grammar LR(1) conflict coverage, separate from the gated `fmt-2d` axis,
+/// with minimal LALR(1) token skeletons guiding corpus expansion.
+fn fmt_lr_row(
+    ctx: &AxisContext<'_, '_>,
+    report: &mut AuditReport,
+    fc: &super::FmtCompletenessSummary,
+) {
+    if fc.lr_conflicts_total == 0 {
+        return;
+    }
+    let waived_lr = fc
+        .missing_lr_conflicts
+        .iter()
+        .filter(|lr| ctx.waived.contains(&format!("fmt-lr:{lr}")))
+        .count();
+    let uncovered_lr = fc
+        .lr_conflicts_total
+        .saturating_sub(fc.lr_conflicts_hit + waived_lr);
+    report.axes.push(super::AxisScore::build(
+        "coverage",
+        "fmt-lr",
+        format!("Grammar LR(1) Conflicts ({})", fc.mode),
+        false,
+        fc.lr_conflicts_hit,
+        0,
+        waived_lr,
+        uncovered_lr,
+        "coverage",
+    ));
+    for lr in &fc.missing_lr_conflicts {
+        let id = format!("fmt-lr:{lr}");
+        if ctx.waived.contains(&id) {
+            continue;
+        }
+        let action = fc.lr_conflict_skeletons.get(lr).map_or_else(
+            || format!("Add a corpus case exercising precedence/associativity `{lr}`"),
+            |skel| {
+                format!(
+                    "Add a corpus case exercising `{lr}` (minimal LR(1) token skeleton: `{skel}`)"
+                )
+            },
+        );
+        report.gaps.push(ctx.gap(
+            super::GapSeverity::Coverage,
+            "fmt-lr",
+            id,
+            format!("Resolved LR(1) conflict `{lr}` has 0 corpus hits"),
+            action,
+        ));
+    }
+}
+
+/// Strict soundness of the universal metamorphic formatter operators.
+fn fmt_metamorphic_row(
+    ctx: &AxisContext<'_, '_>,
+    report: &mut AuditReport,
+    fc: &super::FmtCompletenessSummary,
+) {
+    if fc.metamorphic_total == 0 {
+        return;
+    }
+    let meta_failed = fc.metamorphic_total.saturating_sub(fc.metamorphic_passed);
+    report.axes.push(super::AxisScore::build(
+        "checks",
+        "fmt-metamorphic",
+        format!("Universal Metamorphic Formatter Operators ({})", fc.mode),
+        true,
+        fc.metamorphic_passed,
+        meta_failed,
+        0,
+        0,
+        "overview",
+    ));
+    for fail in &fc.metamorphic_failures {
+        ctx.soundness_failure(
+            report,
+            "fmt-metamorphic",
+            "fmt-metamorphic",
+            fail,
+            "Fix universal metamorphic formatter invariant regression",
+        );
+    }
 }
 
 #[expect(
@@ -2466,7 +2712,7 @@ fn pick(x: Int) -> Int { if (x > 0) { hot(x) } else { cold(x) } }
 test emi_probe { pick(5) }
 ";
         let mem_cache = crate::lang::cache::MemoryCache::new();
-        let tc = crate::lang::cache::ToolchainId::dev();
+        let tc = crate::lang::cache::ToolchainId::ephemeral();
         if let (Ok(base_p), Ok(cold_p), Ok(hot_p)) = (
             crate::lang::elaborate_spec(emi_src),
             crate::lang::elaborate_spec(&emi_src.replace("x + 100", "x * 999")),
@@ -2774,14 +3020,6 @@ pub(super) fn evaluate_flow_properties(
         });
     }
     out
-}
-
-fn disabled_reason(source: LegsSource, flow: bool) -> NotRunReason {
-    match source {
-        LegsSource::Default if flow => NotRunReason::DisabledByManifest,
-        LegsSource::Fast => NotRunReason::FastMode,
-        _ => NotRunReason::DisabledByCli,
-    }
 }
 
 fn leg_cells(

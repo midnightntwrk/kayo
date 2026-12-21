@@ -10,13 +10,13 @@ def Catalogue.withSourceValidity (k : Catalogue) : Catalogue :=
 
 namespace Exec
 
-theorem refused_iff_reason {host : Builtin.Host} {x : Request} {id : String} :
+theorem refused_iff_reason {host : Exec.HostCompiler} {x : Request} {id : String} :
     Answers (evaluator host) x (.refused id) ↔ P1.Spec.Reason x id :=
   refused_iff.trans (P1.Spec.refusal_some_iff x id)
 
 /-- T1 for the source judgments. A different catalogue must establish
     that its validity and reasons agree with those judgments. -/
-theorem t1_source (k : Catalogue) (host : Builtin.Host) :
+theorem t1_source (k : Catalogue) (host : Exec.HostCompiler) :
     Obligations.T1 k.withSourceValidity (evaluator host) :=
   t1 _ host (fun x => (P1.Spec.answerable_iff x).symm)
     (fun x id => (P1.Spec.refusal_some_iff x id).mp)

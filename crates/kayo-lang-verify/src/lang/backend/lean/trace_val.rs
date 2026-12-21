@@ -210,7 +210,7 @@ pub fn validate_core_eval_trace_in_lean(
     });
     LeanBackend::write_project(pkg, dir.path())?;
     let out = kayo_process::run(
-        &kayo_process::ProcessSpec::new("lake")
+        &super::audit::lake_command()
             .current_dir(dir.path())
             .args(["build", "TraceValidation"])
             .timeout(std::time::Duration::from_secs(180)),
@@ -255,7 +255,7 @@ pub fn assert_false_law_unprovable_in_lean(
     LeanBackend::write_project(pkg, dir.path())?;
     fs::write(dir.path().join("FalseLawCheck.lean"), check_src).map_err(|e| backend_error(&e))?;
     let out = kayo_process::run(
-        &kayo_process::ProcessSpec::new("lake")
+        &super::audit::lake_command()
             .current_dir(dir.path())
             .args(["build", "FalseLawCheck"])
             .timeout(std::time::Duration::from_secs(180)),

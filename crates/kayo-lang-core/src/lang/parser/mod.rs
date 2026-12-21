@@ -248,6 +248,9 @@ impl Parser {
                 self.parse_struct().map(TopItem::Struct)
             }
             TokenKind::KwEnum => self.parse_enum().map(TopItem::Enum),
+            TokenKind::Hash if self.at_stuck_attr() => {
+                self.parse_stuck_machine().map(TopItem::Machine)
+            }
             TokenKind::Hash | TokenKind::KwPartial | TokenKind::KwFn => {
                 self.parse_fn().map(|f| TopItem::Fn(Box::new(f)))
             }

@@ -27,27 +27,29 @@ def Parameter.readingId (p : Parameter) (value : String) : String :=
     | some name => "/" ++ name
   p.point.entry ++ sub ++ "#" ++ value
 
+def executablePolicies : List String :=
+  ["least-candidate", "nonnegative-numeral-else-unstated",
+   "stated-value-else-none", "meet-closed-family", "either-form-value",
+   "per-case", "unsigned-index-else-none"]
+
+def recognizedPolicy (name : String) : Bool := executablePolicies.contains name
+
+def Parameter.policy? (p : Parameter) : Option String :=
+  match p.decision with
+  | .policy name _ => if recognizedPolicy name then some name else none
+  | _ => none
+
 def Parameter.wellFormed (p : Parameter) : Bool :=
   !p.point.key.isEmpty && p.point.entry.startsWith "kk:" &&
   !p.alternatives.isEmpty && decide p.alternatives.Nodup &&
   match p.decision with
   | .fixed v => p.alternatives.contains v
-  | .policy n vs => !n.isEmpty && !vs.isEmpty && vs.all p.alternatives.contains
+  | .policy n vs => !n.isEmpty && recognizedPolicy n && !vs.isEmpty && vs.all p.alternatives.contains
   | .undecided => true
 
 def wellFormed (ps : Table) : Bool :=
   ps.all Parameter.wellFormed && decide (ps.map (fun p => p.point.key)).Nodup &&
     decide (ps.map (fun p => (p.point.entry, p.question))).Nodup
-
-/-- Internal choices include the per-use policy itself. Its picks remain
-    distinct explicit hypotheses. The frozen table is unchanged. -/
-def Parameter.policy? (p : Parameter) : Option String :=
-  match p.decision with
-  | .policy name _ =>
-    if ["least-candidate", "nonnegative-numeral-else-unstated",
-        "stated-value-else-none", "meet-closed-family", "either-form-value",
-        "per-case", "unsigned-index-else-none"].contains name then some name else none
-  | _ => none
 
 def Parameter.values (p : Parameter) : List String :=
   p.alternatives ++ p.policy?.toList
@@ -76,11 +78,14 @@ def fixedDefaults (ps : Table) : Readings :=
     | .fixed v => some (p.point.key, v)
     | _ => none
 
+def Parameter.executionDefault? (p : Parameter) : Option String :=
+  match p.decision with
+  | .fixed v => some v
+  | .policy _ _ => p.policy?
+  | .undecided => none
+
 def executionDefaults (ps : Table) : Readings :=
-  ps.filterMap fun p =>
-    match p.decision with
-    | .fixed v => some (p.point.key, v)
-    | _ => p.policy?.map fun name => (p.point.key, name)
+  ps.filterMap fun p => p.executionDefault?.map fun v => (p.point.key, v)
 
 /-- The policy is evaluated at each site, after explicit overrides. -/
 def withDefaults (ps : Table) (rs : Readings) : Readings :=
@@ -100,7 +105,7 @@ def resolve (p : Parameter) (rs : Readings) (useDefaults : Bool) : Resolution :=
     if useDefaults then
       match p.decision with
       | .fixed v => .fromDefault v
-      | .policy name picks => .consult name picks
+      | .policy name picks => if recognizedPolicy name then .consult name picks else .openPoint p.point
       | .undecided => .openPoint p.point
     else .openPoint p.point
 

@@ -1,3 +1,4 @@
+import KoreLean.Parser.Checked
 import KoreLean.Rulings.CollectionClash
 import KoreLean.Parser.Verbatim
 import KoreLean.Registry
@@ -50,19 +51,37 @@ def unread (sig : Signature) (rs : Readings) (op : String) (args : List Pat) : B
       a.precision > 1024 && (BinaryFloat.number? a.value).any (· != 0)
   | _, _ => false
 
-def gap? (x : Request) (ctx : Exec.Context) : Pat → Option String
+inductive GapKind where
+  | priorityOffForm
+  | floatPointUnread
+  | mintWidth
+  | bytesEnum
+  deriving Inhabited, Repr, BEq, DecidableEq
+
+def GapKind.ticket : GapKind → String
+  | .priorityOffForm => "unsupported:priority-off-form"
+  | .floatPointUnread => "unsupported:float-point-unread"
+  | .mintWidth => "unsupported:mint-width"
+  | .bytesEnum => "unsupported:bytes-enum"
+
+structure GapHit where
+  kind : GapKind
+  application : Option Pat
+  deriving Inhabited, Repr, BEq
+
+def gap? (x : Request) (ctx : Exec.Context) : Pat → Option GapKind
   | .app h args => do
     let op ← hook ctx.sig h
-    if unread ctx.sig x.readings op args then return "unsupported:float-point-unread"
+    if unread ctx.sig x.readings op args then return .floatPointUnread
     if op == "LIST.getMInt" && ctx.resultBound (.app h args) then none
     else if h.sorts.isEmpty && (op.startsWith "MINT." || op.endsWith "MInt") then
       if args.any (fun p => (ctx.sig.result? p).any (width x)) then
-        return "unsupported:mint-width"
+        return .mintWidth
     if op == "BYTES.int2bytes" then
       let [_,_,p@(.app e [])] := args | none
       let d ← ctx.sig.symbols[e.name]?
       guard (bare d.attrs "function" && !ctx.inhabited p)
-      return "unsupported:bytes-enum"
+      return .bytesEnum
     none
   | _ => none
 
@@ -76,14 +95,71 @@ theorem registered_ticket {id : String} {e : End} (ok : registered id = some e) 
   next yes => exact ⟨(Option.some.inj ok).symm, (Registry.ticket_iff _).mp yes⟩
   next => contradiction
 
-def detect (text : String) (host : Host) (fallback : Exec.Detector) : Exec.Detector := fun x fs =>
-  if priority text x then registered "unsupported:priority-off-form"
+structure GapSource where
+  text : String
+  initial : String
+  deriving Inhabited, Repr
+
+def sourceMatches (src : GapSource) (x : Request) : Bool :=
+  match Parser.RuleAliases.read
+      src.text x.root src.initial x.readings with
+  | .ok (.accepted _ y) =>
+    decide ({ y with evalMode := x.evalMode } = x)
+  | _ => false
+
+inductive GapEvidence
+    (host : Builtin.Host)
+    (x : Request) (fs : List Pat) :
+    String → Prop where
+
+  | priority
+      (src : GapSource)
+      (same : sourceMatches src x = true)
+      (found : Gaps.priority src.text x = true) :
+      GapEvidence host x fs "unsupported:priority-off-form"
+
+  | application
+      (p : Pat) (k : GapKind)
+      (mem : p ∈ fs.flatMap Exec.Conflict.applications)
+      (found :
+        gap? x (Exec.Context.make x host) p = some k) :
+      GapEvidence host x fs k.ticket
+
+def findGap
+    (src : GapSource) (host : Builtin.Host)
+    (x : Request) (fs : List Pat) : Option GapHit :=
+  if priority src.text x && sourceMatches src x then
+    some ⟨.priorityOffForm, none⟩
   else
     let ctx := Exec.Context.make x host
-    ((fs.flatMap Exec.Conflict.applications).findSome? (gap? x ctx)).bind registered <|>
-      fallback x fs
+    (fs.flatMap Exec.Conflict.applications).findSome? fun p =>
+      (gap? x ctx p).map fun k => ⟨k, some p⟩
 
-def runtimeDetector (text : String) (cache : Equality.Cache) (host : Host) : Exec.Detector :=
+def detect
+    (src : GapSource) (host : Builtin.Host)
+    (fallback : Exec.Detector) : Exec.Detector :=
+  fun x fs =>
+    match findGap src host x fs with
+    | some hit => registered hit.kind.ticket
+    | none => fallback x fs
+
+theorem findGap_sound
+    {src : GapSource} {host : Builtin.Host}
+    {x : Request} {fs : List Pat} {hit : GapHit}
+    (h : findGap src host x fs = some hit) :
+    GapEvidence host x fs hit.kind.ticket := by
+  unfold findGap at h
+  split at h
+  next yes =>
+    cases Option.some.inj h
+    obtain ⟨found, same⟩ := Bool.and_eq_true_iff.mp yes
+    exact .priority src same found
+  next =>
+    obtain ⟨p, mem, hit⟩ := List.exists_of_findSome?_eq_some h
+    obtain ⟨k, found, rfl⟩ := Option.map_eq_some_iff.mp hit
+    exact .application p k mem found
+
+def runtimeDetector (text : GapSource) (cache : Equality.Cache) (host : Host) : Exec.Detector :=
   detect text host fun x fs =>
     CollectionClash.detect cache host x <|> Backend.detectWith cache host x fs
 

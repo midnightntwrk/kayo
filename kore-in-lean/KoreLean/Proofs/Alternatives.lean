@@ -1054,14 +1054,14 @@ theorem cause_sound (sound : backend.Sound) (laws : backend.Supports std)
     exact odd_impossible b sep sorted lawful.text eqs small _ _ _ y hp hp hy hy walk
 
 theorem refute_sound (sound : backend.Sound) (laws : backend.Supports std)
-    (valid : P1.Answerable x) (found : refute? (backend.host x) x = some r) : ¬ P3 std x :=
+    (valid : P1.Answerable x) (found : refute? backend.host x = some r) : ¬ P3 std x :=
   cause_sound sound laws valid (refute?_found found).1
 
 /-- Replay of a clash recomputes the refutation, so an accepted report
     carries both the contradiction and its citations. -/
 theorem verified_clash (sound : backend.Sound) (laws : backend.Supports std)
     {ids : Reasons} {f : Refute.Cause}
-    (ok : verify (backend.host x) x ⟨.noModel ids, .clash f⟩ = true) :
+    (ok : verify backend.host x ⟨.noModel ids, .clash f⟩ = true) :
     P1.Answerable x ∧ (∀ id ∈ ids.entries, Rulings.Bears x id) ∧ ¬ P3 std x := by
   cases hv : P1.refusal x with
   | some id => simp [verify, hv] at ok
@@ -1071,7 +1071,7 @@ theorem verified_clash (sound : backend.Sound) (laws : backend.Supports std)
     exact ⟨valid, (audit?_found ok).2, cause_sound sound laws valid (audit?_found ok).1⟩
 
 /-- A refutation the run reports is one replay accepts. -/
-theorem clash_replays {host : Builtin.Host} {r : Refutation} (valid : P1.refusal x = none)
+theorem clash_replays {host : HostCompiler} {r : Refutation} (valid : P1.refusal x = none)
     (found : refute? host x = some r) :
     verify host x ⟨.noModel r.ids, .clash r.cause⟩ = true := by
   simp [verify, valid, refute?_audit found]

@@ -1,6 +1,7 @@
-import Spec.EvalCore
+import IrSpec.EvalCore
 
 open KayoSpec
+open KayoSpec.IrSpec
 namespace CoreIrProofs
 
 theorem eval_fuel_mono (env : Env) (world : World) :

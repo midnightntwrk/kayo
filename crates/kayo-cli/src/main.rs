@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! Unified Kayo CLI (`core`, `certify`, `lean`, `hillclimb`, `review`, `check`, `explain`,
-//! `fmt`, `lsp`, `inspect`, `diff`, `run`, `build`, `kore`, and `dsl`).
+//! Unified Kayo CLI (`core`, `lean`, `hillclimb`, `review`, `check`, `explain`, `fmt`, `lsp`,
+//! `inspect`, `diff`, `run`, `kore`, and `dsl`).
 
 pub mod audit_cmd;
 pub mod cache_adapter;
@@ -8,6 +8,7 @@ pub mod certify_cmd;
 pub mod diff_cmd;
 pub mod explain_cmd;
 pub mod fmt_cmd;
+pub mod kore_corpus_cmd;
 pub mod lean_cmd;
 pub mod lsp_cmd;
 
@@ -25,7 +26,7 @@ use kayo_bundle::{
     BundleError, CollectingTelemetrySink, CompiledBundle, NullTelemetrySink, StageTimer,
 };
 use kayo_check::{
-    CasStore, CheckError, CompiledFlowSpec, CorpusManifest, DEFAULT_PER_WORKER_MIB,
+    CasStore, CheckError, CompiledFlowSpec, DEFAULT_PER_WORKER_MIB,
     DEFAULT_RESERVE_RAM_GIB, FlowConfig, FlowGateOptions, FlowGateReport, HintsFile, Lockfile,
     MutationCatalog, MutationGateOptions, MutationGateReport, MutationParseReport,
     MutationResolutionReport, MutationSpec, parse_check_flow_mutations, resolve_flow_mutations,
@@ -98,6 +99,9 @@ pub enum CliError {
     /// Corpus checking, CAS, or lockfile error.
     #[error("check error: {0}")]
     Check(Box<CheckError>),
+    /// KORE-in-K corpus maintenance command error.
+    #[error("{0}")]
+    Corpus(Box<kayo_kore_corpus::CorpusCommandError>),
     /// Standalone Kayo specification language compilation error.
     #[error("Kayo language error: {0}")]
     Lang(Box<LangError>),
@@ -380,52 +384,6 @@ pub enum DslAction {
         #[arg(long)]
         leg: String,
     },
-    /// Unified zero-lies Lighthouse audit (`--next` for agents, `--gate` for CI, `--html`/`--serve` for humans).
-    Audit {
-        /// Path to a `FLOW.toml` manifest, corpus directory, or `.kayo` specification.
-        target: PathBuf,
-        /// Comma-separated backend legs overriding the manifest (core-eval,native,symbolic,kore-lean,lean,tooling).
-        #[arg(long)]
-        legs: Option<String>,
-        /// Fast inner-loop mode (`core-eval` only + static coverage + mutations + Z3).
-        #[arg(long)]
-        fast: bool,
-        /// Emit compact, token-efficient prioritized gap worklist for AI agents.
-        #[arg(long)]
-        next: bool,
-        /// Maximum gaps listed by `--next`.
-        #[arg(long, default_value_t = 15)]
-        next_limit: usize,
-        /// Fail on soundness violations or unmet gate requirements.
-        #[arg(long)]
-        gate: bool,
-        /// Skip surface AST + Core-IR mutation testing.
-        #[arg(long)]
-        no_mutations: bool,
-        /// Skip live Z3 `law` proving.
-        #[arg(long)]
-        no_prove: bool,
-        /// Maximum surface AST mutants generated per valid spec.
-        #[arg(long, default_value_t = 8)]
-        per_spec_mutants: usize,
-        /// Write a self-contained zero-lies Lighthouse HTML report to this path.
-        #[arg(long)]
-        html: Option<PathBuf>,
-        /// Start a local HTTP server for live review sign-offs writing directly to `REVIEW.toml`.
-        #[arg(long)]
-        serve: bool,
-        /// Port for `--serve` (default `7420`).
-        #[arg(long, default_value_t = 7420)]
-        port: u16,
-    },
-    /// Manage content-hashed corpus sign-offs and waivers in `REVIEW.toml`.
-    Review {
-        /// Path to a `FLOW.toml` manifest, corpus directory, or `.kayo` specification.
-        target: PathBuf,
-        /// Review ledger operation (`status`, `approve`, `waive`, `revoke`).
-        #[command(subcommand)]
-        action: audit_cmd::ReviewAction,
-    },
 }
 
 /// Command-line arguments for `kayo dsl`.
@@ -592,6 +550,18 @@ pub enum KoreAction {
         #[arg(long)]
         main_module: Option<String>,
     },
+    /// Apply one or all semantics-preserving equivalence transforms to a textual `.kore` definition.
+    Transform(kore_corpus_cmd::TransformArgs),
+    /// Extract a structural feature census from a `.kore` definition file or corpus directory.
+    Census(kore_corpus_cmd::CensusArgs),
+    /// Derive KORE-in-K corpus boundary verdicts, owed/ruled indices, and snapshot diffs.
+    CorpusBoundary(Box<kore_corpus_cmd::CorpusBoundaryArgs>),
+    /// Check KORE-in-K expected-end coherence across control and malformed documents.
+    Coherence(Box<kore_corpus_cmd::CoherenceArgs>),
+    /// Validate KORE-in-K ruling catalogues, citations, mutation premises, stamps, and digests.
+    Rulings(Box<kore_corpus_cmd::RulingsArgs>),
+    /// Regenerate or check KORE-in-K control `kore-k*.toml` documents.
+    Expect(kore_corpus_cmd::ExpectArgs),
 }
 
 /// Command-line arguments for `kayo hillclimb`.
@@ -634,6 +604,9 @@ pub struct HillclimbArgs {
     /// Maximum surface AST mutants generated per valid spec.
     #[arg(long, default_value_t = 8)]
     pub per_spec_mutants: usize,
+    /// Replay Lean proofs through every bundled external kernel checker (`lake check --paranoid`).
+    #[arg(long)]
+    pub paranoid: bool,
     /// Write a self-contained zero-lies Lighthouse HTML report to this path.
     #[arg(long)]
     pub html: Option<PathBuf>,
@@ -653,45 +626,6 @@ pub struct ReviewArgs {
     /// Review ledger operation (`status`, `approve`, `waive`, `revoke`).
     #[command(subcommand)]
     pub action: audit_cmd::ReviewAction,
-}
-
-/// Artifact target selector for `kayo build`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum BuildTargetArg {
-    /// Emit all sibling backends (`native/`, `symbolic/`, `lean/`, `tooling/`).
-    All,
-    /// Emit WebAssembly Interface Types (`.wit`) for `extern hook` declarations.
-    Wit,
-    /// Package VS Code & Neovim Tree-sitter editor bundles for declared `grammar` blocks.
-    Editor,
-    /// Compile the specification into a composable WebAssembly Component (`.component.wasm`).
-    WasmComponent,
-}
-
-/// Command-line arguments for `kayo build`.
-#[derive(Debug, Args)]
-pub struct BuildArgs {
-    /// Path to a `.kayo` file, `kayo.toml`, or project directory.
-    #[arg(default_value = ".")]
-    pub target: PathBuf,
-    /// Artifact target to emit (`all`, `wit`, `editor`, `wasm-component`).
-    #[arg(long = "target", value_enum, default_value_t = BuildTargetArg::All)]
-    pub emit_target: BuildTargetArg,
-    /// Output directory (for `all` / `editor`) or output file (for `wit` / `wasm-component`).
-    #[arg(long, short = 'o')]
-    pub out: Option<PathBuf>,
-    /// Optional file extension for `--target editor` (e.g. `.kayo`).
-    #[arg(long)]
-    pub ext: Option<String>,
-    /// Optional test name for `--target wasm-component`.
-    #[arg(long)]
-    pub test: Option<String>,
-    /// Strip `test ... with { ... }` mocks when building `--target wasm-component`.
-    #[arg(long)]
-    pub strip_mocks: bool,
-    /// Maximum verified Core-IR mutants to generate when `--target all`.
-    #[arg(long, default_value_t = 0)]
-    pub mutants: usize,
 }
 
 /// Command-line arguments for `kayo kore`.
@@ -742,9 +676,12 @@ pub struct RunArgs {
 pub struct CheckArgs {
     /// Path to hillclimb manifest (`hillclimb.toml`, `FLOW.toml`, or project directory).
     pub manifest: PathBuf,
-    /// Optional unified CAS directory path.
+    /// Optional unified CAS directory path (defaults to the per-user cache directory).
     #[arg(long)]
     pub cache_dir: Option<PathBuf>,
+    /// Disable the content-addressed run cache for this invocation.
+    #[arg(long, conflicts_with = "cache_dir")]
+    pub no_cache: bool,
     /// Optional canonical `kayo.lock` path to load and verify.
     #[arg(long)]
     pub lockfile: Option<PathBuf>,
@@ -801,9 +738,6 @@ pub struct CheckArgs {
     /// Optional external JSONL oracle command override for `.kayo`-backed `FLOW.toml` manifests.
     #[arg(long)]
     pub oracle: Option<String>,
-    /// Observational wall-clock deadline (for example `500ms`, `10s`, `2m`).
-    #[arg(long, value_parser = parse_human_duration)]
-    pub timeout: Option<Duration>,
 }
 
 /// Pure Core IR inspection.
@@ -822,9 +756,7 @@ pub enum Command {
     /// Inspect the lowered pure core.
     #[command(subcommand)]
     Core(CoreCommand),
-    /// Generate and optionally check a concrete machine trace bridge.
-    Certify(certify_cmd::CertifyArgs),
-    /// Emit, build, audit and compare Lean proof projects.
+    /// Emit, build, audit, certify and compare Lean proof projects.
     #[command(subcommand)]
     Lean(lean_cmd::LeanCommand),
     /// Hillclimb a `hillclimb.toml` (or `FLOW.toml`) specification: parity, coverage, mutations, proofs, `--next`, `--gate`, and HTML report.
@@ -845,11 +777,9 @@ pub enum Command {
     Diff(diff_cmd::DiffArgs),
     /// Execute a `.kayo` file, `kayo.toml` project, or compiled KORE bundle.
     Run(Box<RunArgs>),
-    /// Build specification artifacts (`--target all|wit|editor|wasm-component`).
-    Build(Box<BuildArgs>),
     /// KORE & KORE-in-K corpus tools (`parse`, `validate`, `transform`, `census`, `corpus-boundary`, `coherence`, `rulings`, `expect`, …).
     Kore(Box<KoreArgs>),
-    /// Direct `.kayo` language commands (`prove`, `compare`, `adapter`, `componentize`, `run-component`, …).
+    /// Direct `.kayo` language commands (`check`, `emit`, `wit`, `prove`, `compare`, `build-component`, …).
     Dsl(Box<DslArgs>),
 }
 
@@ -923,11 +853,67 @@ struct RunSummaryReport {
     total_micros: u64,
 }
 
+/// Reason the `kayo check` content-addressed cache is off for an invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CacheBypass {
+    /// `--no-cache` was passed.
+    NoCacheFlag,
+    /// Neither `--cache-dir` nor an absolute per-user cache directory is available.
+    NoUserCacheDir,
+    /// The running executable has no persistable fingerprint.
+    EphemeralToolchain,
+}
+
+impl CacheBypass {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoCacheFlag => "no-cache-flag",
+            Self::NoUserCacheDir => "no-user-cache-dir",
+            Self::EphemeralToolchain => "ephemeral-toolchain",
+        }
+    }
+}
+
+/// Resolved cache decision for one `kayo check` invocation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CheckCacheStatus {
+    /// Enabled cache directory, when the cache is on.
+    pub dir: Option<PathBuf>,
+    /// Reason the cache is off, when it is off.
+    pub bypass: Option<CacheBypass>,
+}
+
+fn resolve_check_cache(
+    args: &CheckArgs,
+    user_dir: Option<PathBuf>,
+    exe_digest: Option<&str>,
+) -> CheckCacheStatus {
+    let off = |reason| CheckCacheStatus {
+        dir: None,
+        bypass: Some(reason),
+    };
+    if args.no_cache {
+        return off(CacheBypass::NoCacheFlag);
+    }
+    if exe_digest.is_none() {
+        return off(CacheBypass::EphemeralToolchain);
+    }
+    match args.cache_dir.clone().or(user_dir) {
+        Some(dir) => CheckCacheStatus {
+            dir: Some(dir),
+            bypass: None,
+        },
+        None => off(CacheBypass::NoUserCacheDir),
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct FlowCheckCommandReport {
     manifest: PathBuf,
     wall_ms: u64,
     compile_ms: u64,
+    cache: CheckCacheStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline: Option<FlowGateReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -938,23 +924,8 @@ struct FlowCheckCommandReport {
     mutations: Option<MutationGateReport>,
 }
 
-#[derive(Debug, Serialize)]
-struct CheckCommandReport {
-    manifest: PathBuf,
-    discovered_cases: usize,
-    checks: usize,
-    properties: usize,
-    projections: usize,
-    cache_entries: Option<usize>,
-    lockfile_loaded: bool,
-    lockfile_entries: usize,
-    reachable_assumed_totals: u64,
-    reachable_underspecified: u64,
-    deny_assumed: bool,
-    timeout_millis: Option<u64>,
-}
-
 fn main() -> ExitCode {
+    let _ = kayo_cas_core::pin_current_exe();
     kayo_dsl::lang::prove::register_ide_law_prover();
     kayo_dsl::lang::flow::register_fmt_corpus_resolver();
     #[cfg(feature = "flow-adapters")]
@@ -992,9 +963,8 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             Ok(true)
         }
         Command::Lean(cmd) => lean_cmd::run(cmd),
-        Command::Certify(args) => certify_cmd::run(args),
         Command::Hillclimb(args) => {
-            let (clean, rendered) = audit_cmd::run_dsl_audit(&audit_cmd::AuditCmdParams {
+            let (clean, rendered) = audit_cmd::run_hillclimb(&audit_cmd::AuditCmdParams {
                 target: &args.target,
                 legs: args.legs.as_deref(),
                 fast: args.fast,
@@ -1007,6 +977,7 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
                 no_mutations: args.no_mutations,
                 no_prove: args.no_prove,
                 per_spec_mutants: args.per_spec_mutants,
+                paranoid: args.paranoid,
                 html_out: args.html.as_deref(),
                 serve: args.serve,
                 port: args.port,
@@ -1016,12 +987,7 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             Ok(clean)
         }
         Command::Review(args) => {
-            let (clean, rendered) = audit_cmd::run_dsl_review(&args.target, &args.action, cli.json)?;
-            print!("{rendered}");
-            Ok(clean)
-        }
-        Command::Build(args) => {
-            let (clean, rendered) = run_build(args, cli.json)?;
+            let (clean, rendered) = audit_cmd::run_review(&args.target, &args.action, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
@@ -1087,30 +1053,6 @@ fn is_kayo_spec_target(path: &Path) -> bool {
     is_kayo_source(path)
         || path.file_name().is_some_and(|n| n == "kayo.toml")
         || (path.is_dir() && path.join("kayo.toml").is_file())
-}
-
-fn run_build(args: &BuildArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    match args.emit_target {
-        BuildTargetArg::All => run_dsl_emit(&args.target, args.out.as_deref(), args.mutants, json_output),
-        BuildTargetArg::Wit => run_dsl_wit(&args.target, args.out.as_deref(), json_output),
-        BuildTargetArg::Editor => {
-            let out_dir = args.out.clone().unwrap_or_else(|| PathBuf::from("editors"));
-            run_dsl_editor_bundle(&args.target, &out_dir, args.ext.as_deref(), json_output)
-        }
-        BuildTargetArg::WasmComponent => {
-            let out_file = args
-                .out
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("spec.component.wasm"));
-            run_dsl_build_component(
-                &args.target,
-                &out_file,
-                args.test.as_deref(),
-                args.strip_mocks,
-                json_output,
-            )
-        }
-    }
 }
 
 fn has_kore_extension(path: &Path) -> bool {
@@ -1214,40 +1156,6 @@ fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError
         ),
         DslAction::Prove { target } => run_dsl_prove(target, json_output),
         DslAction::Adapter { leg } => run_dsl_adapter(leg),
-        DslAction::Audit {
-            target,
-            legs,
-            fast,
-            next,
-            next_limit,
-            gate,
-            no_mutations,
-            no_prove,
-            per_spec_mutants,
-            html,
-            serve,
-            port,
-        } => audit_cmd::run_dsl_audit(&audit_cmd::AuditCmdParams {
-            target,
-            legs: legs.as_deref(),
-            fast: *fast,
-            object_legs: None,
-            jobs: None,
-            no_cache: false,
-            next: *next,
-            next_limit: *next_limit,
-            gate: *gate,
-            no_mutations: *no_mutations,
-            no_prove: *no_prove,
-            per_spec_mutants: *per_spec_mutants,
-            html_out: html.as_deref(),
-            serve: *serve,
-            port: *port,
-            json_output,
-        }),
-        DslAction::Review { target, action } => {
-            audit_cmd::run_dsl_review(target, action, json_output)
-        }
     }
 }
 
@@ -1262,30 +1170,44 @@ fn run_dsl_check(file: &Path, fast: bool, json_output: bool) -> Result<(bool, St
     let (module, kore_digest, sentence_count) = if fast {
         ("KAYO-SPEC".to_owned(), None, None)
     } else {
+        use kayo_dsl::lang::backend::symbolic::{
+            KoreProfile, emit_validated_kore_definition, emit_validated_kore_definition_with_digest,
+        };
         kayo_dsl::lang::backend::dry_check_backends(&core)?;
-        let (definition, kore_digest) =
-            kayo_dsl::lang::backend::symbolic::emit_validated_kore_definition_with_digest(
-                &core,
-                kayo_dsl::lang::backend::symbolic::KoreProfile::Default,
-            )?;
+        let (definition, kore_digest) = if json_output {
+            let (definition, digest) =
+                emit_validated_kore_definition_with_digest(&core, KoreProfile::Default)?;
+            (definition, Some(digest.to_string()))
+        } else {
+            (emit_validated_kore_definition(&core, KoreProfile::Default)?, None)
+        };
         let module = resolve_kore_main_module(&definition, None)?;
-        let kore_digest = kore_digest.to_string();
         let sentence_count: usize = definition.modules.iter().map(|m| m.sentences.len()).sum();
-        (module, Some(kore_digest), Some(sentence_count))
+        (module, kore_digest, Some(sentence_count))
     };
 
-    let ordered_rules: BTreeSet<String> = if file.is_dir()
+    let loaded_manifest = if file.is_dir()
         || file.file_name().is_some_and(|n| n == "kayo.toml")
     {
-        kayo_dsl::lang::manifest::KayoManifest::load(file)
-            .map(|m| m.ordered_rules.into_iter().collect())
-            .unwrap_or_default()
+        kayo_dsl::lang::manifest::KayoManifest::load(file).ok()
     } else {
-        BTreeSet::new()
+        None
     };
-    let unresolved_overlaps: Vec<String> = core
-        .overlaps
-        .unresolved
+    let (after_pairs, stale_pairs) = loaded_manifest
+        .as_ref()
+        .map_or_else(|| (core.overlaps.unresolved.clone(), Vec::new()), |m| {
+            m.apply_ordered_pairs(&core.overlaps.unresolved)
+        });
+    if !stale_pairs.is_empty() {
+        return Err(CliError::InvalidArgument(format!(
+            "stale-ordered-pair: waiver(s) matched no unresolved overlap: {}",
+            stale_pairs.join(", ")
+        )));
+    }
+    let ordered_rules: BTreeSet<String> = loaded_manifest
+        .map(|m| m.ordered_rules.into_iter().collect())
+        .unwrap_or_default();
+    let unresolved_overlaps: Vec<String> = after_pairs
         .iter()
         .filter(|entry| {
             if ordered_rules.is_empty() {
@@ -1499,6 +1421,18 @@ fn run_dsl_editor_bundle(
     Ok((true, out))
 }
 
+#[cfg(feature = "wit-validate")]
+fn validate_emitted_wit(wit: &str) -> Result<(), CliError> {
+    kayo_hooks::validate_wit_document(wit).map_err(|e| CliError::InvalidArgument(e.to_string()))
+}
+
+#[cfg(not(feature = "wit-validate"))]
+fn validate_emitted_wit(_wit: &str) -> Result<(), CliError> {
+    Err(CliError::InvalidArgument(
+        "emitting WIT requires a kayo build with --features wit-validate".to_owned(),
+    ))
+}
+
 fn run_dsl_wit(
     target: &Path,
     out_path: Option<&Path>,
@@ -1510,8 +1444,7 @@ fn run_dsl_wit(
             target.display()
         ))
     })?;
-    kayo_hooks::validate_wit_document(&wit)
-        .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
+    validate_emitted_wit(&wit)?;
     if let Some(path) = out_path {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -1881,11 +1814,15 @@ fn run_dsl_adapter(leg_name: &str) -> Result<(bool, String), CliError> {
 }
 
 fn dispatch_kore(args: &KoreArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    Ok((true, run_kore(args, json_output)?))
-}
-
-fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
-    match &args.action {
+    let rendered = match &args.action {
+        KoreAction::Transform(a) => return kore_corpus_cmd::run_transform(a, json_output),
+        KoreAction::Census(a) => return kore_corpus_cmd::run_census(a, json_output),
+        KoreAction::CorpusBoundary(a) => {
+            return kore_corpus_cmd::run_corpus_boundary(a, json_output);
+        }
+        KoreAction::Coherence(a) => return kore_corpus_cmd::run_coherence(a, json_output),
+        KoreAction::Rulings(a) => return kore_corpus_cmd::run_rulings(a, json_output),
+        KoreAction::Expect(a) => return kore_corpus_cmd::run_expect(a, json_output),
         KoreAction::Parse { file, pattern } => run_kore_parse(file, *pattern, json_output),
         KoreAction::Print { file, pattern } => run_kore_print(file, *pattern, json_output),
         KoreAction::Validate { file, pattern } => run_kore_validate(file, *pattern, json_output),
@@ -1935,7 +1872,8 @@ fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
         KoreAction::Boundary { file, main_module } => {
             run_kore_boundary(file, main_module.as_deref(), json_output)
         }
-    }
+    }?;
+    Ok((true, rendered))
 }
 
 fn read_file_or_inline(input: &str) -> Result<String, CliError> {
@@ -2713,6 +2651,7 @@ fn compile_flow_spec_boxed(flow: &FlowConfig) -> Result<Box<CompiledFlowSpec>, C
 fn run_flow_check_resolve_only(
     args: &CheckArgs,
     flow: &FlowConfig,
+    cache: CheckCacheStatus,
     total_started: Instant,
     json_output: bool,
 ) -> Result<(bool, String), CliError> {
@@ -2739,6 +2678,7 @@ fn run_flow_check_resolve_only(
         manifest: args.manifest.clone(),
         wall_ms,
         compile_ms: 0,
+        cache,
         baseline: None,
         mutation_resolution: Some(resolution),
         mutation_parse: parse_report,
@@ -2781,28 +2721,21 @@ fn run_flow_check_mutations(
 
 fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let total_started = Instant::now();
-    if let Some(lock_path) = &args.lockfile {
-        let lock = Lockfile::load(lock_path)?;
-        let _digests = lock.referenced_digests()?;
-        let (assumed, underspec) = aggregate_lock_assumptions(&lock);
-        if args.deny_assumed && lock.has_reachable_assumptions() {
-            return Err(CliError::PolicyViolation(format!(
-                "--deny-assumed rejected lockfile `{}` ({assumed} assumed-total, {underspec} underspecified)",
-                lock_path.display()
-            )));
-        }
-    }
-
+    let cache_status = resolve_check_cache(
+        args,
+        cache_adapter::default_user_cas_dir(),
+        kayo_check::current_exe_digest(),
+    );
     let mut flow = Box::new(load_kore_flow_with_cas(
         &args.manifest,
-        args.cache_dir.as_deref(),
+        cache_status.dir.as_deref(),
     )?);
     if let Some(wf) = args.work_factor {
         flow.budget.work_factor = wf.max(1);
     }
 
     if args.resolve_only {
-        return run_flow_check_resolve_only(args, &flow, total_started, json_output);
+        return run_flow_check_resolve_only(args, &flow, cache_status, total_started, json_output);
     }
     if args.parse {
         return Err(CliError::InvalidArgument(
@@ -2831,10 +2764,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
     let cas = if profiling {
         None
     } else {
-        match &args.cache_dir {
-            Some(dir) => Some(CasStore::open(dir)?),
-            None => None,
-        }
+        cache_status.dir.as_ref().map(CasStore::open).transpose()?
     };
 
     let compile_started = Instant::now();
@@ -2865,6 +2795,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
         manifest: args.manifest.clone(),
         wall_ms,
         compile_ms,
+        cache: cache_status,
         baseline: Some(baseline),
         mutation_resolution,
         mutation_parse: None,
@@ -2895,6 +2826,27 @@ fn render_flow_check_report(
     }
 
     let mut out = String::new();
+    match (&report.cache.dir, report.cache.bypass) {
+        (Some(dir), _) => {
+            let _ = writeln!(out, "cache: {}", dir.display());
+        }
+        (None, Some(CacheBypass::EphemeralToolchain)) => {
+            let reason = kayo_cas_core::exe_fingerprint_status()
+                .err()
+                .map_or_else(String::new, |err| format!(": {err}"));
+            let _ = writeln!(
+                out,
+                "cache: off ({}){reason}",
+                CacheBypass::EphemeralToolchain.as_str()
+            );
+        }
+        (None, Some(bypass)) => {
+            let _ = writeln!(out, "cache: off ({})", bypass.as_str());
+        }
+        (None, None) => {
+            let _ = writeln!(out, "cache: off");
+        }
+    }
     if let Some(base) = &report.baseline {
         let _ = writeln!(
             out,
@@ -3252,6 +3204,22 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
     Ok((clean, text))
 }
 
+fn enforce_check_lockfile_policy(args: &CheckArgs) -> Result<(), CliError> {
+    let Some(lock_path) = &args.lockfile else {
+        return Ok(());
+    };
+    let lock = Lockfile::load(lock_path)?;
+    let _digests = lock.referenced_digests()?;
+    if args.deny_assumed && lock.has_reachable_assumptions() {
+        let (assumed, underspec) = aggregate_lock_assumptions(&lock);
+        return Err(CliError::PolicyViolation(format!(
+            "--deny-assumed rejected lockfile `{}` ({assumed} assumed-total, {underspec} underspecified)",
+            lock_path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let resolved_manifest = resolve_hillclimb_manifest(&args.manifest);
     if resolved_manifest != args.manifest {
@@ -3259,86 +3227,17 @@ fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliE
         resolved_args.manifest = resolved_manifest;
         return run_check(&resolved_args, json_output);
     }
+    enforce_check_lockfile_policy(args)?;
     if is_kayo_flow_manifest(&args.manifest) {
         return run_kayo_flow_check(args, json_output);
     }
     if manifest_has_spec_section(&args.manifest) {
         return run_flow_check(args, json_output);
     }
-
-    let manifest = CorpusManifest::load(&args.manifest)?;
-    let manifest_dir = manifest_parent(&args.manifest);
-    let cases = manifest.discover_cases(manifest_dir)?;
-    let projections = manifest.resolve_projections()?;
-    let checks = manifest.check_definitions()?;
-    let properties = manifest.property_checks()?;
-
-    let cache_entries = match &args.cache_dir {
-        Some(dir) => Some(CasStore::open(dir)?.entry_count()?),
-        None => None,
-    };
-
-    let (lockfile_loaded, lockfile_entries, assumed_totals, underspecified) =
-        if let Some(lock_path) = &args.lockfile {
-            let lock = Lockfile::load(lock_path)?;
-            let _digests = lock.referenced_digests()?;
-            let (assumed, underspec) = aggregate_lock_assumptions(&lock);
-            if args.deny_assumed && lock.has_reachable_assumptions() {
-                return Err(CliError::PolicyViolation(format!(
-                    "--deny-assumed rejected lockfile `{}` ({assumed} assumed-total, {underspec} underspecified)",
-                    lock_path.display()
-                )));
-            }
-            let total_entries = lock.run.len()
-                + lock.coverage.len()
-                + lock.compare.len()
-                + lock.query.len();
-            (true, total_entries, assumed, underspec)
-        } else {
-            (false, 0, 0, 0)
-        };
-
-    let clean = true;
-
-    let report = CheckCommandReport {
-        manifest: args.manifest.clone(),
-        discovered_cases: cases.len(),
-        checks: checks.len(),
-        properties: properties.len(),
-        projections: projections.len(),
-        cache_entries,
-        lockfile_loaded,
-        lockfile_entries,
-        reachable_assumed_totals: assumed_totals,
-        reachable_underspecified: underspecified,
-        deny_assumed: args.deny_assumed,
-        timeout_millis: args.timeout.map(duration_millis_u64),
-    };
-
-    if json_output {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok((clean, out));
-    }
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "checked {}: {} cases, {} checks, {} properties, {} projections",
-        report.manifest.display(),
-        report.discovered_cases,
-        report.checks,
-        report.properties,
-        report.projections
-    );
-    if report.lockfile_loaded {
-        let _ = writeln!(
-            out,
-            "lockfile: {} entries (assumed_totals={}, underspecified={})",
-            report.lockfile_entries, report.reachable_assumed_totals, report.reachable_underspecified
-        );
-    }
-    Ok((clean, out))
+    Err(CliError::InvalidArgument(format!(
+        "`{}` is not a FLOW manifest: expected a `[spec]` table naming a `.kayo` or K entry",
+        args.manifest.display()
+    )))
 }
 
 fn filter_mutation_catalog(
@@ -3358,13 +3257,6 @@ fn filter_mutation_catalog(
         None => iter.cloned().collect(),
     };
     MutationCatalog { mutation: selected }
-}
-
-fn manifest_parent(path: &Path) -> &Path {
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    }
 }
 
 fn duration_millis_u64(duration: Duration) -> u64 {
@@ -3415,10 +3307,14 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        CheckArgs, Cli, CliError, Command, DslAction, DslArgs, KoreAction, KoreArgs, RunArgs,
-        SearchModeArg, parse_human_duration, parse_wasm_hook_spec, run_check, run_dsl, run_kore,
-        run_symbolic,
+        CacheBypass, CheckArgs, Cli, CliError, Command, DslAction, DslArgs, KoreAction, KoreArgs,
+        RunArgs, SearchModeArg, dispatch_kore, parse_human_duration, parse_wasm_hook_spec,
+        resolve_check_cache, run_check, run_dsl, run_symbolic,
     };
+
+    fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
+        dispatch_kore(args, json_output).map(|(_, rendered)| rendered)
+    }
 
     const SAMPLE_KORE: &str = r"
         []
@@ -3549,8 +3445,6 @@ mod tests {
             "--lockfile",
             "kayo.lock",
             "--deny-assumed",
-            "--timeout",
-            "2m",
         ])
         .expect("parse kayo check --deny-assumed");
         match check_cli.command {
@@ -3559,7 +3453,6 @@ mod tests {
                 assert_eq!(args.cache_dir, Some(PathBuf::from("/tmp/cas")));
                 assert_eq!(args.lockfile, Some(PathBuf::from("kayo.lock")));
                 assert!(args.deny_assumed);
-                assert_eq!(args.timeout, Some(Duration::from_secs(120)));
             }
             other => panic!("expected Command::Check, got {other:?}"),
         }
@@ -3586,6 +3479,51 @@ mod tests {
             other => panic!("expected Command::Run, got {other:?}"),
         }
 
+    }
+
+    fn parse_check_args(extra: &[&str]) -> CheckArgs {
+        let mut argv = vec!["kayo", "check", "FLOW.toml"];
+        argv.extend_from_slice(extra);
+        match Cli::try_parse_from(argv).expect("parse kayo check").command {
+            Command::Check(check_args) => *check_args,
+            other => panic!("expected Command::Check, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_check_cache_decision_table() {
+        let hex = "a".repeat(64);
+        let user = Some(PathBuf::from("/tmp/kayo-test-user/.cache/kayo/cas"));
+
+        let no_cache = parse_check_args(&["--no-cache"]);
+        assert!(no_cache.no_cache);
+        let status = resolve_check_cache(&no_cache, user.clone(), Some(&hex));
+        assert_eq!(status.dir, None);
+        assert_eq!(status.bypass, Some(CacheBypass::NoCacheFlag));
+
+        let default_args = parse_check_args(&[]);
+        let status = resolve_check_cache(&default_args, user.clone(), None);
+        assert_eq!(status.dir, None);
+        assert_eq!(status.bypass, Some(CacheBypass::EphemeralToolchain));
+
+        let status = resolve_check_cache(&default_args, None, Some(&hex));
+        assert_eq!(status.dir, None);
+        assert_eq!(status.bypass, Some(CacheBypass::NoUserCacheDir));
+
+        let status = resolve_check_cache(&default_args, user.clone(), Some(&hex));
+        assert_eq!(status.dir, user);
+        assert_eq!(status.bypass, None);
+
+        let explicit = parse_check_args(&["--cache-dir", "/tmp/cas"]);
+        let status = resolve_check_cache(&explicit, None, Some(&hex));
+        assert_eq!(status.dir, Some(PathBuf::from("/tmp/cas")));
+        assert_eq!(status.bypass, None);
+
+        assert!(
+            Cli::try_parse_from(["kayo", "check", "FLOW.toml", "--no-cache", "--cache-dir", "x"])
+                .is_err(),
+            "--no-cache conflicts with --cache-dir"
+        );
     }
 
     #[test]
@@ -3653,6 +3591,7 @@ mod tests {
             &CheckArgs {
                 manifest: manifest_path,
                 cache_dir: Some(cas_dir),
+                no_cache: false,
                 lockfile: Some(lock_path),
                 mutations: None,
                 resolve_only: false,
@@ -3671,7 +3610,6 @@ mod tests {
                 deny_assumed: true,
                 legs: None,
                 oracle: None,
-                timeout: None,
             },
             true,
         );
@@ -3925,6 +3863,7 @@ endmodule []
     ";
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "verifies plain, fast, and JSON dsl check outputs and independent KORE digest parity")]
     fn dsl_check_reports_clean_and_overlapping_kayo_specs() {
         let parsed = Cli::try_parse_from(["kayo", "--json", "dsl", "check", "sample.kayo"])
             .expect("parse kayo dsl check");
@@ -3984,7 +3923,23 @@ endmodule []
         .expect("dsl check text succeeds");
         assert!(text_clean);
         assert!(clean_text.contains("module KAYO-SPEC): ok"));
-        assert!(clean_text.contains("kore_digest:"));
+        assert!(clean_text.contains("KORE sentences)"));
+        assert!(!clean_text.contains("kore_digest:"));
+
+        let core = kayo_dsl::lang::elaborate_spec(SAMPLE_KAYO_CLEAN).expect("sample elaborates");
+        let definition = kayo_dsl::lang::backend::symbolic::emit_validated_kore_definition(
+            &core,
+            kayo_dsl::lang::backend::symbolic::KoreProfile::Default,
+        )
+        .expect("sample emits");
+        assert_eq!(
+            report["kore_digest"].as_str(),
+            Some(kayo_kore::digest_definition(&definition).to_string().as_str())
+        );
+        assert_eq!(
+            report["sentence_count"].as_u64(),
+            u64::try_from(definition.modules.iter().map(|m| m.sentences.len()).sum::<usize>()).ok()
+        );
 
         let overlap_file = dir.path().join("overlap.kayo");
         fs::write(&overlap_file, SAMPLE_KAYO_OVERLAP).expect("write overlap.kayo");

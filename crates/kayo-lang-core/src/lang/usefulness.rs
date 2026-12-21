@@ -485,7 +485,8 @@ fn core_pattern(p: &super::core_ir::Pat) -> Option<MPat> {
         P::At(_, p) => core_pattern(p)?,
         P::Bool(b) => ctor0(if *b { "true" } else { "false" }),
         P::Int(n) => ctor0(&format!("#lit:i:{n}")),
-        P::BigInt(n) => ctor0(&format!("#lit:i:{n}")),
+        P::BigZ(n) => ctor0(&format!("#lit:i:{n}")),
+        P::U256(n) => ctor0(&format!("#lit:i:{}", n.to_dec_string())),
         P::Float(w, bits) => ctor0(&format!("#lit:f:{w:?}:{bits}")),
         P::Str(n) => ctor0(&format!("#lit:s:{n}")),
         P::Some(p) => MPat::Ctor("Option::Some".into(), vec![core_pattern(p)?]),
@@ -921,7 +922,8 @@ pub fn enum_sigs(
 ///
 /// Returns a refusal for private references, invalid patterns or incomplete coverage.
 pub fn check_program_matches(program: &Program, enums: &EnumSigs) -> Result<(), LangError> {
-    super::typecheck::check(program)?.check_coverage(enums)
+    let desugared = super::desugar::desugar_program(program)?;
+    super::typecheck::check(&desugared)?.check_coverage(enums)
 }
 
 #[cfg(test)]

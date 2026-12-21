@@ -7,7 +7,6 @@ set_option linter.unusedVariables false
 set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
 
 namespace KayoSpec.Sm83Spec
 inductive KayoRule (α : Type) where

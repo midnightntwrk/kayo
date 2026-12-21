@@ -1,0 +1,290 @@
+// `k-in-kayo` syntax-declaration lowering: derives each K production's Reference-K 7.1.337
+// symbol label, KORE identifier encoding, signature, and symbol attributes, and emits the KORE
+// symbol declarations.
+//
+// Productions arrive as structured data from the outer K parse (the structured bridge that
+// stands in for the `KGrammar` hook), and `kayo-check`'s `k_frontend_differential` test compares
+// the emitted declarations with `kayo-k-frontend` on `semantics/kore` case definitions.
+
+enum KItem {
+    Terminal(Str),
+    NonTerminal(Str),
+}
+
+struct KAttr {
+    key: Str,
+    value: Option<Str>,
+}
+
+struct KProduction {
+    module_name: Str,
+    sort: Str,
+    items: List<KItem>,
+    attrs: List<KAttr>,
+}
+
+fn join_strs(xs: List<Str>, sep: Str) -> Str {
+    match xs {
+        [] => "",
+        [only] => only,
+        [hd, rest @ ..] => hd ++ sep ++ join_strs(rest, sep),
+    }
+}
+
+fn byte_or(s: Str, i: U64) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
+fn is_plain(b: Int) -> Bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45
+}
+
+fn mnemonic(c: Str) -> Str {
+    match c {
+        " " => "Spce", "!" => "Bang", "\"" => "Quot", "#" => "Hash", "$" => "Dolr",
+        "%" => "Perc", "&" => "And-", "'" => "Apos", "(" => "LPar", ")" => "RPar",
+        "*" => "Star", "+" => "Plus", "," => "Comm", "." => "Stop", "/" => "Slsh",
+        ":" => "Coln", ";" => "SCln", "<" => "-LT-", "=" => "Eqls", ">" => "-GT-",
+        "?" => "Ques", "@" => "-AT-", "[" => "LSqB", "\\" => "Bash", "]" => "RSqB",
+        "^" => "Xor-", "_" => "Unds", "`" => "BQuo", "{" => "LBra", "|" => "Pipe",
+        "}" => "RBra", "~" => "Tild",
+        _ => "Unkn",
+    }
+}
+
+partial fn encode_from(s: Str, i: U64, plain_run: Bool) -> Str {
+    if i < Str::len(s) {
+        if is_plain(byte_or(s, i)) {
+            let mark = if plain_run { "" } else { "'" };
+            mark ++ Str::slice(s, i, i + 1) ++ encode_from(s, i + 1, true)
+        } else {
+            let mark = if plain_run { "'" } else { "" };
+            mark ++ mnemonic(Str::slice(s, i, i + 1)) ++ encode_from(s, i + 1, false)
+        }
+    } else {
+        if plain_run { "" } else { "'" }
+    }
+}
+
+fn is_kore_keyword(s: Str) -> Bool {
+    match s {
+        "module" => true, "endmodule" => true, "import" => true, "sort" => true,
+        "hooked-sort" => true, "symbol" => true, "hooked-symbol" => true, "axiom" => true,
+        "claim" => true, "alias" => true, "where" => true,
+        _ => false,
+    }
+}
+
+fn encode_kore_ident(s: Str) -> Str {
+    if is_kore_keyword(s) { s ++ "'Kywd'" } else { encode_from(s, 0, true) }
+}
+
+fn kore_sort(name: Str) -> Str {
+    "Sort" ++ encode_kore_ident(name) ++ "{}"
+}
+
+fn map_kore_sorts(xs: List<Str>) -> List<Str> {
+    match xs {
+        [] => [],
+        [hd, rest @ ..] => List::concat([kore_sort(hd)], map_kore_sorts(rest)),
+    }
+}
+
+fn has_attr(attrs: List<KAttr>, key: Str) -> Bool {
+    match attrs {
+        [] => false,
+        [a, rest @ ..] => a.key == key || has_attr(rest, key),
+    }
+}
+
+fn attr_value(attrs: List<KAttr>, key: Str) -> Option<Str> {
+    match attrs {
+        [] => Option::None,
+        [a, rest @ ..] => if a.key == key {
+            match a.value {
+                Option::Some(v) => Option::Some(v),
+                Option::None => attr_value(rest, key),
+            }
+        } else {
+            attr_value(rest, key)
+        },
+    }
+}
+
+fn is_label_key(key: Str) -> Bool {
+    key == "klabel" || key == "symbol"
+}
+
+fn explicit_label(attrs: List<KAttr>) -> Option<Str> {
+    match attrs {
+        [] => Option::None,
+        [a, rest @ ..] => if is_label_key(a.key) {
+            match a.value {
+                Option::Some(v) => Option::Some(v),
+                Option::None => explicit_label(rest),
+            }
+        } else {
+            explicit_label(rest)
+        },
+    }
+}
+
+fn is_terminal(it: KItem) -> Bool {
+    match it {
+        KItem::Terminal(_) => true,
+        KItem::NonTerminal(_) => false,
+    }
+}
+
+fn has_terminal(items: List<KItem>) -> Bool {
+    match items {
+        [] => false,
+        [hd, rest @ ..] => is_terminal(hd) || has_terminal(rest),
+    }
+}
+
+fn item_piece(it: KItem) -> Str {
+    match it {
+        KItem::Terminal(t) => t,
+        KItem::NonTerminal(_) => "_",
+    }
+}
+
+fn item_text(items: List<KItem>) -> Str {
+    match items {
+        [] => "",
+        [hd, rest @ ..] => item_piece(hd) ++ item_text(rest),
+    }
+}
+
+fn item_sort(it: KItem) -> List<Str> {
+    match it {
+        KItem::Terminal(_) => [],
+        KItem::NonTerminal(s) => [s],
+    }
+}
+
+fn arg_sorts(items: List<KItem>) -> List<Str> {
+    match items {
+        [] => [],
+        [hd, rest @ ..] => List::concat(item_sort(hd), arg_sorts(rest)),
+    }
+}
+
+fn sort_suffix(sorts: List<Str>) -> Str {
+    match sorts {
+        [] => "",
+        [hd, rest @ ..] => "_" ++ hd ++ sort_suffix(rest),
+    }
+}
+
+fn default_label(p: KProduction) -> Option<Str> {
+    if !has_terminal(p.items) && List::len(p.items) < 2 {
+        Option::None
+    } else {
+        Option::Some(item_text(p.items) ++ "_" ++ p.module_name ++ "_" ++ p.sort ++ sort_suffix(arg_sorts(p.items)))
+    }
+}
+
+fn is_subsort(p: KProduction) -> Bool {
+    !has_terminal(p.items) && List::len(p.items) == 1
+}
+
+fn production_label(p: KProduction) -> Option<Str> {
+    if is_subsort(p) {
+        Option::None
+    } else {
+        match explicit_label(p.attrs) {
+            Option::Some(l) => Option::Some(l),
+            Option::None => default_label(p),
+        }
+    }
+}
+
+fn hook_attrs(hook: Option<Str>) -> List<Str> {
+    match hook {
+        Option::Some(h) => ["hook{}(\"" ++ h ++ "\")"],
+        Option::None => [],
+    }
+}
+
+fn is_hooked(hook: Option<Str>) -> Bool {
+    match hook {
+        Option::Some(_) => true,
+        Option::None => false,
+    }
+}
+
+fn kind_attrs(is_func: Bool, is_total: Bool) -> List<Str> {
+    if is_func {
+        if is_total { ["function{}()", "functional{}()", "total{}()"] } else { ["function{}()"] }
+    } else {
+        ["functional{}()", "constructor{}()", "injective{}()"]
+    }
+}
+
+fn symbol_attrs(p: KProduction, label: Str) -> Str {
+    let hook = attr_value(p.attrs, "hook");
+    let is_func = has_attr(p.attrs, "function") || is_hooked(hook);
+    let is_total = has_attr(p.attrs, "total") || has_attr(p.attrs, "functional");
+    let attrs = List::concat(hook_attrs(hook), kind_attrs(is_func, is_total));
+    join_strs(List::concat(attrs, ["symbol'Kywd'{}(\"" ++ label ++ "\")"]), ", ")
+}
+
+fn emit_labelled(p: KProduction, label: Str) -> Str {
+    let kw = if is_hooked(attr_value(p.attrs, "hook")) { "  hooked-symbol " } else { "  symbol " };
+    kw ++ "Lbl" ++ encode_kore_ident(label) ++ "{}(" ++ join_strs(map_kore_sorts(arg_sorts(p.items)), ", ")
+        ++ ") : " ++ kore_sort(p.sort) ++ " [" ++ symbol_attrs(p, label) ++ "]\n"
+}
+
+fn emit_symbol(p: KProduction) -> Str {
+    match production_label(p) {
+        Option::Some(label) => emit_labelled(p, label),
+        Option::None => "",
+    }
+}
+
+fn emit_symbols(ps: List<KProduction>) -> Str {
+    match ps {
+        [] => "",
+        [hd, rest @ ..] => emit_symbol(hd) ++ emit_symbols(rest),
+    }
+}
+
+fn emit_kore_module(name: Str, ps: List<KProduction>) -> Str {
+    "module " ++ name ++ "\n" ++ emit_symbols(ps) ++ "endmodule []\n"
+}
+
+fn emit_module(name: Str, ps: List<KProduction>) -> Str {
+    "[]\n" ++ emit_kore_module(name, ps)
+}
+
+test k_syntax_lowering_derives_reference_symbol_names {
+    // `syntax S ::= go(Int) | "same"` and `syntax Int ::= f(Int) [function]` in `CASE-SYNTAX`
+    // lower to `Lblgo'LParUndsRParUnds'CASE-SYNTAX'Unds'S'Unds'Int`, `Lblsame'Unds'CASE-SYNTAX'Unds'S`,
+    // and `Lblf'LParUndsRParUnds'CASE-SYNTAX'Unds'Int'Unds'Int`.
+    let ps = [
+        new KProduction {
+            module_name: "CASE-SYNTAX",
+            sort: "S",
+            items: [KItem::Terminal("go"), KItem::Terminal("("), KItem::NonTerminal("Int"), KItem::Terminal(")")],
+            attrs: [],
+        },
+        new KProduction {
+            module_name: "CASE-SYNTAX",
+            sort: "S",
+            items: [KItem::Terminal("same")],
+            attrs: [],
+        },
+        new KProduction {
+            module_name: "CASE-SYNTAX",
+            sort: "Int",
+            items: [KItem::Terminal("f"), KItem::Terminal("("), KItem::NonTerminal("Int"), KItem::Terminal(")")],
+            attrs: [new KAttr { key: "function", value: Option::None }],
+        },
+    ];
+    emit_module("KINKAYO", ps)
+}

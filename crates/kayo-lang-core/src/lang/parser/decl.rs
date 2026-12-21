@@ -3,9 +3,10 @@
 
 use super::Parser;
 use crate::lang::ast::{
-    AttrItem, EnumDecl, Expr, FieldDecl, FnDecl, HookBind, HookDecl, HookFnSig, LawBody, LawDecl,
+    AttrItem, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FnDecl, HookBind, HookDecl, HookFnSig,
+    LawBody, LawDecl,
     Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, QueryDecl, RuleDecl,
-    StateExpr, StatePat, StateTrans, StructDecl, TapeDecl, TapeDiff, TestDecl, TopItem,
+    StateExpr, StatePat, StateTrans, StructDecl, StuckOptOut, TapeDecl, TapeDiff, TestDecl, TopItem,
     VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::span::{LangError, Span};
@@ -277,6 +278,13 @@ impl Parser {
         let mut fns = Vec::new();
         let mut laws = Vec::new();
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
+            let functional = self.parse_functional_attr()?;
+            if functional && *self.peek_kind() != TokenKind::KwFn {
+                return Err(LangError::parse(
+                    self.span(),
+                    "`#[functional]` must annotate an effect `fn`",
+                ));
+            }
             if *self.peek_kind() == TokenKind::KwFn {
                 let fsp = self.bump().span;
                 let (fname, _) = self.expect_ident()?;
@@ -290,6 +298,7 @@ impl Parser {
                     name: fname,
                     params,
                     ret_ty,
+                    functional,
                     span: fsp.merge(end),
                 });
             } else if *self.peek_kind() == TokenKind::KwLaw {
@@ -308,6 +317,24 @@ impl Parser {
             laws,
             span: start.merge(end),
         })
+    }
+
+    /// Optional `#[functional]` prefix on an effect operation.
+    fn parse_functional_attr(&mut self) -> Result<bool, LangError> {
+        if *self.peek_kind() != TokenKind::Hash {
+            return Ok(false);
+        }
+        self.bump();
+        self.expect(&TokenKind::LBracket, "`[`")?;
+        let (name, sp) = self.expect_ident()?;
+        if name != "functional" {
+            return Err(LangError::parse(
+                sp,
+                format!("unknown effect operation attribute `#[{name}]`"),
+            ));
+        }
+        self.expect(&TokenKind::RBracket, "`]`")?;
+        Ok(true)
     }
 
     pub(super) fn parse_law(&mut self) -> Result<LawDecl, LangError> {
@@ -524,8 +551,63 @@ impl Parser {
             refines,
             emits,
             items,
+            stuck: Vec::new(),
             span: start.merge(end),
         })
+    }
+
+    /// `true` when the next tokens are `# [ stuck`.
+    pub(super) fn at_stuck_attr(&self) -> bool {
+        *self.peek_kind() == TokenKind::Hash
+            && self.peek_at(1).kind == TokenKind::LBracket
+            && matches!(&self.peek_at(2).kind, TokenKind::Ident(n) if n == "stuck")
+    }
+
+    /// `(#[stuck(E::c, reason = "…")])+ machine …`.
+    pub(super) fn parse_stuck_machine(&mut self) -> Result<MachineDecl, LangError> {
+        let mut stuck = Vec::new();
+        while self.at_stuck_attr() {
+            let start = self.span();
+            self.bump();
+            self.expect(&TokenKind::LBracket, "`[`")?;
+            self.expect_ident()?;
+            self.expect(&TokenKind::LParen, "`(`")?;
+            let (enum_name, _) = self.expect_ident()?;
+            self.expect(&TokenKind::ColonColon, "`::`")?;
+            let (variant, _) = self.expect_ident()?;
+            self.expect(&TokenKind::Comma, "`,`")?;
+            let (key, key_sp) = self.expect_ident()?;
+            if key != "reason" {
+                return Err(LangError::parse(
+                    key_sp,
+                    format!("expected `reason = \"…\"` in `#[stuck(..)]`, found `{key}`"),
+                ));
+            }
+            self.expect(&TokenKind::Eq, "`=`")?;
+            let reason = match self.peek_kind().clone() {
+                TokenKind::Str(s) => {
+                    self.bump();
+                    s
+                }
+                _ => {
+                    return Err(LangError::parse(
+                        self.span(),
+                        "`#[stuck(..)]` needs a string `reason`",
+                    ));
+                }
+            };
+            self.expect(&TokenKind::RParen, "`)`")?;
+            let end = self.expect(&TokenKind::RBracket, "`]`")?;
+            stuck.push(StuckOptOut {
+                enum_name,
+                variant,
+                reason,
+                span: start.merge(end),
+            });
+        }
+        let mut m = self.parse_machine()?;
+        m.stuck = stuck;
+        Ok(m)
     }
 
     pub(super) fn parse_rule_decl(&mut self, sp: Span) -> Result<RuleDecl, LangError> {
@@ -626,37 +708,15 @@ impl Parser {
         let mut where_clauses = Vec::new();
         let mut ret_expr = None;
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
-            let wsp = self.span();
-            if self.eat(&TokenKind::KwRequires) {
-                let e = self.parse_expr()?;
-                let we = self.expect(&TokenKind::Semi, "`;`")?;
-                where_clauses.push(WhereClause::Requires(e, wsp.merge(we)));
-            } else if self.eat(&TokenKind::KwLet) {
-                let p = self.parse_pat()?;
-                self.expect(&TokenKind::Eq, "`=`")?;
-                let e = self.parse_expr()?;
-                let we = self.expect(&TokenKind::Semi, "`;`")?;
-                where_clauses.push(WhereClause::Let(p, e, wsp.merge(we)));
-            } else if self.eat(&TokenKind::KwEmit) {
-                let e = self.parse_expr()?;
-                let we = self.expect(&TokenKind::Semi, "`;`")?;
-                where_clauses.push(WhereClause::Emit(e, wsp.merge(we)));
-            } else if self.eat(&TokenKind::KwDiscard) {
-                self.expect(&TokenKind::LParen, "`(`")?;
-                let e = self.parse_expr()?;
-                self.expect(&TokenKind::RParen, "`)`")?;
-                let we = self.expect(&TokenKind::Semi, "`;`")?;
-                let full = wsp.merge(we);
-                where_clauses.push(WhereClause::Let(
-                    crate::lang::ast::Pat::Wild(full),
-                    Expr::Discard(Box::new(e), full),
-                    full,
-                ));
-            } else if ret_expr.is_none() {
+            if self.try_parse_where_clause(&mut where_clauses)? {
+                continue;
+            }
+            if ret_expr.is_none() {
                 let e = self.parse_expr()?;
                 self.eat(&TokenKind::Semi);
                 ret_expr = Some(e);
             } else {
+                let wsp = self.span();
                 return Err(LangError::parse(
                     wsp,
                     format!("unexpected token `{:?}` in `where` block", self.peek_kind()),
@@ -665,6 +725,123 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok((where_clauses, ret_expr, end))
+    }
+
+    #[inline(never)]
+    fn try_parse_where_clause(
+        &mut self,
+        where_clauses: &mut Vec<WhereClause>,
+    ) -> Result<bool, LangError> {
+        let wsp = self.span();
+        if self.eat(&TokenKind::KwRequires) {
+            let e = self.parse_expr()?;
+            if self.eat(&TokenKind::KwElse) {
+                let arm = self.parse_else_arm()?;
+                let we = self.expect(&TokenKind::Semi, "`;`")?;
+                where_clauses.push(WhereClause::RequiresElse(e, arm, wsp.merge(we)));
+            } else {
+                let we = self.expect(&TokenKind::Semi, "`;`")?;
+                where_clauses.push(WhereClause::Requires(e, wsp.merge(we)));
+            }
+            return Ok(true);
+        }
+        if self.eat(&TokenKind::KwLet) {
+            let p = self.parse_pat()?;
+            self.expect(&TokenKind::Eq, "`=`")?;
+            let e = self.parse_expr()?;
+            if self.eat(&TokenKind::KwElse) {
+                let arm = self.parse_else_arm()?;
+                let we = self.expect(&TokenKind::Semi, "`;`")?;
+                where_clauses.push(WhereClause::LetElse(p, e, arm, wsp.merge(we)));
+            } else {
+                let we = self.expect(&TokenKind::Semi, "`;`")?;
+                where_clauses.push(WhereClause::Let(p, e, wsp.merge(we)));
+            }
+            return Ok(true);
+        }
+        if self.eat(&TokenKind::KwEmit) {
+            let e = self.parse_expr()?;
+            let we = self.expect(&TokenKind::Semi, "`;`")?;
+            where_clauses.push(WhereClause::Emit(e, wsp.merge(we)));
+            return Ok(true);
+        }
+        if self.eat(&TokenKind::KwDiscard) {
+            self.expect(&TokenKind::LParen, "`(`")?;
+            let e = self.parse_expr()?;
+            self.expect(&TokenKind::RParen, "`)`")?;
+            let we = self.expect(&TokenKind::Semi, "`;`")?;
+            let full = wsp.merge(we);
+            where_clauses.push(WhereClause::Let(
+                crate::lang::ast::Pat::Wild(full),
+                Expr::Discard(Box::new(e), full),
+                full,
+            ));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// `else_arm ::= ident? "{" else_item* "}"` after a rule-local `requires … else` / `let … else`.
+    fn parse_else_arm(&mut self) -> Result<ElseArm, LangError> {
+        let start = self.span();
+        let name = if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            Some(self.expect_ident()?.0)
+        } else {
+            None
+        };
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut items = Vec::new();
+        while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
+            let isp = self.span();
+            if self.eat(&TokenKind::KwLet) {
+                let p = self.parse_pat()?;
+                self.expect(&TokenKind::Eq, "`=`")?;
+                let e = self.parse_expr()?;
+                if *self.peek_kind() == TokenKind::KwElse {
+                    return Err(LangError::refusal(
+                        "nested-else",
+                        self.span(),
+                        "`let … else` cannot appear inside another else arm",
+                    ));
+                }
+                let ie = self.expect(&TokenKind::Semi, "`;`")?;
+                items.push(ElseItem::Let(p, e, isp.merge(ie)));
+            } else if self.eat(&TokenKind::KwEmit) {
+                let e = self.parse_expr()?;
+                let ie = self.expect(&TokenKind::Semi, "`;`")?;
+                items.push(ElseItem::Emit(e, isp.merge(ie)));
+            } else if self.eat(&TokenKind::ThinArrow) {
+                let st = self.parse_state_expr()?;
+                let ie = self.expect(&TokenKind::Semi, "`;`")?;
+                items.push(ElseItem::Goto(st, isp.merge(ie)));
+            } else if self.eat(&TokenKind::KwRequires) {
+                let _ = self.parse_expr()?;
+                if *self.peek_kind() == TokenKind::KwElse {
+                    return Err(LangError::refusal(
+                        "nested-else",
+                        isp,
+                        "`requires … else` cannot appear inside another else arm",
+                    ));
+                }
+                return Err(LangError::refusal(
+                    "else-arm-not-total",
+                    isp,
+                    "an else arm must always fire; `requires` would make it partial",
+                ));
+            } else {
+                let (tape, _) = self.expect_field_or_ident()?;
+                self.expect(&TokenKind::FatArrow, "`=>`")?;
+                let e = self.parse_expr()?;
+                let ie = self.expect(&TokenKind::Semi, "`;`")?;
+                items.push(ElseItem::Update(tape, e, isp.merge(ie)));
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok(ElseArm {
+            name,
+            items,
+            span: start.merge(end),
+        })
     }
 
     pub(super) fn parse_state_pat(&mut self) -> Result<StatePat, LangError> {

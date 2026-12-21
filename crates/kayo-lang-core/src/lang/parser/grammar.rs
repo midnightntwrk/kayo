@@ -487,18 +487,26 @@ impl Parser {
                         g_items.push(GrammarItem::TokCap { tok_name: id, var });
                     } else if self.eat(&TokenKind::Colon) {
                         if self.eat(&TokenKind::LBrace) {
-                            // Rascal/SDF3 separated list: `var:{NonTerm "sep"}+` or `var:{NonTerm "sep"}*`
+                            // Rascal/SDF3 separated list: `var:{NonTerm "sep"}+` or `var:{NonTerm "sep"}*`,
+                            // with `"sep"?` allowing one optional trailing separator.
                             let (nonterm, _) = self.expect_ident()?;
                             let (sep, _) = self.expect_str()?;
+                            let trailing = self.eat(&TokenKind::Question);
                             self.expect(&TokenKind::RBrace, "`}`")?;
-                            let repeat = if self.eat(&TokenKind::Star) {
-                                GrammarRepeat::Sep0(sep)
-                            } else {
-                                self.expect(
-                                    &TokenKind::Plus,
-                                    "`*` or `+` after `{NonTerm \"sep\"}`",
-                                )?;
-                                GrammarRepeat::Sep1(sep)
+                            let repeat = match (self.eat(&TokenKind::Star), trailing) {
+                                (true, false) => GrammarRepeat::Sep0(sep),
+                                (true, true) => GrammarRepeat::Sep0Trailing(sep),
+                                (false, _) => {
+                                    self.expect(
+                                        &TokenKind::Plus,
+                                        "`*` or `+` after `{NonTerm \"sep\"}`",
+                                    )?;
+                                    if trailing {
+                                        GrammarRepeat::Sep1Trailing(sep)
+                                    } else {
+                                        GrammarRepeat::Sep1(sep)
+                                    }
+                                }
                             };
                             g_items.push(GrammarItem::TypedNonTerm {
                                 var: id,

@@ -1,4 +1,4 @@
-//! Bundle schema version, compile-time build fingerprint, and `manifest.json` metadata.
+//! Bundle schema version, build fingerprint, and `manifest.json` metadata.
 
 use std::fs;
 use std::path::Path;
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BundleError, codec};
 
-/// Current binary bundle schema version (v2: interned KORE `Identifier` representation).
-pub const BUNDLE_SCHEMA_VERSION: u32 = 2;
+/// Current binary bundle schema version (v3: KORE digest schema v2).
+pub const BUNDLE_SCHEMA_VERSION: u32 = 3;
 
 /// Canonical filename for the human-inspectable bundle manifest.
 pub const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -27,7 +27,7 @@ pub const STANDARD_KORE_FILE_NAME: &str = "definition.kore";
 
 const BUILD_FINGERPRINT_DOMAIN: &[u8] = b"kayo-bundle:v2:build-fingerprint";
 
-/// Compile-time toolchain and compiler binary fingerprint embedded in bundle manifests.
+/// Toolchain and pinned compiler binary fingerprint embedded in bundle manifests.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BuildFingerprint {
     /// Workspace package version.
@@ -55,7 +55,7 @@ impl BuildFingerprint {
             target_arch: std::env::consts::ARCH.to_owned(),
             target_os: std::env::consts::OS.to_owned(),
             git_rev: option_env!("KAYO_GIT_REV").map(str::to_owned),
-            compiler_exe_digest: Some(kayo_cas_core::workspace_build_fingerprint().to_owned()),
+            compiler_exe_digest: kayo_cas_core::exe_fingerprint().map(str::to_owned),
         }
     }
 

@@ -23,6 +23,9 @@ pub(super) struct TypeCtx {
     groups: Vec<Vec<String>>,
     pub fuel: BTreeMap<String, String>,
     pub timeout: BTreeSet<String>,
+    pub world_fuel: BTreeSet<String>,
+    entry_functions: BTreeSet<String>,
+    pub ir_machine: bool,
     pub pure: BTreeSet<String>,
     pub hook_fns: BTreeSet<String>,
     pub measured: BTreeMap<String, usize>,
@@ -36,18 +39,21 @@ impl std::ops::Deref for TypeCtx {
 }
 
 impl TypeCtx {
+    #[expect(clippy::too_many_lines, reason = "builds full inter-function call graph, SCCs, and recursive contract tables")]
     pub fn from_core(core: &CoreProgram) -> Self {
         let base = Types::from_core(core);
         let mut adj = BTreeMap::new();
         let mut measured = BTreeMap::new();
+        let mut recursive_contracts = BTreeSet::new();
         for f in &core.fns {
             let mut calls = BTreeSet::new();
-            for e in std::iter::once(&f.body)
-                .chain(&f.requires)
-                .chain(&f.decreases)
-            {
+            for e in f.requires.iter().chain(&f.decreases) {
                 collect_expr_callees(e, &mut calls);
             }
+            if calls.contains(&f.name) {
+                recursive_contracts.insert(f.name.as_str());
+            }
+            collect_expr_callees(&f.body, &mut calls);
             adj.insert(
                 f.name.as_str(),
                 calls
@@ -69,6 +75,7 @@ impl TypeCtx {
         for group in tarjan_scc(adj.keys().copied(), &adj) {
             let first = group[0];
             let recursive = group.len() > 1
+                || recursive_contracts.contains(first)
                 || matches!(
                     core.fn_recursion.get(first),
                     Some(RecursionClass::Divergent | RecursionClass::DeclaredPartial)
@@ -118,8 +125,23 @@ impl TypeCtx {
             base,
             coerced: BTreeSet::new(),
             groups,
+            ir_machine: core
+                .decl_modules
+                .get(Ns::Value, "run_core_machine")
+                .is_some_and(|m| m == "eval_full")
+                && core
+                    .decl_modules
+                    .get(Ns::Value, "run_machine_loop")
+                    .is_some_and(|m| m == "eval_full")
+                && core
+                    .decl_modules
+                    .get(Ns::Type, "CoreMachine")
+                    .is_some_and(|m| m == "core_ast")
+                && fuel.contains_key("run_machine_loop"),
             fuel,
             timeout,
+            world_fuel: BTreeSet::new(),
+            entry_functions: BTreeSet::new(),
             pure,
             hook_fns,
             measured,
@@ -131,6 +153,48 @@ impl TypeCtx {
         types.mathematical = false;
         types.refine_pure_functions(core);
         types
+    }
+
+    pub fn plan_entry_fuel(&mut self, core: &CoreProgram, order: &[String]) {
+        use super::LawBody;
+        let bodies = core
+            .queries
+            .iter()
+            .map(|q| (&q.name, &q.body))
+            .chain(core.laws.iter().filter_map(|l| match &l.body {
+                LawBody::Expr(e) | LawBody::ForallVal { body: e, .. } => Some((&l.name, e)),
+                _ => None,
+            }))
+            .collect::<BTreeMap<_, _>>();
+        for name in order {
+            let Some(body) = bodies.get(name) else {
+                continue;
+            };
+            let mut calls = BTreeSet::new();
+            collect_expr_callees(body, &mut calls);
+            if calls
+                .iter()
+                .any(|c| self.timeout.contains(c) || self.world_fuel.contains(c))
+            {
+                self.world_fuel.insert(name.clone());
+                self.entry_functions.extend(calls);
+            }
+        }
+        for group in self.groups.iter().rev() {
+            let name = &group[0];
+            if self.entry_functions.contains(name)
+                && self.timeout.contains(name)
+                && !self.fuel.contains_key(name)
+                && let Some(f) = core.fns.iter().find(|f| &f.name == name)
+            {
+                for e in std::iter::once(&f.body)
+                    .chain(&f.requires)
+                    .chain(&f.decreases)
+                {
+                    collect_expr_callees(e, &mut self.entry_functions);
+                }
+            }
+        }
     }
 
     pub fn fn_ident(&self, name: &str) -> String {
@@ -451,6 +515,7 @@ fn walk_core_purity(
                             *needs_res = true;
                         }
                     }
+                    B::IntDivS(_) | B::IntRemS(_) | B::IntSext(_) => *needs_res = true,
                     B::IntWrappingAdd(w) | B::IntWrappingSub(w) | B::IntWrappingMul(w) => {
                         let wty = w.repr();
                         if matches!(
@@ -550,7 +615,7 @@ fn function_ctx<'a>(
     ctx
 }
 
-fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl) -> String {
+fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) -> String {
     let ef = core.fn_effects.get(&f.name);
     let monad = if ef.is_some_and(|e| e.propagates_opt) {
         LeanMonad::Opt
@@ -566,13 +631,10 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl) -> String {
         return term;
     }
     let mut ctx = function_ctx(core, t, f, monad);
+    ctx.law_fuel_param = entry_fuel;
     let mut term = ctx.emit_expr(&f.body, Some(&f.ret_ty));
-    if let Some(req) = &f.requires {
-        let r = ctx.emit_expr(req, Some(&TypeExpr::Bool));
-        term = format!(
-            "(do let __req ← {r}; if __req then {term} else KayoLift.kRefuse \"fn-requires-failed\")"
-        );
-    }
+    // Calls in a contract run before the current invocation has a measure.
+    ctx.in_contract = true;
     if let Some(d) = &f.decreases {
         let m = ctx.emit_expr(d, None);
         if t.fuel.contains_key(&f.name) {
@@ -582,6 +644,12 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl) -> String {
         }
         term = format!(
             "(do let __raw ← {m}; let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse \"decreases-negative\" else {term})"
+        );
+    }
+    if let Some(req) = &f.requires {
+        let r = ctx.emit_expr(req, Some(&TypeExpr::Bool));
+        term = format!(
+            "(do let __req ← {r}; if __req then {term} else KayoLift.kRefuse \"fn-requires-failed\")"
         );
     }
     let ty = lean_type(&f.ret_ty);
@@ -635,17 +703,44 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
         if let Some(tag) = t.fuel.get(name) {
             let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
             emit_group(out, core, t, tag, &fs);
+            let eqns = project.equation_source(name);
+            for f in &fs {
+                emit_dispatch_equations(eqns, t, tag, f);
+            }
             continue;
         }
         let f = by_name[name];
         if t.math_pure.contains(name) && !t.pure.contains(name) {
-            emit_function(out, core, &math, f);
+            emit_function(out, core, &math, f, false);
         }
-        emit_function(out, core, t, f);
+        emit_function(out, core, t, f, false);
+        if t.timeout.contains(name) && t.entry_functions.contains(name) {
+            emit_function(out, core, t, f, true);
+        }
+    }
+    if project.is_modular() {
+        let language = core
+            .decl_modules
+            .get(Ns::Type, "KProgram")
+            .is_some_and(|m| m == "ast");
+        for (name, equations) in [
+            ("match_pat", PATTERN_EQNS),
+            ("check_expr_static", CHECK_EQNS),
+            ("eval_expr_eff", EVAL_EQNS),
+        ] {
+            if language && t.fuel.contains_key(name) {
+                project.equation_source(name).push_str(equations);
+            }
+        }
+        if t.ir_machine {
+            project
+                .equation_source("run_machine_loop")
+                .push_str(MACHINE_EQNS);
+        }
     }
 }
 
-fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl) {
+fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl, entry_fuel: bool) {
     let name = &f.name;
     let (ps, _) = signature(f, t);
     let wrap = if t.timeout.contains(name) {
@@ -656,15 +751,15 @@ fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl) 
         "KayoRes "
     };
     let ty = lean_type(&f.ret_ty);
-    let term = body(core, t, f);
-    if core.pub_decls.contains(&(Ns::Value, name.clone())) {
+    let term = body(core, t, f, entry_fuel);
+    let mut ident = t.fn_ident(name);
+    if entry_fuel {
+        ident.push_str("_fuel (__kayo_fuel : Nat)");
+    }
+    if core.pub_decls.contains(&(Ns::Value, name.clone())) || name == "malt" {
         out.push_str("@[expose] ");
     }
-    let _ = writeln!(
-        out,
-        "def {}{ps} : {wrap}{ty} :=\n  {term}",
-        t.fn_ident(name)
-    );
+    let _ = writeln!(out, "def {ident}{ps} : {wrap}{ty} :=\n  {term}");
     if let Some(&i) = t.measured.get(name)
         && matches!(core.fn_recursion.get(name), Some(RecursionClass::Measure))
     {
@@ -688,6 +783,7 @@ fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl) 
 // monad carries the refinement proof through bind, so the only remaining
 // obligation is the same for every component, regardless of its size.
 fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: &[&FnDecl]) {
+    out.push_str("@[expose] section\n");
     let _ = writeln!(out, "inductive {tag}In where");
     for f in fs {
         let (ps, _) = signature(f, t);
@@ -719,7 +815,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         let ty = lean_type(&f.ret_ty);
         let _ = writeln!(
             out,
-            "abbrev __kayo_req_{n} {{ε : Type}}{ps}{prev} : KayoBody {tag}In {tag}Out ε {ty} :=\n  KayoBody.bind (KayoBody.request (.call_{n}{vs}{prev_arg})) fun\n    | .ret_{n} v => pure v\n    | _ => KayoLift.kRefuse \"invalid-dispatch\""
+            "abbrev __kayo_req_{n} {{ε : Type}}{ps}{prev} : KayoBody {tag}In {tag}Out ε {ty} :=\n  KayoBody.bind (KayoBody.request (.call_{n}{vs}{prev_arg})) fun\n    | .ret_{n} v => pure v\n    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])"
         );
     }
     for f in fs {
@@ -729,7 +825,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         } else {
             ""
         };
-        let term = body(core, t, f);
+        let term = body(core, t, f, false);
         let _ = writeln!(
             out,
             "def __kayo_body_{}{ps}{prev} : KayoBody {tag}In {tag}Out Empty {} :=\n  {term}",
@@ -763,16 +859,333 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
         while f.params.iter().any(|p| p.name == fuel) || f.type_params.contains(&fuel) {
             fuel.push('\'');
         }
+        let (worker, extra, arg) = worker_signature(f);
         let _ = writeln!(
             out,
-            "def __kayo_fn_{n}_fuel ({fuel} : Nat){ps} : Outcome {ty} := do\n  match ← runFuel {tag}_step {fuel} (.call_{n}{vs}{prev}) with\n  | .ret_{n} v => pure v\n  | _ => .refused \"invalid-dispatch\""
+            "def {worker} ({fuel} : Nat){ps}{extra} : Outcome {ty} := do\n  match ← runFuel {tag}_step {fuel} (.call_{n}{vs}{arg}) with\n  | .ret_{n} v => pure v\n  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])"
         );
-        if core.pub_decls.contains(&(Ns::Value, n.clone())) {
-            out.push_str("@[expose] ");
+        if f.decreases.is_some() {
+            let _ = writeln!(
+                out,
+                "def __kayo_fn_{n}_fuel ({fuel} : Nat){ps} : Outcome {ty} := {worker} {fuel}{vs}{prev}"
+            );
+        } else {
+            let _ = writeln!(out, "abbrev __kayo_worker_{n} := @__kayo_fn_{n}_fuel");
         }
         let _ = writeln!(
             out,
             "def __kayo_fn_{n}{ps} : Outcome {ty} := __kayo_fn_{n}_fuel defaultFuel{vs}"
         );
     }
+    out.push_str("end\n");
 }
+
+fn worker_signature(f: &FnDecl) -> (String, &'static str, &'static str) {
+    if f.decreases.is_some() {
+        (
+            format!("__kayo_worker_{}", f.name),
+            " (__prev : Option Int)",
+            " __prev",
+        )
+    } else {
+        (format!("__kayo_fn_{}_fuel", f.name), "", "")
+    }
+}
+
+pub(super) const FUEL_API: &str = r"
+theorem defaultFuel_ge_four : 4 ≤ defaultFuel := by decide
+theorem defaultFuel_succ : ∃ k : Nat, defaultFuel = k + 1 :=
+  ⟨defaultFuel - 1, by have := defaultFuel_ge_four; omega⟩
+theorem defaultFuel_four : ∃ k : Nat, defaultFuel = k + 4 :=
+  ⟨defaultFuel - 4, by have := defaultFuel_ge_four; omega⟩
+
+def irMachineStepLimit : Nat := 10000
+def irMachineDispatcherFuel : Nat := irMachineStepLimit + 1
+
+namespace KayoProg
+variable {σ τ ε α β : Type}
+
+theorem run_map_ret (x : KayoProg σ τ Empty α) (f : σ → Outcome τ) (g : α → β) :
+    (do let v ← x; pure (g v) : KayoProg σ τ Empty β).run f = tagOutcome g (x.run f) := by
+  rw [run_bind]
+  cases x.run f <;> rfl
+
+theorem eval_request_bind (s : σ) (k : τ → KayoProg σ τ ε α) (f : σ → Outcome τ) :
+    (bind (request s) k).eval f =
+      match f s with
+      | .ok t => (k t).eval f
+      | .refused c => .refused c
+      | .timeout => .timeout := by
+  rw [eval_bind, eval_request]
+  cases f s <;> rfl
+
+end KayoProg
+";
+
+fn emit_dispatch_equations(out: &mut String, t: &TypeCtx, tag: &str, f: &FnDecl) {
+    let n = &f.name;
+    let ty = lean_type(&f.ret_ty);
+    let (ps, vs) = signature(f, t);
+    let (worker, extra, arg) = worker_signature(f);
+    let params = format!("{ps}{extra}");
+    let args = format!("{vs}{arg}");
+    let raw = format!("runFuel {tag}_step");
+    let call = format!("(.call_{n}{args})");
+    let body = format!("(__kayo_body_{n}{args})");
+    let ret = format!("{tag}Out.ret_{n}");
+    let _ = writeln!(
+        out,
+        r"
+theorem {n}_zero{params} :
+    {worker} 0{args} = .timeout := rfl
+
+theorem {n}_raw_succ (__k : Nat){params} :
+    {raw} (__k + 1) {call} =
+      tagOutcome {ret} (KayoProg.run {body} ({raw} __k)) :=
+  KayoProg.run_map_ret {body} ({raw} __k) {ret}
+
+theorem {n}_succ (__k : Nat){params} :
+    {worker} (__k + 1){args} = KayoProg.run {body} ({raw} __k) := by
+  unfold {worker}
+  rw [{n}_raw_succ]
+  cases KayoProg.run {body} ({raw} __k) <;> rfl
+
+theorem {n}_dispatch (__k : Nat){params} :
+    {raw} __k {call} = tagOutcome {ret} ({worker} __k{args}) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [{n}_raw_succ, {n}_succ]
+
+theorem {n}_return_tag (__k : Nat){params} (__out : {tag}Out)
+    (__h : {raw} __k {call} = .ok __out) :
+    ∃ __v : {ty}, __out = .ret_{n} __v ∧ {worker} __k{args} = .ok __v := by
+  rw [{n}_dispatch] at __h
+  cases __r : {worker} __k{args} <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem {n}_request_eval {{ε : Type}} (__k : Nat){params} :
+    KayoProg.eval (__kayo_req_{n} (ε := ε){args}) ({raw} __k) =
+      match {worker} __k{args} with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_{n} KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, {n}_dispatch]
+  cases {worker} __k{args} <;> rfl
+
+theorem {n}_request_run (__k : Nat){params} :
+    KayoProg.run (__kayo_req_{n} (ε := Empty){args}) ({raw} __k) = {worker} __k{args} := by
+  unfold KayoProg.run
+  rw [{n}_request_eval]
+  cases {worker} __k{args} <;> rfl
+"
+    );
+}
+
+const PATTERN_EQNS: &str = r"
+theorem vals_eq_U256Val_Int (k : Nat) (a : KayoU256) (w : KWidth) (n : Int) :
+    __kayo_fn_vals_eq_fuel (k + 1) (.U256Val a) (.Int w n) =
+      .ok (if n ≥ 0 then Int.ofNat a.val == n else false) := by
+  rw [vals_eq_succ]
+  simp only [__kayo_body_vals_eq, decide_eq_true_eq]
+  split <;> rfl
+
+theorem vals_eq_Int_U256Val (k : Nat) (a : KayoU256) (w : KWidth) (n : Int) :
+    __kayo_fn_vals_eq_fuel (k + 1) (.Int w n) (.U256Val a) =
+      .ok (if n ≥ 0 then n == Int.ofNat a.val else false) := by
+  rw [vals_eq_succ]
+  simp only [__kayo_body_vals_eq, decide_eq_true_eq]
+  split <;> rfl
+
+theorem match_pat_Wild (k : Nat) (v : KVal) (env : KayoMap String KVal) :
+    __kayo_fn_match_pat_fuel (k + 1) .Wild v env = .ok (some env) := by
+  rw [match_pat_succ]
+  rfl
+
+theorem match_pat_Var_fresh (k : Nat) (x : String) (v : KVal) (env : KayoMap String KVal)
+    (fresh : env.get x = none) :
+    __kayo_fn_match_pat_fuel (k + 1) (.Var x) v env = .ok (some (env.insert x v)) := by
+  rw [match_pat_succ]
+  simp only [__kayo_body_match_pat, fresh]
+  rfl
+
+theorem match_pat_Var_bound (k : Nat) (x : String) (v old : KVal) (env : KayoMap String KVal)
+    (bound : env.get x = some old) :
+    __kayo_fn_match_pat_fuel (k + 1) (.Var x) v env =
+      (do let same ← __kayo_fn_vals_eq old v; pure (if same then some env else none)) := by
+  rw [match_pat_succ]
+  simp only [__kayo_body_match_pat, bound]
+  cases __kayo_fn_vals_eq old v with
+  | ok b => cases b <;> rfl
+  | _ => rfl
+
+theorem match_pat_Tuple (k : Nat) (p : KPat) (ps : KPatList) (v : KVal)
+    (env : KayoMap String KVal) :
+    __kayo_fn_match_pat_fuel (k + 1) (.Tuple p ps) v env =
+      __kayo_fn_match_tuple_pat_fuel k (p :: __kayo_fn_pat_list_vec ps) v env := by
+  rw [match_pat_succ]
+  simp only [__kayo_body_match_pat, List.cons_append, List.nil_append, KayoBody.finish,
+    KayoProg.run_finish, match_tuple_pat_request_eval]
+  cases __kayo_fn_match_tuple_pat_fuel k (p :: __kayo_fn_pat_list_vec ps) v env <;> rfl
+
+theorem match_tuple_pat_single (k : Nat) (p : KPat) (v : KVal) (env : KayoMap String KVal) :
+    __kayo_fn_match_tuple_pat_fuel (k + 1) [p] v env = __kayo_fn_match_pat_fuel k p v env := by
+  rw [match_tuple_pat_succ]
+  simp only [__kayo_body_match_tuple_pat, KayoBody.finish, KayoProg.run_finish, match_pat_request_eval]
+  cases __kayo_fn_match_pat_fuel k p v env <;> rfl
+
+theorem match_tuple_pat_pair (k : Nat) (p q : KPat) (a b : KVal) (env : KayoMap String KVal) :
+    __kayo_fn_match_tuple_pat_fuel (k + 1) [p, q] (.Tuple a b) env =
+      (do match ← __kayo_fn_match_pat_fuel k p a env with
+          | none => pure none
+          | some e => __kayo_fn_match_tuple_pat_fuel k [q] b e) := by
+  rw [match_tuple_pat_succ]
+  simp only [__kayo_body_match_tuple_pat, KayoBody.finish, KayoProg.run_finish,
+    KayoProg.eval_bind_op, match_pat_request_eval]
+  cases __kayo_fn_match_pat_fuel k p a env with
+  | ok opt =>
+    cases opt with
+    | none => rfl
+    | some e =>
+      simp only [KayoBody.opt, KayoProg.eval_opt, match_tuple_pat_request_eval, Bind.bind, Outcome.bind]
+      cases __kayo_fn_match_tuple_pat_fuel k [q] b e <;> rfl
+  | _ => rfl
+";
+
+const CHECK_EQNS: &str = r"
+theorem check_expr_static_Unit (k : Nat) (env : CheckEnv) (w r em : Bool) (hs : KayoSet String) :
+    __kayo_fn_check_expr_static_fuel (k + 1) .Unit env w r em hs = .ok (.ok ()) := by
+  rw [check_expr_static_succ]
+  rfl
+
+theorem check_expr_static_Block (k : Nat) (b : KBlock) (env : CheckEnv)
+    (w r em : Bool) (hs : KayoSet String) :
+    __kayo_fn_check_expr_static_fuel (k + 1) (.Block b) env w r em hs =
+      __kayo_fn_check_block_static_fuel k b env w r em hs := by
+  rw [check_expr_static_succ]
+  simp only [__kayo_body_check_expr_static, KayoBody.finish, KayoProg.run_finish, check_block_static_request_eval]
+  cases __kayo_fn_check_block_static_fuel k b env w r em hs <;> rfl
+
+theorem check_expr_static_Unconstrained (k : Nat) (t : KType) (env : CheckEnv)
+    (w r em : Bool) (hs : KayoSet String) :
+    __kayo_fn_check_expr_static_fuel (k + 1) (.Unconstrained t) env w r em hs =
+      __kayo_fn_visible_types [t] env := by
+  rw [check_expr_static_succ]
+  simp only [__kayo_body_check_expr_static]
+  cases __kayo_fn_visible_types [t] env <;> rfl
+
+theorem normalize_pat_Var (k : Nat) (x : String) :
+    __kayo_fn_normalize_pat_fuel (k + 1) (.Var x) = .ok [(.Wild, [x], false)] := by
+  rw [normalize_pat_succ]
+  rfl
+
+theorem normalize_pat_Or (k : Nat) (l r : KPat) :
+    __kayo_fn_normalize_pat_fuel (k + 1) (.Or l r) =
+      (do let xs ← __kayo_fn_normalize_pat_fuel k l
+          let ys ← __kayo_fn_normalize_pat_fuel k r
+          pure (xs ++ ys)) := by
+  rw [normalize_pat_succ]
+  simp only [__kayo_body_normalize_pat, KayoProg.run_bind, normalize_pat_request_run]
+  cases __kayo_fn_normalize_pat_fuel k l <;> cases __kayo_fn_normalize_pat_fuel k r <;> rfl
+";
+
+const EVAL_EQNS: &str = r#"
+theorem eval_expr_step (k : Nat) (e : KExpr) (w : EvalWorld) (env : KayoMap String KVal) :
+    __kayo_fn_eval_expr_fuel (k + 1) e w env =
+      (do let v ← __kayo_fn_eval_expr_eff_fuel k e w env KayoMap.empty; pure v.1) := by
+  rw [eval_expr_succ]
+  simp only [__kayo_body_eval_expr, KayoProg.run_bind, eval_expr_eff_request_run]
+  cases __kayo_fn_eval_expr_eff_fuel k e w env KayoMap.empty <;> rfl
+
+theorem eval_expr_eff_Unit (k : Nat) (w : EvalWorld) (env effs : KayoMap String KVal) :
+    __kayo_fn_eval_expr_eff_fuel (k + 1) .Unit w env effs = .ok (.Ok .Unit, effs) := by
+  rw [eval_expr_eff_succ]
+  rfl
+
+theorem eval_expr_eff_Block (k : Nat) (b : KBlock) (w : EvalWorld) (env effs : KayoMap String KVal) :
+    __kayo_fn_eval_expr_eff_fuel (k + 1) (.Block b) w env effs =
+      __kayo_fn_eval_block_eff_fuel k b w env effs := by
+  rw [eval_expr_eff_succ]
+  exact eval_block_eff_request_run k b w env effs
+
+theorem eval_expr_eff_HexLit (k : Nat) (h : String) (w : EvalWorld) (env effs : KayoMap String KVal) :
+    __kayo_fn_eval_expr_eff_fuel (k + 1) (.HexLit h) w env effs =
+      (do let n ← __kayo_fn_hex_integer h
+          pure (.Ok (__kayo_fn_decimal_value n .Int), effs)) := by
+  rw [eval_expr_eff_succ]
+  simp only [__kayo_body_eval_expr_eff]
+  cases __kayo_fn_hex_integer h <;> rfl
+
+theorem eval_match_arms_eff_nil (k : Nat) (v : KVal) (w : EvalWorld) (env effs : KayoMap String KVal) :
+    __kayo_fn_eval_match_arms_eff_fuel (k + 1) [] v w env effs =
+      .ok (.Refused "non-exhaustive-match", effs) := by
+  rw [eval_match_arms_eff_succ]
+  rfl
+
+theorem eval_match_arms_eff_miss (k : Nat) (p : KPat) (wh : Option KBlock)
+    (rhs : KExpr) (rest : List KMatchArm) (v : KVal) (w : EvalWorld) (env effs : KayoMap String KVal)
+    (regular : __kayo_fn_is_temporal_pat p = none)
+    (miss : __kayo_fn_match_pat p v KayoMap.empty = .ok none) :
+    __kayo_fn_eval_match_arms_eff_fuel (k + 1) (.Arm p wh rhs :: rest) v w env effs =
+      __kayo_fn_eval_match_arms_eff_fuel k rest v w env effs := by
+  rw [eval_match_arms_eff_succ]
+  simp only [__kayo_body_eval_match_arms_eff, regular, miss, KayoProg.run_bind,
+    KayoBody.lift, KayoProg.run_lift, eval_match_arms_eff_request_run]
+"#;
+
+const MACHINE_EQNS: &str = r#"
+theorem ordinary_dispatcher_budget : defaultFuel = 4096 := by decide
+theorem machine_dispatcher_budget : irMachineDispatcherFuel = 10001 := by decide
+
+theorem machine_zero_dispatcher (m : CoreMachine) (remaining : Int) (tr : List CoreStep)
+    (s : CoreStep) (w : World) :
+    __kayo_fn_run_machine_loop_fuel 0 m remaining tr s w = .timeout :=
+  run_machine_loop_zero m remaining tr s w
+
+theorem machine_zero_counter (k : Nat) (m : CoreMachine) (tr : List CoreStep) (s : CoreStep) (w : World) :
+    __kayo_fn_run_machine_loop_fuel (k + 1) m 0 tr s w = .ok (.error "machine-step-limit") := by
+  rw [run_machine_loop_succ]
+  rfl
+
+def AlwaysFires (m : CoreMachine) (w : World) : Prop :=
+  ∀ s : CoreStep, __kayo_fn_is_terminal_state m s.cur_state = .ok false ∧
+    ∃ next, __kayo_fn_try_auto_rules m m.rules s w = .ok (.Fired next)
+
+theorem machine_firing_step (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
+    (n k : Nat) (tr : List CoreStep) (s : CoreStep) :
+    ∃ next, __kayo_fn_run_machine_loop_fuel (k + 1) m (Int.ofNat (n + 1)) tr s w =
+      __kayo_fn_run_machine_loop_fuel k m (Int.ofNat n) (tr ++ [next]) next w := by
+  obtain ⟨ht, next, hf⟩ := fires s
+  refine ⟨next, ?_⟩
+  rw [run_machine_loop_succ]
+  have sub : KayoInt.kSub (Int.ofNat (n + 1)) 1 = .ok (Int.ofNat n) := by
+    change KayoRes.ok (Int.ofNat (n + 1) - 1) = _
+    congr 1
+    change ((n : Int) + 1) - 1 = (n : Int)
+    omega
+  have pos : ¬ Int.ofNat (n + 1) ≤ 0 := by
+    change ¬ (n : Int) + 1 ≤ 0
+    omega
+  simp only [__kayo_body_run_machine_loop, decide_eq_true_eq, pos, ht, hf, sub,
+    KayoProg.run_bind, KayoProg.run_kLift, KayoBody.lift, KayoProg.run_lift,
+    Bool.false_eq_true, ↓reduceIte, run_machine_loop_request_run]
+
+theorem machine_limit_exact (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
+    (n : Nat) (tr : List CoreStep) (s : CoreStep) :
+    __kayo_fn_run_machine_loop_fuel (n + 1) m (Int.ofNat n) tr s w =
+      .ok (.error "machine-step-limit") := by
+  induction n generalizing tr s with
+  | zero => exact machine_zero_counter 0 m tr s w
+  | succ n ih =>
+    obtain ⟨next, h⟩ := machine_firing_step m w fires n (n + 1) tr s
+    exact h.trans (ih _ _)
+
+theorem machine_limit_one_short (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
+    (n : Nat) (tr : List CoreStep) (s : CoreStep) :
+    __kayo_fn_run_machine_loop_fuel n m (Int.ofNat n) tr s w = .timeout := by
+  induction n generalizing tr s with
+  | zero => rfl
+  | succ n ih =>
+    obtain ⟨next, h⟩ := machine_firing_step m w fires n n tr s
+    exact h.trans (ih _ _)
+"#;

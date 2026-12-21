@@ -219,23 +219,39 @@ impl FloatWidth {
         }
     }
 
-    /// Parse a surface decimal float literal (with optional `f32`/`f64` suffix)
-    /// into exact canonical IEEE-754 `RNE` bit patterns using `kayo_hooks::ExactFloat`.
+    /// Parse a surface decimal float literal (with optional `f32`/`f64` suffix and `_` digit
+    /// separators) into canonical IEEE-754 bit patterns with a single round-to-nearest-even
+    /// rounding; magnitudes past the format range round to infinity.
     ///
     /// # Errors
-    /// Returns an error string if the decimal literal is malformed.
+    /// Returns an error string unless the literal is plain decimal syntax (no hex, `inf`, or
+    /// `NaN` spellings).
     pub fn parse_decimal_bits(self, text: &str) -> Result<u64, String> {
         let stripped = text
             .strip_suffix("f32")
             .or_else(|| text.strip_suffix("f64"))
             .unwrap_or(text);
         let cleaned: String = stripped.chars().filter(|&c| c != '_').collect();
+        let invalid = || format!("invalid {} literal `{text}`", self.label());
+        if !is_decimal_float_syntax(&cleaned) {
+            return Err(invalid());
+        }
         match self {
-            Self::F32 => kayo_hooks::ExactFloat::parse_decimal_to_f32_bits(&cleaned)
-                .map(u64::from)
-                .ok_or_else(|| format!("invalid F32 literal `{text}`")),
-            Self::F64 => kayo_hooks::ExactFloat::parse_decimal_to_f64_bits(&cleaned)
-                .ok_or_else(|| format!("invalid F64 literal `{text}`")),
+            Self::F32 => cleaned
+                .parse::<f32>()
+                .map(|v| u64::from(kayo_native_rt::KayoF32::from_bits(v.to_bits()).to_bits()))
+                .map_err(|_| invalid()),
+            Self::F64 => cleaned
+                .parse::<f64>()
+                .map(|v| kayo_native_rt::KayoF64::from_bits(v.to_bits()).to_bits())
+                .map_err(|_| invalid()),
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::F32 => "F32",
+            Self::F64 => "F64",
         }
     }
 
@@ -250,6 +266,24 @@ impl FloatWidth {
             None
         }
     }
+}
+
+/// `[+-]? (digits ('.' digits?)? | '.' digits) ([eE] [+-]? digits)?`
+fn is_decimal_float_syntax(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e)),
+        None => (unsigned, None),
+    };
+    let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let mantissa_ok =
+        all_digits(whole) && all_digits(frac) && !(whole.is_empty() && frac.is_empty());
+    let exponent_ok = exponent.is_none_or(|e| {
+        let digits = e.strip_prefix(['+', '-']).unwrap_or(e);
+        !digits.is_empty() && all_digits(digits) && e.parse::<i64>().is_ok()
+    });
+    mantissa_ok && exponent_ok
 }
 
 /// Sealed tape metadata inside a [`CoreMachine`].
@@ -710,6 +744,10 @@ pub struct CoreProgramData {
     pub fn_effects: BTreeMap<String, FnEffects>,
     /// 4-tier SCC recursion classification per function.
     pub fn_recursion: BTreeMap<String, RecursionClass>,
+    /// BLAKE3 digest of the coverage site layout assigned at seal
+    /// (`(fn, ordinal, kind)` in coverage pre-order).
+    #[serde(skip)]
+    pub cov_site_digest: [u8; 32],
 }
 
 /// Sealed, statically validated `kayo-lang` Core-IR program.
@@ -752,35 +790,36 @@ impl CoreProgram {
     /// `build_smt_plan` is `false` (still computing exact World-1 digest, static analyses,
     /// overlaps, and constant evaluation).
     pub(crate) fn seal_with_options(
-        mut data: CoreProgramData,
+        data: CoreProgramData,
         build_smt_plan: bool,
     ) -> Result<Self, super::LangError> {
+        Self::seal_with_table(data, build_smt_plan, None)
+    }
+
+    fn seal_with_table(
+        mut data: CoreProgramData,
+        build_smt_plan: bool,
+        precomputed: Option<super::core_hash::CoreDigestTable>,
+    ) -> Result<Self, super::LangError> {
         super::lower::order_and_check_const_cycles(&mut data)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let (verify_res, table, (fn_effects, fn_recursion)) = std::thread::scope(|s| {
-            let hash_handle =
-                s.spawn(|| std::sync::Arc::new(super::core_hash::compute_digest_table(&data)));
-            let analyze_handle = s.spawn(|| super::analyze::compute_effects_and_recursion(&data));
-            let verify_res = (|| -> Result<(), super::LangError> {
+        data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
+        let (verify_res, (table, (fn_effects, fn_recursion))) = kayo_par::join(
+            || -> Result<(), super::LangError> {
                 super::lower::verify_core(&data)?;
                 super::analyze::world2_order(&data)?;
                 Ok(())
-            })();
-            let table = hash_handle.join().expect("digest table worker panicked");
-            let analysis = analyze_handle.join().expect("analysis worker panicked");
-            (verify_res, table, analysis)
-        });
-        #[cfg(target_arch = "wasm32")]
-        let (verify_res, table, (fn_effects, fn_recursion)) = {
-            let verify_res = (|| -> Result<(), super::LangError> {
-                super::lower::verify_core(&data)?;
-                super::analyze::world2_order(&data)?;
-                Ok(())
-            })();
-            let table = std::sync::Arc::new(super::core_hash::compute_digest_table(&data));
-            let analysis = super::analyze::compute_effects_and_recursion(&data);
-            (verify_res, table, analysis)
-        };
+            },
+            || {
+                kayo_par::join(
+                    || {
+                        std::sync::Arc::new(precomputed.unwrap_or_else(|| {
+                            super::core_hash::compute_digest_table(&data)
+                        }))
+                    },
+                    || super::analyze::compute_effects_and_recursion(&data),
+                )
+            },
+        );
         verify_res?;
         data.semantic_digest = table.world1_digest.to_string();
         data.fn_effects = fn_effects;
@@ -835,6 +874,34 @@ impl CoreProgram {
         let mut draft = self.data.clone();
         edit(&mut draft);
         Self::seal(draft)
+    }
+
+    /// Same contract and result as [`CoreProgram::try_reseal`],
+    /// but rehashes only the World-1 declarations the edit actually changed.
+    ///
+    /// Changed declarations are found by structural comparison against `self`;
+    /// unchanged ones reuse their cached interface/semantic digests and dependencies,
+    /// and the Merkle-SCC stage reruns so every transitive digest in the
+    /// reverse-dependency closure of the edit is recomputed.
+    /// Verification, effects, recursion classes, module digests, coverage sites,
+    /// the SMT plan and constants still run in full.
+    /// Adding or removing a declaration, changing an interface digest,
+    /// or a missing cached digest table falls back to a full seal.
+    ///
+    /// # Errors
+    /// Returns [`LangError`](super::LangError) if the mutated program violates any Core-IR
+    /// invariant.
+    pub fn reseal_delta(
+        &self,
+        edit: impl FnOnce(&mut CoreProgramData),
+    ) -> Result<Self, super::LangError> {
+        let mut draft = self.data.clone();
+        edit(&mut draft);
+        let delta = self.digests.as_deref().and_then(|old| {
+            let changed = super::core_hash::changed_decl_keys(&self.data, &draft);
+            super::core_hash::compute_digest_table_delta(&draft, old, &changed)
+        });
+        Self::seal_with_table(draft, true, delta)
     }
 
     /// Return a verified [`CoreProgram`] with replaced World-2 `tests` while preserving World-1
@@ -913,5 +980,226 @@ impl CoreMachine {
         } else {
             &[]
         }
+    }
+}
+
+#[cfg(test)]
+mod float_literal_tests {
+    use super::{FloatWidth, is_decimal_float_syntax};
+
+    #[test]
+    fn decimal_syntax_is_strict() {
+        for ok in ["0", "1.5", "1.", ".5", "-0.0", "+2e10", "6.02E+23", "1e-7", "007.250"] {
+            assert!(is_decimal_float_syntax(ok), "`{ok}` is decimal");
+        }
+        for bad in [
+            "", ".", "-", "e5", ".e5", "1e", "1e+", "1.2.3", "0x1p3", "0x10", "inf", "-inf",
+            "infinity", "NaN", "nan", "1e5.0", "1 ", " 1", "1_0", "--1", "+-1", "١",
+            "1.0e9223372036854775808",
+        ] {
+            assert!(!is_decimal_float_syntax(bad), "`{bad}` is not decimal");
+        }
+    }
+
+    #[test]
+    fn normal_decimals_round_to_nearest_even() {
+        assert_eq!(FloatWidth::F64.parse_decimal_bits("1.5"), Ok(1.5_f64.to_bits()));
+        assert_eq!(FloatWidth::F64.parse_decimal_bits("0.1f64"), Ok(0.1_f64.to_bits()));
+        assert_eq!(
+            FloatWidth::F32.parse_decimal_bits("0.1f32"),
+            Ok(u64::from(0.1_f32.to_bits()))
+        );
+        assert_eq!(FloatWidth::F64.parse_decimal_bits("-0.0"), Ok((-0.0_f64).to_bits()));
+        assert_eq!(FloatWidth::F64.parse_decimal_bits("1e400"), Ok(f64::INFINITY.to_bits()));
+        assert_eq!(
+            FloatWidth::F32.parse_decimal_bits("-1e39"),
+            Ok(u64::from(f32::NEG_INFINITY.to_bits()))
+        );
+        assert_eq!(FloatWidth::F64.parse_decimal_bits("1e-400"), Ok(0.0_f64.to_bits()));
+        assert_eq!(
+            FloatWidth::F32.parse_decimal_bits("16777217"),
+            Ok(u64::from(16_777_216_f32.to_bits())),
+            "f32 tie rounds to even"
+        );
+        assert_eq!(
+            FloatWidth::F32.parse_decimal_bits("1.00000017881393432617187499"),
+            Ok(u64::from(1.000_000_1_f32.to_bits())),
+            "single decimal->f32 rounding, not via f64"
+        );
+    }
+
+    #[test]
+    fn underscores_are_digit_separators() {
+        assert_eq!(FloatWidth::F64.parse_decimal_bits("1_000.25"), Ok(1000.25_f64.to_bits()));
+        assert_eq!(FloatWidth::F64.parse_decimal_bits("1_0e1_0"), Ok(1e11_f64.to_bits()));
+        assert!(FloatWidth::F64.parse_decimal_bits("_").is_err());
+        assert!(FloatWidth::F64.parse_decimal_bits("_._").is_err());
+    }
+
+    #[test]
+    fn hex_nan_and_inf_spellings_are_rejected() {
+        for width in [FloatWidth::F32, FloatWidth::F64] {
+            for bad in ["0x1p3", "0x1.8p1f64", "inf", "-inf", "infinity", "NaN", "nanf32", "+Inf"] {
+                let err = width.parse_decimal_bits(bad).expect_err(bad);
+                assert!(err.contains(bad), "error `{err}` names the literal");
+            }
+        }
+        assert!(FloatWidth::F32.parse_decimal_bits("1.0").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod reseal_delta_tests {
+    use std::collections::BTreeSet;
+
+    use super::{CoreProgram, CoreProgramData};
+    use crate::lang::ast::{DeclKey, DeclNamespace};
+    use crate::lang::core_hash::{changed_decl_keys, compute_digest_table_delta};
+    use crate::lang::elaborate_spec;
+
+    const SPEC: &str = r"
+enum Shape { Dot, Line(Int) }
+const K: Int = 3;
+const J: Int = 4;
+fn inc(x: Int) -> Int { x + K }
+fn dbl(x: Int) -> Int { x * 2 }
+fn uses_inc(a: Int) -> Int { inc(a) + 1 }
+fn leaf(a: Int) -> Int { a - 1 }
+fn unused_helper(a: Int) -> Int { a }
+fn len(s: Shape) -> Int { match s { Shape::Dot => 0, Shape::Line(n) => n } }
+test t { uses_inc(1) == 5 }
+";
+
+    fn base() -> CoreProgram {
+        elaborate_spec(SPEC).expect("elaborate reseal_delta fixture")
+    }
+
+    fn value(name: &str) -> DeclKey {
+        (DeclNamespace::Value, name.to_owned())
+    }
+
+    fn take_body_of(d: &mut CoreProgramData, from: &str, into: &str) {
+        let body = d.fns.iter().find(|f| f.name == from).expect("source fn").body.clone();
+        d.fns.iter_mut().find(|f| f.name == into).expect("target fn").body = body;
+    }
+
+    fn assert_delta_equals_full(base: &CoreProgram, edit: fn(&mut CoreProgramData)) {
+        let full = base.try_reseal(edit).expect("full reseal");
+        let delta = base.reseal_delta(edit).expect("delta reseal");
+        assert_eq!(delta.data, full.data, "sealed payload differs");
+        assert_eq!(
+            delta.digest_table_cached(),
+            full.digest_table_cached(),
+            "digest table differs"
+        );
+        assert_eq!(delta.semantic_digest, full.semantic_digest);
+        assert_eq!(delta.cov_site_digest, full.cov_site_digest);
+        assert_eq!(delta.fn_effects, full.fn_effects);
+        assert_eq!(delta.fn_recursion, full.fn_recursion);
+
+        let mut draft = base.data.clone();
+        edit(&mut draft);
+        let changed = changed_decl_keys(&base.data, &draft);
+        let old = base.digest_table_cached().expect("sealed base caches its digest table");
+        let new = full.digest_table_cached().expect("sealed program caches its digest table");
+        let moved: BTreeSet<DeclKey> = new
+            .defs
+            .iter()
+            .filter(|(k, d)| old.defs.get(*k).map(|o| o.transitive) != Some(d.transitive))
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert!(
+            moved.is_subset(&old.reverse_closure(&changed)),
+            "moved {moved:?} escapes the reverse closure of {changed:?}"
+        );
+    }
+
+    #[test]
+    fn reseal_delta_equals_seal_for_a_body_edit() {
+        let base = base();
+        let edit = |d: &mut CoreProgramData| take_body_of(d, "dbl", "inc");
+        assert_delta_equals_full(&base, edit);
+
+        let mut draft = base.data.clone();
+        edit(&mut draft);
+        let changed = changed_decl_keys(&base.data, &draft);
+        assert_eq!(changed, BTreeSet::from([value("inc")]));
+        let old = base.digest_table_cached().expect("digest table");
+        assert!(
+            compute_digest_table_delta(&draft, old, &changed).is_some(),
+            "a body-only edit must take the incremental path"
+        );
+        let dependents = old.reverse_closure(&changed);
+        assert!(dependents.contains(&value("uses_inc")));
+        assert!(!dependents.contains(&value("leaf")));
+        assert!(!dependents.contains(&value("dbl")));
+
+        let delta = base.reseal_delta(edit).expect("delta reseal");
+        let new = delta.digest_table_cached().expect("digest table");
+        assert_ne!(new.defs[&value("inc")].semantic, old.defs[&value("inc")].semantic);
+        assert_ne!(new.defs[&value("uses_inc")].transitive, old.defs[&value("uses_inc")].transitive);
+        assert_eq!(new.defs[&value("leaf")], old.defs[&value("leaf")]);
+        assert!(
+            !new.direct_deps[&value("inc")].contains(&(DeclNamespace::Constant, "K".to_owned())),
+            "the edited body no longer reads K"
+        );
+    }
+
+    #[test]
+    fn reseal_delta_equals_seal_for_a_const_edit() {
+        let base = base();
+        assert_delta_equals_full(&base, |d| {
+            let j = d.consts.iter().find(|c| c.name == "J").expect("J").value.clone();
+            d.consts.iter_mut().find(|c| c.name == "K").expect("K").value = j;
+        });
+    }
+
+    #[test]
+    fn reseal_delta_equals_seal_for_noop_and_world2_edits() {
+        let base = base();
+        assert_delta_equals_full(&base, |_| {});
+        assert_delta_equals_full(&base, |d| d.tests.clear());
+        let unchanged = base.reseal_delta(|_| {}).expect("noop delta");
+        assert_eq!(unchanged.data, base.data);
+        assert_eq!(unchanged.digest_table_cached(), base.digest_table_cached());
+    }
+
+    #[test]
+    fn reseal_delta_falls_back_to_a_full_seal_when_declarations_come_or_go() {
+        let base = base();
+        let remove = |d: &mut CoreProgramData| d.fns.retain(|f| f.name != "unused_helper");
+        let mut draft = base.data.clone();
+        remove(&mut draft);
+        let changed = changed_decl_keys(&base.data, &draft);
+        assert_eq!(changed, BTreeSet::from([value("unused_helper")]));
+        let old = base.digest_table_cached().expect("digest table");
+        assert!(compute_digest_table_delta(&draft, old, &changed).is_none());
+        assert_delta_equals_full(&base, remove);
+
+        let duplicate = |d: &mut CoreProgramData| {
+            let copy = d.fns.iter().find(|f| f.name == "leaf").expect("leaf").clone();
+            d.fns.push(copy);
+        };
+        let mut draft = base.data.clone();
+        duplicate(&mut draft);
+        assert!(
+            compute_digest_table_delta(&draft, old, &changed_decl_keys(&base.data, &draft)).is_none(),
+            "a duplicated name must not reuse cached digests"
+        );
+        assert_eq!(
+            base.reseal_delta(duplicate).is_ok(),
+            base.try_reseal(duplicate).is_ok(),
+            "delta and full seal must agree on accepting a duplicated declaration"
+        );
+    }
+
+    #[test]
+    fn reseal_delta_reports_the_same_refusal_as_a_full_seal() {
+        let base = base();
+        let break_it = |d: &mut CoreProgramData| take_body_of(d, "uses_inc", "inc");
+        let full = base.try_reseal(break_it).map(|_| ()).map_err(|e| e.to_string());
+        let delta = base.reseal_delta(break_it).map(|_| ()).map_err(|e| e.to_string());
+        assert!(full.is_err(), "unbounded self-recursion through `inc` must be refused");
+        assert_eq!(delta, full);
     }
 }

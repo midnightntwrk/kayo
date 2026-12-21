@@ -217,6 +217,15 @@ def kayoListFirst {α : Type} : List α → KayoRes α
   | [] => .refused "empty-trace"
   | x :: _ => .ok x
 
+def kayoFieldFirst {α : Type} : List α → KayoRes α
+  | [] => .refused "missing-field"
+  | x :: _ => .ok x
+
+def kayoFieldLast {α : Type} (xs : List α) : KayoRes α :=
+  match xs.getLast? with
+  | none => .refused "missing-field"
+  | some x => .ok x
+
 def kayoListInit {α : Type} : List α → List α
   | [] => []
   | [_] => []
@@ -238,25 +247,22 @@ def kayoTemporalScan {α β : Type} (xs : List α) (chk : α → List α → α 
   scanI xs
 
 def kayoParseIntTok (s : String) : Option Int :=
-  if s.startsWith "0x" || s.startsWith "0X" then
-    let ds := s.toList.drop 2
-    if ds.isEmpty then none
-    else
-      ds.foldlM (fun acc c =>
-        if c >= '0' && c <= '9' then some (acc * 16 + Int.ofNat (c.toNat - '0'.toNat))
-        else if c >= 'a' && c <= 'f' then some (acc * 16 + Int.ofNat (10 + c.toNat - 'a'.toNat))
-        else if c >= 'A' && c <= 'F' then some (acc * 16 + Int.ofNat (10 + c.toNat - 'A'.toNat))
-        else none) (0 : Int)
-  else
-    let rec decimal (n : Nat) (lastDigit : Bool) : List Char → Option Nat
-      | [] => if lastDigit then some n else none
-      | c :: cs =>
-        if c.isDigit then decimal (n * 10 + (c.toNat - '0'.toNat)) true cs
-        else if lastDigit && c == '_' then decimal n false cs
+  let clean := s.toList.filter (· != '_')
+  let (negative, rest) := match clean with
+    | '-' :: ds => (true, ds)
+    | ds => (false, ds)
+  let (base, digits) := match rest with
+    | '0' :: 'x' :: ds | '0' :: 'X' :: ds => (16, ds)
+    | ds => (10, ds)
+  if digits.isEmpty then none
+  else do
+    let n ← digits.foldlM (fun acc c => do
+      let d ← if c >= '0' && c <= '9' then some (c.toNat - '0'.toNat)
+        else if c >= 'a' && c <= 'f' then some (10 + c.toNat - 'a'.toNat)
+        else if c >= 'A' && c <= 'F' then some (10 + c.toNat - 'A'.toNat)
         else none
-    match s.toList with
-    | '-' :: ds => (decimal 0 false ds).map Int.negOfNat
-    | ds => (decimal 0 false ds).map Int.ofNat
+      if d < base then some (acc * base + d) else none) (0 : Nat)
+    pure (if negative then Int.negOfNat n else Int.ofNat n)
 
 def kayoStrStartsWith (a b : String) : Bool := a.startsWith b
 def kayoStrEndsWith (a b : String) : Bool := a.endsWith b

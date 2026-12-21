@@ -4,6 +4,8 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use smallvec::SmallVec;
+
 use kayo_hooks::bytes_string::{
     MAX_BYTES_RESULT_LEN, bool_and, bool_eq, bool_implies, bool_ne, bool_not, bool_or, bool_xor,
     bytes_concat, bytes_get, bytes_length, bytes_memset, bytes_replace_at, bytes_reverse,
@@ -364,6 +366,7 @@ pub(crate) fn hook_work_cost(hook_name: &str, args: &[Term]) -> u64 {
 }
 
 /// Outcome of evaluating a pure builtin hook on simplified argument terms.
+#[derive(Debug)]
 pub(crate) enum HookEval {
     /// Hook evaluated soundly to a concrete or algebraically reduced [`Term`].
     Result(Term),
@@ -545,7 +548,7 @@ fn int_hook_result(
 
 fn mint_hook_result(result: Result<MIntValue, HookError>, result_sort: SortId) -> HookEval {
     match result {
-        Ok(val) => HookEval::Result(Term::domain_value(result_sort, val.format_canonical())),
+        Ok(val) => HookEval::Result(Term::valid_domain_value(result_sort, val.format_canonical())),
         Err(HookError::DivisionByZero | HookError::DomainError(_)) => {
             HookEval::Result(Term::bottom(result_sort))
         }
@@ -562,10 +565,7 @@ fn domain_err_or_symbolic(symbol: &Symbol, result_sort: SortId) -> HookEval {
 }
 
 fn is_canonical_key(term: &Term) -> bool {
-    term.is_ground()
-        && term.is_constructor_like()
-        && term.is_ceil_free()
-        && !term.contains_overloaded()
+    term.is_canonical_key()
 }
 
 fn all_defined_terms<'a>(terms: impl IntoIterator<Item = &'a Term>) -> bool {
@@ -1023,10 +1023,7 @@ fn eval_string_unary(
             }
         }
         ("STRING.string2float", TermKind::String(s)) => match FloatLiteral::parse(s) {
-            Ok(lit) => HookEval::Result(Term::valid_domain_value(
-                result_sort,
-                lit.format_exact_decimal_preserving(s),
-            )),
+            Ok(lit) => HookEval::Result(Term::canonical_float_domain_value(result_sort, &lit, s)),
             Err(_) => domain_err_or_symbolic(symbol, result_sort),
         },
         _ => HookEval::Symbolic,
@@ -1698,11 +1695,20 @@ fn eval_collection_hook(
     if name.starts_with("LIST.") {
         return eval_list_hook(name, result_sort, args, table, polls);
     }
-    if name.starts_with("SET.") {
-        return eval_set_hook(name, result_sort, args, polls);
-    }
-    if name.starts_with("MAP.") {
-        return eval_map_hook(name, result_sort, args, polls);
+    let is_set = name.starts_with("SET.");
+    if is_set || name.starts_with("MAP.") {
+        let mut validity: SmallVec<[Validated; 3]> = SmallVec::with_capacity(args.len());
+        for arg in args {
+            match collapse_raw_duplicates(arg) {
+                Ok(v) => validity.push(v),
+                Err(Bottom) => return HookEval::Result(Term::bottom(result_sort)),
+            }
+        }
+        return if is_set {
+            eval_set_hook(name, result_sort, args, &validity, polls)
+        } else {
+            eval_map_hook(name, result_sort, args, &validity, polls)
+        };
     }
     if name.starts_with("RANGEMAP.") {
         return eval_rangemap_hook(name, result_sort, args, table);
@@ -1968,42 +1974,111 @@ fn eval_list_hook(
     }
 }
 
-fn has_raw_duplicate_map_keys(entries: &PersistentMap) -> bool {
-    if entries.is_validated_distinct() || entries.len() <= 1 {
-        return false;
-    }
-    let mut keys: Vec<&Term> = entries
-        .iter()
-        .map(|(k, _)| k)
-        .filter(|k| is_canonical_key(k))
-        .collect();
-    if keys.len() <= 1 {
-        return false;
-    }
-    keys.sort_by(|a, b| cmp_term(a, b));
-    keys.windows(2).any(|w| w[0] == w[1])
+/// Marker that a `SET.*`/`MAP.*` argument denotes `\bottom` because it holds a duplicate key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bottom;
+
+/// Key-distinctness classification of one `SET.*`/`MAP.*` hook argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Validated {
+    /// The argument is not a builtin `Set`/`Map` value.
+    NotACollection,
+    /// Every key is provably distinct from every other key under all valuations.
+    Distinct,
+    /// No structural duplicate exists, but symbolic keys may alias under some valuation.
+    MaybeAliased,
 }
 
-fn has_raw_duplicate_set_elems(elements: &PersistentSet) -> bool {
-    if elements.is_validated_distinct() || elements.len() <= 1 {
-        return false;
+/// Single choke point that every `SET.*`/`MAP.*` hook argument passes through.
+///
+/// Returns `Err(Bottom)` when the argument is a raw collection with two structurally equal
+/// canonical keys or two structurally equal ceil-free symbolic keys; such a collection denotes
+/// `\bottom` because concatenation requires disjoint keys.
+pub(crate) fn collapse_raw_duplicates(arg: &Term) -> Result<Validated, Bottom> {
+    match arg.kind() {
+        TermKind::BuiltinSet { elements, .. } => {
+            if elements.is_validated_distinct() || elements.len() <= 1 {
+                return Ok(Validated::Distinct);
+            }
+            collapse_keys(elements.iter())
+        }
+        TermKind::BuiltinMap { entries, .. } => {
+            if entries.is_validated_distinct() || entries.len() <= 1 {
+                return Ok(Validated::Distinct);
+            }
+            collapse_keys(entries.iter().map(|(k, _)| k))
+        }
+        _ => Ok(Validated::NotACollection),
     }
-    let mut elems: Vec<&Term> = elements.iter().filter(|e| is_canonical_key(e)).collect();
-    if elems.len() <= 1 {
-        return false;
-    }
-    elems.sort_by(|a, b| cmp_term(a, b));
-    elems.windows(2).any(|w| w[0] == w[1])
 }
 
-fn make_validated_set(sort: SortId, elements: &[Term]) -> Term {
-    Term::builtin_set_persistent(sort, PersistentSet::from_sorted_validated(elements))
+fn collapse_keys<'t>(keys: impl Iterator<Item = &'t Term>) -> Result<Validated, Bottom> {
+    let mut canonical: SmallVec<[&Term; 16]> = SmallVec::new();
+    let mut symbolic: SmallVec<[&Term; 8]> = SmallVec::new();
+    for k in keys {
+        if k.is_canonical_key() {
+            canonical.push(k);
+        } else {
+            symbolic.push(k);
+        }
+    }
+    canonical.sort_unstable_by(|a, b| cmp_term(a, b));
+    if canonical.windows(2).any(|w| w[0] == w[1]) {
+        return Err(Bottom);
+    }
+    if symbolic.is_empty() {
+        return Ok(Validated::Distinct);
+    }
+    symbolic.sort_unstable_by(|a, b| cmp_term(a, b));
+    if symbolic
+        .windows(2)
+        .any(|w| w[0] == w[1] && w[0].is_ceil_free())
+    {
+        return Err(Bottom);
+    }
+    Ok(Validated::MaybeAliased)
 }
 
-fn make_validated_map(sort: SortId, entries: Vec<(Term, Term)>, sorted: bool) -> Term {
+fn strictly_increasing_canonical<'t>(mut keys: impl Iterator<Item = &'t Term>) -> bool {
+    let Some(mut prev) = keys.next() else {
+        return true;
+    };
+    if !prev.is_canonical_key() {
+        return false;
+    }
+    for key in keys {
+        if !key.is_canonical_key() || cmp_term(prev, key) != Ordering::Less {
+            return false;
+        }
+        prev = key;
+    }
+    true
+}
+
+fn make_validated_set(sort: SortId, elements: &[Term]) -> HookEval {
+    if !strictly_increasing_canonical(elements.iter()) {
+        return HookEval::Symbolic;
+    }
+    HookEval::Result(Term::builtin_set_persistent(
+        sort,
+        PersistentSet::from_sorted_validated(elements),
+    ))
+}
+
+fn make_validated_map(sort: SortId, entries: Vec<(Term, Term)>, sorted: bool) -> HookEval {
     if sorted && entries.iter().all(|(k, _)| is_canonical_key(k)) {
-        return Term::builtin_map_persistent(sort, PersistentMap::from_sorted_validated(&entries));
+        if !strictly_increasing_canonical(entries.iter().map(|(k, _)| k)) {
+            return HookEval::Symbolic;
+        }
+        return HookEval::Result(Term::builtin_map_persistent(
+            sort,
+            PersistentMap::from_sorted_validated(&entries),
+        ));
     }
+    HookEval::Result(make_raw_map(sort, entries, sorted))
+}
+
+fn make_raw_map(sort: SortId, entries: Vec<(Term, Term)>, sorted: bool) -> Term {
     let all_defined = entries
         .iter()
         .all(|(k, v)| k.is_ceil_free() && v.is_ceil_free());
@@ -2031,6 +2106,7 @@ fn eval_set_hook(
     name: &str,
     result_sort: SortId,
     args: &[Term],
+    validity: &[Validated],
     polls: Option<&mut PollTracker>,
 ) -> HookEval {
     match (name, args) {
@@ -2048,8 +2124,8 @@ fn eval_set_hook(
                 HookEval::Result(Term::builtin_set(result_sort, [a.clone()]))
             }
         }
-        ("SET.size", [a]) => match a.kind() {
-            TermKind::BuiltinSet { elements, .. }
+        ("SET.size", [a]) => match (a.kind(), validity[0]) {
+            (TermKind::BuiltinSet { elements, .. }, Validated::Distinct)
                 if a.is_ceil_free() || all_defined_terms(elements.iter()) =>
             {
                 HookEval::Result(Term::int_literal(result_sort, elements.len()))
@@ -2104,7 +2180,7 @@ fn eval_set_hook(
                             return HookEval::Result(Term::bottom(result_sort));
                         }
                     }
-                    HookEval::Result(make_validated_set(result_sort, &combined))
+                    make_validated_set(result_sort, &combined)
                 } else {
                     HookEval::Symbolic
                 }
@@ -2144,7 +2220,7 @@ fn eval_set_hook(
                 combined.extend(eb.iter().cloned());
                 combined.sort_by(cmp_term);
                 combined.dedup();
-                HookEval::Result(make_validated_set(result_sort, &combined))
+                make_validated_set(result_sort, &combined)
             }
             _ => HookEval::Symbolic,
         },
@@ -2173,7 +2249,7 @@ fn eval_set_hook(
                 }
                 out.sort_by(cmp_term);
                 out.dedup();
-                HookEval::Result(make_validated_set(result_sort, &out))
+                make_validated_set(result_sort, &out)
             }
             _ => HookEval::Symbolic,
         },
@@ -2207,15 +2283,12 @@ fn eval_set_hook(
                     }
                 }
                 out.sort_by(cmp_term);
-                HookEval::Result(make_validated_set(result_sort, &out))
+                make_validated_set(result_sort, &out)
             }
             _ => HookEval::Symbolic,
         },
         ("SET.in", [elem, set]) => match set.kind() {
             TermKind::BuiltinSet { elements, .. } => {
-                if has_raw_duplicate_set_elems(elements) {
-                    return HookEval::Result(Term::bottom(result_sort));
-                }
                 if elements.contains(elem) {
                     if elem.is_ceil_free()
                         && (set.is_ceil_free() || all_defined_terms(elements.iter()))
@@ -2267,7 +2340,7 @@ fn eval_set_hook(
                 elements.extend(items.iter().cloned());
                 elements.sort_by(cmp_term);
                 elements.dedup();
-                HookEval::Result(make_validated_set(result_sort, &elements))
+                make_validated_set(result_sort, &elements)
             }
             _ => HookEval::Symbolic,
         },
@@ -2316,6 +2389,7 @@ fn eval_map_hook(
     name: &str,
     result_sort: SortId,
     args: &[Term],
+    validity: &[Validated],
     polls: Option<&mut PollTracker>,
 ) -> HookEval {
     match (name, args) {
@@ -2333,16 +2407,11 @@ fn eval_map_hook(
                 HookEval::Result(Term::builtin_map(result_sort, [(k.clone(), v.clone())]))
             }
         }
-        ("MAP.size", [a]) => match a.kind() {
-            TermKind::BuiltinMap { entries, .. } => {
-                if has_raw_duplicate_map_keys(entries) {
-                    return HookEval::Result(Term::bottom(result_sort));
-                }
-                if a.is_ceil_free() || all_defined_map_entries(entries) {
-                    HookEval::Result(Term::int_literal(result_sort, entries.len()))
-                } else {
-                    HookEval::Symbolic
-                }
+        ("MAP.size", [a]) => match (a.kind(), validity[0]) {
+            (TermKind::BuiltinMap { entries, .. }, Validated::Distinct)
+                if a.is_ceil_free() || all_defined_map_entries(entries) =>
+            {
+                HookEval::Result(Term::int_literal(result_sort, entries.len()))
             }
             _ => HookEval::Symbolic,
         },
@@ -2390,9 +2459,7 @@ fn eval_map_hook(
                     combined.extend(ea.iter().cloned());
                     combined.extend(eb.iter().cloned());
                     match sort_and_validate_map_entries(combined, false) {
-                        Some(valid) => {
-                            HookEval::Result(make_validated_map(result_sort, valid, true))
-                        }
+                        Some(valid) => make_validated_map(result_sort, valid, true),
                         None => HookEval::Result(Term::bottom(result_sort)),
                     }
                 } else {
@@ -2475,9 +2542,6 @@ fn eval_map_hook(
                         || (all_canonical_map_keys(entries)
                             && (map.is_ceil_free() || all_defined_map_entries(entries))))
                 {
-                    if has_raw_duplicate_map_keys(entries) {
-                        return HookEval::Result(Term::bottom(result_sort));
-                    }
                     return HookEval::Result(default_val.clone());
                 }
                 HookEval::Symbolic
@@ -2508,9 +2572,6 @@ fn eval_map_hook(
                         || (all_canonical_map_keys(entries)
                             && (map.is_ceil_free() || all_defined_map_entries(entries))))
                 {
-                    if has_raw_duplicate_map_keys(entries) {
-                        return HookEval::Result(Term::bottom(result_sort));
-                    }
                     return HookEval::Result(Term::bool_literal(result_sort, false));
                 }
                 HookEval::Symbolic
@@ -2584,7 +2645,7 @@ fn eval_map_hook(
                             }
                         }
                         return hook_result_with_optional_guard(
-                            make_validated_map(result_sort, next, false),
+                            make_raw_map(result_sort, next, false),
                             combine_guards(apart_guard, guard),
                         );
                     }
@@ -2636,7 +2697,7 @@ fn eval_map_hook(
                             }
                         }
                         return hook_result_with_optional_guard(
-                            make_validated_map(result_sort, next, false),
+                            make_raw_map(result_sort, next, false),
                             combine_guards(apart_guard, guard),
                         );
                     }
@@ -2645,9 +2706,6 @@ fn eval_map_hook(
                 if is_canonical_key(key)
                     && (is_canonical_key(map) || all_canonical_map_keys(entries))
                 {
-                    if has_raw_duplicate_map_keys(entries) {
-                        return HookEval::Result(Term::bottom(result_sort));
-                    }
                     return HookEval::Result(map.clone());
                 }
                 HookEval::Symbolic
@@ -2700,11 +2758,7 @@ fn eval_map_hook(
                     if !dropped_all_defined {
                         return HookEval::Symbolic;
                     }
-                    HookEval::Result(make_validated_map(
-                        result_sort,
-                        filtered,
-                        map.is_sorted_collection(),
-                    ))
+                    make_validated_map(result_sort, filtered, map.is_sorted_collection())
                 } else {
                     HookEval::Symbolic
                 }
@@ -2724,7 +2778,7 @@ fn eval_map_hook(
                     if !map.is_sorted_collection() {
                         keys.sort_by(cmp_term);
                     }
-                    HookEval::Result(make_validated_set(result_sort, &keys))
+                    make_validated_set(result_sort, &keys)
                 } else {
                     HookEval::Result(Term::builtin_set(result_sort, keys))
                 }
@@ -2743,8 +2797,8 @@ fn eval_map_hook(
             _ => HookEval::Symbolic,
         },
         // MAP.values has unspecified element order whenever 2+ entries carry distinct values.
-        ("MAP.values", [map]) => match map.kind() {
-            TermKind::BuiltinMap { entries, .. }
+        ("MAP.values", [map]) => match (map.kind(), validity[0]) {
+            (TermKind::BuiltinMap { entries, .. }, Validated::Distinct)
                 if entries.iter().all(|(k, _)| k.is_ceil_free())
                     && (entries.len() <= 1 || {
                         let mut it = entries.iter();
@@ -2804,7 +2858,7 @@ fn eval_map_hook(
                 }
                 combined.extend(e2.iter().cloned());
                 combined.sort_by(|(ka, _), (kb, _)| cmp_term(ka, kb));
-                HookEval::Result(make_validated_map(result_sort, combined, true))
+                make_validated_map(result_sort, combined, true)
             }
             _ => HookEval::Symbolic,
         },
@@ -2835,11 +2889,7 @@ fn eval_map_hook(
                     }
                     out.push((k1.clone(), v1.clone()));
                 }
-                HookEval::Result(make_validated_map(
-                    result_sort,
-                    out,
-                    m1.is_sorted_collection(),
-                ))
+                make_validated_map(result_sort, out, m1.is_sorted_collection())
             }
             _ => HookEval::Symbolic,
         },
@@ -2933,12 +2983,12 @@ fn eval_mint_hook(name: &str, result_sort: SortId, args: &[Term], table: &Symbol
             None => HookEval::Symbolic,
         },
         ("MINT.neg", [m]) => match parse_mint_term(m) {
-            Some(mv) => HookEval::Result(Term::domain_value(result_sort, mv.neg().format_canonical())),
+            Some(mv) => HookEval::Result(Term::valid_domain_value(result_sort, mv.neg().format_canonical())),
             None => HookEval::Symbolic,
         },
         ("MINT.not", [m]) => match parse_mint_term(m) {
             Some(mv) => {
-                HookEval::Result(Term::domain_value(result_sort, mv.bit_not().format_canonical()))
+                HookEval::Result(Term::valid_domain_value(result_sort, mv.bit_not().format_canonical()))
             }
             None => HookEval::Symbolic,
         },
@@ -3010,19 +3060,19 @@ fn eval_mint_hook(name: &str, result_sort: SortId, args: &[Term], table: &Symbol
                 }
                 "MINT.umax" => {
                     let res = if x.uvalue() >= y.uvalue() { x } else { y };
-                    HookEval::Result(Term::domain_value(result_sort, res.format_canonical()))
+                    HookEval::Result(Term::valid_domain_value(result_sort, res.format_canonical()))
                 }
                 "MINT.umin" => {
                     let res = if x.uvalue() <= y.uvalue() { x } else { y };
-                    HookEval::Result(Term::domain_value(result_sort, res.format_canonical()))
+                    HookEval::Result(Term::valid_domain_value(result_sort, res.format_canonical()))
                 }
                 "MINT.smax" => {
                     let res = if x.svalue() >= y.svalue() { x } else { y };
-                    HookEval::Result(Term::domain_value(result_sort, res.format_canonical()))
+                    HookEval::Result(Term::valid_domain_value(result_sort, res.format_canonical()))
                 }
                 "MINT.smin" => {
                     let res = if x.svalue() <= y.svalue() { x } else { y };
-                    HookEval::Result(Term::domain_value(result_sort, res.format_canonical()))
+                    HookEval::Result(Term::valid_domain_value(result_sort, res.format_canonical()))
                 }
                 _ => HookEval::Symbolic,
             }
@@ -3082,7 +3132,7 @@ fn exact_float_to_hook(
             if nan_symbolic && val.is_nan() {
                 HookEval::Symbolic
             } else {
-                HookEval::Result(Term::domain_value(result_sort, val.to_kore_string()))
+                HookEval::Result(Term::valid_domain_value(result_sort, val.to_kore_string()))
             }
         }
         Err(ExactFloatError::HostRefused(msg)) => HookEval::HostRefused(msg),
@@ -3244,7 +3294,7 @@ fn eval_float_hook(
                         if f.is_infinite() && target.precision() >= 2 && target.exponent_bits() >= 1
                         {
                             let sign = if f.is_sign_negative() { "-" } else { "" };
-                            return HookEval::Result(Term::domain_value(
+                            return HookEval::Result(Term::valid_domain_value(
                                 result_sort,
                                 format!("{sign}Infinity{}", target.format_suffix()),
                             ));
@@ -3290,10 +3340,10 @@ fn eval_float_hook(
             }
             match op {
                 "FLOAT.abs" => {
-                    HookEval::Result(Term::domain_value(result_sort, f.abs().to_kore_string()))
+                    HookEval::Result(Term::valid_domain_value(result_sort, f.abs().to_kore_string()))
                 }
                 "FLOAT.neg" => {
-                    HookEval::Result(Term::domain_value(result_sort, f.neg().to_kore_string()))
+                    HookEval::Result(Term::valid_domain_value(result_sort, f.neg().to_kore_string()))
                 }
                 "FLOAT.ceil" | "FLOAT.floor" | "FLOAT.trunc" => {
                     let res = match op {
@@ -3309,7 +3359,7 @@ fn eval_float_hook(
                     {
                         return HookEval::Symbolic;
                     }
-                    HookEval::Result(Term::domain_value(result_sort, res.to_kore_string()))
+                    HookEval::Result(Term::valid_domain_value(result_sort, res.to_kore_string()))
                 }
                 "FLOAT.sin" => exact_float_to_hook(f.sin(), result_sort, true),
                 "FLOAT.cos" => exact_float_to_hook(f.cos(), result_sort, true),
@@ -3407,14 +3457,14 @@ fn eval_float_hook(
                     };
                     match res {
                         Some(f) if !f.is_nan() => {
-                            HookEval::Result(Term::domain_value(result_sort, f.to_kore_string()))
+                            HookEval::Result(Term::valid_domain_value(result_sort, f.to_kore_string()))
                         }
                         _ => HookEval::Symbolic,
                     }
                 }
                 "FLOAT.pow" => match lhs.pow(&rhs) {
                     Ok(Some(f)) if !f.is_nan() => {
-                        HookEval::Result(Term::domain_value(result_sort, f.to_kore_string()))
+                        HookEval::Result(Term::valid_domain_value(result_sort, f.to_kore_string()))
                     }
                     Ok(_) => HookEval::Symbolic,
                     Err(ExactFloatError::HostRefused(msg)) => HookEval::HostRefused(msg),
@@ -3425,7 +3475,7 @@ fn eval_float_hook(
                     }
                     match lhs.atan2(&rhs) {
                         Ok(Some(f)) if !f.is_nan() => {
-                            HookEval::Result(Term::domain_value(result_sort, f.to_kore_string()))
+                            HookEval::Result(Term::valid_domain_value(result_sort, f.to_kore_string()))
                         }
                         Ok(_) => HookEval::Symbolic,
                         Err(ExactFloatError::HostRefused(msg)) => HookEval::HostRefused(msg),
@@ -3454,34 +3504,34 @@ fn eval_exact_float_min_max(
             return HookEval::Symbolic;
         }
         if lhs.is_nan() && rhs.is_nan() {
-            return HookEval::Result(Term::domain_value(
+            return HookEval::Result(Term::valid_domain_value(
                 result_sort,
                 ExactFloat::nan(lhs.format).to_kore_string(),
             ));
         }
         if lhs.is_nan() {
-            return HookEval::Result(Term::domain_value(result_sort, rhs.to_kore_string()));
+            return HookEval::Result(Term::valid_domain_value(result_sort, rhs.to_kore_string()));
         }
-        return HookEval::Result(Term::domain_value(result_sort, lhs.to_kore_string()));
+        return HookEval::Result(Term::valid_domain_value(result_sort, lhs.to_kore_string()));
     }
     match lhs.partial_cmp_ieee(rhs) {
         Some(Ordering::Greater) => {
             let pick = if is_max { lhs } else { rhs };
-            HookEval::Result(Term::domain_value(result_sort, pick.to_kore_string()))
+            HookEval::Result(Term::valid_domain_value(result_sort, pick.to_kore_string()))
         }
         Some(Ordering::Less) => {
             let pick = if is_max { rhs } else { lhs };
-            HookEval::Result(Term::domain_value(result_sort, pick.to_kore_string()))
+            HookEval::Result(Term::valid_domain_value(result_sort, pick.to_kore_string()))
         }
         Some(Ordering::Equal) => {
             if lhs.is_zero() && rhs.is_zero() && lhs.format == rhs.format {
                 if lhs.is_sign_negative() != rhs.is_sign_negative() {
                     return HookEval::Symbolic;
                 }
-                return HookEval::Result(Term::domain_value(result_sort, lhs.to_kore_string()));
+                return HookEval::Result(Term::valid_domain_value(result_sort, lhs.to_kore_string()));
             }
             if lhs.format == rhs.format {
-                HookEval::Result(Term::domain_value(result_sort, lhs.to_kore_string()))
+                HookEval::Result(Term::valid_domain_value(result_sort, lhs.to_kore_string()))
             } else {
                 HookEval::Symbolic
             }
@@ -3497,6 +3547,76 @@ mod tests {
     use super::{HookEval, eval_pure_hook};
     use crate::native::symbol::{DefinitionEpoch, SymbolFlags, SymbolTable};
     use crate::native::term::{Term, TermKind};
+
+    #[test]
+    fn mint_and_float_hook_results_are_valid_canonical_domain_values() {
+        let _tls = crate::native::tls::ExecutionTls::swap(
+            crate::native::tls::ExecutionTlsState::new(crate::ReadingPolicy::permissive()),
+        );
+        let mut table = SymbolTable::new(DefinitionEpoch::new(9));
+        let sort_mint = table.intern_sort("SortMIntW8").id();
+        let sort_float = table.intern_sort("SortFloat").id();
+
+        let eval = |table: &mut SymbolTable, hook: &str, args: &[Term], ret| -> Term {
+            let id = lookup_hook(hook).expect(hook).id;
+            let arg_sorts: Vec<_> = args.iter().map(Term::sort).collect();
+            let sym = table.intern_symbol(
+                hook,
+                &arg_sorts,
+                ret,
+                SymbolFlags::FUNCTION | SymbolFlags::TOTAL,
+                Some(id),
+            );
+            match eval_pure_hook(id, &sym, args, table) {
+                HookEval::Result(t) => t,
+                HookEval::Symbolic
+                | HookEval::Bottom(_)
+                | HookEval::ResultWithGuard(_, _)
+                | HookEval::HostRefused(_)
+                | HookEval::MemoryLimit(_) => panic!("{hook}: expected a concrete result"),
+            }
+        };
+        let check = |hook: &str, result: &Term, expected: &str| {
+            assert!(!result.may_contain_held_invalid_dv(), "{hook} produced a held-invalid DV");
+            match result.kind() {
+                TermKind::DomainValue { value, .. } => {
+                    assert_eq!(value.as_ref(), expected, "{hook} spelling");
+                }
+                other => panic!("{hook}: expected DV, got {other:?}"),
+            }
+        };
+
+        let m = |s: &str| Term::domain_value(sort_mint, s);
+        for (hook, args, expected) in [
+            ("MINT.add", vec![m("200p8"), m("100p8")], "44p8"),
+            ("MINT.neg", vec![m("1p8")], "255p8"),
+            ("MINT.not", vec![m("0p8")], "255p8"),
+            ("MINT.umax", vec![m("3p8"), m("250p8")], "250p8"),
+            ("MINT.umin", vec![m("3p8"), m("250p8")], "3p8"),
+            ("MINT.smax", vec![m("3p8"), m("250p8")], "3p8"),
+            ("MINT.smin", vec![m("3p8"), m("250p8")], "250p8"),
+        ] {
+            let result = eval(&mut table, hook, &args, sort_mint);
+            check(hook, &result, expected);
+        }
+
+        let f = |s: &str| Term::domain_value(sort_float, s);
+        for (hook, args, expected) in [
+            ("FLOAT.neg", vec![f("1.5p53x11")], "-1.5p53x11"),
+            ("FLOAT.abs", vec![f("-1.5p53x11")], "1.5p53x11"),
+            ("FLOAT.add", vec![f("1.5p53x11"), f("2.0p53x11")], "3.5p53x11"),
+            ("FLOAT.min", vec![f("1.5p53x11"), f("2.0p53x11")], "1.5p53x11"),
+            ("FLOAT.max", vec![f("1.5p53x11"), f("2.0p53x11")], "2.0p53x11"),
+        ] {
+            let result = eval(&mut table, hook, &args, sort_float);
+            check(hook, &result, expected);
+            assert_eq!(
+                result,
+                Term::canonical_domain_value(sort_float, expected, &table),
+                "{hook} must equal the canonical DV"
+            );
+        }
+    }
 
     #[test]
     fn set_list2set_handles_empty_duplicates_and_symbolic_lists() {
@@ -4853,6 +4973,182 @@ mod tests {
         assert!(valid_int.is_ceil_free());
         assert!(!valid_int.may_contain_held_invalid_dv());
         assert!(!contains_held_invalid_domain_value(&valid_int, &table));
+    }
+
+    fn eval_named_hook(
+        table: &mut SymbolTable,
+        name: &str,
+        result_sort: crate::native::symbol::SortId,
+        args: &[Term],
+    ) -> HookEval {
+        let hook_id = lookup_hook(name).expect(name).id;
+        let arg_sorts: Vec<_> = args.iter().map(Term::sort).collect();
+        let symbol = table.intern_symbol(
+            &format!("Lbl{name}"),
+            &arg_sorts,
+            result_sort,
+            SymbolFlags::FUNCTION,
+            Some(hook_id),
+        );
+        eval_pure_hook(hook_id, &symbol, args, table)
+    }
+
+    #[test]
+    fn raw_duplicates_propagate_bottom_through_every_set_and_map_hook() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(21));
+        let s_int = table.intern_sort("SortInt").id();
+        let s_bool = table.intern_sort("SortBool").id();
+        let s_set = table.intern_sort("SortSet").id();
+        let s_map = table.intern_sort("SortMap").id();
+        let s_list = table.intern_sort("SortList").id();
+
+        let one = Term::int_literal(s_int, 1);
+        let two = Term::int_literal(s_int, 2);
+        let ten = Term::int_literal(s_int, 10);
+        let twenty = Term::int_literal(s_int, 20);
+        let dup_set = Term::builtin_set(s_set, [one.clone(), one.clone()]);
+        let ok_set = Term::builtin_set(s_set, [two.clone()]);
+        let empty_set = Term::builtin_set(s_set, Vec::<Term>::new());
+        let dup_map = Term::builtin_map(s_map, [(one.clone(), ten.clone()), (one.clone(), twenty)]);
+        let ok_map = Term::builtin_map(s_map, [(two, ten)]);
+
+        let cases: Vec<(&str, crate::native::symbol::SortId, Vec<Term>)> = vec![
+            ("SET.size", s_int, vec![dup_set.clone()]),
+            ("SET.difference", s_set, vec![dup_set.clone(), ok_set.clone()]),
+            ("SET.difference", s_set, vec![ok_set.clone(), dup_set.clone()]),
+            ("SET.intersection", s_set, vec![dup_set.clone(), ok_set.clone()]),
+            ("SET.inclusion", s_bool, vec![dup_set.clone(), ok_set.clone()]),
+            ("SET.union", s_set, vec![dup_set.clone(), empty_set]),
+            ("SET.concat", s_set, vec![dup_set.clone(), ok_set.clone()]),
+            ("SET.in", s_bool, vec![one.clone(), dup_set.clone()]),
+            ("MAP.size", s_int, vec![dup_map.clone()]),
+            ("MAP.keys", s_set, vec![dup_map.clone()]),
+            ("MAP.values", s_list, vec![dup_map.clone()]),
+            ("MAP.updateAll", s_map, vec![dup_map.clone(), ok_map.clone()]),
+            ("MAP.updateAll", s_map, vec![ok_map.clone(), dup_map.clone()]),
+            ("MAP.difference", s_map, vec![dup_map.clone(), ok_map.clone()]),
+            ("MAP.inclusion", s_bool, vec![dup_map.clone(), ok_map.clone()]),
+            ("MAP.removeAll", s_map, vec![dup_map.clone(), ok_set]),
+            ("MAP.removeAll", s_map, vec![ok_map, dup_set]),
+            ("MAP.lookup", s_int, vec![dup_map, one]),
+        ];
+        for (name, result_sort, args) in cases {
+            match eval_named_hook(&mut table, name, result_sort, &args) {
+                HookEval::Result(t) if matches!(t.kind(), TermKind::Bottom { .. }) => {}
+                other => panic!("{name}({args:?}) must be bottom, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn aliasing_keys_are_not_counted() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(22));
+        let s_int = table.intern_sort("SortInt").id();
+        let s_set = table.intern_sort("SortSet").id();
+        let s_map = table.intern_sort("SortMap").id();
+        let s_list = table.intern_sort("SortList").id();
+        let x = Term::element_variable(1, s_int);
+        let y = Term::element_variable(2, s_int);
+        let one = Term::int_literal(s_int, 1);
+        let two = Term::int_literal(s_int, 2);
+
+        let sym_set = Term::builtin_set(s_set, [x.clone(), y.clone()]);
+        assert!(matches!(
+            eval_named_hook(&mut table, "SET.size", s_int, &[sym_set]),
+            HookEval::Symbolic
+        ));
+        let sym_map = Term::builtin_map(s_map, [(x.clone(), one.clone()), (y.clone(), two)]);
+        assert!(matches!(
+            eval_named_hook(&mut table, "MAP.size", s_int, &[sym_map]),
+            HookEval::Symbolic
+        ));
+        let same_val_map = Term::builtin_map(s_map, [(x.clone(), one.clone()), (y, one.clone())]);
+        assert!(matches!(
+            eval_named_hook(&mut table, "MAP.values", s_list, &[same_val_map]),
+            HookEval::Symbolic
+        ));
+        let mixed_set = Term::builtin_set(s_set, [x.clone(), one]);
+        assert!(matches!(
+            eval_named_hook(&mut table, "SET.size", s_int, &[mixed_set]),
+            HookEval::Symbolic
+        ));
+
+        let structural_dup = Term::builtin_set(s_set, [x.clone(), x]);
+        match eval_named_hook(&mut table, "SET.size", s_int, &[structural_dup]) {
+            HookEval::Result(t) if matches!(t.kind(), TermKind::Bottom { .. }) => {}
+            other => panic!("ceil-free structural duplicate must be bottom, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn distinct_symbolic_keys_still_evaluate_non_cardinality_hooks() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(23));
+        let s_int = table.intern_sort("SortInt").id();
+        let s_bool = table.intern_sort("SortBool").id();
+        let s_set = table.intern_sort("SortSet").id();
+        let x = Term::element_variable(1, s_int);
+        let y = Term::element_variable(2, s_int);
+        let sym_set = Term::builtin_set(s_set, [x.clone(), y]);
+        match eval_named_hook(&mut table, "SET.in", s_bool, &[x, sym_set]) {
+            HookEval::Result(t) => assert_eq!(t, Term::bool_literal(s_bool, true)),
+            other => panic!("SET.in(X, {{X, Y}}) parity changed: {other:?}"),
+        }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "strictly increasing")]
+    fn from_sorted_validated_rejects_duplicates() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(24));
+        let s_int = table.intern_sort("SortInt").id();
+        let one = Term::int_literal(s_int, 1);
+        let _ = crate::native::PersistentSet::from_sorted_validated(&[one.clone(), one]);
+    }
+
+    #[test]
+    fn float_dv_structural_eq_coincides_with_semantic_eq() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(12));
+        let sort_float = table.intern_sort("SortFloat").id();
+        table.register_sort_hook(
+            sort_float,
+            lookup_hook("FLOAT.Float").expect("FLOAT.Float").id,
+        );
+        let in_range_and_special = [
+            "1.50",
+            "1.5p53x11",
+            "1.5",
+            "15e-1",
+            "2.5p2x18",
+            "15e-1p1x8",
+            "Infinityp53x11",
+            "Infinity",
+            "-Infinity",
+            "NaN",
+            "NaNp53x11",
+            "0.0",
+            "-0.0",
+            "0.1f",
+            "0.1",
+        ];
+        for a in in_range_and_special {
+            for b in in_range_and_special {
+                let la = kayo_hooks::FloatLiteral::parse(a).expect("valid float literal");
+                let lb = kayo_hooks::FloatLiteral::parse(b).expect("valid float literal");
+                let ta = Term::canonical_domain_value(sort_float, a, &table);
+                let tb = Term::canonical_domain_value(sort_float, b, &table);
+                assert_eq!(ta == tb, la.semantic_eq(&lb), "{a} vs {b}");
+            }
+        }
+        // KDFLOATCANON: out-of-range rationals canonicalize by exact rational + format
+        // without collapsing to InfinitypNxM (required when out-of-range-literal is open).
+        assert_eq!(
+            Term::canonical_domain_value(sort_float, "1.0e400", &table),
+            Term::canonical_domain_value(sort_float, "10.0e399p53x11", &table),
+        );
+        assert_ne!(
+            Term::canonical_domain_value(sort_float, "1.0e400", &table),
+            Term::canonical_domain_value(sort_float, "Infinityp53x11", &table),
+        );
     }
 
     #[test]

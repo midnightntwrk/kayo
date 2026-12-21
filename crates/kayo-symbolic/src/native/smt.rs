@@ -32,6 +32,47 @@ pub enum SmtOutcome {
     Unknown,
 }
 
+/// Why a solver answered `unknown`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnknownReason {
+    /// The deterministic `rlimit` budget was exhausted.
+    ResourceLimit,
+    /// The solver's decision procedure is incomplete for the query (for example quantifiers).
+    Incomplete,
+    /// A wall-clock deadline (solver `:timeout` or the parent-side deadline) expired.
+    Timeout,
+    /// The solver did not report a recognizable reason.
+    Unspecified,
+}
+
+impl UnknownReason {
+    /// Whether an `unknown` with this reason is a deterministic function of the query and the
+    /// `rlimit`, and may therefore be cached. Wall-clock and unexplained answers never are.
+    #[must_use]
+    pub const fn is_cacheable(self) -> bool {
+        matches!(self, Self::ResourceLimit | Self::Incomplete)
+    }
+
+    /// Classifies a solver's `(get-info :reason-unknown)` text.
+    #[must_use]
+    pub fn classify(reason: &str) -> Self {
+        let lower = reason.to_ascii_lowercase();
+        if lower.contains("timeout") || lower.contains("canceled") || lower.contains("cancelled")
+            || lower.contains("interrupted")
+        {
+            Self::Timeout
+        } else if lower.contains("resource limit") || lower.contains("rlimit")
+            || lower.contains("resourceout")
+        {
+            Self::ResourceLimit
+        } else if lower.contains("incomplete") {
+            Self::Incomplete
+        } else {
+            Self::Unspecified
+        }
+    }
+}
+
 /// Satisfiability result returned by [`SmtSolverSession::check_sat`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SmtSatResult {
@@ -39,8 +80,19 @@ pub enum SmtSatResult {
     Sat,
     /// Asserted constraints are unsatisfiable.
     Unsat,
-    /// Satisfiability could not be decided within the solver resource limit.
-    Unknown,
+    /// Satisfiability could not be decided.
+    Unknown(UnknownReason),
+}
+
+impl SmtSatResult {
+    /// Whether this answer may be stored in a persistent query cache.
+    #[must_use]
+    pub const fn is_cacheable(self) -> bool {
+        match self {
+            Self::Sat | Self::Unsat => true,
+            Self::Unknown(reason) => reason.is_cacheable(),
+        }
+    }
 }
 
 /// Scoped SMT solver session alive for at most one uncached validity call.
@@ -109,7 +161,7 @@ impl SmtSolverSession for NoOpSmtSession {
     }
 
     fn check_sat(&mut self) -> Result<SmtSatResult, SymbolicError> {
-        Ok(SmtSatResult::Unknown)
+        Ok(SmtSatResult::Unknown(UnknownReason::Unspecified))
     }
 }
 
@@ -608,8 +660,10 @@ impl ValidityDecider {
             return Ok(cached);
         }
 
-        let outcome = self.decide_validity_uncached(premise, goal)?;
-        self.cache.insert(key, outcome);
+        let (outcome, cacheable) = self.decide_validity_classified(premise, goal)?;
+        if cacheable {
+            self.cache.insert(key, outcome);
+        }
         Ok(outcome)
     }
 
@@ -626,14 +680,25 @@ impl ValidityDecider {
         premise: &Predicate,
         goal: &Predicate,
     ) -> Result<SmtOutcome, SymbolicError> {
+        self.decide_validity_classified(premise, goal)
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// Like [`Self::decide_validity_uncached`], also reporting whether the outcome may be cached:
+    /// `false` only for `Unknown` caused by a wall-clock or unexplained solver `unknown`.
+    fn decide_validity_classified(
+        &mut self,
+        premise: &Predicate,
+        goal: &Predicate,
+    ) -> Result<(SmtOutcome, bool), SymbolicError> {
         if let Some(fast) = try_syntactic_validity(premise, goal) {
-            return Ok(fast);
+            return Ok((fast, true));
         }
 
         let mut premise_conjuncts = Vec::new();
         flatten_conjuncts(premise, &mut premise_conjuncts);
         if premise_conjuncts.iter().any(|item| item.is_false()) {
-            return Ok(SmtOutcome::Valid);
+            return Ok((SmtOutcome::Valid, true));
         }
         premise_conjuncts.retain(|item| !item.is_true());
 
@@ -646,16 +711,16 @@ impl ValidityDecider {
                 continue;
             }
             if premise_conjuncts.is_empty() && sub_goal.is_false() {
-                return Ok(SmtOutcome::Invalid);
+                return Ok((SmtOutcome::Invalid, true));
             }
             pending_goals.push(sub_goal);
         }
 
         if pending_goals.is_empty() {
-            return Ok(SmtOutcome::Valid);
+            return Ok((SmtOutcome::Valid, true));
         }
         if !self.smt_enabled || !self.factory.is_enabled() {
-            return Ok(SmtOutcome::Unknown);
+            return Ok((SmtOutcome::Unknown, true));
         }
 
         let mut session = self.factory.new_scoped_session(self.smt_rlimit)?;
@@ -664,6 +729,7 @@ impl ValidityDecider {
         }
 
         let mut saw_unknown = false;
+        let mut unknown_cacheable = true;
         for sub_goal in pending_goals {
             session.push()?;
             session.assert_formula(&Predicate::not(sub_goal.clone()))?;
@@ -674,15 +740,18 @@ impl ValidityDecider {
 
             match sat {
                 SmtSatResult::Unsat => {}
-                SmtSatResult::Sat => return Ok(SmtOutcome::Invalid),
-                SmtSatResult::Unknown => saw_unknown = true,
+                SmtSatResult::Sat => return Ok((SmtOutcome::Invalid, true)),
+                SmtSatResult::Unknown(reason) => {
+                    saw_unknown = true;
+                    unknown_cacheable &= reason.is_cacheable();
+                }
             }
         }
 
         if saw_unknown {
-            Ok(SmtOutcome::Unknown)
+            Ok((SmtOutcome::Unknown, unknown_cacheable))
         } else {
-            Ok(SmtOutcome::Valid)
+            Ok((SmtOutcome::Valid, true))
         }
     }
 
@@ -713,10 +782,12 @@ impl ValidityDecider {
         if !self.smt_enabled || !self.factory.is_enabled() {
             return Ok(GuardDecision::Unknown);
         }
-        let (decision, queries) =
+        let (decision, queries, cacheable) =
             run_joint_guard_session(self.factory.as_ref(), self.smt_rlimit, premise, guard)?;
         self.smt_queries = self.smt_queries.saturating_add(queries);
-        self.insert_joint_cache(key, decision);
+        if cacheable {
+            self.insert_joint_cache(key, decision);
+        }
         Ok(decision)
     }
 
@@ -750,11 +821,13 @@ impl ValidityDecider {
             }
             (Arc::clone(&decider.factory), decider.smt_rlimit, key)
         };
-        let (decision, queries) =
+        let (decision, queries, cacheable) =
             run_joint_guard_session(factory.as_ref(), rlimit, premise, guard)?;
         let mut decider = lock.lock().unwrap_or_else(PoisonError::into_inner);
         decider.smt_queries = decider.smt_queries.saturating_add(queries);
-        decider.insert_joint_cache(key, decision);
+        if cacheable {
+            decider.insert_joint_cache(key, decision);
+        }
         drop(decider);
         Ok(decision)
     }
@@ -788,11 +861,11 @@ fn run_joint_guard_session(
     rlimit: u32,
     premise: &Predicate,
     guard: &Predicate,
-) -> Result<(GuardDecision, u64), SymbolicError> {
+) -> Result<(GuardDecision, u64, bool), SymbolicError> {
     let mut premise_conjuncts = Vec::new();
     flatten_conjuncts(premise, &mut premise_conjuncts);
     if premise_conjuncts.iter().any(|item| item.is_false()) {
-        return Ok((GuardDecision::Entailed, 0));
+        return Ok((GuardDecision::Entailed, 0, true));
     }
     premise_conjuncts.retain(|item| !item.is_true());
 
@@ -807,6 +880,7 @@ fn run_joint_guard_session(
     let mut goal_conjuncts = Vec::new();
     flatten_conjuncts(guard, &mut goal_conjuncts);
     let mut entailed = true;
+    let mut first_cacheable = true;
     for sub_goal in goal_conjuncts {
         if syntactic_entails_atom(premise, &premise_conjuncts, sub_goal) {
             continue;
@@ -819,11 +893,12 @@ fn run_joint_guard_session(
         session.pop()?;
         if sat != SmtSatResult::Unsat {
             entailed = false;
+            first_cacheable = sat.is_cacheable();
             break;
         }
     }
     if entailed {
-        return Ok((GuardDecision::Entailed, queries));
+        return Ok((GuardDecision::Entailed, queries, true));
     }
 
     // Polarity 2 (reusing the same scoped session): check `premise -> !guard` (`premise /\ guard` UNSAT).
@@ -834,9 +909,9 @@ fn run_joint_guard_session(
     let sat = session.check_sat()?;
     session.pop()?;
     if sat == SmtSatResult::Unsat {
-        Ok((GuardDecision::Refuted, queries))
+        Ok((GuardDecision::Refuted, queries, true))
     } else {
-        Ok((GuardDecision::Unknown, queries))
+        Ok((GuardDecision::Unknown, queries, first_cacheable && sat.is_cacheable()))
     }
 }
 
@@ -919,13 +994,141 @@ mod tests {
     use crate::config::SmtMode;
     use crate::native::predicate::{Predicate, PredicateKind};
     use crate::native::smt::{
-        NoOpSmtFactory, SmtOutcome, SmtQueryCache, SmtQueryKey, SmtSatResult, SmtSolverFactory,
-        SmtSolverSession, ValidityDecider,
+        GuardDecision, NoOpSmtFactory, SmtOutcome, SmtQueryCache, SmtQueryKey, SmtSatResult,
+        SmtSolverFactory, SmtSolverSession, UnknownReason, ValidityDecider,
     };
     use crate::native::symbol::{DefinitionEpoch, SymbolTable};
     use crate::native::term::Term;
     use crate::native::tls::{ExecutionTlsState, with_execution_scope};
     use crate::request::{ReadingPolicy, SymbolicError};
+
+    struct FixedAnswerSession(SmtSatResult);
+
+    impl SmtSolverSession for FixedAnswerSession {
+        fn push(&mut self) -> Result<(), SymbolicError> {
+            Ok(())
+        }
+
+        fn pop(&mut self) -> Result<(), SymbolicError> {
+            Ok(())
+        }
+
+        fn assert_formula(&mut self, _formula: &Predicate) -> Result<(), SymbolicError> {
+            Ok(())
+        }
+
+        fn check_sat(&mut self) -> Result<SmtSatResult, SymbolicError> {
+            Ok(self.0)
+        }
+    }
+
+    struct FixedAnswerFactory {
+        answer: SmtSatResult,
+        sessions: AtomicUsize,
+    }
+
+    impl SmtSolverFactory for FixedAnswerFactory {
+        fn new_scoped_session(
+            &self,
+            _rlimit: u32,
+        ) -> Result<Box<dyn SmtSolverSession>, SymbolicError> {
+            self.sessions.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(FixedAnswerSession(self.answer)))
+        }
+    }
+
+    #[test]
+    fn unknown_reasons_classify_and_gate_caching() {
+        assert_eq!(UnknownReason::classify("max. resource limit exceeded"), UnknownReason::ResourceLimit);
+        assert_eq!(UnknownReason::classify("(:reason-unknown \"rlimit\")"), UnknownReason::ResourceLimit);
+        assert_eq!(UnknownReason::classify("(incomplete quantifiers)"), UnknownReason::Incomplete);
+        assert_eq!(UnknownReason::classify("timeout"), UnknownReason::Timeout);
+        assert_eq!(UnknownReason::classify("canceled"), UnknownReason::Timeout);
+        assert_eq!(UnknownReason::classify("smt tactic failed"), UnknownReason::Unspecified);
+        assert!(UnknownReason::ResourceLimit.is_cacheable());
+        assert!(UnknownReason::Incomplete.is_cacheable());
+        assert!(!UnknownReason::Timeout.is_cacheable());
+        assert!(!UnknownReason::Unspecified.is_cacheable());
+        assert!(SmtSatResult::Sat.is_cacheable());
+        assert!(SmtSatResult::Unsat.is_cacheable());
+        assert!(!SmtSatResult::Unknown(UnknownReason::Timeout).is_cacheable());
+    }
+
+    #[test]
+    fn only_deterministic_unknowns_enter_the_query_caches() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(11));
+        let sort_int = table.intern_sort("SortInt").id();
+        let x = Term::element_variable(0, sort_int);
+        let premise = Predicate::equals(x.clone(), Term::int_literal(sort_int, 1_i64));
+        let goal = Predicate::equals(x, Term::int_literal(sort_int, 2_i64));
+
+        for (reason, expect_cached) in [
+            (UnknownReason::ResourceLimit, true),
+            (UnknownReason::Incomplete, true),
+            (UnknownReason::Timeout, false),
+            (UnknownReason::Unspecified, false),
+        ] {
+            let factory = Arc::new(FixedAnswerFactory {
+                answer: SmtSatResult::Unknown(reason),
+                sessions: AtomicUsize::new(0),
+            });
+            let mut decider = ValidityDecider::new(
+                table.epoch(),
+                SmtMode::Z3 {
+                    rlimit: 1_000,
+                    timeout_ms: Some(10),
+                },
+                Arc::clone(&factory) as Arc<dyn SmtSolverFactory>,
+                16,
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    decider.decide_validity(&premise, &goal).expect("validity"),
+                    SmtOutcome::Unknown
+                );
+            }
+            let validity_sessions = if expect_cached { 1 } else { 2 };
+            assert_eq!(factory.sessions.load(Ordering::SeqCst), validity_sessions, "{reason:?}");
+            assert_eq!(decider.cache().len(), usize::from(expect_cached), "{reason:?}");
+
+            for _ in 0..2 {
+                assert_eq!(
+                    decider.decide_guard(&premise, &goal).expect("guard"),
+                    GuardDecision::Unknown
+                );
+            }
+            let guard_sessions = validity_sessions + if expect_cached { 1 } else { 2 };
+            assert_eq!(factory.sessions.load(Ordering::SeqCst), guard_sessions, "{reason:?}");
+
+            let shared = Mutex::new(decider);
+            for _ in 0..2 {
+                assert_eq!(
+                    ValidityDecider::decide_guard_shared(&shared, &premise, &goal).expect("shared"),
+                    GuardDecision::Unknown
+                );
+            }
+            let shared_sessions = guard_sessions + if expect_cached { 0 } else { 2 };
+            assert_eq!(factory.sessions.load(Ordering::SeqCst), shared_sessions, "{reason:?}");
+        }
+
+        let factory = Arc::new(FixedAnswerFactory {
+            answer: SmtSatResult::Sat,
+            sessions: AtomicUsize::new(0),
+        });
+        let mut decider = ValidityDecider::new(
+            table.epoch(),
+            SmtMode::Z3 {
+                rlimit: 1_000,
+                timeout_ms: Some(10),
+            },
+            Arc::clone(&factory) as Arc<dyn SmtSolverFactory>,
+            16,
+        );
+        for _ in 0..3 {
+            assert_eq!(decider.decide_validity(&premise, &goal).expect("validity"), SmtOutcome::Invalid);
+        }
+        assert_eq!(factory.sessions.load(Ordering::SeqCst), 1, "definitive answers stay cached");
+    }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum SessionEvent {

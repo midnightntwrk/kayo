@@ -1,5 +1,3 @@
-import KoreLean.Proofs.Diagnostic.Ends
-import KoreLean.Proofs.CollectionModel
 import KoreLean.Proofs.Alternatives
 import KoreLean.Proofs.Boolean
 import KoreLean.Proofs.CellSource

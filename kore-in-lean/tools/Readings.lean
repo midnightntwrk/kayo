@@ -21,12 +21,12 @@ def census (text root name token : String) (width : Nat) (division : Bool) : IO 
   check "discarded MInt set formal" ((source "").replace "boot{}(X:" "boot{}(@X:") root
     (call width) [] fun e => e matches .noModel _
   let agreed ← parse (source "") (start width)
-  let host := Backend.runtime.host agreed
-  let ctx := Exec.Context.make agreed host
+  let compile := Backend.runtimeCompiler
+  let ctx := Exec.contextFor compile agreed
   let witness := Exec.Refute.division? ctx (Exec.Refute.queries agreed)
   unless ctx.wordWidth? s == some width && ctx.knownToken s token && witness.isSome == division do
     throw (IO.userError s!"{label} missing positive evidence")
-  let some report := Exec.runValid host agreed 200 | throw (IO.userError "missing refutation")
+  let some report := Exec.runValid compile agreed 200 | throw (IO.userError "missing refutation")
   check (label ++ " agreed") (source "") root (start width) [] fun e => e matches .noModel _
   if division then
     check "c4262 at rest" (source "") root (start width) ["mint-division-by-zero=rest"]
@@ -34,8 +34,7 @@ def census (text root name token : String) (width : Nat) (division : Bool) : IO 
   let duplicate := "  claim{} \\equals{" ++ ty ++ ",SortS{}}(" ++ dv "0p16" ++ "," ++ dv "0p16" ++ ") []\n"
   for extra in ["",duplicate] do
     let x ← parse (source extra) (start 16)
-    let host := Backend.runtime.host x
-    let ctx := Exec.Context.make x host
+    let ctx := Exec.contextFor compile x
     let lit := Pat.dv s token
     unless (Builtin.MInt.unsettled x).contains s == extra.isEmpty &&
         (Builtin.MInt.requestWidth? x.start x.signature rs s).isNone &&
@@ -44,7 +43,7 @@ def census (text root name token : String) (width : Nat) (division : Bool) : IO 
         !ctx.inhabited lit && !ctx.atMostOne lit &&
         (Exec.Refute.division? ctx (Exec.Refute.queries x)).isNone &&
         !witness.any (fun w => (Exec.Refute.Cause.division w).check ctx) &&
-        !Exec.verify host x report do
+        !Exec.verify compile x report do
       throw (IO.userError s!"{label} conflicting evidence")
     check (label ++ if extra.isEmpty then " conflict" else " duplicate claim")
       (source extra) root (start 16) [] fun e =>

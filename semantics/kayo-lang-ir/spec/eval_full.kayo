@@ -4,8 +4,8 @@ import core_ast::{
     CoreTy, CorePat, CoreExpr, VarId, Variant,
 };
 import eval_core::{
-    World, make_world, eval_core_expr_with_locals, eval_core_consts, match_core_pat,
-    annotate_core_val, render_core_val,
+    World, EvalHookEntry, CoreFlow, make_world, eval_core_expr_with_locals, eval_core_expr_flow,
+    eval_core_consts, match_core_pat, annotate_core_val, render_core_val,
 };
 
 enum WhereStep {
@@ -20,11 +20,23 @@ enum FireOutcome {
     Refused(Str),
 }
 
-pub struct EvalHookEntry {
-    hook_ns: Str,
-    op_name: Str,
-    args: List<CoreVal>,
-    result: CoreVal,
+enum StepValue {
+    Done(CoreVal),
+    Skip,
+    Fail(Str),
+}
+
+fn flow_value(f: CoreFlow, code: Str) -> StepValue {
+    match f {
+        CoreFlow::Value(v) => StepValue::Done(v),
+        CoreFlow::Escape(CoreVal::Opt(Option::None)) => StepValue::Skip,
+        CoreFlow::Escape(_) => StepValue::Fail(code),
+        CoreFlow::Fault(c) => StepValue::Fail(c),
+    }
+}
+
+fn rule_value(x: CoreExpr, code: Str, locals: Map<Int, CoreVal>, w: World) -> StepValue {
+    flow_value(eval_core_expr_flow(x, locals, w), code)
 }
 
 fn list_contains_str(xs: List<Str>, needle: Str) -> Bool {
@@ -114,41 +126,72 @@ fn match_rule_diffs(diffs: List<CoreTapeDiff>, tps: Map<Str, CoreVal>, locals: M
 fn eval_wheres(ws: List<CoreWhere>, locals: Map<Int, CoreVal>, ev: Option<CoreVal>, w: World) -> WhereStep {
     match ws {
         [] => WhereStep::Matched(locals, ev),
-        [CoreWhere::Requires(cond), rest @ ..] => match eval_core_expr_with_locals(cond, locals, w) {
-            Result::Ok(CoreVal::Bool(true)) => eval_wheres(rest, locals, ev, w),
-            Result::Ok(CoreVal::Bool(false)) => WhereStep::Rollback,
-            Result::Ok(_) => WhereStep::Refused("requires-non-bool"),
-            Result::Err(code) => WhereStep::Refused(code),
+        [CoreWhere::Requires(cond), rest @ ..] => match rule_value(cond, "requires-non-bool", locals, w) {
+            StepValue::Done(CoreVal::Bool(true)) => eval_wheres(rest, locals, ev, w),
+            StepValue::Done(CoreVal::Bool(false)) | StepValue::Skip => WhereStep::Rollback,
+            StepValue::Done(_) => WhereStep::Refused("requires-non-bool"),
+            StepValue::Fail(code) => WhereStep::Refused(code),
         },
-        [CoreWhere::Let(pat, ty, rhs), rest @ ..] => match eval_core_expr_with_locals(rhs, locals, w) {
-            Result::Err(code) => WhereStep::Refused(code),
-            Result::Ok(v) => match match_core_pat(pat, annotate_core_val(ty, v), locals) {
+        [CoreWhere::Let(pat, ty, rhs), rest @ ..] => match rule_value(rhs, "where-let-error", locals, w) {
+            StepValue::Skip => WhereStep::Rollback,
+            StepValue::Fail(code) => WhereStep::Refused(code),
+            StepValue::Done(v) => match match_core_pat(pat, annotate_core_val(ty, v), locals) {
                 Option::Some(next) => eval_wheres(rest, next, ev, w),
                 Option::None => WhereStep::Rollback,
             },
         },
-        [CoreWhere::Emit(e), rest @ ..] => match eval_core_expr_with_locals(e, locals, w) {
-            Result::Err(code) => WhereStep::Refused(code),
-            Result::Ok(v) => eval_wheres(rest, locals, Option::Some(v), w),
+        [CoreWhere::Emit(e), rest @ ..] => match rule_value(e, "emit-eval-error", locals, w) {
+            StepValue::Skip => WhereStep::Rollback,
+            StepValue::Fail(code) => WhereStep::Refused(code),
+            StepValue::Done(v) => eval_wheres(rest, locals, Option::Some(v), w),
         },
     }
 }
 
-fn apply_diffs(diffs: List<CoreTapeDiff>, m: CoreMachine, tps: Map<Str, CoreVal>, locals: Map<Int, CoreVal>, w: World) -> Result<Map<Str, CoreVal>, Str> {
+fn apply_diffs(diffs: List<CoreTapeDiff>, m: CoreMachine, tps: Map<Str, CoreVal>, locals: Map<Int, CoreVal>, w: World) -> Result<Option<Map<Str, CoreVal>>, Str> {
     match diffs {
-        [] => Result::Ok(tps),
+        [] => Result::Ok(Option::Some(tps)),
         [d, rest @ ..] => match d.after {
             MaybeExpr::Absent => apply_diffs(rest, m, tps, locals, w),
             MaybeExpr::Present(rhs) => if is_readonly_tape(m.tape_decls, d.tape) {
                 Result::Err("readonly-tape-write")
             } else {
-                let raw = eval_core_expr_with_locals(rhs, locals, w)?;
-                let coerced = match tape_type(m.tape_decls, d.tape) {
-                    Option::Some(ty) => annotate_core_val(ty, raw),
-                    Option::None => raw,
-                };
-                apply_diffs(rest, m, Map::insert(tps, d.tape, coerced), locals, w)
+                match rule_value(rhs, "after-eval-error", locals, w) {
+                    StepValue::Skip => Result::Ok(Option::None),
+                    StepValue::Fail(code) => Result::Err(code),
+                    StepValue::Done(raw) => {
+                        let coerced = match tape_type(m.tape_decls, d.tape) {
+                            Option::Some(ty) => annotate_core_val(ty, raw),
+                            Option::None => raw,
+                        };
+                        apply_diffs(rest, m, Map::insert(tps, d.tape, coerced), locals, w)
+                    },
+                }
             },
+        },
+    }
+}
+
+fn eval_state_args(xs: List<CoreExpr>, locals: Map<Int, CoreVal>, w: World) -> Result<Option<List<CoreVal>>, Str> {
+    match xs {
+        [] => Result::Ok(Option::Some([])),
+        [x, rest @ ..] => match rule_value(x, "state-eval-error", locals, w) {
+            StepValue::Skip => Result::Ok(Option::None),
+            StepValue::Fail(code) => Result::Err(code),
+            StepValue::Done(v) => match eval_state_args(rest, locals, w)? {
+                Option::None => Result::Ok(Option::None),
+                Option::Some(vs) => Result::Ok(Option::Some([v] ++ vs)),
+            },
+        },
+    }
+}
+
+fn next_rule_state(m: CoreMachine, trans: Option<CoreStateTrans>, cur: CoreVal, locals: Map<Int, CoreVal>, w: World) -> Result<Option<CoreVal>, Str> {
+    match trans {
+        Option::None => Result::Ok(Option::Some(cur)),
+        Option::Some(tr) => match eval_state_args(tr.to_exprs, locals, w)? {
+            Option::None => Result::Ok(Option::None),
+            Option::Some(args) => Result::Ok(Option::Some(CoreVal::Ctor(m.name, tr.to_ctor, args))),
         },
     }
 }
@@ -165,24 +208,18 @@ fn try_fire_rule(m: CoreMachine, r: CoreRule, cur: CoreStep, w: World) -> FireOu
             Option::Some(l2) => match eval_wheres(r.wheres, l2, Option::None, w) {
                 WhereStep::Rollback => FireOutcome::NotEnabled,
                 WhereStep::Refused(code) => FireOutcome::Refused(code),
-                WhereStep::Matched(l3, ev) => match apply_diffs(r.diffs, m, cur.tape_vals, l3, w) {
+                WhereStep::Matched(l3, ev) => match next_rule_state(m, r.trans, cur.cur_state, l3, w) {
                     Result::Err(code) => FireOutcome::Refused(code),
-                    Result::Ok(next_tapes) => match r.trans {
-                        Option::None => FireOutcome::Fired(new CoreStep {
+                    Result::Ok(Option::None) => FireOutcome::NotEnabled,
+                    Result::Ok(Option::Some(st)) => match apply_diffs(r.diffs, m, cur.tape_vals, l3, w) {
+                        Result::Err(code) => FireOutcome::Refused(code),
+                        Result::Ok(Option::None) => FireOutcome::NotEnabled,
+                        Result::Ok(Option::Some(next_tapes)) => FireOutcome::Fired(new CoreStep {
                             machine_name: m.name,
                             tape_vals: next_tapes,
-                            cur_state: cur.cur_state,
+                            cur_state: st,
                             event: ev,
                         }),
-                        Option::Some(tr) => match eval_expr_list_full(tr.to_exprs, l3, w) {
-                            Result::Err(code) => FireOutcome::Refused(code),
-                            Result::Ok(st_args) => FireOutcome::Fired(new CoreStep {
-                                machine_name: m.name,
-                                tape_vals: next_tapes,
-                                cur_state: CoreVal::Ctor(m.name, tr.to_ctor, st_args),
-                                event: ev,
-                            }),
-                        },
                     },
                 },
             },
@@ -278,26 +315,21 @@ pub fn eval_hook_binds(binds: List<CoreHookBind>, w: World) -> Result<List<EvalH
     }
 }
 
-pub fn lookup_hook_bind(entries: List<EvalHookEntry>, hook_ns: Str, op_name: Str, args: List<CoreVal>) -> Option<CoreVal> {
-    match entries {
-        [] => Option::None,
-        [e, rest @ ..] => if e.hook_ns == hook_ns && e.op_name == op_name && e.args == args {
-            Option::Some(e.result)
-        } else {
-            lookup_hook_bind(rest, hook_ns, op_name, args)
-        },
+fn eval_full_test(t: CoreTestFull, w: World) -> Result<Str, Str> {
+    let binds = eval_hook_binds(t.hook_binds, w)?;
+    let v = eval_core_expr_with_locals(t.body, Map::empty(), new World { ..w, hooks: binds })?;
+    Result::Ok(render_core_val(v))
+}
+
+fn eval_full_tests(ts: List<CoreTestFull>, w: World) -> List<(Str, Result<Str, Str>)> {
+    match ts {
+        [] => [],
+        [t, rest @ ..] => [(t.name, eval_full_test(t, w))] ++ eval_full_tests(rest, w),
     }
 }
 
-pub fn eval_full_program(prog: CoreProgramFull) -> Result<Str, Str> {
+pub fn eval_full_program(prog: CoreProgramFull) -> Result<List<(Str, Result<Str, Str>)>, Str> {
     let w0 = make_world(prog.fns, Map::empty());
     let w1 = eval_core_consts(prog.consts, w0)?;
-    match prog.tests {
-        [] => Result::Ok("unit"),
-        [t, ..] => {
-            let _binds = eval_hook_binds(t.hook_binds, w1)?;
-            let v = eval_core_expr_with_locals(t.body, Map::empty(), w1)?;
-            Result::Ok(render_core_val(v))
-        },
-    }
+    Result::Ok(eval_full_tests(prog.tests, w1))
 }

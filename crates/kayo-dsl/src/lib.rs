@@ -2,7 +2,7 @@
 //! Unified facade over the acyclic `kayo-lang` crate stack (`kayo-lang-core`, `kayo-lang-eval`,
 //! `kayo-lang-verify`, `kayo-lang-flow`) plus the browser-safe JSON playground facade.
 
-pub mod browser;
+pub use kayo_browser as browser;
 /// Re-exported `kayo-lang` modules across core, eval, verify, and flow layers.
 pub mod lang {
     pub use kayo_lang_flow::lang::*;

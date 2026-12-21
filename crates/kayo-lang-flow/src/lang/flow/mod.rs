@@ -15,7 +15,10 @@ pub(crate) mod artifacts;
 mod native_coverage_tests;
 pub(crate) mod schemata;
 mod source;
-pub use adapter::{VectorDriver, lookup_vector_driver, register_vector_driver};
+pub use adapter::{
+    VectorDriver, ensure_vector_driver_available, lookup_vector_driver, register_vector_driver,
+    resolve_vector_driver,
+};
 pub use source::source_corpus_files;
 pub use source::{Domain, SourceProjection};
 
@@ -46,6 +49,7 @@ use crate::lang::parser::parse_program;
 use crate::lang::project::{KayoManifest, load_project_with_overrides};
 use crate::lang::span::LangError;
 use kayo_hooks::WasmHookRuntime;
+use kayo_verify::{KillClass, LegJudgment, VerdictKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -621,6 +625,7 @@ pub fn prepare_kayo_flow(
     oracle_cmd_override: Option<&[String]>,
 ) -> Result<(KayoFlowManifest, LoadedFlowSpec), LangError> {
     let manifest = KayoFlowManifest::load(manifest_path)?;
+    adapter::ensure_vector_driver_available(&manifest.spec.driver)?;
     let flow_dir = manifest_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -1212,29 +1217,86 @@ fn curated_candidates(
     candidates
 }
 
+/// Classifies one leg verdict; skipped legs are `NotEvaluated`, missing toolchains are tool errors.
+#[must_use]
+pub(crate) const fn leg_verdict_kind(verdict: &LegVerdict) -> VerdictKind {
+    use crate::lang::compare::NotRunReason;
+    match verdict {
+        LegVerdict::Agree | LegVerdict::StaticRefusalAgree => VerdictKind::Pass,
+        LegVerdict::Disagree { .. } => VerdictKind::Fail,
+        LegVerdict::Incomplete { .. } => VerdictKind::Inconclusive,
+        LegVerdict::Error { .. }
+        | LegVerdict::NotRun {
+            reason:
+                NotRunReason::ToolchainMissing { .. } | NotRunReason::ToolchainMismatch { .. },
+        } => VerdictKind::ToolError,
+        LegVerdict::NotApplicable | LegVerdict::NotRun { .. } => VerdictKind::NotEvaluated,
+    }
+}
+
+const fn unjudged(verdict: VerdictKind) -> LegJudgment {
+    LegJudgment {
+        verdict,
+        kill_class: Some(KillClass::Inconclusive),
+    }
+}
+
+/// Judges whether `mutant` is distinguished from `baseline` on `leg`; only a completed run on
+/// both sides with differing outcomes is a kill, anything else is inconclusive or a tool error.
+#[must_use]
+pub(crate) fn mutation_judgment(
+    baseline: &KayoFlowCaseReport,
+    mutant: &KayoFlowCaseReport,
+    leg: CompareLeg,
+) -> LegJudgment {
+    let name = leg.as_str();
+    let completed = |kind: VerdictKind| matches!(kind, VerdictKind::Pass | VerdictKind::Fail);
+    let Some(mutant_verdict) = mutant.leg_verdicts.get(name) else {
+        return unjudged(VerdictKind::ToolError);
+    };
+    let kind = leg_verdict_kind(mutant_verdict);
+    if !completed(kind) {
+        return unjudged(kind);
+    }
+    if let Some(kind) = baseline.leg_verdicts.get(name).map(leg_verdict_kind)
+        && !completed(kind)
+    {
+        return unjudged(kind);
+    }
+    let Some(before) = baseline.legs.get(name).or(baseline.oracle.as_ref()) else {
+        return unjudged(VerdictKind::NotEvaluated);
+    };
+    let Some(after) = mutant.legs.get(name) else {
+        return unjudged(VerdictKind::ToolError);
+    };
+    if before == after {
+        LegJudgment {
+            verdict: VerdictKind::Pass,
+            kill_class: Some(KillClass::Survived),
+        }
+    } else {
+        LegJudgment {
+            verdict: VerdictKind::Fail,
+            kill_class: Some(KillClass::ValueDiff),
+        }
+    }
+}
+
 fn mutation_changed(
     baseline: &KayoFlowCaseReport,
     mutant: &KayoFlowCaseReport,
     leg: CompareLeg,
 ) -> Result<bool, &'static str> {
-    let name = leg.as_str();
-    let completed = |verdict: &LegVerdict| match verdict {
-        LegVerdict::Agree | LegVerdict::StaticRefusalAgree | LegVerdict::Disagree { .. } => Ok(()),
-        LegVerdict::Incomplete { .. } => Err("incomplete"),
-        LegVerdict::Error { .. } => Err("error"),
-        LegVerdict::NotRun { .. } | LegVerdict::NotApplicable => Err("not_run"),
-    };
-    completed(mutant.leg_verdicts.get(name).ok_or("error")?)?;
-    if let Some(verdict) = baseline.leg_verdicts.get(name) {
-        completed(verdict)?;
+    let judgment = mutation_judgment(baseline, mutant, leg);
+    if judgment.is_kill() {
+        return Ok(true);
     }
-    let before = baseline
-        .legs
-        .get(name)
-        .or(baseline.oracle.as_ref())
-        .ok_or("not_run")?;
-    let after = mutant.legs.get(name).ok_or("error")?;
-    Ok(before != after)
+    match judgment.verdict {
+        VerdictKind::Pass | VerdictKind::Waived | VerdictKind::Fail => Ok(false),
+        VerdictKind::Inconclusive => Err("incomplete"),
+        VerdictKind::ToolError => Err("error"),
+        VerdictKind::NotEvaluated => Err("not_run"),
+    }
 }
 
 fn mutation_priority(
@@ -1881,15 +1943,11 @@ fn prepare_vectors_for_entry(
         "command" => {
             adapter::prepare_command_vectors(driver_cmd, &entry.id, vec_path, &oracle.kind)?
         }
-        other => {
-            let drv = adapter::lookup_vector_driver(other).ok_or_else(|| LangError::Backend {
-                backend: "flow",
-                detail: format!(
-                    "vector driver `{other}` is not registered (enable `flow-adapters` feature or use `driver = \"command\"`)"
-                ),
-            })?;
-            drv.prepare_vectors(&entry.id, vec_path, &oracle.kind)?
-        }
+        other => adapter::resolve_vector_driver(other)?.prepare_vectors(
+            &entry.id,
+            vec_path,
+            &oracle.kind,
+        )?,
     };
 
     if let Some(pin) = &entry.expect {
@@ -2262,6 +2320,25 @@ pub fn collect_flow_spec_coverage_for_holds_cached(
     )
 }
 
+/// Machine-independent coverage cache scope for a spec entry: its path relative to the
+/// enclosing repository root (the nearest ancestor holding `.git`), else its file name.
+pub(crate) fn spec_scope_id(entry_path: &Path) -> String {
+    let absolute =
+        std::fs::canonicalize(entry_path).unwrap_or_else(|_| entry_path.to_path_buf());
+    let relative = absolute
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join(".git").exists())
+        .and_then(|root| absolute.strip_prefix(root).ok());
+    match relative {
+        Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+        None => absolute.file_name().map_or_else(
+            || absolute.to_string_lossy().replace('\\', "/"),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+    }
+}
+
 pub(crate) fn collect_with_native(
     base_core: &CoreProgram,
     loaded: &LoadedFlowSpec,
@@ -2271,7 +2348,7 @@ pub(crate) fn collect_with_native(
     native: NativeCoverage,
 ) -> FlowSpecCoverage {
     let mut cov = FlowSpecCoverage::default();
-    let spec_scope = loaded.entry_path.to_string_lossy();
+    let spec_scope = spec_scope_id(&loaded.entry_path);
 
     // 1. Resolve tests and check CAS hits first (zero threads spawned on warm cache!).
     let mut resolved: Vec<(String, String, crate::lang::core_ir::TestDecl)> = Vec::new();
@@ -2362,12 +2439,19 @@ pub(crate) fn collect_case_witnesses(
         .map(|_| crate::lang::cache::compute_hooks_digest(hooks))
         .unwrap_or_default();
     let scoped = |case_id: &str| format!("{hooks_digest}::{case_id}");
+    let shared_schema = std::sync::OnceLock::new();
+    let schema_of = || {
+        shared_schema.get_or_init(|| {
+            Arc::new(crate::lang::coverage::CoverageSchema::from_program(base_core))
+        })
+    };
     for (idx, (_, cache_id, test_decl)) in resolved.iter().enumerate() {
         if let Some(c) = cache
             && let Ok(Some((witness, ds))) = crate::lang::depset::lookup_test_rich_coverage_cached(
                 base_core,
                 &base_table,
                 test_decl,
+                schema_of(),
                 c,
                 tc,
                 &scoped(cache_id),
@@ -2415,17 +2499,12 @@ pub(crate) fn collect_case_witnesses(
             ready.push((idx, summary, rc, true));
             false
         });
-        let shared_schema = std::sync::OnceLock::new();
         let eval_miss = |idx: usize| {
             let (_, _, test_decl) = &resolved[idx];
             let (outcome, rc) = crate::lang::core_eval::eval_test_with_shared_schema(
                 base_core,
                 test_decl,
-                shared_schema.get_or_init(|| {
-                    Arc::new(crate::lang::coverage::CoverageSchema::from_program(
-                        base_core,
-                    ))
-                }),
+                schema_of(),
                 hooks,
             );
             if matches!(
@@ -2442,42 +2521,15 @@ pub(crate) fn collect_case_witnesses(
             ))
         };
 
-        let computed: Vec<_> = {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let workers = std::thread::available_parallelism()
-                    .map_or(1, usize::from)
-                    .min(8)
-                    .min(miss_indices.len());
-                if workers >= 2 && miss_indices.len() >= 4 {
-                    let chunk_size = miss_indices.len().div_ceil(workers);
-                    std::thread::scope(|scope| {
-                        let handles: Vec<_> = miss_indices
-                            .chunks(chunk_size)
-                            .map(|chunk| {
-                                scope.spawn(move || {
-                                    chunk.iter().map(|&idx| eval_miss(idx)).collect::<Vec<_>>()
-                                })
-                            })
-                            .collect();
-                        let mut out = Vec::with_capacity(miss_indices.len());
-                        for h in handles {
-                            out.extend(h.join().expect("coverage worker panicked"));
-                        }
-                        out
-                    })
-                } else {
-                    miss_indices.iter().map(|&idx| eval_miss(idx)).collect()
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                miss_indices.iter().map(|&idx| eval_miss(idx)).collect()
-            }
-        };
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8);
+        let computed = kayo_par::map_chunks(&miss_indices, 4, workers, |chunk| {
+            chunk.iter().map(|&idx| eval_miss(idx)).collect::<Vec<_>>()
+        });
 
         for (idx, outcome, rc, from_native) in
-            ready.into_iter().chain(computed.into_iter().flatten())
+            ready.into_iter().chain(computed.into_iter().flatten().flatten())
         {
             let (_, cache_id, test_decl) = &resolved[idx];
             let mut ds = build_dep_set_from_rich(base_core, test_decl, &base_table, &rc);
@@ -2489,6 +2541,7 @@ pub(crate) fn collect_case_witnesses(
                     ds.clone(),
                     outcome,
                     rc.clone(),
+                    schema_of(),
                     c,
                     tc,
                     &scoped(cache_id),
@@ -2853,7 +2906,7 @@ mod tests {
         ));
         let base = graded("finished:int(1)", None, "int(1)");
         let cache = MemoryCache::new();
-        let tc = ToolchainId::dev();
+        let tc = ToolchainId::ephemeral();
         let leg = CompareLeg::CoreEval;
         for wat in [
             r#"(component

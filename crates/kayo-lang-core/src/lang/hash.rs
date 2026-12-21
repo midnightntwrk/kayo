@@ -9,12 +9,13 @@
 use kayo_kore::ContentDigest;
 
 use crate::lang::ast::{
-    Assoc, AttrItem, BinOp, BitField, ByteReadKind, DeclKey, DeclNamespace, EnumDecl, Expr,
+    Assoc, AttrItem, BinOp, BitField, ByteReadKind, DeclKey, DeclNamespace, ElseArm, ElseItem,
+    EnumDecl, Expr,
     FieldDecl, FieldPat, FnDecl, FormatDirective, FormatTarget, GrammarDeclBlock, GrammarItem,
     GrammarItemDecl, GrammarRepeat, GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody,
     LawDecl, Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel,
     Program, QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, StateTrans, StructDecl,
-    TapeDecl, TapeDiff, TestDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl,
+    StuckOptOut, TapeDecl, TapeDiff, TestDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl,
     VariantKind, WhereClause,
 };
 use crate::lang::parser::parse_program;
@@ -588,11 +589,13 @@ impl CanonEncode for HookFnSig {
             name,
             params,
             ret_ty,
+            functional,
             span: _,
         } = self;
         sink.write_str(name);
         sink.write_slice(params);
         ret_ty.canon_encode(sink);
+        sink.write_bool(*functional);
     }
 }
 
@@ -802,6 +805,14 @@ impl CanonEncode for GrammarRepeat {
             }
             Self::Sep1(sep) => {
                 sink.write_tag(5);
+                sink.write_str(sep);
+            }
+            Self::Sep0Trailing(sep) => {
+                sink.write_tag(6);
+                sink.write_str(sep);
+            }
+            Self::Sep1Trailing(sep) => {
+                sink.write_tag(7);
                 sink.write_str(sep);
             }
         }
@@ -1186,6 +1197,55 @@ impl CanonEncode for WhereClause {
                 sink.write_tag(2);
                 e.canon_encode(sink);
             }
+            Self::RequiresElse(e, arm, _) => {
+                sink.write_tag(3);
+                e.canon_encode(sink);
+                arm.canon_encode(sink);
+            }
+            Self::LetElse(p, e, arm, _) => {
+                sink.write_tag(4);
+                p.canon_encode(sink);
+                e.canon_encode(sink);
+                arm.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for ElseArm {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            items,
+            span: _,
+        } = self;
+        sink.write_opt_str(name.as_deref());
+        sink.write_slice(items);
+    }
+}
+
+impl CanonEncode for ElseItem {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Let(p, e, _) => {
+                sink.write_tag(0);
+                p.canon_encode(sink);
+                e.canon_encode(sink);
+            }
+            Self::Emit(e, _) => {
+                sink.write_tag(1);
+                e.canon_encode(sink);
+            }
+            Self::Update(tape, e, _) => {
+                sink.write_tag(2);
+                sink.write_str(tape);
+                e.canon_encode(sink);
+            }
+            Self::Goto(st, _) => {
+                sink.write_tag(3);
+                st.canon_encode(sink);
+            }
         }
     }
 }
@@ -1250,6 +1310,7 @@ impl CanonEncode for MachineDecl {
             refines,
             emits,
             items,
+            stuck,
             span: _,
         } = self;
         sink.write_str(name);
@@ -1257,6 +1318,25 @@ impl CanonEncode for MachineDecl {
         sink.write_opt_str(refines.as_deref());
         sink.write_opt(emits.as_ref());
         sink.write_slice(items);
+        // Appended only when present so machines without opt-outs keep their digests.
+        if !stuck.is_empty() {
+            sink.write_tag(1);
+            sink.write_slice(stuck);
+        }
+    }
+}
+
+impl CanonEncode for StuckOptOut {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            enum_name,
+            variant,
+            reason,
+            span: _,
+        } = self;
+        sink.write_str(enum_name);
+        sink.write_str(variant);
+        sink.write_str(reason);
     }
 }
 

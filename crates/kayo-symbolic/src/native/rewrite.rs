@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use kayo_kore::ContentDigest;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -29,7 +29,7 @@ use crate::native::simplify::{
     SimplifyHalt, lookup_rule,
 };
 use crate::native::smt::ValidityDecider;
-use crate::native::symbol::SymbolTable;
+use crate::native::symbol::{SortId, SymbolTable};
 use crate::native::term::{Term, TermKind};
 use crate::native::vm::VmExec;
 use crate::request::{
@@ -369,11 +369,209 @@ struct BfsState<'a> {
     polls: PollTracker,
     collector: CoverageCollector,
     steps: u64,
-    next_fresh_var_id: u32,
+    scratch: WorkerScratch,
     results: Vec<PatternState>,
     matched_targets: Vec<TargetMatch>,
     queue: VecDeque<PatternState>,
     visited: FxHashSet<PatternState>,
+}
+
+/// Static per-rule freshening plan, computed once per rule instead of once per try.
+///
+/// `vars` is ordered exactly like the eager renaming traversal (lhs, rhs, requires, ensures), so
+/// reserving `vars.len()` ids at the same point yields bit-identical fresh ids in both modes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FreshPlan {
+    vars: Box<[(u32, SortId, bool)]>,
+    lhs_elem_vars: Box<[(u32, SortId)]>,
+    rhs_closed: bool,
+}
+
+impl FreshPlan {
+    fn of(rule: &CompiledRule) -> Self {
+        let trivially_closed = rule.lhs.is_ground()
+            && rule.rhs.is_ground()
+            && rule.requires.is_true()
+            && rule.ensures.is_true();
+        let mut vars = Vec::new();
+        if !trivially_closed {
+            let mut seen = FxHashSet::default();
+            collect_rule_var_ids(&rule.lhs, &mut seen, &mut vars);
+            collect_rule_var_ids(&rule.rhs, &mut seen, &mut vars);
+            if !rule.requires.is_true() {
+                collect_pred_var_ids(&rule.requires, &mut seen, &mut vars);
+            }
+            if !rule.ensures.is_true() {
+                collect_pred_var_ids(&rule.ensures, &mut seen, &mut vars);
+            }
+        }
+        Self {
+            vars: vars.into_boxed_slice(),
+            lhs_elem_vars: collect_lhs_elem_vars(&rule.lhs).into_boxed_slice(),
+            rhs_closed: rhs_closed_in_lhs_vars(rule),
+        }
+    }
+
+    fn count(&self) -> Result<u32, SimplifyHalt> {
+        u32::try_from(self.vars.len()).map_err(|_| SimplifyHalt::Stop(StopReason::Incomplete))
+    }
+
+    fn renamed_lhs_elem_vars(&self, rename: &FxHashMap<u32, u32>) -> Vec<(u32, SortId)> {
+        self.lhs_elem_vars
+            .iter()
+            .map(|&(id, sort)| (rename.get(&id).copied().unwrap_or(id), sort))
+            .collect()
+    }
+}
+
+/// Theory-wide freshening facts shared by every [`RewriteEngine`] over the same rule slice.
+#[derive(Debug)]
+struct TheoryFreshProfile {
+    plans: Box<[FreshPlan]>,
+    rule_var_ids: FxHashSet<u32>,
+    max_rule_var_id: Option<u32>,
+    equations_closed: bool,
+}
+
+impl TheoryFreshProfile {
+    fn build(rules: &[CompiledRule]) -> Self {
+        let mut rule_var_ids = FxHashSet::default();
+        let mut equations_closed = true;
+        let plans: Vec<FreshPlan> = rules
+            .iter()
+            .map(|rule| {
+                let plan = FreshPlan::of(rule);
+                rule_var_ids.extend(plan.vars.iter().map(|&(id, _, _)| id));
+                if rule.theory != TheoryKind::Rewrite && equations_closed {
+                    equations_closed = equation_vars_closed(rule);
+                }
+                plan
+            })
+            .collect();
+        let max_rule_var_id = rule_var_ids.iter().copied().max();
+        Self {
+            plans: plans.into_boxed_slice(),
+            rule_var_ids,
+            max_rule_var_id,
+            equations_closed,
+        }
+    }
+}
+
+fn equation_vars_closed(rule: &CompiledRule) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut ordered = Vec::new();
+    collect_rule_var_ids(&rule.lhs, &mut seen, &mut ordered);
+    let lhs_count = ordered.len();
+    collect_rule_var_ids(&rule.rhs, &mut seen, &mut ordered);
+    if !rule.requires.is_true() {
+        collect_pred_var_ids(&rule.requires, &mut seen, &mut ordered);
+    }
+    if !rule.ensures.is_true() {
+        collect_pred_var_ids(&rule.ensures, &mut seen, &mut ordered);
+    }
+    ordered.len() == lhs_count
+}
+
+type FreshProfileCacheEntry = (Weak<[CompiledRule]>, Arc<TheoryFreshProfile>);
+
+const FRESH_PROFILE_CACHE_CAPACITY: usize = 8;
+
+static FRESH_PROFILE_CACHE: Mutex<Vec<FreshProfileCacheEntry>> = Mutex::new(Vec::new());
+
+fn same_rule_slice(weak: &Weak<[CompiledRule]>, rules: &Arc<[CompiledRule]>) -> bool {
+    weak.as_ptr().cast::<CompiledRule>() == Arc::as_ptr(rules).cast::<CompiledRule>()
+}
+
+fn cached_fresh_profile(rules: &Arc<[CompiledRule]>) -> Option<Arc<TheoryFreshProfile>> {
+    let mut cache = FRESH_PROFILE_CACHE.lock().ok()?;
+    cache.retain(|(weak, _)| weak.strong_count() > 0);
+    let found = cache
+        .iter()
+        .find(|(weak, _)| same_rule_slice(weak, rules))
+        .map(|(_, profile)| Arc::clone(profile));
+    drop(cache);
+    found
+}
+
+fn fresh_profile_for(rules: &Arc<[CompiledRule]>) -> Arc<TheoryFreshProfile> {
+    if let Some(profile) = cached_fresh_profile(rules) {
+        return profile;
+    }
+    let profile = Arc::new(TheoryFreshProfile::build(rules));
+    if let Ok(mut cache) = FRESH_PROFILE_CACHE.lock() {
+        if cache.len() >= FRESH_PROFILE_CACHE_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push((Arc::downgrade(rules), Arc::clone(&profile)));
+    }
+    profile
+}
+
+fn rule_slot(rules: &[CompiledRule], rule: &CompiledRule) -> Option<usize> {
+    let by_id = rule.id.index();
+    if rules.get(by_id).is_some_and(|slot| std::ptr::eq(slot, rule)) {
+        return Some(by_id);
+    }
+    let size = std::mem::size_of::<CompiledRule>();
+    let offset = std::ptr::from_ref(rule)
+        .addr()
+        .checked_sub(rules.as_ptr().addr())?;
+    let idx = offset / size;
+    (offset % size == 0 && rules.get(idx).is_some_and(|slot| std::ptr::eq(slot, rule)))
+        .then_some(idx)
+}
+
+/// Freshening strategy for one run (`I-FRESH`).
+///
+/// `Lazy` matches the raw rule first and only materializes the renamed rule after a match; it is
+/// selected only when every reachable subject is variable-disjoint from the raw rule ids, so the
+/// raw `NoMatch` verdict coincides with the eager one and every emitted output is produced by the
+/// eager code path with the same reserved ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreshMode {
+    Lazy,
+    Eager,
+}
+
+/// Per-worker reusable freshening scratch state.
+#[derive(Debug)]
+struct WorkerScratch {
+    next_fresh_var_id: u32,
+    mode: FreshMode,
+    rename: FxHashMap<u32, u32>,
+    fresh_elem_vars: Vec<(u32, SortId)>,
+}
+
+impl WorkerScratch {
+    fn new(next_fresh_var_id: u32, mode: FreshMode) -> Self {
+        Self {
+            next_fresh_var_id,
+            mode,
+            rename: FxHashMap::default(),
+            fresh_elem_vars: Vec::new(),
+        }
+    }
+
+    fn reserve(&mut self, count: u32) -> Result<u32, SimplifyHalt> {
+        let start = self.next_fresh_var_id;
+        self.next_fresh_var_id = start
+            .checked_add(count)
+            .ok_or(SimplifyHalt::Stop(StopReason::Incomplete))?;
+        Ok(start)
+    }
+
+    fn bind_plan(&mut self, plan: &FreshPlan, start: u32) {
+        self.rename.clear();
+        self.fresh_elem_vars.clear();
+        for (offset, &(old, sort, is_set)) in plan.vars.iter().enumerate() {
+            let fresh = start + u32::try_from(offset).expect("plan count validated by reserve");
+            self.rename.insert(old, fresh);
+            if !is_set {
+                self.fresh_elem_vars.push((fresh, sort));
+            }
+        }
+    }
 }
 
 /// Strictly-symbolic rewrite and single-BFS search engine over a shared [`NativeTheory`].
@@ -382,6 +580,8 @@ pub struct RewriteEngine {
     theory: Arc<NativeTheory>,
     smt: Option<Arc<Mutex<ValidityDecider>>>,
     external_hooks: Option<Arc<ExternalHookRegistry>>,
+    fresh_profile: OnceLock<Arc<TheoryFreshProfile>>,
+    force_eager_freshening: bool,
 }
 
 impl RewriteEngine {
@@ -392,6 +592,66 @@ impl RewriteEngine {
             theory,
             smt: None,
             external_hooks: None,
+            fresh_profile: OnceLock::new(),
+            force_eager_freshening: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_forced_eager_freshening(mut self) -> Self {
+        self.force_eager_freshening = true;
+        self
+    }
+
+    fn fresh_profile(&self) -> &TheoryFreshProfile {
+        self.fresh_profile
+            .get_or_init(|| fresh_profile_for(&self.theory.rules))
+    }
+
+    fn fresh_plan<'r>(&'r self, rule: &'r CompiledRule) -> Cow<'r, FreshPlan> {
+        let profile = self.fresh_profile();
+        match rule_slot(&self.theory.rules, rule).and_then(|idx| profile.plans.get(idx)) {
+            Some(plan) => Cow::Borrowed(plan),
+            None => Cow::Owned(FreshPlan::of(rule)),
+        }
+    }
+
+    fn select_fresh_mode(
+        &self,
+        initial: &PatternState,
+        state_matches: &[Term],
+        first_fresh_var_id: u32,
+    ) -> FreshMode {
+        if self.force_eager_freshening {
+            return FreshMode::Eager;
+        }
+        let profile = self.fresh_profile();
+        if !profile.equations_closed
+            || profile
+                .max_rule_var_id
+                .is_some_and(|max_id| first_fresh_var_id <= max_id)
+        {
+            return FreshMode::Eager;
+        }
+        let mut visit = |sub: &Term| -> ControlFlow<()> {
+            match sub.kind() {
+                TermKind::Variable { id, .. } | TermKind::As { var_id: id, .. }
+                    if profile.rule_var_ids.contains(id) =>
+                {
+                    ControlFlow::Break(())
+                }
+                _ => ControlFlow::Continue(()),
+            }
+        };
+        let overlaps = initial.term.visit_terms(&mut visit).is_break()
+            || state_matches
+                .iter()
+                .any(|target| target.visit_terms(&mut visit).is_break())
+            || initial.predicate.visit_terms(&mut visit).is_break();
+        if overlaps {
+            FreshMode::Eager
+        } else {
+            FreshMode::Lazy
         }
     }
 
@@ -431,6 +691,7 @@ impl RewriteEngine {
     ///
     /// # Errors
     /// Returns [`SymbolicError`] if internal validation fails.
+    #[expect(clippy::too_many_lines, reason = "single-path rewrite loop handles steps, simplification, and stop-reason accounting")]
     pub fn execute_single_path(
         &self,
         initial: PatternState,
@@ -441,8 +702,24 @@ impl RewriteEngine {
         let mut polls = PollTracker::new(budget);
         let mut collector = CoverageCollector::new(coverage);
         let mut steps = 0_u64;
-        let mut next_fresh_var_id =
-            initial_fresh_var_id(&self.theory.symbol_table, &initial, &[]);
+        let Some(first_fresh_var_id) =
+            initial_fresh_var_id(&self.theory.symbol_table, &initial, &[])
+        else {
+            return Ok(build_outcome(
+                vec![initial],
+                Vec::new(),
+                StopReason::Incomplete,
+                None,
+                steps,
+                polls.polls(),
+                collector,
+                &self.theory,
+            ));
+        };
+        let mut scratch = WorkerScratch::new(
+            first_fresh_var_id,
+            self.select_fresh_mode(&initial, &[], first_fresh_var_id),
+        );
 
         let mut current = match self.simplify_state_shared(&initial, &mut polls, &mut collector) {
             Ok(simplified) => simplified,
@@ -484,13 +761,7 @@ impl RewriteEngine {
                 break;
             }
 
-            match self.step_state(
-                &current,
-                policy,
-                &mut next_fresh_var_id,
-                &mut polls,
-                &mut collector,
-            ) {
+            match self.step_state(&current, policy, &mut scratch, &mut polls, &mut collector) {
                 Err(SimplifyHalt::Stop(reason)) => {
                     stop_reason = reason;
                     break;
@@ -556,8 +827,20 @@ impl RewriteEngine {
             return self.execute_single_path(initial, policy, budget, coverage);
         }
 
-        let next_fresh_var_id =
-            initial_fresh_var_id(&self.theory.symbol_table, &initial, state_matches);
+        let Some(first_fresh_var_id) =
+            initial_fresh_var_id(&self.theory.symbol_table, &initial, state_matches)
+        else {
+            return Ok(build_outcome(
+                vec![initial],
+                Vec::new(),
+                StopReason::Incomplete,
+                None,
+                0,
+                0,
+                CoverageCollector::new(coverage),
+                &self.theory,
+            ));
+        };
         let mut bfs = BfsState {
             mode,
             state_matches,
@@ -566,7 +849,10 @@ impl RewriteEngine {
             polls: PollTracker::new(budget),
             collector: CoverageCollector::new(coverage),
             steps: 0,
-            next_fresh_var_id,
+            scratch: WorkerScratch::new(
+                first_fresh_var_id,
+                self.select_fresh_mode(&initial, state_matches, first_fresh_var_id),
+            ),
             results: Vec::new(),
             matched_targets: Vec::new(),
             queue: VecDeque::new(),
@@ -651,7 +937,7 @@ impl RewriteEngine {
         match self.step_state(
             &state,
             bfs.policy,
-            &mut bfs.next_fresh_var_id,
+            &mut bfs.scratch,
             &mut bfs.polls,
             &mut bfs.collector,
         )? {
@@ -755,7 +1041,7 @@ impl RewriteEngine {
         &self,
         state: &PatternState,
         policy: ReadingPolicy,
-        next_fresh_var_id: &mut u32,
+        scratch: &mut WorkerScratch,
         polls: &mut PollTracker,
         collector: &mut CoverageCollector,
     ) -> Result<StepResult, SimplifyHalt> {
@@ -839,18 +1125,18 @@ impl RewriteEngine {
                             state,
                             &remaining_predicate,
                             policy,
-                            next_fresh_var_id,
+                            scratch,
                             &mut ctx,
                         )
                     } else {
-                        Ok(self.try_cross_head_rewrite_rule(
+                        self.try_cross_head_rewrite_rule(
                             rule,
                             state,
                             &remaining_predicate,
                             policy,
-                            next_fresh_var_id,
+                            scratch,
                             &mut ctx,
-                        ))
+                        )
                     };
                     ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
                     match outcomes_res {
@@ -910,9 +1196,11 @@ impl RewriteEngine {
                 TheoryKind::Rewrite,
                 head,
                 args,
-                |bucket, group| {
-                    collector.record_bucket(bucket);
-                    if group.rules.is_empty() {
+                |buckets, group| {
+                    for bucket in buckets.iter() {
+                        collector.record_bucket(bucket);
+                    }
+                    if group.is_empty() {
                         return ControlFlow::Continue(());
                     }
                     let mut knowledge = LazyKnowledge::new(remaining_predicate.clone());
@@ -927,7 +1215,7 @@ impl RewriteEngine {
                     let mut group_guards = Vec::new();
                     let mut group_rem_guards = Vec::new();
 
-                    for &rule_id in group.rules {
+                    for rule_id in group.rules() {
                         let rule_scope = ctx.coverage.enter_rule(rule_id, ctx.polls.polls());
                         if let Err(reason) = ctx.polls.poll() {
                             ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
@@ -944,7 +1232,7 @@ impl RewriteEngine {
                             state,
                             &remaining_predicate,
                             policy,
-                            next_fresh_var_id,
+                            scratch,
                             &mut ctx,
                         );
                         ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
@@ -1104,7 +1392,7 @@ impl RewriteEngine {
         state: &PatternState,
         remaining_predicate: &Predicate,
         policy: ReadingPolicy,
-        next_fresh_var_id: &mut u32,
+        scratch: &mut WorkerScratch,
         ctx: &mut SimplifyContext<'_>,
     ) -> Result<Vec<RuleStepOutcome>, SimplifyHalt> {
         if let Some(prog) = &raw_rule.bytecode {
@@ -1145,8 +1433,27 @@ impl RewriteEngine {
                 VmExec::Fallback => {}
             }
         }
-        let (rule_cow, fresh_rule_vars) =
-            freshen_rule_for_application(raw_rule, next_fresh_var_id);
+        let plan = self.fresh_plan(raw_rule);
+        let start = scratch.reserve(plan.count()?)?;
+        if scratch.mode == FreshMode::Lazy && !plan.vars.is_empty() {
+            let before_match = ctx.polls.clone();
+            let raw_matches = match_term_all_tracked(
+                &raw_rule.lhs,
+                &state.term,
+                &self.theory.symbol_table,
+                ctx.polls,
+            )?;
+            if raw_matches
+                .iter()
+                .all(|m| matches!(m, MatchOutcome::NoMatch))
+            {
+                return Ok(Vec::new());
+            }
+            *ctx.polls = before_match;
+        }
+        let rule_cow = materialize_fresh_rule(raw_rule, &plan, scratch, start);
+        let scratch: &WorkerScratch = scratch;
+        let fresh_rule_vars = scratch.fresh_elem_vars.as_slice();
         let rule = rule_cow.as_ref();
         let simplifier = self.simplifier();
         let matches =
@@ -1201,7 +1508,7 @@ impl RewriteEngine {
                                 &guard,
                             );
                             let remainder_guard =
-                                negate_guard_quantifying_unbound(&guard, &fresh_rule_vars);
+                                negate_guard_quantifying_unbound(&guard, fresh_rule_vars);
                             results.push(RuleStepOutcome::SymbolicBranch {
                                 next_state,
                                 lower_priority_guard: remainder_guard.clone(),
@@ -1249,8 +1556,8 @@ impl RewriteEngine {
                             ctx.coverage.record_hit(rule.id);
                             ctx.coverage.record_rewrite_fire(rule.id);
                             let (branch_guard, lower_priority_guard, remainder_guard) =
-                                if rule.requires.is_true() && rhs_closed_in_lhs_vars(rule) {
-                                    let lhs_vars = collect_lhs_elem_vars(&rule.lhs);
+                                if rule.requires.is_true() && plan.rhs_closed {
+                                    let lhs_vars = plan.renamed_lhs_elem_vars(&scratch.rename);
                                     let meet = Predicate::meet(
                                         lhs_vars.clone(),
                                         rule.lhs.clone(),
@@ -1262,7 +1569,7 @@ impl RewriteEngine {
                                 } else {
                                     let rem = negate_guard_quantifying_unbound(
                                         &combined_guard,
-                                        &fresh_rule_vars,
+                                        fresh_rule_vars,
                                     );
                                     (combined_guard, rem.clone(), rem)
                                 };
@@ -1292,34 +1599,48 @@ impl RewriteEngine {
         state: &PatternState,
         remaining_predicate: &Predicate,
         policy: ReadingPolicy,
-        next_fresh_var_id: &mut u32,
+        scratch: &mut WorkerScratch,
         ctx: &mut SimplifyContext<'_>,
-    ) -> Vec<RuleStepOutcome> {
-        let (rule_cow, _) = freshen_rule_for_application(raw_rule, next_fresh_var_id);
+    ) -> Result<Vec<RuleStepOutcome>, SimplifyHalt> {
+        let plan = self.fresh_plan(raw_rule);
+        let start = scratch.reserve(plan.count()?)?;
+        // Renaming-invariant filters: identical verdicts on the raw and the freshened rule.
+        if !raw_rule.requires.is_true()
+            || !plan.rhs_closed
+            || raw_rule.lhs.is_ground()
+            || matches!(
+                raw_rule.lhs.kind(),
+                TermKind::Application { symbol, .. }
+                    if symbol.is_function() || symbol.is_overloaded()
+            )
+        {
+            return Ok(Vec::new());
+        }
+        if scratch.mode == FreshMode::Lazy
+            && !plan.vars.is_empty()
+            && (raw_rule.rhs == state.term
+                || check_terms_apart_with_table(
+                    &state.term,
+                    &raw_rule.lhs,
+                    &self.theory.symbol_table,
+                    policy,
+                ) != Apartness::Unknown)
+        {
+            return Ok(Vec::new());
+        }
+        let rule_cow = materialize_fresh_rule(raw_rule, &plan, scratch, start);
+        let scratch: &WorkerScratch = scratch;
         let rule = rule_cow.as_ref();
-        if !rule.requires.is_true()
-            || !rhs_closed_in_lhs_vars(rule)
-            || rule.lhs.is_ground()
-            || rule.rhs == state.term
+        if rule.rhs == state.term
+            || check_terms_apart_with_table(&state.term, &rule.lhs, &self.theory.symbol_table, policy)
+                != Apartness::Unknown
         {
-            return Vec::new();
-        }
-        if matches!(
-            rule.lhs.kind(),
-            TermKind::Application { symbol, .. }
-                if symbol.is_function() || symbol.is_overloaded()
-        ) {
-            return Vec::new();
-        }
-        if check_terms_apart_with_table(&state.term, &rule.lhs, &self.theory.symbol_table, policy)
-            != Apartness::Unknown
-        {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         if policy.fail_on_open_reading {
-            return vec![RuleStepOutcome::OpenReading];
+            return Ok(vec![RuleStepOutcome::OpenReading]);
         }
-        let lhs_vars = collect_lhs_elem_vars(&rule.lhs);
+        let lhs_vars = plan.renamed_lhs_elem_vars(&scratch.rename);
         let meet = Predicate::meet(lhs_vars.clone(), rule.lhs.clone(), state.term.clone());
         let cut = Predicate::not_exists_term(lhs_vars, rule.lhs.clone());
         let empty_subst = Substitution::new();
@@ -1332,11 +1653,11 @@ impl RewriteEngine {
             &empty_subst,
             &meet,
         );
-        vec![RuleStepOutcome::SymbolicBranch {
+        Ok(vec![RuleStepOutcome::SymbolicBranch {
             next_state,
             lower_priority_guard: Predicate::not(meet),
             remainder_guard: cut,
-        }]
+        }])
     }
 
     fn instantiate_successor(
@@ -1354,8 +1675,14 @@ impl RewriteEngine {
             apply_substitution_predicate(&rule.ensures, substitution, &self.theory.symbol_table)
         };
         let mut conjuncts = vec![base_predicate.clone(), branch_guard.clone(), ensures];
+        let mut rhs_hashes: Option<FxHashSet<u64>> = None;
         for (_, bound_term) in substitution.entries() {
-            if bound_term.is_ceil_free() || term_contains_subterm(&rhs, bound_term) {
+            if bound_term.is_ceil_free() {
+                continue;
+            }
+            let hashes = rhs_hashes.get_or_insert_with(|| subterm_hashes(&rhs));
+            if hashes.contains(&bound_term.cached_hash()) && term_contains_subterm(&rhs, bound_term)
+            {
                 continue;
             }
             match crate::native::definedness::check_term_definedness_with_table(
@@ -1528,6 +1855,17 @@ fn rhs_closed_in_lhs_vars(rule: &CompiledRule) -> bool {
     !uses_lhs_var
 }
 
+/// Collects the cached hash of every subterm of `root`; equal terms share a hash, so a missing
+/// hash proves [`term_contains_subterm`] is `false`.
+fn subterm_hashes(root: &Term) -> FxHashSet<u64> {
+    let mut hashes = FxHashSet::default();
+    let _ = root.visit_terms(&mut |sub| {
+        hashes.insert(sub.cached_hash());
+        ControlFlow::Continue(())
+    });
+    hashes
+}
+
 fn term_contains_subterm(root: &Term, needle: &Term) -> bool {
     let mut found = false;
     let _ = root.visit_terms(&mut |sub| {
@@ -1577,33 +1915,26 @@ fn initial_fresh_var_id(
     table: &SymbolTable,
     initial: &PatternState,
     state_matches: &[Term],
-) -> u32 {
-    let mut next = table.next_variable_id();
-    let mut bump_term = |term: &Term| {
-        let _ = term.visit_terms(&mut |sub| {
-            match sub.kind() {
-                TermKind::Variable { id, .. } | TermKind::As { var_id: id, .. } => {
-                    next = next.max(id.saturating_add(1));
-                }
-                _ => {}
-            }
-            ControlFlow::Continue(())
-        });
+) -> Option<u32> {
+    let mut next = table.next_variable_id()?;
+    let mut exhausted = false;
+    let mut bump = |id: u32| match id.checked_add(1) {
+        Some(after) => next = next.max(after),
+        None => exhausted = true,
     };
-    bump_term(&initial.term);
-    for target in state_matches {
-        bump_term(target);
-    }
-    let _ = initial.predicate.visit_terms(&mut |sub| {
+    let mut visit = |sub: &Term| -> ControlFlow<()> {
         match sub.kind() {
-            TermKind::Variable { id, .. } | TermKind::As { var_id: id, .. } => {
-                next = next.max(id.saturating_add(1));
-            }
+            TermKind::Variable { id, .. } | TermKind::As { var_id: id, .. } => bump(*id),
             _ => {}
         }
         ControlFlow::Continue(())
-    });
-    next
+    };
+    let _ = initial.term.visit_terms(&mut visit);
+    for target in state_matches {
+        let _ = target.visit_terms(&mut visit);
+    }
+    let _ = initial.predicate.visit_terms(&mut visit);
+    if exhausted { None } else { Some(next) }
 }
 
 fn collect_rule_var_ids(
@@ -1744,50 +2075,29 @@ fn rename_pred_vars(pred: &Predicate, map: &FxHashMap<u32, u32>) -> Predicate {
     }
 }
 
-fn freshen_rule_for_application<'a>(
+/// Renames `rule` with the ids `start..start + plan.vars.len()` previously reserved through
+/// [`WorkerScratch::reserve`], leaving the renaming and the fresh element variables in `scratch`.
+fn materialize_fresh_rule<'a>(
     rule: &'a CompiledRule,
-    next_fresh_var_id: &mut u32,
-) -> (Cow<'a, CompiledRule>, Vec<(u32, crate::native::symbol::SortId)>) {
-    if rule.lhs.is_ground()
-        && rule.rhs.is_ground()
-        && rule.requires.is_true()
-        && rule.ensures.is_true()
-    {
-        return (Cow::Borrowed(rule), Vec::new());
+    plan: &FreshPlan,
+    scratch: &mut WorkerScratch,
+    start: u32,
+) -> Cow<'a, CompiledRule> {
+    scratch.bind_plan(plan, start);
+    if plan.vars.is_empty() {
+        return Cow::Borrowed(rule);
     }
-    let mut seen = FxHashSet::default();
-    let mut vars = Vec::new();
-    collect_rule_var_ids(&rule.lhs, &mut seen, &mut vars);
-    collect_rule_var_ids(&rule.rhs, &mut seen, &mut vars);
-    if !rule.requires.is_true() {
-        collect_pred_var_ids(&rule.requires, &mut seen, &mut vars);
-    }
-    if !rule.ensures.is_true() {
-        collect_pred_var_ids(&rule.ensures, &mut seen, &mut vars);
-    }
-    if vars.is_empty() {
-        return (Cow::Borrowed(rule), Vec::new());
-    }
-    let mut map = FxHashMap::default();
-    let mut fresh_elem_vars = Vec::with_capacity(vars.len());
-    for (old_id, sort, is_set) in vars {
-        let fresh_id = *next_fresh_var_id;
-        *next_fresh_var_id = next_fresh_var_id.saturating_add(1);
-        map.insert(old_id, fresh_id);
-        if !is_set {
-            fresh_elem_vars.push((fresh_id, sort));
-        }
-    }
+    let map = &scratch.rename;
     let mut renamed = rule.clone();
-    renamed.lhs = rename_term_vars(&rule.lhs, &map);
-    renamed.rhs = rename_term_vars(&rule.rhs, &map);
+    renamed.lhs = rename_term_vars(&rule.lhs, map);
+    renamed.rhs = rename_term_vars(&rule.rhs, map);
     if !rule.requires.is_true() {
-        renamed.requires = rename_pred_vars(&rule.requires, &map);
+        renamed.requires = rename_pred_vars(&rule.requires, map);
     }
     if !rule.ensures.is_true() {
-        renamed.ensures = rename_pred_vars(&rule.ensures, &map);
+        renamed.ensures = rename_pred_vars(&rule.ensures, map);
     }
-    (Cow::Owned(renamed), fresh_elem_vars)
+    Cow::Owned(renamed)
 }
 
 fn collect_free_term_elem_vars(
@@ -1933,7 +2243,7 @@ mod tests {
 
     use super::{NativeTheory, RewriteEngine};
     use crate::native::index::{CompiledRule, RuleId};
-    use crate::native::predicate::PatternState;
+    use crate::native::predicate::{PatternState, Predicate};
     use crate::native::symbol::{DefinitionEpoch, SortId, Symbol, SymbolFlags, SymbolTable};
     use crate::native::term::Term;
     use crate::request::{
@@ -2120,6 +2430,357 @@ mod tests {
             .collect();
         all_indices.sort_unstable();
         assert_eq!(all_indices, vec![0, 1]);
+    }
+
+    #[test]
+    fn fresh_id_overflow_is_incomplete() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(5));
+        let sort_s = table.intern_sort("SortS").id();
+        let pair = table.intern_symbol("pair", &[sort_s, sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let rule = CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Rewrite,
+            Term::application(
+                pair,
+                [Term::element_variable(0, sort_s), Term::element_variable(1, sort_s)],
+            ),
+            Term::element_variable(0, sort_s),
+        );
+
+        let plan = super::FreshPlan::of(&rule);
+        let count = plan
+            .count()
+            .unwrap_or_else(|_| panic!("two rule variables fit u32"));
+        assert_eq!(count, 2);
+
+        let mut exhausted = super::WorkerScratch::new(u32::MAX - 1, super::FreshMode::Eager);
+        assert!(matches!(
+            exhausted.reserve(count),
+            Err(super::SimplifyHalt::Stop(StopReason::Incomplete))
+        ));
+        assert_eq!(
+            exhausted.next_fresh_var_id,
+            u32::MAX - 1,
+            "a refused reservation must not advance the counter"
+        );
+
+        let mut last_fit = super::WorkerScratch::new(u32::MAX - 2, super::FreshMode::Lazy);
+        let start = last_fit
+            .reserve(count)
+            .unwrap_or_else(|_| panic!("two ids fit below u32::MAX"));
+        assert_eq!(last_fit.next_fresh_var_id, u32::MAX);
+        let renamed = super::materialize_fresh_rule(&rule, &plan, &mut last_fit, start);
+        assert_eq!(
+            last_fit
+                .fresh_elem_vars
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            vec![u32::MAX - 2, u32::MAX - 1]
+        );
+        assert_eq!(renamed.rhs, Term::element_variable(u32::MAX - 2, sort_s));
+    }
+
+    struct FreshFixture {
+        theory: Arc<NativeTheory>,
+        a: Term,
+        b: Term,
+        pair: Symbol,
+        sort_s: SortId,
+    }
+
+    const RULE_X: u32 = 1;
+    const RULE_Y: u32 = 2;
+    const RULE_Z: u32 = 3;
+    const RULE_W: u32 = 4;
+
+    fn fresh_fixture(extra_equation: Option<fn(&FreshFixtureSyms) -> CompiledRule>) -> FreshFixture {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(11));
+        let sort_s = table.intern_sort("SortS").id();
+        let a_sym = table.intern_symbol("a", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let b_sym = table.intern_symbol("b", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let pair = table.intern_symbol(
+            "pair",
+            &[sort_s, sort_s],
+            sort_s,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+        let top = table.intern_symbol("top", &[sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let fun = table.intern_symbol("fun", &[sort_s], sort_s, SymbolFlags::FUNCTION, None);
+        for (id, name) in [(RULE_X, "X"), (RULE_Y, "Y"), (RULE_Z, "Z"), (RULE_W, "W")] {
+            table.register_variable_name(id, name);
+        }
+        let a = Term::application(a_sym, []);
+        let b = Term::application(b_sym, []);
+        let var = |id| Term::element_variable(id, sort_s);
+        let syms = FreshFixtureSyms {
+            sort_s,
+            fun,
+            pair: pair.clone(),
+        };
+
+        let mut r0 = CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Rewrite,
+            Term::application(pair.clone(), [var(RULE_X), a.clone()]),
+            Term::application(pair.clone(), [var(RULE_X), b.clone()]),
+        );
+        r0.requires = Predicate::not(Predicate::equals(var(RULE_X), b.clone()));
+        let mut r1 = CompiledRule::new(
+            RuleId::new(1),
+            TheoryKind::Rewrite,
+            Term::application(pair.clone(), [var(RULE_X), b.clone()]),
+            Term::application(top.clone(), [var(RULE_W)]),
+        );
+        r1.requires = Predicate::not(Predicate::equals(var(RULE_X), a.clone()));
+        r1.ensures = Predicate::equals(var(RULE_W), var(RULE_X));
+        let r2 = CompiledRule::new(
+            RuleId::new(2),
+            TheoryKind::Rewrite,
+            Term::application(pair.clone(), [var(RULE_Y), var(RULE_Z)]),
+            Term::application(top, [var(RULE_Z)]),
+        )
+        .with_otherwise(true);
+        let mut rules = vec![r0, r1, r2];
+        if let Some(make) = extra_equation {
+            let mut eq = make(&syms);
+            eq.id = RuleId::new(3);
+            rules.push(eq);
+        }
+        let theory = Arc::new(NativeTheory::new(
+            Arc::new(table),
+            rules,
+            digest_bytes(b"lazy-freshening-fixture"),
+        ));
+        FreshFixture {
+            theory,
+            a,
+            b,
+            pair,
+            sort_s,
+        }
+    }
+
+    struct FreshFixtureSyms {
+        sort_s: SortId,
+        fun: Symbol,
+        pair: Symbol,
+    }
+
+    fn run_both(fx: &FreshFixture, initial: &PatternState) -> (String, String) {
+        let budget = ExecutionBudget::unbounded().with_max_steps(8);
+        let run = |engine: &RewriteEngine| {
+            let out = engine
+                .search_bfs(
+                    initial.clone(),
+                    SearchMode::AllStates,
+                    &[],
+                    ReadingPolicy::strict(),
+                    budget,
+                    CoverageConfig::pruning_summary(),
+                )
+                .expect("bfs succeeds");
+            format!("{out:?}")
+        };
+        let lazy = RewriteEngine::new(Arc::clone(&fx.theory));
+        let eager = RewriteEngine::new(Arc::clone(&fx.theory)).with_forced_eager_freshening();
+        (run(&lazy), run(&eager))
+    }
+
+    fn mode_for(fx: &FreshFixture, initial: &PatternState) -> super::FreshMode {
+        let engine = RewriteEngine::new(Arc::clone(&fx.theory));
+        let first = super::initial_fresh_var_id(&fx.theory.symbol_table, initial, &[])
+            .expect("fresh ids available");
+        engine.select_fresh_mode(initial, &[], first)
+    }
+
+    fn contains_var(state: &PatternState, ids: &[u32]) -> bool {
+        let mut found = false;
+        let mut visit = |sub: &Term| {
+            if let crate::native::term::TermKind::Variable { id, .. } = sub.kind()
+                && ids.contains(id)
+            {
+                found = true;
+                return std::ops::ControlFlow::Break(());
+            }
+            std::ops::ControlFlow::Continue(())
+        };
+        let _ = state.term.visit_terms(&mut visit);
+        let _ = state.predicate.visit_terms(&mut visit);
+        found
+    }
+
+    #[test]
+    fn lazy_and_eager_freshening_are_bit_identical() {
+        let fx = fresh_fixture(None);
+        let pair = |l: Term, r: Term| Term::application(fx.pair.clone(), [l, r]);
+        let symbolic = Term::element_variable(100, fx.sort_s);
+        let initials = [
+            PatternState::from_term(pair(fx.a.clone(), fx.a.clone())),
+            PatternState::from_term(pair(fx.b.clone(), fx.b.clone())),
+            PatternState::from_term(pair(symbolic.clone(), fx.a.clone())),
+            PatternState::from_term(pair(symbolic.clone(), symbolic)),
+        ];
+        for initial in &initials {
+            assert_eq!(mode_for(&fx, initial), super::FreshMode::Lazy);
+            let (lazy, eager) = run_both(&fx, initial);
+            assert_eq!(lazy, eager, "I-FRESH parity violated for {initial:?}");
+        }
+    }
+
+    #[test]
+    fn lazy_mode_falls_back_when_initial_vars_overlap_rule_ids() {
+        let fx = fresh_fixture(None);
+        let overlapping = PatternState::from_term(Term::application(
+            fx.pair.clone(),
+            [Term::element_variable(RULE_X, fx.sort_s), fx.a.clone()],
+        ));
+        assert_eq!(mode_for(&fx, &overlapping), super::FreshMode::Eager);
+        let (lazy, eager) = run_both(&fx, &overlapping);
+        assert_eq!(lazy, eager);
+
+        let (countdown, sort_int, count, _) = build_countdown_theory(12, b"countdown-low-ids");
+        let engine = RewriteEngine::new(Arc::clone(&countdown));
+        let init = PatternState::from_term(Term::application(
+            count,
+            [Term::int_literal(sort_int, 3_i64)],
+        ));
+        let first = super::initial_fresh_var_id(&countdown.symbol_table, &init, &[])
+            .expect("fresh ids available");
+        assert_eq!(first, 0, "no registered variable names");
+        assert_eq!(
+            engine.select_fresh_mode(&init, &[], first),
+            super::FreshMode::Eager,
+            "fresh ids colliding with rule ids force eager freshening"
+        );
+    }
+
+    #[test]
+    fn lazy_mode_falls_back_when_equations_are_open() {
+        fn open_equation(syms: &FreshFixtureSyms) -> CompiledRule {
+            CompiledRule::new(
+                RuleId::new(0),
+                TheoryKind::Function,
+                Term::application(syms.fun.clone(), [Term::element_variable(RULE_X, syms.sort_s)]),
+                Term::application(
+                    syms.pair.clone(),
+                    [
+                        Term::element_variable(RULE_X, syms.sort_s),
+                        Term::element_variable(RULE_Y, syms.sort_s),
+                    ],
+                ),
+            )
+        }
+        let fx = fresh_fixture(Some(open_equation));
+        let initial = PatternState::from_term(Term::application(
+            fx.pair.clone(),
+            [fx.a.clone(), fx.a.clone()],
+        ));
+        assert_eq!(mode_for(&fx, &initial), super::FreshMode::Eager);
+    }
+
+    #[test]
+    fn lazy_freshening_renames_all_outputs() {
+        let fx = fresh_fixture(None);
+        let symbolic = Term::element_variable(100, fx.sort_s);
+        let initial = PatternState::from_term(Term::application(
+            fx.pair.clone(),
+            [symbolic, fx.b.clone()],
+        ));
+        assert_eq!(mode_for(&fx, &initial), super::FreshMode::Lazy);
+        let engine = RewriteEngine::new(Arc::clone(&fx.theory));
+        let out = engine
+            .search_bfs(
+                initial,
+                SearchMode::AllStates,
+                &[],
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded().with_max_steps(4),
+                CoverageConfig::pruning_summary().with_retain_trace(true),
+            )
+            .expect("bfs succeeds");
+        assert!(out.states.len() > 1, "symbolic branching expected: {out:?}");
+        let raw_ids = [RULE_X, RULE_Y, RULE_Z, RULE_W];
+        for state in &out.states {
+            assert!(!contains_var(state, &raw_ids), "raw rule id leaked into {state:?}");
+        }
+        for state in &out.trace.as_ref().expect("trace").retained_states {
+            assert!(!contains_var(state, &raw_ids), "raw rule id leaked into {state:?}");
+        }
+    }
+
+    #[test]
+    fn fresh_plan_lookup_uses_cached_slot_and_survives_misindexed_rules() {
+        let fx = fresh_fixture(None);
+        let engine = RewriteEngine::new(Arc::clone(&fx.theory));
+        let rule = &fx.theory.rules[1];
+        assert!(matches!(engine.fresh_plan(rule), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(
+            engine.fresh_plan(rule).as_ref(),
+            &super::FreshPlan::of(rule),
+            "cached plan equals a freshly computed plan"
+        );
+        let detached = rule.clone();
+        assert!(matches!(engine.fresh_plan(&detached), std::borrow::Cow::Owned(_)));
+        let second = RewriteEngine::new(Arc::clone(&fx.theory));
+        assert_eq!(second.fresh_profile().plans.len(), fx.theory.rules.len());
+        assert!(second.fresh_profile().equations_closed);
+        assert_eq!(second.fresh_profile().max_rule_var_id, Some(RULE_W));
+    }
+
+    #[test]
+    fn equal_priority_head_and_wildcard_are_alternatives() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(4));
+        let sort_s = table.intern_sort("SortS").id();
+        let start = table.intern_symbol("start", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let mid = table.intern_symbol("mid", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let fin = table.intern_symbol("fin", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let rules = vec![
+            CompiledRule::new(
+                RuleId::new(0),
+                TheoryKind::Rewrite,
+                Term::application(start.clone(), []),
+                Term::application(mid, []),
+            ),
+            CompiledRule::new(
+                RuleId::new(1),
+                TheoryKind::Rewrite,
+                Term::element_variable(0, sort_s),
+                Term::application(fin, []),
+            ),
+        ];
+        let theory = Arc::new(NativeTheory::new(
+            Arc::new(table),
+            rules,
+            digest_bytes(b"equal-priority-alternatives"),
+        ));
+        let engine = RewriteEngine::new(theory);
+        let out = engine
+            .execute_single_path(
+                PatternState::from_term(Term::application(start.clone(), [])),
+                ReadingPolicy::strict_abort_open(),
+                ExecutionBudget::unbounded().with_max_steps(1),
+                CoverageConfig::pruning_summary(),
+            )
+            .expect("single-path rewrite succeeds");
+        assert_eq!(
+            out.stop_reason,
+            StopReason::OpenReading,
+            "the wildcard rule at the head rule's priority must also fire on `start`"
+        );
+        let trace = out.trace.as_ref().expect("coverage trace present");
+        let default_raw = u64::from(crate::native::index::RulePriority::DEFAULT.raw());
+        for head_index in [start.id().raw(), crate::native::index::WILDCARD_HEAD_SYMBOL_INDEX] {
+            assert!(
+                trace.consulted_buckets.contains(&crate::request::ConsultedBucket::new(
+                    TheoryKind::Rewrite,
+                    head_index,
+                    default_raw,
+                )),
+                "missing consulted bucket for head index {head_index}"
+            );
+        }
     }
 
     #[test]

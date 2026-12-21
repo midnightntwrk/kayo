@@ -45,6 +45,21 @@ impl Determination {
         iter.into_iter().fold(Self::Holds, Self::meet)
     }
 
+    /// Aggregates per-leg verdicts, ignoring [`VerdictKind::NotEvaluated`] legs.
+    ///
+    /// Returns [`Self::Inconclusive`] when no leg was evaluated, so an empty selection never
+    /// passes a fail-closed gate.
+    #[must_use]
+    pub fn meet_evaluated(verdicts: impl IntoIterator<Item = VerdictKind>) -> Self {
+        let mut any = false;
+        let mut acc = Self::Holds;
+        for verdict in verdicts.into_iter().filter(|v| v.is_evaluated()) {
+            any = true;
+            acc = acc.meet(verdict.to_determination());
+        }
+        if any { acc } else { Self::Inconclusive }
+    }
+
     /// Returns `true` iff this determination is strictly [`Self::Holds`] (fail-closed gate check).
     #[must_use]
     pub const fn is_holds(self) -> bool {
@@ -87,14 +102,50 @@ impl VerdictKind {
         matches!(self, Self::Pass | Self::Waived)
     }
 
+    /// Returns `false` only for [`Self::NotEvaluated`].
+    #[must_use]
+    pub const fn is_evaluated(self) -> bool {
+        !matches!(self, Self::NotEvaluated)
+    }
+
     /// Maps this fine-grained verdict into the 3-valued fail-closed [`Determination`] lattice.
+    ///
+    /// A [`Self::ToolError`] is never a refutation: it maps to [`Determination::Inconclusive`],
+    /// which still fails closed because [`Determination::is_holds`] is `false`.
     #[must_use]
     pub const fn to_determination(self) -> Determination {
         match self {
             Self::Pass | Self::Waived => Determination::Holds,
-            Self::Fail | Self::ToolError => Determination::DoesNotHold,
-            Self::Inconclusive | Self::NotEvaluated => Determination::Inconclusive,
+            Self::Fail => Determination::DoesNotHold,
+            Self::Inconclusive | Self::NotEvaluated | Self::ToolError => {
+                Determination::Inconclusive
+            }
         }
+    }
+}
+
+/// Per-leg judgment: the leg verdict plus its optional mutation kill classification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LegJudgment {
+    /// Fine-grained verdict of the leg.
+    pub verdict: VerdictKind,
+    /// Mutation kill classification, when the leg judged a mutant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill_class: Option<KillClass>,
+}
+
+impl LegJudgment {
+    /// Returns `true` only for a [`VerdictKind::Fail`] verdict with a semantic-kill class.
+    #[must_use]
+    pub const fn is_kill(self) -> bool {
+        matches!(self.verdict, VerdictKind::Fail)
+            && matches!(self.kill_class, Some(k) if k.is_kill())
+    }
+
+    /// Maps the verdict into the aggregate [`Determination`] lattice.
+    #[must_use]
+    pub const fn determination(self) -> Determination {
+        self.verdict.to_determination()
     }
 }
 
@@ -613,6 +664,51 @@ mod tests {
         assert!(Holds.is_holds());
         assert!(!Inconclusive.is_holds());
         assert!(!DoesNotHold.is_holds());
+    }
+
+    #[test]
+    fn tool_error_maps_to_inconclusive_never_does_not_hold() {
+        assert_eq!(VerdictKind::ToolError.to_determination(), Determination::Inconclusive);
+        assert!(!VerdictKind::ToolError.to_determination().is_holds());
+        assert!(!VerdictKind::ToolError.satisfies_gate());
+        assert_eq!(VerdictKind::Fail.to_determination(), Determination::DoesNotHold);
+        assert_eq!(VerdictKind::Waived.to_determination(), Determination::Holds);
+    }
+
+    #[test]
+    fn meet_evaluated_ignores_not_evaluated() {
+        use VerdictKind::{Fail, NotEvaluated, Pass, ToolError, Waived};
+        assert_eq!(Determination::meet_evaluated([Pass, NotEvaluated]), Determination::Holds);
+        assert_eq!(Determination::meet_evaluated([NotEvaluated]), Determination::Inconclusive);
+        assert_eq!(Determination::meet_evaluated([]), Determination::Inconclusive);
+        assert_eq!(Determination::meet_evaluated([Pass, ToolError]), Determination::Inconclusive);
+        assert_eq!(Determination::meet_evaluated([Fail, ToolError]), Determination::DoesNotHold);
+        assert_eq!(Determination::meet_evaluated([Waived, Pass]), Determination::Holds);
+    }
+
+    #[test]
+    fn tool_error_is_never_a_kill() {
+        let tool_error = LegJudgment {
+            verdict: VerdictKind::ToolError,
+            kill_class: Some(KillClass::ValueDiff),
+        };
+        assert!(!tool_error.is_kill());
+        assert_eq!(tool_error.determination(), Determination::Inconclusive);
+        let inconclusive = LegJudgment {
+            verdict: VerdictKind::Inconclusive,
+            kill_class: Some(KillClass::Inconclusive),
+        };
+        assert!(!inconclusive.is_kill());
+        let survived = LegJudgment {
+            verdict: VerdictKind::Fail,
+            kill_class: Some(KillClass::Survived),
+        };
+        assert!(!survived.is_kill());
+        let killed = LegJudgment {
+            verdict: VerdictKind::Fail,
+            kill_class: Some(KillClass::ValueDiff),
+        };
+        assert!(killed.is_kill());
     }
 
     #[test]

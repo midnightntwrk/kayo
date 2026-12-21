@@ -19,8 +19,9 @@ pub use ast::{
     VariableKind,
 };
 pub use digest::{
-    ContentDigest, digest_bytes, digest_definition, digest_module, digest_pattern,
-    digest_pattern_alpha_invariant, digest_sentence, digest_sort,
+    ContentDigest, KORE_DIGEST_SCHEMA, digest_bytes, digest_definition,
+    digest_definition_from_modules, digest_module, digest_pattern, digest_pattern_alpha_invariant,
+    digest_sentence, digest_sort,
 };
 pub use kast_bridge::{
     ALL_KORE_SYNTAX_SYMBOLS, KastBridgeError, KastTerm, definition_to_kast,

@@ -29,16 +29,16 @@ theorem prepared_sound (std : Standard) (host : Builtin.Host) (ok : supports x s
   subst f
   exact h.step_sound std
 
-theorem answer_sound (std : Standard) {host : Builtin.Host} (ok : supports x s = true)
+theorem answer_sound (std : Standard) {host : Exec.HostCompiler} (ok : supports x s = true)
     (observed : Answers (evaluator host) x (.finals fs)) :
     Writable x fs ∧ P2 std x fs :=
-  finals_sound (prepared_sound std host ok) observed
+  finals_sound (prepared_sound std (host x) ok) observed
 
-theorem replay_sound (std : Standard) {host : Builtin.Host} {rows : Certificate}
+theorem replay_sound (std : Standard) {host : Exec.HostCompiler} {rows : Certificate}
     (ok : supports x s = true)
     (checked : verify host x ⟨.finals fs, .graph rows⟩ = true) :
     P2 std x fs :=
-  verified_finals (prepared_sound std host ok) checked
+  verified_finals (prepared_sound std (host x) ok) checked
 
 theorem text_sound (std : Standard) {text root initial : String} {rs : Readings}
     {budget : Nat} {report : Report}
@@ -49,7 +49,7 @@ theorem text_sound (std : Standard) {text root initial : String} {rs : Readings}
     P1.Answerable x ∧ Writable x fs ∧ P2 std x fs := by
   unfold runText at ran
   rw [parsed] at ran
-  have runEq : run Builtin.defaultHost x budget = some report := Except.ok.inj ran
+  have runEq : run defaultCompiler x budget = some report := Except.ok.inj ran
   have observed : Answers evaluate x (.finals fs) :=
     ⟨budget, Option.map_eq_some_iff.mpr ⟨report, runEq, answer⟩⟩
   have valid : P1.refusal x = none := by
@@ -59,7 +59,7 @@ theorem text_sound (std : Standard) {text root initial : String} {rs : Readings}
       simp only [run, hv, Option.some.injEq] at runEq
       subst report
       cases answer
-  exact ⟨(P1.refusal_none _).mp valid, answer_sound std (host := Builtin.defaultHost) ok observed⟩
+  exact ⟨(P1.refusal_none _).mp valid, answer_sound std (host := defaultCompiler) ok observed⟩
 
 end KoreLean.Exec.Ground
 
@@ -105,7 +105,7 @@ theorem Ready.outputs_writable (h : Ready x s) (checked : check (step x) x.start
   rw [source_only (x := x) (p := r.source) terminal]
   exact h.writes r.source hp
 
-theorem run_of_search {host : Builtin.Host} {n : Nat}
+theorem run_of_search {host : Exec.HostCompiler} {n : Nat}
     (valid : P1.Answerable x) (ok : supports x s = true)
     (searched : explore (step x) x.start n = some (.ok rows)) :
     run host x n = some ⟨.finals (outputs rows), .graph rows⟩ := by
@@ -116,7 +116,7 @@ theorem run_of_search {host : Builtin.Host} {n : Nat}
   have writes := (writable_iff _ _).mpr (h.outputs_writable replay)
   simp only [run, (P1.refusal_none x).mpr valid, runValid, no_bottom h.clear,
     refute?_unopposed h.clear,
-    h.prepare_eq ok host, searched, Option.map, summarize, writes, ite_true]
+    h.prepare_eq ok (host x), searched, Option.map, summarize, writes, ite_true]
 
 end KoreLean.Exec.Ground
 
@@ -151,7 +151,7 @@ theorem Ready.reaches (h : Ready x s) (std : Standard)
 /-- The report is ordinary graph evidence, usable by the common checker. -/
 def report (rows : Certificate) : Report := ⟨.finals (outputs rows), .graph rows⟩
 
-structure Certified (std : Standard) (host : Builtin.Host) (x : Request)
+structure Certified (std : Standard) (host : Exec.HostCompiler) (x : Request)
     (rows : Certificate) : Prop where
   replay : verify host x (report rows) = true
   checked : check (step x) x.start rows = true
@@ -159,7 +159,7 @@ structure Certified (std : Standard) (host : Builtin.Host) (x : Request)
   finals : P2 std x (outputs rows)
   reach : ∀ p, records rows p = true → P4 std x p
 
-theorem run_exists (host : Builtin.Host)
+theorem run_exists (host : Exec.HostCompiler)
     (valid : P1.Answerable x) (ok : supports x s = true) :
     ∃ rows, run host x (budget x) = some (report rows) ∧
       check (step x) x.start rows = true := by
@@ -168,7 +168,7 @@ theorem run_exists (host : Builtin.Host)
   exact ⟨rows, run_of_search valid ok searched, search_replays (step x) x.start rows
     (search_iff.mp ⟨budget x, searched⟩)⟩
 
-theorem run_complete (std : Standard) (host : Builtin.Host)
+theorem run_complete (std : Standard) (host : Exec.HostCompiler)
     (valid : P1.Answerable x) (ok : supports x s = true) :
     ∃ rows, (∀ n, budget x ≤ n → run host x n = some (report rows)) ∧
       Certified std host x rows := by
@@ -187,12 +187,12 @@ theorem text_complete (std : Standard) {text root initial : String} {rs : Readin
     (valid : P1.Answerable x) (ok : supports x s = true) :
     budget? x = some (budget x) ∧ ∃ rows,
       runText text root initial rs (budget x) = .ok (some (report rows)) ∧
-      Certified std Builtin.defaultHost x rows := by
-  obtain ⟨rows, runs, cert⟩ := run_complete std Builtin.defaultHost valid ok
+      Certified std defaultCompiler x rows := by
+  obtain ⟨rows, runs, cert⟩ := run_complete std defaultCompiler valid ok
   refine ⟨budget_eq ok, rows, ?_, cert⟩
   unfold runText
   rw [parsed]
-  change (Except.ok (run Builtin.defaultHost x (budget x)) : Except String (Option Report)) = _
+  change (Except.ok (run defaultCompiler x (budget x)) : Except String (Option Report)) = _
   rw [runs _ (Nat.le_refl _)]
 
 end KoreLean.Exec.Ground
@@ -274,14 +274,14 @@ theorem Ready.derives (h : Ready x s) (ok : check (step x) x.start rows = true) 
   · rintro ⟨⟨row, hr, rfl⟩, ht⟩
     exact List.mem_flatMap.mpr ⟨row, hr, (row_finals ok row hr).mpr ⟨rfl, ht⟩⟩
 
-theorem Certified.derives {std : Standard} {host : Builtin.Host}
+theorem Certified.derives {std : Standard} {host : Exec.HostCompiler}
     (cert : Certified std host x rows) (ok : supports x s = true) :
     GroundRules.Derives x (outputs rows) :=
   (ready ok).derives cert.checked
 
 /-- Every observable answer has the meaning required by T3 on this
     fragment. The finite run also rules out diagnostic answers. -/
-theorem holds (k : Catalogue) {host : Builtin.Host} {a : End}
+theorem holds (k : Catalogue) {host : Exec.HostCompiler} {a : End}
     (valid : P1.Answerable x) (ok : supports x s = true)
     (observed : Answers (evaluator host) x a) : k.Holds x a := by
   obtain ⟨rs, runs, cert⟩ := run_complete k.standard host valid ok
@@ -292,7 +292,7 @@ theorem holds (k : Catalogue) {host : Builtin.Host} {a : End}
 
 /-- T4's set comparison for the explicit whole-pattern ground judgment.
     Agreement with an external catalogue's derivation is a separate issue. -/
-theorem realizes_derivation (host : Builtin.Host) {fs : List Pat}
+theorem realizes_derivation (host : Exec.HostCompiler) {fs : List Pat}
     (valid : P1.Answerable x) (ok : supports x s = true)
     (derived : GroundRules.Derives x fs) :
     ∃ gs, Answers (evaluator host) x (.finals gs) ∧ SameSet gs fs := by
@@ -303,7 +303,7 @@ theorem realizes_derivation (host : Builtin.Host) {fs : List Pat}
 theorem derivation_sound (std : Standard) {fs : List Pat}
     (valid : P1.Answerable x) (ok : supports x s = true)
     (derived : GroundRules.Derives x fs) : Writable x fs ∧ P2 std x fs := by
-  obtain ⟨rows, _, cert⟩ := run_complete std Builtin.defaultHost valid ok
+  obtain ⟨rows, _, cert⟩ := run_complete std defaultCompiler valid ok
   have same := derived.unique (cert.derives ok)
   exact ⟨fun t ht => cert.writes t ((same t).mp ht), cert.finals.of_same_set same⟩
 

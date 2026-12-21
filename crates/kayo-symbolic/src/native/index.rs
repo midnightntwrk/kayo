@@ -717,13 +717,47 @@ impl RuleBucket {
     }
 }
 
-/// Borrowed candidate slice for one priority group returned by [`RuleIndex::lookup_candidates`].
+/// Borrowed candidate slices for one priority returned by [`RuleIndex::lookup_candidates`].
+///
+/// Head-bucket and wildcard-bucket rules sharing one priority are alternatives and are always
+/// delivered together in a single group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CandidateGroup<'a> {
     /// Priority of this candidate group.
     pub priority: RulePriority,
-    /// Narrowed candidate rules for the queried argument (may be empty if narrowed away).
-    pub rules: &'a [RuleId],
+    /// Narrowed head-bucket candidate rules for the queried arguments (may be empty).
+    pub head_rules: &'a [RuleId],
+    /// Wildcard-bucket candidate rules at the same priority (may be empty).
+    pub wildcard_rules: &'a [RuleId],
+}
+
+impl<'a> CandidateGroup<'a> {
+    /// Returns `true` when neither the head nor the wildcard bucket contributes a candidate.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.head_rules.is_empty() && self.wildcard_rules.is_empty()
+    }
+
+    /// Iterates head-bucket candidates followed by wildcard-bucket candidates.
+    pub fn rules(self) -> impl Iterator<Item = RuleId> + 'a {
+        self.head_rules.iter().chain(self.wildcard_rules).copied()
+    }
+}
+
+/// Consulted-bucket records for one merged priority visit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConsultedBuckets {
+    /// Head-symbol bucket consulted at this priority (recorded even when it holds no rule there).
+    pub head: Option<ConsultedBucket>,
+    /// Wildcard bucket consulted at this priority, when a wildcard group exists there.
+    pub wildcard: Option<ConsultedBucket>,
+}
+
+impl ConsultedBuckets {
+    /// Iterates the recorded buckets, head first.
+    pub fn iter(self) -> impl Iterator<Item = ConsultedBucket> {
+        self.head.into_iter().chain(self.wildcard)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -870,11 +904,11 @@ impl RuleIndex {
         mut consulted_log: Option<&mut Vec<ConsultedBucket>>,
     ) -> Vec<CandidateGroup<'a>> {
         let mut out = Vec::new();
-        let _ = self.for_each_candidate_group(theory, head, arg0, |bucket, group| {
+        let _ = self.for_each_candidate_group(theory, head, arg0, |buckets, group| {
             if let Some(log) = consulted_log.as_deref_mut() {
-                log.push(bucket);
+                log.extend(buckets.iter());
             }
-            if !group.rules.is_empty() {
+            if !group.is_empty() {
                 out.push(group);
             }
             ControlFlow::Continue(())
@@ -893,11 +927,11 @@ impl RuleIndex {
         mut consulted_log: Option<&mut Vec<ConsultedBucket>>,
     ) -> Vec<CandidateGroup<'a>> {
         let mut out = Vec::new();
-        let _ = self.for_each_candidate_group_args(theory, head, args, |bucket, group| {
+        let _ = self.for_each_candidate_group_args(theory, head, args, |buckets, group| {
             if let Some(log) = consulted_log.as_deref_mut() {
-                log.push(bucket);
+                log.extend(buckets.iter());
             }
-            if !group.rules.is_empty() {
+            if !group.is_empty() {
                 out.push(group);
             }
             ControlFlow::Continue(())
@@ -905,25 +939,26 @@ impl RuleIndex {
         out
     }
 
-    /// Zero-allocation priority-group visitor delivering `(ConsultedBucket, CandidateGroup)` in
+    /// Zero-allocation priority-group visitor delivering `(ConsultedBuckets, CandidateGroup)` in
     /// ascending priority order using optional first argument `arg0`.
     pub fn for_each_candidate_group<'a>(
         &'a self,
         theory: TheoryKind,
         head: Option<SymbolId>,
         arg0: Option<&Term>,
-        visit: impl FnMut(ConsultedBucket, CandidateGroup<'a>) -> ControlFlow<()>,
+        visit: impl FnMut(ConsultedBuckets, CandidateGroup<'a>) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         let single_arg = arg0.map_or(&[][..], std::slice::from_ref);
         self.for_each_candidate_group_args(theory, head, single_arg, visit)
     }
 
-    /// Zero-allocation priority-group visitor delivering `(ConsultedBucket, CandidateGroup)` in
+    /// Zero-allocation priority-group visitor delivering `(ConsultedBuckets, CandidateGroup)` in
     /// ascending priority order using full application arguments `args`.
     ///
-    /// The [`ConsultedBucket`] is ALWAYS materialized and delivered BEFORE [`DiscriminationKey`]
-    /// narrowing, even when narrowing yields an empty candidate slice, preserving sound
-    /// dependency-tracked pruning.
+    /// Each priority is visited exactly once with the head-bucket and wildcard-bucket candidates
+    /// at that priority. The [`ConsultedBuckets`] always carry the head bucket at every visited
+    /// priority (when `head` is `Some`) and the wildcard bucket whenever a wildcard group exists
+    /// at that priority, materialized BEFORE [`DiscriminationKey`] narrowing.
     #[expect(
         clippy::too_many_lines,
         reason = "zero-allocation head + wildcard priority-group merge loop"
@@ -933,7 +968,7 @@ impl RuleIndex {
         theory: TheoryKind,
         head: Option<SymbolId>,
         args: &[Term],
-        mut visit: impl FnMut(ConsultedBucket, CandidateGroup<'a>) -> ControlFlow<()>,
+        mut visit: impl FnMut(ConsultedBuckets, CandidateGroup<'a>) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         let partition = &self.partitions[theory_slot(theory)];
         let first_arg = args.first();
@@ -952,60 +987,38 @@ impl RuleIndex {
                 .as_ref()
                 .map_or(&[][..], RuleBucket::priority_groups);
 
-            if !head_groups.is_empty() || !wild_groups.is_empty() {
-                let mut hi = 0_usize;
-                let mut wi = 0_usize;
-                while hi < head_groups.len() || wi < wild_groups.len() {
-                    let take_head = match (head_groups.get(hi), wild_groups.get(wi)) {
-                        (Some(hg), Some(wg)) => hg.priority <= wg.priority,
-                        (Some(_), None) => true,
-                        (None, Some(_)) => false,
-                        (None, None) => break,
-                    };
-                    if take_head {
-                        let group = &head_groups[hi];
-                        hi += 1;
-                        let consulted = ConsultedBucket::new(
-                            theory,
-                            head_id.raw(),
-                            u64::from(group.priority.raw()),
-                        );
-                        let candidates = if skip_non_ctor {
-                            &[]
-                        } else {
-                            group.candidates_for_args(args)
-                        };
-                        if visit(
-                            consulted,
-                            CandidateGroup {
-                                priority: group.priority,
-                                rules: candidates,
-                            },
-                        )
-                        .is_break()
-                        {
-                            return ControlFlow::Break(());
-                        }
-                    } else {
-                        let group = &wild_groups[wi];
-                        wi += 1;
-                        let consulted = ConsultedBucket::new(
-                            theory,
-                            WILDCARD_HEAD_SYMBOL_INDEX,
-                            u64::from(group.priority.raw()),
-                        );
-                        if visit(
-                            consulted,
-                            CandidateGroup {
-                                priority: group.priority,
-                                rules: &group.rules,
-                            },
-                        )
-                        .is_break()
-                        {
-                            return ControlFlow::Break(());
-                        }
-                    }
+            let (mut hi, mut wi) = (0_usize, 0_usize);
+            loop {
+                let (hg, wg) = (head_groups.get(hi), wild_groups.get(wi));
+                let priority = match (hg, wg) {
+                    (Some(h), Some(w)) => h.priority.min(w.priority),
+                    (Some(h), None) => h.priority,
+                    (None, Some(w)) => w.priority,
+                    (None, None) => break,
+                };
+                let head_now = hg.filter(|g| g.priority == priority);
+                let wild_now = wg.filter(|g| g.priority == priority);
+                hi += usize::from(head_now.is_some());
+                wi += usize::from(wild_now.is_some());
+                let priority_raw = u64::from(priority.raw());
+                let buckets = ConsultedBuckets {
+                    head: Some(ConsultedBucket::new(theory, head_id.raw(), priority_raw)),
+                    wildcard: wild_now.map(|_| {
+                        ConsultedBucket::new(theory, WILDCARD_HEAD_SYMBOL_INDEX, priority_raw)
+                    }),
+                };
+                let head_rules = match head_now {
+                    Some(g) if !skip_non_ctor => g.candidates_for_args(args),
+                    _ => &[],
+                };
+                let wildcard_rules = wild_now.map_or(&[][..], |g| &g.rules[..]);
+                let group = CandidateGroup {
+                    priority,
+                    head_rules,
+                    wildcard_rules,
+                };
+                if visit(buckets, group).is_break() {
+                    return ControlFlow::Break(());
                 }
             }
             // Dispatch exhausted every priority group without matching: emit `EXHAUSTED_PRIORITY`
@@ -1013,10 +1026,14 @@ impl RuleIndex {
             // re-execution during mutant pruning.
             let exhausted = ConsultedBucket::new(theory, head_id.raw(), EXHAUSTED_PRIORITY);
             let _ = visit(
-                exhausted,
+                ConsultedBuckets {
+                    head: Some(exhausted),
+                    wildcard: None,
+                },
                 CandidateGroup {
                     priority: RulePriority::OWISE,
-                    rules: &[],
+                    head_rules: &[],
+                    wildcard_rules: &[],
                 },
             );
         } else {
@@ -1028,10 +1045,14 @@ impl RuleIndex {
                         u64::from(group.priority.raw()),
                     );
                     if visit(
-                        consulted,
+                        ConsultedBuckets {
+                            head: None,
+                            wildcard: Some(consulted),
+                        },
                         CandidateGroup {
                             priority: group.priority,
-                            rules: &group.rules,
+                            head_rules: &[],
+                            wildcard_rules: &group.rules,
                         },
                     )
                     .is_break()
@@ -1043,10 +1064,14 @@ impl RuleIndex {
             let exhausted =
                 ConsultedBucket::new(theory, WILDCARD_HEAD_SYMBOL_INDEX, EXHAUSTED_PRIORITY);
             let _ = visit(
-                exhausted,
+                ConsultedBuckets {
+                    head: None,
+                    wildcard: Some(exhausted),
+                },
                 CandidateGroup {
                     priority: RulePriority::OWISE,
-                    rules: &[],
+                    head_rules: &[],
+                    wildcard_rules: &[],
                 },
             );
         }
@@ -1150,18 +1175,18 @@ mod tests {
         let groups_zero = query(&Term::int_literal(sort_int, 0_i64));
         assert_eq!(groups_zero.len(), 2);
         assert_eq!(groups_zero[0].priority, RulePriority::DEFAULT);
-        assert_eq!(groups_zero[0].rules, &[RuleId::new(0)]);
+        assert_eq!(groups_zero[0].head_rules, &[RuleId::new(0)]);
         assert_eq!(groups_zero[1].priority, RulePriority::OWISE);
-        assert_eq!(groups_zero[1].rules, &[RuleId::new(4)]);
+        assert_eq!(groups_zero[1].head_rules, &[RuleId::new(4)]);
 
-        assert_eq!(query(&Term::application(ctor_a, []))[0].rules, &[RuleId::new(2)]);
+        assert_eq!(query(&Term::application(ctor_a, []))[0].head_rules, &[RuleId::new(2)]);
 
         let groups_b = query(&Term::application(ctor_b, []));
         assert_eq!(groups_b.len(), 1);
-        assert_eq!(groups_b[0].rules, &[RuleId::new(4)]);
+        assert_eq!(groups_b[0].head_rules, &[RuleId::new(4)]);
 
         assert_eq!(
-            query(&Term::domain_value(sort_custom, "alpha"))[0].rules,
+            query(&Term::domain_value(sort_custom, "alpha"))[0].head_rules,
             &[RuleId::new(3)]
         );
 
@@ -1169,10 +1194,10 @@ mod tests {
         assert_eq!(DiscriminationKey::from_term(&sym_x), DiscriminationKey::Wildcard);
         let groups_sym = query(&sym_x);
         assert_eq!(
-            groups_sym[0].rules,
+            groups_sym[0].head_rules,
             &[RuleId::new(0), RuleId::new(1), RuleId::new(2), RuleId::new(3)]
         );
-        assert_eq!(groups_sym[1].rules, &[RuleId::new(4)]);
+        assert_eq!(groups_sym[1].head_rules, &[RuleId::new(4)]);
 
         assert_eq!(
             DiscriminationKey::from_term(&Term::application(ov_ctor, [])),
@@ -1310,7 +1335,7 @@ mod tests {
         );
         assert_eq!(groups.len(), 1);
         // Must include r_add (exact match) AND r_ov (wildcard because overloaded), excluding r_sub!
-        assert_eq!(groups[0].rules, &[RuleId::new(10), RuleId::new(12)]);
+        assert_eq!(groups[0].head_rules, &[RuleId::new(10), RuleId::new(12)]);
 
         // Different `from` sort `SortOther` must NOT match `SortOp` exact buckets (only wildcard r_ov).
         let query_other = [
@@ -1324,6 +1349,72 @@ mod tests {
             None,
         );
         assert_eq!(other_groups.len(), 1);
-        assert_eq!(other_groups[0].rules, &[RuleId::new(12)]);
+        assert_eq!(other_groups[0].head_rules, &[RuleId::new(12)]);
+    }
+
+    #[test]
+    fn equal_priority_head_and_wildcard_groups_are_merged_with_both_buckets() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(11));
+        let sort_int = table.intern_sort("SortInt").id();
+        let f = table.intern_symbol("f", &[sort_int], sort_int, SymbolFlags::FUNCTION, None);
+        let x = Term::element_variable(0, sort_int);
+
+        let head_rule = CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Rewrite,
+            Term::application(f.clone(), [x.clone()]),
+            Term::int_literal(sort_int, 1),
+        );
+        let wildcard_rule = CompiledRule::new(
+            RuleId::new(1),
+            TheoryKind::Rewrite,
+            x.clone(),
+            Term::int_literal(sort_int, 2),
+        );
+        let wildcard_late = CompiledRule::new(
+            RuleId::new(2),
+            TheoryKind::Rewrite,
+            x.clone(),
+            Term::int_literal(sort_int, 3),
+        )
+        .with_priority(RulePriority::new(70));
+        assert_eq!(head_rule.effective_priority(), wildcard_rule.effective_priority());
+        let index = RuleIndex::build(&[head_rule, wildcard_rule, wildcard_late]);
+
+        let mut log = Vec::new();
+        let subject = [Term::int_literal(sort_int, 5)];
+        let groups = index.lookup_candidates_for_args(
+            TheoryKind::Rewrite,
+            Some(f.id()),
+            &subject,
+            Some(&mut log),
+        );
+        assert_eq!(groups.len(), 2);
+        let default_prio = RulePriority::DEFAULT;
+        assert_eq!(groups[0].priority, default_prio);
+        assert_eq!(groups[0].head_rules, &[RuleId::new(0)]);
+        assert_eq!(groups[0].wildcard_rules, &[RuleId::new(1)]);
+        assert_eq!(
+            groups[0].rules().collect::<Vec<_>>(),
+            vec![RuleId::new(0), RuleId::new(1)]
+        );
+        assert!(groups[1].head_rules.is_empty());
+        assert_eq!(groups[1].wildcard_rules, &[RuleId::new(2)]);
+
+        let default_raw = u64::from(default_prio.raw());
+        assert_eq!(
+            log,
+            vec![
+                ConsultedBucket::new(TheoryKind::Rewrite, f.id().raw(), default_raw),
+                ConsultedBucket::new(
+                    TheoryKind::Rewrite,
+                    super::WILDCARD_HEAD_SYMBOL_INDEX,
+                    default_raw
+                ),
+                ConsultedBucket::new(TheoryKind::Rewrite, f.id().raw(), 70),
+                ConsultedBucket::new(TheoryKind::Rewrite, super::WILDCARD_HEAD_SYMBOL_INDEX, 70),
+                ConsultedBucket::new(TheoryKind::Rewrite, f.id().raw(), EXHAUSTED_PRIORITY),
+            ]
+        );
     }
 }

@@ -33,6 +33,10 @@ struct RawKayoCheckSection {
     /// written as `"Machine::rule"`.
     #[serde(default)]
     ordered_rules: Vec<String>,
+    /// Exact rule pairs intentionally resolved by declaration order, written in the unresolved
+    /// overlap format `"Machine: a <-> b"`. Supersedes the over-waiving `ordered_rules`.
+    #[serde(default)]
+    ordered_pairs: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,7 +98,11 @@ pub struct KayoManifest {
     /// External hook bindings (`[hooks.<Name>]`).
     pub hooks: BTreeMap<String, HookLinkSpec>,
     /// Rules explicitly declared as priority-ordered (`[check] ordered_rules = ["Machine::rule"]`).
+    /// Deprecated: waives every pair touching the rule; prefer [`Self::ordered_pairs`].
     pub ordered_rules: Vec<String>,
+    /// Exact overlap pairs waived as priority-ordered
+    /// (`[check] ordered_pairs = ["Machine: a <-> b"]`, the unresolved-overlap entry format).
+    pub ordered_pairs: Vec<String>,
     /// Optional polyglot grammar file-extension mappings (`[[grammar]]`).
     pub grammars: Vec<GrammarManifestDecl>,
 }
@@ -166,8 +174,28 @@ impl KayoManifest {
             root_dir,
             hooks,
             ordered_rules: raw.check.ordered_rules,
+            ordered_pairs: raw.check.ordered_pairs,
             grammars,
         })
+    }
+
+    /// Split unresolved overlap entries (`"Machine: a <-> b"`) into those still unresolved after
+    /// the exact per-pair `ordered_pairs` waivers, and the waivers that matched no entry (stale
+    /// waivers, to be reported as `stale-ordered-pair`).
+    #[must_use]
+    pub fn apply_ordered_pairs(&self, unresolved: &[String]) -> (Vec<String>, Vec<String>) {
+        let remaining = unresolved
+            .iter()
+            .filter(|e| !self.ordered_pairs.contains(e))
+            .cloned()
+            .collect();
+        let stale = self
+            .ordered_pairs
+            .iter()
+            .filter(|w| !unresolved.contains(w))
+            .cloned()
+            .collect();
+        (remaining, stale)
     }
 
     /// Absolute/resolved path to the entry `.kayo` file.

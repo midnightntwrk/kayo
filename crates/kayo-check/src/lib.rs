@@ -2,9 +2,8 @@
 //! Obligation, mutation, comparison, coverage, and property-checking engine.
 
 pub mod cas;
-pub mod corpus;
-pub mod coverage;
 pub mod flow_gate;
+pub mod frontend;
 pub mod lockfile;
 pub mod model;
 pub mod mutation;
@@ -15,18 +14,6 @@ pub use cas::{
     atomic_write, compute_blob_digest, compute_blob_digest_with_refs, current_exe_digest,
     parse_digest_hex,
 };
-pub use corpus::{
-    CitationConfig, CorpusManifest, CorpusSection, DEFAULT_DEFINITION_FILE,
-    DEFAULT_EXPECTATION_FILES, DEFAULT_PROGRAM_FILES, DiscoveredCase, DiscoveryRule,
-    KastLoadOutcome, ManifestCheck, ManifestJudgeMode, ManifestJudgePolicy, ManifestProjection,
-    ManifestProjectionKind, ManifestProperty, SpecSection, discover_corpus_cases,
-    parse_definition_fast, parse_evaluator_id, parse_program_pattern_fast,
-};
-pub use coverage::{
-    AssumptionViolationKind, COVERAGE_SUMMARY_SCHEMA, COVERAGE_SUMMARY_SCHEMA_VERSION,
-    CoverageModel, CoveragePolicyViolation, CoverageReport, CoverageSnapshot, DelegationPolicy,
-    PackageCoverageSummary, RuleCoverageEntry, RuleKind, RuleMetadata, RuleStatus,
-};
 pub use flow_gate::{
     AnswerKind, AnswerTerm, BoundaryStatus, CaseGateOutcome, CaseInput, CompiledFlowSpec,
     DEFAULT_PER_WORKER_MIB, DEFAULT_RESERVE_RAM_GIB, DEFAULT_WORK_FACTOR, DeclaredEnd,
@@ -36,7 +23,8 @@ pub use flow_gate::{
     KAYO_WORKERS_ENV, KillClass, MutantGateOutcome, MutantKillContext, MutantKillWitness,
     MutationGateOptions, MutationGateReport, MutationResolutionReport, Obligation, Relation,
     ResolvedMutationEntry, RuledWhy, Ruling, RulingEnd, RulingJudgment, RulingPattern,
-    RulingPredicate, SameTheoryFinding, SameTheoryPair, SortHookMap, StructuralDiff, Subject,
+    FlowRunKeyInputs, RulingPredicate, SameTheoryFinding, SameTheoryPair, SortHookMap,
+    StructuralDiff, Subject,
     Waiver, WaiverKind, answer_matches_ruling, answer_matches_ruling_with_hooks,
     answer_term_from_native, available_worker_count, classify_mutant_kill,
     classify_mutant_kill_with_context, compare_answer_terms, compare_answer_terms_with_hooks,
@@ -50,6 +38,11 @@ pub use flow_gate::{
     same_theory_answers_agree, same_theory_answers_agree_with_hooks,
     same_theory_answers_agree_with_mode, same_theory_answers_agree_with_options,
     verify_mutation_patch_parity,
+};
+pub use frontend::{
+    FALLBACK_GRAMMAR_DIGEST_DOMAIN, KBubbleKind, KCompileRequest, KFrontend, KFrontendError,
+    KPatchOutcome, KRuleBubble, KRulePatch, KSource, KSourceSet, KSyntaxParser, KWorkspace,
+    RustKFrontend, SYNTAX_FALLBACK_UNAVAILABLE,
 };
 pub use lockfile::{
     CaseHint, HINTS_SCHEMA_VERSION, HintsFile, LOCKFILE_SCHEMA_VERSION, LockDiff, LockSectionDiff,

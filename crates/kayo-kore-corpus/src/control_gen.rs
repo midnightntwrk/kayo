@@ -592,13 +592,15 @@ fn process_control_dir(
             None
         };
 
-        let existing_expect_block = existing_content
-            .as_deref()
-            .and_then(extract_valid_expect_section);
-
-        let existing_readings = existing_content
-            .as_deref()
-            .and_then(extract_existing_readings_input);
+        let (existing_expect_block, existing_readings) = match existing_content.as_deref() {
+            Some(content) => (
+                extract_valid_expect_section(content)
+                    .map_err(|e| curated_toml_error(&target_path, &e))?,
+                extract_existing_readings_input(content)
+                    .map_err(|e| curated_toml_error(&target_path, &e))?,
+            ),
+            None => (None, None),
+        };
 
         let is_strict = doc_name == "kore-k.toml";
         let has_matching_p3 = is_strict && meta.strict_end.has_matching_p3;
@@ -613,7 +615,8 @@ fn process_control_dir(
                         info.readings_expr.clone()
                     };
                     let (reconciled_expect, stale) =
-                        reconcile_expect_section(&preserved_expect, &info.ends, has_matching_p3);
+                        reconcile_expect_section(&preserved_expect, &info.ends, has_matching_p3)
+                            .map_err(|e| curated_toml_error(&target_path, &e))?;
                     (readings, reconciled_expect, stale)
                 } else {
                     let readings = if is_strict {
@@ -681,7 +684,7 @@ fn process_control_dir(
         let wrote = if check_mode {
             false
         } else {
-            fs::write(&target_path, &rendered)?;
+            crate::commands::write_file_atomic(&target_path, rendered.as_bytes())?;
             true
         };
 
@@ -866,19 +869,61 @@ fn format_readings_pattern(sorted_ids: &[String]) -> String {
 // Extracting existing `[expect]` and `[inputs].READINGS`
 // =============================================================================
 
-fn extract_existing_readings_input(content: &str) -> Option<String> {
-    let table: toml::Table = toml::from_str(content).ok()?;
-    table
-        .get("inputs")
-        .and_then(toml::Value::as_table)
-        .and_then(|inputs| inputs.get("READINGS"))
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned)
+fn curated_toml_error(path: &Path, detail: &str) -> CheckError {
+    CheckError::Serialization(format!(
+        "refusing to regenerate malformed curated `{}`: {detail}",
+        path.display()
+    ))
 }
 
-/// Extracts the verbatim `[expect]` section (starting at `[expect]`) from an existing `kore-k*.toml`,
-/// validating that it parses cleanly as a TOML `[expect]` table.
-fn extract_valid_expect_section(content: &str) -> Option<String> {
+/// Returns `[inputs].READINGS` from an existing `kore-k*.toml`.
+///
+/// A document that does not parse, or a `READINGS` that is not a string, is an error rather
+/// than "absent", so a damaged curated file is never silently replaced.
+fn extract_existing_readings_input(content: &str) -> Result<Option<String>, String> {
+    let table: toml::Table = toml::from_str(content).map_err(|e| e.to_string())?;
+    let Some(inputs) = table.get("inputs") else {
+        return Ok(None);
+    };
+    let inputs = inputs
+        .as_table()
+        .ok_or_else(|| "`inputs` is not a table".to_owned())?;
+    match inputs.get("READINGS") {
+        None => Ok(None),
+        Some(toml::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err("`inputs.READINGS` is not a string".to_owned()),
+    }
+}
+
+/// Extracts the verbatim `[expect]` section (starting at `[expect]`) from an existing `kore-k*.toml`.
+///
+/// The whole document must parse, and the sliced section must reproduce the document's entire
+/// `expect` table; otherwise the curated content cannot be preserved verbatim and this is an
+/// error. `Ok(None)` means the document has no (or an empty) `expect` table.
+fn extract_valid_expect_section(content: &str) -> Result<Option<String>, String> {
+    let document: toml::Table = toml::from_str(content).map_err(|e| e.to_string())?;
+    let Some(doc_expect) = document.get("expect") else {
+        return Ok(None);
+    };
+    let doc_expect = doc_expect
+        .as_table()
+        .ok_or_else(|| "`expect` is not a table".to_owned())?;
+    if doc_expect.is_empty() {
+        return Ok(None);
+    }
+    let section = slice_expect_section(content)
+        .ok_or_else(|| "`expect` is not declared by a standalone `[expect]` header".to_owned())?;
+    let parsed: toml::Table = toml::from_str(&section)
+        .map_err(|e| format!("sliced `[expect]` section does not parse: {e}"))?;
+    if parsed.get("expect").and_then(toml::Value::as_table) != Some(doc_expect) {
+        return Err(
+            "`[expect]` is not one contiguous section (sub-tables or keys elsewhere)".to_owned(),
+        );
+    }
+    Ok(Some(section))
+}
+
+fn slice_expect_section(content: &str) -> Option<String> {
     let normalized = content.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.lines().collect();
     let start_idx = lines.iter().position(|line| line.trim() == "[expect]")?;
@@ -904,12 +949,6 @@ fn extract_valid_expect_section(content: &str) -> Option<String> {
     for line in &lines[start_idx..end_idx] {
         section.push_str(line);
         section.push('\n');
-    }
-
-    let parsed: toml::Table = toml::from_str(&section).ok()?;
-    let expect_tbl = parsed.get("expect").and_then(toml::Value::as_table)?;
-    if expect_tbl.is_empty() {
-        return None;
     }
     Some(section)
 }
@@ -1122,44 +1161,61 @@ fn canonicalize_ruling_end(end: &RulingEnd) -> CanonicalEnd {
     }
 }
 
-fn parse_expect_section_ends(expect_section: &str) -> Option<Vec<RulingEnd>> {
-    let parsed: toml::Table = toml::from_str(expect_section).ok()?;
-    let ends = parsed
+/// Parses the `ends` of a kept `[expect]` section.
+///
+/// `Ok(vec![])` means there is nothing curated to keep. Any structural or cell parse failure is
+/// an error, so a curated section is never silently replaced by the derived one.
+fn parse_expect_section_ends(expect_section: &str) -> Result<Vec<RulingEnd>, String> {
+    let parsed: toml::Table = toml::from_str(expect_section).map_err(|e| e.to_string())?;
+    let expect = parsed
         .get("expect")
-        .and_then(toml::Value::as_table)?
-        .get("ends")
-        .and_then(toml::Value::as_array)?;
-    if ends.is_empty() {
-        return None;
-    }
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| "`expect` is not a table".to_owned())?;
+    let Some(ends) = expect.get("ends") else {
+        return Ok(Vec::new());
+    };
+    let ends = ends
+        .as_array()
+        .ok_or_else(|| "`expect.ends` is not an array".to_owned())?;
 
     let mut out = Vec::with_capacity(ends.len());
-    for entry in ends {
-        let end_tbl = entry.as_table()?;
-        let cells_tbl = end_tbl.get("cells").and_then(toml::Value::as_table)?;
-        if cells_tbl.is_empty() {
-            return None;
-        }
+    for (idx, entry) in ends.iter().enumerate() {
+        let end_tbl = entry
+            .as_table()
+            .ok_or_else(|| format!("`expect.ends[{idx}]` is not a table"))?;
+        let cells_tbl = end_tbl
+            .get("cells")
+            .and_then(toml::Value::as_table)
+            .filter(|cells| !cells.is_empty())
+            .ok_or_else(|| format!("`expect.ends[{idx}].cells` is not a non-empty table"))?;
         let mut cells = BTreeMap::new();
         for (cell_name, cell_val) in cells_tbl {
-            let cell_str = cell_val.as_str()?;
-            let pat = parse_ruling_pattern(cell_str).ok()?;
+            let cell_str = cell_val
+                .as_str()
+                .ok_or_else(|| format!("`expect.ends[{idx}].cells.{cell_name}` is not a string"))?;
+            let pat = parse_ruling_pattern(cell_str).map_err(|e| {
+                format!("`expect.ends[{idx}].cells.{cell_name}` = {cell_str:?} does not parse: {e}")
+            })?;
             cells.insert(cell_name.clone(), pat);
         }
         let requires = match end_tbl.get("requires") {
             None => None,
             Some(val) => {
-                let req_str = val.as_str()?;
+                let req_str = val
+                    .as_str()
+                    .ok_or_else(|| format!("`expect.ends[{idx}].requires` is not a string"))?;
                 if req_str.trim().is_empty() {
                     None
                 } else {
-                    Some(parse_ruling_predicate(req_str).ok()?)
+                    Some(parse_ruling_predicate(req_str).map_err(|e| {
+                        format!("`expect.ends[{idx}].requires` = {req_str:?} does not parse: {e}")
+                    })?)
                 }
             }
         };
         out.push(RulingEnd { cells, requires });
     }
-    Some(out)
+    Ok(out)
 }
 
 fn end_is_nomodel(end: &RulingEnd) -> bool {
@@ -1239,10 +1295,11 @@ fn reconcile_expect_section(
     preserved_expect: &str,
     derived_ends: &[RulingEnd],
     has_matching_p3: bool,
-) -> (String, bool) {
-    let Some(existing_ends) = parse_expect_section_ends(preserved_expect) else {
-        return (render_expect_section_from_ends(derived_ends), true);
-    };
+) -> Result<(String, bool), String> {
+    let existing_ends = parse_expect_section_ends(preserved_expect)?;
+    if existing_ends.is_empty() {
+        return Ok((render_expect_section_from_ends(derived_ends), true));
+    }
 
     let (existing_records, existing_beside) = partition_record_and_beside_ends(&existing_ends);
     let (derived_records, derived_beside) = partition_record_and_beside_ends(derived_ends);
@@ -1319,7 +1376,7 @@ fn reconcile_expect_section(
     };
 
     if existing_canonical == derived_canonical && beside_ok {
-        return (preserved_expect.to_owned(), false);
+        return Ok((preserved_expect.to_owned(), false));
     }
 
     let mut rebuilt = derived_records;
@@ -1337,7 +1394,7 @@ fn reconcile_expect_section(
         }
     }
 
-    (render_expect_section_from_ends(&rebuilt), true)
+    Ok((render_expect_section_from_ends(&rebuilt), true))
 }
 
 // =============================================================================
@@ -2354,6 +2411,85 @@ refused = "kk:t807-string-literal-control-character"
         assert!(check_report.is_clean(), "report: {check_report:#?}");
     }
 
+    fn assert_curated_file_refused(control_id: &str, expect_body: &str) {
+        let dir = TempDir::new().expect("tempdir");
+        let ctrl_dir = write_test_control(
+            dir.path(),
+            control_id,
+            SAMPLE_OUTSIDE_KORE,
+            "Lblgo{}()",
+            r#"module = "C6295-SAMPLE"
+argument = "Curated [expect] must never be replaced when it cannot be read."
+[[end]]
+refused = "kk:t807-string-literal-control-character"
+"#,
+            expect_body,
+        );
+        let kore_k = ctrl_dir.join("kore-k.toml");
+        let before = fs::read_to_string(&kore_k).expect("read before");
+        for check_mode in [true, false] {
+            let err = regenerate_control_expect_files(&ctrl_dir, check_mode)
+                .expect_err("malformed curated kore-k.toml must fail closed");
+            assert!(
+                err.to_string()
+                    .contains("refusing to regenerate malformed curated"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(
+                fs::read_to_string(&kore_k).expect("read after"),
+                before,
+                "curated file must be left untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_curated_expect_toml_fails_closed() {
+        assert_curated_file_refused(
+            "c1333-malformed-expect",
+            r#"ends = [{ cells = { answer = "refused(_)" }"#,
+        );
+    }
+
+    #[test]
+    fn unparseable_curated_expect_cell_fails_closed() {
+        assert_curated_file_refused(
+            "c1336-bad-cell",
+            r#"ends = [{ cells = { answer = "refused((" } }]"#,
+        );
+    }
+
+    #[test]
+    fn non_contiguous_curated_expect_fails_closed() {
+        assert_curated_file_refused(
+            "c1334-split-expect",
+            "ends = [{ cells = { answer = \"refused(_)\" } }]\n[expect.extra]\nnote = 1",
+        );
+    }
+
+    #[test]
+    fn non_string_curated_readings_fails_closed() {
+        let body = "ends = [{ cells = { answer = \"refused(_)\" } }]";
+        let dir = TempDir::new().expect("tempdir");
+        let ctrl_dir = write_test_control(
+            dir.path(),
+            "c1335-bad-readings",
+            SAMPLE_OUTSIDE_KORE,
+            "Lblgo{}()",
+            "module = \"C6295-SAMPLE\"\nargument = \"READINGS must be a string.\"\n[[end]]\nrefused = \"kk:t807-string-literal-control-character\"\n",
+            body,
+        );
+        let kore_k = ctrl_dir.join("kore-k.toml");
+        let text = fs::read_to_string(&kore_k)
+            .expect("read")
+            .replace("READINGS = \"readings{}()\"", "READINGS = 7");
+        fs::write(&kore_k, &text).expect("rewrite READINGS");
+        let err = regenerate_control_expect_files(&ctrl_dir, false)
+            .expect_err("non-string READINGS must fail closed");
+        assert!(err.to_string().contains("READINGS"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&kore_k).expect("read after"), text);
+    }
+
     #[test]
     fn outside_with_unsupported_records_unsupported_accepted_and_no_disagreement() {
         let dir = TempDir::new().expect("tempdir");
@@ -2710,7 +2846,9 @@ evidence = "argued"
 
         let after_kore_k = fs::read_to_string(ctrl_dir.join("kore-k.toml")).expect("read after");
         let parsed_ends = parse_expect_section_ends(
-            &extract_valid_expect_section(&after_kore_k).expect("expect section"),
+            &extract_valid_expect_section(&after_kore_k)
+                .expect("well-formed kore-k.toml")
+                .expect("expect section"),
         )
         .expect("parse updated ends");
         assert!(
@@ -2856,8 +2994,12 @@ evidence = "argued"
         regenerate_control_expect_files(&ctrl_dir, false).expect("write");
         let text = fs::read_to_string(ctrl_dir.join("kore-k.toml")).expect("read");
         let parsed_ends =
-            parse_expect_section_ends(&extract_valid_expect_section(&text).expect("expect"))
-                .expect("parse ends");
+            parse_expect_section_ends(
+                &extract_valid_expect_section(&text)
+                    .expect("well-formed kore-k.toml")
+                    .expect("expect"),
+            )
+            .expect("parse ends");
         let (records, beside) = partition_record_and_beside_ends(&parsed_ends);
         assert_eq!(records.len(), 3, "records: {records:#?}");
         assert_eq!(beside.len(), 4, "beside: {beside:#?}");

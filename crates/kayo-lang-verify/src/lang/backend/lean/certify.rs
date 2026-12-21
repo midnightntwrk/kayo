@@ -12,7 +12,7 @@ use crate::lang::{
     core_eval::{EvalOutcome, Val, eval_program},
     core_ir::{Expr, LawBody, TestDecl, TypeExpr, WhereClause},
 };
-use kayo_bundle::NullTelemetrySink;
+use kayo_telemetry::NullTelemetrySink;
 use kayo_kore::{Definition, Pattern, Sentence, Sort, parse_definition, parse_pattern};
 use kayo_process::ProcessSpec;
 use kayo_symbolic::{
@@ -567,15 +567,15 @@ fn check_constructors(def: &Definition) -> Result<usize, LangError> {
         ("LblMCfg", &[&string, &val, &val, &val], &cfg),
     ];
     for &(name, params, result) in profiles {
-        let module = if result == &cfg {
-            "KAYO-MACHINE"
+        let allowed_modules: &[&str] = if result == &cfg {
+            &["KAYO-MACHINE"]
         } else {
-            "KAYO-SPEC"
+            &["KAYO-SPEC", "KAYO-PRELUDE"]
         };
         let ok = def
             .modules
             .iter()
-            .filter(|m| m.name.as_str() == module)
+            .filter(|m| allowed_modules.contains(&m.name.as_str()))
             .flat_map(|m| &m.sentences)
             .any(|s| {
                 let Sentence::SymbolDecl {
@@ -938,7 +938,10 @@ def main : IO Unit := do
   let logic ← importModules #[{{ module := `KoreLean.Logic }}] {{}}
   let core ← importModules #[{{ module := `{core_module} }}] {{}}
   let allowed := logic.header.moduleNames.filter ((`KoreLean).isPrefixOf ·)
-  if allowed.size > 72 then throw <| IO.userError "KORE logic closure exceeds 72 modules"
+  unless allowed.size == 73 do
+    throw <| IO.userError s!"KORE logic closure changed: expected 73, got {{allowed.size}}"
+  unless allowed.contains `KoreLean.Semantics.BinarySpec do
+    throw <| IO.userError "missing pure BinarySpec in KORE logic closure"
   for m in core.header.moduleNames do
     if (`KoreLean).isPrefixOf m then
       for part in m.toString.splitOn "." do

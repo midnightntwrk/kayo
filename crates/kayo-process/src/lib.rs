@@ -4,18 +4,36 @@
 //!
 //! All production subprocess invocations across Kayo crates route through this crate so no
 //! orphaned child processes or unbounded pipe deadlocks can leak out of a tool invocation.
+//!
+//! Invariant I-PG: every reap of a process-group leader is preceded by `killpg(pgid)` while the
+//! leader is still unreaped (alive or zombie). An unreaped leader pins its PID (which is also the
+//! PGID), so the signal can only reach our own group, and after any reap no member of the group
+//! survives. `killpg` is never sent after a reap, because the PGID may then name an unrelated
+//! group. Children that call `setsid`/`setpgid` escape the group and are out of scope.
 
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-/// Default wall-clock deadline applied when a caller does not specify an explicit timeout.
+pub mod tools;
+
+/// Default wall-clock deadline applied by [`run`] when a caller does not specify an explicit
+/// timeout. [`StreamingChild`] enforces only an explicit [`ProcessSpec::timeout`].
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Default number of trailing stderr bytes retained under [`StderrMode::DrainTail`].
+pub const DEFAULT_STDERR_TAIL_BYTES: usize = 64 * 1024;
+
+const STDERR_EOF_GRACE: Duration = Duration::from_millis(250);
+const STDERR_CHUNK_BYTES: usize = 8 * 1024;
+const POLL_BACKOFF_MIN: Duration = Duration::from_millis(1);
+const POLL_BACKOFF_MAX: Duration = Duration::from_millis(50);
 
 /// Structured error returned by [`run`] and [`StreamingChild::spawn`].
 #[derive(Debug, Error)]
@@ -103,6 +121,31 @@ impl ProcessOutput {
     }
 }
 
+/// Disposition of a [`StreamingChild`]'s standard error stream. [`run`] always drains stderr
+/// completely and ignores this setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StderrMode {
+    /// stderr is piped and handed out by [`StreamingChild::take_stderr`]; the caller must drain
+    /// it concurrently with stdout or the child may block on a full pipe.
+    Piped,
+    /// stderr is connected to the null device.
+    Null,
+    /// stderr is drained by a detached background thread retaining only the trailing bytes,
+    /// readable through [`StreamingChild::stderr_tail`].
+    DrainTail {
+        /// Maximum number of trailing stderr bytes retained.
+        max_bytes: usize,
+    },
+}
+
+impl Default for StderrMode {
+    fn default() -> Self {
+        Self::DrainTail {
+            max_bytes: DEFAULT_STDERR_TAIL_BYTES,
+        }
+    }
+}
+
 /// Declarative specification for a subprocess execution.
 #[derive(Debug, Clone)]
 pub struct ProcessSpec {
@@ -112,12 +155,14 @@ pub struct ProcessSpec {
     envs: Vec<(OsString, OsString)>,
     env_removes: Vec<OsString>,
     stdin_bytes: Option<Vec<u8>>,
-    timeout: Duration,
+    timeout: Option<Duration>,
+    stderr_mode: StderrMode,
     use_semaphore: bool,
 }
 
 impl ProcessSpec {
-    /// Create a new subprocess specification for `program` with [`DEFAULT_TIMEOUT`].
+    /// Create a new subprocess specification for `program` with no explicit timeout
+    /// ([`run`] then applies [`DEFAULT_TIMEOUT`]) and the default [`StderrMode`].
     #[must_use]
     pub fn new(program: impl AsRef<OsStr>) -> Self {
         Self {
@@ -127,7 +172,8 @@ impl ProcessSpec {
             envs: Vec::new(),
             env_removes: Vec::new(),
             stdin_bytes: None,
-            timeout: DEFAULT_TIMEOUT,
+            timeout: None,
+            stderr_mode: StderrMode::default(),
             use_semaphore: true,
         }
     }
@@ -181,10 +227,22 @@ impl ProcessSpec {
         self
     }
 
-    /// Override the wall-clock deadline for [`run`].
+    /// Set an explicit wall-clock deadline, measured from spawn.
+    ///
+    /// [`run`] kills the process group and returns [`ProcessError::TimedOut`] once it elapses.
+    /// [`StreamingChild`] kills the process group from a watchdog thread once it elapses, which
+    /// unblocks pending pipe reads with EOF; [`StreamingChild::wait`] and
+    /// [`StreamingChild::try_wait`] then report [`std::io::ErrorKind::TimedOut`].
     #[must_use]
     pub const fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Select how a [`StreamingChild`] handles stderr.
+    #[must_use]
+    pub const fn stderr_mode(mut self, mode: StderrMode) -> Self {
+        self.stderr_mode = mode;
         self
     }
 
@@ -205,6 +263,10 @@ impl ProcessSpec {
 
     fn program_display(&self) -> String {
         self.program.to_string_lossy().into_owned()
+    }
+
+    fn run_timeout(&self) -> Duration {
+        self.timeout.unwrap_or(DEFAULT_TIMEOUT)
     }
 
     #[expect(
@@ -229,6 +291,20 @@ impl ProcessSpec {
             cmd.process_group(0);
         }
         cmd
+    }
+}
+
+fn spawn_error(program: &str, err: &std::io::Error) -> ProcessError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        ProcessError::NotFound {
+            program: program.to_owned(),
+            detail: err.to_string(),
+        }
+    } else {
+        ProcessError::SpawnFailed {
+            program: program.to_owned(),
+            detail: err.to_string(),
+        }
     }
 }
 
@@ -263,12 +339,12 @@ impl Semaphore {
         let mut guard = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         while *guard >= self.max {
             guard = self
                 .cvar
                 .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(PoisonError::into_inner);
         }
         *guard += 1;
         drop(guard);
@@ -286,7 +362,7 @@ impl Drop for SemaphorePermit {
             .sem
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         *guard = guard.saturating_sub(1);
         drop(guard);
         self.sem.cvar.notify_one();
@@ -295,6 +371,8 @@ impl Drop for SemaphorePermit {
 
 /// Best-effort termination of an entire Unix process group (`-pgid`) in 100% safe Rust
 /// via direct `killpg` syscalls (zero subprocess spawning).
+///
+/// Callers must only pass the PGID of a group whose leader is still unreaped (invariant I-PG).
 pub fn kill_process_group(pgid: u32) {
     #[cfg(unix)]
     {
@@ -316,10 +394,10 @@ pub fn kill_process_group(pgid: u32) {
 #[cfg(unix)]
 fn leader_exited_nowait(pgid: u32) -> std::io::Result<bool> {
     let Ok(raw) = i32::try_from(pgid) else {
-        return Ok(false);
+        return Err(std::io::Error::other("process id out of range"));
     };
     let Some(leader_id) = rustix::process::Pid::from_raw(raw) else {
-        return Ok(false);
+        return Err(std::io::Error::other("invalid process id"));
     };
     let opts = rustix::process::WaitIdOptions::EXITED
         | rustix::process::WaitIdOptions::NOHANG
@@ -328,6 +406,70 @@ fn leader_exited_nowait(pgid: u32) -> std::io::Result<bool> {
         Ok(Some(_)) => Ok(true),
         Ok(None) => Ok(false),
         Err(err) => Err(std::io::Error::from_raw_os_error(err.raw_os_error())),
+    }
+}
+
+/// Reports whether the group leader has exited. On Unix the leader is left an unreaped zombie
+/// (`WNOWAIT`), so its PID keeps pinning the PGID until the caller reaps it.
+#[cfg(unix)]
+fn leader_exited(_child: &mut Child, pgid: u32) -> std::io::Result<bool> {
+    leader_exited_nowait(pgid)
+}
+
+#[cfg(not(unix))]
+fn leader_exited(child: &mut Child, _pgid: u32) -> std::io::Result<bool> {
+    child.try_wait().map(|status| status.is_some())
+}
+
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: u32) -> Option<rustix::fd::OwnedFd> {
+    let raw = i32::try_from(pid).ok()?;
+    let pid = rustix::process::Pid::from_raw(raw)?;
+    rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
+}
+
+/// Blocks until the group leader may have exited. Uses `poll` on a pidfd where available
+/// (Linux >= 5.3) and otherwise falls back to exponential backoff sleeps capped at 50 ms.
+struct ExitWaiter {
+    #[cfg(target_os = "linux")]
+    pidfd: Option<rustix::fd::OwnedFd>,
+    backoff: Duration,
+}
+
+impl ExitWaiter {
+    fn new(pid: u32) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = pid;
+        Self {
+            #[cfg(target_os = "linux")]
+            pidfd: open_pidfd(pid),
+            backoff: POLL_BACKOFF_MIN,
+        }
+    }
+
+    /// Parks the calling thread until the leader may have exited or `timeout` elapses
+    /// (`None` parks without a bound when a pidfd is available). Spurious returns are allowed;
+    /// callers re-check [`leader_exited`].
+    fn park(&mut self, timeout: Option<Duration>) {
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = self.pidfd.as_ref() {
+            let ts = timeout.and_then(|t| rustix::event::Timespec::try_from(t).ok());
+            let mut fds = [rustix::event::PollFd::new(
+                fd,
+                rustix::event::PollFlags::IN,
+            )];
+            let failed = match rustix::event::poll(&mut fds, ts.as_ref()) {
+                Ok(_) => false,
+                Err(err) => err != rustix::io::Errno::INTR,
+            };
+            if !failed {
+                return;
+            }
+            self.pidfd = None;
+        }
+        let step = timeout.map_or(self.backoff, |t| t.min(self.backoff));
+        std::thread::sleep(step);
+        self.backoff = self.backoff.saturating_mul(2).min(POLL_BACKOFF_MAX);
     }
 }
 
@@ -350,8 +492,8 @@ impl ProcessGroupGuard {
     }
 
     fn kill_and_reap(&mut self) {
-        kill_process_group(self.pgid);
         if let Some(mut child) = self.child.take() {
+            kill_process_group(self.pgid);
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -364,9 +506,7 @@ impl ProcessGroupGuard {
 
 impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
-        if self.child.is_some() {
-            self.kill_and_reap();
-        }
+        self.kill_and_reap();
     }
 }
 
@@ -375,13 +515,10 @@ impl Drop for ProcessGroupGuard {
 ///
 /// # Errors
 /// Returns [`ProcessError`] if the binary is missing, fails to spawn, times out, or fails I/O.
-#[expect(
-    clippy::too_many_lines,
-    reason = "self-contained process lifecycle: spawn, pipe drain, WNOWAIT PGID pin, reap, timeout"
-)]
 pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
     let _permit = spec.use_semaphore.then(|| Semaphore::global().acquire());
     let program = spec.program_display();
+    let timeout = spec.run_timeout();
     let mut cmd = spec.build_command();
     cmd.stdin(if spec.stdin_bytes.is_some() {
         Stdio::piped()
@@ -391,20 +528,10 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
 
-    let child = cmd.spawn().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            ProcessError::NotFound {
-                program: program.clone(),
-                detail: err.to_string(),
-            }
-        } else {
-            ProcessError::SpawnFailed {
-                program: program.clone(),
-                detail: err.to_string(),
-            }
-        }
-    })?;
+    let child = cmd.spawn().map_err(|err| spawn_error(&program, &err))?;
+    let deadline = Instant::now().checked_add(timeout);
     let mut guard = ProcessGroupGuard::new(child);
+    let pgid = guard.pgid;
 
     let child_stdin = guard.child_mut().and_then(|c| c.stdin.take());
     let child_stdout = guard.child_mut().and_then(|c| c.stdout.take());
@@ -433,79 +560,29 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
         buf
     });
 
-    let deadline = Instant::now() + spec.timeout;
-    let mut status_out: Option<ExitStatus> = None;
-    while guard.child_mut().is_some() {
-        #[cfg(unix)]
-        let exited = match leader_exited_nowait(guard.pgid) {
-            Ok(done) => done,
+    let mut waiter = ExitWaiter::new(pgid);
+    let mut outcome: std::io::Result<Option<ExitStatus>> = Ok(None);
+    while let Some(child) = guard.child_mut() {
+        match leader_exited(child, pgid) {
+            Ok(true) => {
+                kill_process_group(pgid);
+                outcome = guard.child_mut().map(Child::wait).transpose();
+                guard.disarm();
+                break;
+            }
+            Ok(false) => {}
             Err(err) => {
                 guard.kill_and_reap();
-                if let Some(t) = stdin_thread {
-                    let _ = t.join();
-                }
-                let _ = out_thread.join();
-                let _ = err_thread.join();
-                return Err(ProcessError::Io {
-                    program,
-                    detail: err.to_string(),
-                });
-            }
-        };
-        #[cfg(unix)]
-        if exited {
-            // Leader is still an unreaped zombie pinning `guard.pgid`; terminate any
-            // lingering grandchildren in the group before reaping the leader.
-            kill_process_group(guard.pgid);
-            let wait_res = guard.child_mut().map(Child::wait).transpose();
-            guard.disarm();
-            match wait_res {
-                Ok(Some(st)) => {
-                    status_out = Some(st);
-                    break;
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    if let Some(t) = stdin_thread {
-                        let _ = t.join();
-                    }
-                    let _ = out_thread.join();
-                    let _ = err_thread.join();
-                    return Err(ProcessError::Io {
-                        program,
-                        detail: err.to_string(),
-                    });
-                }
+                outcome = Err(err);
+                break;
             }
         }
-        #[cfg(not(unix))]
-        if let Some(c) = guard.child_mut() {
-            match c.try_wait() {
-                Ok(Some(st)) => {
-                    status_out = Some(st);
-                    guard.disarm();
-                    break;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    guard.kill_and_reap();
-                    if let Some(t) = stdin_thread {
-                        let _ = t.join();
-                    }
-                    let _ = out_thread.join();
-                    let _ = err_thread.join();
-                    return Err(ProcessError::Io {
-                        program,
-                        detail: err.to_string(),
-                    });
-                }
-            }
-        }
-        if Instant::now() >= deadline {
+        let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if remaining.is_some_and(|r| r.is_zero()) {
             guard.kill_and_reap();
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        waiter.park(remaining);
     }
 
     if let Some(t) = stdin_thread {
@@ -514,13 +591,22 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
     let stdout = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
 
-    let Some(status) = status_out else {
-        return Err(ProcessError::TimedOut {
-            program,
-            timeout: spec.timeout,
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        });
+    let status = match outcome {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            return Err(ProcessError::TimedOut {
+                program,
+                timeout,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            });
+        }
+        Err(err) => {
+            return Err(ProcessError::Io {
+                program,
+                detail: err.to_string(),
+            });
+        }
     };
 
     Ok(ProcessOutput {
@@ -530,12 +616,121 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
     })
 }
 
-/// Interactive long-lived subprocess with piped stdin/stdout/stderr, process-group isolation,
-/// and kill-group-on-drop safety.
+#[derive(Default)]
+struct GroupState {
+    reaped: bool,
+    timed_out: bool,
+}
+
+/// Reap state shared between a [`StreamingChild`] and its deadline watchdog. `killpg` is only
+/// ever sent while holding `state` with `reaped == false`, which upholds I-PG across threads.
+struct GroupShared {
+    pgid: u32,
+    state: Mutex<GroupState>,
+    cvar: Condvar,
+}
+
+impl GroupShared {
+    fn lock(&self) -> MutexGuard<'_, GroupState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn spawn_deadline_watchdog(group: &Arc<GroupShared>, deadline: Instant) -> std::io::Result<()> {
+    let group = Arc::clone(group);
+    std::thread::Builder::new()
+        .name(format!("kayo-deadline-{}", group.pgid))
+        .spawn(move || {
+            let mut state = group.lock();
+            while !state.reaped {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    state.timed_out = true;
+                    kill_process_group(group.pgid);
+                    break;
+                }
+                state = group
+                    .cvar
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            drop(state);
+        })
+        .map(drop)
+}
+
+struct TailBuf {
+    bytes: VecDeque<u8>,
+    max: usize,
+    done: bool,
+}
+
+impl TailBuf {
+    fn push(&mut self, chunk: &[u8]) {
+        self.bytes.extend(chunk);
+        let excess = self.bytes.len().saturating_sub(self.max);
+        if excess > 0 {
+            self.bytes.drain(..excess);
+        }
+    }
+}
+
+struct StderrTail {
+    buf: Mutex<TailBuf>,
+    eof: Condvar,
+}
+
+impl StderrTail {
+    fn lock(&self) -> MutexGuard<'_, TailBuf> {
+        self.buf.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Spawns a detached drain thread. It is never joined: a `setsid` escapee holding the pipe must
+/// not block [`StreamingChild`]'s `Drop`.
+fn spawn_stderr_drain(
+    mut stderr: ChildStderr,
+    max_bytes: usize,
+    pgid: u32,
+) -> std::io::Result<Arc<StderrTail>> {
+    let tail = Arc::new(StderrTail {
+        buf: Mutex::new(TailBuf {
+            bytes: VecDeque::new(),
+            max: max_bytes,
+            done: false,
+        }),
+        eof: Condvar::new(),
+    });
+    let sink = Arc::clone(&tail);
+    std::thread::Builder::new()
+        .name(format!("kayo-stderr-{pgid}"))
+        .spawn(move || {
+            let mut chunk = vec![0_u8; STDERR_CHUNK_BYTES];
+            loop {
+                match stderr.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => sink.lock().push(&chunk[..n]),
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            sink.lock().done = true;
+            sink.eof.notify_all();
+        })?;
+    Ok(tail)
+}
+
+/// Interactive long-lived subprocess with piped stdin/stdout, configurable stderr handling
+/// ([`StderrMode`]), an optional wall-clock deadline, process-group isolation, and
+/// kill-group-on-drop safety (invariant I-PG).
 pub struct StreamingChild {
     child: Child,
     pgid: u32,
-    reaped: bool,
+    status: Option<ExitStatus>,
+    group: Arc<GroupShared>,
+    waiter: ExitWaiter,
+    stderr_tail: Option<Arc<StderrTail>>,
     _permit: Option<SemaphorePermit>,
 }
 
@@ -543,43 +738,59 @@ impl std::fmt::Debug for StreamingChild {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamingChild")
             .field("pgid", &self.pgid)
-            .field("reaped", &self.reaped)
+            .field("status", &self.status)
+            .field("timed_out", &self.timed_out())
             .finish_non_exhaustive()
     }
 }
 
 impl StreamingChild {
-    /// Spawn an interactive child with piped stdin, stdout, and stderr in its own process group.
+    /// Spawn an interactive child with piped stdin and stdout in its own process group.
+    ///
+    /// stderr follows [`ProcessSpec::stderr_mode`]. When [`ProcessSpec::timeout`] is set, a
+    /// watchdog thread kills the process group once the deadline elapses.
     ///
     /// # Errors
-    /// Returns [`ProcessError`] if the binary is missing or fails to spawn.
+    /// Returns [`ProcessError`] if the binary is missing, fails to spawn, or a helper thread
+    /// cannot be started (the child is then killed and reaped).
     pub fn spawn(spec: &ProcessSpec) -> Result<Self, ProcessError> {
         let permit = spec.use_semaphore.then(|| Semaphore::global().acquire());
         let program = spec.program_display();
         let mut cmd = spec.build_command();
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let child = cmd.spawn().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                ProcessError::NotFound {
-                    program,
-                    detail: err.to_string(),
-                }
-            } else {
-                ProcessError::SpawnFailed {
-                    program,
-                    detail: err.to_string(),
-                }
-            }
-        })?;
+            .stderr(match spec.stderr_mode {
+                StderrMode::Null => Stdio::null(),
+                StderrMode::Piped | StderrMode::DrainTail { .. } => Stdio::piped(),
+            });
+        let child = cmd.spawn().map_err(|err| spawn_error(&program, &err))?;
+        let deadline = spec.timeout.and_then(|t| Instant::now().checked_add(t));
         let pgid = child.id();
-        Ok(Self {
+        let mut this = Self {
             child,
             pgid,
-            reaped: false,
+            status: None,
+            group: Arc::new(GroupShared {
+                pgid,
+                state: Mutex::new(GroupState::default()),
+                cvar: Condvar::new(),
+            }),
+            waiter: ExitWaiter::new(pgid),
+            stderr_tail: None,
             _permit: permit,
-        })
+        };
+        if let StderrMode::DrainTail { max_bytes } = spec.stderr_mode
+            && let Some(stderr) = this.child.stderr.take()
+        {
+            let tail = spawn_stderr_drain(stderr, max_bytes, pgid)
+                .map_err(|err| spawn_error(&program, &err))?;
+            this.stderr_tail = Some(tail);
+        }
+        if let Some(deadline) = deadline {
+            spawn_deadline_watchdog(&this.group, deadline)
+                .map_err(|err| spawn_error(&program, &err))?;
+        }
+        Ok(this)
     }
 
     /// Returns the OS process identifier (and Unix process group ID) of the child.
@@ -598,40 +809,117 @@ impl StreamingChild {
         self.child.stdout.take()
     }
 
-    /// Take ownership of the child's stderr pipe.
+    /// Take ownership of the child's stderr pipe. Returns `None` unless the child was spawned
+    /// with [`StderrMode::Piped`].
     pub fn take_stderr(&mut self) -> Option<ChildStderr> {
         self.child.stderr.take()
     }
 
-    /// Poll whether the child has exited without blocking.
-    ///
-    /// # Errors
-    /// Returns an I/O error if querying child status fails.
-    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        let res = self.child.try_wait()?;
-        if res.is_some() {
-            self.reaped = true;
+    /// Returns `true` once the deadline watchdog has killed the process group.
+    #[must_use]
+    pub fn timed_out(&self) -> bool {
+        self.group.lock().timed_out
+    }
+
+    /// Lossy UTF-8 snapshot of the retained stderr tail under [`StderrMode::DrainTail`]
+    /// (empty in other modes). Once the child has been reaped this waits up to 250 ms for the
+    /// drain thread to reach EOF so the snapshot includes the child's final output.
+    #[must_use]
+    pub fn stderr_tail(&self) -> String {
+        let Some(tail) = &self.stderr_tail else {
+            return String::new();
+        };
+        let mut buf = tail.lock();
+        if self.status.is_some() && !buf.done {
+            buf = tail
+                .eof
+                .wait_timeout_while(buf, STDERR_EOF_GRACE, |b| !b.done)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
-        Ok(res)
+        let (front, back) = buf.bytes.as_slices();
+        let mut bytes = Vec::with_capacity(front.len() + back.len());
+        bytes.extend_from_slice(front);
+        bytes.extend_from_slice(back);
+        drop(buf);
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    /// Wait for the child to exit.
+    /// Poll whether the child has exited without blocking. When it has, the remaining process
+    /// group is killed before the leader is reaped (I-PG).
     ///
     /// # Errors
-    /// Returns an I/O error if waiting fails.
-    pub fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        let status = self.child.wait()?;
-        self.reaped = true;
-        Ok(status)
+    /// Returns an I/O error if querying child status fails, or
+    /// [`std::io::ErrorKind::TimedOut`] if the child was killed by its deadline.
+    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        if let Some(status) = self.status {
+            return self.finish(status).map(Some);
+        }
+        if !leader_exited(&mut self.child, self.pgid)? {
+            return Ok(None);
+        }
+        self.reap_exited_leader().map(Some)
     }
 
-    /// Terminate the entire process group and reap the child process.
+    /// Wait for the child to exit, then kill the remaining process group before reaping the
+    /// leader (I-PG).
+    ///
+    /// # Errors
+    /// Returns an I/O error if waiting fails, or [`std::io::ErrorKind::TimedOut`] if the child
+    /// was killed by its deadline.
+    pub fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        if let Some(status) = self.status {
+            return self.finish(status);
+        }
+        while !leader_exited(&mut self.child, self.pgid)? {
+            self.waiter.park(None);
+        }
+        self.reap_exited_leader()
+    }
+
+    /// Terminate the entire process group and reap the child process. A no-op once the leader
+    /// has been reaped, because the group was already killed at reap time (I-PG).
     pub fn kill_and_reap(&mut self) {
-        if !self.reaped {
-            kill_process_group(self.pgid);
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            self.reaped = true;
+        if self.status.is_some() {
+            return;
+        }
+        let mut state = self.group.lock();
+        if state.reaped {
+            return;
+        }
+        kill_process_group(self.pgid);
+        let _ = self.child.kill();
+        if let Ok(status) = self.child.wait() {
+            self.status = Some(status);
+        }
+        state.reaped = true;
+        drop(state);
+        self.group.cvar.notify_all();
+    }
+
+    fn reap_exited_leader(&mut self) -> std::io::Result<ExitStatus> {
+        let mut state = self.group.lock();
+        if state.reaped {
+            return Err(std::io::Error::other("child process was already reaped"));
+        }
+        kill_process_group(self.pgid);
+        let res = self.child.wait();
+        state.reaped = true;
+        drop(state);
+        self.group.cvar.notify_all();
+        let status = res?;
+        self.status = Some(status);
+        self.finish(status)
+    }
+
+    fn finish(&self, status: ExitStatus) -> std::io::Result<ExitStatus> {
+        if self.timed_out() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("child exceeded its deadline and was killed ({status})"),
+            ))
+        } else {
+            Ok(status)
         }
     }
 }
@@ -700,6 +988,40 @@ fn walk_ancestors_for(start: &Path, rel_path: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead as _, BufReader, ErrorKind};
+
+    #[cfg(target_os = "linux")]
+    fn process_gone(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => true,
+            Ok(stat) => {
+                stat.rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    == Some("Z")
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_gone_within(pid: u32, limit: Duration) {
+        let start = Instant::now();
+        while !process_gone(pid) {
+            assert!(
+                start.elapsed() < limit,
+                "process {pid} survived its process group"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn read_pid_line(child: &mut StreamingChild) -> (u32, BufReader<ChildStdout>) {
+        let stdout = child.take_stdout().expect("stdout pipe");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read pid line");
+        let pid = line.trim().parse().expect("pid line parses");
+        (pid, reader)
+    }
 
     #[test]
     fn runs_command_and_captures_output() {
@@ -726,5 +1048,170 @@ mod tests {
         let err = run(&ProcessSpec::new("__nonexistent_kayo_tool_xyz__"))
             .expect_err("missing binary must fail");
         assert!(err.is_not_found(), "expected NotFound, got {err:?}");
+    }
+
+    #[test]
+    fn run_drains_stderr_larger_than_pipe_buffer() {
+        let out = run(
+            &ProcessSpec::new("sh")
+                .args(["-c", "head -c 200000 /dev/zero >&2; echo ok"])
+                .timeout(Duration::from_secs(20)),
+        )
+        .expect("large stderr must not deadlock");
+        assert!(out.success());
+        assert_eq!(out.stdout_lossy(), "ok\n");
+        assert_eq!(out.stderr.len(), 200_000);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_deadline_kills_grandchildren() {
+        let err = run(
+            &ProcessSpec::new("sh")
+                .args(["-c", "sleep 30 & echo $!; wait"])
+                .timeout(Duration::from_millis(300)),
+        )
+        .expect_err("must time out");
+        let stdout = match err {
+            ProcessError::TimedOut { stdout, .. } => stdout,
+            other => panic!("expected TimedOut, got {other:?}"),
+        };
+        let pid: u32 = stdout.trim().parse().expect("grandchild pid");
+        assert_gone_within(pid, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn streaming_stderr_flood_does_not_deadlock() {
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh")
+                .args(["-c", "head -c 300000 /dev/zero >&2; echo ok"])
+                .timeout(Duration::from_secs(20)),
+        )
+        .expect("spawn sh");
+        assert!(child.take_stderr().is_none());
+        let stdout = child.take_stdout().expect("stdout pipe");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("read stdout");
+        assert_eq!(line, "ok\n", "stderr flood (> 128 KiB) must not block stdout");
+        assert!(child.wait().expect("wait").success());
+    }
+
+    #[test]
+    fn streaming_stderr_tail_is_bounded() {
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh")
+                .args(["-c", "head -c 1048576 /dev/zero >&2; printf TAILMARK >&2"])
+                .stderr_mode(StderrMode::DrainTail { max_bytes: 1024 })
+                .timeout(Duration::from_secs(20)),
+        )
+        .expect("spawn sh");
+        assert!(child.wait().expect("wait").success());
+        let start = Instant::now();
+        let mut tail = child.stderr_tail();
+        while !tail.ends_with("TAILMARK") && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+            tail = child.stderr_tail();
+        }
+        assert!(tail.len() <= 1024, "tail holds {} bytes", tail.len());
+        assert!(tail.ends_with("TAILMARK"), "tail must keep the last bytes");
+    }
+
+    #[test]
+    fn streaming_null_stderr_exposes_no_pipe() {
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh")
+                .args(["-c", "printf err >&2"])
+                .stderr_mode(StderrMode::Null),
+        )
+        .expect("spawn sh");
+        assert!(child.take_stderr().is_none());
+        assert!(child.wait().expect("wait").success());
+        assert!(child.stderr_tail().is_empty());
+    }
+
+    #[test]
+    fn streaming_piped_stderr_is_handed_out() {
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh")
+                .args(["-c", "printf err >&2"])
+                .stderr_mode(StderrMode::Piped),
+        )
+        .expect("spawn sh");
+        let mut stderr = child.take_stderr().expect("piped stderr");
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).expect("read stderr");
+        assert_eq!(text, "err");
+        assert!(child.wait().expect("wait").success());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn streaming_deadline_kills_grandchildren() {
+        let start = Instant::now();
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh")
+                .args(["-c", "sleep 30 & echo $!; wait"])
+                .timeout(Duration::from_millis(300)),
+        )
+        .expect("spawn sh");
+        let (pid, mut reader) = read_pid_line(&mut child);
+        let mut rest = String::new();
+        reader
+            .read_to_string(&mut rest)
+            .expect("stdout reaches EOF once the group is killed");
+        let err = child.wait().expect_err("deadline must surface");
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(child.timed_out());
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert_gone_within(pid, Duration::from_secs(2));
+        let err = child.try_wait().expect_err("timed-out status is sticky");
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn streaming_drop_kills_grandchildren() {
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh").args(["-c", "sleep 30 & echo $!; wait"]),
+        )
+        .expect("spawn sh");
+        let (pid, _reader) = read_pid_line(&mut child);
+        drop(child);
+        assert_gone_within(pid, Duration::from_secs(1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn streaming_normal_exit_still_kills_group() {
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!; exit 0"]),
+        )
+        .expect("spawn sh");
+        let (pid, _reader) = read_pid_line(&mut child);
+        assert!(child.wait().expect("wait").success());
+        assert_gone_within(pid, Duration::from_secs(1));
+        drop(child);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn streaming_try_wait_kills_group_after_leader_exit() {
+        let mut child = StreamingChild::spawn(
+            &ProcessSpec::new("sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!; exit 0"]),
+        )
+        .expect("spawn sh");
+        let (pid, _reader) = read_pid_line(&mut child);
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "leader never exited");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(status.success());
+        assert_gone_within(pid, Duration::from_secs(1));
     }
 }

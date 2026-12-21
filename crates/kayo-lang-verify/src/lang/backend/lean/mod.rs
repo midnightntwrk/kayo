@@ -101,6 +101,7 @@ fn emit_lean_spec_world1(
     types: &TypeCtx,
 ) -> Result<(), LangError> {
     prelude::standalone(out);
+    out.replace_range(..prelude::OPTIONS.len(), project::options());
     let mut project = Project::default();
     emit_world(&mut project, core, types)?;
     out.push_str(&project.shared);
@@ -109,8 +110,12 @@ fn emit_lean_spec_world1(
 
 fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Result<(), LangError> {
     let order = crate::lang::analyze::world2_order(core)?;
+    let mut planned = types.clone();
+    planned.plan_entry_fuel(core, &order);
+    let types = &planned;
     if !types.timeout.is_empty() {
         project.shared.push_str(include_str!("Fuel.lean"));
+        project.shared.push_str(functions::FUEL_API);
     }
     let deferred = emit_data_decls_topo(project, core);
     project.flush_shared_types();
@@ -143,7 +148,9 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
                 ),
             });
         }
-        emit_lean_grammar(project.source(Ns::Grammar, &g.name), g);
+        let mut grammar = String::new();
+        emit_lean_grammar(&mut grammar, g);
+        emit_grammar_sections(project.source(Ns::Grammar, &g.name), &grammar);
     }
     emit_lean_fns_topo(project, core, types);
     for m in &core.mappings {
@@ -169,6 +176,34 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
         }
     }
     Ok(())
+}
+
+// Each LR lambda has its own elaboration constraints. Bound the pending
+// metavariables per array literal while preserving the production indices.
+fn emit_grammar_sections(out: &mut String, grammar: &str) {
+    const ARRAY: &str = " : Array (List Value → Option Value) := ";
+    let header = format!("def reductions{ARRAY}#[\n  ");
+    let Some((before, rules, after)) = grammar.split_once(&header).and_then(|(before, tail)| {
+        tail.split_once("\n]\n")
+            .map(|(rules, after)| (before, rules, after))
+    }) else {
+        out.push_str(grammar);
+        return;
+    };
+    let rules = rules.split(",\n  ").collect::<Vec<_>>();
+    if rules.len() <= 32 {
+        out.push_str(grammar);
+        return;
+    }
+    out.push_str(before);
+    let mut arrays = Vec::new();
+    for (i, chunk) in rules.chunks(32).enumerate() {
+        let name = format!("reductions{i}");
+        let _ = writeln!(out, "def {name}{ARRAY}#[\n  {}\n]", chunk.join(",\n  "));
+        arrays.push(name);
+    }
+    let _ = writeln!(out, "def reductions{ARRAY}{}", arrays.join(" ++ "));
+    out.push_str(after);
 }
 
 fn emit_lean_spec(core: &CoreProgram) -> Result<String, LangError> {
@@ -503,9 +538,22 @@ fn emit_data_decls_topo<'a>(
             for &name in &scc {
                 placed_owner.insert(name, owner);
             }
-            let (type_out, impl_out) = project.type_targets(owner);
-            data::emit_decls(type_out, &scc, &items);
-            data::emit_traversals(impl_out, &scc, &items, recursive);
+            let parts = project.type_targets(owner);
+            data::emit_decls(&mut parts.decls, &scc, &items);
+            data::emit_traversal(
+                &mut parts.cmp,
+                &scc,
+                &items,
+                recursive,
+                data::TraversalKind::Cmp,
+            );
+            data::emit_traversal(
+                &mut parts.canon,
+                &scc,
+                &items,
+                recursive,
+                data::TraversalKind::Canon,
+            );
         }
     }
     deferred
@@ -713,6 +761,17 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
         params.join(" "),
         lean_type(&q.ret_ty)
     );
+    if types.world_fuel.contains(&q.name) {
+        ectx.law_fuel_param = true;
+        let body = ectx.emit_expr(&q.body, Some(&q.ret_ty));
+        let _ = writeln!(
+            out,
+            "def __kayo_query_{}_fuel (__kayo_fuel : Nat) {} : Outcome {} :=\n  {body}\n",
+            lean_ident(&q.name),
+            params.join(" "),
+            lean_type(&q.ret_ty)
+        );
+    }
 }
 
 #[expect(
@@ -724,10 +783,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Res);
     match &law.body {
         LawBody::Expr(e) => {
-            let mut callees = BTreeSet::new();
-            collect_expr_callees(e, &mut callees);
-            let uses_fuel = callees.iter().any(|c| types.fuel.contains_key(c));
-            if uses_fuel {
+            if types.world_fuel.contains(&law.name) {
                 ectx.law_fuel_param = true;
                 let b = ectx.emit_expr(e, Some(&TypeExpr::Bool));
                 let _ = writeln!(
@@ -740,7 +796,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
                 );
                 let _ = writeln!(
                     out,
-                    "def law_{lname} : Prop :=\n  ∀ (__kayo_fuel : Nat) (__res : Bool), __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty = Outcome.ok __res → __res = true\n"
+                    "def law_{lname} : Prop :=\n  FuelLawValid (fun __kayo_fuel => __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty)\n"
                 );
             } else {
                 let b = ectx.emit_expr(e, Some(&TypeExpr::Bool));
@@ -771,10 +827,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
                 }
             }
             let wf_prefix = wf_hyps.join("");
-            let mut callees = BTreeSet::new();
-            collect_expr_callees(body, &mut callees);
-            let uses_fuel = callees.iter().any(|c| types.fuel.contains_key(c));
-            if uses_fuel {
+            if types.world_fuel.contains(&law.name) {
                 ectx.law_fuel_param = true;
                 let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
                 let _ = writeln!(
@@ -790,7 +843,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
                 );
                 let _ = writeln!(
                     out,
-                    "def law_{lname} : Prop :=\n  ∀ {}, {wf_prefix}∀ (__kayo_fuel : Nat) (__res : Bool), __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty {} = Outcome.ok __res → __res = true\n",
+                    "def law_{lname} : Prop :=\n  ∀ {}, {wf_prefix}FuelLawValid (fun __kayo_fuel => __kayo_law_{lname}_fuel __kayo_fuel __KayoHooks.empty {})\n",
                     prop_ps.join(" "),
                     arg_names.join(" ")
                 );
@@ -1054,5 +1107,337 @@ pub(super) fn lean_ident(raw: &str) -> String {
             format!("«{raw}»")
         }
         _ => raw.to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test fixtures assert expected success directly")]
+mod correspondence {
+    use super::*;
+    use crate::lang::{
+        compare::canonicalize_val_for,
+        core_eval::{EvalOutcome, eval_program},
+        elaborate_spec,
+    };
+    use std::fs;
+
+    fn check_lean(src: &str) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Probe.lean");
+        fs::write(&path, src).unwrap();
+        let result = kayo_process::ProcessSpec::new("lean")
+            .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+            .env("LEAN_NUM_THREADS", "1")
+            .arg(path)
+            .run()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        stdout.into_owned()
+    }
+
+    fn parity(source: &str, expected: &str) {
+        let core = elaborate_spec(source).expect("correspondence fixture");
+        let actual = match eval_program(&core) {
+            EvalOutcome::Finished(v) => {
+                format!("finished:{}", canonicalize_val_for(&v, Some(&core)))
+            }
+            EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
+            EvalOutcome::Incomplete { reason } => panic!("unexpected incomplete result: {reason}"),
+        };
+        let mut emitted_src = emit_lean_spec(&core).unwrap();
+        emitted_src.push_str("\n#eval IO.println KayoSpec.__kayo_test_main\n");
+        let stdout = check_lean(&emitted_src);
+        assert!(
+            stdout.lines().any(|line| line == expected),
+            "{stdout}\nexpected {expected}"
+        );
+        assert_eq!(actual, expected, "CoreEval disagrees with the Lean result");
+    }
+
+    #[test]
+    fn negative_i64_patterns_preserve_bits_and_numeric_shift_counts() {
+        parity(
+            r"
+fn slice(x: I64) -> U8 {
+    match (x) { bits![255:8, hi:8, hi:8, rest:40] => hi, _ => 0 }
+}
+test bits { (slice(-1), slice(-2)) }
+",
+            "finished:tuple(int(255), int(255))",
+        );
+        let src = emit_lean_spec(&elaborate_spec("test t { 1 }").unwrap()).unwrap();
+        check_lean(&format!(
+            "{src}\nopen KayoSpec
+example : KayoBitPattern.bitsNat (-1 : Int64) = 18446744073709551615 := by decide
+example : KayoInt.kToNat (-1 : Int64) = 0 := by decide"
+        ));
+    }
+
+    const MACHINE: &str = r"
+effect H { fn read(k: Int) -> Int; }
+machine M[H] {
+    states { Start, terminal Done }
+    tapes { x: Int, y: Int }
+    rule go: Start -> Done { x: v => v + H::read(1) }
+}
+";
+
+    #[test]
+    fn local_hooks_cover_initializers_and_rules_without_leaking() {
+        parity(
+            &format!(
+                "{MACHINE}{}",
+                r"
+test t with { H::read(1) => 3 } {
+    let i = M::init({ x: H::read(1), y: 0 }) with { H::read(1) => 7, H::read(1) => 9 };
+    let r = M::run({ x: H::read(1), y: 0 }) with { H::read(1) => 7 };
+    (i.first.tapes.x, (r.last.tapes.x, H::read(1)))
+}"
+            ),
+            "finished:tuple(int(7), tuple(int(14), int(3)))",
+        );
+    }
+
+    #[test]
+    fn override_errors_precede_field_errors_in_source_order() {
+        for (suffix, expected) in [
+            (" with { H::read(1) => 1 / 0 }", "refused:div-by-zero"),
+            ("", "refused:hook-unbound"),
+        ] {
+            parity(
+                &format!("{MACHINE}test t {{ M::init({{ y: H::read(2), x: 1 / 0 }}){suffix} }}"),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn step_and_trace_render_named_sorted_tapes() {
+        parity(
+            &format!("{MACHINE}test t {{ M::init({{ y: 2, x: 1 }}) }}"),
+            "finished:list([step(M, state=ctor(M::Start), tapes={x: int(1), y: int(2)}, event=none)])",
+        );
+    }
+
+    #[test]
+    fn empty_list_fields_are_missing() {
+        for field in ["first", "last"] {
+            parity(
+                &format!("test t {{ let xs: List<Int> = []; xs.{field} }}"),
+                "refused:missing-field",
+            );
+        }
+    }
+
+    #[test]
+    fn signed_tokens_reject_a_second_sign() {
+        let src = emit_lean_spec(&elaborate_spec("test t { 0 }").unwrap()).unwrap();
+        check_lean(&format!(
+            r#"{src}
+open KayoSpec
+example : kayoParseIntTok "-0x10" = some (-16) := by decide
+example : ["--1", "+-1", "-+1"].all (fun s => (kayoParseIntTok s).isNone) := by decide
+"#
+        ));
+    }
+
+    #[test]
+    fn big_literals_retain_their_sealed_width_without_context() {
+        use crate::lang::core_ir::{CoreTy, Expr, IntWidth};
+        let core = elaborate_spec("test t { 0 }").unwrap();
+        let types = TypeCtx::from_core(&core);
+        let mut ctx = LeanEmitCtx::new(&core, &types, LeanMonad::Res);
+        for (width, ty) in [(IntWidth::U256, "KayoU256"), (IntWidth::Int, "Int")] {
+            let x = Expr::BigInt(
+                "340282366920938463463374607431768211456".into(),
+                CoreTy::Int(width),
+            );
+            assert!(ctx.emit_expr(&x, None).contains(&format!(" : {ty})")));
+        }
+    }
+
+    #[test]
+    fn repeated_field_binders_are_scoped_left_to_right() {
+        parity(
+            r"
+struct Pair { a: Int, b: Int }
+enum E { Both { a: Int, b: Int }, Empty }
+fn f(p: Pair) -> Bool { match (p) { Pair { b: x, a: x } => true, _ => false } }
+fn g(e: E) -> Bool { match (e) { E::Both { b: x, a: x } => true, _ => false } }
+test t { (f(new Pair { a: 1, b: 1 }), g(E::Both { a: 1, b: 2 })) }
+",
+            "finished:tuple(bool(true), bool(false))",
+        );
+    }
+
+    #[test]
+    fn requires_wins_over_negative_and_non_decreasing_measures() {
+        for (n, next) in [(-1, "n - 1"), (1, "n + 1")] {
+            parity(
+                &format!(
+                    "
+#[decreases(n)]
+fn f(n: Int) -> Int requires n == 1 {{ f({next}) }}
+test t {{ f({n}) }}"
+                ),
+                "refused:fn-requires-failed",
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_keys_obey_declaration_order_in_maps_and_sets() {
+        let keys = [
+            "Mixed::Record { z: 9, a: 0 }",
+            "Mixed::Unit",
+            "Mixed::Payload(1)",
+        ];
+        let mut cases = Vec::new();
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            cases.push(format!(
+                "arrange({}, {}, {})",
+                keys[order[0]], keys[order[1]], keys[order[2]]
+            ));
+        }
+        let src = format!(
+            r"
+enum Mixed {{ Record {{ z: Int, a: Int }}, Unit, Payload(Int) }}
+fn arrange(x: Mixed, y: Mixed, z: Mixed) -> (Map<Mixed, Set<Mixed> >, Set<Mixed>) {{
+    let m: Map<Mixed, Set<Mixed> > = Map::empty();
+    let s: Set<Mixed> = Set::empty();
+    let all = Set::insert(Set::insert(Set::insert(s, x), y), z);
+    (Map::insert(Map::insert(Map::insert(m, x, all), y, all), z, all), all)
+}}
+test t {{ [{}] }}",
+            cases.join(", ")
+        );
+        let rendered = [
+            "ctor_struct(Mixed::Record{a: int(0), z: int(9)})",
+            "ctor(Mixed::Unit)",
+            "ctor(Mixed::Payload(int(1)))",
+        ];
+        let set = format!("set({{{}}})", rendered.join(", "));
+        let map = rendered.map(|key| format!("{key} => {set}")).join(", ");
+        parity(
+            &src,
+            &format!(
+                "finished:list([{}])",
+                vec![format!("tuple(map({{{map}}}), {set})"); 6].join(", ")
+            ),
+        );
+    }
+
+    #[test]
+    fn fuel_laws_reject_permanent_timeout_refusal_and_false() {
+        let core = elaborate_spec(
+            r"
+partial fn loop_forever(n: Int) -> Int { loop_forever(n) }
+fn through(n: Int) -> Int { loop_forever(n) }
+query q(n: Int) -> Int { through(n) }
+law impossible: forall n: Int. q(n) == 0;
+test t { 0 }
+",
+        )
+        .unwrap();
+        let src = emit_lean_spec(&core).unwrap();
+        assert!(src.contains("∀ (n : Int), FuelLawValid"));
+        for name in [
+            "__kayo_query_q",
+            "__kayo_fn_through",
+            "__kayo_fn_loop_forever",
+        ] {
+            assert!(src.contains(&format!("{name}_fuel __kayo_fuel")), "{name}");
+        }
+        check_lean(&format!(
+            r#"{src}
+open KayoSpec
+example : ¬ FuelLawValid (fun _ => .timeout) := by rintro ⟨⟨_, h⟩, _⟩; cases h
+example : ¬ FuelLawValid (fun _ => .refused "failed") := by rintro ⟨⟨_, h⟩, _⟩; cases h
+example : ¬ FuelLawValid (fun _ => .ok false) := by rintro ⟨⟨_, h⟩, _⟩; cases h
+example : FuelLawValid (fun k => if k = 0 then .timeout else .ok true) := by
+  exact ⟨⟨1, rfl⟩, fun k => by cases k <;> simp⟩
+"#
+        ));
+    }
+
+    #[test]
+    fn fuel_law_witness_can_depend_on_the_input() {
+        let core = elaborate_spec(
+            r"
+partial fn countdown(n: Int) -> Int {
+    if n <= 0 { 0 } else { countdown(n - 1) }
+}
+law partial_law: forall n: Int. countdown(n) == 0;
+test t { 0 }
+",
+        )
+        .unwrap();
+        let mut src = emit_lean_spec(&core).unwrap();
+        src.push_str(
+            r"
+open KayoSpec
+theorem countdown_step (k : Nat) (n : Int) :
+    __kayo_fn_countdown_fuel (k + 1) n =
+      if n ≤ 0 then .ok 0 else __kayo_fn_countdown_fuel k (n - 1) := by
+  rw [countdown_succ]
+  have sub : KayoInt.kSub n 1 = .ok (n - 1) := rfl
+  simp only [__kayo_body_countdown, decide_eq_true_eq]
+  split
+  · rfl
+  · simp only [KayoProg.run_bind, KayoProg.run_kLift, sub, countdown_request_run]
+
+theorem countdown_valid : law_partial_law := by
+  intro n
+  have run (k : Nat) (i : Int) :
+      __kayo_fn_countdown_fuel k i = if i.toNat < k then .ok 0 else .timeout := by
+    induction k generalizing i with
+    | zero => simp [countdown_zero]
+    | succ k ih =>
+      rw [countdown_step, ih]
+      repeat' first | rfl | omega | split
+  constructor
+  · refine ⟨n.toNat + 1, ?_⟩
+    dsimp only [__kayo_law_partial_law_fuel]
+    rw [run, ite_eq_left (Nat.lt_succ_self _)]
+    rfl
+  · intro k
+    dsimp only [__kayo_law_partial_law_fuel]
+    rw [run]
+    split
+    · exact Or.inr rfl
+    · exact Or.inl rfl
+",
+        );
+        check_lean(&src);
+    }
+
+    #[test]
+    fn raw_nan_payloads_cannot_inhabit_the_float_carriers() {
+        let src = emit_lean_spec(&elaborate_spec("test t { 0 }").unwrap()).unwrap();
+        check_lean(&format!(
+            r"{src}
+open KayoSpec
+example (x : KayoF32) : canon32 x.bits = x.bits := x.canonical
+example (x : KayoF64) : canon64 x.bits = x.bits := x.canonical
+example (x : KayoF32) : x.bits ≠ 0x7f800001#32 := by
+  intro h
+  have c := x.canonical
+  rw [h] at c
+  exact (by decide : canon32 0x7f800001#32 ≠ 0x7f800001#32) c
+example : (KayoF64.fromBits 0xfff0000000000001).toBits = 0x7ff8000000000000 := by decide
+"
+        ));
     }
 }

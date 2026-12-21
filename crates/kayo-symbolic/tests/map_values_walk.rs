@@ -8,13 +8,13 @@
 
 use std::sync::Arc;
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_kore::{parse_definition, parse_pattern};
 use kayo_symbolic::native::native_engine::NativeSymbolicEngine;
 use kayo_symbolic::{
     ExecutionBudget, ReadingPolicy, RunRequest, RuntimeConfig, SearchMode, SmtMode, StopReason,
     SymbolicEngine,
 };
+use kayo_telemetry::NullTelemetrySink;
 
 const MAP_VALUES_WALK_KORE: &str = r#"[]
 module MAP-VALUES-WALK

@@ -53,7 +53,7 @@ pub const CASE_DEPSET_SCHEMA: u16 = 4;
 pub const CASE_WITNESS_SCHEMA: u16 = CaseOutcomeWitnessKey::SCHEMA;
 
 /// Blob schema version for serialized [`CaseRichCoverageWitness`] blobs
-/// (`CacheArtifactKind::CaseCoverage`).
+/// (`CacheArtifactKind::CaseCoverage`): postcard with dense per-schema counters.
 pub const CASE_COVERAGE_SCHEMA: u16 = CaseRichCoverageKey::SCHEMA;
 
 /// Blob schema version for serialized [`Fmt2dCacheEntry`] blobs (`CacheArtifactKind::CaseCoverage`).
@@ -684,16 +684,67 @@ pub struct CaseRichCoverageWitness {
     pub coverage: crate::lang::coverage::RichCaseCoverage,
 }
 
+/// On-disk form of [`CaseRichCoverageWitness`]: coverage as dense counters over a schema universe.
+#[derive(Serialize, Deserialize)]
+struct PersistedCoverageWitness {
+    dep_set_digest: ContentDigest,
+    outcome_summary: String,
+    coverage: crate::lang::coverage::DenseCaseCoverage,
+}
+
 impl CaseRichCoverageWitness {
-    /// Builds the content-addressed [`CacheKey`] for looking up a rich coverage witness by `case_id`.
+    /// Builds the content-addressed [`CacheKey`] for a rich coverage witness of `case_id`
+    /// written against the dense universe of `schema`.
     #[must_use]
-    pub fn cache_key(toolchain: ToolchainId, case_id: &str) -> CacheKey {
-        CaseRichCoverageKey { case_id }.to_cache_key(toolchain)
+    pub fn cache_key(
+        toolchain: ToolchainId,
+        case_id: &str,
+        schema: &crate::lang::coverage::CoverageSchema,
+    ) -> CacheKey {
+        CaseRichCoverageKey {
+            case_id,
+            schema_dense_digest: schema.dense_digest(),
+        }
+        .to_cache_key(toolchain)
+    }
+
+    /// Encodes this witness as postcard with dense counters over `schema`.
+    ///
+    /// # Errors
+    /// Returns [`CacheError::Serialization`] if postcard encoding fails.
+    pub fn to_postcard(
+        &self,
+        schema: &crate::lang::coverage::CoverageSchema,
+    ) -> Result<Vec<u8>, CacheError> {
+        postcard::to_stdvec(&PersistedCoverageWitness {
+            dep_set_digest: self.dep_set_digest,
+            outcome_summary: self.outcome_summary.clone(),
+            coverage: self.coverage.to_dense(schema),
+        })
+        .map_err(|e| CacheError::Serialization(e.to_string()))
+    }
+
+    /// Decodes a postcard witness written against `schema`;
+    /// `None` when the bytes are invalid or were written against another universe.
+    #[must_use]
+    pub fn from_postcard(
+        bytes: &[u8],
+        schema: &crate::lang::coverage::CoverageSchema,
+    ) -> Option<Self> {
+        let p: PersistedCoverageWitness = postcard::from_bytes(bytes).ok()?;
+        Some(Self {
+            dep_set_digest: p.dep_set_digest,
+            outcome_summary: p.outcome_summary,
+            coverage: crate::lang::coverage::RichCaseCoverage::from_dense(&p.coverage, schema)?,
+        })
     }
 }
 
 /// Looks up a cached [`CaseRichCoverageWitness`] + [`CaseDepSet`] for a single borrowed
 /// [`crate::lang::core_ir::TestDecl`] against `base_program` without evaluating on miss.
+///
+/// `schema` must be the coverage schema of `base_program`;
+/// a witness written against another universe is a miss.
 ///
 /// # Errors
 /// Returns [`CacheError`] on storage or integrity failure.
@@ -701,16 +752,17 @@ pub fn lookup_test_rich_coverage_cached(
     base_program: &CoreProgram,
     table: &CoreDigestTable,
     test: &crate::lang::core_ir::TestDecl,
+    schema: &crate::lang::coverage::CoverageSchema,
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<Option<(CaseRichCoverageWitness, CaseDepSet)>, CacheError> {
-    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, schema);
     if let Some(cov_digest) = cache.get_ref(CASE_COVERAGE_REF_NAMESPACE, &key)?
         && let Some(cov_blob) = cache.get_blob(&cov_digest)?
         && cov_blob.kind == CacheArtifactKind::CaseCoverage
         && cov_blob.schema == CASE_COVERAGE_SCHEMA
-        && let Ok(witness) = serde_json::from_slice::<CaseRichCoverageWitness>(&cov_blob.payload)
+        && let Some(witness) = CaseRichCoverageWitness::from_postcard(&cov_blob.payload, schema)
         && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
         && dep_blob.kind == CacheArtifactKind::DepSet
         && dep_blob.schema == CASE_DEPSET_SCHEMA
@@ -734,6 +786,7 @@ pub fn store_test_rich_coverage_cached(
     test: &crate::lang::core_ir::TestDecl,
     outcome: &crate::lang::core_eval::EvalOutcome,
     coverage: crate::lang::coverage::RichCaseCoverage,
+    schema: &crate::lang::coverage::CoverageSchema,
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
@@ -745,6 +798,7 @@ pub fn store_test_rich_coverage_cached(
         test,
         format_outcome_summary(outcome),
         coverage,
+        schema,
         cache,
         toolchain,
         case_id,
@@ -775,6 +829,7 @@ pub fn store_coverage_summary(
     test: &crate::lang::core_ir::TestDecl,
     outcome_summary: String,
     coverage: crate::lang::coverage::RichCaseCoverage,
+    schema: &crate::lang::coverage::CoverageSchema,
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
@@ -809,6 +864,7 @@ pub fn store_coverage_summary(
         dep_set,
         outcome_summary,
         coverage,
+        schema,
         cache,
         toolchain,
         case_id,
@@ -817,17 +873,21 @@ pub fn store_coverage_summary(
 
 /// Store a coverage witness with dependencies chosen for the producing evaluator.
 ///
+/// The coverage is persisted as dense counters over `schema`,
+/// which must be the coverage schema of the program the witness belongs to.
+///
 /// # Errors
 /// Returns storage or serialization errors from the artifact cache.
 pub fn store_coverage_witness(
     dep_set: CaseDepSet,
     outcome_summary: String,
     coverage: crate::lang::coverage::RichCaseCoverage,
+    schema: &crate::lang::coverage::CoverageSchema,
     cache: &dyn ArtifactCache,
     toolchain: &ToolchainId,
     case_id: &str,
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet), CacheError> {
-    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, schema);
     let dep_bytes =
         serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
 
@@ -843,8 +903,7 @@ pub fn store_coverage_witness(
         outcome_summary,
         coverage,
     };
-    let witness_bytes =
-        serde_json::to_vec(&witness).map_err(|e| CacheError::Serialization(e.to_string()))?;
+    let witness_bytes = witness.to_postcard(schema)?;
     let cov_digest = cache.put_blob(
         CacheArtifactKind::CaseCoverage,
         CASE_COVERAGE_SCHEMA,
@@ -876,16 +935,27 @@ pub fn eval_test_rich_coverage_cached(
 ) -> Result<(CaseRichCoverageWitness, CaseDepSet, bool), CacheError> {
     let hooks = crate::lang::cache::compute_hooks_digest(wasm_hooks);
     let case_id = &format!("{hooks}::{case_id}");
-    if let Some((witness, dep_set)) =
-        lookup_test_rich_coverage_cached(base_program, table, test, cache, toolchain, case_id)?
-    {
+    let schema = if schema.matches_program(base_program) {
+        std::sync::Arc::clone(schema)
+    } else {
+        std::sync::Arc::new(crate::lang::coverage::CoverageSchema::from_program(base_program))
+    };
+    if let Some((witness, dep_set)) = lookup_test_rich_coverage_cached(
+        base_program,
+        table,
+        test,
+        &schema,
+        cache,
+        toolchain,
+        case_id,
+    )? {
         return Ok((witness, dep_set, true));
     }
 
     let (outcome, coverage) = crate::lang::core_eval::eval_test_with_shared_schema(
         base_program,
         test,
-        schema,
+        &schema,
         wasm_hooks,
     );
     let (witness, dep_set) = store_test_rich_coverage_cached(
@@ -894,6 +964,7 @@ pub fn eval_test_rich_coverage_cached(
         test,
         &outcome,
         coverage,
+        &schema,
         cache,
         toolchain,
         case_id,
@@ -914,13 +985,14 @@ pub fn eval_program_rich_coverage_cached(
     case_id: &str,
 ) -> Result<(CaseRichCoverageWitness, bool), CacheError> {
     let table = program.digest_table();
-    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
+    let schema = crate::lang::coverage::CoverageSchema::from_program(program);
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id, &schema);
 
     if let Some(cov_digest) = cache.get_ref(CASE_COVERAGE_REF_NAMESPACE, &key)?
         && let Some(cov_blob) = cache.get_blob(&cov_digest)?
         && cov_blob.kind == CacheArtifactKind::CaseCoverage
         && cov_blob.schema == CASE_COVERAGE_SCHEMA
-        && let Ok(witness) = serde_json::from_slice::<CaseRichCoverageWitness>(&cov_blob.payload)
+        && let Some(witness) = CaseRichCoverageWitness::from_postcard(&cov_blob.payload, &schema)
         && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
         && dep_blob.kind == CacheArtifactKind::DepSet
         && dep_blob.schema == CASE_DEPSET_SCHEMA
@@ -961,6 +1033,7 @@ pub fn eval_program_rich_coverage_cached(
         dep_set,
         format_outcome_summary(&outcome),
         coverage,
+        &schema,
         coverage_cache(cache, &outcome),
         toolchain,
         case_id,
@@ -1200,7 +1273,7 @@ test run_positive {
         let first = elaborate_spec("test a { 1 } test b { 2 }").expect("first");
         let reversed = elaborate_spec("test b { 2 } test a { 1 }").expect("reversed");
         let cache = MemoryCache::new();
-        let tc = ToolchainId::dev();
+        let tc = ToolchainId::ephemeral();
         let run = |p, store: &MemoryCache| {
             let result = eval_program_cached(p, store, &tc, "order").expect("outcome");
             let (rich, hit) =
@@ -1225,7 +1298,7 @@ test run_positive {
         let renamed = elaborate_spec(&src.replace("other", "value")).expect("renamed");
         assert_eq!(base.semantic_digest, renamed.semantic_digest);
         let run = |p, store: &MemoryCache| {
-            eval_program_rich_coverage_cached(p, store, &ToolchainId::dev(), "binder")
+            eval_program_rich_coverage_cached(p, store, &ToolchainId::ephemeral(), "binder")
                 .expect("rich")
         };
         let cache = MemoryCache::new();
@@ -1240,7 +1313,7 @@ test run_positive {
     #[test]
     fn spec_emi_hits_cache_on_unused_and_dead_branch_mutations_and_matches_direct_eval() {
         let cache = MemoryCache::new();
-        let toolchain = ToolchainId::dev();
+        let toolchain = ToolchainId::ephemeral();
 
         let base = elaborate_spec(EMI_BASE_SPEC).expect("base");
         let first =
@@ -1366,7 +1439,7 @@ test run_counter {
         let with_unrelated_edit_src = base_src.replace("a + 5", "a + 50");
 
         let cache = MemoryCache::new();
-        let toolchain = ToolchainId::dev();
+        let toolchain = ToolchainId::ephemeral();
 
         let base = elaborate_spec(base_src).expect("base");
         let first =
@@ -1407,8 +1480,8 @@ test t { f(5) }
 ";
 
         let cache = MemoryCache::new();
-        let tc1 = ToolchainId::dev();
-        let tc2 = ToolchainId::dev().with_rustc_version("rustc 1.99.0");
+        let tc1 = ToolchainId::ephemeral();
+        let tc2 = ToolchainId::ephemeral().with_rustc_version("rustc 1.99.0");
 
         let base = elaborate_spec(base_src).expect("base");
         let first = eval_program_cached(&base, &cache, &tc1, "case/const").expect("first");
@@ -1472,7 +1545,7 @@ test t_left { lhs_fn(5) }
 
         // Store and re-lookup MutantKillWitness in ArtifactCache.
         let cache = MemoryCache::new();
-        let tc = ToolchainId::dev();
+        let tc = ToolchainId::ephemeral();
         let witness = MutantKillWitness {
             mutant_id: "left-plus-99".to_owned(),
             baseline_world1_digest: table_a.world1_digest,
@@ -1523,7 +1596,7 @@ test t2 { f(99) }
         )
         .expect("multi_edit_t2");
         let cache = MemoryCache::new();
-        let tc = ToolchainId::dev();
+        let tc = ToolchainId::ephemeral();
         let first = eval_program_cached(&multi_base, &cache, &tc, "case/multi").expect("first");
         assert!(!first.cache_hit);
         let second =

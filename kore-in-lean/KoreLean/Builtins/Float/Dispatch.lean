@@ -11,17 +11,75 @@ def rootBits (n target : Nat) : Nat → Nat → Nat
 /-- An estimate. Its consumer checks the root bounds independently. -/
 def floorRoot (n target : Nat) : Nat := rootBits n target (target.log2 / n + 1) 0
 
-def rootCandidate (f : Format) (m : Nat) (k : Int) (n : Nat) : Magnitude :=
-  let unit := min ((Int.ofNat (m.log2 + 1) + k) / Int.ofNat n - Int.ofNat (f.p + 2))
+abbrev rootLimit : Nat := 131072
+abbrev powLimit : Nat := 131072
+
+def rootUnit (f : Format) (m : Nat) (k : Int) (n : Nat) : Int :=
+  min
+    ((Int.ofNat (m.log2 + 1) + k) / Int.ofNat n
+      - Int.ofNat (f.p + 2))
     (k / Int.ofNat n)
-  let target := m * 2 ^ (k - Int.ofNat n * unit).toNat
+
+def dyadicFits (m : Nat) (k : Int) (limit : Nat) : Bool :=
+  decide (m.log2 + 1 + k.natAbs ≤ limit)
+
+def candidateFits
+    (f : Format) (m : Nat) (k : Int) (n : Nat) : Bool :=
+  if n = 0 then false else
+  let u := rootUnit f m k n
+  let shift := k - Int.ofNat n * u
+  decide (
+    f.bounded ∧
+    0 ≤ shift ∧
+    m.log2 + 1 + shift.toNat ≤ rootLimit ∧
+    u.natAbs + f.p + 4 ≤ rootLimit ∧
+    (u - 1).natAbs + f.p + 4 ≤ rootLimit ∧
+    n * (f.p + 6) ≤ rootLimit)
+
+def rootCandidate?
+    (f : Format) (m : Nat) (k : Int) (n : Nat) :
+    Option Magnitude := do
+  guard (candidateFits f m k n)
+  let unit := rootUnit f m k n
+  let shift := (k - Int.ofNat n * unit).toNat
+  let target := m * 2 ^ shift
   let r := floorRoot n target
   let q : Rat :=
-    if r ^ n = target then (r : Rat) * (2 : Rat)^unit
-    else ((2 * r + 1 : Nat) : Rat) * (2 : Rat)^(unit - 1)
-  candidate f q
+    if r ^ n = target then
+      (r : Rat) * (2 : Rat)^unit
+    else
+      ((2 * r + 1 : Nat) : Rat) * (2 : Rat)^(unit - 1)
+  return candidate f q
 
-abbrev rootLimit : Nat := 131072
+def finiteFits : FPValue → Bool
+  | .finite _ m k => dyadicFits m k rootLimit
+  | _ => true
+
+def poweredFits (m : Nat) (k : Int) (n : Nat) : Bool :=
+  decide (
+    n * (m.log2 + 1 + k.natAbs) ≤ powLimit)
+
+def comparisonFits
+    (f : Format) (a : Magnitude) (n : Nat) : Bool :=
+  decide (
+    n * (max f.p (a.m.log2 + 1) + a.k.natAbs + 4)
+      ≤ rootLimit)
+
+theorem candidateFits_bounds
+    {f : Format} {m n : Nat} {k : Int}
+    (h : candidateFits f m k n = true) :
+    let u := rootUnit f m k n
+    0 < n ∧
+    0 ≤ k - Int.ofNat n * u ∧
+    m.log2 + 1 + (k - Int.ofNat n * u).toNat ≤ rootLimit ∧
+    u.natAbs ≤ rootLimit ∧
+    (u - 1).natAbs ≤ rootLimit := by
+  unfold candidateFits at h
+  split at h
+  · contradiction
+  dsimp only at h
+  obtain ⟨_, lo, hi, left, right, _⟩ := of_decide_eq_true h
+  exact ⟨by omega, lo, hi, by omega, by omega⟩
 
 theorem one_pow (n : Nat) : (1 : Rat) ^ n = 1 := by
   induction n with
@@ -63,6 +121,7 @@ private theorem belowOne (n : Nat) {q l : Rat} (pos : 0 < l) (small : l ≤ 1) (
 
 def rootFinite (rs : Readings) (x : FPNumber) (n : Int) (m : Nat) (k : Int) :
     Answer rs "FLOAT.root" [.fp x,.int n] :=
+  if !finiteFits x.value || !(decide (formatOf x).bounded) then none else
   match hx : number? x.value with
   | none => none
   | some q =>
@@ -82,7 +141,10 @@ def rootFinite (rs : Readings) (x : FPNumber) (n : Int) (m : Nat) (k : Int) :
         exact .root x n hx nz positive sign ⟨unit,legal,by omega,
           .inr ⟨ext _ _ mode,lo,belowOne _ lo small big,aboveOne _ hi bound⟩,rfl⟩⟩
     else if ok : q ≠ 0 ∧ 0 < n ∧ (0 < q ∨ n % 2 = 1) ∧ n.toNat * (f.p + 6) ≤ rootLimit then
-      let a := rootCandidate f m k n.toNat
+      match rootCandidate? f m k n.toNat with
+      | none => none
+      | some a =>
+      if !comparisonFits f a n.toNat then none else
       if exact : Legal f a ∧ 0 < n.toNat ∧ a.value ^ n.toNat = q.abs then
         some ⟨.fp (f.make (.finite (decide (q < 0)) a.m a.k)), fun _ _ =>
           .root x n hx ok.1 ok.2.1 ok.2.2.1 ⟨a,exact.1,exact.2.1,.inl exact.2.2,rfl⟩⟩
@@ -266,9 +328,9 @@ def angle (rs : Readings) (first second : FPNumber) :
     angleOf rs first second second first fun _ ext => .inr ⟨ext _ _ abscissa,rfl,rfl⟩
   else none
 
-abbrev powLimit : Nat := 131072
-
 def power (rs : Readings) (x y : FPNumber) : Answer rs "FLOAT.pow" [.fp x,.fp y] :=
+  if !finiteFits x.value || !finiteFits y.value ||
+      !(decide (formatOf x).bounded) || !(decide (formatOf y).bounded) then none else
   match x.value with
   | .finite _ m k =>
     match hx : number? x.value, hy : number? y.value with
@@ -279,7 +341,11 @@ def power (rs : Readings) (x y : FPNumber) : Answer rs "FLOAT.pow" [.fp x,.fp y]
       let negative := decide (a < 0) && decide (g.num % 2 = 1)
       if ok : formatOf x = formatOf y ∧ 0 < g ∧ (0 < a ∨ (a < 0 ∧ g.den = 1)) ∧
           n * (m.log2 + 1) ≤ powLimit ∧ d * (f.p + 6) ≤ powLimit then
-        let c := rootCandidate f (m ^ n) (k * Int.ofNat n) d
+        if !poweredFits m k n then none else
+        match rootCandidate? f (m ^ n) (k * Int.ofNat n) d with
+        | none => none
+        | some c =>
+        if !comparisonFits f c d then none else
         if exact : Legal f c ∧ 0 < d ∧ c.value ^ d = a.abs ^ n then
           some ⟨.fp (f.make (.finite negative c.m c.k)), fun _ _ =>
             .pow hx hy ok.1 ok.2.1 ok.2.2.1 ⟨c,exact.1,exact.2.1,.inl exact.2.2,rfl⟩⟩

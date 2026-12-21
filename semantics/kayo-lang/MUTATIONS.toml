@@ -155,8 +155,8 @@ id = "temporal-where-requires-ignored"
 misunderstanding = "temporal `match` `where { requires ... }` ignores false requirements"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                _ => Option::None,"
-  replace = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                _ => eval_where_guard(rest, w, env),"
+  find = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                EvalFlow::Refused(code) => Result::Err(code),\n                _ => Result::Ok(Option::None),"
+  replace = "KStmt::Requires(e) => match eval_expr(e, w, env) {\n                EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),\n                EvalFlow::Refused(code) => Result::Err(code),\n                _ => eval_where_guard(rest, w, env),"
 
 [[mutation]]
 id = "readonly-tape-mutation-allowed"

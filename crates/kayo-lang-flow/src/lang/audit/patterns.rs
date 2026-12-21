@@ -920,26 +920,8 @@ pub fn build_obligation_leg_matrix(
         cases.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut rows = Vec::new();
 
-    // 1. Declared `[[obligation]]` rows (prefer structured `witness_cases`, fallback to legacy `matched`).
     for ob in obligations {
-        let covered_by: Vec<String> = if ob.witness_cases.is_empty() {
-            let mut witnesses: BTreeSet<String> = BTreeSet::new();
-            for m in &ob.matched {
-                if let Some(cid) = m.strip_prefix("case:") {
-                    witnesses.insert(cid.to_owned());
-                } else if let Some((_, cid)) = m.rsplit_once('@') {
-                    witnesses.insert(cid.to_owned());
-                } else if let Some(rest) = m.strip_prefix("refusal:")
-                    && let Some((_, paren)) = rest.split_once('(')
-                    && let Some(cid) = paren.strip_suffix(')')
-                {
-                    witnesses.insert(cid.to_owned());
-                }
-            }
-            witnesses.into_iter().collect()
-        } else {
-            ob.witness_cases.clone()
-        };
+        let covered_by = obligation_witness_cases(ob);
         let leg_covered = compute_leg_join(&covered_by, &case_by_id, leg_names);
         rows.push(ObligationLegRow {
             obligation_id: ob.id.clone(),
@@ -966,6 +948,52 @@ pub fn build_obligation_leg_matrix(
     }
 
     rows
+}
+
+/// Witness case IDs of a declared obligation: structured `witness_cases` when present, otherwise
+/// the case IDs recoverable from the legacy `matched` tags.
+#[must_use]
+pub fn obligation_witness_cases(ob: &ObligationRow) -> Vec<String> {
+    if !ob.witness_cases.is_empty() {
+        return ob.witness_cases.clone();
+    }
+    let mut witnesses: BTreeSet<String> = BTreeSet::new();
+    for m in &ob.matched {
+        if let Some(cid) = m.strip_prefix("case:") {
+            witnesses.insert(cid.to_owned());
+        } else if let Some((_, cid)) = m.rsplit_once('@') {
+            witnesses.insert(cid.to_owned());
+        } else if let Some(rest) = m.strip_prefix("refusal:")
+            && let Some((_, paren)) = rest.split_once('(')
+            && let Some(cid) = paren.strip_suffix(')')
+        {
+            witnesses.insert(cid.to_owned());
+        }
+    }
+    witnesses.into_iter().collect()
+}
+
+/// Attributes killed mutants to their killer cases (`case::projection` keys fall back to the base
+/// case ID) so corpus minimization never marks a sole mutant witness redundant.
+pub fn backfill_mutants_killed<'a>(
+    cases: &mut [CaseAuditEntry],
+    kills: impl IntoIterator<Item = (&'a str, &'a str)>,
+) {
+    let index: BTreeMap<String, usize> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id.clone(), i))
+        .collect();
+    for (mutant, killer) in kills {
+        let base_id = killer.split("::").next().unwrap_or(killer);
+        let Some(&i) = index.get(killer).or_else(|| index.get(base_id)) else {
+            continue;
+        };
+        let killed = &mut cases[i].mutants_killed;
+        if !killed.iter().any(|m| m == mutant) {
+            killed.push(mutant.to_owned());
+        }
+    }
 }
 
 fn compute_leg_join(
@@ -1173,7 +1201,7 @@ pub fn compute_corpus_minimization(
     // 2c. Declared `[[obligation]]` and standalone `[[fmt_pattern]]` witnesses.
     for ob in obligations {
         let tag = format!("declared::{}", ob.id);
-        for cid in &ob.witness_cases {
+        for cid in &obligation_witness_cases(ob) {
             let base_id = cid.split("::").next().unwrap_or(cid.as_str());
             let key = if eligible_ids.contains(cid.as_str()) {
                 cid.as_str()
@@ -1308,5 +1336,127 @@ pub fn compute_corpus_minimization(
         minimal_spanning_cases,
         unique_witness_cases,
         zero_marginal_cases,
+    }
+}
+
+#[cfg(test)]
+mod witness_tests {
+    use super::super::review::{CaseReviewInfo, CaseReviewStatus};
+    use super::{
+        BTreeMap, CaseAuditEntry, ObligationRow, backfill_mutants_killed,
+        compute_corpus_minimization, obligation_witness_cases,
+    };
+
+    fn case(id: &str) -> CaseAuditEntry {
+        CaseAuditEntry {
+            id: id.to_owned(),
+            path: format!("{id}.kayo"),
+            group_key: "corpus".to_owned(),
+            group_label: "Corpus".to_owned(),
+            description: String::new(),
+            outcome_kind: "finished".to_owned(),
+            outcome_summary: "1".to_owned(),
+            legs: BTreeMap::new(),
+            parity_ok: true,
+            mutants_killed: Vec::new(),
+            mutants_survived: Vec::new(),
+            rule_hits: BTreeMap::from([("M::r".to_owned(), 1)]),
+            review: CaseReviewInfo {
+                blake3: String::new(),
+                short_hash: String::new(),
+                status: CaseReviewStatus::Approved,
+                approved_commit: None,
+                reviewer: None,
+                reason: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff: None,
+                outcome_drifted: false,
+            },
+            source: String::new(),
+        }
+    }
+
+    fn obligation(matched: &[&str], witness_cases: &[&str]) -> ObligationRow {
+        ObligationRow {
+            id: "ob".to_owned(),
+            category: String::new(),
+            description: String::new(),
+            reached: true,
+            matched: matched.iter().map(|&s| s.to_owned()).collect(),
+            missing: Vec::new(),
+            witness_cases: witness_cases.iter().map(|&s| s.to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn backfilled_mutant_kills_make_their_killer_load_bearing() {
+        let mut cases = vec![case("a"), case("b")];
+        let before = compute_corpus_minimization(
+            &cases,
+            &BTreeMap::new(),
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(before.zero_marginal_cases, vec!["b".to_owned()]);
+
+        backfill_mutants_killed(
+            &mut cases,
+            [
+                ("spec::m1", "b::proj"),
+                ("curated-1", "b"),
+                ("spec::m1", "b"),
+                ("orphan", "missing"),
+            ],
+        );
+        assert_eq!(
+            cases[1].mutants_killed,
+            vec!["spec::m1".to_owned(), "curated-1".to_owned()]
+        );
+        assert!(cases[0].mutants_killed.is_empty());
+
+        let after = compute_corpus_minimization(
+            &cases,
+            &BTreeMap::new(),
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(after.minimal_spanning_cases, vec!["b".to_owned()]);
+        assert_eq!(after.zero_marginal_cases, vec!["a".to_owned()]);
+        assert!(
+            after
+                .unique_witness_cases
+                .iter()
+                .any(|row| row.case_id == "b"
+                    && row.unique_obligations.contains(&"mutant::spec::m1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn minimization_and_matrix_share_legacy_obligation_witnesses() {
+        let legacy = obligation(&["case:a", "rule@b", "refusal:E1(c)", "spec:syntax.kayo"], &[]);
+        assert_eq!(obligation_witness_cases(&legacy), ["a", "b", "c"]);
+        let structured = obligation(&["case:a"], &["z"]);
+        assert_eq!(obligation_witness_cases(&structured), ["z"]);
+
+        let cases = vec![case("a"), case("b")];
+        let summary = compute_corpus_minimization(
+            &cases,
+            &BTreeMap::new(),
+            &[obligation(&["case:b"], &[])],
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(
+            summary
+                .unique_witness_cases
+                .iter()
+                .any(|row| row.case_id == "b" && row.unique_obligations == ["declared::ob"])
+        );
     }
 }

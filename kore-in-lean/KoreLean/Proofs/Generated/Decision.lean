@@ -61,7 +61,7 @@ theorem generated_text {text root initial : String} {rs : Readings}
     let theory := Standard.withoutExtras admitChoice priority
     budget? x = some (budget x) ∧ ∃ rows,
       runText text root initial rs (budget x) = .ok (some (report rows)) ∧
-      Certified theory Builtin.defaultHost x rows ∧ DecidesReach theory x s rows := by
+      Certified theory defaultCompiler x rows ∧ DecidesReach theory x s rows := by
   let theory := Standard.withoutExtras admitChoice priority
   have h := ready ok
   have witness : P3 theory x :=
@@ -164,7 +164,7 @@ theorem registry_text {text root initial : String} {rs : Readings}
     let theory := GeneratedModel.standard ps priority
     budget? x = some (budget x) ∧ ∃ rows,
       runText text root initial rs (budget x) = .ok (some (report rows)) ∧
-      Certified theory Builtin.defaultHost x rows ∧ DecidesReach theory x s rows := by
+      Certified theory defaultCompiler x rows ∧ DecidesReach theory x s rows := by
   obtain ⟨assign, allowed⟩ := Registry.completion_correct sat
   exact generated_text parsed valid ok ctors seed (Registry.Admissible ps) priority assign allowed
 

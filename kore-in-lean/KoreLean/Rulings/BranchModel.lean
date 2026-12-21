@@ -817,7 +817,7 @@ theorem sound (h : Checked q x) (modelExists : P3 (Structural.standard (Split.st
   · cases e : q.source <;> simp [fork,other,e]
   · cases e : q.source <;> simp [fork,other,e]
 
-theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
+theorem verified {id : String} {host : Exec.HostCompiler} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.branch q⟩ = true) :
     (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with

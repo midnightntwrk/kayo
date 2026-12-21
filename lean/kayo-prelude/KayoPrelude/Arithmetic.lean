@@ -81,6 +81,23 @@ def KayoU256.fromHex (s : String) : Option KayoU256 :=
       | none => none) 0
     res.map KayoU256.ofNat
 
+class KayoBitPattern (α : Type) where
+  bitsNat : α → Nat
+
+instance : KayoBitPattern Int64 where bitsNat x := x.toBitVec.toNat
+instance : KayoBitPattern UInt8 where bitsNat x := x.toNat
+instance : KayoBitPattern UInt16 where bitsNat x := x.toNat
+instance : KayoBitPattern UInt32 where bitsNat x := x.toNat
+instance : KayoBitPattern UInt64 where bitsNat x := x.toNat
+instance : KayoBitPattern KayoU256 where bitsNat x := x.val
+instance : KayoBitPattern Int where bitsNat x := x.toNat
+
+theorem i64_bits_correct (x : Int64) : KayoBitPattern.bitsNat x = x.toBitVec.toNat := rfl
+
+theorem i64_bit_slice (x : Int64) (shift width : Nat) :
+    Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat x) shift) (2 ^ width - 1) =
+    Nat.land (Nat.shiftRight x.toBitVec.toNat shift) (2 ^ width - 1) := rfl
+
 class KayoInt (α : Type) where
   kAdd : α → α → KayoRes α
   kSub : α → α → KayoRes α
@@ -380,5 +397,150 @@ theorem kayoCheckI64_ok_iff (x : Int) :
 @[simp] theorem i64_rem_zero (a : Int64) : kayoI64Rem a 0 = .refused "div-by-zero" := rfl
 @[simp] theorem i64_checked_div_zero (a : Int64) : kayoI64CheckedDiv a 0 = none := rfl
 @[simp] theorem i64_checked_rem_zero (a : Int64) : kayoI64CheckedRem a 0 = none := rfl
+
+section
+variable {n : Nat}
+
+def kayoClz (a : BitVec n) : BitVec n :=
+  BitVec.ofNat n (if a = 0 then n else n - 1 - Nat.log2 a.toNat)
+
+def kayoCtz (a : BitVec n) : BitVec n :=
+  BitVec.ofNat n (((List.range n).find? a.getLsbD).getD n)
+
+def kayoPopcnt (a : BitVec n) : BitVec n :=
+  BitVec.ofNat n ((List.range n).countP a.getLsbD)
+
+def kayoRotl (a k : BitVec n) := a.rotateLeft (k.toNat % n)
+def kayoRotr (a k : BitVec n) := a.rotateRight (k.toNat % n)
+
+def kayoLtS (a b : BitVec n) := a.slt b
+def kayoLeS (a b : BitVec n) := a.sle b
+def kayoGtS (a b : BitVec n) := b.slt a
+def kayoGeS (a b : BitVec n) := b.sle a
+
+def kayoDivS (a b : BitVec n) : KayoRes (BitVec n) :=
+  if b = 0 then .refused "div-by-zero"
+  else if a = BitVec.intMin n ∧ b = -1 then .refused "signed-div-overflow"
+  else .ok (a.sdiv b)
+
+def kayoRemS (a b : BitVec n) : KayoRes (BitVec n) :=
+  if b = 0 then .refused "div-by-zero" else .ok (a.srem b)
+
+def kayoCheckedDivS (a b : BitVec n) : Option (BitVec n) :=
+  match kayoDivS a b with | .ok v => some v | _ => none
+
+def kayoCheckedRemS (a b : BitVec n) : Option (BitVec n) :=
+  match kayoRemS a b with | .ok v => some v | _ => none
+
+def kayoShrSMasked (a k : BitVec n) := a.sshiftRight (k.toNat % n)
+def kayoShrSSat (a k : BitVec n) := a.sshiftRight (min k.toNat (n - 1))
+
+def kayoSext (a : BitVec n) (m : UInt32) : KayoRes (BitVec n) :=
+  if m.toNat = 0 then .refused "sext-zero-width"
+  else if n ≤ m.toNat then .ok a
+  else .ok ((a.truncate m.toNat).signExtend n)
+
+theorem kayoDivS_ok_mul_add {a b q r : BitVec n}
+    (hq : kayoDivS a b = .ok q) (hr : kayoRemS a b = .ok r) :
+    q * b + r = a := by
+  unfold kayoDivS at hq
+  split at hq
+  · contradiction
+  next hb =>
+    split at hq
+    · contradiction
+    next safe =>
+      have h := BitVec.toInt_sdiv_of_ne_or_ne a b (by
+        by_cases ha : a = BitVec.intMin n
+        · exact .inr fun h => safe ⟨ha, h⟩
+        · exact .inl ha)
+      rw [kayoRemS, ite_eq_right hb] at hr
+      cases hq
+      cases hr
+      have eq := Int.tdiv_mul_add_tmod a.toInt b.toInt
+      rw [← h, ← BitVec.toInt_srem] at eq
+      simpa only [BitVec.ofInt_add, BitVec.ofInt_mul, BitVec.ofInt_toInt] using
+        congrArg (BitVec.ofInt n) eq
+
+theorem kayoShrSSat_eq_masked_of_lt (a k : BitVec n) (h : k.toNat < n) :
+    kayoShrSSat a k = kayoShrSMasked a k := by
+  rw [kayoShrSSat, kayoShrSMasked, Nat.mod_eq_of_lt h, Nat.min_eq_left (by omega)]
+
+theorem kayoRotl_rotr_inv (a k : BitVec n) : kayoRotr (kayoRotl a k) k = a := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hk := Nat.mod_lt k.toNat (show 0 < n by omega)
+  rw [kayoRotr, kayoRotl, BitVec.getLsbD_rotateRight_of_lt hk]
+  split
+  · rw [BitVec.getLsbD_rotateLeft_of_le hk, ite_eq_right (by omega),
+        decide_eq_true (by omega), Bool.true_and, Nat.add_sub_cancel_left]
+  · rw [decide_eq_true hi, Bool.true_and, BitVec.getLsbD_rotateLeft_of_le hk,
+        ite_eq_left (by omega), Nat.add_sub_of_le (by omega)]
+
+theorem kayoRemS_intMin_negOne (hn : 0 < n) :
+    kayoRemS (BitVec.intMin n) (-1) = .ok 0 := by
+  have h : (-1 : BitVec n) ≠ 0 := mt BitVec.neg_one_eq_zero_iff.mp (Nat.ne_of_gt hn)
+  rw [kayoRemS, ite_eq_right h]
+  congr 1
+  apply BitVec.srem_zero_of_dvd
+  have he : (-1 : BitVec n) = BitVec.allOnes n := BitVec.neg_one_eq_allOnes
+  rw [he, BitVec.toInt_allOnes, ite_eq_left hn]
+  simp
+
+end
+
+class KayoFixedWidth (α : Type) where
+  kClz : α → α
+  kCtz : α → α
+  kPopcnt : α → α
+  kRotl : α → α → α
+  kRotr : α → α → α
+  kLtS : α → α → Bool
+  kLeS : α → α → Bool
+  kGtS : α → α → Bool
+  kGeS : α → α → Bool
+  kDivS : α → α → KayoRes α
+  kRemS : α → α → KayoRes α
+  kCheckedDivS : α → α → Option α
+  kCheckedRemS : α → α → Option α
+  kShrSMasked : α → α → α
+  kShrSSat : α → α → α
+  kSext : α → UInt32 → KayoRes α
+
+@[instance_reducible] def KayoFixedWidth.ofBits {α : Type} {n : Nat}
+    (bits : α → BitVec n) (wrap : BitVec n → α) : KayoFixedWidth α where
+  kClz a := wrap (kayoClz (bits a))
+  kCtz a := wrap (kayoCtz (bits a))
+  kPopcnt a := wrap (kayoPopcnt (bits a))
+  kRotl a k := wrap (kayoRotl (bits a) (bits k))
+  kRotr a k := wrap (kayoRotr (bits a) (bits k))
+  kLtS a b := kayoLtS (bits a) (bits b)
+  kLeS a b := kayoLeS (bits a) (bits b)
+  kGtS a b := kayoGtS (bits a) (bits b)
+  kGeS a b := kayoGeS (bits a) (bits b)
+  kDivS a b := wrap <$> kayoDivS (bits a) (bits b)
+  kRemS a b := wrap <$> kayoRemS (bits a) (bits b)
+  kCheckedDivS a b := wrap <$> kayoCheckedDivS (bits a) (bits b)
+  kCheckedRemS a b := wrap <$> kayoCheckedRemS (bits a) (bits b)
+  kShrSMasked a k := wrap (kayoShrSMasked (bits a) (bits k))
+  kShrSSat a k := wrap (kayoShrSSat (bits a) (bits k))
+  kSext a m := wrap <$> kayoSext (bits a) m
+
+instance : KayoFixedWidth UInt8 := .ofBits UInt8.toBitVec UInt8.ofBitVec
+instance : KayoFixedWidth UInt16 := .ofBits UInt16.toBitVec UInt16.ofBitVec
+instance : KayoFixedWidth UInt32 := .ofBits UInt32.toBitVec UInt32.ofBitVec
+instance : KayoFixedWidth UInt64 := .ofBits UInt64.toBitVec UInt64.ofBitVec
+instance : KayoFixedWidth KayoU256 := .ofBits KayoU256.bits KayoU256.mk
+
+example : KayoFixedWidth.kDivS (249 : UInt8) 3 = .ok 254 := rfl
+example : KayoFixedWidth.kRemS (249 : UInt8) 3 = .ok 255 := rfl
+example : KayoFixedWidth.kCheckedDivS (128 : UInt8) 255 = none := rfl
+example : KayoFixedWidth.kCheckedRemS (128 : UInt8) 255 = some 0 := rfl
+example : KayoFixedWidth.kSext (0x80 : UInt16) 8 = .ok 0xff80 := rfl
+example : KayoFixedWidth.kShrSMasked (0x80000000 : UInt32) 32 = 0x80000000 := rfl
+example : KayoFixedWidth.kShrSSat (0x80000000 : UInt32) 32 = 0xffffffff := rfl
+example : KayoFixedWidth.kClz (0 : UInt64) = 64 := rfl
+example : KayoFixedWidth.kCtz (0 : KayoU256) = 256 := rfl
+example : KayoFixedWidth.kPopcnt (0x81 : UInt8) = 2 := rfl
 
 end KayoSpec

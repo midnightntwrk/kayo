@@ -1,0 +1,14 @@
+effect Oracle {
+    fn coin(n: Int) -> Bool;
+}
+
+machine Picker [Oracle] {
+    tapes { n: Int, fuel: Int }
+    rule pick {
+        n: x => x + 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+        requires Oracle::coin(x) else { fuel => f - 1; };
+    }
+}

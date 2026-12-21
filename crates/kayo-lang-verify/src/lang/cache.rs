@@ -18,58 +18,126 @@ mod keys;
 pub use keys::*;
 
 #[cfg(not(target_arch = "wasm32"))]
-static DETECTED_EXTERNAL_TOOLS: OnceLock<ExternalToolVersions> = OnceLock::new();
+static LEAN_VERSION: OnceLock<Option<String>> = OnceLock::new();
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug)]
-struct ExternalToolVersions {
-    rustc: Option<String>,
-    z3: Option<String>,
-    lean: Option<String>,
-}
-
-/// Builds [`ToolchainId::current`] populated with lazily probed `rustc -vV`, `z3 --version`,
-/// `lean --version`, and `kore-lean` binary digests on native hosts.
+/// Builds [`ToolchainId::current`] populated with the runtime `rustc -vV` and `z3` identities
+/// (resolved once per process), `lean --version`, and the `kore-lean` binary digest.
 #[must_use]
 pub fn detect_external_tools() -> ToolchainId {
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    #[cfg_attr(target_arch = "wasm32", expect(unused_mut, reason = "no host tools on wasm32"))]
     let mut id = ToolchainId::current();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let probed = DETECTED_EXTERNAL_TOOLS.get_or_init(|| ExternalToolVersions {
-            rustc: runtime_rustc_version(probe_command_stdout("rustc", &["-vV"])),
-            z3: probe_command_stdout("z3", &["--version"]),
-            lean: probe_command_stdout("lean", &["--version"]),
-        });
-        id.rustc_version.clone_from(&probed.rustc);
-        id.z3_version.clone_from(&probed.z3);
-        id.lean_version.clone_from(&probed.lean);
-        if let Some(path) = super::compare::resolve_kore_lean_binary()
-            && let Ok(bytes) = std::fs::read(path)
-        {
-            id.exe_digest.push(':');
-            id.exe_digest.push_str(&blake3::hash(&bytes).to_hex());
-        }
+        use kayo_process::tools::{ResolvedZ3, resolved_rustc, resolved_z3};
+        id.rustc_version = resolved_rustc().map(|rustc| rustc.version_verbose.clone());
+        id.z3_version = resolved_z3().map(ResolvedZ3::cache_label);
+        id.lean_version.clone_from(
+            LEAN_VERSION.get_or_init(|| probe_command_stdout("lean", &["--version"])),
+        );
+        id.kore_lean_digest = kore_lean_digest();
     }
     id
 }
 
-/// Fingerprint the configured hook providers and their execution limits.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStatKey {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+#[cfg(unix)]
+impl FileStatKey {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.size(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+}
+
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStatKey {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
+impl FileStatKey {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self {
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
+
+/// Returns the `BLAKE3` digest of the resolved `kore-lean` binary.
+///
+/// The digest is memoized under the binary's `(dev, ino, size, mtime, ctime)` stat key, so a
+/// long-lived process re-hashes after an in-place rebuild while Nix store paths (fixed `mtime`)
+/// stay distinguished by inode. Non-unix hosts key on `(len, modified)`, which is weaker.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn kore_lean_digest() -> Option<String> {
+    kore_lean_digest_at(&super::compare::resolve_kore_lean_binary()?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn kore_lean_digest_at(path: &std::path::Path) -> Option<String> {
+    type Memo = Option<(std::path::PathBuf, FileStatKey, String)>;
+    static MEMO: std::sync::Mutex<Memo> = std::sync::Mutex::new(None);
+
+    let file = std::fs::File::open(path).ok()?;
+    let stat = FileStatKey::of(&file.metadata().ok()?);
+    let mut memo = MEMO.lock().ok()?;
+    if let Some((memo_path, memo_stat, digest)) = memo.as_ref()
+        && memo_path == path
+        && *memo_stat == stat
+    {
+        return Some(digest.clone());
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-lang-verify:v1:kore-lean-binary\0");
+    let mut reader: &std::fs::File = &file;
+    std::io::copy(&mut reader, &mut hasher).ok()?;
+    let digest = hasher.finalize().to_hex().to_string();
+    *memo = Some((path.to_path_buf(), stat, digest.clone()));
+    drop(memo);
+    Some(digest)
+}
+
+const DOMAIN_HOOKS_DIGEST: &[u8] = b"kayo-lang-verify:v2:hooks-digest\0";
+
+/// Fingerprint the configured hook providers.
+///
+/// Each binding folds its name, its engine identity, and
+/// [`kayo_hooks::WasmHookRuntime::runtime_digest`], which covers the module identity, the
+/// sorted runtime digests of linked providers, the compilation target, the pooling-allocator
+/// mode, and every [`kayo_hooks::GuestPoolConfig`] field.
 #[must_use]
 pub fn compute_hooks_digest(
     wasm_hooks: &std::collections::BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
 ) -> String {
     let mut h = blake3::Hasher::new();
+    h.update(DOMAIN_HOOKS_DIGEST);
+    h.update(&u64::try_from(wasm_hooks.len()).unwrap_or(u64::MAX).to_le_bytes());
     for (name, rt) in wasm_hooks {
         update_len_prefixed(&mut h, name.as_bytes());
         update_len_prefixed(&mut h, rt.engine_identity().as_bytes());
-        let cfg = rt.pool_config();
-        h.update(&cfg.max_instances.to_le_bytes());
-        h.update(&[u8::from(cfg.fallback_to_ondemand)]);
-        h.update(&cfg.fuel_per_call.to_le_bytes());
-        let mem = u64::try_from(cfg.max_memory_bytes).unwrap_or(u64::MAX);
-        h.update(&mem.to_le_bytes());
-        update_len_prefixed(&mut h, rt.wasm_bytes());
+        h.update(&rt.runtime_digest());
     }
     h.finalize().to_hex().to_string()
 }
@@ -189,14 +257,6 @@ impl From<PersistableOutcome> for super::compare::CanonicalOutcome {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn runtime_rustc_version(live: Option<String>) -> Option<String> {
-    live.or_else(|| {
-        let built = kayo_cas_core::rustc_version_verbose();
-        (!built.is_empty()).then(|| built.to_owned())
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn probe_command_stdout(program: &str, args: &[&str]) -> Option<String> {
     let mut spec = kayo_process::ProcessSpec::new(program)
         .args(args)
@@ -230,25 +290,17 @@ mod tests {
         compute_cache_blob_digest,
     };
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn toolchain_prefers_live_rustc_and_falls_back_on_probe_failure() {
-        let live = "live rustc".to_owned();
-        assert_eq!(super::runtime_rustc_version(Some(live.clone())), Some(live));
-        assert_eq!(
-            super::runtime_rustc_version(None).as_deref(),
-            Some(kayo_cas_core::rustc_version_verbose())
-        );
-        if let Some(version) = super::probe_command_stdout("rustc", &["-vV"]) {
-            assert_eq!(super::detect_external_tools().rustc_version, Some(version));
-        }
-    }
-
     #[test]
     fn toolchain_id_digest_is_deterministic_and_sensitive_to_every_tool() {
-        let base = ToolchainId::dev();
-        assert_eq!(base.digest(), ToolchainId::dev().digest());
-        assert_ne!(base.digest(), ToolchainId::current().digest());
+        let base = ToolchainId::ephemeral();
+        assert_eq!(base.digest(), ToolchainId::ephemeral().digest());
+        if kayo_cas_core::exe_fingerprint().is_some() {
+            assert_ne!(base.digest(), ToolchainId::current().digest());
+        }
+        assert_ne!(
+            base.digest(),
+            base.clone().with_kore_lean_digest("abc").digest()
+        );
         assert_ne!(
             base.digest(),
             base.clone().with_rustc_version("rustc 1.90.0").digest()
@@ -288,11 +340,11 @@ mod tests {
         assert_eq!(loaded.payload, b"parent");
 
         let payload_digest = ContentDigest::from_bytes(*blake3::hash(b"input-1").as_bytes());
-        let key_a = CacheKey::new("test-ns", 1, ToolchainId::dev(), payload_digest);
+        let key_a = CacheKey::new("test-ns", 1, ToolchainId::ephemeral(), payload_digest);
         let key_b = CacheKey::new(
             "test-ns",
             1,
-            ToolchainId::dev().with_z3_version("4.13.0"),
+            ToolchainId::ephemeral().with_z3_version("4.13.0"),
             payload_digest,
         );
         let _lease = cache.acquire_lease("test").expect("lease");
@@ -307,6 +359,72 @@ mod tests {
             cache.get_ref("test-ns", &key_b).expect("get ref key_b"),
             None
         );
+    }
+
+    #[test]
+    fn detect_external_tools_has_no_compile_time_rustc() {
+        let source = include_str!("cache.rs");
+        let forbidden = concat!("rustc_version", "_verbose");
+        assert!(!source.contains(forbidden));
+        let detected = super::detect_external_tools();
+        assert_eq!(
+            detected.rustc_version.as_deref(),
+            kayo_process::tools::resolved_rustc().map(|r| r.version_verbose.as_str())
+        );
+        assert!(
+            !detected.exe_digest.contains(':'),
+            "kore-lean digest must live in its own field"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kore_lean_digest_revalidates_on_ctime() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("kore-lean");
+        std::fs::write(&path, b"binary-A").expect("write A");
+        let first = super::kore_lean_digest_at(&path).expect("digest A");
+        assert_eq!(super::kore_lean_digest_at(&path), Some(first.clone()));
+
+        let before = std::fs::metadata(&path).expect("stat A");
+        let mtime = before.modified().expect("mtime A");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            std::fs::write(&path, b"binary-B").expect("rewrite in place");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open B")
+                .set_modified(mtime)
+                .expect("restore mtime");
+            let after = std::fs::metadata(&path).expect("stat B");
+            if (after.ctime(), after.ctime_nsec()) != (before.ctime(), before.ctime_nsec())
+                || std::time::Instant::now() > deadline
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let second = super::kore_lean_digest_at(&path).expect("digest B");
+        assert_ne!(first, second, "same length + restored mtime must still re-hash via ctime");
+    }
+
+    #[test]
+    fn hooks_digest_is_domain_separated_and_reads_runtime_digest() {
+        let empty = std::collections::BTreeMap::new();
+        let digest = super::compute_hooks_digest(&empty);
+        assert_eq!(digest, super::compute_hooks_digest(&empty));
+        assert_ne!(digest, blake3::Hasher::new().finalize().to_hex().to_string());
+        let source = include_str!("cache.rs");
+        let body = source
+            .split("pub fn compute_hooks_digest(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("compute_hooks_digest body");
+        assert!(body.contains(".runtime_digest()"));
+        assert!(!body.contains(".module_identity()"));
     }
 
     #[test]

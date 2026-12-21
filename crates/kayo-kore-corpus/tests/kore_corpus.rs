@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_k_frontend::{CompileOptions, CompiledWorkspace, load_sources_from_disk, lower_modules_parallel};
 use kayo_kore::validate_definition;
+use kayo_telemetry::NullTelemetrySink;
 
 fn report_kore_parity(def: &kayo_kore::Definition, ref_path: &std::path::Path) {
     use kayo_kore::Sentence;
@@ -95,10 +95,10 @@ fn report_kore_parity(def: &kayo_kore::Definition, ref_path: &std::path::Path) {
     assert_eq!(missing_hooked_syms, 0, "all hooked symbols must match reference");
 }
 
-struct BenchTelemetry(std::sync::Mutex<Vec<(kayo_bundle::TelemetryEvent, u64, u64)>>);
+struct BenchTelemetry(std::sync::Mutex<Vec<(kayo_telemetry::TelemetryEvent, u64, u64)>>);
 
-impl kayo_bundle::TelemetrySink for BenchTelemetry {
-    fn record(&self, event: kayo_bundle::TelemetryEvent) {
+impl kayo_telemetry::TelemetrySink for BenchTelemetry {
+    fn record(&self, event: kayo_telemetry::TelemetryEvent) {
         let (mut rss_kb, mut hwm_kb) = (0_u64, 0_u64);
         if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
             for line in status.lines() {

@@ -1,0 +1,25 @@
+enum Op { Inc, Dec, Halt }
+
+fn decode(b: Int) -> Op {
+    if b == 0 { Op::Inc } else { if b == 1 { Op::Dec } else { Op::Halt } }
+}
+
+fn apply(op: Op, n: Int) -> Option<Int> {
+    match op {
+        Op::Inc => Option::Some(n + 1),
+        Op::Dec => Option::Some(n - 1),
+        Op::Halt => Option::None,
+    }
+}
+
+#[stuck(Op::Halt, reason = "Halt ends the program")]
+#[stuck(Op::Inc, reason = "stale: Inc is stepped by `step`")]
+machine Vm {
+    tapes { prog: List<Op>, acc: Int }
+    rule step {
+        prog: [op, rest @ ..] => rest,
+        acc: n => m,
+    } where {
+        let m = apply(op, n)?;
+    }
+}

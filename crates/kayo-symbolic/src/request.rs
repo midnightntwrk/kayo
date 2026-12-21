@@ -378,6 +378,8 @@ pub enum StopReason {
     HostRefused,
     /// Execution exceeded `ExecutionBudget::max_memory_bytes` or a host allocation failed.
     MemoryLimit,
+    /// An internal counter space (fresh-variable ids, arena generation) was exhausted; no verdict.
+    Incomplete,
 }
 
 /// Per-symbol poll attribution recorded when `CoverageConfig::profile_polls` is enabled.

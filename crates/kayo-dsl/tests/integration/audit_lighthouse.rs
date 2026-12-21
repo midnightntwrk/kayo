@@ -1,4 +1,4 @@
-//! Tests for the zero-lies Lighthouse `kayo dsl audit` engine and `REVIEW.toml` sign-off ledger.
+//! Tests for the zero-lies Lighthouse `kayo hillclimb` engine and `REVIEW.toml` sign-off ledger.
 
 use std::path::PathBuf;
 
@@ -372,6 +372,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         run_prove: true,
         next_limit: 10,
         gate: false,
+        paranoid: false,
     };
     let report = run_audit(&flow, &opts).expect("run fast audit");
     assert_eq!(report.mode, "spec-flow");
@@ -742,6 +743,7 @@ id = "div-zero-returns-zero"
         run_prove: true,
         next_limit: 10,
         gate: false,
+        paranoid: false,
     };
     let report = run_audit(&tmp.join("FLOW.toml"), &opts).expect("run spec-flow audit");
     let override_opts = AuditOptions {

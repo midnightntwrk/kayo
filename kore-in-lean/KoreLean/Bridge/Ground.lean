@@ -66,14 +66,14 @@ theorem client (ok : supports x s = true) :
 
 /-- A handwritten invariant on the finite syntax transfers to every
     element of the printed answer in any realizing frame. -/
-theorem safe_run {host : Builtin.Host} {fs : List Pat} {I : State x → Prop}
+theorem safe_run {host : Exec.HostCompiler} {fs : List Pat} {I : State x → Prop}
     {safe : Region w.M.Val} (ok : supports x s = true)
     (run : Answers (Exec.evaluator host) x (.finals fs))
     (hw : w.Realizes std x) (sorted : ρ.Sorted w.sig KSort.var)
     (pres : Preserved (view x s).step I) (init : I (initial x))
     (read : ∀ b y, (view x s).Represents w ρ b y → I b → safe y) :
     Included (w.M.unionOf ρ fs) safe :=
-  Presentation.safe_run (d := view x s) (a := initial x) (prepared_sound std host ok)
+  Presentation.safe_run (d := view x s) (a := initial x) (prepared_sound std (host x) ok)
     run rfl (ready ok).sort hw sorted (covers (ready ok) hw sorted) pres init read
 
 end KoreLean.Bridge.Ground

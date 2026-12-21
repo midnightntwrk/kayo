@@ -212,7 +212,15 @@ fn self_hosted_project() {
             let files = LeanBackend::emit_modular(core, &prelude())
                 .expect("modular package")
                 .files;
-            assert_eq!(files.len(), core.modules.len() + 4);
+            assert!(
+                files.len() > core.modules.len() + 4,
+                "modular emission must emit sharded Decls/Cmp/Canon/Eqns files, got {}",
+                files.len()
+            );
+            assert!(
+                files.iter().any(|f| f.path.ends_with("Spec/AstDecls.lean")),
+                "modular emission must shard Spec/AstDecls.lean"
+            );
             for file in files.iter().chain(&compiled.lean.files) {
                 assert!(
                     !file.contents.contains("partial def") && !file.contents.contains("KoreLean"),
@@ -917,8 +925,8 @@ test t { key_order() }
         "Map law parameter must carry unbundled WF hypothesis: {main_src}"
     );
     assert!(
-        main_src.contains("∀ (__kayo_fuel : Nat) (__res : Bool), __kayo_law_partial_law_fuel __kayo_fuel"),
-        "Law calling partial fn must emit fuel-independent statement: {main_src}"
+        main_src.contains("FuelLawValid (fun __kayo_fuel => __kayo_law_partial_law_fuel __kayo_fuel __KayoHooks.empty n)"),
+        "Law calling partial fn must emit non-vacuous FuelLawValid statement: {main_src}"
     );
     p.probe(
         r"

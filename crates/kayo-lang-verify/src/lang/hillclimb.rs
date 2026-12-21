@@ -280,12 +280,16 @@ fn prop_typestate_native_compile_fail(cases: &[(String, PathBuf, String)]) -> Pr
             }) else {
                 continue;
             };
+            let valid_rule = m.rules.iter().find(|r| {
+                r.name != wrong_rule.name && emits_typestate_method(m, r, &first_state.name)
+            });
             checked += 1;
             match verify_negative_typestate_compile(
                 &core,
                 &m.name,
                 &first_state.name,
                 &wrong_rule.name,
+                valid_rule.map(|r| r.name.as_str()),
             ) {
                 Ok(true) => passed += 1,
                 Ok(false) => failures.push(format!(
@@ -304,11 +308,86 @@ fn prop_typestate_native_compile_fail(cases: &[(String, PathBuf, String)]) -> Pr
     }
 }
 
+/// Mirrors the `NativeLayer` condition under which rule `r` becomes a typestate method on the
+/// handle of state `from`.
+fn emits_typestate_method(
+    m: &super::core_ir::CoreMachine,
+    r: &super::core_ir::RuleDecl,
+    from: &str,
+) -> bool {
+    let (Some(_), Some(st)) = (&r.input, &r.state_trans) else {
+        return false;
+    };
+    if !r.extra_inputs.is_empty()
+        || matches!(
+            st.to,
+            super::core_ir::Expr::If { .. } | super::core_ir::Expr::Match { .. }
+        )
+        || super::core_ir::state_pat_name(&st.from) != from
+    {
+        return false;
+    }
+    let to = super::core_ir::state_expr_name(&st.to);
+    m.states
+        .iter()
+        .find(|s| s.name == to)
+        .is_some_and(|s| matches!(s.kind, super::core_ir::VariantKind::Unit))
+}
+
+fn typestate_handle_name(machine: &str, state: &str) -> String {
+    if matches!(state, "Step" | "Tapes" | "State" | "Trace" | "Yield") {
+        format!("{machine}StateHandle_{state}")
+    } else {
+        format!("{machine}{state}")
+    }
+}
+
+/// Zero-argument associated-function probe: it names the rule as a path on the typestate
+/// handle, so arity and argument types cannot make it fail.
+fn typestate_probe_src(machine: &str, state: &str, rule: Option<&str>) -> String {
+    let handle = typestate_handle_name(machine, state);
+    match rule {
+        Some(rule) => format!(
+            "pub fn probe() {{ let _ = spec::{handle}::{}; }}\n",
+            super::backend::native::types::bare_ident(rule)
+        ),
+        None => format!("pub fn probe() {{ let _ = core::mem::size_of::<spec::{handle}>(); }}\n"),
+    }
+}
+
+/// Accepts a failed negative probe only when every error diagnostic is `E0599` naming `rule`.
+fn negative_probe_is_e0599(stderr: &str, rule: &str) -> bool {
+    let mut saw_e0599 = false;
+    for line in stderr.lines() {
+        let Ok(diag) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if diag.get("level").and_then(serde_json::Value::as_str) != Some("error") {
+            continue;
+        }
+        let message = diag
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let code = diag
+            .get("code")
+            .and_then(|c| c.get("code"))
+            .and_then(serde_json::Value::as_str);
+        match code {
+            Some("E0599") if message.contains(rule) => saw_e0599 = true,
+            None if message.starts_with("aborting due to") => {}
+            _ => return false,
+        }
+    }
+    saw_e0599
+}
+
 fn verify_negative_typestate_compile(
     core: &CoreProgram,
     machine: &str,
     first_state: &str,
     wrong_rule: &str,
+    valid_rule: Option<&str>,
 ) -> Result<bool, String> {
     let output = NativeBackend
         .emit(core)
@@ -322,9 +401,42 @@ fn verify_negative_typestate_compile(
     let dir = std::env::temp_dir().join(format!("kayo-neg-ts-{}-{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let res = run_negative_rustc(&dir, &lib_rs.contents, machine, first_state, wrong_rule);
+    let res = run_negative_rustc(
+        &dir,
+        &lib_rs.contents,
+        machine,
+        first_state,
+        wrong_rule,
+        valid_rule,
+    );
     let _ = fs::remove_dir_all(&dir);
     res
+}
+
+fn compile_typestate_probe(
+    dir: &Path,
+    rlib_path: &Path,
+    name: &str,
+    src: &str,
+) -> Result<kayo_process::ProcessOutput, String> {
+    let probe_path = dir.join(format!("{name}.rs"));
+    fs::write(&probe_path, src).map_err(|e| e.to_string())?;
+    super::compare::native_rustc(dir)?
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "--error-format=json",
+            "--emit=metadata",
+            "--crate-name",
+        ])
+        .arg(name)
+        .arg("-o")
+        .arg(dir.join(format!("lib{name}.rmeta")))
+        .arg("--extern")
+        .arg(format!("spec={}", rlib_path.display()))
+        .arg(&probe_path)
+        .run()
+        .map_err(|e| format!("rustc {name} invoke: {e}"))
 }
 
 fn run_negative_rustc(
@@ -333,11 +445,10 @@ fn run_negative_rustc(
     machine: &str,
     first_state: &str,
     wrong_rule: &str,
+    valid_rule: Option<&str>,
 ) -> Result<bool, String> {
     let lib_path = dir.join("spec.rs");
     let rlib_path = dir.join("libspec.rlib");
-    let neg_path = dir.join("neg.rs");
-    let neg_bin = dir.join("neg");
     fs::write(&lib_path, lib_src).map_err(|e| e.to_string())?;
     let build_lib = super::compare::native_rustc(dir)?
         .args([
@@ -356,20 +467,35 @@ fn run_negative_rustc(
             build_lib.stderr_lossy().trim()
         ));
     }
-    let neg_src = format!(
-        "fn check(s: spec::{machine}{first_state}) {{ let _ = s.{wrong_rule}(0); }}\nfn main() {{}}\n"
-    );
-    fs::write(&neg_path, neg_src).map_err(|e| e.to_string())?;
-    let build_neg = super::compare::native_rustc(dir)?
-        .args(["--edition=2024", "-o"])
-        .arg(&neg_bin)
-        .arg("--extern")
-        .arg(format!("spec={}", rlib_path.display()))
-        .arg(&neg_path)
-        .run()
-        .map_err(|e| format!("rustc neg invoke: {e}"))?;
-    // MUST fail to compile!
-    Ok(!build_neg.success())
+    let positive = compile_typestate_probe(
+        dir,
+        &rlib_path,
+        "pos",
+        &typestate_probe_src(machine, first_state, valid_rule),
+    )?;
+    if !positive.success() {
+        return Err(format!(
+            "typestate-probe-inconclusive: positive control failed: {}",
+            positive.stderr_lossy().trim()
+        ));
+    }
+    let negative = compile_typestate_probe(
+        dir,
+        &rlib_path,
+        "neg",
+        &typestate_probe_src(machine, first_state, Some(wrong_rule)),
+    )?;
+    if negative.success() {
+        return Ok(false);
+    }
+    if negative_probe_is_e0599(&negative.stderr_lossy(), wrong_rule) {
+        Ok(true)
+    } else {
+        Err(format!(
+            "typestate-probe-inconclusive: negative probe failed without a sole E0599 for `{wrong_rule}`: {}",
+            negative.stderr_lossy().trim()
+        ))
+    }
 }
 
 /// Enumerate and execute pre-elaboration semantic AST mutations across valid specs
@@ -1177,4 +1303,76 @@ pub fn run_lean_trace_translation_validation(
         }
     }
     summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn diag(level: &str, code: Option<&str>, message: &str) -> String {
+        serde_json::json!({
+            "$message_type": "diagnostic",
+            "level": level,
+            "message": message,
+            "code": code.map(|c| serde_json::json!({ "code": c, "explanation": null })),
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn typestate_probe_is_zero_arg_associated_fn_path() {
+        assert_eq!(
+            typestate_probe_src("Door", "Closed", Some("open")),
+            "pub fn probe() { let _ = spec::DoorClosed::open; }\n"
+        );
+        assert_eq!(
+            typestate_probe_src("Door", "Closed", Some("loop")),
+            "pub fn probe() { let _ = spec::DoorClosed::r#loop; }\n"
+        );
+        assert_eq!(
+            typestate_probe_src("Door", "Step", None),
+            "pub fn probe() { let _ = core::mem::size_of::<spec::DoorStateHandle_Step>(); }\n"
+        );
+    }
+
+    #[test]
+    fn typestate_probe_controls() {
+        let real = [
+            diag(
+                "error",
+                Some("E0599"),
+                "no function or associated item named `open` found for struct `DoorOpen` in the current scope",
+            ),
+            diag("error", None, "aborting due to 1 previous error"),
+            diag(
+                "failure-note",
+                None,
+                "For more information about this error, try `rustc --explain E0599`.",
+            ),
+        ]
+        .join("\n");
+        assert!(negative_probe_is_e0599(&real, "open"));
+
+        let vacuous_arity = [
+            diag(
+                "error",
+                Some("E0061"),
+                "this method takes 1 argument but 0 arguments were supplied",
+            ),
+            diag("error", None, "aborting due to 1 previous error"),
+        ]
+        .join("\n");
+        assert!(!negative_probe_is_e0599(&vacuous_arity, "open"));
+
+        let wrong_item = diag(
+            "error",
+            Some("E0599"),
+            "no function or associated item named `close` found for struct `DoorOpen`",
+        );
+        assert!(!negative_probe_is_e0599(&wrong_item, "open"));
+
+        let broken_probe = diag("error", Some("E0433"), "failed to resolve: use of undeclared crate");
+        assert!(!negative_probe_is_e0599(&broken_probe, "open"));
+        assert!(!negative_probe_is_e0599("", "open"));
+    }
 }

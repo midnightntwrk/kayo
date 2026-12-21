@@ -15,8 +15,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::core_ir::{
-    CalleeTarget, CoreMachine, CoreProgram, Expr, FnOrigin, GrammarItem, GrammarRhs, MappingDir,
-    Pat, QualTarget, StatePat, TypeExpr, WhereClause,
+    CalleeTarget, CoreMachine, CoreProgram, CovSite, Expr, FnOrigin, GrammarItem, GrammarRhs,
+    MappingDir, Pat, QualTarget, StatePat, TypeExpr, WhereClause,
 };
 
 /// Controls whether intra-function `match` arms & `if` branches are advisory, strict, or disabled.
@@ -165,15 +165,172 @@ pub struct EffectOpSchemaEntry {
     pub obligation_id: String,
 }
 
-/// Pointer-indexed site dispatch table bound to a single borrowed [`CoreProgram`].
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ExprSiteLookup {
-    /// Maps `(&Expr::If as *const Expr as usize)` -> `(then_branch_id, else_branch_id)`.
-    pub(crate) if_branches: BTreeMap<usize, (u32, u32)>,
-    /// Maps `(&Expr::Match as *const Expr as usize)` -> per-arm optional `BranchId` (`None` = skipped).
-    pub(crate) match_arms: BTreeMap<usize, Vec<Option<u32>>>,
-    /// Maps `(&Expr::Match as *const Expr as usize)` -> per-arm optional `bits::...` obligation ID.
-    pub(crate) bits_arms: BTreeMap<usize, Vec<Option<String>>>,
+/// Branch obligations of one dense coverage site, indexed by [`CovSite`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiteEntry {
+    /// `if`: then and else branch IDs.
+    If {
+        /// Then-branch ID.
+        then_id: u32,
+        /// Else-branch ID.
+        else_id: u32,
+    },
+    /// `match`: per-arm branch ID (`None` = forwarding arm) and per-arm `bits::` obligation.
+    Match {
+        /// Per-arm optional branch ID.
+        arms: Vec<Option<u32>>,
+        /// Per-arm optional `bits::...` obligation ID, when any arm has one.
+        bits: Option<Vec<Option<String>>>,
+    },
+}
+
+macro_rules! define_cov_site_walk {
+    ($name:ident $(, $m:tt)?) => {
+        /// Visits every coverage site (`if` / `match`) under `e` in coverage pre-order:
+        /// a site before its children, children in source order.
+        fn $name(e: &$($m)? Expr, f: &mut dyn FnMut(&$($m)? Expr)) {
+            if matches!(e, Expr::If { .. } | Expr::Match { .. }) {
+                f(&$($m)? *e);
+            }
+            match e {
+                Expr::If {
+                    cond,
+                    then_br,
+                    else_br,
+                    ..
+                } => {
+                    $name(cond, f);
+                    $name(then_br, f);
+                    $name(else_br, f);
+                }
+                Expr::Match {
+                    scrutinee, arms, ..
+                } => {
+                    $name(scrutinee, f);
+                    for (_, body) in arms {
+                        $name(body, f);
+                    }
+                }
+                Expr::Let { value, body, .. } => {
+                    $name(value, f);
+                    $name(body, f);
+                }
+                Expr::Try(x, _, _)
+                | Expr::Some(x, _)
+                | Expr::Ok(x, _)
+                | Expr::Err(x, _)
+                | Expr::Unary { expr: x, .. }
+                | Expr::Field { base: x, .. }
+                | Expr::Coerce { value: x, .. }
+                | Expr::IsPat { expr: x, .. }
+                | Expr::Quantifier { pred: x, .. } => $name(x, f),
+                Expr::Tuple(a, b, _)
+                | Expr::Binary { lhs: a, rhs: b, .. }
+                | Expr::ListCons { head: a, tail: b, .. } => {
+                    $name(a, f);
+                    $name(b, f);
+                }
+                Expr::List(es, _)
+                | Expr::Call { args: es, .. }
+                | Expr::QualCall { args: Some(es), .. } => {
+                    for x in es {
+                        $name(x, f);
+                    }
+                }
+                Expr::MethodCall { base, args, .. } => {
+                    $name(base, f);
+                    for x in args {
+                        $name(x, f);
+                    }
+                }
+                Expr::StructLit { base, fields, .. } => {
+                    if let Some(b) = base {
+                        $name(b, f);
+                    }
+                    for (_, x) in fields {
+                        $name(x, f);
+                    }
+                }
+                Expr::CtorStruct { fields, .. } => {
+                    for (_, x) in fields {
+                        $name(x, f);
+                    }
+                }
+                Expr::ListFold {
+                    list, init, body, ..
+                } => {
+                    $name(list, f);
+                    $name(init, f);
+                    $name(body, f);
+                }
+                Expr::Assert { cond, rest, .. } => {
+                    $name(cond, f);
+                    if let Some(r) = rest {
+                        $name(r, f);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+}
+
+define_cov_site_walk!(walk_cov_sites);
+define_cov_site_walk!(walk_cov_sites_mut, mut);
+
+/// Whether `f` contributes coverage sites.
+fn fn_has_cov_sites(f: &crate::lang::core_ir::FnDecl) -> bool {
+    f.origin != FnOrigin::Synthesized
+}
+
+fn site_digest_step(h: &mut blake3::Hasher, fn_name: &str, ordinal: u32, e: &Expr) {
+    h.update(&(fn_name.len() as u64).to_le_bytes());
+    h.update(fn_name.as_bytes());
+    h.update(&ordinal.to_le_bytes());
+    match e {
+        Expr::If { .. } => {
+            h.update(&[0]);
+        }
+        Expr::Match { arms, .. } => {
+            h.update(&[1]);
+            h.update(&(arms.len() as u64).to_le_bytes());
+        }
+        _ => {}
+    }
+}
+
+/// Numbers every coverage site of `fns` densely in coverage pre-order and returns the layout digest.
+///
+/// Sites outside World-1 functions are reset to [`CovSite::UNASSIGNED`] first,
+/// so an expression moved by an edit never keeps a stale site.
+pub(crate) fn assign_cov_sites(fns: &mut [crate::lang::core_ir::FnDecl]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo-cov-sites-v1");
+    let mut next = 0u32;
+    for f in fns.iter_mut() {
+        clear_cov_sites(&mut f.body);
+        if !fn_has_cov_sites(f) {
+            continue;
+        }
+        let mut ordinal = 0u32;
+        let name = f.name.as_str();
+        walk_cov_sites_mut(&mut f.body, &mut |e| {
+            site_digest_step(&mut h, name, ordinal, e);
+            if let Expr::If { site, .. } | Expr::Match { site, .. } = e {
+                *site = CovSite(next);
+            }
+            next = next.saturating_add(1);
+            ordinal = ordinal.saturating_add(1);
+        });
+    }
+    *h.finalize().as_bytes()
+}
+
+fn clear_cov_sites(e: &mut Expr) {
+    if let Expr::If { site, .. } | Expr::Match { site, .. } = e {
+        *site = CovSite::UNASSIGNED;
+    }
+    crate::lang::core_ir::for_each_child_mut(e, &mut clear_cov_sites);
 }
 
 /// Static World-1 coverage schema built once per sealed [`CoreProgram`].
@@ -207,8 +364,147 @@ pub struct CoverageSchema {
     pub static_syntax_paths: Vec<(String, String)>,
     /// Static `bits!` decode/encode field pattern obligations.
     pub static_bits_pairs: Vec<String>,
-    /// Pointer-keyed site lookup valid while the source [`CoreProgram`] remains pinned.
-    pub(crate) site_lookup: ExprSiteLookup,
+    /// Branch obligations per dense [`CovSite`].
+    pub sites: Vec<SiteEntry>,
+    /// Coverage site layout digest of the source program (`CoreProgramData::cov_site_digest`).
+    pub site_digest: [u8; 32],
+    dense: std::sync::OnceLock<DenseLayout>,
+}
+
+/// Families of [`RichCaseCoverage`], in dense counter order.
+const FAMILY_RULE_MATCHED: u16 = 0;
+const FAMILY_RULE_FIRED: u16 = 1;
+const FAMILY_FN: u16 = 2;
+const FAMILY_BRANCH: u16 = 3;
+const FAMILY_EFFECT_OP: u16 = 4;
+const FAMILY_POOL: u16 = 5;
+const FAMILY_BITS: u16 = 6;
+const FAMILY_GRAMMAR_PARSE: u16 = 7;
+const FAMILY_GRAMMAR_LABEL: u16 = 8;
+const FAMILY_GRAMMAR_UNPARSE: u16 = 9;
+const FAMILY_RULE_WINDOW: u16 = 10;
+const FAMILY_CALL_EDGE: u16 = 11;
+const FAMILY_EFFECT_EDGE: u16 = 12;
+const FAMILY_SYNTAX_PATH: u16 = 13;
+const FAMILY_COUNT: usize = 14;
+
+/// Positional counter layout of a [`CoverageSchema`] universe.
+#[derive(Debug, Clone)]
+struct DenseLayout {
+    slots: Vec<(u16, String)>,
+    index: Vec<BTreeMap<String, u32>>,
+    digest: [u8; 32],
+}
+
+impl DenseLayout {
+    fn new(schema: &CoverageSchema) -> Self {
+        let mut slots: Vec<(u16, String)> = Vec::new();
+        for r in &schema.rules {
+            slots.push((FAMILY_RULE_MATCHED, r.key.clone()));
+        }
+        for r in &schema.rules {
+            slots.push((FAMILY_RULE_FIRED, r.key.clone()));
+        }
+        slots.extend(schema.fns.iter().map(|f| (FAMILY_FN, f.name.clone())));
+        slots.extend(
+            schema
+                .branches
+                .iter()
+                .map(|b| (FAMILY_BRANCH, b.obligation_id.clone())),
+        );
+        slots.extend(
+            schema
+                .effect_ops
+                .iter()
+                .map(|e| (FAMILY_EFFECT_OP, e.obligation_id.clone())),
+        );
+        slots.extend(schema.pool_obligations.iter().map(|p| (FAMILY_POOL, p.clone())));
+        slots.extend(schema.static_bits_pairs.iter().map(|b| (FAMILY_BITS, b.clone())));
+        let prods: Vec<&str> = schema
+            .grammar_parse_obligations
+            .iter()
+            .filter_map(|o| o.strip_prefix("grammar_parse::"))
+            .collect();
+        slots.extend(prods.iter().map(|p| (FAMILY_GRAMMAR_PARSE, (*p).to_owned())));
+        slots.extend(prods.iter().map(|p| (FAMILY_GRAMMAR_UNPARSE, (*p).to_owned())));
+        slots.extend(
+            schema
+                .static_rule_windows
+                .iter()
+                .map(|&(a, b)| (FAMILY_RULE_WINDOW, schema.rule_window_id(a, b))),
+        );
+        slots.extend(
+            schema
+                .static_call_edges
+                .iter()
+                .map(|&(a, b)| (FAMILY_CALL_EDGE, schema.call_edge_id(a, b))),
+        );
+        slots.extend(
+            schema
+                .static_effect_edges
+                .iter()
+                .map(|&(a, b)| (FAMILY_EFFECT_EDGE, schema.effect_edge_id(a, b))),
+        );
+        slots.extend(
+            schema
+                .static_syntax_paths
+                .iter()
+                .map(|(p, c)| (FAMILY_SYNTAX_PATH, CoverageSchema::syntax_path_id(p, c))),
+        );
+        let mut index = vec![BTreeMap::new(); FAMILY_COUNT];
+        let mut h = blake3::Hasher::new();
+        h.update(b"kayo-dense-case-coverage-v1");
+        for (i, (fam, key)) in slots.iter().enumerate() {
+            h.update(&fam.to_le_bytes());
+            h.update(&(key.len() as u64).to_le_bytes());
+            h.update(key.as_bytes());
+            index[usize::from(*fam)]
+                .entry(key.clone())
+                .or_insert_with(|| u32::try_from(i).unwrap_or(u32::MAX));
+        }
+        Self {
+            slots,
+            index,
+            digest: *h.finalize().as_bytes(),
+        }
+    }
+}
+
+/// Persisted per-case coverage: positional counters over a [`CoverageSchema`] universe.
+///
+/// `counters` follow the schema layout
+/// `[rule_matched | rule_fired | fn | branch | effect_op | pool | bits | grammar_parse |
+/// grammar_unparse | static rule windows | static call edges | static effect edges |
+/// static syntax paths]`.
+/// `extra` holds `(family, key, count)` entries outside that universe
+/// (grammar labels, dynamic edges, explicit zero counts).
+/// A payload decodes only against a schema with the same `schema_digest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DenseCaseCoverage {
+    /// Digest of the counter layout this payload was written against.
+    pub schema_digest: [u8; 32],
+    /// Positional counters (`0` = not hit).
+    pub counters: Vec<u32>,
+    /// Entries without a static counter slot.
+    pub extra: Vec<(u16, String, u32)>,
+}
+
+impl DenseCaseCoverage {
+    /// Encodes this payload with postcard.
+    ///
+    /// # Errors
+    /// Returns the postcard error if serialization fails.
+    pub fn to_postcard(&self) -> Result<Vec<u8>, postcard::Error> {
+        postcard::to_stdvec(self)
+    }
+
+    /// Decodes a postcard payload.
+    ///
+    /// # Errors
+    /// Returns the postcard error if `bytes` is not a valid payload.
+    pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
+        postcard::from_bytes(bytes)
+    }
 }
 
 impl CoverageSchema {
@@ -225,7 +521,9 @@ impl CoverageSchema {
                 continue;
             }
             for r in &m.rules {
-                if r.name.contains("__") {
+                // Synthesized `__` rules are internal, except else twins (`R__else{k}`), which are
+                // user-visible rule families and get their own `M::<twin>` obligation.
+                if r.name.contains("__") && r.else_of.is_none() {
                     continue;
                 }
                 let id = u32::try_from(rules.len()).unwrap_or(u32::MAX);
@@ -254,11 +552,13 @@ impl CoverageSchema {
         let mut fns = Vec::new();
         let mut fn_index = BTreeMap::new();
         let mut branches = Vec::new();
-        let mut site_lookup = ExprSiteLookup::default();
+        let mut sites = Vec::new();
+        let mut site_hasher = blake3::Hasher::new();
+        site_hasher.update(b"kayo-cov-sites-v1");
         let mut bits_pairs_set = BTreeSet::new();
 
         for f in &program.fns {
-            if f.origin == FnOrigin::Synthesized {
+            if !fn_has_cov_sites(f) {
                 continue;
             }
             let id = u32::try_from(fns.len()).unwrap_or(u32::MAX);
@@ -284,16 +584,15 @@ impl CoverageSchema {
                 is_mapping_decode,
                 is_mapping_encode,
             });
-            let mut site_counter = 0u32;
-            collect_fn_branches(
-                &f.name,
-                &f.body,
-                &mut site_counter,
-                &mut branches,
-                &mut site_lookup,
-                &mut bits_pairs_set,
-            );
+            let mut ordinal = 0u32;
+            let name = f.name.as_str();
+            walk_cov_sites(&f.body, &mut |e| {
+                site_digest_step(&mut site_hasher, name, ordinal, e);
+                sites.push(site_entry(name, e, ordinal, &mut branches, &mut bits_pairs_set));
+                ordinal = ordinal.saturating_add(1);
+            });
         }
+        let site_digest = *site_hasher.finalize().as_bytes();
 
         let mut effect_ops = Vec::new();
         let mut effect_op_index = BTreeMap::new();
@@ -466,35 +765,51 @@ impl CoverageSchema {
             static_effect_edges: effect_edges_set.into_iter().collect(),
             static_syntax_paths: syntax_paths_set.into_iter().collect(),
             static_bits_pairs: bits_pairs_set.into_iter().collect(),
-            site_lookup,
+            sites,
+            site_digest,
+            dense: std::sync::OnceLock::new(),
         }
     }
 
-    /// Returns dense branch IDs for this exact expression in the source program.
-    #[must_use]
-    pub fn if_site(&self, expr: &Expr) -> Option<(u32, u32)> {
-        self.site_lookup
-            .if_branches
-            .get(&(std::ptr::from_ref(expr) as usize))
-            .copied()
+    fn dense_layout(&self) -> &DenseLayout {
+        self.dense.get_or_init(|| DenseLayout::new(self))
     }
 
-    /// Returns the optional branch and bits obligations for a pinned match arm.
+    /// Digest of this schema's dense counter layout ([`DenseCaseCoverage::schema_digest`]).
     #[must_use]
-    pub fn match_site(&self, expr: &Expr, index: usize) -> (Option<u32>, Option<&str>) {
-        let ptr = std::ptr::from_ref(expr) as usize;
-        let branch = self
-            .site_lookup
-            .match_arms
-            .get(&ptr)
-            .and_then(|arms| arms.get(index))
-            .copied()
-            .flatten();
-        let bits = self
-            .site_lookup
-            .bits_arms
-            .get(&ptr)
-            .and_then(|arms| arms.get(index))
+    pub fn dense_digest(&self) -> [u8; 32] {
+        self.dense_layout().digest
+    }
+
+    /// Whether this schema's site layout belongs to `program`.
+    ///
+    /// A schema must only record coverage for a program it matches;
+    /// otherwise dense site IDs would name another program's branches.
+    #[must_use]
+    pub fn matches_program(&self, program: &CoreProgram) -> bool {
+        self.site_digest == program.cov_site_digest
+    }
+
+    /// Returns the then/else branch IDs of an `if` site.
+    #[must_use]
+    pub fn if_site(&self, site: CovSite) -> Option<(u32, u32)> {
+        match self.sites.get(site.index()?)? {
+            SiteEntry::If { then_id, else_id } => Some((*then_id, *else_id)),
+            SiteEntry::Match { .. } => None,
+        }
+    }
+
+    /// Returns the optional branch and bits obligations for arm `index` of a `match` site.
+    #[must_use]
+    pub fn match_site(&self, site: CovSite, index: usize) -> (Option<u32>, Option<&str>) {
+        let Some(SiteEntry::Match { arms, bits }) = site.index().and_then(|i| self.sites.get(i))
+        else {
+            return (None, None);
+        };
+        let branch = arms.get(index).copied().flatten();
+        let bits = bits
+            .as_ref()
+            .and_then(|b| b.get(index))
             .and_then(Option::as_deref);
         (branch, bits)
     }
@@ -755,9 +1070,9 @@ impl RichCoverageCollector {
         }
     }
 
-    /// Records an intra-function `if` branch execution (looked up by pinned `&Expr` pointer).
-    pub fn record_if_branch(&mut self, expr: &Expr, took_then: bool) {
-        if let Some((then_id, else_id)) = self.schema.if_site(expr) {
+    /// Records an intra-function `if` branch execution at dense `site`.
+    pub fn record_if_branch(&mut self, site: CovSite, took_then: bool) {
+        if let Some((then_id, else_id)) = self.schema.if_site(site) {
             let bid = if took_then { then_id } else { else_id };
             self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
         }
@@ -765,8 +1080,8 @@ impl RichCoverageCollector {
 
     /// Records an intra-function `match` arm execution (skipping `?` / pure forwarding arms)
     /// and any associated multi-field `Pat::Bits` (`bits::...`) obligation.
-    pub fn record_match_arm(&mut self, expr: &Expr, arm_idx: usize) {
-        let (branch, bits) = self.schema.match_site(expr, arm_idx);
+    pub fn record_match_arm(&mut self, site: CovSite, arm_idx: usize) {
+        let (branch, bits) = self.schema.match_site(site, arm_idx);
         if let Some(bid) = branch {
             self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
         }
@@ -1057,6 +1372,105 @@ impl RichCaseCoverage {
             .filter(|id| !hits.contains(id))
             .collect()
     }
+
+    /// Encodes this coverage as positional counters over `schema`'s universe.
+    ///
+    /// Lossless: `RichCaseCoverage::from_dense(&self.to_dense(schema), schema) == Some(self)`.
+    #[must_use]
+    pub fn to_dense(&self, schema: &CoverageSchema) -> DenseCaseCoverage {
+        let layout = schema.dense_layout();
+        let mut counters = vec![0u32; layout.slots.len()];
+        let mut extra = Vec::new();
+        let mut put = |fam: u16, key: &str, v: u32| {
+            match layout.index[usize::from(fam)].get(key) {
+                Some(&i) if v > 0 => counters[i as usize] = v,
+                _ => extra.push((fam, key.to_owned(), v)),
+            }
+        };
+        let maps = [
+            (FAMILY_RULE_MATCHED, &self.rule_matched),
+            (FAMILY_RULE_FIRED, &self.rule_fired),
+            (FAMILY_FN, &self.fn_hits),
+            (FAMILY_BRANCH, &self.branch_hits),
+            (FAMILY_EFFECT_OP, &self.effect_op_hits),
+            (FAMILY_GRAMMAR_PARSE, &self.grammar_parse_hits),
+            (FAMILY_GRAMMAR_LABEL, &self.grammar_label_hits),
+            (FAMILY_GRAMMAR_UNPARSE, &self.grammar_unparse_hits),
+        ];
+        for (fam, m) in maps {
+            for (k, &v) in m {
+                put(fam, k, v);
+            }
+        }
+        let sets = [
+            (FAMILY_POOL, &self.pool_hits),
+            (FAMILY_BITS, &self.bits_hits),
+            (FAMILY_RULE_WINDOW, &self.rule_windows_hit),
+            (FAMILY_CALL_EDGE, &self.call_edges_hit),
+            (FAMILY_EFFECT_EDGE, &self.effect_edges_hit),
+            (FAMILY_SYNTAX_PATH, &self.syntax_paths_hit),
+        ];
+        for (fam, s) in sets {
+            for k in s {
+                put(fam, k, 1);
+            }
+        }
+        DenseCaseCoverage {
+            schema_digest: layout.digest,
+            counters,
+            extra,
+        }
+    }
+
+    /// Decodes positional counters written by [`RichCaseCoverage::to_dense`] against `schema`.
+    ///
+    /// Returns `None` when `dense` was written against a different universe
+    /// or names an unknown family, so a stale payload is a cache miss rather than misattributed coverage.
+    #[must_use]
+    pub fn from_dense(dense: &DenseCaseCoverage, schema: &CoverageSchema) -> Option<Self> {
+        let layout = schema.dense_layout();
+        if dense.schema_digest != layout.digest || dense.counters.len() != layout.slots.len() {
+            return None;
+        }
+        let mut out = Self::default();
+        for ((fam, key), &v) in layout.slots.iter().zip(&dense.counters) {
+            if v > 0 {
+                out.insert_family(*fam, key.clone(), v)?;
+            }
+        }
+        for (fam, key, v) in &dense.extra {
+            out.insert_family(*fam, key.clone(), *v)?;
+        }
+        Some(out)
+    }
+
+    fn insert_family(&mut self, fam: u16, key: String, v: u32) -> Option<()> {
+        let map = match fam {
+            FAMILY_RULE_MATCHED => &mut self.rule_matched,
+            FAMILY_RULE_FIRED => &mut self.rule_fired,
+            FAMILY_FN => &mut self.fn_hits,
+            FAMILY_BRANCH => &mut self.branch_hits,
+            FAMILY_EFFECT_OP => &mut self.effect_op_hits,
+            FAMILY_GRAMMAR_PARSE => &mut self.grammar_parse_hits,
+            FAMILY_GRAMMAR_LABEL => &mut self.grammar_label_hits,
+            FAMILY_GRAMMAR_UNPARSE => &mut self.grammar_unparse_hits,
+            _ => {
+                let set = match fam {
+                    FAMILY_POOL => &mut self.pool_hits,
+                    FAMILY_BITS => &mut self.bits_hits,
+                    FAMILY_RULE_WINDOW => &mut self.rule_windows_hit,
+                    FAMILY_CALL_EDGE => &mut self.call_edges_hit,
+                    FAMILY_EFFECT_EDGE => &mut self.effect_edges_hit,
+                    FAMILY_SYNTAX_PATH => &mut self.syntax_paths_hit,
+                    _ => return None,
+                };
+                set.insert(key);
+                return Some(());
+            }
+        };
+        map.insert(key, v);
+        Some(())
+    }
 }
 
 fn state_pat_name(sp: &StatePat) -> String {
@@ -1138,157 +1552,64 @@ fn pat_short_label(pat: &Pat, idx: usize) -> String {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "exhaustive Expr traversal for intra-fn branch obligations")]
-fn collect_fn_branches(
+/// Allocates the branch obligations of the `if` / `match` site `expr`,
+/// the `site`-th site of `fn_name` in coverage pre-order.
+fn site_entry(
     fn_name: &str,
     expr: &Expr,
-    site_counter: &mut u32,
+    site: u32,
     branches: &mut Vec<BranchSchemaEntry>,
-    lookup: &mut ExprSiteLookup,
     bits_pairs: &mut BTreeSet<String>,
-) {
-    match expr {
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            let site = *site_counter;
-            *site_counter += 1;
-            let then_id = u32::try_from(branches.len()).unwrap_or(u32::MAX);
-            branches.push(BranchSchemaEntry {
-                id: then_id,
-                fn_name: fn_name.to_owned(),
-                kind: BranchKind::IfThen,
-                obligation_id: format!("fn_if::{fn_name}#{site}::then"),
-            });
-            let else_id = u32::try_from(branches.len()).unwrap_or(u32::MAX);
-            branches.push(BranchSchemaEntry {
-                id: else_id,
-                fn_name: fn_name.to_owned(),
-                kind: BranchKind::IfElse,
-                obligation_id: format!("fn_if::{fn_name}#{site}::else"),
-            });
-            lookup
-                .if_branches
-                .insert(std::ptr::from_ref(expr) as usize, (then_id, else_id));
-            collect_fn_branches(fn_name, cond, site_counter, branches, lookup, bits_pairs);
-            collect_fn_branches(fn_name, then_br, site_counter, branches, lookup, bits_pairs);
-            collect_fn_branches(fn_name, else_br, site_counter, branches, lookup, bits_pairs);
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            let site = *site_counter;
-            *site_counter += 1;
-            let mut arm_ids = Vec::with_capacity(arms.len());
-            let mut bits_ids = Vec::with_capacity(arms.len());
-            let mut any_bits = false;
-            for (idx, (pat, body)) in arms.iter().enumerate() {
-                if let Pat::Bits(fields) = pat
-                    && fields.len() >= 2
-                {
-                    let bid = format!("bits::{fn_name}#{site}::arm_{idx}");
-                    bits_pairs.insert(bid.clone());
-                    bits_ids.push(Some(bid));
-                    any_bits = true;
-                } else {
-                    bits_ids.push(None);
-                }
-                if is_forwarding_or_prop_arm(pat, body) {
-                    arm_ids.push(None);
-                } else {
-                    let bid = u32::try_from(branches.len()).unwrap_or(u32::MAX);
-                    let lbl = pat_short_label(pat, idx);
-                    branches.push(BranchSchemaEntry {
-                        id: bid,
-                        fn_name: fn_name.to_owned(),
-                        kind: BranchKind::MatchArm,
-                        obligation_id: format!("fn_arm::{fn_name}#{site}::{idx}_{lbl}"),
-                    });
-                    arm_ids.push(Some(bid));
-                }
+) -> SiteEntry {
+    if let Expr::Match { arms, .. } = expr {
+        let mut arm_ids = Vec::with_capacity(arms.len());
+        let mut bits_ids = Vec::with_capacity(arms.len());
+        let mut any_bits = false;
+        for (idx, (pat, body)) in arms.iter().enumerate() {
+            if let Pat::Bits(fields) = pat
+                && fields.len() >= 2
+            {
+                let bid = format!("bits::{fn_name}#{site}::arm_{idx}");
+                bits_pairs.insert(bid.clone());
+                bits_ids.push(Some(bid));
+                any_bits = true;
+            } else {
+                bits_ids.push(None);
             }
-            let expr_ptr = std::ptr::from_ref(expr) as usize;
-            lookup.match_arms.insert(expr_ptr, arm_ids);
-            if any_bits {
-                lookup.bits_arms.insert(expr_ptr, bits_ids);
-            }
-            collect_fn_branches(
-                fn_name,
-                scrutinee,
-                site_counter,
-                branches,
-                lookup,
-                bits_pairs,
-            );
-            for (_, body) in arms {
-                collect_fn_branches(fn_name, body, site_counter, branches, lookup, bits_pairs);
+            if is_forwarding_or_prop_arm(pat, body) {
+                arm_ids.push(None);
+            } else {
+                let bid = u32::try_from(branches.len()).unwrap_or(u32::MAX);
+                let lbl = pat_short_label(pat, idx);
+                branches.push(BranchSchemaEntry {
+                    id: bid,
+                    fn_name: fn_name.to_owned(),
+                    kind: BranchKind::MatchArm,
+                    obligation_id: format!("fn_arm::{fn_name}#{site}::{idx}_{lbl}"),
+                });
+                arm_ids.push(Some(bid));
             }
         }
-        // Traverse child expressions without treating `Expr::Try` as a branch site.
-        Expr::Let { value, body, .. } => {
-            collect_fn_branches(fn_name, value, site_counter, branches, lookup, bits_pairs);
-            collect_fn_branches(fn_name, body, site_counter, branches, lookup, bits_pairs);
+        SiteEntry::Match {
+            arms: arm_ids,
+            bits: any_bits.then_some(bits_ids),
         }
-        Expr::Try(e, _, _)
-        | Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Unary { expr: e, .. }
-        | Expr::Field { base: e, .. }
-        | Expr::Coerce { value: e, .. }
-        | Expr::IsPat { expr: e, .. } => {
-            collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
-        }
-        Expr::Tuple(a, b, _)
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons { head: a, tail: b, .. } => {
-            collect_fn_branches(fn_name, a, site_counter, branches, lookup, bits_pairs);
-            collect_fn_branches(fn_name, b, site_counter, branches, lookup, bits_pairs);
-        }
-        Expr::List(es, _) | Expr::Call { args: es, .. } | Expr::QualCall { args: Some(es), .. } => {
-            for e in es {
-                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
-            }
-        }
-        Expr::MethodCall { base, args, .. } => {
-            collect_fn_branches(fn_name, base, site_counter, branches, lookup, bits_pairs);
-            for e in args {
-                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
-            }
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                collect_fn_branches(fn_name, b, site_counter, branches, lookup, bits_pairs);
-            }
-            for (_, e) in fields {
-                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
-            }
-        }
-        Expr::CtorStruct { fields, .. } => {
-            for (_, e) in fields {
-                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
-            }
-        }
-        Expr::ListFold {
-            list, init, body, ..
-        } => {
-            collect_fn_branches(fn_name, list, site_counter, branches, lookup, bits_pairs);
-            collect_fn_branches(fn_name, init, site_counter, branches, lookup, bits_pairs);
-            collect_fn_branches(fn_name, body, site_counter, branches, lookup, bits_pairs);
-        }
-        Expr::Assert { cond, rest, .. } => {
-            collect_fn_branches(fn_name, cond, site_counter, branches, lookup, bits_pairs);
-            if let Some(r) = rest {
-                collect_fn_branches(fn_name, r, site_counter, branches, lookup, bits_pairs);
-            }
-        }
-        Expr::Quantifier { pred, .. } => {
-            collect_fn_branches(fn_name, pred, site_counter, branches, lookup, bits_pairs);
-        }
-        _ => {}
+    } else {
+        let then_id = u32::try_from(branches.len()).unwrap_or(u32::MAX);
+        branches.push(BranchSchemaEntry {
+            id: then_id,
+            fn_name: fn_name.to_owned(),
+            kind: BranchKind::IfThen,
+            obligation_id: format!("fn_if::{fn_name}#{site}::then"),
+        });
+        let else_id = u32::try_from(branches.len()).unwrap_or(u32::MAX);
+        branches.push(BranchSchemaEntry {
+            id: else_id,
+            fn_name: fn_name.to_owned(),
+            kind: BranchKind::IfElse,
+            obligation_id: format!("fn_if::{fn_name}#{site}::else"),
+        });
+        SiteEntry::If { then_id, else_id }
     }
 }
 

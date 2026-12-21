@@ -135,16 +135,14 @@ instance : Faithful KayoSpec.KayoF32 where
     intro a b h
     change valF32 a.bits.toNat = valF32 b.bits.toNat at h
     simp [valF32, ctor_inj] at h
-    cases a; cases b
-    exact congrArg KayoSpec.KayoF32.mk (BitVec.eq_of_toNat_eq (Int.ofNat.inj h))
+    exact KayoSpec.KayoF32.ext (BitVec.eq_of_toNat_eq (Int.ofNat.inj h))
 
 instance : Faithful KayoSpec.KayoF64 where
   injective := by
     intro a b h
     change valF64 a.bits.toNat = valF64 b.bits.toNat at h
     simp [valF64, ctor_inj] at h
-    cases a; cases b
-    exact congrArg KayoSpec.KayoF64.mk (BitVec.eq_of_toNat_eq (Int.ofNat.inj h))
+    exact KayoSpec.KayoF64.ext (BitVec.eq_of_toNat_eq (Int.ofNat.inj h))
 
 instance : Faithful Bool where
   injective := by

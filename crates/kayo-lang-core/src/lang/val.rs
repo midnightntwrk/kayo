@@ -210,6 +210,16 @@ pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::
             .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
             .then_with(|| v1.cmp(v2))
             .then_with(|| cmp_fields(variant_field_order(e1, v1), f1, f2)),
+        (Val::Ctor(e1, v1, _), Val::CtorStruct(e2, v2, _)) => e1
+            .cmp(e2)
+            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| v1.cmp(v2))
+            .then(Ordering::Less),
+        (Val::CtorStruct(e1, v1, _), Val::Ctor(e2, v2, _)) => e1
+            .cmp(e2)
+            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| v1.cmp(v2))
+            .then(Ordering::Greater),
         (
             Val::Step {
                 machine: m1,
@@ -261,8 +271,255 @@ pub fn ordered_set_elements<'a>(
     elems
 }
 
+/// Shared, sliceable, growable sequence: the window `start..end` of an `Arc<Vec<T>>`.
+///
+/// Cloning and [`SharedSlice::tail_from`] / [`SharedSlice::slice`] are O(1).
+/// [`SharedSlice::push`] appends in place when the buffer is uniquely owned,
+/// so repeated pushes stay amortized O(1).
+/// Equality, ordering, hashing, `Debug` and serde all delegate to the visible `&[T]`,
+/// so they agree with `Vec<T>` over the same elements.
+pub struct SharedSlice<T> {
+    buf: Arc<Vec<T>>,
+    start: usize,
+    end: usize,
+}
+
+/// `List<T>` / `Trace<M>` runtime payload.
+pub type ListVal = SharedSlice<Val>;
+
+impl<T> SharedSlice<T> {
+    /// Empty sequence.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buf: Arc::new(Vec::new()),
+            start: 0,
+            end: 0,
+        }
+    }
+
+    /// The visible elements.
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        &self.buf[self.start..self.end]
+    }
+
+    /// The elements from index `k` on, sharing the buffer.
+    #[must_use]
+    pub fn tail_from(&self, k: usize) -> Self {
+        self.slice(k, self.end - self.start)
+    }
+
+    /// The elements in `from..to` (clamped to the visible length), sharing the buffer.
+    #[must_use]
+    pub fn slice(&self, from: usize, to: usize) -> Self {
+        let len = self.end - self.start;
+        let to = to.min(len);
+        let from = from.min(to);
+        Self {
+            buf: Arc::clone(&self.buf),
+            start: self.start + from,
+            end: self.start + to,
+        }
+    }
+
+    /// Whether this value holds the only reference to its buffer.
+    #[must_use]
+    pub fn is_unique(&self) -> bool {
+        Arc::strong_count(&self.buf) == 1 && Arc::weak_count(&self.buf) == 0
+    }
+
+    /// Capacity of the backing buffer.
+    #[must_use]
+    pub fn buffer_capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+}
+
+impl<T: Clone> SharedSlice<T> {
+    /// Appends `v`.
+    ///
+    /// When the buffer is uniquely owned the push happens in place;
+    /// elements past the window are dropped first,
+    /// and a dead prefix at least as long as the window is compacted away.
+    /// A shared buffer is copied once, window only.
+    pub fn push(&mut self, v: T) {
+        if let Some(b) = Arc::get_mut(&mut self.buf) {
+            b.truncate(self.end);
+            if self.start > 0 && self.start >= self.end - self.start {
+                drop(b.drain(..self.start));
+                self.end -= self.start;
+                self.start = 0;
+            }
+            b.push(v);
+            self.end += 1;
+        } else {
+            let mut nb = Vec::with_capacity((self.end - self.start + 1).next_power_of_two());
+            nb.extend_from_slice(self.as_slice());
+            nb.push(v);
+            self.end = nb.len();
+            self.start = 0;
+            self.buf = Arc::new(nb);
+        }
+    }
+
+    /// Mutable access to a uniquely owned buffer that holds exactly the visible elements.
+    fn make_vec_mut(&mut self) -> &mut Vec<T> {
+        if Arc::get_mut(&mut self.buf).is_none() {
+            self.buf = Arc::new(self.as_slice().to_vec());
+            self.start = 0;
+            self.end = self.buf.len();
+        }
+        let b = Arc::get_mut(&mut self.buf).expect("buffer made unique above");
+        b.truncate(self.end);
+        drop(b.drain(..self.start));
+        self.start = 0;
+        b
+    }
+
+    /// Applies `f` to a uniquely owned `Vec` of the visible elements, then resynchronizes the window.
+    pub fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        let b = self.make_vec_mut();
+        let r = f(b);
+        let len = b.len();
+        self.end = len;
+        r
+    }
+
+    /// The visible elements as an owned `Vec`, reusing the buffer when uniquely owned.
+    #[must_use]
+    pub fn into_vec(self) -> Vec<T> {
+        match Arc::try_unwrap(self.buf) {
+            Ok(mut b) => {
+                b.truncate(self.end);
+                drop(b.drain(..self.start));
+                b
+            }
+            Err(shared) => shared[self.start..self.end].to_vec(),
+        }
+    }
+}
+
+impl<T> Clone for SharedSlice<T> {
+    fn clone(&self) -> Self {
+        Self {
+            buf: Arc::clone(&self.buf),
+            start: self.start,
+            end: self.end,
+        }
+    }
+}
+
+impl<T> Default for SharedSlice<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> std::ops::Deref for SharedSlice<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for SharedSlice<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.make_vec_mut().as_mut_slice()
+    }
+}
+
+impl<T: PartialEq> PartialEq for SharedSlice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Eq> Eq for SharedSlice<T> {}
+
+impl<T: PartialOrd> PartialOrd for SharedSlice<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.as_slice().partial_cmp(other.as_slice())
+    }
+}
+
+impl<T: Ord> Ord for SharedSlice<T> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl<T: std::hash::Hash> std::hash::Hash for SharedSlice<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(self.as_slice(), state);
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for SharedSlice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_slice(), f)
+    }
+}
+
+impl<T> From<Vec<T>> for SharedSlice<T> {
+    fn from(v: Vec<T>) -> Self {
+        let end = v.len();
+        Self {
+            buf: Arc::new(v),
+            start: 0,
+            end,
+        }
+    }
+}
+
+impl<T: Clone> From<&[T]> for SharedSlice<T> {
+    fn from(v: &[T]) -> Self {
+        Self::from(v.to_vec())
+    }
+}
+
+impl<T> FromIterator<T> for SharedSlice<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<T>>())
+    }
+}
+
+impl<T: Clone> Extend<T> for SharedSlice<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        self.with_vec(|b| b.extend(iter));
+    }
+}
+
+impl<T: Clone> IntoIterator for SharedSlice<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a SharedSlice<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for SharedSlice<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(self.as_slice(), s)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for SharedSlice<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        <Vec<T> as serde::Deserialize<'de>>::deserialize(d).map(Self::from)
+    }
+}
+
 /// Runtime value in `kayo-lang` evaluators and CST/unparse bridges.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Val {
     /// `()`
     Unit,
@@ -292,8 +549,8 @@ pub enum Val {
     Err(Box<Self>),
     /// `(a, b)`
     Tuple(Box<Self>, Box<Self>),
-    /// `List<T>` or `Trace<M>`
-    List(Vec<Self>),
+    /// `List<T>` or `Trace<M>`, an O(1)-clone and O(1)-tail shared window.
+    List(ListVal),
     /// `Map<K, V>`, copy-on-write via `Arc` for O(1) store snapshots.
     Map(Arc<BTreeMap<Self, Self>>),
     /// `Set<T>`
@@ -346,14 +603,34 @@ pub enum EvalFlow {
     Incomplete(String),
 }
 
+#[derive(Clone, Default)]
+struct Slot {
+    val: Option<Val>,
+    node: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Undo {
+    slot: u32,
+    prev: Slot,
+}
+
+/// Trail position returned by [`Env::mark`]; [`Env::undo_to`] restores every slot bound after it.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark(usize);
+
 /// Local variable binding environment shared by `const_eval` and `core_eval`.
+///
+/// Slots are indexed by the declaration-local `VarId::id`, which lowering numbers densely from
+/// zero per declaration.
+/// Every [`Env::bind`] records the overwritten slot on an undo trail,
+/// so scoped constructs bind in place and restore with [`Env::undo_to`] instead of cloning.
 #[doc(hidden)]
 #[derive(Default, Clone)]
 pub struct Env {
-    /// Local bindings indexed by `VarId::id`.
-    pub values: BTreeMap<u32, Val>,
-    /// Optional CST provenance node IDs per local binding.
-    pub node_ids: BTreeMap<u32, u64>,
+    slots: Vec<Slot>,
+    trail: Vec<Undo>,
     /// Active `#[decreases(...)]` measure for recursive functions.
     pub measure: Option<(String, kayo_native_rt::KayoInt)>,
 }
@@ -365,37 +642,222 @@ impl Env {
         Self::default()
     }
 
-    /// Merges bindings from `other`.
-    pub fn extend(&mut self, other: Self) {
-        self.values.extend(other.values);
-        self.node_ids.extend(other.node_ids);
+    /// Creates an empty environment with `len` preallocated slots.
+    #[must_use]
+    pub fn with_frame(len: u32) -> Self {
+        Self {
+            slots: vec![Slot::default(); len as usize],
+            ..Self::default()
+        }
     }
 
     /// Looks up a local binding by variable ID.
     #[must_use]
     pub fn get(&self, id: u32) -> Option<&Val> {
-        self.values.get(&id)
-    }
-
-    /// Inserts a local binding, clearing any stale CST provenance node ID.
-    pub fn insert(&mut self, id: u32, v: Val) {
-        self.values.insert(id, v);
-        self.node_ids.remove(&id);
+        self.slots.get(id as usize)?.val.as_ref()
     }
 
     /// Looks up the CST provenance node ID associated with `id`.
     #[must_use]
     pub fn get_node_id(&self, id: u32) -> Option<u64> {
-        self.node_ids.get(&id).copied()
+        self.slots.get(id as usize)?.node
+    }
+
+    /// Binds `id` to `v` with CST provenance `node`, recording the previous slot on the trail.
+    pub fn bind(&mut self, id: u32, v: Val, node: Option<u64>) {
+        let i = id as usize;
+        if i >= self.slots.len() {
+            self.slots.resize(i + 1, Slot::default());
+        }
+        let prev = std::mem::replace(&mut self.slots[i], Slot { val: Some(v), node });
+        self.trail.push(Undo { slot: id, prev });
+    }
+
+    /// Binds `id` to `v`, keeping the slot's current CST node when `node` is `None`.
+    ///
+    /// This reproduces matching into a fresh environment and then merging it,
+    /// where values and node IDs merge independently.
+    pub fn bind_keep_node(&mut self, id: u32, v: Val, node: Option<u64>) {
+        let node = node.or_else(|| self.get_node_id(id));
+        self.bind(id, v, node);
+    }
+
+    /// Inserts a local binding, clearing any stale CST provenance node ID.
+    pub fn insert(&mut self, id: u32, v: Val) {
+        self.bind(id, v, None);
     }
 
     /// Inserts a local binding along with its optional CST provenance node ID.
     pub fn insert_with_node(&mut self, id: u32, v: Val, node_id: Option<u64>) {
-        self.values.insert(id, v);
-        if let Some(nid) = node_id {
-            self.node_ids.insert(id, nid);
-        } else {
-            self.node_ids.remove(&id);
+        self.bind(id, v, node_id);
+    }
+
+    /// Current trail position.
+    #[must_use]
+    pub fn mark(&self) -> Mark {
+        Mark(self.trail.len())
+    }
+
+    /// Restores every slot bound after `m`, newest first.
+    pub fn undo_to(&mut self, m: Mark) {
+        while self.trail.len() > m.0 {
+            let Some(u) = self.trail.pop() else { break };
+            self.slots[u.slot as usize] = u.prev;
         }
     }
+
+    /// The binding of `id` if it was bound after `m` and is still live.
+    #[must_use]
+    pub fn get_since(&self, m: Mark, id: u32) -> Option<&Val> {
+        if self.trail.get(m.0..)?.iter().any(|u| u.slot == id) {
+            self.get(id)
+        } else {
+            None
+        }
+    }
+
+    /// Merges bindings from `other`.
+    ///
+    /// Values and node IDs merge independently:
+    /// a slot that `other` binds without a node keeps this environment's node for it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `other` has more than `u32::MAX` slots.
+    pub fn absorb(&mut self, other: &Self) {
+        for (i, s) in other.slots.iter().enumerate() {
+            if let Some(v) = &s.val {
+                let id = u32::try_from(i).expect("slot index fits VarId");
+                let node = s.node.or_else(|| self.get_node_id(id));
+                self.bind(id, v.clone(), node);
+            }
+        }
+    }
+
+    /// Merges bindings from `other`; see [`Env::absorb`].
+    #[expect(clippy::needless_pass_by_value, reason = "preserves legacy owned-Env extend signature")]
+    pub fn extend(&mut self, other: Self) {
+        self.absorb(&other);
+    }
+
+    /// Runs `f` with a scope whose bindings are undone afterwards on every path.
+    pub fn scoped<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let m = self.mark();
+        let r = f(self);
+        self.undo_to(m);
+        r
+    }
+
+    /// Number of allocated slots.
+    #[must_use]
+    pub fn frame_len(&self) -> usize {
+        self.slots.len()
+    }
 }
+
+/// Number of local slots a declaration needs: one more than the largest `VarId::id` it binds or
+/// references, or zero.
+#[doc(hidden)]
+#[must_use]
+pub fn frame_len_of<'a>(
+    params: impl IntoIterator<Item = u32>,
+    exprs: impl IntoIterator<Item = &'a crate::lang::core_ir::Expr>,
+) -> u32 {
+    let mut max: Option<u32> = params.into_iter().max();
+    let mut note = |id: u32| max = Some(max.map_or(id, |m| m.max(id)));
+    for e in exprs {
+        frame_expr(e, &mut note);
+    }
+    max.map_or(0, |m| m.saturating_add(1))
+}
+
+fn frame_expr(e: &crate::lang::core_ir::Expr, note: &mut dyn FnMut(u32)) {
+    use crate::lang::core_ir::{Expr, QueryClause};
+    match e {
+        Expr::Var(v, _) => note(v.id),
+        Expr::Quantifier { var, list_id, .. } => {
+            note(var.id);
+            note(list_id.id);
+        }
+        Expr::ListFold {
+            acc_var, elem_var, ..
+        } => {
+            note(acc_var.id);
+            note(elem_var.id);
+        }
+        Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => frame_pat(pat, note),
+        Expr::Match { arms, .. } => {
+            for (p, _) in arms {
+                frame_pat(p, note);
+            }
+        }
+        Expr::TemporalMatch {
+            s1, mid, s2, clauses, ..
+        } => {
+            note(s1.id);
+            note(mid.id);
+            note(s2.id);
+            for c in clauses {
+                match c {
+                    QueryClause::Let(p, _) => frame_pat(p, note),
+                    QueryClause::RequiresForall { var, list_id, .. } => {
+                        note(var.id);
+                        note(list_id.id);
+                    }
+                    QueryClause::Requires(_) => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    crate::lang::core_ir::for_each_child(e, &mut |c| frame_expr(c, note));
+}
+
+fn frame_pat(p: &crate::lang::core_ir::Pat, note: &mut dyn FnMut(u32)) {
+    use crate::lang::core_ir::{BitField, FieldPat, Pat};
+    match p {
+        Pat::Bind(v) | Pat::EqVar(v) => note(v.id),
+        Pat::At(v, inner) => {
+            note(v.id);
+            frame_pat(inner, note);
+        }
+        Pat::Or(a, b) | Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
+            frame_pat(a, note);
+            frame_pat(b, note);
+        }
+        Pat::Some(x) | Pat::Ok(x) | Pat::Err(x) | Pat::ListSingle(x) => frame_pat(x, note),
+        Pat::Ctor { args, .. } => {
+            for a in args {
+                frame_pat(a, note);
+            }
+        }
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            for f in fields {
+                match f {
+                    FieldPat::Named(_, p) => frame_pat(p, note),
+                    FieldPat::Shorthand(v) => note(v.id),
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+        Pat::Bits(bfs) => {
+            for bf in bfs {
+                if let BitField::Var { name, .. } = bf {
+                    note(name.id);
+                }
+            }
+        }
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(..)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::ListEmpty => {}
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,7 +2,9 @@
 //! Compositional expression and labeled-block pattern compiler for `NativeLayer` (`A3`).
 
 use super::super::collect_pat_vars;
-use crate::lang::backend::native::types::{TypeCtx, rust_ident, rust_int_lit, rust_type};
+use crate::lang::backend::native::types::{
+    TypeCtx, bare_ident, prefixed_ident, rust_int_lit, rust_type,
+};
 use crate::lang::core_ir::state_pat_name;
 use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, TypeExpr, UnOp,
@@ -95,7 +97,7 @@ impl<'a> EmitCtx<'a> {
             }
             Expr::Bool(b, _) => b.to_string(),
             Expr::Str(s, _) => format!("String::from({s:?})"),
-            Expr::Var(x, _) => format!("({}).clone()", rust_ident(x)),
+            Expr::Var(x, _) => format!("({}).clone()", bare_ident(x)),
             Expr::Const(x, _) => self.emit_var(x),
             Expr::Some(e, _) => {
                 let inner = match expected {
@@ -250,7 +252,7 @@ impl<'a> EmitCtx<'a> {
             }
             return format!("(__kayo_const_{name}).clone()");
         }
-        format!("({}).clone()", rust_ident(name))
+        format!("({}).clone()", bare_ident(name))
     }
 
     fn emit_if(
@@ -270,7 +272,7 @@ impl<'a> EmitCtx<'a> {
         let t = self.emit_expr(then_br, eff);
         let e = self.emit_expr(else_br, eff);
         if let Some(slots) = &self.types.coverage
-            && let Some((a, b)) = slots.schema.if_site(site)
+            && let Some((a, b)) = slots.schema.if_site(site.cov_site())
         {
             return format!(
                 "if {c} {{ __cov::hit({}); {t} }} else {{ __cov::hit({}); {e} }}",
@@ -474,20 +476,20 @@ impl<'a> EmitCtx<'a> {
             return match field {
                 "last" => format!("({b}).last_step()?.clone()"),
                 "first" => format!("({b}).first_step()?.clone()"),
-                _ => format!("({b}).{}.clone()", rust_ident(field)),
+                _ => format!("({b}).{}.clone()", bare_ident(field)),
             };
         }
         if matches!(bt, Some(TypeExpr::List(_))) {
             return match field {
                 "last" => format!("({b}).last().cloned().ok_or(\"missing-field\")?"),
                 "first" => format!("({b}).first().cloned().ok_or(\"missing-field\")?"),
-                _ => format!("({b}).{}.clone()", rust_ident(field)),
+                _ => format!("({b}).{}.clone()", bare_ident(field)),
             };
         }
         if matches!(base.ty(), crate::lang::core_ir::CoreTy::Tapes(_)) {
-            return format!("(*({b}).{}).clone()", rust_ident(field));
+            return format!("(*({b}).{}).clone()", bare_ident(field));
         }
-        format!("({b}).{}.clone()", rust_ident(field))
+        format!("({b}).{}.clone()", bare_ident(field))
     }
 
     fn emit_try(&mut self, e: &Expr) -> String {
@@ -579,7 +581,7 @@ impl<'a> EmitCtx<'a> {
                 &format!("break '{a_lbl}"),
             );
             if let Some(slots) = &self.types.coverage {
-                let (branch, bits) = slots.schema.match_site(site, i);
+                let (branch, bits) = slots.schema.match_site(site.cov_site(), i);
                 if let Some(id) = branch {
                     let _ = write!(pat_code, "__cov::hit({}); ", slots.branch(id));
                 }
@@ -636,7 +638,7 @@ impl<'a> EmitCtx<'a> {
         let mut parts = Vec::new();
         for (fname, fexpr) in fields {
             let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
-            parts.push(format!("{}: {val}", rust_ident(fname)));
+            parts.push(format!("{}: {val}", bare_ident(fname)));
         }
         if let Some(b) = base {
             let b_expr = self.emit_expr(b, b.ty().repr().as_ref());
@@ -665,11 +667,15 @@ impl<'a> EmitCtx<'a> {
             {
                 val = format!("Box::new({val})");
             }
-            parts.push(format!("{}: {val}", rust_ident(fname)));
+            parts.push(format!("{}: {val}", bare_ident(fname)));
         }
         format!("{enum_name}::{variant} {{ {} }}", parts.join(", "))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive qualified builtin and fixed-width op dispatch"
+    )]
     fn emit_qual_call(
         &mut self,
         ns: &str,
@@ -771,7 +777,42 @@ impl<'a> EmitCtx<'a> {
                     B::IntCheckedRem(_) => format!("__kayo_checked_rem::<{rty}>({a0}, {a1})"),
                     B::IntTruncDiv(_) => format!("__kayo_trunc_div::<{rty}>({a0}, {a1})?"),
                     B::IntTruncRem(_) => format!("__kayo_trunc_rem::<{rty}>({a0}, {a1})?"),
-                    _ => format!("({a0}).{}({a1})", rust_ident(op)),
+                    _ => format!("({a0}).{}({a1})", bare_ident(op)),
+                })
+            }
+            B::IntClz(w)
+            | B::IntCtz(w)
+            | B::IntPopcnt(w)
+            | B::IntRotl(w)
+            | B::IntRotr(w)
+            | B::IntLtS(w)
+            | B::IntLeS(w)
+            | B::IntGtS(w)
+            | B::IntGeS(w)
+            | B::IntDivS(w)
+            | B::IntRemS(w)
+            | B::IntCheckedDivS(w)
+            | B::IntCheckedRemS(w)
+            | B::IntShrSMasked(w)
+            | B::IntShrSSat(w)
+            | B::IntSext(w) => {
+                let wty = w.repr();
+                let rty = rust_type(&wty);
+                let mut vals = Vec::with_capacity(as_.len());
+                for (i, arg) in as_.iter().enumerate() {
+                    let ty = if matches!(code, B::IntSext(_)) && i == 1 {
+                        TypeExpr::U32
+                    } else {
+                        wty.clone()
+                    };
+                    vals.push(self.emit_expr(arg, Some(&ty)));
+                }
+                let name = code.fixed_width_op_name().unwrap_or("clz");
+                let call = format!("<{rty} as KayoFixedWidth>::k_{name}({})", vals.join(", "));
+                Some(if matches!(code, B::IntDivS(_) | B::IntRemS(_) | B::IntSext(_)) {
+                    format!("{call}?")
+                } else {
+                    call
                 })
             }
         };
@@ -1172,8 +1213,8 @@ impl<'a> EmitCtx<'a> {
             let hvar = self.hook_ctx_var.as_deref().unwrap_or("__kayo_hooks");
             return format!(
                 "{hvar}.{}.{}({})?",
-                rust_ident(&ns.to_ascii_lowercase()),
-                rust_ident(op),
+                bare_ident(&ns.to_ascii_lowercase()),
+                bare_ident(op),
                 rendered.join(", ")
             );
         }
@@ -1221,7 +1262,11 @@ impl<'a> EmitCtx<'a> {
                     rendered.push("None".to_owned());
                 }
             }
-            return format!("__kayo_fn_{}({})?", rust_ident(callee), rendered.join(", "));
+            return format!(
+                "{}({})?",
+                prefixed_ident("__kayo_fn_", callee),
+                rendered.join(", ")
+            );
         }
         if let Some((ptys, _)) = self.types.queries.get(callee).cloned() {
             let mut rendered: Vec<String> = args
@@ -1231,8 +1276,8 @@ impl<'a> EmitCtx<'a> {
                 .collect();
             rendered.push("__kayo_hooks".to_owned());
             return format!(
-                "__kayo_query_{}({})?",
-                rust_ident(callee),
+                "{}({})?",
+                prefixed_ident("__kayo_query_", callee),
                 rendered.join(", ")
             );
         }
@@ -1244,8 +1289,8 @@ impl<'a> EmitCtx<'a> {
                 .collect();
             rendered.push("__kayo_hooks".to_owned());
             return format!(
-                "__kayo_law_{}({})?",
-                rust_ident(callee),
+                "{}({})?",
+                prefixed_ident("__kayo_law_", callee),
                 rendered.join(", ")
             );
         }
@@ -1257,25 +1302,48 @@ impl<'a> EmitCtx<'a> {
             return format!("__kayo_fn_{callee}({})?", rendered.join(", "));
         }
         let rendered: Vec<String> = args.iter().map(|a| self.emit_expr(a, None)).collect();
-        format!("{}({})", rust_ident(callee), rendered.join(", "))
+        format!("{}({})", bare_ident(callee), rendered.join(", "))
     }
 
     fn emit_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
-        let actual_ty = arg.ty().repr();
+        let actual_ty = match arg {
+            Expr::Var(v, _) => self
+                .locals
+                .get(&v.name_hint)
+                .cloned()
+                .or_else(|| arg.ty().repr()),
+            _ => arg.ty().repr(),
+        };
         let rendered = self.emit_expr(arg, expected);
-        // Project a refined machine trace to its base trace.
+        // Project a refined machine trace (including multi-level refinements) to its base trace.
         if let (Some(TypeExpr::Trace(exp_m)), Some(TypeExpr::Trace(act_m))) = (expected, &actual_ty)
             && let (TypeExpr::Named(base_name, _), TypeExpr::Named(child_name, _)) =
                 (exp_m.as_ref(), act_m.as_ref())
             && base_name != child_name
-            && self
-                .types
-                .machines
-                .get(child_name)
-                .and_then(|m| m.refines.as_ref())
-                .is_some_and(|b| b == base_name)
         {
-            return format!("({rendered}).into_base()");
+            let mut steps = 0usize;
+            let mut cur = child_name.as_str();
+            let mut visited = BTreeSet::new();
+            while cur != base_name.as_str() && visited.insert(cur) {
+                let Some(parent) = self
+                    .types
+                    .machines
+                    .get(cur)
+                    .and_then(|m| m.refines.as_deref())
+                else {
+                    steps = 0;
+                    break;
+                };
+                steps += 1;
+                cur = parent;
+            }
+            if cur == base_name.as_str() && steps > 0 {
+                let mut expr = rendered;
+                for _ in 0..steps {
+                    expr = format!("({expr}).into_base()");
+                }
+                return expr;
+            }
         }
         rendered
     }
@@ -1303,16 +1371,16 @@ impl<'a> EmitCtx<'a> {
         self.locals = saved;
         let lbl = self.fresh("quant");
         let list_ref = if matches!(self.locals.get(list_id), Some(TypeExpr::Trace(_))) {
-            format!("({}).steps()", rust_ident(list_id))
+            format!("({}).steps()", bare_ident(list_id))
         } else {
-            format!("&({})", rust_ident(list_id))
+            format!("&({})", bare_ident(list_id))
         };
         let stop_val = !is_forall;
         format!(
             "'{lbl}: {{ for {} in {list_ref} {{ let {} = ({}).clone(); if ({p_expr}) == {stop_val} {{ break '{lbl} {stop_val}; }} }} {is_forall} }}",
-            rust_ident(var),
-            rust_ident(var),
-            rust_ident(var),
+            bare_ident(var),
+            bare_ident(var),
+            bare_ident(var),
         )
     }
 
@@ -1351,8 +1419,8 @@ impl<'a> EmitCtx<'a> {
         } else {
             l_expr
         };
-        let acc_id = rust_ident(acc_var);
-        let el_id = rust_ident(elem_var);
+        let acc_id = bare_ident(acc_var);
+        let el_id = bare_ident(elem_var);
         format!(
             "{{ let mut {acc_id} = {i_expr}; for {el_id} in {iter_src} {{ {acc_id} = {b_expr}; }} {acc_id} }}"
         )
@@ -1426,9 +1494,9 @@ impl<'a> EmitCtx<'a> {
         };
         format!(
             "'{lbl}: {{ let {steps_var} = {steps_init}; for __i in 0..{steps_var}.len() {{ for __j in (__i + 1)..{steps_var}.len() {{ let {} = {steps_var}[__i].clone(); let {} = {steps_var}[(__i + 1)..__j].to_vec(); let {} = {steps_var}[__j].clone(); {clause_code} break '{lbl} ({then_e}); }} }} {else_e} }}",
-            rust_ident(s1),
-            rust_ident(mid),
-            rust_ident(s2),
+            bare_ident(s1),
+            bare_ident(mid),
+            bare_ident(s2),
         )
     }
 
@@ -1510,8 +1578,8 @@ impl<'a> EmitCtx<'a> {
             self.locals = saved;
             let _ = write!(
                 arms_code,
-                "'{lbl}: {{ {pat_code} return __kayo_input_{machine}_{}(__tapes, __cur_st, {arg_e}, __hooks)?.map(Some).ok_or(\"input-rule-not-enabled\"); }} ",
-                rust_ident(&arm.rule_name)
+                "'{lbl}: {{ {pat_code} return {}(__tapes, __cur_st, {arg_e}, __hooks)?.map(Some).ok_or(\"input-rule-not-enabled\"); }} ",
+                prefixed_ident(&format!("__kayo_input_{machine}_"), &arm.rule_name)
             );
         }
         format!(
@@ -1527,11 +1595,11 @@ impl<'a> EmitCtx<'a> {
         for t in &m.tapes {
             if let Some((_, expr)) = fields.iter().find(|(k, _)| k == &t.name) {
                 let val = self.emit_expr(expr, Some(&t.ty));
-                parts.push(format!("{}: alloc::sync::Arc::new({val})", rust_ident(&t.name)));
+                parts.push(format!("{}: alloc::sync::Arc::new({val})", bare_ident(&t.name)));
             } else {
                 parts.push(format!(
                     "{}: alloc::sync::Arc::new({})",
-                    rust_ident(&t.name),
+                    bare_ident(&t.name),
                     default_for_type(&t.ty)
                 ));
             }
@@ -1542,6 +1610,7 @@ impl<'a> EmitCtx<'a> {
     fn emit_hook_binds_struct(&mut self, _machine: &str, hook_binds: &[HookBind]) -> String {
         let v = self.fresh("hctx");
         let mut out = format!("{{ let mut {v} = __kayo_hooks.clone(); ");
+        let mut inner_counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         for hb in hook_binds {
             if let Some((ptys, rty)) = self
                 .types
@@ -1562,12 +1631,16 @@ impl<'a> EmitCtx<'a> {
                     ),
                 };
                 let r = self.emit_expr(&hb.result, Some(&rty));
+                let slot = inner_counts
+                    .entry((hb.hook.as_str(), hb.op.as_str()))
+                    .or_insert(0);
                 let _ = write!(
                     out,
-                    "{v}.{}.{}_entries.push(({key}, {r})); ",
-                    rust_ident(&hb.hook.to_ascii_lowercase()),
-                    rust_ident(&hb.op)
+                    "{v}.{}.{}_entries.insert({slot}, ({key}, {r})); ",
+                    bare_ident(&hb.hook.to_ascii_lowercase()),
+                    hb.op
                 );
+                *slot += 1;
             }
         }
         let _ = write!(out, "{v} }}");
@@ -1609,12 +1682,13 @@ impl<'a> EmitCtx<'a> {
             .collect();
         format!(
             "({b}).{}({})?",
-            rust_ident(method),
+            bare_ident(method),
             rendered_args.join(", ")
         )
     }
 
     /// Emit compositional pattern-checking statements against reference/value variable `val_var`.
+    #[expect(clippy::too_many_lines, reason = "exhaustive Core IR pattern matcher codegen")]
     pub fn emit_pat_check(
         &mut self,
         out: &mut String,
@@ -1630,8 +1704,12 @@ impl<'a> EmitCtx<'a> {
                 let lit = rust_int_lit(*n, ty);
                 let _ = write!(out, "if ({val_var}) != {lit} {{ {fail_stmt}; }} ");
             }
-            Pat::BigInt(u) => {
-                let lit = wide_literal(u, ty);
+            Pat::BigZ(n) => {
+                let lit = wide_literal(&n.to_string(), Some(&TypeExpr::Int));
+                let _ = write!(out, "if ({val_var}) != {lit} {{ {fail_stmt}; }} ");
+            }
+            Pat::U256(n) => {
+                let lit = format!("KayoU256({:?})", n.0);
                 let _ = write!(out, "if ({val_var}) != {lit} {{ {fail_stmt}; }} ");
             }
             Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits) => {
@@ -1655,7 +1733,7 @@ impl<'a> EmitCtx<'a> {
                 let _ = write!(out, "if ({val_var}).as_str() != {s:?} {{ {fail_stmt}; }} ");
             }
             Pat::Bind(x) | Pat::EqVar(x) => {
-                let rx = rust_ident(x);
+                let rx = bare_ident(x);
                 if matches!(pat, Pat::EqVar(_)) {
                     let _ = write!(out, "if ({val_var}) != {rx} {{ {fail_stmt}; }} ");
                 } else {
@@ -1664,7 +1742,7 @@ impl<'a> EmitCtx<'a> {
                 }
             }
             Pat::At(x, inner) => {
-                let rx = rust_ident(x);
+                let rx = bare_ident(x);
                 if bound.contains(&x.name_hint) {
                     let _ = write!(out, "if ({val_var}) != {rx} {{ {fail_stmt}; }} ");
                 } else {
@@ -1792,7 +1870,7 @@ impl<'a> EmitCtx<'a> {
                 &mut b2,
                 &format!("break '{l2} None"),
             );
-            let rnames: Vec<String> = new_vars.iter().map(|v| rust_ident(v)).collect();
+            let rnames: Vec<String> = new_vars.iter().map(|v| bare_ident(v)).collect();
             let tup = format!("({},)", rnames.join(", "));
             let ov = self.fresh("orv");
             let _ = write!(
@@ -1979,12 +2057,12 @@ impl<'a> EmitCtx<'a> {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
                     let fv = self.fresh("sf");
-                    bindings.push(format!("{}: {fv}", rust_ident(f)));
+                    bindings.push(format!("{}: {fv}", bare_ident(f)));
                     checks.push((f.name_hint.clone(), fv, Pat::Bind(f.clone())));
                 }
                 FieldPat::Named(f, p) => {
                     let fv = self.fresh("sf");
-                    bindings.push(format!("{}: {fv}", rust_ident(f)));
+                    bindings.push(format!("{}: {fv}", bare_ident(f)));
                     checks.push((f.clone(), fv, p.clone()));
                 }
             }
@@ -2036,9 +2114,9 @@ impl<'a> EmitCtx<'a> {
                 FieldPat::Shorthand(f) => {
                     let fty = self.types.struct_field_type(name, ty, &f.name_hint);
                     let access = if is_tapes {
-                        format!("(*({val_var}).{})", rust_ident(f))
+                        format!("(*({val_var}).{})", bare_ident(f))
                     } else {
-                        format!("({val_var}).{}", rust_ident(f))
+                        format!("({val_var}).{}", bare_ident(f))
                     };
                     self.emit_pat_check(
                         out,
@@ -2052,9 +2130,9 @@ impl<'a> EmitCtx<'a> {
                 FieldPat::Named(f, p) => {
                     let fty = self.types.struct_field_type(name, ty, f);
                     let access = if is_tapes {
-                        format!("(*({val_var}).{})", rust_ident(f))
+                        format!("(*({val_var}).{})", bare_ident(f))
                     } else {
-                        format!("({val_var}).{}", rust_ident(f))
+                        format!("({val_var}).{}", bare_ident(f))
                     };
                     self.emit_pat_check(
                         out,
@@ -2131,7 +2209,7 @@ impl<'a> EmitCtx<'a> {
                         ),
                     };
                     let _ = write!(out, "let {ext}: {rty} = {conv}; ");
-                    let rn = rust_ident(name);
+                    let rn = bare_ident(name);
                     if bound.contains(&name.name_hint) {
                         let _ = write!(out, "if {ext} != {rn} {{ {fail_stmt}; }} ");
                     } else {

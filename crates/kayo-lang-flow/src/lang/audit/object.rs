@@ -5,9 +5,7 @@ use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, KORE_LEAN_BUDGET, KORE_LEAN_TIMEOUT_SECS, LegVerdict,
     evaluate_core_leg, evaluate_object_kore, judge_leg, kore_lean_timeout,
 };
-use crate::lang::flow::{
-    KayoFlowManifest, KayoFlowProgramEntry, artifacts::Outcomes, resolve_legs,
-};
+use crate::lang::flow::{KayoFlowManifest, KayoFlowProgramEntry, artifacts::Outcomes};
 use crate::lang::prove::{
     LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3,
     prove_core_laws_with_z3_cached,
@@ -18,7 +16,8 @@ use std::collections::BTreeMap;
 /// Per-invocation overrides of the object driver.
 #[derive(Default)]
 pub struct ObjectOptions<'a> {
-    /// An explicit empty set disables backend comparisons.
+    /// Explicit `--object-legs` request; an explicit empty set disables backend comparisons.
+    /// The effective set is resolved by [`super::EffectiveExecutionPlan`].
     pub legs: Option<Vec<CompareLeg>>,
     /// Maximum concurrent corpus workers.
     pub jobs: Option<usize>,
@@ -221,11 +220,13 @@ impl Driver<'_> {
     }
 }
 
+/// Runs object comparisons over `legs`, both resolved once by the effective execution plan.
 pub(super) fn compare(
     manifest: &KayoFlowManifest,
     cases: &mut [CaseAuditEntry],
     opts: &ObjectOptions<'_>,
     outcomes: &Outcomes<'_>,
+    legs: &[CompareLeg],
     prove: bool,
 ) -> Result<(), LangError> {
     let oracle = &manifest.oracle;
@@ -233,11 +234,7 @@ pub(super) fn compare(
         return Ok(());
     }
     let driver = Driver {
-        legs: match &opts.legs {
-            Some(l) => l.clone(),
-            None if oracle.legs.is_empty() => Vec::new(),
-            None => resolve_legs(&oracle.legs, None)?,
-        },
+        legs: legs.to_vec(),
         prove: prove
             && (oracle.prove
                 || manifest.program.iter().any(|p| {

@@ -423,7 +423,7 @@ machine SigmaProtocol {
       kayo diff <a> <b>       (semantic declaration diff over DefDigest{I,S,T} and reverse-cone blast radius)
       kayo explain <KY####>   (compiler-owned diagnostic code registry + corpus-exercised refusal examples)
       kayo lean audit <dir>   (Lean kernel replay, axiom and declaration checks)
-      kayo build <spec>       (Native, Wasm Component, KORE, Lean 4, WIT, VS Code & Neovim bundles)
+      kayo dsl emit <spec>    (Native, KORE, Lean 4, Tooling; `dsl wit`, `dsl build-component`, `dsl editor-bundle`)
 ```
 
 1. **Self-Hosted Surface Spec + Independent Narrow Core IR Oracle (Zero K Compiler Bloat)**: `kayo-lang` specifies its surface syntax, static checker, and operational semantics in `semantics/kayo-lang/spec/` (`kayo.toml` + `ast.kayo`, `syntax.kayo`, `helpers.kayo`, `check.kayo`, `eval_base.kayo`, `eval.kayo`, `main.kayo`) with a strictly `LR(1)` grammar — zero `.k` dependency. In parallel, `semantics/kayo-lang-ir/` is a small, independent pure-core oracle that parses and executes serialized `kayo core dump` output across all 5 canonical legs, catching compiler/lowering blind spots without duplicating the full surface language.

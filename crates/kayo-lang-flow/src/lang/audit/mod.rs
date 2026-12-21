@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Unified, zero-hardcoding audit report engine (`kayo dsl audit`) for **any** Kayo flow.
+//! Unified, zero-hardcoding audit report engine (`kayo hillclimb`) for **any** Kayo flow.
 //!
 //! Strictly uses Kayo's canonical `terminology.toml` vocabulary:
 //! - `flow` (`FLOW.toml`), `corpus`, `case`
@@ -21,6 +21,8 @@ pub use object::ObjectOptions;
 pub mod grammar_analysis;
 pub mod html;
 pub mod patterns;
+mod plan;
+pub use plan::{Axis, EffectiveExecutionPlan, ManifestPlanInputs, PlanRequest, PlanSource};
 pub use patterns::{
     CorpusMinimizationSummary, FmtPatternSpec, FmtTokenMatcher, HubEdges, ObligationLegRow,
     UniqueWitnessRow, WaiverAuditRow, WaiverScope, WaiverSpec, WaiverStanding,
@@ -295,6 +297,10 @@ pub enum LegsSource {
 
 /// Execution options for [`run_audit`].
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent `kayo hillclimb` switches (mutations, proofs, gate, paranoid kernels)"
+)]
 pub struct AuditOptions {
     /// Origin of the leg selection.
     pub legs_source: LegsSource,
@@ -310,6 +316,40 @@ pub struct AuditOptions {
     pub next_limit: usize,
     /// Enforce soundness and configured gate requirements.
     pub gate: bool,
+    /// Replay Lean proof packages through every bundled external kernel checker
+    /// (`lake check --paranoid`, `lake comparator --paranoid`).
+    pub paranoid: bool,
+}
+
+impl AuditOptions {
+    /// Lowers these options and the object-leg override into an unresolved [`PlanRequest`].
+    #[must_use]
+    pub fn plan_request(&self, object_legs: Option<&[CompareLeg]>) -> PlanRequest {
+        PlanRequest {
+            fast: self.legs_source == LegsSource::Fast,
+            subject_legs: (self.legs_source == LegsSource::Cli).then(|| self.legs.clone()),
+            object_legs: object_legs.map(<[CompareLeg]>::to_vec),
+            prove: (!self.run_prove).then_some(false),
+            mutations: (!self.run_mutations).then_some(false),
+        }
+    }
+
+    fn resolve_plan(
+        &self,
+        object_legs: Option<&[CompareLeg]>,
+        spec_legs: Option<&[CompareLeg]>,
+        oracle_legs: Option<&[CompareLeg]>,
+        flow_meta: &FlowAuditMetadata,
+    ) -> EffectiveExecutionPlan {
+        EffectiveExecutionPlan::resolve(
+            &self.plan_request(object_legs),
+            &ManifestPlanInputs {
+                spec_legs,
+                oracle_legs,
+                needs_proofs: flow_meta.audit.needs_proofs(),
+            },
+        )
+    }
 }
 
 impl Default for AuditOptions {
@@ -325,6 +365,7 @@ impl Default for AuditOptions {
             run_prove: true,
             next_limit: 15,
             gate: false,
+            paranoid: false,
         }
     }
 }
@@ -759,6 +800,9 @@ pub struct ProofAuditSummary {
     pub laws_refuted: usize,
     /// Laws returning `unknown` / inconclusive.
     pub laws_unknown: usize,
+    /// Laws whose prover invocation failed (inconclusive, never counted as refuted).
+    #[serde(default)]
+    pub laws_tool_error: usize,
     /// Per-law details.
     pub laws: Vec<ProofLawRow>,
     /// Rule pairs proved disjoint by Z3.
@@ -922,6 +966,9 @@ pub struct AuditReport {
     /// Wall-clock attribution for this invocation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_timings_ms: Option<Box<PhaseTimingsMs>>,
+    /// Effective execution plan resolved once for this invocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Box<EffectiveExecutionPlan>>,
     /// Corpus execution summary in canonical order.
     pub canonical_legs: Vec<LegHeader>,
     /// Verified outcomes recovered from CAS.
@@ -1153,9 +1200,6 @@ pub fn run_audit_with_objects(
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
     let flow_meta = Box::new(load_flow_audit_metadata(target)?);
-    let mut effective = opts.clone();
-    effective.run_prove |= flow_meta.audit.needs_proofs();
-    let opts = &effective;
     let ledger_path = review_ledger_path(target);
     let ledger = Box::new(load_review_ledger(&ledger_path)?);
     let repo_root = find_git_root(target);

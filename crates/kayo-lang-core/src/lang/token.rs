@@ -203,8 +203,6 @@ pub enum TokenKind {
     /// `#`
     Hash,
 
-    /// Lexer error recovery token (emitted only by [`lex_lossless`]).
-    Error(String),
     /// End of file.
     Eof,
 }
@@ -227,27 +225,6 @@ pub struct Token {
 pub fn lex(src: &str) -> Result<Vec<Token>, LangError> {
     let mut lexer = Lexer::new(src, false);
     lexer.lex_all().map(|(tokens, _)| tokens)
-}
-
-/// Output of resilient lossless lexing ([`lex_lossless`]).
-#[derive(Debug, Clone)]
-pub struct LosslessLex {
-    /// Lexed tokens (including [`TokenKind::Error`] for invalid slices) terminated by `Eof`.
-    pub tokens: Vec<Token>,
-    /// Exact trivia side-table partitioning all non-token bytes.
-    pub trivia: TriviaTable,
-    /// Any lexical errors encountered while scanning.
-    pub errors: Vec<LangError>,
-}
-
-/// Lex a `.kayo` source string losslessly without aborting on lexical errors.
-///
-/// Every byte of `src` belongs to either a [`Token`] or a [`TriviaPiece`] in ascending byte order,
-/// even when `src` contains unterminated strings, unterminated block comments, or invalid tokens.
-#[must_use]
-pub fn lex_lossless(src: &str) -> LosslessLex {
-    let mut lexer = Lexer::new(src, true);
-    lexer.lex_all_resilient()
 }
 
 /// Lex a `.kayo` source string into a [`Token`] stream plus a lossless [`TriviaTable`] recording
@@ -283,91 +260,6 @@ impl<'a> Lexer<'a> {
             col: 1,
             record_trivia,
             trivia: TriviaTable::new(),
-        }
-    }
-
-    fn lex_all_resilient(&mut self) -> LosslessLex {
-        let mut tokens = Vec::new();
-        let mut errors = Vec::new();
-        while self.i < self.bytes.len() {
-            let start = self.i;
-            let start_line = self.line;
-            let start_col = self.col;
-            match self.skip_ws_and_comments() {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(err) => {
-                    // Advance through remaining bytes of unterminated block comment so every byte
-                    // is accounted for losslessly.
-                    while self.i < self.bytes.len() {
-                        if self.bytes[self.i] == b'\n' {
-                            self.line += 1;
-                            self.col = 1;
-                        } else {
-                            self.col += 1;
-                        }
-                        self.i += 1;
-                    }
-                    let slice = self.src.get(start..self.i).unwrap_or("").to_owned();
-                    tokens.push(Token {
-                        kind: TokenKind::Error(slice),
-                        span: Span::new(start, self.i, start_line, start_col),
-                    });
-                    errors.push(err);
-                    break;
-                }
-            }
-            if self.i >= self.bytes.len() {
-                break;
-            }
-            let tok_start = self.i;
-            let tok_line = self.line;
-            let tok_col = self.col;
-            let b = self.bytes[self.i];
-            let res = if b == b'"' {
-                self.lex_string()
-            } else if b.is_ascii_digit() {
-                self.lex_number()
-            } else if b.is_ascii_alphabetic() || b == b'_' {
-                Ok(self.lex_ident_or_kw())
-            } else {
-                self.lex_punct()
-            };
-            match res {
-                Ok(tok) => tokens.push(tok),
-                Err(err) => {
-                    if self.i == tok_start {
-                        // Advance by one full UTF-8 character to keep valid UTF-8 slicing.
-                        let ch_len = self.src[self.i..]
-                            .chars()
-                            .next()
-                            .map_or(1, char::len_utf8);
-                        if self.bytes[self.i] == b'\n' {
-                            self.line += 1;
-                            self.col = 1;
-                        } else {
-                            self.col += 1;
-                        }
-                        self.i += ch_len;
-                    }
-                    let slice = self.src.get(tok_start..self.i).unwrap_or("").to_owned();
-                    tokens.push(Token {
-                        kind: TokenKind::Error(slice),
-                        span: Span::new(tok_start, self.i, tok_line, tok_col),
-                    });
-                    errors.push(err);
-                }
-            }
-        }
-        tokens.push(Token {
-            kind: TokenKind::Eof,
-            span: Span::new(self.bytes.len(), self.bytes.len(), self.line, self.col),
-        });
-        let trivia = std::mem::take(&mut self.trivia);
-        LosslessLex {
-            tokens,
-            trivia,
-            errors,
         }
     }
 
@@ -852,8 +744,9 @@ mod tests {
         let toks = lex(r#""\é""#).expect("lex non-ascii escape");
         assert_eq!(toks.len(), 2);
         assert_eq!(toks[0].kind, TokenKind::Str("\\é".to_owned()));
-        let lossless = lex_lossless(r#""\é""#);
-        assert!(lossless.errors.is_empty());
+        let with_trivia = lex_with_trivia(r#""\é""#).expect("lossless lex non-ascii escape");
+        assert_eq!(with_trivia.tokens, toks);
+        assert!(with_trivia.trivia.pieces.is_empty());
     }
 
     #[test]

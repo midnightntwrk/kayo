@@ -1,0 +1,27 @@
+module
+public import KayoPrelude
+public import Spec.AstDecls
+public import Spec.CheckDecls
+public import Spec.HelpersDecls
+
+@[expose] public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+
+namespace KayoSpec
+structure LowerCtx where
+  vars : (KayoMap String Int)
+  types : (KayoMap String KType)
+  next_id : Int
+  consts : (KayoSet String)
+  env : CheckEnv
+  expected : (Option KType)
+structure PatScope where
+  outer : LowerCtx
+  binders : (KayoMap String Int)
+  seed : (KayoMap String Int)
+
+end KayoSpec

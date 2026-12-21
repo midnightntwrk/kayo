@@ -55,14 +55,11 @@ pub(super) fn emit(
     recursive: bool,
 ) {
     emit_decls(out, scc, items);
-    emit_traversals(out, scc, items, recursive);
+    emit_traversal(out, scc, items, recursive, TraversalKind::Cmp);
+    emit_traversal(out, scc, items, recursive, TraversalKind::Canon);
 }
 
-pub(super) fn emit_decls(
-    out: &mut String,
-    scc: &[&str],
-    items: &BTreeMap<&str, DataItem<'_>>,
-) {
+pub(super) fn emit_decls(out: &mut String, scc: &[&str], items: &BTreeMap<&str, DataItem<'_>>) {
     if scc.len() > 1 {
         out.push_str("mutual\n");
     }
@@ -89,112 +86,113 @@ pub(super) fn emit_decls(
     }
 }
 
-pub(super) fn emit_traversals(
+pub(super) fn emit_traversal(
     out: &mut String,
     scc: &[&str],
     items: &BTreeMap<&str, DataItem<'_>>,
     recursive: bool,
+    kind: TraversalKind,
 ) {
-    for kind in [TraversalKind::Canon, TraversalKind::Cmp] {
-        if kind == TraversalKind::Cmp {
-            for &name in scc {
-                if let DataItem::Enum(e) = items[name]
-                    && e.variants.len() > 1
-                {
-                    let ps = params(&items[name]);
-                    let app = lean_type_app(name, ps);
-                    let mut tps = String::new();
-                    for p in ps {
-                        let _ = write!(tps, " {{{p} : Type}}");
-                    }
-                    let _ = writeln!(out, "def __kayo_tag_{name}{tps} : {app} → Nat");
-                    for (idx, v) in e.variants.iter().enumerate() {
-                        let arity = match &v.kind {
-                            VariantKind::Unit => 0,
-                            VariantKind::Tuple(ts) => ts.len(),
-                            VariantKind::Struct(fs) => fs.len(),
-                        };
-                        let wilds = " _".repeat(arity);
-                        let _ = writeln!(out, "  | .{}{wilds} => {idx}", v.name);
-                    }
+    if kind == TraversalKind::Cmp {
+        for &name in scc {
+            if let DataItem::Enum(e) = items[name]
+                && e.variants.len() > 1
+            {
+                let ps = params(&items[name]);
+                let app = lean_type_app(name, ps);
+                let mut tps = String::new();
+                for p in ps {
+                    let _ = write!(tps, " {{{p} : Type}}");
+                }
+                let _ = writeln!(out, "def __kayo_tag_{name}{tps} : {app} → Nat");
+                for (idx, v) in e.variants.iter().enumerate() {
+                    let arity = match &v.kind {
+                        VariantKind::Unit => 0,
+                        VariantKind::Tuple(ts) => ts.len(),
+                        VariantKind::Struct(fs) => fs.len(),
+                    };
+                    let wilds = " _".repeat(arity);
+                    let _ = writeln!(out, "  | .{}{wilds} => {idx}", v.name);
                 }
             }
         }
-        let mut gen_ctx = Traversal {
-            scc,
-            nested: vec![],
-            kind,
-        };
-        if recursive {
-            out.push_str("mutual\n");
+    }
+    let mut gen_ctx = Traversal {
+        scc,
+        nested: vec![],
+        kind,
+    };
+    if recursive {
+        out.push_str("mutual\n");
+    }
+    for &name in scc {
+        let item = &items[name];
+        let ps = params(item);
+        let app = lean_type_app(name, ps);
+        let binders = gen_ctx.binders(ps);
+        if kind == TraversalKind::Cmp
+            && !recursive
+            && let DataItem::Enum(e) = item
+            && e.variants.len() > 1
+            && e.variants
+                .iter()
+                .all(|v| matches!(v.kind, VariantKind::Unit))
+        {
+            let _ = writeln!(
+                out,
+                "def __kayo_cmp_{name}{binders} (x y : {app}) : Ordering :=\n  compare (__kayo_tag_{name} x) (__kayo_tag_{name} y)"
+            );
+            continue;
         }
-        for &name in scc {
-            let item = &items[name];
-            let ps = params(item);
-            let app = lean_type_app(name, ps);
-            let binders = gen_ctx.binders(ps);
-            if kind == TraversalKind::Cmp
-                && !recursive
-                && let DataItem::Enum(e) = item
-                && e.variants.len() > 1
-                && e.variants.iter().all(|v| matches!(v.kind, VariantKind::Unit))
-            {
+        gen_ctx.header(out, name, &app, &binders, "String");
+        gen_ctx.branches(out, name, item);
+        if recursive {
+            out.push_str("termination_by structural x\n");
+        }
+    }
+    let mut i = 0;
+    while i < gen_ctx.nested.len() {
+        let t = gen_ctx.nested[i].clone();
+        gen_ctx.container(out, i, &t, params(&items[scc[0]]));
+        i += 1;
+    }
+    if recursive {
+        out.push_str("end\n");
+    }
+    for &name in scc {
+        let ps = params(&items[name]);
+        let app = lean_type_app(name, ps);
+        let binders = gen_ctx.binders(ps);
+        match kind {
+            TraversalKind::Canon => {
                 let _ = writeln!(
                     out,
-                    "def __kayo_cmp_{name}{binders} (x y : {app}) : Ordering :=\n  compare (__kayo_tag_{name} x) (__kayo_tag_{name} y)"
+                    "instance{binders} : KayoCanon {app} := ⟨{}⟩",
+                    gen_ctx.function(name)
                 );
-                continue;
+                let _ = writeln!(
+                    out,
+                    "instance{binders} : Repr {app} where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)"
+                );
             }
-            gen_ctx.header(out, name, &app, &binders, "String");
-            gen_ctx.branches(out, name, item);
-            if recursive {
-                out.push_str("termination_by structural x\n");
-            }
-        }
-        let mut i = 0;
-        while i < gen_ctx.nested.len() {
-            let t = gen_ctx.nested[i].clone();
-            gen_ctx.container(out, i, &t, params(&items[scc[0]]));
-            i += 1;
-        }
-        if recursive {
-            out.push_str("end\n");
-        }
-        for &name in scc {
-            let ps = params(&items[name]);
-            let app = lean_type_app(name, ps);
-            let binders = gen_ctx.binders(ps);
-            match kind {
-                TraversalKind::Canon => {
-                    let _ = writeln!(
-                        out,
-                        "instance{binders} : KayoCanon {app} := ⟨{}⟩",
-                        gen_ctx.function(name)
-                    );
-                    let _ = writeln!(
-                        out,
-                        "instance{binders} : Repr {app} where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)"
-                    );
-                }
-                TraversalKind::Cmp => {
-                    let cmp_fn = gen_ctx.function(name);
-                    let _ = writeln!(out, "instance{binders} : KayoCmp {app} := ⟨{cmp_fn}⟩");
-                    let _ = writeln!(
-                        out,
-                        "instance{binders} : BEq {app} := ⟨fun x y => {cmp_fn} x y == .eq⟩"
-                    );
-                    let _ = writeln!(
-                        out,
-                        "instance{binders} : KayoKeyOrd {app} := ⟨fun x y => {cmp_fn} x y == .lt⟩"
-                    );
-                }
+            TraversalKind::Cmp => {
+                let cmp_fn = gen_ctx.function(name);
+                let _ = writeln!(out, "instance{binders} : KayoCmp {app} := ⟨{cmp_fn}⟩");
+                let _ = writeln!(
+                    out,
+                    "instance{binders} : BEq {app} := ⟨fun x y => {cmp_fn} x y == .eq⟩"
+                );
+                let _ = writeln!(
+                    out,
+                    "instance{binders} : KayoKeyOrd {app} := ⟨fun x y => {cmp_fn} x y == .lt⟩"
+                );
             }
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TraversalKind {
+pub(super) enum TraversalKind {
     Canon,
     Cmp,
 }

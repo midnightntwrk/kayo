@@ -17,7 +17,17 @@ structure ValidGraph (b : Backend) (x : Request) (fs : List Pat) (rows : Certifi
   outputs : fs = Exec.outputs rows
   checked : ∃ step, prepare x (b.host x) = .ok step ∧ check step x.start rows = true
 
-theorem validGraph (ok : verify (b.host x) x ⟨.finals fs, .graph rows⟩ = true) :
+theorem ValidGraph.semantic (g : ValidGraph b x fs rows)
+    (sound : ∀ step, prepare x (b.host x) = .ok step → StepSound std x step) :
+    SemanticGraph std x fs rows := by
+  obtain ⟨step, prepared, ok⟩ := g.checked
+  simp only [check, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem,
+    List.mem_map] at ok
+  refine ⟨g.input, g.writes, g.outputs, ok.1.1, ok.1.2, fun r hr => (ok.2 r hr).2, ?_⟩
+  intro w hw s hs ρ sorted r hr
+  exact sound step prepared w hw s hs ρ sorted r.source r.result (replayRow_ok (ok.2 r hr).1)
+
+theorem validGraph (ok : verify b.host x ⟨.finals fs, .graph rows⟩ = true) :
     ValidGraph b x fs rows := by
   cases v : P1.refusal x with
   | some id => simp [verify, v] at ok
@@ -29,14 +39,14 @@ theorem validGraph (ok : verify (b.host x) x ⟨.finals fs, .graph rows⟩ = tru
       exact ⟨(P1.refusal_none _).mp v, (writable_iff _ _).mp ok.1, ok.2.2, f, p, ok.2.1⟩
 
 theorem Sound.graph (h : b.Sound) (laws : b.Supports std)
-    (ok : verify (b.host x) x ⟨.finals fs, .graph rows⟩ = true) :
+    (ok : verify b.host x ⟨.finals fs, .graph rows⟩ = true) :
     P1.Spec.Admissible x ∧ Writable x fs ∧ P2 std x fs := by
   have g := validGraph ok
   exact ⟨(P1.Spec.answerable_iff _).mp g.input, g.writes,
-    verified_finals (h.prepared laws g.input) ok⟩
+    (g.semantic (h.prepared laws g.input)).p2⟩
 
 theorem Sound.reached (h : b.Sound) (laws : b.Supports std)
-    (ok : verify (b.host x) x ⟨.finals fs, .graph rows⟩ = true)
+    (ok : verify b.host x ⟨.finals fs, .graph rows⟩ = true)
     (seen : records rows target = true) : Reached std x target := by
   have g := validGraph ok
   obtain ⟨f, hp, hc⟩ := g.checked
@@ -45,7 +55,7 @@ theorem Sound.reached (h : b.Sound) (laws : b.Supports std)
 /-- Discharge the extra inhabitation and start uniqueness requirements
     of P4 by the very same whole-text checks used for specialization. -/
 theorem Sound.onePath (h : b.Sound) (laws : b.Supports std)
-    (ok : verify (b.host x) x ⟨.finals fs, .graph rows⟩ = true)
+    (ok : verify b.host x ⟨.finals fs, .graph rows⟩ = true)
     (seen : records rows target = true)
     (nodes : target.every (P1.nodeOK x.signature []) = true)
     (live : (Context.make x (b.host x)).inhabited target = true)
@@ -63,7 +73,7 @@ theorem Sound.finals (h : b.Sound) (laws : b.Supports std)
     (seen : Answers b.evaluate x (.finals fs)) :
     P1.Spec.Admissible x ∧ Writable x fs ∧ P2 std x fs := by
   obtain ⟨n, hn⟩ := seen
-  change (run (b.host x) x n).map Report.answer = some (.finals fs) at hn
+  change (run b.host x n).map Report.answer = some (.finals fs) at hn
   obtain ⟨report, hit, answer⟩ := Option.map_eq_some_iff.mp hn
   obtain ⟨cert, eq, _, verified⟩ := graph_of_finals hit answer
   rw [eq] at verified
@@ -101,7 +111,7 @@ theorem Sound.source (h : b.Sound) (laws : b.Supports std)
     | accepted y =>
       obtain ⟨grammar, valid, written⟩ := Parser.surfaceRequest_source parsed
       simp only [parsed, Except.ok.injEq] at ran
-      have hit : run (b.host y) y budget = some report := by
+      have hit : run b.host y budget = some report := by
         rw [run, (P1.refusal_none _).mpr valid]
         exact ran
       obtain ⟨cert, eq, _, verified⟩ := graph_of_finals hit answer

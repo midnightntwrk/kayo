@@ -1,5 +1,5 @@
-//! CLI implementation for `kayo dsl audit` (Lighthouse scorecard, `--next`, `--gate`, `--html`,
-//! `--serve`) and `kayo dsl review` (`REVIEW.toml` content-hashed sign-off ledger).
+//! CLI implementation for `kayo hillclimb` (Lighthouse scorecard, `--next`, `--gate`, `--html`,
+//! `--serve`) and `kayo review` (`REVIEW.toml` content-hashed sign-off ledger).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -26,7 +26,7 @@ use serde::Deserialize;
 
 use crate::CliError;
 
-/// Subcommands for `kayo dsl review <FLOW.toml>`.
+/// Subcommands for `kayo review <FLOW.toml>`.
 #[derive(Debug, Subcommand)]
 pub enum ReviewAction {
     /// Show concise sign-off status (`approved / changed / new / waived / stale-waived`).
@@ -66,8 +66,8 @@ pub enum ReviewAction {
     },
 }
 
-/// Parameters for [`run_dsl_audit`].
-#[expect(clippy::struct_excessive_bools, reason = "direct CLI flag mapping for `kayo dsl audit`")]
+/// Parameters for [`run_hillclimb`].
+#[expect(clippy::struct_excessive_bools, reason = "direct CLI flag mapping for `kayo hillclimb`")]
 pub struct AuditCmdParams<'a> {
     /// Target `FLOW.toml`, corpus directory, or `.kayo` file.
     pub target: &'a Path,
@@ -93,6 +93,8 @@ pub struct AuditCmdParams<'a> {
     pub no_prove: bool,
     /// Maximum surface mutants per valid spec.
     pub per_spec_mutants: usize,
+    /// Replay Lean proofs through every bundled external kernel checker.
+    pub paranoid: bool,
     /// Optional path to write self-contained Lighthouse HTML.
     pub html_out: Option<&'a Path>,
     /// Start localhost live HTTP review server.
@@ -147,11 +149,11 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
     }
 }
 
-/// Execute `kayo dsl audit`.
+/// Execute `kayo hillclimb`.
 ///
 /// # Errors
 /// Returns [`CliError`] if manifest loading, audit evaluation, HTML writing, or `--serve` binding fails.
-pub fn run_dsl_audit(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError> {
+pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError> {
     let (legs, legs_source) = if p.fast {
         (vec![CompareLeg::CoreEval], LegsSource::Fast)
     } else if let Some(csv) = p.legs {
@@ -167,6 +169,7 @@ pub fn run_dsl_audit(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         run_prove: !p.no_prove,
         next_limit: p.next_limit,
         gate: p.gate,
+        paranoid: p.paranoid,
     };
 
     let object_legs = match p.object_legs {
@@ -175,15 +178,13 @@ pub fn run_dsl_audit(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         Some(csv) => Some(parse_legs_csv(csv)?),
         None => None,
     };
-    let store = if p.no_cache {
+    let store = if p.no_cache || kayo_check::current_exe_digest().is_none() {
         None
     } else {
-        Some(
-            crate::cache_adapter::CasArtifactCache::open(
-                crate::cache_adapter::default_user_cas_dir(),
-            )
-            .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
-        )
+        crate::cache_adapter::default_user_cas_dir()
+            .map(crate::cache_adapter::CasArtifactCache::open)
+            .transpose()
+            .map_err(|e| CliError::InvalidArgument(e.to_string()))?
     };
     let objects = ObjectOptions {
         legs: object_legs,
@@ -229,12 +230,12 @@ pub fn run_dsl_audit(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     Ok((ok, rendered))
 }
 
-/// Execute `kayo dsl review`.
+/// Execute `kayo review`.
 ///
 /// # Errors
 /// Returns [`CliError`] if the manifest or `REVIEW.toml` ledger cannot be loaded, updated, or written.
 #[expect(clippy::too_many_lines, reason = "handles status, approve, waive, and revoke review subcommands")]
-pub fn run_dsl_review(
+pub fn run_review(
     target: &Path,
     action: &ReviewAction,
     json_output: bool,

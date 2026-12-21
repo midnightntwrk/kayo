@@ -1,3 +1,4 @@
+import KoreLean.Builtins.Default
 import KoreLean.Rulings.Carrier
 import KoreLean.Interpreter.Consistency
 import KoreLean.Interpreter.Alternatives
@@ -8,6 +9,13 @@ import KoreLean.Rulings.Citations
     The citation names are computed apart from the contradiction. -/
 
 namespace KoreLean.Exec
+
+abbrev HostCompiler := Request → Builtin.Host
+
+def defaultCompiler : HostCompiler := fun _ => Builtin.defaultHost
+
+def contextFor (compile : HostCompiler) (x : Request) : Context :=
+  Context.make x (compile x)
 
 namespace Refute
 
@@ -617,7 +625,7 @@ def unmarked (c : Convention) (attrs : Attrs) : Attrs :=
 def rewritten (x : Request) (edit : Sentence → Option Sentence) : Request :=
   let modules := x.definition.modules.map fun m =>
     { m with sentences := m.sentences.filterMap edit }
-  { x with definition := { x.definition with modules := modules } }
+  { x with definition := { x.definition with modules := modules }, writtenCensus := [] }
 
 /-- The request whose text writes no sentence of the convention's law. -/
 def unwritten (c : Convention) (x : Request) : Request :=
@@ -649,10 +657,10 @@ def reproduces (ctx : Context) : Cause → Bool
 
 /-- The route is lost without the convention, and the convention's own
     law carries it where the text also writes that law. -/
-def restsOn (host : Builtin.Host) (x : Request) (r : Cause) (c : Convention) : Bool :=
-  c.entry.bears x.signature && c.reads r && !reproduces (Context.make (c.without x) host) r &&
+def restsOn (compile : HostCompiler) (x : Request) (r : Cause) (c : Convention) : Bool :=
+  c.entry.bears x.signature && c.reads r && !reproduces (contextFor compile (c.without x)) r &&
     (c.marks.isEmpty || !x.signature.axioms.any c.dropped ||
-      reproduces (Context.make (c.unwritten x) host) r)
+      reproduces (contextFor compile (c.unwritten x)) r)
 
 /-- t396 supplies the same separation under every reading for ordinary
     constants that no equality puts on either side. A clash through
@@ -671,8 +679,8 @@ def unchallenged (sig : Signature) (i : Instance) : Bool := Id.run do
         | .cmp .eq _ _ a b => free a && free b
         | _ => true
 
-def rests (host : Builtin.Host) (x : Request) (r : Cause) : List Convention :=
-  let found := Convention.all.filter (restsOn host x r)
+def rests (compile : HostCompiler) (x : Request) (r : Cause) : List Convention :=
+  let found := Convention.all.filter (restsOn compile x r)
   let common := found.any Convention.isInjectivity && match r with
     | .lapse i => unchallenged x.signature i
     | _ => false
@@ -722,23 +730,23 @@ def clashRoute (ctx : Context) (f : Finding) (cs : List Convention) : Route := I
 
 /-- The cause is lost without t401's scoped productions, read with the
     constructor convention or without it. -/
-def scopedCast (host : Builtin.Host) (x : Request) (ctx : Context) (r : Cause) : Bool :=
+def scopedCast (compile : HostCompiler) (x : Request) (ctx : Context) (r : Cause) : Bool :=
   let off := fun (ctx : Context) => { ctx with info := { ctx.info with scopedCasts := false } }
-  let bare := Context.make (Convention.constructorApart.without x) host
+  let bare := contextFor compile (Convention.constructorApart.without x)
   !reproduces (off ctx) r || (reproduces bare r && !reproduces (off bare) r)
 
 def Route.scoped (r : Route) : Route :=
   ⟨.castApart :: r.stated.filter (· != .castApart), r.rests.filter (· != .constructorApart)⟩
 
-def trace (host : Builtin.Host) (x : Request) (ctx : Context) (r : Cause) : Route :=
+def trace (compile : HostCompiler) (x : Request) (ctx : Context) (r : Cause) : Route :=
   match r with
   | .guarded _ => ⟨[.connectives,.writtenFacts], []⟩
   | .boundImage _ | .deadArgument _ => ⟨[.writtenFacts], []⟩
-  | .offDiagonal _ | .fiber _ => ⟨[.writtenFacts], rests host x r⟩
+  | .offDiagonal _ | .fiber _ => ⟨[.writtenFacts], rests compile x r⟩
   | .diagonal _ => ⟨[.hookValues], []⟩
   | .division _ => ⟨[.totalFunction], []⟩
   | .coincide _ =>
-    let cs := rests host x r
+    let cs := rests compile x r
     if cs.contains .parametricVariant then ⟨[.parametricVariant], []⟩
     else ⟨[.writtenFacts], cs⟩
   | .quantified w =>
@@ -759,15 +767,15 @@ def trace (host : Builtin.Host) (x : Request) (ctx : Context) (r : Cause) : Rout
     let key := if Builtin.domainName? ctx.sig w.sort == some "BOOL.Bool"
       then Entry.hookAttribute else if ctx.wordWidth? w.sort == some 1
         then .wordCarrier else .carrierBound
-    let needs := if w.check (Context.make (Convention.constructorApart.without x) host)
+    let needs := if w.check (contextFor compile (Convention.constructorApart.without x))
       then [] else [Convention.constructorApart]
     ⟨[key], needs⟩
   | .clash f =>
-    let route := clashRoute ctx f (rests host x r)
-    if scopedCast host x ctx r then route.scoped else route
+    let route := clashRoute ctx f (rests compile x r)
+    if scopedCast compile x ctx r then route.scoped else route
   | .lapse i => Id.run do
-    if scopedCast host x ctx r then return ⟨[.castApart,.writtenFacts],
-      (rests host x r).filter (· != .constructorApart)⟩
+    if scopedCast compile x ctx r then return ⟨[.castApart,.writtenFacts],
+      (rests compile x r).filter (· != .constructorApart)⟩
     match i.pattern with
     | .bin .imp _ (.top _) (.cmp .eq _ _ (.app h _) (.dv ..)) =>
       if hooked ctx h then return ⟨[.hookValues], []⟩
@@ -775,7 +783,7 @@ def trace (host : Builtin.Host) (x : Request) (ctx : Context) (r : Cause) : Rout
       if hooked ctx h then return ⟨[.hookAttribute,.writtenFacts], []⟩
     | _ => pure ()
     if bounds i then return ⟨[.carrierBound], []⟩
-    let cs := rests host x r
+    let cs := rests compile x r
     if let some (_, .app h _) := i.meet then
       if ctx.directInjection h && cs.contains .constructorApart then
         return ⟨[.castApart,.writtenFacts],cs.filter (· != .constructorApart)⟩
@@ -787,11 +795,11 @@ def Route.dominates (a b : Route) : Bool :=
   let r := b.rests.filter Convention.unsettled
   l.all r.contains && !r.all l.contains
 
-def routes (host : Builtin.Host) (x : Request) (ctx : Context) : List (Cause × Route) :=
+def routes (compile : HostCompiler) (x : Request) (ctx : Context) : List (Cause × Route) :=
   let qs := queries x
   let fs := findings ctx qs
   let is := lapses ctx x
-  let clashes := fs.map fun f => (Cause.clash f, trace host x ctx (.clash f))
+  let clashes := fs.map fun f => (Cause.clash f, trace compile x ctx (.clash f))
   let survivors := clashes.filter fun (_,r) => !clashes.any fun (_,s) => s.dominates r
   let inner := innermost (survivors.filterMap fun
     | (.clash f,_) => some f
@@ -800,15 +808,15 @@ def routes (host : Builtin.Host) (x : Request) (ctx : Context) : List (Cause × 
     | (.clash f,_) => inner.contains f
     | _ => false
   let laws := is.filterMap fun i =>
-    let route := trace host x ctx (.lapse i)
+    let route := trace compile x ctx (.lapse i)
     let nested := (Conflict.applications i.pattern).any fun q => fs.any fun f => f.query == q
     if nested && !route.rests.contains .overloadApart && !Entry.overloaded i.law.attrs then none
     else some (Cause.lapse i,route)
   let cycles := (cycle? ctx (constants ctx.sig)).toList.map fun w =>
-    (Cause.cycle w, trace host x ctx (.cycle w))
+    (Cause.cycle w, trace compile x ctx (.cycle w))
   let extras := (collapse? ctx (constants ctx.sig)).toList.map Cause.collapse ++
     (next? ctx).toList.map Cause.temporal ++ (emptyArg? ctx).toList.map Cause.emptyArg
-  let all := minimal ++ laws ++ cycles ++ extras.map fun r => (r,trace host x ctx r)
+  let all := minimal ++ laws ++ cycles ++ extras.map fun r => (r,trace compile x ctx r)
   let direct := all.filter fun (cause,r) =>
     r.stated.isEmpty && r.rests.length == 1 && r.rests.any Convention.isInjectivity && cause.check ctx
   if !direct.isEmpty && all.all (fun (_,r) => r.rests.any Convention.isInjectivity) then direct
@@ -821,7 +829,7 @@ def routes (host : Builtin.Host) (x : Request) (ctx : Context) : List (Cause × 
       (diagonal? ctx qs).map Cause.diagonal <|> (fiber? ctx qs).map Cause.fiber <|>
       (division? ctx qs).map Cause.division <|>
       (coincide? ctx (qs ++ constants ctx.sig ++ regroup ctx) (unitInstances ctx)).map Cause.coincide
-    other.toList.map fun w => (w, trace host x ctx w)
+    other.toList.map fun w => (w, trace compile x ctx w)
   else all
 
 /-- Minimize the unsettled conventions by inclusion. Incomparable
@@ -855,12 +863,14 @@ theorem selected_iff {ctx : Context} {pool : List (Cause × Route)} {r : Cause �
     rintro s ⟨hs,seen⟩ ⟨sub,bad⟩
     exact Bool.false_ne_true (bad.symm.trans ((below _ _).mpr (minimal s hs seen sub)))
 
-def pool (host : Builtin.Host) (x : Request) : List (Cause × Route) :=
-  let ctx := Context.make x host
+def poolWith (compile : HostCompiler) (x : Request) (ctx : Context) : List (Cause × Route) :=
   if unopposed x.signature then
     (cycle? ctx (constants ctx.sig)).toList.map fun w =>
-      (Cause.cycle w, trace host x ctx (.cycle w))
-  else routes host x ctx
+      (Cause.cycle w, trace compile x ctx (.cycle w))
+  else routes compile x ctx
+
+def pool (compile : HostCompiler) (x : Request) :=
+  poolWith compile x (contextFor compile x)
 
 def Route.citations (r : Route) : List Entry :=
   if r.stated.contains .hookAttribute || r.stated.contains .wordCarrier then r.stated
@@ -886,31 +896,31 @@ structure Refutation where
 
 /-- Plain rules can still mention a finite hook domain. Check only its
     cardinality when there are no written assertions to instantiate. -/
-def audit? (host : Builtin.Host) (x : Request) : Option Refutation := do
-  let ctx := Context.make x host
-  let routes := Refute.select ctx (Refute.pool host x)
+def audit? (compile : HostCompiler) (x : Request) : Option Refutation := do
+  let ctx := contextFor compile x
+  let routes := Refute.select ctx (Refute.poolWith compile x ctx)
   let (r,_) :: _ := routes | none
   if r.check ctx then
     (Refute.citing ctx (routes.flatMap (fun c => c.2.citations)).eraseDups).map fun ids => ⟨ids,r⟩
   else none
 
-def refute? (host : Builtin.Host) (x : Request) : Option Refutation :=
-  if unopposed x.signature then none else audit? host x
+def refute? (compile : HostCompiler) (x : Request) : Option Refutation :=
+  if unopposed x.signature then none else audit? compile x
 
-theorem refute?_unopposed {host : Builtin.Host} {x : Request}
-    (h : unopposed x.signature = true) : refute? host x = none := by
+theorem refute?_unopposed {compile : HostCompiler} {x : Request}
+    (h : unopposed x.signature = true) : refute? compile x = none := by
   simp [refute?, h]
 
-theorem refute?_audit {host : Builtin.Host} {x : Request} {r : Refutation}
-    (h : refute? host x = some r) : audit? host x = some r := by
+theorem refute?_audit {compile : HostCompiler} {x : Request} {r : Refutation}
+    (h : refute? compile x = some r) : audit? compile x = some r := by
   unfold refute? at h
   split at h
   · contradiction
   · exact h
 
-theorem audit?_found {host : Builtin.Host} {x : Request} {r : Refutation}
-    (h : audit? host x = some r) :
-    r.cause.Seen (Context.make x host) ∧ ∀ id ∈ r.ids.entries, Rulings.Bears x id := by
+theorem audit?_found {compile : HostCompiler} {x : Request} {r : Refutation}
+    (h : audit? compile x = some r) :
+    r.cause.Seen (Context.make x (compile x)) ∧ ∀ id ∈ r.ids.entries, Rulings.Bears x id := by
   unfold audit? at h
   dsimp only at h
   split at h
@@ -925,9 +935,9 @@ theorem audit?_found {host : Builtin.Host} {x : Request} {r : Refutation}
 /-- The reported set is exactly the union of the checked minimal routes
     in this search. In particular, a citation from a discarded route alone
     cannot appear, even when the text bears its attribute. -/
-theorem audit?_provenance {host : Builtin.Host} {x : Request} {r : Refutation}
-    (h : audit? host x = some r) (id : String) :
-    id ∈ r.ids.entries ↔ ∃ w, Refute.Minimal (Context.make x host) (Refute.pool host x) w ∧
+theorem audit?_provenance {compile : HostCompiler} {x : Request} {r : Refutation}
+    (h : audit? compile x = some r) (id : String) :
+    id ∈ r.ids.entries ↔ ∃ w, Refute.Minimal (Context.make x (compile x)) (Refute.pool compile x) w ∧
       ∃ entry ∈ w.2.citations, entry.id = id := by
   unfold audit? at h
   dsimp only at h
@@ -937,7 +947,7 @@ theorem audit?_provenance {host : Builtin.Host} {x : Request} {r : Refutation}
     next =>
       obtain ⟨ids,cited,rfl⟩ := Option.map_eq_some_iff.mp h
       have names {es : List Rulings.Entry}
-          (made : Refute.citing (Context.make x host) es = some ids) :
+          (made : Refute.citing (Context.make x (compile x)) es = some ids) :
           ids.entries = es.map Rulings.Entry.id := by
         unfold Refute.citing at made
         split at made
@@ -958,9 +968,9 @@ theorem audit?_provenance {host : Builtin.Host} {x : Request} {r : Refutation}
     next => contradiction
   next => contradiction
 
-theorem refute?_found {host : Builtin.Host} {x : Request} {r : Refutation}
-    (h : refute? host x = some r) :
-    r.cause.Seen (Context.make x host) ∧ ∀ id ∈ r.ids.entries, Rulings.Bears x id :=
+theorem refute?_found {compile : HostCompiler} {x : Request} {r : Refutation}
+    (h : refute? compile x = some r) :
+    r.cause.Seen (Context.make x (compile x)) ∧ ∀ id ∈ r.ids.entries, Rulings.Bears x id :=
   audit?_found (refute?_audit h)
 
 end KoreLean.Exec

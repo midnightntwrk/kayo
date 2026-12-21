@@ -17,17 +17,26 @@
 //! Every call executes inside a fresh isolated [`wasmtime::Store`] bounded by
 //! [`GuestPoolConfig::fuel_per_call`] and [`GuestPoolConfig::per_instance_memory_bytes`],
 //! preventing any cross-call mutable state leakage (with `pulley32` fallback on `wasm32`).
+//!
+//! Compilation is cached as a [`wasmtime::InstancePre`] per allocation tier. With the
+//! `pooling-allocator` feature (non-`wasm` targets) the pooled tier runs on a Wasmtime pooling
+//! allocator sized from [`GuestPoolConfig`], and the on-demand fallback tier is compiled lazily
+//! on first use. Modules are only ever compiled from source bytes, never deserialized.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use wasmtime::{Config, Engine, ExternType, Linker, Memory, Module, Store, ValType};
+use wasmtime::{Config, Engine, ExternType, InstancePre, Linker, Memory, Module, Store, ValType};
 
 use crate::HookError;
-use crate::guest::{EntryIndex, GUEST_ENGINE_ID, GuestCallResponse, GuestHookDispatch, GuestPoolConfig};
+use crate::guest::{
+    CORE_ENGINE_PROFILE, EntryIndex, GUEST_ENGINE_ID, GuestAllocationStrategy, GuestCallResponse,
+    GuestHookDispatch, GuestPoolConfig, guest_module_identity, guest_runtime_digest,
+};
 use crate::wasm_limits::{GuestLimits, classify_wasmtime_error};
 
 /// Required linear memory export name for guest hook modules.
@@ -55,17 +64,41 @@ impl Drop for ActiveCallGuard<'_> {
     }
 }
 
+/// One compiled allocation tier: an engine and the module pre-instantiated against it.
+struct CoreTier {
+    engine: Engine,
+    instance_pre: InstancePre<GuestStoreState>,
+}
+
+impl CoreTier {
+    fn compile(engine: Engine, wasm_bytes: &[u8]) -> Result<Self, HookError> {
+        let module = Module::new(&engine, wasm_bytes)
+            .map_err(|err| HookError::GuestTrap(format!("invalid wasm guest module: {err}")))?;
+        validate_guest_abi(&module)?;
+        let instance_pre = Linker::<GuestStoreState>::new(&engine)
+            .instantiate_pre(&module)
+            .map_err(|err| classify_wasmtime_error(&err))?;
+        Ok(Self {
+            engine,
+            instance_pre,
+        })
+    }
+}
+
 /// Deterministic `wasmtime` Core ABI v1 implementation of [`GuestHookDispatch`].
 ///
 /// Compiles a `.wasm` binary once at construction time with `consume_fuel(true)` and
 /// `cranelift_nan_canonicalization(true)` (and `pulley32` on `wasm32`), and services each
 /// [`GuestHookDispatch::invoke`] call inside a fresh, fuel-metered, memory-limited
-/// [`wasmtime::Store`].
+/// [`wasmtime::Store`] instantiated from a cached [`InstancePre`].
 pub struct WasmGuestDispatcher {
-    engine: Engine,
-    module: Module,
+    primary: CoreTier,
+    primary_is_pooled: bool,
+    on_demand: OnceLock<Result<CoreTier, HookError>>,
     config: GuestPoolConfig,
     wasm_bytes: Vec<u8>,
+    module_identity: [u8; 32],
+    runtime_digest: [u8; 32],
     supported_entries: Option<BTreeSet<EntryIndex>>,
     active_calls: AtomicU32,
     invocations: AtomicU64,
@@ -75,6 +108,8 @@ impl fmt::Debug for WasmGuestDispatcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WasmGuestDispatcher")
             .field("config", &self.config)
+            .field("primary_is_pooled", &self.primary_is_pooled)
+            .field("on_demand_compiled", &self.on_demand.get().is_some())
             .field("supported_entries", &self.supported_entries)
             .field("active_calls", &self.active_calls.load(Ordering::Relaxed))
             .field("invocations", &self.invocations.load(Ordering::Relaxed))
@@ -93,27 +128,63 @@ impl WasmGuestDispatcher {
     pub fn from_wasm_bytes(wasm_bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
         config.validate()?;
 
-        let engine = build_pure_core_engine()?;
-        let module = Module::new(&engine, wasm_bytes)
-            .map_err(|err| HookError::GuestTrap(format!("invalid wasm guest module: {err}")))?;
-
-        validate_guest_abi(&module)?;
+        let (primary, primary_is_pooled) = compile_primary_tier(wasm_bytes, &config)?;
+        let module_identity =
+            guest_module_identity(GUEST_ENGINE_ID, CORE_ENGINE_PROFILE, &[wasm_bytes]);
 
         Ok(Self {
-            engine,
-            module,
+            primary,
+            primary_is_pooled,
+            on_demand: OnceLock::new(),
             config,
             wasm_bytes: wasm_bytes.to_vec(),
+            module_identity,
+            runtime_digest: guest_runtime_digest(module_identity, &config, &[]),
             supported_entries: None,
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
     }
 
-    /// Returns the raw `.wasm` module bytes for content-addressed cache keying.
+    /// Returns the [`crate::guest_runtime_digest`] of this dispatcher.
+    #[must_use]
+    pub const fn runtime_digest(&self) -> [u8; 32] {
+        self.runtime_digest
+    }
+
+    /// Returns whether the pooled tier runs on a Wasmtime pooling allocator.
+    #[must_use]
+    pub const fn uses_pooling_allocator(&self) -> bool {
+        self.primary_is_pooled
+    }
+
+    /// Returns whether the lazily compiled on-demand fallback tier has been built.
+    #[must_use]
+    pub fn on_demand_tier_compiled(&self) -> bool {
+        self.on_demand.get().is_some()
+    }
+
+    fn tier(&self, strategy: GuestAllocationStrategy) -> Result<&CoreTier, HookError> {
+        if !self.primary_is_pooled || strategy == GuestAllocationStrategy::Pooled {
+            return Ok(&self.primary);
+        }
+        self.on_demand
+            .get_or_init(|| CoreTier::compile(build_pure_core_engine()?, &self.wasm_bytes))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Returns the raw `.wasm` module bytes.
     #[must_use]
     pub fn wasm_bytes(&self) -> &[u8] {
         &self.wasm_bytes
+    }
+
+    /// Returns the cache identity of this module (bytes, engine id and profile, Wasmtime
+    /// version); see [`crate::guest_module_identity`].
+    #[must_use]
+    pub const fn module_identity(&self) -> [u8; 32] {
+        self.module_identity
     }
 
     /// Reads, compiles, and validates a WebAssembly hook plugin from a `.wasm` file on disk.
@@ -164,6 +235,14 @@ impl GuestHookDispatch for WasmGuestDispatcher {
         GUEST_ENGINE_ID
     }
 
+    fn module_identity(&self) -> Option<[u8; 32]> {
+        Some(self.module_identity)
+    }
+
+    fn runtime_digest(&self) -> Option<[u8; 32]> {
+        Some(self.runtime_digest)
+    }
+
     fn supports_entry(&self, entry: EntryIndex) -> bool {
         if i32::try_from(entry.0).is_err() {
             return false;
@@ -201,19 +280,20 @@ impl GuestHookDispatch for WasmGuestDispatcher {
             HookError::GuestResourceExhausted("guest request payload exceeds i32::MAX".into())
         })?;
 
+        let tier = self.tier(strategy_used)?;
         self.invocations.fetch_add(1, Ordering::Relaxed);
 
         let limits = GuestLimits::single(memory_limit);
-        let mut store = Store::try_new(&self.engine, GuestStoreState { limits })
+        let mut store = Store::try_new(&tier.engine, GuestStoreState { limits })
             .map_err(|e| classify_wasmtime_error(&e))?;
         store.limiter(|state| &mut state.limits);
         store
             .set_fuel(self.config.fuel_per_call)
             .map_err(|err| classify_wasmtime_error(&err))?;
 
-        let linker = Linker::<GuestStoreState>::new(&self.engine);
-        let instance = linker
-            .instantiate(&mut store, &self.module)
+        let instance = tier
+            .instance_pre
+            .instantiate(&mut store)
             .map_err(|err| classify_wasmtime_error(&err))?;
 
         let memory = instance
@@ -292,15 +372,19 @@ fn read_packed_guest_response(
         )));
     }
 
-    let mut payload = vec![0_u8; resp_len];
-    if resp_len > 0 {
-        memory.read(store, resp_ptr, &mut payload).map_err(|err| {
+    if resp_len == 0 {
+        return Ok(Vec::new());
+    }
+    let bytes = resp_ptr
+        .checked_add(resp_len)
+        .and_then(|end| memory.data(store).get(resp_ptr..end))
+        .ok_or_else(|| {
             HookError::GuestTrap(format!(
-                "failed to read {resp_len}-byte response at guest offset {resp_ptr}: {err}"
+                "guest response [{resp_ptr}, +{resp_len}) lies outside linear memory ({} bytes)",
+                memory.data_size(store)
             ))
         })?;
-    }
-    Ok(payload)
+    Ok(bytes.to_vec())
 }
 
 fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
@@ -369,11 +453,15 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
     Ok(())
 }
 
-fn build_pure_core_engine() -> Result<Engine, HookError> {
+#[cfg_attr(not(target_arch = "wasm32"), expect(clippy::unnecessary_wraps))]
+fn pure_core_config() -> Result<Config, HookError> {
     let mut cfg = Config::new();
     cfg.consume_fuel(true);
     cfg.wasm_relaxed_simd(false);
     cfg.cranelift_nan_canonicalization(true);
+    cfg.wasm_gc(false);
+    cfg.wasm_memory64(false);
+    cfg.wasm_exceptions(false);
     #[cfg(target_arch = "wasm32")]
     {
         cfg.target("pulley32").map_err(|err| {
@@ -384,9 +472,51 @@ fn build_pure_core_engine() -> Result<Engine, HookError> {
         cfg.memory_reservation(0);
         cfg.memory_init_cow(false);
     }
-    Engine::new(&cfg).map_err(|err| {
+    Ok(cfg)
+}
+
+fn new_core_engine(cfg: &Config) -> Result<Engine, HookError> {
+    Engine::new(cfg).map_err(|err| {
         HookError::GuestTrap(format!("failed to initialize wasmtime core engine: {err}"))
     })
+}
+
+fn build_pure_core_engine() -> Result<Engine, HookError> {
+    new_core_engine(&pure_core_config()?)
+}
+
+/// Pooling-allocator engine whose slots mirror the per-call [`GuestLimits`]: one memory of at
+/// most [`GuestPoolConfig::per_instance_memory_bytes`] and the default table caps per instance.
+#[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
+fn build_pooling_core_engine(config: &GuestPoolConfig) -> Result<Engine, HookError> {
+    use crate::guest::{DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES};
+
+    let memory_bytes = config.per_instance_memory_bytes();
+    let tables_per_instance = u32::try_from(DEFAULT_MAX_TABLES).unwrap_or(u32::MAX);
+    let mut pool = wasmtime::PoolingAllocationConfig::default();
+    pool.total_core_instances(config.max_instances)
+        .total_memories(config.max_instances)
+        .total_tables(config.max_instances.saturating_mul(tables_per_instance))
+        .max_memories_per_module(1)
+        .max_tables_per_module(tables_per_instance)
+        .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
+        .max_memory_size(memory_bytes);
+    let mut cfg = pure_core_config()?;
+    cfg.memory_reservation(u64::try_from(memory_bytes).unwrap_or(u64::MAX));
+    cfg.allocation_strategy(pool);
+    new_core_engine(&cfg)
+}
+
+fn compile_primary_tier(
+    wasm_bytes: &[u8],
+    config: &GuestPoolConfig,
+) -> Result<(CoreTier, bool), HookError> {
+    #[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
+    if config.max_instances > 0 {
+        return Ok((CoreTier::compile(build_pooling_core_engine(config)?, wasm_bytes)?, true));
+    }
+    let _ = config;
+    Ok((CoreTier::compile(build_pure_core_engine()?, wasm_bytes)?, false))
 }
 
 #[cfg(test)]
@@ -690,6 +820,152 @@ mod tests {
         // Ensure error helper maps generic trap cleanly
         let generic = classify_wasmtime_error(&wasmtime::format_err!("synthetic"));
         assert!(matches!(generic, HookError::GuestTrap(_)));
+    }
+
+    #[test]
+    fn module_identity_differs_on_bytes() {
+        let wasm_a = build_concrete_dispatch_wasm();
+        let wasm_b = build_guest_wasm_module(&[], &[0x42, 0x00], &[]);
+        let load = |bytes: &[u8]| {
+            WasmGuestDispatcher::from_wasm_bytes(bytes, GuestPoolConfig::default()).expect("loads")
+        };
+        let a1 = load(&wasm_a);
+        let a2 = load(&wasm_a);
+        let b = load(&wasm_b);
+        assert_eq!(a1.module_identity(), a2.module_identity());
+        assert_ne!(a1.module_identity(), b.module_identity());
+        assert_eq!(
+            GuestHookDispatch::module_identity(&a1),
+            Some(a1.module_identity()),
+            "trait and inherent identities agree"
+        );
+        assert_eq!(
+            a1.module_identity(),
+            crate::guest_module_identity(
+                crate::GUEST_ENGINE_ID,
+                crate::CORE_ENGINE_PROFILE,
+                &[&wasm_a]
+            )
+        );
+    }
+
+    fn constant_return_guest(packed: i64) -> Vec<u8> {
+        let mut body = vec![0x42];
+        push_sleb128_i64(&mut body, packed);
+        build_guest_wasm_module(&[], &body, &[])
+    }
+
+    #[test]
+    fn out_of_bounds_guest_response_is_a_trap_not_an_allocation() {
+        let page = i64::try_from(WASM_PAGE_BYTES).expect("page fits i64");
+        for packed in [
+            (0x7FFF_0000_i64 << 32) | 0x03e8,
+            ((page - 6) << 32) | 0x0064,
+            (page << 32) | 1,
+            ((page - 1) << 32) | 0xFFFF,
+        ] {
+            let dispatcher =
+                WasmGuestDispatcher::from_wasm_bytes(&constant_return_guest(packed), GuestPoolConfig::default())
+                    .expect("loads");
+            let err = dispatcher
+                .invoke(EntryIndex(0), &[1])
+                .expect_err("response outside linear memory must be rejected");
+            assert!(matches!(err, HookError::GuestTrap(ref m) if m.contains("outside linear memory")), "{err:?}");
+        }
+
+        let at_end = ((page - 4) << 32) | 4;
+        let ok = WasmGuestDispatcher::from_wasm_bytes(&constant_return_guest(at_end), GuestPoolConfig::default())
+            .expect("loads")
+            .invoke(EntryIndex(0), &[1])
+            .expect("response ending exactly at the memory bound is readable");
+        assert_eq!(ok.payload.len(), 4);
+
+        let empty = WasmGuestDispatcher::from_wasm_bytes(&constant_return_guest(page << 32), GuestPoolConfig::default())
+            .expect("loads")
+            .invoke(EntryIndex(1), &[1])
+            .expect("zero-length response");
+        assert!(empty.payload.is_empty());
+    }
+
+    #[test]
+    fn oversized_guest_response_length_is_resource_exhausted() {
+        let config = GuestPoolConfig {
+            max_instances: 1,
+            max_memory_bytes: WASM_PAGE_BYTES,
+            fallback_to_ondemand: true,
+            fuel_per_call: 100_000,
+        };
+        let packed = (64_i64 << 32) | (i64::try_from(WASM_PAGE_BYTES).expect("fits") + 1);
+        let err = WasmGuestDispatcher::from_wasm_bytes(&constant_return_guest(packed), config)
+            .expect("loads")
+            .invoke(EntryIndex(0), &[1])
+            .expect_err("length above the memory cap");
+        assert!(matches!(err, HookError::GuestResourceExhausted(_)), "{err:?}");
+    }
+
+    #[test]
+    fn pooled_and_on_demand_tiers_both_use_fresh_stores() {
+        let wasm = build_concrete_dispatch_wasm();
+        let config = GuestPoolConfig {
+            max_instances: 2,
+            ..GuestPoolConfig::default()
+        };
+        let dispatcher = WasmGuestDispatcher::from_wasm_bytes(&wasm, config).expect("loads");
+        assert_eq!(dispatcher.uses_pooling_allocator(), crate::POOLING_ALLOCATOR_ENABLED);
+        assert!(!dispatcher.on_demand_tier_compiled(), "fallback tier compiles lazily");
+
+        for _ in 0..4 {
+            let resp = dispatcher.invoke(EntryIndex(3), &[1]).expect("pooled call");
+            assert_eq!(resp.payload, vec![1]);
+            assert_eq!(resp.strategy_used, GuestAllocationStrategy::Pooled);
+        }
+        assert!(!dispatcher.on_demand_tier_compiled());
+
+        dispatcher.active_calls.store(config.max_instances, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..3 {
+            let resp = dispatcher.invoke(EntryIndex(3), &[1]).expect("fallback call");
+            assert_eq!(resp.payload, vec![1], "fallback tier never reuses a store");
+            assert_eq!(resp.strategy_used, GuestAllocationStrategy::OnDemandFallback);
+        }
+        assert_eq!(dispatcher.on_demand_tier_compiled(), dispatcher.uses_pooling_allocator());
+        assert_eq!(dispatcher.active_calls.load(std::sync::atomic::Ordering::SeqCst), config.max_instances);
+        dispatcher.active_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        let resp = dispatcher.invoke(EntryIndex(0), &[1, 0, 0, 0, 0]).expect("pooled again");
+        assert_eq!(resp.payload, vec![1, 1, 1, 2, 0, 0, 0, b'4', b'2']);
+    }
+
+    #[test]
+    fn on_demand_only_config_never_builds_a_pool() {
+        let config = GuestPoolConfig {
+            max_instances: 0,
+            fallback_to_ondemand: true,
+            ..GuestPoolConfig::default()
+        };
+        let dispatcher =
+            WasmGuestDispatcher::from_wasm_bytes(&build_concrete_dispatch_wasm(), config).expect("loads");
+        assert!(!dispatcher.uses_pooling_allocator());
+        let resp = dispatcher.invoke(EntryIndex(3), &[1]).expect("call");
+        assert_eq!(resp.payload, vec![1]);
+        assert_eq!(resp.strategy_used, GuestAllocationStrategy::OnDemandFallback);
+        assert!(!dispatcher.on_demand_tier_compiled(), "primary tier already is on-demand");
+    }
+
+    #[test]
+    fn runtime_digest_tracks_pool_config_and_code() {
+        let wasm = build_concrete_dispatch_wasm();
+        let load = |bytes: &[u8], config| WasmGuestDispatcher::from_wasm_bytes(bytes, config).expect("loads");
+        let base = load(&wasm, GuestPoolConfig::default());
+        assert_eq!(base.runtime_digest(), load(&wasm, GuestPoolConfig::default()).runtime_digest());
+        assert_eq!(GuestHookDispatch::runtime_digest(&base), Some(base.runtime_digest()));
+        let more_fuel = GuestPoolConfig {
+            fuel_per_call: 1,
+            ..GuestPoolConfig::default()
+        };
+        assert_ne!(base.runtime_digest(), load(&wasm, more_fuel).runtime_digest());
+        assert_eq!(base.module_identity(), load(&wasm, more_fuel).module_identity());
+        let other = load(&constant_return_guest(0), GuestPoolConfig::default());
+        assert_ne!(base.runtime_digest(), other.runtime_digest());
     }
 
     #[test]

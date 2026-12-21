@@ -85,17 +85,18 @@ def priorClash (host : Builtin.Host) (x : Request) : Option End := do
 
 /-- A positive reduction cannot take precedence over a known clash.
     Defer to ordinary search for its original refutation and citation. -/
-def earlyFinal (host : Builtin.Host) (x : Request) : Option End := do
+def earlyFinal (compile : HostCompiler) (x : Request) : Option End := do
+  let host := compile x
   let answer ← VacantCast.detect host x <|> Stationary.detect host x <|> SetImage.detect host x <|> SetImage.sliced host x <|> HeldImage.detect host x
   guard ((P1.refusal x).isNone && (gate x).isNone &&
-    (inconsistent? x.signature).isNone && (refute? host x).isNone &&
-    (!unopposed x.signature || (audit? host x).isNone) && (detect host x).isNone)
+    (inconsistent? x.signature).isNone && (refute? compile x).isNone &&
+    (!unopposed x.signature || (audit? compile x).isNone) && (detect host x).isNone)
   return answer
 
-def beforeSearch (host : Builtin.Host) (x : Request) : Option End :=
-  if (P1.refusal x).isNone then priorClash host x <|> earlyFinal host x else none
+def beforeSearch (compile : HostCompiler) (x : Request) : Option End :=
+  if (P1.refusal x).isNone then priorClash (compile x) x <|> earlyFinal compile x else none
 
-theorem beforeSearch_invalid {x : Request} {id : String} (host : Builtin.Host)
+theorem beforeSearch_invalid {x : Request} {id : String} (host : HostCompiler)
     (invalid : P1.refusal x = some id) : beforeSearch host x = none := by
   simp [beforeSearch,invalid]
 
@@ -104,7 +105,7 @@ def replay (host : Builtin.Host) (x : Request) (e : End) :=
     ((gate x).isNone && (VacantCast.detect host x == some e || (Stationary.detect host x == some e ||
       (SetImage.detect host x == some e || (SetImage.sliced host x == some e || HeldImage.detect host x == some e))))))
 
-def detector (text : String) (cache : Builtin.Equality.Cache) (host : Builtin.Host) : Detector :=
+def detector (text : Gaps.GapSource) (cache : Builtin.Equality.Cache) (host : Builtin.Host) : Detector :=
   fun x fs => detect host x <|> Finals.detect host x fs <|> Gaps.runtimeDetector text cache host x fs
 
 end KoreLean.Rulings.Structural

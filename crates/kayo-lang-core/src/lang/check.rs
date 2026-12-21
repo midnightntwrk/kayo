@@ -7,10 +7,11 @@ use super::stage::{
 };
 use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
-    AttrItem, BinOp, BitField, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective, FormatTarget,
+    AttrItem, BinOp, BitField, ElseItem, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective,
+    FormatTarget,
     GrammarDeclBlock, GrammarItemDecl, GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem,
-    MappingArm, MappingDecl, Param, Pat, Program, RuleDecl, StateExpr, StatePat, StructDecl,
-    TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, WhereClause,
+    MappingArm, MappingDecl, Param, Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat,
+    StructDecl, TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, WhereClause,
 };
 use crate::lang::compose::{
     SubmachineContext, check_fn_linearity, elaborate_hierarchical_machine, rewrite_submachine_inits,
@@ -30,6 +31,10 @@ struct PrePass {
     mapping_names: BTreeSet<String>,
     scanner_machines: BTreeMap<String, MachineDecl>,
     enum_variants: BTreeMap<String, BTreeSet<String>>,
+    /// `(effect, op)` pairs annotated `#[functional]`.
+    functional_ops: BTreeSet<(String, String)>,
+    /// `fn`s whose body or precondition (transitively) is not functional.
+    non_functional_fns: BTreeSet<String>,
 }
 
 fn collect_prepass(program: &Program) -> PrePass {
@@ -41,6 +46,8 @@ fn collect_prepass(program: &Program) -> PrePass {
         mapping_names: BTreeSet::new(),
         scanner_machines: BTreeMap::new(),
         enum_variants: BTreeMap::new(),
+        functional_ops: BTreeSet::new(),
+        non_functional_fns: BTreeSet::new(),
     };
     for item in &program.items {
         match item {
@@ -55,6 +62,9 @@ fn collect_prepass(program: &Program) -> PrePass {
             }
             TopItem::Effect(h) => {
                 pre.decl_hooks.insert(h.name.clone());
+                for f in h.fns.iter().filter(|f| f.functional) {
+                    pre.functional_ops.insert((h.name.clone(), f.name.clone()));
+                }
             }
             TopItem::Machine(m) => {
                 pre.machine_names.insert(m.name.clone());
@@ -69,6 +79,33 @@ fn collect_prepass(program: &Program) -> PrePass {
             }
             _ => {}
         }
+    }
+    let fns: Vec<&FnDecl> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TopItem::Fn(f) => Some(f.as_ref()),
+            _ => None,
+        })
+        .collect();
+    loop {
+        let fresh: Vec<String> = fns
+            .iter()
+            .filter(|f| {
+                if pre.non_functional_fns.contains(&f.name) {
+                    return false;
+                }
+                !expr_is_functional(&f.body, &pre)
+                    || f.requires
+                        .as_ref()
+                        .is_some_and(|r| !expr_is_functional(r, &pre))
+            })
+            .map(|f| f.name.clone())
+            .collect();
+        if fresh.is_empty() {
+            break;
+        }
+        pre.non_functional_fns.extend(fresh);
     }
     pre
 }
@@ -236,6 +273,7 @@ pub(crate) fn check_and_elaborate_with_options(
                     synthesized_pools: &mut synthesized_pools,
                     synthesized_handlers: &mut synthesized_handlers,
                     fresh_counter: &mut fresh_counter,
+                    types: typed.types(),
                 };
                 elaborate_hierarchical_machine(&mut sealed, m.span, &mut sctx)?;
                 if let Some(owner) = owner {
@@ -286,42 +324,14 @@ pub(crate) fn check_and_elaborate_with_options(
                 decls,
             )
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        if deferred_fns.len() >= 64 {
-            let chunk_len = deferred_fns.len().div_ceil(4);
-            let results: Vec<Result<(), LangError>> = std::thread::scope(|s| {
-                #[expect(
-                    clippy::needless_collect,
-                    reason = "must spawn all worker threads before joining"
-                )]
-                let handles: Vec<_> = deferred_fns
-                    .chunks(chunk_len)
-                    .map(|chunk| {
-                        let check_one = &check_one;
-                        s.spawn(move || {
-                            for f in chunk {
-                                check_one(f)?;
-                            }
-                            Ok(())
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("fn check worker panicked"))
-                    .collect()
-            });
-            for res in results {
-                res?;
-            }
-        } else {
-            for f in &deferred_fns {
+        let results = kayo_par::map_chunks(&deferred_fns, 64, 4, |chunk| {
+            for f in chunk {
                 check_one(f)?;
             }
-        }
-        #[cfg(target_arch = "wasm32")]
-        for f in &deferred_fns {
-            check_one(f)?;
+            Ok::<(), LangError>(())
+        });
+        for res in results {
+            res?;
         }
     }
 
@@ -467,7 +477,9 @@ pub(crate) fn check_and_elaborate_with_options(
             modules,
         )?
     };
-    CoreProgram::seal_with_options(draft, build_smt_plan)
+    let core = CoreProgram::seal_with_options(draft, build_smt_plan)?;
+    super::variant_cover::enforce_opted_in(program, &core)?;
+    Ok(core)
 }
 
 pub(crate) fn expand_tape_decls(
@@ -1337,6 +1349,10 @@ fn encode_bit_fields(bfs: &[BitField], rem: u32, total: u32, sp: Span) -> Expr {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "seals inherited tapes, states, rules, and else-arm validations in one pass"
+)]
 fn seal_machine(
     m: &MachineDecl,
     tape_groups: &BTreeMap<String, Vec<CoreTape>>,
@@ -1423,6 +1439,7 @@ fn seal_machine(
         .map(|s| s.name.clone())
         .collect();
     let allowed_hooks: BTreeSet<String> = hooks.iter().cloned().collect();
+    let rule_names: BTreeSet<String> = rules.iter().map(|r| r.name.clone()).collect();
 
     for rule in &rules {
         validate_sealed_rule(
@@ -1434,7 +1451,29 @@ fn seal_machine(
             &allowed_hooks,
             emits.is_some(),
             pre,
+            &rule_names,
         )?;
+    }
+    let mut twin_owners: BTreeMap<String, &str> = BTreeMap::new();
+    for rule in &rules {
+        for (k, wc) in rule.where_clauses.iter().enumerate() {
+            if let Some(arm) = wc.else_arm() {
+                let twin = arm
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("{}__else{k}", rule.name));
+                if let Some(other) = twin_owners.insert(twin.clone(), &rule.name) {
+                    return Err(LangError::refusal(
+                        "duplicate-rule",
+                        arm.span,
+                        format!(
+                            "else twin `{twin}` of rule `{}` collides with a twin of rule `{other}`",
+                            rule.name
+                        ),
+                    ));
+                }
+            }
+        }
     }
 
     Ok(CoreMachine {
@@ -1486,6 +1525,7 @@ fn validate_sealed_rule(
     allowed_hooks: &BTreeSet<String>,
     has_emits: bool,
     pre: &PrePass,
+    rule_names: &BTreeSet<String>,
 ) -> Result<(), LangError> {
     match (&rule.state_trans, state_names.is_empty()) {
         (None, false) => {
@@ -1594,8 +1634,31 @@ fn validate_sealed_rule(
             WhereClause::Requires(e, sp) | WhereClause::Let(_, e, sp) => {
                 check_rule_expr(e, allowed_hooks, *sp, pre)?;
             }
+            WhereClause::RequiresElse(e, arm, sp) | WhereClause::LetElse(_, e, arm, sp) => {
+                check_rule_expr(e, allowed_hooks, *sp, pre)?;
+                for item in &arm.items {
+                    match item {
+                        ElseItem::Let(_, x, isp)
+                        | ElseItem::Emit(x, isp)
+                        | ElseItem::Update(_, x, isp) => {
+                            check_rule_expr(x, allowed_hooks, *isp, pre)?;
+                        }
+                        ElseItem::Goto(st, isp) => {
+                            validate_state_expr(
+                                st,
+                                &rule.name,
+                                *isp,
+                                state_names,
+                                allowed_hooks,
+                                pre,
+                            )?;
+                        }
+                    }
+                }
+            }
         }
     }
+    validate_else_clauses(machine_name, rule, rule_names, tape_map, has_emits, pre)?;
     if let Some(ret_expr) = &rule.ret_expr {
         if rule.ret_ty.is_none() {
             return Err(LangError::refusal(
@@ -1757,7 +1820,12 @@ fn check_world1_expr(
             *span,
             "Machine::run is forbidden inside World-1 functions and rules",
         )),
-        Expr::MachineInit { fields, span, .. } => {
+        Expr::MachineInit {
+            fields,
+            hook_binds,
+            span,
+            ..
+        } => {
             if allowed_hooks.is_none() {
                 return Err(LangError::refusal(
                     "machine-run-in-world1",
@@ -1765,7 +1833,11 @@ fn check_world1_expr(
                     "Machine::init is forbidden inside World-1 functions and constants",
                 ));
             }
-            fields.iter().try_for_each(|(_, v)| check(v, *span))
+            fields.iter().try_for_each(|(_, v)| check(v, *span))?;
+            hook_binds.iter().try_for_each(|hb| {
+                hb.args.iter().try_for_each(|a| check(a, hb.span))?;
+                check(&hb.result, hb.span)
+            })
         }
         Expr::Call { callee, args, span } => {
             if world2_names.contains(callee) {
@@ -1847,17 +1919,31 @@ fn check_world1_expr(
             then_br: b,
             else_br: c,
             span,
-        }
-        | Expr::TemporalMatch {
-            trace: a,
-            then_br: b,
-            else_br: c,
-            span,
-            ..
         } => {
             check(a, *span)?;
             check(b, *span)?;
             check(c, *span)
+        }
+        Expr::TemporalMatch {
+            trace,
+            clauses,
+            then_br,
+            else_br,
+            span,
+            ..
+        } => {
+            check(trace, *span)?;
+            for c in clauses {
+                match c {
+                    QueryClause::Let(_, v, csp) => check(v, *csp)?,
+                    QueryClause::Requires(e, csp) => check(e, *csp)?,
+                    QueryClause::RequiresForall {
+                        pred, span: csp, ..
+                    } => check(pred, *csp)?,
+                }
+            }
+            check(then_br, *span)?;
+            check(else_br, *span)
         }
         Expr::CtorStruct { fields, span, .. } => {
             fields.iter().try_for_each(|(_, v)| check(v, *span))
@@ -1908,6 +1994,352 @@ fn check_world1_expr(
     }
 }
 
+/// `true` when `hit` holds at `expr` or at one of its subexpressions. Exhaustive (no wildcard), so
+/// new variants fail closed.
+fn expr_any(expr: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
+    if hit(expr) {
+        return true;
+    }
+    let f = |e: &Expr| expr_any(e, hit);
+    match expr {
+        Expr::QualCall { args, .. } => args.as_ref().is_some_and(|xs| xs.iter().any(f)),
+        Expr::MachineInit {
+            fields, hook_binds, ..
+        } => {
+            fields.iter().any(|(_, v)| f(v))
+                || hook_binds
+                    .iter()
+                    .any(|hb| hb.args.iter().any(f) || f(&hb.result))
+        }
+        Expr::MachineRun {
+            fields,
+            handle_arms,
+            hook_binds,
+            ..
+        } => {
+            fields.iter().any(|(_, v)| f(v))
+                || handle_arms.iter().any(|a| f(&a.arg))
+                || hook_binds
+                    .iter()
+                    .any(|hb| hb.args.iter().any(f) || f(&hb.result))
+        }
+        Expr::Pipe { lhs: a, rhs: b, .. }
+        | Expr::Tuple(a, b, _, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        }
+        | Expr::Let {
+            value: a, body: b, ..
+        } => f(a) || f(b),
+        Expr::TupleList(es, _) | Expr::List(es, _) | Expr::Call { args: es, .. } => {
+            es.iter().any(f)
+        }
+        Expr::Forall { pred: x, .. }
+        | Expr::Exists { pred: x, .. }
+        | Expr::Some(x, _)
+        | Expr::Ok(x, _)
+        | Expr::Err(x, _)
+        | Expr::Field { base: x, .. }
+        | Expr::Try(x, _)
+        | Expr::Unary { expr: x, .. }
+        | Expr::IsPat { expr: x, .. }
+        | Expr::Discard(x, _)
+        | Expr::Lambda { body: x, .. } => f(x),
+        Expr::MethodCall { base, args, .. } => f(base) || args.iter().any(f),
+        Expr::ListFold {
+            list: a,
+            init: b,
+            body: c,
+            ..
+        }
+        | Expr::If {
+            cond: a,
+            then_br: b,
+            else_br: c,
+            ..
+        } => f(a) || f(b) || f(c),
+        Expr::TemporalMatch {
+            trace,
+            clauses,
+            then_br,
+            else_br,
+            ..
+        } => {
+            f(trace)
+                || clauses.iter().any(|c| match c {
+                    QueryClause::Let(_, v, _) | QueryClause::Requires(v, _) => f(v),
+                    QueryClause::RequiresForall { pred, .. } => f(pred),
+                })
+                || f(then_br)
+                || f(else_br)
+        }
+        Expr::CtorStruct { fields, .. } => fields.iter().any(|(_, v)| f(v)),
+        Expr::StructLit { base, fields, .. } => {
+            base.as_deref().is_some_and(f) || fields.iter().any(|(_, v)| f(v))
+        }
+        Expr::Assert { cond, rest, .. } => f(cond) || rest.as_deref().is_some_and(f),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => f(scrutinee) || arms.iter().any(|(_, b)| f(b)),
+        Expr::HandleEffect {
+            expr: inner,
+            handlers,
+            ..
+        } => f(inner) || handlers.iter().any(|(_, h)| f(h)),
+        Expr::Unconstrained(..)
+        | Expr::Unit(_)
+        | Expr::Int(_, _)
+        | Expr::BigInt(_, _)
+        | Expr::Float(_, _)
+        | Expr::Bool(_, _)
+        | Expr::Str(_, _)
+        | Expr::Var(_, _)
+        | Expr::None(_) => false,
+    }
+}
+
+/// `true` when `expr` denotes a function of its free variables: no `unconstrained` value, no
+/// effect operation lacking `#[functional]`, and no call of a non-functional `fn`.
+fn expr_is_functional(expr: &Expr, pre: &PrePass) -> bool {
+    !expr_any(expr, &|e| match e {
+        Expr::Unconstrained(..) | Expr::MachineRun { .. } => true,
+        Expr::QualCall { ns, op, .. } => {
+            pre.decl_hooks.contains(ns) && !pre.functional_ops.contains(&(ns.clone(), op.clone()))
+        }
+        Expr::Call { callee, .. } => pre.non_functional_fns.contains(callee),
+        _ => false,
+    })
+}
+
+/// `true` when `e` contains a `?` anywhere.
+fn expr_contains_try(e: &Expr) -> bool {
+    expr_any(e, &|x| matches!(x, Expr::Try(..)))
+}
+
+/// `true` when a payload, condition or scrutinee of `st` contains a `?`.
+fn state_expr_contains_try(st: &StateExpr) -> bool {
+    match st {
+        StateExpr::Unit(_) => false,
+        StateExpr::Tuple(_, xs) => xs.iter().any(expr_contains_try),
+        StateExpr::Struct(_, fs) => fs.iter().any(|(_, x)| expr_contains_try(x)),
+        StateExpr::If {
+            cond,
+            then_st,
+            else_st,
+        } => {
+            expr_contains_try(cond)
+                || state_expr_contains_try(then_st)
+                || state_expr_contains_try(else_st)
+        }
+        StateExpr::Match { scrutinee, arms } => {
+            expr_contains_try(scrutinee) || arms.iter().any(|(_, s)| state_expr_contains_try(s))
+        }
+    }
+}
+
+/// `true` when the top-level shape of `e` is `x?`.
+const fn is_top_level_try(e: &Expr) -> bool {
+    matches!(e, Expr::Try(..))
+}
+
+/// `true` when `p` matches every value of its type (no literal, constructor, or list shape).
+fn pat_is_irrefutable_shape(p: &Pat) -> bool {
+    match p {
+        Pat::Wild(_) | Pat::Var(_, _) => true,
+        Pat::Tuple(a, b, _, _) => pat_is_irrefutable_shape(a) && pat_is_irrefutable_shape(b),
+        Pat::TupleList(ps, _) => ps.iter().all(pat_is_irrefutable_shape),
+        Pat::At(_, inner, _) => pat_is_irrefutable_shape(inner),
+        Pat::Struct { fields, .. } => fields.iter().all(|fp| match fp {
+            FieldPat::Named(_, sub) => pat_is_irrefutable_shape(sub),
+            FieldPat::Shorthand(_) | FieldPat::Rest => true,
+        }),
+        _ => false,
+    }
+}
+
+/// Static checks for rule-local `requires … else` / `let … else` clauses (EF-10, §1.4).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one refusal per else-arm well-formedness condition"
+)]
+fn validate_else_clauses(
+    machine_name: &str,
+    rule: &RuleDecl,
+    rule_names: &BTreeSet<String>,
+    tape_map: &BTreeMap<String, &CoreTape>,
+    has_emits: bool,
+    pre: &PrePass,
+) -> Result<(), LangError> {
+    if rule.name.contains("__else") {
+        return Err(LangError::refusal(
+            "reserved-rule-suffix",
+            rule.span,
+            format!(
+                "rule name `{}` uses the reserved `__else` suffix of generated else twins",
+                rule.name
+            ),
+        ));
+    }
+    let mut twin_names = BTreeSet::new();
+    let mut prefix_functional = true;
+    for (k, wc) in rule.where_clauses.iter().enumerate() {
+        let (cond, pat, arm, sp) = match wc {
+            WhereClause::Requires(e, _) | WhereClause::Let(_, e, _) | WhereClause::Emit(e, _) => {
+                prefix_functional &= expr_is_functional(e, pre);
+                continue;
+            }
+            WhereClause::RequiresElse(e, arm, sp) => (e, None, arm, *sp),
+            WhereClause::LetElse(p, e, arm, sp) => (e, Some(p), arm, *sp),
+        };
+        if rule.has_input_parens || rule.input.is_some() || !rule.extra_inputs.is_empty() {
+            return Err(LangError::refusal(
+                "else-on-input-rule",
+                sp,
+                format!(
+                    "rule `{}` takes inputs; callable rules are invoked by name and never reach an else twin",
+                    rule.name
+                ),
+            ));
+        }
+        if !prefix_functional || !expr_is_functional(cond, pre) {
+            return Err(LangError::refusal(
+                "else-condition-not-functional",
+                sp,
+                format!(
+                    "the condition of else clause {k} in rule `{}` (or an earlier clause) is not functional; mark effect operations `#[functional]` or remove `unconstrained`",
+                    rule.name
+                ),
+            ));
+        }
+        if let Some(p) = pat
+            && pat_is_irrefutable_shape(p)
+            && !is_top_level_try(cond)
+        {
+            return Err(LangError::refusal(
+                "else-on-irrefutable-let",
+                sp,
+                format!(
+                    "`let … else` in rule `{}` has an irrefutable pattern and no top-level `?`, so its else arm can never fire",
+                    rule.name
+                ),
+            ));
+        }
+        let mut updated = BTreeSet::new();
+        let mut has_goto = false;
+        for item in &arm.items {
+            match item {
+                ElseItem::Let(p, e, isp) => {
+                    if !pat_is_irrefutable_shape(p) || expr_contains_try(e) {
+                        return Err(LangError::refusal(
+                            "else-arm-not-total",
+                            *isp,
+                            "an else arm must always fire; its `let` must be irrefutable and `?`-free",
+                        ));
+                    }
+                }
+                ElseItem::Emit(e, isp) => {
+                    if !has_emits {
+                        return Err(LangError::refusal(
+                            "emit-without-event-tape",
+                            *isp,
+                            format!(
+                                "`emit` used in an else arm of rule `{}` of machine `{machine_name}` without `emits`",
+                                rule.name
+                            ),
+                        ));
+                    }
+                    if expr_contains_try(e) {
+                        return Err(LangError::refusal(
+                            "else-arm-not-total",
+                            *isp,
+                            "an else arm must always fire; its `emit` must be `?`-free",
+                        ));
+                    }
+                }
+                ElseItem::Update(tape, e, isp) => {
+                    let Some(tinfo) = tape_map.get(tape) else {
+                        return Err(LangError::refusal(
+                            "else-arm-unknown-tape",
+                            *isp,
+                            format!("else arm of rule `{}` updates unknown tape `{tape}`", rule.name),
+                        ));
+                    };
+                    if tinfo.readonly {
+                        return Err(LangError::refusal(
+                            "readonly-tape-mutation",
+                            *isp,
+                            format!("cannot mutate `readonly` tape `{tape}`"),
+                        ));
+                    }
+                    if !updated.insert(tape.clone()) {
+                        return Err(LangError::refusal(
+                            "else-arm-duplicate-update",
+                            *isp,
+                            format!(
+                                "else arm of rule `{}` updates tape `{tape}` twice",
+                                rule.name
+                            ),
+                        ));
+                    }
+                    if expr_contains_try(e) {
+                        return Err(LangError::refusal(
+                            "else-arm-not-total",
+                            *isp,
+                            "an else arm must always fire; its tape updates must be `?`-free",
+                        ));
+                    }
+                }
+                ElseItem::Goto(st, isp) => {
+                    if has_goto {
+                        return Err(LangError::refusal(
+                            "else-arm-not-total",
+                            *isp,
+                            format!(
+                                "else arm of rule `{}` names more than one target state",
+                                rule.name
+                            ),
+                        ));
+                    }
+                    if state_expr_contains_try(st) {
+                        return Err(LangError::refusal(
+                            "else-arm-not-total",
+                            *isp,
+                            "an else arm must always fire; its target state must be `?`-free",
+                        ));
+                    }
+                    has_goto = true;
+                }
+            }
+        }
+        if rule.state_trans.is_some() && !has_goto {
+            return Err(LangError::refusal(
+                "else-arm-missing-state-target",
+                arm.span,
+                format!(
+                    "else arm of rule `{}` in a stateful machine must name its target state with `-> State;`",
+                    rule.name
+                ),
+            ));
+        }
+        let twin = arm
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("{}__else{k}", rule.name));
+        if twin == rule.name || rule_names.contains(&twin) || !twin_names.insert(twin.clone()) {
+            return Err(LangError::refusal(
+                "duplicate-rule",
+                arm.span,
+                format!(
+                    "else twin `{twin}` of rule `{}` collides with another rule of machine `{machine_name}`",
+                    rule.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Extract state name from a [`StatePat`].
 #[must_use]
 pub fn state_pat_name(sp: &StatePat) -> &str {
@@ -1923,5 +2355,98 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
         StateExpr::Unit(s) | StateExpr::Tuple(s, _) | StateExpr::Struct(s, _) => s,
         StateExpr::If { then_st, .. } => state_expr_name(then_st),
         StateExpr::Match { arms, .. } => arms.first().map_or("", |(_, st)| state_expr_name(st)),
+    }
+}
+
+#[cfg(test)]
+mod world1_tests {
+    use super::check_world1_expr;
+    use crate::lang::ast::{Expr, TopItem};
+    use crate::lang::span::Span;
+    use std::collections::BTreeSet;
+
+    fn fn_body(src: &str) -> Expr {
+        crate::lang::parser::parse_program(src)
+            .expect("parse")
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                TopItem::Fn(f) => Some(f.body),
+                _ => None,
+            })
+            .expect("fn item")
+    }
+
+    /// World-1 refusal code for the first `fn` body in `src`, with World-2 callable `q` and
+    /// declared hook `Io`. `in_rule` checks the body as a rule that declares no hooks.
+    fn refusal(src: &str, in_rule: bool) -> Option<&'static str> {
+        let world2 = BTreeSet::from(["q".to_owned()]);
+        let hooks = BTreeSet::from(["Io".to_owned()]);
+        let allowed = BTreeSet::new();
+        check_world1_expr(
+            &fn_body(src),
+            &world2,
+            &hooks,
+            in_rule.then_some(&allowed),
+            Span::default(),
+        )
+        .err()
+        .and_then(|e| e.refusal_code())
+    }
+
+    fn temporal(clause: &str) -> String {
+        format!(
+            "fn f(tr: Trace<M>) -> Bool {{
+                match (tr) {{
+                    [.., s1, mid @ .., s2, ..] where {{ {clause} }} => true,
+                    _ => false,
+                }}
+            }}"
+        )
+    }
+
+    #[test]
+    fn temporal_clauses_are_world1_checked() {
+        for clause in [
+            "requires q(s1);",
+            "let x = q(s1); requires x;",
+            "requires forall m in mid. q(m);",
+        ] {
+            assert_eq!(
+                refusal(&temporal(clause), false),
+                Some("query-in-where"),
+                "{clause}"
+            );
+        }
+        assert_eq!(
+            refusal(&temporal("requires Io::read() == 0;"), true),
+            Some("undeclared-hook")
+        );
+        assert_eq!(refusal(&temporal("requires s1 == s2;"), false), None);
+    }
+
+    #[test]
+    fn machine_init_hook_binds_are_world1_checked() {
+        assert_eq!(
+            refusal(
+                "fn f() -> Int { let t = Job::init({ n: 0 }) with { Io::read() => q(1) }; 0 }",
+                true
+            ),
+            Some("query-in-where")
+        );
+        assert_eq!(
+            refusal(
+                "fn f() -> Int { let t = Job::init({ n: 0 }) with { Io::read(q(1)) => 1 }; 0 }",
+                true
+            ),
+            Some("query-in-where")
+        );
+        assert_eq!(
+            refusal(
+                "fn f() -> Int { let t = Job::init({ n: 0 }) with { Io::read() => 1 }; 0 }",
+                true
+            ),
+            None
+        );
     }
 }

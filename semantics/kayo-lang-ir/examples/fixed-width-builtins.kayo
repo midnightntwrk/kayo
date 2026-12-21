@@ -1,0 +1,12 @@
+test fixed_width_builtins {
+    let a: U8 = 128;
+    let b: U8 = 255;
+    let c: U8 = 12;
+    (
+        [U8::clz(c), U8::ctz(c), U8::popcnt(c), U8::rotl(c, 3), U8::rotr(c, 3), U8::div_s(250, 254), U8::rem_s(a, b), U8::shr_s_masked(a, 9), U8::shr_s_sat(a, 20), U8::sext(255, 4)],
+        (
+            [U8::lt_s(a, c), U8::le_s(a, a), U8::gt_s(c, a), U8::ge_s(c, c)],
+            (U8::checked_div_s(a, b), U8::checked_rem_s(a, b))
+        )
+    )
+}

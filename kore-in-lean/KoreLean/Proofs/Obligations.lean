@@ -13,22 +13,22 @@ def Issued (host : Builtin.Host) (x : Request) (e : End) : Prop :=
 
 /-- Separate the semantic lemma on a single row, verified graph search,
     and attribution against the external catalogue. No field assumes P2. -/
-structure Soundness (k : Catalogue) (host : Builtin.Host) : Prop where
+structure Soundness (k : Catalogue) (host : Exec.HostCompiler) : Prop where
   valid : ∀ x, k.valid x → P1.Answerable x
-  expansion : ∀ x, k.valid x → ∀ step, prepare x host = .ok step → StepSound k.standard x step
+  expansion : ∀ x, k.valid x → ∀ step, prepare x (host x) = .ok step → StepSound k.standard x step
   citation : ∀ x, k.valid x → ∀ f, inconsistent? x.signature = some f →
     k.cites x Rulings.emptyId
   refutation : ∀ x, k.valid x → ∀ r, refute? host x = some r → k.Holds x (.noModel r.ids)
   diagnostics : ∀ x, k.valid x → inconsistent? x.signature = none →
-    ∀ e, Issued host x e → k.Holds x (diagnostic e).answer
+    ∀ e, Issued (host x) x e → k.Holds x (diagnostic e).answer
 
-theorem holds_at {k : Catalogue} {host : Builtin.Host} {x : Request}
+theorem holds_at {k : Catalogue} {host : Exec.HostCompiler} {x : Request}
     (valid : P1.Answerable x)
-    (expansion : ∀ step, prepare x host = .ok step → StepSound k.standard x step)
+    (expansion : ∀ step, prepare x (host x) = .ok step → StepSound k.standard x step)
     (citation : ∀ f, inconsistent? x.signature = some f → k.cites x Rulings.emptyId)
     (refutation : ∀ r, refute? host x = some r → k.Holds x (.noModel r.ids))
     (diagnostics : inconsistent? x.signature = none →
-      ∀ e, Issued host x e → k.Holds x (diagnostic e).answer)
+      ∀ e, Issued (host x) x e → k.Holds x (diagnostic e).answer)
     (a : End) (seen : Answers (evaluator host) x a) : k.Holds x a := by
   obtain ⟨n, hn⟩ := seen
   have hv := (P1.refusal_none x).mpr valid
@@ -52,7 +52,7 @@ theorem holds_at {k : Catalogue} {host : Builtin.Host} {x : Request}
       subst report
       exact refutation found hr
     | none =>
-    cases hp : prepare x host with
+    cases hp : prepare x (host x) with
     | error e =>
       simp only [hc, hr, hp, Option.some.injEq] at hash
       subst report
@@ -76,7 +76,7 @@ theorem holds_at {k : Catalogue} {host : Builtin.Host} {x : Request}
           exact check_sound (std := k.standard) (req := x) ok fun w hw s hs ρ hρ r hr =>
             expansion step hp w hw s hs ρ hρ r.source r.result (replayRow_ok hr)
 
-theorem t3 {k : Catalogue} {host : Builtin.Host} (h : Soundness k host) :
+theorem t3 {k : Catalogue} {host : Exec.HostCompiler} (h : Soundness k host) :
     Obligations.T3 k (evaluator host) :=
   fun x hx => holds_at (h.valid x hx) (h.expansion x hx) (h.citation x hx) (h.refutation x hx)
     (h.diagnostics x hx)
@@ -118,7 +118,7 @@ theorem retained_final {k : Catalogue} {x : Request} {s : KSort} {entry : String
 def Detector.Sound (k : Catalogue) (detect : Detector) : Prop :=
   ∀ x, k.valid x → ∀ fs e, k.Holds x (.finals fs) → detect x fs = some e → k.Holds x e
 
-theorem judged {k : Catalogue} {detect : Detector} {host : Builtin.Host} {x : Request}
+theorem judged {k : Catalogue} {detect : Detector} {host : Exec.HostCompiler} {x : Request}
     (sound : ∀ fs e, k.Holds x (.finals fs) → detect x fs = some e → k.Holds x e)
     (base : ∀ a, Answers (evaluator host) x a → k.Holds x a)
     (a : End) (seen : Answers (judge detect host) x a) : k.Holds x a := by
@@ -136,19 +136,19 @@ theorem judged {k : Catalogue} {detect : Detector} {host : Builtin.Host} {x : Re
     next => exact held
   next => exact held
 
-theorem t3_judged {k : Catalogue} {detect : Detector} {host : Builtin.Host}
+theorem t3_judged {k : Catalogue} {detect : Detector} {host : Exec.HostCompiler}
     (h : Soundness k host) (sound : Detector.Sound k detect) :
     Obligations.T3 k (judge detect host) :=
   fun x hx => judged (sound x hx) (t3 h x hx)
 
 /-- An independent operational derivation still needs a refinement into the
     machine. The budget and order of set enumeration are absent from this premise. -/
-def Realizable (host : Builtin.Host) (x : Request) (fs : List Pat) : Prop :=
+def Realizable (host : Exec.HostCompiler) (x : Request) (fs : List Pat) : Prop :=
   P1.Answerable x ∧ inconsistent? x.signature = none ∧ refute? host x = none ∧
-  ∃ step rows, prepare x host = .ok step ∧ Execution step {todo := [x.start]} (.ok rows) ∧
+  ∃ step rows, prepare x (host x) = .ok step ∧ Execution step {todo := [x.start]} (.ok rows) ∧
     writable x (outputs rows) = true ∧ SameSet (outputs rows) fs
 
-theorem realized_answer {host : Builtin.Host} {x : Request} {fs : List Pat}
+theorem realized_answer {host : Exec.HostCompiler} {x : Request} {fs : List Pat}
     (h : Realizable host x fs) :
     ∃ gs, Answers (evaluator host) x (.finals gs) ∧ SameSet gs fs := by
   obtain ⟨hv, hc, hr, step, rows, hp, he, writes, same⟩ := h
@@ -158,7 +158,7 @@ theorem realized_answer {host : Builtin.Host} {x : Request} {fs : List Pat}
   simp only [evaluator, run, valid, runValid, hc, hr, hp, explore, hn, Option.map, summarize,
     writes, ite_true]
 
-theorem t4 {k : Catalogue} {host : Builtin.Host}
+theorem t4 {k : Catalogue} {host : Exec.HostCompiler}
     (refinement : ∀ x, k.valid x → k.boundary x.definition x.root = true → x.start.closed = true →
       ∀ used fs, k.derives x used fs →
         (∀ p ∈ used, ∃ v, selected x.readings p = some v) → Realizable host x fs) :

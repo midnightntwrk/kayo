@@ -101,26 +101,26 @@ def summarize (x : Request) : Except End Certificate → Report
     if writable x fs then ⟨.finals fs, .graph rows⟩ else diagnostic outputGap
   | .error e => diagnostic e
 
-def runValid (host : Builtin.Host) (x : Request) (budget : Nat) : Option Report :=
+def runValid (compile : HostCompiler) (x : Request) (budget : Nat) : Option Report :=
   match inconsistent? x.signature with
   | some f => some ⟨.noModel { first := Rulings.emptyId }, .contradiction f⟩
   | none =>
-    match refute? host x with
+    match refute? compile x with
     | some r => some ⟨.noModel r.ids, .clash r.cause⟩
     | none =>
-      match prepare x host with
+      match prepare x (compile x) with
       | .error e => some (diagnostic e)
       | .ok step => (explore step x.start budget).map (summarize x)
 
-def run (host : Builtin.Host) (x : Request) (budget : Nat) : Option Report :=
+def run (compile : HostCompiler) (x : Request) (budget : Nat) : Option Report :=
   match P1.refusal x with
   | some id => some ⟨.refused id, .diagnostic⟩
-  | none => runValid host x budget
+  | none => runValid compile x budget
 
-def evaluator (host : Builtin.Host) : Evaluator :=
-  fun x budget => (run host x budget).map Report.answer
+def evaluator (compile : HostCompiler) : Evaluator :=
+  fun x budget => (run compile x budget).map Report.answer
 
-def evaluate : Evaluator := evaluator Builtin.defaultHost
+def evaluate : Evaluator := evaluator defaultCompiler
 
 def silent (ctx : Exec.Context) (x : Request) : Bool :=
   ctx.sig.axioms.any fun f =>
@@ -136,9 +136,9 @@ def silent (ctx : Exec.Context) (x : Request) : Bool :=
             | _ => false
     | _ => false
 
-def refineEnd (host : Builtin.Host) (x : Request) (r : Report) : Report := Id.run do
+def refineEnd (compile : HostCompiler) (x : Request) (r : Report) : Report := Id.run do
   if unopposed x.signature then
-    if let some clash := audit? host x then
+    if let some clash := audit? compile x then
       return ⟨.noModel clash.ids, .clash clash.cause⟩
   return match r.answer with
   | .unsupported _ =>
@@ -157,17 +157,17 @@ def refineEnd (host : Builtin.Host) (x : Request) (r : Report) : Report := Id.ru
               | none => r
   | _ => r
 
-def retry (host : Builtin.Host) (x : Request) (budget : Nat) (r : Report) : Report :=
+def retry (compile : HostCompiler) (x : Request) (budget : Nat) (r : Report) : Report :=
   match r.answer, r.evidence with
   | .unsupported t, .diagnostic =>
-    let id := if t == "unsupported:unbuilt" && silent (Context.make x host) x then
+    let id := if t == "unsupported:unbuilt" && silent (contextFor compile x) x then
       "unsupported:eq-silent" else t
     ⟨.unsupported id, .retry budget⟩
   | .openPoints ids, .diagnostic => ⟨.openPoints ids, .retry budget⟩
   | _, _ => r
 
 /-- Replay can be requested independently of the search strategy. -/
-def verify (host : Builtin.Host) (x : Request) (r : Report) : Bool :=
+def verify (compile : HostCompiler) (x : Request) (r : Report) : Bool :=
   match P1.refusal x, r.answer, r.evidence with
   | some id, .refused other, .diagnostic => id == other
   | _, .unsupported id, .inadmissible =>
@@ -179,12 +179,12 @@ def verify (host : Builtin.Host) (x : Request) (r : Report) : Bool :=
   | none, .undetermined id, .wordRule q => id == Rulings.splitId && q.checks x
   | none, .undetermined id, .loose q => id == Rulings.splitId && q.checks x
   | none, .unsupported _, .retry n | none, .openPoints _, .retry n =>
-    (runValid host x n).any fun observed => (retry host x n observed).answer == r.answer
+    (runValid compile x n).any fun observed => (retry compile x n observed).answer == r.answer
   | none, .noModel why, .contradiction f =>
     why.entries == [Rulings.emptyId] && inconsistent? x.signature == some f
-  | none, .noModel why, .clash cause => audit? host x == some ⟨why, cause⟩
+  | none, .noModel why, .clash cause => audit? compile x == some ⟨why, cause⟩
   | none, .finals ps, .graph rows =>
-    match prepare x host with
+    match prepare x (compile x) with
     | .ok step => writable x ps && (check step x.start rows && ps == outputs rows)
     | .error _ => false
   | _, _, _ => false
@@ -202,32 +202,32 @@ def settle (detect : Detector) (x : Request) (r : Report) : Report :=
     | none => r
   | _, _ => r
 
-def concludeValid (detect : Detector) (host : Builtin.Host) (x : Request) (budget : Nat) :
+def concludeValid (detect : Detector) (compile : HostCompiler) (x : Request) (budget : Nat) :
     Option Report :=
-  (runValid host x budget).map (settle detect x)
+  (runValid compile x budget).map (settle detect x)
 
-def conclude (detect : Detector) (host : Builtin.Host) (x : Request) (budget : Nat) :
+def conclude (detect : Detector) (compile : HostCompiler) (x : Request) (budget : Nat) :
     Option Report :=
-  (run host x budget).map (settle detect x)
+  (run compile x budget).map (settle detect x)
 
-def judge (detect : Detector) (host : Builtin.Host) : Evaluator :=
-  fun x budget => (conclude detect host x budget).map Report.answer
+def judge (detect : Detector) (compile : HostCompiler) : Evaluator :=
+  fun x budget => (conclude detect compile x budget).map Report.answer
 
 /-- Replay of a settled report: the finals behind it are verified as
     finals, and the end is read from them again. -/
-def confirm (detect : Detector) (host : Builtin.Host) (x : Request) (r : Report) : Bool :=
+def confirm (detect : Detector) (compile : HostCompiler) (x : Request) (r : Report) : Bool :=
   match r.answer, r.evidence with
   | .finals fs, .graph rows =>
     let source := outputs rows
-    verify host x ⟨.finals source,.graph rows⟩ &&
+    verify compile x ⟨.finals source,.graph rows⟩ &&
       (detect x source).getD (.finals source) == .finals fs
   | e, .graph rows =>
-    verify host x ⟨.finals (outputs rows), .graph rows⟩ && detect x (outputs rows) == some e
-  | _, _ => verify host x r
+    verify compile x ⟨.finals (outputs rows), .graph rows⟩ && detect x (outputs rows) == some e
+  | _, _ => verify compile x r
 
 def runText (text root start : String) (r : Readings) (budget : Nat) :
     Except String (Option Report) := do
   let x ← Parser.request text root start r
-  return run Builtin.defaultHost x budget
+  return run defaultCompiler x budget
 
 end KoreLean.Exec

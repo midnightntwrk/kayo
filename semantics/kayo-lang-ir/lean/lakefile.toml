@@ -1,12 +1,12 @@
 name = "«core-ir-proofs»"
-defaultTargets = ["Spec", "CoreIrProofs"]
+defaultTargets = ["IrSpec", "CoreIrProofs"]
 
 [[require]]
 name = "«kayo-prelude»"
 path = "../../../lean/kayo-prelude"
 
 [[lean_lib]]
-name = "Spec"
+name = "IrSpec"
 
 [[lean_lib]]
 name = "CoreIrProofs"

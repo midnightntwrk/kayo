@@ -5,7 +5,8 @@
 )]
 //! Bidirectional checking over the resolved surface program.
 use super::ast::{
-    BinOp, BitField, Expr, FieldDecl, FieldPat, HookBind, LawBody, LawDecl, MachineItem, Param,
+    BinOp, BitField, ElseArm, ElseItem, Expr, FieldDecl, FieldPat, HookBind, LawBody, LawDecl,
+    MachineItem, Param,
     Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat, TopItem, TypeExpr, UnOp, VariantKind,
     WhereClause,
 };
@@ -177,7 +178,13 @@ fn numeric_signature(ns: &str, op: &str) -> Option<Ty> {
             Ty::Int(W::from_type(&dst)),
         ));
     }
-    let w = Ty::Int(width(ns)?);
+    let wd = width(ns)?;
+    if wd.supports_fixed_width_bits()
+        && let Some(sig) = fixed_width_signature(wd, op)
+    {
+        return Some(sig);
+    }
+    let w = Ty::Int(wd);
     let result = match op {
         "checked_div" | "checked_rem" => opt(w.clone()),
         "trunc_div" | "trunc_rem" => w.clone(),
@@ -190,17 +197,41 @@ fn numeric_signature(ns: &str, op: &str) -> Option<Ty> {
     Some(fun(vec![w.clone(), w], result))
 }
 
-#[derive(Default)]
-struct Unifier {
+fn fixed_width_signature(wd: W, op: &str) -> Option<Ty> {
+    let w = || Ty::Int(wd);
+    Some(match op {
+        "clz" | "ctz" | "popcnt" => fun(vec![w()], w()),
+        "rotl" | "rotr" | "div_s" | "rem_s" | "shr_s_masked" | "shr_s_sat" => {
+            fun(vec![w(), w()], w())
+        }
+        "lt_s" | "le_s" | "gt_s" | "ge_s" => fun(vec![w(), w()], Ty::Bool),
+        "checked_div_s" | "checked_rem_s" => fun(vec![w(), w()], opt(w())),
+        "sext" => fun(vec![w(), Ty::Int(W::U32)], w()),
+        _ => return None,
+    })
+}
+
+struct Unifier<'d> {
     vars: Vec<Option<Ty>>,
     numbers: std::collections::BTreeSet<usize>,
     floats: std::collections::BTreeSet<usize>,
     scalars: std::collections::BTreeSet<usize>,
     initializers: Vec<(usize, String)>,
-    bases: BTreeMap<String, String>,
+    refines: &'d resolve::RefinementClosure<'d>,
 }
 
-impl Unifier {
+impl<'d> Unifier<'d> {
+    fn new(refines: &'d resolve::RefinementClosure<'d>) -> Self {
+        Self {
+            vars: Vec::new(),
+            numbers: std::collections::BTreeSet::new(),
+            floats: std::collections::BTreeSet::new(),
+            scalars: std::collections::BTreeSet::new(),
+            initializers: Vec::new(),
+            refines,
+        }
+    }
+
     fn literal(&mut self) -> Ty {
         self.numbers.insert(self.vars.len());
         self.fresh()
@@ -312,7 +343,7 @@ impl Unifier {
                 return Ok(v.clone());
             }
             (Ty::Discarded, _) | (_, Ty::Discarded) => return Ok(Ty::Discarded),
-            (Ty::Trace(x), Ty::Trace(y)) if self.bases.get(x) == Some(y) => return Ok(a),
+            (Ty::Trace(x), Ty::Trace(y)) if self.refines.refines(x, y) => return Ok(b),
             (Ty::Trace(m), Ty::List(elem)) | (Ty::List(elem), Ty::Trace(m)) => {
                 self.unify(Ty::Step(m.clone()), *elem.clone(), sp, code)?;
                 return Ok(Ty::Trace(m.clone()));
@@ -404,7 +435,7 @@ pub(super) fn check_with_grammars<'a>(
     let make_checker = || TypeChecker {
         resources: &resources,
         d: &decls,
-        u: Unifier::default(),
+        u: Unifier::new(&decls.refinement),
         table: TypeTable::default(),
         numeric_exprs: vec![],
         numeric_patterns: vec![],
@@ -415,32 +446,23 @@ pub(super) fn check_with_grammars<'a>(
         active_type_params: std::collections::BTreeSet::new(),
         current_ret_ty: None,
         in_rule: false,
+        let_else_top_try: false,
         uncertain: false,
     };
 
     #[cfg(not(target_arch = "wasm32"))]
     let (table, unresolved, matches) = if program.items.len() >= 64 {
-        let chunk_len = program.items.len().div_ceil(4);
-        let (parts, tail_res) = std::thread::scope(|s| {
-            #[expect(
-                clippy::needless_collect,
-                reason = "must spawn all worker threads before joining"
-            )]
-            let handles: Vec<_> = program
-                .items
-                .chunks(chunk_len)
-                .map(|chunk| {
-                    let make = &make_checker;
-                    s.spawn(move || {
-                        let mut cx = make();
-                        for item in chunk {
-                            cx.item(item)?;
-                        }
-                        finish_typechecker(cx)
-                    })
+        let (parts, tail_res) = kayo_par::join(
+            || {
+                kayo_par::map_chunks(&program.items, 64, 4, |chunk| {
+                    let mut cx = make_checker();
+                    for item in chunk {
+                        cx.item(item)?;
+                    }
+                    finish_typechecker(cx)
                 })
-                .collect();
-            let tail_res = {
+            },
+            || {
                 let mut cx = make_checker();
                 let mut res = Ok(());
                 for nt in grammars.iter().flat_map(|g| &g.nonterms) {
@@ -468,13 +490,8 @@ pub(super) fn check_with_grammars<'a>(
                     }
                 }
                 res.and_then(|()| finish_typechecker(cx))
-            };
-            let parts: Vec<_> = handles
-                .into_iter()
-                .map(|h| h.join().expect("typecheck worker panicked"))
-                .collect();
-            (parts, tail_res)
-        });
+            },
+        );
         let mut table = TypeTable::default();
         let mut unresolved = None;
         let mut matches = Vec::new();
@@ -587,7 +604,7 @@ fn finish_typechecker<'a>(
             u.vars[j] = Some(Ty::Trace(m));
         } else if t != Ty::Machine(m.clone())
             && t != Ty::Trace(m.clone())
-            && !matches!(&t,Ty::Trace(base) if u.bases.get(&m)==Some(base))
+            && !matches!(&t, Ty::Trace(base) if u.refines.refines(&m, base))
         {
             return Err(mismatch(
                 Span::default(),
@@ -609,7 +626,7 @@ fn finish_typechecker<'a>(
 }
 
 fn resolve_numeric_types(
-    u: &mut Unifier,
+    u: &mut Unifier<'_>,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
     numeric_exprs: Vec<(&Expr, Ty)>,
 ) -> Checked<()> {
@@ -666,7 +683,7 @@ fn check_integer_literal(n: &kayo_native_rt::KayoInt, width: W, span: Span) -> C
 struct TypeChecker<'a, 'd> {
     resources: &'d BTreeMap<String, super::ast::Linearity>,
     d: &'d Declarations<'a>,
-    u: Unifier,
+    u: Unifier<'d>,
     table: TypeTable,
     numeric_exprs: Vec<(&'a Expr, Ty)>,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
@@ -677,6 +694,9 @@ struct TypeChecker<'a, 'd> {
     active_type_params: std::collections::BTreeSet<String>,
     current_ret_ty: Option<Ty>,
     in_rule: bool,
+    /// Set while typing the operand of `let p = x? else { … }`: its top-level `?` may unwrap a
+    /// `Result`, because the else twin handles the `Err` case explicitly.
+    let_else_top_try: bool,
     uncertain: bool,
 }
 
@@ -1005,9 +1025,6 @@ impl<'a> TypeChecker<'a, '_> {
                 if let Some(emits) = &m.emits {
                     self.validate_type_expr(emits, m.span)?;
                 }
-                if let Some(base) = &m.refines {
-                    self.u.bases.insert(m.name.clone(), base.clone());
-                }
                 for mi in &m.items {
                     match mi {
                         MachineItem::Tapes(ts, _) => {
@@ -1154,6 +1171,13 @@ impl<'a> TypeChecker<'a, '_> {
                 body,
                 ..
             } => {
+                if !self.d.machines.contains(machine.as_str()) {
+                    return Err(LangError::refusal(
+                        "unknown-law-machine",
+                        l.span,
+                        format!("law `{}` references unknown machine `{machine}`", l.name),
+                    ));
+                }
                 for n in [s1, s2] {
                     scope.insert(n.clone(), Ty::Step(machine.clone()));
                 }
@@ -1167,6 +1191,13 @@ impl<'a> TypeChecker<'a, '_> {
                 body,
                 ..
             } => {
+                if !self.d.machines.contains(machine.as_str()) {
+                    return Err(LangError::refusal(
+                        "unknown-law-machine",
+                        l.span,
+                        format!("law `{}` references unknown machine `{machine}`", l.name),
+                    ));
+                }
                 for n in [first, last] {
                     scope.insert(n.clone(), Ty::Step(machine.clone()));
                 }
@@ -1181,9 +1212,17 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn rule(&mut self, m: &str, r: &'a RuleDecl, tapes: &Scope) -> Checked<()> {
         let mut scope = tapes.clone();
+        let mut head = Scope::new();
+        if let Some(st) = &r.state_trans {
+            let mut bound = Scope::new();
+            self.state_pat(m, &st.from, &mut bound, st.span)?;
+            self.join_head(&mut head, bound, st.span)?;
+        }
         for d in &r.diffs {
             if let Some(t) = tapes.get(&d.tape) {
-                self.bind(&d.pat, t.clone(), &mut scope)?;
+                let mut bound = Scope::new();
+                self.bind(&d.pat, t.clone(), &mut bound)?;
+                self.join_head(&mut head, bound, d.span)?;
             } else {
                 return Err(LangError::refusal(
                     "unknown-tape",
@@ -1192,9 +1231,7 @@ impl<'a> TypeChecker<'a, '_> {
                 ));
             }
         }
-        if let Some(st) = &r.state_trans {
-            self.state_pat(m, &st.from, &mut scope, st.span)?;
-        }
+        scope.extend(head);
         for (n, t) in r.input.iter().chain(&r.extra_inputs) {
             scope.insert(n.clone(), self.ty(t));
         }
@@ -1221,6 +1258,29 @@ impl<'a> TypeChecker<'a, '_> {
                 WhereClause::Emit(e, _) => {
                     self.expr(e, &scope, self.d.events.get(m).map(|t| self.ty(t)))?;
                 }
+                WhereClause::RequiresElse(e, arm, _) => {
+                    self.expr(e, &scope, Some(Ty::Bool))?;
+                    self.else_arm(m, arm, &scope, tapes, r.state_trans.is_some())?;
+                }
+                WhereClause::LetElse(p, e, arm, span) => {
+                    self.let_else_top_try = matches!(e, Expr::Try(..));
+                    let t = self.expr(e, &scope, None);
+                    self.let_else_top_try = false;
+                    let t = t?;
+                    self.else_arm(m, arm, &scope, tapes, r.state_trans.is_some())?;
+                    let mut bound = Scope::new();
+                    self.bind(p, t, &mut bound)?;
+                    for n in bound.keys() {
+                        if scope.get(n).is_some_and(|old| self.resource(old)) {
+                            return Err(LangError::refusal(
+                                "linear-shadowing",
+                                *span,
+                                format!("cannot shadow resource {n}"),
+                            ));
+                        }
+                    }
+                    scope.extend(bound);
+                }
             }
         }
         for d in &r.diffs {
@@ -1236,6 +1296,60 @@ impl<'a> TypeChecker<'a, '_> {
         }
         Ok(())
     }
+    /// Type an else arm in the rule's left-hand-side scope plus the earlier clauses' binders.
+    fn else_arm(
+        &mut self,
+        m: &str,
+        arm: &'a ElseArm,
+        outer: &Scope,
+        tapes: &Scope,
+        has_state_trans: bool,
+    ) -> Checked<()> {
+        let mut scope = outer.clone();
+        for item in &arm.items {
+            match item {
+                ElseItem::Let(p, e, _) => {
+                    let t = self.expr(e, &scope, None)?;
+                    let mut bound = Scope::new();
+                    self.bind(p, t, &mut bound)?;
+                    scope.extend(bound);
+                }
+                ElseItem::Emit(e, _) => {
+                    self.expr(e, &scope, self.d.events.get(m).map(|t| self.ty(t)))?;
+                }
+                ElseItem::Update(tape, e, sp) => {
+                    let Some(t) = tapes.get(tape).cloned() else {
+                        return Err(LangError::refusal(
+                            "else-arm-unknown-tape",
+                            *sp,
+                            format!("else arm updates unknown tape `{tape}`"),
+                        ));
+                    };
+                    self.expr(e, &scope, Some(t))?;
+                }
+                ElseItem::Goto(st, sp) => {
+                    if !has_state_trans {
+                        return Err(mismatch(
+                            *sp,
+                            "else arm `->` target requires a rule state transition",
+                        ));
+                    }
+                    self.state(m, st, &scope, *sp)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn join_head(&mut self, head: &mut Scope, bound: Scope, sp: Span) -> Checked<()> {
+        for (n, t) in bound {
+            if let Some(prev) = head.get(&n).cloned() {
+                self.u.unify(prev, t, sp, "type-mismatch")?;
+            } else {
+                head.insert(n, t);
+            }
+        }
+        Ok(())
+    }
     fn state_pat(&mut self, m: &str, p: &StatePat, scope: &mut Scope, sp: Span) -> Checked<()> {
         match p {
             StatePat::Unit(n) => {
@@ -1246,9 +1360,13 @@ impl<'a> TypeChecker<'a, '_> {
             StatePat::Tuple(n, ps) => {
                 if let Some(VariantKind::Tuple(ts)) = self.d.variant(m, n) {
                     arity(ts.len(), ps.len(), sp, "ctor-arity-mismatch")?;
+                    let mut local = Scope::new();
                     for (p, t) in ps.iter().zip(ts) {
-                        self.bind(p, self.ty(t), scope)?;
+                        let mut bound = Scope::new();
+                        self.bind(p, self.ty(t), &mut bound)?;
+                        self.join_head(&mut local, bound, sp)?;
                     }
+                    scope.extend(local);
                 } else if self.d.variant(m, n).is_some() {
                     return Err(mismatch(sp, "unexpected state tuple pattern"));
                 }
@@ -1643,7 +1761,13 @@ impl<'a> TypeChecker<'a, '_> {
                 opt(self.declared(self.d.events.get(m.as_str()).copied()))
             }
             Ty::Tapes(m) | Ty::Machine(m) => {
-                self.declared(self.d.tapes.get(&(m.as_str(), n)).copied())
+                let t = self
+                    .d
+                    .tapes
+                    .get(&(m.as_str(), n))
+                    .copied()
+                    .ok_or_else(unknown)?;
+                self.ty(t)
             }
             Ty::Cst(x) if n == "ast" => *x,
             Ty::Cst(_) if n == "text" => Ty::Str,
@@ -1656,7 +1780,6 @@ impl<'a> TypeChecker<'a, '_> {
                 let d = ds.iter().find(|d| d.name == n).ok_or_else(unknown)?;
                 self.subst(&d.ty, &self.member_vars(&s, &ts))
             }
-            Ty::Var(_) | Ty::Param(_) => self.u.fresh(),
             _ => return Err(unknown()),
         })
     }
@@ -1734,6 +1857,17 @@ impl<'a> TypeChecker<'a, '_> {
         }
         if self.d.params.contains_key(n) {
             return Err(mismatch(sp, format!("unknown variant {n}::{op}")));
+        }
+        if width(n).is_some_and(|w| !w.supports_fixed_width_bits())
+            && super::builtin::FIXED_WIDTH_BIT_OPS.contains(&op)
+        {
+            return Err(LangError::refusal(
+                "builtin-width-unsupported",
+                sp,
+                format!(
+                    "`{n}::{op}` is defined only on the fixed-width types U8, U16, U32, U64 and U256"
+                ),
+            ));
         }
         if width(n).is_some() || super::core_ir::FloatWidth::from_namespace(n).is_some() {
             return Err(LangError::refusal(
@@ -2112,19 +2246,25 @@ impl<'a> TypeChecker<'a, '_> {
                 Ty::Bool
             }
             Expr::Try(x, _) => {
+                let let_else_top = std::mem::take(&mut self.let_else_top_try);
                 let raw_t = self.expr(x, scope, None)?;
                 let t = self.u.resolve(raw_t);
                 if self.in_rule {
-                    if matches!(t, Ty::Result(..)) {
-                        return Err(LangError::refusal(
-                            "result-try-in-rule",
-                            sp,
-                            "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
-                        ));
+                    if let (true, Ty::Result(ok, _)) = (let_else_top, &t) {
+                        let ok = (**ok).clone();
+                        self.u.resolve(ok)
+                    } else {
+                        if matches!(t, Ty::Result(..)) {
+                            return Err(LangError::refusal(
+                                "result-try-in-rule",
+                                sp,
+                                "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
+                            ));
+                        }
+                        let ok = self.u.fresh();
+                        self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
+                        self.u.resolve(ok)
                     }
-                    let ok = self.u.fresh();
-                    self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
-                    self.u.resolve(ok)
                 } else if let Some(ret_ty) = self.current_ret_ty.clone() {
                     let ret_ty = self.u.resolve(ret_ty);
                     match (t, ret_ty) {
@@ -2382,5 +2522,122 @@ impl<'a> TypeChecker<'a, '_> {
                 if guarded { opt(out) } else { out }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod refinement_tests {
+    use std::fmt::Write as _;
+
+    /// `items` top-level items: two trace consumers first, padding, then `B`, `D refines B`
+    /// and `C refines D`, plus a `test` block that exercises the tail checker.
+    fn refines_program(items: usize, cyclic: bool) -> String {
+        let mut src = String::new();
+        src.push_str(
+            "query from_d(t: Trace<D>) -> Bool { let u: Trace<B> = t; u.last.tapes.done }\n",
+        );
+        src.push_str(
+            "query from_c(t: Trace<C>) -> Bool { let u: Trace<B> = t; u.last.tapes.done }\n",
+        );
+        for i in 0..items - 5 {
+            writeln!(src, "fn pad_{i}(x: U8) -> U8 {{ x }}").expect("write");
+        }
+        let b_refines = if cyclic { " refines C" } else { "" };
+        writeln!(
+            src,
+            "machine B{b_refines} {{ tapes {{ done: Bool }} rule finish {{ done: false => true, }} }}"
+        )
+        .expect("write");
+        src.push_str("machine D refines B { override rule finish { done: false => true, } }\n");
+        src.push_str("machine C refines D { override rule finish { done: false => true, } }\n");
+        src.push_str(
+            "test go { let u: Trace<B> = C::run({ done: false }); u.last.tapes.done }\n",
+        );
+        src
+    }
+
+    fn typecheck(src: &str) -> Result<(), crate::lang::LangError> {
+        let parsed = crate::lang::parser::parse_program(src).expect("parse");
+        let program = crate::lang::desugar::desugar_program(&parsed)?;
+        super::check(&program).map(|_| ())
+    }
+
+    #[test]
+    fn refines_closure_is_chunk_independent() {
+        for items in [10, 63, 64, 70] {
+            let src = refines_program(items, false);
+            if let Err(e) = typecheck(&src) {
+                panic!("{items} items: transitive refinement must typecheck: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn cyclic_refines_refused() {
+        for items in [10, 70] {
+            let err = typecheck(&refines_program(items, true)).expect_err("cycle must refuse");
+            assert_eq!(err.refusal_code(), Some("cyclic-refines"), "{err}");
+        }
+    }
+
+    #[test]
+    fn refinement_is_directional() {
+        let err = typecheck(
+            "machine B { tapes { done: Bool } rule finish { done: false => true, } }
+             machine D refines B { override rule finish { done: false => true, } }
+             query back(t: Trace<B>) -> Bool { let u: Trace<D> = t; u.last.tapes.done }",
+        )
+        .expect_err("a base trace is not a refined trace");
+        assert_eq!(err.refusal_code(), Some("type-mismatch"), "{err}");
+    }
+
+    #[test]
+    fn field_on_type_param_is_refused() {
+        let err = typecheck("fn transmute<T>(x: T) -> Str { x.n }")
+            .expect_err("a type parameter has no fields");
+        assert_eq!(err.refusal_code(), Some("unknown-struct-field"), "{err}");
+    }
+
+    #[test]
+    fn unknown_tape_projection_is_refused() {
+        let err = typecheck(
+            "machine B { tapes { done: Bool } rule finish { done: false => true, } }
+             query q(t: Trace<B>) -> Bool { t.last.tapes.missing }",
+        )
+        .expect_err("an undeclared tape must not project");
+        assert_eq!(err.refusal_code(), Some("unknown-struct-field"), "{err}");
+    }
+
+    #[test]
+    fn rule_head_names_unify_across_state_and_diffs() {
+        let err = typecheck(
+            "machine M {
+                 tapes { s: Str, }
+                 states { Start, Ready { v: U8 }, terminal Done, }
+                 rule begin(): Start -> Ready { v: 7 } { s: _ => \"a\", }
+                 rule set(): Ready { v } -> Done { s: v => \"b\", }
+             }",
+        )
+        .expect_err("a rule head name has a single type");
+        assert_eq!(err.refusal_code(), Some("type-mismatch"), "{err}");
+    }
+
+    #[test]
+    fn refined_trace_unifies_to_base_supertype() {
+        let src = "machine B { tapes { done: Bool } rule finish { done: false => true, } }
+             machine D refines B { override rule finish { done: false => true, } }";
+        let parsed = crate::lang::parser::parse_program(src).expect("parse");
+        let program = crate::lang::desugar::desugar_program(&parsed).expect("desugar");
+        let decls = super::Declarations::new(&program);
+        let mut u = super::Unifier::new(&decls.refinement);
+        let joined = u
+            .unify(
+                super::Ty::Trace("D".into()),
+                super::Ty::Trace("B".into()),
+                super::Span::default(),
+                "type-mismatch",
+            )
+            .expect("D refines B");
+        assert_eq!(joined, super::Ty::Trace("B".into()));
     }
 }

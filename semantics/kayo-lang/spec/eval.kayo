@@ -731,7 +731,10 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
                 (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::saturating_mul(x, y)))),
                 _ => Option::None,
             },
-            _ => Option::None,
+            _ => match eval_fixed_width_qual(KWidth::U256, op, args) {
+                Option::Some(res) => Option::Some(wrap_res_flow(res)),
+                Option::None => Option::None,
+            },
         }
     } else if ns == "U8" || ns == "U16" || ns == "U32" || ns == "U64" || ns == "I64" || ns == "Int" {
         let w = if ns == "U8" {
@@ -843,7 +846,10 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
                 (Option::Some(x), Option::Some(y)) => Option::Some(wrap_res_flow(checked_trunc_rem(w, x, y))),
                 _ => Option::None,
             },
-            _ => Option::None,
+            _ => match eval_fixed_width_qual(w, op, args) {
+                Option::Some(res) => Option::Some(wrap_res_flow(res)),
+                Option::None => Option::None,
+            },
         }
     } else {
         Option::None
@@ -1397,9 +1403,9 @@ fn is_temporal_pat(pat: KPat) -> Option<(Str, Str, Str)> {
     }
 }
 
-partial fn try_temporal_pairs(steps: List<KVal>, i: U64, j: U64, n: U64, s1n: Str, midn: Str, s2n: Str, wh: Option<KBlock>, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn try_temporal_pairs(steps: List<KVal>, i: U64, j: U64, n: U64, s1n: Str, midn: Str, s2n: Str, wh: Option<KBlock>, w: EvalWorld, env: Map<Str, KVal>) -> Result<Option<Map<Str, KVal>>, Str> {
     if i + 1 >= n {
-        Option::None
+        Result::Ok(Option::None)
     } else if j >= n {
         try_temporal_pairs(steps, i + 1, i + 2, n, s1n, midn, s2n, wh, w, env)
     } else {
@@ -1408,12 +1414,12 @@ partial fn try_temporal_pairs(steps: List<KVal>, i: U64, j: U64, n: U64, s1n: St
         let mid = List::take(List::drop(steps, i + 1), j - i - 1);
         let env1 = Map::insert(Map::insert(Map::insert(env, s1n, s1), midn, KVal::List(mid)), s2n, s2);
         let ok_opt = match wh {
-            Option::None => Option::Some(env1),
+            Option::None => Result::Ok(Option::Some(env1)),
             Option::Some(wb) => eval_where_guard(wb, w, env1),
         };
         match ok_opt {
-            Option::Some(env2) => Option::Some(env2),
-            Option::None => try_temporal_pairs(steps, i, j + 1, n, s1n, midn, s2n, wh, w, env),
+            Result::Ok(Option::None) => try_temporal_pairs(steps, i, j + 1, n, s1n, midn, s2n, wh, w, env),
+            _ => ok_opt,
         }
     }
 }
@@ -1423,27 +1429,39 @@ fn match_lexical(p: KPat, value: KVal, env: Map<Str, KVal>) -> Option<Map<Str, K
     Option::Some(merge_str_maps(env, bound))
 }
 
-partial fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Result<Option<Map<Str, KVal>>, Str> {
     match b {
-        KBlock::Empty => Option::Some(env),
-        KBlock::Tail(_) => Option::Some(env),
+        KBlock::Empty => Result::Ok(Option::Some(env)),
+        KBlock::Tail(e) => match eval_expr(e, w, env) {
+            EvalFlow::Ok(_) => Result::Ok(Option::Some(env)),
+            EvalFlow::Refused(code) => Result::Err(code),
+            _ => Result::Ok(Option::None),
+        },
         KBlock::ExprSeq(e, rest) => match eval_expr(e, w, env) {
             EvalFlow::Ok(_) => eval_where_guard(rest, w, env),
-            _ => Option::None,
+            EvalFlow::Refused(code) => Result::Err(code),
+            _ => Result::Ok(Option::None),
         },
         KBlock::StmtSeq(s, rest) => match s {
             KStmt::Requires(e) => match eval_expr(e, w, env) {
                 EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),
-                _ => Option::None,
+                EvalFlow::Refused(code) => Result::Err(code),
+                _ => Result::Ok(Option::None),
             },
             KStmt::Let(pat, opt_ty, val_e) => match eval_expr(resolve_binding(pat, opt_ty, val_e, KExpr::Block(rest), env), w, env) {
                 EvalFlow::Ok(v) => match match_lexical(pat, v, env) {
                     Option::Some(env2) => eval_where_guard(rest, w, env2),
-                    Option::None => Option::None,
+                    Option::None => Result::Ok(Option::None),
                 },
-                _ => Option::None,
+                EvalFlow::Refused(code) => Result::Err(code),
+                _ => Result::Ok(Option::None),
             },
-            _ => eval_where_guard(rest, w, env),
+            KStmt::Expr(e) | KStmt::Discard(e) => match eval_expr(e, w, env) {
+                EvalFlow::Ok(_) => eval_where_guard(rest, w, env),
+                EvalFlow::Refused(code) => Result::Err(code),
+                _ => Result::Ok(Option::None),
+            },
+            KStmt::Emit(_) => eval_where_guard(rest, w, env),
         },
     }
 }
@@ -1454,8 +1472,9 @@ partial fn eval_match_arms_eff(arms: List<KMatchArm>, scr: KVal, w: EvalWorld, e
         [KMatchArm::Arm(pat, wh, rhs), rest @ ..] => match is_temporal_pat(pat) {
             Option::Some((s1n, midn, s2n)) => match scr {
                 KVal::List(steps) => match try_temporal_pairs(steps, 0, 1, List::len(steps), s1n, midn, s2n, wh, w, env) {
-                    Option::Some(env2) => eval_expr_eff(rhs, w, env2, effs),
-                    Option::None => eval_match_arms_eff(rest, scr, w, env, effs),
+                    Result::Ok(Option::Some(env2)) => eval_expr_eff(rhs, w, env2, effs),
+                    Result::Ok(Option::None) => eval_match_arms_eff(rest, scr, w, env, effs),
+                    Result::Err(code) => (EvalFlow::Refused(code), effs),
                 },
                 _ => (EvalFlow::Refused("temporal-match-non-list"), effs),
             },
@@ -1465,8 +1484,9 @@ partial fn eval_match_arms_eff(arms: List<KMatchArm>, scr: KVal, w: EvalWorld, e
                     match wh {
                         Option::None => eval_expr_eff(rhs, w, env1, effs),
                         Option::Some(wb) => match eval_where_guard(wb, w, env1) {
-                            Option::Some(env2) => eval_expr_eff(rhs, w, env2, effs),
-                            Option::None => eval_match_arms_eff(rest, scr, w, env, effs),
+                            Result::Ok(Option::Some(env2)) => eval_expr_eff(rhs, w, env2, effs),
+                            Result::Ok(Option::None) => eval_match_arms_eff(rest, scr, w, env, effs),
+                            Result::Err(code) => (EvalFlow::Refused(code), effs),
                         },
                     }
                 },

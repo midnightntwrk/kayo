@@ -105,6 +105,14 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
     let version = checked(&ProcessSpec::new("lean").current_dir(package).arg("--version"));
     assert!(version.contains("version 4.37.0,"), "{version}");
     generate();
+    if package.ends_with("kayo-lang-ir/lean") {
+        assert!(!package.join("Spec").exists());
+        assert!(!package.join("Spec.lean").exists());
+        let facade = fs::read_to_string(package.join("IrSpec.lean")).expect("IR facade");
+        assert!(facade.contains("public import IrSpec.EvalCoreEqns"));
+        let types = fs::read_to_string(package.join("IrSpec/Types.lean")).expect("IR types");
+        assert!(types.contains("namespace KayoSpec.IrSpec\n"));
+    }
     check_imports(package);
     build();
     let unchanged = generate();

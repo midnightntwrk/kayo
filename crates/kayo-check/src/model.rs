@@ -803,6 +803,14 @@ pub enum CheckError {
     /// Fail-closed garbage collection abort due to an unreadable or malformed active-key source.
     #[error("garbage collection aborted (fail-closed): {0}")]
     GcAborted(String),
+    /// A persistent store refused a ref keyed by a non-persistable toolchain identity.
+    #[error("refusing persistent ref in `{namespace}` under ephemeral toolchain `{exe_digest}`")]
+    EphemeralToolchain {
+        /// Ref namespace of the refused write.
+        namespace: String,
+        /// Offending executable identity.
+        exe_digest: String,
+    },
 }
 
 /// Content-addressed artifact store boundary for raw evaluator run artifacts.

@@ -6,10 +6,11 @@ use std::sync::{Arc, OnceLock};
 use blake3::Hasher;
 use kayo_bundle::{
     BundleManifest, ColdProvenanceTable, CompiledBundle, HotBundlePayload, SentenceProvenance,
-    StageTimer, TelemetrySink,
+    StageTimer, TelemetrySink, encode_payload,
 };
 use kayo_kore::{
-    ContentDigest, Definition, Sentence, digest_definition, validate_sentences_in_module,
+    ContentDigest, Definition, Sentence, digest_bytes, digest_definition,
+    validate_sentences_in_module,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -216,6 +217,10 @@ impl CompiledWorkspace {
     /// # Errors
     /// Returns [`FrontendError`] if `sentence_index` is out of bounds, if replacement rule syntax
     /// is malformed, or if rebuilding the bundle fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "incremental rule patching with priority sibling expansion and fallback checks"
+    )]
     pub fn patch_rules_to_workspace(
         &self,
         patches: &[RulePatch],
@@ -242,7 +247,14 @@ impl CompiledWorkspace {
             }
         };
 
-        let lowered_batch = self.lower_validated_patches(parsed_patches)?;
+        let lowered_batch = match self.lower_validated_patches(parsed_patches)? {
+            PatchLowering::Ready(batch) => batch,
+            PatchLowering::Fallback(reason) => {
+                timer.set_count(0);
+                let _ = timer.finish();
+                return Ok((PatchOutcome::FallbackRequired(reason), None));
+            }
+        };
         let (next_competitors, next_owise_map) =
             self.update_head_indices(&lowered_batch.patched_rule_indices, &lowered_batch.next_overrides);
 
@@ -251,6 +263,17 @@ impl CompiledWorkspace {
             if let Some(owise_indices) = next_owise_map.get(head) {
                 for &sent_idx in owise_indices {
                     if let Some(&rule_idx) = self.sentence_to_rule.get(&sent_idx) {
+                        touched_rule_indices.insert(rule_idx);
+                    }
+                }
+            }
+            if let Some(competitor_indices) = next_competitors.get(head) {
+                for &rule_idx in competitor_indices {
+                    let record = lowered_batch
+                        .next_overrides
+                        .get(&rule_idx)
+                        .unwrap_or(&self.base_rule_records[rule_idx]);
+                    if has_priority_attribute(record) {
                         touched_rule_indices.insert(rule_idx);
                     }
                 }
@@ -289,7 +312,7 @@ impl CompiledWorkspace {
         let next_digest = self.compute_patched_definition_digest(&next_sentence_overrides)?;
         let mut next_manifest = (*self.manifest).clone();
         next_manifest.definition_digest = next_digest;
-        next_manifest.payload_checksum = patched_payload_checksum(next_digest);
+        next_manifest.payload_checksum = unmaterialized_payload_checksum(next_digest);
 
         timer.set_count(u64::try_from(reemitted_count).unwrap_or(u64::MAX));
         let _ = timer.finish();
@@ -376,10 +399,21 @@ impl CompiledWorkspace {
             module_names: self.base_bundle.payload.module_names.clone(),
             source_digests: self.base_bundle.payload.source_digests.clone(),
         };
-        Arc::new(CompiledBundle {
-            manifest: (*self.manifest).clone(),
-            payload,
-        })
+        let mut manifest = (*self.manifest).clone();
+        if let Ok(encoded) = encode_payload(&payload) {
+            manifest.payload_checksum = digest_bytes(&encoded);
+        }
+        Arc::new(CompiledBundle { manifest, payload })
+    }
+
+    /// Returns the bundle manifest whose `payload_checksum` is the BLAKE3 digest of the encoded
+    /// payload, materializing patched sentences when this workspace carries overrides.
+    #[must_use]
+    pub fn manifest(&self) -> &BundleManifest {
+        if self.sentence_overrides.is_empty() {
+            return &self.manifest;
+        }
+        &self.bundle().manifest
     }
 
     fn compute_patched_definition_digest(
@@ -442,7 +476,7 @@ impl CompiledWorkspace {
     fn lower_validated_patches(
         &self,
         parsed_patches: Vec<ValidatedPatch>,
-    ) -> Result<LoweredPatchBatch, FrontendError> {
+    ) -> Result<PatchLowering, FrontendError> {
         let mut cache = self.lexer.create_cache();
         let mut token_buf: Vec<LexToken> = Vec::new();
         let mut next_overrides = (*self.rule_record_overrides).clone();
@@ -468,6 +502,12 @@ impl CompiledWorkspace {
                 &mut token_buf,
             )?;
 
+            if !updated.extra_decls.is_empty() || !updated.extra_axioms.is_empty() {
+                return Ok(PatchLowering::Fallback(
+                    PatchFallbackReason::DeclarationChanged,
+                ));
+            }
+
             if let Some(new_head) = competitor_head(&updated) {
                 affected_competitor_heads.insert(new_head.to_owned());
             }
@@ -476,11 +516,11 @@ impl CompiledWorkspace {
             patched_rule_indices.insert(item.rule_idx);
         }
 
-        Ok(LoweredPatchBatch {
+        Ok(PatchLowering::Ready(LoweredPatchBatch {
             next_overrides,
             affected_competitor_heads,
             patched_rule_indices,
-        })
+        }))
     }
 
     fn update_head_indices(
@@ -702,7 +742,7 @@ impl CompiledWorkspace {
 
 impl FrontendWorkspace for CompiledWorkspace {
     fn manifest(&self) -> &BundleManifest {
-        &self.manifest
+        Self::manifest(self)
     }
 
     fn patch_rules(
@@ -731,16 +771,25 @@ struct LoweredPatchBatch {
     patched_rule_indices: FxHashSet<usize>,
 }
 
+enum PatchLowering {
+    Ready(LoweredPatchBatch),
+    Fallback(PatchFallbackReason),
+}
+
 enum ParsedReplacement {
     Bubble(Box<RuleBubble>),
     Declaration,
 }
 
-fn patched_payload_checksum(definition_digest: ContentDigest) -> ContentDigest {
+fn unmaterialized_payload_checksum(definition_digest: ContentDigest) -> ContentDigest {
     let mut hasher = Hasher::new();
     hasher.update(PATCHED_PAYLOAD_CHECKSUM_DOMAIN);
     hasher.update(definition_digest.as_bytes());
     ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+}
+
+fn has_priority_attribute(record: &RuleLoweringRecord) -> bool {
+    record.kore_attributes.find_by_symbol("priority").is_some()
 }
 
 fn competitor_head(record: &RuleLoweringRecord) -> Option<&str> {
@@ -976,9 +1025,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use kayo_bundle::{CollectingTelemetrySink, NullTelemetrySink};
+    use kayo_bundle::{CollectingTelemetrySink, NullTelemetrySink, encode_payload};
     use kayo_hooks::lookup_hook;
-    use kayo_kore::validate_definition;
+    use kayo_kore::{digest_bytes, validate_definition};
 
     use super::CompiledWorkspace;
     use crate::lower::SourceFile;
@@ -1519,6 +1568,77 @@ mod tests {
         let patched = patched_opt.expect("patched workspace returned");
         validate_definition(patched.definition()).expect("patched KORE validates");
         assert_ne!(ws.definition_digest(), patched.definition_digest());
+    }
+
+    fn compile_priority_workspace(main_rule: &str) -> CompiledWorkspace {
+        let prio = format!(
+            r#"
+            requires "base.k"
+            module PRIO
+              imports BASE
+              syntax Exp ::= Int
+                           | "dbl" "(" Int ")" [function, klabel(dbl)]
+
+              rule [dbl-zero]: dbl(0) => 0 [priority(40)]
+              {main_rule}
+              rule [dbl-default]: dbl(X:Int) => X [owise]
+            endmodule
+            "#
+        );
+        let sources = [SourceFile::new("base.k", BASE_K), SourceFile::new("prio.k", prio)];
+        let options = CompileOptions {
+            main_file: PathBuf::from("prio.k"),
+            main_module: "PRIO".to_owned(),
+            syntax_module: None,
+            include_dirs: Vec::new(),
+            emit_standard_kore: false,
+        };
+        CompiledWorkspace::compile_from_sources(&sources, &options, &NullTelemetrySink)
+            .expect("priority workspace compiles")
+    }
+
+    #[test]
+    fn patch_reemits_priority_siblings_and_reports_real_payload_checksum() {
+        let original_main = "rule [dbl-main]: dbl(X:Int) => X +Int X requires X ==Int 1";
+        let mutated_main = "rule [dbl-main]: dbl(X:Int) => X +Int 1 requires X ==Int 1";
+        let original = compile_priority_workspace(original_main);
+        let main_idx = original
+            .sentence_index_for_label("dbl-main")
+            .expect("dbl-main index");
+
+        let (outcome, patched_opt) = original
+            .patch_rules_to_workspace(
+                &[RulePatch {
+                    sentence_index: main_idx,
+                    replacement_source: mutated_main.to_owned(),
+                }],
+                &NullTelemetrySink,
+            )
+            .expect("patch on a head with a priority sibling succeeds");
+        assert_eq!(
+            outcome,
+            PatchOutcome::Applied {
+                reemitted_sentences: 3,
+            },
+            "patched rule, its `[priority(N)]` sibling, and its `[owise]` sibling are re-emitted"
+        );
+        let patched = patched_opt.expect("patched workspace returned");
+
+        let fresh = compile_priority_workspace(mutated_main);
+        assert_eq!(patched.definition(), fresh.definition());
+        assert_eq!(patched.definition_digest(), fresh.definition_digest());
+
+        let encoded = encode_payload(&patched.bundle().payload).expect("patched payload encodes");
+        assert_eq!(
+            patched.manifest().payload_checksum,
+            digest_bytes(&encoded),
+            "patched manifest checksum must be the digest of the encoded patched payload"
+        );
+        let as_trait: &dyn FrontendWorkspace = &patched;
+        assert_eq!(
+            as_trait.manifest().payload_checksum,
+            patched.manifest().payload_checksum
+        );
     }
 
     #[test]

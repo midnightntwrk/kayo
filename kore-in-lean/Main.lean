@@ -214,8 +214,7 @@ def lifted (search : Search) (budget : Nat) : Except String (End × Nat) := do
   let some result := Exec.explore step x.start budget | throw "outer budget"
   let rows ← result.mapError fun e => "step " ++ CLI.render e
   let fs := Exec.outputs rows
-  let replay := Backend.runtimePlugin x (Builtin.Equality.prepare x.signature x.readings)
-  unless Exec.verify replay.host x ⟨.finals fs,.graph rows⟩ do throw "outer replay"
+  unless Exec.verify Backend.runtimeCompiler x ⟨.finals fs,.graph rows⟩ do throw "outer replay"
   let some decoded := decode (.finals fs) | throw s!"undecodable ({fs.length} finals)"
   return (decoded,rows.length)
 

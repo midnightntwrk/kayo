@@ -94,6 +94,7 @@ pub enum Node {
     Unary(Str, CoreExpr),
     Binary(Str, Str, CoreExpr, CoreExpr),
     Is(CoreExpr, CorePat),
+    HookCall(Str, Str, List<CoreExpr>),
 }
 
 pub enum FieldExpr {
@@ -214,6 +215,22 @@ pub enum BuiltinOp {
     FloatIeeeGt(Str),
     FloatIeeeGe(Str),
     FloatCast(Str, Str),
+    IntClz(Str),
+    IntCtz(Str),
+    IntPopcnt(Str),
+    IntRotl(Str),
+    IntRotr(Str),
+    IntLtS(Str),
+    IntLeS(Str),
+    IntGtS(Str),
+    IntGeS(Str),
+    IntDivS(Str),
+    IntRemS(Str),
+    IntCheckedDivS(Str),
+    IntCheckedRemS(Str),
+    IntShrSMasked(Str),
+    IntShrSSat(Str),
+    IntSext(Str),
 }
 
 pub enum CoreVal {

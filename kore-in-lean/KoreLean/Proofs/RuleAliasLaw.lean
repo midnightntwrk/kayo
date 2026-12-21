@@ -327,8 +327,8 @@ theorem structural {std : Standard} (laws : Backend.runtime.Supports std) (rules
 theorem settled {priority : Choice → Formula → Option Nat} (rules : Judgments)
     {text root start : String} {rs : Readings} {x y : Request} {ids : Reasons} {e : Exec.Evidence}
     (parsed : read text root start rs = .ok (.accepted x y))
-    (ok : Exec.confirm (Structural.detector text (Backend.cache y) (Backend.runtime.host y))
-      (Backend.runtime.host y) y ⟨.noModel ids,e⟩ = true) :
+    (ok : Exec.confirm (Structural.detector ⟨text, start⟩ (Backend.cache y) (Backend.runtime.host y))
+      Backend.runtime.host y ⟨.noModel ids,e⟩ = true) :
     (SourceRequest text root start rs x ∧ Surface.Checked text start x ∧
       P1.Answerable x ∧ Elaborates (theoryInput text x) y) ∧
     (catalogueFor Backend.runtime (Structural.deployed priority) rules).Holds y (.noModel ids) :=

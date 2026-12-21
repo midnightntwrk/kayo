@@ -1,0 +1,17 @@
+Spec/CoreAst.lean
+Spec/CoreAstCanon.lean
+Spec/CoreAstCmp.lean
+Spec/CoreAstDecls.lean
+Spec/CoreSyntax.lean
+Spec/EvalCore.lean
+Spec/EvalCoreCanon.lean
+Spec/EvalCoreCmp.lean
+Spec/EvalCoreDecls.lean
+Spec/EvalCoreEqns.lean
+Spec/EvalFull.lean
+Spec/EvalFullCanon.lean
+Spec/EvalFullCmp.lean
+Spec/EvalFullDecls.lean
+Spec/EvalFullEqns.lean
+Spec/Main.lean
+Spec/Types.lean

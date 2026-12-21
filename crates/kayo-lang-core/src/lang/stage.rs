@@ -92,6 +92,8 @@ impl StageMachine {
             refines: self.refines,
             emits: self.emits,
             items,
+            // Opt-outs are read from the source program by `variant_cover`, not from stages.
+            stuck: Vec::new(),
             span,
         })
     }

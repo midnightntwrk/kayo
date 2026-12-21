@@ -1,6 +1,7 @@
 //! CLI adapter bridging `kayo-dsl`'s storage-agnostic [`ArtifactCache`] trait to
 //! `kayo-check`'s locked on-disk [`CasStore`].
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,20 +12,27 @@ use kayo_dsl::lang::cache::{
 use kayo_kore::ContentDigest;
 
 /// Returns the default per-UID user CAS directory (`$XDG_CACHE_HOME/kayo/cas` or
-/// `$HOME/.cache/kayo/cas`).
+/// `$HOME/.cache/kayo/cas`), or `None` when neither yields an absolute path.
+///
+/// Never falls back to a working-directory-relative path.
 #[must_use]
-pub fn default_user_cas_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
-        && !xdg.trim().is_empty()
-    {
-        return PathBuf::from(xdg).join("kayo").join("cas");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home).join(".cache").join("kayo").join("cas");
-    }
-    PathBuf::from(".kayo").join("cas")
+pub fn default_user_cas_dir() -> Option<PathBuf> {
+    user_cas_dir_from(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
+}
+
+/// Resolves the user CAS directory from explicit `XDG_CACHE_HOME` and `HOME` values.
+///
+/// Empty or relative values are ignored, so the result is always absolute or `None`.
+#[must_use]
+pub fn user_cas_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let absolute = |value: Option<OsString>| {
+        value
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    absolute(xdg)
+        .map(|xdg| xdg.join("kayo").join("cas"))
+        .or_else(|| absolute(home).map(|home| home.join(".cache").join("kayo").join("cas")))
 }
 
 /// [`ArtifactCache`] adapter backed by `kayo-check`'s locked, self-verifying [`CasStore`].
@@ -94,7 +102,7 @@ impl ArtifactCache for CasArtifactCache {
         target: ContentDigest,
     ) -> Result<(), CacheError> {
         self.store
-            .put_ref(namespace, &key.digest(), target)
+            .put_cache_ref(namespace, key, target)
             .map_err(map_check_error)
     }
 
@@ -104,7 +112,7 @@ impl ArtifactCache for CasArtifactCache {
         key: &CacheKey,
     ) -> Result<Option<ContentDigest>, CacheError> {
         self.store
-            .get_ref(namespace, &key.digest())
+            .get_cache_ref(namespace, key)
             .map_err(map_check_error)
     }
 
@@ -112,25 +120,84 @@ impl ArtifactCache for CasArtifactCache {
         let lease = self.store.acquire_lease(owner).map_err(map_check_error)?;
         Ok(CacheLeaseGuard::wrap(lease))
     }
+
+    fn is_persistent(&self) -> bool {
+        true
+    }
 }
 
 fn map_check_error(err: CheckError) -> CacheError {
     match err {
         CheckError::StoreIntegrity(msg) => CacheError::Integrity(msg),
         CheckError::Serialization(msg) => CacheError::Serialization(msg),
+        CheckError::EphemeralToolchain {
+            namespace,
+            exe_digest,
+        } => CacheError::EphemeralToolchain {
+            namespace,
+            exe_digest,
+        },
         other => CacheError::Io(other.to_string()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
     use kayo_dsl::lang::cache::{
-        ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, compute_cache_blob_digest,
+        ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId,
+        compute_cache_blob_digest,
     };
     use kayo_kore::ContentDigest;
     use tempfile::tempdir;
 
-    use super::CasArtifactCache;
+    use super::{CasArtifactCache, user_cas_dir_from};
+
+    fn persistable_test_toolchain() -> ToolchainId {
+        ToolchainId {
+            exe_digest: "0123456789abcdef".repeat(4),
+            ..ToolchainId::ephemeral()
+        }
+    }
+
+    #[test]
+    fn user_cas_dir_from_never_relative() {
+        assert_eq!(user_cas_dir_from(None, None), None);
+        assert_eq!(
+            user_cas_dir_from(Some(OsString::new()), Some(OsString::from("/tmp/kayo-test-user"))),
+            Some(PathBuf::from("/tmp/kayo-test-user/.cache/kayo/cas"))
+        );
+        assert_eq!(
+            user_cas_dir_from(Some(OsString::from("/xdg")), Some(OsString::from("/tmp/kayo-test-user"))),
+            Some(PathBuf::from("/xdg/kayo/cas"))
+        );
+        assert_eq!(
+            user_cas_dir_from(Some(OsString::from("rel")), Some(OsString::from("also-rel"))),
+            None
+        );
+        assert_eq!(user_cas_dir_from(None, Some(OsString::new())), None);
+        if let Some(dir) = super::default_user_cas_dir() {
+            assert!(dir.is_absolute());
+        }
+    }
+
+    #[test]
+    fn cas_adapter_rejects_ephemeral() {
+        let dir = tempdir().expect("create tempdir");
+        let cache = CasArtifactCache::open(dir.path().join("cas")).expect("open cas adapter");
+        assert!(cache.is_persistent());
+        let target = cache
+            .put_blob(CacheArtifactKind::OutcomeRecord, 1, &[], b"x")
+            .expect("put blob");
+        let key = CacheKey::from_parts("ns", 1, ToolchainId::ephemeral(), &[b"in"]);
+        let err = cache
+            .put_ref("ns", &key, target)
+            .expect_err("persistent adapter must refuse ephemeral identity");
+        assert!(matches!(err, CacheError::EphemeralToolchain { .. }));
+        assert_eq!(cache.get_ref("ns", &key).expect("lookup"), None);
+    }
 
     #[test]
     fn cas_artifact_cache_roundtrip_digest_parity_and_gc_survival() {
@@ -154,7 +221,7 @@ mod tests {
         let key = CacheKey::new(
             "elaborated-core",
             1,
-            ToolchainId::dev(),
+            persistable_test_toolchain(),
             ContentDigest::from_bytes(*blake3::hash(b"source-file").as_bytes()),
         );
         cache
@@ -193,7 +260,7 @@ mod tests {
         let dir = tempdir().expect("create tempdir");
         let cas_path = dir.path().join("cas");
         let cache = CasArtifactCache::open(&cas_path).expect("open cas adapter");
-        let tc = ToolchainId::dev();
+        let tc = persistable_test_toolchain();
 
         let base_src = r"
 fn hot(x: Int) -> Int { x + 1 }

@@ -30,10 +30,12 @@ pub use float_format::{
     FloatFormat, FloatLiteral, FloatValueKind, LN2_DECIMAL, PI_DECIMAL, RoundingMode,
 };
 pub use guest::{
-    COMPONENT_ENGINE_ID, ComponentVal, DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES,
-    DEFAULT_MAX_MEMORY_BYTES, EntryIndex, GUEST_ENGINE_ID, GuestAllocationStrategy,
-    GuestCallResponse, GuestHookDispatch, GuestPoolConfig, WASM_PAGE_BYTES, WasmBinaryKind,
-    to_wit_kebab, wasm_components_enabled, wasm_hooks_enabled,
+    COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, CORE_ENGINE_PROFILE, ComponentVal,
+    DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES, DEFAULT_MAX_MEMORY_BYTES, EntryIndex,
+    GUEST_ENGINE_ID, GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch,
+    GuestPoolConfig, POOLING_ALLOCATOR_ENABLED, WASM_PAGE_BYTES, WASMTIME_VERSION, WasmBinaryKind,
+    guest_module_identity, guest_runtime_digest, to_wit_kebab, wasm_components_enabled,
+    wasm_hooks_enabled,
 };
 pub use mint::MIntValue;
 pub use registry::{
@@ -55,11 +57,12 @@ pub use wasm_disabled::{
     run_wast_script_oracle,
 };
 
-/// Validates a WIT document string with `wit-parser` (available regardless of `wasm-hooks`).
+/// Validates a WIT document string with `wit-parser` (gated on `wit-validate`, independent of `wasm-hooks`).
 ///
 /// # Errors
 ///
 /// Returns [`HookError::InvalidEncoding`] if the WIT document fails parsing or type-checking.
+#[cfg(feature = "wit-validate")]
 pub fn validate_wit_document(wit_source: &str) -> Result<(), HookError> {
     let mut resolve = wit_parser::Resolve::new();
     let group = wit_parser::UnresolvedPackageGroup::parse("hooks.wit", wit_source)

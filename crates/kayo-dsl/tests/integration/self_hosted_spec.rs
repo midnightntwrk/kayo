@@ -72,7 +72,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     spec_files.sort();
-    assert_eq!(spec_files.len(), 7, "expected 7 self-hosted spec .kayo files");
+    assert_eq!(spec_files.len(), 8, "expected 8 self-hosted spec .kayo files");
     files.extend(spec_files);
 
     let mut parsed_ok = 0usize;
@@ -139,6 +139,9 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
             rt_failures.push(format!("{name}: parse_cst_lr returned None"));
             continue;
         };
+        if kayo_dsl::lang::cst::cst_tree_from_green(g, &src).as_ref() != Some(&tree) {
+            rt_failures.push(format!("{name}: green CST adapter differs from parse_cst_lr"));
+        }
         let reconstructed = kayo_dsl::lang::cst::unparse_cst(&tree);
         if reconstructed == src {
             cst_ok += 1;
@@ -165,7 +168,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
                         let single = Val::Ctor(
                             "KProgram".to_owned(),
                             "Program".to_owned(),
-                            vec![Val::List(vec![it.clone()]), Val::List(Vec::new())],
+                            vec![Val::List(vec![it.clone()].into()), Val::List(Vec::new().into())],
                         );
                         if let Some(u) = kayo_dsl::lang::cst::unparse_ast(g, &single)
                             && kayo_dsl::lang::cst::parse_cst_lr(g, &u).is_none()

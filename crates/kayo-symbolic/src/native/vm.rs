@@ -14,6 +14,7 @@
 
 use kayo_hooks::{HookId, descriptor};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::external_hooks::ExternalHookRegistry;
 use crate::native::hooks_eval::{HookEval, eval_pure_hook_with_budget, hook_work_cost};
@@ -50,23 +51,32 @@ enum MatchOp {
     VarEq { reg_a: u16, reg_b: u16 },
 }
 
+/// Build-phase operand: a borrowed match-file binding or an owned build-file value.
+///
+/// Build ops only ever write the build file, so a synthesized term can never clobber a binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operand {
+    Match(u16),
+    Build(u16),
+}
+
 /// Single RHS synthesis / inline pure-hook evaluation instruction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BuildOp {
-    /// Load a ground constant term into `regs[dst]`.
+    /// Load a ground constant term into `build[dst]`.
     LoadConst { dst: u16, term: Term },
     /// Construct `Term::application(symbol, args)` with strict bottom collapse.
     Construct {
         dst: u16,
         symbol: Symbol,
-        args: Box<[u16]>,
+        args: Box<[Operand]>,
     },
-    /// Construct `Term::injection(from, to, regs[arg])` with strict bottom collapse.
+    /// Construct `Term::injection(from, to, arg)` with strict bottom collapse.
     ConstructInj {
         dst: u16,
         from: SortId,
         to: SortId,
-        arg: u16,
+        arg: Operand,
     },
     /// Evaluate pure builtin `hook_id` inline when arguments are simplified and free of held-invalid
     /// DVs, preserving bottom collapse, `ResultWithGuard`, poll accounting, and symbolic residuals.
@@ -74,8 +84,28 @@ enum BuildOp {
         dst: u16,
         hook_id: HookId,
         symbol: Symbol,
-        args: Box<[u16]>,
+        args: Box<[Operand]>,
     },
+}
+
+const MATCH_REGS_INLINE: usize = 16;
+const BUILD_REGS_INLINE: usize = 8;
+
+type MatchRegs<'s> = SmallVec<[Option<&'s Term>; MATCH_REGS_INLINE]>;
+type BuildRegs = SmallVec<[Option<Term>; BUILD_REGS_INLINE]>;
+
+fn load_operand(op: Operand, mregs: &[Option<&Term>], bregs: &[Option<Term>]) -> Option<Term> {
+    match op {
+        Operand::Match(r) => mregs.get(usize::from(r)).copied().flatten().cloned(),
+        Operand::Build(r) => bregs.get(usize::from(r)).cloned().flatten(),
+    }
+}
+
+fn operand_simplified(op: Operand, msimp: &[bool], bsimp: &[bool]) -> bool {
+    match op {
+        Operand::Match(r) => msimp.get(usize::from(r)).copied().unwrap_or(false),
+        Operand::Build(r) => bsimp.get(usize::from(r)).copied().unwrap_or(false),
+    }
 }
 
 /// Compiled flat register bytecode program for one [`CompiledRule`].
@@ -83,8 +113,9 @@ enum BuildOp {
 pub struct RuleProgram {
     match_ops: Box<[MatchOp]>,
     build_ops: Box<[BuildOp]>,
-    result_reg: u16,
-    total_regs: u16,
+    result: Operand,
+    match_regs: u16,
+    build_regs: u16,
 }
 
 /// Outcome of executing a [`RuleProgram`] against a candidate subject term.
@@ -107,17 +138,39 @@ pub enum VmExec {
     Halt(SimplifyHalt),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Position {
+    Root,
+    Nested,
+}
+
+impl Position {
+    fn admits_decomposition(self, symbol: &Symbol) -> bool {
+        match self {
+            Self::Root => true,
+            Self::Nested => symbol.is_pure_constructor() || symbol.is_injective(),
+        }
+    }
+}
+
 struct Compiler {
     match_ops: Vec<MatchOp>,
     build_ops: Vec<BuildOp>,
     var_regs: FxHashMap<(u32, SortId), u16>,
     next_reg: u16,
+    next_build_reg: u16,
 }
 
 impl Compiler {
     fn alloc_reg(&mut self) -> Option<u16> {
         let r = self.next_reg;
         self.next_reg = self.next_reg.checked_add(1)?;
+        Some(r)
+    }
+
+    fn alloc_build_reg(&mut self) -> Option<u16> {
+        let r = self.next_build_reg;
+        self.next_build_reg = self.next_build_reg.checked_add(1)?;
         Some(r)
     }
 
@@ -128,7 +181,8 @@ impl Compiler {
         Some(start)
     }
 
-    fn compile_lhs(&mut self, pat: &Term, reg: u16) -> bool {
+    #[expect(clippy::too_many_lines, reason = "LHS pattern bytecode compiler handles all matchable TermKind variants")]
+    fn compile_lhs(&mut self, pat: &Term, reg: u16, pos: Position) -> bool {
         if pat.may_contain_held_invalid_dv() || pat.contains_overloaded() {
             return false;
         }
@@ -168,6 +222,9 @@ impl Compiler {
                 if symbol.hook().is_some() || symbol.is_overloaded() {
                     return false;
                 }
+                if !pos.admits_decomposition(symbol) {
+                    return false;
+                }
                 let Some(arity) = u16::try_from(args.len()).ok() else {
                     return false;
                 };
@@ -182,7 +239,7 @@ impl Compiler {
                 });
                 for (i, child) in args.iter().enumerate() {
                     let child_reg = first_child_reg + u16::try_from(i).expect("fits in u16");
-                    if !self.compile_lhs(child, child_reg) {
+                    if !self.compile_lhs(child, child_reg, Position::Nested) {
                         return false;
                     }
                 }
@@ -198,7 +255,7 @@ impl Compiler {
                     to_sort: *to,
                     inner_reg,
                 });
-                self.compile_lhs(child, inner_reg)
+                self.compile_lhs(child, inner_reg, Position::Nested)
             }
             TermKind::As {
                 var_id,
@@ -221,7 +278,7 @@ impl Compiler {
                     });
                     self.var_regs.insert((*var_id, *sort), reg);
                 }
-                self.compile_lhs(pattern, reg)
+                self.compile_lhs(pattern, reg, pos)
             }
             TermKind::DomainValue { .. }
             | TermKind::Variable { is_set: true, .. }
@@ -232,54 +289,54 @@ impl Compiler {
         }
     }
 
-    fn compile_rhs(&mut self, rhs: &Term) -> Option<u16> {
+    fn compile_rhs(&mut self, rhs: &Term) -> Option<Operand> {
         if rhs.may_contain_held_invalid_dv() {
             return None;
         }
         // Any ground constructor-like literal subterm loads in 1 instruction.
         if rhs.is_ground() && rhs.is_constructor_like() && !rhs.has_builtin_collection() {
-            let dst = self.alloc_reg()?;
+            let dst = self.alloc_build_reg()?;
             self.build_ops.push(BuildOp::LoadConst {
                 dst,
                 term: rhs.clone(),
             });
-            return Some(dst);
+            return Some(Operand::Build(dst));
         }
         match rhs.kind() {
             TermKind::Variable {
                 id,
                 sort,
                 is_set: false,
-            } => self.var_regs.get(&(*id, *sort)).copied(),
+            } => self.var_regs.get(&(*id, *sort)).copied().map(Operand::Match),
             TermKind::Bool(_)
             | TermKind::Int(_)
             | TermKind::String(_)
             | TermKind::Bytes(_)
             | TermKind::DomainValue { .. } => {
-                let dst = self.alloc_reg()?;
+                let dst = self.alloc_build_reg()?;
                 self.build_ops.push(BuildOp::LoadConst {
                     dst,
                     term: rhs.clone(),
                 });
-                Some(dst)
+                Some(Operand::Build(dst))
             }
             TermKind::Injection { from, to, child } => {
                 let arg = self.compile_rhs(child)?;
-                let dst = self.alloc_reg()?;
+                let dst = self.alloc_build_reg()?;
                 self.build_ops.push(BuildOp::ConstructInj {
                     dst,
                     from: *from,
                     to: *to,
                     arg,
                 });
-                Some(dst)
+                Some(Operand::Build(dst))
             }
             TermKind::Application { symbol, args } => {
                 let mut arg_regs = Vec::with_capacity(args.len());
                 for arg in args {
                     arg_regs.push(self.compile_rhs(arg)?);
                 }
-                let dst = self.alloc_reg()?;
+                let dst = self.alloc_build_reg()?;
                 if let Some(hook_id) = symbol.hook()
                     && descriptor(hook_id)
                         .is_some_and(|d| d.is_pure() && usize::from(d.arity) == arg_regs.len())
@@ -297,7 +354,7 @@ impl Compiler {
                         args: arg_regs.into_boxed_slice(),
                     });
                 }
-                Some(dst)
+                Some(Operand::Build(dst))
             }
             TermKind::Variable { is_set: true, .. }
             | TermKind::BuiltinList { .. }
@@ -321,18 +378,26 @@ impl RuleProgram {
             match_ops: Vec::new(),
             build_ops: Vec::new(),
             var_regs: FxHashMap::default(),
-            next_reg: 1, // reg 0 holds the root subject term
+            next_reg: 1, // match reg 0 holds the root subject term
+            next_build_reg: 0,
         };
-        if !compiler.compile_lhs(&rule.lhs, 0) {
+        if !compiler.compile_lhs(&rule.lhs, 0, Position::Root) {
             return None;
         }
-        let result_reg = compiler.compile_rhs(&rule.rhs)?;
+        let result = compiler.compile_rhs(&rule.rhs)?;
         Some(Self {
             match_ops: compiler.match_ops.into_boxed_slice(),
             build_ops: compiler.build_ops.into_boxed_slice(),
-            result_reg,
-            total_regs: compiler.next_reg,
+            result,
+            match_regs: compiler.next_reg,
+            build_regs: compiler.next_build_reg,
         })
+    }
+
+    /// Returns `(match_regs, build_regs)` register file sizes.
+    #[cfg(test)]
+    const fn register_files(&self) -> (u16, u16) {
+        (self.match_regs, self.build_regs)
     }
 
     /// Executes this compiled rule program against `subject`.
@@ -343,9 +408,9 @@ impl RuleProgram {
         clippy::too_many_lines,
         reason = "flat register VM dispatch loop handling match ops and build/CallHook ops"
     )]
-    pub fn try_execute(
+    pub fn try_execute<'s>(
         &self,
-        subject: &Term,
+        subject: &'s Term,
         subject_is_simplified: bool,
         table: &SymbolTable,
         external_hooks: Option<&ExternalHookRegistry>,
@@ -358,10 +423,10 @@ impl RuleProgram {
         if subject.contains_overloaded() {
             return VmExec::Fallback;
         }
-        let n = usize::from(self.total_regs);
-        let mut regs: Vec<Option<Term>> = vec![None; n];
-        let mut simplified: Vec<bool> = vec![false; n];
-        regs[0] = Some(subject.clone());
+        let n = usize::from(self.match_regs);
+        let mut regs: MatchRegs<'s> = SmallVec::from_elem(None, n);
+        let mut simplified: SmallVec<[bool; MATCH_REGS_INLINE]> = SmallVec::from_elem(false, n);
+        regs[0] = Some(subject);
         simplified[0] = subject_is_simplified;
 
         // --- Phase 1: Match ---
@@ -373,7 +438,7 @@ impl RuleProgram {
                     arity,
                     first_child_reg,
                 } => {
-                    let Some(cur) = regs[usize::from(*reg)].clone() else {
+                    let Some(cur) = regs[usize::from(*reg)] else {
                         return VmExec::Fallback;
                     };
                     match cur.kind() {
@@ -382,10 +447,10 @@ impl RuleProgram {
                                 let child_simp = simplified[usize::from(*reg)];
                                 for (i, child) in args.iter().enumerate() {
                                     let slot = usize::from(*first_child_reg) + i;
-                                    regs[slot] = Some(child.clone());
+                                    regs[slot] = Some(child);
                                     simplified[slot] = child_simp;
                                 }
-                            } else if symbol.is_constructor() {
+                            } else if symbol.is_pure_constructor() {
                                 return VmExec::NoMatch;
                             } else {
                                 // Non-constructor application could match symbolically or reduce.
@@ -406,13 +471,13 @@ impl RuleProgram {
                     to_sort,
                     inner_reg,
                 } => {
-                    let Some(cur) = regs[usize::from(*reg)].clone() else {
+                    let Some(cur) = regs[usize::from(*reg)] else {
                         return VmExec::Fallback;
                     };
                     match cur.kind() {
                         TermKind::Injection { from, to, child } => {
                             if from == from_sort && to == to_sort {
-                                regs[usize::from(*inner_reg)] = Some(child.clone());
+                                regs[usize::from(*inner_reg)] = Some(child);
                                 simplified[usize::from(*inner_reg)] = simplified[usize::from(*reg)];
                             } else {
                                 // Subsort transitivity or sort mismatch: defer to full matcher.
@@ -428,7 +493,7 @@ impl RuleProgram {
                     }
                 }
                 MatchOp::Sort { reg, expected_sort } => {
-                    let Some(cur) = regs[usize::from(*reg)].as_ref() else {
+                    let Some(cur) = regs[usize::from(*reg)] else {
                         return VmExec::Fallback;
                     };
                     if cur.sort() != *expected_sort {
@@ -439,7 +504,7 @@ impl RuleProgram {
                     }
                 }
                 MatchOp::Const { reg, expected } => {
-                    let Some(cur) = regs[usize::from(*reg)].as_ref() else {
+                    let Some(cur) = regs[usize::from(*reg)] else {
                         return VmExec::Fallback;
                     };
                     if cur == expected {
@@ -455,10 +520,8 @@ impl RuleProgram {
                     return VmExec::Fallback;
                 }
                 MatchOp::VarEq { reg_a, reg_b } => {
-                    let (Some(a), Some(b)) = (
-                        regs[usize::from(*reg_a)].as_ref(),
-                        regs[usize::from(*reg_b)].as_ref(),
-                    ) else {
+                    let (Some(a), Some(b)) = (regs[usize::from(*reg_a)], regs[usize::from(*reg_b)])
+                    else {
                         return VmExec::Fallback;
                     };
                     if a == b {
@@ -479,39 +542,60 @@ impl RuleProgram {
         // --- Phase 2: Build + Inline Pure Hook Execution ---
         let mut guards: Vec<Predicate> = Vec::new();
         let profiling = coverage.is_profiling();
+        let nb = usize::from(self.build_regs);
+        let mut bregs: BuildRegs = SmallVec::from_elem(None, nb);
+        let mut bsimp: SmallVec<[bool; BUILD_REGS_INLINE]> = SmallVec::from_elem(false, nb);
         for op in &self.build_ops {
             match op {
                 BuildOp::LoadConst { dst, term } => {
-                    regs[usize::from(*dst)] = Some(term.clone());
-                    simplified[usize::from(*dst)] = term.is_constructor_like() || term.is_evaluated();
+                    bregs[usize::from(*dst)] = Some(term.clone());
+                    bsimp[usize::from(*dst)] = term.is_constructor_like() || term.is_evaluated();
                 }
                 BuildOp::ConstructInj { dst, from, to, arg } => {
-                    let Some(child) = regs[usize::from(*arg)].clone() else {
+                    let Some(child) = load_operand(*arg, &regs, &bregs) else {
                         return VmExec::Fallback;
                     };
                     if matches!(child.kind(), TermKind::Bottom { .. }) {
                         return VmExec::Bottom(*to);
                     }
-                    let built = Term::injection(*from, *to, child);
-                    regs[usize::from(*dst)] = Some(built);
-                    simplified[usize::from(*dst)] = simplified[usize::from(*arg)];
+                    let built = if table.inj_collapse_enabled() {
+                        match child.kind() {
+                            TermKind::Injection {
+                                from: inner_from,
+                                to: inner_to,
+                                child: inner_child,
+                            } if inner_to == from => {
+                                if inner_from == to {
+                                    inner_child.clone()
+                                } else {
+                                    Term::injection(*inner_from, *to, inner_child.clone())
+                                }
+                            }
+                            _ if from == to => child,
+                            _ => Term::injection(*from, *to, child),
+                        }
+                    } else {
+                        Term::injection(*from, *to, child)
+                    };
+                    bregs[usize::from(*dst)] = Some(built);
+                    bsimp[usize::from(*dst)] = operand_simplified(*arg, &simplified, &bsimp);
                 }
                 BuildOp::Construct { dst, symbol, args } => {
                     let mut arg_terms = Vec::with_capacity(args.len());
                     let mut all_simp = true;
                     for &areg in args {
-                        let Some(v) = regs[usize::from(areg)].clone() else {
+                        let Some(v) = load_operand(areg, &regs, &bregs) else {
                             return VmExec::Fallback;
                         };
                         if matches!(v.kind(), TermKind::Bottom { .. }) {
                             return VmExec::Bottom(symbol.result_sort());
                         }
-                        all_simp &= simplified[usize::from(areg)];
+                        all_simp &= operand_simplified(areg, &simplified, &bsimp);
                         arg_terms.push(v);
                     }
                     let built = Term::application(symbol.clone(), arg_terms);
-                    regs[usize::from(*dst)] = Some(built);
-                    simplified[usize::from(*dst)] = symbol.is_constructor() && all_simp;
+                    bregs[usize::from(*dst)] = Some(built);
+                    bsimp[usize::from(*dst)] = symbol.is_constructor() && all_simp;
                 }
                 BuildOp::CallHook {
                     dst,
@@ -523,13 +607,13 @@ impl RuleProgram {
                     let mut all_simp = true;
                     let mut any_held_invalid = false;
                     for &areg in args {
-                        let Some(v) = regs[usize::from(areg)].clone() else {
+                        let Some(v) = load_operand(areg, &regs, &bregs) else {
                             return VmExec::Fallback;
                         };
                         if matches!(v.kind(), TermKind::Bottom { .. }) {
                             return VmExec::Bottom(symbol.result_sort());
                         }
-                        all_simp &= simplified[usize::from(areg)];
+                        all_simp &= operand_simplified(areg, &simplified, &bsimp);
                         any_held_invalid |= v.may_contain_held_invalid_dv();
                         arg_terms.push(v);
                     }
@@ -540,8 +624,8 @@ impl RuleProgram {
                     });
                     if profiling || !all_simp || any_held_invalid || ext_override {
                         let built = Term::application(symbol.clone(), arg_terms);
-                        regs[usize::from(*dst)] = Some(built);
-                        simplified[usize::from(*dst)] = false;
+                        bregs[usize::from(*dst)] = Some(built);
+                        bsimp[usize::from(*dst)] = false;
                         continue;
                     }
                     let extra_polls = descriptor(*hook_id).map_or(0, |desc| {
@@ -568,8 +652,8 @@ impl RuleProgram {
                                 return VmExec::Bottom(reduced.sort());
                             }
                             let is_simp = reduced.is_constructor_like() || reduced.is_evaluated();
-                            regs[usize::from(*dst)] = Some(reduced);
-                            simplified[usize::from(*dst)] = is_simp;
+                            bregs[usize::from(*dst)] = Some(reduced);
+                            bsimp[usize::from(*dst)] = is_simp;
                         }
                         HookEval::ResultWithGuard(reduced, guard) => {
                             if guard.is_false() || matches!(reduced.kind(), TermKind::Bottom { .. }) {
@@ -579,14 +663,14 @@ impl RuleProgram {
                                 guards.push(guard);
                             }
                             let is_simp = reduced.is_constructor_like() || reduced.is_evaluated();
-                            regs[usize::from(*dst)] = Some(reduced);
-                            simplified[usize::from(*dst)] = is_simp;
+                            bregs[usize::from(*dst)] = Some(reduced);
+                            bsimp[usize::from(*dst)] = is_simp;
                         }
                         HookEval::Bottom(sort) => return VmExec::Bottom(sort),
                         HookEval::Symbolic => {
                             let built = Term::application(symbol.clone(), arg_terms);
-                            regs[usize::from(*dst)] = Some(built);
-                            simplified[usize::from(*dst)] = false;
+                            bregs[usize::from(*dst)] = Some(built);
+                            bsimp[usize::from(*dst)] = false;
                         }
                         HookEval::HostRefused(detail) => {
                             polls.record_stop_with_detail(StopReason::HostRefused, detail);
@@ -601,7 +685,11 @@ impl RuleProgram {
             }
         }
 
-        let Some(final_term) = regs[usize::from(self.result_reg)].take() else {
+        let final_term = match self.result {
+            Operand::Match(r) => regs[usize::from(r)].cloned(),
+            Operand::Build(r) => bregs[usize::from(r)].take(),
+        };
+        let Some(final_term) = final_term else {
             return VmExec::Fallback;
         };
         VmExec::Matched {
@@ -615,10 +703,199 @@ impl RuleProgram {
 mod tests {
     use super::*;
     use crate::native::index::RuleId;
-    use crate::native::matcher::{MatchOutcome, apply_substitution, match_term_tracked};
+    use crate::native::matcher::{
+        MatchOutcome, apply_substitution, match_term_all_tracked, match_term_tracked,
+    };
     use crate::native::symbol::{DefinitionEpoch, SymbolFlags};
     use crate::request::{CoverageConfig, ExecutionBudget, TheoryKind};
     use kayo_hooks::lookup_hook;
+
+    struct RefinementFixture {
+        table: SymbolTable,
+        s: SortId,
+        c0: Symbol,
+        c1: Symbol,
+        p2: Symbol,
+        k: Symbol,
+        f: Symbol,
+        g: Symbol,
+        top: Symbol,
+    }
+
+    impl RefinementFixture {
+        #[expect(clippy::many_single_char_names, reason = "compact test fixture sort/symbol names")]
+        fn new() -> Self {
+            let mut table = SymbolTable::new(DefinitionEpoch::new(7));
+            let s = table.intern_sort("SortS").id();
+            let t = table.intern_sort("SortT").id();
+            let c0 = table.intern_symbol("Lblc0", &[], s, SymbolFlags::CONSTRUCTOR, None);
+            let c1 = table.intern_symbol("Lblc1", &[s], s, SymbolFlags::CONSTRUCTOR, None);
+            let p2 = table.intern_symbol("Lblp2", &[s, s], s, SymbolFlags::CONSTRUCTOR, None);
+            let k = table.intern_symbol(
+                "Lblk",
+                &[s],
+                s,
+                SymbolFlags::CONSTRUCTOR | SymbolFlags::FUNCTION,
+                None,
+            );
+            let f = table.intern_symbol("Lblf", &[s], s, SymbolFlags::FUNCTION, None);
+            let g = table.intern_symbol(
+                "Lblg",
+                &[s],
+                s,
+                SymbolFlags::FUNCTION | SymbolFlags::INJECTIVE | SymbolFlags::FUNCTIONAL,
+                None,
+            );
+            let top = table.intern_symbol("Lbltop", &[s], t, SymbolFlags::CONSTRUCTOR, None);
+            Self {
+                table,
+                s,
+                c0,
+                c1,
+                p2,
+                k,
+                f,
+                g,
+                top,
+            }
+        }
+
+        fn app(symbol: &Symbol, args: Vec<Term>) -> Term {
+            Term::application(symbol.clone(), args)
+        }
+
+        fn c0(&self) -> Term {
+            Self::app(&self.c0, Vec::new())
+        }
+
+        fn var(&self, id: u32) -> Term {
+            Term::element_variable(id, self.s)
+        }
+
+        fn top(&self, inner: Term) -> Term {
+            Self::app(&self.top, vec![inner])
+        }
+
+        fn close_once(&self, xs: &[Term], pair_leaves: Option<&[Term]>) -> Vec<Term> {
+            let mut out = xs.to_vec();
+            for head in [&self.c1, &self.k, &self.f, &self.g] {
+                for x in xs {
+                    out.push(Self::app(head, vec![x.clone()]));
+                }
+            }
+            if let Some(leaves) = pair_leaves {
+                for a in leaves {
+                    for b in leaves {
+                        out.push(Self::app(&self.p2, vec![a.clone(), b.clone()]));
+                    }
+                }
+            }
+            out
+        }
+
+        fn rule(lhs: Term, rhs: Term) -> CompiledRule {
+            CompiledRule::new(RuleId::new(0), TheoryKind::Rewrite, lhs, rhs)
+        }
+
+        fn vm(&self, prog: &RuleProgram, subject: &Term) -> VmExec {
+            let mut polls = PollTracker::new(ExecutionBudget::default());
+            let mut cov = CoverageCollector::new(CoverageConfig::default());
+            prog.try_execute(subject, false, &self.table, None, &mut polls, &mut cov)
+        }
+
+        fn tree(&self, lhs: &Term, subject: &Term) -> Vec<MatchOutcome> {
+            let mut polls = PollTracker::new(ExecutionBudget::default());
+            match_term_all_tracked(lhs, subject, &self.table, &mut polls)
+                .expect("unbounded match")
+                .into_iter()
+                .filter(|o| !matches!(o, MatchOutcome::NoMatch))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn vm_refines_tree_matcher_exhaustive() {
+        let fx = RefinementFixture::new();
+        let leaves = [fx.c0(), fx.var(1), fx.var(2)];
+        let level1 = fx.close_once(&leaves, Some(&leaves));
+        let patterns = fx.close_once(&level1, None);
+        let subj_leaves = [fx.c0(), fx.var(100)];
+        let mut subjects = fx.close_once(&subj_leaves, Some(&subj_leaves));
+        subjects = fx.close_once(&subjects, None);
+        subjects = fx.close_once(&subjects, None);
+
+        let (mut total, mut no_match, mut matched) = (0_usize, 0_usize, 0_usize);
+        for p in &patterns {
+            let lhs = fx.top(p.clone());
+            let rule = RefinementFixture::rule(lhs.clone(), p.clone());
+            let Some(prog) = RuleProgram::compile(&rule) else {
+                continue;
+            };
+            for s in &subjects {
+                let subj = fx.top(s.clone());
+                total += 1;
+                let tree = fx.tree(&lhs, &subj);
+                match fx.vm(&prog, &subj) {
+                    VmExec::NoMatch => {
+                        no_match += 1;
+                        assert!(tree.is_empty(), "VM NoMatch, tree {tree:?}: {lhs:?} vs {subj:?}");
+                    }
+                    VmExec::Matched { term, guards } => {
+                        matched += 1;
+                        assert!(guards.is_empty());
+                        let [
+                            MatchOutcome::Matched {
+                                substitution,
+                                side_condition,
+                            },
+                        ] = tree.as_slice()
+                        else {
+                            panic!("VM Matched, tree {tree:?}: {lhs:?} vs {subj:?}");
+                        };
+                        assert!(side_condition.is_true(), "{lhs:?} vs {subj:?}");
+                        assert_eq!(apply_substitution(p, substitution, &fx.table), term);
+                    }
+                    VmExec::Fallback => {}
+                    other => panic!("unexpected {other:?}: {lhs:?} vs {subj:?}"),
+                }
+            }
+        }
+        assert!(no_match > 0 && matched > 0, "vacuous: {no_match} NoMatch / {matched} Matched");
+        assert!((no_match + matched) * 10 >= total, "vacuous: {}/{total}", no_match + matched);
+    }
+
+    #[test]
+    fn vm_rejects_nested_plain_function_head() {
+        let fx = RefinementFixture::new();
+        let lhs = fx.top(RefinementFixture::app(&fx.f, vec![fx.c0()]));
+        assert!(RuleProgram::compile(&RefinementFixture::rule(lhs, fx.c0())).is_none());
+        let lhs_k = fx.top(RefinementFixture::app(&fx.k, vec![fx.c0()]));
+        assert!(RuleProgram::compile(&RefinementFixture::rule(lhs_k, fx.c0())).is_none());
+    }
+
+    #[test]
+    fn vm_ctor_function_subject_is_fallback() {
+        let fx = RefinementFixture::new();
+        let lhs = fx.top(RefinementFixture::app(&fx.c1, vec![fx.c0()]));
+        let prog = RuleProgram::compile(&RefinementFixture::rule(lhs, fx.c0()))
+            .expect("compile top(c1(c0))");
+        let subj = fx.top(RefinementFixture::app(&fx.k, vec![fx.c0()]));
+        assert!(matches!(fx.vm(&prog, &subj), VmExec::Fallback));
+    }
+
+    #[test]
+    fn vm_injective_nested_head_decides() {
+        let fx = RefinementFixture::new();
+        let lhs = fx.top(RefinementFixture::app(&fx.g, vec![fx.c0()]));
+        let prog = RuleProgram::compile(&RefinementFixture::rule(lhs.clone(), fx.c0()))
+            .expect("compile top(g(c0))");
+        let subj = fx.top(RefinementFixture::app(
+            &fx.g,
+            vec![RefinementFixture::app(&fx.c1, vec![fx.c0()])],
+        ));
+        assert!(matches!(fx.vm(&prog, &subj), VmExec::NoMatch));
+        assert!(fx.tree(&lhs, &subj).is_empty());
+    }
 
     #[test]
     fn vm_matches_tree_walker_on_hook_bottom_and_held_invalid_dv() {
@@ -936,5 +1213,150 @@ mod tests {
         let store_ms = t1.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(out_s.steps, 256);
         eprintln!("WB-01 VM bench: collatz-300={collatz_ms:.2}ms, storage-loop-256={store_ms:.2}ms");
+    }
+
+    #[test]
+    fn vm_construct_inj_collapses_nested_injection_before_inline_kequal() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(3));
+        let s_id = table.intern_sort("SortId").id();
+        let s_sort = table.intern_sort("SortKoreSort").id();
+        let s_kitem = table.intern_sort("SortKItem").id();
+        let s_bool = table.intern_sort("SortBool").id();
+
+        let f_sym = table.intern_symbol("LblCheckEq", &[s_sort], s_bool, SymbolFlags::FUNCTION, None);
+        let keq = table.intern_symbol(
+            "LblKeq",
+            &[s_kitem, s_kitem],
+            s_bool,
+            SymbolFlags::FUNCTION,
+            Some(lookup_hook("KEQUAL.eq").expect("KEQUAL.eq").id),
+        );
+        let id_c = table.intern_symbol("LblConstId", &[], s_id, SymbolFlags::CONSTRUCTOR, None);
+
+        let x = Term::element_variable(1, s_sort);
+        let c_term = Term::application(id_c, vec![]);
+        let rule = CompiledRule::new(
+            RuleId::new(10),
+            TheoryKind::Function,
+            Term::application(f_sym.clone(), vec![x.clone()]),
+            Term::application(
+                keq,
+                vec![
+                    Term::injection(s_sort, s_kitem, x),
+                    Term::injection(s_id, s_kitem, c_term.clone()),
+                ],
+            ),
+        );
+        let prog = RuleProgram::compile(&rule).expect("rule compiles to VM bytecode");
+        assert!(table.inj_collapse_enabled());
+
+        let subj = Term::application(f_sym, vec![Term::injection(s_id, s_sort, c_term)]);
+        let mut polls = PollTracker::new(ExecutionBudget::default());
+        let mut cov = CoverageCollector::new(CoverageConfig::default());
+        match prog.try_execute(&subj, true, &table, None, &mut polls, &mut cov) {
+            VmExec::Matched { term, .. } => {
+                assert_eq!(
+                    term,
+                    Term::bool_literal(s_bool, true),
+                    "nested ConstructInj must collapse inj{{SortKoreSort,SortKItem}}(inj{{SortId,SortKoreSort}}(c)) before inline KEQUAL.eq"
+                );
+            }
+            other => panic!("expected Matched(true), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn vm_split_register_files_never_clobber_bindings() {
+        let fx = RefinementFixture::new();
+        let x = fx.var(1);
+        let y = fx.var(2);
+        let lhs = fx.top(RefinementFixture::app(&fx.p2, vec![x.clone(), y.clone()]));
+        let rhs = RefinementFixture::app(
+            &fx.p2,
+            vec![
+                RefinementFixture::app(&fx.c1, vec![y.clone()]),
+                RefinementFixture::app(
+                    &fx.p2,
+                    vec![RefinementFixture::app(&fx.c1, vec![x.clone()]), y.clone()],
+                ),
+            ],
+        );
+        let rule = RefinementFixture::rule(lhs.clone(), rhs.clone());
+        let prog = RuleProgram::compile(&rule).expect("compile split-file rule");
+        let (match_regs, build_regs) = prog.register_files();
+        assert_eq!(match_regs, 4, "root + p2 slot + two children");
+        assert_eq!(build_regs, 4, "c1(Y), c1(X), inner p2, outer p2");
+
+        let a = fx.c0();
+        let b = RefinementFixture::app(&fx.c1, vec![fx.c0()]);
+        let subj = fx.top(RefinementFixture::app(&fx.p2, vec![a, b]));
+        let VmExec::Matched { term, guards } = fx.vm(&prog, &subj) else {
+            panic!("split-file program must match");
+        };
+        assert!(guards.is_empty());
+        let tree = fx.tree(&lhs, &subj);
+        let [MatchOutcome::Matched { substitution, .. }] = tree.as_slice() else {
+            panic!("tree must match");
+        };
+        assert_eq!(term, apply_substitution(&rhs, substitution, &fx.table));
+    }
+
+    #[test]
+    fn vm_bare_variable_rhs_reads_match_file() {
+        let fx = RefinementFixture::new();
+        let x = fx.var(1);
+        let lhs = fx.top(RefinementFixture::app(&fx.c1, vec![x.clone()]));
+        let prog = RuleProgram::compile(&RefinementFixture::rule(lhs, x)).expect("compile");
+        assert_eq!(prog.register_files().1, 0, "bare variable RHS needs no build registers");
+        let inner = RefinementFixture::app(&fx.c1, vec![fx.c0()]);
+        let subj = fx.top(RefinementFixture::app(&fx.c1, vec![inner.clone()]));
+        let VmExec::Matched { term, .. } = fx.vm(&prog, &subj) else {
+            panic!("must match");
+        };
+        assert!(term.ptr_eq(&inner), "match-file binding is returned without rebuilding");
+    }
+
+    #[test]
+    fn vm_wide_rule_spills_registers_beyond_inline_capacity() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(9));
+        let s = table.intern_sort("SortS").id();
+        let arity = MATCH_REGS_INLINE + 4;
+        let c0 = table.intern_symbol("Lblc0", &[], s, SymbolFlags::CONSTRUCTOR, None);
+        let c1 = table.intern_symbol("Lblc1", &[s], s, SymbolFlags::CONSTRUCTOR, None);
+        let wide_sorts = vec![s; arity];
+        let wide = table.intern_symbol("Lblwide", &wide_sorts, s, SymbolFlags::CONSTRUCTOR, None);
+        let f = table.intern_symbol("Lblf", &wide_sorts, s, SymbolFlags::FUNCTION, None);
+        let vars: Vec<Term> = (0..arity)
+            .map(|i| Term::element_variable(u32::try_from(i).expect("small") + 1, s))
+            .collect();
+        let mut reversed = vars.clone();
+        reversed.reverse();
+        let rule = CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Function,
+            Term::application(f.clone(), vars),
+            Term::application(wide, reversed),
+        );
+        let prog = RuleProgram::compile(&rule).expect("compile wide rule");
+        let mut args: Vec<Term> = Vec::with_capacity(arity);
+        let mut next = Term::application(c0, Vec::new());
+        for _ in 0..arity {
+            args.push(next.clone());
+            next = Term::application(c1.clone(), vec![next]);
+        }
+        let subj = Term::application(f, args.clone());
+        let mut polls = PollTracker::new(ExecutionBudget::default());
+        let mut cov = CoverageCollector::new(CoverageConfig::default());
+        let VmExec::Matched { term, .. } =
+            prog.try_execute(&subj, false, &table, None, &mut polls, &mut cov)
+        else {
+            panic!("wide rule must match");
+        };
+        let TermKind::Application { args: out, .. } = term.kind() else {
+            panic!("wide application");
+        };
+        for (i, got) in out.iter().enumerate() {
+            assert_eq!(got, &args[arity - 1 - i]);
+        }
     }
 }

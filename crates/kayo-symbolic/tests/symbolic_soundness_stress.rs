@@ -11,13 +11,13 @@
 
 use std::sync::Arc;
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_kore::{parse_definition, parse_pattern};
 use kayo_symbolic::native::native_engine::NativeSymbolicEngine;
 use kayo_symbolic::{
     ExecutionBudget, ReadingPolicy, RunRequest, RuntimeConfig, SmtMode, StopReason,
     SymbolicEngine, SymbolicError,
 };
+use kayo_telemetry::NullTelemetrySink;
 
 fn default_config() -> Arc<RuntimeConfig> {
     Arc::new(RuntimeConfig {

@@ -326,7 +326,7 @@ theorem sound (h : Checked q x) (existsModel : P3 (Structural.standard (std ps p
     · contradiction
     · contradiction
 
-theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
+theorem verified {id : String} {host : Exec.HostCompiler} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.split q⟩ = true) :
     (catalogueFor Backend.runtime (Structural.standard (std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with

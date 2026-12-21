@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_kore::{
     Definition, Identifier, Pattern, Sentence, Sort as KoreSort, Variable, parse_definition,
     parse_pattern, print_pattern, validate_definition, validate_pattern_in_module,
@@ -17,6 +16,7 @@ use kayo_symbolic::{
     ExecutionBudget, NativeSymbolicEngine, ReadingPolicy, RunRequest, RuntimeConfig, SmtMode,
     StopReason, SymbolicEngine,
 };
+use kayo_telemetry::NullTelemetrySink;
 
 fn controls_dir_path() -> PathBuf {
     std::env::var_os("KAYO_CONTROLS_DIR").map_or_else(

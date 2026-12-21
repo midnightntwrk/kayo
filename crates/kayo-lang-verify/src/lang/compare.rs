@@ -8,7 +8,9 @@
 
 use crate::lang::core_ir::{TestDecl, TypeExpr};
 use crate::lang::backend::lean::{LeanBackend, batch_source};
-use crate::lang::backend::native::{NativeBackend, emit_batch_native_lib};
+use crate::lang::backend::native::{
+    NativeBackend, NativeEmitReport, check_native_idents, emit_batch_native_lib,
+};
 use crate::lang::backend::symbolic::decode::{Decoded, decode_final};
 use crate::lang::backend::symbolic::{KoreProfile, SymbolicBackend, emit_validated_kore};
 use crate::lang::backend::tooling::ToolingBackend;
@@ -23,18 +25,18 @@ use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
 use crate::lang::u256::KayoU256;
 use crate::lang::val::EvalFlow;
-use kayo_bundle::NullTelemetrySink;
 use kayo_hooks::{SmallInt, WasmHookRuntime};
 use kayo_kore::{Pattern, parse_definition, parse_pattern, validate_definition, validate_pattern};
 use kayo_symbolic::{
     ExecutionBudget, ExternalHookRegistry, ExternalHookValue, NativeSymbolicEngine, RunRequest,
     RuntimeConfig, SymbolicEngine as _,
 };
+use kayo_telemetry::NullTelemetrySink;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -327,241 +329,9 @@ impl CompareReport {
     }
 }
 
-/// Normative single byte-specified canonical string escaper shared across all execution legs.
-///
-/// Escapes `\\`, `\"`, `\n`, `\r`, `\t`, `\0`, and ASCII control characters (`0x01..=0x1f`, `0x7f`)
-/// as lowercase `\xHH`; emits printable ASCII and valid UTF-8 scalar values verbatim.
-#[must_use]
-pub fn escape_canonical_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
-            c if (c as u32) < 0x20 || (c as u32) == 0x7f => {
-                let _ = write!(out, "\\x{:02x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Render a [`Val`] into canonical `kayo-val/1` text (erasing integer width tags).
-#[must_use]
-pub fn canonicalize_val(val: &Val) -> String {
-    canonicalize_val_for(val, None)
-}
-
-/// Render a [`Val`] into canonical `kayo-val/1` text using declaration-order key/element
-/// ordering for `Map` and `Set` whenever `program` is provided.
-#[must_use]
-pub fn canonicalize_val_for(val: &Val, program: Option<&CoreProgram>) -> String {
-    match val {
-        Val::Unit => "unit".to_owned(),
-        Val::Z(n) => format!("int({n})"),
-        Val::Int(_, n) => format!("int({n})"),
-        Val::U256(u) => format!("int({})", u.to_dec_string()),
-        Val::F32(f) => format!("f32(0x{:08x})", f.to_bits()),
-        Val::F64(f) => format!("f64(0x{:016x})", f.to_bits()),
-        Val::Bytes(bs) => {
-            let parts: Vec<String> = bs.iter().map(u8::to_string).collect();
-            format!("bytes([{}])", parts.join(", "))
-        }
-        Val::Bool(b) => format!("bool({b})"),
-        Val::Str(s) => format!("str(\"{}\")", escape_canonical_str(s)),
-        Val::Some(v) => format!("some({})", canonicalize_val_for(v, program)),
-        Val::None => "none".to_owned(),
-        Val::Ok(v) => format!("ok({})", canonicalize_val_for(v, program)),
-        Val::Err(v) => format!("err({})", canonicalize_val_for(v, program)),
-        Val::Tuple(a, b) => format!(
-            "tuple({}, {})",
-            canonicalize_val_for(a, program),
-            canonicalize_val_for(b, program)
-        ),
-        Val::List(xs) => {
-            let parts: Vec<String> = xs
-                .iter()
-                .map(|x| canonicalize_val_for(x, program))
-                .collect();
-            format!("list([{}])", parts.join(", "))
-        }
-        Val::Map(entries) => {
-            let ordered: Vec<(&Val, &Val)> = match program {
-                Some(p) => super::core_eval::ordered_entries(entries, p),
-                None => entries.iter().collect(),
-            };
-            let parts: Vec<String> = ordered
-                .into_iter()
-                .map(|(k, v)| {
-                    format!(
-                        "{} => {}",
-                        canonicalize_val_for(k, program),
-                        canonicalize_val_for(v, program)
-                    )
-                })
-                .collect();
-            format!("map({{{}}})", parts.join(", "))
-        }
-        Val::Set(xs) => {
-            let ordered: Vec<&Val> = match program {
-                Some(p) => super::core_eval::ordered_set_elements(xs, p),
-                None => xs.iter().collect(),
-            };
-            let parts: Vec<String> = ordered
-                .into_iter()
-                .map(|x| canonicalize_val_for(x, program))
-                .collect();
-            format!("set({{{}}})", parts.join(", "))
-        }
-        Val::Struct(name, fields) => {
-            format!("struct({name}{{{}}})", canonicalize_fields_for(fields, program))
-        }
-        Val::Ctor(e, v, args) => {
-            if args.is_empty() {
-                format!("ctor({e}::{v})")
-            } else {
-                let parts: Vec<String> = args
-                    .iter()
-                    .map(|x| canonicalize_val_for(x, program))
-                    .collect();
-                format!("ctor({e}::{v}({}))", parts.join(", "))
-            }
-        }
-        Val::CtorStruct(e, v, fields) => {
-            format!(
-                "ctor_struct({e}::{v}{{{}}})",
-                canonicalize_fields_for(fields, program)
-            )
-        }
-        Val::Step {
-            machine,
-            tapes,
-            state,
-            event,
-        } => format!(
-            "step({machine}, state={}, tapes={{{}}}, event={})",
-            canonicalize_val_for(state, program),
-            canonicalize_fields_for(tapes, program),
-            canonicalize_val_for(event, program)
-        ),
-    }
-}
-
-fn canonicalize_fields_for(fields: &BTreeMap<String, Val>, program: Option<&CoreProgram>) -> String {
-    fields
-        .iter()
-        .map(|(k, v)| format!("{k}: {}", canonicalize_val_for(v, program)))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Render a [`Val`] into width-preserving canonical text (`u8(...)`, `u16(...)`, `u32(...)`,
-/// `u64(...)`, `i64(...)`, `u256(...)`, `int(...)` for unbounded `Int`) so integer-width
-/// disagreements cannot hide behind width-erased `kayo-val/1`.
-#[must_use]
-pub fn canonicalize_val_typed(val: &Val) -> String {
-    match val {
-        Val::Unit => "unit".to_owned(),
-        Val::Z(n) => format!("int({n})"),
-        Val::Int(w, n) => {
-            let tag = match w {
-                IntWidth::U8 => "u8",
-                IntWidth::U16 => "u16",
-                IntWidth::U32 => "u32",
-                IntWidth::U64 => "u64",
-                IntWidth::I64 => "i64",
-                IntWidth::U256 => "u256",
-                IntWidth::Int => "int",
-            };
-            format!("{tag}({n})")
-        }
-        Val::U256(u) => format!("u256({})", u.to_dec_string()),
-        Val::F32(f) => format!("f32(0x{:08x})", f.to_bits()),
-        Val::F64(f) => format!("f64(0x{:016x})", f.to_bits()),
-        Val::Bytes(bs) => {
-            let parts: Vec<String> = bs.iter().map(u8::to_string).collect();
-            format!("bytes([{}])", parts.join(", "))
-        }
-        Val::Bool(b) => format!("bool({b})"),
-        Val::Str(s) => format!("str(\"{}\")", escape_canonical_str(s)),
-        Val::Some(v) => format!("some({})", canonicalize_val_typed(v)),
-        Val::None => "none".to_owned(),
-        Val::Ok(v) => format!("ok({})", canonicalize_val_typed(v)),
-        Val::Err(v) => format!("err({})", canonicalize_val_typed(v)),
-        Val::Tuple(a, b) => format!(
-            "tuple({}, {})",
-            canonicalize_val_typed(a),
-            canonicalize_val_typed(b)
-        ),
-        Val::List(xs) => {
-            let parts: Vec<String> = xs.iter().map(canonicalize_val_typed).collect();
-            format!("list([{}])", parts.join(", "))
-        }
-        Val::Map(entries) => {
-            let parts: Vec<String> = entries
-                .iter()
-                .map(|(k, v)| {
-                    format!(
-                        "{} => {}",
-                        canonicalize_val_typed(k),
-                        canonicalize_val_typed(v)
-                    )
-                })
-                .collect();
-            format!("map({{{}}})", parts.join(", "))
-        }
-        Val::Set(xs) => {
-            let parts: Vec<String> = xs.iter().map(canonicalize_val_typed).collect();
-            format!("set({{{}}})", parts.join(", "))
-        }
-        Val::Struct(name, fields) => {
-            let rendered = fields
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", canonicalize_val_typed(v)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("struct({name}{{{rendered}}})")
-        }
-        Val::Ctor(e, v, args) => {
-            if args.is_empty() {
-                format!("ctor({e}::{v})")
-            } else {
-                let parts: Vec<String> = args.iter().map(canonicalize_val_typed).collect();
-                format!("ctor({e}::{v}({}))", parts.join(", "))
-            }
-        }
-        Val::CtorStruct(e, v, fields) => {
-            let rendered = fields
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", canonicalize_val_typed(v)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("ctor_struct({e}::{v}{{{rendered}}})")
-        }
-        Val::Step {
-            machine,
-            tapes,
-            state,
-            event,
-        } => {
-            let rendered = tapes
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", canonicalize_val_typed(v)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                "step({machine}, state={}, tapes={{{rendered}}}, event={})",
-                canonicalize_val_typed(state),
-                canonicalize_val_typed(event)
-            )
-        }
-    }
-}
+pub use kayo_lang_core::lang::canonical::{
+    canonicalize_val, canonicalize_val_for, canonicalize_val_typed, escape_canonical_str,
+};
 
 /// Validate a live `core_eval` [`Val`] against an expected [`CoreTy`] (enforcing exact integer
 /// width tags and structural type agreement).
@@ -1776,6 +1546,7 @@ fn run_symbolic(
             kayo_symbolic::StopReason::MemoryLimit => "memory-limit",
             kayo_symbolic::StopReason::OpenReading => "open-reading",
             kayo_symbolic::StopReason::HostRefused => "host-refused",
+            kayo_symbolic::StopReason::Incomplete => "incomplete",
         };
         return CanonicalOutcome::Incomplete {
             reason: format!("symbolic-{slug}"),
@@ -2110,6 +1881,9 @@ fn run_native_crate_and_parse(
 /// Returns the compiler diagnostic or IO error if the runtime cannot be built.
 pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
     static RUNTIME: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
+    let rustc = &kayo_process::tools::resolved_rustc()
+        .ok_or_else(|| "rustc not found".to_owned())?
+        .path;
     let bytes = RUNTIME
         .get_or_init(|| {
             let build = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -2118,7 +1892,7 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
             fs::write(&input, super::native_runner::RUNTIME).map_err(|e| e.to_string())?;
             fs::write(build.path().join("float.rs"), super::native_runner::FLOAT)
                 .map_err(|e| e.to_string())?;
-            let result = kayo_process::ProcessSpec::new("rustc")
+            let result = kayo_process::ProcessSpec::new(rustc)
                 .args(super::native_runner::RUNTIME_FLAGS)
                 .arg(&output)
                 .arg(&input)
@@ -2136,7 +1910,7 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
         fs::write(&lib, bytes).map_err(|e| e.to_string())?;
     }
     Ok(
-        kayo_process::ProcessSpec::new("rustc").args(super::native_runner::resolve_flags(
+        kayo_process::ProcessSpec::new(rustc).args(super::native_runner::resolve_flags(
             super::native_runner::LINK_FLAGS,
             dir,
         )),
@@ -2271,25 +2045,125 @@ fn main() {
 }
 "#;
 
-const NATIVE_BATCH_HOOK_DRIVER_SRC: &str = r#"use std::io::{BufRead, Write};
+/// Driver half of the native hook IPC. Requests are
+/// `@@@KAYO_HOOK <len>\n<netstring(hook) netstring(op) netstring(arg)*>\n` on stdout and replies
+/// are `@@@KAYO_HOOK_OK <len>\n<bytes>\n` or `@@@KAYO_HOOK_ERR 0\n\n` on stdin, where
+/// `netstring(s)` is `{byte_len}:{s},`. Every field is length-delimited, so `|`, `,`, `:` and
+/// newlines in hook arguments or results never corrupt the stream.
+macro_rules! native_hook_stdio_src {
+    () => {
+        r#"use std::io::{BufRead, Read, Write};
 
-fn dispatch_via_stdio(hook: &str, op: &str, args: &[String]) -> Option<String> {
-    let mut out = std::io::stdout().lock();
-    let mut line = format!("__KAYO_HOOK__|{hook}|{op}");
-    for a in args {
-        line.push('|');
-        line.push_str(a);
-    }
-    writeln!(out, "{line}").ok()?;
-    out.flush().ok()?;
-    drop(out);
-    let mut resp = String::new();
-    std::io::stdin().lock().read_line(&mut resp).ok()?;
-    let trimmed = resp.trim_end_matches(['\r', '\n']);
-    trimmed.strip_prefix("__KAYO_HOOK_OK__|").map(str::to_owned)
+fn kayo_netstring(out: &mut String, field: &str) {
+    out.push_str(&field.len().to_string());
+    out.push(':');
+    out.push_str(field);
+    out.push(',');
 }
 
-fn main() {
+fn dispatch_via_stdio(hook: &str, op: &str, args: &[String]) -> Option<String> {
+    let mut payload = String::new();
+    kayo_netstring(&mut payload, hook);
+    kayo_netstring(&mut payload, op);
+    for a in args {
+        kayo_netstring(&mut payload, a);
+    }
+    let mut out = std::io::stdout().lock();
+    write!(out, "@@@KAYO_HOOK {}\n{payload}\n", payload.len()).ok()?;
+    out.flush().ok()?;
+    drop(out);
+    let mut input = std::io::stdin().lock();
+    let mut header = String::new();
+    input.read_line(&mut header).ok()?;
+    let (ok, len) = match header.trim_end_matches(['\r', '\n']).split_once(' ') {
+        Some(("@@@KAYO_HOOK_OK", len)) => (true, len.parse::<usize>().ok()?),
+        Some(("@@@KAYO_HOOK_ERR", len)) => (false, len.parse::<usize>().ok()?),
+        _ => return None,
+    };
+    let mut body = vec![0u8; len.checked_add(1)?];
+    input.read_exact(&mut body).ok()?;
+    if body.pop() != Some(b'\n') || !ok {
+        return None;
+    }
+    String::from_utf8(body).ok()
+}
+
+"#
+    };
+}
+
+#[cfg(test)]
+const NATIVE_HOOK_STDIO_SRC: &str = native_hook_stdio_src!();
+
+const HOOK_REQUEST_PREFIX: &str = "@@@KAYO_HOOK ";
+const MAX_HOOK_FRAME_BYTES: usize = 64 << 20;
+
+fn parse_frame_len(digits: &str) -> Option<usize> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn parse_netstrings(mut rest: &str) -> Option<Vec<String>> {
+    let mut fields = Vec::new();
+    while !rest.is_empty() {
+        let (len, tail) = rest.split_once(':')?;
+        let len = parse_frame_len(len)?;
+        let field = tail.get(..len)?;
+        rest = tail.get(len..)?.strip_prefix(',')?;
+        fields.push(field.to_owned());
+    }
+    Some(fields)
+}
+
+/// Reads the body of a hook request whose header `@@@KAYO_HOOK <len>` has already been consumed.
+/// Returns `None` on any framing violation, which callers treat as a fatal protocol error.
+fn read_hook_request(reader: &mut impl std::io::BufRead, len: &str) -> Option<Vec<String>> {
+    let len = parse_frame_len(len).filter(|&n| n <= MAX_HOOK_FRAME_BYTES)?;
+    let mut body = vec![0u8; len.checked_add(1)?];
+    reader.read_exact(&mut body).ok()?;
+    if body.pop() != Some(b'\n') {
+        return None;
+    }
+    parse_netstrings(&String::from_utf8(body).ok()?)
+}
+
+fn hook_reply_frame(reply: Option<&str>) -> String {
+    reply.map_or_else(
+        || "@@@KAYO_HOOK_ERR 0\n\n".to_owned(),
+        |v| format!("@@@KAYO_HOOK_OK {}\n{v}\n", v.len()),
+    )
+}
+
+/// Answers one framed hook request on `child_stdin`, recording a budget-exhausted hook in
+/// `exhausted`. Returns `false` when the stream must be abandoned (malformed frame or closed
+/// pipe).
+fn answer_hook_request(
+    reader: &mut impl std::io::BufRead,
+    len: &str,
+    child_stdin: &mut impl std::io::Write,
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    exhausted: &mut Option<String>,
+) -> bool {
+    let Some(fields) = read_hook_request(reader, len) else {
+        return false;
+    };
+    let reply = match fields.as_slice() {
+        [hook, op, args @ ..] => {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            wire_hook_reply(core, wasm_hooks, hook, op, &args, exhausted)
+        }
+        _ => None,
+    };
+    let msg = hook_reply_frame(reply.as_deref());
+    child_stdin.write_all(msg.as_bytes()).is_ok() && child_stdin.flush().is_ok()
+}
+
+const NATIVE_BATCH_HOOK_DRIVER_SRC: &str = concat!(
+    native_hook_stdio_src!(),
+    r#"fn main() {
     std::thread::Builder::new()
         .stack_size(256 * 1024 * 1024)
         .spawn(|| {
@@ -2306,23 +2180,27 @@ fn main() {
         .join()
         .expect("native batch hook worker panicked");
 }
-"#;
+"#
+);
 
+/// Checks the `NativeLayer` contract from the emitter's own [`NativeEmitReport`] instead of
+/// scanning source text, so string literals and identifiers can never trip it. rustc enforces
+/// the report's `forbid_unsafe` and stub-free guarantees when compiling the library, and the
+/// compile commands link only `kayo_native_rt`, so no interpreter can be imported.
 pub(super) fn validate_native_lib(core: &CoreProgram, src: &str) -> Result<(), CanonicalOutcome> {
-    if !src.starts_with("#![no_std]") || src.contains("unsafe ") {
+    let report = NativeEmitReport::of_emitted(src);
+    if !report.no_std || !report.forbid_unsafe {
         return Err(CanonicalOutcome::Error {
             message: "NativeLayer violated #![no_std] / zero-unsafe contract".to_owned(),
         });
     }
-    if src.contains("kayo_dsl") || src.contains("core_eval") {
-        return Err(CanonicalOutcome::Error {
-            message: "NativeLayer anti-shortcut violation: imported interpreter!".to_owned(),
-        });
-    }
-    if src.contains("unimplemented!") || src.contains("todo!") {
+    if report.uses_todo || report.uses_unimplemented {
         return Err(CanonicalOutcome::Incomplete {
             reason: "native-contains-unimplemented".to_owned(),
         });
+    }
+    if let Err(message) = check_native_idents(core) {
+        return Err(CanonicalOutcome::Error { message });
     }
     for machine in &core.machines {
         let step = format!("pub fn __kayo_step_{}(", machine.name);
@@ -2555,9 +2433,15 @@ fn run_native_batch_driver_with_hooks(
             break;
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        if let Some(rest) = trimmed.strip_prefix("__KAYO_HOOK__|") {
-            let msg = wire_hook_reply(core, wasm_hooks, rest, &mut exhausted);
-            if child_stdin.write_all(msg.as_bytes()).is_err() || child_stdin.flush().is_err() {
+        if let Some(len) = trimmed.strip_prefix(HOOK_REQUEST_PREFIX) {
+            if !answer_hook_request(
+                &mut reader,
+                len,
+                &mut child_stdin,
+                core,
+                wasm_hooks,
+                &mut exhausted,
+            ) {
                 break;
             }
         } else if let Some(rest) = trimmed.strip_prefix("@@@KAYO_VEC ") {
@@ -2790,25 +2674,9 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
     parse_batch_framed_outputs(&out.stdout, count)
 }
 
-const NATIVE_HOOK_DRIVER_SRC: &str = r#"use std::io::{BufRead, Write};
-
-fn dispatch_via_stdio(hook: &str, op: &str, args: &[String]) -> Option<String> {
-    let mut out = std::io::stdout().lock();
-    let mut line = format!("__KAYO_HOOK__|{hook}|{op}");
-    for a in args {
-        line.push('|');
-        line.push_str(a);
-    }
-    writeln!(out, "{line}").ok()?;
-    out.flush().ok()?;
-    drop(out);
-    let mut resp = String::new();
-    std::io::stdin().lock().read_line(&mut resp).ok()?;
-    let trimmed = resp.trim_end_matches(['\r', '\n']);
-    trimmed.strip_prefix("__KAYO_HOOK_OK__|").map(str::to_owned)
-}
-
-fn main() {
+const NATIVE_HOOK_DRIVER_SRC: &str = concat!(
+    native_hook_stdio_src!(),
+    r#"fn main() {
     let out = std::thread::Builder::new()
         .stack_size(256 * 1024 * 1024)
         .spawn(|| spec::__kayo_test_main_with_ext(Some(dispatch_via_stdio)))
@@ -2817,7 +2685,8 @@ fn main() {
         .expect("native hook worker panicked");
     println!("{out}");
 }
-"#;
+"#
+);
 
 fn run_native_driver_with_hooks(
     bin_path: &Path,
@@ -2855,9 +2724,15 @@ fn run_native_driver_with_hooks(
             break;
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        if let Some(rest) = trimmed.strip_prefix("__KAYO_HOOK__|") {
-            let msg = wire_hook_reply(core, wasm_hooks, rest, &mut exhausted);
-            if child_stdin.write_all(msg.as_bytes()).is_err() || child_stdin.flush().is_err() {
+        if let Some(len) = trimmed.strip_prefix(HOOK_REQUEST_PREFIX) {
+            if !answer_hook_request(
+                &mut reader,
+                len,
+                &mut child_stdin,
+                core,
+                wasm_hooks,
+                &mut exhausted,
+            ) {
                 break;
             }
         } else if !trimmed.is_empty() {
@@ -2881,24 +2756,24 @@ fn run_native_driver_with_hooks(
     )
 }
 
+/// Dispatches one decoded hook call, returning the wire reply value or `None` for a refusal.
+/// A budget-exhausted hook records its reason in `exhausted`.
 fn wire_hook_reply(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-    request: &str,
+    hook: &str,
+    op: &str,
+    args: &[&str],
     exhausted: &mut Option<String>,
-) -> String {
-    let mut parts = request.split('|');
-    let hook = parts.next().unwrap_or("");
-    let op = parts.next().unwrap_or("");
-    let args: Vec<_> = parts.collect();
-    match dispatch_wire_hook_call(core, wasm_hooks, hook, op, &args) {
-        Some(EvalFlow::Ok(value)) => {
-            return format!("__KAYO_HOOK_OK__|{}\n", format_wire_val(&value));
+) -> Option<String> {
+    match dispatch_wire_hook_call(core, wasm_hooks, hook, op, args) {
+        Some(EvalFlow::Ok(value)) => Some(format_wire_val(&value)),
+        Some(EvalFlow::Incomplete(reason)) => {
+            *exhausted = Some(reason);
+            None
         }
-        Some(EvalFlow::Incomplete(reason)) => *exhausted = Some(reason),
-        _ => {}
+        _ => None,
     }
-    "__KAYO_HOOK_ERR__\n".to_owned()
 }
 
 fn dispatch_wire_hook_call(
@@ -3868,4 +3743,162 @@ fn core_batch_fuel_is_independent_of_chunk_boundaries() {
         crate::lang::core_eval::eval_program_all_tests(&core)[1].1,
         one[1]
     );
+}
+
+#[cfg(test)]
+fn native_outcome_or_skip(src: &str) -> Option<CanonicalOutcome> {
+    let core = crate::lang::elaborate_spec(src).expect("spec elaborates");
+    match eval_core_native_with_hooks(&core, &BTreeMap::new()) {
+        CanonicalOutcome::NotRun { .. } => None,
+        outcome => Some(outcome),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_keyword_idents_compile() {
+    let Some(outcome) = native_outcome_or_skip(
+        "
+        fn loop(n: Int) -> Int { n + 1 }
+        fn try(type: Int) -> Int { loop(type) }
+        fn gen(self: Int) -> Int { try(self) }
+        test t { gen(40) }
+    ",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        outcome,
+        CanonicalOutcome::Finished {
+            value: "int(41)".to_owned()
+        }
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn native_str_literal_never_trips_contract_gates() {
+    let src = "
+        fn loop() -> Str { \"unsafe | todo!\\n unimplemented! core_eval\" }
+        test t { loop() }
+    ";
+    let core = crate::lang::elaborate_spec(src).expect("spec elaborates");
+    let output = NativeBackend.emit(&core).expect("native emit");
+    let lib = output
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .expect("lib.rs");
+    assert!(validate_native_lib(&core, &lib.contents).is_ok());
+    assert!(!lib.contents.contains("__kayo_fn_r#"));
+    let Some(outcome) = native_outcome_or_skip(src) else {
+        return;
+    };
+    assert!(
+        matches!(outcome, CanonicalOutcome::Finished { .. }),
+        "unexpected outcome {outcome:?}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn native_forbid_unsafe_emitted() {
+    let core = crate::lang::elaborate_spec("fn one() -> Int { 1 }\ntest t { one() }")
+        .expect("spec elaborates");
+    let output = NativeBackend.emit(&core).expect("native emit");
+    let lib = output
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .expect("lib.rs");
+    assert!(lib.contents.starts_with(crate::lang::backend::native::NATIVE_LIB_HEADER));
+    assert!(lib.contents.contains("#![forbid(unsafe_code)]"));
+    let report = NativeEmitReport::of_emitted(&lib.contents);
+    assert!(report.no_std && report.forbid_unsafe);
+    assert!(!report.uses_todo && !report.uses_unimplemented);
+    let foreign = NativeEmitReport::of_emitted("#![no_std]\npub fn f() {}\n");
+    assert!(!foreign.forbid_unsafe);
+    assert!(validate_native_lib(&core, "#![no_std]\npub fn f() {}\n").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn native_ident_collision_is_refused() {
+    let core = crate::lang::elaborate_spec(
+        "
+        fn self(x: Int) -> Int { x }
+        fn self_(x: Int) -> Int { x }
+        test t { self(1) }
+    ",
+    )
+    .expect("spec elaborates");
+    let err = check_native_idents(&core).expect_err("self and self_ collide");
+    assert!(err.starts_with("native-ident-collision"), "{err}");
+    let err = NativeBackend.emit(&core).expect_err("emit refuses collisions");
+    assert!(err.to_string().contains("native-ident-collision"), "{err}");
+}
+
+#[cfg(test)]
+#[test]
+fn hook_ipc_escaping() {
+    let tricky = "a|b\nc,1:";
+    let mut payload = String::new();
+    for field in ["Hook", "op", tricky] {
+        let _ = write!(payload, "{}:{field},", field.len());
+    }
+    let frame = format!("{payload}\n");
+    let fields = read_hook_request(
+        &mut BufReader::new(frame.as_bytes()),
+        &payload.len().to_string(),
+    )
+    .expect("frame parses");
+    assert_eq!(fields, ["Hook", "op", tricky]);
+    assert!(read_hook_request(&mut BufReader::new(frame.as_bytes()), "+3").is_none());
+    assert!(parse_netstrings("5:ab,").is_none());
+    assert_eq!(
+        hook_reply_frame(Some(tricky)),
+        format!("@@@KAYO_HOOK_OK {}\n{tricky}\n", tricky.len())
+    );
+    assert_eq!(hook_reply_frame(None), "@@@KAYO_HOOK_ERR 0\n\n");
+
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let src_path = dir.path().join("hook_ipc.rs");
+    let bin_path = dir.path().join("hook_ipc");
+    let driver = format!(
+        "{NATIVE_HOOK_STDIO_SRC}fn main() {{\n    let r = dispatch_via_stdio(\"Hook\", \"op\", &[String::from({tricky:?})]);\n    println!(\"{{r:?}}\");\n}}\n"
+    );
+    fs::write(&src_path, driver).expect("write driver");
+    let built = match kayo_process::ProcessSpec::new("rustc")
+        .args(["--edition=2024", "-o"])
+        .arg(&bin_path)
+        .arg(&src_path)
+        .run()
+    {
+        Err(err) if err.is_not_found() => return,
+        other => other.expect("rustc runs"),
+    };
+    assert!(built.success(), "driver compiles: {}", built.stderr_lossy());
+    let mut child = kayo_process::StreamingChild::spawn(
+        &kayo_process::ProcessSpec::new(&bin_path).timeout(std::time::Duration::from_secs(30)),
+    )
+    .expect("spawn driver");
+    let mut stdin = child.take_stdin().expect("stdin");
+    let mut reader = BufReader::new(child.take_stdout().expect("stdout"));
+    let mut header = String::new();
+    reader.read_line(&mut header).expect("request header");
+    let len = header
+        .trim_end()
+        .strip_prefix(HOOK_REQUEST_PREFIX)
+        .expect("framed request");
+    let fields = read_hook_request(&mut reader, len).expect("request body");
+    assert_eq!(fields, ["Hook", "op", tricky]);
+    std::io::Write::write_all(&mut stdin, hook_reply_frame(Some(fields[2].as_str())).as_bytes())
+        .expect("reply");
+    std::io::Write::flush(&mut stdin).expect("flush");
+    let mut answer = String::new();
+    reader.read_line(&mut answer).expect("driver answer");
+    assert_eq!(answer.trim_end(), format!("{:?}", Some(tricky)));
+    assert!(child.wait().expect("wait").success());
 }

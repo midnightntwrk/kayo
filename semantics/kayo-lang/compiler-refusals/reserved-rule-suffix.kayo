@@ -1,0 +1,9 @@
+machine Counter {
+    tapes { n: Int, fuel: Int }
+    rule tick__else0 {
+        n: x => x + 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+    }
+}

@@ -50,6 +50,18 @@ impl WasmGuestDispatcher {
         &[]
     }
 
+    /// Returns the identity of the (unconstructible) disabled stub.
+    #[must_use]
+    pub const fn module_identity(&self) -> [u8; 32] {
+        [0; 32]
+    }
+
+    /// Returns the runtime digest of the (unconstructible) disabled stub.
+    #[must_use]
+    pub const fn runtime_digest(&self) -> [u8; 32] {
+        [0; 32]
+    }
+
     /// Restricts supported entries (no-op on disabled stub).
     #[must_use]
     pub fn with_supported_entries(self, _entries: impl IntoIterator<Item = EntryIndex>) -> Self {
@@ -136,6 +148,18 @@ impl WasmComponentDispatcher {
         &[]
     }
 
+    /// Returns the identity of the (unconstructible) disabled stub.
+    #[must_use]
+    pub const fn module_identity(&self) -> [u8; 32] {
+        [0; 32]
+    }
+
+    /// Returns the runtime digest of the (unconstructible) disabled stub.
+    #[must_use]
+    pub const fn runtime_digest(&self) -> [u8; 32] {
+        [0; 32]
+    }
+
     /// Borrows the pool configuration.
     #[must_use]
     pub const fn pool_config(&self) -> &GuestPoolConfig {
@@ -209,6 +233,24 @@ impl WasmHookRuntime {
         match self {
             Self::Component(c) => c.pool_config(),
             Self::CoreModule(m) => m.pool_config_ref(),
+        }
+    }
+
+    /// Returns the cache identity of the loaded binary.
+    #[must_use]
+    pub const fn module_identity(&self) -> [u8; 32] {
+        match self {
+            Self::Component(c) => c.module_identity(),
+            Self::CoreModule(m) => m.module_identity(),
+        }
+    }
+
+    /// Returns the runtime digest of the loaded binary.
+    #[must_use]
+    pub const fn runtime_digest(&self) -> [u8; 32] {
+        match self {
+            Self::Component(c) => c.runtime_digest(),
+            Self::CoreModule(m) => m.runtime_digest(),
         }
     }
 

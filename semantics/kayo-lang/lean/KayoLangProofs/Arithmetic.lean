@@ -1,3 +1,4 @@
+import Spec.EvalBaseEqns
 import Spec.Eval
 import Spec.Main
 
@@ -181,11 +182,9 @@ theorem u256_rem_zero (a : KayoU256) :
 theorem u256_ne_negative (a : KayoU256) (w : KWidth) (n : Int) (h : n < 0) :
     __kayo_fn_vals_eq (.U256Val a) (.Int w n) = .ok false ∧
     __kayo_fn_vals_eq (.Int w n) (.U256Val a) = .ok false := by
-  unfold __kayo_fn_vals_eq __kayo_fn_vals_eq_fuel
-  rw [show defaultFuel = 4095 + 1 from rfl, runFuel]
-  simp only [kayo_val_lists_eq_step, kayo_val_lists_eq_body, __kayo_body_vals_eq,
-    KayoProg.run, KayoProg.eval_bind, KayoProg.eval, Bind.bind, pure,
-    decide_eq_true_eq, ite_eq_right (show ¬ n ≥ 0 by omega)]
-  exact ⟨rfl, rfl⟩
+  obtain ⟨k, hk⟩ := defaultFuel_succ
+  unfold __kayo_fn_vals_eq
+  rw [hk, vals_eq_U256Val_Int, vals_eq_Int_U256Val]
+  simp only [ite_eq_right (show ¬ n ≥ 0 by omega), and_self]
 
 end KayoLangProofs

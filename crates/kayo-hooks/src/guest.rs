@@ -158,6 +158,83 @@ pub const GUEST_ENGINE_ID: &str = "wasmtime-core-v1";
 /// Stable cache identity string for the Component Model Wasmtime hook engine & fuel model.
 pub const COMPONENT_ENGINE_ID: &str = "wasmtime-component-v1";
 
+/// Wasmtime release compiled into the guest engines (pinned to `Cargo.lock` by a unit test).
+pub const WASMTIME_VERSION: &str = "51.0.0";
+
+/// Explicit `wasmtime::Config` profile of the Core ABI v1 guest engine.
+pub const CORE_ENGINE_PROFILE: &str = if cfg!(target_arch = "wasm32") {
+    "consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions;pulley32;no_signals_traps;guard0;reservation0;no_cow"
+} else {
+    "consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions"
+};
+
+/// Explicit `wasmtime::Config` profile of the Component Model hook engine.
+pub const COMPONENT_ENGINE_PROFILE: &str = if cfg!(target_arch = "wasm32") {
+    "component_model;consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions;pulley32;no_signals_traps;guard0;reservation0;no_cow"
+} else {
+    "component_model;consume_fuel;no_relaxed_simd;nan_canonicalization;no_gc;no_memory64;no_exceptions"
+};
+
+/// Whether guest dispatchers serve their pooled tier from a Wasmtime pooling allocator
+/// (`pooling-allocator` feature on non-`wasm` targets).
+pub const POOLING_ALLOCATOR_ENABLED: bool =
+    cfg!(all(feature = "pooling-allocator", not(target_family = "wasm")));
+
+/// Runtime digest of a loaded guest: its [`guest_module_identity`], the compilation target,
+/// whether the pooling allocator is active, every [`GuestPoolConfig`] field, and the sorted
+/// runtime digests of linked providers.
+///
+/// Provider order does not affect the digest; any change in a provider's own digest does.
+#[must_use]
+pub fn guest_runtime_digest(
+    module_identity: [u8; 32],
+    config: &GuestPoolConfig,
+    provider_digests: &[[u8; 32]],
+) -> [u8; 32] {
+    let mut sorted = provider_digests.to_vec();
+    sorted.sort_unstable();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-hooks:v1:guest-runtime-digest\0");
+    hasher.update(&module_identity);
+    for part in [
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+        std::env::consts::FAMILY,
+    ] {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hasher.update(&[u8::from(POOLING_ALLOCATOR_ENABLED)]);
+    hasher.update(&config.max_instances.to_le_bytes());
+    hasher.update(&(config.max_memory_bytes as u64).to_le_bytes());
+    hasher.update(&[u8::from(config.fallback_to_ondemand)]);
+    hasher.update(&config.fuel_per_call.to_le_bytes());
+    hasher.update(&(sorted.len() as u64).to_le_bytes());
+    for digest in &sorted {
+        hasher.update(digest);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// Content identity of a compiled guest: engine id, Wasmtime version, engine profile, host
+/// architecture, and every length-prefixed `parts` entry (module bytes, linked providers, ...).
+#[must_use]
+pub fn guest_module_identity(engine_id: &str, engine_profile: &str, parts: &[&[u8]]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-hooks:v1:guest-module-identity\0");
+    let header: [&[u8]; 4] = [
+        engine_id.as_bytes(),
+        WASMTIME_VERSION.as_bytes(),
+        engine_profile.as_bytes(),
+        std::env::consts::ARCH.as_bytes(),
+    ];
+    for part in header.iter().chain(parts) {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    *hasher.finalize().as_bytes()
+}
+
 /// Host dispatch contract for invoking external WebAssembly guest hooks.
 pub trait GuestHookDispatch: Send + Sync {
     /// Returns the pool and memory-cap configuration governing this dispatcher.
@@ -167,6 +244,19 @@ pub trait GuestHookDispatch: Send + Sync {
     /// folded into content-addressed cache keys so engine/fuel changes never serve stale entries.
     fn engine_identity(&self) -> &'static str {
         "custom-guest-v1"
+    }
+
+    /// Returns the content identity of the loaded guest code (see [`guest_module_identity`]),
+    /// or `None` when the dispatcher cannot name its code, which makes it unkeyable for
+    /// persistent caches.
+    fn module_identity(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// Returns the [`guest_runtime_digest`] of the loaded guest (code, linked providers, target,
+    /// and pool configuration), or `None` when the dispatcher cannot name its code.
+    fn runtime_digest(&self) -> Option<[u8; 32]> {
+        None
     }
 
     /// Returns whether `entry` is registered with this dispatcher.
@@ -300,13 +390,92 @@ pub enum ComponentVal {
 mod tests {
     use super::{
         DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES, DEFAULT_MAX_MEMORY_BYTES, EntryIndex,
+        COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, CORE_ENGINE_PROFILE, GUEST_ENGINE_ID,
         GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
-        WASM_PAGE_BYTES, wasm_hooks_enabled,
+        WASM_PAGE_BYTES, WASMTIME_VERSION, guest_module_identity, guest_runtime_digest,
+        wasm_hooks_enabled,
     };
     use crate::HookError;
 
+    #[test]
+    fn runtime_digest_covers_providers_and_pool_config() {
+        let id = guest_module_identity(COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &[b"consumer"]);
+        let config = GuestPoolConfig::default();
+        let p1 = [1_u8; 32];
+        let p2 = [2_u8; 32];
+        let base = guest_runtime_digest(id, &config, &[p1, p2]);
+        assert_eq!(base, guest_runtime_digest(id, &config, &[p2, p1]), "provider order is irrelevant");
+        assert_ne!(base, guest_runtime_digest(id, &config, &[p1]), "dropping a provider changes it");
+        assert_ne!(base, guest_runtime_digest(id, &config, &[p1, [3; 32]]), "provider digest is folded");
+        assert_ne!(base, guest_runtime_digest(id, &config, &[]));
+        for changed in [
+            GuestPoolConfig { fuel_per_call: config.fuel_per_call + 1, ..config },
+            GuestPoolConfig { max_instances: config.max_instances + 1, ..config },
+            GuestPoolConfig { max_memory_bytes: config.max_memory_bytes * 2, ..config },
+            GuestPoolConfig { fallback_to_ondemand: !config.fallback_to_ondemand, ..config },
+        ] {
+            assert_ne!(base, guest_runtime_digest(id, &changed, &[p1, p2]), "{changed:?}");
+        }
+        let other = guest_module_identity(COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &[b"other"]);
+        assert_ne!(base, guest_runtime_digest(other, &config, &[p1, p2]));
+        let echo = EchoGuest { config };
+        assert_eq!(echo.runtime_digest(), None);
+    }
+
+    #[test]
+    fn engine_profiles_pin_disabled_proposals() {
+        for profile in [CORE_ENGINE_PROFILE, COMPONENT_ENGINE_PROFILE] {
+            for flag in ["no_gc", "no_memory64", "no_exceptions", "nan_canonicalization"] {
+                assert!(profile.split(';').any(|p| p == flag), "{profile} lacks {flag}");
+            }
+        }
+    }
+
     struct EchoGuest {
         config: GuestPoolConfig,
+    }
+
+    #[test]
+    fn wasmtime_version_const_matches_cargo_lock() {
+        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+            .expect("read workspace Cargo.lock");
+        let mut lines = lock.lines();
+        let mut versions = Vec::new();
+        while let Some(line) = lines.next() {
+            if line == "name = \"wasmtime\"" {
+                let version = lines
+                    .next()
+                    .and_then(|v| v.strip_prefix("version = \""))
+                    .and_then(|v| v.strip_suffix('"'))
+                    .expect("version follows name");
+                versions.push(version.to_owned());
+            }
+        }
+        assert_eq!(versions, [WASMTIME_VERSION], "bump WASMTIME_VERSION with the lockfile");
+    }
+
+    #[test]
+    fn guest_module_identity_covers_bytes_engine_and_profile() {
+        let a = guest_module_identity(GUEST_ENGINE_ID, CORE_ENGINE_PROFILE, &[b"module-a"]);
+        assert_eq!(a, guest_module_identity(GUEST_ENGINE_ID, CORE_ENGINE_PROFILE, &[b"module-a"]));
+        assert_ne!(a, guest_module_identity(GUEST_ENGINE_ID, CORE_ENGINE_PROFILE, &[b"module-b"]));
+        assert_ne!(
+            a,
+            guest_module_identity(COMPONENT_ENGINE_ID, CORE_ENGINE_PROFILE, &[b"module-a"])
+        );
+        assert_ne!(
+            a,
+            guest_module_identity(GUEST_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &[b"module-a"])
+        );
+        assert_ne!(
+            guest_module_identity(GUEST_ENGINE_ID, CORE_ENGINE_PROFILE, &[b"ab", b"c"]),
+            guest_module_identity(GUEST_ENGINE_ID, CORE_ENGINE_PROFILE, &[b"a", b"bc"]),
+            "parts are length-prefixed"
+        );
+        let echo = EchoGuest {
+            config: GuestPoolConfig::default(),
+        };
+        assert_eq!(echo.module_identity(), None, "custom dispatchers are unkeyable by default");
     }
 
     impl GuestHookDispatch for EchoGuest {

@@ -130,9 +130,9 @@ def aliasContainment : IO Unit := do
     if n == "inner" then
       expect "expanded dependencies" (removed y "outer" && removed y "via")
       expect "expanded claim" (y.signature.sentences.contains (.claim ⟨[],.cmp .eq s s a a,[]⟩))
-    let host := Backend.runtime.host y
-    let some report := Exec.runValid host y 200 | fail label
-    expect (label ++ " graph") (report.answer == .finals [b] && Exec.verify host y report)
+    let compile := Backend.runtimeCompiler
+    let some report := Exec.runValid compile y 200 | fail label
+    expect (label ++ " graph") (report.answer == .finals [b] && Exec.verify compile y report)
     expect label ((← answer label body root initial rs) == .finals [b])
   let multi := (← extend text discarded) ++ "\nmodule OTHER\nendmodule []"
   expect "multiple modules" ((← answer "multiple modules" multi root start rs) == Parser.RuleAliases.ticket)

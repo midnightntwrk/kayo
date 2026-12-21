@@ -25,7 +25,7 @@ open Rulings
 def Exec.diagnosticStandard (base : Standard) : Exec.Evidence → Standard
   | _ => Structural.standard base
 
-theorem Exec.verified_undetermined {x : Request} {id : String} {host : Builtin.Host}
+theorem Exec.verified_undetermined {x : Request} {id : String} {host : Exec.HostCompiler}
     {e : Exec.Evidence} {ps : Registry.Table} {priority : Choice → Formula → Option Nat}
     (rules : Judgments) (ok : Exec.verify host x ⟨.undetermined id,e⟩ = true) :
     (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
@@ -38,31 +38,27 @@ theorem Exec.verified_undetermined {x : Request} {id : String} {host : Builtin.H
   | wordRule q => exact WordRule.verified rules ok
   | _ => cases h : P1.refusal x <;> simp [Exec.verify,h] at ok
 
-theorem Rulings.Gaps.detect_sound {b : Backend} {std : Standard} {rules : Judgments}
-    {fallback : Exec.Detector} (text : String) (host : Builtin.Host)
-    (other : Exec.Detector.Sound (catalogueFor b std rules) fallback) :
-    Exec.Detector.Sound (catalogueFor b std rules) (Gaps.detect text host fallback) := by
-  intro x valid fs e held found
-  have ticket {id} (issued : Gaps.registered id = some e) :
-      (catalogueFor b std rules).Holds x e := by
-    obtain ⟨rfl,member⟩ := Gaps.registered_ticket issued
-    exact member
+theorem Rulings.Gaps.detect_sound_at
+    {b : Backend} {std : Standard} {rules : Judgments}
+    {fallback : Exec.Detector}
+    (src : Gaps.GapSource)
+    (other : Exec.Detector.Sound
+      (catalogueFor b std rules) fallback)
+    (x : Request)
+    (valid : (catalogueFor b std rules).valid x)
+    (fs : List Pat) (e : End)
+    (held : (catalogueFor b std rules).Holds x (.finals fs))
+    (found :
+      Gaps.detect src (b.host x) fallback x fs = some e) :
+    (catalogueFor b std rules).Holds x e := by
   unfold Gaps.detect at found
   split at found
-  · exact ticket found
-  · dsimp only at found
-    cases gap : ((fs.flatMap Exec.Conflict.applications).findSome?
-        (Gaps.gap? x (Exec.Context.make x host))).bind Gaps.registered with
-    | none =>
-      rw [gap] at found
-      exact other x valid fs e held found
-    | some answer =>
-      rw [gap] at found
-      cases Option.some.inj found
-      obtain ⟨_,_,issued⟩ := Option.bind_eq_some_iff.mp gap
-      exact ticket issued
+  next hit eq =>
+    obtain ⟨rfl, member⟩ := Gaps.registered_ticket found
+    exact ⟨member, .gap fs _ held.1 held.2 (Gaps.findGap_sound eq)⟩
+  · exact other x valid fs e held found
 
-theorem Rulings.Gaps.runtime_eq (text : String) (x : Request) :
+theorem Rulings.Gaps.runtime_eq (text : Gaps.GapSource) (x : Request) :
     Gaps.runtimeDetector text (Backend.cache x) (Backend.runtime.host x) x =
       Gaps.detect text (Backend.runtime.host x) CollectionClash.detector x := by
   funext fs
@@ -72,10 +68,10 @@ theorem Rulings.Gaps.runtime_eq (text : String) (x : Request) :
 /-- Replay at the command line covers all three sources of a negative P3
     conclusion, including a collection law checked at graph settlement. -/
 theorem Exec.confirmed_no_model (priority : Choice → Formula → Option Nat)
-    {x : Request} {ids : Reasons} {e : Exec.Evidence} {text : String}
+    {x : Request} {ids : Reasons} {e : Exec.Evidence} {text : Gaps.GapSource}
     (rules : Judgments)
     (ok : Exec.confirm (Gaps.runtimeDetector text (Backend.cache x) (Backend.runtime.host x))
-      (Backend.runtime.host x) x ⟨.noModel ids,e⟩ = true) :
+      Backend.runtime.host x ⟨.noModel ids,e⟩ = true) :
     P1.Answerable x ∧
     (catalogueFor Backend.runtime (Structural.deployed priority) rules).Holds x (.noModel ids) := by
   have laws := Backend.deployed_support priority
@@ -83,7 +79,7 @@ theorem Exec.confirmed_no_model (priority : Choice → Formula → Option Nat)
   | graph rows =>
     obtain ⟨checked,detected⟩ := Bool.and_eq_true_iff.mp ok
     obtain ⟨valid,held⟩ := Backend.runtime_sound.graph laws checked
-    have sound := Gaps.detect_sound text (Backend.runtime.host x) (CollectionClash.sound priority rules)
+    have sound := Gaps.detect_sound_at text (CollectionClash.sound priority rules)
     have issued := beq_iff_eq.mp detected
     rw [Gaps.runtime_eq] at issued
     exact ⟨(P1.Spec.answerable_iff x).mpr valid, sound x valid _ _ held issued⟩
@@ -93,7 +89,7 @@ theorem Exec.confirmed_no_model (priority : Choice → Formula → Option Nat)
     exact ⟨valid,fun id mem => .inr (.inr (.inl (names id mem))),impossible⟩
   | contradiction f =>
     have impossible := Exec.verified_no_model (std := Structural.deployed priority) (x := x) (ids := ids) (f := f)
-      (host := Backend.runtime.host x) ok
+      (host := Backend.runtime.host) ok
     cases hx : P1.refusal x with
     | none =>
       simp only [Exec.confirm,Exec.verify,hx,Bool.and_eq_true,beq_iff_eq] at ok
@@ -359,11 +355,11 @@ theorem Rulings.Structural.replay_sound {std : Standard} (laws : Backend.runtime
     exact ⟨write,p2⟩
 
 /-- Specialize both the cache and host to the request being judged. -/
-def Rulings.Structural.runtime (text : String) : Detector := fun x =>
+def Rulings.Structural.runtime (text : Gaps.GapSource) : Detector := fun x =>
   Structural.detector text (Backend.cache x) (Backend.runtime.host x) x
 
 theorem Rulings.Structural.sound (priority : Choice → Formula → Option Nat)
-    (rules : Judgments) (text : String) :
+    (rules : Judgments) (text : Gaps.GapSource) :
     Detector.Sound (catalogueFor Backend.runtime (Structural.deployed priority) rules)
       (Structural.runtime text) := by
   have support : Backend.runtime.Supports (Structural.deployed priority) := Backend.deployed_support priority
@@ -395,23 +391,23 @@ theorem Rulings.Structural.sound (priority : Choice → Formula → Option Nat)
       rw [reduced] at issued
       change Gaps.runtimeDetector _ _ _ _ _ = some e at issued
       rw [Gaps.runtime_eq] at issued
-      exact Gaps.detect_sound text _ (CollectionClash.sound priority rules)
+      exact Gaps.detect_sound_at text (CollectionClash.sound priority rules)
         x valid fs e held issued
 
 theorem Backend.structural_judged (priority : Choice → Formula → Option Nat)
-    (rules : Judgments) (text : String) :
+    (rules : Judgments) (text : Gaps.GapSource) :
     Obligations.T3 (catalogueFor Backend.runtime (Structural.deployed priority) rules)
-      (fun x => Exec.judge (Structural.runtime text) (Backend.runtime.host x) x) :=
+      (fun x => Exec.judge (Structural.runtime text) Backend.runtime.host x) :=
   Rulings.t3_judged (std := Structural.deployed priority) Backend.runtime_sound (Backend.deployed_support priority) rules
     (Structural.sound priority rules text)
 
 /-- Command-line replay under the extra conventions. All earlier diagnostics
     retain their original proofs. -/
 theorem Exec.confirmed_structural_no_model (priority : Choice → Formula → Option Nat)
-    {x : Request} {ids : Reasons} {e : Exec.Evidence} {text : String}
+    {x : Request} {ids : Reasons} {e : Exec.Evidence} {text : Gaps.GapSource}
     (rules : Judgments)
     (ok : Exec.confirm (Structural.detector text (Backend.cache x) (Backend.runtime.host x))
-      (Backend.runtime.host x) x ⟨.noModel ids,e⟩ = true) :
+      Backend.runtime.host x ⟨.noModel ids,e⟩ = true) :
     P1.Answerable x ∧
     (catalogueFor Backend.runtime (Structural.deployed priority) rules).Holds x (.noModel ids) := by
   have support : Backend.runtime.Supports (Structural.deployed priority) := Backend.deployed_support priority
@@ -429,10 +425,10 @@ theorem Exec.confirmed_structural_no_model (priority : Choice → Formula → Op
 /-- A replayed unwritable answer gives a model of the same structural
     standard used to interpret its certificate, for every priority policy. -/
 theorem Exec.confirmed_structural_unwritable (priority : Choice → Formula → Option Nat)
-    {x : Request} {s : KSort} {id : String} {e : Exec.Evidence} {text : String}
+    {x : Request} {s : KSort} {id : String} {e : Exec.Evidence} {text : Gaps.GapSource}
     (rules : Judgments)
     (ok : Exec.confirm (Structural.detector text (Backend.cache x) (Backend.runtime.host x))
-      (Backend.runtime.host x) x ⟨.unwritable s id,e⟩ = true) :
+      Backend.runtime.host x ⟨.unwritable s id,e⟩ = true) :
     (catalogueFor Backend.runtime (Structural.deployed priority) rules).Holds x (.unwritable s id) ∧
     P3 (Structural.standard (Split.std Registry.parameters priority)) x := by
   cases e with

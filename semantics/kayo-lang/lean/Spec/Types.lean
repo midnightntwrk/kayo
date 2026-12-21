@@ -7,7 +7,6 @@ set_option linter.unusedVariables false
 set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
 
 namespace KayoSpec
 def defaultFuel : Nat := 4096
@@ -259,6 +258,34 @@ abbrev run (x : KayoBody σ τ Empty α) (f : σ → Outcome τ) : Outcome α :=
 abbrev mono (body : σ → KayoBody σ τ Empty τ) (f g : σ → Outcome τ) (h : Refines f g) :=
   KayoProg.mono body f g h
 end KayoBody
+
+theorem defaultFuel_ge_four : 4 ≤ defaultFuel := by decide
+theorem defaultFuel_succ : ∃ k : Nat, defaultFuel = k + 1 :=
+  ⟨defaultFuel - 1, by have := defaultFuel_ge_four; omega⟩
+theorem defaultFuel_four : ∃ k : Nat, defaultFuel = k + 4 :=
+  ⟨defaultFuel - 4, by have := defaultFuel_ge_four; omega⟩
+
+def irMachineStepLimit : Nat := 10000
+def irMachineDispatcherFuel : Nat := irMachineStepLimit + 1
+
+namespace KayoProg
+variable {σ τ ε α β : Type}
+
+theorem run_map_ret (x : KayoProg σ τ Empty α) (f : σ → Outcome τ) (g : α → β) :
+    (do let v ← x; pure (g v) : KayoProg σ τ Empty β).run f = tagOutcome g (x.run f) := by
+  rw [run_bind]
+  cases x.run f <;> rfl
+
+theorem eval_request_bind (s : σ) (k : τ → KayoProg σ τ ε α) (f : σ → Outcome τ) :
+    (bind (request s) k).eval f =
+      match f s with
+      | .ok t => (k t).eval f
+      | .refused c => .refused c
+      | .timeout => .timeout := by
+  rw [eval_bind, eval_request]
+  cases f s <;> rfl
+
+end KayoProg
 structure __KayoHooks where
   __dummy : Unit := ()
   deriving Repr

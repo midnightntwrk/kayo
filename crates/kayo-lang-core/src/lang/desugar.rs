@@ -17,56 +17,17 @@ use crate::lang::span::{LangError, Span};
 ///
 /// # Errors
 /// Returns [`LangError::Parse`] if a pipe RHS is not a valid callable target.
-///
-/// # Panics
-/// Panics if a scoped worker thread panics while desugaring items.
 pub fn desugar_program(program: &Program) -> Result<Program, LangError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let items = if program.items.len() >= 64 {
-        let chunk_len = program.items.len().div_ceil(4);
-        let parts: Vec<Result<Vec<TopItem>, LangError>> = std::thread::scope(|s| {
-            #[expect(
-                clippy::needless_collect,
-                reason = "must spawn all worker threads before joining"
-            )]
-            let handles: Vec<_> = program
-                .items
-                .chunks(chunk_len)
-                .map(|chunk| {
-                    s.spawn(move || {
-                        let mut out = Vec::with_capacity(chunk.len());
-                        for item in chunk {
-                            out.push(desugar_top_item(item)?);
-                        }
-                        Ok(out)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("desugar worker panicked"))
-                .collect()
-        });
-        let mut items = Vec::with_capacity(program.items.len());
-        for part in parts {
-            items.extend(part?);
-        }
-        items
-    } else {
-        let mut items = Vec::with_capacity(program.items.len());
-        for item in &program.items {
-            items.push(desugar_top_item(item)?);
-        }
-        items
-    };
-    #[cfg(target_arch = "wasm32")]
-    let items = {
-        let mut items = Vec::with_capacity(program.items.len());
-        for item in &program.items {
-            items.push(desugar_top_item(item)?);
-        }
-        items
-    };
+    let parts = kayo_par::map_chunks(&program.items, 64, 4, |chunk| {
+        chunk
+            .iter()
+            .map(desugar_top_item)
+            .collect::<Result<Vec<TopItem>, LangError>>()
+    });
+    let mut items = Vec::with_capacity(program.items.len());
+    for part in parts {
+        items.extend(part?);
+    }
     let mut tests = Vec::with_capacity(program.tests.len());
     for t in &program.tests {
         tests.push(desugar_test(t)?);
@@ -335,6 +296,7 @@ fn desugar_machine(m: &MachineDecl) -> Result<MachineDecl, LangError> {
         hooks: m.hooks.clone(),
         emits: m.emits.clone(),
         items,
+        stuck: m.stuck.clone(),
         span: m.span,
     })
 }
@@ -358,10 +320,34 @@ fn desugar_rule(r: &RuleDecl) -> Result<RuleDecl, LangError> {
                 *p = desugar_pat(p);
                 *e = desugar_expr(e)?;
             }
+            WhereClause::RequiresElse(e, arm, _) => {
+                *e = desugar_expr(e)?;
+                desugar_else_arm(arm)?;
+            }
+            WhereClause::LetElse(p, e, arm, _) => {
+                *p = desugar_pat(p);
+                *e = desugar_expr(e)?;
+                desugar_else_arm(arm)?;
+            }
         }
     }
     out.ret_expr = out.ret_expr.as_ref().map(desugar_expr).transpose()?;
     Ok(out)
+}
+
+fn desugar_else_arm(arm: &mut crate::lang::ast::ElseArm) -> Result<(), LangError> {
+    use crate::lang::ast::ElseItem;
+    for item in &mut arm.items {
+        match item {
+            ElseItem::Let(p, e, _) => {
+                *p = desugar_pat(p);
+                *e = desugar_expr(e)?;
+            }
+            ElseItem::Emit(e, _) | ElseItem::Update(_, e, _) => *e = desugar_expr(e)?,
+            ElseItem::Goto(st, _) => *st = desugar_state_expr(st)?,
+        }
+    }
+    Ok(())
 }
 
 fn desugar_state_pat(sp: &StatePat) -> StatePat {

@@ -1,4 +1,7 @@
 module
+public import EvmSpec.Source34FlagshipMiniEvmDecls
+public import EvmSpec.Source34FlagshipMiniEvmCmp
+public import EvmSpec.Source34FlagshipMiniEvmCanon
 public import EvmSpec.Types
 
 @[expose] public section
@@ -7,69 +10,6 @@ set_option linter.unusedVariables false
 set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
-
-namespace KayoSpec.EvmSpec
-inductive EvmEvent where
-  | Op : (cost : UInt64) → EvmEvent
-inductive EvmOp where
-  | Push : UInt64 → EvmOp
-  | Add : EvmOp
-  | Hash : EvmOp
-
-end KayoSpec.EvmSpec
-end
-
-public section
-set_option autoImplicit false
-set_option linter.unusedVariables false
-set_option linter.constructorNameAsVariable false
-set_option match.ignoreUnusedAlts true
-set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
-
-namespace KayoSpec.EvmSpec
-def __kayo_canon_EvmEvent (x : EvmEvent) : String :=
-  match x with
-  | .Op a0 => "ctor_struct(EvmEvent::Op{" ++ String.intercalate ", " [("cost: " ++ (KayoCanon.kCanon a0))] ++ "})"
-instance : KayoCanon EvmEvent := ⟨__kayo_canon_EvmEvent⟩
-instance : Repr EvmEvent where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_EvmEvent (x y : EvmEvent) : Ordering :=
-  match x with
-  | .Op a0 => match y with | .Op b0 => (KayoCmp.kCmp a0 b0)
-instance : KayoCmp EvmEvent := ⟨__kayo_cmp_EvmEvent⟩
-instance : BEq EvmEvent := ⟨fun x y => __kayo_cmp_EvmEvent x y == .eq⟩
-instance : KayoKeyOrd EvmEvent := ⟨fun x y => __kayo_cmp_EvmEvent x y == .lt⟩
-def __kayo_canon_EvmOp (x : EvmOp) : String :=
-  match x with
-  | .Push a0 => "ctor(EvmOp::Push(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Add => "ctor(EvmOp::Add" ++ String.intercalate ", " [] ++ ")"
-  | .Hash => "ctor(EvmOp::Hash" ++ String.intercalate ", " [] ++ ")"
-instance : KayoCanon EvmOp := ⟨__kayo_canon_EvmOp⟩
-instance : Repr EvmOp where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_tag_EvmOp : EvmOp → Nat
-  | .Push _ => 0
-  | .Add => 1
-  | .Hash => 2
-def __kayo_cmp_EvmOp (x y : EvmOp) : Ordering :=
-  match x with
-  | .Push a0 => match y with | .Push b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_EvmOp y)
-  | .Add => match y with | .Add => Ordering.eq | _ => compare 1 (__kayo_tag_EvmOp y)
-  | .Hash => match y with | .Hash => Ordering.eq | _ => compare 2 (__kayo_tag_EvmOp y)
-instance : KayoCmp EvmOp := ⟨__kayo_cmp_EvmOp⟩
-instance : BEq EvmOp := ⟨fun x y => __kayo_cmp_EvmOp x y == .eq⟩
-instance : KayoKeyOrd EvmOp := ⟨fun x y => __kayo_cmp_EvmOp x y == .lt⟩
-
-end KayoSpec.EvmSpec
-end
-
-@[expose] public section
-set_option autoImplicit false
-set_option linter.unusedVariables false
-set_option linter.constructorNameAsVariable false
-set_option match.ignoreUnusedAlts true
-set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
 
 namespace KayoSpec.EvmSpec
 structure MiniEvmTapes where
@@ -117,7 +57,9 @@ structure MiniEvmStepRec where
   deriving Repr, BEq
 
 instance : KayoCanon MiniEvmStepRec where
-  kCanon s := s!"step(MiniEvm, {KayoCanon.kCanon s.tapes}, {KayoCanon.kCanon s.state}, {KayoCanon.kCanon s.event})"
+  kCanon s :=
+    let x := s.tapes
+    s!"step(MiniEvm, state={KayoCanon.kCanon s.state}, tapes=\{{String.intercalate ", " [s!"code: {KayoCanon.kCanon x.code}", s!"g_base: {KayoCanon.kCanon x.g_base}", s!"g_hash: {KayoCanon.kCanon x.g_hash}", s!"gas: {KayoCanon.kCanon x.gas}", s!"stack: {KayoCanon.kCanon x.stack}"]}}, event={KayoCanon.kCanon s.event})"
 
 instance : KayoCmp MiniEvmStepRec where
   kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => (match KayoCmp.kCmp a.state b.state with | .eq => KayoCmp.kCmp a.event b.event | o => o) | o => o
@@ -377,7 +319,7 @@ def __kayo_test_main : String :=
   let res : Outcome _ := do
     let __kayo_hooks := __KayoHooks.empty
     let __kayo_hooks ← (do let __k_hba_0 ← (pure (42 : UInt64)); let __k_hbr_1 ← (pure (9001 : UInt64)); pure { __kayo_hooks with evmcrypto_keccak := [(__k_hba_0, __k_hbr_1)] ++ __kayo_hooks.evmcrypto_keccak })
-    (do let __k_lv_9 ← (do let __k_mt_2 ← (pure ([] : List UInt64)); let __k_mt_3 ← (pure (100 : UInt64)); let __k_mt_4 ← (pure (3 : UInt64)); let __k_mt_5 ← (pure (30 : UInt64)); let __k_mt_6 ← (pure [(EvmOp.Push (10 : UInt64)), (EvmOp.Push (32 : UInt64)), EvmOp.Add, EvmOp.Hash]); let __k_hk_7 ← (pure __kayo_hooks); let __k_tp_8 := ({ stack := __k_mt_2, gas := __k_mt_3, g_base := __k_mt_4, g_hash := __k_mt_5, code := __k_mt_6 } : MiniEvmTapes); (MiniEvm_run_with __k_hk_7 __k_tp_8 (fun _ => pure Option.none))); (let t := __k_lv_9; (do let __k_as_10 ← (__kayo_law_evm_gas_strictly_decreases __kayo_hooks t); if __k_as_10 then (do let __k_t1_11 ← (__kayo_query_total_gas __kayo_hooks t); let __k_t2_14 ← (do let __k_fb_13 ← (do let __k_fb_12 ← (KayoLift.kLift (kayoListLast t)); pure (__k_fb_12).tapes); pure (__k_fb_13).stack); pure (__k_t1_11, __k_t2_14)) else KayoLift.kRefuse "assertion-failed")))
+    (do let __k_lv_9 ← (do let __k_hk_2 ← (pure __kayo_hooks); let __kayo_hooks := __k_hk_2; let __k_mt_4 ← (pure [(EvmOp.Push (10 : UInt64)), (EvmOp.Push (32 : UInt64)), EvmOp.Add, EvmOp.Hash]); let __k_mt_5 ← (pure ([] : List UInt64)); let __k_mt_6 ← (pure (100 : UInt64)); let __k_mt_7 ← (pure (3 : UInt64)); let __k_mt_8 ← (pure (30 : UInt64)); let __k_tp_3 := ({ code := __k_mt_4, stack := __k_mt_5, gas := __k_mt_6, g_base := __k_mt_7, g_hash := __k_mt_8 } : MiniEvmTapes); (MiniEvm_run_with __k_hk_2 __k_tp_3 (fun _ => pure Option.none))); (let t := __k_lv_9; (do let __k_as_10 ← (__kayo_law_evm_gas_strictly_decreases __kayo_hooks t); if __k_as_10 then (do let __k_t1_11 ← (__kayo_query_total_gas __kayo_hooks t); let __k_t2_14 ← (do let __k_fb_13 ← (do let __k_fb_12 ← (KayoLift.kLift (kayoFieldLast t)); pure (__k_fb_12).tapes); pure (__k_fb_13).stack); pure (__k_t1_11, __k_t2_14)) else KayoLift.kRefuse "assertion-failed")))
   kayoFormatOutcome res
 
 

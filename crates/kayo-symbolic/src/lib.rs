@@ -34,8 +34,8 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use kayo_bundle::{NullTelemetrySink, TelemetryEvent, TelemetrySink};
     use kayo_kore::{Identifier, Pattern, Sort, digest_bytes};
+    use kayo_telemetry::{NullTelemetrySink, TelemetryEvent, TelemetrySink};
 
     use crate::{
         ConsultedBucket, CoverageConfig, EvalTrace, ExecutionBudget, ObservationalConfig,

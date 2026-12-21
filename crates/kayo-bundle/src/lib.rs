@@ -5,7 +5,7 @@ pub mod bundle;
 pub mod codec;
 pub mod manifest;
 pub mod provenance;
-pub mod telemetry;
+pub use kayo_telemetry as telemetry;
 
 use kayo_kore::ContentDigest;
 use thiserror::Error;
@@ -223,9 +223,15 @@ mod tests {
         assert_eq!(first.schema_version, BUNDLE_SCHEMA_VERSION);
         assert_eq!(first.target_arch, std::env::consts::ARCH);
         assert_eq!(first.target_os, std::env::consts::OS);
+        assert_eq!(
+            first.compiler_exe_digest.as_deref(),
+            kayo_cas_core::exe_fingerprint(),
+            "build fingerprint must capture the pinned running-executable digest"
+        );
+        #[cfg(target_os = "linux")]
         assert!(
             first.compiler_exe_digest.is_some(),
-            "native build fingerprint must capture compiler binary digest"
+            "native Linux build fingerprint must capture compiler binary digest"
         );
         assert_eq!(first.fingerprint_digest(), second.fingerprint_digest());
 

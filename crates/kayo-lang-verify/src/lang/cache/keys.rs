@@ -1,9 +1,22 @@
 //! Canonical CAS inputs. Every field is required, including explicit absences.
 
-use super::{CacheKey, ToolchainId};
+use super::{CacheKey, ToolchainId, update_len_prefixed};
 use crate::lang::compare::CompareLeg;
 use kayo_kore::ContentDigest;
 use std::collections::BTreeMap;
+
+/// Presence-tagged optional part: `[0]` when absent, `[1] ‖ bytes` when present.
+fn tagged(value: Option<&[u8]>) -> Vec<u8> {
+    value.map_or_else(
+        || vec![0],
+        |bytes| {
+            let mut out = Vec::with_capacity(bytes.len() + 1);
+            out.push(1);
+            out.extend_from_slice(bytes);
+            out
+        },
+    )
+}
 
 macro_rules! namespace {
     ($domain:literal, $schema:literal) => {
@@ -168,7 +181,7 @@ impl LeanLiveProbeKey<'_> {
     }
 }
 
-/// Differential fuzz summary, eligible only without hooks.
+/// Differential fuzz summary over every input that determines it.
 #[derive(Clone, Copy)]
 pub struct FuzzSummaryKey<'a> {
     /// World-1 semantic digest.
@@ -179,16 +192,23 @@ pub struct FuzzSummaryKey<'a> {
     pub seed: u64,
     /// Kayo language tables used by formatter checks.
     pub tables_digest: [u8; 32],
-    /// Whether the Lean leg participates.
-    pub lean_available: bool,
+    /// Whether the Lean leg participates (requested by the plan and available).
+    pub lean_leg: bool,
+    /// Hook providers and limits, including the empty set.
+    pub hooks_digest: &'a str,
 }
 
 impl FuzzSummaryKey<'_> {
-    namespace!("hillclimb-fuzz-summary", 2);
+    namespace!("hillclimb-fuzz-summary", 3);
 
-    /// Encode the full fuzz campaign identity.
+    /// Encode the full fuzz campaign identity, naming the effective legs.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let legs: &[u8] = if self.lean_leg {
+            b"native,lean"
+        } else {
+            b"native"
+        };
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
@@ -199,46 +219,93 @@ impl FuzzSummaryKey<'_> {
                 self.eval_fn.as_bytes(),
                 &self.seed.to_le_bytes(),
                 &self.tables_digest,
-                &[u8::from(self.lean_available)],
+                legs,
+                self.hooks_digest.as_bytes(),
             ],
         )
     }
 }
 
-/// Native evaluation of generated programs against the specification.
+/// Inputs shared by every generated vector evaluated natively against the specification.
+///
+/// Each vector is keyed separately, so neither the seed nor the batch size is part of the
+/// identity: a vector's outcome must not depend on which other vectors share its batch.
 #[derive(Clone, Copy)]
-pub struct FuzzSpecBatchKey<'a> {
+pub struct FuzzSpecVectorSharedKey<'a> {
     /// World-1 semantic digest.
     pub base_digest: &'a str,
     /// Specification evaluator.
     pub eval_fn: &'a str,
-    /// Active generator seed.
-    pub seed: u64,
-    /// Number of generated programs.
-    pub count: u64,
     /// Hook providers and limits, including the empty set.
     pub hooks_digest: &'a str,
 }
 
-impl FuzzSpecBatchKey<'_> {
-    namespace!("hillclimb-fuzz-spec", 3);
+impl FuzzSpecVectorSharedKey<'_> {
+    namespace!("hillclimb-fuzz-spec", 4);
 
-    /// Encode the generated Native batch.
+    fn shared_digest(&self) -> blake3::Hash {
+        let mut hasher = blake3::Hasher::new();
+        for part in [
+            CompareLeg::Native.as_str().as_bytes(),
+            self.base_digest.as_bytes(),
+            self.eval_fn.as_bytes(),
+            self.hooks_digest.as_bytes(),
+        ] {
+            update_len_prefixed(&mut hasher, part);
+        }
+        hasher.finalize()
+    }
+}
+
+/// Only these domains store one persistable backend outcome per vector.
+#[derive(Clone, Copy)]
+pub enum OutcomeVectorSharedKey<'a> {
+    /// Generated specification inputs.
+    FuzzSpec(FuzzSpecVectorSharedKey<'a>),
+}
+
+impl OutcomeVectorSharedKey<'_> {
+    /// CAS reference namespace of every vector key.
     #[must_use]
-    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        CacheKey::from_parts(
-            Self::DOMAIN,
-            Self::SCHEMA,
-            toolchain,
-            &[
-                CompareLeg::Native.as_str().as_bytes(),
-                self.base_digest.as_bytes(),
-                self.eval_fn.as_bytes(),
-                &self.seed.to_le_bytes(),
-                &self.count.to_le_bytes(),
-                self.hooks_digest.as_bytes(),
-            ],
-        )
+    pub const fn domain(&self) -> &'static str {
+        match self {
+            Self::FuzzSpec(_) => FuzzSpecVectorSharedKey::DOMAIN,
+        }
+    }
+
+    /// Version of the input contract and stored envelope.
+    #[must_use]
+    pub const fn schema(&self) -> u16 {
+        match self {
+            Self::FuzzSpec(_) => FuzzSpecVectorSharedKey::SCHEMA,
+        }
+    }
+
+    /// Backend that produces the outcomes.
+    #[must_use]
+    pub const fn leg(&self) -> CompareLeg {
+        match self {
+            Self::FuzzSpec(_) => CompareLeg::Native,
+        }
+    }
+
+    /// One key per vector: the shared-input digest followed by the exact vector bytes.
+    #[must_use]
+    pub fn vector_keys(&self, toolchain: &ToolchainId, vectors: &[&[u8]]) -> Vec<CacheKey> {
+        let shared = match self {
+            Self::FuzzSpec(k) => k.shared_digest(),
+        };
+        vectors
+            .iter()
+            .map(|&vector| {
+                CacheKey::from_parts(
+                    self.domain(),
+                    self.schema(),
+                    toolchain.clone(),
+                    &[shared.as_bytes(), vector],
+                )
+            })
+            .collect()
     }
 }
 
@@ -334,8 +401,6 @@ pub enum OutcomeBatchKey<'a> {
     SelfTests(SelfTestOutcomeKey<'a>),
     /// Live Lean probe.
     LeanLive(LeanLiveProbeKey<'a>),
-    /// Generated specification inputs.
-    FuzzSpec(FuzzSpecBatchKey<'a>),
     /// Bundled differential checks.
     FuzzRust(FuzzRustChunkKey<'a>),
     /// Cold/warm probe.
@@ -351,7 +416,6 @@ impl OutcomeBatchKey<'_> {
             Self::Object(k) => k.to_cache_key(toolchain),
             Self::SelfTests(k) => k.to_cache_key(toolchain),
             Self::LeanLive(k) => k.to_cache_key(toolchain),
-            Self::FuzzSpec(k) => k.to_cache_key(toolchain),
             Self::FuzzRust(k) => k.to_cache_key(toolchain),
             Self::Transform(k) => k.to_cache_key(toolchain),
         }
@@ -365,17 +429,19 @@ pub struct LeanPackageAuditKey<'a> {
     pub package_digest: ContentDigest,
     /// Whether sandbox evidence is required.
     pub sandboxed: bool,
+    /// Whether every external kernel checker must have replayed the package (`--paranoid`).
+    pub paranoid: bool,
     /// Law IDs and exact statements in sorted order.
     pub statements: &'a BTreeMap<String, String>,
 }
 
 impl LeanPackageAuditKey<'_> {
-    namespace!("hillclimb-lean-package-audit", 3);
+    namespace!("hillclimb-lean-package-audit", 4);
 
-    /// Encode each statement under its law ID.
+    /// Encode the evidence policy and each statement under its law ID.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
-        let policy = [u8::from(self.sandboxed)];
+        let policy = [u8::from(self.sandboxed), u8::from(self.paranoid)];
         let mut parts: Vec<&[u8]> = vec![self.package_digest.as_bytes(), &policy];
         for (id, statement) in self.statements {
             parts.extend([id.as_bytes(), statement.as_bytes()]);
@@ -466,19 +532,26 @@ impl CaseOutcomeWitnessKey<'_> {
 pub struct CaseRichCoverageKey<'a> {
     /// Stable corpus case ID.
     pub case_id: &'a str,
+    /// Dense counter layout digest of the program's coverage schema; the postcard payload is
+    /// positional over this layout.
+    pub schema_dense_digest: [u8; 32],
 }
 
 impl CaseRichCoverageKey<'_> {
-    namespace!("case-rich-coverage", 3);
+    namespace!("case-rich-coverage", 4);
 
-    /// Locate the coverage and its dependency set.
+    /// Locate the coverage and its dependency set under one dense counter layout.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
         CacheKey::from_parts(
             Self::DOMAIN,
             Self::SCHEMA,
             toolchain,
-            &[DOMAIN_CASE_ID, self.case_id.as_bytes()],
+            &[
+                DOMAIN_CASE_ID,
+                self.case_id.as_bytes(),
+                &self.schema_dense_digest,
+            ],
         )
     }
 }
@@ -514,6 +587,76 @@ impl Fmt2dCoverageKey<'_> {
     }
 }
 
+/// Solver obligation classes sharing the decided-outcome namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Z3ObligationClass {
+    /// Rule guard overlap.
+    Overlap,
+    /// Checked-arithmetic or divisor bound.
+    Bound,
+}
+
+impl Z3ObligationClass {
+    /// Wire tag folded into the key.
+    #[must_use]
+    pub const fn tag(self) -> &'static [u8] {
+        match self {
+            Self::Overlap => b"overlap",
+            Self::Bound => b"bound",
+        }
+    }
+}
+
+/// Decided Z3 outcome of one overlap or bounds script.
+#[derive(Clone, Copy)]
+pub struct Z3QueryOutcomeKey<'a> {
+    /// Obligation class.
+    pub class: Z3ObligationClass,
+    /// SMT encoding version.
+    pub encoding_version: u32,
+    /// Solver resource limit.
+    pub resource_limit: u64,
+    /// Length-prefixed resolved solver path and version.
+    pub z3_identity: &'a [u8],
+    /// Deterministic script exactly as submitted.
+    pub script: &'a str,
+}
+
+impl Z3QueryOutcomeKey<'_> {
+    namespace!("z3-query-outcome", 1);
+
+    /// Encode the class, solver identity and script.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            toolchain,
+            &[
+                b"kayo-dsl:v1:z3-query-key\0",
+                self.class.tag(),
+                &self.encoding_version.to_le_bytes(),
+                &self.resource_limit.to_le_bytes(),
+                self.z3_identity,
+                self.script.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Deterministic scripts submitted for one law case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Z3LawCaseScripts {
+    /// Case name.
+    pub name: String,
+    /// Intermediate-safety check issued before the main script.
+    pub intermediate_safety: Option<String>,
+    /// Main refutation script.
+    pub script: String,
+    /// Premises-only vacuity check issued after an `unsat` main script.
+    pub premises_only: Option<String>,
+}
+
 /// Z3 verdict for the exact scripts submitted for one law.
 #[derive(Clone, Copy)]
 pub struct Z3LawVerdictKey<'a> {
@@ -521,35 +664,52 @@ pub struct Z3LawVerdictKey<'a> {
     pub encoding_version: u32,
     /// Solver resource limit.
     pub resource_limit: u64,
+    /// Length-prefixed resolved solver path and version.
+    pub z3_identity: &'a [u8],
     /// Law identifier.
     pub law: &'a str,
     /// Transitive digest when the law has a digest table entry.
     pub law_digest: Option<ContentDigest>,
-    /// Ordered case names and scripts.
-    pub cases: &'a [(String, String)],
+    /// Ordered cases with every script the discharge may submit.
+    pub cases: &'a [Z3LawCaseScripts],
 }
 
 impl Z3LawVerdictKey<'_> {
-    namespace!("z3-law-verdict", 1);
+    namespace!("z3-law-verdict", 2);
 
-    /// Encode absent digests by omitting the corresponding part.
+    /// Encode optional parts with a presence tag so absence never shifts later parts.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
         let encoding = self.encoding_version.to_le_bytes();
         let limit = self.resource_limit.to_le_bytes();
+        let digest = tagged(self.law_digest.as_ref().map(|d| d.as_bytes().as_slice()));
         let count = (self.cases.len() as u64).to_le_bytes();
+        let optional: Vec<[Vec<u8>; 2]> = self
+            .cases
+            .iter()
+            .map(|case| {
+                [
+                    tagged(case.intermediate_safety.as_deref().map(str::as_bytes)),
+                    tagged(case.premises_only.as_deref().map(str::as_bytes)),
+                ]
+            })
+            .collect();
         let mut parts: Vec<&[u8]> = vec![
-            b"kayo-dsl:v1:z3-law-key\0",
+            b"kayo-dsl:v2:z3-law-key\0",
             &encoding,
             &limit,
+            self.z3_identity,
             self.law.as_bytes(),
+            digest.as_slice(),
+            &count,
         ];
-        if let Some(digest) = &self.law_digest {
-            parts.push(digest.as_bytes());
-        }
-        parts.push(&count);
-        for (name, script) in self.cases {
-            parts.extend([name.as_bytes(), script.as_bytes()]);
+        for (case, [intermediate, premises]) in self.cases.iter().zip(&optional) {
+            parts.extend([
+                case.name.as_bytes(),
+                intermediate.as_slice(),
+                case.script.as_bytes(),
+                premises.as_slice(),
+            ]);
         }
         CacheKey::from_parts(Self::DOMAIN, Self::SCHEMA, toolchain, &parts)
     }
@@ -566,8 +726,8 @@ pub struct Z3RuleWindowKey<'a> {
     pub rule_a: &'a str,
     /// Second rule.
     pub rule_b: &'a str,
-    /// Live Z3 version or "none".
-    pub z3_version: &'a str,
+    /// Length-prefixed resolved solver path and version, or `z3:none`.
+    pub z3_identity: &'a [u8],
     /// SMT encoding version.
     pub encoding_version: u32,
     /// Solver resource limit.
@@ -575,7 +735,7 @@ pub struct Z3RuleWindowKey<'a> {
 }
 
 impl Z3RuleWindowKey<'_> {
-    namespace!("z3-rule-window", 2);
+    namespace!("z3-rule-window", 3);
 
     /// Preserve the direction of the requested transition.
     #[must_use]
@@ -585,12 +745,12 @@ impl Z3RuleWindowKey<'_> {
             Self::SCHEMA,
             toolchain,
             &[
-                b"kayo-dsl:v2:z3-rule-window-key\0",
+                b"kayo-dsl:v3:z3-rule-window-key\0",
                 self.machine_digest.as_bytes(),
                 self.machine.as_bytes(),
                 self.rule_a.as_bytes(),
                 self.rule_b.as_bytes(),
-                self.z3_version.as_bytes(),
+                self.z3_identity,
                 &self.encoding_version.to_le_bytes(),
                 &self.resource_limit.to_le_bytes(),
             ],
@@ -600,7 +760,7 @@ impl Z3RuleWindowKey<'_> {
 
 #[cfg(test)]
 fn legacy(domain: &'static str, schema: u16, parts: &[&[u8]]) -> CacheKey {
-    CacheKey::from_parts(domain, schema, ToolchainId::dev(), parts)
+    CacheKey::from_parts(domain, schema, ToolchainId::ephemeral(), parts)
 }
 
 #[cfg(test)]

@@ -92,8 +92,13 @@ theorem fresh_insert (e : Bindings) (x : String) (v : KVal) (f : e.get x = none)
 
 macro "match_step" : tactic => `(tactic|
   (simp only [Returns, pat, tuple, elems, args, fields] at *
-   rw [runFuel]
-   simp only [kayo_match_tuple_pat_step, kayo_match_tuple_pat_body, __kayo_body_match_pat,
+   first
+     | rw [match_pat_raw_succ]
+     | rw [match_tuple_pat_raw_succ]
+     | rw [match_pat_list_raw_succ]
+     | rw [match_list_pat_elems_raw_succ]
+     | rw [match_field_pats_raw_succ]
+   simp only [tagOutcome, __kayo_body_match_pat,
      __kayo_body_match_tuple_pat, __kayo_body_match_pat_list, __kayo_body_match_list_pat_elems,
      __kayo_body_match_field_pats, KayoProg.run, KayoProg.eval_finish, KayoProg.eval_bind,
      KayoProg.eval_opt, KayoProg.eval_request, KayoProg.eval_lift, KayoProg.eval_kLift,

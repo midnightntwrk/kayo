@@ -10,16 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kayo_bundle::{NullTelemetrySink, TelemetrySink};
-use kayo_k_frontend::{
-    BubbleKind, CombinedLexer, CompileOptions, CompiledWorkspace, Grammar, Lexer, NoSpan,
-    OuterSentence, ParseTree, PatchOutcome, ProductionFlags, RulePatch, SourceFile, TreeNodeId,
-    TreeNodeKind, load_sources_from_disk, parse_outer_file, parse_tokens,
-};
 use kayo_hooks::{FloatLiteral, MIntValue, SmallInt};
 use kayo_kore::{
     ALL_KORE_SYNTAX_SYMBOLS, ContentDigest, Definition, KastBridgeError, KastTerm, LiteralEncoding,
@@ -31,19 +25,30 @@ use kayo_symbolic::native::native_engine::{
     internalize_kore_definition, overlay_kore_definition_rules,
 };
 use kayo_symbolic::native::predicate::PatternState;
-use kayo_symbolic::native::prune::{DependencyTrace, TheoryEditSummary, decide_prune};
+use kayo_symbolic::native::prune::{
+    DependencyTrace, SymbolAccessRecording, TheoryEditSummary, decide_prune,
+};
 use kayo_symbolic::native::rewrite::{NativeTheory, RewriteEngine};
+use kayo_symbolic::native::smt::{DEFAULT_SMT_CACHE_CAPACITY, ValidityDecider};
 use kayo_symbolic::native::symbol::{SortId, Symbol, SymbolTable};
 use kayo_symbolic::native::term::{Term, TermKind, cmp_term};
+use kayo_symbolic::native::{
+    ResolvedZ3, SubprocessSmtConfig, SubprocessSmtFactory, resolved_z3,
+};
 use kayo_symbolic::{
     ConsultedBucket, CoverageConfig, ExecutionBudget, PollProfile, ReadingPolicy, SmtMode,
     StopReason,
 };
+use kayo_telemetry::{NullTelemetrySink, TelemetrySink};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::cas::{ArtifactKind, CasStore, current_exe_digest};
+use crate::frontend::{
+    KBubbleKind, KCompileRequest, KFrontend, KPatchOutcome, KRuleBubble, KRulePatch, KSource,
+    KSourceSet, KSyntaxParser, KWorkspace, RustKFrontend, SYNTAX_FALLBACK_UNAVAILABLE,
+};
 use crate::lockfile::HintsFile;
 use crate::model::{CaseId, CheckError};
 use crate::mutation::{MutationCatalog, MutationExpectation, MutationSpec};
@@ -61,7 +66,7 @@ pub const DEFAULT_WORK_FACTOR: u64 = 5;
 const FLOW_RUN_KEY_DOMAIN: &[u8] = b"kayo-check:v2:flow-gate-case-run\0";
 const FLOW_INPUTS_DIGEST_DOMAIN: &[u8] = b"kayo-check:v1:flow-gate-case-inputs\0";
 const FLOW_CACHE_NAMESPACE: &str = "flow-gate";
-const FLOW_CACHE_SCHEMA_VERSION: u32 = 6;
+const FLOW_CACHE_SCHEMA_VERSION: u32 = 7;
 
 static NULL_TELEMETRY: NullTelemetrySink = NullTelemetrySink;
 
@@ -1362,6 +1367,17 @@ impl SortHookMap {
             .map(|m| m.trim().to_owned())
             .filter(|m| !m.is_empty());
         Self::from_kore_source(&def_text, module.as_deref())
+    }
+
+    fn from_loaded(loaded: &LoadedCaseInputs) -> Self {
+        let Some(def_text) = loaded.text("DEF") else {
+            return Self::standard_defaults();
+        };
+        let module = loaded
+            .text("MODULE")
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        Self::from_kore_source(def_text, module)
     }
 
     /// Returns the declared hook name for `sort_name`, if any.
@@ -2715,10 +2731,11 @@ impl FlowConfig {
             .find(|w| w.kind == WaiverKind::Mutation && w.mutation.as_deref() == Some(mutation_id))
     }
 
-    /// Builds [`CompileOptions`] suitable for compiling this flow's `[spec]` via `kayo-k-frontend`.
+    /// Builds the [`KCompileRequest`] compiling this flow's `[spec]` from disk.
     #[must_use]
-    pub fn compile_options(&self) -> CompileOptions {
-        CompileOptions {
+    pub fn compile_request(&self) -> KCompileRequest {
+        KCompileRequest {
+            sources: KSourceSet::Disk,
             main_file: self.spec.entry.clone(),
             main_module: self.spec.main_module.clone(),
             syntax_module: self.spec.syntax_module.clone(),
@@ -3283,6 +3300,7 @@ fn discover_flow_cases(
 
 fn load_owed_ledger(path: &Path) -> Result<BTreeSet<String>, CheckError> {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct RawOwed {
         #[serde(default)]
         programs: Vec<String>,
@@ -3305,6 +3323,7 @@ fn load_ruled_ledger(path: &Path) -> Result<BTreeMap<String, RuledWhy>, CheckErr
         },
     }
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct RawRuled {
         #[serde(default)]
         programs: Vec<RawRuledItem>,
@@ -3333,6 +3352,7 @@ fn load_boundary_ledger(path: &Path) -> Result<BTreeMap<String, BoundaryStatus>,
         verdict: String,
     }
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct RawBoundary {
         #[serde(default)]
         program: Vec<RawBoundaryProgram>,
@@ -3504,7 +3524,9 @@ fn glob_path_segments_match(pattern: &[&str], path: &[&str]) -> bool {
 /// and incremental rule patching for mutations.
 pub struct CompiledFlowSpec {
     /// Compiled frontend workspace (retains grammar, outer modules, and incremental patch tables).
-    pub workspace: CompiledWorkspace,
+    pub workspace: Arc<dyn KWorkspace>,
+    /// Frontend that compiled [`Self::workspace`] and patches it for mutations.
+    frontend: Arc<dyn KFrontend>,
     /// Shared read-only internalized native theory (`Arc`-shared across all worker threads).
     pub theory: Arc<NativeTheory>,
     /// Canonical BLAKE3 digest of the compiled specification definition.
@@ -3516,34 +3538,49 @@ pub struct CompiledFlowSpec {
     /// All known KAST symbol labels declared in the compiled spec (plus builtins) for validating
     /// `[expect]` cells.
     known_kast_labels: FxHashSet<String>,
-    /// Optional fallback syntax-module grammar + lexer for non-standard/malformed inputs.
-    syntax_fallback: Option<SyntaxFallbackParser>,
+    /// Optional fallback syntax-module parser for non-standard/malformed inputs.
+    syntax_fallback: Option<Arc<dyn KSyntaxParser>>,
     /// Deterministic BLAKE3 digest of the fallback grammar closure (if configured).
     fallback_grammar_digest: Option<ContentDigest>,
 }
 
-struct SyntaxFallbackParser {
-    grammar: Grammar,
-    lexer: CombinedLexer,
-}
-
 impl CompiledFlowSpec {
-    /// Compiles `[spec]` ONCE via `kayo-k-frontend` and internalizes ONCE into `Arc<NativeTheory>`.
+    /// Compiles `[spec]` ONCE via [`RustKFrontend`] and internalizes ONCE into
+    /// `Arc<NativeTheory>`.
     ///
     /// # Errors
     /// Returns [`CheckError`] if frontend compilation or native theory internalization fails.
     pub fn compile(flow: &FlowConfig, telemetry: &dyn TelemetrySink) -> Result<Self, CheckError> {
-        let opts = flow.compile_options();
-        let workspace = CompiledWorkspace::compile_from_disk(&opts, telemetry)?;
-        Self::from_workspace(workspace, &flow.spec.main_module, flow.spec.syntax_module.as_deref())
+        Self::compile_with_frontend(flow, Arc::new(RustKFrontend), telemetry)
     }
 
-    /// Builds a [`CompiledFlowSpec`] from an already compiled [`CompiledWorkspace`].
+    /// Compiles `[spec]` ONCE via `frontend` and internalizes ONCE into `Arc<NativeTheory>`.
     ///
     /// # Errors
-    /// Returns [`CheckError`] if native theory internalization fails.
+    /// Returns [`CheckError`] if frontend compilation, the syntax fallback, or native theory
+    /// internalization fails.
+    pub fn compile_with_frontend(
+        flow: &FlowConfig,
+        frontend: Arc<dyn KFrontend>,
+        telemetry: &dyn TelemetrySink,
+    ) -> Result<Self, CheckError> {
+        let workspace = frontend.compile(&flow.compile_request(), telemetry)?;
+        Self::from_workspace(
+            frontend,
+            workspace,
+            &flow.spec.main_module,
+            flow.spec.syntax_module.as_deref(),
+        )
+    }
+
+    /// Builds a [`CompiledFlowSpec`] from a workspace compiled by `frontend`.
+    ///
+    /// # Errors
+    /// Returns [`CheckError`] if native theory internalization fails, or
+    /// `syntax-fallback-unavailable` if `syntax_module` is set but its parser cannot be built.
     pub fn from_workspace(
-        workspace: CompiledWorkspace,
+        frontend: Arc<dyn KFrontend>,
+        workspace: Arc<dyn KWorkspace>,
         main_module: &str,
         syntax_module: Option<&str>,
     ) -> Result<Self, CheckError> {
@@ -3553,13 +3590,25 @@ impl CompiledFlowSpec {
         let kast_to_symbol = build_kast_label_map(def, &theory.symbol_table);
         let kore_to_kast = build_kore_to_kast_label_map(def);
         let known_kast_labels = collect_known_kast_labels(def);
-        let syntax_fallback = build_syntax_fallback(&workspace, syntax_module);
+        let syntax_fallback = match syntax_module {
+            None => None,
+            Some(module) => match frontend.syntax_parser(&*workspace, module) {
+                Ok(parser) => Some(parser),
+                Err(err) if err.code == SYNTAX_FALLBACK_UNAVAILABLE => None,
+                Err(err) => {
+                    return Err(CheckError::Serialization(format!(
+                        "syntax fallback for `{module}` rejected: {err}"
+                    )));
+                }
+            },
+        };
         let fallback_grammar_digest = syntax_fallback
-            .as_ref()
-            .map(|fb| compute_fallback_grammar_digest(syntax_module.unwrap_or(""), &fb.grammar));
+            .as_deref()
+            .map(KSyntaxParser::grammar_digest);
 
         Ok(Self {
             workspace,
+            frontend,
             theory,
             definition_digest,
             kast_to_symbol,
@@ -3589,11 +3638,13 @@ impl CompiledFlowSpec {
         source: &str,
         is_definition: bool,
     ) -> Result<KastTerm, CheckError> {
-        let fallback = self
-            .syntax_fallback
-            .as_ref()
-            .map(|fb| (&fb.grammar, &fb.lexer));
-        parse_kore_with_syntax_fallback(source, is_definition, fallback)
+        parse_kore_with_syntax_fallback(source, is_definition, self.syntax_fallback.as_deref())
+    }
+
+    /// Returns the frontend that compiled this specification.
+    #[must_use]
+    pub fn frontend(&self) -> &dyn KFrontend {
+        &*self.frontend
     }
 
     /// Assembles the initial native [`Term`] configuration (`LblinitGeneratedTopCell`) for `case`.
@@ -3604,6 +3655,15 @@ impl CompiledFlowSpec {
         &self,
         case: &FlowCase,
     ) -> Result<(Term, ContentDigest), CheckError> {
+        let loaded = load_case_inputs(case)?;
+        let term = self.build_initial_config_from_loaded(&loaded)?;
+        Ok((term, loaded.digest))
+    }
+
+    pub(crate) fn build_initial_config_from_loaded(
+        &self,
+        loaded: &LoadedCaseInputs,
+    ) -> Result<Term, CheckError> {
         let table = &self.theory.symbol_table;
         let sort_def = sort_id_required(table, "SortKoreDefinition")?;
         let sort_pat = sort_id_required(table, "SortKorePattern")?;
@@ -3612,30 +3672,21 @@ impl CompiledFlowSpec {
         let sort_kitem = sort_id_required(table, "SortKItem")?;
         let sort_map = sort_id_required(table, "SortMap")?;
 
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(FLOW_INPUTS_DIGEST_DOMAIN);
-
-        let mut entries: Vec<(Term, Term)> = Vec::with_capacity(case.inputs.len());
-        for (var_name, input) in &case.inputs {
-            let text = input.load_text()?;
-            hasher.update(var_name.as_bytes());
-            hasher.update(&[0]);
-            hasher.update(&(text.len() as u64).to_le_bytes());
-            hasher.update(text.as_bytes());
-
+        let mut entries: Vec<(Term, Term)> = Vec::with_capacity(loaded.texts.len());
+        for (var_name, text) in &loaded.texts {
             let value_term = match var_name.as_str() {
                 "DEF" => {
-                    let kast = self.parse_kore_input_to_kast(&text, true)?;
+                    let kast = self.parse_kore_input_to_kast(text, true)?;
                     kast_to_native_term(&kast, sort_def, &self.kast_to_symbol, table)?
                 }
                 "PGM" | "READINGS" => {
-                    let kast = self.parse_kore_input_to_kast(&text, false)?;
+                    let kast = self.parse_kore_input_to_kast(text, false)?;
                     kast_to_native_term(&kast, sort_pat, &self.kast_to_symbol, table)?
                 }
-                "MODULE" => Term::domain_value(sort_id, text.trim()),
+                "MODULE" => Term::canonical_domain_value(sort_id, text.trim(), table),
                 _ => {
                     let sort_str = sort_id_required(table, "SortString")?;
-                    Term::string_literal(sort_str, text)
+                    Term::string_literal(sort_str, text.clone())
                 }
             };
 
@@ -3647,7 +3698,7 @@ impl CompiledFlowSpec {
             let key = Term::injection(
                 sort_cfg_var,
                 sort_kitem,
-                Term::domain_value(sort_cfg_var, key_label.as_str()),
+                Term::canonical_domain_value(sort_cfg_var, key_label.as_str(), table),
             );
             entries.push((key, wrap_config_value(value_term, table)?));
         }
@@ -3661,8 +3712,7 @@ impl CompiledFlowSpec {
             })?
             .clone();
 
-        let inputs_digest = ContentDigest::from_bytes(*hasher.finalize().as_bytes());
-        Ok((Term::application(init_top, [init_map]), inputs_digest))
+        Ok(Term::application(init_top, [init_map]))
     }
 
     /// Converts a native `<answer>` cell [`Term`] into a canonical structural [`AnswerTerm`].
@@ -3672,34 +3722,19 @@ impl CompiledFlowSpec {
     }
 }
 
-/// Parses KORE definition or pattern text into a [`KastTerm`] via the `kayo-kore` fast path,
-/// transparently falling back to an Earley `syntax_module` parser
-/// Parse a KORE definition or pattern directly via the compiled `syntax_module` Earley grammar
-/// and convert its parse tree to KAST (used both as the fallback parser and for fast-path vs
-/// Earley parser parity verification).
+/// Parses a KORE definition or pattern directly via the compiled `syntax_module` parser (used
+/// both as the fallback parser and for fast-path vs Earley parser parity verification).
 ///
 /// # Errors
-/// Returns [`CheckError::Serialization`] if lexing, Earley parsing, or KAST conversion fails.
+/// Returns [`CheckError`] if lexing, Earley parsing, or KAST conversion fails.
 pub fn parse_kore_via_earley_to_kast(
     source: &str,
     is_definition: bool,
-    grammar: &Grammar,
-    lexer: &CombinedLexer,
+    parser: &dyn KSyntaxParser,
 ) -> Result<KastTerm, CheckError> {
-    let start_sort_name = if is_definition {
-        "KoreDefinition"
-    } else {
-        "KorePattern"
-    };
-    let start_sort = grammar.sort_dag.get(start_sort_name).ok_or_else(|| {
-        CheckError::Serialization(format!(
-            "syntax_module grammar missing start sort `{start_sort_name}`"
-        ))
-    })?;
-    let mut cache = lexer.create_cache();
-    let tokens = lexer.tokenize(source, &mut cache)?;
-    let tree = parse_tokens::<NoSpan>(grammar, &tokens, source, start_sort)?;
-    parse_tree_to_kast(grammar, &tree, &tokens, source, tree.root)
+    parser
+        .parse_to_kast(source, is_definition)
+        .map_err(CheckError::from)
 }
 
 /// Parses a KORE definition or pattern to KAST via the fast path, falling back to `syntax_module`
@@ -3710,7 +3745,7 @@ pub fn parse_kore_via_earley_to_kast(
 pub fn parse_kore_with_syntax_fallback(
     source: &str,
     is_definition: bool,
-    fallback: Option<(&Grammar, &CombinedLexer)>,
+    fallback: Option<&dyn KSyntaxParser>,
 ) -> Result<KastTerm, CheckError> {
     let fast = if is_definition {
         parse_definition_to_kast(source)
@@ -3720,12 +3755,12 @@ pub fn parse_kore_with_syntax_fallback(
     match fast {
         Ok(term) => Ok(term),
         Err(KastBridgeError::RequiresFallbackParser(fast_err)) => {
-            let (grammar, lexer) = fallback.ok_or_else(|| {
+            let parser = fallback.ok_or_else(|| {
                 CheckError::Serialization(format!(
                     "KORE fast-path requires fallback parser ({fast_err}), but none was supplied"
                 ))
             })?;
-            parse_kore_via_earley_to_kast(source, is_definition, grammar, lexer).map_err(|fb_err| {
+            parse_kore_via_earley_to_kast(source, is_definition, parser).map_err(|fb_err| {
                 CheckError::Serialization(format!(
                     "KORE fast-path ({fast_err}) and syntax fallback ({fb_err}) both failed"
                 ))
@@ -3734,172 +3769,6 @@ pub fn parse_kore_with_syntax_fallback(
         Err(other) => Err(CheckError::Serialization(format!(
             "KORE KAST bridge error: {other}"
         ))),
-    }
-}
-
-fn compute_fallback_grammar_digest(syntax_module: &str, grammar: &Grammar) -> ContentDigest {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"kayo-check:v1:fallback-grammar\0");
-    hasher.update(&(syntax_module.len() as u64).to_le_bytes());
-    hasher.update(syntax_module.as_bytes());
-    hasher.update(&(grammar.custom_layout.len() as u64).to_le_bytes());
-    for lay in &grammar.custom_layout {
-        hasher.update(&(lay.len() as u64).to_le_bytes());
-        hasher.update(lay.as_bytes());
-    }
-    hasher.update(&(grammar.tokens.len() as u64).to_le_bytes());
-    for tok in &grammar.tokens {
-        hasher.update(&tok.id.0.to_le_bytes());
-        hasher.update(&tok.precedence.to_le_bytes());
-        hasher.update(&[u8::from(tok.is_token_sort)]);
-        match &tok.pattern {
-            kayo_k_frontend::TokenPattern::Literal(s) => {
-                hasher.update(&[0]);
-                hasher.update(&(s.len() as u64).to_le_bytes());
-                hasher.update(s.as_bytes());
-            }
-            kayo_k_frontend::TokenPattern::Regex(s) => {
-                hasher.update(&[1]);
-                hasher.update(&(s.len() as u64).to_le_bytes());
-                hasher.update(s.as_bytes());
-            }
-        }
-    }
-    hasher.update(&(grammar.productions.len() as u64).to_le_bytes());
-    for prod in &grammar.productions {
-        let lhs = grammar.sort_dag.name(prod.lhs);
-        hasher.update(&(lhs.len() as u64).to_le_bytes());
-        hasher.update(lhs.as_bytes());
-        if let Some(lbl) = &prod.label {
-            hasher.update(&[1]);
-            hasher.update(&(lbl.len() as u64).to_le_bytes());
-            hasher.update(lbl.as_bytes());
-        } else {
-            hasher.update(&[0]);
-        }
-        hasher.update(&prod.arity.to_le_bytes());
-        hasher.update(&(prod.items.len() as u64).to_le_bytes());
-        for item in &prod.items {
-            match item {
-                kayo_k_frontend::GrammarItem::Terminal(t) => {
-                    hasher.update(&[0]);
-                    hasher.update(&t.0.to_le_bytes());
-                }
-                kayo_k_frontend::GrammarItem::NonTerminal(s) => {
-                    let sname = grammar.sort_dag.name(*s);
-                    hasher.update(&[1]);
-                    hasher.update(&(sname.len() as u64).to_le_bytes());
-                    hasher.update(sname.as_bytes());
-                }
-            }
-        }
-    }
-    hasher.update(&(grammar.user_lists.len() as u64).to_le_bytes());
-    for ul in &grammar.user_lists {
-        let ls = grammar.sort_dag.name(ul.list_sort);
-        let es = grammar.sort_dag.name(ul.elem_sort);
-        hasher.update(&(ls.len() as u64).to_le_bytes());
-        hasher.update(ls.as_bytes());
-        hasher.update(&(es.len() as u64).to_le_bytes());
-        hasher.update(es.as_bytes());
-        hasher.update(&(ul.separator.len() as u64).to_le_bytes());
-        hasher.update(ul.separator.as_bytes());
-        hasher.update(&[u8::from(ul.non_empty)]);
-        hasher.update(&(ul.cons_label.len() as u64).to_le_bytes());
-        hasher.update(ul.cons_label.as_bytes());
-        hasher.update(&(ul.nil_label.len() as u64).to_le_bytes());
-        hasher.update(ul.nil_label.as_bytes());
-    }
-    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
-}
-
-fn build_syntax_fallback(
-    workspace: &CompiledWorkspace,
-    syntax_module: Option<&str>,
-) -> Option<SyntaxFallbackParser> {
-    let module_name = syntax_module?;
-    let grammar = Grammar::from_outer_modules(workspace.outer_modules(), module_name).ok()?;
-    let lexer = Lexer::from_grammar(&grammar).ok()?;
-    Some(SyntaxFallbackParser { grammar, lexer })
-}
-
-fn parse_tree_to_kast(
-    grammar: &Grammar,
-    tree: &ParseTree<NoSpan>,
-    tokens: &[kayo_k_frontend::LexToken],
-    source: &str,
-    node_id: TreeNodeId,
-) -> Result<KastTerm, CheckError> {
-    let node = tree.node(node_id);
-    match &node.kind {
-        TreeNodeKind::Token { token_index, .. } => {
-            let tok = tokens.get(*token_index as usize).ok_or_else(|| {
-                CheckError::Serialization("parse tree token index out of bounds".to_owned())
-            })?;
-            Ok(KastTerm::token(tok.lexeme(source), "KoreId"))
-        }
-        TreeNodeKind::Apply { prod, children, .. } => {
-            let p = &grammar.productions[prod.index()];
-            let lhs_name = grammar.sort_dag.name(p.lhs);
-
-            if p.flags.is_token() {
-                for &child_id in children {
-                    if let TreeNodeKind::Token { token_index, .. } = &tree.node(child_id).kind {
-                        let tok = tokens.get(*token_index as usize).ok_or_else(|| {
-                            CheckError::Serialization("token index out of bounds".to_owned())
-                        })?;
-                        return Ok(KastTerm::token(tok.lexeme(source), lhs_name));
-                    }
-                }
-                return Err(CheckError::Serialization(format!(
-                    "token production for `{lhs_name}` had no token child"
-                )));
-            }
-
-            if p.flags.contains(ProductionFlags::USER_LIST_NIL) {
-                let nil_label = p
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| format!(".List{{\"{lhs_name}\"}}"));
-                return Ok(KastTerm::apply(nil_label, Vec::new()));
-            }
-
-            // Collect nonterminal children (skipping literal punctuation tokens).
-            let mut nt_children = Vec::new();
-            for &child_id in children {
-                if matches!(tree.node(child_id).kind, TreeNodeKind::Apply { .. }) {
-                    nt_children.push(parse_tree_to_kast(grammar, tree, tokens, source, child_id)?);
-                }
-            }
-
-            if (p.flags.contains(ProductionFlags::SUBSORT_INJECTION) || p.flags.is_bracket())
-                && let [only] = nt_children.as_slice()
-            {
-                return Ok(only.clone());
-            }
-
-            if p.flags.contains(ProductionFlags::USER_LIST_SINGLE) {
-                let cons_label = p
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| format!("list'{lhs_name}"));
-                let nil_label = format!(".List{{\"{cons_label}\"}}");
-                let mut iter = nt_children.into_iter();
-                let elem = iter.next().ok_or_else(|| {
-                    CheckError::Serialization("USER_LIST_SINGLE missing element child".to_owned())
-                })?;
-                return Ok(KastTerm::apply(
-                    cons_label,
-                    vec![elem, KastTerm::apply(nil_label, Vec::new())],
-                ));
-            }
-
-            let label = p
-                .label
-                .clone()
-                .ok_or_else(|| CheckError::Serialization(format!("missing label on `{lhs_name}`")))?;
-            Ok(KastTerm::apply(label, nt_children))
-        }
     }
 }
 
@@ -4004,7 +3873,7 @@ fn kast_to_native_term(
         KastTerm::Token { value, sort } => {
             let sort_name = format!("Sort{sort}");
             let sort_id = sort_id_required(table, &sort_name)?;
-            Term::domain_value(sort_id, value.as_str())
+            Term::canonical_domain_value(sort_id, value.as_str(), table)
         }
         KastTerm::Apply { label, args } => {
             let sym = label_map.get(label).ok_or_else(|| {
@@ -4211,12 +4080,12 @@ struct CachedCaseRun {
     poll_profile: Option<PollProfile>,
 }
 
-fn flow_engine_identity() -> String {
-    format!(
-        "v{FLOW_CACHE_SCHEMA_VERSION}:{}:{}",
-        env!("CARGO_PKG_VERSION"),
-        current_exe_digest()
-    )
+fn flow_engine_identity() -> Option<String> {
+    flow_engine_identity_for(current_exe_digest())
+}
+
+fn flow_engine_identity_for(exe_digest: Option<&str>) -> Option<String> {
+    exe_digest.map(|exe| format!("v{FLOW_CACHE_SCHEMA_VERSION}:{}:{exe}", env!("CARGO_PKG_VERSION")))
 }
 
 fn persist_flow_gate_runs(
@@ -4229,7 +4098,10 @@ fn persist_flow_gate_runs(
         // Never persist non-deterministic host-limit / timeout / host-refusal outcomes.
         if matches!(
             run.stop_reason,
-            StopReason::DeadlineExceeded | StopReason::MemoryLimit | StopReason::HostRefused
+            StopReason::DeadlineExceeded
+                | StopReason::MemoryLimit
+                | StopReason::HostRefused
+                | StopReason::Incomplete
         ) {
             continue;
         }
@@ -4247,52 +4119,77 @@ fn persist_flow_gate_runs(
     Ok(())
 }
 
+/// Every execution input folded into [`flow_run_cache_key`].
+#[derive(Clone, Copy, Debug)]
+pub struct FlowRunKeyInputs<'a> {
+    /// Canonical digest of the compiled specification.
+    pub spec_digest: ContentDigest,
+    /// Digest of the Earley syntax fallback grammar, when one is attached.
+    pub fallback_grammar_digest: Option<ContentDigest>,
+    /// Digest of the case input texts (see [`CompiledFlowSpec::build_initial_config`]).
+    pub inputs_digest: ContentDigest,
+    /// Poll bound.
+    pub max_polls: Option<u64>,
+    /// Step depth bound.
+    pub max_depth: Option<u64>,
+    /// Memory bound in MiB.
+    pub memory_mb: Option<u64>,
+    /// Whether dense rule-hit coverage is collected.
+    pub track_coverage: bool,
+    /// SMT mode used for execution.
+    pub smt_mode: SmtMode,
+    /// Resolved Z3 binary identity; folded only under [`SmtMode::Z3`].
+    pub z3: Option<&'a ResolvedZ3>,
+    /// Cache identity of attached external hooks, when any.
+    pub external_hooks: Option<ContentDigest>,
+    /// Engine identity string (schema, crate version, executable fingerprint).
+    pub engine_version: &'a str,
+}
+
 /// Computes the deterministic content-addressed key for a case execution.
 #[must_use]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "explicit execution inputs folded into the flow run cache key"
-)]
-pub fn flow_run_cache_key(
-    spec_digest: ContentDigest,
-    fallback_grammar_digest: Option<ContentDigest>,
-    inputs_digest: ContentDigest,
-    max_polls: Option<u64>,
-    max_depth: Option<u64>,
-    memory_mb: Option<u64>,
-    track_coverage: bool,
-    smt_mode: SmtMode,
-    engine_version: &str,
-) -> ContentDigest {
-    let mut cfg = Vec::with_capacity(64);
-    match fallback_grammar_digest {
+pub fn flow_run_cache_key(inputs: &FlowRunKeyInputs<'_>) -> ContentDigest {
+    let mut cfg = Vec::with_capacity(128);
+    match inputs.fallback_grammar_digest {
         Some(digest) => {
             cfg.push(1);
             cfg.extend_from_slice(digest.as_bytes());
         }
         None => cfg.push(0),
     }
-    cfg.extend_from_slice(&max_polls.unwrap_or(0).to_le_bytes());
-    cfg.push(u8::from(max_polls.is_some()));
-    cfg.extend_from_slice(&max_depth.unwrap_or(0).to_le_bytes());
-    cfg.push(u8::from(max_depth.is_some()));
-    cfg.extend_from_slice(&memory_mb.unwrap_or(0).to_le_bytes());
-    cfg.push(u8::from(memory_mb.is_some()));
-    cfg.push(u8::from(track_coverage));
-    match smt_mode {
+    for bound in [inputs.max_polls, inputs.max_depth, inputs.memory_mb] {
+        cfg.extend_from_slice(&bound.unwrap_or(0).to_le_bytes());
+        cfg.push(u8::from(bound.is_some()));
+    }
+    cfg.push(u8::from(inputs.track_coverage));
+    match inputs.smt_mode {
         SmtMode::Disabled => cfg.push(0),
         SmtMode::Z3 { rlimit, timeout_ms } => {
             cfg.push(1);
             cfg.extend_from_slice(&rlimit.to_le_bytes());
             cfg.extend_from_slice(&timeout_ms.unwrap_or(0).to_le_bytes());
             cfg.push(u8::from(timeout_ms.is_some()));
+            match inputs.z3 {
+                Some(z3) => {
+                    cfg.push(1);
+                    cfg.extend_from_slice(&z3.identity_bytes());
+                }
+                None => cfg.push(0),
+            }
         }
+    }
+    match inputs.external_hooks {
+        Some(digest) => {
+            cfg.push(1);
+            cfg.extend_from_slice(digest.as_bytes());
+        }
+        None => cfg.push(0),
     }
     crate::cas::CasCacheKey::new(
         FLOW_RUN_KEY_DOMAIN,
         u16::try_from(FLOW_CACHE_SCHEMA_VERSION).unwrap_or(u16::MAX),
-        engine_version,
-        &[spec_digest.as_bytes(), inputs_digest.as_bytes(), &cfg],
+        inputs.engine_version,
+        &[inputs.spec_digest.as_bytes(), inputs.inputs_digest.as_bytes(), &cfg],
     )
     .digest()
 }
@@ -4494,6 +4391,9 @@ pub struct FlowGateReport {
     pub cache_hits: usize,
     /// Baseline runs executed live.
     pub cache_misses: usize,
+    /// Why a supplied CAS was not consulted (`None` when caching ran or no CAS was supplied).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_bypass: Option<String>,
     /// Per-case outcomes in deterministic sorted order.
     pub cases: Vec<CaseGateOutcome>,
     /// Any `[[same_theory]]` baseline determinacy disagreements.
@@ -4557,34 +4457,20 @@ fn preparse_case_inputs(
     compiled: &CompiledFlowSpec,
     case: &FlowCase,
 ) -> Result<PreParsedCaseInputs, CheckError> {
-    let mut entries = Vec::with_capacity(case.inputs.len());
-    let mut def_text: Option<String> = None;
-    let mut module_name: Option<String> = None;
-    for (var_name, input) in &case.inputs {
-        let text = input.load_text()?;
+    let loaded = load_case_inputs(case)?;
+    let sort_hooks = SortHookMap::from_loaded(&loaded);
+    let mut entries = Vec::with_capacity(loaded.texts.len());
+    for (var_name, text) in loaded.texts {
         let val = match var_name.as_str() {
-            "DEF" => {
-                let parsed = compiled.parse_kore_input_to_kast(&text, true)?;
-                def_text = Some(text);
-                PreParsedInputValue::Def(parsed)
-            }
+            "DEF" => PreParsedInputValue::Def(compiled.parse_kore_input_to_kast(&text, true)?),
             "PGM" | "READINGS" => {
                 PreParsedInputValue::Pat(compiled.parse_kore_input_to_kast(&text, false)?)
             }
-            "MODULE" => {
-                let trimmed = text.trim().to_owned();
-                if !trimmed.is_empty() {
-                    module_name = Some(trimmed.clone());
-                }
-                PreParsedInputValue::Module(trimmed)
-            }
+            "MODULE" => PreParsedInputValue::Module(text.trim().to_owned()),
             _ => PreParsedInputValue::Str(text),
         };
-        entries.push((var_name.clone(), val));
+        entries.push((var_name, val));
     }
-    let sort_hooks = def_text.map_or_else(SortHookMap::standard_defaults, |src| {
-        SortHookMap::from_kore_source(&src, module_name.as_deref())
-    });
     Ok(PreParsedCaseInputs {
         entries,
         sort_hooks,
@@ -4613,7 +4499,9 @@ fn build_initial_config_from_preparsed(
             PreParsedInputValue::Pat(kast) => {
                 kast_to_native_term(kast, sort_pat, kast_to_symbol, table)?
             }
-            PreParsedInputValue::Module(m) => Term::domain_value(sort_id, m.as_str()),
+            PreParsedInputValue::Module(m) => {
+                Term::canonical_domain_value(sort_id, m.as_str(), table)
+            }
             PreParsedInputValue::Str(s) => {
                 let sort_str = sort_id_required(table, "SortString")?;
                 Term::string_literal(sort_str, s.clone())
@@ -4627,7 +4515,7 @@ fn build_initial_config_from_preparsed(
         let key = Term::injection(
             sort_cfg_var,
             sort_kitem,
-            Term::domain_value(sort_cfg_var, key_label.as_str()),
+            Term::canonical_domain_value(sort_cfg_var, key_label.as_str(), table),
         );
         entries.push((key, wrap_config_value(value_term, table)?));
     }
@@ -4643,14 +4531,73 @@ fn build_initial_config_from_preparsed(
     Ok(Term::application(init_top, [init_map]))
 }
 
+/// SMT backend shared by every case execution of one gate run.
+///
+/// Under [`SmtMode::Z3`] the subprocess factory keeps up to one idle Z3 process per worker
+/// thread alive between validity calls ([`SubprocessSmtFactory::with_worker_pool`]).
+/// Every case gets a fresh [`ValidityDecider`], so query caches never cross case boundaries.
+#[derive(Clone, Debug)]
+pub(crate) struct FlowSmtBackend {
+    factory: SubprocessSmtFactory,
+    rlimit: u32,
+}
+
+impl FlowSmtBackend {
+    /// Builds the run-wide backend for `mode`, or `None` when SMT is disabled.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::Symbolic`] when `mode` requests Z3 but no `z3` binary resolved.
+    pub(crate) fn for_mode(
+        mode: SmtMode,
+        z3: Option<&ResolvedZ3>,
+        symbol_table: &Arc<SymbolTable>,
+        workers: usize,
+    ) -> Result<Option<Self>, CheckError> {
+        let SmtMode::Z3 { rlimit, timeout_ms } = mode else {
+            return Ok(None);
+        };
+        let z3 = z3.ok_or_else(|| {
+            CheckError::Symbolic(kayo_symbolic::SymbolicError::Engine(
+                "SmtMode::Z3 requested but no `z3` executable was found".to_owned(),
+            ))
+        })?;
+        let config = SubprocessSmtConfig::z3(z3.path.clone())
+            .with_rlimit(rlimit)
+            .with_timeout_ms(timeout_ms);
+        let factory = SubprocessSmtFactory::new(config)
+            .with_symbol_table(Arc::clone(symbol_table))
+            .with_worker_pool(workers.max(1));
+        Ok(Some(Self { factory, rlimit }))
+    }
+
+    /// Rebinds the backend to `symbol_table` while sharing the same idle-process pool.
+    fn rebind(&self, symbol_table: &Arc<SymbolTable>) -> Self {
+        Self {
+            factory: self.factory.clone().with_symbol_table(Arc::clone(symbol_table)),
+            rlimit: self.rlimit,
+        }
+    }
+
+    fn decider(&self, theory: &NativeTheory) -> Arc<Mutex<ValidityDecider>> {
+        Arc::new(Mutex::new(ValidityDecider::with_rlimit(
+            theory.symbol_table.epoch(),
+            self.rlimit,
+            Arc::new(self.factory.clone()),
+            DEFAULT_SMT_CACHE_CAPACITY,
+        )))
+    }
+}
+
 fn execute_native_case(
     kore_to_kast: &FxHashMap<String, String>,
     theory: &Arc<NativeTheory>,
     initial_term: Term,
     budget: ExecutionBudget,
     coverage: CoverageConfig,
+    smt: Option<&FlowSmtBackend>,
 ) -> Result<CachedCaseRun, CheckError> {
-    let engine = RewriteEngine::new(Arc::clone(theory));
+    let engine =
+        RewriteEngine::new(Arc::clone(theory)).with_smt(smt.map(|backend| backend.decider(theory)));
     let initial_state = PatternState::from_term(initial_term);
     let outcome = engine.execute_single_path(
         initial_state,
@@ -4716,33 +4663,70 @@ fn build_worker_pool(workers: usize) -> Result<rayon::ThreadPool, CheckError> {
         .map_err(|err| CheckError::StoreIntegrity(format!("failed to create worker pool: {err}")))
 }
 
-fn compute_case_inputs_digest(case: &FlowCase) -> Result<ContentDigest, CheckError> {
+/// Case input texts read exactly once, in `FlowCase::inputs` order, plus their digest.
+pub(crate) struct LoadedCaseInputs {
+    pub(crate) digest: ContentDigest,
+    pub(crate) texts: Vec<(String, String)>,
+}
+
+impl LoadedCaseInputs {
+    fn text(&self, name: &str) -> Option<&str> {
+        self.texts
+            .iter()
+            .find(|(var, _)| var == name)
+            .map(|(_, text)| text.as_str())
+    }
+}
+
+pub(crate) fn load_case_inputs(case: &FlowCase) -> Result<LoadedCaseInputs, CheckError> {
+    let texts = case
+        .inputs
+        .iter()
+        .map(|(var_name, input)| Ok((var_name.clone(), input.load_text()?)))
+        .collect::<Result<Vec<_>, CheckError>>()?;
+    let digest = hash_case_inputs(texts.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    Ok(LoadedCaseInputs { digest, texts })
+}
+
+fn hash_case_inputs<'a>(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> ContentDigest {
     let mut hasher = blake3::Hasher::new();
     hasher.update(FLOW_INPUTS_DIGEST_DOMAIN);
-    for (var_name, input) in &case.inputs {
-        let text = input.load_text()?;
+    for (var_name, text) in texts {
         hasher.update(var_name.as_bytes());
         hasher.update(&[0]);
         hasher.update(&(text.len() as u64).to_le_bytes());
         hasher.update(text.as_bytes());
     }
-    Ok(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
+    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
 }
 
 /// Evaluates all (or filtered) cases of `flow` against the live compiled specification with
 /// content-addressed caching and structural KORE ruling judgment.
 ///
+/// The CAS is consulted only when the running executable has a persistable fingerprint;
+/// otherwise [`FlowGateReport::cache_bypass`] records why it was skipped.
+///
 /// # Errors
 /// Returns [`CheckError`] on input I/O, parsing, CAS integrity, or symbolic execution failure.
-#[expect(
-    clippy::too_many_lines,
-    reason = "5-stage baseline pipeline: CAS partition, parallel execution, batch persist, ruling judge, same_theory check"
-)]
 pub fn run_flow_gate(
     flow: &FlowConfig,
     compiled: &CompiledFlowSpec,
     cas: Option<&CasStore>,
     options: &FlowGateOptions,
+) -> Result<FlowGateReport, CheckError> {
+    run_flow_gate_with_identity(flow, compiled, cas, options, flow_engine_identity())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "5-stage baseline pipeline: parallel probe, parallel execution, batch persist, ruling judge, same_theory check"
+)]
+fn run_flow_gate_with_identity(
+    flow: &FlowConfig,
+    compiled: &CompiledFlowSpec,
+    cas: Option<&CasStore>,
+    options: &FlowGateOptions,
+    engine_id: Option<String>,
 ) -> Result<FlowGateReport, CheckError> {
     let workers = resolve_worker_count(
         options.max_workers,
@@ -4775,7 +4759,25 @@ pub fn run_flow_gate(
         profile_polls: options.profile_polls,
     };
 
-    let effective_cas = if options.profile_polls { None } else { cas };
+    let cache_bypass = (cas.is_some() && !options.profile_polls && engine_id.is_none())
+        .then(|| "ephemeral-toolchain".to_owned());
+    let effective_cas = if options.profile_polls || engine_id.is_none() {
+        None
+    } else {
+        cas
+    };
+    let engine_version = engine_id.unwrap_or_default();
+    let z3 = if matches!(options.smt_mode, SmtMode::Z3 { .. }) {
+        resolved_z3()
+    } else {
+        None
+    };
+    let smt = FlowSmtBackend::for_mode(
+        options.smt_mode,
+        z3,
+        &compiled.theory.symbol_table,
+        workers,
+    )?;
 
     let selected: Vec<&FlowCase> = flow
         .cases
@@ -4803,62 +4805,71 @@ pub fn run_flow_gate(
     let _cas_lease = effective_cas
         .map(|store| store.acquire_lease("flow-gate"))
         .transpose()?;
-    let engine_id = flow_engine_identity();
 
-    // 1. Partition selected cases into CAS hits vs misses (cheap sequential key check).
-    let mut cached_runs: Vec<Option<(ContentDigest, CachedCaseRun)>> = vec![None; selected.len()];
-    let mut miss_indices: Vec<(usize, ContentDigest)> = Vec::new();
+    // 1. Read every case input exactly once in parallel, derive run keys and sort hooks, then
+    //    probe the CAS with batched ref and blob reads.
+    let pool = build_worker_pool(workers)?;
+    let hook_memo = SortHookMemo::default();
+    let loaded: Vec<ProbedCase> = pool.install(|| {
+        selected
+            .par_iter()
+            .map(|case| {
+                let inputs = load_case_inputs(case)?;
+                let hooks = hook_memo.get(&inputs);
+                let run_key = flow_run_cache_key(&FlowRunKeyInputs {
+                    spec_digest: compiled.definition_digest,
+                    fallback_grammar_digest: compiled.fallback_grammar_digest,
+                    inputs_digest: inputs.digest,
+                    max_polls,
+                    max_depth,
+                    memory_mb: flow.budget.memory_mb,
+                    track_coverage: options.track_coverage,
+                    smt_mode: options.smt_mode,
+                    z3,
+                    external_hooks: None,
+                    engine_version: &engine_version,
+                });
+                Ok((run_key, inputs, hooks))
+            })
+            .collect::<Result<Vec<_>, CheckError>>()
+    })?;
+    let hits = probe_flow_cache(effective_cas, &loaded)?;
 
-    for (idx, case) in selected.iter().enumerate() {
-        let inputs_digest = compute_case_inputs_digest(case)?;
-        let run_key = flow_run_cache_key(
-            compiled.definition_digest,
-            compiled.fallback_grammar_digest,
-            inputs_digest,
-            max_polls,
-            max_depth,
-            flow.budget.memory_mb,
-            options.track_coverage,
-            options.smt_mode,
-            &engine_id,
-        );
-        if let Some(store) = effective_cas
-            && let Some(blob_digest) = store.get_ref(FLOW_CACHE_NAMESPACE, &run_key)?
-            && let Some(hit) =
-                store.get_typed::<CachedCaseRun>(ArtifactKind::RunArtifact, &blob_digest)?
-        {
-            cached_runs[idx] = Some((run_key, hit));
-            continue;
+    let mut sort_hooks: Vec<Arc<SortHookMap>> = Vec::with_capacity(loaded.len());
+    let mut runs_by_idx: Vec<Option<(CachedCaseRun, bool)>> = Vec::with_capacity(loaded.len());
+    let mut misses: Vec<(usize, ContentDigest, LoadedCaseInputs)> = Vec::new();
+    for (idx, ((run_key, inputs, hooks), hit)) in loaded.into_iter().zip(hits).enumerate() {
+        sort_hooks.push(hooks);
+        if let Some(run) = hit {
+            runs_by_idx.push(Some((run, true)));
+        } else {
+            runs_by_idx.push(None);
+            misses.push((idx, run_key, inputs));
         }
-        miss_indices.push((idx, run_key));
     }
+    let cache_misses = misses.len();
+    let cache_hits = runs_by_idx.len() - cache_misses;
 
-    let cache_hits = selected.len() - miss_indices.len();
-    let cache_misses = miss_indices.len();
-
-    // 2. Execute all CAS misses in parallel on the RAM-sized thread pool.
-    let executed_misses: Vec<(usize, ContentDigest, CachedCaseRun)> = if miss_indices.is_empty() {
-        Vec::new()
-    } else {
-        let pool = build_worker_pool(workers)?;
-        pool.install(|| {
-            miss_indices
-                .par_iter()
-                .map(|&(idx, run_key)| {
-                    let case = selected[idx];
-                    let (init_term, _) = compiled.build_initial_config(case)?;
-                    let run = execute_native_case(
-                        &compiled.kore_to_kast,
-                        &compiled.theory,
-                        init_term,
-                        budget,
-                        coverage,
-                    )?;
-                    Ok((idx, run_key, run))
-                })
-                .collect::<Result<Vec<_>, CheckError>>()
-        })?
-    };
+    // 2. Execute all CAS misses in parallel on the RAM-sized thread pool, reusing the texts
+    //    already read in step 1.
+    let executed_misses: Vec<(usize, ContentDigest, CachedCaseRun)> = pool.install(|| {
+        misses
+            .par_iter()
+            .map(|(idx, run_key, inputs)| {
+                let init_term = compiled.build_initial_config_from_loaded(inputs)?;
+                let run = execute_native_case(
+                    &compiled.kore_to_kast,
+                    &compiled.theory,
+                    init_term,
+                    budget,
+                    coverage,
+                    smt.as_ref(),
+                )?;
+                Ok((*idx, *run_key, run))
+            })
+            .collect::<Result<Vec<_>, CheckError>>()
+    })?;
+    drop(misses);
 
     // 3. Batch-persist newly computed runs and locked refs into CAS.
     if let Some(store) = effective_cas
@@ -4867,26 +4878,19 @@ pub fn run_flow_gate(
         persist_flow_gate_runs(store, &executed_misses)?;
     }
 
-    // Merge hits and misses preserving deterministic sorted case order.
-    let mut runs_by_idx: Vec<Option<(CachedCaseRun, bool)>> = vec![None; selected.len()];
-    for (idx, maybe_hit) in cached_runs.into_iter().enumerate() {
-        if let Some((_, run)) = maybe_hit {
-            runs_by_idx[idx] = Some((run, true));
-        }
-    }
     for (idx, _, run) in executed_misses {
         runs_by_idx[idx] = Some((run, false));
     }
 
     // 4. Judge every case structurally against its ruling, boundary, and waiver.
     let mut outcomes = Vec::with_capacity(selected.len());
-    let mut sort_hooks_by_id: FxHashMap<&str, SortHookMap> = FxHashMap::default();
+    let mut sort_hooks_by_id: FxHashMap<&str, Arc<SortHookMap>> = FxHashMap::default();
     let mut holds = 0_usize;
     let mut waived = 0_usize;
     let mut does_not_hold = 0_usize;
     let mut inconclusive = 0_usize;
 
-    for (case, slot) in selected.iter().zip(runs_by_idx) {
+    for ((case, slot), case_hooks) in selected.iter().zip(runs_by_idx).zip(sort_hooks) {
         let Some((run, was_cached)) = slot else {
             return Err(CheckError::StoreIntegrity(format!(
                 "missing execution result for case `{}`",
@@ -4895,7 +4899,6 @@ pub fn run_flow_gate(
         };
         let boundary = flow.boundary_status(&case.id);
         let active_waiver = flow.expectation_waiver(&case.id);
-        let sort_hooks = SortHookMap::from_case(case);
         let judgment = judge_answer_against_ruling_with_hooks(
             run.answer.as_ref(),
             run.k_cell_empty,
@@ -4903,9 +4906,9 @@ pub fn run_flow_gate(
             case.ruling.as_ref(),
             boundary,
             active_waiver,
-            &sort_hooks,
+            &case_hooks,
         );
-        sort_hooks_by_id.insert(case.id.as_str(), sort_hooks);
+        sort_hooks_by_id.insert(case.id.as_str(), case_hooks);
 
         match (judgment.determination, judgment.waived) {
             (Determination::Holds, false) => holds += 1,
@@ -4952,9 +4955,73 @@ pub fn run_flow_gate(
         inconclusive,
         cache_hits,
         cache_misses,
+        cache_bypass,
         cases: outcomes,
         same_theory_findings,
     })
+}
+
+fn probe_flow_cache(
+    store: Option<&CasStore>,
+    loaded: &[ProbedCase],
+) -> Result<Vec<Option<CachedCaseRun>>, CheckError> {
+    let Some(store) = store else {
+        return Ok(loaded.iter().map(|_| None).collect());
+    };
+    let keys: Vec<ContentDigest> = loaded.iter().map(|(key, _, _)| *key).collect();
+    let targets = store.get_refs_batch(FLOW_CACHE_NAMESPACE, &keys)?;
+    let present: Vec<ContentDigest> = targets.iter().flatten().copied().collect();
+    let mut blobs = store
+        .get_typed_batch::<CachedCaseRun>(ArtifactKind::RunArtifact, &present)?
+        .into_iter();
+    Ok(targets
+        .into_iter()
+        .map(|target| target.and_then(|_| blobs.next().flatten()))
+        .collect())
+}
+
+type SortHookKey = ([u8; 32], Option<String>);
+
+type ProbedCase = (ContentDigest, LoadedCaseInputs, Arc<SortHookMap>);
+
+#[derive(Default)]
+struct SortHookMemo {
+    defaults: std::sync::OnceLock<Arc<SortHookMap>>,
+    by_definition: std::sync::Mutex<FxHashMap<SortHookKey, Arc<SortHookMap>>>,
+}
+
+impl SortHookMemo {
+    fn get(&self, loaded: &LoadedCaseInputs) -> Arc<SortHookMap> {
+        let Some(def_text) = loaded.text("DEF") else {
+            return Arc::clone(
+                self.defaults
+                    .get_or_init(|| Arc::new(SortHookMap::standard_defaults())),
+            );
+        };
+        let module = loaded
+            .text("MODULE")
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned);
+        let key = (*blake3::hash(def_text.as_bytes()).as_bytes(), module);
+        let cached = self
+            .by_definition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some(hit) = cached {
+            return hit;
+        }
+        let computed = Arc::new(SortHookMap::from_kore_source(def_text, key.1.as_deref()));
+        Arc::clone(
+            self.by_definition
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(key)
+                .or_insert(computed),
+        )
+    }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -5079,10 +5146,10 @@ pub fn same_theory_answers_agree_with_options(
     }
 }
 
-fn evaluate_same_theory_pairs(
+fn evaluate_same_theory_pairs<H: std::borrow::Borrow<SortHookMap>>(
     pairs: &[SameTheoryPair],
     outcomes: &[CaseGateOutcome],
-    sort_hooks_by_id: &FxHashMap<&str, SortHookMap>,
+    sort_hooks_by_id: &FxHashMap<&str, H>,
 ) -> Vec<SameTheoryFinding> {
     let by_id: FxHashMap<&str, &CaseGateOutcome> = outcomes
         .iter()
@@ -5095,8 +5162,12 @@ fn evaluate_same_theory_pairs(
         else {
             continue;
         };
-        let l_hooks = sort_hooks_by_id.get(pair.left.as_str()).unwrap_or(&empty_hooks);
-        let r_hooks = sort_hooks_by_id.get(pair.right.as_str()).unwrap_or(&empty_hooks);
+        let l_hooks = sort_hooks_by_id
+            .get(pair.left.as_str())
+            .map_or(&empty_hooks, <H as std::borrow::Borrow<SortHookMap>>::borrow);
+        let r_hooks = sort_hooks_by_id
+            .get(pair.right.as_str())
+            .map_or(&empty_hooks, <H as std::borrow::Borrow<SortHookMap>>::borrow);
         if !same_theory_answers_agree_with_options(
             l.answer.as_ref(),
             l.stop_reason,
@@ -5252,11 +5323,10 @@ pub fn classify_mutant_kill_with_context(ctx: &MutantKillContext<'_>) -> KillCla
     //    At an Inside, owed control whose baseline finished and held unwaived, exhausting the
     //    deterministic ruled poll/step bound is a totality kill (`KillClass::PollLimit`).
     if ctx.mutant_stop != StopReason::Finished {
-        let is_inside = ctx.boundary.is_none_or(|b| b == BoundaryStatus::Inside);
         if !baseline_inconclusive
             && ctx.baseline_holds_unwaived
             && ctx.owed.contains(ctx.case_id)
-            && is_inside
+            && ctx.boundary == Some(BoundaryStatus::Inside)
             && ctx.mutant_hit_ruled_bound
             && matches!(ctx.mutant_stop, StopReason::PollLimit | StopReason::StepLimit)
         {
@@ -5476,14 +5546,14 @@ pub struct MutationResolutionReport {
 }
 
 struct PatchedSources {
-    sources: Vec<SourceFile>,
+    sources: Vec<KSource>,
     modified_indices: Vec<usize>,
-    rule_patches: Option<Vec<RulePatch>>,
+    rule_patches: Option<Vec<KRulePatch>>,
 }
 
-/// Verifies that applying `spec` via incremental rule patching (`patch_rules_to_workspace`)
+/// Verifies that applying `spec` via incremental rule patching ([`KFrontend::patch_rules`])
 /// produces the exact same compiled KORE `Definition` and `definition_digest()` as a fresh
-/// `compile_from_sources` build from the patched `.k` files.
+/// [`KFrontend::compile`] of the patched `.k` files.
 ///
 /// Returns `Ok(true)` when incremental rule patching was eligible and matched fresh compile
 /// bit-for-bit, or `Ok(false)` when the mutation fell back to fresh compile only.
@@ -5491,18 +5561,16 @@ struct PatchedSources {
 /// # Errors
 /// Returns [`CheckError`] if applying the mutation, compiling, or verifying parity fails.
 pub fn verify_mutation_patch_parity(
-    opts: &CompileOptions,
+    frontend: &dyn KFrontend,
+    req: &KCompileRequest,
     default_entry: &Path,
     spec: &MutationSpec,
-    base_ws: &CompiledWorkspace,
+    base_ws: &dyn KWorkspace,
 ) -> Result<bool, CheckError> {
-    let sources = load_sources_from_disk(opts)?;
-    let patched = apply_mutation_to_closure(spec, &sources, default_entry, Some(base_ws))?;
-    let fresh_ws = CompiledWorkspace::compile_from_sources(
-        &patched.sources,
-        opts,
-        &kayo_bundle::NullTelemetrySink,
-    )?;
+    let sources = frontend.load_sources(req)?;
+    let patched =
+        apply_mutation_to_closure(spec, &sources, default_entry, Some((frontend, base_ws)))?;
+    let fresh_ws = frontend.compile(&req.with_sources(patched.sources), &NullTelemetrySink)?;
     if let Err(err) = kayo_kore::validate_definition(fresh_ws.definition()) {
         return Err(CheckError::Serialization(format!(
             "fresh compile invalid KORE for `{}`: {err}",
@@ -5510,13 +5578,14 @@ pub fn verify_mutation_patch_parity(
         )));
     }
     if let Some(rule_patches) = &patched.rule_patches {
-        let (_outcome, patched_opt) =
-            base_ws.patch_rules_to_workspace(rule_patches, &kayo_bundle::NullTelemetrySink)?;
-        let Some(patched_ws) = patched_opt else {
-            return Err(CheckError::Serialization(format!(
-                "incremental patch returned None for `{}`",
-                spec.id
-            )));
+        let patched_ws = match frontend.patch_rules(base_ws, rule_patches)? {
+            KPatchOutcome::Applied { workspace, .. } => workspace,
+            KPatchOutcome::FallbackRequired { reason } => {
+                return Err(CheckError::Serialization(format!(
+                    "incremental patch fell back ({reason}) for `{}`",
+                    spec.id
+                )));
+            }
         };
         if patched_ws.definition_digest() != fresh_ws.definition_digest()
             || patched_ws.definition() != fresh_ws.definition()
@@ -5541,8 +5610,7 @@ pub fn resolve_flow_mutations(
     flow: &FlowConfig,
     catalog: &MutationCatalog,
 ) -> Result<MutationResolutionReport, CheckError> {
-    let opts = flow.compile_options();
-    let sources = load_sources_from_disk(&opts)?;
+    let sources = RustKFrontend.load_sources(&flow.compile_request())?;
     let default_entry = flow
         .spec
         .entry_relative
@@ -5592,7 +5660,7 @@ fn is_disk_source(path: &Path) -> bool {
     !path.starts_with("builtin/")
 }
 
-fn find_source_index(sources: &[SourceFile], target: &Path) -> Option<usize> {
+fn find_source_index(sources: &[KSource], target: &Path) -> Option<usize> {
     // Exact path suffix match first, then filename match.
     if let Some(pos) = sources
         .iter()
@@ -5612,13 +5680,13 @@ fn find_source_index(sources: &[SourceFile], target: &Path) -> Option<usize> {
 )]
 fn apply_mutation_to_closure(
     spec: &MutationSpec,
-    sources: &[SourceFile],
+    sources: &[KSource],
     default_entry: &Path,
-    workspace: Option<&CompiledWorkspace>,
+    workspace: Option<(&dyn KFrontend, &dyn KWorkspace)>,
 ) -> Result<PatchedSources, CheckError> {
-    let mut working: Vec<SourceFile> = sources.to_vec();
+    let mut working: Vec<KSource> = sources.to_vec();
     let mut modified: BTreeSet<usize> = BTreeSet::new();
-    let mut candidate_rule_patches: Vec<RulePatch> = Vec::new();
+    let mut candidate_rule_patches: Vec<KRulePatch> = Vec::new();
     let mut incremental_eligible = spec.insert.is_empty();
 
     // Group edits by resolved file, supporting multi-module fallback when `file == default_entry`.
@@ -5644,8 +5712,9 @@ fn apply_mutation_to_closure(
                 &working[idx].contents,
             ) {
             if incremental_eligible
-                && let Some(ws) = workspace
-                && let Some(rp) = try_extract_rule_patch(ws, &working[idx].contents, &updated)
+                && let Some((frontend, ws)) = workspace
+                && let Some(rp) =
+                    try_extract_rule_patch(frontend, ws, &working[idx].contents, &updated)
             {
                 if let Some(existing) = candidate_rule_patches
                     .iter_mut()
@@ -5680,9 +5749,9 @@ fn apply_mutation_to_closure(
                 1 => {
                     let (idx, updated) = matches.remove(0);
                     if incremental_eligible
-                        && let Some(ws) = workspace
+                        && let Some((frontend, ws)) = workspace
                         && let Some(rp) =
-                            try_extract_rule_patch(ws, &working[idx].contents, &updated)
+                            try_extract_rule_patch(frontend, ws, &working[idx].contents, &updated)
                     {
                         if let Some(existing) = candidate_rule_patches
                             .iter_mut()
@@ -5778,115 +5847,68 @@ fn apply_mutation_to_closure(
     })
 }
 
-/// Attempts to map a single-rule text edit onto a [`RulePatch`] in `workspace` using outer-AST
-/// spans from [`parse_outer_file`] so the mutant can be patched incrementally (~1.5 ms) instead
-/// of recompiling all `.k` sources, without string-scanning truncation hazards (such as a rule
-/// side condition beginning with `requires "..."`).
+/// Attempts to map a single-rule text edit onto a [`KRulePatch`] in `workspace` using the outer
+/// bubble spans reported by [`KFrontend::rule_bubbles`], so the mutant can be patched
+/// incrementally (~1.5 ms) instead of recompiling all `.k` sources.
+///
+/// The edit qualifies only when every byte outside the bubbles is unchanged (requires, module
+/// headers, imports, syntax declarations, comments), the bubble structure is unchanged, and
+/// exactly one labelled `rule` bubble differs.
 fn try_extract_rule_patch(
-    workspace: &CompiledWorkspace,
+    frontend: &dyn KFrontend,
+    workspace: &dyn KWorkspace,
     original: &str,
     patched: &str,
-) -> Option<RulePatch> {
+) -> Option<KRulePatch> {
     if original == patched {
         return None;
     }
-    let orig_outer = parse_outer_file(original).ok()?;
-    let patch_outer = parse_outer_file(patched).ok()?;
-
-    if orig_outer.requires.len() != patch_outer.requires.len()
-        || orig_outer
-            .requires
-            .iter()
-            .zip(&patch_outer.requires)
-            .any(|(a, b)| a.path != b.path)
-    {
-        return None;
-    }
-    if orig_outer.modules.len() != patch_outer.modules.len() {
+    let orig_bubbles = frontend
+        .rule_bubbles(&KSource::new(PathBuf::new(), original))
+        .ok()?;
+    let patch_bubbles = frontend
+        .rule_bubbles(&KSource::new(PathBuf::new(), patched))
+        .ok()?;
+    if orig_bubbles.len() != patch_bubbles.len() {
         return None;
     }
 
-    let mut extracted: Option<RulePatch> = None;
-    for (orig_mod, patch_mod) in orig_outer.modules.iter().zip(&patch_outer.modules) {
-        if orig_mod.name != patch_mod.name || orig_mod.attributes != patch_mod.attributes {
+    let mut orig_cursor = 0_usize;
+    let mut patch_cursor = 0_usize;
+    let mut changed: Option<(&KRuleBubble, &KRuleBubble)> = None;
+    for (orig_b, patch_b) in orig_bubbles.iter().zip(&patch_bubbles) {
+        if orig_b.module != patch_b.module || orig_b.kind != patch_b.kind {
             return None;
         }
-        if orig_mod.imports.len() != patch_mod.imports.len()
-            || orig_mod
-                .imports
-                .iter()
-                .zip(&patch_mod.imports)
-                .any(|(a, b)| a.module != b.module || a.public != b.public)
+        if original.get(orig_cursor..orig_b.span.start)?
+            != patched.get(patch_cursor..patch_b.span.start)?
         {
             return None;
         }
-        if orig_mod.sentences.len() != patch_mod.sentences.len() {
-            return None;
-        }
-
-        for (orig_sent, patch_sent) in orig_mod.sentences.iter().zip(&patch_mod.sentences) {
-            match (orig_sent, patch_sent) {
-                (OuterSentence::Bubble(orig_b), OuterSentence::Bubble(patch_b))
-                    if orig_b.kind == BubbleKind::Rule && patch_b.kind == BubbleKind::Rule =>
-                {
-                    if orig_b.label == patch_b.label
-                        && orig_b.raw_content == patch_b.raw_content
-                        && orig_b.attributes == patch_b.attributes
-                    {
-                        continue;
-                    }
-                    if extracted.is_some() {
-                        return None;
-                    }
-                    let orig_label = orig_b.label.as_deref().or_else(|| {
-                        orig_b
-                            .attributes
-                            .iter()
-                            .find(|a| a.key == "label")
-                            .and_then(|a| a.value.as_deref())
-                    })?;
-                    let patch_label = patch_b.label.as_deref().or_else(|| {
-                        patch_b
-                            .attributes
-                            .iter()
-                            .find(|a| a.key == "label")
-                            .and_then(|a| a.value.as_deref())
-                    })?;
-                    if orig_label != patch_label {
-                        return None;
-                    }
-                    let sentence_index = workspace.sentence_index_for_label(orig_label)?;
-                    let start = patch_b.span.start as usize;
-                    let end = patch_b.span.end as usize;
-                    let replacement_source = patched.get(start..end)?.trim().to_owned();
-                    extracted = Some(RulePatch {
-                        sentence_index,
-                        replacement_source,
-                    });
-                }
-                _ => {
-                    let orig_slice = outer_sentence_slice(original, orig_sent)?;
-                    let patch_slice = outer_sentence_slice(patched, patch_sent)?;
-                    if orig_slice != patch_slice {
-                        return None;
-                    }
-                }
+        if original.get(orig_b.span.clone())? != patched.get(patch_b.span.clone())? {
+            if changed.is_some() || orig_b.kind != KBubbleKind::Rule {
+                return None;
             }
+            changed = Some((orig_b, patch_b));
         }
+        orig_cursor = orig_b.span.end;
+        patch_cursor = patch_b.span.end;
+    }
+    if original.get(orig_cursor..)? != patched.get(patch_cursor..)? {
+        return None;
     }
 
-    extracted
-}
-
-fn outer_sentence_slice<'a>(src: &'a str, sentence: &OuterSentence) -> Option<&'a str> {
-    let span = match sentence {
-        OuterSentence::Syntax(d) => d.span,
-        OuterSentence::Priority(d) => d.span,
-        OuterSentence::Associativity(d) => d.span,
-        OuterSentence::Lexical(d) => d.span,
-        OuterSentence::Bubble(b) => b.span,
-    };
-    src.get(span.start as usize..span.end as usize)
+    let (orig_b, patch_b) = changed?;
+    let label = orig_b.label.as_deref()?;
+    if patch_b.label.as_deref() != Some(label) {
+        return None;
+    }
+    let sentence_index = workspace.sentence_index_for_label(label)?;
+    let replacement_source = patched.get(patch_b.span.clone())?.trim().to_owned();
+    Some(KRulePatch {
+        sentence_index,
+        replacement_source,
+    })
 }
 
 /// Options controlling [`run_flow_mutations`].
@@ -5906,6 +5928,8 @@ pub struct MutationGateOptions {
     pub poll_floor: Option<u64>,
     /// Optional killer-first [`HintsFile`].
     pub hints: Option<HintsFile>,
+    /// SMT mode for mutant execution; must match the baseline's [`FlowGateOptions::smt_mode`].
+    pub smt_mode: SmtMode,
 }
 
 impl Default for MutationGateOptions {
@@ -5918,6 +5942,7 @@ impl Default for MutationGateOptions {
             filter_mutations: BTreeSet::new(),
             poll_floor: None,
             hints: None,
+            smt_mode: SmtMode::Disabled,
         }
     }
 }
@@ -6040,6 +6065,18 @@ impl MutationGateReport {
 
 type MutantWaveEntry<'a> = (&'a str, Option<(CachedCaseRun, KillClass, bool)>);
 
+/// Keeps only wave entries at or before the earliest kill so the result (including which error
+/// surfaces) is independent of thread scheduling: every index `<= cutoff` always ran.
+fn settle_mutant_wave<T>(
+    raw_results: Vec<Result<T, CheckError>>,
+    cutoff: usize,
+) -> Result<Vec<T>, CheckError> {
+    raw_results
+        .into_iter()
+        .take(cutoff.saturating_add(1))
+        .collect()
+}
+
 /// Sound fail-closed pruning check: returns `true` ONLY when `base` finished cleanly with tracked
 /// `consulted_buckets` and `decide_prune` proves `edit_summary` cannot affect the baseline run.
 fn can_reuse_baseline_for_mutant(base: &CaseGateOutcome, edit_summary: &TheoryEditSummary) -> bool {
@@ -6055,6 +6092,7 @@ fn can_reuse_baseline_for_mutant(base: &CaseGateOutcome, edit_summary: &TheoryEd
         accessed_functional_symbols: Vec::new(),
         // Conservative non-zero SMT query count so any `[smt-lemma]` edit fails closed to MustRerun.
         smt_queries: 1,
+        symbol_access: SymbolAccessRecording::NotRecorded,
     };
     decide_prune(&trace, edit_summary).can_reuse()
 }
@@ -6077,8 +6115,8 @@ fn baseline_as_cached_run(base: &CaseGateOutcome) -> CachedCaseRun {
 
 /// Executes the live mutation gate for `catalog` against `flow`, `compiled`, and `baseline`.
 ///
-/// Patches each mutant incrementally via `CompiledWorkspace::patch_rules_to_workspace` whenever
-/// sound (falling back cleanly to in-memory `CompiledWorkspace::compile_from_sources`), schedules
+/// Patches each mutant incrementally via [`KFrontend::patch_rules`] whenever sound (falling back
+/// cleanly to an in-memory [`KFrontend::compile`]), schedules
 /// cases in killer-first order with calibrated poll bounds, and classifies every kill into
 /// `stuck-leaf`, `value-diff`, `conditioned`, `residual`, or `determinacy`.
 ///
@@ -6095,8 +6133,9 @@ pub fn run_flow_mutations(
     catalog: &MutationCatalog,
     options: &MutationGateOptions,
 ) -> Result<MutationGateReport, CheckError> {
-    let opts = flow.compile_options();
-    let base_sources = load_sources_from_disk(&opts)?;
+    let frontend = compiled.frontend();
+    let request = flow.compile_request();
+    let base_sources = frontend.load_sources(&request)?;
     let default_entry = flow
         .spec
         .entry_relative
@@ -6123,6 +6162,17 @@ pub fn run_flow_mutations(
         options.per_worker_mib,
     )?;
     let pool = build_worker_pool(workers)?;
+    let z3 = if matches!(options.smt_mode, SmtMode::Z3 { .. }) {
+        resolved_z3()
+    } else {
+        None
+    };
+    let base_smt = FlowSmtBackend::for_mode(
+        options.smt_mode,
+        z3,
+        &compiled.theory.symbol_table,
+        workers,
+    )?;
 
     // Pre-parse all corpus case KAST inputs ONCE across the RAM-sized worker pool.
     let preparsed_list: Result<Vec<(&str, PreParsedCaseInputs)>, CheckError> = pool.install(|| {
@@ -6253,7 +6303,7 @@ pub fn run_flow_mutations(
             spec,
             &base_sources,
             &default_entry,
-            Some(&compiled.workspace),
+            Some((frontend, &*compiled.workspace)),
         ) {
             Ok(p) => p,
             Err(err) => {
@@ -6278,24 +6328,18 @@ pub fn run_flow_mutations(
             .map(|rps| rps.iter().map(|rp| rp.sentence_index).collect())
             .unwrap_or_default();
 
-        let mutant_ws_res = if let Some(rule_patches) = &patched.rule_patches {
-            match compiled
-                .workspace
-                .patch_rules_to_workspace(rule_patches, &NULL_TELEMETRY)
-            {
-                Ok((PatchOutcome::Applied { .. }, Some(ws))) => {
-                    patched_incrementally = true;
-                    Ok(ws)
-                }
-                _ => CompiledWorkspace::compile_from_sources(
-                    &patched.sources,
-                    &opts,
-                    &NULL_TELEMETRY,
-                )
-                .map_err(CheckError::from),
+        let incremental_ws = patched.rule_patches.as_ref().and_then(|rule_patches| {
+            match frontend.patch_rules(&*compiled.workspace, rule_patches) {
+                Ok(KPatchOutcome::Applied { workspace, .. }) => Some(workspace),
+                Ok(KPatchOutcome::FallbackRequired { .. }) | Err(_) => None,
             }
+        });
+        let mutant_ws_res = if let Some(ws) = incremental_ws {
+            patched_incrementally = true;
+            Ok(ws)
         } else {
-            CompiledWorkspace::compile_from_sources(&patched.sources, &opts, &NULL_TELEMETRY)
+            frontend
+                .compile(&request.with_sources(patched.sources.clone()), &NULL_TELEMETRY)
                 .map_err(CheckError::from)
         };
         let mutant_ws = match mutant_ws_res {
@@ -6347,6 +6391,11 @@ pub fn run_flow_mutations(
         let mutant_kore_to_kast = owned_kore_to_kast
             .as_ref()
             .unwrap_or(&compiled.kore_to_kast);
+        let owned_smt = base_smt
+            .as_ref()
+            .filter(|_| !shared_symbol_table)
+            .map(|backend| backend.rebind(&mutant_theory.symbol_table));
+        let mutant_smt = owned_smt.as_ref().or(base_smt.as_ref());
 
         // Build killer-first schedule: declared killers -> hints -> coverage witnesses -> cheapest.
         let schedule = build_killer_first_schedule(
@@ -6368,14 +6417,15 @@ pub fn run_flow_mutations(
         // Evaluate cases in deterministic parallel waves so killed mutants exit in the first wave
         // while surviving mutants utilize all RAM-sized workers cleanly.
         let wave_size = (workers * 2).max(16);
-        let found_kill = AtomicBool::new(false);
 
         for wave in schedule.chunks(wave_size) {
-            let wave_results: Result<Vec<MutantWaveEntry<'_>>, CheckError> =
+            let earliest_kill_idx = AtomicUsize::new(usize::MAX);
+            let raw_results: Vec<Result<MutantWaveEntry<'_>, CheckError>> =
                 pool.install(|| {
                     wave.par_iter()
-                        .map(|&case_id| {
-                            if !options.full && found_kill.load(Ordering::Relaxed) {
+                        .enumerate()
+                        .map(|(idx, &case_id)| {
+                            if !options.full && idx > earliest_kill_idx.load(Ordering::Acquire) {
                                 return Ok((case_id, None));
                             }
                             let (Some(case), Some(base), Some(preparsed)) = (
@@ -6426,6 +6476,7 @@ pub fn run_flow_mutations(
                                 init_term.clone(),
                                 budget,
                                 CoverageConfig::default(),
+                                mutant_smt,
                             )?;
                             // If a mutant hit an early `work_factor * baseline_polls` cutoff below
                             // the manifest's ruled `baseline_max_polls`, re-run up to
@@ -6443,13 +6494,14 @@ pub fn run_flow_mutations(
                                     init_term,
                                     ruled_budget,
                                     CoverageConfig::default(),
+                                    mutant_smt,
                                 )?;
                             }
                             let mutant_hit_ruled_bound = match m_run.stop_reason {
                                 StopReason::PollLimit => flow
                                     .budget
                                     .baseline_max_polls
-                                    .is_none_or(|ruled_bound| effective_poll_limit >= ruled_bound),
+                                    .is_some_and(|ruled_bound| effective_poll_limit >= ruled_bound),
                                 StopReason::StepLimit => true,
                                 _ => false,
                             };
@@ -6473,12 +6525,18 @@ pub fn run_flow_mutations(
                                 sort_hooks: &preparsed.sort_hooks,
                             });
                             if kc.is_kill() && !options.full {
-                                found_kill.store(true, Ordering::Relaxed);
+                                earliest_kill_idx.fetch_min(idx, Ordering::AcqRel);
                             }
                             Ok((case_id, Some((m_run, kc, false))))
                         })
                         .collect()
                 });
+            let cutoff = if options.full {
+                usize::MAX
+            } else {
+                earliest_kill_idx.into_inner()
+            };
+            let wave_results = settle_mutant_wave(raw_results, cutoff);
 
             let entries = match wave_results {
                 Ok(entries) => entries,
@@ -6604,6 +6662,7 @@ pub fn run_flow_mutations(
                                         init_term,
                                         budget,
                                         CoverageConfig::default(),
+                                        mutant_smt,
                                     )
                                 });
                                 Some(run.map(|r| (side, r, false)))
@@ -6834,6 +6893,45 @@ mod tests {
     use super::*;
     use kayo_kore::{parse_pattern, pattern_to_kast};
     use tempfile::tempdir;
+
+    #[test]
+    fn property_edit_is_never_reused() {
+        use kayo_symbolic::TheoryKind;
+        use kayo_symbolic::native::symbol::SymbolId;
+
+        let base = CaseGateOutcome {
+            id: "case-clean".to_owned(),
+            subject: Subject::Specification,
+            determination: Determination::Holds,
+            waived: false,
+            waiver_lapsed: false,
+            answer_kind: AnswerKind::Finals,
+            answer: None,
+            answer_kore: None,
+            answer_expect: None,
+            k_cell_empty: true,
+            steps: 1,
+            polls: 10,
+            stop_reason: StopReason::Finished,
+            stop_detail: None,
+            hit_rules: Vec::new(),
+            consulted_buckets: vec![ConsultedBucket::new(TheoryKind::Function, 3, 50)],
+            poll_profile: None,
+            difference: None,
+            cached: false,
+        };
+        let disjoint = TheoryEditSummary {
+            touched_buckets: vec![ConsultedBucket::new(TheoryKind::Function, 4, 50)],
+            ..TheoryEditSummary::default()
+        };
+        assert!(can_reuse_baseline_for_mutant(&base, &disjoint));
+
+        let property_edit = TheoryEditSummary {
+            changed_symbol_properties: vec![SymbolId::new(4)],
+            ..disjoint
+        };
+        assert!(!can_reuse_baseline_for_mutant(&base, &property_edit));
+    }
 
     #[test]
     fn ram_aware_worker_sizing_reserves_20_gib_and_clamps() {
@@ -7768,6 +7866,7 @@ expect = { ends = [{ cells = { answer = "done(good())" } }] }
             inconclusive: 1,
             cache_hits: 0,
             cache_misses: 2,
+            cache_bypass: None,
             cases: vec![
                 CaseGateOutcome {
                     id: "case-finished".to_owned(),
@@ -8340,15 +8439,26 @@ cases = "cases/*/kore-k.toml"
         let delete_rule_find = "  rule [r2-one]:\n    <k> one => .K </k>\n    <answer> _ => done(one) </answer>\n    requires true";
         let patched_whole_rule = spec_src.replacen(delete_rule_find, "", 1);
         assert!(
-            try_extract_rule_patch(&compiled.workspace, spec_src, &patched_whole_rule).is_none(),
+            try_extract_rule_patch(
+                compiled.frontend(),
+                &*compiled.workspace,
+                spec_src,
+                &patched_whole_rule,
+            )
+            .is_none(),
             "deleting an entire indented rule must fall back to full compilation, not emit a no-op patch on [r1-zero]"
         );
 
         // 2. Deleting a clause inside a single rule with empty `replace = ''''''` still extracts
         //    a real incremental RulePatch on [r2-one].
         let patched_clause = spec_src.replacen("\n    requires true", "", 1);
-        let clause_rp = try_extract_rule_patch(&compiled.workspace, spec_src, &patched_clause)
-            .expect("deleting an inner clause should produce an incremental RulePatch");
+        let clause_rp = try_extract_rule_patch(
+            compiled.frontend(),
+            &*compiled.workspace,
+            spec_src,
+            &patched_clause,
+        )
+        .expect("deleting an inner clause should produce an incremental RulePatch");
         assert!(
             !clause_rp.replacement_source.contains("requires true"),
             "incremental RulePatch must reflect deleted clause"
@@ -9174,6 +9284,28 @@ misunderstanding = "spells overflow float as written instead of canonically"
             }),
             KillClass::Inconclusive
         );
+        assert_eq!(
+            classify_mutant_kill_with_context(&MutantKillContext {
+                case_id: "controls/case-owed-bound/kore-k.toml",
+                baseline_answer: Some(&finals_a),
+                baseline_kind: AnswerKind::Finals,
+                baseline_stop: StopReason::Finished,
+                baseline_determination: Determination::Holds,
+                baseline_holds_unwaived: true,
+                mutant_answer: None,
+                mutant_k_empty: false,
+                mutant_stop: StopReason::PollLimit,
+                mutant_hit_ruled_bound: true,
+                ruling: Some(&finals_a_ruling),
+                boundary: None,
+                waiver: None,
+                owed: &owed,
+                ruled: &ruled,
+                sort_hooks: &hooks,
+            }),
+            KillClass::Inconclusive,
+            "an unknown boundary must fail closed rather than count a totality kill"
+        );
 
         // 25(c): Mutant whose answer differs from baseline's but is STILL accepted by the control's
         // end survives (both on P3 nomodel subsets AND on non-ruled multi-end controls), while an
@@ -9438,6 +9570,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             StopReason::StepLimit,
             StopReason::DeadlineExceeded,
             StopReason::OpenReading,
+            StopReason::Incomplete,
         ] {
             for actual in [None, Some(&dotk)] {
                 let judgment = judge_answer_against_ruling_with_hooks(
@@ -9607,6 +9740,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             refused_cfg,
             ExecutionBudget::unbounded(),
             CoverageConfig::default(),
+            None,
         )
         .expect("execute host refused");
         assert_eq!(refused_run.stop_reason, StopReason::HostRefused);
@@ -9675,6 +9809,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             mem_cfg,
             ExecutionBudget::unbounded().with_max_memory_bytes(64 * 1024),
             CoverageConfig::default(),
+            None,
         )
         .expect("execute memory limit");
         assert_eq!(mem_run.stop_reason, StopReason::MemoryLimit);
@@ -9698,6 +9833,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             poll_cfg,
             ExecutionBudget::unbounded().with_max_polls(32),
             CoverageConfig::default(),
+            None,
         )
         .expect("execute poll limit");
         assert_eq!(poll_run.stop_reason, StopReason::PollLimit);
@@ -9715,6 +9851,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             stuck_cfg,
             ExecutionBudget::unbounded(),
             CoverageConfig::default(),
+            None,
         )
         .expect("execute finished stuck");
         assert_eq!(stuck_run.stop_reason, StopReason::Finished);
@@ -9831,6 +9968,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
             initial,
             ExecutionBudget::default(),
             CoverageConfig::default(),
+            None,
         )
         .expect("execute_native_case runs");
 
@@ -9844,73 +9982,49 @@ misunderstanding = "spells overflow float as written instead of canonically"
         let spec = digest_bytes(b"spec-v1");
         let fb_a = Some(digest_bytes(b"fallback-grammar-a"));
         let fb_b = Some(digest_bytes(b"fallback-grammar-b"));
-        let inputs = digest_bytes(b"inputs-v1");
-        let base = flow_run_cache_key(
-            spec,
-            fb_a,
-            inputs,
-            Some(1000),
-            Some(64),
-            Some(512),
-            false,
-            SmtMode::Disabled,
-            "engine-a",
-        );
-        let with_cov = flow_run_cache_key(
-            spec,
-            fb_a,
-            inputs,
-            Some(1000),
-            Some(64),
-            Some(512),
-            true,
-            SmtMode::Disabled,
-            "engine-a",
-        );
-        let diff_mem = flow_run_cache_key(
-            spec,
-            fb_a,
-            inputs,
-            Some(1000),
-            Some(64),
-            Some(1024),
-            false,
-            SmtMode::Disabled,
-            "engine-a",
-        );
-        let diff_engine = flow_run_cache_key(
-            spec,
-            fb_a,
-            inputs,
-            Some(1000),
-            Some(64),
-            Some(512),
-            false,
-            SmtMode::Disabled,
-            "engine-b",
-        );
-        let diff_fallback = flow_run_cache_key(
-            spec,
-            fb_b,
-            inputs,
-            Some(1000),
-            Some(64),
-            Some(512),
-            false,
-            SmtMode::Disabled,
-            "engine-a",
-        );
-        let no_fallback = flow_run_cache_key(
-            spec,
-            None,
-            inputs,
-            Some(1000),
-            Some(64),
-            Some(512),
-            false,
-            SmtMode::Disabled,
-            "engine-a",
-        );
+        let base_inputs = FlowRunKeyInputs {
+            spec_digest: spec,
+            fallback_grammar_digest: fb_a,
+            inputs_digest: digest_bytes(b"inputs-v1"),
+            max_polls: Some(1000),
+            max_depth: Some(64),
+            memory_mb: Some(512),
+            track_coverage: false,
+            smt_mode: SmtMode::Disabled,
+            z3: None,
+            external_hooks: None,
+            engine_version: "engine-a",
+        };
+        let base = flow_run_cache_key(&base_inputs);
+        let with_cov = flow_run_cache_key(&FlowRunKeyInputs {
+            track_coverage: true,
+            ..base_inputs
+        });
+        let diff_mem = flow_run_cache_key(&FlowRunKeyInputs {
+            memory_mb: Some(1024),
+            ..base_inputs
+        });
+        let diff_engine = flow_run_cache_key(&FlowRunKeyInputs {
+            engine_version: "engine-b",
+            ..base_inputs
+        });
+        let diff_fallback = flow_run_cache_key(&FlowRunKeyInputs {
+            fallback_grammar_digest: fb_b,
+            ..base_inputs
+        });
+        let no_fallback = flow_run_cache_key(&FlowRunKeyInputs {
+            fallback_grammar_digest: None,
+            ..base_inputs
+        });
+        let diff_polls_presence = flow_run_cache_key(&FlowRunKeyInputs {
+            max_polls: None,
+            ..base_inputs
+        });
+        let with_hooks = flow_run_cache_key(&FlowRunKeyInputs {
+            external_hooks: Some(digest_bytes(b"hooks")),
+            ..base_inputs
+        });
+        assert_eq!(base, flow_run_cache_key(&base_inputs), "keys are deterministic");
         assert_ne!(base, with_cov, "track_coverage must isolate cache keys");
         assert_ne!(base, diff_mem, "memory_mb must isolate cache keys");
         assert_ne!(base, diff_engine, "engine_version must isolate cache keys");
@@ -9922,5 +10036,329 @@ misunderstanding = "spells overflow float as written instead of canonically"
             base, no_fallback,
             "presence of fallback_grammar_digest must isolate cache keys"
         );
+        assert_ne!(base, diff_polls_presence, "bound presence must isolate cache keys");
+        assert_ne!(base, with_hooks, "external hook identity must isolate cache keys");
+    }
+
+    #[test]
+    fn ledgers_reject_unknown_fields() {
+        let dir = tempdir().expect("tempdir");
+        let write = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, body).expect("write ledger");
+            path
+        };
+        let owed_ok = write("OWED.toml", "programs = [\"a\"]\n");
+        assert_eq!(
+            load_owed_ledger(&owed_ok).expect("owed"),
+            BTreeSet::from(["a".to_owned()])
+        );
+        let owed_typo = write("OWED-typo.toml", "program = [\"a\"]\n");
+        assert!(load_owed_ledger(&owed_typo).is_err(), "typo'd key must not yield an empty ledger");
+
+        let ruled_ok = write("RULED.toml", "programs = [\"a\", { program = \"b\", why = \"p3\" }]\n");
+        assert_eq!(load_ruled_ledger(&ruled_ok).expect("ruled").len(), 2);
+        let ruled_typo = write("RULED-typo.toml", "programs = []\nprogams = [\"a\"]\n");
+        assert!(load_ruled_ledger(&ruled_typo).is_err());
+
+        let boundary_ok = write("BOUNDARY.toml", "[[program]]\nid = \"a\"\nverdict = \"inside\"\n");
+        assert_eq!(
+            load_boundary_ledger(&boundary_ok).expect("boundary").get("a"),
+            Some(&BoundaryStatus::Inside)
+        );
+        let boundary_typo = write("BOUNDARY-typo.toml", "[[programs]]\nid = \"a\"\nverdict = \"inside\"\n");
+        assert!(load_boundary_ledger(&boundary_typo).is_err());
+    }
+
+    #[test]
+    fn settle_mutant_wave_is_schedule_independent() {
+        let err = || CheckError::StoreIntegrity("late failure".to_owned());
+        let raw = || vec![Ok(0_u8), Ok(1), Ok(2), Err(err()), Ok(4)];
+        assert_eq!(settle_mutant_wave(raw(), 1).expect("kill at 1"), vec![0, 1]);
+        assert_eq!(settle_mutant_wave(raw(), 2).expect("kill at 2"), vec![0, 1, 2]);
+        assert!(settle_mutant_wave(raw(), 3).is_err(), "errors at or before the kill surface");
+        assert!(settle_mutant_wave(raw(), usize::MAX).is_err(), "full mode sees every error");
+        assert_eq!(settle_mutant_wave::<u8>(Vec::new(), usize::MAX).expect("empty"), Vec::<u8>::new());
+
+        let earliest = AtomicUsize::new(usize::MAX);
+        let kills = [9_usize, 3, 7, 5];
+        rayon::scope(|s| {
+            for &idx in &kills {
+                let earliest = &earliest;
+                s.spawn(move |_| {
+                    earliest.fetch_min(idx, Ordering::AcqRel);
+                });
+            }
+        });
+        assert_eq!(earliest.into_inner(), 3, "fetch_min converges on the earliest kill");
+    }
+
+    #[test]
+    fn flow_run_cache_key_folds_z3_identity_only_in_z3_mode() {
+        let z3_a = ResolvedZ3 {
+            path: PathBuf::from("/nix/store/aaaa-z3/bin/z3"),
+            version: "Z3 version 4.13.0 - 64 bit".to_owned(),
+        };
+        let z3_b = ResolvedZ3 {
+            path: PathBuf::from("/nix/store/bbbb-z3/bin/z3"),
+            version: "Z3 version 4.13.0 - 64 bit".to_owned(),
+        };
+        let z3_c = ResolvedZ3 {
+            path: z3_a.path.clone(),
+            version: "Z3 version 4.14.1 - 64 bit".to_owned(),
+        };
+        let z3_a_copy = z3_a.clone();
+        let base = FlowRunKeyInputs {
+            spec_digest: digest_bytes(b"spec"),
+            fallback_grammar_digest: None,
+            inputs_digest: digest_bytes(b"inputs"),
+            max_polls: Some(10),
+            max_depth: None,
+            memory_mb: None,
+            track_coverage: true,
+            smt_mode: SmtMode::Disabled,
+            z3: None,
+            external_hooks: None,
+            engine_version: "engine",
+        };
+        let disabled = |z3| flow_run_cache_key(&FlowRunKeyInputs { z3, ..base });
+        assert_eq!(disabled(Some(&z3_a)), disabled(Some(&z3_b)));
+        assert_eq!(disabled(None), disabled(Some(&z3_a)));
+
+        let z3_mode = SmtMode::Z3 {
+            rlimit: 1_000,
+            timeout_ms: Some(50),
+        };
+        let solving = |z3| {
+            flow_run_cache_key(&FlowRunKeyInputs {
+                smt_mode: z3_mode,
+                z3,
+                ..base
+            })
+        };
+        assert_ne!(solving(Some(&z3_a)), solving(Some(&z3_b)), "z3 path is keyed");
+        assert_ne!(solving(Some(&z3_a)), solving(Some(&z3_c)), "z3 version is keyed");
+        assert_ne!(solving(None), solving(Some(&z3_a)), "missing z3 is keyed");
+        assert_eq!(solving(Some(&z3_a)), solving(Some(&z3_a_copy)));
+        assert_ne!(solving(None), disabled(None));
+    }
+
+    #[test]
+    fn flow_smt_backend_pools_z3_workers_and_fails_closed_without_z3() {
+        use kayo_symbolic::native::symbol::DefinitionEpoch;
+
+        let table = Arc::new(SymbolTable::new(DefinitionEpoch::new(7)));
+        let z3 = ResolvedZ3 {
+            path: PathBuf::from("/nix/store/aaaa-z3/bin/z3"),
+            version: "Z3 version 4.13.0 - 64 bit".to_owned(),
+        };
+        let z3_mode = SmtMode::Z3 {
+            rlimit: 1_000,
+            timeout_ms: Some(50),
+        };
+
+        let disabled = FlowSmtBackend::for_mode(SmtMode::Disabled, Some(&z3), &table, 4)
+            .expect("disabled mode never errors");
+        assert!(disabled.is_none());
+
+        let missing = FlowSmtBackend::for_mode(z3_mode, None, &table, 4);
+        assert!(matches!(missing, Err(CheckError::Symbolic(_))));
+
+        let backend = FlowSmtBackend::for_mode(z3_mode, Some(&z3), &table, 4)
+            .expect("z3 backend builds")
+            .expect("z3 mode yields a backend");
+        assert!(backend.factory.is_pooled());
+        assert!(backend.factory.config().solver.is_z3());
+        assert_eq!(backend.factory.config().rlimit, 1_000);
+        assert_eq!(backend.factory.config().timeout_ms, Some(50));
+        assert_eq!(backend.factory.sessions_spawned(), 0);
+
+        let other = Arc::new(SymbolTable::new(DefinitionEpoch::new(8)));
+        let rebound = backend.rebind(&other);
+        assert!(rebound.factory.is_pooled());
+        assert_eq!(rebound.rlimit, backend.rlimit);
+    }
+
+    #[test]
+    fn flow_engine_identity_requires_persistable_fingerprint() {
+        assert_eq!(flow_engine_identity_for(None), None);
+        let hex = "0123456789abcdef".repeat(4);
+        let identity = flow_engine_identity_for(Some(&hex)).expect("identity");
+        assert!(identity.starts_with(&format!("v{FLOW_CACHE_SCHEMA_VERSION}:")));
+        assert!(identity.ends_with(&hex));
+        assert_eq!(
+            flow_engine_identity().is_some(),
+            current_exe_digest().is_some()
+        );
+    }
+
+    #[test]
+    fn hash_case_inputs_matches_legacy_layout() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert("PGM".to_owned(), CaseInput::Inline("one".to_owned()));
+        inputs.insert("MODULE".to_owned(), CaseInput::Inline("  M \n".to_owned()));
+        inputs.insert("$EXTRA".to_owned(), CaseInput::Inline(String::new()));
+        let case = FlowCase {
+            id: "c".to_owned(),
+            case_path: None,
+            inputs,
+            ruling: None,
+            start_sort: None,
+        };
+
+        let mut legacy = blake3::Hasher::new();
+        legacy.update(FLOW_INPUTS_DIGEST_DOMAIN);
+        for (name, text) in [("$EXTRA", ""), ("MODULE", "  M \n"), ("PGM", "one")] {
+            legacy.update(name.as_bytes());
+            legacy.update(&[0]);
+            legacy.update(&(text.len() as u64).to_le_bytes());
+            legacy.update(text.as_bytes());
+        }
+        let legacy = ContentDigest::from_bytes(*legacy.finalize().as_bytes());
+
+        let loaded = load_case_inputs(&case).expect("load inline inputs");
+        assert_eq!(loaded.digest, legacy);
+        let names: Vec<&str> = loaded.texts.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["$EXTRA", "MODULE", "PGM"]);
+        assert_eq!(loaded.text("MODULE"), Some("  M \n"));
+        assert_eq!(loaded.text("DEF"), None);
+        assert_ne!(
+            hash_case_inputs([("PGM", "one"), ("MODULE", "  M \n"), ("$EXTRA", "")]),
+            legacy,
+            "layout is order-sensitive; only BTreeMap order reproduces the legacy digest"
+        );
+        assert_ne!(hash_case_inputs([("PGMo", "ne")]), hash_case_inputs([("PGM", "one")]));
+    }
+
+    #[test]
+    fn sort_hook_memo_dedups_and_matches_from_case() {
+        let def = "[]\nmodule M\n  hooked-sort SortInt{} [hook{}(\"INT.Int\")]\nendmodule []\n";
+        let mk = |id: &str, with_def: bool| {
+            let mut inputs = BTreeMap::new();
+            if with_def {
+                inputs.insert("DEF".to_owned(), CaseInput::Inline(def.to_owned()));
+                inputs.insert("MODULE".to_owned(), CaseInput::Inline(" M ".to_owned()));
+            }
+            inputs.insert("PGM".to_owned(), CaseInput::Inline(id.to_owned()));
+            FlowCase {
+                id: id.to_owned(),
+                case_path: None,
+                inputs,
+                ruling: None,
+                start_sort: None,
+            }
+        };
+        let memo = SortHookMemo::default();
+        let a = mk("a", true);
+        let b = mk("b", true);
+        let plain = mk("p", false);
+        let hooks_a = memo.get(&load_case_inputs(&a).expect("load a"));
+        let hooks_b = memo.get(&load_case_inputs(&b).expect("load b"));
+        let hooks_plain = memo.get(&load_case_inputs(&plain).expect("load plain"));
+        assert!(Arc::ptr_eq(&hooks_a, &hooks_b), "same DEF/MODULE parses once");
+        assert_eq!(*hooks_a, SortHookMap::from_case(&a));
+        assert_eq!(*hooks_plain, SortHookMap::from_case(&plain));
+        assert_eq!(*hooks_plain, SortHookMap::standard_defaults());
+        assert_eq!(
+            SortHookMap::from_loaded(&load_case_inputs(&a).expect("load a")),
+            SortHookMap::from_case(&a)
+        );
+    }
+
+    fn write_cache_fixture(root: &Path, cases: usize) -> FlowConfig {
+        fs::write(
+            root.join("spec.k"),
+            r#"module TEST-SYNTAX
+  syntax KoreDefinition ::= "def" [symbol(def)]
+  syntax KorePattern ::= "zero" [symbol(zero)] | "one" [symbol(one)]
+  syntax KoreId ::= "M" [symbol(modM)]
+  syntax Answer ::= done(KorePattern) [symbol(done)]
+endmodule
+
+module TEST
+  imports TEST-SYNTAX
+  imports BOOL
+
+  configuration
+    <k> $PGM:KorePattern </k>
+    <answer> .K </answer>
+
+  rule [r1-zero]:
+    <k> zero => .K </k>
+    <answer> _ => done(zero) </answer>
+
+  rule [r2-one]:
+    <k> one => .K </k>
+    <answer> _ => done(one) </answer>
+endmodule
+"#,
+        )
+        .expect("write spec");
+        for idx in 0..cases {
+            let (pgm, answer) = if idx % 2 == 0 { ("zero", "done(zero())") } else { ("one", "done(one())") };
+            let dir = root.join(format!("cases/c-{idx:03}"));
+            fs::create_dir_all(&dir).expect("mkdir case");
+            fs::write(
+                dir.join("kore-k.toml"),
+                format!("[inputs]\nPGM = \"{pgm}\"\n\n[expect]\nends = [{{ cells = {{ answer = \"{answer}\" }} }}]\n"),
+            )
+            .expect("write case");
+        }
+        fs::write(
+            root.join("FLOW.toml"),
+            "[spec]\nentry = \"spec.k\"\nmain_module = \"TEST\"\nsyntax_module = \"TEST-SYNTAX\"\n\n[[program]]\ncases = \"cases/*/kore-k.toml\"\n",
+        )
+        .expect("write FLOW.toml");
+        FlowConfig::load(&root.join("FLOW.toml")).expect("load flow")
+    }
+
+    #[test]
+    fn run_flow_gate_disables_cas_without_fingerprint_and_warm_hits_preserve_order() {
+        let dir = tempdir().expect("tempdir");
+        let flow = write_cache_fixture(dir.path(), 8);
+        let compiled = CompiledFlowSpec::compile(&flow, &NULL_TELEMETRY).expect("compile");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let namespace_dir = store
+            .ref_path(FLOW_CACHE_NAMESPACE, &digest_bytes(b"probe"))
+            .expect("ref path")
+            .parent()
+            .and_then(Path::parent)
+            .expect("namespace dir")
+            .to_path_buf();
+        let options = FlowGateOptions {
+            max_workers: Some(2),
+            ..FlowGateOptions::default()
+        };
+
+        let bypassed = run_flow_gate_with_identity(&flow, &compiled, Some(&store), &options, None)
+            .expect("bypassed run");
+        assert_eq!(bypassed.cache_bypass.as_deref(), Some("ephemeral-toolchain"));
+        assert_eq!((bypassed.cache_hits, bypassed.cache_misses), (0, 8));
+        assert!(!namespace_dir.exists(), "no refs may be written without a fingerprint");
+
+        let no_store = run_flow_gate_with_identity(&flow, &compiled, None, &options, None)
+            .expect("storeless run");
+        assert_eq!(no_store.cache_bypass, None);
+
+        let identity = Some(format!("v{FLOW_CACHE_SCHEMA_VERSION}:test:{}", "ab".repeat(32)));
+        let cold = run_flow_gate_with_identity(&flow, &compiled, Some(&store), &options, identity.clone())
+            .expect("cold run");
+        assert_eq!(cold.cache_bypass, None);
+        assert_eq!((cold.cache_hits, cold.cache_misses), (0, 8));
+        assert!(namespace_dir.exists());
+        assert_eq!(cold.holds, 8);
+
+        let warm = run_flow_gate_with_identity(&flow, &compiled, Some(&store), &options, identity)
+            .expect("warm run");
+        assert_eq!((warm.cache_hits, warm.cache_misses), (8, 0));
+        let ids = |r: &FlowGateReport| r.cases.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&warm), ids(&cold));
+        assert_eq!(ids(&bypassed), ids(&cold));
+        assert!(warm.cases.iter().all(|c| c.cached));
+        assert_eq!(warm.holds, cold.holds);
+        for (w, c) in warm.cases.iter().zip(&cold.cases) {
+            assert_eq!(w.answer, c.answer);
+            assert_eq!(w.determination, c.determination);
+        }
     }
 }

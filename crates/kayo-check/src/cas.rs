@@ -28,7 +28,7 @@ pub const GC_REPORT_SCHEMA: &str = "kayo-cas-gc";
 /// Machine-readable schema version for [`GcReport`].
 pub const GC_REPORT_SCHEMA_VERSION: u32 = 1;
 
-const RUN_ARTIFACT_KEY_DOMAIN: &[u8] = b"kayo-cas-run-artifact-key-v1\0";
+const RUN_ARTIFACT_KEY_DOMAIN: &[u8] = b"kayo-cas-run-artifact-key-v2\0";
 const LOCK_FILE_NAME: &str = "cas.lock";
 const BLOBS_DIR_NAME: &str = "blobs";
 const REFS_DIR_NAME: &str = "refs";
@@ -37,13 +37,12 @@ const GC_ROOTS_DIR_NAME: &str = "gcroots";
 const LEASES_DIR_NAME: &str = "leases";
 const ZSTD_COMPRESSION_LEVEL: i32 = 1;
 
-/// Returns the deterministic compile-time `BLAKE3` workspace build fingerprint.
+/// Returns the lower-hex `BLAKE3` digest of the pinned running executable.
 ///
-/// Folded into execution cache keys so any source, dependency, or toolchain change
-/// automatically invalidates stale entries without hashing `/proc/self/exe` at runtime.
+/// `None` means no persistable identity is available, so callers must bypass persistent caches.
 #[must_use]
-pub const fn current_exe_digest() -> &'static str {
-    kayo_cas_core::workspace_build_fingerprint()
+pub fn current_exe_digest() -> Option<&'static str> {
+    kayo_cas_core::exe_fingerprint()
 }
 
 /// Parses a 64-character hexadecimal string into a [`ContentDigest`].
@@ -84,6 +83,10 @@ fn decode_hex_nibble(byte: u8) -> Result<u8, CheckError> {
 /// Returns [`CheckError`] on parent directory creation, file write, or rename failure.
 pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), CheckError> {
     kayo_cas_core::atomic_replace(dest, bytes).map_err(CheckError::Io)
+}
+
+fn atomic_write_cached(dest: &Path, bytes: &[u8]) -> Result<(), CheckError> {
+    kayo_cas_core::atomic_replace_cached(dest, bytes).map_err(CheckError::Io)
 }
 
 #[derive(Debug)]
@@ -417,11 +420,17 @@ impl CasStore {
         items: &[(ArtifactKind, Vec<u8>)],
     ) -> Result<Vec<ContentDigest>, CheckError> {
         self.with_shared_lock(|| {
+            let chunks = kayo_par::map_chunks(items, 32, 4, |chunk| {
+                chunk
+                    .iter()
+                    .map(|(kind, payload)| {
+                        self.write_blob_unlocked(*kind, CAS_BLOB_SCHEMA_VERSION, &[], payload)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            });
             let mut digests = Vec::with_capacity(items.len());
-            for (kind, payload) in items {
-                let digest =
-                    self.write_blob_unlocked(*kind, CAS_BLOB_SCHEMA_VERSION, &[], payload)?;
-                digests.push(digest);
+            for chunk in chunks {
+                digests.extend(chunk?);
             }
             Ok(digests)
         })
@@ -503,18 +512,12 @@ impl CasStore {
         expected_kind: ArtifactKind,
         digest: &ContentDigest,
     ) -> Result<Option<T>, CheckError> {
-        let Some((actual_kind, payload)) = self.get_blob(digest)? else {
+        let Some(envelope) =
+            self.with_shared_lock(|| self.read_and_verify_blob_optional_unlocked(digest))?
+        else {
             return Ok(None);
         };
-        if actual_kind != expected_kind {
-            return Err(CheckError::StoreIntegrity(format!(
-                "artifact kind mismatch for {digest}: expected {expected_kind:?}, found {actual_kind:?}"
-            )));
-        }
-        let decoded = postcard::from_bytes(&payload).map_err(|err| {
-            CheckError::StoreIntegrity(format!("corrupt typed payload for {digest}: {err}"))
-        })?;
-        Ok(Some(decoded))
+        decode_typed_envelope(expected_kind, digest, &envelope).map(Some)
     }
 
     /// Stores a verified pointer in named ref table `namespace` mapping `key -> target`.
@@ -538,7 +541,7 @@ impl CasStore {
             updated_unix_secs: unix_now_secs(),
         };
         let bytes = encode_signed_record(&record)?;
-        self.with_shared_lock(|| atomic_write(&path, &bytes))
+        self.with_shared_lock(|| atomic_write_cached(&path, &bytes))
     }
 
     /// Stores a batch of `(key, target)` entries in named ref table `namespace` under one lock.
@@ -553,17 +556,23 @@ impl CasStore {
         validate_safe_name("ref namespace", namespace)?;
         let now = unix_now_secs();
         self.with_shared_lock(|| {
-            for &(key, target) in entries {
-                let path = self.ref_path(namespace, &key)?;
-                let record = RefPayload {
-                    schema_version: CAS_REF_SCHEMA_VERSION,
-                    namespace: namespace.to_owned(),
-                    key,
-                    target,
-                    updated_unix_secs: now,
-                };
-                let bytes = encode_signed_record(&record)?;
-                atomic_write(&path, &bytes)?;
+            let chunks = kayo_par::map_chunks(entries, 32, 4, |chunk| {
+                for &(key, target) in chunk {
+                    let path = self.ref_path(namespace, &key)?;
+                    let record = RefPayload {
+                        schema_version: CAS_REF_SCHEMA_VERSION,
+                        namespace: namespace.to_owned(),
+                        key,
+                        target,
+                        updated_unix_secs: now,
+                    };
+                    let bytes = encode_signed_record(&record)?;
+                    atomic_write_cached(&path, &bytes)?;
+                }
+                Ok::<(), CheckError>(())
+            });
+            for chunk in chunks {
+                chunk?;
             }
             Ok(())
         })
@@ -586,6 +595,109 @@ impl CasStore {
             };
             validate_ref_payload(&record, namespace, Some(key))?;
             Ok(Some(record.target))
+        })
+    }
+
+    /// Stores a ref keyed by a typed [`kayo_cas_core::CacheKey`], refusing non-persistable
+    /// toolchain identities.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::EphemeralToolchain`] when `key.toolchain` is not persistable, or any
+    /// error of [`Self::put_ref`].
+    pub fn put_cache_ref(
+        &self,
+        namespace: &str,
+        key: &kayo_cas_core::CacheKey,
+        target: ContentDigest,
+    ) -> Result<(), CheckError> {
+        if !key.toolchain.is_persistable() {
+            return Err(CheckError::EphemeralToolchain {
+                namespace: namespace.to_owned(),
+                exe_digest: key.toolchain.exe_digest.clone(),
+            });
+        }
+        self.put_ref(namespace, &key.digest(), target)
+    }
+
+    /// Looks up a ref keyed by a typed [`kayo_cas_core::CacheKey`]; a non-persistable identity
+    /// always misses, so refs written under legacy ephemeral identities are never served.
+    ///
+    /// # Errors
+    /// Returns any error of [`Self::get_ref`].
+    pub fn get_cache_ref(
+        &self,
+        namespace: &str,
+        key: &kayo_cas_core::CacheKey,
+    ) -> Result<Option<ContentDigest>, CheckError> {
+        if !key.toolchain.is_persistable() {
+            return Ok(None);
+        }
+        self.get_ref(namespace, &key.digest())
+    }
+
+    /// Reads and verifies a batch of refs from `namespace` under one shared lock, preserving
+    /// input order.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::StoreIntegrity`] if any ref file is corrupted or mismatched.
+    pub fn get_refs_batch(
+        &self,
+        namespace: &str,
+        keys: &[ContentDigest],
+    ) -> Result<Vec<Option<ContentDigest>>, CheckError> {
+        validate_safe_name("ref namespace", namespace)?;
+        self.with_shared_lock(|| {
+            let chunks = kayo_par::map_chunks(keys, 32, 4, |chunk| {
+                chunk
+                    .iter()
+                    .map(|key| {
+                        let path = self.ref_path(namespace, key)?;
+                        let Some(record) =
+                            read_signed_record_optional::<RefPayload>(&path, "ref entry")?
+                        else {
+                            return Ok(None);
+                        };
+                        validate_ref_payload(&record, namespace, Some(key))?;
+                        Ok(Some(record.target))
+                    })
+                    .collect::<Result<Vec<_>, CheckError>>()
+            });
+            let mut out = Vec::with_capacity(keys.len());
+            for chunk in chunks {
+                out.extend(chunk?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Fetches, verifies, and deserializes a batch of typed artifacts under one shared lock,
+    /// preserving input order.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::StoreIntegrity`] on checksum mismatch, kind mismatch, or decode failure.
+    pub fn get_typed_batch<T: DeserializeOwned + Send>(
+        &self,
+        expected_kind: ArtifactKind,
+        digests: &[ContentDigest],
+    ) -> Result<Vec<Option<T>>, CheckError> {
+        self.with_shared_lock(|| {
+            let chunks = kayo_par::map_chunks(digests, 32, 4, |chunk| {
+                chunk
+                    .iter()
+                    .map(|digest| {
+                        let Some(envelope) = self.read_and_verify_blob_optional_unlocked(digest)?
+                        else {
+                            return Ok(None);
+                        };
+                        decode_typed_envelope(expected_kind, digest, &envelope).map(Some)
+                    })
+                    .collect::<Result<Vec<_>, CheckError>>()
+            });
+            let mut out = Vec::with_capacity(digests.len());
+            for chunk in chunks {
+                out.extend(chunk?);
+            }
+            Ok(out)
         })
     }
 
@@ -732,9 +844,17 @@ impl CasStore {
                 None
             };
 
-            let reachable = self.expand_transitive_refs_unlocked(&roots)?;
             let blobs = self.scan_blobs_unlocked()?;
             let total_before = u64::try_from(blobs.len()).unwrap_or(u64::MAX);
+
+            let mut seeds = roots;
+            seeds.extend(
+                blobs
+                    .iter()
+                    .filter(|blob| is_lease_protected(blob, oldest_live_lease_secs))
+                    .map(|blob| blob.digest),
+            );
+            let reachable = self.expand_transitive_refs_unlocked(&seeds)?;
 
             let mut swept_digests = Vec::new();
             let mut swept_bytes = 0_u64;
@@ -742,10 +862,7 @@ impl CasStore {
             let mut kept_bytes = 0_u64;
 
             for blob in &blobs {
-                let lease_protected = oldest_live_lease_secs.is_some_and(|lease_ts| {
-                    blob.mtime_unix_secs >= lease_ts.saturating_sub(1)
-                });
-                if reachable.contains(&blob.digest) || lease_protected {
+                if reachable.contains(&blob.digest) {
                     kept_entries += 1;
                     kept_bytes = kept_bytes.saturating_add(blob.compressed_size);
                 } else {
@@ -813,7 +930,12 @@ impl CasStore {
     ) -> Result<ContentDigest, CheckError> {
         let digest = compute_blob_digest_with_refs(kind, schema, refs, payload);
         let blob_path = self.blob_path(&digest);
-        if blob_path.exists() {
+        let intact = blob_path.exists()
+            && matches!(
+                self.read_and_verify_blob_optional_unlocked(&digest),
+                Ok(Some(_))
+            );
+        if intact {
             if let Ok(file) = OpenOptions::new().write(true).open(&blob_path) {
                 let _ = file.set_modified(SystemTime::now());
             }
@@ -829,7 +951,7 @@ impl CasStore {
         let encoded = postcard::to_allocvec(&envelope)
             .map_err(|err| CheckError::Serialization(format!("blob postcard encode: {err}")))?;
         let compressed = zstd::encode_all(encoded.as_slice(), ZSTD_COMPRESSION_LEVEL)?;
-        atomic_write(&blob_path, &compressed)?;
+        atomic_write_cached(&blob_path, &compressed)?;
         Ok(digest)
     }
 
@@ -1103,7 +1225,7 @@ impl ArtifactStore for CasStore {
                 updated_unix_secs: unix_now_secs(),
             };
             let bytes = encode_signed_record(&record)?;
-            atomic_write(&path, &bytes)
+            atomic_write_cached(&path, &bytes)
         })
     }
 }
@@ -1115,16 +1237,46 @@ struct DiskBlobEntry {
     mtime_unix_secs: u64,
 }
 
+fn is_lease_protected(blob: &DiskBlobEntry, oldest_live_lease_secs: Option<u64>) -> bool {
+    oldest_live_lease_secs
+        .is_some_and(|lease_ts| blob.mtime_unix_secs >= lease_ts.saturating_sub(1))
+}
+
+fn decode_typed_envelope<T: DeserializeOwned>(
+    expected_kind: ArtifactKind,
+    digest: &ContentDigest,
+    envelope: &BlobEnvelope,
+) -> Result<T, CheckError> {
+    if envelope.kind != expected_kind {
+        return Err(CheckError::StoreIntegrity(format!(
+            "artifact kind mismatch for {digest}: expected {expected_kind:?}, found {:?}",
+            envelope.kind
+        )));
+    }
+    postcard::from_bytes(&envelope.payload).map_err(|err| {
+        CheckError::StoreIntegrity(format!("corrupt typed payload for {digest}: {err}"))
+    })
+}
+
 fn run_artifact_ref_key(evaluator: &EvaluatorId, case: &CaseId) -> ContentDigest {
-    let eval_str = evaluator.to_string();
     let mut hasher = blake3::Hasher::new();
     hasher.update(RUN_ARTIFACT_KEY_DOMAIN);
-    let eval_len = u64::try_from(eval_str.len()).unwrap_or(u64::MAX);
-    hasher.update(&eval_len.to_le_bytes());
-    hasher.update(eval_str.as_bytes());
-    let case_len = u64::try_from(case.0.len()).unwrap_or(u64::MAX);
-    hasher.update(&case_len.to_le_bytes());
-    hasher.update(case.0.as_bytes());
+    match evaluator {
+        EvaluatorId::Baseline(spec) => {
+            hasher.update(&[1]);
+            kayo_cas_core::update_len_prefixed(&mut hasher, spec.0.as_bytes());
+        }
+        EvaluatorId::Mutant { spec, mutation } => {
+            hasher.update(&[2]);
+            kayo_cas_core::update_len_prefixed(&mut hasher, spec.0.as_bytes());
+            kayo_cas_core::update_len_prefixed(&mut hasher, mutation.as_bytes());
+        }
+        EvaluatorId::Adapter(name) => {
+            hasher.update(&[3]);
+            kayo_cas_core::update_len_prefixed(&mut hasher, name.as_bytes());
+        }
+    }
+    kayo_cas_core::update_len_prefixed(&mut hasher, case.0.as_bytes());
     ContentDigest::from_bytes(*hasher.finalize().as_bytes())
 }
 
@@ -1286,10 +1438,14 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs;
 
+    use kayo_cas_core::{CacheKey, ToolchainId};
     use kayo_kore::ContentDigest;
     use tempfile::tempdir;
 
-    use super::{ActiveKeySource, ArtifactKind, CasStore, GcOptions, compute_blob_digest};
+    use super::{
+        ActiveKeySource, ArtifactKind, CasStore, GcOptions, compute_blob_digest,
+        run_artifact_ref_key,
+    };
     use crate::model::{ArtifactStore, CaseId, CheckError, EvaluatorId, RunArtifact, SpecId};
 
     #[test]
@@ -1545,6 +1701,185 @@ mod tests {
             );
             assert!(!store.blob_path(digest).exists());
         }
+    }
+
+    #[test]
+    fn gc_traces_children_of_lease_protected_blobs() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+
+        let child = store
+            .put_blob(ArtifactKind::CaseCoverage, b"old-child")
+            .expect("put child");
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(store.blob_path(&child))
+            .expect("open child")
+            .set_modified(old)
+            .expect("age child blob");
+
+        let lease = store.acquire_lease("writer").expect("acquire lease");
+        let parent = store
+            .put_blob_with_refs(ArtifactKind::OutcomeRecord, 1, &[child], b"fresh-parent")
+            .expect("put parent under lease");
+        let orphan = store
+            .put_blob(ArtifactKind::ProjectionValue, b"old-orphan")
+            .expect("put orphan");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(store.blob_path(&orphan))
+            .expect("open orphan")
+            .set_modified(old)
+            .expect("age orphan blob");
+
+        let report = store
+            .gc_with_config(
+                &[],
+                GcOptions {
+                    allow_empty_roots: true,
+                    ..GcOptions::default()
+                },
+            )
+            .expect("gc under live lease");
+        assert_eq!(report.swept_entries, 1);
+        assert!(store.get_blob(&parent).expect("parent").is_some());
+        assert!(
+            store.get_blob(&child).expect("child").is_some(),
+            "children of lease-protected blobs must be retained"
+        );
+        assert!(store.get_blob(&orphan).expect("orphan").is_none());
+        drop(lease);
+    }
+
+    #[test]
+    fn rewriting_a_corrupt_blob_heals_it() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let digest = store
+            .put_blob(ArtifactKind::ProjectionValue, b"heal-me")
+            .expect("put blob");
+        let path = store.blob_path(&digest);
+        let mut bytes = fs::read(&path).expect("read blob");
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        fs::write(&path, &bytes).expect("corrupt blob");
+        assert!(store.get_blob(&digest).is_err());
+
+        let rewritten = store
+            .put_blob(ArtifactKind::ProjectionValue, b"heal-me")
+            .expect("rewrite blob");
+        assert_eq!(rewritten, digest);
+        let (_, payload) = store
+            .get_blob(&digest)
+            .expect("healed blob verifies")
+            .expect("healed blob present");
+        assert_eq!(payload, b"heal-me");
+    }
+
+    #[test]
+    fn run_artifact_ref_key_v2_is_structural() {
+        let case = CaseId("c".to_owned());
+        let a = EvaluatorId::Mutant {
+            spec: SpecId("a:b".to_owned()),
+            mutation: "c".to_owned(),
+        };
+        let b = EvaluatorId::Mutant {
+            spec: SpecId("a".to_owned()),
+            mutation: "b:c".to_owned(),
+        };
+        assert_eq!(a.to_string(), b.to_string());
+        assert_ne!(run_artifact_ref_key(&a, &case), run_artifact_ref_key(&b, &case));
+        assert_ne!(
+            run_artifact_ref_key(&EvaluatorId::Baseline(SpecId("x".to_owned())), &case),
+            run_artifact_ref_key(&EvaluatorId::Adapter("x".to_owned()), &case)
+        );
+        assert_eq!(run_artifact_ref_key(&a, &case), run_artifact_ref_key(&a, &case));
+    }
+
+    fn hex_toolchain() -> ToolchainId {
+        ToolchainId {
+            exe_digest: "a".repeat(64),
+            ..ToolchainId::ephemeral()
+        }
+    }
+
+    #[test]
+    fn put_cache_ref_rejects_ephemeral_toolchain() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let target = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"outcome")
+            .expect("put blob");
+        let key = CacheKey::from_parts("ns", 1, ToolchainId::ephemeral(), &[b"in"]);
+        let err = store
+            .put_cache_ref("ns", &key, target)
+            .expect_err("ephemeral identity must be refused");
+        assert!(matches!(err, CheckError::EphemeralToolchain { .. }));
+        assert!(store.list_refs("ns").expect("list refs").is_empty());
+    }
+
+    #[test]
+    fn get_cache_ref_never_serves_legacy_dev_refs() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let target = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"legacy")
+            .expect("put blob");
+        let dev_key = CacheKey::from_parts("ns", 1, ToolchainId::ephemeral(), &[b"in"]);
+        store
+            .put_ref("ns", &dev_key.digest(), target)
+            .expect("plant raw legacy ref");
+        assert_eq!(store.get_cache_ref("ns", &dev_key).expect("lookup"), None);
+    }
+
+    #[test]
+    fn put_cache_ref_accepts_hex_identity() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let target = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"outcome")
+            .expect("put blob");
+        let key = CacheKey::from_parts("ns", 1, hex_toolchain(), &[b"in"]);
+        store
+            .put_cache_ref("ns", &key, target)
+            .expect("hex identity accepted");
+        assert_eq!(
+            store.get_cache_ref("ns", &key).expect("lookup"),
+            Some(target)
+        );
+    }
+
+    #[test]
+    fn batch_reads_preserve_order_and_misses() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let d1 = store
+            .put_typed(ArtifactKind::ProjectionValue, &1_u32)
+            .expect("put 1");
+        let d2 = store
+            .put_typed(ArtifactKind::ProjectionValue, &2_u32)
+            .expect("put 2");
+        let missing = compute_blob_digest(ArtifactKind::ProjectionValue, b"missing");
+        let k1 = compute_blob_digest(ArtifactKind::OutcomeRecord, b"k1");
+        let k2 = compute_blob_digest(ArtifactKind::OutcomeRecord, b"k2");
+        store.put_ref("ns", &k2, d2).expect("put ref k2");
+
+        let refs = store
+            .get_refs_batch("ns", &[k1, k2])
+            .expect("batch refs");
+        assert_eq!(refs, vec![None, Some(d2)]);
+
+        let values: Vec<Option<u32>> = store
+            .get_typed_batch(ArtifactKind::ProjectionValue, &[d2, missing, d1])
+            .expect("batch typed");
+        assert_eq!(values, vec![Some(2), None, Some(1)]);
+        assert!(
+            store
+                .get_typed_batch::<u32>(ArtifactKind::OutcomeRecord, &[d1])
+                .is_err(),
+            "kind mismatch must fail loudly"
+        );
     }
 
     #[test]

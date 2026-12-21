@@ -9,8 +9,7 @@ use crate::ast::{
     Attributes, Definition, Identifier, KoreError, Module, Pattern, Sentence, Sort, Variable,
     VariableKind,
 };
-use crate::lexer::{Lexer, TokenKind};
-use crate::parser::{parse_definition, parse_pattern, parse_sort};
+use crate::parser::{parse_definition_canonical, parse_pattern_canonical, parse_sort};
 use crate::string::{quote_str, unquote_lenient_code_points};
 
 /// KAST token sort for plain KORE identifiers (`KoreId`).
@@ -517,9 +516,12 @@ pub enum KastBridgeError {
 /// # Errors
 /// Returns [`KastBridgeError::RequiresFallbackParser`] when the input fails strict KORE parsing or
 /// uses constructs outside `kore-syntax.k`.
+///
+/// String literals must already use the canonical `quote_str` spelling so the fast-path bridge
+/// never respells string tokens differently from `kore-syntax.k`; the check runs inside the single
+/// parsing pass.
 pub fn parse_definition_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
-    ensure_canonical_string_tokens(input)?;
-    let def = parse_definition(input)?;
+    let def = parse_definition_canonical(input)?;
     definition_to_kast(&def).map_err(promote_unrepresentable_to_fallback)
 }
 
@@ -527,34 +529,11 @@ pub fn parse_definition_to_kast(input: &str) -> Result<KastTerm, KastBridgeError
 /// [`KastBridgeError::RequiresFallbackParser`] on any malformed KORE input.
 ///
 /// # Errors
-/// Returns [`KastBridgeError::RequiresFallbackParser`] when the input fails strict KORE parsing.
+/// Returns [`KastBridgeError::RequiresFallbackParser`] when the input fails strict KORE parsing
+/// or contains a non-canonical string literal spelling.
 pub fn parse_pattern_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
-    ensure_canonical_string_tokens(input)?;
-    let pattern = parse_pattern(input)?;
+    let pattern = parse_pattern_canonical(input)?;
     pattern_to_kast(&pattern).map_err(promote_unrepresentable_to_fallback)
-}
-
-/// Ensures every string literal token in `input` is already in canonical `quote_str` spelling so
-/// the fast-path KAST bridge never respells string tokens differently from `kore-syntax.k`.
-fn ensure_canonical_string_tokens(input: &str) -> Result<(), KastBridgeError> {
-    if !input.contains('\\') {
-        return Ok(());
-    }
-    let mut lexer = Lexer::new(input);
-    while let Some(tok) = lexer.next_token()? {
-        if tok.kind == TokenKind::String && tok.text.contains('\\') {
-            let decoded = unquote_lenient_code_points(tok.text)?;
-            if quote_str(&decoded) != tok.text {
-                return Err(KastBridgeError::RequiresFallbackParser(
-                    KoreError::Validation(
-                        "non-canonical KORE string escape spelling requires kore-syntax.k fallback"
-                            .to_owned(),
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Parses textual KORE into a `KoreSort` [`KastTerm`], returning
@@ -2099,5 +2078,111 @@ impl<'de> Deserialize<'de> for KastTerm {
             ));
         }
         Ok(stack.pop().expect("checked stack len == 1"))
+    }
+}
+
+#[cfg(test)]
+mod single_pass_tests {
+    use super::{KastBridgeError, KastTerm, parse_definition_to_kast, parse_pattern_to_kast};
+    use crate::ast::KoreError;
+    use crate::lexer::{Lexer, TokenKind};
+    use crate::parser::{NON_CANONICAL_STRING_MESSAGE, parse_definition, parse_pattern};
+    use crate::string::{quote_str, unquote_lenient_code_points};
+    use crate::{definition_to_kast, pattern_to_kast};
+
+    fn legacy_canonical_prepass(input: &str) -> Result<(), KastBridgeError> {
+        if !input.contains('\\') {
+            return Ok(());
+        }
+        let mut lexer = Lexer::new(input);
+        while let Some(tok) = lexer.next_token()? {
+            if tok.kind == TokenKind::String && tok.text.contains('\\') {
+                let decoded = unquote_lenient_code_points(tok.text)?;
+                if quote_str(&decoded) != tok.text {
+                    return Err(KastBridgeError::RequiresFallbackParser(KoreError::Validation(
+                        NON_CANONICAL_STRING_MESSAGE.to_owned(),
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn legacy_pattern_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
+        legacy_canonical_prepass(input)?;
+        pattern_to_kast(&parse_pattern(input)?)
+    }
+
+    fn legacy_definition_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
+        legacy_canonical_prepass(input)?;
+        definition_to_kast(&parse_definition(input)?)
+    }
+
+    fn is_non_canonical(result: &Result<KastTerm, KastBridgeError>) -> bool {
+        matches!(
+            result,
+            Err(KastBridgeError::RequiresFallbackParser(KoreError::Validation(msg)))
+                if msg == NON_CANONICAL_STRING_MESSAGE
+        )
+    }
+
+    #[test]
+    fn single_pass_matches_legacy_two_pass_classification() {
+        let canonical = quote_str("line\n\t\"quoted\" \\ caf\u{e9} \u{1f600}");
+        let cases = [
+            r#"\dv{SortString{}}("plain")"#.to_owned(),
+            format!(r"\dv{{SortString{{}}}}({canonical})"),
+            format!(r"f{{}}({canonical}, \dv{{SortInt{{}}}}({canonical}))"),
+            r#"\dv{SortString{}}("\x41")"#.to_owned(),
+            r#"\dv{SortString{}}("\u0041")"#.to_owned(),
+            r#"f{}("ok", "\x41")"#.to_owned(),
+            r#"\and{S{}}(\top{S{}}(), \dv{S{}}("\n"))"#.to_owned(),
+            r#"\exists{S{}}(X:S{}, \equals{S{}, S{}}(X:S{}, \dv{S{}}("\x7f")))"#.to_owned(),
+        ];
+        for input in &cases {
+            let new = parse_pattern_to_kast(input);
+            let old = legacy_pattern_to_kast(input);
+            match (&new, &old) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "{input}"),
+                (Err(KastBridgeError::RequiresFallbackParser(_)), Err(KastBridgeError::RequiresFallbackParser(_))) => {
+                    assert_eq!(is_non_canonical(&new), is_non_canonical(&old), "{input}");
+                }
+                _ => panic!("classification diverged for {input}: new {new:?}, old {old:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn non_canonical_attribute_string_in_definition_requires_fallback() {
+        let canonical_def = r#"[source{}("a\nb")] module M sort S{} [] endmodule []"#;
+        assert_eq!(
+            parse_definition_to_kast(canonical_def),
+            legacy_definition_to_kast(canonical_def)
+        );
+        assert!(parse_definition_to_kast(canonical_def).is_ok());
+
+        let non_canonical_def = r#"[source{}("\x61")] module M sort S{} [] endmodule []"#;
+        assert!(is_non_canonical(&parse_definition_to_kast(non_canonical_def)));
+        assert!(is_non_canonical(&legacy_definition_to_kast(non_canonical_def)));
+    }
+
+    #[test]
+    fn errors_before_a_non_canonical_string_still_require_fallback() {
+        let syntax_first = r#"[] module M syntax-error endmodule [] module N axiom{} \dv{S{}}("\x41") [] endmodule []"#;
+        assert!(matches!(
+            parse_definition_to_kast(syntax_first),
+            Err(KastBridgeError::RequiresFallbackParser(KoreError::Syntax { .. }))
+        ));
+        let string_first = r#"[a{}("\x41")] module M syntax-error endmodule []"#;
+        assert!(is_non_canonical(&parse_definition_to_kast(string_first)));
+    }
+
+    #[test]
+    fn plain_parsers_keep_accepting_non_canonical_spellings() {
+        let pat = parse_pattern(r#"\dv{SortString{}}("\x41")"#).expect("plain parser accepts escape");
+        assert_eq!(
+            pat,
+            parse_pattern(r#"\dv{SortString{}}("A")"#).expect("canonical spelling parses")
+        );
     }
 }

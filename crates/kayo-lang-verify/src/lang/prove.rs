@@ -13,16 +13,28 @@
 //! 3. **Rule guard disjointness & static checked-arithmetic bounds**: discharges syntactically
 //!    unresolved overlapping rule pairs (`guard_a ∧ guard_b` `unsat`) and checks fixed-width
 //!    checked arithmetic and divisor sites under rule/function `requires` preconditions.
+//!
+//! Every query of one batch runs in one persistent `z3 -in -smt2` worker (`Z3Session`).
+//! Each query starts with `(reset)` and ends with a nonce-tagged `(echo ...)`, so the solver state
+//! observed by a query depends only on that query.
+//! Any unframed output, solver error, stderr output, or transport failure destroys the worker.
+//! Queries are bounded only by the deterministic `:rlimit`; any wall-clock `:timeout` option is
+//! stripped before submission.
+//! The parent-side wall-clock guard only catches hung solvers and yields an uncached `Unknown`.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::sync::OnceLock;
+use std::io::{BufRead as _, BufReader, BufWriter, Write as _};
+use std::process::{ChildStdin, ChildStdout};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use super::cache::{
-    ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, Z3LawVerdictKey, Z3RuleWindowKey,
+    ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, Z3LawCaseScripts, Z3LawVerdictKey,
+    Z3ObligationClass, Z3QueryOutcomeKey, Z3RuleWindowKey,
 };
 use super::core_eval::{EvalOutcome, Val, eval_program};
 use super::core_hash::CoreDigestTable;
@@ -36,13 +48,28 @@ pub const Z3_VERDICT_REF_NAMESPACE: &str = Z3LawVerdictKey::DOMAIN;
 /// Blob schema version for cached Z3 law verdicts.
 pub const Z3_VERDICT_SCHEMA: u16 = Z3LawVerdictKey::SCHEMA;
 
+/// Named ref-table namespace for cached decided Z3 outcomes of overlap and bounds obligations.
+pub const Z3_QUERY_REF_NAMESPACE: &str = Z3QueryOutcomeKey::DOMAIN;
+
+/// Blob schema version for cached Z3 overlap and bounds outcomes.
+pub const Z3_QUERY_SCHEMA: u16 = Z3QueryOutcomeKey::SCHEMA;
+
 /// Named ref-table namespace for cached Z3 depth-2 rule-window reachability verdicts.
 pub const Z3_RULE_WINDOW_REF_NAMESPACE: &str = Z3RuleWindowKey::DOMAIN;
 
 /// Blob schema version for cached Z3 rule-window verdicts.
 pub const Z3_RULE_WINDOW_SCHEMA: u16 = Z3RuleWindowKey::SCHEMA;
 
-static Z3_VERSION_CACHE: OnceLock<Option<String>> = OnceLock::new();
+/// Parent-side wall-clock guard per Z3 worker, measured from spawn.
+const Z3_WALL_GUARD: Duration = Duration::from_secs(900);
+
+/// Workers older than this are retired before the next query, so every query keeps at least
+/// `Z3_WALL_GUARD - Z3_RECYCLE_AGE` of wall-clock headroom.
+const Z3_RECYCLE_AGE: Duration = Duration::from_secs(300);
+
+const Z3_STDERR_TAIL_BYTES: usize = 64 * 1024;
+
+const Z3_SYNC_TAG_PREFIX: &str = "kayo-z3-sync";
 
 pub use super::ide::{LawProofEntry, LawProofStatus};
 
@@ -145,7 +172,8 @@ pub struct ProveReport {
     /// Number of laws where Z3 returned a solver/process tool error.
     #[serde(default)]
     pub tool_errors: usize,
-    /// Number of law verdicts served directly from `ArtifactCache`.
+    /// Number of law verdicts, overlap outcomes, and bounds outcomes served directly from
+    /// `ArtifactCache`.
     #[serde(default)]
     pub cache_hits: usize,
     /// Per-law results.
@@ -253,30 +281,10 @@ impl ProveReport {
     }
 }
 
-/// Returns the first trimmed line of `z3 --version`, cached for the lifetime of the process.
+/// Returns the first trimmed line of `--version` of the process-wide resolved `z3`.
 #[must_use]
 pub fn z3_version() -> Option<String> {
-    Z3_VERSION_CACHE
-        .get_or_init(|| {
-            let out = kayo_process::run(
-                &kayo_process::ProcessSpec::new("z3")
-                    .arg("--version")
-                    .timeout(std::time::Duration::from_secs(15))
-                    .without_concurrency_limit(),
-            )
-            .ok()?;
-            if !out.success() {
-                return None;
-            }
-            let text = String::from_utf8(out.stdout).ok()?;
-            let line = text.lines().next()?.trim();
-            if line.is_empty() {
-                None
-            } else {
-                Some(line.to_owned())
-            }
-        })
-        .clone()
+    kayo_process::tools::resolved_z3().map(|z3| z3.version.clone())
 }
 
 /// Returns `true` when the `z3` solver binary is available on `PATH`.
@@ -296,11 +304,13 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
 }
 
 /// Discharge every `law`, overlap, and bounds obligation in `core` using live `z3`, reusing
-/// cached `Proved` / `Refuted` law verdicts from `cache`.
+/// cached `Proved` / `Refuted` law verdicts and cached `sat` / `unsat` overlap and bounds
+/// outcomes from `cache`.
 ///
-/// Never caches `Unknown` or `ToolError` verdicts. Cache keys bind `toolchain` (with `z3_version`
-/// folded in), `Z3_ENC_VERSION`, `Z3_DEFAULT_RLIMIT`, the law's Merkle-SCC transitive digest,
-/// and the exact canonical SMT scripts.
+/// Never caches `Unknown` or `ToolError` results. Cache keys bind `toolchain` (with `z3_version`
+/// folded in), the resolved `z3` path and version, `Z3_ENC_VERSION`, `Z3_DEFAULT_RLIMIT`, the
+/// schema version, and the exact SMT scripts issued (for laws also the Merkle-SCC transitive
+/// digest and the intermediate-safety and premises-only scripts).
 ///
 /// # Errors
 ///
@@ -311,10 +321,22 @@ pub fn prove_core_laws_with_z3_cached(
     toolchain: &ToolchainId,
 ) -> Result<ProveReport, LangError> {
     let mut effective_tc = toolchain.clone();
-    if effective_tc.z3_version.is_none() {
-        effective_tc.z3_version = z3_version();
-    }
+    effective_tc.z3_version =
+        kayo_process::tools::resolved_z3().map(kayo_process::tools::ResolvedZ3::cache_label);
     prove_core_laws_impl(core, Some(cache), Some(&effective_tc))
+}
+
+/// Cache context shared by every obligation of one `prove_core_laws_impl` batch.
+struct ProveCache<'a> {
+    cache: &'a dyn ArtifactCache,
+    toolchain: &'a ToolchainId,
+    table: CoreDigestTable,
+    z3_identity: Vec<u8>,
+}
+
+fn resolved_z3_identity() -> Vec<u8> {
+    kayo_process::tools::resolved_z3()
+        .map_or_else(|| b"z3:none".to_vec(), kayo_process::tools::ResolvedZ3::identity_bytes)
 }
 
 fn prove_core_laws_impl(
@@ -328,7 +350,24 @@ fn prove_core_laws_impl(
             detail: "unsealed program changed after type checking".into(),
         });
     }
-    let digest_table = cache.map(|_| core.digest_table());
+    let ctx = match (cache, toolchain) {
+        (Some(cache), Some(toolchain)) => Some(ProveCache {
+            cache,
+            toolchain,
+            table: core.digest_table(),
+            z3_identity: resolved_z3_identity(),
+        }),
+        _ => None,
+    };
+    let mut session = Z3Session::new();
+    prove_with_session(core, ctx.as_ref(), &mut session)
+}
+
+fn prove_with_session(
+    core: &CoreProgram,
+    ctx: Option<&ProveCache<'_>>,
+    session: &mut Z3Session,
+) -> Result<ProveReport, LangError> {
     let mut report = ProveReport {
         total: core.smt.laws.len(),
         proved: 0,
@@ -343,24 +382,16 @@ fn prove_core_laws_impl(
     };
 
     for law in &core.smt.laws {
-        let cache_key = match (cache, toolchain, digest_table.as_ref()) {
-            (Some(_), Some(tc), Some(table)) => Some(z3_law_cache_key(tc, table, law)),
-            _ => None,
-        };
+        let cache_key = ctx.map(|c| z3_law_cache_key(c, law));
 
-        let (entry, hit) = if let (Some(c), Some(key)) = (cache, cache_key.as_ref())
-            && let Ok(Some(cached)) = lookup_cached_law_verdict(c, key)
+        let (entry, hit) = if let (Some(c), Some(key)) = (ctx, cache_key.as_ref())
+            && let Ok(Some(cached)) = lookup_cached_law_verdict(c.cache, key)
         {
             (cached, true)
         } else {
-            let computed = discharge(core, law)?;
-            if let (Some(c), Some(key)) = (cache, cache_key.as_ref())
-                && matches!(
-                    computed.status,
-                    LawProofStatus::Proved | LawProofStatus::Refuted
-                )
-            {
-                let _ = store_cached_law_verdict(c, key, &computed);
+            let computed = discharge(session, core, law)?;
+            if let (Some(c), Some(key)) = (ctx, cache_key.as_ref()) {
+                let _ = store_cached_law_verdict(c.cache, key, &computed);
             }
             (computed, false)
         };
@@ -384,7 +415,10 @@ fn prove_core_laws_impl(
                 "syntactic guard contradiction".into(),
             )
         } else if let Some(query) = &pair.query {
-            match run_z3(&query.script())? {
+            let (outcome, hit) =
+                cached_query(session, ctx, Z3ObligationClass::Overlap, &query.script())?;
+            report.cache_hits += usize::from(hit);
+            match outcome {
                 Z3Outcome::Unsat => (
                     OverlapZ3Status::Disjoint,
                     "Z3 proved guards mutually unsatisfiable".into(),
@@ -417,33 +451,137 @@ fn prove_core_laws_impl(
 
     for (location, query) in &core.smt.bounds {
         for (op, smt) in query.bounds() {
-            report.record_bound(location, op, run_z3(&smt)?);
+            let (outcome, hit) = cached_query(session, ctx, Z3ObligationClass::Bound, &smt)?;
+            report.cache_hits += usize::from(hit);
+            report.record_bound(location, op, outcome);
         }
     }
     Ok(report)
 }
 
-fn z3_law_cache_key(toolchain: &ToolchainId, table: &CoreDigestTable, law: &Law) -> CacheKey {
-    let owned_scripts: Vec<(String, String)> = law
+/// Decided Z3 outcome persisted for overlap and bounds obligations. `unknown` and tool errors have
+/// no representation, so they cannot be persisted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+enum CachedZ3Outcome {
+    Unsat,
+    Sat { model: String },
+}
+
+impl CachedZ3Outcome {
+    fn from_outcome(outcome: &Z3Outcome) -> Option<Self> {
+        match outcome {
+            Z3Outcome::Unsat => Some(Self::Unsat),
+            Z3Outcome::Sat(model) => Some(Self::Sat {
+                model: model.clone(),
+            }),
+            Z3Outcome::Unknown(_) | Z3Outcome::ToolError(_) => None,
+        }
+    }
+
+    fn into_outcome(self) -> Z3Outcome {
+        match self {
+            Self::Unsat => Z3Outcome::Unsat,
+            Self::Sat { model } => Z3Outcome::Sat(model),
+        }
+    }
+
+    const fn artifact_kind(&self) -> CacheArtifactKind {
+        match self {
+            Self::Unsat => CacheArtifactKind::Z3Proof,
+            Self::Sat { .. } => CacheArtifactKind::Z3Refutation,
+        }
+    }
+}
+
+fn z3_query_cache_key(ctx: &ProveCache<'_>, class: Z3ObligationClass, script: &str) -> CacheKey {
+    Z3QueryOutcomeKey {
+        class,
+        encoding_version: Z3_ENC_VERSION,
+        resource_limit: Z3_DEFAULT_RLIMIT,
+        z3_identity: &ctx.z3_identity,
+        script,
+    }
+    .to_cache_key(ctx.toolchain.clone())
+}
+
+fn lookup_cached_outcome(cache: &dyn ArtifactCache, key: &CacheKey) -> Option<Z3Outcome> {
+    let digest = cache.get_ref(Z3_QUERY_REF_NAMESPACE, key).ok()??;
+    let blob = cache.get_blob(&digest).ok()??;
+    if blob.schema != Z3_QUERY_SCHEMA {
+        return None;
+    }
+    let cached: CachedZ3Outcome = serde_json::from_slice(&blob.payload).ok()?;
+    (cached.artifact_kind() == blob.kind).then(|| cached.into_outcome())
+}
+
+fn store_cached_outcome(
+    cache: &dyn ArtifactCache,
+    key: &CacheKey,
+    outcome: &Z3Outcome,
+) -> Result<(), super::cache::CacheError> {
+    let Some(cached) = CachedZ3Outcome::from_outcome(outcome) else {
+        return Ok(());
+    };
+    let payload = serde_json::to_vec(&cached)
+        .map_err(|e| super::cache::CacheError::Serialization(e.to_string()))?;
+    let lease = cache.acquire_lease(Z3_QUERY_REF_NAMESPACE)?;
+    let digest = cache.put_blob(cached.artifact_kind(), Z3_QUERY_SCHEMA, &[], &payload)?;
+    cache.put_ref(Z3_QUERY_REF_NAMESPACE, key, digest)?;
+    drop(lease);
+    Ok(())
+}
+
+/// Runs `smt` in `session`, serving and persisting decided outcomes through `ctx`. Returns the
+/// outcome and whether it was a cache hit.
+fn cached_query(
+    session: &mut Z3Session,
+    ctx: Option<&ProveCache<'_>>,
+    class: Z3ObligationClass,
+    smt: &str,
+) -> Result<(Z3Outcome, bool), LangError> {
+    let script = deterministic_script(smt);
+    let Some(ctx) = ctx else {
+        return Ok((session.query(&script)?, false));
+    };
+    let key = z3_query_cache_key(ctx, class, &script);
+    if let Some(outcome) = lookup_cached_outcome(ctx.cache, &key) {
+        return Ok((outcome, true));
+    }
+    let outcome = session.query(&script)?;
+    let _ = store_cached_outcome(ctx.cache, &key, &outcome);
+    Ok((outcome, false))
+}
+
+fn z3_law_cache_key(ctx: &ProveCache<'_>, law: &Law) -> CacheKey {
+    let deterministic = |script: String| deterministic_script(&script).into_owned();
+    let cases: Vec<Z3LawCaseScripts> = law
         .cases
         .as_ref()
         .map(|cs| {
             cs.iter()
-                .map(|(name, query)| (name.clone(), query.script()))
+                .map(|(name, query)| Z3LawCaseScripts {
+                    name: name.clone(),
+                    intermediate_safety: query.intermediate_safety().map(deterministic),
+                    script: deterministic(query.script()),
+                    premises_only: query.premises_only_script().map(deterministic),
+                })
                 .collect()
         })
         .unwrap_or_default();
     Z3LawVerdictKey {
         encoding_version: Z3_ENC_VERSION,
         resource_limit: Z3_DEFAULT_RLIMIT,
+        z3_identity: &ctx.z3_identity,
         law: &law.name,
-        law_digest: table
+        law_digest: ctx
+            .table
             .defs
             .get(&(DeclNamespace::Law, law.name.clone()))
             .map(|d| d.transitive),
-        cases: &owned_scripts,
+        cases: &cases,
     }
-    .to_cache_key(toolchain.clone())
+    .to_cache_key(ctx.toolchain.clone())
 }
 
 fn lookup_cached_law_verdict(
@@ -495,7 +633,11 @@ fn store_cached_law_verdict(
     Ok(())
 }
 
-fn discharge(core: &CoreProgram, law: &Law) -> Result<LawProofEntry, LangError> {
+fn discharge(
+    session: &mut Z3Session,
+    core: &CoreProgram,
+    law: &Law,
+) -> Result<LawProofEntry, LangError> {
     let entry = |status, detail| {
         Ok(LawProofEntry {
             name: law.name.clone(),
@@ -513,7 +655,7 @@ fn discharge(core: &CoreProgram, law: &Law) -> Result<LawProofEntry, LangError> 
     let mut vacuous_cases = 0_usize;
     for (name, query) in cases {
         if let Some(check) = query.intermediate_safety() {
-            match run_z3(&check)? {
+            match session.query(&check)? {
                 Z3Outcome::Unsat => {}
                 Z3Outcome::ToolError(msg) => return entry(LawProofStatus::ToolError, Some(msg)),
                 Z3Outcome::Sat(_) | Z3Outcome::Unknown(_) => {
@@ -524,11 +666,11 @@ fn discharge(core: &CoreProgram, law: &Law) -> Result<LawProofEntry, LangError> 
                 }
             }
         }
-        match run_z3(&query.script())? {
+        match session.query(&query.script())? {
             Z3Outcome::Unsat => {
                 if let Some(prem_script) = query.premises_only_script() {
                     vacuity_checked += 1;
-                    match run_z3(&prem_script)? {
+                    match session.query(&prem_script)? {
                         Z3Outcome::Unsat => vacuous_cases += 1,
                         Z3Outcome::Sat(_) => {}
                         Z3Outcome::Unknown(msg) => {
@@ -671,6 +813,7 @@ fn parse_z3_int_model(model: &str) -> BTreeMap<String, String> {
 }
 
 fn check_property(
+    session: &mut Z3Session,
     label: &str,
     obligation: Option<super::smt_ir::properties::Obligation>,
     expect_sat: bool,
@@ -678,7 +821,7 @@ fn check_property(
     let Some(test) = obligation else {
         return Some(format!("{label} unknown (outside typed SMT fragment)"));
     };
-    match run_z3(&test.query.script()) {
+    match session.query(&test.query.script()) {
         Ok(Z3Outcome::Sat(_)) if expect_sat => None,
         Ok(Z3Outcome::Unsat) if !expect_sat => None,
         Ok(Z3Outcome::Unsat) => Some(format!("{label} (UNSAT)")),
@@ -707,9 +850,11 @@ pub fn progress(
     deadlock_free: bool,
 ) -> Vec<String> {
     use super::smt_ir::properties::{covered, live};
+    let mut session = Z3Session::new();
     let mut gaps = vec![];
     for r in &m.rules {
         gaps.extend(check_property(
+            &mut session,
             &format!("dead rule {}", r.name),
             live(core, m, r),
             true,
@@ -724,6 +869,7 @@ pub fn progress(
             .chain(m.states.is_empty().then_some(None))
         {
             gaps.extend(check_property(
+                &mut session,
                 &format!("stuck state {}", state.unwrap_or("(stateless)")),
                 covered(core, m, state),
                 false,
@@ -741,6 +887,7 @@ pub fn noninterference(
     secrets: &[String],
 ) -> Vec<String> {
     use super::smt_ir::properties::independent;
+    let mut session = Z3Session::new();
     let mut gaps = vec![];
     for r in &m.rules {
         for (outputs, label) in [
@@ -748,6 +895,7 @@ pub fn noninterference(
             (true, "public output/event leak"),
         ] {
             gaps.extend(check_property(
+                &mut session,
                 &format!("{} {label}", r.name),
                 independent(core, m, r, secrets, outputs),
                 false,
@@ -757,6 +905,7 @@ pub fn noninterference(
     gaps
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Z3Outcome {
     Unsat,
     Sat(String),
@@ -764,86 +913,292 @@ enum Z3Outcome {
     ToolError(String),
 }
 
+/// Runs one query in a fresh single-use Z3 worker.
 fn run_z3(smt: &str) -> Result<Z3Outcome, LangError> {
-    let mut child = kayo_process::StreamingChild::spawn(
-        &kayo_process::ProcessSpec::new("z3").args(["-in", "-smt2"]),
-    )
-    .map_err(|e| LangError::Backend {
-        backend: "z3-prove",
-        detail: format!("failed to spawn `z3`: {e}"),
-    })?;
+    Z3Session::new().query(smt)
+}
 
-    let mut stdin = child.take_stdin().ok_or_else(|| LangError::Backend {
-        backend: "z3-prove",
-        detail: "failed to capture z3 stdin".into(),
-    })?;
-    let stdout = child.take_stdout().ok_or_else(|| LangError::Backend {
-        backend: "z3-prove",
-        detail: "failed to capture z3 stdout".into(),
-    })?;
-    let mut stderr = child.take_stderr().ok_or_else(|| LangError::Backend {
-        backend: "z3-prove",
-        detail: "failed to capture z3 stderr".into(),
-    })?;
+fn is_wall_clock_timeout_option(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("(set-option :timeout") || line.starts_with("(set-option :smt.timeout")
+}
 
-    stdin
-        .write_all(format!("{smt}(check-sat)\n").as_bytes())
-        .and_then(|()| stdin.flush())
-        .map_err(|e| LangError::Backend {
-            backend: "z3-prove",
-            detail: e.to_string(),
-        })?;
-
-    let mut reader = BufReader::new(stdout);
-    let mut first_line_buf = String::new();
-    let _ = reader.read_line(&mut first_line_buf);
-    let first_line = first_line_buf.trim().to_owned();
-
-    if first_line == "sat" {
-        let _ = stdin.write_all(b"(get-model)\n");
-        let _ = stdin.flush();
+/// Returns `smt` with every wall-clock timeout option removed and a `:rlimit` option guaranteed,
+/// so the verdict depends only on the script, the solver identity, and the resource limit.
+fn deterministic_script(smt: &str) -> Cow<'_, str> {
+    let has_timeout = smt.lines().any(is_wall_clock_timeout_option);
+    let has_rlimit = smt
+        .lines()
+        .any(|line| line.trim_start().starts_with("(set-option :rlimit"));
+    if !has_timeout && has_rlimit {
+        return Cow::Borrowed(smt);
     }
-    drop(stdin);
+    let mut out = String::with_capacity(smt.len() + 40);
+    if !has_rlimit {
+        let _ = writeln!(out, "(set-option :rlimit {Z3_DEFAULT_RLIMIT})");
+    }
+    for line in smt.lines().filter(|line| !is_wall_clock_timeout_option(line)) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    Cow::Owned(out)
+}
 
-    let model = if first_line == "sat" {
-        let mut rest = String::new();
-        let _ = reader.read_to_string(&mut rest);
-        rest.lines().collect::<Vec<_>>().join(" ").trim().to_owned()
-    } else {
-        let mut drain = String::new();
-        let _ = reader.read_to_string(&mut drain);
-        String::new()
-    };
+/// Complete command text submitted for one query: `(reset)`, the deterministic script, and
+/// `(check-sat)`. The caller appends the sync `(echo ...)`.
+fn query_frame(smt: &str) -> String {
+    let script = deterministic_script(smt);
+    let mut frame = String::with_capacity(script.len() + 24);
+    frame.push_str("(reset)\n");
+    frame.push_str(&script);
+    if !script.ends_with('\n') {
+        frame.push('\n');
+    }
+    frame.push_str("(check-sat)\n");
+    frame
+}
 
-    let mut stderr_text = String::new();
-    let _ = stderr.read_to_string(&mut stderr_text);
-    let status = child.wait().map_err(|e| LangError::Backend {
+thread_local! {
+    static Z3_SPAWNS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+fn z3_spawns_on_this_thread() -> u64 {
+    Z3_SPAWNS.with(Cell::get)
+}
+
+fn z3_backend_error(detail: impl Into<String>) -> LangError {
+    LangError::Backend {
         backend: "z3-prove",
-        detail: e.to_string(),
-    })?;
+        detail: detail.into(),
+    }
+}
 
-    let stderr_trimmed = stderr_text.trim();
-    if !stderr_trimmed.is_empty() {
-        return Ok(Z3Outcome::ToolError(format!(
-            "z3 stderr: {stderr_trimmed}"
-        )));
-    }
-    if first_line.starts_with("(error") {
-        return Ok(Z3Outcome::ToolError(format!("z3 error: {first_line}")));
-    }
-    if !status.success() {
-        return Ok(Z3Outcome::ToolError(format!(
-            "z3 exited with status {status}: {first_line}"
-        )));
+fn session_nonce() -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.finish()
+}
+
+/// Result of one framed request/response exchange with a worker.
+enum Exchange {
+    /// Every output line before the sync tag.
+    Lines(Vec<String>),
+    /// The worker closed stdout or an I/O error occurred.
+    Lost(String),
+    /// The parent-side wall-clock guard killed the worker.
+    WallGuard,
+}
+
+/// Result of one query attempt on a worker.
+enum Attempt {
+    /// The worker answered within the framing protocol. `healthy == false` retires the worker.
+    Answered { outcome: Z3Outcome, healthy: bool },
+    /// The worker died or the pipe broke mid-query.
+    Lost(String),
+    /// The parent-side wall-clock guard killed the worker.
+    WallGuard,
+}
+
+/// One live `z3 -in -smt2` process. Field order makes `Drop` close stdin before the process group
+/// is killed and reaped.
+struct Z3Worker {
+    stdin: BufWriter<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    nonce: u64,
+    seq: u64,
+    served: u64,
+    spawned_at: Instant,
+    child: kayo_process::StreamingChild,
+}
+
+impl Z3Worker {
+    fn spawn() -> Result<Self, LangError> {
+        let z3 = kayo_process::tools::resolved_z3()
+            .ok_or_else(|| z3_backend_error("z3 not found"))?;
+        let mut child = kayo_process::StreamingChild::spawn(
+            &kayo_process::ProcessSpec::new(&z3.path)
+                .args(["-in", "-smt2"])
+                .timeout(Z3_WALL_GUARD)
+                .stderr_mode(kayo_process::StderrMode::DrainTail {
+                    max_bytes: Z3_STDERR_TAIL_BYTES,
+                }),
+        )
+        .map_err(|e| z3_backend_error(format!("failed to spawn `z3`: {e}")))?;
+        Z3_SPAWNS.with(|n| n.set(n.get() + 1));
+        let stdin = child
+            .take_stdin()
+            .ok_or_else(|| z3_backend_error("failed to capture z3 stdin"))?;
+        let stdout = child
+            .take_stdout()
+            .ok_or_else(|| z3_backend_error("failed to capture z3 stdout"))?;
+        Ok(Self {
+            stdin: BufWriter::new(stdin),
+            stdout: BufReader::new(stdout),
+            nonce: session_nonce(),
+            seq: 0,
+            served: 0,
+            spawned_at: Instant::now(),
+            child,
+        })
     }
 
-    match first_line.as_str() {
-        "unsat" => Ok(Z3Outcome::Unsat),
-        "sat" => Ok(Z3Outcome::Sat(model)),
-        "unknown" => Ok(Z3Outcome::Unknown("unknown".to_owned())),
-        other => Ok(Z3Outcome::ToolError(format!(
-            "unexpected z3 output: {other}"
-        ))),
+    fn retired(&self) -> bool {
+        self.spawned_at.elapsed() >= Z3_RECYCLE_AGE || !self.child.stderr_tail().is_empty()
+    }
+
+    fn lost(&self, reason: &str) -> Exchange {
+        if self.child.timed_out() {
+            return Exchange::WallGuard;
+        }
+        let stderr = self.child.stderr_tail();
+        let stderr = stderr.trim();
+        if stderr.is_empty() {
+            Exchange::Lost(reason.to_owned())
+        } else {
+            Exchange::Lost(format!("{reason}; z3 stderr: {stderr}"))
+        }
+    }
+
+    /// Sends `commands` followed by a unique `(echo ...)` tag and collects output up to the tag.
+    fn exchange(&mut self, commands: &str) -> Exchange {
+        self.seq += 1;
+        let tag = format!("{Z3_SYNC_TAG_PREFIX}-{:016x}-{}", self.nonce, self.seq);
+        let sent = self
+            .stdin
+            .write_all(commands.as_bytes())
+            .and_then(|()| writeln!(self.stdin, "(echo \"{tag}\")"))
+            .and_then(|()| self.stdin.flush());
+        if let Err(e) = sent {
+            return self.lost(&format!("failed to write to z3: {e}"));
+        }
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match self.stdout.read_line(&mut line) {
+                Ok(0) => return self.lost("z3 closed stdout"),
+                Ok(_) => {}
+                Err(e) => return self.lost(&format!("failed to read from z3: {e}")),
+            }
+            let text = line.trim_end_matches(['\n', '\r']);
+            if text.trim() == tag {
+                return Exchange::Lines(lines);
+            }
+            lines.push(text.to_owned());
+        }
+    }
+
+    fn answered(outcome: Z3Outcome, healthy: bool) -> Attempt {
+        Attempt::Answered { outcome, healthy }
+    }
+
+    fn run(&mut self, smt: &str) -> Attempt {
+        self.served += 1;
+        let lines = match self.exchange(&query_frame(smt)) {
+            Exchange::Lines(lines) => lines,
+            Exchange::Lost(reason) => return Attempt::Lost(reason),
+            Exchange::WallGuard => return Attempt::WallGuard,
+        };
+        let mut answer: Option<&str> = None;
+        for line in lines
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            if line.starts_with("(error") {
+                return Self::answered(Z3Outcome::ToolError(format!("z3 error: {line}")), false);
+            }
+            if answer.is_some() || !matches!(line, "sat" | "unsat" | "unknown") {
+                return Self::answered(
+                    Z3Outcome::ToolError(format!("unexpected z3 output: {line}")),
+                    false,
+                );
+            }
+            answer = Some(line);
+        }
+        let stderr = self.child.stderr_tail();
+        if !stderr.trim().is_empty() {
+            return Self::answered(
+                Z3Outcome::ToolError(format!("z3 stderr: {}", stderr.trim())),
+                false,
+            );
+        }
+        match answer {
+            Some("unsat") => Self::answered(Z3Outcome::Unsat, true),
+            Some("unknown") => Self::answered(Z3Outcome::Unknown("unknown".to_owned()), true),
+            Some(_) => match self.exchange("(get-model)\n") {
+                Exchange::Lines(model) => {
+                    if let Some(err) = model.iter().find(|l| l.trim_start().starts_with("(error")) {
+                        return Self::answered(
+                            Z3Outcome::ToolError(format!("z3 error: {}", err.trim())),
+                            false,
+                        );
+                    }
+                    Self::answered(Z3Outcome::Sat(model.join(" ").trim().to_owned()), true)
+                }
+                Exchange::Lost(reason) => Attempt::Lost(reason),
+                Exchange::WallGuard => Attempt::WallGuard,
+            },
+            None => Self::answered(
+                Z3Outcome::ToolError("unexpected z3 output: no check-sat answer".to_owned()),
+                false,
+            ),
+        }
+    }
+}
+
+/// Persistent Z3 session reused across every query of one verification batch.
+///
+/// The worker is spawned lazily on the first query, so a batch served entirely from the artifact
+/// cache spawns no process.
+/// A worker is retired after any unhealthy answer, transport failure, wall-guard kill, stderr
+/// output, or once it is older than `Z3_RECYCLE_AGE`.
+/// A transport failure on a reused worker is retried once on a fresh worker.
+struct Z3Session {
+    worker: Option<Z3Worker>,
+}
+
+impl Z3Session {
+    const fn new() -> Self {
+        Self { worker: None }
+    }
+
+    fn worker(&mut self) -> Result<&mut Z3Worker, LangError> {
+        if self.worker.as_ref().is_some_and(Z3Worker::retired) {
+            self.worker = None;
+        }
+        if self.worker.is_none() {
+            self.worker = Some(Z3Worker::spawn()?);
+        }
+        self.worker
+            .as_mut()
+            .ok_or_else(|| z3_backend_error("z3 session has no worker"))
+    }
+
+    fn query(&mut self, smt: &str) -> Result<Z3Outcome, LangError> {
+        let mut retried = false;
+        loop {
+            let worker = self.worker()?;
+            let reused = worker.served > 0;
+            let attempt = worker.run(smt);
+            if !matches!(attempt, Attempt::Answered { healthy: true, .. }) {
+                self.worker = None;
+            }
+            match attempt {
+                Attempt::Answered { outcome, .. } => return Ok(outcome),
+                Attempt::WallGuard => {
+                    return Ok(Z3Outcome::Unknown(format!(
+                        "z3 exceeded the {}s parent wall-clock guard",
+                        Z3_WALL_GUARD.as_secs()
+                    )));
+                }
+                Attempt::Lost(_) if reused && !retried => retried = true,
+                Attempt::Lost(reason) => return Ok(Z3Outcome::ToolError(reason)),
+            }
+        }
     }
 }
 
@@ -869,77 +1224,109 @@ pub fn check_rule_window_reachability(
     rule_a: &str,
     rule_b: &str,
 ) -> (RuleWindowProofStatus, String) {
+    let verdict = rule_window_verdict(core, machine, rule_a, rule_b);
+    (verdict.status, verdict.detail)
+}
+
+/// Rule-window verdict plus whether it is a deterministic function of the cache key inputs.
+struct RuleWindowVerdict {
+    status: RuleWindowProofStatus,
+    detail: String,
+    cacheable: bool,
+}
+
+impl RuleWindowVerdict {
+    fn decided(status: RuleWindowProofStatus, detail: impl Into<String>) -> Self {
+        Self {
+            status,
+            detail: detail.into(),
+            cacheable: true,
+        }
+    }
+
+    const fn inconclusive(detail: String) -> Self {
+        Self {
+            status: RuleWindowProofStatus::Unknown,
+            detail,
+            cacheable: false,
+        }
+    }
+}
+
+fn rule_window_verdict(
+    core: &CoreProgram,
+    machine: &str,
+    rule_a: &str,
+    rule_b: &str,
+) -> RuleWindowVerdict {
     let schema = crate::lang::coverage::CoverageSchema::from_program(core);
     let (Some(&id_a), Some(&id_b)) = (
         schema.rule_index.get(&(machine.to_owned(), rule_a.to_owned())),
         schema.rule_index.get(&(machine.to_owned(), rule_b.to_owned())),
     ) else {
-        return (
+        return RuleWindowVerdict::decided(
             RuleWindowProofStatus::Unknown,
             format!("unknown rule in `{machine}`: `{rule_a}` or `{rule_b}`"),
         );
     };
     if !schema.static_rule_windows.contains(&(id_a, id_b)) {
-        return (
+        return RuleWindowVerdict::decided(
             RuleWindowProofStatus::Unreachable,
-            "statically incompatible machine typestates".to_owned(),
+            "statically incompatible machine typestates",
         );
     }
     let Some((query, abstracted)) =
         super::smt_ir::lower_rule_window(core, machine, rule_a, rule_b)
     else {
-        return (
+        return RuleWindowVerdict::decided(
             RuleWindowProofStatus::Unknown,
-            "rule window outside scalar-projected SMT fragment".to_owned(),
+            "rule window outside scalar-projected SMT fragment",
         );
     };
     if query.contradictory() {
-        return (
+        return RuleWindowVerdict::decided(
             RuleWindowProofStatus::Unreachable,
-            "contradictory scalar guards".to_owned(),
+            "contradictory scalar guards",
         );
     }
     let Some(script) = query.premises_only_script() else {
-        return (
+        return RuleWindowVerdict::decided(
             RuleWindowProofStatus::Unknown,
-            "no SMT guards generated for rule window".to_owned(),
+            "no SMT guards generated for rule window",
         );
     };
     if !z3_available() {
-        return (
-            RuleWindowProofStatus::Unknown,
-            "z3 binary not available on PATH".to_owned(),
-        );
+        return RuleWindowVerdict::inconclusive("z3 binary not available on PATH".to_owned());
     }
     match run_z3(&script) {
-        Ok(Z3Outcome::Unsat) => (
+        Ok(Z3Outcome::Unsat) => RuleWindowVerdict::decided(
             RuleWindowProofStatus::Unreachable,
             if abstracted {
-                "proved unreachable by Z3 (sound scalar-tape projection)".to_owned()
+                "proved unreachable by Z3 (sound scalar-tape projection)"
             } else {
-                "proved unreachable by Z3".to_owned()
+                "proved unreachable by Z3"
             },
         ),
         Ok(Z3Outcome::Sat(model)) => {
             if abstracted {
                 // Invariant I-8: UF-abstracted or scalar-projected SAT models are NEVER verified
                 // witnesses — return Unknown so downstream never trusts a spurious UF model!
-                (
+                RuleWindowVerdict::decided(
                     RuleWindowProofStatus::Unknown,
-                    "UF/projected SAT model rejected (not a verified witness)".to_owned(),
+                    "UF/projected SAT model rejected (not a verified witness)",
                 )
             } else {
-                (
+                RuleWindowVerdict::decided(
                     RuleWindowProofStatus::ReachableHint,
                     format!("reachable hint: {model}"),
                 )
             }
         }
-        Ok(Z3Outcome::Unknown(msg)) => (RuleWindowProofStatus::Unknown, format!("z3 unknown: {msg}")),
+        Ok(Z3Outcome::Unknown(msg)) => RuleWindowVerdict::inconclusive(format!("z3 unknown: {msg}")),
         Ok(Z3Outcome::ToolError(msg)) => {
-            (RuleWindowProofStatus::Unknown, format!("z3 tool error: {msg}"))
+            RuleWindowVerdict::inconclusive(format!("z3 tool error: {msg}"))
         }
-        Err(err) => (RuleWindowProofStatus::Unknown, format!("z3 failed: {err}")),
+        Err(err) => RuleWindowVerdict::inconclusive(format!("z3 failed: {err}")),
     }
 }
 
@@ -950,9 +1337,11 @@ struct CachedRuleWindowVerdict {
 }
 
 /// Cached version of [`check_rule_window_reachability`] keyed by the machine's transitive World-1
-/// digest, `(machine, rule_a, rule_b)`, and live `z3_version` + `Z3_ENC_VERSION`.
+/// digest, `(machine, rule_a, rule_b)`, the resolved `z3` path and version, `Z3_ENC_VERSION`,
+/// and `Z3_DEFAULT_RLIMIT`.
 ///
 /// Reuses `cache` when provided; falls back to direct Z3 execution when `cache` is `None`.
+/// Solver `unknown`, tool errors, and an unavailable `z3` are never cached.
 #[must_use]
 pub fn check_rule_window_reachability_cached(
     core: &CoreProgram,
@@ -966,7 +1355,7 @@ pub fn check_rule_window_reachability_cached(
     let Some(cache) = cache else {
         return check_rule_window_reachability(core, machine, rule_a, rule_b);
     };
-    let z3_ver = z3_version().unwrap_or_else(|| "none".to_owned());
+    let z3_identity = resolved_z3_identity();
     let key = Z3RuleWindowKey {
         machine_digest: table
             .defs
@@ -975,7 +1364,7 @@ pub fn check_rule_window_reachability_cached(
         machine,
         rule_a,
         rule_b,
-        z3_version: &z3_ver,
+        z3_identity: &z3_identity,
         encoding_version: Z3_ENC_VERSION,
         resource_limit: Z3_DEFAULT_RLIMIT,
     }
@@ -989,7 +1378,14 @@ pub fn check_rule_window_reachability_cached(
         return (cached.status, cached.detail);
     }
 
-    let (status, detail) = check_rule_window_reachability(core, machine, rule_a, rule_b);
+    let RuleWindowVerdict {
+        status,
+        detail,
+        cacheable,
+    } = rule_window_verdict(core, machine, rule_a, rule_b);
+    if !cacheable {
+        return (status, detail);
+    }
     let payload = CachedRuleWindowVerdict {
         status,
         detail: detail.clone(),
@@ -1211,16 +1607,271 @@ pub fn is_law_proved_for_waiver(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::{
-        LawProofStatus, prove_core_laws_with_z3, prove_core_laws_with_z3_cached, z3_available,
-        z3_version,
+        LawProofEntry, LawProofStatus, ProveCache, Z3_DEFAULT_RLIMIT, Z3Outcome, Z3Session,
+        cached_query, deterministic_script, lookup_cached_law_verdict, lookup_cached_outcome,
+        prove_core_laws_with_z3, prove_core_laws_with_z3_cached, query_frame, run_z3,
+        store_cached_law_verdict, store_cached_outcome, z3_available, z3_law_cache_key,
+        z3_query_cache_key, z3_spawns_on_this_thread, z3_version,
     };
-    use crate::lang::cache::{MemoryCache, ToolchainId};
+    use crate::lang::cache::{MemoryCache, ToolchainId, Z3ObligationClass};
+    use crate::lang::core_ir::CoreProgram;
     use crate::lang::elaborate_spec;
+
+    const MIXED_SPEC: &str = r"
+        fn bad_div(a: U8, b: U8) -> U8 { a / b }
+        fn req_div(a: U64, b: U64) -> U64 requires b > 0 { a / b }
+        machine M {
+            tapes { x: Int, y: Int }
+            rule a { x: v => 0 } where { requires v > 3; }
+            rule b { y: v => 0 } where { requires v <= 3; }
+        }
+        machine N {
+            tapes { x: Int }
+            rule lo { x: v => 0 } where { requires v > 3; }
+            rule hi { x: v => 1 } where { requires v < 2; }
+        }
+        law good_add: forall x: Int . x + 0 == x;
+        law bad_gt: forall x: Int . x > 10;
+        law implied: forall x: Int . (x > 5) ==> (x > 3);
+        law impossible: forall x: Int . (x > 5 && x < 3) ==> (1 == 2);
+    ";
+
+    const FERMAT_CUBES_RLIMIT_1: &str = "(set-logic ALL)\n(set-option :rlimit 1)\n\
+        (declare-const x Int)\n(declare-const y Int)\n(declare-const z Int)\n\
+        (assert (and (> x 0) (> y 0) (> z 0)))\n\
+        (assert (= (+ (* x x x) (* y y y)) (* z z z)))\n";
+
+    const MALFORMED: &str = "(set-logic ALL)\n(assert kayo_undeclared_symbol)\n";
+
+    /// Every SMT script a full `prove_core_laws_with_z3` batch may submit for `core`.
+    fn obligation_scripts(core: &CoreProgram) -> Vec<String> {
+        let mut out = Vec::new();
+        for law in &core.smt.laws {
+            for (_, query) in law.cases.iter().flatten() {
+                out.extend(query.intermediate_safety());
+                out.push(query.script());
+                out.extend(query.premises_only_script());
+            }
+        }
+        for pair in &core.smt.pairs {
+            if let Some(query) = &pair.query {
+                out.push(query.script());
+            }
+        }
+        for (_, query) in &core.smt.bounds {
+            out.extend(query.bounds().into_iter().map(|(_, smt)| smt));
+        }
+        out
+    }
+
+    fn test_ctx<'a>(cache: &'a MemoryCache, tc: &'a ToolchainId) -> ProveCache<'a> {
+        ProveCache {
+            cache,
+            toolchain: tc,
+            table: elaborate_spec("law t: true;").expect("fixture").digest_table(),
+            z3_identity: b"z3:test".to_vec(),
+        }
+    }
+
+    #[test]
+    fn submitted_smt_has_no_wall_clock_timeout_and_one_rlimit() {
+        let core = elaborate_spec(MIXED_SPEC).expect("mixed fixture");
+        let scripts = obligation_scripts(&core);
+        assert!(scripts.len() >= 8, "{} scripts", scripts.len());
+        assert!(!core.smt.pairs.is_empty() && !core.smt.bounds.is_empty());
+        let rlimit = format!("(set-option :rlimit {Z3_DEFAULT_RLIMIT})");
+        for script in &scripts {
+            let frame = query_frame(script);
+            assert!(!frame.contains(":timeout"), "{frame}");
+            assert_eq!(frame.matches(rlimit.as_str()).count(), 1, "{frame}");
+            assert!(frame.starts_with("(reset)\n") && frame.ends_with("(check-sat)\n"));
+        }
+        assert_eq!(
+            deterministic_script("(set-logic ALL)\n(set-option :timeout 5000)\n(assert true)\n"),
+            format!("{rlimit}\n(set-logic ALL)\n(assert true)\n")
+        );
+        let clean = "(set-option :rlimit 7)\n(assert true)\n";
+        assert!(matches!(deterministic_script(clean), Cow::Borrowed(s) if s == clean));
+        assert!(
+            !deterministic_script("(set-option :smt.timeout 10)\n(set-option :rlimit 7)\n")
+                .contains("timeout")
+        );
+    }
+
+    #[test]
+    fn unknown_and_tool_errors_are_never_cached() {
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::ephemeral();
+        let ctx = test_ctx(&cache, &tc);
+        for (i, outcome) in [
+            Z3Outcome::Unknown("unknown".into()),
+            Z3Outcome::Unknown("z3 exceeded the 900s parent wall-clock guard".into()),
+            Z3Outcome::ToolError("z3 error".into()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for class in [Z3ObligationClass::Overlap, Z3ObligationClass::Bound] {
+                let key = z3_query_cache_key(&ctx, class, &format!("(assert (= {i} {i}))"));
+                store_cached_outcome(&cache, &key, outcome).expect("store");
+                assert_eq!(lookup_cached_outcome(&cache, &key), None);
+            }
+        }
+        let law_core = elaborate_spec("law l: forall x: Int . x == x;").expect("law fixture");
+        let law_key = z3_law_cache_key(&ctx, &law_core.smt.laws[0]);
+        for status in [LawProofStatus::Unknown, LawProofStatus::ToolError] {
+            let entry = LawProofEntry {
+                name: "l".into(),
+                status,
+                detail: Some("not decided".into()),
+            };
+            store_cached_law_verdict(&cache, &law_key, &entry).expect("store law");
+            assert_eq!(lookup_cached_law_verdict(&cache, &law_key).expect("lookup"), None);
+        }
+        assert_eq!(cache.blob_count(), 0);
+
+        let key = z3_query_cache_key(&ctx, Z3ObligationClass::Overlap, "(assert true)");
+        let sat = Z3Outcome::Sat("(model)".into());
+        store_cached_outcome(&cache, &key, &sat).expect("store sat");
+        assert_eq!(lookup_cached_outcome(&cache, &key), Some(sat));
+        let bound_key = z3_query_cache_key(&ctx, Z3ObligationClass::Bound, "(assert true)");
+        assert_eq!(lookup_cached_outcome(&cache, &bound_key), None);
+        let other_z3 = ProveCache {
+            z3_identity: b"z3:other".to_vec(),
+            ..test_ctx(&cache, &tc)
+        };
+        let other_key =
+            z3_query_cache_key(&other_z3, Z3ObligationClass::Overlap, "(assert true)");
+        assert_eq!(lookup_cached_outcome(&cache, &other_key), None);
+    }
+
+    #[test]
+    fn solver_unknown_and_errors_skip_cache_and_retire_worker() {
+        if !z3_available() {
+            return;
+        }
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::ephemeral();
+        let ctx = test_ctx(&cache, &tc);
+        let mut session = Z3Session::new();
+        let before = z3_spawns_on_this_thread();
+        for _ in 0..2 {
+            let (outcome, hit) = cached_query(
+                &mut session,
+                Some(&ctx),
+                Z3ObligationClass::Bound,
+                FERMAT_CUBES_RLIMIT_1,
+            )
+            .expect("rlimit query");
+            assert!(matches!(outcome, Z3Outcome::Unknown(_)), "{outcome:?}");
+            assert!(!hit);
+        }
+        assert_eq!(z3_spawns_on_this_thread() - before, 1, "unknown keeps the worker");
+        let (outcome, hit) =
+            cached_query(&mut session, Some(&ctx), Z3ObligationClass::Overlap, MALFORMED)
+                .expect("malformed query");
+        assert!(matches!(outcome, Z3Outcome::ToolError(_)), "{outcome:?}");
+        assert!(!hit);
+        assert_eq!(cache.blob_count(), 0);
+
+        let sat = "(set-logic ALL)\n(declare-const v0 Int)\n(assert (= v0 7))\n";
+        let (outcome, _) =
+            cached_query(&mut session, Some(&ctx), Z3ObligationClass::Overlap, sat)
+                .expect("recovered query");
+        assert!(matches!(&outcome, Z3Outcome::Sat(model) if model.contains("v0")), "{outcome:?}");
+        assert_eq!(z3_spawns_on_this_thread() - before, 2, "the error retired the worker");
+        assert_eq!(cache.blob_count(), 1);
+        let (cached, hit) =
+            cached_query(&mut session, Some(&ctx), Z3ObligationClass::Overlap, sat)
+                .expect("cached query");
+        assert!(hit);
+        assert_eq!(cached, outcome);
+    }
+
+    #[test]
+    fn all_three_obligation_classes_hit_cache_with_zero_warm_spawns() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(MIXED_SPEC).expect("mixed fixture");
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::ephemeral();
+
+        let before = z3_spawns_on_this_thread();
+        let cold = prove_core_laws_with_z3_cached(&core, &cache, &tc).expect("cold");
+        assert_eq!(z3_spawns_on_this_thread() - before, 1, "one worker per batch");
+        assert_eq!(cold.cache_hits, 0);
+        assert_eq!(cold.tool_errors, 0, "{}", cold.render_text());
+
+        let decided_laws = cold
+            .laws
+            .iter()
+            .filter(|l| matches!(l.status, LawProofStatus::Proved | LawProofStatus::Refuted))
+            .count();
+        let solver_overlaps = core
+            .smt
+            .pairs
+            .iter()
+            .filter(|p| !p.syntactic_disjoint && p.query.is_some())
+            .count();
+        let bound_queries: usize = core.smt.bounds.iter().map(|(_, q)| q.bounds().len()).sum();
+        assert_eq!(decided_laws, core.smt.laws.len());
+        assert!(solver_overlaps > 0, "fixture must exercise solver overlaps");
+        assert!(bound_queries > 0, "fixture must exercise bounds");
+
+        let before = z3_spawns_on_this_thread();
+        let warm = prove_core_laws_with_z3_cached(&core, &cache, &tc).expect("warm");
+        assert_eq!(z3_spawns_on_this_thread() - before, 0, "warm run spawns no z3");
+        assert_eq!(warm.cache_hits, decided_laws + solver_overlaps + bound_queries);
+        assert_eq!(warm.laws, cold.laws);
+        assert_eq!(warm.overlaps, cold.overlaps);
+        assert_eq!(warm.bounds_safe, cold.bounds_safe);
+        assert_eq!(warm.bounds_warnings, cold.bounds_warnings);
+
+        let uncached = prove_core_laws_with_z3(&core).expect("uncached");
+        assert_eq!(uncached.laws, cold.laws);
+        assert_eq!(uncached.overlaps, cold.overlaps);
+        assert_eq!(uncached.bounds_warnings, cold.bounds_warnings);
+    }
+
+    #[test]
+    fn persistent_session_agrees_with_fresh_single_queries() {
+        if !z3_available() {
+            return;
+        }
+        let core = elaborate_spec(MIXED_SPEC).expect("mixed fixture");
+        let mut scripts = obligation_scripts(&core);
+        scripts.push(FERMAT_CUBES_RLIMIT_1.to_owned());
+        let fresh: Vec<Z3Outcome> = scripts
+            .iter()
+            .map(|s| run_z3(s).expect("fresh z3"))
+            .collect();
+        assert!(fresh.iter().all(|o| !matches!(o, Z3Outcome::ToolError(_))), "{fresh:?}");
+        assert!(fresh.iter().any(|o| matches!(o, Z3Outcome::Sat(_))));
+        assert!(fresh.iter().any(|o| matches!(o, Z3Outcome::Unsat)));
+
+        let before = z3_spawns_on_this_thread();
+        let mut session = Z3Session::new();
+        let pooled: Vec<Z3Outcome> = scripts
+            .iter()
+            .map(|s| session.query(s).expect("pooled z3"))
+            .collect();
+        assert_eq!(pooled, fresh);
+        let mut reversed: Vec<Z3Outcome> = scripts
+            .iter()
+            .rev()
+            .map(|s| session.query(s).expect("pooled z3 reversed"))
+            .collect();
+        reversed.reverse();
+        assert_eq!(reversed, fresh);
+        assert_eq!(z3_spawns_on_this_thread() - before, 1, "one worker served every query");
+    }
 
     #[test]
     fn inconclusive_bounds_produce_warnings() {
-        use super::Z3Outcome;
         let core = elaborate_spec("test t { true }").expect("fixture");
         let mut report = prove_core_laws_with_z3(&core).expect("empty plan");
         for (result, reason) in [
@@ -1358,7 +2009,7 @@ mod tests {
         )
         .expect("laws");
         let cache = MemoryCache::new();
-        let tc = ToolchainId::dev();
+        let tc = ToolchainId::ephemeral();
 
         let first = prove_core_laws_with_z3_cached(&core, &cache, &tc).expect("first z3");
         assert_eq!(first.proved, 1);
@@ -1378,8 +2029,14 @@ mod tests {
         assert_eq!(second.cache_hits, 2);
         assert_eq!(second.laws, first.laws);
 
+        // A caller-supplied Z3 version never overrides the identity of the spawned binary.
+        let stale_z3 = ToolchainId::ephemeral().with_z3_version("Z3 version 9.99.9");
+        let overridden =
+            prove_core_laws_with_z3_cached(&core, &cache, &stale_z3).expect("stale z3 label");
+        assert_eq!(overridden.cache_hits, 2);
+
         // Toolchain change misses CAS cleanly.
-        let tc2 = ToolchainId::dev().with_z3_version("Z3 version 9.99.9");
+        let tc2 = ToolchainId::ephemeral().with_rustc_version("rustc 9.99.9");
         let third = prove_core_laws_with_z3_cached(&core, &cache, &tc2).expect("third z3");
         assert_eq!(third.cache_hits, 0);
     }

@@ -169,6 +169,7 @@ private theorem site_sound
     · contradiction
 
 theorem detect_sound
+    (reader : accept = (Builtin.Equality.reader (Backend.cache x)).accept x.signature x.readings)
     (free : ∀ s id p call, ((FreePart.find? x s id (holder s) p call).isSome = true ∨
         (FreeSequence.find? x s id (holder s) p call).isSome = true) →
       (catalogueFor b std rules).FreeFinal x id "empty" (holder s) p call)
@@ -187,8 +188,11 @@ theorem detect_sound
   split at found
   · contradiction
   split at found
-  · cases Option.some.inj found
-    exact (Registry.ticket_iff unwritten).mp (by decide)
+  next absent many =>
+    cases Option.some.inj found
+    rw [reader] at many
+    exact ⟨(Registry.ticket_iff unwritten).mp (by decide),
+      .collection fs held.1 held.2 (Bool.eq_false_iff.mpr absent) many⟩
   obtain ⟨r, got, rfl⟩ := Option.map_eq_some_iff.mp found
   have ok : r.checked x accept alive fs = true := by
     unfold read at got

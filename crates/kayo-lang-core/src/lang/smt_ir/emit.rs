@@ -1,8 +1,8 @@
 //! Encode closed queries only. Checks carry their path condition so an untaken
 //! branch cannot invalidate a law or hide a counterexample.
 use super::{
-    E, FW, Mode, Query, SmtArithOp, SmtBoolOp, SmtCmpOp, SmtFloatBinOp, SmtFloatUnaryOp, SmtOption,
-    SmtSort, W,
+    E, FW, Mode, Query, SmtArithOp, SmtBoolOp, SmtBvOp, SmtCmpOp, SmtFloatBinOp, SmtFloatUnaryOp,
+    SmtOption, SmtSort, W,
 };
 use std::fmt::Write as _;
 const U256_MAX_DEC: &str =
@@ -79,10 +79,85 @@ fn range(w: W, x: &str) -> String {
     format!("(<= {lo} {x} {hi})")
 }
 
+const fn bv_bits(w: W) -> u32 {
+    match w {
+        W::U8 => 8,
+        W::U16 => 16,
+        W::U32 => 32,
+        W::U256 => 256,
+        W::U64 | W::I64 | W::Int => 64,
+    }
+}
+
+fn bv_signed_min_dec(n: u32) -> String {
+    if n >= 128 {
+        crate::lang::u256::KayoU256::ONE.shl(n - 1).to_dec_string()
+    } else {
+        (1_u128 << (n - 1)).to_string()
+    }
+}
+
+fn bv_unsigned_max_dec(n: u32) -> String {
+    if n >= 128 {
+        crate::lang::u256::KayoU256::ONE
+            .shl(n)
+            .wrapping_sub(crate::lang::u256::KayoU256::ONE)
+            .to_dec_string()
+    } else {
+        ((1_u128 << n) - 1).to_string()
+    }
+}
+
+fn bv_count_steps(n: u32) -> Vec<u32> {
+    let mut steps = Vec::new();
+    let mut s = n / 2;
+    while s >= 1 {
+        steps.push(s);
+        s /= 2;
+    }
+    steps
+}
+
+fn bv_clz_ctz(n: u32, x: &str, tag: usize, leading: bool) -> String {
+    let mut out = format!("(let ((kx{tag}_0 {x}) (kn{tag}_0 0)) ");
+    let steps = bv_count_steps(n);
+    for (i, s) in steps.iter().enumerate() {
+        let (prev, next) = (i, i + 1);
+        let (cond, shifted) = if leading {
+            (
+                format!("(= ((_ extract {} {}) kx{tag}_{prev}) (_ bv0 {s}))", n - 1, n - s),
+                format!("(bvshl kx{tag}_{prev} (_ bv{s} {n}))"),
+            )
+        } else {
+            (
+                format!("(= ((_ extract {} 0) kx{tag}_{prev}) (_ bv0 {s}))", s - 1),
+                format!("(bvlshr kx{tag}_{prev} (_ bv{s} {n}))"),
+            )
+        };
+        let _ = write!(
+            out,
+            "(let ((kx{tag}_{next} (ite {cond} {shifted} kx{tag}_{prev})) (kn{tag}_{next} (+ kn{tag}_{prev} (ite {cond} {s} 0)))) "
+        );
+    }
+    let last = steps.len();
+    let _ = write!(out, "(ite (= kx{tag}_0 (_ bv0 {n})) {n} kn{tag}_{last})");
+    out.push_str(&")".repeat(last + 1));
+    out
+}
+
+fn bv_popcnt(n: u32, x: &str, tag: usize) -> String {
+    let terms = (0..n)
+        .map(|i| format!("(bv2int ((_ extract {i} {i}) kp{tag}))"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("(let ((kp{tag} {x})) (+ {terms}))")
+}
+
 #[derive(Default)]
 struct Encoder {
     text: String,
     checks: Vec<(W, String, String, String)>,
+    bv_names: usize,
 }
 
 /// Default Z3 resource limit folded into deterministic SMT scripts and Z3 CAS keys.
@@ -123,7 +198,9 @@ fn expr_uses_floats(e: &E) -> bool {
         | E::FloatBin(..)
         | E::Apply(_, SmtSort::Float(_), _) => true,
         E::Var(..) | E::IntLit(..) | E::BoolLit(_) | E::Optional(SmtOption::None(_)) => false,
-        E::Outcome(xs) | E::Apply(_, _, xs) => xs.iter().any(expr_uses_floats),
+        E::Outcome(xs) | E::Apply(_, _, xs) | E::Bv(_, _, _, xs) => {
+            xs.iter().any(expr_uses_floats)
+        }
         E::Exists(vars, body) => {
             vars.iter().any(|(_, s)| matches!(s, SmtSort::Float(_))) || expr_uses_floats(body)
         }
@@ -190,9 +267,10 @@ impl Encoder {
     fn new(q: &Query) -> Self {
         let mut enc = Self {
             text: format!(
-                "(set-logic ALL)\n(set-option :timeout 5000)\n(set-option :smt.random_seed 0)\n(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n(declare-datatype Opt ((none) (some (payload Int))))\n"
+                "(set-logic ALL)\n(set-option :smt.random_seed 0)\n(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n(declare-datatype Opt ((none) (some (payload Int))))\n"
             ),
             checks: vec![],
+            bv_names: 0,
         };
         if query_uses_floats(q) {
             enc.text.push_str(SMT_FLOAT_HELPERS);
@@ -284,6 +362,94 @@ impl Encoder {
                 format!("(bv2int ({name} ((_ int2bv {w}) {a}) ((_ int2bv {w}) {b})))")
             }
             _ => unreachable!(),
+        }
+    }
+
+    fn bv(&mut self, mode: Mode, op: SmtBvOp, width: W, args: &[E], path: &str) -> String {
+        let bits = bv_bits(width);
+        let vals = args.iter().map(|arg| self.expr(arg, path)).collect::<Vec<_>>();
+        let lhs = vals.first().cloned().unwrap_or_else(|| "0".to_owned());
+        let rhs = vals.get(1).cloned().unwrap_or_else(|| "0".to_owned());
+        let bv_lhs = format!("((_ int2bv {bits}) {lhs})");
+        let bv_rhs = format!("((_ int2bv {bits}) {rhs})");
+        let tag = self.bv_names;
+        self.bv_names += 1;
+        let width_lit = format!("(_ bv{bits} {bits})");
+        let (val, defined, refusal) = match op {
+            SmtBvOp::Clz => (bv_clz_ctz(bits, &bv_lhs, tag, true), None, None),
+            SmtBvOp::Ctz => (bv_clz_ctz(bits, &bv_lhs, tag, false), None, None),
+            SmtBvOp::Popcnt => (bv_popcnt(bits, &bv_lhs, tag), None, None),
+            SmtBvOp::Rotl | SmtBvOp::Rotr => {
+                let (first, second) = if op == SmtBvOp::Rotl {
+                    ("bvshl", "bvlshr")
+                } else {
+                    ("bvlshr", "bvshl")
+                };
+                (
+                    format!(
+                        "(let ((kx{tag} {bv_lhs}) (kr{tag} (bvurem {bv_rhs} {width_lit}))) (bv2int (bvor ({first} kx{tag} kr{tag}) ({second} kx{tag} (bvsub {width_lit} kr{tag})))))"
+                    ),
+                    None,
+                    None,
+                )
+            }
+            SmtBvOp::LtS => (format!("(bvslt {bv_lhs} {bv_rhs})"), None, None),
+            SmtBvOp::LeS => (format!("(bvsle {bv_lhs} {bv_rhs})"), None, None),
+            SmtBvOp::GtS => (format!("(bvsgt {bv_lhs} {bv_rhs})"), None, None),
+            SmtBvOp::GeS => (format!("(bvsge {bv_lhs} {bv_rhs})"), None, None),
+            SmtBvOp::DivS => (
+                format!("(bv2int (bvsdiv {bv_lhs} {bv_rhs}))"),
+                Some(format!(
+                    "(and (distinct {rhs} 0) (not (and (= {lhs} {}) (= {rhs} {}))))",
+                    bv_signed_min_dec(bits),
+                    bv_unsigned_max_dec(bits)
+                )),
+                Some(format!("(ite (= {rhs} 0) 2 4)")),
+            ),
+            SmtBvOp::RemS => (
+                format!("(bv2int (bvsrem {bv_lhs} {bv_rhs}))"),
+                Some(format!("(distinct {rhs} 0)")),
+                Some("2".to_owned()),
+            ),
+            SmtBvOp::ShrSMasked => (
+                format!("(bv2int (bvashr {bv_lhs} (bvurem {bv_rhs} {width_lit})))"),
+                None,
+                None,
+            ),
+            SmtBvOp::ShrSSat => (
+                format!(
+                    "(let ((ky{tag} {bv_rhs})) (bv2int (bvashr {bv_lhs} (ite (bvuge ky{tag} {width_lit}) (_ bv{} {bits}) ky{tag}))))",
+                    bits - 1
+                ),
+                None,
+                None,
+            ),
+            SmtBvOp::Sext => {
+                let shift = format!("((_ int2bv {bits}) (- {bits} {rhs}))");
+                (
+                    format!(
+                        "(ite (>= {rhs} {bits}) {lhs} (bv2int (bvashr (bvshl {bv_lhs} {shift}) {shift})))"
+                    ),
+                    Some(format!("(distinct {rhs} 0)")),
+                    Some("4".to_owned()),
+                )
+            }
+        };
+        let Some(defined) = defined else {
+            return val;
+        };
+        match mode {
+            Mode::Optional => format!("(ite {defined} (some {val}) none)"),
+            Mode::Wrapping => val,
+            Mode::Checked => {
+                self.checks.push((
+                    width,
+                    format!("{width:?}::{op:?}"),
+                    format!("(=> {path} {defined})"),
+                    refusal.unwrap_or_else(|| "4".to_owned()),
+                ));
+                val
+            }
         }
     }
 
@@ -432,6 +598,7 @@ impl Encoder {
                 let rhs = self.expr(b, &format!("(and {path} (not {c}))"));
                 format!("(ite {c} {lhs} {rhs})")
             }
+            E::Bv(mode, op, w, args) => self.bv(*mode, *op, *w, args, path),
             E::Let(id, _, a, b) => {
                 let lhs = self.expr(a, path);
                 let bind = |body: &str| format!("(let ((v{} {lhs})) {body})", id.0);
@@ -564,6 +731,9 @@ impl Query {
                                 | SmtArithOp::TruncDiv
                                 | SmtArithOp::TruncRem
                         )
+            ) || matches!(
+                e,
+                E::Bv(Mode::Checked, SmtBvOp::DivS | SmtBvOp::RemS | SmtBvOp::Sext, ..)
             );
             if target.is_some() && outer_pushes_check {
                 enc.checks.pop();

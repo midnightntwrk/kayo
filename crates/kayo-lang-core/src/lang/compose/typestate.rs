@@ -173,7 +173,7 @@ pub(crate) fn elaborate_hierarchical_machine(
                 lowered_rules.push(rule.clone());
                 continue;
             };
-            let (new_rule, post_sub) = check_and_lower_rule(
+            let (new_rule, edges) = check_and_lower_rule(
                 &machine.name,
                 rule,
                 &raw_tapes,
@@ -183,21 +183,17 @@ pub(crate) fn elaborate_hierarchical_machine(
             )?;
             lowered_rules.push(new_rule);
 
-            // Propagate post-rule sub-machine states to every target parent state
-            let mut target_states = BTreeSet::new();
-            if let Some(st) = &rule.state_trans {
-                state_expr_targets(&st.to, &mut target_states);
-            } else {
-                target_states.insert(from_st);
-            }
-            for tgt in target_states {
-                let slot = next_entry.entry(tgt).or_default();
-                for (tname, sts) in &post_sub {
-                    let cur = slot.entry(tname.clone()).or_default();
-                    let before_len = cur.len();
-                    cur.extend(sts.iter().cloned());
-                    if cur.len() > before_len {
-                        progressed = true;
+            // Propagate post-rule (and post-twin) sub-machine states to every target parent state
+            for edge in edges {
+                for tgt in edge.targets {
+                    let slot = next_entry.entry(tgt).or_default();
+                    for (tname, sts) in &edge.post_sub {
+                        let cur = slot.entry(tname.clone()).or_default();
+                        let before_len = cur.len();
+                        cur.extend(sts.iter().cloned());
+                        if cur.len() > before_len {
+                            progressed = true;
+                        }
                     }
                 }
             }
@@ -253,8 +249,117 @@ fn rule_uses_submachine_constructs(r: &RuleDecl) -> bool {
             WhereClause::Requires(e, _) | WhereClause::Emit(e, _) | WhereClause::Let(_, e, _) => {
                 check_e(e)
             }
+            WhereClause::RequiresElse(e, arm, _) | WhereClause::LetElse(_, e, arm, _) => {
+                check_e(e) || arm.items.iter().any(|item| else_item_uses_submachine(item, &check_e))
+            }
         })
         || r.ret_expr.as_ref().is_some_and(check_e)
+}
+
+fn else_item_uses_submachine(
+    item: &crate::lang::ast::ElseItem,
+    check_e: &impl Fn(&Expr) -> bool,
+) -> bool {
+    use crate::lang::ast::ElseItem;
+    match item {
+        ElseItem::Let(_, e, _) | ElseItem::Emit(e, _) | ElseItem::Update(_, e, _) => check_e(e),
+        ElseItem::Goto(st, _) => state_expr_any(st, check_e),
+    }
+}
+
+/// `true` when `check_e` holds for a payload, condition or scrutinee of `se`.
+fn state_expr_any(se: &StateExpr, check_e: &impl Fn(&Expr) -> bool) -> bool {
+    match se {
+        StateExpr::Unit(_) => false,
+        StateExpr::Tuple(_, es) => es.iter().any(check_e),
+        StateExpr::Struct(_, fs) => fs.iter().any(|(_, e)| check_e(e)),
+        StateExpr::If {
+            cond,
+            then_st,
+            else_st,
+        } => {
+            check_e(cond) || state_expr_any(then_st, check_e) || state_expr_any(else_st, check_e)
+        }
+        StateExpr::Match { scrutinee, arms } => {
+            check_e(scrutinee) || arms.iter().any(|(_, st)| state_expr_any(st, check_e))
+        }
+    }
+}
+
+/// Parent states a lowered rule or one of its else twins can enter, with the sub-machine states
+/// it leaves on each sub-machine tape.
+struct Edge {
+    targets: BTreeSet<String>,
+    post_sub: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Lower an else arm's expressions in a branch of the rule environment at the clause. `edge`
+/// starts as the twin leaving every tape unchanged in the source state; the arm's tape updates
+/// and target state refine it.
+fn lower_else_arm(
+    arm: &crate::lang::ast::ElseArm,
+    env: &RuleEnv,
+    tape_kinds: &BTreeMap<String, TapeKind>,
+    mut edge: Edge,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<(crate::lang::ast::ElseArm, Edge), LangError> {
+    use crate::lang::ast::ElseItem;
+    let mut branch = env.clone();
+    let mut items = Vec::with_capacity(arm.items.len());
+    for item in &arm.items {
+        items.push(match item {
+            ElseItem::Let(pat, val, sp) => {
+                let le = lower_expr(val, None, &branch, ctx)?;
+                bind_pat_env(pat, &le.kind, le.state, &le.elem_states, &mut branch, ctx);
+                ElseItem::Let(pat.clone(), le.expr, *sp)
+            }
+            ElseItem::Emit(e, sp) => ElseItem::Emit(lower_expr(e, None, &branch, ctx)?.expr, *sp),
+            ElseItem::Update(tape, e, sp) => {
+                let kind = tape_kinds.get(tape);
+                let le = lower_expr(e, kind, &branch, ctx)?;
+                if let Some(TapeKind::SubMachine(_)) = kind
+                    && let Some(sts) = le.state
+                {
+                    edge.post_sub.insert(tape.clone(), sts);
+                }
+                let expr = prune_terminal_pool(le.expr, kind, e.span(), ctx);
+                ElseItem::Update(tape.clone(), expr, *sp)
+            }
+            ElseItem::Goto(st, sp) => {
+                edge.targets.clear();
+                state_expr_targets(st, &mut edge.targets);
+                ElseItem::Goto(lower_state_expr(st, &branch, ctx)?, *sp)
+            }
+        });
+    }
+    let arm = crate::lang::ast::ElseArm {
+        name: arm.name.clone(),
+        items,
+        span: arm.span,
+    };
+    Ok((arm, edge))
+}
+
+/// Auto-prune terminal instances before committing a `Pool<M>` tape.
+fn prune_terminal_pool(
+    expr: Expr,
+    kind: Option<&TapeKind>,
+    span: Span,
+    ctx: &SubmachineContext<'_>,
+) -> Expr {
+    if let Some(TapeKind::PoolSubMachine(mname)) = kind
+        && ctx
+            .machines
+            .get(mname)
+            .is_some_and(|sm| sm.states.iter().any(|s| s.is_terminal))
+    {
+        return Expr::Call {
+            callee: format!("Pool__{mname}__prune"),
+            args: vec![expr],
+            span,
+        };
+    }
+    expr
 }
 
 fn expr_uses_submachine_constructs(e: &Expr) -> bool {
@@ -326,7 +431,8 @@ fn expr_uses_submachine_constructs(e: &Expr) -> bool {
 
 #[expect(
     clippy::large_stack_frames,
-    reason = "typestate rule lowering constructs full RuleDecl AST"
+    clippy::too_many_lines,
+    reason = "typestate rule lowering constructs full RuleDecl AST including else arms"
 )]
 fn check_and_lower_rule(
     _m_name: &str,
@@ -335,8 +441,17 @@ fn check_and_lower_rule(
     tape_kinds: &BTreeMap<String, TapeKind>,
     entry_sub: &BTreeMap<String, BTreeSet<String>>,
     ctx: &mut SubmachineContext<'_>,
-) -> Result<(RuleDecl, BTreeMap<String, BTreeSet<String>>), LangError> {
+) -> Result<(RuleDecl, Vec<Edge>), LangError> {
     let mut env = RuleEnv::default();
+    let from_st = rule
+        .state_trans
+        .as_ref()
+        .map_or_else(String::new, |st| state_pat_name(&st.from).to_owned());
+    let twin_edge = || Edge {
+        targets: BTreeSet::from([from_st.clone()]),
+        post_sub: entry_sub.clone(),
+    };
+    let mut edges = Vec::new();
 
     // 1. Bind all tapes by tape name
     for t in raw_tapes {
@@ -399,6 +514,19 @@ fn check_and_lower_rule(
                 bind_pat_env(pat, &le.kind, le.state, &le.elem_states, &mut env, ctx);
                 new_where.push(WhereClause::Let(pat.clone(), le.expr, *wsp));
             }
+            WhereClause::RequiresElse(e, arm, wsp) => {
+                let le = lower_expr(e, None, &env, ctx)?;
+                let (arm, edge) = lower_else_arm(arm, &env, tape_kinds, twin_edge(), ctx)?;
+                edges.push(edge);
+                new_where.push(WhereClause::RequiresElse(le.expr, arm, *wsp));
+            }
+            WhereClause::LetElse(pat, val, arm, wsp) => {
+                let le = lower_expr(val, None, &env, ctx)?;
+                let (arm, edge) = lower_else_arm(arm, &env, tape_kinds, twin_edge(), ctx)?;
+                edges.push(edge);
+                bind_pat_env(pat, &le.kind, le.state, &le.elem_states, &mut env, ctx);
+                new_where.push(WhereClause::LetElse(pat.clone(), le.expr, arm, *wsp));
+            }
         }
     }
     new_rule.where_clauses = new_where;
@@ -409,20 +537,7 @@ fn check_and_lower_rule(
         let expected_kind = tape_kinds.get(&d.tape);
         if let Some(after) = &d.after {
             let le = lower_expr(after, expected_kind, &env, ctx)?;
-            let mut expr = le.expr;
-            if let Some(TapeKind::PoolSubMachine(mname)) = expected_kind
-                && ctx
-                    .machines
-                    .get(mname)
-                    .is_some_and(|sm| sm.states.iter().any(|s| s.is_terminal))
-            {
-                // Auto-prune any terminal instances before committing the Pool<M> tape!
-                expr = Expr::Call {
-                    callee: format!("Pool__{mname}__prune"),
-                    args: vec![expr],
-                    span: after.span(),
-                };
-            }
+            let expr = prune_terminal_pool(le.expr, expected_kind, after.span(), ctx);
             if let Some(TapeKind::SubMachine(_)) = expected_kind
                 && let Some(sts) = le.state
             {
@@ -441,7 +556,14 @@ fn check_and_lower_rule(
         st.to = lower_state_expr(&st.to, &env, ctx)?;
     }
 
-    Ok((new_rule, post_sub))
+    let mut targets = BTreeSet::new();
+    if let Some(st) = &rule.state_trans {
+        state_expr_targets(&st.to, &mut targets);
+    } else {
+        targets.insert(from_st);
+    }
+    edges.push(Edge { targets, post_sub });
+    Ok((new_rule, edges))
 }
 
 fn try_lower_submachine_diff_pat(
@@ -1316,6 +1438,17 @@ fn lower_submachine_call(
         }
         let mut targets = BTreeSet::new();
         state_expr_targets(&st.to, &mut targets);
+        for arm in rule
+            .where_clauses
+            .iter()
+            .filter_map(WhereClause::else_arm)
+        {
+            for item in &arm.items {
+                if let crate::lang::ast::ElseItem::Goto(goto, _) = item {
+                    state_expr_targets(goto, &mut targets);
+                }
+            }
+        }
         next_sub_state = Some(targets);
     }
 

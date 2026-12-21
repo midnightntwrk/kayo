@@ -62,6 +62,8 @@ pub(crate) struct SubmachineContext<'a> {
     pub synthesized_handlers: &'a mut BTreeSet<String>,
     /// Fresh variable counter.
     pub fresh_counter: &'a mut usize,
+    /// Checked types of the source expressions.
+    pub types: &'a crate::lang::typed_ir::TypeTable,
 }
 
 impl SubmachineContext<'_> {
@@ -79,7 +81,12 @@ impl SubmachineContext<'_> {
 pub fn rule_is_guarded(r: &RuleDecl) -> bool {
     if r.where_clauses
         .iter()
-        .any(|wc| matches!(wc, WhereClause::Requires(_, _)))
+        .any(|wc| {
+            matches!(
+                wc,
+                WhereClause::Requires(..) | WhereClause::RequiresElse(..) | WhereClause::LetElse(..)
+            )
+        })
     {
         return true;
     }
@@ -105,7 +112,11 @@ pub fn rule_is_guarded(r: &RuleDecl) -> bool {
             WhereClause::Emit(e, _) if expr_contains_try(e) => {
                 return true;
             }
-            WhereClause::Requires(_, _) | WhereClause::Let(_, _, _) | WhereClause::Emit(_, _) => {}
+            WhereClause::Requires(..)
+            | WhereClause::Let(..)
+            | WhereClause::Emit(..)
+            | WhereClause::RequiresElse(..)
+            | WhereClause::LetElse(..) => {}
         }
     }
     false

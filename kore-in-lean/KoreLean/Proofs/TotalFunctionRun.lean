@@ -24,7 +24,7 @@ theorem checked_model (full : Bool) :
     cases full <;> rfl
   · rw [GeneratedModel.staticRules, rules] <;> rfl
 
-private theorem runs (host : Builtin.Host) (silent : refute? host (request true) = none) :
+private theorem runs (host : Exec.HostCompiler) (silent : refute? host (request true) = none) :
     ∃ rows, run host (request true) 2 = some ⟨.finals [(request true).start], .graph rows⟩ ∧
       verify host (request true) ⟨.finals [(request true).start], .graph rows⟩ = true := by
   have consistent : inconsistent? (request true).signature = none := by
@@ -32,7 +32,7 @@ private theorem runs (host : Builtin.Host) (silent : refute? host (request true)
   have idle : inert (request true) = true := by
     simp only [inert, clear, decls] <;> rfl
   have hf : (request true).start.finalForm = true := rfl
-  have eq : stationaryTerms? (request true) host = .ok [(request true).start] := by
+  have eq : stationaryTerms? (request true) (host (request true)) = .ok [(request true).start] := by
     simp [stationaryTerms?, hf, idle]
   have result := stationary_run host (valid true) consistent silent (rules true) hf eq
   exact ⟨_, result⟩
@@ -50,7 +50,7 @@ private theorem live (host : Builtin.Host) :
 theorem replayed :
     let x := request true
     let std := Backend.runtime.registryStandard Registry.parameters (fun _ _ => none)
-    let host := Backend.runtime.host x
+    let host := Backend.runtime.host
     P3 std x ∧ (∀ w : Frame, w.Realizes std x → OneValue w.M op) ∧
     (∃ rows, run host x 2 = some ⟨.finals [x.start], .graph rows⟩ ∧
       verify host x ⟨.finals [x.start], .graph rows⟩ = true) ∧
@@ -58,7 +58,7 @@ theorem replayed :
     ∃ w : Frame, w.Realizes std x ∧ ∃ t, x.signature.result? x.start = some t ∧
       ∃ ρ : Valuation w.M, ρ.Sorted w.sig KSort.var ∧ Inhabits (w.Fin t (w.M.denotes ρ x.start)) := by
   let x := request true
-  let host := Backend.runtime.host x
+  let host := Backend.runtime.host
   have laws := Backend.runtime.supports_standard (Registry.Admissible Registry.parameters) (fun _ _ _ => True) (fun _ _ => none)
   have silent : refute? host x = none := by
     cases found : refute? host x with
@@ -76,7 +76,7 @@ theorem replayed :
   obtain ⟨ρ, sorted⟩ := valuation_exists basis.model KSort.var y
   have start := (valid true).start_checked
   simp only [P1.patternOK, Bool.and_eq_true] at start
-  obtain ⟨z, hz⟩ := basis.inhabited ρ sorted _ start.1.2 (live host)
+  obtain ⟨z, hz⟩ := basis.inhabited ρ sorted _ start.1.2 (live (host x))
   have sorted' : ρ.Sorted w.sig KSort.var := by rw [hw.2.1]; exact sorted
   exact ⟨w, hw, t, result, ρ, sorted', z,
     (p2 w hw t result ρ sorted' z).mp ⟨_, .head _, hz⟩⟩

@@ -264,7 +264,7 @@ structure GroundRun (b : Backend) (std : Standard) (text root start : String) (r
   bound : Ground.budget? x = some (Ground.budget x)
   ran : b.runSource text root start rs (Ground.budget x) = .ok (some (Ground.report rows))
   replay : b.verifySource text root start rs (Ground.report rows) = true
-  certified : Ground.Certified std (b.host x) x rows
+  certified : Ground.Certified std b.host x rows
   decides : Ground.DecidesReach std x s rows
 
 variable {b : Backend} {x : Request} {s : KSort} {ps : Registry.Table}
@@ -287,7 +287,7 @@ theorem PreservesPlain.source_complete (plain : b.PreservesPlain) (sound : b.Sou
   have h := Ground.ready ok
   have model : P3 std x :=
     (plain.p3_iff (x := x) priority guarded (h.supports_generated valid ctors seed)).mp sat
-  obtain ⟨rows, runs, cert⟩ := Ground.run_complete std (b.host x) valid ok
+  obtain ⟨rows, runs, cert⟩ := Ground.run_complete std b.host valid ok
   refine ⟨Registry.accepts_iff.mp accept, rows, grammar, written,
     (P1.Spec.answerable_iff x).mp valid, sound.compiled_model laws valid model,
     Ground.budget_eq ok, ?_, ?_, cert, h.decidesReach cert.checked model⟩

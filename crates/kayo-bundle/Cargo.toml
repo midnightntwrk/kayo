@@ -12,6 +12,7 @@ blake3 = { workspace = true }
 kayo-cas-core = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
+kayo-telemetry = { workspace = true }
 postcard = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

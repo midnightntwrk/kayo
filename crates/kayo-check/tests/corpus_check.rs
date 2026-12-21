@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
-//! Real-corpus integration tests validating `MUTATIONS.toml`, `CorpusManifest`,
-//! `FlowConfig` resolution, `CoverageModel` `--deny-assumed` policy enforcement,
+//! Real-corpus integration tests validating `MUTATIONS.toml`, `FlowConfig` resolution,
 //! and crate hygiene boundaries.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,200 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use kayo_check::{
-    AssumptionViolationKind, CaseId, CitationConfig, CorpusManifest, CorpusSection, CoverageModel,
-    DelegationPolicy, DiscoveryRule, JudgeMode, ManifestCheck, ManifestJudgeMode,
-    ManifestJudgePolicy, ManifestProjection, ManifestProjectionKind, ManifestProperty,
-    MetamorphicRelation, MutationCatalog, MutationExpectation, MutationKind, ProjectionKind,
-    RuleKind, RuleMetadata, SpecSection,
-};
+use kayo_check::{MutationCatalog, MutationExpectation, MutationKind};
 use tempfile::tempdir;
 
 fn real_corpus_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kore")
-}
-
-fn collect_flow_policies(waivers_list: &[toml::Value]) -> BTreeMap<String, ManifestJudgePolicy> {
-    let mut policies = BTreeMap::new();
-    for waiver in waivers_list {
-        let is_expectation = waiver.get("check").and_then(toml::Value::as_str)
-            == Some("expectation")
-            || waiver.get("kind").and_then(toml::Value::as_str) == Some("expectation");
-        if is_expectation
-            && let Some(prog) = waiver.get("program").and_then(toml::Value::as_str)
-        {
-            let id = prog
-                .trim_start_matches("native/")
-                .trim_end_matches("/kore-k.toml")
-                .to_owned();
-            let reason = waiver
-                .get("reason")
-                .and_then(toml::Value::as_str)
-                .unwrap_or("waived")
-                .to_owned();
-            policies.insert(
-                id,
-                ManifestJudgePolicy {
-                    mode: ManifestJudgeMode::BaselineAgreement,
-                    reference: Some("baseline:kore".to_owned()),
-                    waiver: Some(reason),
-                    ..ManifestJudgePolicy::default()
-                },
-            );
-        }
-    }
-    policies.insert(
-        "controls/c01-owed-sample".to_owned(),
-        ManifestJudgePolicy {
-            mode: ManifestJudgeMode::NonIncomplete,
-            ..ManifestJudgePolicy::default()
-        },
-    );
-    policies
-}
-
-fn collect_flow_properties(same_theory_list: &[toml::Value]) -> Vec<ManifestProperty> {
-    same_theory_list
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| {
-            let prog = item["program"].as_str().expect("same_theory.program");
-            let other = item["same_theory_as"]
-                .as_str()
-                .expect("same_theory.same_theory_as");
-            let relation = item
-                .get("relation")
-                .and_then(toml::Value::as_str)
-                .unwrap_or("reorder");
-            ManifestProperty {
-                name: format!("same-theory-{relation}-{:04}", idx + 1),
-                projection: "answer".to_owned(),
-                relation: MetamorphicRelation::EquivalentOutputs,
-                evaluators: vec![
-                    "baseline:kore".to_owned(),
-                    "adapter:reference-k-kore-k".to_owned(),
-                ],
-                cases: vec![
-                    prog.trim_end_matches("/kore-k.toml").to_owned(),
-                    other.trim_end_matches("/kore-k.toml").to_owned(),
-                ],
-            }
-        })
-        .collect()
-}
-
-fn build_flow_translated_manifest(flow_val: &toml::Value) -> CorpusManifest {
-    let spec_tbl = flow_val["spec"].as_table().expect("[spec] table");
-    let same_theory_list = flow_val["same_theory"]
-        .as_array()
-        .expect("[[same_theory]] array");
-    let waivers_list = flow_val["waiver"].as_array().expect("[[waiver]] array");
-    let projections_list = flow_val["projection"]
-        .as_array()
-        .expect("[[projection]] array");
-
-    let checks = projections_list
-        .iter()
-        .map(|entry| {
-            let name = entry["name"].as_str().expect("projection.name").to_owned();
-            ManifestCheck {
-                name: format!("check-{name}"),
-                projection: name,
-                evaluators: vec![
-                    "baseline:kore".to_owned(),
-                    "adapter:reference-k-kore-k".to_owned(),
-                ],
-            }
-        })
-        .collect();
-
-    CorpusManifest {
-        spec: Some(SpecSection {
-            entry: PathBuf::from(spec_tbl["entry"].as_str().expect("spec.entry")),
-            main_module: spec_tbl["main_module"]
-                .as_str()
-                .expect("spec.main_module")
-                .to_owned(),
-            syntax_module: spec_tbl
-                .get("syntax_module")
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned),
-        }),
-        corpus: Some(CorpusSection {
-            root: PathBuf::from("."),
-        }),
-        citations: Some(CitationConfig {
-            form: "kk:<entry>".to_owned(),
-            required: true,
-            pattern: Some("kk:[A-Za-z0-9_-]+".to_owned()),
-        }),
-        default_policy: Some(ManifestJudgePolicy {
-            mode: ManifestJudgeMode::BaselineAgreement,
-            reference: Some("baseline:kore".to_owned()),
-            ..ManifestJudgePolicy::default()
-        }),
-        projection: vec![
-            ManifestProjection {
-                name: "answer".to_owned(),
-                kind: ManifestProjectionKind::Cell,
-                target: Some("answer".to_owned()),
-            },
-            ManifestProjection {
-                name: "kore-text".to_owned(),
-                kind: ManifestProjectionKind::Classify,
-                target: Some("accepts".to_owned()),
-            },
-            ManifestProjection {
-                name: "end-class".to_owned(),
-                kind: ManifestProjectionKind::Classify,
-                target: Some(
-                    "finished:answerFinished,refused:answerRefused,refused:answerUnsupported:incomplete"
-                        .to_owned(),
-                ),
-            },
-        ],
-        check: checks,
-        property: collect_flow_properties(same_theory_list),
-        discover: vec![
-            DiscoveryRule::new("controls/*/*.kore")
-                .with_id_prefix("controls/")
-                .with_shared_definition("kore.k"),
-        ],
-        policies: collect_flow_policies(waivers_list),
-    }
-}
-
-fn build_campaign_coverage_model() -> CoverageModel {
-    let normal = ["r-alpha", "r-beta", "r-gamma", "r-delta"];
-    let mut rules: Vec<RuleMetadata> = normal
-        .iter()
-        .enumerate()
-        .map(|(idx, label)| RuleMetadata {
-            rule_index: u32::try_from(idx).unwrap_or(0),
-            package: "kore".to_owned(),
-            module: "KORE-NATIVE".to_owned(),
-            label: Some((*label).to_owned()),
-            kind: RuleKind::Normal,
-            reachable: true,
-        })
-        .collect();
-    rules.push(RuleMetadata {
-        rule_index: 4,
-        package: "kore".to_owned(),
-        module: "KORE-NATIVE".to_owned(),
-        label: Some("assumed-total-rule".to_owned()),
-        kind: RuleKind::AssumedTotal,
-        reachable: true,
-    });
-    rules.push(RuleMetadata {
-        rule_index: 5,
-        package: "kore".to_owned(),
-        module: "KORE-NATIVE".to_owned(),
-        label: Some("underspecified-rule".to_owned()),
-        kind: RuleKind::Underspecified,
-        reachable: true,
-    });
-    CoverageModel::new(rules)
 }
 
 #[test]
@@ -289,124 +99,6 @@ fn real_mutations_toml_parses_all_1019_entries_and_patches_kore_k() {
 }
 
 #[test]
-fn corpus_manifest_validates_real_flow_structure_and_discovers_zero_sidecar_cases() {
-    let corpus = real_corpus_path();
-    let flow_text = fs::read_to_string(corpus.join("FLOW.toml")).expect("read real FLOW.toml");
-    let flow_val: toml::Value = toml::from_str(&flow_text).expect("parse real FLOW.toml");
-
-    let same_theory_len = flow_val["same_theory"]
-        .as_array()
-        .expect("same_theory")
-        .len();
-    assert!(same_theory_len >= 190, "expected >=190 same_theory pairs");
-    let projections_len = flow_val["projection"]
-        .as_array()
-        .expect("projection")
-        .len();
-    assert!(projections_len >= 2, "expected >=2 projections");
-    assert!(
-        flow_val["waiver"].as_array().expect("waiver").len() >= 29,
-        "expected >=29 waivers"
-    );
-
-    let manifest = build_flow_translated_manifest(&flow_val);
-    let canonical_toml = manifest
-        .to_canonical_toml()
-        .expect("serialize canonical kayo.toml");
-    let reparsed =
-        CorpusManifest::from_toml_str(&canonical_toml).expect("reparse canonical kayo.toml");
-    assert_eq!(reparsed, manifest);
-
-    let resolved_projections = reparsed
-        .resolve_projections()
-        .expect("resolve projections");
-    assert_eq!(resolved_projections.len(), 3);
-    assert_eq!(
-        resolved_projections.get("answer"),
-        Some(&ProjectionKind::Cell {
-            name: "answer".to_owned(),
-        })
-    );
-    assert_eq!(
-        reparsed.check_definitions().expect("checks").len(),
-        projections_len
-    );
-    assert_eq!(
-        reparsed.property_checks().expect("properties").len(),
-        same_theory_len
-    );
-
-    let owed_policy = reparsed
-        .judge_policy_for(&CaseId("controls/c01-owed-sample".to_owned()))
-        .expect("owed policy");
-    assert_eq!(owed_policy.mode, JudgeMode::NonIncomplete);
-
-    let waived_policy = reparsed
-        .judge_policy_for(&CaseId(
-            "controls/c3661-ffifree-t207-below-kitem-unwritable".to_owned(),
-        ))
-        .expect("waived policy");
-    assert!(waived_policy.waiver.is_some());
-
-    let dir = tempdir().expect("create temp corpus");
-    fs::write(dir.path().join("kore.k"), "module KORE-NATIVE\nendmodule\n")
-        .expect("write placeholder kore.k");
-    let case_dir_a = dir.path().join("controls").join("c01-owed-sample");
-    let case_dir_b = dir.path().join("controls").join("c02-regular-sample");
-    fs::create_dir_all(&case_dir_a).expect("mkdir a");
-    fs::create_dir_all(&case_dir_b).expect("mkdir b");
-    fs::write(case_dir_a.join("start.kore"), r#"\dv{SortInt{}}("1")"#).expect("write a");
-    fs::write(case_dir_b.join("start.kore"), r#"\dv{SortInt{}}("2")"#).expect("write b");
-
-    let discovered = reparsed
-        .discover_cases(dir.path())
-        .expect("discover zero-sidecar cases");
-    assert_eq!(discovered.len(), 2);
-    for case in &discovered {
-        let kast = case.load_program_kast().expect("bridge program to KAST");
-        assert!(kast.as_fast_path().is_some());
-    }
-}
-
-fn assert_coverage_deny_assumed(coverage: &CoverageModel) {
-    let cov_report = coverage.report(&DelegationPolicy::default());
-    assert_eq!(cov_report.covered_rules, 4);
-    assert_eq!(cov_report.reachable_assumed_totals, 1);
-    assert_eq!(cov_report.reachable_underspecified, 1);
-    assert!(cov_report.enforce_policy(false).is_ok());
-
-    let violations = cov_report
-        .enforce_policy(true)
-        .expect_err("--deny-assumed must reject reachable assumed/underspecified rules");
-    assert_eq!(violations.len(), 2);
-    assert_eq!(violations[0].kind, AssumptionViolationKind::AssumedTotal);
-    assert_eq!(violations[1].kind, AssumptionViolationKind::Underspecified);
-
-    let clean_coverage = CoverageModel::new(vec![RuleMetadata {
-        rule_index: 0,
-        package: "kore".to_owned(),
-        module: "KORE-NATIVE".to_owned(),
-        label: Some("r-alpha".to_owned()),
-        kind: RuleKind::Normal,
-        reachable: true,
-    }]);
-    assert!(
-        clean_coverage
-            .enforce_policy(&DelegationPolicy::default(), true)
-            .is_ok()
-    );
-}
-
-#[test]
-fn coverage_model_enforces_deny_assumed_policy() {
-    let mut coverage = build_campaign_coverage_model();
-    for rule_idx in 0..4 {
-        coverage.record_hit(rule_idx);
-    }
-    assert_coverage_deny_assumed(&coverage);
-}
-
-#[test]
 #[ignore = "reads in-repo semantics/kore FLOW.toml, LEGACY-FLOW.toml (71 cases), and all MUTATIONS.toml entries"]
 fn real_flow_and_legacy_flow_load_and_resolve_all_mutations() {
     use kayo_check::{FlowConfig, WaiverKind, resolve_flow_mutations};
@@ -446,13 +138,16 @@ fn real_flow_and_legacy_flow_load_and_resolve_all_mutations() {
     assert_eq!(mod_res.unresolved, 0);
 
     // Verify the 3 raw-character negative controls parse cleanly
-    // through `kore-syntax.k` Earley fallback into `KastTerm`!
-    let syntax_src =
-        fs::read_to_string(native_dir.join("kore-syntax.k")).expect("read kore-syntax.k");
-    let outer = kayo_k_frontend::parse_outer_file(&syntax_src).expect("parse kore-syntax.k");
-    let grammar = kayo_k_frontend::Grammar::from_outer_modules(&outer.modules, "KORE-NATIVE-SYNTAX")
-        .expect("build KORE-NATIVE-SYNTAX grammar");
-    let lexer = kayo_k_frontend::Lexer::from_grammar(&grammar).expect("build lexer");
+    // through the `KORE-NATIVE-SYNTAX` Earley fallback into `KastTerm`!
+    let frontend = kayo_check::RustKFrontend;
+    let workspace = kayo_check::KFrontend::compile(
+        &frontend,
+        &flow.compile_request(),
+        &kayo_telemetry::NullTelemetrySink,
+    )
+    .expect("compile kore.k");
+    let parser = kayo_check::KFrontend::syntax_parser(&frontend, &*workspace, "KORE-NATIVE-SYNTAX")
+        .expect("build KORE-NATIVE-SYNTAX parser");
 
     let raw_tab_def = fs::read_to_string(
         native_dir
@@ -470,15 +165,155 @@ fn real_flow_and_legacy_flow_load_and_resolve_all_mutations() {
     )
     .expect("read raw-UTF8 expansion-stop PGM fixture");
 
-    let t_raw_tab = kayo_check::parse_kore_with_syntax_fallback(&raw_tab_def, true, Some((&grammar, &lexer)))
+    let t_raw_tab = kayo_check::parse_kore_with_syntax_fallback(&raw_tab_def, true, Some(&*parser))
         .expect("raw-tab DEF must parse via fallback");
     assert!(matches!(t_raw_tab, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'Definition"));
-    let t_raw_utf8 = kayo_check::parse_kore_with_syntax_fallback(&raw_utf8_pgm, false, Some((&grammar, &lexer)))
+    let t_raw_utf8 = kayo_check::parse_kore_with_syntax_fallback(&raw_utf8_pgm, false, Some(&*parser))
         .expect("raw-UTF8 PGM must parse via fallback");
     assert!(matches!(t_raw_utf8, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'App"));
-    let t_raw_utf8_stop = kayo_check::parse_kore_with_syntax_fallback(&raw_utf8_stop_pgm, false, Some((&grammar, &lexer)))
+    let t_raw_utf8_stop = kayo_check::parse_kore_with_syntax_fallback(&raw_utf8_stop_pgm, false, Some(&*parser))
         .expect("raw-UTF8 expansion-stop PGM must parse via fallback");
     assert!(matches!(t_raw_utf8_stop, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'LeftAssoc"));
+}
+
+/// Crates that legitimately hold corpus-specific identifiers (control ids, ticket names) and
+/// may depend on `kayo-kore-corpus`; every other workspace crate is a core crate.
+/// `kayo-verify-kore` is the corpus engine whose modules `kayo-kore-corpus` re-exports.
+const CORPUS_TOOLING_CRATES: [&str; 3] = ["kayo-kore-corpus", "kayo-verify-kore", "kayo-cli"];
+
+fn crates_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates parent dir")
+        .to_path_buf()
+}
+
+/// Every directory under `crates/` that has a `Cargo.toml`, sorted by name.
+///
+/// Discovery is dynamic so new crates are scanned without editing this file; it panics if the
+/// scan looks vacuous (missing this crate or the known tooling crates).
+fn workspace_crate_names(crates_root: &Path) -> Vec<String> {
+    let entries = fs::read_dir(crates_root)
+        .unwrap_or_else(|err| panic!("read {}: {err}", crates_root.display()));
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.expect("crates/ dir entry").path())
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .map(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_else(|| panic!("non-UTF-8 crate dir {}", path.display()))
+                .to_owned()
+        })
+        .collect();
+    names.sort();
+    assert!(
+        names.iter().any(|n| n == "kayo-check"),
+        "crate discovery under {} did not find kayo-check: {names:?}",
+        crates_root.display()
+    );
+    for tooling in CORPUS_TOOLING_CRATES {
+        assert!(
+            names.iter().any(|n| n == tooling),
+            "CORPUS_TOOLING_CRATES entry `{tooling}` is not a workspace crate: {names:?}"
+        );
+    }
+    names
+}
+
+fn core_crate_names(crates_root: &Path) -> Vec<String> {
+    workspace_crate_names(crates_root)
+        .into_iter()
+        .filter(|n| !CORPUS_TOOLING_CRATES.contains(&n.as_str()))
+        .collect()
+}
+
+#[test]
+fn crate_discovery_covers_every_workspace_crate() {
+    let root = crates_root();
+    let all = workspace_crate_names(&root);
+    let core = core_crate_names(&root);
+    for known in [
+        "kayo-process",
+        "kayo-kore",
+        "kayo-hooks",
+        "kayo-bundle",
+        "kayo-k-prelude",
+        "kayo-k-frontend",
+        "kayo-symbolic",
+        "kayo-dsl",
+        "kayo-native-rt",
+        "kayo-check",
+    ] {
+        assert!(core.iter().any(|n| n == known), "core scan lost `{known}`: {core:?}");
+    }
+    assert_eq!(all.len(), core.len() + CORPUS_TOOLING_CRATES.len());
+}
+
+/// Files and directories of out-of-line modules declared as `#[cfg(test)] mod name;`.
+fn test_only_module_paths(rs_files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for file in rs_files {
+        let content = fs::read_to_string(file)
+            .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+        let lines: Vec<&str> = content.lines().map(str::trim).collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if *line != "#[cfg(test)]" {
+                continue;
+            }
+            let Some(&decl) = lines[idx + 1..]
+                .iter()
+                .find(|l| !l.is_empty() && !l.starts_with("#[") && !l.starts_with("//"))
+            else {
+                continue;
+            };
+            let decl = decl
+                .strip_prefix("pub(crate) ")
+                .or_else(|| decl.strip_prefix("pub(super) "))
+                .or_else(|| decl.strip_prefix("pub "))
+                .unwrap_or(decl);
+            let Some(name) = decl
+                .strip_prefix("mod ")
+                .and_then(|rest| rest.strip_suffix(';'))
+                .map(str::trim)
+            else {
+                continue;
+            };
+            let parent = file.parent().expect("source file parent");
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let module_dir = if matches!(stem, "mod" | "lib" | "main") {
+                parent.to_path_buf()
+            } else {
+                parent.join(stem)
+            };
+            out.push(module_dir.join(format!("{name}.rs")));
+            out.push(module_dir.join(name));
+        }
+    }
+    out
+}
+
+#[test]
+fn test_only_module_paths_follow_rust_module_layout() {
+    let dir = tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("flow")).expect("mkdir flow");
+    fs::write(
+        root.join("lib.rs"),
+        "#[cfg(test)]\nmod lib_tests;\npub mod flow;\n#[cfg(test)]\nmod inline { }\n",
+    )
+    .expect("write lib.rs");
+    fs::write(
+        root.join("flow.rs"),
+        "#[cfg(test)]\n#[path_free]\npub(crate) mod coverage_tests;\nmod source;\n",
+    )
+    .expect("write flow.rs");
+    let rs_files = vec![root.join("lib.rs"), root.join("flow.rs")];
+    let paths = test_only_module_paths(&rs_files);
+    assert!(paths.contains(&root.join("lib_tests.rs")));
+    assert!(paths.contains(&root.join("flow/coverage_tests.rs")));
+    assert!(paths.contains(&root.join("flow/coverage_tests")));
+    assert!(!paths.iter().any(|p| p.ends_with("source.rs")));
+    assert!(!paths.iter().any(|p| p.ends_with("inline.rs")));
 }
 
 fn collect_rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -525,23 +360,8 @@ fn contains_word_token(line: &str, token: &str) -> bool {
     reason = "single end-to-end quarantine and naming-hygiene scan over all core crates"
 )]
 fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
-    let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates parent dir")
-        .to_path_buf();
-
-    let core_crates = [
-        "kayo-process",
-        "kayo-kore",
-        "kayo-hooks",
-        "kayo-bundle",
-        "kayo-k-prelude",
-        "kayo-k-frontend",
-        "kayo-symbolic",
-        "kayo-dsl",
-        "kayo-native-rt",
-        "kayo-check",
-    ];
+    let crates_root = crates_root();
+    let core_crates = core_crate_names(&crates_root);
     let forbidden_substrings = [
         concat!("FORM-BEFORE-", "IDEM"),
         concat!("KK-", "WAVE0"),
@@ -582,7 +402,7 @@ fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
 
     let mut violations = Vec::new();
 
-    for crate_name in core_crates {
+    for crate_name in &core_crates {
         let crate_dir = crates_root.join(crate_name);
         let cargo_toml = crate_dir.join("Cargo.toml");
         let manifest = fs::read_to_string(&cargo_toml)
@@ -654,35 +474,22 @@ fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
 
 #[test]
 fn all_crates_avoid_non_test_cargo_manifest_dir() {
-    let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates parent dir")
-        .to_path_buf();
-    let all_crates = [
-        "kayo-process",
-        "kayo-kore",
-        "kayo-hooks",
-        "kayo-bundle",
-        "kayo-k-prelude",
-        "kayo-k-frontend",
-        "kayo-symbolic",
-        "kayo-dsl",
-        "kayo-native-rt",
-        "kayo-check",
-        "kayo-kore-corpus",
-        "kayo-cli",
-    ];
+    let crates_root = crates_root();
+    let all_crates = workspace_crate_names(&crates_root);
     let needle = concat!("CARGO_", "MANIFEST_DIR");
     let mut violations = Vec::new();
-    for crate_name in all_crates {
+    for crate_name in &all_crates {
         let src_dir = crates_root.join(crate_name).join("src");
         if !src_dir.is_dir() {
             continue;
         }
         let mut rs_files = Vec::new();
         collect_rust_sources(&src_dir, &mut rs_files);
+        let test_only = test_only_module_paths(&rs_files);
         for file in rs_files {
-            if file.file_name().and_then(|n| n.to_str()) == Some("tests.rs") {
+            if file.file_name().and_then(|n| n.to_str()) == Some("tests.rs")
+                || test_only.iter().any(|p| file.starts_with(p))
+            {
                 continue;
             }
             let content = fs::read_to_string(&file)
@@ -855,10 +662,7 @@ fn find_cfg_test_lines(content: &str) -> Vec<bool> {
 
 #[test]
 fn all_crates_avoid_hardcoded_home_paths() {
-    let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates parent dir")
-        .to_path_buf();
+    let crates_root = crates_root();
     let forbidden_prefixes = [
         concat!("/ho", "me/"),
         concat!("/Us", "ers/"),
@@ -866,22 +670,9 @@ fn all_crates_avoid_hardcoded_home_paths() {
         concat!("draft-", "personal"),
         concat!("GLOBAL-", "PRACTICE"),
     ];
-    let all_crates = [
-        "kayo-process",
-        "kayo-kore",
-        "kayo-hooks",
-        "kayo-bundle",
-        "kayo-k-prelude",
-        "kayo-k-frontend",
-        "kayo-symbolic",
-        "kayo-dsl",
-        "kayo-native-rt",
-        "kayo-check",
-        "kayo-kore-corpus",
-        "kayo-cli",
-    ];
+    let all_crates = workspace_crate_names(&crates_root);
     let mut violations = Vec::new();
-    for crate_name in all_crates {
+    for crate_name in &all_crates {
         let crate_dir = crates_root.join(crate_name);
         for subdir in ["src", "tests"] {
             let dir = crate_dir.join(subdir);

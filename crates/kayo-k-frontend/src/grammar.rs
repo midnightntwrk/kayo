@@ -1,6 +1,6 @@
 //! Indexed grammar IR with `O(1)` label lookup and precomputed priority/associativity bit-tables.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use kayo_kore::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -112,6 +112,12 @@ impl ProductionFlags {
     /// Sets a bitmask flag.
     pub fn set(&mut self, bit: u16) {
         self.0 |= bit;
+    }
+
+    /// Returns the raw flag bitmask.
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
     }
 
     /// Returns `true` if `bit` is set.
@@ -420,6 +426,62 @@ impl PackedFilter {
             return self.pending_right.contains(&(parent, child));
         }
         self.test_bit(&self.right_assoc_forbidden, parent, child)
+    }
+
+    /// Returns every `(parent, child, mask)` restriction in ascending `(parent, child)` order.
+    ///
+    /// Mask bit `1` is a priority restriction, bit `2` a left-associativity restriction, and
+    /// bit `4` a right-associativity restriction. Closed filters report the transitive priority
+    /// closure.
+    #[must_use]
+    pub fn restriction_pairs(&self) -> Vec<(ProductionId, ProductionId, u8)> {
+        if !self.closed {
+            let mut merged: BTreeMap<(ProductionId, ProductionId), u8> = BTreeMap::new();
+            for (pairs, bit) in [
+                (&self.pending_priority, 1_u8),
+                (&self.pending_left, 2_u8),
+                (&self.pending_right, 4_u8),
+            ] {
+                for &pair in pairs {
+                    *merged.entry(pair).or_insert(0) |= bit;
+                }
+            }
+            return merged
+                .into_iter()
+                .map(|((parent, child), mask)| (parent, child, mask))
+                .collect();
+        }
+        let mut compact_to_prod = vec![ProductionId(0); self.compact_count];
+        for (prod_idx, &compact) in self.prod_to_compact.iter().enumerate() {
+            if compact != Self::UNMAPPED
+                && let Some(slot) = compact_to_prod.get_mut(compact as usize)
+            {
+                *slot = ProductionId(u32::try_from(prod_idx).unwrap_or(u32::MAX));
+            }
+        }
+        let w = self.words_per_row;
+        let mut out = Vec::new();
+        for (pi, &parent) in compact_to_prod.iter().enumerate() {
+            for (ci, &child) in compact_to_prod.iter().enumerate() {
+                let word = pi * w + (ci >> 6);
+                let bit = 1_u64 << (ci & 63);
+                let mut mask = 0_u8;
+                if (self.priority_forbidden[word] & bit) != 0 {
+                    mask |= 1;
+                }
+                if (self.left_assoc_forbidden[word] & bit) != 0 {
+                    mask |= 2;
+                }
+                if (self.right_assoc_forbidden[word] & bit) != 0 {
+                    mask |= 4;
+                }
+                if mask != 0 {
+                    out.push((parent, child, mask));
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     #[inline]
@@ -789,6 +851,7 @@ impl GrammarBuilder {
                 }
             }
             let existing = &mut self.productions[existing_id.index()];
+            existing.flags.0 |= flags.0;
             for attr in attributes {
                 if !existing
                     .attributes
@@ -1475,5 +1538,27 @@ mod tests {
             Grammar::from_outer_modules(&file.modules, "MAIN").expect("grammar compiles");
         assert!(!grammar.productions_for_label("mid").is_empty());
         assert!(grammar.productions_for_label("secret").is_empty());
+    }
+
+    #[test]
+    fn deduplicated_production_merges_flags_of_every_declaration() {
+        let src = r#"
+            module DUP
+              syntax Exp ::= "x" [klabel(x)]
+              syntax Exp ::= Exp "+" Exp [klabel(plus)]
+              syntax Exp ::= Exp "+" Exp [klabel(plus), left, prefer]
+            endmodule
+        "#;
+        let file = parse_outer_file(src).expect("parses");
+        let grammar = Grammar::from_outer_modules(&file.modules, "DUP").expect("grammar compiles");
+        let plus_ids = grammar.productions_for_label("plus");
+        assert_eq!(plus_ids.len(), 1, "identical productions must deduplicate");
+        let plus = plus_ids[0];
+        let flags = grammar.productions[plus.index()].flags;
+        assert!(flags.is_left(), "`left` from the duplicate declaration must survive dedup");
+        assert!(flags.is_prefer(), "`prefer` from the duplicate declaration must survive dedup");
+        assert!(grammar.is_left_assoc(plus));
+        assert!(grammar.is_left_assoc_forbidden(plus, plus));
+        assert!(grammar.packed_filter.restriction_pairs().contains(&(plus, plus, 2)));
     }
 }

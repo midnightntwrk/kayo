@@ -19,6 +19,7 @@ pub mod prune;
 pub mod rewrite;
 pub mod simplify;
 pub mod smt;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod smt_subprocess;
 pub mod symbol;
 pub mod term;
@@ -39,10 +40,10 @@ pub use predicate::{PatternState, Predicate, PredicateData, PredicateKind};
 pub use prune::{CachedNormalFormHit, summarize_rule_overlay_by_name};
 pub use smt::{GuardDecision, QueryPolarity};
 #[cfg(not(target_arch = "wasm32"))]
-pub use smt_subprocess::{SubprocessSmtFactory, SubprocessSmtSession};
 pub use smt_subprocess::{
-    EncodedSmt2, SmtSolverBinary, SubprocessSmtConfig, encode_predicate_smt2,
-    encode_predicate_smt2_with_table, encode_term_smt2, encode_term_smt2_with_table,
+    EncodedSmt2, ResolvedZ3, SmtSolverBinary, SubprocessSmtConfig, SubprocessSmtFactory,
+    SubprocessSmtSession, encode_predicate_smt2, encode_predicate_smt2_with_table, encode_term_smt2,
+    encode_term_smt2_with_table, resolved_z3,
 };
 pub use symbol::{
     CollectionSymbols, DefinitionEpoch, SortData, SortId, SortRef, Symbol, SymbolData, SymbolFlags,

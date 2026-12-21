@@ -6,12 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_k_frontend::{
     BubbleKind, CompileOptions, CompiledWorkspace, OuterFile, OuterSentence, RuleBubble,
     SourceFile, load_sources_from_disk, parse_outer_file,
 };
 use kayo_kore::ContentDigest;
+use kayo_telemetry::NullTelemetrySink;
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};

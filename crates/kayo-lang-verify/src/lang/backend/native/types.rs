@@ -512,17 +512,67 @@ pub fn format_type_params(tps: &[String]) -> String {
     }
 }
 
-/// Escape Rust reserved keywords into raw identifiers.
+const STRICT_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "static", "struct", "trait", "true", "type", "unsafe", "use", "where",
+    "while",
+];
+const RESERVED_KEYWORDS: &[&str] = &[
+    "abstract", "become", "box", "do", "final", "gen", "macro", "override", "priv", "try",
+    "typeof", "unsized", "virtual", "yield",
+];
+/// Keywords that Rust rejects even as raw identifiers; they are mangled with a trailing `_`.
+/// `_` is deliberately absent: it stays a valid wildcard pattern.
+const NOT_RAW_KEYWORDS: &[&str] = &["crate", "self", "Self", "super"];
+
+/// Render `raw` as a standalone Rust identifier under edition 2024: strict and reserved
+/// keywords become raw identifiers (`r#loop`), and keywords that cannot be raw identifiers are
+/// mangled (`self` becomes `self_`). The result must never be spliced into a longer identifier;
+/// use [`prefixed_ident`] for that.
+#[must_use]
+pub fn bare_ident(raw: &str) -> String {
+    if NOT_RAW_KEYWORDS.contains(&raw) {
+        format!("{raw}_")
+    } else if STRICT_KEYWORDS.contains(&raw) || RESERVED_KEYWORDS.contains(&raw) {
+        format!("r#{raw}")
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Render `prefix` followed by the plain source name `raw`. A non-empty prefix keeps the result
+/// clear of every keyword, so no `r#` escape is ever emitted (`__kayo_fn_loop`, never
+/// `__kayo_fn_r#loop`).
+#[must_use]
+pub fn prefixed_ident(prefix: &str, raw: &str) -> String {
+    format!("{prefix}{raw}")
+}
+
+/// Alias of [`bare_ident`] kept for emitters that only splice standalone identifiers.
 #[must_use]
 pub fn rust_ident(raw: &str) -> String {
-    match raw {
-        "type" | "match" | "loop" | "ref" | "in" | "mod" | "fn" | "let" | "move" | "mut"
-        | "pub" | "self" | "Self" | "super" | "crate" | "where" | "as" | "break" | "const"
-        | "continue" | "else" | "enum" | "extern" | "false" | "for" | "if" | "impl" | "return"
-        | "static" | "struct" | "trait" | "true" | "unsafe" | "use" | "while" | "async"
-        | "await" | "dyn" | "box" | "final" | "override" => format!("r#{raw}"),
-        _ => raw.to_owned(),
-    }
+    bare_ident(raw)
+}
+
+/// Source names whose [`bare_ident`] form is mangled (`self` becomes `self_`) and therefore
+/// collides with another source name spelled like the mangled form. Returns each colliding pair
+/// as `(mangled source name, clashing source name)`.
+#[must_use]
+pub fn bare_ident_collisions<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Vec<(String, String)> {
+    let names: BTreeSet<&str> = names.into_iter().collect();
+    names
+        .iter()
+        .filter(|n| NOT_RAW_KEYWORDS.contains(*n))
+        .filter_map(|n| {
+            let mangled = bare_ident(n);
+            names
+                .contains(mangled.as_str())
+                .then(|| ((*n).to_owned(), mangled))
+        })
+        .collect()
 }
 
 /// Emit a Rust integer literal (suffixed only for explicit concrete widths; unsuffixed

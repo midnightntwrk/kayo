@@ -25,7 +25,7 @@ theorem Catalogue.Owed.holds (h : k.Owed x fs) (t3 : Obligations.T3 k e)
   obtain ⟨ts, run, same⟩ := h.answer t4
   exact Catalogue.Holds.transfer (b := .finals fs) (t3 x h.valid _ run) same
 
-theorem Catalogue.Owed.forces {host : Builtin.Host} (h : k.Owed x fs)
+theorem Catalogue.Owed.forces {host : Exec.HostCompiler} (h : k.Owed x fs)
     (t4 : Obligations.T4 k (Exec.evaluator host)) {a : End}
     (ans : Answers (Exec.evaluator host) x a) : a.Agrees (.finals fs) := by
   obtain ⟨ts, run, same⟩ := h.answer t4
@@ -34,7 +34,7 @@ theorem Catalogue.Owed.forces {host : Builtin.Host} (h : k.Owed x fs)
 
 /-- Disagreement on a derived set cannot be hidden by equivalent denotations,
     different proof paths, different uses of the readings or different budgets. -/
-theorem Catalogue.Owed.coherent {host : Builtin.Host} (h : k.Owed x fs)
+theorem Catalogue.Owed.coherent {host : Exec.HostCompiler} (h : k.Owed x fs)
     (g : k.Owed x gs) (t4 : Obligations.T4 k (Exec.evaluator host)) : SameSet fs gs := by
   obtain ⟨ts, run, same⟩ := h.answer t4
   exact same.symm.trans (g.forces t4 run)

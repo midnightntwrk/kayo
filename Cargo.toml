@@ -21,6 +21,8 @@ kayo-k-frontend = { path = "crates/kayo-k-frontend" }
 kayo-symbolic = { path = "crates/kayo-symbolic" }
 kayo-lang-core = { path = "crates/kayo-lang-core" }
 kayo-lang-eval = { path = "crates/kayo-lang-eval" }
+kayo-lang-kore = { path = "crates/kayo-lang-kore" }
+kayo-browser = { path = "crates/kayo-browser" }
 kayo-lang-verify = { path = "crates/kayo-lang-verify" }
 kayo-lang-flow = { path = "crates/kayo-lang-flow" }
 kayo-flow-adapters = { path = "crates/kayo-flow-adapters" }
@@ -30,6 +32,8 @@ kayo-check = { path = "crates/kayo-check" }
 kayo-verify = { path = "crates/kayo-verify" }
 kayo-verify-kore = { path = "crates/kayo-verify-kore" }
 kayo-kore-corpus = { path = "crates/kayo-kore-corpus" }
+kayo-par = { path = "crates/kayo-par" }
+kayo-telemetry = { path = "crates/kayo-telemetry" }
 
 blake3 = "1.8"
 clap = { version = "4.5", features = ["derive"] }

@@ -10,9 +10,23 @@ struct Env {
     measure: Option<(Str, Int)>,
 }
 
+pub struct EvalHookEntry {
+    hook_ns: Str,
+    op_name: Str,
+    args: List<CoreVal>,
+    result: CoreVal,
+}
+
 pub struct World {
     constants: Map<Str, CoreVal>,
     functions: Map<Str, CoreFn>,
+    hooks: List<EvalHookEntry>,
+}
+
+pub enum CoreFlow {
+    Value(CoreVal),
+    Escape(CoreVal),
+    Fault(Str),
 }
 
 fn empty_env() -> Env {
@@ -83,10 +97,10 @@ fn cast(w: Str, n: Int) -> CoreVal {
 
 partial fn annotate(t: CoreTy, v: CoreVal) -> CoreVal {
     match (t, v) {
-        (CoreTy::Atom(w), CoreVal::Num(_, n)) => if w == "Unknown" {
-            v
-        } else {
+        (CoreTy::Atom(w), CoreVal::Num(_, n)) => if w == "Int" || modulus(w) != 0 {
             cast(w, n)
+        } else {
+            v
         },
         (CoreTy::App("Pair", [a, b]), CoreVal::Pair(x, y)) => CoreVal::Pair(annotate(a, x), annotate(b, y)),
         (CoreTy::App("List", [a]), CoreVal::Seq(xs)) => CoreVal::Seq(List::map(xs, |x| annotate(a, x))),
@@ -132,6 +146,14 @@ fn saturate(w: Str, n: Int) -> CoreVal {
     } else {
         n
     })
+}
+
+fn saturate_at(w: Str, n: Int) -> CoreVal {
+    if modulus(w) == 0 {
+        CoreVal::Num(w, n)
+    } else {
+        saturate(w, n)
+    }
 }
 
 fn bit_op(op: Str, w: Str, a: Int, b: Int) -> Result<CoreVal, Exit> {
@@ -394,6 +416,133 @@ partial fn entry_pairs(m: Map<CoreVal, CoreVal>) -> List<CoreVal> {
     List::map(ordered(m), |p| CoreVal::Pair(p.0, p.1))
 }
 
+// --- Two's-complement fixed-width bit builtins on U8/U16/U32/U64/U256 ---
+
+fn fw_bits(w: Str) -> Int {
+    match w {
+        "U8" => 8,
+        "U16" => 16,
+        "U32" => 32,
+        "U64" => 64,
+        "U256" => 256,
+        _ => 0,
+    }
+}
+
+partial fn fw_pow2(k: Int) -> Int {
+    if k <= 0 {
+        1
+    } else {
+        2 * fw_pow2(k - 1)
+    }
+}
+
+fn fw_signed(n: Int, a: Int) -> Int {
+    if a >= fw_pow2(n - 1) {
+        a - fw_pow2(n)
+    } else {
+        a
+    }
+}
+
+fn fw_wrap(n: Int, x: Int) -> Int {
+    x % fw_pow2(n)
+}
+
+partial fn fw_bit_len(a: Int) -> Int {
+    if a <= 0 {
+        0
+    } else {
+        1 + fw_bit_len(a / 2)
+    }
+}
+
+partial fn fw_ctz_loop(a: Int) -> Int {
+    if a % 2 == 1 {
+        0
+    } else {
+        1 + fw_ctz_loop(a / 2)
+    }
+}
+
+partial fn fw_popcnt(a: Int) -> Int {
+    if a <= 0 {
+        0
+    } else {
+        a % 2 + fw_popcnt(a / 2)
+    }
+}
+
+fn fw_rotl(n: Int, a: Int, k: Int) -> Int {
+    (a * fw_pow2(k)) % fw_pow2(n) + a / fw_pow2(n - k)
+}
+
+fn fw_div_s(n: Int, a: Int, b: Int) -> Result<Int, Str> {
+    let sa = fw_signed(n, a);
+    let sb = fw_signed(n, b);
+    if sb == 0 {
+        Result::Err("div-by-zero")
+    } else if sa == 0 - fw_pow2(n - 1) && sb == 0 - 1 {
+        Result::Err("signed-div-overflow")
+    } else {
+        Result::Ok(fw_wrap(n, Int::trunc_div(sa, sb)))
+    }
+}
+
+fn fw_rem_s(n: Int, a: Int, b: Int) -> Result<Int, Str> {
+    let sa = fw_signed(n, a);
+    let sb = fw_signed(n, b);
+    if sb == 0 {
+        Result::Err("div-by-zero")
+    } else {
+        Result::Ok(fw_wrap(n, Int::trunc_rem(sa, sb)))
+    }
+}
+
+fn fw_sext(n: Int, a: Int, m: Int) -> Result<Int, Str> {
+    if m == 0 {
+        Result::Err("sext-zero-width")
+    } else if m >= n {
+        Result::Ok(a)
+    } else {
+        let t = a % fw_pow2(m);
+        let s = if t >= fw_pow2(m - 1) {
+            t - fw_pow2(m)
+        } else {
+            t
+        };
+        Result::Ok(fw_wrap(n, s))
+    }
+}
+
+fn fw_total(w: Str, r: Result<Int, Str>) -> Result<CoreVal, Exit> {
+    match r {
+        Result::Ok(x) => Result::Ok(CoreVal::Num(w, x)),
+        Result::Err(code) => Result::Err(Exit::Fault(code)),
+    }
+}
+
+fn fw_option(w: Str, r: Result<Int, Str>) -> CoreVal {
+    match r {
+        Result::Ok(x) => CoreVal::Opt(Option::Some(CoreVal::Num(w, x))),
+        Result::Err(_code) => CoreVal::Opt(Option::None),
+    }
+}
+
+fn fw_shr_s(n: Int, a: Int, k: Int) -> Int {
+    fw_wrap(n, fw_signed(n, a) / fw_pow2(k))
+}
+
+fn fw_clamp_shift(n: Int, k: Int) -> Int {
+    if k < 0 {
+        0
+    } else if k > n - 1 {
+        n - 1
+    } else {
+        k
+    }
+}
+
 fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
     let bad = Result::Err(Exit::Fault("invalid-builtin-arguments"));
     match (op, args) {
@@ -462,13 +611,33 @@ fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
         (BuiltinOp::FloatIeeeGe(w), [CoreVal::Float(_, a), CoreVal::Float(_, b)]) => Result::Ok(CoreVal::Bool(if w == "F32" { F32::ieee_ge(float_f32(a), float_f32(b)) } else { F64::ieee_ge(float_f64(a), float_f64(b)) })),
         (BuiltinOp::FloatCast("F32", "F64"), [CoreVal::Float(_, a)]) => Result::Ok(f64_val(F32::to_f64(float_f32(a)))),
         (BuiltinOp::FloatCast("F64", "F32"), [CoreVal::Float(_, a)]) => Result::Ok(f32_val(F64::to_f32(float_f64(a)))),
+        (BuiltinOp::IntClz(w), [CoreVal::Num(_, a)]) => Result::Ok(CoreVal::Num(w, fw_bits(w) - fw_bit_len(fw_wrap(fw_bits(w), a)))),
+        (BuiltinOp::IntCtz(w), [CoreVal::Num(_, a)]) => Result::Ok(CoreVal::Num(w, if fw_wrap(fw_bits(w), a) == 0 {
+            fw_bits(w)
+        } else {
+            fw_ctz_loop(fw_wrap(fw_bits(w), a))
+        })),
+        (BuiltinOp::IntPopcnt(w), [CoreVal::Num(_, a)]) => Result::Ok(CoreVal::Num(w, fw_popcnt(fw_wrap(fw_bits(w), a)))),
+        (BuiltinOp::IntRotl(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Num(w, fw_rotl(fw_bits(w), fw_wrap(fw_bits(w), a), b % fw_bits(w)))),
+        (BuiltinOp::IntRotr(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Num(w, fw_rotl(fw_bits(w), fw_wrap(fw_bits(w), a), (fw_bits(w) - b % fw_bits(w)) % fw_bits(w)))),
+        (BuiltinOp::IntLtS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Bool(fw_signed(fw_bits(w), a) < fw_signed(fw_bits(w), b))),
+        (BuiltinOp::IntLeS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Bool(fw_signed(fw_bits(w), a) <= fw_signed(fw_bits(w), b))),
+        (BuiltinOp::IntGtS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Bool(fw_signed(fw_bits(w), a) > fw_signed(fw_bits(w), b))),
+        (BuiltinOp::IntGeS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Bool(fw_signed(fw_bits(w), a) >= fw_signed(fw_bits(w), b))),
+        (BuiltinOp::IntDivS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => fw_total(w, fw_div_s(fw_bits(w), a, b)),
+        (BuiltinOp::IntRemS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => fw_total(w, fw_rem_s(fw_bits(w), a, b)),
+        (BuiltinOp::IntCheckedDivS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(fw_option(w, fw_div_s(fw_bits(w), a, b))),
+        (BuiltinOp::IntCheckedRemS(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(fw_option(w, fw_rem_s(fw_bits(w), a, b))),
+        (BuiltinOp::IntShrSMasked(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Num(w, fw_shr_s(fw_bits(w), a, b % fw_bits(w)))),
+        (BuiltinOp::IntShrSSat(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => Result::Ok(CoreVal::Num(w, fw_shr_s(fw_bits(w), a, fw_clamp_shift(fw_bits(w), b)))),
+        (BuiltinOp::IntSext(w), [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => fw_total(w, fw_sext(fw_bits(w), a, b)),
         (_, [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => match op {
             BuiltinOp::IntWrappingAdd(w) => Result::Ok(cast(w, a + b)),
             BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a - b)),
             BuiltinOp::IntWrappingMul(w) => Result::Ok(cast(w, a * b)),
-            BuiltinOp::IntSaturatingAdd(w) => Result::Ok(saturate(w, a + b)),
-            BuiltinOp::IntSaturatingSub(w) => Result::Ok(saturate(w, a - b)),
-            BuiltinOp::IntSaturatingMul(w) => Result::Ok(saturate(w, a * b)),
+            BuiltinOp::IntSaturatingAdd(w) => Result::Ok(saturate_at(w, a + b)),
+            BuiltinOp::IntSaturatingSub(w) => Result::Ok(saturate_at(w, a - b)),
+            BuiltinOp::IntSaturatingMul(w) => Result::Ok(saturate_at(w, a * b)),
             BuiltinOp::IntCheckedAdd(w) => Result::Ok(safe(w, a + b)),
             BuiltinOp::IntCheckedSub(w) => Result::Ok(safe(w, a - b)),
             BuiltinOp::IntCheckedMul(w) => Result::Ok(safe(w, a * b)),
@@ -664,6 +833,13 @@ fn finish(out: Result<CoreVal, Exit>) -> Result<CoreVal, Exit> {
     }
 }
 
+fn contain(out: Result<CoreVal, Exit>, code: Str) -> Result<CoreVal, Exit> {
+    match out {
+        Result::Err(Exit::Return(_)) => Result::Err(Exit::Fault(code)),
+        _ => out,
+    }
+}
+
 partial fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<CoreVal, Exit> {
     match Map::get(w.functions, n) {
         Option::None => Result::Err(Exit::Fault("unknown-fn")),
@@ -671,7 +847,7 @@ partial fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<
             let local = params(ps, args, empty_env())?;
             let valid = match pre {
                 MaybeExpr::Absent => true,
-                MaybeExpr::Present(c) => eval(c, local, w)? == CoreVal::Bool(true),
+                MaybeExpr::Present(c) => contain(eval(c, local, w), "fn-requires-failed")? == CoreVal::Bool(true),
             };
             if !valid {
                 Result::Err(Exit::Fault("fn-requires-failed"))
@@ -679,7 +855,7 @@ partial fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<
                 let measure = match dec {
                     MaybeExpr::Absent => Result::Ok(Option::None),
                     MaybeExpr::Present(d) => {
-                        let m = match eval(d, local, w)? {
+                        let m = match contain(eval(d, local, w), "decreases-eval-error")? {
                             CoreVal::Num(_, i) => i,
                             CoreVal::Seq(xs) => U64::to_int(List::len(xs)),
                             _ => (-1),
@@ -759,22 +935,22 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
                 _ => Result::Err(Exit::Fault("try-non-option-result")),
             }
         },
-        Node::Assert(c, b) => if eval(c, e, w)? == CoreVal::Bool(true) {
-            match b {
+        Node::Assert(c, b) => match eval(c, e, w)? {
+            CoreVal::Bool(true) => match b {
                 MaybeExpr::Absent => Result::Ok(CoreVal::Unit),
                 MaybeExpr::Present(a) => eval(a, e, w),
-            }
-        } else {
-            Result::Err(Exit::Fault("assertion-failed"))
+            },
+            CoreVal::Bool(false) => Result::Err(Exit::Fault("assertion-failed")),
+            _ => Result::Err(Exit::Fault("assert-non-bool")),
         },
         Node::Let(p, ty, a, b) => match accepts(p, annotate(ty, eval(a, e, w)?), e) {
             Option::Some(next) => eval(b, next, w),
             Option::None => Result::Err(Exit::Fault("let-pattern-mismatch")),
         },
-        Node::If(c, a, b) => if eval(c, e, w)? == CoreVal::Bool(true) {
-            eval(a, e, w)
-        } else {
-            eval(b, e, w)
+        Node::If(c, a, b) => match eval(c, e, w)? {
+            CoreVal::Bool(true) => eval(a, e, w),
+            CoreVal::Bool(false) => eval(b, e, w),
+            _ => Result::Err(Exit::Fault("if-non-bool")),
         },
         Node::Match(a, arms) => select(arms, eval(a, e, w)?, e, w),
         Node::Is(a, p) => Result::Ok(CoreVal::Bool(accepts(p, eval(a, e, w)?, empty_env()) != Option::None)),
@@ -791,9 +967,16 @@ partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
             match (op, l) {
                 ("And", CoreVal::Bool(false)) => Result::Ok(l),
                 ("Or", CoreVal::Bool(true)) | ("Implies", CoreVal::Bool(false)) => Result::Ok(CoreVal::Bool(true)),
-                ("And", _) | ("Or", _) | ("Implies", _) => eval(b, e, w),
+                ("And", CoreVal::Bool(true)) | ("Or", CoreVal::Bool(false)) | ("Implies", CoreVal::Bool(true)) => eval(b, e, w),
+                ("And", _) => Result::Err(Exit::Fault("and-non-bool")),
+                ("Or", _) => Result::Err(Exit::Fault("or-non-bool")),
+                ("Implies", _) => Result::Err(Exit::Fault("implies-non-bool")),
                 _ => binary(op, mode, l, eval(b, e, w)?),
             }
+        },
+        Node::HookCall(ns, op, xs) => {
+            let vs = arguments(xs, e, w)?;
+            need(lookup_hook_bind(w.hooks, ns, op, vs), "hook-unbound")
         },
     }
 }
@@ -896,7 +1079,7 @@ pub fn eval_program(program: CoreProgram) -> Result<Str, Str> {
         let CoreFn::Fn(n, _, _, _, _, _, _, _) = f;
         Map::insert(m, n, f)
     });
-    let w = new World { constants: Map::empty(), functions: fns };
+    let w = new World { constants: Map::empty(), functions: fns, hooks: [] };
     match execute(cs, ts, w) {
         Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(render(v)),
         Result::Err(Exit::Fault(code)) => Result::Err(code),
@@ -908,7 +1091,7 @@ pub fn make_world(fs: List<CoreFn>, cs: Map<Str, CoreVal>) -> World {
         let CoreFn::Fn(n, _, _, _, _, _, _, _) = f;
         Map::insert(m, n, f)
     });
-    new World { constants: cs, functions: fns }
+    new World { constants: cs, functions: fns, hooks: [] }
 }
 
 pub fn eval_core_expr_with_locals(x: CoreExpr, locals: Map<Int, CoreVal>, w: World) -> Result<CoreVal, Str> {
@@ -916,6 +1099,14 @@ pub fn eval_core_expr_with_locals(x: CoreExpr, locals: Map<Int, CoreVal>, w: Wor
     match eval(x, e, w) {
         Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(v),
         Result::Err(Exit::Fault(code)) => Result::Err(code),
+    }
+}
+
+pub fn eval_core_expr_flow(x: CoreExpr, locals: Map<Int, CoreVal>, w: World) -> CoreFlow {
+    match eval(x, new Env { locals: locals, measure: Option::None }, w) {
+        Result::Ok(v) => CoreFlow::Value(v),
+        Result::Err(Exit::Return(v)) => CoreFlow::Escape(v),
+        Result::Err(Exit::Fault(code)) => CoreFlow::Fault(code),
     }
 }
 
@@ -943,4 +1134,15 @@ pub fn annotate_core_val(t: CoreTy, v: CoreVal) -> CoreVal {
 
 pub fn render_core_val(v: CoreVal) -> Str {
     render(v)
+}
+
+pub fn lookup_hook_bind(entries: List<EvalHookEntry>, hook_ns: Str, op_name: Str, args: List<CoreVal>) -> Option<CoreVal> {
+    match entries {
+        [] => Option::None,
+        [h, rest @ ..] => if h.hook_ns == hook_ns && h.op_name == op_name && h.args == args {
+            Option::Some(h.result)
+        } else {
+            lookup_hook_bind(rest, hook_ns, op_name, args)
+        },
+    }
 }

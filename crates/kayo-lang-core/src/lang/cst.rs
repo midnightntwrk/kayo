@@ -25,7 +25,7 @@ use crate::lang::grammar_lr::{
     try_skip_grammar_trivia_for_grammar,
 };
 use crate::lang::syntax_tree::{
-    ArenaChild, ArenaToken, SyntaxArena, SyntaxKind, offset_to_line_col,
+    ArenaChild, ArenaToken, NodeId, SyntaxArena, SyntaxKind, TokenId, offset_to_line_col,
 };
 
 pub use crate::lang::fmt::generic::{
@@ -294,7 +294,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                                 children: Vec::new(),
                             },
                         );
-                        (Val::List(Vec::new()), id)
+                        (Val::List(super::val::ListVal::new()), id)
                     }
                     CfgAction::ListSingle => {
                         let (v, _, _, cid) = children.into_iter().next()?;
@@ -307,7 +307,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                                 children: vec![cid],
                             },
                         );
-                        (Val::List(vec![v]), id)
+                        (Val::List(vec![v].into()), id)
                     }
                     CfgAction::ListPush => {
                         let mut it = children.into_iter();
@@ -706,7 +706,8 @@ fn unparse_typed_item(
             }
             Some(())
         }
-        GrammarRepeat::Sep0(sep) => {
+        // Trailing-separator lists unparse canonically, without the optional trailing `sep`.
+        GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep0Trailing(sep) => {
             let Val::List(xs) = val else {
                 return None;
             };
@@ -718,7 +719,7 @@ fn unparse_typed_item(
             }
             Some(())
         }
-        GrammarRepeat::Sep1(sep) => {
+        GrammarRepeat::Sep1(sep) | GrammarRepeat::Sep1Trailing(sep) => {
             let Val::List(xs) = val else {
                 return None;
             };
@@ -1054,8 +1055,8 @@ fn reduce_cfg_action_val(action: &CfgAction, children: Vec<Val>) -> Option<Val> 
         CfgAction::Accept | CfgAction::PassThrough => children.into_iter().next(),
         CfgAction::OptNone => Some(Val::None),
         CfgAction::OptSome => Some(Val::Some(Box::new(children.into_iter().next()?))),
-        CfgAction::ListEmpty => Some(Val::List(Vec::new())),
-        CfgAction::ListSingle => Some(Val::List(vec![children.into_iter().next()?])),
+        CfgAction::ListEmpty => Some(Val::List(super::val::ListVal::new())),
+        CfgAction::ListSingle => Some(Val::List(vec![children.into_iter().next()?].into())),
         CfgAction::ListPush => {
             let mut it = children.into_iter();
             let Val::List(mut xs) = it.next()? else {
@@ -1111,6 +1112,216 @@ pub fn parse_grammar_cst_with_options(
 ) -> GrammarCstResult {
     let rt = g.runtime_cache.runtime(g);
     parse_grammar_cst_with_runtime(&rt, src, build_ast)
+}
+
+/// Builds the [`CstTree`] that [`parse_cst_lr`] returns for `src`
+/// from the compiled green-arena parse instead of a second LR driver.
+///
+/// Node IDs, spans, token trivia, the AST and `fired_productions`
+/// replay the shift/reduce order of [`parse_cst_lr`]:
+/// an LR parse reduces in tree post-order,
+/// so a left-to-right post-order walk of the arena visits every shift and reduce in the same sequence.
+/// Returns `None` whenever the green parse needed error recovery.
+#[must_use]
+pub fn cst_tree_from_green(g: &CoreGrammar, src: &str) -> Option<CstTree> {
+    let rt = g.runtime_cache.runtime(g);
+    let parsed = parse_grammar_cst_with_runtime(&rt, src, false);
+    if !parsed.is_ok() {
+        return None;
+    }
+    let arena = &parsed.arena;
+    let mut builder = GreenCstBuilder {
+        g,
+        table: rt.table.as_ref(),
+        arena,
+        src,
+        tokens: Vec::new(),
+        nodes: BTreeMap::new(),
+        next_id: 1,
+        fired_productions: Vec::new(),
+        last_end: 0,
+    };
+    let roots: Vec<ArenaChild> = arena
+        .node_children(arena.root)
+        .iter()
+        .copied()
+        .filter(|c| c.as_token().is_none_or(|t| arena.token(t).kind != GRAMMAR_EOF_KIND))
+        .collect();
+    let (ast, rs, re, root_id) = builder.walk(&roots)?.into_iter().next()?;
+    Some(CstTree {
+        grammar: g.name.clone(),
+        trailing_trivia: src.get(builder.last_end..)?.to_owned(),
+        tokens: builder.tokens,
+        root_span: NodeSpan::from_bytes(src, rs, re),
+        ast,
+        root_id,
+        nodes: builder.nodes,
+        fired_productions: builder.fired_productions,
+    })
+}
+
+type BuiltCst = (Val, usize, usize, u64);
+
+struct GreenCstBuilder<'a> {
+    g: &'a CoreGrammar,
+    table: &'a LrTable,
+    arena: &'a SyntaxArena,
+    src: &'a str,
+    tokens: Vec<CstToken>,
+    nodes: BTreeMap<u64, CstSpanNode>,
+    next_id: u64,
+    fired_productions: Vec<String>,
+    last_end: usize,
+}
+
+enum GreenVisit {
+    Enter(ArenaChild),
+    Exit(NodeId, usize),
+}
+
+impl GreenCstBuilder<'_> {
+    fn walk(&mut self, roots: &[ArenaChild]) -> Option<Vec<BuiltCst>> {
+        let mut work: Vec<GreenVisit> = roots.iter().rev().copied().map(GreenVisit::Enter).collect();
+        let mut built: Vec<BuiltCst> = Vec::new();
+        while let Some(visit) = work.pop() {
+            match visit {
+                GreenVisit::Enter(child) => {
+                    if let Some(tok) = child.as_token() {
+                        built.push(self.shift(tok)?);
+                    } else if let Some(node) = child.as_node() {
+                        work.push(GreenVisit::Exit(node, built.len()));
+                        work.extend(
+                            self.arena
+                                .node_children(node)
+                                .iter()
+                                .rev()
+                                .copied()
+                                .map(GreenVisit::Enter),
+                        );
+                    }
+                }
+                GreenVisit::Exit(node, base) => {
+                    let kids = built.split_off(base);
+                    built.push(self.reduce(node, kids)?);
+                }
+            }
+        }
+        Some(built)
+    }
+
+    fn fresh_node(&mut self, span: NodeSpan, children: Vec<u64>) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.nodes.insert(id, CstSpanNode { span, children });
+        id
+    }
+
+    fn shift(&mut self, tok: TokenId) -> Option<BuiltCst> {
+        let arena = self.arena;
+        let t = arena.token(tok);
+        if t.kind != GRAMMAR_TOKEN_KIND {
+            return None;
+        }
+        let start = t.text_start as usize;
+        let end = start + t.text_len as usize;
+        let text = self.src.get(start..end)?;
+        let val = token_val_for_cst(self.g, self.table, usize::from(t.term_id), text)?;
+        self.tokens.push(CstToken {
+            leading_trivia: self.src.get(self.last_end..start)?.to_owned(),
+            text: text.to_owned(),
+            start,
+            end,
+        });
+        self.last_end = end;
+        let id = self.fresh_node(NodeSpan::from_bytes(self.src, start, end), Vec::new());
+        Some((val, start, end, id))
+    }
+
+    fn reduce(&mut self, node: NodeId, kids: Vec<BuiltCst>) -> Option<BuiltCst> {
+        let table = self.table;
+        let prod_idx = usize::from(self.arena.node(node).kind.0.checked_sub(GRAMMAR_NT_BASE)?);
+        let prod = table.cfg.prods.get(prod_idx)?;
+        if kids.len() != prod.rhs.len() {
+            return None;
+        }
+        let (span_start, span_end) = if let (Some(first), Some(last)) = (kids.first(), kids.last())
+        {
+            (first.1, last.2)
+        } else {
+            let p = try_skip_grammar_trivia_for_grammar(self.g, self.src, self.last_end).ok()?;
+            (p, p)
+        };
+        let span = NodeSpan::from_bytes(self.src, span_start, span_end);
+        let (val, children) = match &prod.action {
+            CfgAction::Accept => return None,
+            CfgAction::PassThrough => {
+                let (v, _, _, cid) = kids.into_iter().next()?;
+                return Some((v, span_start, span_end, cid));
+            }
+            CfgAction::OptNone => (Val::None, Vec::new()),
+            CfgAction::OptSome => {
+                let (v, _, _, cid) = kids.into_iter().next()?;
+                (Val::Some(Box::new(v)), vec![cid])
+            }
+            CfgAction::ListEmpty => (Val::List(super::val::ListVal::new()), Vec::new()),
+            CfgAction::ListSingle => {
+                let (v, _, _, cid) = kids.into_iter().next()?;
+                (Val::List(vec![v].into()), vec![cid])
+            }
+            action @ (CfgAction::ListPush | CfgAction::ListSepPush) => {
+                let mut it = kids.into_iter();
+                let (Val::List(mut xs), _, _, list_id) = it.next()? else {
+                    return None;
+                };
+                if matches!(action, CfgAction::ListSepPush) {
+                    it.next()?;
+                }
+                let (el, _, _, el_id) = it.next()?;
+                xs.push(el);
+                let mut cids = self
+                    .nodes
+                    .get(&list_id)
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default();
+                cids.push(el_id);
+                (Val::List(xs), cids)
+            }
+            CfgAction::UserRule { rhs, arg_slots } => {
+                let reduced = match rhs {
+                    GrammarRhs::BracketVar(_) => {
+                        let (v, _, _, cid) = kids.get(*arg_slots.first()?)?.clone();
+                        let cids = self
+                            .nodes
+                            .get(&cid)
+                            .map(|n| n.children.clone())
+                            .unwrap_or_default();
+                        (v, cids)
+                    }
+                    GrammarRhs::UnitCtor { enum_name, variant } => (
+                        Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()),
+                        Vec::new(),
+                    ),
+                    GrammarRhs::Ctor {
+                        enum_name, variant, ..
+                    } => {
+                        let mut args = Vec::with_capacity(arg_slots.len());
+                        let mut cids = Vec::with_capacity(arg_slots.len());
+                        for &slot in arg_slots {
+                            let c = kids.get(slot)?;
+                            args.push(c.0.clone());
+                            cids.push(c.3);
+                        }
+                        (Val::Ctor(enum_name.clone(), variant.clone(), args), cids)
+                    }
+                };
+                self.fired_productions
+                    .push(format!("grammar::{}::{}", self.g.name, prod.label));
+                reduced
+            }
+        };
+        let id = self.fresh_node(span, children);
+        Some((val, span_start, span_end, id))
+    }
 }
 
 /// Core compiled shift-reduce parser building a flat index-based [`SyntaxArena`] directly
@@ -1778,6 +1989,155 @@ grammar Arith: Lex <-> Expr {
             "expected CPCT+ repair: {:?}",
             rec.diagnostics
         );
+    }
+
+    const DIFF_KORE_SPEC: &str = r#"
+enum KoreDef { Def(Str, List<KoreSentence>) }
+enum KoreSentence { Import(Str), Sort(Str), Axiom(Str, List<Str>, List<Str>) }
+tokens KoreLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+    StrLit: Str = "\"[^\"]*\"",
+}
+grammar Kore: KoreLex <-> KoreDef {
+    KoreDef {
+        "module" Ident(name) sentences:KoreSentence* "endmodule" <-> KoreDef::Def(name, sentences);
+    }
+    KoreSentence {
+        "import" Ident(m) <-> KoreSentence::Import(m);
+        "sort" Ident(s) <-> KoreSentence::Sort(s);
+        "axiom" "{" Ident(r) "}" "(" args:{Ident ","}* ")" "[" attrs:{StrLit ","}* "]" <-> KoreSentence::Axiom(r, args, attrs);
+    }
+}
+"#;
+
+    const DIFF_ML_SPEC: &str = r##"
+enum MlMod { Mod(List<MlDecl>) }
+enum MlDecl { Val(Str, MlExpr) }
+enum MlExpr { Var(Str), Int(Int), Add(MlExpr, MlExpr), Let(Str, MlExpr, MlExpr) }
+tokens MlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] HashComment = "#[^\n]*",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+grammar MiniML: MlLex <-> MlMod {
+    MlMod {
+        decls:MlDecl* <-> MlMod::Mod(decls);
+    }
+    MlDecl {
+        "val" Ident(n) "=" body:MlExpr ";" <-> MlDecl::Val(n, body);
+    }
+    MlExpr {
+        Num(n) <-> MlExpr::Int(n);
+        Ident(x) <-> MlExpr::Var(x);
+        a "+" b <-> MlExpr::Add(a, b);
+        "let" Ident(x) "=" val:MlExpr "in" body:MlExpr <-> MlExpr::Let(x, val, body);
+        precedence {
+            left MlExpr::Add;
+            right MlExpr::Let;
+        }
+    }
+}
+"##;
+
+    fn first_grammar(spec: &str) -> CoreGrammar {
+        elaborate_spec(spec)
+            .expect("elaborate differential grammar")
+            .into_data()
+            .grammars
+            .into_iter()
+            .next()
+            .expect("one grammar")
+    }
+
+    fn assert_green_matches_lr(g: &CoreGrammar, src: &str) {
+        let reference = parse_cst_lr(g, src);
+        let green = cst_tree_from_green(g, src);
+        assert_eq!(
+            green.is_some(),
+            reference.is_some(),
+            "acceptance differs on {src:?}"
+        );
+        let (Some(reference), Some(green)) = (reference, green) else {
+            return;
+        };
+        assert_eq!(green.tokens, reference.tokens, "tokens/trivia differ on {src:?}");
+        assert_eq!(green.trailing_trivia, reference.trailing_trivia, "trailing trivia on {src:?}");
+        assert_eq!(green.ast, reference.ast, "AST differs on {src:?}");
+        let multiset = |v: &[String]| {
+            let mut m: BTreeMap<String, usize> = BTreeMap::new();
+            for k in v {
+                *m.entry(k.clone()).or_default() += 1;
+            }
+            m
+        };
+        assert_eq!(
+            multiset(&green.fired_productions),
+            multiset(&reference.fired_productions),
+            "fired production multiset differs on {src:?}"
+        );
+        assert_eq!(green.root_span, reference.root_span, "root span on {src:?}");
+        assert_eq!(green.nodes, reference.nodes, "node spans differ on {src:?}");
+        assert_eq!(green, reference, "CstTree differs on {src:?}");
+        assert_eq!(unparse_cst(&green), src);
+    }
+
+    #[test]
+    fn green_cst_adapter_is_zero_diff_against_parse_cst_lr() {
+        let arith = sample_arith_grammar();
+        for src in [
+            "1",
+            "  7  ",
+            "1+2*3",
+            "/* header */ 1   +  (2  *   3) // trailing\n",
+            "((1))",
+            "1 * 2 + 3 * 4 + 5",
+            "1 /* a */ + /* b */ 2 // c",
+            "\n\n 42 \n",
+        ] {
+            assert_green_matches_lr(&arith, src);
+        }
+
+        let kore = first_grammar(DIFF_KORE_SPEC);
+        for src in [
+            "module M endmodule",
+            "module  M  import  A  import  B  sort  S  axiom { R } ( x , y ) [ \"a\" , \"b\" ]  endmodule\n",
+            "module M axiom{R}()[] endmodule",
+            "module M axiom{R}(x)[\"only\"] sort T endmodule",
+        ] {
+            assert_green_matches_lr(&kore, src);
+        }
+
+        let ml = first_grammar(DIFF_ML_SPEC);
+        for src in [
+            "",
+            "   \n",
+            "# only a comment\n",
+            "val f = let x = 1 in x + y + 2 ; # tail\n",
+            "val a = 1; val b = a + a; val c = let q = b in q;",
+        ] {
+            assert_green_matches_lr(&ml, src);
+        }
+        let mut long = String::new();
+        for i in 0..2_000 {
+            let _ = std::fmt::Write::write_fmt(&mut long, format_args!("val v{i} = {i} + v{i};\n"));
+        }
+        assert_green_matches_lr(&ml, &long);
+    }
+
+    #[test]
+    fn green_cst_adapter_refuses_exactly_where_parse_cst_lr_refuses() {
+        let arith = sample_arith_grammar();
+        for src in ["1 + + 2", "1 + /* unterminated", "(1", "1 2", "", "+"] {
+            assert_green_matches_lr(&arith, src);
+            assert!(cst_tree_from_green(&arith, src).is_none(), "{src:?} must be refused");
+        }
+        let ml = first_grammar(DIFF_ML_SPEC);
+        for src in ["val = 1;", "val x = 1", "val x = let in 2;"] {
+            assert_green_matches_lr(&ml, src);
+            assert!(cst_tree_from_green(&ml, src).is_none(), "{src:?} must be refused");
+        }
     }
 
     #[test]

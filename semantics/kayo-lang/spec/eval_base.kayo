@@ -181,6 +181,181 @@ partial fn pow2_int(k: Int) -> Int {
     }
 }
 
+// --- Two's-complement fixed-width bit builtins (`clz`, `rotl`, `div_s`, `sext`, ...) ---
+
+fn fw_bits(w: KWidth) -> Int {
+    match w {
+        KWidth::U8 => 8,
+        KWidth::U16 => 16,
+        KWidth::U32 => 32,
+        KWidth::U64 => 64,
+        KWidth::U256 => 256,
+        _ => 0,
+    }
+}
+
+fn fw_signed(n: Int, a: Int) -> Int {
+    if a >= pow2_int(n - 1) {
+        a - pow2_int(n)
+    } else {
+        a
+    }
+}
+
+fn fw_wrap(n: Int, x: Int) -> Int {
+    euclid_mod(x, pow2_int(n))
+}
+
+partial fn fw_bit_len(a: Int) -> Int {
+    if a <= 0 {
+        0
+    } else {
+        1 + fw_bit_len(a / 2)
+    }
+}
+
+partial fn fw_ctz_loop(a: Int) -> Int {
+    if a % 2 == 1 {
+        0
+    } else {
+        1 + fw_ctz_loop(a / 2)
+    }
+}
+
+partial fn fw_popcnt(a: Int) -> Int {
+    if a <= 0 {
+        0
+    } else {
+        a % 2 + fw_popcnt(a / 2)
+    }
+}
+
+fn fw_rotl(n: Int, a: Int, k: Int) -> Int {
+    euclid_mod(a * pow2_int(k), pow2_int(n)) + a / pow2_int(n - k)
+}
+
+fn fw_val(w: KWidth, x: Int) -> KVal {
+    match w {
+        KWidth::U256 => KVal::U256Val(U256::from_int(x)),
+        _ => KVal::Int(w, x),
+    }
+}
+
+fn fw_partial(w: KWidth, checked: Bool, r: Result<Int, Str>) -> Result<KVal, Str> {
+    match r {
+        Result::Ok(x) => if checked {
+            Result::Ok(KVal::SomeVal(fw_val(w, x)))
+        } else {
+            Result::Ok(fw_val(w, x))
+        },
+        Result::Err(code) => if checked {
+            Result::Ok(KVal::NoneVal)
+        } else {
+            Result::Err(code)
+        },
+    }
+}
+
+fn fw_div_s(n: Int, a: Int, b: Int) -> Result<Int, Str> {
+    let sa = fw_signed(n, a);
+    let sb = fw_signed(n, b);
+    if sb == 0 {
+        Result::Err("div-by-zero")
+    } else if sa == 0 - pow2_int(n - 1) && sb == 0 - 1 {
+        Result::Err("signed-div-overflow")
+    } else {
+        Result::Ok(fw_wrap(n, Int::trunc_div(sa, sb)))
+    }
+}
+
+fn fw_rem_s(n: Int, a: Int, b: Int) -> Result<Int, Str> {
+    let sa = fw_signed(n, a);
+    let sb = fw_signed(n, b);
+    if sb == 0 {
+        Result::Err("div-by-zero")
+    } else {
+        Result::Ok(fw_wrap(n, Int::trunc_rem(sa, sb)))
+    }
+}
+
+fn fw_sext(n: Int, a: Int, m: Int) -> Result<Int, Str> {
+    if m == 0 {
+        Result::Err("sext-zero-width")
+    } else if m >= n {
+        Result::Ok(a)
+    } else {
+        let t = euclid_mod(a, pow2_int(m));
+        let s = if t >= pow2_int(m - 1) {
+            t - pow2_int(m)
+        } else {
+            t
+        };
+        Result::Ok(fw_wrap(n, s))
+    }
+}
+
+fn fw_unary(w: KWidth, n: Int, op: Str, a: Int) -> Option<Result<KVal, Str>> {
+    if op == "clz" {
+        Option::Some(Result::Ok(fw_val(w, n - fw_bit_len(a))))
+    } else if op == "ctz" {
+        Option::Some(Result::Ok(fw_val(w, if a == 0 {
+            n
+        } else {
+            fw_ctz_loop(a)
+        })))
+    } else if op == "popcnt" {
+        Option::Some(Result::Ok(fw_val(w, fw_popcnt(a))))
+    } else {
+        Option::None
+    }
+}
+
+fn fw_binary(w: KWidth, n: Int, op: Str, a: Int, b: Int) -> Option<Result<KVal, Str>> {
+    if op == "rotl" {
+        Option::Some(Result::Ok(fw_val(w, fw_rotl(n, a, euclid_mod(b, n)))))
+    } else if op == "rotr" {
+        Option::Some(Result::Ok(fw_val(w, fw_rotl(n, a, euclid_mod(n - euclid_mod(b, n), n)))))
+    } else if op == "lt_s" {
+        Option::Some(Result::Ok(KVal::Bool(fw_signed(n, a) < fw_signed(n, b))))
+    } else if op == "le_s" {
+        Option::Some(Result::Ok(KVal::Bool(fw_signed(n, a) <= fw_signed(n, b))))
+    } else if op == "gt_s" {
+        Option::Some(Result::Ok(KVal::Bool(fw_signed(n, a) > fw_signed(n, b))))
+    } else if op == "ge_s" {
+        Option::Some(Result::Ok(KVal::Bool(fw_signed(n, a) >= fw_signed(n, b))))
+    } else if op == "div_s" {
+        Option::Some(fw_partial(w, false, fw_div_s(n, a, b)))
+    } else if op == "checked_div_s" {
+        Option::Some(fw_partial(w, true, fw_div_s(n, a, b)))
+    } else if op == "rem_s" {
+        Option::Some(fw_partial(w, false, fw_rem_s(n, a, b)))
+    } else if op == "checked_rem_s" {
+        Option::Some(fw_partial(w, true, fw_rem_s(n, a, b)))
+    } else if op == "shr_s_masked" {
+        Option::Some(Result::Ok(fw_val(w, fw_wrap(n, fw_signed(n, a) / pow2_int(euclid_mod(b, n))))))
+    } else if op == "shr_s_sat" {
+        Option::Some(Result::Ok(fw_val(w, fw_wrap(n, fw_signed(n, a) / pow2_int(clamp_int(b, 0, n - 1))))))
+    } else if op == "sext" {
+        Option::Some(fw_partial(w, false, fw_sext(n, a, b)))
+    } else {
+        Option::None
+    }
+}
+
+// Dispatch a fixed-width bit builtin on `U8`/`U16`/`U32`/`U64`/`U256`; `Option::None` for other widths or ops.
+pub fn eval_fixed_width_qual(w: KWidth, op: Str, args: List<KVal>) -> Option<Result<KVal, Str>> {
+    let n = fw_bits(w);
+    if n == 0 {
+        Option::None
+    } else {
+        match args {
+            [x] => fw_unary(w, n, op, fw_wrap(n, val_to_int(x)?)),
+            [x, y] => fw_binary(w, n, op, fw_wrap(n, val_to_int(x)?), val_to_int(y)?),
+            _ => Option::None,
+        }
+    }
+}
+
 pub fn merge_widths(a: KWidth, b: KWidth) -> KWidth {
     match (a, b) {
         (KWidth::Int, x) => x,
@@ -863,6 +1038,8 @@ partial fn extract_obj_grammar_block(
                 KGrammarIdentTail::TypedMany1Rule(nt, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedMany1(id, nt)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedSep0Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep0(id, nt, sep)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedSep1Rule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep1(id, nt, sep)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedSep0TrailingRule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep0Trailing(id, nt, sep)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedSep1TrailingRule(nt, sep, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedSep1Trailing(id, nt, sep)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedCallRule(nt, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::TypedCall(id, nt, args)], more), rhs)), pmap),
                 KGrammarIdentTail::ByteReadRule(b, prim, args, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([KGrammarSym::ByteRead(id, b, prim, args)], more), rhs)), pmap),
                 KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) | KGrammarIdentTail::ParamNonTermBlock(_, _, sub) => {
@@ -1048,6 +1225,45 @@ fn lower_rule_syms(
                 let (sh2, hm2) = ensure_helper_rules(h1, r1, seen_helpers, helpers);
                 let (lits2, ll2) = add_lit(sep, lits, lit_list);
                 lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(h1)), List::push(binds, (v, pos)), sh2, hm2, lits2, hl_lits, ll2)
+            },
+            KGrammarSym::TypedSep0Trailing(v, nt, raw_sep) | KGrammarSym::TypedSep1Trailing(v, nt, raw_sep) => {
+                // `{Nt "sep"?}+` = `sep1 sep?`; `{Nt "sep"?}*` = `ε | sep1 sep?`. The optional
+                // trailing separator is consumed and dropped (`Pass(0)` keeps the list value).
+                let sep = Str::unescape_lit(raw_sep);
+                let h1 = nt ++ "#sep1#" ++ sep;
+                let h1t = nt ++ "#sep1t#" ++ sep;
+                let h0t = nt ++ "#sep0t#" ++ sep;
+                let item_sym = ref_cfg_sym(nt, tok_names);
+                let r1 = [
+                    new CfgRule { lhs: h1, rhs: [item_sym], action: CfgAction::ListSingle, prec: 0, assoc: "" },
+                    new CfgRule { lhs: h1, rhs: [CfgSym::Nt(h1), CfgSym::Lit(sep), item_sym], action: CfgAction::ListSnocSep, prec: 0, assoc: "" },
+                ];
+                let r1t = [
+                    new CfgRule { lhs: h1t, rhs: [CfgSym::Nt(h1)], action: CfgAction::Pass(0), prec: 0, assoc: "" },
+                    new CfgRule { lhs: h1t, rhs: [CfgSym::Nt(h1), CfgSym::Lit(sep)], action: CfgAction::Pass(0), prec: 0, assoc: "" },
+                ];
+                let r0t = [
+                    new CfgRule { lhs: h0t, rhs: [], action: CfgAction::ListNil, prec: 0, assoc: "" },
+                    new CfgRule { lhs: h0t, rhs: [CfgSym::Nt(h1t)], action: CfgAction::Pass(0), prec: 0, assoc: "" },
+                ];
+                let is_sep0 = match s {
+                    KGrammarSym::TypedSep0Trailing(_, _, _) => true,
+                    _ => false,
+                };
+                let (sh1, hm1) = ensure_helper_rules(h1, r1, seen_helpers, helpers);
+                let (sh2, hm2) = ensure_helper_rules(h1t, r1t, sh1, hm1);
+                let (sh3, hm3) = if is_sep0 {
+                    ensure_helper_rules(h0t, r0t, sh2, hm2)
+                } else {
+                    (sh2, hm2)
+                };
+                let top = if is_sep0 {
+                    h0t
+                } else {
+                    h1t
+                };
+                let (lits2, ll2) = add_lit(sep, lits, lit_list);
+                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(top)), List::push(binds, (v, pos)), sh3, hm3, lits2, hl_lits, ll2)
             },
             KGrammarSym::TypedCall(v, nt, _) => lower_rule_syms(
                 cur_nt,
@@ -1313,16 +1529,15 @@ fn compute_follow_pass(rules: List<CfgRule>, nullable: Set<Str>, firsts: Map<Str
     List::fold(rules, follows, |acc, r| compute_follow_rule(r.lhs, r.rhs, nullable, firsts, acc))
 }
 
-partial fn compute_follow_sets(rules: List<CfgRule>, nullable: Set<Str>, firsts: Map<Str, List<Str>>, rounds: U64, follows: Map<Str, List<Str>>) -> Map<Str, List<Str>> {
-    if rounds == 0 {
-        follows
+// Fail closed: an unconverged FOLLOW map is an error, never a silently truncated table.
+partial fn compute_follow_sets(rules: List<CfgRule>, nullable: Set<Str>, firsts: Map<Str, List<Str>>, rounds: U64, follows: Map<Str, List<Str>>) -> Result<Map<Str, List<Str>>, Str> {
+    let f2 = compute_follow_pass(rules, nullable, firsts, follows);
+    if f2 == follows {
+        Result::Ok(f2)
+    } else if rounds == 0 {
+        Result::Err("grammar-check-fuel-exhausted:compute_follow_sets")
     } else {
-        let f2 = compute_follow_pass(rules, nullable, firsts, follows);
-        if f2 == follows {
-            f2
-        } else {
-            compute_follow_sets(rules, nullable, firsts, rounds - 1, f2)
-        }
+        compute_follow_sets(rules, nullable, firsts, rounds - 1, f2)
     }
 }
 
@@ -1342,31 +1557,30 @@ fn add_lr0_items_for_nt(rules: List<CfgRule>, idx: U64, nt: Str, seen: Set<(U64,
     }
 }
 
-partial fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, items: List<(U64, U64)>, rules: List<CfgRule>, fuel: U64) -> (Set<(U64, U64)>, List<(U64, U64)>) {
-    if fuel == 0 {
-        (seen, items)
-    } else {
-        match queue {
-            [] => (seen, items),
-            [(ri, dot), rest @ ..] => {
-                let items2 = List::push(items, (ri, dot));
-                let next_sym = match List::get(rules, ri) {
-                    Option::Some(r) => List::get(r.rhs, dot),
-                    Option::None => Option::None,
-                };
-                match next_sym {
-                    Option::Some(CfgSym::Nt(b)) => {
-                        let (seen2, queue2) = add_lr0_items_for_nt(rules, 0, b, seen, rest);
-                        lr0_closure_loop(queue2, seen2, items2, rules, fuel - 1)
-                    },
-                    _ => lr0_closure_loop(rest, seen, items2, rules, fuel - 1),
-                }
-            },
-        }
+// Fail closed: running out of fuel with work still queued is an error, never a partial closure.
+partial fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, items: List<(U64, U64)>, rules: List<CfgRule>, fuel: U64) -> Result<(Set<(U64, U64)>, List<(U64, U64)>), Str> {
+    match queue {
+        [] => Result::Ok((seen, items)),
+        [(ri, dot), rest @ ..] => if fuel == 0 {
+            Result::Err("grammar-check-fuel-exhausted:lr0_closure_loop")
+        } else {
+            let items2 = List::push(items, (ri, dot));
+            let next_sym = match List::get(rules, ri) {
+                Option::Some(r) => List::get(r.rhs, dot),
+                Option::None => Option::None,
+            };
+            match next_sym {
+                Option::Some(CfgSym::Nt(b)) => {
+                    let (seen2, queue2) = add_lr0_items_for_nt(rules, 0, b, seen, rest);
+                    lr0_closure_loop(queue2, seen2, items2, rules, fuel - 1)
+                },
+                _ => lr0_closure_loop(rest, seen, items2, rules, fuel - 1),
+            }
+        },
     }
 }
 
-fn lr0_closure(seed: List<(U64, U64)>, rules: List<CfgRule>) -> (Set<(U64, U64)>, List<(U64, U64)>) {
+fn lr0_closure(seed: List<(U64, U64)>, rules: List<CfgRule>) -> Result<(Set<(U64, U64)>, List<(U64, U64)>), Str> {
     let seen0 = List::fold(seed, Set::empty(), |s, it| Set::insert(s, it));
     let fuel = List::len(rules) * 16 + 128;
     lr0_closure_loop(seed, seen0, [], rules, fuel)
@@ -1501,9 +1715,12 @@ partial fn build_lr1_states_loop(
     follows: Map<Str, List<Str>>,
     tok_prec: Map<Str, (Int, Str)>,
     fuel: U64,
-) -> LrTable {
-    if fuel == 0 || cursor >= List::len(sts_in) {
-        new LrTable { rules: rules, action: act, goto: goto_tbl }
+) -> Result<LrTable, Str> {
+    if cursor >= List::len(sts_in) {
+        Result::Ok(new LrTable { rules: rules, action: act, goto: goto_tbl })
+    } else if fuel == 0 {
+        // Fail closed: unexplored LR(0) states would otherwise silently drop actions.
+        Result::Err("grammar-check-fuel-exhausted:build_lr1_states_loop")
     } else {
         let cur_items = match List::get(sts_in, cursor) {
             Option::Some((_, its)) => its,
@@ -1511,31 +1728,59 @@ partial fn build_lr1_states_loop(
         };
         let act1 = populate_reductions(cursor, cur_items, rules, follows, tok_prec, act);
         let syms = state_outgoing_syms(cur_items, rules);
-        let (states2, act2, goto2) = List::fold(syms, (sts_in, act1, goto_tbl), |acc, sym| {
-            let (sts, a_map, g_map) = acc;
-            let sk = cfg_sym_key(sym);
-            let seed = lr0_goto_seed(cur_items, sk, rules);
-            let (next_set, next_items) = lr0_closure(seed, rules);
-            let (sts2, next_idx) = match find_state_index(sts, next_set, 0) {
-                Option::Some(idx) => (sts, idx),
-                Option::None => (List::push(sts, (next_set, next_items)), List::len(sts)),
-            };
-            match sym {
-                CfgSym::Nt(nt) => (sts2, a_map, Map::insert(g_map, (cursor, nt), next_idx)),
-                _ => (sts2, insert_lr_action(a_map, cursor, sk, LrAction::Shift(next_idx), rules, tok_prec), g_map),
+        let (states2, act2, goto2, err) = List::fold(syms, (sts_in, act1, goto_tbl, ""), |acc, sym| {
+            let (sts, a_map, g_map, e) = acc;
+            if e != "" {
+                (sts, a_map, g_map, e)
+            } else {
+                let sk = cfg_sym_key(sym);
+                let seed = lr0_goto_seed(cur_items, sk, rules);
+                match lr0_closure(seed, rules) {
+                    Result::Err(msg) => (sts, a_map, g_map, msg),
+                    Result::Ok((next_set, next_items)) => {
+                        let (sts2, next_idx) = match find_state_index(sts, next_set, 0) {
+                            Option::Some(idx) => (sts, idx),
+                            Option::None => (List::push(sts, (next_set, next_items)), List::len(sts)),
+                        };
+                        match sym {
+                            CfgSym::Nt(nt) => (sts2, a_map, Map::insert(g_map, (cursor, nt), next_idx), ""),
+                            _ => (sts2, insert_lr_action(a_map, cursor, sk, LrAction::Shift(next_idx), rules, tok_prec), g_map, ""),
+                        }
+                    },
+                }
             }
         });
-        build_lr1_states_loop(cursor + 1, states2, act2, goto2, rules, follows, tok_prec, fuel - 1)
+        if err != "" {
+            Result::Err(err)
+        } else {
+            build_lr1_states_loop(cursor + 1, states2, act2, goto2, rules, follows, tok_prec, fuel - 1)
+        }
     }
 }
 
-fn build_lr1_table(g: ObjGrammar) -> LrTable {
+fn build_lr1_table(g: ObjGrammar) -> Result<LrTable, Str> {
     let rounds = List::len(g.rules) + 4;
     let (nullable, firsts) = compute_nullable_and_first(g.rules, rounds, Set::empty(), Map::empty());
     let init_follows = Map::insert(Map::empty(), "#START", ["$"]);
-    let follows = compute_follow_sets(g.rules, nullable, firsts, rounds, init_follows);
-    let init_st = lr0_closure([(0, 0)], g.rules);
-    build_lr1_states_loop(0, [init_st], Map::empty(), Map::empty(), g.rules, follows, g.tok_prec, 256)
+    let follows = compute_follow_sets(g.rules, nullable, firsts, rounds, init_follows)?;
+    let init_st = lr0_closure([(0, 0)], g.rules)?;
+    // State budget scales with the LR(0) item count (the old fixed 256 silently dropped states).
+    let item_count = lr0_item_count(g.rules, 0);
+    build_lr1_states_loop(0, [init_st], Map::empty(), Map::empty(), g.rules, follows, g.tok_prec, item_count * 4 + 256)
+}
+
+fn lr0_item_count(rules: List<CfgRule>, acc: U64) -> U64 {
+    match rules {
+        [] => acc,
+        [r, rest @ ..] => lr0_item_count(rest, acc + List::len(r.rhs) + 1),
+    }
+}
+
+// Self-hosted grammar table check: `Err("grammar-check-fuel-exhausted:<site>")` instead of a
+// partial table when any fixpoint/closure/state-exploration budget runs out.
+pub fn obj_grammar_table_check(g: ObjGrammar) -> Result<Unit, Str> {
+    let _ = build_lr1_table(g)?;
+    Result::Ok(())
 }
 
 fn find_matching_tok_action(specs: List<ObjTokSpec>, g: ObjGrammar, tok: Str, st: U64, act: Map<(U64, Str), LrAction>) -> Option<(Str, KVal)> {
@@ -1624,9 +1869,13 @@ partial fn lr1_parse_loop(tbl: LrTable, g: ObjGrammar, toks: List<Str>, pos: U64
 }
 
 pub fn obj_parse_tokens(g: ObjGrammar, toks: List<Str>) -> Option<KVal> {
-    let tbl = build_lr1_table(g);
-    let fuel = (List::len(toks) + 1) * (List::len(g.rules) + 8) + 64;
-    lr1_parse_loop(tbl, g, toks, 0, [0], [], fuel)
+    match build_lr1_table(g) {
+        Result::Ok(tbl) => {
+            let fuel = (List::len(toks) + 1) * (List::len(g.rules) + 8) + 64;
+            lr1_parse_loop(tbl, g, toks, 0, [0], [], fuel)
+        },
+        Result::Err(_) => Option::None,
+    }
 }
 
 fn is_ws_byte(b: U8) -> Bool {

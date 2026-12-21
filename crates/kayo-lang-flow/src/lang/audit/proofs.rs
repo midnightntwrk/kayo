@@ -284,7 +284,7 @@ pub(super) fn fold_prove_report(case_id: &str, rep: &ProveReport, out: &mut Proo
                 "unknown"
             }
             LawProofStatus::ToolError => {
-                out.laws_refuted += 1;
+                out.laws_tool_error += 1;
                 "tool-error"
             }
         };
@@ -420,6 +420,37 @@ pub(super) fn proof_package(
 mod tests {
     use super::*;
     use crate::lang::backend::lean::obligations::Check;
+
+    #[test]
+    fn tool_error_law_not_counted_refuted() {
+        let law = |name: &str, status| crate::lang::prove::LawProofEntry {
+            name: name.to_owned(),
+            status,
+            detail: None,
+        };
+        let report = ProveReport {
+            total: 2,
+            proved: 1,
+            refuted: 0,
+            unknown: 0,
+            tool_errors: 1,
+            cache_hits: 0,
+            laws: vec![
+                law("ok", LawProofStatus::Proved),
+                law("crashed", LawProofStatus::ToolError),
+            ],
+            overlaps: Vec::new(),
+            bounds_safe: 0,
+            bounds_warnings: Vec::new(),
+        };
+        let mut summary = ProofAuditSummary::default();
+        fold_prove_report("spec", &report, &mut summary);
+        assert_eq!(summary.laws_total, 2);
+        assert_eq!(summary.laws_proved, 1);
+        assert_eq!(summary.laws_refuted, 0);
+        assert_eq!(summary.laws_tool_error, 1);
+        assert_eq!(summary.laws[1].status, "tool-error");
+    }
 
     #[test]
     fn record_obligation_checks_fails_closed_on_runner_error_or_omitted_law() {

@@ -1342,7 +1342,6 @@ pub fn derive_cases_from_end_toml(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kayo_bundle::NullTelemetrySink;
     use kayo_check::flow_gate::{
         CompiledFlowSpec, Determination, FlowGateOptions, KillClass, MutationGateOptions,
         SortHookMap, compare_answer_terms, expand_glob, judge_answer_against_ruling_with_hooks,
@@ -1351,6 +1350,7 @@ mod tests {
     };
     use kayo_check::mutation::{MutationCatalog, MutationSpec};
     use kayo_symbolic::StopReason;
+    use kayo_telemetry::NullTelemetrySink;
     use tempfile::tempdir;
 
     static NULL_TELEMETRY: NullTelemetrySink = NullTelemetrySink;

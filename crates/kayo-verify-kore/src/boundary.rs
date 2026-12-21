@@ -457,9 +457,10 @@ pub fn stated_fact_axioms(def: &Definition, main_module: Option<&str>) -> Vec<St
             if holds_rewrites(pattern) {
                 continue;
             }
-            let fact = stated_fact(&declarations, sentence);
-            let erratum = matching_in(&declarations, sentence);
-            let silence = passed_silence(&declarations, sentence);
+            let axiom = ReadAxiom::read(&declarations, sentence);
+            let fact = stated_fact_read(&declarations, &axiom);
+            let erratum = matching_read(&declarations, &axiom);
+            let silence = passed_silence_read(&declarations, &axiom);
             axioms.push(StatedFactAxiom {
                 module: module.name.as_str().to_owned(),
                 sentence: index,
@@ -2054,59 +2055,59 @@ fn unit_shape(declarations: &Declarations<'_>, symbol: &str) -> Option<UnitShape
 // Errata, held-open, silence, and stated facts
 // -----------------------------------------------------------------------------
 
-fn expanded_axiom(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<Sentence> {
-    let Sentence::Axiom {
-        sort_vars,
-        pattern,
-        attributes,
-    } = sentence
-    else {
-        return None;
-    };
-    if declarations.aliases.is_empty() {
-        return None;
-    }
-    match declarations.aliases.expand(pattern) {
-        Expansion::Expanded(expanded) => Some(Sentence::Axiom {
-            sort_vars: sort_vars.clone(),
-            pattern: Box::new(normalize_idem_and_vacuous(&expanded)),
-            attributes: attributes.clone(),
-        }),
-        Expansion::Unchanged | Expansion::Stops(_) => None,
-    }
+/// A sentence together with its single alias expansion.
+///
+/// Every reader that consults the alias-expanded form of an axiom
+/// (errata, held-open idempotence, parametric silence, variant facts)
+/// shares this one expansion instead of re-expanding the written pattern.
+/// The expansion is complete,
+/// so the expanded form holds no alias application
+/// and re-expanding it is the identity.
+struct ReadAxiom<'s> {
+    written: &'s Sentence,
+    expanded: Option<Sentence>,
+    stop: Option<Stop>,
 }
 
-fn matching_in(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<Erratum> {
-    matching_with_stop(declarations, sentence).0
-}
-
-fn matching_with_stop(
-    declarations: &Declarations<'_>,
-    sentence: &Sentence,
-) -> (Option<Erratum>, Option<Stop>) {
-    let Sentence::Axiom {
-        sort_vars,
-        pattern,
-        attributes,
-    } = sentence
-    else {
-        return (matching_written(declarations, sentence), None);
-    };
-    if declarations.aliases.is_empty() {
-        return (matching_written(declarations, sentence), None);
-    }
-    match declarations.aliases.expand(pattern) {
-        Expansion::Unchanged => (matching_written(declarations, sentence), None),
-        Expansion::Expanded(expanded) => {
-            let expanded_sentence = Sentence::Axiom {
-                sort_vars: sort_vars.clone(),
-                pattern: Box::new(normalize_idem_and_vacuous(&expanded)),
-                attributes: attributes.clone(),
-            };
-            (matching_written(declarations, &expanded_sentence), None)
+impl<'s> ReadAxiom<'s> {
+    fn read(declarations: &Declarations<'_>, written: &'s Sentence) -> Self {
+        let mut read = Self {
+            written,
+            expanded: None,
+            stop: None,
+        };
+        let Sentence::Axiom {
+            sort_vars,
+            pattern,
+            attributes,
+        } = written
+        else {
+            return read;
+        };
+        if declarations.aliases.is_empty() {
+            return read;
         }
-        Expansion::Stops(stop) => (matching_written(declarations, sentence), Some(stop)),
+        match declarations.aliases.expand(pattern) {
+            Expansion::Unchanged => {}
+            Expansion::Expanded(expanded) => {
+                read.expanded = Some(Sentence::Axiom {
+                    sort_vars: sort_vars.clone(),
+                    pattern: Box::new(normalize_idem_and_vacuous(&expanded)),
+                    attributes: attributes.clone(),
+                });
+            }
+            Expansion::Stops(stop) => read.stop = Some(stop),
+        }
+        read
     }
+
+    fn reading(&self) -> &Sentence {
+        self.expanded.as_ref().unwrap_or(self.written)
+    }
+}
+
+fn matching_read(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> Option<Erratum> {
+    matching_written(declarations, axiom.reading())
 }
 
 fn matching_written(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<Erratum> {
@@ -2128,9 +2129,9 @@ fn idempotent_set_concatenation(declarations: &Declarations<'_>, sentence: &Sent
     })
 }
 
-fn held_open(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<HeldOpen> {
+fn held_open(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> Option<HeldOpen> {
     let def = declarations.definition;
-    let name = set_concatenation_idempotency(declarations, sentence)?;
+    let name = set_concatenation_idempotency(declarations, axiom.reading())?;
     if cell_collection_parts(def, name)
         .is_some_and(|parts| parts.hook == CellCollectionHook::Set && parts.passes())
     {
@@ -2143,13 +2144,11 @@ fn held_open(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<Hel
 
 fn set_concatenation_idempotency<'d>(
     declarations: &Declarations<'d>,
-    sentence: &Sentence,
+    reading: &Sentence,
 ) -> Option<&'d str> {
-    let expanded = expanded_axiom(declarations, sentence);
-    let sentence = expanded.as_ref().unwrap_or(sentence);
     let Sentence::Axiom {
         sort_vars, pattern, ..
-    } = sentence
+    } = reading
     else {
         return None;
     };
@@ -2301,11 +2300,10 @@ fn unit_no_confusion(declarations: &Declarations<'_>, sentence: &Sentence) -> bo
 
 fn unit_no_confusion_under_sort_parameters(
     declarations: &Declarations<'_>,
-    sentence: &Sentence,
+    axiom: &ReadAxiom<'_>,
 ) -> bool {
-    let expanded = expanded_axiom(declarations, sentence);
-    let sentence = expanded.as_ref().unwrap_or(sentence);
-    unit_no_confusion_pattern(declarations, sentence).is_some_and(|params| !params.is_empty())
+    unit_no_confusion_pattern(declarations, axiom.reading())
+        .is_some_and(|params| !params.is_empty())
 }
 
 fn unit_no_confusion_pattern<'s>(
@@ -2426,34 +2424,37 @@ fn carries_unit(declarations: &Declarations<'_>, symbol: &str) -> bool {
 }
 
 fn passed_silence(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<Silence> {
-    (!has_simplification(sentence.attributes())
-        && unit_no_confusion_under_sort_parameters(declarations, sentence))
+    passed_silence_read(declarations, &ReadAxiom::read(declarations, sentence))
+}
+
+fn passed_silence_read(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> Option<Silence> {
+    (!has_simplification(axiom.written.attributes())
+        && unit_no_confusion_under_sort_parameters(declarations, axiom))
     .then(Silence::unit_no_confusion_under_sort_parameters)
 }
 
-fn variant_fact(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<StatedFact> {
-    passed_silence(declarations, sentence)?;
-    let expanded = expanded_axiom(declarations, sentence);
+fn variant_fact(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> Option<StatedFact> {
+    passed_silence_read(declarations, axiom)?;
     let Sentence::Axiom {
         sort_vars, pattern, ..
-    } = expanded.as_ref().unwrap_or(sentence)
+    } = axiom.reading()
     else {
         return None;
     };
     stated_fact_form(declarations, sort_vars, pattern)
 }
 
-fn stated_fact(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<StatedFact> {
+fn stated_fact_read(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> Option<StatedFact> {
     let Sentence::Axiom {
         sort_vars, pattern, ..
-    } = sentence
+    } = axiom.written
     else {
         return None;
     };
     let fact = stated_fact_form(declarations, sort_vars, pattern)?;
-    if has_simplification(sentence.attributes())
-        || matching_in(declarations, sentence).is_some()
-        || passed_silence(declarations, sentence).is_some()
+    if has_simplification(axiom.written.attributes())
+        || matching_read(declarations, axiom).is_some()
+        || passed_silence_read(declarations, axiom).is_some()
     {
         return None;
     }
@@ -2577,7 +2578,7 @@ fn one_value_form<'p>(
     })
 }
 
-fn parametric_one_way(declarations: &Declarations<'_>, sentence: &Sentence) -> Option<String> {
+fn parametric_one_way(declarations: &Declarations<'_>, axiom: &ReadAxiom<'_>) -> Option<String> {
     fn applied_head(p: &Pattern) -> Option<(&str, &[Sort])> {
         match p {
             Pattern::Application {
@@ -2586,6 +2587,7 @@ fn parametric_one_way(declarations: &Declarations<'_>, sentence: &Sentence) -> O
             _ => None,
         }
     }
+    let sentence = axiom.written;
     let Sentence::Axiom {
         sort_vars, pattern, ..
     } = sentence
@@ -2628,7 +2630,7 @@ fn parametric_one_way(declarations: &Declarations<'_>, sentence: &Sentence) -> O
         && all_new_names(&mut seen, &xs)
         && all_new_names(&mut seen, &ys)
         && !has_simplification(sentence.attributes())
-        && matching_in(declarations, sentence).is_none())
+        && matching_read(declarations, axiom).is_none())
     .then(|| f.to_owned())
 }
 
@@ -2713,11 +2715,35 @@ fn all_new_names<'v>(seen: &mut BTreeSet<&'v str>, vars: &[(&'v str, &'v Sort)])
     vars.iter().all(|(name, _)| seen.insert(*name))
 }
 
+/// Stated no-confusion pairs, keyed by the lesser symbol of each canonically ordered pair.
+#[derive(Clone, Default)]
+struct ApartIndex {
+    by_lower: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl ApartIndex {
+    fn insert(&mut self, left: String, right: String) {
+        let (lower, upper) = if left <= right {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        self.by_lower.entry(lower).or_default().insert(upper);
+    }
+
+    fn contains(&self, f: &str, g: &str) -> bool {
+        let (lower, upper) = if f <= g { (f, g) } else { (g, f) };
+        self.by_lower
+            .get(lower)
+            .is_some_and(|uppers| uppers.contains(upper))
+    }
+}
+
 #[derive(Clone, Default)]
 struct StatedFacts {
     one_value: BTreeSet<String>,
     one_value_at: BTreeMap<String, BTreeSet<Vec<Sort>>>,
-    apart: BTreeSet<(String, String)>,
+    apart: ApartIndex,
     one_way: BTreeSet<String>,
     nullary: BTreeSet<String>,
 }
@@ -2734,10 +2760,7 @@ impl StatedFacts {
     }
 
     fn apart(&self, f: &str, g: &str) -> bool {
-        let pair = if f <= g { (f, g) } else { (g, f) };
-        self.apart
-            .iter()
-            .any(|(a, b)| (a.as_str(), b.as_str()) == pair)
+        self.apart.contains(f, g)
     }
 
     fn one_way(&self, symbol: &str) -> bool {
@@ -2758,13 +2781,7 @@ impl StatedFacts {
                     .or_default()
                     .insert(sort_arguments);
             }
-            StatedFact::Apart { left, right } => {
-                self.apart.insert(if left <= right {
-                    (left, right)
-                } else {
-                    (right, left)
-                });
-            }
+            StatedFact::Apart { left, right } => self.apart.insert(left, right),
             StatedFact::OneWay { symbol } => {
                 self.one_way.insert(symbol);
             }
@@ -2798,8 +2815,8 @@ fn collect_stated_facts<'m>(
                     facts.nullary.insert(symbol.as_str().to_owned());
                 }
                 _ => {
-                    if passed_silence(declarations, sentence).is_none()
-                        && let Some(fact) = stated_fact(declarations, sentence)
+                    if let Some(fact) =
+                        stated_fact_read(declarations, &ReadAxiom::read(declarations, sentence))
                     {
                         facts.record(fact);
                     }
@@ -4114,10 +4131,6 @@ fn scan_anywhere_axiom<'d>(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Full slice-3 boundary reading preserves exact multi-pass interaction semantics"
-)]
 fn boundary_reading(definition: &Definition, main_module: &str) -> KompileBoundaryReport {
     let (normalized, norm_meta) = normalize_definition_for_boundary(definition);
     let definition = normalized.as_ref();
@@ -4132,463 +4145,621 @@ fn boundary_reading(definition: &Definition, main_module: &str) -> KompileBounda
         Declarations::indexed(definition)
             .with_subsort_scope(scope.iter().map(|m| m.name.as_str().to_owned())),
     );
-
-    let mut symbols: Vec<Declared<'_>> = Vec::new();
-    let mut function: BTreeSet<&str> = BTreeSet::new();
-    for module in &scope {
-        for (index, sentence) in module.sentences.iter().enumerate() {
-            match sentence {
-                Sentence::HookedSymbolDecl { symbol, .. } => {
-                    function.insert(symbol.as_str());
-                }
-                Sentence::SymbolDecl {
-                    symbol,
-                    arg_sorts,
-                    result_sort,
-                    attributes,
-                    ..
-                } => {
-                    if has_function(attributes) {
-                        function.insert(symbol.as_str());
-                    }
-                    symbols.push(Declared {
-                        module: module.name.as_str(),
-                        sentence: index,
-                        name: symbol.as_str(),
-                        arity: arg_sorts.len(),
-                        result_sort,
-                        attributes,
-                    });
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let marked_constructor: BTreeSet<&str> = symbols
-        .iter()
-        .filter(|d| has_bare(d.attributes, CONSTRUCTOR) && !is_function(d))
-        .map(|d| d.name)
-        .collect();
-    let anywhere: BTreeSet<&str> = symbols
-        .iter()
-        .filter(|d| has_bare(d.attributes, ANYWHERE) && !is_function(d))
-        .map(|d| d.name)
-        .collect();
-    let function_anywhere: BTreeSet<&str> = symbols
-        .iter()
-        .filter(|d| has_bare(d.attributes, ANYWHERE) && is_function(d))
-        .map(|d| d.name)
-        .collect();
-
-    let mut all_facts = collect_stated_facts(&declarations, scope.iter().copied());
-    let mut variant_facts: Vec<StatedFact> = Vec::new();
-    let mut set_aside: BTreeSet<(&str, usize)> = BTreeSet::new();
-    let mut overloads: Vec<(&str, usize, &str, &str, OverloadAxiom)> = Vec::new();
-    let mut parametric_one_ways: BTreeSet<String> = BTreeSet::new();
-    let mut no_junk: BTreeMap<&Sort, Vec<(&str, usize, NoJunk)>> = BTreeMap::new();
-    let mut not_theory: BTreeSet<(&str, usize)> = BTreeSet::new();
-    let mut evaluations: Vec<(&str, usize, &str, &Pattern)> = Vec::new();
-    let mut overload_edges: Vec<(Option<&str>, Option<&str>)> = Vec::new();
-    let mut any_state = Box::new(AnywhereScanState {
-        function_same_head: BTreeSet::new(),
-        congruence_keyed: BTreeSet::new(),
-        anywhere_axioms: Vec::new(),
-        anywhere_sides: Vec::new(),
-        anywhere_evaluated: BTreeSet::new(),
-        anywhere_heads: BTreeMap::new(),
-        evaluated_everywhere: BTreeSet::new(),
-        same_head: BTreeSet::new(),
-    });
-
-    for module in &scope {
-        for (index, sentence) in module.sentences.iter().enumerate() {
-            let Sentence::Axiom {
-                sort_vars,
-                pattern,
-                attributes,
-            } = sentence
-            else {
-                continue;
-            };
-            let position = (module.name.as_str(), index);
-            if has_simplification(attributes) {
-                set_aside.insert(position);
-                not_theory.insert(position);
-            } else if let Some(erratum) = {
-                let (erratum, stop) = matching_with_stop(&declarations, sentence);
-                if let Some(stop) = stop {
-                    let (clause, syms) = match stop {
-                        Stop::Recursive(alias) => {
-                            (BoundaryClause::RecursiveAliasApplied, vec![alias])
-                        }
-                        Stop::Unread { alias, construct } => (
-                            BoundaryClause::AliasExpansionUnread,
-                            [alias, construct]
-                                .into_iter()
-                                .filter(|s| !s.is_empty())
-                                .collect(),
-                        ),
-                    };
-                    let reason = BoundaryReason {
-                        module: module.name.as_str().to_owned(),
-                        sentence: Some(index),
-                        clause,
-                        symbols: syms,
-                    };
-                    if reason.clause.is_outside() {
-                        report.outside.push(reason);
-                    } else {
-                        report.unjudged.push(reason);
-                    }
-                }
-                erratum
-            } {
-                let repair = RepairKind::Erratum(erratum);
-                report.repairs.push(BoundaryRepair {
-                    module: module.name.as_str().to_owned(),
-                    sentence: index,
-                    repair,
-                    entry: repair.id().to_owned(),
-                });
-                set_aside.insert(position);
-                not_theory.insert(position);
-            } else if let Some(held) = held_open(&declarations, sentence) {
-                let repair = RepairKind::HeldOpen(held);
-                report.repairs.push(BoundaryRepair {
-                    module: module.name.as_str().to_owned(),
-                    sentence: index,
-                    repair,
-                    entry: repair.id().to_owned(),
-                });
-                set_aside.insert(position);
-                not_theory.insert(position);
-            } else if let Some(fact) = variant_fact(&declarations, sentence) {
-                let law = fact.symbols().into_iter().find(|sym| {
-                    matches!(unit_shape(&declarations, sym), Some(UnitShape::Law))
-                });
-                if let Some(sym) = law {
-                    report.unjudged.push(BoundaryReason {
-                        module: module.name.as_str().to_owned(),
-                        sentence: Some(index),
-                        clause: BoundaryClause::VariantBesideUnitLaw,
-                        symbols: vec![sym.to_owned()],
-                    });
-                }
-                variant_facts.push(fact);
-                set_aside.insert(position);
-            } else if stated_fact(&declarations, sentence).is_some() {
-                set_aside.insert(position);
-            } else if let Some(sym) = parametric_one_way(&declarations, sentence) {
-                parametric_one_ways.insert(sym);
-                set_aside.insert(position);
-            } else if let Some((sort, stated)) = no_junk_of(
-                &declarations,
-                sentence,
-                norm_meta.collapsed_or_sort(module.name.as_str(), index),
-            ) {
-                no_junk
-                    .entry(sort)
-                    .or_default()
-                    .push((module.name.as_str(), index, stated));
-                set_aside.insert(position);
-            } else if has_symbol_overload(attributes) {
-                let single = attributes
-                    .0
-                    .iter()
-                    .filter(|attr| overload_pair_attr(attr).is_some())
-                    .count()
-                    == 1;
-                let pair = overload_pair(attributes).filter(|_| single);
-                let is_equation = pair.is_some_and(|(f, g)| {
-                    let declared_fn = |name: &str| {
-                        declarations.sole(name).and_then(|decl| {
-                            if !decl.sort_vars.is_empty() {
-                                return None;
-                            }
-                            argument_sorts_of(definition, name)
-                                .map(|sorts| (sorts, decl.result_sort))
-                        })
-                    };
-                    overload_equation_declared(declared_fn, f, g).is_some_and(
-                        |(params, equation)| {
-                            sort_vars.as_ref() == params.as_slice()
-                                && matches_equals_either_orientation(pattern, equation)
-                        },
-                    )
-                });
-                let is_top = single
-                    && !is_equation
-                    && matches!(pattern.as_ref(), Pattern::Top { .. })
-                    && top_overload_family(attributes, &symbols)
-                    && pair.is_some_and(|(f, g)| !function.contains(f) && !function.contains(g));
-                let kind = if is_equation {
-                    OverloadAxiom::Equation
-                } else if is_top {
-                    OverloadAxiom::Top
-                } else {
-                    OverloadAxiom::Unread
-                };
-                if let Some((f, g)) = overload_pair(attributes) {
-                    overloads.push((module.name.as_str(), index, f, g, kind));
-                }
-                if is_equation {
-                    for (left, right) in spine_equations(pattern) {
-                        overload_edges.push((head_symbol(left), head_symbol(right)));
-                    }
-                }
-                if is_equation || is_top {
-                    set_aside.insert(position);
-                }
-            } else if matches!(pattern.as_ref(), Pattern::Top { .. })
-                || is_carrier_bound(sort_vars, pattern)
-            {
-                set_aside.insert(position);
-            } else if !matches!(pattern.as_ref(), Pattern::Rewrites { .. })
-                || norm_meta.is_promoted_rewrite(module.name.as_str(), index)
-            {
-                scan_anywhere_axiom(
-                    module.name.as_str(),
-                    index,
-                    pattern.as_ref(),
-                    attributes,
-                    &function,
-                    &marked_constructor,
-                    &anywhere,
-                    &function_anywhere,
-                    &mut set_aside,
-                    &mut evaluations,
-                    &mut any_state,
-                    &mut report,
-                );
-            }
-        }
-    }
-
-    for fact in variant_facts {
-        all_facts.record(fact);
-    }
-    let facts = &all_facts;
-
-    let overload_linked: BTreeSet<(&str, &str)> = overloads
-        .iter()
-        .filter(|(_, _, _, _, kind)| *kind != OverloadAxiom::Top)
-        .flat_map(|(_, _, f, g, _)| [(*f, *g), (*g, *f)])
-        .collect();
-
-    let (unread_by_symbol, unread_positions) = second_pass_unread(
+    let mut scan = Box::new(BoundaryScan::declared(
+        definition,
         &scope,
         &declarations,
         &norm_meta,
-        &set_aside,
-        &function,
-        &marked_constructor,
-        &anywhere,
-        &mut evaluations,
-        &mut report,
-    );
+        report,
+    ));
+    scan.classify_axioms();
+    scan.judge()
+}
 
-    let overload_arguments: BTreeSet<&str> =
-        overloads.iter().flat_map(|(_, _, f, g, _)| [*f, *g]).collect();
-    let equation_members: BTreeSet<&str> = overloads
-        .iter()
-        .filter(|(_, _, _, _, kind)| *kind != OverloadAxiom::Top)
-        .flat_map(|(_, _, f, g, _)| [*f, *g])
-        .collect();
+type OverloadRecord<'d> = (&'d str, usize, &'d str, &'d str, OverloadAxiom);
 
-    let mut family: BTreeMap<&str, &str> = BTreeMap::new();
-    for &(_, _, f, g, _) in &overloads {
-        let (rf, rg) = (family_root(&family, f), family_root(&family, g));
-        family.entry(rf).or_insert(rf);
-        family.insert(rg, rf);
-    }
+/// State threaded through the passes of one boundary reading.
+///
+/// The passes run in a fixed order:
+/// [`Self::declared`] collects symbols and stated facts,
+/// [`Self::classify_axioms`] sets axioms aside or records them,
+/// and [`Self::judge`] runs the cross-sentence checks and orders the report.
+struct BoundaryScan<'s, 'd> {
+    definition: &'d Definition,
+    scope: &'s [&'d Module],
+    declarations: &'s Declarations<'d>,
+    norm_meta: &'s NormalizedAxiomMeta,
+    symbols: Vec<Declared<'d>>,
+    function: BTreeSet<&'d str>,
+    marked_constructor: BTreeSet<&'d str>,
+    anywhere: BTreeSet<&'d str>,
+    function_anywhere: BTreeSet<&'d str>,
+    facts: StatedFacts,
+    set_aside: BTreeSet<(&'d str, usize)>,
+    overloads: Vec<OverloadRecord<'d>>,
+    parametric_one_ways: BTreeSet<String>,
+    no_junk: BTreeMap<&'s Sort, Vec<(&'d str, usize, NoJunk)>>,
+    not_theory: BTreeSet<(&'d str, usize)>,
+    evaluations: Vec<(&'d str, usize, &'d str, &'d Pattern)>,
+    overload_edges: Vec<(Option<&'d str>, Option<&'d str>)>,
+    any_state: AnywhereScanState<'d>,
+    report: KompileBoundaryReport,
+}
 
-    for &(module, index, f, g, kind) in &overloads {
-        if kind == OverloadAxiom::Equation && facts.apart(f, g) {
-            report.outside.push(BoundaryReason {
-                module: module.to_owned(),
-                sentence: Some(index),
-                clause: BoundaryClause::OverloadVsNoConfusion,
-                symbols: vec![f.to_owned(), g.to_owned()],
-            });
-        }
-    }
+struct OverloadSummary<'d> {
+    linked: BTreeSet<(&'d str, &'d str)>,
+    arguments: BTreeSet<&'d str>,
+    equation_members: BTreeSet<&'d str>,
+    family: BTreeMap<&'d str, &'d str>,
+}
 
-    let unit_shape_at = |declared: &Declared<'_>| {
+struct ConstructorMarks<'s, 'd> {
+    declarations: &'s Declarations<'d>,
+    overload_arguments: &'s BTreeSet<&'d str>,
+}
+
+impl ConstructorMarks<'_, '_> {
+    fn unit_shape_at(&self, declared: &Declared<'_>) -> Option<UnitShape> {
         if has_law_mark(declared.attributes) {
             return None;
         }
-        unit_shape(&declarations, declared.name)
-    };
-    let unit_repaired = |declared: &Declared<'_>| {
-        has_unit(declared.attributes)
-            && !matches!(
-                unit_shape_at(declared),
-                Some(UnitShape::Void | UnitShape::Other)
-            )
-    };
-    let unit_open =
-        |declared: &Declared<'_>| matches!(unit_shape_at(declared), Some(UnitShape::Other));
-    let has_constructor_no_confusion = |declared: &Declared<'_>| {
-        has_bare(declared.attributes, CONSTRUCTOR)
-            && !is_function(declared)
-            && !overload_arguments.contains(declared.name)
-            && !has_law_mark(declared.attributes)
-            && !unit_repaired(declared)
-            && !unit_open(declared)
-    };
-
-    let equated_marked: BTreeSet<&str> = symbols
-        .iter()
-        .filter(|d| has_constructor_no_confusion(d))
-        .map(|d| d.name)
-        .collect();
-    let function_heads = &function;
-    for site in equated_sites(
-        scope.iter().copied(),
-        |name| equated_marked.contains(name),
-        |name| {
-            function_heads.contains(name)
-                || (any_state.anywhere_evaluated.contains(name) && !equated_marked.contains(name))
-        },
-        |module, index| {
-            let marked_anywhere = any_state
-                .anywhere_heads
-                .get(&(module, index))
-                .is_some_and(|heads| heads.iter().any(|h| equated_marked.contains(h)));
-            (set_aside.contains(&(module, index)) && !marked_anywhere)
-                || unread_positions.contains(&(module, index))
-        },
-    ) {
-        report.outside.push(BoundaryReason {
-            module: site.module.to_owned(),
-            sentence: Some(site.sentence),
-            clause: BoundaryClause::EquatedConstructor,
-            symbols: vec![site.symbol.to_owned()],
-        });
+        unit_shape(self.declarations, declared.name)
     }
 
-    let equated_members: BTreeSet<&str> = equated_sites(
-        scope.iter().copied(),
-        |name| overload_arguments.contains(name),
-        |name| {
+    fn unit_repaired(&self, declared: &Declared<'_>) -> bool {
+        has_unit(declared.attributes)
+            && !matches!(
+                self.unit_shape_at(declared),
+                Some(UnitShape::Void | UnitShape::Other)
+            )
+    }
+
+    fn unit_open(&self, declared: &Declared<'_>) -> bool {
+        matches!(self.unit_shape_at(declared), Some(UnitShape::Other))
+    }
+
+    fn has_constructor_no_confusion(&self, declared: &Declared<'_>) -> bool {
+        has_bare(declared.attributes, CONSTRUCTOR)
+            && !is_function(declared)
+            && !self.overload_arguments.contains(declared.name)
+            && !has_law_mark(declared.attributes)
+            && !self.unit_repaired(declared)
+            && !self.unit_open(declared)
+    }
+}
+
+impl<'s, 'd> BoundaryScan<'s, 'd> {
+    #[inline(never)]
+    fn declared(
+        definition: &'d Definition,
+        scope: &'s [&'d Module],
+        declarations: &'s Declarations<'d>,
+        norm_meta: &'s NormalizedAxiomMeta,
+        report: KompileBoundaryReport,
+    ) -> Self {
+        let mut symbols: Vec<Declared<'d>> = Vec::new();
+        let mut function: BTreeSet<&'d str> = BTreeSet::new();
+        for &module in scope {
+            for (index, sentence) in module.sentences.iter().enumerate() {
+                match sentence {
+                    Sentence::HookedSymbolDecl { symbol, .. } => {
+                        function.insert(symbol.as_str());
+                    }
+                    Sentence::SymbolDecl {
+                        symbol,
+                        arg_sorts,
+                        result_sort,
+                        attributes,
+                        ..
+                    } => {
+                        if has_function(attributes) {
+                            function.insert(symbol.as_str());
+                        }
+                        symbols.push(Declared {
+                            module: module.name.as_str(),
+                            sentence: index,
+                            name: symbol.as_str(),
+                            arity: arg_sorts.len(),
+                            result_sort,
+                            attributes,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let marked_constructor: BTreeSet<&'d str> = symbols
+            .iter()
+            .filter(|d| has_bare(d.attributes, CONSTRUCTOR) && !is_function(d))
+            .map(|d| d.name)
+            .collect();
+        let anywhere: BTreeSet<&'d str> = symbols
+            .iter()
+            .filter(|d| has_bare(d.attributes, ANYWHERE) && !is_function(d))
+            .map(|d| d.name)
+            .collect();
+        let function_anywhere: BTreeSet<&'d str> = symbols
+            .iter()
+            .filter(|d| has_bare(d.attributes, ANYWHERE) && is_function(d))
+            .map(|d| d.name)
+            .collect();
+        let facts = collect_stated_facts(declarations, scope.iter().copied());
+        Self {
+            definition,
+            scope,
+            declarations,
+            norm_meta,
+            symbols,
+            function,
+            marked_constructor,
+            anywhere,
+            function_anywhere,
+            facts,
+            set_aside: BTreeSet::new(),
+            overloads: Vec::new(),
+            parametric_one_ways: BTreeSet::new(),
+            no_junk: BTreeMap::new(),
+            not_theory: BTreeSet::new(),
+            evaluations: Vec::new(),
+            overload_edges: Vec::new(),
+            any_state: AnywhereScanState {
+                function_same_head: BTreeSet::new(),
+                congruence_keyed: BTreeSet::new(),
+                anywhere_axioms: Vec::new(),
+                anywhere_sides: Vec::new(),
+                anywhere_evaluated: BTreeSet::new(),
+                anywhere_heads: BTreeMap::new(),
+                evaluated_everywhere: BTreeSet::new(),
+                same_head: BTreeSet::new(),
+            },
+            report,
+        }
+    }
+
+    #[inline(never)]
+    fn classify_axioms(&mut self) {
+        let scope = self.scope;
+        for &module in scope {
+            for (index, sentence) in module.sentences.iter().enumerate() {
+                self.classify_axiom(module.name.as_str(), index, sentence);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn classify_axiom(&mut self, module: &'d str, index: usize, sentence: &'d Sentence) {
+        let Sentence::Axiom {
+            sort_vars,
+            pattern,
+            attributes,
+        } = sentence
+        else {
+            return;
+        };
+        let declarations = self.declarations;
+        let norm_meta = self.norm_meta;
+        let position = (module, index);
+        if has_simplification(attributes) {
+            self.set_aside.insert(position);
+            self.not_theory.insert(position);
+            return;
+        }
+        let mut axiom = ReadAxiom::read(declarations, sentence);
+        if let Some(stop) = axiom.stop.take() {
+            self.report_alias_stop(module, index, stop);
+        }
+        if let Some(erratum) = matching_read(declarations, &axiom) {
+            self.repair(position, RepairKind::Erratum(erratum));
+        } else if let Some(held) = held_open(declarations, &axiom) {
+            self.repair(position, RepairKind::HeldOpen(held));
+        } else if let Some(fact) = variant_fact(declarations, &axiom) {
+            self.record_variant_fact(position, fact);
+        } else if stated_fact_read(declarations, &axiom).is_some() {
+            self.set_aside.insert(position);
+        } else if let Some(symbol) = parametric_one_way(declarations, &axiom) {
+            self.parametric_one_ways.insert(symbol);
+            self.set_aside.insert(position);
+        } else if let Some((sort, stated)) = no_junk_of(
+            declarations,
+            sentence,
+            norm_meta.collapsed_or_sort(module, index),
+        ) {
+            self.no_junk
+                .entry(sort)
+                .or_default()
+                .push((module, index, stated));
+            self.set_aside.insert(position);
+        } else if has_symbol_overload(attributes) {
+            self.classify_overload(position, sort_vars, pattern, attributes);
+        } else if matches!(pattern.as_ref(), Pattern::Top { .. })
+            || is_carrier_bound(sort_vars, pattern)
+        {
+            self.set_aside.insert(position);
+        } else if !matches!(pattern.as_ref(), Pattern::Rewrites { .. })
+            || norm_meta.is_promoted_rewrite(module, index)
+        {
+            scan_anywhere_axiom(
+                module,
+                index,
+                pattern.as_ref(),
+                attributes,
+                &self.function,
+                &self.marked_constructor,
+                &self.anywhere,
+                &self.function_anywhere,
+                &mut self.set_aside,
+                &mut self.evaluations,
+                &mut self.any_state,
+                &mut self.report,
+            );
+        }
+    }
+
+    fn report_alias_stop(&mut self, module: &str, index: usize, stop: Stop) {
+        let (clause, symbols) = match stop {
+            Stop::Recursive(alias) => (BoundaryClause::RecursiveAliasApplied, vec![alias]),
+            Stop::Unread { alias, construct } => (
+                BoundaryClause::AliasExpansionUnread,
+                [alias, construct]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            ),
+        };
+        let reason = BoundaryReason {
+            module: module.to_owned(),
+            sentence: Some(index),
+            clause,
+            symbols,
+        };
+        if reason.clause.is_outside() {
+            self.report.outside.push(reason);
+        } else {
+            self.report.unjudged.push(reason);
+        }
+    }
+
+    fn repair(&mut self, position: (&'d str, usize), repair: RepairKind) {
+        let (module, index) = position;
+        self.report.repairs.push(BoundaryRepair {
+            module: module.to_owned(),
+            sentence: index,
+            repair,
+            entry: repair.id().to_owned(),
+        });
+        self.set_aside.insert(position);
+        self.not_theory.insert(position);
+    }
+
+    fn record_variant_fact(&mut self, position: (&'d str, usize), fact: StatedFact) {
+        let declarations = self.declarations;
+        let law = fact
+            .symbols()
+            .into_iter()
+            .find(|sym| matches!(unit_shape(declarations, sym), Some(UnitShape::Law)));
+        if let Some(sym) = law {
+            self.report.unjudged.push(BoundaryReason {
+                module: position.0.to_owned(),
+                sentence: Some(position.1),
+                clause: BoundaryClause::VariantBesideUnitLaw,
+                symbols: vec![sym.to_owned()],
+            });
+        }
+        self.facts.record(fact);
+        self.set_aside.insert(position);
+    }
+
+    #[inline(never)]
+    fn classify_overload(
+        &mut self,
+        position: (&'d str, usize),
+        sort_vars: &[Identifier],
+        pattern: &'d Pattern,
+        attributes: &'d Attributes,
+    ) {
+        let declarations = self.declarations;
+        let definition = self.definition;
+        let single = attributes
+            .0
+            .iter()
+            .filter(|attr| overload_pair_attr(attr).is_some())
+            .count()
+            == 1;
+        let pair = overload_pair(attributes).filter(|_| single);
+        let is_equation = pair.is_some_and(|(f, g)| {
+            let declared_fn = |name: &str| {
+                declarations.sole(name).and_then(|decl| {
+                    if !decl.sort_vars.is_empty() {
+                        return None;
+                    }
+                    argument_sorts_of(definition, name).map(|sorts| (sorts, decl.result_sort))
+                })
+            };
+            overload_equation_declared(declared_fn, f, g).is_some_and(|(params, equation)| {
+                sort_vars == params.as_slice()
+                    && matches_equals_either_orientation(pattern, equation)
+            })
+        });
+        let is_top = single
+            && !is_equation
+            && matches!(pattern, Pattern::Top { .. })
+            && top_overload_family(attributes, &self.symbols)
+            && pair.is_some_and(|(f, g)| !self.function.contains(f) && !self.function.contains(g));
+        let kind = if is_equation {
+            OverloadAxiom::Equation
+        } else if is_top {
+            OverloadAxiom::Top
+        } else {
+            OverloadAxiom::Unread
+        };
+        if let Some((f, g)) = overload_pair(attributes) {
+            self.overloads.push((position.0, position.1, f, g, kind));
+        }
+        if is_equation {
+            for (left, right) in spine_equations(pattern) {
+                self.overload_edges
+                    .push((head_symbol(left), head_symbol(right)));
+            }
+        }
+        if is_equation || is_top {
+            self.set_aside.insert(position);
+        }
+    }
+
+    #[inline(never)]
+    fn judge(&mut self) -> KompileBoundaryReport {
+        let overloads = self.overload_summary();
+        let (unread_by_symbol, unread_positions) = second_pass_unread(
+            self.scope,
+            self.declarations,
+            self.norm_meta,
+            &self.set_aside,
+            &self.function,
+            &self.marked_constructor,
+            &self.anywhere,
+            &mut self.evaluations,
+            &mut self.report,
+        );
+        self.report_overload_vs_no_confusion();
+        let marks = ConstructorMarks {
+            declarations: self.declarations,
+            overload_arguments: &overloads.arguments,
+        };
+        let equated_members = self.report_equated_sites(&marks, &unread_positions);
+        let subsort = collect_subsort_relation(
+            self.scope,
+            &self.symbols,
+            &self.not_theory,
+            &unread_positions,
+            &mut self.report,
+        );
+        self.check_constructors(
+            &overloads,
+            &marks,
+            &unread_by_symbol,
+            &equated_members,
+            &subsort,
+        );
+        self.finish()
+    }
+
+    #[inline(never)]
+    fn overload_summary(&self) -> OverloadSummary<'d> {
+        let equated = || {
+            self.overloads
+                .iter()
+                .filter(|(_, _, _, _, kind)| *kind != OverloadAxiom::Top)
+        };
+        let linked = equated()
+            .flat_map(|(_, _, f, g, _)| [(*f, *g), (*g, *f)])
+            .collect();
+        let arguments = self
+            .overloads
+            .iter()
+            .flat_map(|(_, _, f, g, _)| [*f, *g])
+            .collect();
+        let equation_members = equated().flat_map(|(_, _, f, g, _)| [*f, *g]).collect();
+        let mut family: BTreeMap<&'d str, &'d str> = BTreeMap::new();
+        for &(_, _, f, g, _) in &self.overloads {
+            let (rf, rg) = (family_root(&family, f), family_root(&family, g));
+            family.entry(rf).or_insert(rf);
+            family.insert(rg, rf);
+        }
+        OverloadSummary {
+            linked,
+            arguments,
+            equation_members,
+            family,
+        }
+    }
+
+    fn report_overload_vs_no_confusion(&mut self) {
+        for &(module, index, f, g, kind) in &self.overloads {
+            if kind == OverloadAxiom::Equation && self.facts.apart(f, g) {
+                self.report.outside.push(BoundaryReason {
+                    module: module.to_owned(),
+                    sentence: Some(index),
+                    clause: BoundaryClause::OverloadVsNoConfusion,
+                    symbols: vec![f.to_owned(), g.to_owned()],
+                });
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn report_equated_sites(
+        &mut self,
+        marks: &ConstructorMarks<'_, 'd>,
+        unread_positions: &BTreeSet<(&'d str, usize)>,
+    ) -> BTreeSet<&'d str> {
+        let equated_marked: BTreeSet<&str> = self
+            .symbols
+            .iter()
+            .filter(|d| marks.has_constructor_no_confusion(d))
+            .map(|d| d.name)
+            .collect();
+        let function_heads = &self.function;
+        let any_state = &self.any_state;
+        let set_aside = &self.set_aside;
+        let evaluated = |name: &str| {
             function_heads.contains(name)
                 || (any_state.anywhere_evaluated.contains(name) && !equated_marked.contains(name))
-        },
-        |module, index| {
-            set_aside.contains(&(module, index)) || unread_positions.contains(&(module, index))
-        },
-    )
-    .into_iter()
-    .map(|site| site.symbol)
-    .collect();
+        };
+        let sites = equated_sites(
+            self.scope.iter().copied(),
+            |name| equated_marked.contains(name),
+            evaluated,
+            |module, index| {
+                let marked_anywhere = any_state
+                    .anywhere_heads
+                    .get(&(module, index))
+                    .is_some_and(|heads| heads.iter().any(|h| equated_marked.contains(h)));
+                (set_aside.contains(&(module, index)) && !marked_anywhere)
+                    || unread_positions.contains(&(module, index))
+            },
+        );
+        for site in sites {
+            self.report.outside.push(BoundaryReason {
+                module: site.module.to_owned(),
+                sentence: Some(site.sentence),
+                clause: BoundaryClause::EquatedConstructor,
+                symbols: vec![site.symbol.to_owned()],
+            });
+        }
+        equated_sites(
+            self.scope.iter().copied(),
+            |name| marks.overload_arguments.contains(name),
+            evaluated,
+            |module, index| {
+                set_aside.contains(&(module, index)) || unread_positions.contains(&(module, index))
+            },
+        )
+        .into_iter()
+        .map(|site| site.symbol)
+        .collect()
+    }
 
-    let SubsortScan {
-        relation,
-        subsort_at,
-        first_subsort,
-        injection_name,
-    } = collect_subsort_relation(&scope, &symbols, &not_theory, &unread_positions, &mut report);
+    #[inline(never)]
+    fn check_constructors(
+        &mut self,
+        overloads: &OverloadSummary<'d>,
+        marks: &ConstructorMarks<'_, 'd>,
+        unread_by_symbol: &BTreeMap<&'d str, (&'d str, usize)>,
+        equated_members: &BTreeSet<&'d str>,
+        subsort: &SubsortScan<'d>,
+    ) {
+        let hooked_sort_set = hooked_sorts(self.definition);
+        let any_state = &self.any_state;
+        let anywhere = &self.anywhere;
+        let constructor_like: Vec<&Declared<'d>> = self
+            .symbols
+            .iter()
+            .filter(|d| {
+                let not_ctor = is_function(d)
+                    || any_state.anywhere_evaluated.contains(d.name)
+                    || has_not_constructor_mark(d.attributes)
+                    || (!has_bare(d.attributes, CONSTRUCTOR)
+                        && !anywhere.contains(d.name)
+                        && sort_is_hooked(&hooked_sort_set, d.result_sort));
+                !not_ctor
+            })
+            .collect();
+        let has_constructor_no_confusion =
+            |d: &Declared<'_>| marks.has_constructor_no_confusion(d);
+        check_constructor_like_facts(
+            self.declarations,
+            &constructor_like,
+            &self.overloads,
+            &overloads.arguments,
+            &overloads.linked,
+            &overloads.equation_members,
+            equated_members,
+            &overloads.family,
+            unread_by_symbol,
+            &self.parametric_one_ways,
+            &self.facts,
+            &subsort.relation,
+            subsort.injection_name,
+            &|d: &Declared<'_>| marks.unit_repaired(d),
+            &|d: &Declared<'_>| marks.unit_open(d),
+            &has_constructor_no_confusion,
+            &mut self.report,
+        );
+        check_no_junk(
+            &constructor_like,
+            &self.no_junk,
+            &subsort.relation,
+            &mut self.report,
+        );
+        check_subsort_meetings(
+            self.scope,
+            &self.symbols,
+            &constructor_like,
+            &self.no_junk,
+            &any_state.anywhere_evaluated,
+            &overloads.arguments,
+            &hooked_sort_set,
+            &subsort.relation,
+            &subsort.subsort_at,
+            subsort.first_subsort,
+            &mut self.report,
+        );
+        check_congruence_and_evaluated(
+            &self.symbols,
+            &self.function,
+            &constructor_like,
+            &overloads.arguments,
+            &overloads.linked,
+            &any_state.anywhere_evaluated,
+            &any_state.evaluated_everywhere,
+            &any_state.congruence_keyed,
+            &any_state.anywhere_axioms,
+            &any_state.anywhere_sides,
+            &self.overload_edges,
+            &any_state.same_head,
+            &self.function_anywhere,
+            &any_state.function_same_head,
+            &self.parametric_one_ways,
+            &self.facts,
+            &subsort.relation,
+            subsort.injection_name,
+            &has_constructor_no_confusion,
+            &self.evaluations,
+            &mut self.report,
+        );
+    }
 
-    let hooked_sort_set = hooked_sorts(definition);
-    let constructor_like: Vec<&Declared<'_>> = symbols
-        .iter()
-        .filter(|d| {
-            let not_ctor = is_function(d)
-                || any_state.anywhere_evaluated.contains(d.name)
-                || has_not_constructor_mark(d.attributes)
-                || (!has_bare(d.attributes, CONSTRUCTOR)
-                    && !anywhere.contains(d.name)
-                    && sort_is_hooked(&hooked_sort_set, d.result_sort));
-            !not_ctor
-        })
-        .collect();
-
-    check_constructor_like_facts(
-        &declarations,
-        &constructor_like,
-        &overloads,
-        &overload_arguments,
-        &overload_linked,
-        &equation_members,
-        &equated_members,
-        &family,
-        &unread_by_symbol,
-        &parametric_one_ways,
-        facts,
-        &relation,
-        injection_name,
-        &unit_repaired,
-        &unit_open,
-        &has_constructor_no_confusion,
-        &mut report,
-    );
-
-    check_no_junk(&constructor_like, &no_junk, &relation, &mut report);
-    check_subsort_meetings(
-        &scope,
-        &symbols,
-        &constructor_like,
-        &no_junk,
-        &any_state.anywhere_evaluated,
-        &overload_arguments,
-        &hooked_sort_set,
-        &relation,
-        &subsort_at,
-        first_subsort,
-        &mut report,
-    );
-
-    check_congruence_and_evaluated(
-        &symbols,
-        &function,
-        &constructor_like,
-        &overload_arguments,
-        &overload_linked,
-        &any_state.anywhere_evaluated,
-        &any_state.evaluated_everywhere,
-        &any_state.congruence_keyed,
-        &any_state.anywhere_axioms,
-        &any_state.anywhere_sides,
-        &overload_edges,
-        &any_state.same_head,
-        &function_anywhere,
-        &any_state.function_same_head,
-        &parametric_one_ways,
-        facts,
-        &relation,
-        injection_name,
-        &has_constructor_no_confusion,
-        &evaluations,
-        &mut report,
-    );
-
-    let module_order: BTreeMap<&str, usize> = definition
-        .modules
-        .iter()
-        .enumerate()
-        .map(|(order, m)| (m.name.as_str(), order))
-        .collect();
-    let sort_reasons = |reasons: &mut Vec<BoundaryReason>| {
-        reasons.sort_by(|a, b| {
-            (
-                module_order.get(a.module.as_str()),
-                a.sentence,
-                &a.clause,
-                &a.symbols,
-            )
-                .cmp(&(
-                    module_order.get(b.module.as_str()),
-                    b.sentence,
-                    &b.clause,
-                    &b.symbols,
-                ))
-        });
-    };
-    sort_reasons(&mut report.outside);
-    sort_reasons(&mut report.unjudged);
-    report.verdict = compute_verdict(&report.outside, &report.unjudged);
-    report
+    #[inline(never)]
+    fn finish(&mut self) -> KompileBoundaryReport {
+        let module_order: BTreeMap<&str, usize> = self
+            .definition
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(order, m)| (m.name.as_str(), order))
+            .collect();
+        let sort_reasons = |reasons: &mut Vec<BoundaryReason>| {
+            reasons.sort_by(|a, b| {
+                (
+                    module_order.get(a.module.as_str()),
+                    a.sentence,
+                    &a.clause,
+                    &a.symbols,
+                )
+                    .cmp(&(
+                        module_order.get(b.module.as_str()),
+                        b.sentence,
+                        &b.clause,
+                        &b.symbols,
+                    ))
+            });
+        };
+        let mut report = std::mem::take(&mut self.report);
+        sort_reasons(&mut report.outside);
+        sort_reasons(&mut report.unjudged);
+        report.verdict = compute_verdict(&report.outside, &report.unjudged);
+        report
+    }
 }
 
 type UnreadScan<'d> = (BTreeMap<&'d str, (&'d str, usize)>, BTreeSet<(&'d str, usize)>);
@@ -5439,6 +5610,90 @@ const fn compute_verdict(
 mod tests {
     use super::*;
     use kayo_kore::parse_definition;
+
+    fn linear_apart(stated: &BTreeSet<(String, String)>, f: &str, g: &str) -> bool {
+        let pair = if f <= g { (f, g) } else { (g, f) };
+        stated
+            .iter()
+            .any(|(a, b)| (a.as_str(), b.as_str()) == pair)
+    }
+
+    fn record_apart(
+        facts: &mut StatedFacts,
+        linear: &mut BTreeSet<(String, String)>,
+        left: &str,
+        right: &str,
+    ) {
+        facts.record(StatedFact::Apart {
+            left: left.to_owned(),
+            right: right.to_owned(),
+        });
+        linear.insert(if left <= right {
+            (left.to_owned(), right.to_owned())
+        } else {
+            (right.to_owned(), left.to_owned())
+        });
+    }
+
+    #[test]
+    fn stated_apart_index_agrees_with_linear_scan() {
+        let names: Vec<String> = (0..48).map(|i| format!("sym{i}")).collect();
+        let mut facts = StatedFacts::default();
+        let mut linear = BTreeSet::new();
+        for (i, left) in names.iter().enumerate() {
+            for (j, right) in names.iter().enumerate() {
+                if (i * 7 + j * 3) % 5 == 0 {
+                    record_apart(&mut facts, &mut linear, left, right);
+                }
+            }
+        }
+        let probes = names
+            .iter()
+            .map(String::as_str)
+            .chain(["", "absent", "sym"]);
+        for f in probes.clone() {
+            for g in probes.clone() {
+                assert_eq!(
+                    facts.apart(f, g),
+                    linear_apart(&linear, f, g),
+                    "apart({f}, {g})"
+                );
+                assert_eq!(facts.apart(f, g), facts.apart(g, f), "apart({f}, {g}) symmetry");
+            }
+        }
+    }
+
+    #[test]
+    fn stated_apart_lookup_scales_with_many_stated_pairs() {
+        const SYMBOLS: usize = 600;
+        let names: Vec<String> = (0..SYMBOLS).map(|i| format!("sym{i}")).collect();
+        let mut facts = StatedFacts::default();
+        for (i, left) in names.iter().enumerate() {
+            for right in &names[i + 1..] {
+                facts.record(StatedFact::Apart {
+                    left: right.clone(),
+                    right: left.clone(),
+                });
+            }
+        }
+        let started = std::time::Instant::now();
+        let mut apart = 0_usize;
+        for f in &names {
+            for g in &names {
+                if facts.apart(f, g) {
+                    apart += 1;
+                }
+            }
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(apart, SYMBOLS * (SYMBOLS - 1));
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "{} lookups over {} stated pairs took {elapsed:?}",
+            SYMBOLS * SYMBOLS,
+            SYMBOLS * (SYMBOLS - 1) / 2
+        );
+    }
 
     fn overload_control(overload_axioms: &str) -> String {
         format!(

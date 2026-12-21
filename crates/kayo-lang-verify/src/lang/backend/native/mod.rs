@@ -15,7 +15,8 @@ use crate::lang::backend::native::expr::{EmitCtx, TryMode};
 use crate::lang::backend::native::grammar::emit_grammar_native;
 use crate::lang::backend::native::machine::emit_machine_native;
 use crate::lang::backend::native::types::{
-    TypeCtx, format_type_params, format_type_params_bounded, rust_ident, rust_type,
+    TypeCtx, bare_ident, bare_ident_collisions, format_type_params, format_type_params_bounded,
+    prefixed_ident, rust_type,
 };
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::CoreProgram;
@@ -50,6 +51,10 @@ impl Backend for NativeBackend {
                 });
             }
         }
+        check_native_idents(core).map_err(|detail| LangError::Backend {
+            backend: "native",
+            detail,
+        })?;
         // The no_std library relies on its final host for allocation and
         // panic handling. Only the standalone component wrapper is a cdylib.
         let rt_path = resolve_native_rt_path();
@@ -462,14 +467,96 @@ fn export_constants(out: &mut String, core: &CoreProgram) {
             out,
             "pub use __kayo_program::__kayo_const_{} as {};",
             c.name,
-            rust_ident(&c.name)
+            bare_ident(&c.name)
         );
     }
 }
 
+/// Crate-level header written first into every `NativeLayer` library by the emitter.
+///
+/// `#![forbid(unsafe_code)]` makes rustc reject any `unsafe` block, function, or impl in the
+/// generated crate; a crate-level `forbid` cannot be relaxed by later `allow` attributes. The
+/// textually scoped `todo!`/`unimplemented!` macros shadow the `core` prelude macros for the
+/// whole file, so any stub that reaches the generated code is a compile error. String literals
+/// are never inspected, so their contents cannot trip either check.
+pub const NATIVE_LIB_HEADER: &str = "#![no_std]\n#![forbid(unsafe_code)]\n#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, non_upper_case_globals, unused_comparisons, clippy::all)]\n#[allow(unused_macros)]\nmacro_rules! todo { ($($t:tt)*) => { compile_error!(\"kayo-native: todo! is forbidden in emitted code\") }; }\n#[allow(unused_macros)]\nmacro_rules! unimplemented { ($($t:tt)*) => { compile_error!(\"kayo-native: unimplemented! is forbidden in emitted code\") }; }\n";
+
+/// Contract facts the `NativeLayer` emitter records about a generated library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent boolean emitter contract flags")]
+pub struct NativeEmitReport {
+    /// The library is `#![no_std]`.
+    pub no_std: bool,
+    /// rustc rejects `unsafe` code in the library (`#![forbid(unsafe_code)]`).
+    pub forbid_unsafe: bool,
+    /// A `todo!` stub may reach the compiled library.
+    pub uses_todo: bool,
+    /// An `unimplemented!` stub may reach the compiled library.
+    pub uses_unimplemented: bool,
+}
+
+impl NativeEmitReport {
+    /// Report for emitted library source `src`. Every library produced by the emitter starts
+    /// with [`NATIVE_LIB_HEADER`]; any other source is reported as violating every flag.
+    #[must_use]
+    pub fn of_emitted(src: &str) -> Self {
+        let emitted = src.starts_with(NATIVE_LIB_HEADER);
+        Self {
+            no_std: emitted,
+            forbid_unsafe: emitted,
+            uses_todo: !emitted,
+            uses_unimplemented: !emitted,
+        }
+    }
+}
+
+/// Refuses programs whose identifiers collide after keyword mangling (for example a user
+/// `self_` next to a `self` that is emitted as `self_`).
+///
+/// # Errors
+/// Returns `native-ident-collision: ...` naming the first colliding pair.
+pub fn check_native_idents(core: &CoreProgram) -> Result<(), String> {
+    let mut names: Vec<&str> = Vec::new();
+    names.extend(core.consts.iter().map(|c| c.name.as_str()));
+    for s in &core.structs {
+        names.extend(s.fields.iter().map(|f| f.name.as_str()));
+    }
+    for e in &core.enums {
+        for v in &e.variants {
+            if let VariantKind::Struct(fs) = &v.kind {
+                names.extend(fs.iter().map(|f| f.name.as_str()));
+            }
+        }
+    }
+    for h in &core.hooks {
+        names.push(h.name.as_str());
+        for f in &h.fns {
+            names.push(f.name.as_str());
+            names.extend(f.params.iter().map(|p| p.name.as_str()));
+        }
+    }
+    for f in &core.fns {
+        names.push(f.name.as_str());
+        names.extend(f.params.iter().map(|p| p.name.as_str()));
+    }
+    for q in &core.queries {
+        names.extend(q.params.iter().map(|p| p.name.as_str()));
+    }
+    for l in &core.laws {
+        if let LawBody::ForallVal { params, .. } = &l.body {
+            names.extend(params.iter().map(|p| p.name.as_str()));
+        }
+    }
+    match bare_ident_collisions(names).into_iter().next() {
+        Some((mangled, clash)) => Err(format!(
+            "native-ident-collision: `{mangled}` is emitted as `{clash}`, which is also a declared name"
+        )),
+        None => Ok(()),
+    }
+}
+
 fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
-    out.push_str("#![no_std]\n");
-    out.push_str("#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, non_upper_case_globals, unused_comparisons, clippy::all)]\n");
+    out.push_str(NATIVE_LIB_HEADER);
     if scoped {
         out.push_str("mod __kayo_program {\n");
     }
@@ -903,6 +990,113 @@ __kayo_impl_signed!(i32);
 __kayo_impl_signed!(i64);
 __kayo_impl_signed!(i128);
 
+pub trait KayoFixedWidth: Copy {
+    fn k_clz(self) -> Self;
+    fn k_ctz(self) -> Self;
+    fn k_popcnt(self) -> Self;
+    fn k_rotl(self, k: Self) -> Self;
+    fn k_rotr(self, k: Self) -> Self;
+    fn k_lt_s(self, b: Self) -> bool;
+    fn k_le_s(self, b: Self) -> bool;
+    fn k_gt_s(self, b: Self) -> bool;
+    fn k_ge_s(self, b: Self) -> bool;
+    fn k_div_s(self, b: Self) -> Result<Self, &'static str>;
+    fn k_rem_s(self, b: Self) -> Result<Self, &'static str>;
+    fn k_checked_div_s(self, b: Self) -> Option<Self>;
+    fn k_checked_rem_s(self, b: Self) -> Option<Self>;
+    fn k_shr_s_masked(self, k: Self) -> Self;
+    fn k_shr_s_sat(self, k: Self) -> Self;
+    fn k_sext(self, n: u32) -> Result<Self, &'static str>;
+}
+macro_rules! __kayo_impl_fixed_width {
+    ($u:ty, $s:ty) => {
+        impl KayoFixedWidth for $u {
+            fn k_clz(self) -> Self { self.leading_zeros() as $u }
+            fn k_ctz(self) -> Self { self.trailing_zeros() as $u }
+            fn k_popcnt(self) -> Self { self.count_ones() as $u }
+            fn k_rotl(self, k: Self) -> Self { self.rotate_left((k % (<$u>::BITS as $u)) as u32) }
+            fn k_rotr(self, k: Self) -> Self { self.rotate_right((k % (<$u>::BITS as $u)) as u32) }
+            fn k_lt_s(self, b: Self) -> bool { (self as $s) < (b as $s) }
+            fn k_le_s(self, b: Self) -> bool { (self as $s) <= (b as $s) }
+            fn k_gt_s(self, b: Self) -> bool { (self as $s) > (b as $s) }
+            fn k_ge_s(self, b: Self) -> bool { (self as $s) >= (b as $s) }
+            fn k_div_s(self, b: Self) -> Result<Self, &'static str> {
+                if b == 0 { Err("div-by-zero") } else { (self as $s).checked_div(b as $s).map(|q| q as $u).ok_or("signed-div-overflow") }
+            }
+            fn k_rem_s(self, b: Self) -> Result<Self, &'static str> {
+                if b == 0 { Err("div-by-zero") } else { Ok((self as $s).wrapping_rem(b as $s) as $u) }
+            }
+            fn k_checked_div_s(self, b: Self) -> Option<Self> { self.k_div_s(b).ok() }
+            fn k_checked_rem_s(self, b: Self) -> Option<Self> { self.k_rem_s(b).ok() }
+            fn k_shr_s_masked(self, k: Self) -> Self { ((self as $s).wrapping_shr((k % (<$u>::BITS as $u)) as u32)) as $u }
+            fn k_shr_s_sat(self, k: Self) -> Self {
+                let m = (<$u>::BITS - 1) as $u;
+                ((self as $s) >> (if k > m { m } else { k }) as u32) as $u
+            }
+            fn k_sext(self, n: u32) -> Result<Self, &'static str> {
+                if n == 0 { Err("sext-zero-width") } else if n >= <$u>::BITS { Ok(self) } else {
+                    let sh = <$u>::BITS - n;
+                    Ok((((self << sh) as $s) >> sh) as $u)
+                }
+            }
+        }
+    };
+}
+__kayo_impl_fixed_width!(u8, i8);
+__kayo_impl_fixed_width!(u16, i16);
+__kayo_impl_fixed_width!(u32, i32);
+__kayo_impl_fixed_width!(u64, i64);
+fn __kayo_u256_slt(a: KayoU256, b: KayoU256) -> bool {
+    match (a.bit(255), b.bit(255)) { (true, false) => true, (false, true) => false, _ => a < b }
+}
+fn __kayo_u256_abs(a: KayoU256) -> KayoU256 { if a.bit(255) { KayoU256::ZERO.wrapping_sub(a) } else { a } }
+fn __kayo_u256_sar(a: KayoU256, s: u32) -> KayoU256 {
+    if !a.bit(255) { a.shr_bits(s) } else if s >= 256 { KayoU256::MAX } else if s == 0 { a } else { a.shr_bits(s) | KayoU256::MAX.shl_bits(256 - s) }
+}
+impl KayoFixedWidth for KayoU256 {
+    fn k_clz(self) -> Self {
+        let mut acc = 0u32;
+        for i in (0..4).rev() { if self.0[i] != 0 { return Self::from_u64(u64::from(acc + self.0[i].leading_zeros())); } acc += 64; }
+        Self::from_u64(256)
+    }
+    fn k_ctz(self) -> Self {
+        let mut acc = 0u32;
+        for i in 0..4 { if self.0[i] != 0 { return Self::from_u64(u64::from(acc + self.0[i].trailing_zeros())); } acc += 64; }
+        Self::from_u64(256)
+    }
+    fn k_popcnt(self) -> Self { Self::from_u64(u64::from(self.0.iter().map(|w| w.count_ones()).sum::<u32>())) }
+    fn k_rotl(self, k: Self) -> Self { let k = (k.0[0] % 256) as u32; if k == 0 { self } else { self.shl_bits(k) | self.shr_bits(256 - k) } }
+    fn k_rotr(self, k: Self) -> Self { let k = (k.0[0] % 256) as u32; if k == 0 { self } else { self.shr_bits(k) | self.shl_bits(256 - k) } }
+    fn k_lt_s(self, b: Self) -> bool { __kayo_u256_slt(self, b) }
+    fn k_le_s(self, b: Self) -> bool { !__kayo_u256_slt(b, self) }
+    fn k_gt_s(self, b: Self) -> bool { __kayo_u256_slt(b, self) }
+    fn k_ge_s(self, b: Self) -> bool { !__kayo_u256_slt(self, b) }
+    fn k_div_s(self, b: Self) -> Result<Self, &'static str> {
+        if b.is_zero() { return Err("div-by-zero"); }
+        if self == Self::ONE.shl_bits(255) && b == Self::MAX { return Err("signed-div-overflow"); }
+        let q = __kayo_u256_abs(self).div_rem(__kayo_u256_abs(b)).0;
+        Ok(if self.bit(255) == b.bit(255) { q } else { Self::ZERO.wrapping_sub(q) })
+    }
+    fn k_rem_s(self, b: Self) -> Result<Self, &'static str> {
+        if b.is_zero() { return Err("div-by-zero"); }
+        let r = __kayo_u256_abs(self).div_rem(__kayo_u256_abs(b)).1;
+        Ok(if self.bit(255) { Self::ZERO.wrapping_sub(r) } else { r })
+    }
+    fn k_checked_div_s(self, b: Self) -> Option<Self> { self.k_div_s(b).ok() }
+    fn k_checked_rem_s(self, b: Self) -> Option<Self> { self.k_rem_s(b).ok() }
+    fn k_shr_s_masked(self, k: Self) -> Self { __kayo_u256_sar(self, (k.0[0] % 256) as u32) }
+    fn k_shr_s_sat(self, k: Self) -> Self {
+        let s = if k > Self::from_u64(255) { 255 } else { k.0[0] as u32 };
+        __kayo_u256_sar(self, s)
+    }
+    fn k_sext(self, n: u32) -> Result<Self, &'static str> {
+        if n == 0 { Err("sext-zero-width") } else if n >= 256 { Ok(self) } else {
+            let sh = 256 - n;
+            Ok(__kayo_u256_sar(self.shl_bits(sh), sh))
+        }
+    }
+}
+
 fn __kayo_add<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_add(b) }
 fn __kayo_sub<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_sub(b) }
 fn __kayo_mul<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_mul(b) }
@@ -916,19 +1110,7 @@ fn __kayo_neg<T: KayoArithmetic>(a: T) -> Result<T, &'static str> { a.k_neg() }
 fn __kayo_shl<T: KayoShift, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shl(b.k_shift_u32()) }
 fn __kayo_shr<T: KayoShift, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shr(b.k_shift_u32()) }
 
-fn __kayo_parse_int_tok(s: &str) -> Option<KayoInt> {
-    let clean: String = s.chars().filter(|&c| c != '_').collect();
-    let (neg, rest) = match clean.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, clean.as_str()),
-    };
-    let parsed = if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
-        KayoInt::from_str_radix(hex, 16)?
-    } else {
-        rest.parse::<KayoInt>().ok()?
-    };
-    Some(if neg { -parsed } else { parsed })
-}
+fn __kayo_parse_int_tok(s: &str) -> Option<KayoInt> { KayoInt::parse_int_token(s) }
 
 fn __kayo_map_insert<K: Ord, V>(mut m: BTreeMap<K, V>, k: K, v: V) -> BTreeMap<K, V> { m.insert(k, v); m }
 fn __kayo_map_get<K: Ord, V: Clone>(m: &BTreeMap<K, V>, k: &K) -> Option<V> { m.get(k).cloned() }
@@ -1114,7 +1296,7 @@ fn emit_variant_order(out: &mut String, variants: &[VariantDecl]) {
         let pattern = |prefix: char| {
             let fields = (0..count)
                 .map(|i| match &v.kind {
-                    VariantKind::Struct(fs) => format!("{}: {prefix}{i}", rust_ident(&fs[i].name)),
+                    VariantKind::Struct(fs) => format!("{}: {prefix}{i}", bare_ident(&fs[i].name)),
                     _ => format!("{prefix}{i}"),
                 })
                 .collect::<Vec<_>>()
@@ -1151,7 +1333,7 @@ fn emit_struct(out: &mut String, s: &StructDecl) {
         let _ = writeln!(
             out,
             "    pub {}: {},",
-            rust_ident(&f.name),
+            bare_ident(&f.name),
             rust_type(&f.ty)
         );
     }
@@ -1165,12 +1347,12 @@ fn emit_struct(out: &mut String, s: &StructDecl) {
             format!(
                 "format!(\"{}: {{}}\", self.{}.kayo_canon())",
                 f.name,
-                rust_ident(&f.name)
+                bare_ident(&f.name)
             )
         })
         .collect();
     let _ = writeln!(out, "impl{tps_b} KayoCanon for {}{tps} {{", s.name);
-    emit_field_order(out, s.fields.iter().map(|f| rust_ident(&f.name)));
+    emit_field_order(out, s.fields.iter().map(|f| bare_ident(&f.name)));
     let fields = if parts.is_empty() {
         "String::new()".to_owned()
     } else {
@@ -1222,14 +1404,14 @@ fn emit_enum(out: &mut String, e: &EnumDecl, ctx: &TypeCtx) {
             VariantKind::Struct(fs) => {
                 let mut sorted: Vec<&crate::lang::core_ir::FieldDecl> = fs.iter().collect();
                 sorted.sort_by(|a, b| a.name.cmp(&b.name));
-                let pats: Vec<String> = sorted.iter().map(|f| rust_ident(&f.name)).collect();
+                let pats: Vec<String> = sorted.iter().map(|f| bare_ident(&f.name)).collect();
                 let canons: Vec<String> = sorted
                     .iter()
                     .map(|f| {
                         format!(
                             "format!(\"{}: {{}}\", {}.kayo_canon())",
                             f.name,
-                            rust_ident(&f.name)
+                            bare_ident(&f.name)
                         )
                     })
                     .collect();
@@ -1296,7 +1478,7 @@ fn emit_enum_variant(out: &mut String, v: &VariantDecl, owner: &str, ctx: &TypeC
                 } else {
                     rust_type(&f.ty)
                 };
-                let _ = writeln!(out, "        {}: {rty},", rust_ident(&f.name));
+                let _ = writeln!(out, "        {}: {rty},", bare_ident(&f.name));
             }
             out.push_str("    },\n");
         }
@@ -1309,12 +1491,12 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram, ctx: &TypeCtx) 
         let params: Vec<String> = f
             .params
             .iter()
-            .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
+            .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
             .collect();
         let _ = writeln!(
             out,
             "    fn {}(&self, {}) -> {};",
-            rust_ident(&f.name),
+            bare_ident(&f.name),
             params.join(", "),
             rust_type(&f.ret_ty)
         );
@@ -1330,7 +1512,7 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram, ctx: &TypeCtx) 
         let _ = writeln!(
             out,
             "    pub {}_entries: Vec<({key_ty}, {})>,",
-            rust_ident(&f.name),
+            f.name,
             rust_type(&f.ret_ty)
         );
     }
@@ -1340,10 +1522,11 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram, ctx: &TypeCtx) 
         let params: Vec<String> = f
             .params
             .iter()
-            .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
+            .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
             .collect();
         let key_expr = hook_key_expr(&f.params);
-        let fn_id = rust_ident(&f.name);
+        let fn_id = bare_ident(&f.name);
+        let entries = format!("{}_entries", f.name);
         let effect = ctx.coverage.as_ref().map_or_else(String::new, |slots| {
             let id = slots.id(&format!("effect::{}::{}", h.name, f.name));
             format!("__cov::effect({id}); ")
@@ -1354,7 +1537,7 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram, ctx: &TypeCtx) 
             let wire_args: Vec<String> = f
                 .params
                 .iter()
-                .map(|p| format!("KayoHookWire::to_wire(&{})", rust_ident(&p.name)))
+                .map(|p| format!("KayoHookWire::to_wire(&{})", bare_ident(&p.name)))
                 .collect();
             format!(
                 "        if let Some(__cb) = self.__ext_dispatch.0 {{\n            let __args = vec![{}];\n            if let Some(__raw) = __cb(\"{}\", \"{}\", &__args) {{\n                if let Some(__v) = <{} as KayoHookWire>::from_wire(&__raw) {{\n                    return Ok(__v);\n                }}\n            }}\n        }}\n",
@@ -1368,7 +1551,7 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram, ctx: &TypeCtx) 
         };
         let _ = writeln!(
             out,
-            "    pub fn {fn_id}(&self, {}) -> Result<{}, &'static str> {{\n        {effect}let __key = {key_expr};\n        for (k, v) in &self.{fn_id}_entries {{\n            if *k == __key {{ return Ok(v.clone()); }}\n        }}\n{ext_fallback}        Err(\"hook-unbound\")\n    }}",
+            "    pub fn {fn_id}(&self, {}) -> Result<{}, &'static str> {{\n        {effect}let __key = {key_expr};\n        for (k, v) in &self.{entries} {{\n            if *k == __key {{ return Ok(v.clone()); }}\n        }}\n{ext_fallback}        Err(\"hook-unbound\")\n    }}",
             params.join(", "),
             rust_type(&f.ret_ty)
         );
@@ -1417,11 +1600,11 @@ fn hook_key_type(params: &[crate::lang::core_ir::Param]) -> String {
 fn hook_key_expr(params: &[crate::lang::core_ir::Param]) -> String {
     match params {
         [] => "()".to_owned(),
-        [p] => format!("{}.clone()", rust_ident(&p.name)),
+        [p] => format!("{}.clone()", bare_ident(&p.name)),
         ps => format!(
             "({})",
             ps.iter()
-                .map(|p| format!("{}.clone()", rust_ident(&p.name)))
+                .map(|p| format!("{}.clone()", bare_ident(&p.name)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -1474,18 +1657,19 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     let mut params: Vec<String> = f
         .params
         .iter()
-        .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
+        .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
         .collect();
-    let pnames: Vec<String> = f.params.iter().map(|p| rust_ident(&p.name)).collect();
+    let pnames: Vec<String> = f.params.iter().map(|p| bare_ident(&p.name)).collect();
     let ret = rust_type(&f.ret_ty);
     params.push("__kayo_hooks: &__KayoHooks".to_owned());
     if f.decreases.is_some() {
         params.push("__kayo_prev_dec: Option<KayoInt>".to_owned());
     }
-    let fn_id = rust_ident(&f.name);
+    let fn_id = bare_ident(&f.name);
+    let inner_id = prefixed_ident("__kayo_fn_", &f.name);
     let _ = writeln!(
         out,
-        "{visibility}fn __kayo_fn_{fn_id}{tps}({}) -> Result<{ret}, &'static str> {{",
+        "{visibility}fn {inner_id}{tps}({}) -> Result<{ret}, &'static str> {{",
         params.join(", ")
     );
     if let Some(variants) = ctx
@@ -1514,7 +1698,7 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     let pub_params: Vec<String> = f
         .params
         .iter()
-        .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
+        .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
         .collect();
     let mut call_args = pnames;
     call_args.push("&__KayoHooks::default()".to_owned());
@@ -1523,7 +1707,7 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx, visibility: &str) {
     }
     let _ = writeln!(
         out,
-        "pub fn {fn_id}{tps}({}) -> {ret} {{ __kayo_fn_{fn_id}({}).expect(\"kayo refusal\") }}\n",
+        "pub fn {fn_id}{tps}({}) -> {ret} {{ {inner_id}({}).expect(\"kayo refusal\") }}\n",
         pub_params.join(", "),
         call_args.join(", ")
     );
@@ -1533,7 +1717,7 @@ fn emit_query(out: &mut String, q: &QueryDecl, ctx: &TypeCtx) {
     let mut params: Vec<String> = q
         .params
         .iter()
-        .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
+        .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
         .collect();
     params.push("__kayo_hooks: &__KayoHooks".to_owned());
     let mut ectx = EmitCtx::new(ctx, TryMode::None);
@@ -1541,30 +1725,30 @@ fn emit_query(out: &mut String, q: &QueryDecl, ctx: &TypeCtx) {
         ectx.locals.insert(p.name.clone(), p.ty.clone());
     }
     let body = ectx.emit_expr(&q.body, Some(&q.ret_ty));
-    let qid = rust_ident(&q.name);
+    let qid = prefixed_ident("__kayo_query_", &q.name);
     let ret = rust_type(&q.ret_ty);
     let _ = writeln!(
         out,
-        "fn __kayo_query_{qid}({}) -> Result<{ret}, &'static str> {{ Ok({body}) }}\n",
+        "fn {qid}({}) -> Result<{ret}, &'static str> {{ Ok({body}) }}\n",
         params.join(", ")
     );
 }
 
 fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
-    let lid = rust_ident(&l.name);
+    let lid = prefixed_ident("__kayo_law_", &l.name);
     let mut ectx = EmitCtx::new(ctx, TryMode::None);
     match &l.body {
         LawBody::Expr(e) => {
             let b = ectx.emit_expr(e, Some(&TypeExpr::Bool));
             let _ = writeln!(
                 out,
-                "fn __kayo_law_{lid}(__kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{ Ok({b}) }}\n"
+                "fn {lid}(__kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{ Ok({b}) }}\n"
             );
         }
         LawBody::ForallVal { params, body } => {
             let mut ps: Vec<String> = params
                 .iter()
-                .map(|p| format!("{}: {}", rust_ident(&p.name), rust_type(&p.ty)))
+                .map(|p| format!("{}: {}", bare_ident(&p.name), rust_type(&p.ty)))
                 .collect();
             ps.push("__kayo_hooks: &__KayoHooks".to_owned());
             for p in params {
@@ -1573,7 +1757,7 @@ fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
             let _ = writeln!(
                 out,
-                "fn __kayo_law_{lid}({}) -> Result<bool, &'static str> {{ Ok({b}) }}\n",
+                "fn {lid}({}) -> Result<bool, &'static str> {{ Ok({b}) }}\n",
                 ps.join(", ")
             );
         }
@@ -1590,9 +1774,9 @@ fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
             let _ = writeln!(
                 out,
-                "fn __kayo_law_{lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    for __w in __trace.steps().windows(2) {{\n        let {} = __w[0].clone();\n        let {} = __w[1].clone();\n        if !({b}) {{ return Ok(false); }}\n    }}\n    Ok(true)\n}}\n",
-                rust_ident(s1),
-                rust_ident(s2)
+                "fn {lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    for __w in __trace.steps().windows(2) {{\n        let {} = __w[0].clone();\n        let {} = __w[1].clone();\n        if !({b}) {{ return Ok(false); }}\n    }}\n    Ok(true)\n}}\n",
+                bare_ident(s1),
+                bare_ident(s2)
             );
         }
         LawBody::Runs {
@@ -1614,14 +1798,14 @@ fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
             let mid_bind = mid.as_ref().map_or_else(String::new, |mv| {
                 format!(
                     "    let {} = if __n >= 2 {{ __trace.steps()[1..(__n - 1)].to_vec() }} else {{ Vec::new() }};\n",
-                    rust_ident(mv)
+                    bare_ident(mv)
                 )
             });
             let _ = writeln!(
                 out,
-                "fn __kayo_law_{lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    let __n = __trace.steps().len();\n    if __n == 0 {{ return Ok(true); }}\n    let {} = __trace.steps()[0].clone();\n    let {} = __trace.steps()[__n - 1].clone();\n{mid_bind}    Ok({b})\n}}\n",
-                rust_ident(first),
-                rust_ident(last)
+                "fn {lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    let __n = __trace.steps().len();\n    if __n < 2 {{ return Ok(true); }}\n    let {} = __trace.steps()[0].clone();\n    let {} = __trace.steps()[__n - 1].clone();\n{mid_bind}    Ok({b})\n}}\n",
+                bare_ident(first),
+                bare_ident(last)
             );
         }
     }
@@ -1675,7 +1859,7 @@ impl PartialOrd for __KayoConstants { fn partial_cmp(&self, other: &Self) -> Opt
         let _ = writeln!(
             out,
             "    pub {}: {}HookTable,",
-            rust_ident(&h.name.to_ascii_lowercase()),
+            bare_ident(&h.name.to_ascii_lowercase()),
             h.name
         );
     }
@@ -1727,8 +1911,8 @@ fn emit_single_test_body(
             let _ = writeln!(
                 hook_init,
                 "    __kayo_hooks_owned.{}.{}_entries.push(({key}, {r}));",
-                rust_ident(&hb.hook.to_ascii_lowercase()),
-                rust_ident(&hb.op)
+                bare_ident(&hb.hook.to_ascii_lowercase()),
+                hb.op
             );
         }
     }
@@ -1737,7 +1921,7 @@ fn emit_single_test_body(
         let _ = writeln!(
             ext_bind,
             "    __kayo_hooks_owned.{}.__ext_dispatch = KayoExtHookSlot(__ext_cb);",
-            rust_ident(&h.name.to_ascii_lowercase())
+            bare_ident(&h.name.to_ascii_lowercase())
         );
     }
     hook_init.push_str(&ext_bind);
@@ -1757,4 +1941,38 @@ fn emit_test_main(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
     out.push_str(
         "pub fn __kayo_test_main_with_ext(__ext_cb: Option<KayoExtHookFn>) -> String {\n    match __kayo_test_body(__ext_cb) {\n        Ok(s) => s,\n        Err(code) => match code.strip_prefix(\"__kayo_incomplete:\") {\n            Some(reason) => format!(\"incomplete:{reason}\"),\n            None => format!(\"refused:{code}\"),\n        },\n    }\n}\n\npub fn __kayo_test_main() -> String {\n    __kayo_test_main_with_ext(None)\n}\n",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TypeCtx, emit_batch_native_lib, emit_law};
+
+    #[test]
+    fn runs_law_is_vacuous_below_two_steps() {
+        let core = crate::lang::elaborate_spec(
+            "machine C { tapes { n: U64 } rule tick { n: x => x + 1, } }
+             law grows: forall [first, mid @ .., last] in C::runs. first.tapes.n <= last.tapes.n;",
+        )
+        .expect("valid spec");
+        let mut out = String::new();
+        emit_law(&mut out, &core.laws[0], &TypeCtx::from_core(&core));
+        assert!(out.contains("if __n < 2 { return Ok(true); }"), "{out}");
+        assert!(!out.contains("__n == 0"), "{out}");
+    }
+
+    #[test]
+    fn machine_hook_binds_precede_outer_hooks() {
+        let core = crate::lang::elaborate_spec(
+            "effect Crypto { fn hash(x: U64) -> U64; }
+             machine C [Crypto] { tapes { h: U64 } rule mix { h: x => Crypto::hash(x), } }
+             test t { C::init({ h: 1 }) with { Crypto::hash(1) => 20, Crypto::hash(2) => 30 } }",
+        )
+        .expect("valid spec");
+        let tests: Vec<_> = core.tests.iter().collect();
+        let out = emit_batch_native_lib(&core, &tests);
+        let first = out.find(".hash_entries.insert(0, (").expect("first bind is prepended");
+        let second = out.find(".hash_entries.insert(1, (").expect("second bind follows it");
+        assert!(first < second, "{out}");
+        assert!(!out.contains(".hash_entries.push("), "{out}");
+    }
 }

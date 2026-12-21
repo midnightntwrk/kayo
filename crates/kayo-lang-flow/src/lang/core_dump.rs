@@ -71,7 +71,8 @@ fn pat(p: &P) -> Dump {
     let body = match p {
         P::Wild => "wild".into(),
         P::Int(n) => format!("num {n}"),
-        P::BigInt(n) => format!("num {n}"),
+        P::BigZ(n) => format!("num {n}"),
+        P::U256(n) => format!("num {}", n.to_dec_string()),
         P::Float(w, bits) => format!("float {w:?} {bits}"),
         P::Bool(b) => b.to_string(),
         P::Str(s) => format!("str {}", string(s)),
@@ -151,6 +152,22 @@ fn builtin(op: B) -> Dump {
         B::FloatIeeeGt(w) => format!("FloatIeeeGt {w:?}"),
         B::FloatIeeeGe(w) => format!("FloatIeeeGe {w:?}"),
         B::FloatCast(a, b) => format!("FloatCast {a:?} {b:?}"),
+        B::IntClz(w) => format!("IntClz {w:?}"),
+        B::IntCtz(w) => format!("IntCtz {w:?}"),
+        B::IntPopcnt(w) => format!("IntPopcnt {w:?}"),
+        B::IntRotl(w) => format!("IntRotl {w:?}"),
+        B::IntRotr(w) => format!("IntRotr {w:?}"),
+        B::IntLtS(w) => format!("IntLtS {w:?}"),
+        B::IntLeS(w) => format!("IntLeS {w:?}"),
+        B::IntGtS(w) => format!("IntGtS {w:?}"),
+        B::IntGeS(w) => format!("IntGeS {w:?}"),
+        B::IntDivS(w) => format!("IntDivS {w:?}"),
+        B::IntRemS(w) => format!("IntRemS {w:?}"),
+        B::IntCheckedDivS(w) => format!("IntCheckedDivS {w:?}"),
+        B::IntCheckedRemS(w) => format!("IntCheckedRemS {w:?}"),
+        B::IntShrSMasked(w) => format!("IntShrSMasked {w:?}"),
+        B::IntShrSSat(w) => format!("IntShrSSat {w:?}"),
+        B::IntSext(w) => format!("IntSext {w:?}"),
         B::MapEmpty
         | B::MapInsert
         | B::MapGet

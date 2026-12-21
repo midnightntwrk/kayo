@@ -35,9 +35,9 @@ def exclusionChecks : IO Unit := do
   check "empty schedule at start sort" text root start [] fun e =>
     e == .finals [.app ⟨"LblValue", []⟩ []]
   let .ok x := Parser.request text root start [] | throw (IO.userError root)
-  let host := Backend.runtime.host x
-  let some report := Exec.run host x 200 | throw (IO.userError "no stationary report")
-  unless Exec.verify host x report && !Exec.verify host x { report with answer := .finals [x.start] } do
+  let compile := Backend.runtimeCompiler
+  let some report := Exec.run compile x 200 | throw (IO.userError "no stationary report")
+  unless Exec.verify compile x report && !Exec.verify compile x { report with answer := .finals [x.start] } do
     throw (IO.userError "stationary certificate replay")
   for rule in [r#"axiom{} \rewrites{SortVal{}}(LblValue{}(), \bottom{SortVal{}}()) []"#,
                r#"axiom{T} \rewrites{T}(X:T, \bottom{T}()) []"#] do

@@ -536,7 +536,7 @@ theorem graph {b : Backend} {std : Standard} {text root start : String} {rs : Re
     {x y : Request} {fs : List Pat} {rows : Certificate}
     (sound : b.Sound) (laws : b.Supports std)
     (parsed : read text root start rs = .ok (.accepted x y))
-    (replay : verify (b.host y) y ⟨.finals fs,.graph rows⟩ = true) :
+    (replay : verify b.host y ⟨.finals fs,.graph rows⟩ = true) :
     (SourceRequest text root start rs x ∧ Surface.Checked text start x ∧
       P1.Answerable x ∧ Elaborates (theoryInput text x) y) ∧
     P1.Spec.Admissible y ∧ Writable y fs ∧ P2 std y fs :=

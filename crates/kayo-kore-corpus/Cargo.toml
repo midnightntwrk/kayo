@@ -17,21 +17,19 @@ embedded-k-prelude = [
 
 [dependencies]
 blake3 = { workspace = true }
-kayo-bundle = { workspace = true }
 kayo-check = { workspace = true }
 kayo-k-frontend = { workspace = true }
 kayo-kore = { workspace = true }
-kayo-symbolic = { workspace = true }
+kayo-telemetry = { workspace = true }
 kayo-verify-kore = { workspace = true, default-features = false }
-postcard = { workspace = true }
 rayon = { workspace = true }
-rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+rustc-hash = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

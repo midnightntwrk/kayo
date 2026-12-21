@@ -51,7 +51,7 @@ def cli := indexed.extend arithmeticPlugin
 
 def host (b : Backend) (x : Request) : Host := (b.compile x).host
 
-def evaluate (b : Backend) : Evaluator := fun x => Exec.evaluator (b.host x) x
+def evaluate (b : Backend) : Evaluator := Exec.evaluator b.host
 
 /-- The CLI and Lean clients share the same run and replay operations.
     Surface syntax is checked before any host indexes are constructed. -/

@@ -21,7 +21,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::builtin::{embedded_builtin, embedded_builtin_for_module, normalize_builtin_name};
+use crate::builtin::{
+    EMBEDDED_BUILTIN_NAMES, embedded_builtin, embedded_builtin_for_module, normalize_builtin_name,
+};
 use crate::earley::{
     PackedDerivation, ParseForest, ParseNodeId, ParseNodeKind, ParseTree, TreeNode, TreeNodeId,
     TreeNodeKind, parse_tokens_to_forest,
@@ -620,9 +622,20 @@ pub fn lower_modules_parallel(
     let mut source_digests = Vec::with_capacity(parsed_sources.len());
     let mut source_locations = Vec::with_capacity(parsed_sources.len());
     let mut all_modules = Vec::new();
+    let mut module_origins: FxHashMap<String, String> = FxHashMap::default();
     for src in parsed_sources {
         let interned = cold_provenance.intern_file(src.path_key.clone())?;
         debug_assert_eq!(interned, src.file_index);
+        for module in &src.outer.modules {
+            if let Some(previous) =
+                module_origins.insert(module.name.clone(), src.path_key.clone())
+            {
+                return Err(FrontendError::Lowering(format!(
+                    "duplicate module `{}` declared in `{previous}` and `{}`",
+                    module.name, src.path_key
+                )));
+            }
+        }
         source_digests.push((src.path_key, src.digest));
         source_locations.push(src.location_table);
         for module in src.outer.modules {
@@ -1000,20 +1013,35 @@ fn drain_requires_closure(
                     });
                     outers.push(parsed);
                 }
-            } else {
-                let _ = push_embedded_builtin(
-                    &req_path,
-                    expanded,
-                    outers,
-                    known_paths,
-                    known_names,
-                    loaded_builtins,
-                )?;
+            } else if !push_embedded_builtin(
+                &req_path,
+                expanded,
+                outers,
+                known_paths,
+                known_names,
+                loaded_builtins,
+            )? && embedded_builtin(&req_path).is_none()
+                && !is_builtin_require_name(&req_path)
+            {
+                return Err(FrontendError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("required K file `{req_path}` not found"),
+                )));
             }
         }
         *cursor += 1;
     }
     Ok(())
+}
+
+fn is_builtin_require_name(required: &str) -> bool {
+    let file_name = Path::new(required)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(required);
+    [required, file_name]
+        .into_iter()
+        .any(|name| EMBEDDED_BUILTIN_NAMES.contains(&normalize_builtin_name(name)))
 }
 
 fn push_embedded_builtin(
@@ -10877,6 +10905,75 @@ mod tests {
         assert_eq!(encode_sort_name("Int"), "SortInt");
         assert_eq!(encode_symbol_name("_+_"), "Lbl'UndsPlusUnds'");
         assert_eq!(encode_kore_ident("module"), "module'Kywd'");
+    }
+
+    fn fail_closed_options(main_file: &str, main_module: &str) -> CompileOptions {
+        CompileOptions {
+            main_file: PathBuf::from(main_file),
+            main_module: main_module.to_owned(),
+            syntax_module: None,
+            include_dirs: Vec::new(),
+            emit_standard_kore: false,
+        }
+    }
+
+    #[test]
+    fn duplicate_module_declarations_fail_closed() {
+        let first = SourceFile::new(
+            "first.k",
+            r#"
+            module SHARED
+              syntax Exp ::= "a" [klabel(a)]
+            endmodule
+            "#,
+        );
+        let second = SourceFile::new(
+            "second.k",
+            r#"
+            requires "first.k"
+            module SHARED
+              syntax Exp ::= "b" [klabel(b)]
+            endmodule
+            module MAIN
+              imports SHARED
+            endmodule
+            "#,
+        );
+        let err = lower_modules_parallel(
+            &[first, second],
+            &fail_closed_options("second.k", "MAIN"),
+            &NullTelemetrySink,
+        )
+        .expect_err("a module name declared twice must be rejected")
+        .to_string();
+        assert!(
+            err.contains("duplicate module `SHARED`"),
+            "diagnostic must name the duplicated module: {err}"
+        );
+    }
+
+    #[test]
+    fn unresolvable_requires_fails_closed_for_in_memory_sources() {
+        let src = SourceFile::new(
+            "needs-missing.k",
+            r#"
+            requires "kayo-definitely-missing-dependency.k"
+            module NEEDS-MISSING
+              syntax Exp ::= "a" [klabel(a)]
+            endmodule
+            "#,
+        );
+        let err = lower_modules_parallel(
+            &[src],
+            &fail_closed_options("needs-missing.k", "NEEDS-MISSING"),
+            &NullTelemetrySink,
+        )
+        .expect_err("a missing `requires` target must be rejected")
+        .to_string();
+        assert!(
+            err.contains("kayo-definitely-missing-dependency.k") && err.contains("not found"),
+            "diagnostic must name the missing file: {err}"
+        );
     }
 
     #[test]

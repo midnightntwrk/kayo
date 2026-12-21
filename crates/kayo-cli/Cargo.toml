@@ -12,12 +12,14 @@ name = "kayo"
 path = "src/main.rs"
 
 [features]
-default = ["embedded-k-prelude", "flow-adapters"]
+default = ["embedded-k-prelude", "wit-validate"]
 flow-adapters = ["dep:kayo-flow-adapters"]
+wit-validate = ["kayo-hooks/wit-validate"]
 embedded-k-prelude = [
   "kayo-k-frontend/embedded-k-prelude",
   "kayo-check/embedded-k-prelude",
   "kayo-verify-kore/embedded-k-prelude",
+  "kayo-kore-corpus/embedded-k-prelude",
 ]
 wasm-hooks = [
   "kayo-hooks/wasm-components",
@@ -30,23 +32,21 @@ wasm-hooks = [
 blake3 = { workspace = true }
 clap = { workspace = true }
 kayo-bundle = { workspace = true }
+kayo-cas-core = { workspace = true }
 kayo-check = { workspace = true }
 kayo-dsl = { workspace = true }
 kayo-flow-adapters = { workspace = true, optional = true }
 kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
+kayo-kore-corpus = { workspace = true, default-features = false }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
-kayo-verify = { workspace = true }
 kayo-verify-kore = { workspace = true, default-features = false }
-postcard = { workspace = true }
-rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
-zstd = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

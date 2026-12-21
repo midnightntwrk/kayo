@@ -7,11 +7,11 @@ mkdir -p .lake
 root=$(mktemp -d .lake/reference.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
 corpus=../../semantics/kayo-lang/corpus
-sed -n '/^const LEDGER: /,/^";/p' ../../crates/kayo-dsl/tests/certify_bridge.rs |
+sed -n '/^const LEDGER: /,/^";/p' ../../crates/kayo-dsl/tests/integration/certify_bridge.rs |
   sed '1d;$d' > "$root/Utxo.kayo"
 
 certify_machine() {
-  "$kayo" certify "$2" --machine "$1" --out "$root/$1"
+  "$kayo" lean certify "$2" --machine "$1" --out "$root/$1"
 }
 
 certify_machine Sm83Coroutine "$corpus/38-machine-states-typestate.kayo"
@@ -20,20 +20,40 @@ certify_machine DisjointStepper "$corpus/47-z3-disjoint-guards-and-law.kayo"
 certify_machine Guarded "$corpus/13-atomic-where-rollback.kayo"
 certify_machine Utxo "$root/Utxo.kayo"
 
+extract_enums() {
+  local spec=$1 type
+  shift
+  for type in "$@"; do
+    sed -sn "/^inductive $type where/,/^[^ ]/{
+      /^inductive $type where/p
+      /^  |/p
+    }" "$spec/"*Decls.lean
+  done
+  for type in "$@"; do
+    sed -sn "/^def __kayo_tag_$type :/,/^instance : KayoKeyOrd $type :/p" "$spec/"*Cmp.lean
+  done
+  for type in "$@"; do
+    sed -sn "/^def __kayo_canon_$type (/,/^instance : Repr $type where/p" "$spec/"*Canon.lean
+  done
+}
+
 extract_reference() {
+  local m spec
   printf 'import KayoBridge.RuleOutcome\nimport KayoBridge.Encode\n\n'
   sed -n '/^set_option autoImplicit /p; /^set_option linter.unusedVariables /p' "$root/TokenBank/Spec/Spec/Types.lean"
   printf '\nopen KayoSpec\nnamespace KayoBridge.Reference\n\nopen RuleOutcome\n\n'
   sed -n '/^structure __KayoHooks/,/^def __KayoHooks.empty/p' "$root/TokenBank/Spec/Spec/Types.lean"
   for m in Sm83Coroutine TokenBank DisjointStepper Guarded Utxo; do
     echo
-    sed -n "/^inductive Reg where\|^inductive Ev where/,/^structure ${m}Tapes/{
-      /^structure ${m}Tapes/!p
-    }" "$root/$m/Spec/Spec/"*.lean
-    sed -n "/^structure ${m}Tapes/,/^end$/{
-      /^structure ${m}StepRec/,/^def ${m}_rule_/{ /^def ${m}_rule_/!d; }
-      p
-    }" "$root/$m/Spec/Spec/"*.lean
+    spec=$root/$m/Spec/Spec
+    case "$m" in
+      Sm83Coroutine) extract_enums "$spec" Reg Op ;;
+      Guarded) extract_enums "$spec" Ev ;;
+    esac
+    sed -sn "/^structure ${m}Tapes/,/^structure ${m}StepRec/{
+      /^structure ${m}StepRec/!p
+    }" "$spec/"*.lean
+    sed -sn "/^def ${m}_rule_/,/^end$/p" "$spec/"*.lean
     echo
     sed -n "/^namespace Bridge\./,/^instance : ToKore ${m}StepRec/{
       /^namespace Bridge\./d
@@ -44,7 +64,15 @@ extract_reference() {
   echo 'end KayoBridge.Reference'
 }
 
-lake build KayoBridge KayoBridgeExamples KoreLean.Parser
 extract_reference > "$root/Reference.lean"
-diff -u examples/Reference.lean "$root/Reference.lean"
-lake env lean --run tools/CheckEmission.lean "$root"
+if [[ ${2:-} == --refresh ]]; then
+  lake build KayoBridge
+  lake env lean "$root/Reference.lean"
+  cp "$root/Reference.lean" examples/Reference.lean
+else
+  diff -u examples/Reference.lean "$root/Reference.lean"
+fi
+lake build KayoBridge KayoBridgeExamples KoreLean.Parser
+for m in Sm83Coroutine TokenBank DisjointStepper Guarded Utxo; do
+  (cd "$root/$m" && lake build && lake env lean --run tools/AuditBridge.lean)
+done

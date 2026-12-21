@@ -4,8 +4,10 @@
 
 pub mod analyze;
 pub mod ast;
+pub mod backend_api;
 #[doc(hidden)]
 pub mod builtin;
+pub mod canonical;
 pub mod check;
 pub mod compose;
 pub mod const_eval;
@@ -44,6 +46,7 @@ pub mod typed_ir;
 pub mod u256;
 pub mod usefulness;
 pub mod val;
+pub mod variant_cover;
 
 use ast::{DeclKey, DeclModules, ModuleInfo, Program, TopItem};
 use check::check_and_elaborate;
@@ -137,10 +140,6 @@ pub fn load_program_with_overrides(
     Ok(program)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "loads root module, parallelizes direct sibling parsing, and merges import DAG"
-)]
 fn load_program_and_sources(
     entry: &Path,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -182,37 +181,18 @@ fn load_program_and_sources(
             }
         }
         if to_preparse.len() >= 2 {
-            type PreparsedItem = (std::path::PathBuf, String, Result<Program, LangError>);
-            let chunk_len = to_preparse.len().div_ceil(4);
-            let parsed_chunks: Vec<Vec<PreparsedItem>> = std::thread::scope(|s| {
-                #[expect(
-                    clippy::needless_collect,
-                    reason = "must spawn all worker threads before joining"
-                )]
-                let handles: Vec<_> = to_preparse
-                    .chunks(chunk_len)
-                    .map(|chunk| {
-                        s.spawn(move || {
-                            chunk
-                                .iter()
-                                .filter_map(|(canon, mod_path)| {
-                                    let src = read_kayo_with_overrides(mod_path, overrides).ok()?;
-                                    let res = parse_program(&src);
-                                    Some((canon.clone(), src, res))
-                                })
-                                .collect()
-                        })
+            let parsed_chunks = kayo_par::map_chunks(&to_preparse, 2, 4, |chunk| {
+                chunk
+                    .iter()
+                    .filter_map(|(canon, mod_path)| {
+                        let src = read_kayo_with_overrides(mod_path, overrides).ok()?;
+                        let res = parse_program(&src);
+                        Some((canon.clone(), src, res))
                     })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("import parse worker panicked"))
-                    .collect()
+                    .collect::<Vec<_>>()
             });
-            for chunk in parsed_chunks {
-                for (canon, src, res) in chunk {
-                    preparsed.insert(canon, (src, res));
-                }
+            for (canon, src, res) in parsed_chunks.into_iter().flatten() {
+                preparsed.insert(canon, (src, res));
             }
         }
     }

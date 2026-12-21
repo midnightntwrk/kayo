@@ -15,7 +15,7 @@ def strictReadings : Readings :=
      ("base2string-letter-case", "lowercase")]
 
 variable {std : Standard} {x : Request} {s : KSort} {rows : Certificate}
-  {p q : Pat} {fs : List Pat} {host : Builtin.Host}
+  {p q : Pat} {fs : List Pat} {host : Exec.HostCompiler}
 
 theorem safe_run {w : Frame} {ρ : Valuation w.M} {I : Bridge.Ground.State x → Prop}
     {safe : Region w.M.Val} (ok : Exec.Ground.supports x s = true)

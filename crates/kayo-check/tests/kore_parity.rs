@@ -5,15 +5,26 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_check::{
-    MutationCatalog, parse_kore_via_earley_to_kast, verify_mutation_patch_parity,
+    KCompileRequest, KFrontend, KSourceSet, MutationCatalog, RustKFrontend,
+    parse_kore_via_earley_to_kast, verify_mutation_patch_parity,
 };
-use kayo_k_frontend::{CompileOptions, CompiledWorkspace, Grammar, Lexer};
 use kayo_kore::{KastBridgeError, parse_definition_to_kast, parse_pattern_to_kast};
+use kayo_telemetry::NullTelemetrySink;
 
 fn kore_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kore")
+}
+
+fn kore_request(root: &Path) -> KCompileRequest {
+    KCompileRequest {
+        sources: KSourceSet::Disk,
+        main_file: root.join("kore.k"),
+        main_module: "KORE-NATIVE".to_owned(),
+        syntax_module: Some("KORE-NATIVE-SYNTAX".to_owned()),
+        include_dirs: vec![root.to_path_buf()],
+        emit_standard_kore: false,
+    }
 }
 
 /// Every KORE definition and pattern accepted by the fast-path parser across `controls/`,
@@ -32,18 +43,12 @@ fn fast_path_and_earley_fallback_kore_parser_parity() {
         kore_entry.display()
     );
 
-    let opts = CompileOptions {
-        main_file: kore_entry,
-        main_module: "KORE-NATIVE".to_owned(),
-        syntax_module: Some("KORE-NATIVE-SYNTAX".to_owned()),
-        include_dirs: vec![root.clone()],
-        emit_standard_kore: false,
-    };
-    let workspace =
-        CompiledWorkspace::compile_from_disk(&opts, &NullTelemetrySink).expect("compile kore.k");
-    let grammar = Grammar::from_outer_modules(workspace.outer_modules(), "KORE-NATIVE-SYNTAX")
-        .expect("build KORE-NATIVE-SYNTAX grammar");
-    let lexer = Lexer::from_grammar(&grammar).expect("build KORE-NATIVE-SYNTAX lexer");
+    let workspace = RustKFrontend
+        .compile(&kore_request(&root), &NullTelemetrySink)
+        .expect("compile kore.k");
+    let parser = RustKFrontend
+        .syntax_parser(&*workspace, "KORE-NATIVE-SYNTAX")
+        .expect("build KORE-NATIVE-SYNTAX parser");
 
     // Collect deterministic representative sample covering controls/, malformed/, and texts/.
     let mut files: Vec<(PathBuf, bool)> = Vec::new();
@@ -99,7 +104,7 @@ fn fast_path_and_earley_fallback_kore_parser_parity() {
         } else {
             parse_pattern_to_kast(&source)
         };
-        let earley = parse_kore_via_earley_to_kast(&source, *is_definition, &grammar, &lexer);
+        let earley = parse_kore_via_earley_to_kast(&source, *is_definition, &*parser);
 
         match (fast, earley) {
             (Ok(fast_kast), Ok(earley_kast)) => {
@@ -154,15 +159,10 @@ fn mutation_patch_matches_fresh_compile_digest_parity() {
     let mutations_path = root.join("MUTATIONS.toml");
     let catalog = MutationCatalog::load(&mutations_path).expect("load MUTATIONS.toml");
 
-    let opts = CompileOptions {
-        main_file: root.join("kore.k"),
-        main_module: "KORE-NATIVE".to_owned(),
-        syntax_module: Some("KORE-NATIVE-SYNTAX".to_owned()),
-        include_dirs: vec![root],
-        emit_standard_kore: false,
-    };
-    let base_ws =
-        CompiledWorkspace::compile_from_disk(&opts, &NullTelemetrySink).expect("compile kore.k");
+    let req = kore_request(&root);
+    let base_ws = RustKFrontend
+        .compile(&req, &NullTelemetrySink)
+        .expect("compile kore.k");
     assert!(
         !catalog.mutation.is_empty(),
         "expected mutations in MUTATIONS.toml"
@@ -171,8 +171,9 @@ fn mutation_patch_matches_fresh_compile_digest_parity() {
     let default_entry = Path::new("kore.k");
     let mut incremental_verified = 0usize;
     for spec in catalog.mutation.iter().take(20) {
-        let was_incremental = verify_mutation_patch_parity(&opts, default_entry, spec, &base_ws)
-            .unwrap_or_else(|e| panic!("patch-vs-fresh parity failed for `{}`: {e}", spec.id));
+        let was_incremental =
+            verify_mutation_patch_parity(&RustKFrontend, &req, default_entry, spec, &*base_ws)
+                .unwrap_or_else(|e| panic!("patch-vs-fresh parity failed for `{}`: {e}", spec.id));
         if was_incremental {
             incremental_verified += 1;
         }
@@ -208,15 +209,17 @@ module REQ-STR
 endmodule
 "#;
     fs::write(&k_path, src).expect("write req_str.k");
-    let opts = CompileOptions {
+    let req = KCompileRequest {
+        sources: KSourceSet::Disk,
         main_file: k_path.clone(),
         main_module: "REQ-STR".to_owned(),
         syntax_module: None,
         include_dirs: vec![tmp.path().to_path_buf()],
         emit_standard_kore: false,
     };
-    let base_ws =
-        CompiledWorkspace::compile_from_disk(&opts, &NullTelemetrySink).expect("compile base");
+    let base_ws = RustKFrontend
+        .compile(&req, &NullTelemetrySink)
+        .expect("compile base");
     let catalog = MutationCatalog::from_toml_str(
         r#"
 [[mutation]]
@@ -231,8 +234,14 @@ misunderstanding = "changes string-literal requires operand"
     )
     .expect("parse mutation catalog");
     let spec = catalog.get("mut-req-str").expect("mutation exists");
-    let used_incremental = verify_mutation_patch_parity(&opts, Path::new("req_str.k"), spec, &base_ws)
-        .expect("AST-span patch parity must pass");
+    let used_incremental = verify_mutation_patch_parity(
+        &RustKFrontend,
+        &req,
+        Path::new("req_str.k"),
+        spec,
+        &*base_ws,
+    )
+    .expect("AST-span patch parity must pass");
     assert!(
         used_incremental,
         "AST-span rule extractor must patch rule with `requires \"...\"` incrementally"

@@ -12,7 +12,7 @@ private def sources : IO (Array Name) := do
     let parts := (file.withExtension "").components.filter (· != ".")
     if parts.head? == some "KayoBridge" || parts.head? == some "examples" then
       modules := modules.push (String.intercalate "." parts).toName
-  for m in [`KayoBridge, `KayoBridge.Encode, `KayoBridge.Machine, `KayoBridge.Model,
+  for m in [`KayoBridge, `KayoBridge.Encode, `KayoBridge.EqModel, `KayoBridge.Machine, `KayoBridge.Model,
       `KayoBridge.Certificates, `KayoBridge.RuleSim, `KayoBridge.EffectSim,
       `examples.Reference, `examples.GeneralSimExamples, `examples.EffectExample] do
     unless modules.contains m do throw <| IO.userError s!"missing source for {m}"
@@ -26,7 +26,10 @@ private def checkCore (modules : Array Name) : IO Unit := do
   let logic ← loadModules #[`KoreLean.Logic]
   let core ← loadModules (modules.filter fun m => (`KayoBridge).isPrefixOf m && m != `KayoBridge.Certificates)
   let allowedModules := logic.header.moduleNames.filter ((`KoreLean).isPrefixOf ·)
-  if allowedModules.size > 72 then throw <| IO.userError "KORE logic closure exceeds 72 modules"
+  unless allowedModules.size == 73 do
+    throw <| IO.userError s!"KORE logic closure changed: expected 73, got {allowedModules.size}"
+  unless allowedModules.contains `KoreLean.Semantics.BinarySpec do
+    throw <| IO.userError "missing pure BinarySpec in KORE logic closure"
   for m in core.header.moduleNames do
     if (`KayoBridge.Certificates).isPrefixOf m || (`examples).isPrefixOf m then
       throw <| IO.userError s!"core imports {m}"

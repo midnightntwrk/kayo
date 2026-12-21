@@ -3,13 +3,13 @@ import KoreLean.Proofs.Certificate
 
 namespace KoreLean.Exec
 
-variable {host : Builtin.Host} {x : Request}
+variable {host : Exec.HostCompiler} {x : Request}
 
 theorem diagnostic_ne_refusal (e : End) (id : String) :
     (diagnostic e).answer ≠ .refused id := by
   cases e <;> simp [diagnostic]
 
-theorem valid_ne_refusal (host : Builtin.Host) (x : Request) (n : Nat) (id : String) :
+theorem valid_ne_refusal (host : Exec.HostCompiler) (x : Request) (n : Nat) (id : String) :
     (runValid host x n).map Report.answer ≠ some (.refused id) := by
   intro h
   unfold runValid at h
@@ -19,7 +19,7 @@ theorem valid_ne_refusal (host : Builtin.Host) (x : Request) (n : Nat) (id : Str
     cases hf : refute? host x with
     | some found => simp [hinc, hf] at h
     | none =>
-      cases hp : prepare x host with
+      cases hp : prepare x (host x) with
       | error e => simp [hinc, hf, hp, diagnostic_ne_refusal] at h
       | ok step =>
         rw [hinc] at h
@@ -47,14 +47,14 @@ theorem refused_iff {id : String} :
   · intro h
     exact ⟨0, by simp [evaluator, run, h]⟩
 
-theorem refuses_invalid (host : Builtin.Host) (x : Request) :
+theorem refuses_invalid (host : Exec.HostCompiler) (x : Request) :
     (∃ id, Answers (evaluator host) x (.refused id)) ↔ ¬ P1.Answerable x := by
   rw [← P1.refusal_none]
   simp only [refused_iff]
   cases P1.refusal x <;> simp
 
 /-- Explicit bridge to the catalogue. The evaluator cannot manufacture an id. -/
-theorem t1 (k : Catalogue) (host : Builtin.Host)
+theorem t1 (k : Catalogue) (host : Exec.HostCompiler)
     (agree : ∀ x, k.valid x ↔ P1.Answerable x)
     (reasons : ∀ x id, P1.refusal x = some id → k.reason x id) :
     Obligations.T1 k (evaluator host) := by
@@ -109,7 +109,7 @@ theorem search_iff {step : Stepper} {w : Work} {a : Except End Certificate} :
       obtain ⟨n, hn⟩ := ih
       exact ⟨n + 1, by simp only [search, h, hn]⟩
 
-theorem runValid_stable (host : Builtin.Host) (x : Request) : Stable (runValid host x) := by
+theorem runValid_stable (host : Exec.HostCompiler) (x : Request) : Stable (runValid host x) := by
   unfold Stable
   intro n k a
   unfold runValid
@@ -119,22 +119,22 @@ theorem runValid_stable (host : Builtin.Host) (x : Request) : Stable (runValid h
     cases refute? host x with
     | some _ => exact fun h => h
     | none =>
-      cases prepare x host with
+      cases prepare x (host x) with
       | error _ => exact fun h => h
       | ok step =>
         exact (search_stable step {todo := [x.start]}).map (summarize x) n k a
 
-theorem run_stable (host : Builtin.Host) (x : Request) : Stable (run host x) := by
+theorem run_stable (host : Exec.HostCompiler) (x : Request) : Stable (run host x) := by
   intro n k a
   unfold run
   cases P1.refusal x with
   | some _ => exact fun h => h
   | none => exact runValid_stable host x n k a
 
-theorem evaluator_stable (host : Builtin.Host) (x : Request) : Stable (evaluator host x) :=
+theorem evaluator_stable (host : Exec.HostCompiler) (x : Request) : Stable (evaluator host x) :=
   (run_stable host x).map Report.answer
 
-theorem t2 (host : Builtin.Host) : Obligations.T2 (evaluator host) := by
+theorem t2 (host : Exec.HostCompiler) : Obligations.T2 (evaluator host) := by
   intro x
   by_cases h : ∃ n a, evaluator host x n = some a
   · obtain ⟨n, a, ha⟩ := h
@@ -184,14 +184,14 @@ theorem replayRow_ok {step : Stepper} {r : Row} (h : replayRow step r = true) :
         subst succs
         rfl
 
-theorem verified_finals {std : Standard} {host : Builtin.Host} {x : Request}
+theorem verified_finals {std : Standard} {host : Exec.HostCompiler} {x : Request}
     {fs : List Pat} {rows : Certificate}
-    (sound : ∀ step, prepare x host = .ok step → StepSound std x step)
+    (sound : ∀ step, prepare x (host x) = .ok step → StepSound std x step)
     (ok : verify host x ⟨.finals fs, .graph rows⟩ = true) : P2 std x fs := by
   cases hv : P1.refusal x with
   | some id => simp [verify, hv] at ok
   | none =>
-    cases hp : prepare x host with
+    cases hp : prepare x (host x) with
     | error e => simp [verify, hv, hp] at ok
     | ok step =>
       simp only [verify, hv, hp, Bool.and_eq_true, beq_iff_eq] at ok
@@ -403,7 +403,7 @@ end KoreLean.Exec
 
 namespace KoreLean.Exec
 
-variable {host : Builtin.Host} {x : Request} {fs : List Pat}
+variable {host : Exec.HostCompiler} {x : Request} {fs : List Pat}
 
 theorem diagnostic_ne_finals (e : End) (ps : List Pat) :
     (diagnostic e).answer ≠ .finals ps := by
@@ -434,7 +434,7 @@ theorem graph_of_finals {n : Nat} {r : Report}
         subst r
         cases answer
       | none =>
-        cases hp : prepare x host with
+        cases hp : prepare x (host x) with
         | error e =>
           simp only [hc, hr, hp, Option.some.injEq] at ran
           subst r
@@ -461,7 +461,7 @@ theorem graph_of_finals {n : Nat} {r : Report}
 /-- A consumer of a successful finals run needs no assumptions about the
     catalogue of diagnostic identifiers, or the termination of other runs. -/
 theorem finals_sound {std : Standard}
-    (sound : ∀ step, prepare x host = .ok step → StepSound std x step)
+    (sound : ∀ step, prepare x (host x) = .ok step → StepSound std x step)
     (h : Answers (evaluator host) x (.finals fs)) : Writable x fs ∧ P2 std x fs := by
   obtain ⟨n, hn⟩ := h
   unfold evaluator at hn

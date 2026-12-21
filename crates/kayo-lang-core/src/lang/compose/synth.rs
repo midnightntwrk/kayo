@@ -3,12 +3,13 @@
 
 use super::{SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded};
 use crate::lang::ast::{
-    BinOp, BitField, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, HandleArm, HookBind, Linearity,
-    Param, Pat, QueryClause, RuleDecl, StateExpr, StatePat, StructDecl, TypeExpr, UnOp,
-    VariantDecl, VariantKind, WhereClause,
+    BinOp, BitField, ElseArm, ElseItem, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, HandleArm,
+    HookBind, Linearity, Param, Pat, QueryClause, RuleDecl, StateExpr, StatePat, StructDecl,
+    TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::stage::StageMachine as CoreMachine;
+use crate::lang::typed_ir::TypeTable;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Build a right-nested N-ary `TypeExpr::Tuple` from 2+ element types (preserving `is_tail`).
@@ -248,6 +249,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
             &fn_ret,
             guarded,
             has_ret,
+            ctx.types,
             sp,
         );
         ctx.fns.push(FnDecl {
@@ -271,7 +273,7 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
         .collect();
     let mut step_body = Expr::None(sp);
     for r in auto_rules.into_iter().rev() {
-        let try_r = build_auto_rule_try_expr(&m, r, &inst_name, &state_enum_name, sp);
+        let try_r = build_auto_rule_try_expr(&m, r, &inst_name, &state_enum_name, ctx.types, sp);
         let next_var = format!("__next_{}", r.name);
         step_body = Expr::Match {
             scrutinee: Box::new(try_r),
@@ -512,23 +514,26 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     let mut cur_h = h_vars.clone();
     let mut threaded_where: Vec<WhereClause> = Vec::new();
     for wc in &rule.where_clauses {
+        // Invoking a rule by name runs that rule only (its else twins are machine-step rules), so
+        // `requires … else` / `let … else` behave as plain `requires` / `let` here.
         match wc {
-            WhereClause::Requires(cond, wsp) => {
-                let (binds, new_cond) = thread_effects_expr(cond, &eff_to_handler, &mut cur_h, ctx);
+            WhereClause::Requires(cond, wsp) | WhereClause::RequiresElse(cond, _, wsp) => {
+                let (binds, new_cond) =
+                    thread_effects_expr(cond, &eff_to_handler, &mut cur_h, ctx)?;
                 for (p, v) in binds {
                     threaded_where.push(WhereClause::Let(p, v, *wsp));
                 }
                 threaded_where.push(WhereClause::Requires(new_cond, *wsp));
             }
-            WhereClause::Let(pat, val, wsp) => {
-                let (binds, new_val) = thread_effects_expr(val, &eff_to_handler, &mut cur_h, ctx);
+            WhereClause::Let(pat, val, wsp) | WhereClause::LetElse(pat, val, _, wsp) => {
+                let (binds, new_val) = thread_effects_expr(val, &eff_to_handler, &mut cur_h, ctx)?;
                 for (p, v) in binds {
                     threaded_where.push(WhereClause::Let(p, v, *wsp));
                 }
                 threaded_where.push(WhereClause::Let(pat.clone(), new_val, *wsp));
             }
             WhereClause::Emit(ev, wsp) => {
-                let (binds, new_ev) = thread_effects_expr(ev, &eff_to_handler, &mut cur_h, ctx);
+                let (binds, new_ev) = thread_effects_expr(ev, &eff_to_handler, &mut cur_h, ctx)?;
                 for (p, v) in binds {
                     threaded_where.push(WhereClause::Let(p, v, *wsp));
                 }
@@ -539,7 +544,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     let mut upd_fields = Vec::new();
     if let Some(st) = &rule.state_trans {
         let st_expr = state_expr_to_expr(&state_enum_name, &st.to, sp);
-        let (binds, new_st) = thread_effects_expr(&st_expr, &eff_to_handler, &mut cur_h, ctx);
+        let (binds, new_st) = thread_effects_expr(&st_expr, &eff_to_handler, &mut cur_h, ctx)?;
         for (p, v) in binds {
             threaded_where.push(WhereClause::Let(p, v, sp));
         }
@@ -547,7 +552,8 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     }
     for d in &rule.diffs {
         if let Some(after) = &d.after {
-            let (binds, new_after) = thread_effects_expr(after, &eff_to_handler, &mut cur_h, ctx);
+            let (binds, new_after) =
+                thread_effects_expr(after, &eff_to_handler, &mut cur_h, ctx)?;
             for (p, v) in binds {
                 threaded_where.push(WhereClause::Let(p, v, sp));
             }
@@ -556,7 +562,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     }
     let ret_val_expr = if has_ret {
         let raw_ret = rule.ret_expr.clone().unwrap_or(Expr::Unit(sp));
-        let (binds, new_ret) = thread_effects_expr(&raw_ret, &eff_to_handler, &mut cur_h, ctx);
+        let (binds, new_ret) = thread_effects_expr(&raw_ret, &eff_to_handler, &mut cur_h, ctx)?;
         for (p, v) in binds {
             threaded_where.push(WhereClause::Let(p, v, sp));
         }
@@ -621,6 +627,8 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
                     span: *wsp,
                 };
             }
+            // Rewritten to `Requires` / `Let` while threading above.
+            WhereClause::RequiresElse(..) | WhereClause::LetElse(..) => {}
         }
     }
 
@@ -656,7 +664,148 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     Ok((fn_name, guarded, has_ret))
 }
 
+/// Handled effect name to `(handler slot, handler machine, op -> returns a value)`.
+type EffMap = BTreeMap<String, (usize, String, BTreeMap<String, bool>)>;
+
+/// Bindings hoisted ahead of a threaded expression. Every pattern binds only names minted by
+/// [`SubmachineContext::fresh`]; user patterns are never hoisted.
+type Binds = Vec<(Pat, Expr)>;
+
+/// Thread `e` in its own scope starting from handler state `cur_h`.
+///
+/// Returns the scope-local binds, the rewritten expression, the handler state at the end of
+/// the scope, and whether the scope invoked any handled effect.
+fn thread_scoped(
+    e: &Expr,
+    eff_to_handler: &EffMap,
+    cur_h: &[String],
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<(Binds, Expr, Vec<String>, bool), LangError> {
+    let mut h = cur_h.to_vec();
+    let (b, ne) = thread_effects_expr(e, eff_to_handler, &mut h, ctx)?;
+    let changed = !b.is_empty() || h != cur_h;
+    Ok((b, ne, h, changed))
+}
+
+/// Construct whose body runs a data-dependent number of times, so handler state cannot be
+/// threaded through it.
+#[derive(Clone, Copy)]
+enum PureScope {
+    Closure,
+    Quantifier,
+    MachineRunArm,
+    HookBind,
+}
+
+impl PureScope {
+    fn refusal(self, sp: Span) -> LangError {
+        match self {
+            Self::Closure => LangError::refusal(
+                "effect-in-closure",
+                sp,
+                "a lambda body cannot invoke a handled effect: its handler state cannot flow back to the enclosing rule",
+            ),
+            Self::Quantifier => LangError::refusal(
+                "effect-in-quantifier",
+                sp,
+                "a quantifier predicate cannot invoke a handled effect: it short-circuits and runs a data-dependent number of times",
+            ),
+            Self::MachineRunArm => LangError::refusal(
+                "effect-in-machine-run",
+                sp,
+                "a `Machine::run` handle-arm argument cannot invoke a handled effect: it runs once per suspended step",
+            ),
+            Self::HookBind => LangError::refusal(
+                "effect-in-hook-bind",
+                sp,
+                "a hook binding cannot invoke a handled effect: it runs once per mocked hook call",
+            ),
+        }
+    }
+}
+
+/// Thread `e` in its own scope and refuse if it invokes any handled effect.
+fn thread_pure_scope(
+    e: &Expr,
+    eff_to_handler: &EffMap,
+    cur_h: &[String],
+    ctx: &mut SubmachineContext<'_>,
+    scope: PureScope,
+) -> Result<Expr, LangError> {
+    let (_, ne, _, changed) = thread_scoped(e, eff_to_handler, cur_h, ctx)?;
+    if changed {
+        return Err(scope.refusal(e.span()));
+    }
+    Ok(ne)
+}
+
+/// Rewrite hook bindings, refusing handled effects in their arguments and results.
+fn thread_hook_binds(
+    hook_binds: &[HookBind],
+    eff_to_handler: &EffMap,
+    cur_h: &[String],
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<Vec<HookBind>, LangError> {
+    let mut out = Vec::with_capacity(hook_binds.len());
+    for hb in hook_binds {
+        let mut args = Vec::with_capacity(hb.args.len());
+        for a in &hb.args {
+            args.push(thread_pure_scope(
+                a,
+                eff_to_handler,
+                cur_h,
+                ctx,
+                PureScope::HookBind,
+            )?);
+        }
+        let result = thread_pure_scope(&hb.result, eff_to_handler, cur_h, ctx, PureScope::HookBind)?;
+        out.push(HookBind {
+            hook: hb.hook.clone(),
+            op: hb.op.clone(),
+            args,
+            result,
+            span: hb.span,
+        });
+    }
+    Ok(out)
+}
+
+/// `(value, h_1, ..., h_n)` closing a scope whose final handler state is `h`.
+fn scope_out(value: Expr, h: &[String], sp: Span) -> Expr {
+    make_nary_tuple_expr(
+        std::iter::once(value)
+            .chain(h.iter().map(|v| Expr::Var(v.clone(), sp)))
+            .collect(),
+        sp,
+    )
+}
+
+/// Bind `inner` (which yields `(value, h_1, ..., h_n)`) to fresh names, advance `cur_h` to the
+/// fresh handler names, and return the fresh value variable.
+fn pack_out(
+    tag: &str,
+    inner: Expr,
+    cur_h: &mut [String],
+    binds: &mut Binds,
+    ctx: &mut SubmachineContext<'_>,
+    sp: Span,
+) -> Expr {
+    let res_v = ctx.fresh(tag);
+    let mut pats = vec![Pat::Var(res_v.clone(), sp)];
+    for slot in cur_h.iter_mut() {
+        let nh = ctx.fresh("eff_h");
+        pats.push(Pat::Var(nh.clone(), sp));
+        *slot = nh;
+    }
+    binds.push((make_nary_tuple_pat(pats, sp), inner));
+    Expr::Var(res_v, sp)
+}
+
 /// Thread one-shot effect handler state variables sequentially through an expression.
+///
+/// # Errors
+/// Refuses handled effects inside constructs whose evaluation count or order differs from the
+/// enclosing rule: lambdas, quantifiers, `Machine::run` handle arms, and hook bindings.
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
@@ -664,12 +813,11 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
 )]
 fn thread_effects_expr(
     expr: &Expr,
-    eff_to_handler: &BTreeMap<String, (usize, String, BTreeMap<String, bool>)>,
+    eff_to_handler: &EffMap,
     cur_h: &mut Vec<String>,
     ctx: &mut SubmachineContext<'_>,
-) -> (Vec<(Pat, Expr)>, Expr) {
-    let sp = expr.span();
-    match expr {
+) -> Result<(Binds, Expr), LangError> {
+    Ok(match expr {
         Expr::QualCall {
             ns,
             op,
@@ -679,7 +827,7 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut new_args = Vec::with_capacity(args.len() + 1);
             for a in args {
-                let (mut bs, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                let (mut bs, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut bs);
                 new_args.push(na);
             }
@@ -716,11 +864,11 @@ fn thread_effects_expr(
         {
             // Short-circuit boolean operators MUST NOT evaluate `rhs` (or its effects) when `lhs`
             // determines the result. Lower to a handler-merging `if` whenever `rhs` invokes effects.
-            let (mut binds, nl) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx);
+            let (mut binds, nl) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx)?;
             let mut rhs_h = cur_h.clone();
-            let (rb, nr) = thread_effects_expr(rhs, eff_to_handler, &mut rhs_h, ctx);
+            let (rb, nr) = thread_effects_expr(rhs, eff_to_handler, &mut rhs_h, ctx)?;
             if rb.is_empty() && rhs_h == *cur_h {
-                return (
+                return Ok((
                     binds,
                     Expr::Binary {
                         op: *op,
@@ -728,7 +876,7 @@ fn thread_effects_expr(
                         rhs: Box::new(nr),
                         span: *span,
                     },
-                );
+                ));
             }
             let rhs_out = make_nary_tuple_expr(
                 std::iter::once(nr)
@@ -770,8 +918,8 @@ fn thread_effects_expr(
             (binds, Expr::Var(res_v, *span))
         }
         Expr::Binary { op, lhs, rhs, span } => {
-            let (mut b1, l) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx);
-            let (mut b2, r) = thread_effects_expr(rhs, eff_to_handler, cur_h, ctx);
+            let (mut b1, l) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx)?;
+            let (mut b2, r) = thread_effects_expr(rhs, eff_to_handler, cur_h, ctx)?;
             b1.append(&mut b2);
             (
                 b1,
@@ -784,7 +932,7 @@ fn thread_effects_expr(
             )
         }
         Expr::Unary { op, expr: x, span } => {
-            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx)?;
             (
                 b,
                 Expr::Unary {
@@ -795,14 +943,14 @@ fn thread_effects_expr(
             )
         }
         Expr::Tuple(a, b, flat, span) => {
-            let (mut b1, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
-            let (mut b2, nb) = thread_effects_expr(b, eff_to_handler, cur_h, ctx);
+            let (mut b1, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx)?;
+            let (mut b2, nb) = thread_effects_expr(b, eff_to_handler, cur_h, ctx)?;
             b1.append(&mut b2);
             (b1, Expr::Tuple(Box::new(na), Box::new(nb), *flat, *span))
         }
         Expr::ListCons { head, tail, span } => {
-            let (mut b1, nh) = thread_effects_expr(head, eff_to_handler, cur_h, ctx);
-            let (mut b2, nt) = thread_effects_expr(tail, eff_to_handler, cur_h, ctx);
+            let (mut b1, nh) = thread_effects_expr(head, eff_to_handler, cur_h, ctx)?;
+            let (mut b2, nt) = thread_effects_expr(tail, eff_to_handler, cur_h, ctx)?;
             b1.append(&mut b2);
             (
                 b1,
@@ -817,7 +965,7 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut nes = Vec::with_capacity(es.len());
             for e in es {
-                let (mut b, ne) = thread_effects_expr(e, eff_to_handler, cur_h, ctx);
+                let (mut b, ne) = thread_effects_expr(e, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nes.push(ne);
             }
@@ -827,7 +975,7 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut nargs = Vec::with_capacity(args.len());
             for a in args {
-                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nargs.push(na);
             }
@@ -849,7 +997,7 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut nargs = Vec::with_capacity(args.len());
             for a in args {
-                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nargs.push(na);
             }
@@ -864,7 +1012,7 @@ fn thread_effects_expr(
             )
         }
         Expr::Field { base, field, span } => {
-            let (b, nb) = thread_effects_expr(base, eff_to_handler, cur_h, ctx);
+            let (b, nb) = thread_effects_expr(base, eff_to_handler, cur_h, ctx)?;
             (
                 b,
                 Expr::Field {
@@ -875,23 +1023,23 @@ fn thread_effects_expr(
             )
         }
         Expr::Some(x, span) => {
-            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx)?;
             (b, Expr::Some(Box::new(nx), *span))
         }
         Expr::Ok(x, span) => {
-            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx)?;
             (b, Expr::Ok(Box::new(nx), *span))
         }
         Expr::Err(x, span) => {
-            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx)?;
             (b, Expr::Err(Box::new(nx), *span))
         }
         Expr::Try(x, span) => {
-            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx)?;
             (b, Expr::Try(Box::new(nx), *span))
         }
         Expr::IsPat { expr: x, pat, span } => {
-            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx)?;
             (
                 b,
                 Expr::IsPat {
@@ -908,14 +1056,17 @@ fn thread_effects_expr(
             span,
         } => {
             let mut binds = Vec::new();
-            let nb = base.as_ref().map(|b| {
-                let (mut bs, e) = thread_effects_expr(b, eff_to_handler, cur_h, ctx);
-                binds.append(&mut bs);
-                Box::new(e)
-            });
+            let nb = match base {
+                Some(b) => {
+                    let (mut bs, e) = thread_effects_expr(b, eff_to_handler, cur_h, ctx)?;
+                    binds.append(&mut bs);
+                    Some(Box::new(e))
+                }
+                None => None,
+            };
             let mut nfs = Vec::with_capacity(fields.len());
             for (k, v) in fields {
-                let (mut bs, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                let (mut bs, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut bs);
                 nfs.push((k.clone(), nv));
             }
@@ -938,7 +1089,7 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut nfs = Vec::with_capacity(fields.len());
             for (k, v) in fields {
-                let (mut bs, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                let (mut bs, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut bs);
                 nfs.push((k.clone(), nv));
             }
@@ -959,25 +1110,27 @@ fn thread_effects_expr(
             body,
             span,
         } => {
-            let (mut b1, nv) = thread_effects_expr(value, eff_to_handler, cur_h, ctx);
-            let (b2, nb) = thread_effects_expr(body, eff_to_handler, cur_h, ctx);
-            let wrapped_body = wrap_let_binds(b2, nb, *span);
-            b1.push((pat.clone(), nv));
-            if ty.is_some() {
-                // Keep explicit type annotation by returning the let directly after b1's prefix
-                let last = b1.pop().expect("just pushed");
-                return (
-                    b1,
-                    Expr::Let {
-                        pat: last.0,
-                        ty: ty.clone(),
-                        value: Box::new(last.1),
-                        body: Box::new(wrapped_body),
-                        span: *span,
-                    },
-                );
+            // The user pattern stays in place around the body: hoisting it into the parent's
+            // binds would capture same-named variables in sibling subexpressions.
+            let (mut binds, nv) = thread_effects_expr(value, eff_to_handler, cur_h, ctx)?;
+            let (bb, nb, bh, changed) = thread_scoped(body, eff_to_handler, cur_h, ctx)?;
+            let body = if changed {
+                wrap_let_binds(bb, scope_out(nb, &bh, *span), *span)
+            } else {
+                nb
+            };
+            let let_e = Expr::Let {
+                pat: pat.clone(),
+                ty: ty.clone(),
+                value: Box::new(nv),
+                body: Box::new(body),
+                span: *span,
+            };
+            if !changed {
+                return Ok((binds, let_e));
             }
-            (b1, wrapped_body)
+            let out = pack_out("eff_let", let_e, cur_h, &mut binds, ctx, *span);
+            (binds, out)
         }
         Expr::If {
             cond,
@@ -985,13 +1138,13 @@ fn thread_effects_expr(
             else_br,
             span,
         } => {
-            let (mut binds, nc) = thread_effects_expr(cond, eff_to_handler, cur_h, ctx);
+            let (mut binds, nc) = thread_effects_expr(cond, eff_to_handler, cur_h, ctx)?;
             let mut th_h = cur_h.clone();
-            let (tb, nt) = thread_effects_expr(then_br, eff_to_handler, &mut th_h, ctx);
+            let (tb, nt) = thread_effects_expr(then_br, eff_to_handler, &mut th_h, ctx)?;
             let mut el_h = cur_h.clone();
-            let (eb, ne) = thread_effects_expr(else_br, eff_to_handler, &mut el_h, ctx);
+            let (eb, ne) = thread_effects_expr(else_br, eff_to_handler, &mut el_h, ctx)?;
             if tb.is_empty() && eb.is_empty() && th_h == *cur_h && el_h == *cur_h {
-                return (
+                return Ok((
                     binds,
                     Expr::If {
                         cond: Box::new(nc),
@@ -999,112 +1152,93 @@ fn thread_effects_expr(
                         else_br: Box::new(ne),
                         span: *span,
                     },
-                );
+                ));
             }
-            let th_out = make_nary_tuple_expr(
-                std::iter::once(nt)
-                    .chain(th_h.iter().map(|h| Expr::Var(h.clone(), *span)))
-                    .collect(),
-                *span,
-            );
-            let el_out = make_nary_tuple_expr(
-                std::iter::once(ne)
-                    .chain(el_h.iter().map(|h| Expr::Var(h.clone(), *span)))
-                    .collect(),
-                *span,
-            );
             let if_e = Expr::If {
                 cond: Box::new(nc),
-                then_br: Box::new(wrap_let_binds(tb, th_out, *span)),
-                else_br: Box::new(wrap_let_binds(eb, el_out, *span)),
+                then_br: Box::new(wrap_let_binds(tb, scope_out(nt, &th_h, *span), *span)),
+                else_br: Box::new(wrap_let_binds(eb, scope_out(ne, &el_h, *span), *span)),
                 span: *span,
             };
-            let res_v = ctx.fresh("eff_if");
-            let mut pats = vec![Pat::Var(res_v.clone(), *span)];
-            for slot in cur_h.iter_mut() {
-                let nh = ctx.fresh("eff_h");
-                pats.push(Pat::Var(nh.clone(), *span));
-                *slot = nh;
-            }
-            binds.push((make_nary_tuple_pat(pats, *span), if_e));
-            (binds, Expr::Var(res_v, *span))
+            let out = pack_out("eff_if", if_e, cur_h, &mut binds, ctx, *span);
+            (binds, out)
         }
         Expr::Match {
             scrutinee,
             arms,
             span,
         } => {
-            let (mut binds, ns) = thread_effects_expr(scrutinee, eff_to_handler, cur_h, ctx);
+            let (mut binds, ns) = thread_effects_expr(scrutinee, eff_to_handler, cur_h, ctx)?;
             let mut arm_outs = Vec::with_capacity(arms.len());
             let mut any_changed = false;
             for (pat, body) in arms {
                 let mut ah = cur_h.clone();
-                let (ab, nb) = thread_effects_expr(body, eff_to_handler, &mut ah, ctx);
+                let (ab, nb) = thread_effects_expr(body, eff_to_handler, &mut ah, ctx)?;
                 if !ab.is_empty() || ah != *cur_h {
                     any_changed = true;
                 }
                 arm_outs.push((pat.clone(), ab, nb, ah));
             }
             if !any_changed {
-                return (
+                return Ok((
                     binds,
                     Expr::Match {
                         scrutinee: Box::new(ns),
                         arms: arm_outs.into_iter().map(|(p, _, b, _)| (p, b)).collect(),
                         span: *span,
                     },
-                );
+                ));
             }
             let new_arms: Vec<(Pat, Expr)> = arm_outs
                 .into_iter()
-                .map(|(p, ab, nb, ah)| {
-                    let out = make_nary_tuple_expr(
-                        std::iter::once(nb)
-                            .chain(ah.iter().map(|h| Expr::Var(h.clone(), *span)))
-                            .collect(),
-                        *span,
-                    );
-                    (p, wrap_let_binds(ab, out, *span))
-                })
+                .map(|(p, ab, nb, ah)| (p, wrap_let_binds(ab, scope_out(nb, &ah, *span), *span)))
                 .collect();
             let match_e = Expr::Match {
                 scrutinee: Box::new(ns),
                 arms: new_arms,
                 span: *span,
             };
-            let res_v = ctx.fresh("eff_m");
-            let mut pats = vec![Pat::Var(res_v.clone(), *span)];
-            for slot in cur_h.iter_mut() {
-                let nh = ctx.fresh("eff_h");
-                pats.push(Pat::Var(nh.clone(), *span));
-                *slot = nh;
-            }
-            binds.push((make_nary_tuple_pat(pats, *span), match_e));
-            (binds, Expr::Var(res_v, *span))
+            let out = pack_out("eff_m", match_e, cur_h, &mut binds, ctx, *span);
+            (binds, out)
         }
         Expr::Assert { cond, rest, span } => {
-            let (mut binds, nc) = thread_effects_expr(cond, eff_to_handler, cur_h, ctx);
-            let nr = rest.as_ref().map(|r| {
-                let (mut rb, nr) = thread_effects_expr(r, eff_to_handler, cur_h, ctx);
-                binds.append(&mut rb);
-                Box::new(nr)
-            });
-            (
-                binds,
-                Expr::Assert {
-                    cond: Box::new(nc),
-                    rest: nr,
-                    span: *span,
-                },
-            )
+            // Effects in `rest` must run only after `cond` holds, so `rest` is threaded in its
+            // own scope underneath the assert instead of being hoisted above it.
+            let (mut binds, nc) = thread_effects_expr(cond, eff_to_handler, cur_h, ctx)?;
+            let Some(r) = rest else {
+                return Ok((
+                    binds,
+                    Expr::Assert {
+                        cond: Box::new(nc),
+                        rest: None,
+                        span: *span,
+                    },
+                ));
+            };
+            let (rb, nr, rh, changed) = thread_scoped(r, eff_to_handler, cur_h, ctx)?;
+            let rest = if changed {
+                wrap_let_binds(rb, scope_out(nr, &rh, *span), *span)
+            } else {
+                nr
+            };
+            let assert_e = Expr::Assert {
+                cond: Box::new(nc),
+                rest: Some(Box::new(rest)),
+                span: *span,
+            };
+            if !changed {
+                return Ok((binds, assert_e));
+            }
+            let out = pack_out("eff_as", assert_e, cur_h, &mut binds, ctx, *span);
+            (binds, out)
         }
         Expr::Discard(x, span) => {
-            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx)?;
             (b, Expr::Discard(Box::new(nx), *span))
         }
         Expr::Pipe { lhs, rhs, span } => {
-            let (mut b1, nl) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx);
-            let (mut b2, nr) = thread_effects_expr(rhs, eff_to_handler, cur_h, ctx);
+            let (mut b1, nl) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx)?;
+            let (mut b2, nr) = thread_effects_expr(rhs, eff_to_handler, cur_h, ctx)?;
             b1.append(&mut b2);
             (
                 b1,
@@ -1119,7 +1253,7 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut nes = Vec::with_capacity(es.len());
             for e in es {
-                let (mut b, ne) = thread_effects_expr(e, eff_to_handler, cur_h, ctx);
+                let (mut b, ne) = thread_effects_expr(e, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nes.push(ne);
             }
@@ -1131,10 +1265,10 @@ fn thread_effects_expr(
             args,
             span,
         } => {
-            let (mut binds, nb) = thread_effects_expr(base, eff_to_handler, cur_h, ctx);
+            let (mut binds, nb) = thread_effects_expr(base, eff_to_handler, cur_h, ctx)?;
             let mut nargs = Vec::with_capacity(args.len());
             for a in args {
-                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nargs.push(na);
             }
@@ -1156,16 +1290,16 @@ fn thread_effects_expr(
             body,
             span,
         } => {
-            let (mut binds, nl) = thread_effects_expr(list, eff_to_handler, cur_h, ctx);
-            let (mut bi, ni) = thread_effects_expr(init, eff_to_handler, cur_h, ctx);
+            let (mut binds, nl) = thread_effects_expr(list, eff_to_handler, cur_h, ctx)?;
+            let (mut bi, ni) = thread_effects_expr(init, eff_to_handler, cur_h, ctx)?;
             binds.append(&mut bi);
             let mut body_h: Vec<String> = (0..cur_h.len())
                 .map(|_| ctx.fresh("eff_fh"))
                 .collect();
             let init_body_h = body_h.clone();
-            let (bb, nb) = thread_effects_expr(body, eff_to_handler, &mut body_h, ctx);
+            let (bb, nb) = thread_effects_expr(body, eff_to_handler, &mut body_h, ctx)?;
             if bb.is_empty() && body_h == init_body_h {
-                return (
+                return Ok((
                     binds,
                     Expr::ListFold {
                         list: Box::new(nl),
@@ -1175,7 +1309,7 @@ fn thread_effects_expr(
                         body: Box::new(nb),
                         span: *span,
                     },
-                );
+                ));
             }
             let packed_acc = ctx.fresh("eff_facc");
             let packed_init = make_nary_tuple_expr(
@@ -1223,10 +1357,10 @@ fn thread_effects_expr(
             handlers,
             span,
         } => {
-            let (mut binds, ni) = thread_effects_expr(inner, eff_to_handler, cur_h, ctx);
+            let (mut binds, ni) = thread_effects_expr(inner, eff_to_handler, cur_h, ctx)?;
             let mut nhs = Vec::with_capacity(handlers.len());
             for (ename, hexpr) in handlers {
-                let (mut b, nh) = thread_effects_expr(hexpr, eff_to_handler, cur_h, ctx);
+                let (mut b, nh) = thread_effects_expr(hexpr, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nhs.push((ename.clone(), nh));
             }
@@ -1248,28 +1382,11 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut nfs = Vec::with_capacity(fields.len());
             for (k, v) in fields {
-                let (mut b, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                let (mut b, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nfs.push((k.clone(), nv));
             }
-            let mut nhbs = Vec::with_capacity(hook_binds.len());
-            for hb in hook_binds {
-                let mut nargs = Vec::with_capacity(hb.args.len());
-                for a in &hb.args {
-                    let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
-                    binds.append(&mut b);
-                    nargs.push(na);
-                }
-                let (mut br, nres) = thread_effects_expr(&hb.result, eff_to_handler, cur_h, ctx);
-                binds.append(&mut br);
-                nhbs.push(HookBind {
-                    hook: hb.hook.clone(),
-                    op: hb.op.clone(),
-                    args: nargs,
-                    result: nres,
-                    span: hb.span,
-                });
-            }
+            let nhbs = thread_hook_binds(hook_binds, eff_to_handler, cur_h, ctx)?;
             (
                 binds,
                 Expr::MachineInit {
@@ -1290,14 +1407,19 @@ fn thread_effects_expr(
             let mut binds = Vec::new();
             let mut nfs = Vec::with_capacity(fields.len());
             for (k, v) in fields {
-                let (mut b, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                let (mut b, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx)?;
                 binds.append(&mut b);
                 nfs.push((k.clone(), nv));
             }
             let mut narms = Vec::with_capacity(handle_arms.len());
             for arm in handle_arms {
-                let (mut b, na) = thread_effects_expr(&arm.arg, eff_to_handler, cur_h, ctx);
-                binds.append(&mut b);
+                let na = thread_pure_scope(
+                    &arm.arg,
+                    eff_to_handler,
+                    cur_h,
+                    ctx,
+                    PureScope::MachineRunArm,
+                )?;
                 narms.push(HandleArm {
                     state_pat: arm.state_pat.clone(),
                     rule_name: arm.rule_name.clone(),
@@ -1305,24 +1427,7 @@ fn thread_effects_expr(
                     span: arm.span,
                 });
             }
-            let mut nhbs = Vec::with_capacity(hook_binds.len());
-            for hb in hook_binds {
-                let mut nargs = Vec::with_capacity(hb.args.len());
-                for a in &hb.args {
-                    let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
-                    binds.append(&mut b);
-                    nargs.push(na);
-                }
-                let (mut br, nres) = thread_effects_expr(&hb.result, eff_to_handler, cur_h, ctx);
-                binds.append(&mut br);
-                nhbs.push(HookBind {
-                    hook: hb.hook.clone(),
-                    op: hb.op.clone(),
-                    args: nargs,
-                    result: nres,
-                    span: hb.span,
-                });
-            }
+            let nhbs = thread_hook_binds(hook_binds, eff_to_handler, cur_h, ctx)?;
             (
                 binds,
                 Expr::MachineRun {
@@ -1344,21 +1449,21 @@ fn thread_effects_expr(
             else_br,
             span,
         } => {
-            let (mut binds, nt) = thread_effects_expr(trace, eff_to_handler, cur_h, ctx);
+            let (mut binds, nt) = thread_effects_expr(trace, eff_to_handler, cur_h, ctx)?;
             let mut th_h = cur_h.clone();
             let mut nclauses = Vec::with_capacity(clauses.len());
             let mut tb = Vec::new();
             for c in clauses {
                 match c {
                     QueryClause::Let(p, v, csp) => {
-                        let (mut b, nv) = thread_effects_expr(v, eff_to_handler, &mut th_h, ctx);
+                        let (mut b, nv) = thread_effects_expr(v, eff_to_handler, &mut th_h, ctx)?;
                         for (bp, bv) in b.drain(..) {
                             nclauses.push(QueryClause::Let(bp, bv, *csp));
                         }
                         nclauses.push(QueryClause::Let(p.clone(), nv, *csp));
                     }
                     QueryClause::Requires(e, csp) => {
-                        let (mut b, ne) = thread_effects_expr(e, eff_to_handler, &mut th_h, ctx);
+                        let (mut b, ne) = thread_effects_expr(e, eff_to_handler, &mut th_h, ctx)?;
                         for (bp, bv) in b.drain(..) {
                             nclauses.push(QueryClause::Let(bp, bv, *csp));
                         }
@@ -1370,23 +1475,28 @@ fn thread_effects_expr(
                         pred,
                         span: csp,
                     } => {
-                        let mut ph = th_h.clone();
-                        let (pb, np) = thread_effects_expr(pred, eff_to_handler, &mut ph, ctx);
+                        let np = thread_pure_scope(
+                            pred,
+                            eff_to_handler,
+                            &th_h,
+                            ctx,
+                            PureScope::Quantifier,
+                        )?;
                         nclauses.push(QueryClause::RequiresForall {
                             var: var.clone(),
                             list_id: list_id.clone(),
-                            pred: wrap_let_binds(pb, np, *csp),
+                            pred: np,
                             span: *csp,
                         });
                     }
                 }
             }
-            let (mut tb2, nthen) = thread_effects_expr(then_br, eff_to_handler, &mut th_h, ctx);
+            let (mut tb2, nthen) = thread_effects_expr(then_br, eff_to_handler, &mut th_h, ctx)?;
             tb.append(&mut tb2);
             let mut el_h = cur_h.clone();
-            let (eb, nelse) = thread_effects_expr(else_br, eff_to_handler, &mut el_h, ctx);
+            let (eb, nelse) = thread_effects_expr(else_br, eff_to_handler, &mut el_h, ctx)?;
             if tb.is_empty() && eb.is_empty() && th_h == *cur_h && el_h == *cur_h {
-                return (
+                return Ok((
                     binds,
                     Expr::TemporalMatch {
                         trace: Box::new(nt),
@@ -1398,48 +1508,28 @@ fn thread_effects_expr(
                         else_br: Box::new(nelse),
                         span: *span,
                     },
-                );
+                ));
             }
-            let th_out = make_nary_tuple_expr(
-                std::iter::once(nthen)
-                    .chain(th_h.iter().map(|h| Expr::Var(h.clone(), *span)))
-                    .collect(),
-                *span,
-            );
-            let el_out = make_nary_tuple_expr(
-                std::iter::once(nelse)
-                    .chain(el_h.iter().map(|h| Expr::Var(h.clone(), *span)))
-                    .collect(),
-                *span,
-            );
             let tm = Expr::TemporalMatch {
                 trace: Box::new(nt),
                 s1: s1.clone(),
                 mid: mid.clone(),
                 s2: s2.clone(),
                 clauses: nclauses,
-                then_br: Box::new(wrap_let_binds(tb, th_out, *span)),
-                else_br: Box::new(wrap_let_binds(eb, el_out, *span)),
+                then_br: Box::new(wrap_let_binds(tb, scope_out(nthen, &th_h, *span), *span)),
+                else_br: Box::new(wrap_let_binds(eb, scope_out(nelse, &el_h, *span), *span)),
                 span: *span,
             };
-            let res_v = ctx.fresh("eff_tm");
-            let mut pats = vec![Pat::Var(res_v.clone(), *span)];
-            for slot in cur_h.iter_mut() {
-                let nh = ctx.fresh("eff_h");
-                pats.push(Pat::Var(nh.clone(), *span));
-                *slot = nh;
-            }
-            binds.push((make_nary_tuple_pat(pats, *span), tm));
-            (binds, Expr::Var(res_v, *span))
+            let out = pack_out("eff_tm", tm, cur_h, &mut binds, ctx, *span);
+            (binds, out)
         }
         Expr::Lambda { params, body, span } => {
-            let mut lh = cur_h.clone();
-            let (lb, nb) = thread_effects_expr(body, eff_to_handler, &mut lh, ctx);
+            let nb = thread_pure_scope(body, eff_to_handler, cur_h, ctx, PureScope::Closure)?;
             (
                 Vec::new(),
                 Expr::Lambda {
                     params: params.clone(),
-                    body: Box::new(wrap_let_binds(lb, nb, *span)),
+                    body: Box::new(nb),
                     span: *span,
                 },
             )
@@ -1450,14 +1540,13 @@ fn thread_effects_expr(
             pred,
             span,
         } => {
-            let mut ph = cur_h.clone();
-            let (pb, np) = thread_effects_expr(pred, eff_to_handler, &mut ph, ctx);
+            let np = thread_pure_scope(pred, eff_to_handler, cur_h, ctx, PureScope::Quantifier)?;
             (
                 Vec::new(),
                 Expr::Forall {
                     var: var.clone(),
                     list_id: list_id.clone(),
-                    pred: Box::new(wrap_let_binds(pb, np, *span)),
+                    pred: Box::new(np),
                     span: *span,
                 },
             )
@@ -1468,14 +1557,13 @@ fn thread_effects_expr(
             pred,
             span,
         } => {
-            let mut ph = cur_h.clone();
-            let (pb, np) = thread_effects_expr(pred, eff_to_handler, &mut ph, ctx);
+            let np = thread_pure_scope(pred, eff_to_handler, cur_h, ctx, PureScope::Quantifier)?;
             (
                 Vec::new(),
                 Expr::Exists {
                     var: var.clone(),
                     list_id: list_id.clone(),
-                    pred: Box::new(wrap_let_binds(pb, np, *span)),
+                    pred: Box::new(np),
                     span: *span,
                 },
             )
@@ -1489,14 +1577,11 @@ fn thread_effects_expr(
         | Expr::Var(..)
         | Expr::None(_)
         | Expr::Unconstrained(..)
-        | Expr::QualCall { args: None, .. } => {
-            let _ = sp;
-            (Vec::new(), expr.clone())
-        }
-    }
+        | Expr::QualCall { args: None, .. } => (Vec::new(), expr.clone()),
+    })
 }
 
-fn wrap_let_binds(binds: Vec<(Pat, Expr)>, mut body: Expr, sp: Span) -> Expr {
+fn wrap_let_binds(binds: Binds, mut body: Expr, sp: Span) -> Expr {
     for (pat, value) in binds.into_iter().rev() {
         body = Expr::Let {
             pat,
@@ -1812,6 +1897,7 @@ fn build_rule_fn_body(
     fn_ret_ty: &TypeExpr,
     guarded: bool,
     has_ret: bool,
+    types: &TypeTable,
     sp: Span,
 ) -> Expr {
     let mut upd_fields = Vec::new();
@@ -1838,50 +1924,21 @@ fn build_rule_fn_body(
     } else {
         next_inst
     };
-    let mut inner = if guarded {
-        Expr::Some(Box::new(ok_val), sp)
-    } else {
-        ok_val
-    };
-
-    for wc in rule.where_clauses.iter().rev() {
-        match wc {
-            WhereClause::Requires(cond, _) => {
-                inner = Expr::If {
-                    cond: Box::new(cond.clone()),
-                    then_br: Box::new(inner),
-                    else_br: Box::new(Expr::None(sp)),
-                    span: sp,
-                };
-            }
-            WhereClause::Let(pat, val, _) => {
-                if pat_is_irrefutable(pat) {
-                    inner = Expr::Let {
-                        pat: pat.clone(),
-                        ty: None,
-                        value: Box::new(val.clone()),
-                        body: Box::new(inner),
-                        span: sp,
-                    };
-                } else {
-                    inner = Expr::Match {
-                        scrutinee: Box::new(val.clone()),
-                        arms: vec![(pat.clone(), inner), (Pat::Wild(sp), Expr::None(sp))],
-                        span: sp,
-                    };
-                }
-            }
-            WhereClause::Emit(ev, wsp) => {
-                inner = Expr::Let {
-                    pat: Pat::Wild(*wsp),
-                    ty: None,
-                    value: Box::new(ev.clone()),
-                    body: Box::new(inner),
-                    span: *wsp,
-                };
-            }
+    let wrap = |v: Expr| {
+        if guarded {
+            Expr::Some(Box::new(v), sp)
+        } else {
+            v
         }
-    }
+    };
+    let else_value = |arm: &ElseArm| {
+        if has_ret {
+            Expr::None(sp)
+        } else {
+            wrap(else_twin_inst(arm, inst_name, state_enum_name, sp))
+        }
+    };
+    let inner = wrap_where_clauses(rule, wrap(ok_val), &else_value, types, sp);
 
     wrap_rule_tape_and_state_binds(
         m,
@@ -2193,6 +2250,7 @@ fn build_auto_rule_try_expr(
     rule: &RuleDecl,
     inst_name: &str,
     state_enum_name: &str,
+    types: &TypeTable,
     sp: Span,
 ) -> Expr {
     let mut upd_fields = Vec::new();
@@ -2213,7 +2271,23 @@ fn build_auto_rule_try_expr(
         fields: upd_fields,
         span: sp,
     };
-    let mut inner = Expr::Some(Box::new(next_inst), sp);
+    let else_value = |arm: &ElseArm| {
+        Expr::Some(Box::new(else_twin_inst(arm, inst_name, state_enum_name, sp)), sp)
+    };
+    let inner = Expr::Some(Box::new(next_inst), sp);
+    let inner = wrap_where_clauses(rule, inner, &else_value, types, sp);
+    wrap_rule_tape_and_state_binds(m, rule, state_enum_name, true, inner, || Expr::None(sp), sp)
+}
+
+/// Wrap `inner` in the `where` clauses of `rule`. A failing plain guard yields `None`; a failing
+/// `requires … else` / `let … else` clause yields `else_value(arm)`, the value of its twin.
+fn wrap_where_clauses(
+    rule: &RuleDecl,
+    mut inner: Expr,
+    else_value: &dyn Fn(&ElseArm) -> Expr,
+    types: &TypeTable,
+    sp: Span,
+) -> Expr {
     for wc in rule.where_clauses.iter().rev() {
         match wc {
             WhereClause::Requires(cond, _) => {
@@ -2221,6 +2295,14 @@ fn build_auto_rule_try_expr(
                     cond: Box::new(cond.clone()),
                     then_br: Box::new(inner),
                     else_br: Box::new(Expr::None(sp)),
+                    span: sp,
+                };
+            }
+            WhereClause::RequiresElse(cond, arm, _) => {
+                inner = Expr::If {
+                    cond: Box::new(cond.clone()),
+                    then_br: Box::new(inner),
+                    else_br: Box::new(else_value(arm)),
                     span: sp,
                 };
             }
@@ -2241,6 +2323,14 @@ fn build_auto_rule_try_expr(
                     };
                 }
             }
+            WhereClause::LetElse(pat, val, arm, _) => {
+                let (scrutinee, pat) = let_else_scrutinee(pat, val, types, sp);
+                inner = Expr::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms: vec![(pat, inner), (Pat::Wild(sp), else_value(arm))],
+                    span: sp,
+                };
+            }
             WhereClause::Emit(ev, wsp) => {
                 inner = Expr::Let {
                     pat: Pat::Wild(*wsp),
@@ -2252,7 +2342,58 @@ fn build_auto_rule_try_expr(
             }
         }
     }
-    wrap_rule_tape_and_state_binds(m, rule, state_enum_name, true, inner, || Expr::None(sp), sp)
+    inner
+}
+
+/// Scrutinee and pattern of `let pat = val else { … }`: one top-level `?` of `val` is stripped and
+/// `pat` is wrapped in the `Option::Some` / `Result::Ok` carrier it unwrapped.
+fn let_else_scrutinee(pat: &Pat, val: &Expr, types: &TypeTable, sp: Span) -> (Expr, Pat) {
+    let Expr::Try(root, _) = val else {
+        return (val.clone(), pat.clone());
+    };
+    let inner = Box::new(pat.clone());
+    let wrapped = if matches!(types.surface(root), Some(TypeExpr::Result(..))) {
+        Pat::Ok(inner, sp)
+    } else {
+        Pat::Some(inner, sp)
+    };
+    ((**root).clone(), wrapped)
+}
+
+/// `__inst` after the else twin of `arm` fires: its tape updates and target state, under its
+/// `let`s and discarded `emit`s.
+fn else_twin_inst(arm: &ElseArm, inst_name: &str, state_enum_name: &str, sp: Span) -> Expr {
+    let mut fields = Vec::new();
+    for item in &arm.items {
+        match item {
+            ElseItem::Update(tape, e, _) => fields.push((tape.clone(), e.clone())),
+            ElseItem::Goto(st, _) => {
+                fields.push(("__state".to_owned(), state_expr_to_expr(state_enum_name, st, sp)));
+            }
+            ElseItem::Let(..) | ElseItem::Emit(..) => {}
+        }
+    }
+    let mut out = Expr::StructLit {
+        name: inst_name.to_owned(),
+        base: Some(Box::new(Expr::Var("__inst".to_owned(), sp))),
+        fields,
+        span: sp,
+    };
+    for item in arm.items.iter().rev() {
+        let (pat, value) = match item {
+            ElseItem::Let(p, e, _) => (p.clone(), e),
+            ElseItem::Emit(e, isp) => (Pat::Wild(*isp), e),
+            ElseItem::Update(..) | ElseItem::Goto(..) => continue,
+        };
+        out = Expr::Let {
+            pat,
+            ty: None,
+            value: Box::new(value.clone()),
+            body: Box::new(out),
+            span: sp,
+        };
+    }
+    out
 }
 
 /// Fail-closed refusal expression for statically unreachable wrong-state arms in unguarded
@@ -2306,5 +2447,203 @@ mod specialization_tests {
         assert_ne!(original, encode("cpu", "a_read", "io_b", "bus"));
         assert_ne!(original, encode("cpu_a", "read", "io", "b_bus"));
         assert_ne!(original, encode("cpu_a", "read_io", "b", "bus"));
+    }
+}
+
+#[cfg(test)]
+mod effect_scope_tests {
+    use super::{Binds, EffMap, SubmachineContext, thread_effects_expr};
+    use crate::lang::ast::{Expr, Pat, TopItem};
+    use crate::lang::span::LangError;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const H0: &str = "__eff_h0";
+
+    /// Thread the body of the first `fn` in `src` with one `Counter` effect handled by `Ctr`.
+    fn thread(src: &str) -> Result<(Binds, Expr, Vec<String>), LangError> {
+        let program = crate::lang::parser::parse_program(src).expect("parse");
+        let body = program
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                TopItem::Fn(f) => Some(f.body),
+                _ => None,
+            })
+            .expect("fn item");
+        let map: EffMap = BTreeMap::from([(
+            "Counter".to_owned(),
+            (
+                0,
+                "Ctr".to_owned(),
+                BTreeMap::from([("inc".to_owned(), true)]),
+            ),
+        )]);
+        let (mut structs, mut enums, mut fns) = (Vec::new(), Vec::new(), Vec::new());
+        let (machines, effects) = (BTreeMap::new(), BTreeMap::new());
+        let (mut synth_m, mut synth_p, mut synth_h) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let mut counter = 0;
+        let types = crate::lang::typed_ir::TypeTable::default();
+        let mut ctx = SubmachineContext {
+            structs: &mut structs,
+            enums: &mut enums,
+            fns: &mut fns,
+            machines: &machines,
+            effects: &effects,
+            synthesized_machines: &mut synth_m,
+            synthesized_pools: &mut synth_p,
+            synthesized_handlers: &mut synth_h,
+            fresh_counter: &mut counter,
+            types: &types,
+        };
+        let mut cur_h = vec![H0.to_owned()];
+        let (binds, out) = thread_effects_expr(&body, &map, &mut cur_h, &mut ctx)?;
+        Ok((binds, out, cur_h))
+    }
+
+    fn pat_vars(p: &Pat, out: &mut Vec<String>) {
+        match p {
+            Pat::Var(n, _) => out.push(n.clone()),
+            Pat::Tuple(a, b, ..) => {
+                pat_vars(a, out);
+                pat_vars(b, out);
+            }
+            other => out.push(format!("<non-minted pattern {other:?}>")),
+        }
+    }
+
+    fn assert_only_minted(binds: &Binds) {
+        for (p, _) in binds {
+            let mut vars = Vec::new();
+            pat_vars(p, &mut vars);
+            for v in vars {
+                assert!(v.starts_with("__"), "hoisted a user binding `{v}`");
+            }
+        }
+    }
+
+    fn is_handler_call(e: &Expr) -> bool {
+        matches!(e, Expr::Call { callee, .. } if callee == "Ctr__call_inc")
+    }
+
+    fn refusal_code(src: &str) -> Option<&'static str> {
+        thread(src).err().and_then(|e| e.refusal_code())
+    }
+
+    #[test]
+    fn user_let_is_not_hoisted() {
+        let (binds, _, cur_h) =
+            thread("fn f() -> Int { let x = 10; x + (let x = Counter::inc(); x) }")
+                .expect("threads");
+        assert_only_minted(&binds);
+        assert_ne!(cur_h, [H0], "handler state must flow out of the let body");
+    }
+
+    #[test]
+    fn assert_rest_runs_after_cond() {
+        let (binds, _, cur_h) =
+            thread("fn f() -> Int { assert(false); Counter::inc() }").expect("threads");
+        assert_only_minted(&binds);
+        assert!(
+            binds.iter().all(|(_, v)| !is_handler_call(v)),
+            "the effect in the assert rest was hoisted above the assert: {binds:?}"
+        );
+        assert!(
+            matches!(binds.as_slice(), [(_, Expr::Assert { .. })]),
+            "expected the assert itself to be packed: {binds:?}"
+        );
+        assert_ne!(cur_h, [H0]);
+    }
+
+    #[test]
+    fn assert_state_flows_out_of_rest() {
+        let (binds, _, cur_h) =
+            thread("fn f() -> Int { assert(Counter::inc() == 0); Counter::inc() }")
+                .expect("threads");
+        assert_only_minted(&binds);
+        assert!(is_handler_call(&binds[0].1), "cond effect runs first");
+        assert!(matches!(binds.last(), Some((_, Expr::Assert { .. }))));
+        assert_ne!(cur_h, [H0]);
+    }
+
+    #[test]
+    fn pure_scopes_are_untouched() {
+        let (binds, _, cur_h) = thread(
+            "fn f(xs: List<Int>) -> Bool { let ys = List::map(xs, |x| x + 1); (forall y in ys. y > 0) }",
+        )
+        .expect("threads");
+        assert!(binds.is_empty());
+        assert_eq!(cur_h, [H0]);
+    }
+
+    #[test]
+    fn effect_in_lambda_refused() {
+        assert_eq!(
+            refusal_code("fn f(xs: List<Int>) -> List<Int> { List::map(xs, |x| x + Counter::inc()) }"),
+            Some("effect-in-closure")
+        );
+    }
+
+    #[test]
+    fn effect_in_quantifier_refused() {
+        assert_eq!(
+            refusal_code("fn f(xs: List<Int>) -> Bool { (forall x in xs. x == Counter::inc()) }"),
+            Some("effect-in-quantifier")
+        );
+        assert_eq!(
+            refusal_code("fn f(xs: List<Int>) -> Bool { (exists x in xs. x == Counter::inc()) }"),
+            Some("effect-in-quantifier")
+        );
+    }
+
+    #[test]
+    fn effect_in_temporal_requires_forall_refused() {
+        assert_eq!(
+            refusal_code(
+                "fn f(tr: Trace<M>) -> Bool {
+                    match (tr) {
+                        [.., s1, mid @ .., s2, ..] where {
+                            requires forall m in mid. Counter::inc() == 0;
+                        } => true,
+                        _ => false,
+                    }
+                }"
+            ),
+            Some("effect-in-quantifier")
+        );
+    }
+
+    #[test]
+    fn effect_in_machine_run_arm_refused() {
+        assert_eq!(
+            refusal_code(
+                "fn f() -> Int { let t = Job::run({ n: 0 }) handle { Step(k) => resume(Counter::inc()) }; 0 }"
+            ),
+            Some("effect-in-machine-run")
+        );
+    }
+
+    #[test]
+    fn effect_in_hook_bind_refused() {
+        assert_eq!(
+            refusal_code(
+                "fn f() -> Int { let t = Job::run({ n: 0 }) with { Io::read() => Counter::inc() }; 0 }"
+            ),
+            Some("effect-in-hook-bind")
+        );
+        assert_eq!(
+            refusal_code(
+                "fn f() -> Int { let t = Job::init({ n: 0 }) with { Io::read(Counter::inc()) => 1 }; 0 }"
+            ),
+            Some("effect-in-hook-bind")
+        );
+    }
+
+    #[test]
+    fn machine_run_fields_stay_threaded() {
+        let (binds, _, cur_h) =
+            thread("fn f() -> Int { let t = Job::run({ n: Counter::inc() }); 0 }").expect("threads");
+        assert_only_minted(&binds);
+        assert_ne!(cur_h, [H0]);
     }
 }

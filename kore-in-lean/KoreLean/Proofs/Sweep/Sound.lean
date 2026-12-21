@@ -105,7 +105,7 @@ theorem prepared (valid : P1.Answerable x) (laws : ValidFor std x host)
   · simp only [prepare, ite_eq_right empty, out, ite_eq_right fast] at ok
     exact symbolic_sound valid laws out ok
 
-theorem finals (valid : P1.Answerable x) (laws : ValidFor std x host) {fs : List Pat}
+theorem finals {host : HostCompiler} (valid : P1.Answerable x) (laws : ValidFor std x (host x)) {fs : List Pat}
     (seen : Answers (evaluator host) x (.finals fs)) : Writable x fs ∧ P2 std x fs :=
   finals_sound (prepared valid laws) seen
 

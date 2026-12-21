@@ -51,8 +51,12 @@ fn pure_core_gate() {
         .as_array()
         .expect("curated mutations")
     {
-        assert_eq!(entry["status"], "killed", "{entry}");
-        assert!(entry["killer_case"].is_string(), "{entry}");
+        assert_eq!(entry["holds"], true, "{entry}");
+        match entry["status"].as_str() {
+            Some("killed") => assert!(entry["killer_case"].is_string(), "{entry}"),
+            Some("static_refused") => {}
+            other => panic!("unexpected curated mutation status {other:?}: {entry}"),
+        }
     }
     let grammar = &report["proofs"]["grammars"][0];
     assert_eq!(grammar["class"], "lr1");

@@ -5,7 +5,7 @@ import KoreLean.Proofs.Ground.Reach
 namespace KoreLean.Exec
 
 variable {text root start : String} {rs : Readings} {x : Request} {id : String}
-  {budget : Nat} {host : Builtin.Host}
+  {budget : Nat} {host : Exec.HostCompiler}
 
 theorem runSource_accepted (ok : Parser.surfaceRequest text root start rs = .ok (.accepted x)) :
     runSource text root start rs budget host = .ok (run host x budget) := by

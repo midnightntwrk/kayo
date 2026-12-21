@@ -241,6 +241,8 @@ pub enum KGrammarIdentTail {
     TypedMany1Rule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedSep0Rule(Str, Str, List<KGrammarSym>, KGrammarRhs),
     TypedSep1Rule(Str, Str, List<KGrammarSym>, KGrammarRhs),
+    TypedSep0TrailingRule(Str, Str, List<KGrammarSym>, KGrammarRhs),
+    TypedSep1TrailingRule(Str, Str, List<KGrammarSym>, KGrammarRhs),
     TypedCallRule(Str, KExprList, List<KGrammarSym>, KGrammarRhs),
     ByteReadRule(Str, Str, KExprList, List<KGrammarSym>, KGrammarRhs),
     NonTermRule(List<KGrammarSym>, KGrammarRhs),
@@ -273,6 +275,8 @@ pub enum KGrammarSym {
     TypedMany1(Str, Str),
     TypedSep0(Str, Str, Str),
     TypedSep1(Str, Str, Str),
+    TypedSep0Trailing(Str, Str, Str),
+    TypedSep1Trailing(Str, Str, Str),
     TypedCall(Str, Str, KExprList),
     ByteRead(Str, Str, Str, KExprList),
 }

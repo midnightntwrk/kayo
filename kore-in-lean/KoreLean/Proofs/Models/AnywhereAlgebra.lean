@@ -18,31 +18,7 @@ abbrev standard := Structural.standard LibraryModel.standard
 def defaults := Registry.executionDefaults Registry.parameters
 
 theorem legal : Registry.Valid Registry.parameters defaults := by
-  have sub (ps : Registry.Table) : ((Registry.executionDefaults ps).map Prod.fst).Sublist
-      (ps.map fun p => p.point.key) := by
-    induction ps with
-    | nil => exact .slnil
-    | cons p ps ih =>
-      simp only [Registry.executionDefaults,List.filterMap_cons,List.map_cons]
-      cases p.decision <;> cases p.policy? <;> first | exact .cons_cons _ ih | exact .cons _ ih
-  refine ⟨Registry.distinct_keys.sublist (sub _),?_⟩
-  intro kv mem
-  obtain ⟨p,hp,found⟩ := List.mem_filterMap.mp mem
-  have ok : Registry.parameters.all (fun q => match q.decision with
-    | .fixed v => q.alternatives.contains v
-    | _ => true) = true := by decide +kernel
-  have good := List.all_eq_true.mp ok p hp
-  refine ⟨p,hp,?_⟩
-  cases e : p.decision <;> simp only [e] at found good
-  · cases Option.some.inj found
-    exact ⟨rfl,List.mem_append_left _ (List.contains_iff_mem.mp good)⟩
-  all_goals
-    cases h : p.policy? with
-    | none => simp [h] at found
-    | some v =>
-      simp only [h,Option.map_some] at found
-      cases Option.some.inj found
-      exact ⟨rfl,List.mem_append_right _ (by simp [h])⟩
+  exact Registry.executionDefaults_valid_of_keys Registry.distinct_keys (by decide +kernel)
 
 def S := sort "SortS"
 def T := sort "SortT"

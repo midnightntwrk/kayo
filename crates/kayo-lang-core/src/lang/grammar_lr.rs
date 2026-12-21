@@ -913,7 +913,122 @@ fn lower_repeat(
             });
             CfgSym::NonTerm(id)
         }
+        GrammarRepeat::Sep1Trailing(sep) => {
+            let sep1_id = ensure_sep1(
+                base_name,
+                base_sym,
+                sep,
+                nonterms,
+                terms,
+                lit_to_term,
+                synth_cache,
+                synth_prods,
+            );
+            CfgSym::NonTerm(ensure_sep1_trailing(
+                base_name,
+                sep,
+                sep1_id,
+                nonterms,
+                lit_to_term,
+                synth_cache,
+                synth_prods,
+            ))
+        }
+        GrammarRepeat::Sep0Trailing(sep) => {
+            let sep1_id = ensure_sep1(
+                base_name,
+                base_sym,
+                sep,
+                nonterms,
+                terms,
+                lit_to_term,
+                synth_cache,
+                synth_prods,
+            );
+            let trailing_id = ensure_sep1_trailing(
+                base_name,
+                sep,
+                sep1_id,
+                nonterms,
+                lit_to_term,
+                synth_cache,
+                synth_prods,
+            );
+            let key = format!("__sep0t_{base_name}_{sep}");
+            if let Some(&id) = synth_cache.get(&key) {
+                return CfgSym::NonTerm(id);
+            }
+            let id = nonterms.len();
+            nonterms.push(CfgNonTerm {
+                name: key.clone(),
+                ast_ty: String::new(),
+                // Same value shape as `Sep0`: a list delegating to the `Sep1` helper.
+                ebnf_kind: EbnfNtKind::Sep0(sep1_id),
+            });
+            synth_cache.insert(key.clone(), id);
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: Vec::new(),
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> ε"),
+                action: CfgAction::ListEmpty,
+            });
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: vec![CfgSym::NonTerm(trailing_id)],
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> sep1t"),
+                action: CfgAction::PassThrough,
+            });
+            CfgSym::NonTerm(id)
+        }
     }
+}
+
+/// `__sep1t_X -> __sep1_X | __sep1_X SEP`. Both productions pass the child list through
+/// unchanged (the trailing separator is dropped), so the accepted language is exactly
+/// `X (SEP X)* SEP?`.
+fn ensure_sep1_trailing(
+    base_name: &str,
+    sep: &str,
+    sep1_id: usize,
+    nonterms: &mut Vec<CfgNonTerm>,
+    lit_to_term: &BTreeMap<String, usize>,
+    synth_cache: &mut BTreeMap<String, usize>,
+    synth_prods: &mut Vec<CfgProd>,
+) -> usize {
+    let key = format!("__sep1t_{base_name}_{sep}");
+    if let Some(&id) = synth_cache.get(&key) {
+        return id;
+    }
+    // `ensure_sep1` registered the separator terminal.
+    let sep_tid = lit_to_term.get(sep).copied().unwrap_or_default();
+    let id = nonterms.len();
+    nonterms.push(CfgNonTerm {
+        name: key.clone(),
+        ast_ty: String::new(),
+        ebnf_kind: EbnfNtKind::Sep0(sep1_id),
+    });
+    synth_cache.insert(key.clone(), id);
+    synth_prods.push(CfgProd {
+        lhs: id,
+        rhs: vec![CfgSym::NonTerm(sep1_id)],
+        level: 0,
+        assoc: Assoc::Right,
+        label: format!("{key} -> sep1"),
+        action: CfgAction::PassThrough,
+    });
+    synth_prods.push(CfgProd {
+        lhs: id,
+        rhs: vec![CfgSym::NonTerm(sep1_id), CfgSym::Term(sep_tid)],
+        level: 0,
+        assoc: Assoc::Right,
+        label: format!("{key} -> sep1 \"{sep}\""),
+        action: CfgAction::PassThrough,
+    });
+    id
 }
 
 #[expect(clippy::too_many_arguments, reason = "EBNF separated-list lowering helper")]
@@ -990,6 +1105,8 @@ pub fn format_rule_label(nt_name: &str, rule: &CoreGrammarRule) -> String {
                 GrammarRepeat::Sep1(s) if s == "," => format!("{nonterm},+"),
                 GrammarRepeat::Sep0(s) => format!("{nonterm}(\"{s}\")*"),
                 GrammarRepeat::Sep1(s) => format!("{nonterm}(\"{s}\")+"),
+                GrammarRepeat::Sep0Trailing(s) => format!("{{{nonterm} \"{s}\"?}}*"),
+                GrammarRepeat::Sep1Trailing(s) => format!("{{{nonterm} \"{s}\"?}}+"),
             },
         })
         .collect();
@@ -1232,25 +1349,23 @@ fn bitset_or(dst: &mut [u64], src: &[u64]) -> bool {
     changed
 }
 
-/// Build the complete `LALR(1)` automaton, action/goto table, conflict list, and `LL(1)` check
-/// for `grammar`.
-#[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "complete LALR(1) LR(0)-core construction, lookahead propagation, and precedence-aware action table"
-)]
-pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
-    const MAX_STATES: usize = 2048;
+/// Canonical `LR(0)` automaton shared by [`build_lalr1_table`] and [`build_slr1_table`].
+struct Lr0Automaton {
+    prods_by_lhs: Vec<Vec<usize>>,
+    /// Closed item sets, each sorted & deduplicated (binary-searchable).
+    states: Vec<Vec<Lr0Item>>,
+    transitions: Vec<BTreeMap<CfgSym, usize>>,
+    state_limit_exceeded: bool,
+}
 
-    let cfg = lower_to_cfg(grammar);
-    let is_ll1 = check_cfg_ll1(&cfg);
+fn build_lr0_automaton(cfg: &CfgGrammar) -> Lr0Automaton {
+    const MAX_STATES: usize = 2048;
 
     let mut prods_by_lhs: Vec<Vec<usize>> = vec![Vec::new(); cfg.nonterms.len()];
     for (pidx, p) in cfg.prods.iter().enumerate() {
         prods_by_lhs[p.lhs].push(pidx);
     }
 
-    // 1. Build LR(0) state collection & transitions (keyed by sorted kernel items)
     let mut expanded_nt = vec![false; cfg.nonterms.len()];
     let k0 = vec![Lr0Item {
         prod_idx: 0,
@@ -1300,7 +1415,122 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
         }
     }
 
-    // 2. Exact LALR(1) lookahead propagation across LR(0) states using compact terminal bitsets
+    Lr0Automaton {
+        prods_by_lhs,
+        states,
+        transitions,
+        state_limit_exceeded,
+    }
+}
+
+/// `SLR(1)` class verdict for a grammar (see [`build_slr1_table`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Slr1Verdict {
+    /// Number of `LR(0)` states (identical to the `LALR(1)` table's state count).
+    pub state_count: usize,
+    /// Unresolved conflicts, worded exactly like [`LrTable::conflicts`].
+    pub conflicts: Vec<String>,
+    /// `LR(0)` construction hit the state cap; the verdict is then not a proof.
+    pub state_limit_exceeded: bool,
+}
+
+impl Slr1Verdict {
+    /// `true` iff the grammar is conflict-free under `SLR(1)` (with the same precedence /
+    /// associativity resolution the `LALR(1)` builder applies).
+    #[must_use]
+    pub fn is_slr1(&self) -> bool {
+        self.conflicts.is_empty() && !self.state_limit_exceeded
+    }
+}
+
+/// `SLR(1)` oracle for the self-hosted checker in `eval_base.kayo`: the same `LR(0)` automaton
+/// as [`build_lalr1_table`], but reductions are placed on every terminal in `FOLLOW(lhs)` instead
+/// of the exact `LALR(1)` lookaheads. Shift/reduce cells are resolved by the identical
+/// precedence/associativity rule, so `SLR(1)`-ok implies `LALR(1)`-ok. Used by grammar-class
+/// reporting and the `LALR`/`SLR` parity gate only; parsing always uses the `LALR(1)` table.
+#[must_use]
+pub fn build_slr1_table(grammar: &CoreGrammar) -> Slr1Verdict {
+    let cfg = lower_to_cfg(grammar);
+    let lr0 = build_lr0_automaton(&cfg);
+    let mut conflicts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push = |msg: String| {
+        if seen.insert(msg.clone()) {
+            conflicts.push(msg);
+        }
+    };
+
+    for (sid, items) in lr0.states.iter().enumerate() {
+        let mut reduces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for it in items {
+            let p = &cfg.prods[it.prod_idx];
+            if it.dot == p.rhs.len() {
+                for &la in &cfg.follow[p.lhs] {
+                    reduces.entry(la).or_default().push(it.prod_idx);
+                }
+            }
+        }
+        for (la, r_prods) in reduces {
+            if r_prods.contains(&0) && la == 0 {
+                continue; // Accept
+            }
+            if r_prods.len() > 1 {
+                let names: Vec<&str> = r_prods
+                    .iter()
+                    .map(|&i| cfg.prods[i].label.as_str())
+                    .collect();
+                push(format!(
+                    "reduce/reduce on {}: {}",
+                    cfg.terms[la].display(),
+                    names.join(" vs ")
+                ));
+            }
+            if !lr0.transitions[sid].contains_key(&CfgSym::Term(la)) {
+                continue;
+            }
+            let shift_prec = compute_state_shift_precedence(items, la, &cfg.prods);
+            for &rp in &r_prods {
+                let p = &cfg.prods[rp];
+                let resolved = p.level > 0
+                    && shift_prec
+                        .is_some_and(|(s_lvl, s_assoc)| p.level != s_lvl || p.assoc == s_assoc);
+                if !resolved {
+                    push(format!(
+                        "shift/reduce on {} against rule `{}` (missing precedence)",
+                        cfg.terms[la].display(),
+                        p.label
+                    ));
+                }
+            }
+        }
+    }
+
+    Slr1Verdict {
+        state_count: lr0.states.len(),
+        conflicts,
+        state_limit_exceeded: lr0.state_limit_exceeded,
+    }
+}
+
+/// Build the complete `LALR(1)` automaton, action/goto table, conflict list, and `LL(1)` check
+/// for `grammar`.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "complete LALR(1) LR(0)-core construction, lookahead propagation, and precedence-aware action table"
+)]
+pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
+    let cfg = lower_to_cfg(grammar);
+    let is_ll1 = check_cfg_ll1(&cfg);
+
+    // 1. Build LR(0) state collection & transitions (keyed by sorted kernel items)
+    let Lr0Automaton {
+        prods_by_lhs,
+        states,
+        transitions,
+        state_limit_exceeded,
+    } = build_lr0_automaton(&cfg);
+
     let num_terms = cfg.terms.len();
     let words = num_terms.div_ceil(64).max(1);
 
@@ -1836,7 +2066,11 @@ pub fn symbolic_literals(grammar: &CoreGrammar) -> Vec<String> {
                         }
                     }
                     GrammarItem::TypedNonTerm {
-                        repeat: GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep),
+                        repeat:
+                            GrammarRepeat::Sep0(sep)
+                            | GrammarRepeat::Sep1(sep)
+                            | GrammarRepeat::Sep0Trailing(sep)
+                            | GrammarRepeat::Sep1Trailing(sep),
                         ..
                     } if !sep.is_empty() && seen.insert(sep.clone()) => {
                         sym_lits.push(sep.clone());

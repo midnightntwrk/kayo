@@ -434,9 +434,14 @@ theorem valuation_of_values {ρ : Valuation M} (sorted : ρ.Sorted ctx.sig KSort
         simp [Model.denotes, Model.denote, set, Valuation.put]
 
 theorem heldChoice_mem {sig : Signature} {hits : List ((Nat × Nat × Nat) × Pat)} {v : Pat}
-    (chosen : Equation.heldChoice sig hits = some v) : ∃ k, (k, v) ∈ hits := by
+    (chosen : Equation.heldChoice sig hits = .Unique v) : ∃ k, (k, v) ∈ hits := by
   unfold Equation.heldChoice at chosen
-  obtain ⟨_, _, found⟩ := Option.bind_eq_some_iff.mp chosen
+  split at chosen
+  · contradiction
+  dsimp only at chosen
+  split at chosen <;> try contradiction
+  rename_i found
+  cases chosen
   have mem := List.mem_of_find?_eq_some found
   rw [List.mem_eraseDups] at mem
   obtain ⟨⟨k, w⟩, kept, rfl⟩ := List.mem_map.mp mem

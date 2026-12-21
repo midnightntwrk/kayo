@@ -1,5 +1,6 @@
 //! Short-circuiting structural and sort validator for KORE definitions and patterns.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -415,7 +416,7 @@ fn insert_symbol<'a>(
 
 fn validate_module_sentences<'a>(
     module: &'a Module,
-    scope: &ModuleScope<'_>,
+    scope: &ModuleScope<'a>,
     sort_stack: &mut Vec<&'a Sort>,
 ) -> Result<(), KoreError> {
     let mod_name = module.name.as_str();
@@ -459,7 +460,7 @@ fn validate_module_sentences<'a>(
 
 fn validate_single_sentence<'a>(
     sentence: &'a Sentence,
-    scope: &ModuleScope<'_>,
+    scope: &ModuleScope<'a>,
     mod_name: &str,
     sort_stack: &mut Vec<&'a Sort>,
 ) -> Result<(), KoreError> {
@@ -517,7 +518,7 @@ fn validate_single_sentence<'a>(
                 Some(&alias_params),
                 sort_stack,
             )?;
-            if rhs_sort != *result_sort {
+            if *rhs_sort != *result_sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: alias `{alias}` right-hand side has sort `{rhs_sort}`, expected `{result_sort}`"
                 )));
@@ -678,14 +679,14 @@ enum CheckEvent<'a> {
 )]
 fn validate_pattern_in_scope<'a>(
     pattern: &'a Pattern,
-    scope: &ModuleScope<'_>,
+    scope: &ModuleScope<'a>,
     bound_sort_vars: &BoundSortVars<'_>,
     mod_name: &str,
     alias_params: Option<&AliasParams<'a>>,
     sort_stack: &mut Vec<&'a Sort>,
-) -> Result<Sort, KoreError> {
+) -> Result<Cow<'a, Sort>, KoreError> {
     let mut work: Vec<CheckEvent<'a>> = vec![CheckEvent::Enter(pattern)];
-    let mut inferred: Vec<Sort> = Vec::new();
+    let mut inferred: Vec<Cow<'a, Sort>> = Vec::new();
     let mut bound_vars: Vec<(&'a str, VariableKind, &'a Sort)> = Vec::new();
 
     while let Some(event) = work.pop() {
@@ -710,7 +711,7 @@ fn validate_pattern_in_scope<'a>(
                             &bound_vars,
                             alias_params,
                         )?;
-                        inferred.push(sort.clone());
+                        inferred.push(Cow::Borrowed(sort));
                     }
                     Pattern::SetVariable { name, sort } => {
                         if !is_valid_set_var_id(name.as_str()) {
@@ -727,7 +728,7 @@ fn validate_pattern_in_scope<'a>(
                             &bound_vars,
                             alias_params,
                         )?;
-                        inferred.push(sort.clone());
+                        inferred.push(Cow::Borrowed(sort));
                     }
                     Pattern::StringLiteral(_) => {
                         return Err(KoreError::Validation(format!(
@@ -738,7 +739,7 @@ fn validate_pattern_in_scope<'a>(
                     | Pattern::Top { sort }
                     | Pattern::Bottom { sort } => {
                         validate_sort_in_scope(sort, scope, bound_sort_vars, mod_name, sort_stack)?;
-                        inferred.push(sort.clone());
+                        inferred.push(Cow::Borrowed(sort));
                     }
                     Pattern::Not { sort, arg } | Pattern::Next { sort, arg } => {
                         validate_sort_in_scope(sort, scope, bound_sort_vars, mod_name, sort_stack)?;
@@ -987,62 +988,62 @@ fn check_variable_occurrence(
     clippy::too_many_lines,
     reason = "checks inferred child sorts against parent connective or instantiated symbol signature"
 )]
-fn finish_pattern_sort(
-    node: &Pattern,
-    scope: &ModuleScope<'_>,
+fn finish_pattern_sort<'a>(
+    node: &'a Pattern,
+    scope: &ModuleScope<'a>,
     mod_name: &str,
-    inferred: &mut Vec<Sort>,
-) -> Result<Sort, KoreError> {
+    inferred: &mut Vec<Cow<'a, Sort>>,
+) -> Result<Cow<'a, Sort>, KoreError> {
     match node {
         Pattern::Not { sort, .. }
         | Pattern::Next { sort, .. }
         | Pattern::Exists { sort, .. }
         | Pattern::Forall { sort, .. } => {
             let child = pop_sort(inferred, mod_name)?;
-            if child != *sort {
+            if *child != *sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: subpattern has sort `{child}`, expected `{sort}`"
                 )));
             }
-            Ok(sort.clone())
+            Ok(Cow::Borrowed(sort))
         }
         Pattern::Mu { variable, .. } | Pattern::Nu { variable, .. } => {
             let child = pop_sort(inferred, mod_name)?;
-            if child != variable.sort {
+            if *child != variable.sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: fixpoint body has sort `{child}`, expected `{}`",
                     variable.sort
                 )));
             }
-            Ok(variable.sort.clone())
+            Ok(Cow::Borrowed(&variable.sort))
         }
         Pattern::And { sort, args } | Pattern::Or { sort, args } => {
             let split = inferred.len().saturating_sub(args.len());
             for child in inferred.drain(split..) {
-                if child != *sort {
+                if *child != *sort {
                     return Err(KoreError::Validation(format!(
                         "module `{mod_name}`: junction operand has sort `{child}`, expected `{sort}`"
                     )));
                 }
             }
-            Ok(sort.clone())
+            Ok(Cow::Borrowed(sort))
         }
         Pattern::Implies { sort, .. }
         | Pattern::Iff { sort, .. }
         | Pattern::Rewrites { sort, .. } => {
             let right = pop_sort(inferred, mod_name)?;
             let left = pop_sort(inferred, mod_name)?;
-            if left != *sort {
+            if *left != *sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: left operand has sort `{left}`, expected `{sort}`"
                 )));
             }
-            if right != *sort {
+            if *right != *sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: right operand has sort `{right}`, expected `{sort}`"
                 )));
             }
-            Ok(sort.clone())
+            Ok(Cow::Borrowed(sort))
         }
         Pattern::Ceil {
             operand_sort,
@@ -1055,12 +1056,12 @@ fn finish_pattern_sort(
             ..
         } => {
             let child = pop_sort(inferred, mod_name)?;
-            if child != **operand_sort {
+            if *child != **operand_sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: predicate operand has sort `{child}`, expected `{operand_sort}`"
                 )));
             }
-            Ok(result_sort.clone())
+            Ok(Cow::Borrowed(result_sort))
         }
         Pattern::Equals {
             operand_sort,
@@ -1074,24 +1075,24 @@ fn finish_pattern_sort(
         } => {
             let right = pop_sort(inferred, mod_name)?;
             let left = pop_sort(inferred, mod_name)?;
-            if left != **operand_sort {
+            if *left != **operand_sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: predicate left operand has sort `{left}`, expected `{operand_sort}`"
                 )));
             }
-            if right != **operand_sort {
+            if *right != **operand_sort {
                 return Err(KoreError::Validation(format!(
                     "module `{mod_name}`: predicate right operand has sort `{right}`, expected `{operand_sort}`"
                 )));
             }
-            Ok(result_sort.clone())
+            Ok(Cow::Borrowed(result_sort))
         }
         Pattern::Application {
             symbol,
             sort_args,
             args,
         } => {
-            let sig = scope.symbols.get(symbol.as_str()).ok_or_else(|| {
+            let sig = *scope.symbols.get(symbol.as_str()).ok_or_else(|| {
                 KoreError::Validation(format!("module `{mod_name}`: undeclared symbol `{symbol}`"))
             })?;
             let split = inferred.len().saturating_sub(args.len());
@@ -1099,7 +1100,7 @@ fn finish_pattern_sort(
                 inferred.drain(split..).zip(sig.arg_sorts.iter()).enumerate()
             {
                 let expected = instantiate_sort(expected_template, sig.sort_vars, sort_args);
-                if actual != expected {
+                if *actual != *expected {
                     return Err(KoreError::Validation(format!(
                         "module `{mod_name}`: argument {idx} of `{symbol}` has sort `{actual}`, expected `{expected}`"
                     )));
@@ -1118,33 +1119,33 @@ fn finish_pattern_sort(
             args,
         } => {
             let is_left = matches!(node, Pattern::LeftAssoc { .. });
-            let sig = scope.symbols.get(symbol.as_str()).ok_or_else(|| {
+            let sig = *scope.symbols.get(symbol.as_str()).ok_or_else(|| {
                 KoreError::Validation(format!("module `{mod_name}`: undeclared symbol `{symbol}`"))
             })?;
             let split = inferred.len().saturating_sub(args.len());
-            let arg_sorts_inferred: Vec<Sort> = inferred.drain(split..).collect();
+            let mut arg_sorts_inferred: Vec<Cow<'a, Sort>> = inferred.drain(split..).collect();
             let s0 = instantiate_sort(&sig.arg_sorts[0], sig.sort_vars, sort_args);
             let s1 = instantiate_sort(&sig.arg_sorts[1], sig.sort_vars, sort_args);
             let sr = instantiate_sort(sig.result_sort, sig.sort_vars, sort_args);
             if arg_sorts_inferred.len() == 1 {
                 // KORE associative-chain rule: a 1-operand assoc chain stands for its
                 // sole operand at that operand's own sort without applying `symbol`.
-                return Ok(arg_sorts_inferred[0].clone());
+                return Ok(arg_sorts_inferred.swap_remove(0));
             }
             if is_left {
-                if arg_sorts_inferred[0] != s0 {
+                if *arg_sorts_inferred[0] != *s0 {
                     return Err(KoreError::Validation(format!(
                         "module `{mod_name}`: left-assoc argument 0 of `{symbol}` has sort `{}`, expected `{s0}`",
                         arg_sorts_inferred[0]
                     )));
                 }
-                if arg_sorts_inferred.len() > 2 && sr != s0 {
+                if arg_sorts_inferred.len() > 2 && *sr != *s0 {
                     return Err(KoreError::Validation(format!(
                         "module `{mod_name}`: left-assoc `{symbol}` result sort `{sr}` does not match left operand sort `{s0}`"
                     )));
                 }
                 for (idx, actual) in arg_sorts_inferred.iter().enumerate().skip(1) {
-                    if *actual != s1 {
+                    if **actual != *s1 {
                         return Err(KoreError::Validation(format!(
                             "module `{mod_name}`: left-assoc argument {idx} of `{symbol}` has sort `{actual}`, expected `{s1}`"
                         )));
@@ -1152,19 +1153,19 @@ fn finish_pattern_sort(
                 }
             } else {
                 let last = arg_sorts_inferred.len() - 1;
-                if arg_sorts_inferred[last] != s1 {
+                if *arg_sorts_inferred[last] != *s1 {
                     return Err(KoreError::Validation(format!(
                         "module `{mod_name}`: right-assoc argument {last} of `{symbol}` has sort `{}`, expected `{s1}`",
                         arg_sorts_inferred[last]
                     )));
                 }
-                if arg_sorts_inferred.len() > 2 && sr != s1 {
+                if arg_sorts_inferred.len() > 2 && *sr != *s1 {
                     return Err(KoreError::Validation(format!(
                         "module `{mod_name}`: right-assoc `{symbol}` result sort `{sr}` does not match right operand sort `{s1}`"
                     )));
                 }
                 for (idx, actual) in arg_sorts_inferred.iter().take(last).enumerate() {
-                    if *actual != s0 {
+                    if **actual != *s0 {
                         return Err(KoreError::Validation(format!(
                             "module `{mod_name}`: right-assoc argument {idx} of `{symbol}` has sort `{actual}`, expected `{s0}`"
                         )));
@@ -1179,7 +1180,10 @@ fn finish_pattern_sort(
     }
 }
 
-fn pop_sort(inferred: &mut Vec<Sort>, mod_name: &str) -> Result<Sort, KoreError> {
+fn pop_sort<'a>(
+    inferred: &mut Vec<Cow<'a, Sort>>,
+    mod_name: &str,
+) -> Result<Cow<'a, Sort>, KoreError> {
     inferred.pop().ok_or_else(|| {
         KoreError::Validation(format!(
             "module `{mod_name}`: internal validator sort stack underflow"
@@ -1187,13 +1191,30 @@ fn pop_sort(inferred: &mut Vec<Sort>, mod_name: &str) -> Result<Sort, KoreError>
     })
 }
 
-fn instantiate_sort(template: &Sort, sort_vars: &[Identifier], sort_args: &[Sort]) -> Sort {
-    enum Work<'a> {
-        Enter(&'a Sort),
-        Build { name: &'a Identifier, arity: usize },
+fn instantiate_sort<'a>(
+    template: &'a Sort,
+    sort_vars: &[Identifier],
+    sort_args: &'a [Sort],
+) -> Cow<'a, Sort> {
+    enum Work<'t> {
+        Enter(&'t Sort),
+        Build { name: &'t Identifier, arity: usize },
     }
     if sort_vars.is_empty() {
-        return template.clone();
+        return Cow::Borrowed(template);
+    }
+    match template {
+        Sort::Variable(id) => {
+            return Cow::Borrowed(
+                sort_vars
+                    .iter()
+                    .position(|sv| sv == id)
+                    .and_then(|pos| sort_args.get(pos))
+                    .unwrap_or(template),
+            );
+        }
+        Sort::Actual { args, .. } if args.is_empty() => return Cow::Borrowed(template),
+        Sort::Actual { .. } => {}
     }
     let mut work = vec![Work::Enter(template)];
     let mut built: Vec<Sort> = Vec::new();
@@ -1232,7 +1253,7 @@ fn instantiate_sort(template: &Sort, sort_vars: &[Identifier], sort_args: &[Sort
             }
         }
     }
-    built.pop().unwrap_or_else(|| template.clone())
+    Cow::Owned(built.pop().unwrap_or_else(|| template.clone()))
 }
 
 #[inline]

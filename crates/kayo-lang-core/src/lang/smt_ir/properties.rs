@@ -67,7 +67,7 @@ impl<'a> Lower<'a> {
         secrets: &[String],
     ) -> Option<Execution> {
         let mut scope = self.head(m, r, pre)?;
-        let mut event = None;
+        let mut outputs = Vec::new();
         for clause in &r.where_clauses {
             match clause {
                 WhereClause::Requires(e) => {
@@ -84,11 +84,10 @@ impl<'a> Lower<'a> {
                 WhereClause::Emit(e) => {
                     let value = self.observation(e, &scope, None)?;
                     self.query.guards.push(value.evaluate());
-                    event = Some(value);
+                    outputs.push(value);
                 }
             }
         }
-        let mut outputs: Vec<_> = event.into_iter().collect();
         let mut update = |expr: &Expr, ty, public| {
             let value = self.observation(expr, &scope, ty)?;
             self.query.guards.push(value.evaluate());
@@ -190,13 +189,17 @@ impl<'a> Lower<'a> {
                 base: None,
                 fields,
                 ..
-            } => node(
-                variant,
-                fields
-                    .iter()
-                    .map(|(field, x)| Some(node(field, vec![child(x)?])))
-                    .collect::<Option<_>>()?,
-            ),
+            } => {
+                let by_name: BTreeMap<&str, &Expr> =
+                    fields.iter().map(|(f, x)| (f.as_str(), x)).collect();
+                node(
+                    variant,
+                    by_name
+                        .into_iter()
+                        .map(|(field, x)| Some(node(field, vec![child(x)?])))
+                        .collect::<Option<_>>()?,
+                )
+            }
             Expr::Tuple(x, y, _) => node("pair", vec![child(x)?, child(y)?]),
             _ => {
                 let v = self.lower_to_smt_ir(e, scope, 0)?;
@@ -339,4 +342,65 @@ pub fn independent(
         .zip(&right.outputs)
         .map(|(x, y)| x.equal(y));
     Some(c.finish(combine(SmtBoolOp::And, same)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{SmtCmpOp, flatten_conjuncts};
+    use super::{E, independent};
+
+    fn goal(src: &str, secrets: &[&str]) -> E {
+        let core = crate::lang::elaborate_spec(src).expect("valid spec");
+        let m = core.machines.iter().find(|m| m.name == "Leak").expect("Leak");
+        let r = m.rules.iter().find(|r| r.name == "go").expect("go");
+        let secrets: Vec<String> = secrets.iter().map(|s| (*s).to_owned()).collect();
+        independent(&core, m, r, &secrets, true)
+            .expect("lowerable obligation")
+            .query
+            .goal
+            .expect("goal")
+    }
+
+    fn mentions_false(e: &E) -> bool {
+        match e {
+            E::BoolLit(false) => true,
+            E::Not(x) => mentions_false(x),
+            E::BoolBin(_, a, b) | E::Cmp(_, a, b) => mentions_false(a) || mentions_false(b),
+            E::Ite(c, a, b) => mentions_false(c) || mentions_false(a) || mentions_false(b),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn every_emit_is_an_observation() {
+        let g = goal(
+            "machine Leak emits U8 {
+                 tapes { s: U8, p: U8, }
+                 rule go() { p: x => x, } where { emit s; emit 0; }
+             }",
+            &["s"],
+        );
+        let mut conjuncts = Vec::new();
+        flatten_conjuncts(&g, &mut conjuncts);
+        let equalities = conjuncts
+            .iter()
+            .filter(|c| matches!(c, E::Cmp(SmtCmpOp::Eq, ..)))
+            .count();
+        assert_eq!(equalities, 3, "{g:?}");
+    }
+
+    #[test]
+    fn struct_observations_ignore_field_order() {
+        let g = goal(
+            "struct P { a: U8, b: U8 }
+             machine Leak emits P {
+                 tapes { s: U8, }
+                 rule go() { s: x => x, } where {
+                     emit if x > 0 { new P { a: 1, b: 2 } } else { new P { b: 2, a: 1 } };
+                 }
+             }",
+            &["s"],
+        );
+        assert!(!mentions_false(&g), "{g:?}");
+    }
 }

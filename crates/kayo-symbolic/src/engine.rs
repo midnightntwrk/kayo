@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kayo_bundle::{MonotonicClock, TelemetryEvent, TelemetrySink};
 use kayo_kore::{ContentDigest, Pattern};
+use kayo_telemetry::{MonotonicClock, TelemetryEvent, TelemetrySink};
 use rustc_hash::FxHashMap;
 
 use crate::config::{RequestCacheKey, RuntimeConfig, TelemetryVerbosity};

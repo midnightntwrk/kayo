@@ -7,15 +7,71 @@ public import KayoPrelude.Collections
 
 namespace KayoSpec
 
-/-- Deterministic IEEE-754 binary32 stored as canonicalized `BitVec 32`. -/
+def rawNaN32 (b : BitVec 32) : Bool :=
+  (b &&& 0x7F800000#32) == 0x7F800000#32 && (b &&& 0x007FFFFF#32) != 0#32
+
+def canon32 (b : BitVec 32) : BitVec 32 :=
+  if rawNaN32 b then 0x7FC00000#32 else b
+
+theorem canon32_idem (b : BitVec 32) : canon32 (canon32 b) = canon32 b := by
+  unfold canon32
+  split
+  · decide
+  · simp
+
 structure KayoF32 where
   bits : BitVec 32
-  deriving Repr, BEq, DecidableEq, Inhabited
+  canonical : canon32 bits = bits
+  deriving DecidableEq
 
-/-- Deterministic IEEE-754 binary64 stored as canonicalized `BitVec 64`. -/
+namespace KayoF32
+
+def ofRaw (b : BitVec 32) : KayoF32 := ⟨canon32 b, canon32_idem b⟩
+
+@[ext] theorem ext {x y : KayoF32} (h : x.bits = y.bits) : x = y := by
+  cases x
+  cases y
+  cases h
+  rfl
+
+instance : Inhabited KayoF32 := ⟨ofRaw 0⟩
+instance : Repr KayoF32 where reprPrec x p := reprPrec x.bits p
+instance : BEq KayoF32 := ⟨fun x y => x.bits == y.bits⟩
+
+end KayoF32
+
+def rawNaN64 (b : BitVec 64) : Bool :=
+  (b &&& 0x7FF0000000000000#64) == 0x7FF0000000000000#64 && (b &&& 0x000FFFFFFFFFFFFF#64) != 0#64
+
+def canon64 (b : BitVec 64) : BitVec 64 :=
+  if rawNaN64 b then 0x7FF8000000000000#64 else b
+
+theorem canon64_idem (b : BitVec 64) : canon64 (canon64 b) = canon64 b := by
+  unfold canon64
+  split
+  · decide
+  · simp
+
 structure KayoF64 where
   bits : BitVec 64
-  deriving Repr, BEq, DecidableEq, Inhabited
+  canonical : canon64 bits = bits
+  deriving DecidableEq
+
+namespace KayoF64
+
+def ofRaw (b : BitVec 64) : KayoF64 := ⟨canon64 b, canon64_idem b⟩
+
+@[ext] theorem ext {x y : KayoF64} (h : x.bits = y.bits) : x = y := by
+  cases x
+  cases y
+  cases h
+  rfl
+
+instance : Inhabited KayoF64 := ⟨ofRaw 0⟩
+instance : Repr KayoF64 where reprPrec x p := reprPrec x.bits p
+instance : BEq KayoF64 := ⟨fun x y => x.bits == y.bits⟩
+
+end KayoF64
 
 def ieeeHexDigitLower (n : Nat) : Char :=
   match n % 16 with
@@ -238,16 +294,15 @@ def ieeeSqrt (a : IeeeUnpacked) (prec : Nat) (emax : Int) : Nat :=
 namespace KayoF32
 
 def canonicalNanBits : BitVec 32 := BitVec.ofNat 32 0x7FC00000
-def nan : KayoF32 := ⟨canonicalNanBits⟩
+def nan : KayoF32 := ofRaw canonicalNanBits
 
-def fromBits (u : UInt32) : KayoF32 :=
-  let b := u.toBitVec
-  if (b &&& BitVec.ofNat 32 0x7F800000) == BitVec.ofNat 32 0x7F800000 &&
-     (b &&& BitVec.ofNat 32 0x007FFFFF) != 0#32 then nan
-  else ⟨b⟩
-
+def fromBits (u : UInt32) : KayoF32 := ofRaw u.toBitVec
 def toBits (x : KayoF32) : UInt32 := UInt32.ofBitVec x.bits
-def isNaN (x : KayoF32) : Bool := x.bits == canonicalNanBits
+def isNaN (x : KayoF32) : Bool := rawNaN32 x.bits
+
+theorem fromBits_toBits (x : KayoF32) : fromBits x.toBits = x := ext x.canonical
+theorem nan_iff (x : KayoF32) : x.isNaN = true ↔ rawNaN32 x.bits = true := Iff.rfl
+
 def isInfinite (x : KayoF32) : Bool :=
   (x.bits &&& BitVec.ofNat 32 0x7FFFFFFF) == BitVec.ofNat 32 0x7F800000
 
@@ -257,10 +312,10 @@ def totalOrderKey (x : KayoF32) : UInt32 :=
   else UInt32.ofNat (n ^^^ 0x80000000)
 
 def neg (x : KayoF32) : KayoF32 :=
-  if x.isNaN then nan else ⟨x.bits ^^^ BitVec.ofNat 32 0x80000000⟩
+  if x.isNaN then nan else ofRaw (x.bits ^^^ BitVec.ofNat 32 0x80000000)
 
 def abs (x : KayoF32) : KayoF32 :=
-  if x.isNaN then nan else ⟨x.bits &&& BitVec.ofNat 32 0x7FFFFFFF⟩
+  if x.isNaN then nan else ofRaw (x.bits &&& BitVec.ofNat 32 0x7FFFFFFF)
 
 def ieeeEq (a b : KayoF32) : Bool :=
   if a.isNaN || b.isNaN then false
@@ -277,44 +332,43 @@ def ieeeGt (a b : KayoF32) : Bool := b.ieeeLt a
 def ieeeGe (a b : KayoF32) : Bool := b.ieeeLe a
 
 def add (a b : KayoF32) : KayoF32 :=
-  ⟨BitVec.ofNat 32 (ieeeAdd (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127)⟩
+  KayoF32.ofRaw (BitVec.ofNat 32 (ieeeAdd (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127))
 
 def sub (a b : KayoF32) : KayoF32 := a.add b.neg
 
 def mul (a b : KayoF32) : KayoF32 :=
-  ⟨BitVec.ofNat 32 (ieeeMul (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127)⟩
+  KayoF32.ofRaw (BitVec.ofNat 32 (ieeeMul (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127))
 
 def div (a b : KayoF32) : KayoF32 :=
-  ⟨BitVec.ofNat 32 (ieeeDiv (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127)⟩
+  KayoF32.ofRaw (BitVec.ofNat 32 (ieeeDiv (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127))
 
 def rem (a b : KayoF32) : KayoF32 :=
-  ⟨BitVec.ofNat 32 (ieeeRem (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127)⟩
+  KayoF32.ofRaw (BitVec.ofNat 32 (ieeeRem (ieeeUnpack a.bits.toNat 24 127) (ieeeUnpack b.bits.toNat 24 127) 24 127))
 
 def sqrt (a : KayoF32) : KayoF32 :=
-  ⟨BitVec.ofNat 32 (ieeeSqrt (ieeeUnpack a.bits.toNat 24 127) 24 127)⟩
+  KayoF32.ofRaw (BitVec.ofNat 32 (ieeeSqrt (ieeeUnpack a.bits.toNat 24 127) 24 127))
 
 def toF64 (a : KayoF32) : KayoF64 :=
   match ieeeUnpack a.bits.toNat 24 127 with
-  | .nan => ⟨BitVec.ofNat 64 0x7FF8000000000000⟩
-  | .inf neg => ⟨BitVec.ofNat 64 (ieeePackInf neg 53)⟩
-  | .zero neg => ⟨BitVec.ofNat 64 (ieeePackZero neg 53)⟩
-  | .finite neg sig exp => ⟨BitVec.ofNat 64 (ieeePack neg sig exp 53 1023)⟩
+  | .nan => KayoF64.ofRaw (BitVec.ofNat 64 0x7FF8000000000000)
+  | .inf neg => KayoF64.ofRaw (BitVec.ofNat 64 (ieeePackInf neg 53))
+  | .zero neg => KayoF64.ofRaw (BitVec.ofNat 64 (ieeePackZero neg 53))
+  | .finite neg sig exp => KayoF64.ofRaw (BitVec.ofNat 64 (ieeePack neg sig exp 53 1023))
 
 end KayoF32
 
 namespace KayoF64
 
 def canonicalNanBits : BitVec 64 := BitVec.ofNat 64 0x7FF8000000000000
-def nan : KayoF64 := ⟨canonicalNanBits⟩
+def nan : KayoF64 := ofRaw canonicalNanBits
 
-def fromBits (u : UInt64) : KayoF64 :=
-  let b := u.toBitVec
-  if (b &&& BitVec.ofNat 64 0x7FF0000000000000) == BitVec.ofNat 64 0x7FF0000000000000 &&
-     (b &&& BitVec.ofNat 64 0x000FFFFFFFFFFFFF) != 0#64 then nan
-  else ⟨b⟩
-
+def fromBits (u : UInt64) : KayoF64 := ofRaw u.toBitVec
 def toBits (x : KayoF64) : UInt64 := UInt64.ofBitVec x.bits
-def isNaN (x : KayoF64) : Bool := x.bits == canonicalNanBits
+def isNaN (x : KayoF64) : Bool := rawNaN64 x.bits
+
+theorem fromBits_toBits (x : KayoF64) : fromBits x.toBits = x := ext x.canonical
+theorem nan_iff (x : KayoF64) : x.isNaN = true ↔ rawNaN64 x.bits = true := Iff.rfl
+
 def isInfinite (x : KayoF64) : Bool :=
   (x.bits &&& BitVec.ofNat 64 0x7FFFFFFFFFFFFFFF) == BitVec.ofNat 64 0x7FF0000000000000
 
@@ -324,10 +378,10 @@ def totalOrderKey (x : KayoF64) : UInt64 :=
   else UInt64.ofNat (n ^^^ 0x8000000000000000)
 
 def neg (x : KayoF64) : KayoF64 :=
-  if x.isNaN then nan else ⟨x.bits ^^^ BitVec.ofNat 64 0x8000000000000000⟩
+  if x.isNaN then nan else ofRaw (x.bits ^^^ BitVec.ofNat 64 0x8000000000000000)
 
 def abs (x : KayoF64) : KayoF64 :=
-  if x.isNaN then nan else ⟨x.bits &&& BitVec.ofNat 64 0x7FFFFFFFFFFFFFFF⟩
+  if x.isNaN then nan else ofRaw (x.bits &&& BitVec.ofNat 64 0x7FFFFFFFFFFFFFFF)
 
 def ieeeEq (a b : KayoF64) : Bool :=
   if a.isNaN || b.isNaN then false
@@ -344,28 +398,28 @@ def ieeeGt (a b : KayoF64) : Bool := b.ieeeLt a
 def ieeeGe (a b : KayoF64) : Bool := b.ieeeLe a
 
 def add (a b : KayoF64) : KayoF64 :=
-  ⟨BitVec.ofNat 64 (ieeeAdd (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023)⟩
+  KayoF64.ofRaw (BitVec.ofNat 64 (ieeeAdd (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023))
 
 def sub (a b : KayoF64) : KayoF64 := a.add b.neg
 
 def mul (a b : KayoF64) : KayoF64 :=
-  ⟨BitVec.ofNat 64 (ieeeMul (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023)⟩
+  KayoF64.ofRaw (BitVec.ofNat 64 (ieeeMul (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023))
 
 def div (a b : KayoF64) : KayoF64 :=
-  ⟨BitVec.ofNat 64 (ieeeDiv (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023)⟩
+  KayoF64.ofRaw (BitVec.ofNat 64 (ieeeDiv (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023))
 
 def rem (a b : KayoF64) : KayoF64 :=
-  ⟨BitVec.ofNat 64 (ieeeRem (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023)⟩
+  KayoF64.ofRaw (BitVec.ofNat 64 (ieeeRem (ieeeUnpack a.bits.toNat 53 1023) (ieeeUnpack b.bits.toNat 53 1023) 53 1023))
 
 def sqrt (a : KayoF64) : KayoF64 :=
-  ⟨BitVec.ofNat 64 (ieeeSqrt (ieeeUnpack a.bits.toNat 53 1023) 53 1023)⟩
+  KayoF64.ofRaw (BitVec.ofNat 64 (ieeeSqrt (ieeeUnpack a.bits.toNat 53 1023) 53 1023))
 
 def toF32 (a : KayoF64) : KayoF32 :=
   match ieeeUnpack a.bits.toNat 53 1023 with
   | .nan => KayoF32.nan
-  | .inf neg => ⟨BitVec.ofNat 32 (ieeePackInf neg 24)⟩
-  | .zero neg => ⟨BitVec.ofNat 32 (ieeePackZero neg 24)⟩
-  | .finite neg sig exp => ⟨BitVec.ofNat 32 (ieeePack neg sig exp 24 127)⟩
+  | .inf neg => KayoF32.ofRaw (BitVec.ofNat 32 (ieeePackInf neg 24))
+  | .zero neg => KayoF32.ofRaw (BitVec.ofNat 32 (ieeePackZero neg 24))
+  | .finite neg sig exp => KayoF32.ofRaw (BitVec.ofNat 32 (ieeePack neg sig exp 24 127))
 
 end KayoF64
 

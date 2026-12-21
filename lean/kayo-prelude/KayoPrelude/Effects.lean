@@ -99,6 +99,22 @@ inductive Outcome (α : Type) where
   | timeout : Outcome α
   deriving Repr, DecidableEq
 
+def FuelLawValid (run : Nat → Outcome Bool) : Prop :=
+  (∃ k, run k = .ok true) ∧ (∀ k, run k = .timeout ∨ run k = .ok true)
+
+theorem fuelLawValid_eventually (run : Nat → Outcome Bool)
+    (mono : ∀ ⦃n m : Nat⦄, n ≤ m → run n ≠ .timeout → run m = run n)
+    (valid : FuelLawValid run) : ∃ n, ∀ m, n ≤ m → run m = .ok true := by
+  obtain ⟨⟨n, hn⟩, _⟩ := valid
+  refine ⟨n, ?_⟩
+  intro m h
+  rw [mono h (by rw [hn]; intro e; cases e), hn]
+
+def tagOutcome {α β : Type} (tag : α → β) : Outcome α → Outcome β
+  | .ok v => .ok (tag v)
+  | .refused c => .refused c
+  | .timeout => .timeout
+
 def Outcome.bind {α β : Type} : Outcome α → (α → Outcome β) → Outcome β
   | .ok a, f => f a
   | .refused c, _ => .refused c

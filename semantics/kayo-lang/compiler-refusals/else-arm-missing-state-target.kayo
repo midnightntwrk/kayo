@@ -1,0 +1,9 @@
+machine Gate {
+    tapes { n: Int }
+    states { Open, terminal Closed }
+    rule tick : Open -> Open {
+        n: x => x - 1,
+    } where {
+        requires x > 0 else { n => 0; };
+    }
+}

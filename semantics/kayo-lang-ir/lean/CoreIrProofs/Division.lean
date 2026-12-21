@@ -1,6 +1,7 @@
-import Spec.EvalCore
+import IrSpec.EvalCore
 
 open KayoSpec
+open KayoSpec.IrSpec
 namespace CoreIrProofs
 
 theorem div_rem_zero (w u v : String) (a : Int) :

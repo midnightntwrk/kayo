@@ -615,23 +615,45 @@ pub fn run_cached(
         .collect();
     let (package, prelude, plausible) = build_package(core, report)?;
     let key = obligations_cache_key(core, &expected, &package.files, &prelude, &plausible)?;
-    cached_checks(cache, &key, || run_package(package, &key, &expected))
+    cached_checks(cache, &key, &expected, || run_package(package, &key, &expected))
+}
+
+/// Returns `true` for verdicts that are a pure function of the emitted program.
+///
+/// `CheckObligations.lean` evaluates `run {}` without an `IO` seed, so `Passed`, `Falsified` and
+/// `GaveUp` are reproducible; `Error` reflects the runner environment and is never cached.
+#[must_use]
+pub const fn is_deterministic(check: &Check) -> bool {
+    matches!(
+        check,
+        Check::Passed { .. } | Check::Falsified { .. } | Check::GaveUp { .. }
+    )
+}
+
+fn is_cacheable(checks: &BTreeMap<String, Check>, expected: &[&str]) -> bool {
+    expected.iter().all(|name| checks.contains_key(*name))
+        && checks.values().all(is_deterministic)
 }
 
 fn cached_checks(
     cache: Option<&dyn ArtifactCache>,
     executable_key: &str,
+    expected: &[&str],
     run: impl FnOnce() -> Result<BTreeMap<String, Check>, LangError>,
 ) -> Result<BTreeMap<String, Check>, LangError> {
     let Some(cache) = cache else {
         return run();
     };
     let key = LeanObligationsKey { executable_key }.to_cache_key(detect_external_tools());
-    if let Some(cached) = load_outcome_record(cache, &key) {
+    if let Some(cached) = load_outcome_record::<BTreeMap<String, Check>>(cache, &key)
+        && is_cacheable(&cached, expected)
+    {
         return Ok(cached);
     }
     let checks = run()?;
-    store_outcome_record(cache, &key, &checks);
+    if is_cacheable(&checks, expected) {
+        store_outcome_record(cache, &key, &checks);
+    }
     Ok(checks)
 }
 
@@ -656,7 +678,7 @@ fn run_package(
             .map_err(|e| backend_error(&e))?;
         LeanBackend::write_project(package, stage.path())?;
         let build_out = kayo_process::run(
-            &kayo_process::ProcessSpec::new("lake")
+            &super::audit::lake_command()
                 .current_dir(stage.path())
                 .args(["build", "check-obligations"])
                 .timeout(std::time::Duration::from_secs(300)),
@@ -737,9 +759,70 @@ mod tests {
         store_outcome_record(&cache, &invalid, &false);
         store_outcome_record(&cache, &key, &false);
         let checks =
-            cached_checks(Some(&cache), "test", || Ok(BTreeMap::new())).expect("recompute");
+            cached_checks(Some(&cache), "test", &[], || Ok(BTreeMap::new())).expect("recompute");
         assert!(checks.is_empty());
-        cached_checks(Some(&cache), "test", || panic!("expected repaired cache")).expect("warm");
+        cached_checks(Some(&cache), "test", &[], || panic!("expected repaired cache"))
+            .expect("warm");
+    }
+
+    #[test]
+    fn check_error_is_never_cached() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let runs = std::cell::Cell::new(0_usize);
+        let erroring = || {
+            runs.set(runs.get() + 1);
+            Ok(BTreeMap::from([
+                ("a".to_owned(), Check::Passed { tests: 3 }),
+                (
+                    "b".to_owned(),
+                    Check::Error {
+                        message: "runner crashed".to_owned(),
+                    },
+                ),
+            ]))
+        };
+        for _ in 0..2 {
+            let checks =
+                cached_checks(Some(&cache), "error-key", &["a", "b"], erroring).expect("run");
+            assert!(matches!(checks["b"], Check::Error { .. }));
+        }
+        assert_eq!(runs.get(), 2, "Check::Error must re-execute on every call");
+
+        let deterministic = || {
+            runs.set(runs.get() + 1);
+            Ok(BTreeMap::from([
+                ("a".to_owned(), Check::Passed { tests: 3 }),
+                ("b".to_owned(), Check::GaveUp { discards: 9 }),
+            ]))
+        };
+        cached_checks(Some(&cache), "error-key", &["a", "b"], deterministic).expect("cold");
+        cached_checks(Some(&cache), "error-key", &["a", "b"], || -> Result<_, LangError> {
+            panic!("deterministic verdicts must be served from cache")
+        })
+        .expect("warm");
+        assert_eq!(runs.get(), 3);
+    }
+
+    #[test]
+    fn incomplete_verdict_map_is_never_cached() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let runs = std::cell::Cell::new(0_usize);
+        for _ in 0..2 {
+            cached_checks(Some(&cache), "partial-key", &["a", "b"], || {
+                runs.set(runs.get() + 1);
+                Ok(BTreeMap::from([("a".to_owned(), Check::Passed { tests: 1 })]))
+            })
+            .expect("run");
+        }
+        assert_eq!(runs.get(), 2);
+        assert!(is_deterministic(&Check::Falsified {
+            witness: "w".to_owned(),
+            shrink_steps: 0,
+            seed: "0".to_owned(),
+        }));
+        assert!(!is_deterministic(&Check::Error {
+            message: String::new(),
+        }));
     }
 
     #[test]
@@ -763,7 +846,7 @@ mod tests {
         let core = crate::lang::elaborate_spec("law identity: forall n: Int. n == n;")?;
         let check = |tests| {
             let key = obligations_cache_key(&core, &["identity"], &[], &prelude, &plausible)?;
-            cached_checks(Some(&cache), &key, || {
+            cached_checks(Some(&cache), &key, &["identity"], || {
                 Ok(BTreeMap::from([(
                     "identity".into(),
                     Check::Passed { tests },

@@ -7,8 +7,8 @@ use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use kayo_bundle::MonotonicClock;
 use kayo_hooks::{HookError, HookId, descriptor};
+use kayo_telemetry::MonotonicClock;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::external_hooks::{ExternalHookEval, ExternalHookRegistry, eval_external_hook};
@@ -2019,7 +2019,7 @@ impl<'a> Simplifier<'a> {
                     } else {
                         original.clone()
                     };
-                    PopAction::Completed(rebuilt.with_evaluated())
+                    PopAction::Completed(rebuilt.into_evaluated())
                 }
             }),
             SimplifyFrame::ShortCircuitBool {
@@ -2051,7 +2051,7 @@ impl<'a> Simplifier<'a> {
                     } else {
                         original.clone()
                     };
-                    PopAction::Completed(rebuilt.with_evaluated())
+                    PopAction::Completed(rebuilt.into_evaluated())
                 }
             }),
             SimplifyFrame::BuiltinList {
@@ -2082,7 +2082,7 @@ impl<'a> Simplifier<'a> {
                 } else {
                     original.clone()
                 };
-                Ok(PopAction::Completed(rebuilt.with_evaluated()))
+                Ok(PopAction::Completed(rebuilt.into_evaluated()))
             }
             SimplifyFrame::BuiltinSet {
                 original,
@@ -2112,11 +2112,33 @@ impl<'a> Simplifier<'a> {
                         .unwrap_or(u64::MAX)
                         .saturating_mul(std::mem::size_of::<Term>() as u64);
                     ctx.polls.charge_memory(bytes, "simplify BuiltinSet")?;
-                    Term::builtin_set(*sort, std::mem::take(simplified))
+                    let mut elems = std::mem::take(simplified);
+                    if elems.iter().all(Term::is_canonical_key) {
+                        elems.sort_by(crate::native::term::cmp_term);
+                        if elems.windows(2).any(|w| w[0] == w[1]) {
+                            return Ok(PopAction::Completed(Term::bottom(*sort)));
+                        }
+                        Term::builtin_set_persistent(
+                            *sort,
+                            crate::native::collections::PersistentSet::from_sorted_validated(
+                                &elems,
+                            ),
+                        )
+                    } else {
+                        let mut sorted_refs: Vec<&Term> = elems.iter().collect();
+                        sorted_refs.sort_by(|a, b| crate::native::term::cmp_term(a, b));
+                        if sorted_refs
+                            .windows(2)
+                            .any(|w| w[0] == w[1] && w[0].is_ceil_free())
+                        {
+                            return Ok(PopAction::Completed(Term::bottom(*sort)));
+                        }
+                        Term::builtin_set(*sort, elems)
+                    }
                 } else {
                     original.clone()
                 };
-                Ok(PopAction::Completed(rebuilt.with_evaluated()))
+                Ok(PopAction::Completed(rebuilt.into_evaluated()))
             }
             SimplifyFrame::BuiltinMap {
                 original,
@@ -2192,11 +2214,33 @@ impl<'a> Simplifier<'a> {
                     .unwrap_or(u64::MAX)
                     .saturating_mul(std::mem::size_of::<(Term, Term)>() as u64);
                 ctx.polls.charge_memory(bytes, "simplify BuiltinMap")?;
-                Term::builtin_map(sort, std::mem::take(simplified))
+                let mut entries_out = std::mem::take(simplified);
+                if entries_out.iter().all(|(k, _)| k.is_canonical_key()) {
+                    entries_out.sort_by(|(ka, _), (kb, _)| crate::native::term::cmp_term(ka, kb));
+                    if entries_out.windows(2).any(|w| w[0].0 == w[1].0) {
+                        return Ok(PopAction::Completed(Term::bottom(sort)));
+                    }
+                    Term::builtin_map_persistent(
+                        sort,
+                        crate::native::collections::PersistentMap::from_sorted_validated(
+                            &entries_out,
+                        ),
+                    )
+                } else {
+                    let mut key_refs: Vec<&Term> = entries_out.iter().map(|(k, _)| k).collect();
+                    key_refs.sort_by(|a, b| crate::native::term::cmp_term(a, b));
+                    if key_refs
+                        .windows(2)
+                        .any(|w| w[0] == w[1] && w[0].is_ceil_free())
+                    {
+                        return Ok(PopAction::Completed(Term::bottom(sort)));
+                    }
+                    Term::builtin_map(sort, entries_out)
+                }
             } else {
                 original.clone()
             };
-            Ok(PopAction::Completed(rebuilt.with_evaluated()))
+            Ok(PopAction::Completed(rebuilt.into_evaluated()))
         } else {
             *pending_key = Some(child_result);
             Ok(PopAction::NextChild(entries[*next_idx].1.clone()))
@@ -2409,13 +2453,15 @@ impl<'a> Simplifier<'a> {
             theory,
             Some(symbol.id()),
             args,
-            |bucket, group| {
-                ctx.coverage.record_bucket(bucket);
-                if group.rules.is_empty() {
+            |buckets, group| {
+                for bucket in buckets.iter() {
+                    ctx.coverage.record_bucket(bucket);
+                }
+                if group.is_empty() {
                     return ControlFlow::Continue(());
                 }
                 let mut blocked_by_symbolic = false;
-                for &rule_id in group.rules {
+                for rule_id in group.rules() {
                     let rule_scope = ctx.coverage.enter_rule(rule_id, ctx.polls.polls());
                     if let Err(reason) = ctx.polls.poll() {
                         ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
@@ -3143,7 +3189,7 @@ fn normalize_injection(
             if *inner_from == to {
                 return inner_child.clone();
             }
-            return Term::injection(*inner_from, to, inner_child.clone()).with_evaluated();
+            return Term::injection(*inner_from, to, inner_child.clone()).into_evaluated();
         }
     }
     let unchanged = matches!(
@@ -3153,7 +3199,7 @@ fn normalize_injection(
     if unchanged {
         original.with_evaluated()
     } else {
-        Term::injection(from, to, child.clone()).with_evaluated()
+        Term::injection(from, to, child.clone()).into_evaluated()
     }
 }
 
@@ -4319,5 +4365,97 @@ mod tests {
             )
             .expect("capped run succeeds");
         assert_eq!(capped.stop_reason, StopReason::PollLimit);
+    }
+
+    #[test]
+    fn simplify_builtin_map_and_set_collapse_duplicates_and_preserve_persistent_btree() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(78));
+        let sort_int = table.intern_sort("SortInt").id();
+        let sort_kitem = table.intern_sort("SortKItem").id();
+        let sort_bool = table.intern_sort("SortBool").id();
+        let sort_map = table.intern_sort("SortMap").id();
+        let sort_set = table.intern_sort("SortSet").id();
+
+        let mk_one = table.intern_symbol("mkOne", &[], sort_int, SymbolFlags::FUNCTION, None);
+        let mk_two = table.intern_symbol("mkTwo", &[], sort_int, SymbolFlags::FUNCTION, None);
+        let map_in_keys = table.intern_symbol(
+            "LblMapInKeys",
+            &[sort_kitem, sort_map],
+            sort_bool,
+            SymbolFlags::FUNCTION,
+            Some(lookup_hook("MAP.in_keys").expect("MAP.in_keys").id),
+        );
+
+        let rules = [
+            CompiledRule::new(
+                RuleId::new(0),
+                TheoryKind::Function,
+                Term::application(mk_one.clone(), []),
+                Term::int_literal(sort_int, 1),
+            ),
+            CompiledRule::new(
+                RuleId::new(1),
+                TheoryKind::Function,
+                Term::application(mk_two.clone(), []),
+                Term::int_literal(sort_int, 2),
+            ),
+        ];
+        let index = RuleIndex::build(&rules);
+        let simplifier = Simplifier::new(&table, &rules, &index);
+        let inj = |t: Term| Term::injection(sort_int, sort_kitem, t);
+        let k1_uneval = inj(Term::application(mk_one, []));
+        let k2_uneval = inj(Term::application(mk_two, []));
+        let k1_lit = inj(Term::int_literal(sort_int, 1));
+        let val = inj(Term::int_literal(sort_int, 99));
+
+        // 1. Duplicate keys after simplification collapse to Bottom for both BuiltinMap and BuiltinSet.
+        let dup_map = Term::builtin_map(
+            sort_map,
+            vec![(k1_lit.clone(), val.clone()), (k1_uneval.clone(), val.clone())],
+        );
+        let out_dup_map = simplifier
+            .simplify_term(
+                &dup_map,
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded(),
+                CoverageConfig::default(),
+            )
+            .expect("dup map simplifies");
+        assert!(
+            matches!(out_dup_map.state.term.kind(), super::TermKind::Bottom { .. }),
+            "duplicate keys after BuiltinMap simplification must collapse to Bottom, got {:?}",
+            out_dup_map.state.term
+        );
+
+        let dup_set = Term::builtin_set(sort_set, vec![k1_lit.clone(), k1_uneval]);
+        let out_dup_set = simplifier
+            .simplify_term(
+                &dup_set,
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded(),
+                CoverageConfig::default(),
+            )
+            .expect("dup set simplifies");
+        assert!(
+            matches!(out_dup_set.state.term.kind(), super::TermKind::Bottom { .. }),
+            "duplicate elements after BuiltinSet simplification must collapse to Bottom, got {:?}",
+            out_dup_set.state.term
+        );
+
+        // 2. Distinct canonical keys rebuild as validated PersistentMap preserving IS_CEIL_FREE so MAP.in_keys evaluates.
+        let ok_map = Term::builtin_map(
+            sort_map,
+            vec![(k1_lit.clone(), val.clone()), (k2_uneval, val)],
+        );
+        let query = Term::application(map_in_keys, [k1_lit, ok_map]);
+        let out_query = simplifier
+            .simplify_term(
+                &query,
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded(),
+                CoverageConfig::default(),
+            )
+            .expect("in_keys query simplifies");
+        assert_eq!(out_query.state.term, Term::bool_literal(sort_bool, true));
     }
 }

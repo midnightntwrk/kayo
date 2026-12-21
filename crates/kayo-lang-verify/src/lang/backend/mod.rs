@@ -3,38 +3,13 @@
 
 pub mod lean;
 pub mod native;
-pub mod symbolic;
+pub use kayo_lang_kore as symbolic;
 pub mod tooling;
+
+pub use kayo_lang_core::lang::backend_api::{Backend, BackendOutput, EmittedFile};
 
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
-
-/// Relative file path + UTF-8 source contents emitted by a backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmittedFile {
-    /// Relative path inside the backend's output directory.
-    pub path: String,
-    /// Emitted source contents.
-    pub contents: String,
-}
-
-/// Collection of files emitted by a single backend.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct BackendOutput {
-    /// Generated files in deterministic order.
-    pub files: Vec<EmittedFile>,
-}
-
-/// Uniform interface implemented by all 4 sibling backends (`SymbolicLayer`, `NativeLayer`,
-/// `LeanLayer`, `ToolingLayer`).
-pub trait Backend {
-    /// Emit files for a sealed [`CoreProgram`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LangError::Backend`] if emission fails.
-    fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError>;
-}
 
 /// Runs lightweight dry-run backend refusal checks (Lean, Native, Tooling) without materializing
 /// full emitted Lean/Rust source text.
@@ -138,7 +113,8 @@ pub(crate) fn collect_pat_vars(pat: &crate::lang::core_ir::Pat, out: &mut BTreeS
         }
         Pat::Wild
         | Pat::Int(_)
-        | Pat::BigInt(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
         | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)

@@ -153,6 +153,38 @@ pub enum BuiltinOp {
     FloatCast(FloatWidth, FloatWidth),
     /// Read the source extent stored in a concrete syntax tree.
     SpanOf,
+    /// `W::clz` count of leading zero bits.
+    IntClz(IntWidth),
+    /// `W::ctz` count of trailing zero bits.
+    IntCtz(IntWidth),
+    /// `W::popcnt` count of one bits.
+    IntPopcnt(IntWidth),
+    /// `W::rotl` rotate left by `k mod N`.
+    IntRotl(IntWidth),
+    /// `W::rotr` rotate right by `k mod N`.
+    IntRotr(IntWidth),
+    /// `W::lt_s` two's-complement signed less-than.
+    IntLtS(IntWidth),
+    /// `W::le_s` two's-complement signed less-or-equal.
+    IntLeS(IntWidth),
+    /// `W::gt_s` two's-complement signed greater-than.
+    IntGtS(IntWidth),
+    /// `W::ge_s` two's-complement signed greater-or-equal.
+    IntGeS(IntWidth),
+    /// `W::div_s` truncating signed division (refuses `div-by-zero` and `signed-div-overflow`).
+    IntDivS(IntWidth),
+    /// `W::rem_s` truncating signed remainder (refuses `div-by-zero`; `rem_s(MIN, -1) = 0`).
+    IntRemS(IntWidth),
+    /// `W::checked_div_s` signed division returning `Option`.
+    IntCheckedDivS(IntWidth),
+    /// `W::checked_rem_s` signed remainder returning `Option`.
+    IntCheckedRemS(IntWidth),
+    /// `W::shr_s_masked` arithmetic shift right by `k mod N`.
+    IntShrSMasked(IntWidth),
+    /// `W::shr_s_sat` arithmetic shift right by `min(k, N - 1)`.
+    IntShrSSat(IntWidth),
+    /// `W::sext` sign-extend from the low `n` bits (refuses `sext-zero-width`).
+    IntSext(IntWidth),
 }
 impl BuiltinOp {
     #[expect(clippy::too_many_lines, reason = "exhaustive builtin namespace lookup")]
@@ -255,10 +287,111 @@ impl BuiltinOp {
                     "saturating_sub" => Self::IntSaturatingSub(w),
                     "saturating_mul" => Self::IntSaturatingMul(w),
                     "to_str" => Self::IntToStr(w),
+                    _ if w.supports_fixed_width_bits() => match op {
+                        "clz" => Self::IntClz(w),
+                        "ctz" => Self::IntCtz(w),
+                        "popcnt" => Self::IntPopcnt(w),
+                        "rotl" => Self::IntRotl(w),
+                        "rotr" => Self::IntRotr(w),
+                        "lt_s" => Self::IntLtS(w),
+                        "le_s" => Self::IntLeS(w),
+                        "gt_s" => Self::IntGtS(w),
+                        "ge_s" => Self::IntGeS(w),
+                        "div_s" => Self::IntDivS(w),
+                        "rem_s" => Self::IntRemS(w),
+                        "checked_div_s" => Self::IntCheckedDivS(w),
+                        "checked_rem_s" => Self::IntCheckedRemS(w),
+                        "shr_s_masked" => Self::IntShrSMasked(w),
+                        "shr_s_sat" => Self::IntShrSSat(w),
+                        "sext" => Self::IntSext(w),
+                        _ => return None,
+                    },
                     _ => return None,
                 }
             }
         })
+    }
+
+    /// Whether this builtin is one of the two's-complement fixed-width bit operations.
+    #[must_use]
+    pub const fn is_fixed_width_bit_op(self) -> bool {
+        self.fixed_width_bit_op().is_some()
+    }
+
+    /// Width of a two's-complement fixed-width bit operation.
+    #[must_use]
+    pub const fn fixed_width_bit_op(self) -> Option<IntWidth> {
+        match self {
+            Self::IntClz(w)
+            | Self::IntCtz(w)
+            | Self::IntPopcnt(w)
+            | Self::IntRotl(w)
+            | Self::IntRotr(w)
+            | Self::IntLtS(w)
+            | Self::IntLeS(w)
+            | Self::IntGtS(w)
+            | Self::IntGeS(w)
+            | Self::IntDivS(w)
+            | Self::IntRemS(w)
+            | Self::IntCheckedDivS(w)
+            | Self::IntCheckedRemS(w)
+            | Self::IntShrSMasked(w)
+            | Self::IntShrSSat(w)
+            | Self::IntSext(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Surface operation name (`clz`, `div_s`, ...) of a fixed-width bit operation.
+    #[must_use]
+    pub const fn fixed_width_op_name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::IntClz(_) => "clz",
+            Self::IntCtz(_) => "ctz",
+            Self::IntPopcnt(_) => "popcnt",
+            Self::IntRotl(_) => "rotl",
+            Self::IntRotr(_) => "rotr",
+            Self::IntLtS(_) => "lt_s",
+            Self::IntLeS(_) => "le_s",
+            Self::IntGtS(_) => "gt_s",
+            Self::IntGeS(_) => "ge_s",
+            Self::IntDivS(_) => "div_s",
+            Self::IntRemS(_) => "rem_s",
+            Self::IntCheckedDivS(_) => "checked_div_s",
+            Self::IntCheckedRemS(_) => "checked_rem_s",
+            Self::IntShrSMasked(_) => "shr_s_masked",
+            Self::IntShrSSat(_) => "shr_s_sat",
+            Self::IntSext(_) => "sext",
+            _ => return None,
+        })
+    }
+}
+
+/// Surface names of the two's-complement fixed-width bit operations.
+pub const FIXED_WIDTH_BIT_OPS: &[&str] = &[
+    "clz",
+    "ctz",
+    "popcnt",
+    "rotl",
+    "rotr",
+    "lt_s",
+    "le_s",
+    "gt_s",
+    "ge_s",
+    "div_s",
+    "rem_s",
+    "checked_div_s",
+    "checked_rem_s",
+    "shr_s_masked",
+    "shr_s_sat",
+    "sext",
+];
+
+impl IntWidth {
+    /// Whether the two's-complement fixed-width bit operations are defined on this width.
+    #[must_use]
+    pub const fn supports_fixed_width_bits(self) -> bool {
+        matches!(self, Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::U256)
     }
 }
 impl IntWidth {
@@ -287,7 +420,23 @@ impl BuiltinOp {
             | Self::IntSaturatingSub(w)
             | Self::IntSaturatingMul(w)
             | Self::IntToStr(w)
-            | Self::IntCast(w, _) => Some(w),
+            | Self::IntCast(w, _)
+            | Self::IntClz(w)
+            | Self::IntCtz(w)
+            | Self::IntPopcnt(w)
+            | Self::IntRotl(w)
+            | Self::IntRotr(w)
+            | Self::IntLtS(w)
+            | Self::IntLeS(w)
+            | Self::IntGtS(w)
+            | Self::IntGeS(w)
+            | Self::IntDivS(w)
+            | Self::IntRemS(w)
+            | Self::IntCheckedDivS(w)
+            | Self::IntCheckedRemS(w)
+            | Self::IntShrSMasked(w)
+            | Self::IntShrSSat(w)
+            | Self::IntSext(w) => Some(w),
             Self::U256ToHex | Self::U256FromHex => Some(IntWidth::U256),
             Self::MapEmpty
             | Self::MapInsert

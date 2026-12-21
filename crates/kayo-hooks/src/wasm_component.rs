@@ -16,13 +16,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
-use wasmtime::component::{Component, ComponentExportIndex, Linker, Val};
+use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker, Val};
 use wasmtime::{Config, Engine, Store};
 
 use crate::HookError;
 use crate::guest::{
-    COMPONENT_ENGINE_ID, ComponentVal, GUEST_ENGINE_ID, GuestPoolConfig, WasmBinaryKind,
-    to_wit_kebab,
+    COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, ComponentVal, GUEST_ENGINE_ID,
+    GuestPoolConfig, WasmBinaryKind, guest_module_identity, guest_runtime_digest, to_wit_kebab,
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
@@ -56,13 +56,23 @@ struct ExportedHookFn {
 /// exported interface instance) without host-side proc-macro code generation.
 pub struct WasmComponentDispatcher {
     engine: Engine,
-    component: Component,
-    linker: Linker<ComponentStoreState>,
+    instance_pre: InstancePre<ComponentStoreState>,
     config: GuestPoolConfig,
     exports: Vec<ExportedHookFn>,
     wasm_bytes: Vec<u8>,
+    module_identity: [u8; 32],
+    runtime_digest: [u8; 32],
     active_calls: AtomicU32,
     invocations: AtomicU64,
+}
+
+fn pre_instantiate(
+    linker: &Linker<ComponentStoreState>,
+    component: &Component,
+) -> Result<InstancePre<ComponentStoreState>, HookError> {
+    linker
+        .instantiate_pre(component)
+        .map_err(|err| HookError::GuestTrap(format!("failed to pre-instantiate component: {err}")))
 }
 
 impl fmt::Debug for WasmComponentDispatcher {
@@ -109,13 +119,17 @@ impl WasmComponentDispatcher {
             ));
         }
 
+        let instance_pre = pre_instantiate(&Linker::new(&engine), &component)?;
+        let module_identity =
+            guest_module_identity(COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &[wasm_bytes]);
         Ok(Self {
-            linker: Linker::new(&engine),
             engine,
-            component,
+            instance_pre,
             config,
             exports,
             wasm_bytes: wasm_bytes.to_vec(),
+            module_identity,
+            runtime_digest: guest_runtime_digest(module_identity, &config, &[]),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
@@ -203,22 +217,47 @@ impl WasmComponentDispatcher {
             ));
         }
 
+        let mut provider_ids: Vec<[u8; 32]> = providers.iter().map(|p| p.module_identity).collect();
+        provider_ids.sort_unstable();
+        let mut identity_parts: Vec<&[u8]> = Vec::with_capacity(1 + provider_ids.len());
+        identity_parts.push(wasm_bytes);
+        identity_parts.extend(provider_ids.iter().map(<[u8; 32]>::as_slice));
+        let module_identity =
+            guest_module_identity(COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &identity_parts);
+        let provider_digests: Vec<[u8; 32]> = providers.iter().map(|p| p.runtime_digest).collect();
+        let instance_pre = pre_instantiate(&linker, &component)?;
+
         Ok(Self {
             engine,
-            component,
-            linker,
+            instance_pre,
             config,
             exports,
             wasm_bytes: wasm_bytes.to_vec(),
+            module_identity,
+            runtime_digest: guest_runtime_digest(module_identity, &config, &provider_digests),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
     }
 
-    /// Returns the raw `.wasm` component bytes for content-addressed cache keying.
+    /// Returns the [`crate::guest_runtime_digest`] of this component: its bytes, engine, target,
+    /// pool configuration, and (recursively) the sorted runtime digests of linked providers.
+    #[must_use]
+    pub const fn runtime_digest(&self) -> [u8; 32] {
+        self.runtime_digest
+    }
+
+    /// Returns the raw `.wasm` component bytes.
     #[must_use]
     pub fn wasm_bytes(&self) -> &[u8] {
         &self.wasm_bytes
+    }
+
+    /// Returns the cache identity of this component (bytes, linked provider identities, engine
+    /// id and profile, Wasmtime version); see [`crate::guest_module_identity`].
+    #[must_use]
+    pub const fn module_identity(&self) -> [u8; 32] {
+        self.module_identity
     }
 
     /// Reads, compiles, and validates a pure WebAssembly Component from a `.wasm` file on disk.
@@ -348,8 +387,8 @@ impl WasmComponentDispatcher {
             .map_err(|err| HookError::GuestTrap(format!("failed to set component fuel: {err}")))?;
 
         let instance = self
-            .linker
-            .instantiate(&mut store, &self.component)
+            .instance_pre
+            .instantiate(&mut store)
             .map_err(|e| classify_wasmtime_error(&e))?;
 
         let func = instance.get_func(&mut store, target.index).ok_or_else(|| {
@@ -418,7 +457,7 @@ pub enum WasmHookRuntime {
     Component(Box<WasmComponentDispatcher>),
     /// Core WebAssembly Guest Plugin ABI v1 module executed via `wasmtime`.
     #[cfg(feature = "wasm-hooks")]
-    CoreModule(WasmGuestDispatcher),
+    CoreModule(Box<WasmGuestDispatcher>),
 }
 
 impl WasmHookRuntime {
@@ -440,6 +479,27 @@ impl WasmHookRuntime {
             Self::Component(_) => COMPONENT_ENGINE_ID,
             #[cfg(feature = "wasm-hooks")]
             Self::CoreModule(_) => GUEST_ENGINE_ID,
+        }
+    }
+
+    /// Returns the cache identity of the loaded binary (see [`crate::guest_module_identity`]).
+    #[must_use]
+    pub const fn module_identity(&self) -> [u8; 32] {
+        match self {
+            Self::Component(c) => c.module_identity(),
+            #[cfg(feature = "wasm-hooks")]
+            Self::CoreModule(m) => m.module_identity(),
+        }
+    }
+
+    /// Returns the [`crate::guest_runtime_digest`] of the loaded binary, covering linked
+    /// providers, target, and pool configuration.
+    #[must_use]
+    pub const fn runtime_digest(&self) -> [u8; 32] {
+        match self {
+            Self::Component(c) => c.runtime_digest(),
+            #[cfg(feature = "wasm-hooks")]
+            Self::CoreModule(m) => m.runtime_digest(),
         }
     }
 
@@ -467,9 +527,9 @@ impl WasmHookRuntime {
             Some(WasmBinaryKind::CoreModule) => {
                 #[cfg(feature = "wasm-hooks")]
                 {
-                    Ok(Self::CoreModule(WasmGuestDispatcher::from_wasm_bytes(
-                        bytes, config,
-                    )?))
+                    Ok(Self::CoreModule(Box::new(
+                        WasmGuestDispatcher::from_wasm_bytes(bytes, config)?,
+                    )))
                 }
                 #[cfg(not(feature = "wasm-hooks"))]
                 {
@@ -515,6 +575,9 @@ fn build_pure_component_engine() -> Result<Engine, HookError> {
     cfg.consume_fuel(true);
     cfg.wasm_relaxed_simd(false);
     cfg.cranelift_nan_canonicalization(true);
+    cfg.wasm_gc(false);
+    cfg.wasm_memory64(false);
+    cfg.wasm_exceptions(false);
     #[cfg(target_arch = "wasm32")]
     {
         cfg.target("pulley32").map_err(|err| {
@@ -1065,6 +1128,79 @@ mod tests {
             .invoke_typed(None, "run", &[crate::guest::ComponentVal::U32(5)])
             .expect("exact match executes");
         assert_eq!(out, crate::guest::ComponentVal::U32(15));
+    }
+
+    #[test]
+    fn linked_runtime_digest_folds_provider_code_and_ignores_order() {
+        let provider = |iface: &str, delta: u32| {
+            encode_wat(&format!(
+                r#"(component
+                    (core module $m
+                        (func (export "calc") (param i32) (result i32)
+                            (i32.add (local.get 0) (i32.const {delta}))
+                        )
+                    )
+                    (core instance $i (instantiate $m))
+                    (func $calc (param "x" u32) (result u32)
+                        (canon lift (core func $i "calc"))
+                    )
+                    (instance $math (export "calc" (func $calc)))
+                    (export "{iface}" (instance $math))
+                )"#
+            ))
+        };
+        let consumer = encode_wat(
+            r#"(component
+                (import "foo:a/math@0.1.0" (instance $math
+                    (export "calc" (func (param "x" u32) (result u32)))
+                ))
+                (core func $calc (canon lower (func $math "calc")))
+                (core module $m
+                    (import "env" "calc" (func $c (param i32) (result i32)))
+                    (func (export "run") (param i32) (result i32)
+                        (call $c (local.get 0))
+                    )
+                )
+                (core instance $env (export "calc" (func $calc)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "x" u32) (result u32)
+                    (canon lift (core func $i "run"))
+                )
+            )"#,
+        );
+        let load = |bytes: &[u8]| {
+            std::sync::Arc::new(
+                WasmComponentDispatcher::from_wasm_bytes(bytes, GuestPoolConfig::default())
+                    .expect("provider compiles"),
+            )
+        };
+        let a10 = load(&provider("foo:a/math@0.1.0", 10));
+        let a11 = load(&provider("foo:a/math@0.1.0", 11));
+        let other = load(&provider("foo:z/other@0.1.0", 1));
+        let link = |providers: &[std::sync::Arc<WasmComponentDispatcher>]| {
+            WasmComponentDispatcher::from_linked_components(&consumer, providers, GuestPoolConfig::default())
+                .expect("links")
+        };
+
+        let with_a10 = link(&[std::sync::Arc::clone(&a10), std::sync::Arc::clone(&other)]);
+        let with_a10_rev = link(&[std::sync::Arc::clone(&other), std::sync::Arc::clone(&a10)]);
+        let with_a11 = link(&[std::sync::Arc::clone(&a11), std::sync::Arc::clone(&other)]);
+
+        assert_eq!(with_a10.wasm_bytes(), with_a11.wasm_bytes(), "consumer bytes alone cannot key the cache");
+        assert_ne!(with_a10.runtime_digest(), with_a11.runtime_digest());
+        assert_ne!(with_a10.module_identity(), with_a11.module_identity());
+        assert_eq!(with_a10.runtime_digest(), with_a10_rev.runtime_digest());
+        assert_eq!(with_a10.module_identity(), with_a10_rev.module_identity());
+
+        let run = |d: &WasmComponentDispatcher| d.invoke_typed(None, "run", &[crate::guest::ComponentVal::U32(5)]);
+        assert_eq!(run(&with_a10).expect("runs"), crate::guest::ComponentVal::U32(15));
+        assert_eq!(run(&with_a11).expect("runs"), crate::guest::ComponentVal::U32(16));
+
+        let nested = std::sync::Arc::new(with_a10);
+        let wrapper_digest = |inner: &std::sync::Arc<WasmComponentDispatcher>| {
+            crate::guest::guest_runtime_digest(inner.module_identity(), &GuestPoolConfig::default(), &[inner.runtime_digest()])
+        };
+        assert_ne!(wrapper_digest(&nested), wrapper_digest(&std::sync::Arc::new(with_a11)));
     }
 
     #[test]

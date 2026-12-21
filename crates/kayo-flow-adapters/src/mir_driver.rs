@@ -137,7 +137,7 @@ enum MirTermJson {
     },
     SwitchInt {
         discr: MirOpJson,
-        branches: Vec<(u64, u32)>,
+        branches: Vec<(u128, u32)>,
         otherwise: u32,
     },
     Assert {
@@ -570,18 +570,30 @@ fn try_parse_mir_term(
         && let Some((discr_str, arrow_rest)) = rest.split_once(") -> [")
     {
         let discr = parse_mir_operand(discr_str)?;
-        let inner = arrow_rest.strip_suffix(']').unwrap_or(arrow_rest);
+        let inner = arrow_rest
+            .strip_suffix(']')
+            .ok_or_else(|| format!("unterminated switchInt targets in `{s}`"))?;
         let mut branches = Vec::new();
-        let mut otherwise = 0_u32;
+        let mut otherwise = None;
         for part in inner.split(',') {
             let p = part.trim();
             if let Some(ow) = p.strip_prefix("otherwise:") {
-                otherwise = parse_bb_num(ow)?;
-            } else if let Some((val_s, bb_s)) = p.split_once(':') {
-                let v = val_s.trim().parse::<u64>().unwrap_or(0);
+                if otherwise.replace(parse_bb_num(ow)?).is_some() {
+                    return Err(format!("duplicate switchInt otherwise in `{s}`"));
+                }
+            } else {
+                let (val_s, bb_s) = p
+                    .split_once(':')
+                    .ok_or_else(|| format!("malformed switchInt arm `{p}` in `{s}`"))?;
+                let v = val_s
+                    .trim()
+                    .parse::<u128>()
+                    .map_err(|e| format!("bad switchInt value `{}` in `{s}`: {e}", val_s.trim()))?;
                 branches.push((v, parse_bb_num(bb_s)?));
             }
         }
+        let otherwise =
+            otherwise.ok_or_else(|| format!("switchInt missing otherwise target in `{s}`"))?;
         return Ok(Some(MirTermJson::SwitchInt {
             discr,
             branches,
@@ -1008,4 +1020,49 @@ pub fn project_mir_outcome(out: &CanonicalOutcome) -> String {
         }
     }
     value.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn switch(s: &str) -> Result<Option<MirTermJson>, String> {
+        try_parse_mir_term(s, &BTreeMap::new())
+    }
+
+    #[test]
+    fn switch_int_arms_parse_as_u128() {
+        let max = u128::MAX;
+        let term = switch(&format!(
+            "switchInt(move _2) -> [0: bb1, {max}: bb2, otherwise: bb3]"
+        ))
+        .expect("parses")
+        .expect("is a terminator");
+        match term {
+            MirTermJson::SwitchInt {
+                branches,
+                otherwise,
+                ..
+            } => {
+                assert_eq!(branches, vec![(0, 1), (max, 2)]);
+                assert_eq!(otherwise, 3);
+            }
+            other => panic!("expected switchInt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn switch_int_fails_closed_on_malformed_arms() {
+        for bad in [
+            "switchInt(move _2) -> [-1: bb1, otherwise: bb2]",
+            "switchInt(move _2) -> [x: bb1, otherwise: bb2]",
+            "switchInt(move _2) -> [340282366920938463463374607431768211456: bb1, otherwise: bb2]",
+            "switchInt(move _2) -> [0 bb1, otherwise: bb2]",
+            "switchInt(move _2) -> [0: bb1]",
+            "switchInt(move _2) -> [0: bb1, otherwise: bb2, otherwise: bb3]",
+            "switchInt(move _2) -> [0: bb1, otherwise: bb2",
+        ] {
+            assert!(switch(bad).is_err(), "must refuse `{bad}`");
+        }
+    }
 }

@@ -1357,6 +1357,7 @@ fn build_rat_term(sym: &Symbol, int_sort: SortId, num: SmallInt, den: SmallInt) 
     ))
 }
 
+#[expect(clippy::too_many_lines, reason = "rational hook dispatch covering arithmetic, power, and normalized comparisons")]
 pub(crate) fn eval_rat_hook(name: &str, result_sort: SortId, args: &[Term]) -> HookEval {
     match (name, args) {
         ("RAT.pow", [base_term, exp_term]) => {
@@ -1389,6 +1390,12 @@ pub(crate) fn eval_rat_hook(name: &str, result_sort: SortId, args: &[Term]) -> H
         (op, [lhs_term, rhs_term]) => {
             let (Some((sym, int_sort, n1, d1)), Some((_, _, n2, d2))) =
                 (parse_rat_term(lhs_term), parse_rat_term(rhs_term))
+            else {
+                return HookEval::Symbolic;
+            };
+            // Cross-multiplication preserves order only under positive denominators, so both
+            // operands are normalized first (`a/-b < c/d` must not flip).
+            let (Some((n1, d1)), Some((n2, d2))) = (normalize_rat(n1, d1), normalize_rat(n2, d2))
             else {
                 return HookEval::Symbolic;
             };
@@ -1454,5 +1461,87 @@ pub(crate) fn eval_rat_hook(name: &str, result_sort: SortId, args: &[Term]) -> H
             }
         }
         _ => HookEval::Symbolic,
+    }
+}
+
+#[cfg(test)]
+mod rat_tests {
+    use super::eval_rat_hook;
+    use crate::native::hooks_eval::HookEval;
+    use crate::native::symbol::{DefinitionEpoch, SortId, Symbol, SymbolFlags, SymbolTable};
+    use crate::native::term::{Term, TermKind};
+
+    struct RatFx {
+        int: SortId,
+        boolean: SortId,
+        rat_sort: SortId,
+        rat: Symbol,
+    }
+
+    fn fx() -> RatFx {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(1));
+        let int = table.intern_sort("SortInt").id();
+        let boolean = table.intern_sort("SortBool").id();
+        let rat_sort = table.intern_sort("SortRat").id();
+        let rat = table.intern_symbol("Lblrat", &[int, int], rat_sort, SymbolFlags::CONSTRUCTOR, None);
+        RatFx {
+            int,
+            boolean,
+            rat_sort,
+            rat,
+        }
+    }
+
+    fn q(fx: &RatFx, n: i64, d: i64) -> Term {
+        Term::application(
+            fx.rat.clone(),
+            [Term::int_literal(fx.int, n), Term::int_literal(fx.int, d)],
+        )
+    }
+
+    fn truth(fx: &RatFx, op: &str, l: &Term, r: &Term) -> bool {
+        match eval_rat_hook(op, fx.boolean, &[l.clone(), r.clone()]) {
+            HookEval::Result(t) => match t.kind() {
+                TermKind::Bool(b) => *b,
+                other => panic!("{op} returned non-bool {other:?}"),
+            },
+            other => panic!("{op} did not evaluate: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rat_comparisons_respect_negative_denominators() {
+        let fx = fx();
+        let minus_half = q(&fx, 1, -2);
+        let third = q(&fx, 1, 3);
+        let also_minus_half = q(&fx, -1, 2);
+        let minus_third_twisted = q(&fx, -1, -3);
+        assert!(truth(&fx, "RAT.lt", &minus_half, &third), "-1/2 < 1/3");
+        assert!(!truth(&fx, "RAT.gt", &minus_half, &third));
+        assert!(truth(&fx, "RAT.le", &minus_half, &third));
+        assert!(!truth(&fx, "RAT.ge", &minus_half, &third));
+        assert!(truth(&fx, "RAT.gt", &third, &minus_half));
+        assert!(truth(&fx, "RAT.eq", &minus_half, &also_minus_half));
+        assert!(truth(&fx, "RAT.le", &minus_half, &also_minus_half));
+        assert!(truth(&fx, "RAT.eq", &third, &minus_third_twisted), "-1/-3 = 1/3");
+        assert!(truth(&fx, "RAT.lt", &q(&fx, 2, -3), &q(&fx, 1, -3)), "-2/3 < -1/3");
+    }
+
+    #[test]
+    fn rat_min_max_respect_negative_denominators() {
+        let fx = fx();
+        let minus_half = q(&fx, 1, -2);
+        let third = q(&fx, 1, 3);
+        let HookEval::Result(min) =
+            eval_rat_hook("RAT.min", fx.rat_sort, &[minus_half.clone(), third.clone()])
+        else {
+            panic!("RAT.min evaluates");
+        };
+        assert_eq!(min, q(&fx, -1, 2), "min is -1/2 in canonical form");
+        let HookEval::Result(max) = eval_rat_hook("RAT.max", fx.rat_sort, &[minus_half, third])
+        else {
+            panic!("RAT.max evaluates");
+        };
+        assert_eq!(max, q(&fx, 1, 3));
     }
 }

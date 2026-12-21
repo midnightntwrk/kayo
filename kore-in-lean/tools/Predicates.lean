@@ -331,7 +331,7 @@ def invalidPriorClash : IO Unit := do
   let x ← written body root start rs
   let host := Backend.runtime.host x
   expect "invalidPriorClash" (P1.refusal x == some Point.outside.entry &&
-    (Structural.priorClash host x).isSome && (Structural.beforeSearch host x).isNone)
+    (Structural.priorClash host x).isSome && (Structural.beforeSearch Backend.runtimeCompiler x).isNone)
   expect "invalidPriorClash CLI" ((← answer "invalidPriorClash" body root start rs) == refusal815)
 
 example := @DisputedWords.expansion_root_iff

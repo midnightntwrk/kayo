@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::native::symbol::{SortId, SortRef, Symbol, SymbolTable};
 use crate::native::term::{Term, TermKind};
 
-const EXTERNAL_HOOK_REGISTRY_DIGEST_DOMAIN: &[u8] = b"kayo-symbolic:v1:external-hook-registry";
+const EXTERNAL_HOOK_REGISTRY_DIGEST_DOMAIN: &[u8] = b"kayo-symbolic:v2:external-hook-registry";
 const GUEST_ABI_VERSION: u8 = 1;
 const MAX_VALUE_NESTING_DEPTH: usize = 128;
 
@@ -209,6 +209,7 @@ enum HookBindingKind {
         engine_identity: &'static str,
         fuel_per_call: u64,
         max_memory_bytes: usize,
+        module_identity: Option<[u8; 32]>,
     },
 }
 
@@ -303,6 +304,7 @@ impl ExternalHookRegistry {
         dispatcher: Arc<dyn GuestHookDispatch>,
     ) -> &mut Self {
         let engine_identity = dispatcher.engine_identity();
+        let module_identity = dispatcher.module_identity();
         let cfg = *dispatcher.pool_config();
         let func: ExternalHookFn = Arc::new(move |args: &[ExternalHookValue]| {
             if !dispatcher.supports_entry(entry) {
@@ -325,6 +327,7 @@ impl ExternalHookRegistry {
                     engine_identity,
                     fuel_per_call: cfg.fuel_per_call,
                     max_memory_bytes: cfg.max_memory_bytes,
+                    module_identity,
                 },
                 func,
             },
@@ -391,9 +394,29 @@ impl ExternalHookRegistry {
         (entry.func)(args)
     }
 
+    /// Returns [`Self::content_digest`] only when every binding is a guest dispatcher that names
+    /// its loaded code; host closures (and opaque custom dispatchers) cannot be keyed, so
+    /// persistent caches must bypass on `None`.
+    #[must_use]
+    pub fn cache_identity(&self) -> Option<ContentDigest> {
+        self.hooks
+            .values()
+            .all(|hook| {
+                matches!(
+                    hook.kind,
+                    HookBindingKind::GuestDispatcher {
+                        module_identity: Some(_),
+                        ..
+                    }
+                )
+            })
+            .then(|| self.content_digest())
+    }
+
     /// Computes a deterministic BLAKE3 [`ContentDigest`] over the sorted set of registered hook
-    /// names and binding kinds so [`crate::RuntimeConfig`] and caches distinguish engines with
-    /// different external hook bindings.
+    /// names, binding kinds, and guest module identities (module bytes, engine profile, Wasmtime
+    /// version) so [`crate::RuntimeConfig`] and caches distinguish engines with different
+    /// external hook bindings.
     #[must_use]
     pub fn content_digest(&self) -> ContentDigest {
         let mut hasher = Hasher::new();
@@ -417,6 +440,7 @@ impl ExternalHookRegistry {
                     engine_identity,
                     fuel_per_call,
                     max_memory_bytes,
+                    module_identity,
                 } => {
                     hasher.update(&[1_u8]);
                     hasher.update(&idx.0.to_le_bytes());
@@ -426,6 +450,15 @@ impl ExternalHookRegistry {
                     hasher.update(&fuel_per_call.to_le_bytes());
                     let mem = u64::try_from(max_memory_bytes).unwrap_or(u64::MAX);
                     hasher.update(&mem.to_le_bytes());
+                    match module_identity {
+                        Some(id) => {
+                            hasher.update(&[1_u8]);
+                            hasher.update(&id);
+                        }
+                        None => {
+                            hasher.update(&[0_u8]);
+                        }
+                    }
                 }
             }
         }
@@ -931,12 +964,12 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use kayo_bundle::NullTelemetrySink;
     use kayo_hooks::{
         EntryIndex, GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch,
         GuestPoolConfig, HookError, SmallInt,
     };
     use kayo_kore::{parse_definition, parse_pattern};
+    use kayo_telemetry::NullTelemetrySink;
 
     use crate::{
         ExecutionBudget, ExternalHookRegistry, ExternalHookValue, NativeSymbolicEngine,
@@ -1288,6 +1321,89 @@ endmodule []
                 strategy_used: GuestAllocationStrategy::Pooled,
             })
         }
+    }
+
+    struct IdentifiedGuest {
+        config: GuestPoolConfig,
+        identity: Option<[u8; 32]>,
+    }
+
+    impl GuestHookDispatch for IdentifiedGuest {
+        fn pool_config(&self) -> &GuestPoolConfig {
+            &self.config
+        }
+
+        fn module_identity(&self) -> Option<[u8; 32]> {
+            self.identity
+        }
+
+        fn supports_entry(&self, _entry: EntryIndex) -> bool {
+            false
+        }
+
+        fn invoke(
+            &self,
+            entry: EntryIndex,
+            _request_payload: &[u8],
+        ) -> Result<GuestCallResponse, HookError> {
+            Err(HookError::UnknownHook(format!("entry {}", entry.0)))
+        }
+    }
+
+    fn guest_registry(identity: Option<[u8; 32]>) -> ExternalHookRegistry {
+        ExternalHookRegistry::new().with_guest_dispatcher(
+            "WASM.hook",
+            EntryIndex(0),
+            Arc::new(IdentifiedGuest {
+                config: GuestPoolConfig::default(),
+                identity,
+            }),
+        )
+    }
+
+    #[test]
+    fn registry_cache_identity_none_with_host_closure() {
+        let empty = ExternalHookRegistry::new();
+        assert_eq!(empty.cache_identity(), Some(empty.content_digest()));
+
+        let host = ExternalHookRegistry::new().with_hook("CRYPTO.blake3", |_| Ok(None));
+        assert_eq!(host.cache_identity(), None, "host closures are unkeyable");
+
+        let guest = guest_registry(Some([7; 32]));
+        assert_eq!(guest.cache_identity(), Some(guest.content_digest()));
+
+        let opaque = guest_registry(None);
+        assert_eq!(opaque.cache_identity(), None, "opaque dispatchers are unkeyable");
+
+        let mixed = guest_registry(Some([7; 32])).with_hook("CRYPTO.blake3", |_| Ok(None));
+        assert_eq!(mixed.cache_identity(), None);
+    }
+
+    #[test]
+    fn registry_digest_differs_on_module_bytes() {
+        let wasm_a = kayo_hooks::guest_module_identity(
+            kayo_hooks::GUEST_ENGINE_ID,
+            kayo_hooks::CORE_ENGINE_PROFILE,
+            &[b"module-a"],
+        );
+        let wasm_b = kayo_hooks::guest_module_identity(
+            kayo_hooks::GUEST_ENGINE_ID,
+            kayo_hooks::CORE_ENGINE_PROFILE,
+            &[b"module-b"],
+        );
+        assert_eq!(
+            guest_registry(Some(wasm_a)).content_digest(),
+            guest_registry(Some(wasm_a)).content_digest()
+        );
+        assert_ne!(
+            guest_registry(Some(wasm_a)).content_digest(),
+            guest_registry(Some(wasm_b)).content_digest(),
+            "same name, entry and fuel with different .wasm must not share a key"
+        );
+        assert_ne!(
+            guest_registry(None).content_digest(),
+            guest_registry(Some(wasm_a)).content_digest()
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! `[entry, arg, ...]` or a batch of such arrays. Pairs and lists are arrays,
 //! integers are decimal strings (including unbounded values).
 
-use super::backend::native::{emit_coverage_lib, emit_runner_lib, types::rust_ident};
-use super::compare::{CanonicalOutcome, native_rustc, validate_native_lib};
+use super::backend::native::{emit_coverage_lib, emit_runner_lib, types::prefixed_ident};
+use super::compare::{CanonicalOutcome, validate_native_lib};
 use super::core_ir::{CalleeTarget, CoreProgram, Expr, FnDecl, IntWidth, TestDecl, TypeExpr};
 use super::coverage::RichCaseCoverage;
 use kayo_process::ProcessSpec;
@@ -11,7 +11,6 @@ use serde_json::Value;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 pub(super) const RUNTIME: &str = include_str!("../../../kayo-native-rt/src/lib.rs");
 pub(super) const FLOAT: &str = include_str!("../../../kayo-native-rt/src/float.rs");
@@ -64,18 +63,7 @@ const PROFILE: &[&str] = &[
 ];
 
 pub(super) fn rustc_version() -> Option<&'static str> {
-    static VERSION: OnceLock<Option<String>> = OnceLock::new();
-    VERSION
-        .get_or_init(|| {
-            let out = ProcessSpec::new("rustc")
-                .arg("-vV")
-                .timeout(std::time::Duration::from_secs(15))
-                .without_concurrency_limit()
-                .run()
-                .ok()?;
-            out.success().then(|| out.stdout_lossy())
-        })
-        .as_deref()
+    kayo_process::tools::resolved_rustc().map(|rustc| rustc.version_verbose.as_str())
 }
 
 fn supported(ty: &TypeExpr) -> bool {
@@ -167,10 +155,10 @@ fn driver_source(core: &CoreProgram, response: &str) -> String {
         }
         let _ = writeln!(
             src,
-            "({:?}, [{}]) => Some(spec::__kayo_fn_{}({}).map(|v| v.kayo_canon())),",
+            "({:?}, [{}]) => Some(spec::{}({}).map(|v| v.kayo_canon())),",
             f.name,
             params.join(", "),
-            rust_ident(&f.name),
+            prefixed_ident("__kayo_fn_", &f.name),
             args.join(", ")
         );
     }
@@ -219,14 +207,79 @@ fn cache_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "no native runner cache directory".to_owned())
 }
 
+const RUNTIME_RLIB: &str = "libkayo_native_rt.rlib";
+
+/// Cache directory name of the compiled `kayo_native_rt` rlib for `rustc -vV` output `version`.
+fn runtime_key(version: &str) -> String {
+    runtime_key_with(version, RUNTIME, FLOAT, RUNTIME_FLAGS)
+}
+
+fn runtime_key_with(version: &str, runtime: &str, float: &str, flags: &[&str]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for field in ["kayo-native-rt/1", version, runtime, float] {
+        kayo_cas_core::update_len_prefixed(&mut hash, field.as_bytes());
+    }
+    hash.update(&(flags.len() as u64).to_le_bytes());
+    for flag in flags {
+        kayo_cas_core::update_len_prefixed(&mut hash, flag.as_bytes());
+    }
+    format!("{}-rt", hash.finalize().to_hex())
+}
+
+fn build_runtime(rustc: &Path, dir: &Path) -> Result<(), String> {
+    let input = dir.join("lib.rs");
+    fs::write(&input, RUNTIME).map_err(|e| e.to_string())?;
+    fs::write(dir.join("float.rs"), FLOAT).map_err(|e| e.to_string())?;
+    let out = ProcessSpec::new(rustc)
+        .args(RUNTIME_FLAGS)
+        .arg(dir.join(RUNTIME_RLIB))
+        .arg(&input)
+        .run()
+        .map_err(|e| e.to_string())?;
+    if out.success() {
+        Ok(())
+    } else {
+        Err(format!("rustc kayo_native_rt: {}", out.stderr_lossy()))
+    }
+}
+
+/// Returns the persistent `kayo_native_rt` rlib under `root`, building and publishing it once
+/// per `runtime_key(version)` across processes.
+fn runtime_rlib_in(
+    root: &Path,
+    version: &str,
+    build: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    cached_locked_artifact(root, &runtime_key(version), RUNTIME_RLIB, build)
+}
+
 fn compile(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
+    compile_with_runtime_root(&cache_dir()?, dir, lib, driver)
+}
+
+/// Builds `libspec.rlib` and the `runner` binary in `dir`, linking the persistent runtime rlib
+/// cached under `runtime_root`.
+fn compile_with_runtime_root(
+    runtime_root: &Path,
+    dir: &Path,
+    lib: &str,
+    driver: &str,
+) -> Result<(), String> {
+    let rustc = kayo_process::tools::resolved_rustc().ok_or("rustc not found")?;
+    let runtime = runtime_rlib_in(runtime_root, &rustc.version_verbose, |build_dir| {
+        build_runtime(&rustc.path, build_dir)
+    })?;
+    let runtime_dir = runtime
+        .parent()
+        .ok_or("native runtime rlib has no parent directory")?;
     for (name, src, output, flags) in [
         ("libspec.rs", lib, dir.join("libspec.rlib"), LIB_FLAGS),
         ("driver.rs", driver, dir.join("runner"), DRIVER_FLAGS),
     ] {
         let path = dir.join(name);
         fs::write(&path, src).map_err(|e| e.to_string())?;
-        let out = native_rustc(dir)?
+        let out = ProcessSpec::new(&rustc.path)
+            .args(resolve_flags(LINK_FLAGS, runtime_dir))
             .args(PROFILE)
             .args(resolve_flags(flags, dir))
             .arg(output)
@@ -240,27 +293,40 @@ fn compile(dir: &Path, lib: &str, driver: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn cached(
     root: &Path,
     key: &str,
     build: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
+    cached_artifact(root, key, "runner", build)
+}
+
+/// Publishes `artifact` built by `build` into `root/key/` atomically: the build runs in a private
+/// temporary directory under `root`, and the finished directory is renamed into place.
+fn cached_artifact(
+    root: &Path,
+    key: &str,
+    artifact: &str,
+    build: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
     let dest = root.join(key);
-    let runner = dest.join("runner");
-    if !runner.is_file() {
+    let output = dest.join(artifact);
+    if !output.is_file() {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let tmp = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
         let publish = tmp.path().join("publish");
         fs::create_dir(&publish).map_err(|e| e.to_string())?;
         build(tmp.path())?;
-        fs::rename(tmp.path().join("runner"), publish.join("runner")).map_err(|e| e.to_string())?;
+        fs::rename(tmp.path().join(artifact), publish.join(artifact))
+            .map_err(|e| e.to_string())?;
         if let Err(e) = fs::rename(&publish, &dest)
-            && !runner.is_file()
+            && !output.is_file()
         {
-            return Err(format!("publish native runner: {e}"));
+            return Err(format!("publish native {artifact}: {e}"));
         }
     }
-    Ok(runner)
+    Ok(output)
 }
 
 fn run<T: serde::de::DeserializeOwned>(path: &Path, calls: &[Value]) -> Result<Vec<T>, String> {
@@ -314,7 +380,7 @@ pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<Ca
         &driver,
     );
     let result = cache_dir()
-        .and_then(|root| cached(&root, &key, |dir| compile(dir, &lib, &driver)))
+        .and_then(|root| cached_locked(&root, &key, |dir| compile(dir, &lib, &driver)))
         .and_then(|path| run(&path, &calls));
     Some(result.unwrap_or_else(|message| vec![CanonicalOutcome::Error { message }; tests.len()]))
 }
@@ -358,9 +424,18 @@ fn cached_locked(
     key: &str,
     build: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    let runner = root.join(key).join("runner");
-    if runner.is_file() {
-        return Ok(runner);
+    cached_locked_artifact(root, key, "runner", build)
+}
+
+fn cached_locked_artifact(
+    root: &Path,
+    key: &str,
+    artifact: &str,
+    build: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let output = root.join(key).join(artifact);
+    if output.is_file() {
+        return Ok(output);
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let lock = fs::File::options()
@@ -369,7 +444,7 @@ fn cached_locked(
         .open(root.join(format!("{key}.lock")))
         .map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
-    cached(root, key, build)
+    cached_artifact(root, key, artifact, build)
 }
 
 /// Runs a batch of literal calls with isolated World-1 counters. Returns `None`
@@ -525,5 +600,130 @@ fn response(request: &Arg) -> String {{
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod runtime_cache_tests {
+    use super::{
+        CanonicalOutcome, FLOAT, RUNTIME, RUNTIME_FLAGS, RUNTIME_RLIB, build_runtime, cache_dir,
+        compile_with_runtime_root, driver, emit_runner_lib, request, run, runtime_key,
+        runtime_key_with, runtime_rlib_in,
+    };
+    use crate::lang::elaborate_spec;
+    use std::cell::Cell;
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::path::Path;
+
+    fn scratch() -> tempfile::TempDir {
+        let root = cache_dir().expect("cache root");
+        fs::create_dir_all(&root).expect("create root");
+        tempfile::tempdir_in(root).expect("isolated cache")
+    }
+
+    #[test]
+    fn runtime_key_binds_rustc_sources_and_every_flag() {
+        let base = runtime_key("rustc 1");
+        assert_eq!(base, runtime_key_with("rustc 1", RUNTIME, FLOAT, RUNTIME_FLAGS));
+        assert!(base.ends_with("-rt"));
+        let mut variants = vec![
+            runtime_key("rustc 2"),
+            runtime_key_with("rustc 1", "rt2", FLOAT, RUNTIME_FLAGS),
+            runtime_key_with("rustc 1", RUNTIME, "float2", RUNTIME_FLAGS),
+        ];
+        for i in 0..RUNTIME_FLAGS.len() {
+            let mut flags = RUNTIME_FLAGS.to_vec();
+            flags.remove(i);
+            variants.push(runtime_key_with("rustc 1", RUNTIME, FLOAT, &flags));
+        }
+        let mut extra = RUNTIME_FLAGS.to_vec();
+        extra.insert(0, "-Cdebuginfo=2");
+        variants.push(runtime_key_with("rustc 1", RUNTIME, FLOAT, &extra));
+        for variant in &variants {
+            assert_ne!(&base, variant);
+        }
+    }
+
+    #[test]
+    fn persistent_runtime_rlib_hits_across_calls_and_invalidates_on_rustc_change() {
+        let root = scratch();
+        let builds = Cell::new(0_u32);
+        let fake = |dir: &Path| {
+            builds.set(builds.get() + 1);
+            fs::write(dir.join(RUNTIME_RLIB), b"rlib").map_err(|e| e.to_string())
+        };
+        let first = runtime_rlib_in(root.path(), "rustc A", fake).expect("cold");
+        let second = runtime_rlib_in(root.path(), "rustc A", |_: &Path| -> Result<(), String> {
+            panic!("warm runtime cache invoked the compiler")
+        })
+        .expect("warm");
+        assert_eq!(first, second);
+        assert_eq!(builds.get(), 1);
+        assert!(first.ends_with(RUNTIME_RLIB));
+        assert_eq!(
+            first.parent().and_then(Path::file_name),
+            Some(OsStr::new(&runtime_key("rustc A")))
+        );
+        assert_eq!(fs::read(&first).expect("published rlib"), b"rlib");
+
+        let other = runtime_rlib_in(root.path(), "rustc B", fake).expect("rustc change");
+        assert_ne!(first, other);
+        assert_eq!(builds.get(), 2);
+
+        let failed = runtime_rlib_in(root.path(), "rustc C", |_: &Path| Err("boom".to_owned()));
+        assert_eq!(failed, Err("boom".to_owned()));
+        assert!(!root.path().join(runtime_key("rustc C")).exists());
+    }
+
+    #[test]
+    fn runners_link_the_persistent_runtime_rlib_without_rebuilding_it() {
+        let rustc = kayo_process::tools::resolved_rustc().expect("rustc");
+        let root = scratch();
+        let runtime = runtime_rlib_in(root.path(), &rustc.version_verbose, |dir| {
+            build_runtime(&rustc.path, dir)
+        })
+        .expect("runtime rlib");
+        let published = fs::metadata(&runtime)
+            .and_then(|m| m.modified())
+            .expect("runtime mtime");
+        for delta in [1, 2] {
+            let core = elaborate_spec(&format!(
+                "fn add(x: Int) -> Int {{ x + {delta} }} test t {{ add(40) }}"
+            ))
+            .expect("spec");
+            let build = tempfile::tempdir_in(root.path()).expect("build dir");
+            compile_with_runtime_root(
+                root.path(),
+                build.path(),
+                &emit_runner_lib(&core),
+                &driver(&core),
+            )
+            .expect("compile runner");
+            assert!(
+                !build.path().join(RUNTIME_RLIB).exists(),
+                "the runtime rlib is linked in place, not copied"
+            );
+            let call = request(&core, &core.tests[0]).expect("entry call");
+            let rows = run::<CanonicalOutcome>(&build.path().join("runner"), &[call]).expect("run");
+            assert_eq!(
+                rows,
+                [CanonicalOutcome::Finished {
+                    value: format!("int({})", 40 + delta)
+                }]
+            );
+        }
+        assert_eq!(
+            fs::metadata(&runtime)
+                .and_then(|m| m.modified())
+                .expect("runtime mtime"),
+            published
+        );
+        let runtimes = fs::read_dir(root.path())
+            .expect("cache root")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with("-rt"))
+            .count();
+        assert_eq!(runtimes, 1);
     }
 }

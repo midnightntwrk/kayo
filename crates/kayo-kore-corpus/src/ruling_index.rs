@@ -23,9 +23,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_k_frontend::{CompileOptions, CompiledWorkspace};
 use kayo_kore::{ContentDigest, Definition, Pattern};
+use kayo_telemetry::NullTelemetrySink;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use toml::Value;

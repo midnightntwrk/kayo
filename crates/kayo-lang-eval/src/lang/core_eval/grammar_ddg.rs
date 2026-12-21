@@ -16,6 +16,7 @@ use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreMachine, CoreNonTer
 use crate::lang::grammar_lr::{
     CfgAction, LrAction, format_rule_label, match_token_prefix, try_skip_grammar_trivia_for_grammar,
 };
+use crate::lang::val::ListVal;
 
 // =============================================================================
 // Tier B: World-1 Scanner Machine + Static LR(1) Driver
@@ -36,7 +37,7 @@ pub(super) fn run_world1_scanner(mname: &str, src: &str, w: &World<'_>) -> Optio
         };
         if state_variant == Some("Eof") {
             return match cur_tapes.get("tokens") {
-                Some(Val::List(ts)) => Some(ts.clone()),
+                Some(Val::List(ts)) => Some(ts.to_vec()),
                 _ => None,
             };
         }
@@ -76,7 +77,7 @@ fn init_scanner_step(m: &CoreMachine, src: &str, w: &World<'_>) -> (BTreeMap<Str
         } else if t.name == "indents"
             && let TypeExpr::List(item) = &t.ty
         {
-            Val::List(vec![default_tape_val(item)])
+            Val::List(vec![default_tape_val(item)].into())
         } else if t.name == "at_bol" && matches!(t.ty, TypeExpr::Bool) {
             Val::Bool(true)
         } else {
@@ -96,7 +97,7 @@ fn default_tape_val(ty: &TypeExpr) -> Val {
         TypeExpr::Int => Val::Z(0.into()),
         TypeExpr::Str => Val::Str(String::new()),
         TypeExpr::Bytes => Val::Bytes(Arc::new(Vec::new())),
-        TypeExpr::List(_) => Val::List(Vec::new()),
+        TypeExpr::List(_) => Val::List(ListVal::default()),
         TypeExpr::Map(_, _) => Val::Map(Arc::new(BTreeMap::new())),
         TypeExpr::Option(_) => Val::None,
         _ => Val::Unit,
@@ -318,7 +319,7 @@ impl<'a> DdgCtx<'a, '_> {
         if idx >= rule.items.len() {
             // Check optional trailing `where { requires ...; }` guard!
             if let Some(guard) = &rule.guard {
-                match eval_expr(guard, self.w, &locals(rule, &env)) {
+                match eval_expr(guard, self.w, &mut locals(rule, &env)) {
                     EvalFlow::Ok(Val::Bool(true)) => {}
                     _ => return None,
                 }
@@ -366,7 +367,7 @@ impl<'a> DdgCtx<'a, '_> {
                 len_expr,
             } => {
                 let (val, next_pos) =
-                    self.match_byte_read(*kind, len_expr.as_deref(), pos, &locals(rule, &env))?;
+                    self.match_byte_read(*kind, len_expr.as_deref(), pos, &mut locals(rule, &env))?;
                 let mut e2 = env;
                 e2.insert(var.clone(), val);
                 self.match_items(nt, rule, idx + 1, next_pos, e2)
@@ -379,7 +380,7 @@ impl<'a> DdgCtx<'a, '_> {
             } => {
                 let mut eval_args = Vec::with_capacity(args.len());
                 for a in args {
-                    match eval_expr(a, self.w, &locals(rule, &env)) {
+                    match eval_expr(a, self.w, &mut locals(rule, &env)) {
                         EvalFlow::Ok(v) => eval_args.push(v),
                         _ => return None,
                     }
@@ -430,14 +431,17 @@ impl<'a> DdgCtx<'a, '_> {
                                 continue;
                             }
                             let mut e2 = env.clone();
-                            e2.insert(var.clone(), Val::List(vals));
+                            e2.insert(var.clone(), Val::List(vals.into()));
                             if let Some(hit) = self.match_items(nt, rule, idx + 1, np, e2) {
                                 return Some(hit);
                             }
                         }
                         None
                     }
-                    GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep) => {
+                    GrammarRepeat::Sep0(sep)
+                    | GrammarRepeat::Sep1(sep)
+                    | GrammarRepeat::Sep0Trailing(sep)
+                    | GrammarRepeat::Sep1Trailing(sep) => {
                         let mut states: Vec<(Vec<Val>, usize)> = vec![(Vec::new(), pos)];
                         let mut cur_vals = Vec::new();
                         let mut cur_pos = pos;
@@ -468,13 +472,42 @@ impl<'a> DdgCtx<'a, '_> {
                                 states.push((cur_vals.clone(), cur_pos));
                             }
                         }
-                        let min_len = usize::from(matches!(repeat, GrammarRepeat::Sep1(_)));
+                        if matches!(
+                            repeat,
+                            GrammarRepeat::Sep0Trailing(_) | GrammarRepeat::Sep1Trailing(_)
+                        ) {
+                            // `X (sep X)* sep?`: every non-empty prefix may also consume one
+                            // trailing `sep`; that state is tried first (longest match).
+                            let mut expanded = Vec::with_capacity(states.len() * 2);
+                            for (vals, np) in states {
+                                let after = match (vals.is_empty(), self.advance_trivia(np)) {
+                                    (false, Some(sp)) => match self.input {
+                                        DdgInput::Str(s) if s[sp..].starts_with(sep.as_str()) => {
+                                            Some(sp + sep.len())
+                                        }
+                                        DdgInput::Bytes(b)
+                                            if b[sp..].starts_with(sep.as_bytes()) =>
+                                        {
+                                            Some(sp + sep.len())
+                                        }
+                                        _ => None,
+                                    },
+                                    _ => None,
+                                };
+                                expanded.push((vals.clone(), np));
+                                if let Some(after) = after {
+                                    expanded.push((vals, after));
+                                }
+                            }
+                            states = expanded;
+                        }
+                        let min_len = usize::from(repeat.is_sep1());
                         for (vals, np) in states.into_iter().rev() {
                             if vals.len() < min_len {
                                 continue;
                             }
                             let mut e2 = env.clone();
-                            e2.insert(var.clone(), Val::List(vals));
+                            e2.insert(var.clone(), Val::List(vals.into()));
                             if let Some(hit) = self.match_items(nt, rule, idx + 1, np, e2) {
                                 return Some(hit);
                             }
@@ -528,7 +561,7 @@ impl<'a> DdgCtx<'a, '_> {
         kind: ByteReadKind,
         len_expr: Option<&Expr>,
         pos: usize,
-        env: &Env,
+        env: &mut Env,
     ) -> Option<(Val, usize)> {
         let DdgInput::Bytes(bytes) = self.input else {
             return None;
@@ -759,12 +792,15 @@ fn unparse_ddg_bytes_nt(
                                 xs.iter().try_for_each(|x| emit_one(x, &mut trial))
                             }
                         }
-                        GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep) => {
+                        GrammarRepeat::Sep0(sep)
+                        | GrammarRepeat::Sep1(sep)
+                        | GrammarRepeat::Sep0Trailing(sep)
+                        | GrammarRepeat::Sep1Trailing(sep) => {
                             let Val::List(xs) = v else {
                                 ok = false;
                                 break;
                             };
-                            if matches!(repeat, GrammarRepeat::Sep1(_)) && xs.is_empty() {
+                            if repeat.is_sep1() && xs.is_empty() {
                                 None
                             } else {
                                 xs.iter().enumerate().try_for_each(|(i, x)| {
@@ -902,12 +938,15 @@ fn unparse_ddg_str_nt(
                                 xs.iter().try_for_each(|x| emit_one(x, &mut trial))
                             }
                         }
-                        GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep) => {
+                        GrammarRepeat::Sep0(sep)
+                        | GrammarRepeat::Sep1(sep)
+                        | GrammarRepeat::Sep0Trailing(sep)
+                        | GrammarRepeat::Sep1Trailing(sep) => {
                             let Val::List(xs) = v else {
                                 ok = false;
                                 break;
                             };
-                            if matches!(repeat, GrammarRepeat::Sep1(_)) && xs.is_empty() {
+                            if repeat.is_sep1() && xs.is_empty() {
                                 None
                             } else {
                                 xs.iter().enumerate().try_for_each(|(i, x)| {
@@ -982,12 +1021,12 @@ fn solve_guard_equalities(guard: &Expr, w: &World<'_>, env: &mut Captures, rule:
         } => {
             if let Expr::Var(v, _) = lhs.as_ref()
                 && !env.contains_key(&v.name_hint)
-                && let EvalFlow::Ok(val) = eval_expr(rhs, w, &locals(rule, env))
+                && let EvalFlow::Ok(val) = eval_expr(rhs, w, &mut locals(rule, env))
             {
                 env.insert(v.name_hint.clone(), val);
             } else if let Expr::Var(v, _) = rhs.as_ref()
                 && !env.contains_key(&v.name_hint)
-                && let EvalFlow::Ok(val) = eval_expr(lhs, w, &locals(rule, env))
+                && let EvalFlow::Ok(val) = eval_expr(lhs, w, &mut locals(rule, env))
             {
                 env.insert(v.name_hint.clone(), val);
             }

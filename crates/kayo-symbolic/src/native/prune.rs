@@ -22,6 +22,17 @@ const TRACKED_PROPERTY_FLAGS: SymbolFlags = SymbolFlags::TOTAL
     .union(SymbolFlags::INJECTIVE)
     .union(SymbolFlags::CEIL_FREE);
 
+/// Whether a [`DependencyTrace`] captured every symbol-property read made during its run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SymbolAccessRecording {
+    /// Symbol-property reads were not (completely) recorded; any property edit forces a rerun.
+    #[default]
+    NotRecorded,
+    /// Every read of every flag in the tracked property set (`TOTAL`, `FUNCTIONAL`, `INJECTIVE`,
+    /// `CEIL_FREE`) was recorded. Only a recorder instrumenting all of them may set this.
+    Recorded,
+}
+
 /// Instrumented dependency trace recorded during a baseline symbolic run for sound pruning.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DependencyTrace {
@@ -33,6 +44,9 @@ pub struct DependencyTrace {
     pub accessed_functional_symbols: Vec<SymbolId>,
     /// Count of uncached external SMT queries issued during execution.
     pub smt_queries: u64,
+    /// Completeness of the symbol-property access recording above.
+    #[serde(default)]
+    pub symbol_access: SymbolAccessRecording,
 }
 
 impl DependencyTrace {
@@ -44,10 +58,14 @@ impl DependencyTrace {
             accessed_total_symbols: Vec::new(),
             accessed_functional_symbols: Vec::new(),
             smt_queries: 0,
+            symbol_access: SymbolAccessRecording::NotRecorded,
         }
     }
 
     /// Builds a dependency trace seeded from an [`EvalTrace`] and observed SMT query count.
+    ///
+    /// The evaluator does not instrument symbol-property reads, so the result is
+    /// [`SymbolAccessRecording::NotRecorded`].
     #[must_use]
     pub fn from_eval_trace(trace: &EvalTrace, smt_queries: u64) -> Self {
         Self {
@@ -55,6 +73,7 @@ impl DependencyTrace {
             accessed_total_symbols: Vec::new(),
             accessed_functional_symbols: Vec::new(),
             smt_queries,
+            symbol_access: SymbolAccessRecording::NotRecorded,
         }
     }
 
@@ -119,6 +138,8 @@ pub enum PruneRerunReason {
     SmtLemmaEditedWithSmtQueries,
     /// A symbol whose `total` or `functional` property was accessed changed properties.
     AccessedSymbolPropertyChanged,
+    /// Symbol properties changed but the baseline did not record every property read.
+    SymbolAccessUntracked,
 }
 
 /// Pruning verdict returned by [`decide_prune`].
@@ -144,7 +165,9 @@ impl PruneDecision {
 /// 1. Wildcard or conjunction catch-all rule additions.
 /// 2. New rule attached to a previously equation-free constructor.
 /// 3. `[smt-lemma]` edit when `trace.smt_queries > 0`.
-/// 4. Property change on any symbol whose `total` or `functional` property was queried.
+/// 4. Any property change when `trace.symbol_access` is not
+///    [`SymbolAccessRecording::Recorded`], and otherwise a property change on any symbol whose
+///    `total` or `functional` property was queried.
 /// 5. Overlap between `trace.consulted_buckets` and `edit.touched_buckets` (including
 ///    higher-priority preemption and wildcard buckets).
 #[must_use]
@@ -157,6 +180,11 @@ pub fn decide_prune(trace: &DependencyTrace, edit: &TheoryEditSummary) -> PruneD
     }
     if edit.edited_smt_lemma && trace.smt_queries > 0 {
         return PruneDecision::MustRerun(PruneRerunReason::SmtLemmaEditedWithSmtQueries);
+    }
+    if !edit.changed_symbol_properties.is_empty()
+        && trace.symbol_access != SymbolAccessRecording::Recorded
+    {
+        return PruneDecision::MustRerun(PruneRerunReason::SymbolAccessUntracked);
     }
     if edit.changed_symbol_properties.iter().any(|sym| {
         trace.accessed_total_symbols.contains(sym)
@@ -683,13 +711,14 @@ impl BucketTaggedNormalFormCache {
 mod tests {
     use super::{
         BucketTaggedNormalFormCache, DependencyTrace, PruneDecision, PruneRerunReason,
-        TheoryEditSummary, decide_prune,
+        SymbolAccessRecording, TheoryEditSummary, decide_prune,
     };
     use crate::native::symbol::{DefinitionEpoch, SymbolFlags, SymbolTable};
     use crate::native::term::Term;
     use crate::request::{ConsultedBucket, ReadingPolicy, TheoryKind};
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "covers baseline reuse and all five fail-closed prune reasons")]
     fn decide_prune_reuses_baseline_on_disjoint_edit_and_fails_closed_on_all_five_reasons() {
         let mut table = SymbolTable::new(DefinitionEpoch::new(601));
         let sort_int = table.intern_sort("SortInt").id();
@@ -784,12 +813,14 @@ mod tests {
         );
 
         // 5. AccessedSymbolPropertyChanged (both total and functional tracked accessors)
+        let mut recorded = trace.clone();
+        recorded.symbol_access = SymbolAccessRecording::Recorded;
         let prop_change_total = TheoryEditSummary {
             changed_symbol_properties: vec![sym_f.id()],
             ..TheoryEditSummary::default()
         };
         assert_eq!(
-            decide_prune(&trace, &prop_change_total),
+            decide_prune(&recorded, &prop_change_total),
             PruneDecision::MustRerun(PruneRerunReason::AccessedSymbolPropertyChanged)
         );
 
@@ -798,8 +829,105 @@ mod tests {
             ..TheoryEditSummary::default()
         };
         assert_eq!(
-            decide_prune(&trace, &prop_change_functional),
+            decide_prune(&recorded, &prop_change_functional),
             PruneDecision::MustRerun(PruneRerunReason::AccessedSymbolPropertyChanged)
+        );
+
+        let prop_change_unaccessed = TheoryEditSummary {
+            changed_symbol_properties: vec![sym_unrelated.id()],
+            ..TheoryEditSummary::default()
+        };
+        assert_eq!(
+            decide_prune(&recorded, &prop_change_unaccessed),
+            PruneDecision::ReuseBaseline
+        );
+    }
+
+    #[test]
+    fn property_change_without_recording_reruns() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(604));
+        let sort_int = table.intern_sort("SortInt").id();
+        let sym_f = table.intern_symbol("f", &[sort_int], sort_int, SymbolFlags::FUNCTION, None);
+        let sym_h = table.intern_symbol("h", &[sort_int], sort_int, SymbolFlags::FUNCTION, None);
+
+        let trace = DependencyTrace {
+            consulted_buckets: vec![ConsultedBucket::new(TheoryKind::Function, sym_f.id().raw(), 50)],
+            ..DependencyTrace::new()
+        };
+        assert_eq!(trace.symbol_access, SymbolAccessRecording::NotRecorded);
+        let edit = TheoryEditSummary {
+            changed_symbol_properties: vec![sym_h.id()],
+            ..TheoryEditSummary::default()
+        };
+        assert_eq!(
+            decide_prune(&trace, &edit),
+            PruneDecision::MustRerun(PruneRerunReason::SymbolAccessUntracked)
+        );
+
+        let from_eval = DependencyTrace::from_eval_trace(&crate::request::EvalTrace::default(), 0);
+        assert_eq!(
+            decide_prune(&from_eval, &edit),
+            PruneDecision::MustRerun(PruneRerunReason::SymbolAccessUntracked)
+        );
+    }
+
+    #[test]
+    fn head_rule_added_at_wildcard_only_priority_reruns() {
+        use crate::native::index::{
+            CompiledRule, RuleId, RuleIndex, RulePriority, WILDCARD_HEAD_SYMBOL_INDEX,
+        };
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(605));
+        let sort_int = table.intern_sort("SortInt").id();
+        let sym_a = table.intern_symbol("a", &[sort_int], sort_int, SymbolFlags::FUNCTION, None);
+        let x = Term::element_variable(0, sort_int);
+
+        let head_rule = CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Rewrite,
+            Term::application(sym_a.clone(), [Term::int_literal(sort_int, 7_i64)]),
+            Term::int_literal(sort_int, 1_i64),
+        )
+        .with_priority(RulePriority::new(50));
+        let wildcard_rule = CompiledRule::new(
+            RuleId::new(1),
+            TheoryKind::Rewrite,
+            x,
+            Term::int_literal(sort_int, 2_i64),
+        )
+        .with_priority(RulePriority::new(60));
+        let index = RuleIndex::build(&[head_rule, wildcard_rule]);
+
+        let mut consulted = Vec::new();
+        let subject = [Term::int_literal(sort_int, 8_i64)];
+        let _ = index.lookup_candidates_for_args(
+            TheoryKind::Rewrite,
+            Some(sym_a.id()),
+            &subject,
+            Some(&mut consulted),
+        );
+        let head_at_60 = ConsultedBucket::new(TheoryKind::Rewrite, sym_a.id().raw(), 60);
+        assert!(consulted.contains(&head_at_60));
+        assert!(consulted.contains(&ConsultedBucket::new(
+            TheoryKind::Rewrite,
+            WILDCARD_HEAD_SYMBOL_INDEX,
+            60,
+        )));
+
+        let baseline = DependencyTrace {
+            consulted_buckets: vec![
+                head_at_60,
+                ConsultedBucket::new(TheoryKind::Rewrite, WILDCARD_HEAD_SYMBOL_INDEX, 60),
+            ],
+            ..DependencyTrace::new()
+        };
+        let edit = TheoryEditSummary {
+            touched_buckets: vec![head_at_60],
+            ..TheoryEditSummary::default()
+        };
+        assert_eq!(
+            decide_prune(&baseline, &edit),
+            PruneDecision::MustRerun(PruneRerunReason::ConsultedBucketTouched)
         );
     }
 

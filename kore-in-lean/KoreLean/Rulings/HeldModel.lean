@@ -534,7 +534,7 @@ theorem sound (h : Checked q x) (existsModel : P3 (Structural.standard (Split.st
     ¬ ∃ fs, Writable x fs ∧ P2 (Structural.standard (Split.std ps priority)) x fs :=
   ForkModel.sound (validFork h) existsModel
 
-theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
+theorem verified {id : String} {host : Exec.HostCompiler} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.held q⟩ = true) :
     (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with

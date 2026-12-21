@@ -573,7 +573,7 @@ fn coverage_cache_tracks_wasm_hook_binary_and_limits() {
     let (_, mut loaded) = prepare_kayo_flow(&path, None).expect("flow");
     let core = elaborate_spec(src).expect("spec");
     let cache = MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let mut collect = |op, cfg| {
         let wat = format!(
             r#"(component

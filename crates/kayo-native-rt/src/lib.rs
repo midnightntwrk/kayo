@@ -145,18 +145,45 @@ impl KayoInt {
         }
     }
 
-    /// Parse digits in bases 2 through 36 with an optional sign.
+    /// Parse an unsigned digit string in bases 2 through 36.
+    ///
+    /// Signs are rejected so that callers which strip their own sign cannot accept `--1`,
+    /// `-+1`, or `-0x-1`.
     #[must_use]
     pub fn from_str_radix(s: &str, radix: u32) -> Option<Self> {
-        let body = s.strip_prefix(['-', '+']).unwrap_or(s);
-        if body.is_empty() || !(2..=36).contains(&radix) {
+        if s.is_empty() || !(2..=36).contains(&radix) {
             return None;
         }
         let mut n = Self::Small(0);
-        for c in body.chars() {
+        for c in s.chars() {
             n = n * Self::from(radix) + Self::from(c.to_digit(radix)?);
         }
-        Some(if s.starts_with('-') { -n } else { n })
+        Some(n)
+    }
+
+    /// Parse a decimal integer with at most one leading `-`.
+    #[must_use]
+    pub fn from_signed_decimal(s: &str) -> Option<Self> {
+        match s.strip_prefix('-') {
+            Some(digits) => Self::from_str_radix(digits, 10).map(|n| -n),
+            None => Self::from_str_radix(s, 10),
+        }
+    }
+
+    /// Parse a Kayo integer token: `_` separators, at most one leading `-`, then either decimal
+    /// digits or `0x`/`0X` followed by hexadecimal digits.
+    #[must_use]
+    pub fn parse_int_token(s: &str) -> Option<Self> {
+        let clean: alloc::string::String = s.chars().filter(|&c| c != '_').collect();
+        let (negative, rest) = match clean.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, clean.as_str()),
+        };
+        let magnitude = match rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+            Some(hex) => Self::from_str_radix(hex, 16)?,
+            None => Self::from_str_radix(rest, 10)?,
+        };
+        Some(if negative { -magnitude } else { magnitude })
     }
 
     fn divide(self, rhs: Self, euclid: bool) -> Option<(Self, Self)> {
@@ -237,7 +264,7 @@ impl Default for KayoInt {
 impl FromStr for KayoInt {
     type Err = ();
     fn from_str(s: &str) -> Result<Self, ()> {
-        Self::from_str_radix(s, 10).ok_or(())
+        Self::from_signed_decimal(s).ok_or(())
     }
 }
 impl Ord for KayoInt {
@@ -382,10 +409,17 @@ impl fmt::Display for KayoInt {
 }
 
 /// Exact termination metric.
+///
+/// Mirrors `CoreEval`: integers and list lengths are measures; every other value maps to the
+/// refused measure `-1`, which the emitted guard rejects as `decreases-negative`.
 pub trait KayoMeasure {
     /// Numeric measure used to compare recursive calls.
     fn kayo_measure(&self) -> KayoInt;
 }
+
+/// The measure assigned to values `CoreEval` does not accept as termination metrics.
+pub const REFUSED_MEASURE: KayoInt = KayoInt::Small(-1);
+
 impl KayoMeasure for KayoInt {
     fn kayo_measure(&self) -> Self {
         self.clone()
@@ -393,12 +427,12 @@ impl KayoMeasure for KayoInt {
 }
 impl KayoMeasure for KayoF32 {
     fn kayo_measure(&self) -> KayoInt {
-        KayoInt::Small(i128::from(self.total_order_key()))
+        REFUSED_MEASURE
     }
 }
 impl KayoMeasure for KayoF64 {
     fn kayo_measure(&self) -> KayoInt {
-        KayoInt::Small(i128::from(self.total_order_key()))
+        REFUSED_MEASURE
     }
 }
 impl<T> KayoMeasure for Vec<T> {
@@ -406,9 +440,9 @@ impl<T> KayoMeasure for Vec<T> {
         KayoInt::Small(self.len() as i128)
     }
 }
-impl<A: KayoMeasure, B: KayoMeasure> KayoMeasure for (A, B) {
+impl<A, B> KayoMeasure for (A, B) {
     fn kayo_measure(&self) -> KayoInt {
-        self.0.kayo_measure() + self.1.kayo_measure()
+        REFUSED_MEASURE
     }
 }
 macro_rules! conversions {
@@ -497,11 +531,57 @@ mod tests {
         assert_eq!(square.clone().checked_rem_euclid(modulus), Some(Z::from(1)));
         for n in [square, -max, Z::from(i128::MIN), Z::default()] {
             assert_eq!(n.to_string().parse::<Z>(), Ok(n.clone()));
-            assert_eq!(Z::from_str_radix(&format!("{n:x}"), 16), Some(n));
+            assert_eq!(Z::parse_int_token(&format!("{n:#x}")), Some(n.clone()));
+            let magnitude = if n.negative() { -n.clone() } else { n.clone() };
+            assert_eq!(Z::from_str_radix(&format!("{magnitude:x}"), 16), Some(magnitude));
         }
-        for invalid in ["", "-", "+", "1x", "++1"] {
-            assert!(invalid.parse::<Z>().is_err());
+        for invalid in ["", "-", "+", "1x", "++1", "+1", "--1", "-+1", "+-1"] {
+            assert!(invalid.parse::<Z>().is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn radix_parsing_rejects_every_sign() {
+        for invalid in ["-1", "+1", "-", "", "1-"] {
+            assert_eq!(Z::from_str_radix(invalid, 10), None, "{invalid}");
+            assert_eq!(Z::from_str_radix(invalid, 16), None, "{invalid}");
+        }
+        assert_eq!(Z::from_str_radix("ff", 16), Some(Z::from(255)));
+        assert_eq!(Z::from_str_radix("1", 37), None);
+    }
+
+    #[test]
+    fn int_token_parsing_refuses_double_signs() {
+        for (token, expected) in [
+            ("5", 5),
+            ("-5", -5),
+            ("1_000", 1000),
+            ("-0x1f", -31),
+            ("0XfF", 255),
+            ("-0", 0),
+        ] {
+            assert_eq!(Z::parse_int_token(token), Some(Z::from(expected)), "{token}");
+        }
+        for invalid in [
+            "--1", "+-1", "-+1", "+1", "-0x-1", "0x-1", "0x+1", "-", "0x", "-0x", "", "_", "1-",
+        ] {
+            assert_eq!(Z::parse_int_token(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn measures_match_core_eval_refusals() {
+        use super::{KayoF32, KayoF64, KayoMeasure, REFUSED_MEASURE};
+        use alloc::vec;
+
+        assert_eq!(Z::from(7).kayo_measure(), Z::from(7));
+        assert_eq!(7_u64.kayo_measure(), Z::from(7));
+        assert_eq!(vec![1, 2, 3].kayo_measure(), Z::from(3));
+        assert!(KayoF32::from_bits(0x4000_0000).kayo_measure().negative());
+        assert!(KayoF64::from_bits(0x4000_0000_0000_0000).kayo_measure().negative());
+        assert_eq!((Z::from(-5), Z::from(10)).kayo_measure(), REFUSED_MEASURE);
+        assert_eq!((Z::from(5), Z::from(10)).kayo_measure(), REFUSED_MEASURE);
+        assert!(REFUSED_MEASURE.negative());
     }
 
     #[test]

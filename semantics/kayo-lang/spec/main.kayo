@@ -10,8 +10,8 @@
 import ast::{KProgram};
 import syntax::{KayoLang};
 import helpers::{format_val};
-import check::{check_program, check_module_imports};
-import eval_base::{checked_int, euclid_mod, clamp_int};
+import check::{check_program, check_program_typed, check_module_imports};
+import eval_base::{checked_int, euclid_mod, clamp_int, eval_fixed_width_qual};
 import eval::{eval_program_ast};
 import lower_to_core::{lower_program_to_core_dump};
 
@@ -46,10 +46,34 @@ pub fn eval_kayo_source(src: Str) -> Result<Str, Str> {
 pub fn lower_kayo_to_core(src: Str) -> Result<Str, Str> {
     match KayoLang_parse_str(src) {
         Option::None => Result::Err("parse-error"),
-        Option::Some(prog) => {
-            let checked = check_program(prog)?;
-            lower_program_to_core_dump(checked)
-        },
+        Option::Some(prog) => lower_program_to_core_dump(check_program_typed(prog)?),
+    }
+}
+
+fn probe_width(w: Str) -> KWidth {
+    match w {
+        "U8" => KWidth::U8,
+        "U16" => KWidth::U16,
+        "U32" => KWidth::U32,
+        "U64" => KWidth::U64,
+        _ => KWidth::U256,
+    }
+}
+
+fn probe_arg(w: KWidth, n: Int) -> KVal {
+    match w {
+        KWidth::U256 => KVal::U256Val(Int::to_u256(n)),
+        _ => KVal::Int(w, n),
+    }
+}
+
+// Differential probe for the fixed-width bit builtins: `w::op(args...)` rendered as `kayo-val/1`.
+pub fn eval_fixed_width_probe(w: Str, op: Str, args: List<Int>) -> Str {
+    let kw = probe_width(w);
+    match eval_fixed_width_qual(kw, op, List::map(args, |n| probe_arg(kw, n))) {
+        Option::Some(Result::Ok(v)) => format_val(v),
+        Option::Some(Result::Err(code)) => "refused:" ++ code,
+        Option::None => "unsupported",
     }
 }
 

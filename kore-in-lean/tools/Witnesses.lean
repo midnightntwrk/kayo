@@ -79,7 +79,7 @@ private def world : IO Unit := do
     let host := Backend.runtime.host x
     let [rule] := x.signature.rules | throw (IO.userError root)
     unless (Structural.priorClash host x).any (cited [.hookResult]) &&
-        (Structural.detector src (Backend.cache x) host x [rule.rhs]).any (cited [.hookResult]) do
+        (Structural.detector ⟨src, start⟩ (Backend.cache x) host x [rule.rhs]).any (cited [.hookResult]) do
       throw (IO.userError "masked World contradiction")
     check id src root start [] (cited [.hookResult])
   let (src,root,start) ← readControl "c996-kdworld-t771-remove-unnamed"
@@ -115,15 +115,16 @@ private def witnesses : IO Unit := do
     let root := (line.drop 7).trimAscii.toString
     let x ← request src root start
     let host := Backend.runtime.host x
-    let detect := Structural.detector src (Backend.cache x) host
-    let some ⟨.unwritable s entry,e⟩ := Exec.concludeValid detect host x 200
+    let source : Gaps.GapSource := ⟨src, start⟩
+    let detect := Structural.detector source (Backend.cache x) host
+    let some ⟨.unwritable s entry,e⟩ := Exec.concludeValid detect Backend.runtimeCompiler x 200
       | throw (IO.userError s!"missing unwritable end for {id}")
     let expected := if ffiCases.contains id then (Builtin.World.k,ffiFree)
       else (KSort.app "SortL" [],offRange)
     unless (s,entry) == expected do throw (IO.userError s!"wrong citation for {id}")
-    if ok : Exec.confirm detect host x ⟨.unwritable s entry,e⟩ = true then
+    if ok : Exec.confirm detect Backend.runtimeCompiler x ⟨.unwritable s entry,e⟩ = true then
       have _ := fun (priority : Choice → Formula → Option Nat) (rules : Judgments) =>
-        (Exec.confirmed_structural_unwritable priority (text := src) (x := x)
+        (Exec.confirmed_structural_unwritable priority (text := source) (x := x)
           (s := s) (id := entry) (e := e) rules ok).2
       IO.println s!"P3 {id}  {entry}"
     else throw (IO.userError s!"failed replay for {id}")
@@ -189,26 +190,27 @@ run_cmd do
 
 -- Ordinary settlement consumes the single completed search. In particular,
 -- the finals reader has no separate exploration or budget of its own.
-example (host : Builtin.Host) (x : Request) (budget : Nat) (detect : Exec.Detector) :
-    Exec.concludeValid detect host x budget =
-      (Exec.runValid host x budget).map (Exec.settle detect x) := rfl
+example (compile : Exec.HostCompiler) (x : Request) (budget : Nat) (detect : Exec.Detector) :
+    Exec.concludeValid detect compile x budget =
+      (Exec.runValid compile x budget).map (Exec.settle detect x) := rfl
 
 private def mapGraph : IO Unit := do
   let dir := "../semantics/kore/cases/c20-map-key-fixed/"
   let text ← IO.FS.readFile (dir ++ "definition.kompile-7.1.337-haskell.kore")
-  let x ← request text "CASE" (← IO.FS.readFile (dir ++ "start.kore"))
+  let start ← IO.FS.readFile (dir ++ "start.kore")
+  let x ← request text "CASE" start
   let cache := Backend.cache x
   let host := (Backend.runtimePlugin x cache).host
   let ctx := Exec.Context.make x host
-  unless !ctx.info.collapsible && (Structural.beforeSearch host x).isNone &&
+  unless !ctx.info.collapsible && (Structural.beforeSearch Backend.runtimeCompiler x).isNone &&
       ctx.info.covers.any (fun (_,hs) => match hs with
         | [h] => (ctx.sig.profile? h).any (fun (args,_) => !args.isEmpty)
         | _ => false) do throw (IO.userError "c20 collapse gate")
-  let detect := Structural.detector text cache host
-  let some report := Exec.concludeValid detect host x 200 | throw (IO.userError "c20 exhausted")
+  let detect := Structural.detector ⟨text, start⟩ cache host
+  let some report := Exec.concludeValid detect Backend.runtimeCompiler x 200 | throw (IO.userError "c20 exhausted")
   let ⟨.finals fs,.graph rows⟩ := report | throw (IO.userError "missing c20 graph")
   unless rows.length == 9 && fs.length == 5 && fs == Exec.outputs rows &&
-      Exec.confirm detect host x report do throw (IO.userError "c20 replay")
+      Exec.confirm detect Backend.runtimeCompiler x report do throw (IO.userError "c20 replay")
   IO.println "c20 completed and replayed nine rows with five outputs"
 
 def run : IO Unit := do

@@ -6,6 +6,7 @@ import KoreLean.Builtins.Float
 import KoreLean.Builtins.MInt.Tokens
 import KoreLean.Builtins.Text.TokenSort
 import KoreLean.Interpreter.Certificate
+import KoreLean.Interpreter.Meter
 import KoreLean.Interpreter.SizeTree
 import KoreLean.Interpreter.Witness
 import KoreLean.Interpreter.Facts
@@ -1314,27 +1315,6 @@ def preserveGeneral (ctx : Context) (h : Head) :=
       | _ => true
     | _ => false
 
-/-- Apply a matching pass across same-rank equations, refusing to silently pick
-    sentence order when two equations at the same rank produce conflicting results.
-    Equations at strictly different ranks are skipped once a match is found. -/
-def uniqueMatch {α β : Type} (key : β → Pat) (rankOf : α → Option Int) :
-    List α → (α → Option β) → Option β :=
-  fun xs f => go xs f none
-where
-  go : List α → (α → Option β) → Option (β × Option Int) → Option β
-    | [], _, acc => acc.map Prod.fst
-    | x :: xs, f, acc =>
-      match acc with
-      | none =>
-        match f x with
-        | none => go xs f none
-        | some v => go xs f (some (v, rankOf x))
-      | some (prev, prevRank) =>
-        if rankOf x != prevRank then go xs f (some (prev, prevRank))
-        else match f x with
-          | none => go xs f (some (prev, prevRank))
-          | some v => if key v == key prev then go xs f (some (prev, prevRank)) else none
-
 /-- Embedding through uninterpreted application contexts. A hook or a
     defined symbol can compute away the apparent increase in size. -/
 private def embeds (ctx : Context) (arg : Pat) (p : Pat) : Bool :=
@@ -1357,8 +1337,9 @@ private def expanding (ctx : Context) (check : Pat → Pat) (cap : Nat)
     (h : Head) (args : List Pat) (es : List Equation) (rhs : Pat) : Bool :=
   ctx.growingCall h args rhs fun ps =>
     ctx.sig.rules.isEmpty && Equation.rewritten ctx.sig h &&
-      (uniqueMatch id Equation.rank es (ctx.applyEquation? check cap h ps)).any fun next =>
-        ctx.growingCall h ps next (fun _ => true)
+      match Equation.uniqueMatch id Equation.rank es (ctx.applyEquation? check cap h ps) with
+      | .Unique next => ctx.growingCall h ps next (fun _ => true)
+      | .Conflict | .NoMatch => false
 
 def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
   | .app h args =>
@@ -1370,15 +1351,21 @@ def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
       | none => raw
       | some eqns =>
         let eqns := eqns.filter (ctx.directed h)
+        let rewritten := Equation.rewritten ctx.sig h
         let found :=
-          if Equation.rewritten ctx.sig h then
-            (uniqueMatch id Equation.rank eqns (ctx.applyEquation? check cap h args)).orElse fun _ =>
-              if Equation.callable ctx.sig h then ctx.splitCall check h args eqns else none
+          if rewritten then
+            Equation.uniqueMatch id Equation.rank eqns (ctx.applyEquation? check cap h args)
           else Equation.heldChoice ctx.sig (eqns.filterMap fun e =>
             (ctx.applyEquation? check cap h args e).map (Equation.heldKey ctx.sig e, ·))
         match found with
-        | some rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.retain raw rhs
-        | none => raw
+        | .Unique rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.retain raw rhs
+        | .Conflict => raw
+        | .NoMatch =>
+          if rewritten && Equation.callable ctx.sig h then
+            match ctx.splitCall check h args eqns with
+            | some rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.retain raw rhs
+            | none => raw
+          else raw
   | q => q
 
 /-- Strip a defined base from a same-sort existential test. -/
@@ -2389,9 +2376,10 @@ def groundRoot (ctx : Context) (known : GroundFrame) (recur : GroundFrame → Pa
     if out != raw then out else
       match ctx.info.equations[h.name]? with
       | some eqns =>
-        match uniqueMatch Prod.snd Equation.rank eqns (ctx.groundCall known recur cap h args) with
-        | some (done,rhs) => recur done rhs
-        | none => raw
+        match Equation.uniqueMatch Prod.snd Equation.rank (eqns.filter (ctx.directed h))
+            (ctx.groundCall known recur cap h args) with
+        | .Unique (done,rhs) => recur done rhs
+        | _ => raw
       | none => raw
   | raw@(.cmp .mem a s p q) =>
     if p == q && (known.values.contains p || ctx.inhabited p) then .top s
@@ -2456,20 +2444,25 @@ def spineHead (ctx : Context) : Pat → Option Head
     | _ => none
   | _ => none
 
-def groundEval (ctx : Context) (cap : Nat) : Nat → Option Head → GroundFrame → Pat → Pat
-  | 0, _, _, p => p
-  | n + 1, parent, done, p =>
-    if done.values.contains p then p
-    else match ctx.denyCase (fun vs => ctx.groundEval cap n none {done with values := vs ++ done.values}) cap p with
-    | some s => .bot s
+abbrev GroundFn := Option Head → GroundFrame → Pat → Pat
+
+def groundStep (ctx : Context) (cap : Nat) (recur : GroundFn) (deferRoot : Bool)
+    (parent : Option Head) (done : GroundFrame) (p : Pat) : Pat :=
+  if done.values.contains p then p
+  else match ctx.denyCase (fun vs => recur none {done with values := vs ++ done.values}) cap p with
+  | some s => .bot s
+  | none =>
+    match ctx.chooseBranch (recur none done) p with
+    | some q => recur none done q
     | none =>
-      match ctx.chooseBranch (ctx.groundEval cap n none done) p with
-      | some q => ctx.groundEval cap n none done q
-      | none =>
-        let spine := ctx.spineHead p
-        let q := descend (ctx.groundEval cap n spine done) p
-        if spine.isSome && spine == parent then q
-        else ctx.groundRoot done (ctx.groundEval cap n none) cap q
+      let spine := ctx.spineHead p
+      let q := descend (recur spine done) p
+      if deferRoot || (spine.isSome && spine == parent) then q
+      else ctx.groundRoot done (recur none) cap q
+
+def groundEval (ctx : Context) (cap : Nat) : Nat → GroundFn
+  | 0 => fun _ _ p => p
+  | n + 1 => ctx.groundStep cap (ctx.groundEval cap n) false
 
 /-- Resume bounded CBV reductions on the residual term. A single nullary
     entry can expand into an arbitrarily long computation. Keep stack depth
@@ -2486,17 +2479,186 @@ def groundRoundsChecked (ctx : Context) (cap depth : Nat) : Nat → Pat → Opti
     let q := ctx.groundEval cap depth none {} p
     if q == p then some p else ctx.groundRoundsChecked cap depth n q
 
+abbrev GroundRecur := GroundFrame → Pat → GroundM Pat
+
+def groundAllM (check : Pat → GroundM Pat) : Pat → GroundM Bool
+  | .bin .conj _ p q => do
+    if isTop (← probe (check p)) then groundAllM check q else return false
+  | p => do return isTop (← probe (check p))
+
+def groundPremiseM (check : Pat → GroundM Pat) (cap : Nat) (env : Bindings) :
+    Option Pat → GroundM Bool
+  | none => pure true
+  | some p => do
+    let q ← instantiateChecked cap env p
+    if q.fits cap && q.closed then groundAllM check q else return false
+
+def groundCallM (ctx : Context) (known : GroundFrame) (check : GroundRecur) (cap : Nat)
+    (h : Head) (args : List Pat) (eqn : Equation) : GroundM (Option (GroundFrame × Pat)) := do
+  if !(h == eqn.head) then return none
+  let some initial := ctx.guessArgs [] eqn.args args | return none
+  let some env := eqn.premise.elim (some initial) (ctx.guessPremise initial) | return none
+  let lhs ← instantiateChecked cap env (.app eqn.head eqn.args)
+  if !(lhs == .app h args) then return none
+  let opened := ctx.unpack known eqn.args args
+  if !(env.all fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
+      ctx.checkedValue opened.values b.2) then return none
+  let done := opened.bind (env.map Prod.snd) cap
+  if !(← groundPremiseM (check done) (cap * 8) env eqn.premise) then return none
+  let rhs ← instantiateChecked cap env eqn.rhs
+  if (SizeTree.measure done.sizes rhs cap).isSome &&
+      (eqn.rhs.freeVars.all fun x => (env.lookup x).isSome) then
+    return some (done, rhs)
+  else return none
+
+def groundRootM (ctx : Context) (known : GroundFrame) (recur : GroundRecur) (cap : Nat) :
+    Pat → GroundM Pat
+  | raw@(.app h args) => do
+    let out := ctx.groundHost raw
+    if out != raw then emitGround cap out else
+    match ctx.info.equations[h.name]? with
+    | none => return raw
+    | some eqns =>
+      match ← uniqueMatchM Prod.snd Equation.rank (eqns.filter (ctx.directed h))
+          (ctx.groundCallM known recur cap h args) with
+      | .Unique (done, rhs) => recur done rhs
+      | .NoMatch => return raw
+      | .Conflict => throw .conflict
+  | p => emitGround cap (ctx.groundRoot known (fun _ => id) cap p)
+
+def descendM (f : Pat → GroundM Pat) :
+    Pat → GroundM Pat
+  | .app h ps => do
+    let qs ← ps.mapM f
+    spendOutput 1
+    return .app h qs
+  | .bind b s x a => do
+    let q ← f a
+    spendOutput 1
+    return .bind b s x q
+  | .un o s a => do
+    let q ← f a
+    spendOutput 1
+    return .un o s q
+  | .bin o s a b => do
+    let x ← f a
+    let skip := (o == .conj && isBot x) ||
+                (o == .disj && isTop x)
+    let y ← if skip then pure b else f b
+    spendOutput 1
+    return .bin o s x y
+  | .test o t s a => do
+    let q ← f a
+    spendOutput 1
+    return .test o t s q
+  | .cmp o t s a b => do
+    let x ← f a
+    let y ← f b
+    spendOutput 1
+    return .cmp o t s x y
+  | p => do
+    spendOutput 1
+    return p
+
+def allExcludedM (check : List Pat → Pat → GroundM Pat) (cap : Nat) (cond : Pat) :
+    List Bindings → GroundM Bool
+  | [] => pure true
+  | env :: rest => do
+    spendWork 1
+    let c ← instantiateChecked cap env cond
+    if c.fits cap && c.closed then
+      let q ← probe (check (cond.freeVars.filterMap (fun x => env.lookup x)) c)
+      if isBot q then allExcludedM check cap cond rest else return false
+    else return false
+
+def excludedM (ctx : Context) (check : List Pat → Pat → GroundM Pat) (cap : Nat) (cond rest : Pat) :
+    GroundM Bool :=
+  if cond.closed then pure false else
+  let goals := ctx.relevant cond rest
+  if !goals.isEmpty && goals.all ctx.goalOK then
+    match ctx.solve 512 [] goals with
+    | some outs => allExcludedM check cap cond outs
+    | none => pure false
+  else pure false
+
+def denyCaseM (ctx : Context) (check : List Pat → Pat → GroundM Pat) (cap : Nat) : Pat → GroundM (Option KSort)
+  | .bin .conj s a b => do
+    return if ← ctx.excludedM check cap a b then some s else none
+  | _ => pure none
+
+def chooseBranchM (ctx : Context) (f : Pat → GroundM Pat) (cap : Nat) : Pat → GroundM (Option Pat)
+  | .app h [a,b,c] => do
+    if (ctx.info.plain[h.name]?).bind (Builtin.hookName? ·.attrs) == some "KEQUAL.ite" then
+      let tested := Pat.app h [← probe (f a),b,c]
+      spendOutput 1
+      let q := ctx.simplifyRoot tested
+      if q == tested then return none
+      chargeTerm cap q
+      return some q
+    else return none
+  | _ => pure none
+
+def groundEvalM (ctx : Context) (cap : Nat) :
+    Nat → Option Head → GroundFrame → Pat → GroundM Pat
+  | 0, _, _, p => do
+    spendWork 1
+    modify fun a => { a with truncated := true }
+    return p
+
+  | n + 1, parent, done, p => do
+    spendWork 1
+    deferProbe p do
+      if done.values.contains p then
+        return p
+
+      let denied ← ctx.denyCaseM
+        (fun vs => ctx.groundEvalM cap n none {done with values := vs ++ done.values})
+        cap p
+
+      match denied with
+      | some s =>
+        spendOutput 1
+        return .bot s
+      | none =>
+        let branch ← ctx.chooseBranchM
+          (ctx.groundEvalM cap n none done) cap p
+        match branch with
+        | some q =>
+          ctx.groundEvalM cap n none done q
+        | none =>
+          let spine := ctx.spineHead p
+          let q ← descendM (ctx.groundEvalM cap n spine done) p
+          if spine.isSome && spine == parent then
+            return q
+          deferProbe q (ctx.groundRootM done (ctx.groundEvalM cap n none) cap q)
+
+def groundRoundsM (ctx : Context) (cap depth : Nat) :
+    Nat → Pat → GroundM Pat
+  | 0, _ => throw .rounds
+  | n + 1, p => do
+    modify fun a => { a with truncated := false }
+    let q ← ctx.groundEvalM cap depth none {} p
+    unless q.fits cap do
+      throw .output
+    if q == p then
+      if (← get).truncated then
+        throw .depth
+      return p
+    ctx.groundRoundsM cap depth n q
+
+def groundChecked (ctx : Context) (p : Pat) : Option Pat :=
+  let l := groundLimits p
+  let initial : GroundAllowance :=
+    { work := l.work, output := l.output }
+  match (ctx.groundRoundsM l.cap l.depth l.rounds p).run initial with
+  | .ok (q, _) => some q
+  | .error _ => none
+
 /-- Checked normalization that reports `none` when an internal evaluation cut
     (ground round cap or non-stable step/node limit) prevented stability. -/
 def normalizeChecked (ctx : Context) (p : Pat) : Option Pat :=
   if ctx.groundMode then
-    if p.closed then
-      let n := p.nodeCount
-      let rounds := match ctx.info.evalMode with
-        | .cbv => 256
-        | _ => 1
-      ctx.groundRoundsChecked (n + 150000) (min 5000 (1200 + n / 10)) rounds p
-    else some p
+    if p.closed then ctx.groundChecked p else some p
   else if ctx.plainLiteral p then some p else
     let r := ctx.normalizeWith {} p
     if r.stop == .stable then some r.term else none

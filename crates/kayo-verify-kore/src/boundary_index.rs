@@ -32,12 +32,14 @@ const BOUNDARY_CACHE_DOMAIN: &[u8] = b"kayo-check:v2:boundary-index-entry";
 const BOUNDARY_CACHE_SCHEMA_VERSION: u32 = 2;
 const BOUNDARY_CACHE_DIR: &str = "boundary-cache";
 
-fn boundary_checker_identity() -> String {
-    format!(
-        "v{BOUNDARY_CACHE_SCHEMA_VERSION}:{}:{}",
-        env!("CARGO_PKG_VERSION"),
-        kayo_check::current_exe_digest()
-    )
+fn boundary_checker_identity() -> Option<String> {
+    boundary_checker_identity_for(kayo_check::current_exe_digest())
+}
+
+fn boundary_checker_identity_for(exe_digest: Option<&str>) -> Option<String> {
+    exe_digest.map(|exe| {
+        format!("v{BOUNDARY_CACHE_SCHEMA_VERSION}:{}:{exe}", env!("CARGO_PKG_VERSION"))
+    })
 }
 const STRICT_DOCUMENT_NAME: &str = "kore-k.toml";
 const CASE_HASKELL_TEXT_FILE: &str = "definition.kompile-7.1.337-haskell.kore";
@@ -1407,7 +1409,16 @@ fn evaluate_targets_parallel(
     targets: &[DiscoveredProgramTarget],
     cas_dir: Option<&Path>,
 ) -> Result<Vec<CachedBoundaryOutcome>, CheckError> {
-    let checker_identity = boundary_checker_identity();
+    evaluate_targets_parallel_with_identity(targets, cas_dir, boundary_checker_identity())
+}
+
+fn evaluate_targets_parallel_with_identity(
+    targets: &[DiscoveredProgramTarget],
+    cas_dir: Option<&Path>,
+    checker_identity: Option<String>,
+) -> Result<Vec<CachedBoundaryOutcome>, CheckError> {
+    let cas_dir = cas_dir.filter(|_| checker_identity.is_some());
+    let checker_identity = checker_identity.unwrap_or_default();
     let loaded: Vec<LoadedTarget> = targets
         .par_iter()
         .map(|target| -> Result<LoadedTarget, CheckError> {
@@ -2187,9 +2198,10 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        BoundaryEntry, BoundaryIndexOptions, BoundaryReason, BoundarySnapshot, BoundaryVerdict,
-        RuledEntry, RuledReason, compute_boundary_snapshot, diff_boundary_snapshots,
-        evaluate_boundary,
+        BOUNDARY_CACHE_SCHEMA_VERSION, BoundaryEntry, BoundaryIndexOptions, BoundaryReason,
+        BoundarySnapshot, BoundaryVerdict, DiscoveredProgramTarget, RuledEntry, RuledReason,
+        boundary_checker_identity, boundary_checker_identity_for, compute_boundary_snapshot,
+        diff_boundary_snapshots, evaluate_boundary, evaluate_targets_parallel_with_identity,
     };
 
     #[test]
@@ -2418,6 +2430,42 @@ mod tests {
 
         let warm = compute_boundary_snapshot(&opts).expect("warm compute");
         assert_eq!(warm, cold);
+    }
+
+    #[test]
+    fn boundary_cache_requires_persistable_exe_identity() {
+        assert_eq!(boundary_checker_identity_for(None), None);
+        let hex = "0123456789abcdef".repeat(4);
+        let identity = boundary_checker_identity_for(Some(&hex)).expect("identity");
+        assert!(identity.starts_with(&format!("v{BOUNDARY_CACHE_SCHEMA_VERSION}:")));
+        assert!(identity.ends_with(&hex));
+        assert_eq!(
+            boundary_checker_identity().is_some(),
+            kayo_check::current_exe_digest().is_some()
+        );
+
+        let dir = tempdir().expect("create tempdir");
+        let ctl = dir.path().join("c1");
+        fs::create_dir_all(&ctl).expect("mkdir");
+        fs::write(ctl.join("c1.kore"), OWED_MATRIX_INSIDE_DEF).expect("write kore");
+        fs::write(ctl.join("start.kore"), "a{}()").expect("write start");
+        let targets = vec![DiscoveredProgramTarget {
+            program_id: "c1".to_owned(),
+            text_path: ctl.join("c1.kore"),
+            module: "BASIC".to_owned(),
+            start_path: ctl.join("start.kore"),
+        }];
+        let cas = dir.path().join("cas");
+
+        let bypassed = evaluate_targets_parallel_with_identity(&targets, Some(&cas), None)
+            .expect("evaluate without identity");
+        assert_eq!(bypassed.len(), 1);
+        assert!(!cas.exists(), "no exe identity must never open the CAS");
+
+        let cached = evaluate_targets_parallel_with_identity(&targets, Some(&cas), Some(identity))
+            .expect("evaluate with identity");
+        assert!(cas.exists());
+        assert_eq!(cached, bypassed);
     }
 
     const OWED_MATRIX_INSIDE_DEF: &str = r"[]

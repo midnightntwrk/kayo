@@ -1,1 +1,2 @@
+import KayoLangProofs.LawAliases
 import KayoLangProofs.MatchEvalCorrespondence

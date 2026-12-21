@@ -5,7 +5,17 @@ pub use super::ast::{
 };
 pub use super::builtin::BuiltinOp;
 use super::core_ir::{FloatWidth, IntWidth};
+use super::u256::KayoU256;
+use kayo_native_rt::KayoInt;
 use serde::Serialize;
+
+fn ser_dec_z<S: serde::Serializer>(n: &KayoInt, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(n)
+}
+
+fn ser_dec_u256<S: serde::Serializer>(n: &KayoU256, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&n.to_dec_string())
+}
 
 /// Struct field declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -469,6 +479,26 @@ pub struct CoreRule {
     pub where_clauses: Vec<WhereClause>,
     /// Optional trailing return expression in `where { .... ret_expr }`.
     pub ret_expr: Option<Expr>,
+    /// For a twin generated from a rule-local `requires … else` / `let … else` clause: the
+    /// source rule and the clause index. `None` for source rules.
+    pub else_of: Option<ElseOrigin>,
+}
+
+/// Provenance of a generated else twin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ElseOrigin {
+    /// Name of the source rule whose clause produced this twin.
+    pub rule: String,
+    /// Zero-based index of the clause in the source rule's `where` block.
+    pub index: u32,
+}
+
+impl CoreRule {
+    /// Rule family: the source rule of an else twin, or the rule itself.
+    #[must_use]
+    pub fn family(&self) -> &str {
+        self.else_of.as_ref().map_or(self.name.as_str(), |o| o.rule.as_str())
+    }
 }
 
 /// Downstream World-2 `query` declaration.
@@ -526,8 +556,10 @@ pub enum CorePat {
     Wild,
     /// Integer literal (possibly negated).
     Int(i128),
-    /// Canonical decimal integer outside the inline `i128` range.
-    BigInt(String),
+    /// Unbounded `Int` literal outside the inline `i128` range; matches only `Val::Z`.
+    BigZ(#[serde(serialize_with = "ser_dec_z")] KayoInt),
+    /// `U256` literal outside the inline `i128` range; matches only `Val::U256`.
+    U256(#[serde(serialize_with = "ser_dec_u256")] KayoU256),
     /// Canonical IEEE-754 floating-point bit pattern.
     Float(FloatWidth, u64),
     /// Boolean literal.
@@ -596,6 +628,18 @@ pub enum CorePat {
     },
 }
 
+impl CorePat {
+    /// Canonical decimal text of a [`CorePat::BigZ`] or [`CorePat::U256`] literal.
+    #[must_use]
+    pub fn big_decimal(&self) -> Option<String> {
+        match self {
+            Self::BigZ(n) => Some(n.to_string()),
+            Self::U256(n) => Some(n.to_dec_string()),
+            _ => None,
+        }
+    }
+}
+
 /// Clause inside a temporal trace `match (trace) { [.., s1, mid @ .., s2, ..] where { ... } => ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum QueryClause {
@@ -624,6 +668,40 @@ pub struct HandleArm {
     /// Argument expression passed to the input rule.
     pub arg: Expr,
 }
+
+/// Dense coverage site of an `if` or `match` inside a World-1 function.
+///
+/// Sealing numbers sites in coverage pre-order over `CoreProgramData::fns`,
+/// so a coverage schema indexes them without pointer identity.
+/// The site is derived data:
+/// it compares equal to every other site and is excluded from serialization and `core_hash`.
+#[derive(Debug, Clone, Copy)]
+pub struct CovSite(pub(crate) u32);
+
+impl Default for CovSite {
+    fn default() -> Self {
+        Self::UNASSIGNED
+    }
+}
+
+impl CovSite {
+    /// A site that no coverage schema tracks.
+    pub const UNASSIGNED: Self = Self(u32::MAX);
+
+    /// The dense index, if assigned.
+    #[must_use]
+    pub fn index(self) -> Option<usize> {
+        (self.0 != u32::MAX).then_some(self.0 as usize)
+    }
+}
+
+impl PartialEq for CovSite {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CovSite {}
 
 /// Executable expression with its checked type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -840,6 +918,9 @@ pub enum CoreExpr {
         else_br: Box<Expr>,
         /// Checked result type.
         result_ty: CoreTy,
+        /// Coverage site assigned at seal.
+        #[serde(skip)]
+        site: CovSite,
     },
     /// `match (scrutinee) { pat => body, ... }`
     Match {
@@ -849,6 +930,9 @@ pub enum CoreExpr {
         arms: Vec<(Pat, Expr)>,
         /// Checked result type.
         result_ty: CoreTy,
+        /// Coverage site assigned at seal.
+        #[serde(skip)]
+        site: CovSite,
     },
     /// Temporal slice match `match (trace) { [.., s1, mid @ .., s2, ..] where { ... } => t, _ => f }`
     TemporalMatch {
@@ -1013,6 +1097,15 @@ impl CoreExpr {
         }
     }
 
+    /// Coverage site of an `if` / `match`, or [`CovSite::UNASSIGNED`] for any other node.
+    #[must_use]
+    pub fn cov_site(&self) -> CovSite {
+        match self {
+            Self::If { site, .. } | Self::Match { site, .. } => *site,
+            _ => CovSite::UNASSIGNED,
+        }
+    }
+
     /// Checked result type of this node.
     #[must_use]
     pub fn ty(&self) -> &CoreTy {
@@ -1065,6 +1158,11 @@ pub fn state_pat_name(sp: &StatePat) -> &str {
 }
 
 pub(crate) fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
+    // 0. A rule and its else twins (and sibling twins) are disjoint by construction: they share
+    //    a functional prefix and split on `C` / `!C` (guarded by `else-condition-not-functional`).
+    if a.name != b.name && a.family() == b.family() {
+        return true;
+    }
     // 1. Different typestate `From` states => disjoint
     if let (Some(sa), Some(sb)) = (&a.state_trans, &b.state_trans)
         && state_pat_name(&sa.from) != state_pat_name(&sb.from)
@@ -1108,8 +1206,13 @@ fn pats_disjoint(lhs: &Pat, rhs: &Pat) -> bool {
             pats_disjoint(other, left) && pats_disjoint(other, right)
         }
         (Pat::Int(x), Pat::Int(y)) => x != y,
-        (Pat::BigInt(x), Pat::BigInt(y)) | (Pat::Str(x), Pat::Str(y)) => x != y,
-        (Pat::Int(x), Pat::BigInt(y)) | (Pat::BigInt(y), Pat::Int(x)) => x.to_string() != *y,
+        (Pat::Str(x), Pat::Str(y)) => x != y,
+        (Pat::BigZ(x), Pat::BigZ(y)) => x != y,
+        (Pat::U256(x), Pat::U256(y)) => x != y,
+        (Pat::Int(x), Pat::BigZ(y)) | (Pat::BigZ(y), Pat::Int(x)) => KayoInt::from(*x) != *y,
+        (Pat::Int(x), Pat::U256(y)) | (Pat::U256(y), Pat::Int(x)) => {
+            KayoU256::from_i128(*x) != Some(*y)
+        }
         (Pat::Float(w1, b1), Pat::Float(w2, b2)) => w1 == w2 && b1 != b2,
         (Pat::Bool(x), Pat::Bool(y)) => x != y,
         (Pat::Some(_), Pat::None)
@@ -1339,12 +1442,14 @@ pub fn state_expr_name(e: &Expr) -> &str {
     }
 }
 
-/// Visit the direct sub-expressions of `e`.
+macro_rules! define_for_each_child {
+    ($(#[$doc:meta])* $name:ident $(, $m:tt)?) => {
+$(#[$doc])*
 #[expect(
     clippy::too_many_lines,
     reason = "exhaustive child traversal shared by all consumers"
 )]
-pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub fn $name(e: &$($m)? Expr, f: &mut dyn FnMut(&$($m)? Expr)) {
     match e {
         Expr::Unit(_)
         | Expr::Unconstrained(_)
@@ -1370,10 +1475,10 @@ pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 f(x);
             }
             for hb in hook_binds {
-                for a in &hb.args {
+                for a in &$($m)? hb.args {
                     f(a);
                 }
-                f(&hb.result);
+                f(&$($m)? hb.result);
             }
         }
         Expr::MachineRun {
@@ -1386,13 +1491,13 @@ pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 f(x);
             }
             for a in handle_arms {
-                f(&a.arg);
+                f(&$($m)? a.arg);
             }
             for hb in hook_binds {
-                for a in &hb.args {
+                for a in &$($m)? hb.args {
                     f(a);
                 }
-                f(&hb.result);
+                f(&$($m)? hb.result);
             }
         }
         Expr::ListFold {
@@ -1403,8 +1508,10 @@ pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             f(body);
         }
         Expr::QualCall { args, .. } => {
-            for a in args.iter().flatten() {
-                f(a);
+            if let Some(es) = args {
+                for a in es {
+                    f(a);
+                }
             }
         }
         Expr::CtorStruct { fields, .. } => {
@@ -1488,3 +1595,14 @@ pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         }
     }
 }
+    };
+}
+
+define_for_each_child!(
+    /// Visit the direct sub-expressions of `e`.
+    for_each_child
+);
+define_for_each_child!(
+    /// Visit the direct sub-expressions of `e` mutably.
+    for_each_child_mut, mut
+);

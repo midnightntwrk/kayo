@@ -746,6 +746,9 @@ pub(crate) fn infer_float_class(term: &Term) -> Option<(FloatValueClass, FloatFo
                 FloatValueKind::NaN => FloatValueClass::NaN,
                 FloatValueKind::Infinity { .. } => FloatValueClass::Infinite,
                 FloatValueKind::Zero { .. } => FloatValueClass::Zero,
+                FloatValueKind::Finite(_) if lit.infinity_sign().is_some() => {
+                    FloatValueClass::Infinite
+                }
                 FloatValueKind::Finite(_) => FloatValueClass::NonZeroFinite,
             };
             Some((cls, lit.format))
@@ -804,7 +807,21 @@ pub(crate) fn infer_float_class(term: &Term) -> Option<(FloatValueClass, FloatFo
                             && ca == FloatValueClass::Infinite
                             && cb == FloatValueClass::Infinite
                         {
-                            return Some((FloatValueClass::NaN, fa));
+                            // IEEE 754 §7.2: only `(+∞) + (−∞)` and `(+∞) − (+∞)` (and their
+                            // mirrors) are invalid; same-direction infinities stay infinite.
+                            let negative_a = float_dv_infinity_sign(a)?;
+                            let negative_b = float_dv_infinity_sign(b)?;
+                            let same_direction = if desc.canonical_name == "FLOAT.add" {
+                                negative_a == negative_b
+                            } else {
+                                negative_a != negative_b
+                            };
+                            let cls = if same_direction {
+                                FloatValueClass::Infinite
+                            } else {
+                                FloatValueClass::NaN
+                            };
+                            return Some((cls, fa));
                         }
                     }
                     None
@@ -812,6 +829,14 @@ pub(crate) fn infer_float_class(term: &Term) -> Option<(FloatValueClass, FloatFo
                 _ => None,
             }
         }
+        _ => None,
+    }
+}
+
+/// Returns `Some(negative)` when `term` is a float domain value denoting a signed infinity.
+fn float_dv_infinity_sign(term: &Term) -> Option<bool> {
+    match term.kind() {
+        TermKind::DomainValue { value, .. } => FloatLiteral::parse(value).ok()?.infinity_sign(),
         _ => None,
     }
 }
@@ -1429,5 +1454,66 @@ mod tests {
                 DefinednessResult::Unknown(Predicate::ceil(stuck_app))
             );
         }
+    }
+
+    #[test]
+    fn infinity_addition_classes_follow_ieee_754() {
+        use kayo_hooks::lookup_hook;
+
+        let mut fx = Fixture::new();
+        let sort_float = fx.table.intern_sort("SortFloat").id();
+        let mk = |table: &mut SymbolTable, name: &str, hook: &str| {
+            table.intern_symbol(
+                name,
+                &[sort_float, sort_float],
+                sort_float,
+                SymbolFlags::FUNCTION,
+                Some(lookup_hook(hook).expect("float hook").id),
+            )
+        };
+        let add = mk(&mut fx.table, "LbladdFloat", "FLOAT.add");
+        let sub = mk(&mut fx.table, "LblsubFloat", "FLOAT.sub");
+        let pos = Term::domain_value(sort_float, "Infinity");
+        let neg = Term::domain_value(sort_float, "-Infinity");
+        let overflow = Term::domain_value(sort_float, "1e400");
+        let one = Term::domain_value(sort_float, "1.0");
+        let f64_fmt = kayo_hooks::FloatFormat::F64;
+        let inf = Some((super::FloatValueClass::Infinite, f64_fmt));
+        let nan = Some((super::FloatValueClass::NaN, f64_fmt));
+        let cases = [
+            (&add, &pos, &pos, inf),
+            (&add, &neg, &neg, inf),
+            (&add, &pos, &neg, nan),
+            (&add, &neg, &pos, nan),
+            (&sub, &pos, &neg, inf),
+            (&sub, &neg, &pos, inf),
+            (&sub, &pos, &pos, nan),
+            (&sub, &neg, &neg, nan),
+            (&add, &overflow, &pos, inf),
+            (&sub, &overflow, &pos, nan),
+        ];
+        for (sym, l, r, expected) in cases {
+            let app = Term::application(sym.clone(), [l.clone(), r.clone()]);
+            assert_eq!(super::infer_float_class(&app), expected, "{app:?}");
+        }
+        assert_eq!(
+            super::infer_float_class(&overflow),
+            inf,
+            "decimal overflow denotes infinity"
+        );
+        let pos_sum = Term::application(add.clone(), [pos.clone(), pos.clone()]);
+        let finite_sum = Term::application(add.clone(), [one.clone(), one]);
+        assert_eq!(super::infer_float_class(&finite_sum), None);
+        assert_ne!(
+            check_terms_apart(&pos_sum, &pos, ReadingPolicy::strict()),
+            Apartness::Apart,
+            "+Inf + +Inf must not be judged apart from +Inf"
+        );
+        let nested = Term::application(add, [pos_sum, neg]);
+        assert_eq!(
+            super::infer_float_class(&nested),
+            None,
+            "unknown infinity direction makes no class claim"
+        );
     }
 }

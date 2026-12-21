@@ -26,36 +26,29 @@ impl Parser {
         Ok(fields)
     }
 
-    #[expect(clippy::large_stack_frames, reason = "recursive-descent expression parser")]
+    /// Account for one AST nesting level that the parser builds iteratively instead of by
+    /// recursion, so that iterative chains are bounded by [`super::MAX_PARSE_DEPTH`] exactly like
+    /// recursive nesting. The caller restores `self.depth` once the chain is complete.
+    fn charge(&mut self) -> Result<(), LangError> {
+        if self.depth >= super::MAX_PARSE_DEPTH {
+            return Err(LangError::parse(
+                self.span(),
+                format!(
+                    "nesting depth exceeds limit ({})",
+                    super::MAX_PARSE_DEPTH
+                ),
+            ));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
     pub(super) fn parse_expr(&mut self) -> Result<Expr, LangError> {
         if self.peek().kind == TokenKind::KwLet {
-            let mut bindings = Vec::new();
-            while self.peek().kind == TokenKind::KwLet {
-                let sp = self.span();
-                self.bump();
-                let pat = self.parse_pat()?;
-                let ty = if self.eat(&TokenKind::Colon) {
-                    Some(self.parse_type()?)
-                } else {
-                    None
-                };
-                self.expect(&TokenKind::Eq, "`=`")?;
-                let value = self.parse_expr()?;
-                self.expect(&TokenKind::Semi, "`;`")?;
-                bindings.push((sp, pat, ty, value));
-            }
-            let mut body = self.parse_expr()?;
-            for (sp, pat, ty, value) in bindings.into_iter().rev() {
-                let end = body.span();
-                body = Expr::Let {
-                    pat,
-                    ty: ty.map(Box::new),
-                    value: Box::new(value),
-                    body: Box::new(body),
-                    span: sp.merge(end),
-                };
-            }
-            return Ok(body);
+            let base = self.depth;
+            let res = self.parse_let_chain();
+            self.depth = base;
+            return res;
         }
         if self.peek().kind == TokenKind::KwDiscard {
             let sp = self.span();
@@ -65,7 +58,7 @@ impl Parser {
             let rp = self.expect(&TokenKind::RParen, "`)`")?;
             let disc = Expr::Discard(Box::new(inner), sp.merge(rp));
             if self.eat(&TokenKind::Semi) {
-                let rest = self.parse_expr()?;
+                let rest = self.with_depth(Self::parse_expr)?;
                 let end = rest.span();
                 return Ok(Expr::Let {
                     pat: Pat::Wild(sp.merge(rp)),
@@ -84,7 +77,7 @@ impl Parser {
             self.eat(&TokenKind::Comma);
             let rp = self.expect(&TokenKind::RParen, "`)`")?;
             if self.eat(&TokenKind::Semi) {
-                let rest = self.parse_expr()?;
+                let rest = self.with_depth(Self::parse_expr)?;
                 let end = rest.span();
                 return Ok(Expr::Assert {
                     cond: Box::new(cond),
@@ -104,7 +97,7 @@ impl Parser {
             let rp = self.expect(&TokenKind::RParen, "`)`")?;
             let disc = Expr::Discard(Box::new(inner), sp.merge(rp));
             if self.eat(&TokenKind::Semi) {
-                let rest = self.parse_expr()?;
+                let rest = self.with_depth(Self::parse_expr)?;
                 let end = rest.span();
                 return Ok(Expr::Let {
                     pat: Pat::Wild(sp.merge(rp)),
@@ -119,21 +112,65 @@ impl Parser {
         self.parse_bp(1)
     }
 
+    /// `let p = v; ... body`: each binding nests the body one level deeper.
+    fn parse_let_chain(&mut self) -> Result<Expr, LangError> {
+        let mut bindings = Vec::new();
+        while self.peek().kind == TokenKind::KwLet {
+            self.charge()?;
+            let sp = self.span();
+            self.bump();
+            let pat = self.parse_pat()?;
+            let ty = if self.eat(&TokenKind::Colon) {
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
+            self.expect(&TokenKind::Eq, "`=`")?;
+            let value = self.parse_expr()?;
+            self.expect(&TokenKind::Semi, "`;`")?;
+            bindings.push((sp, pat, ty, value));
+        }
+        let mut body = self.parse_expr()?;
+        for (sp, pat, ty, value) in bindings.into_iter().rev() {
+            let end = body.span();
+            body = Expr::Let {
+                pat,
+                ty: ty.map(Box::new),
+                value: Box::new(value),
+                body: Box::new(body),
+                span: sp.merge(end),
+            };
+        }
+        Ok(body)
+    }
+
     pub(super) fn parse_bp(&mut self, min_bp: u8) -> Result<Expr, LangError> {
         self.with_depth(|this| this.parse_bp_inner(min_bp))
     }
 
     fn parse_bp_inner(&mut self, min_bp: u8) -> Result<Expr, LangError> {
+        let base = self.depth;
+        let res = self.parse_bp_loop(min_bp);
+        self.depth = base;
+        res
+    }
+
+    /// Pratt loop. Every iteration that wraps `lhs` charges one nesting level, so left-nested
+    /// chains (`a + b + ...`, `x.f().g()...`, `x |> f |> g ...`) are depth-bounded.
+    #[expect(clippy::too_many_lines, reason = "Pratt expression parser loop handling postfix, binary, and pipe operators")]
+    fn parse_bp_loop(&mut self, min_bp: u8) -> Result<Expr, LangError> {
         let mut lhs = self.parse_prefix()?;
 
         loop {
             // Postfix `.field`, `.method(args)`, `?`
             if self.eat(&TokenKind::Question) {
+                self.charge()?;
                 let sp = lhs.span().merge(self.span());
                 lhs = Expr::Try(Box::new(lhs), sp);
                 continue;
             }
             if self.eat(&TokenKind::Dot) {
+                self.charge()?;
                 let (field, fsp) = if let TokenKind::Int(i) = self.peek_kind()
                     && *i >= 0
                 {
@@ -174,6 +211,7 @@ impl Parser {
                     break;
                 }
                 self.bump();
+                self.charge()?;
                 let pat = self.parse_pat()?;
                 let sp = lhs.span().merge(lhs_pat_span(&pat));
                 lhs = Expr::IsPat {
@@ -190,6 +228,7 @@ impl Parser {
                     break;
                 }
                 self.bump();
+                self.charge()?;
                 let rhs = self.parse_bp(10)?;
                 let sp = lhs.span().merge(rhs.span());
                 lhs = Expr::Pipe {
@@ -217,6 +256,7 @@ impl Parser {
             if is_shr {
                 self.bump();
             }
+            self.charge()?;
             let rhs = self.parse_bp(r_bp)?;
             let sp = lhs.span().merge(rhs.span());
             lhs = Expr::Binary {
@@ -832,5 +872,73 @@ const fn infix_bp(kind: &TokenKind) -> Option<(BinOp, u8, u8)> {
         TokenKind::Slash => Some((BinOp::Div, 19, 20)),
         TokenKind::Percent => Some((BinOp::Rem, 19, 20)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod parser_depth {
+    use super::super::parse_program;
+
+    const STACK_BYTES: usize = 16 << 20;
+
+    fn parse_on_small_stack(src: String) -> Result<(), String> {
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn(move || {
+                parse_program(&src)
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            })
+            .expect("spawn parser thread")
+            .join()
+            .expect("parser thread overflowed or panicked")
+    }
+
+    fn assert_depth_refused(body: &str) {
+        let src = format!("fn f(x: U8) -> U8 {{ {body} }}");
+        let err = parse_on_small_stack(src).expect_err("chain must exceed the depth limit");
+        assert!(err.contains("nesting depth exceeds limit"), "{err}");
+    }
+
+    #[test]
+    fn binary_chain_refused() {
+        assert_depth_refused(&format!("{}1", "1 + ".repeat(10_000)));
+    }
+
+    #[test]
+    fn method_chain_refused() {
+        assert_depth_refused(&format!("x{}", ".f()".repeat(10_000)));
+    }
+
+    #[test]
+    fn pipe_chain_refused() {
+        assert_depth_refused(&format!("x{}", " |> g".repeat(10_000)));
+    }
+
+    #[test]
+    fn let_chain_refused() {
+        assert_depth_refused(&format!("{}x", "let x = 1; ".repeat(10_000)));
+    }
+
+    #[test]
+    fn assert_chain_refused() {
+        assert_depth_refused(&format!("{}x", "assert(true); ".repeat(10_000)));
+    }
+
+    #[test]
+    fn discard_chain_refused() {
+        assert_depth_refused(&format!("{}x", "discard(x); ".repeat(10_000)));
+    }
+
+    #[test]
+    fn moderate_chains_parse() {
+        for body in [
+            format!("{}1", "1 + ".repeat(199)),
+            format!("{}x", "let x = 1; ".repeat(200)),
+            format!("x{}", ".f()".repeat(200)),
+        ] {
+            let src = format!("fn f(x: U8) -> U8 {{ {body} }}");
+            parse_on_small_stack(src).expect("chain under the depth limit parses");
+        }
     }
 }

@@ -2,9 +2,10 @@
 //! Machine initialization, rule/step execution loop, typestate matching, and `handle` arms.
 
 use super::expr::eval_expr;
-use super::pattern::{match_field_pats, match_pat};
+use super::pattern::{Scope, match_field_pats, match_into};
 use super::stdlib::coerce_type;
 use super::{Env, EvalFlow, StepFlow, StepResult, Val, World, with_mode};
+use crate::lang::val::ListVal;
 use crate::lang::core_ir::CoreMachine;
 use crate::lang::core_ir::{
     Expr, FieldPat, HandleArm, Pat, RuleDecl, StatePat, StateTrans, TypeExpr, WhereClause,
@@ -23,7 +24,7 @@ pub(super) fn eval_init_tapes(
     fields: &[(String, Expr)],
     m: &CoreMachine,
     w: &World<'_>,
-    env: &Env,
+    env: &mut Env,
 ) -> Result<BTreeMap<String, Val>, String> {
     let mut out = BTreeMap::new();
     for (k, e) in fields {
@@ -47,7 +48,7 @@ pub(super) fn run_machine_loop(
     mut tapes: BTreeMap<String, Val>,
     mut cur_st: Val,
     handle_arms: &[HandleArm],
-    mut trace: Vec<Val>,
+    mut trace: ListVal,
     fuel: usize,
     w: &World<'_>,
 ) -> EvalFlow {
@@ -112,7 +113,8 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
             | Pat::EqVar(_)
             | Pat::Struct { .. }
             | Pat::Bits(_)
-            | Pat::BigInt(_),
+            | Pat::BigZ(_)
+            | Pat::U256(_),
             _,
         )
         | (Pat::None, Val::None) => true,
@@ -202,7 +204,7 @@ pub(super) fn try_auto_rules(
         if !quick_ok {
             continue;
         }
-        match try_one_rule(m, r, tapes, cur_st, Env::new(), w) {
+        match try_one_rule(m, r, tapes, cur_st, &Env::new(), w) {
             StepFlow::Stuck => {}
             other => return other,
         }
@@ -219,8 +221,9 @@ pub(super) fn try_handle_arms(
 ) -> StepFlow {
     let w2 = with_mode(w, 2);
     for arm in arms {
-        if let Some(bind_env) = match_state_pat(&arm.state_pat, &m.name, cur_st, &Env::new()) {
-            let arg_v = match eval_expr(&arm.arg, &w2, &bind_env) {
+        let mut bind_env = Env::new();
+        if match_state_pat(&arm.state_pat, &m.name, cur_st, &mut bind_env) {
+            let arg_v = match eval_expr(&arm.arg, &w2, &mut bind_env) {
                 EvalFlow::Ok(v) => v,
                 EvalFlow::Refused(r) => return StepFlow::Refused(r),
                 EvalFlow::Incomplete(r) => return StepFlow::Incomplete(r),
@@ -262,31 +265,33 @@ pub(super) fn invoke_input_rule(
         init_env.insert(rule.inputs[pname], coerce_type(pty, arg_v));
     }
     let rule_world = with_mode(w, 1);
-    match try_one_rule(m, rule, tapes, cur_st, init_env, &rule_world) {
+    match try_one_rule(m, rule, tapes, cur_st, &init_env, &rule_world) {
         StepFlow::Stuck => StepFlow::Refused("input-rule-not-enabled".to_owned()),
         other => other,
     }
 }
 
-pub(super) fn match_state_pat(sp: &StatePat, mname: &str, cur_st: &Val, env: &Env) -> Option<Env> {
-    match (sp, cur_st) {
-        (StatePat::Unit(s), Val::Ctor(m2, s2, vs)) if mname == m2 && s == s2 && vs.is_empty() => {
-            Some(env.clone())
-        }
+/// Matches a typestate pattern against every live binding of `env`; undoes its bindings on failure.
+pub(super) fn match_state_pat(sp: &StatePat, mname: &str, cur_st: &Val, env: &mut Env) -> bool {
+    let m = env.mark();
+    let ok = match (sp, cur_st) {
+        (StatePat::Unit(s), Val::Ctor(m2, s2, vs)) => mname == m2 && s == s2 && vs.is_empty(),
         (StatePat::Tuple(s, ps), Val::Ctor(m2, s2, vs))
             if mname == m2 && s == s2 && ps.len() == vs.len() =>
         {
-            let mut cur = env.clone();
-            for (p, v) in ps.iter().zip(vs) {
-                cur = match_pat(p, v, &cur)?;
-            }
-            Some(cur)
+            ps.iter()
+                .zip(vs)
+                .all(|(p, v)| match_into(p, v, env, Scope::All, None, None))
         }
         (StatePat::Struct(s, fps), Val::CtorStruct(m2, s2, fm)) if mname == m2 && s == s2 => {
-            match_field_pats(fps, fm, env)
+            match_field_pats(fps, fm, env, Scope::All)
         }
-        _ => None,
+        _ => false,
+    };
+    if !ok {
+        env.undo_to(m);
     }
+    ok
 }
 
 pub(super) fn eval_next_state(
@@ -294,7 +299,7 @@ pub(super) fn eval_next_state(
     machine: &CoreMachine,
     cur_st: &Val,
     w: &World<'_>,
-    env: &Env,
+    env: &mut Env,
 ) -> EvalFlow {
     let Some(trans) = st else {
         return EvalFlow::Ok(cur_st.clone());
@@ -306,7 +311,7 @@ pub(super) fn eval_state_expr(
     se: &Expr,
     machine: &CoreMachine,
     w: &World<'_>,
-    env: &Env,
+    env: &mut Env,
 ) -> EvalFlow {
     match se {
         Expr::QualCall {
@@ -363,10 +368,12 @@ pub(super) fn eval_state_expr(
                 other => return other,
             };
             for (pat, st) in arms {
-                if let Some(bindings) = match_pat(pat, &sv, &Env::new()) {
-                    let mut arm_env = env.clone();
-                    arm_env.extend(bindings);
-                    return eval_state_expr(st, machine, w, &arm_env);
+                let m = env.mark();
+                let scope = Scope::fresh(env);
+                if match_into(pat, &sv, env, scope, None, None) {
+                    let res = eval_state_expr(st, machine, w, env);
+                    env.undo_to(m);
+                    return res;
                 }
             }
             EvalFlow::Refused("non-exhaustive-match".to_owned())
@@ -422,29 +429,31 @@ pub(super) fn try_one_rule(
     rule: &RuleDecl,
     tapes: &BTreeMap<String, Val>,
     cur_st: &Val,
-    init_env: Env,
+    init_env: &Env,
     world: &World<'_>,
 ) -> StepFlow {
+    let mut env = Env::new();
+    for (n, v) in tapes {
+        if let Some(id) = rule.inputs.get(n) {
+            env.insert(*id, v.clone());
+        }
+    }
+
     // 0. Match typestate `From`
-    let state = if let Some(st) = &rule.state_trans {
-        let Some(e1) = match_state_pat(&st.from, &machine.name, cur_st, &Env::new()) else {
-            return StepFlow::Stuck;
-        };
-        e1
-    } else {
-        Env::new()
-    };
+    if let Some(st) = &rule.state_trans
+        && !match_state_pat(&st.from, &machine.name, cur_st, &mut env)
+    {
+        return StepFlow::Stuck;
+    }
 
     // 1. Match all tape `before` patterns simultaneously
-    let mut env = Env::new();
     for diff in &rule.diffs {
         let Some(tv) = tapes.get(&diff.tape) else {
             return StepFlow::Stuck;
         };
-        let Some(e2) = match_pat(&diff.pat, tv, &env) else {
+        if !match_into(&diff.pat, tv, &mut env, Scope::All, None, None) {
             return StepFlow::Stuck;
-        };
-        env = e2;
+        }
     }
 
     // Begin rollback-pure rule coverage frame ONLY after state + tape patterns matched.
@@ -458,38 +467,31 @@ pub(super) fn try_one_rule(
         committed: false,
     };
 
-    let mut scope = Env::new();
-    for (n, v) in tapes {
-        scope.insert(rule.inputs[n], v.clone());
-    }
-    scope.extend(env);
-    scope.extend(state);
-    scope.extend(init_env);
-    let mut env = scope;
+    env.absorb(init_env);
     // 2. Evaluate all `where` clauses atomically
     let mut emitted = Val::None;
     for wc in &rule.where_clauses {
         match wc {
-            WhereClause::Requires(cond) => match eval_expr(cond, world, &env) {
+            WhereClause::Requires(cond) => match eval_expr(cond, world, &mut env) {
                 EvalFlow::Ok(Val::Bool(true)) => {}
                 EvalFlow::Ok(Val::Bool(false)) | EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                 EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
                 _ => return StepFlow::Refused("requires-non-bool".to_owned()),
             },
-            WhereClause::Let(pat, expr) => match eval_expr(expr, world, &env) {
+            WhereClause::Let(pat, expr) => match eval_expr(expr, world, &mut env) {
                 EvalFlow::Ok(val) => {
-                    let Some(e2) = match_pat(pat, &val, &Env::new()) else {
+                    let scope = Scope::fresh(&env);
+                    if !match_into(pat, &val, &mut env, scope, None, None) {
                         return StepFlow::Stuck;
-                    };
-                    env.extend(e2);
+                    }
                 }
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                 EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("where-let-error".to_owned()),
             },
-            WhereClause::Emit(ev_expr) => match eval_expr(ev_expr, world, &env) {
+            WhereClause::Emit(ev_expr) => match eval_expr(ev_expr, world, &mut env) {
                 EvalFlow::Ok(val) => emitted = Val::Some(Box::new(val)),
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
@@ -500,7 +502,8 @@ pub(super) fn try_one_rule(
     }
 
     // 3. Evaluate target state + ALL `after` RHS expressions against the SAME pre-step env!
-    let next_st = match eval_next_state(rule.state_trans.as_ref(), machine, cur_st, world, &env) {
+    let next_st = match eval_next_state(rule.state_trans.as_ref(), machine, cur_st, world, &mut env)
+    {
         EvalFlow::Ok(s) => s,
         EvalFlow::PropNone => return StepFlow::Stuck,
         EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
@@ -511,7 +514,7 @@ pub(super) fn try_one_rule(
     let mut next_tapes = tapes.clone();
     for diff in &rule.diffs {
         if let Some(after) = &diff.after {
-            match eval_expr(after, world, &env) {
+            match eval_expr(after, world, &mut env) {
                 EvalFlow::Ok(val) => {
                     let coerced =
                         if let Some(t) = machine.tapes.iter().find(|t| t.name == diff.tape) {
@@ -570,4 +573,36 @@ pub(super) fn try_one_rule(
         event: emitted,
         fired_rule_id,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{EvalOutcome, Val, eval_program_all_tests};
+    use crate::lang::core_ir::IntWidth;
+
+    #[test]
+    fn rule_head_name_shared_by_state_and_tape_is_an_equality_constraint() {
+        let core = crate::lang::elaborate_spec(
+            "machine M {
+                 tapes { x: U8, }
+                 states { Start, Ready { v: U8 }, terminal Done, }
+                 rule begin(): Start -> Ready { v: 7 } { x: n => n, }
+                 rule set(): Ready { v } -> Done { x: v => 1, }
+             }
+             test hit { M::init({ x: 7 }).begin().set().last.tapes.x }
+             test miss { M::init({ x: 3 }).begin().set().last.tapes.x }",
+        )
+        .expect("valid spec");
+        let got: Vec<_> = eval_program_all_tests(&core)
+            .into_iter()
+            .map(|(_, o)| o)
+            .collect();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], EvalOutcome::Finished(Val::Int(IntWidth::U8, 1)));
+        assert!(
+            matches!(&got[1], EvalOutcome::Refused(r) if r.contains("not-enabled")),
+            "{:?}",
+            got[1]
+        );
+    }
 }

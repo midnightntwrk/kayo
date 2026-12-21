@@ -887,7 +887,7 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
 
     let (active_files, skipped_source_corpus) = discover_active_files(&router, &inputs, args)?;
     let mode = args.exec_mode();
-    let index = open_clean_index(args, mode, &default_user_cas_dir());
+    let index = open_clean_index(args, mode, default_user_cas_dir().as_deref());
 
     let per_file = run_parallel_lpt(&active_files, |path| match router.resolve_for_path(Some(path))
     {
@@ -1112,12 +1112,20 @@ fn discover_active_files(
     Ok((active, skipped))
 }
 
-fn open_clean_index(args: &FmtArgs, mode: FmtExecMode, dir: &Path) -> Option<CleanIndexStore> {
-    if args.cleanups.no_cache || mode.expand_smashed || mode.sort_imports {
+fn open_clean_index(
+    args: &FmtArgs,
+    mode: FmtExecMode,
+    dir: Option<&Path>,
+) -> Option<CleanIndexStore> {
+    let toolchain = ToolchainId::current();
+    if args.cleanups.no_cache
+        || mode.expand_smashed
+        || mode.sort_imports
+        || !toolchain.is_persistable()
+    {
         None
     } else {
-        let tc = ToolchainId::current().digest().to_string();
-        Some(CleanIndexStore::open(dir, tc))
+        Some(CleanIndexStore::open(dir?, toolchain.digest().to_string()))
     }
 }
 

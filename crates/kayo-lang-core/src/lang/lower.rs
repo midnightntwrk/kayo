@@ -8,8 +8,9 @@ use super::{
     core_ir::{
         BinOp, BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreConst, CoreGrammar,
         CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
-        CoreTape, CoreTy, CtorOwner, EnumDecl, Expr, FieldDecl, FieldPat, FloatWidth, FnDecl,
-        FnOrigin,
+        CoreTape, CoreTy, CovSite, CtorOwner, ElseOrigin, EnumDecl, Expr, FieldDecl, FieldPat,
+        FloatWidth,
+        FnDecl, FnOrigin,
         GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
         LawDecl, MappingArm, MappingDecl, MappingDir, OverlapSummary, Param, Pat, QualTarget,
         QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl,
@@ -97,6 +98,27 @@ impl CoreTy {
     }
 }
 type Scope = BTreeMap<String, VarId>;
+
+/// What an else twin shares with its source rule at clause `k`.
+struct TwinCtx<'c> {
+    m: &'c CoreMachine,
+    r: &'c a::RuleDecl,
+    k: usize,
+    inputs: &'c BTreeMap<String, u32>,
+    diffs: &'c [TapeDiff],
+    from: Option<&'c StatePat>,
+    prefix: &'c [WhereClause],
+}
+
+/// `Some(p)` / `Ok(p)` / `p` for the carrier a stripped top-level `?` unwrapped.
+fn wrap_try_pat(p: Pat, wrap: Option<TryKind>) -> Pat {
+    match wrap {
+        Some(TryKind::Option) => Pat::Some(Box::new(p)),
+        Some(TryKind::Result) => Pat::Ok(Box::new(p)),
+        None => p,
+    }
+}
+
 struct Lower<'a> {
     types: &'a TypeTable,
     enums: &'a EnumSigs,
@@ -290,6 +312,24 @@ impl<'a> Lower<'a> {
             })
             .collect()
     }
+    fn big_pat(&mut self, p: &P, n: &str, sp: Span) -> Pat {
+        let lowered = match (n.parse::<kayo_native_rt::KayoInt>(), self.types.pat(p)) {
+            (Err(()), _) => Err(format!("invalid bigint pattern literal `{n}`")),
+            (Ok(z), Some(Ty::Int(IntWidth::U256))) => z
+                .checked_words()
+                .map(|w| Pat::U256(super::u256::KayoU256(w)))
+                .ok_or_else(|| format!("bigint pattern literal {n} out of range for U256")),
+            (Ok(z), Some(Ty::Int(IntWidth::Int) | Ty::Var(_)) | None) => Ok(Pat::BigZ(z)),
+            (Ok(_), Some(other)) => Err(format!(
+                "bigint pattern literal {n} at non-bigint type {other:?}"
+            )),
+        };
+        lowered.unwrap_or_else(|msg| {
+            self.error
+                .get_or_insert_with(|| LangError::refusal("invalid-core", sp, msg));
+            Pat::Wild
+        })
+    }
     #[expect(clippy::too_many_lines, reason = "exhaustive pattern lowering")]
     fn pat(&mut self, p: &P, s: &mut Scope) -> Pat {
         match p {
@@ -307,7 +347,7 @@ impl<'a> Lower<'a> {
             }
             P::Wild(_) => Pat::Wild,
             P::Int(n, _) => Pat::Int(*n),
-            P::BigInt(n, _) => Pat::BigInt(n.clone()),
+            P::BigInt(n, sp) => self.big_pat(p, n, *sp),
             P::Float(raw, sp) => {
                 let fw = match self.types.pat(p) {
                     Some(Ty::Float(w)) => *w,
@@ -333,7 +373,14 @@ impl<'a> Lower<'a> {
                     Pat::Bind(self.bind(s, n))
                 }
             }
-            P::At(n, p, _) => Pat::At(self.bind(s, n), self.pat(p, s).into()),
+            P::At(n, p, _) => {
+                let v = if let Some(v) = s.get(n) {
+                    v.clone()
+                } else {
+                    self.bind(s, n)
+                };
+                Pat::At(v, self.pat(p, s).into())
+            }
             P::Or(l, r, _) => {
                 let mut right = s.clone();
                 // Both alternatives introduce the same names, potentially in a different order.
@@ -389,7 +436,11 @@ impl<'a> Lower<'a> {
                             width: *width,
                         },
                         a::BitField::Var { name, width, .. } => BitField::Var {
-                            name: self.bind(s, name),
+                            name: if let Some(v) = s.get(name) {
+                                v.clone()
+                            } else {
+                                self.bind(s, name)
+                            },
                             width: *width,
                         },
                     })
@@ -467,6 +518,7 @@ impl<'a> Lower<'a> {
                 then_br: self.state(m, then_st, s).into(),
                 else_br: self.state(m, else_st, s).into(),
                 result_ty,
+                site: CovSite::UNASSIGNED,
             },
             S::Match { scrutinee, arms } => Expr::Match {
                 scrutinee: self.expr(scrutinee, s).into(),
@@ -478,6 +530,7 @@ impl<'a> Lower<'a> {
                     })
                     .collect(),
                 result_ty,
+                site: CovSite::UNASSIGNED,
             },
         }
     }
@@ -611,6 +664,7 @@ impl<'a> Lower<'a> {
                 then_br: self.expr(then_br, s).into(),
                 else_br: self.expr(else_br, s).into(),
                 result_ty,
+                site: CovSite::UNASSIGNED,
             },
             X::Match {
                 scrutinee, arms, ..
@@ -624,6 +678,7 @@ impl<'a> Lower<'a> {
                     })
                     .collect(),
                 result_ty,
+                site: CovSite::UNASSIGNED,
             },
             X::Let {
                 pat,
@@ -998,6 +1053,7 @@ impl<'a> Lower<'a> {
                     then_br: push(el()).into(),
                     else_br: acc_ref().into(),
                     result_ty: ty.clone(),
+                    site: CovSite::UNASSIGNED,
                 },
                 "filter_map" => {
                     let v = self.temp("fm_val", s, &reserved);
@@ -1012,6 +1068,7 @@ impl<'a> Lower<'a> {
                             (Pat::None, acc_ref()),
                         ],
                         result_ty: ty.clone(),
+                        site: CovSite::UNASSIGNED,
                     }
                 }
                 _ => return None,
@@ -1041,6 +1098,7 @@ impl<'a> Lower<'a> {
                     then_br: insert(val_ref()).into(),
                     else_br: acc_ref().into(),
                     result_ty: ty.clone(),
+                    site: CovSite::UNASSIGNED,
                 };
                 step = let_in(
                     Pat::Tuple(Pat::Bind(key.clone()).into(), Pat::Bind(val.clone()).into()),
@@ -1146,46 +1204,35 @@ impl<'a> Lower<'a> {
             body,
         }
     }
-    fn rule(&mut self, m: &CoreMachine, r: &a::RuleDecl) -> RuleDecl {
+    /// Lower one sealed rule to `[R, twin_0, twin_1, …]` (one twin per else clause).
+    fn rule(&mut self, m: &CoreMachine, r: &a::RuleDecl) -> Vec<RuleDecl> {
         self.next = 0;
         self.fresh_counter = 0;
         let mut s = Scope::new();
         for t in &m.tapes {
             self.bind(&mut s, &t.name);
         }
-        let mut state = Scope::new();
+        let mut head = Scope::new();
         let from = r
             .state_trans
             .as_ref()
-            .map(|st| self.state_pat(&st.from, &mut state));
-        let mut bindings = Scope::new();
+            .map(|st| self.state_pat(&st.from, &mut head));
         let mut diffs: Vec<_> = r
             .diffs
             .iter()
             .map(|d| TapeDiff {
                 tape: d.tape.clone(),
-                pat: self.pat(&d.pat, &mut bindings),
+                pat: self.pat(&d.pat, &mut head),
                 after: None,
             })
             .collect();
         let mut inputs = ids(&s);
-        s.extend(bindings);
-        s.extend(state);
+        s.extend(head);
         for (n, _) in r.input.iter().chain(&r.extra_inputs) {
             inputs.insert(n.clone(), self.bind(&mut s, n).id);
         }
-        let where_clauses = r
-            .where_clauses
-            .iter()
-            .map(|w| match w {
-                a::WhereClause::Let(p, x, _) => {
-                    let v = self.expr(x, &s);
-                    WhereClause::Let(self.local(p, &mut s), v)
-                }
-                a::WhereClause::Emit(x, _) => WhereClause::Emit(self.expr(x, &s)),
-                a::WhereClause::Requires(x, _) => WhereClause::Requires(self.expr(x, &s)),
-            })
-            .collect();
+        let (where_clauses, twins) =
+            self.lower_where_clauses(m, r, &inputs, &diffs, from.as_ref(), &mut s);
         for (d, src) in diffs.iter_mut().zip(&r.diffs) {
             d.after = src.after.as_ref().map(|x| self.expr(x, &s));
         }
@@ -1195,7 +1242,7 @@ impl<'a> Lower<'a> {
                 from,
                 to: self.state(&m.name, &st.to, &s),
             });
-        RuleDecl {
+        let mut out = vec![RuleDecl {
             name: r.name.clone(),
             inputs,
             is_override: r.is_override,
@@ -1207,6 +1254,182 @@ impl<'a> Lower<'a> {
             diffs,
             where_clauses,
             ret_expr: r.ret_expr.as_ref().map(|x| self.expr(x, &s)),
+            else_of: None,
+        }];
+        out.extend(twins);
+        out
+    }
+
+    /// Lower a rule's `where` clauses; each else clause also yields its twin rule.
+    fn lower_where_clauses(
+        &mut self,
+        m: &CoreMachine,
+        r: &a::RuleDecl,
+        inputs: &BTreeMap<String, u32>,
+        diffs: &[TapeDiff],
+        from: Option<&StatePat>,
+        s: &mut Scope,
+    ) -> (Vec<WhereClause>, Vec<RuleDecl>) {
+        let mut where_clauses = Vec::with_capacity(r.where_clauses.len());
+        let mut twins = Vec::new();
+        for (k, w) in r.where_clauses.iter().enumerate() {
+            match w {
+                a::WhereClause::Let(p, x, _) => {
+                    let v = self.expr(x, s);
+                    where_clauses.push(WhereClause::Let(self.local(p, s), v));
+                }
+                a::WhereClause::Emit(x, _) => where_clauses.push(WhereClause::Emit(self.expr(x, s))),
+                a::WhereClause::Requires(x, _) => {
+                    where_clauses.push(WhereClause::Requires(self.expr(x, s)));
+                }
+                a::WhereClause::RequiresElse(x, arm, _) => {
+                    let c = self.expr(x, s);
+                    let fail = Expr::Unary {
+                        op: a::UnOp::Not,
+                        expr: Box::new(c.clone()),
+                        result_ty: T::Bool,
+                    };
+                    let ctx = TwinCtx {
+                        m,
+                        r,
+                        k,
+                        inputs,
+                        diffs,
+                        from,
+                        prefix: &where_clauses,
+                    };
+                    twins.push(self.else_twin(&ctx, fail, arm, s));
+                    where_clauses.push(WhereClause::Requires(c));
+                }
+                a::WhereClause::LetElse(p, x, arm, _) => {
+                    let (root, wrap) = self.let_else_root(x, s);
+                    let fail = self.let_else_fail(p, root.clone(), wrap, s);
+                    let ctx = TwinCtx {
+                        m,
+                        r,
+                        k,
+                        inputs,
+                        diffs,
+                        from,
+                        prefix: &where_clauses,
+                    };
+                    twins.push(self.else_twin(&ctx, fail, arm, s));
+                    // `R` binds `Some(p)` / `Ok(p)` against the stripped root: the same guard as
+                    // `let p = root?`, without a Result `?` reaching the rule backends.
+                    let pat = self.local(p, s);
+                    where_clauses.push(WhereClause::Let(wrap_try_pat(pat, wrap), root));
+                }
+            }
+        }
+        (where_clauses, twins)
+    }
+
+    /// Lower the operand of `let p = x else { … }` with one top-level `?` stripped, returning the
+    /// stripped root and which carrier (`Option`/`Result`) the `?` unwrapped.
+    fn let_else_root(&mut self, x: &X, s: &Scope) -> (Expr, Option<TryKind>) {
+        match x {
+            X::Try(inner, _) => {
+                let root = self.expr(inner, s);
+                let wrap = match root.ty() {
+                    T::Result(..) => TryKind::Result,
+                    _ => TryKind::Option,
+                };
+                (root, Some(wrap))
+            }
+            _ => (self.expr(x, s), None),
+        }
+    }
+
+    /// Guard under which the else twin of `let p = x else { … }` fires: the outermost
+    /// `x` (with one top-level `?` stripped) does not match `p`.
+    fn let_else_fail(&mut self, p: &P, root: Expr, wrap: Option<TryKind>, s: &Scope) -> Expr {
+        let mut scratch = s.clone();
+        let pat = wrap_try_pat(self.local(p, &mut scratch), wrap);
+        Expr::Match {
+            scrutinee: Box::new(root),
+            arms: vec![
+                (pat, Expr::Bool(false, T::Bool)),
+                (Pat::Wild, Expr::Bool(true, T::Bool)),
+            ],
+            result_ty: T::Bool,
+            site: CovSite::UNASSIGNED,
+        }
+    }
+
+    /// Build the twin rule for else clause `ctx.k`: the shared prefix (with `emit` turned into a
+    /// discarded `let`), `requires fail`, the arm's `let`/`emit` items, its tape updates and its
+    /// state target.
+    fn else_twin(
+        &mut self,
+        ctx: &TwinCtx<'_>,
+        fail: Expr,
+        arm: &a::ElseArm,
+        s: &Scope,
+    ) -> RuleDecl {
+        let mut clauses: Vec<WhereClause> = ctx
+            .prefix
+            .iter()
+            .map(|w| match w {
+                WhereClause::Emit(e) => WhereClause::Let(Pat::Wild, e.clone()),
+                other => other.clone(),
+            })
+            .collect();
+        clauses.push(WhereClause::Requires(fail));
+        let mut arm_s = s.clone();
+        for item in &arm.items {
+            match item {
+                a::ElseItem::Let(p, x, _) => {
+                    let v = self.expr(x, &arm_s);
+                    clauses.push(WhereClause::Let(self.local(p, &mut arm_s), v));
+                }
+                a::ElseItem::Emit(x, _) => clauses.push(WhereClause::Emit(self.expr(x, &arm_s))),
+                a::ElseItem::Update(..) | a::ElseItem::Goto(..) => {}
+            }
+        }
+        let mut diffs: Vec<TapeDiff> = ctx.diffs.to_vec();
+        let mut target = None;
+        for item in &arm.items {
+            match item {
+                a::ElseItem::Update(tape, x, _) => {
+                    let after = Some(self.expr(x, &arm_s));
+                    if let Some(d) = diffs.iter_mut().find(|d| d.tape == *tape) {
+                        d.after = after;
+                    } else {
+                        diffs.push(TapeDiff {
+                            tape: tape.clone(),
+                            pat: Pat::Wild,
+                            after,
+                        });
+                    }
+                }
+                a::ElseItem::Goto(st, _) => target = Some(self.state(&ctx.m.name, st, &arm_s)),
+                a::ElseItem::Let(..) | a::ElseItem::Emit(..) => {}
+            }
+        }
+        let state_trans = ctx
+            .from
+            .cloned()
+            .zip(target)
+            .map(|(from, to)| StateTrans { from, to });
+        RuleDecl {
+            name: arm
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{}__else{}", ctx.r.name, ctx.k)),
+            inputs: ctx.inputs.clone(),
+            is_override: ctx.r.is_override,
+            has_input_parens: false,
+            input: None,
+            extra_inputs: Vec::new(),
+            ret_ty: None,
+            state_trans,
+            diffs,
+            where_clauses: clauses,
+            ret_expr: None,
+            else_of: Some(ElseOrigin {
+                rule: ctx.r.name.clone(),
+                index: u32::try_from(ctx.k).unwrap_or(u32::MAX),
+            }),
         }
     }
     #[expect(clippy::too_many_lines, reason = "exhaustive syntax-directed lowering")]
@@ -1302,53 +1525,20 @@ impl<'a> Lower<'a> {
                 }
             })
             .collect();
-        let mut token_dfas = BTreeMap::new();
-        #[cfg(not(target_arch = "wasm32"))]
-        if g.tokens.len() >= 12 {
-            let chunk_len = g.tokens.len().div_ceil(4);
-            let parts: Vec<Vec<(String, crate::lang::grammar_lr::TokenDfa)>> =
-                std::thread::scope(|s| {
-                    #[expect(
-                        clippy::needless_collect,
-                        reason = "must spawn all worker threads before joining"
-                    )]
-                    let handles: Vec<_> = g
-                        .tokens
-                        .chunks(chunk_len)
-                        .map(|chunk| {
-                            s.spawn(move || {
-                                chunk
-                                    .iter()
-                                    .filter_map(|tok| {
-                                        crate::lang::grammar_lr::compile_token_dfa(&tok.pattern)
-                                            .ok()
-                                            .map(|dfa| (tok.name.clone(), dfa))
-                                    })
-                                    .collect()
-                            })
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().expect("token dfa worker panicked"))
-                        .collect()
-                });
-            for part in parts {
-                token_dfas.extend(part);
-            }
-        } else {
-            for tok in &g.tokens {
-                if let Ok(dfa) = crate::lang::grammar_lr::compile_token_dfa(&tok.pattern) {
-                    token_dfas.insert(tok.name.clone(), dfa);
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        for tok in &g.tokens {
-            if let Ok(dfa) = crate::lang::grammar_lr::compile_token_dfa(&tok.pattern) {
-                token_dfas.insert(tok.name.clone(), dfa);
-            }
-        }
+        let token_dfas: BTreeMap<String, crate::lang::grammar_lr::TokenDfa> =
+            kayo_par::map_chunks(&g.tokens, 12, 4, |chunk| {
+                chunk
+                    .iter()
+                    .filter_map(|tok| {
+                        crate::lang::grammar_lr::compile_token_dfa(&tok.pattern)
+                            .ok()
+                            .map(|dfa| (tok.name.clone(), dfa))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect();
         let mut cg = CoreGrammar {
             name: g.name.clone(),
             source_kind: g.source_kind.clone(),
@@ -1433,6 +1623,7 @@ pub(super) fn lower_to_core(
         overlaps: OverlapSummary::default(),
         fn_effects: BTreeMap::new(),
         fn_recursion: BTreeMap::new(),
+        cov_site_digest: [0; 32],
     };
     let mapping_names: BTreeSet<&str> = mappings.iter().map(|m| m.name.as_str()).collect();
     let new = || Lower::new(checked, enums, grammars, mappings);
@@ -1495,41 +1686,15 @@ pub(super) fn lower_to_core(
                 _ => None,
             })
             .collect();
-        #[cfg(not(target_arch = "wasm32"))]
-        if fn_refs.len() >= 64 {
-            let chunk_len = fn_refs.len().div_ceil(3);
-            let parts: Vec<Result<Vec<FnDecl>, LangError>> = std::thread::scope(|s| {
-                #[expect(
-                    clippy::needless_collect,
-                    reason = "must spawn all worker threads before joining"
-                )]
-                let handles: Vec<_> = fn_refs
-                    .chunks(chunk_len)
-                    .map(|chunk| {
-                        let lower_fn = &lower_fn_decl;
-                        s.spawn(move || {
-                            let mut out = Vec::with_capacity(chunk.len());
-                            for f in chunk {
-                                out.push(lower_fn(f)?);
-                            }
-                            Ok(out)
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("fn lower worker panicked"))
-                    .collect()
-            });
-            let mut out = Vec::with_capacity(fn_refs.len());
-            for part in parts {
-                out.extend(part?);
-            }
-            return Ok(out);
-        }
+        let parts = kayo_par::map_chunks(&fn_refs, 64, 3, |chunk| {
+            chunk
+                .iter()
+                .map(|f| lower_fn_decl(f))
+                .collect::<Result<Vec<FnDecl>, LangError>>()
+        });
         let mut out = Vec::with_capacity(fn_refs.len());
-        for f in fn_refs {
-            out.push(lower_fn_decl(f)?);
+        for part in parts {
+            out.extend(part?);
         }
         Ok(out)
     };
@@ -1604,8 +1769,9 @@ pub(super) fn lower_to_core(
                         }
                         a::MachineItem::States(vs, _) => out.states = variants(vs),
                         a::MachineItem::Rule(r) => {
-                            let rule = l.rule(&out, r);
-                            out.rules.push(rule);
+                            // `[R, twin_0, twin_1, …]`: else twins sit right after their rule.
+                            let rules = l.rule(&out, r);
+                            out.rules.extend(rules);
                         }
                         a::MachineItem::RemoveRule(..) => unreachable!("sealed machine"),
                     }
@@ -1648,30 +1814,18 @@ pub(super) fn lower_to_core(
         }
         Ok(())
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    if !grammars.is_empty() && checked.program.items.len() >= 32 {
-        let (rest_res, fns_res, gram_res) = std::thread::scope(|s| {
-            let gram_handle = s.spawn(lower_grammars);
-            let fns_handle = s.spawn(lower_fns);
-            let rest_res = lower_rest(&mut core);
-            let fns_res = fns_handle.join().expect("fn lower worker panicked");
-            let gram_res = gram_handle.join().expect("grammar lower worker panicked");
-            (rest_res, fns_res, gram_res)
-        });
-        rest_res?;
-        core.fns = fns_res?;
-        core.grammars = gram_res?;
-    } else {
-        lower_rest(&mut core)?;
-        core.fns = lower_fns()?;
-        core.grammars = lower_grammars()?;
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        lower_rest(&mut core)?;
-        core.fns = lower_fns()?;
-        core.grammars = lower_grammars()?;
-    }
+    let (rest_res, (fns_res, gram_res)) =
+        if !grammars.is_empty() && checked.program.items.len() >= 32 {
+            kayo_par::join(
+                || lower_rest(&mut core),
+                || kayo_par::join(lower_fns, lower_grammars),
+            )
+        } else {
+            (lower_rest(&mut core), (lower_fns(), lower_grammars()))
+        };
+    rest_res?;
+    core.fns = fns_res?;
+    core.grammars = gram_res?;
     Ok(core)
 }
 
@@ -1969,15 +2123,11 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         for r in &m.rules {
             let mut scope: BTreeSet<u32> = r.inputs.values().copied().collect();
             if let Some(st) = &r.state_trans {
-                let mut st_scope = BTreeSet::new();
-                verify_state_pat(&st.from, &mut st_scope)?;
-                scope.extend(st_scope);
+                verify_state_pat(&st.from, &mut scope)?;
             }
-            let mut diff_scope = BTreeSet::new();
             for d in &r.diffs {
-                verify_pat(&d.pat, &mut diff_scope)?;
+                verify_pat(&d.pat, &mut scope)?;
             }
-            scope.extend(diff_scope);
             for c in &r.where_clauses {
                 match c {
                     WhereClause::Requires(e) | WhereClause::Emit(e) => {
@@ -2064,7 +2214,8 @@ fn verify_pat(p: &Pat, scope: &mut BTreeSet<u32>) -> Result<(), LangError> {
     match p {
         Pat::Wild
         | Pat::Int(_)
-        | Pat::BigInt(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
         | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)
@@ -2505,5 +2656,53 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn repeated_at_binder_reuses_var_id() {
+        let core = crate::lang::elaborate_spec(
+            "fn same(p: (U8, U8)) -> Bool { match (p) { (x, x @ _) => true, _ => false } }",
+        )
+        .expect("valid non-linear at-pattern");
+        let f = core.fns.iter().find(|f| f.name == "same").expect("fn same");
+        let Expr::Match { arms, .. } = &f.body else {
+            panic!("expected match body")
+        };
+        let Pat::Tuple(a, b) = &arms[0].0 else {
+            panic!("expected tuple pattern")
+        };
+        let (Pat::Bind(x), Pat::At(y, _)) = (a.as_ref(), b.as_ref()) else {
+            panic!("expected `(x, x @ _)`")
+        };
+        assert_eq!(x.id, y.id);
+    }
+
+    #[test]
+    fn rule_head_threads_one_scope_across_state_and_diffs() {
+        let core = crate::lang::elaborate_spec(
+            "machine M {
+                 tapes { x: U8, }
+                 states { Start, Ready { v: U8 }, terminal Done, }
+                 rule begin(): Start -> Ready { v: 7 } { x: n => n, }
+                 rule set(): Ready { v } -> Done { x: v => 1, }
+             }",
+        )
+        .expect("verify_core must accept a diff constraining a state binder");
+        let m = core.machines.iter().find(|m| m.name == "M").expect("M");
+        let r = m.rules.iter().find(|r| r.name == "set").expect("set");
+        let Some(StateTrans {
+            from: StatePat::Struct(_, fields),
+            ..
+        }) = &r.state_trans
+        else {
+            panic!("expected struct state pattern")
+        };
+        let [FieldPat::Shorthand(v)] = fields.as_slice() else {
+            panic!("expected `Ready {{ v }}`")
+        };
+        let Pat::EqVar(w) = &r.diffs[0].pat else {
+            panic!("the diff must constrain the state binder")
+        };
+        assert_eq!(v.id, w.id);
     }
 }

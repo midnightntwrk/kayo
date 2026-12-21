@@ -52,7 +52,7 @@ theorem WrittenFixed (c : Source) (d : Definition) {backend : Backend} {std : St
     (sound : backend.Sound) (laws : backend.Supports std)
     (policy : Choice → Formula → Option Nat) (judgments : Judgments)
     {fs : List Pat} {rows : Exec.Certificate} {a b : End} {n : Nat}
-    (outer : Exec.verify (backend.host (c.lift d)) (c.lift d) ⟨.finals fs,.graph rows⟩ = true)
+    (outer : Exec.verify backend.host (c.lift d) ⟨.finals fs,.graph rows⟩ = true)
     (decoded : decode (.finals fs) = some a)
     (direct : CLI.evaluate c.text c.root c.start c.direct (some n) true = .answer b true)
     (equal : Agreement.agrees a b = true) :
@@ -71,7 +71,7 @@ theorem WrittenFixed.ofConfigurations (c : Source) (d : Definition)
     {backend : Backend} {std : Standard} (sound : backend.Sound) (laws : backend.Supports std)
     (policy : Choice → Formula → Option Nat) (judgments : Judgments)
     {fs : List Pat} {rows : Exec.Certificate} {b : End} {n : Nat}
-    (outer : Exec.verify (backend.host (c.lift d)) (c.lift d) ⟨.finals fs,.graph rows⟩ = true)
+    (outer : Exec.verify backend.host (c.lift d) ⟨.finals fs,.graph rows⟩ = true)
     (direct : CLI.evaluate c.text c.root c.start c.direct (some n) true = .answer b true)
     (frame : Surrounding) (ok : Representable b)
     (image : SameSet fs [config frame (answerTerm b)]) :

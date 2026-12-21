@@ -1,7 +1,14 @@
 #![forbid(unsafe_code)]
-//! Dependency-free content-addressed cache primitives, unified [`ArtifactKind`], compile-time
-//! workspace [`workspace_build_fingerprint`], canonical framing helpers, and `wasm32`-clean
-//! [`ArtifactCache`] traits shared across the entire Kayo workspace.
+//! Dependency-free content-addressed cache primitives, unified [`ArtifactKind`], the runtime
+//! pinned-executable fingerprint ([`exe_fingerprint`]), canonical framing helpers, and
+//! `wasm32`-clean [`ArtifactCache`] traits shared across the entire Kayo workspace.
+
+mod exe;
+
+pub use exe::{
+    EPHEMERAL_EXE_DIGEST, ExeFingerprintError, WASM32_EXE_DIGEST, exe_fingerprint,
+    exe_fingerprint_status, is_dynamic_loader_name, is_lower_hex_digest, pin_current_exe,
+};
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -32,25 +39,8 @@ pub const TOOLCHAIN_PROJECTION_VERSION: u32 = 1;
 /// Current native/wasm driver version folded into [`ToolchainId`].
 pub const TOOLCHAIN_DRIVER_VERSION: u32 = 1;
 
-const TOOLCHAIN_ID_DOMAIN: &[u8] = b"kayo-dsl:v1:toolchain-id\0";
+const TOOLCHAIN_ID_DOMAIN: &[u8] = b"kayo-dsl:v2:toolchain-id\0";
 const CACHE_KEY_DOMAIN: &[u8] = b"kayo-dsl:v1:cache-key\0";
-
-/// Returns the deterministic compile-time `BLAKE3` hex fingerprint computed across all workspace
-/// crate sources (`crates/*/src`), embedded Lean prelude sources, `Cargo.toml`, `Cargo.lock`, target triple, profile, and
-/// `rustc -vV`.
-///
-/// Works identically on native hosts and `wasm32` browser targets with zero runtime `/proc/self/exe`
-/// hashing overhead.
-#[must_use]
-pub const fn workspace_build_fingerprint() -> &'static str {
-    env!("KAYO_WORKSPACE_BUILD_FINGERPRINT")
-}
-
-/// Returns the compile-time `rustc -vV` summary captured by `build.rs`.
-#[must_use]
-pub const fn rustc_version_verbose() -> &'static str {
-    env!("KAYO_RUSTC_VERSION_VERBOSE")
-}
 
 /// Feeds a length-prefixed byte slice (`u64::to_le_bytes(len) || bytes`) into `hasher`
 /// for unambiguous canonical framing.
@@ -231,10 +221,12 @@ pub struct CasCacheKey {
 
 impl CasCacheKey {
     /// Constructs a canonical cache key from `(domain, schema, engine_id, parts)`.
+    ///
+    /// Every field, including `domain`, is length-prefixed so no two inputs share a byte stream.
     #[must_use]
     pub fn new(domain: &[u8], schema: u16, engine_id: &str, parts: &[&[u8]]) -> Self {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(domain);
+        update_len_prefixed(&mut hasher, domain);
         hasher.update(&schema.to_le_bytes());
         update_len_prefixed(&mut hasher, engine_id.as_bytes());
         for part in parts {
@@ -266,7 +258,8 @@ pub struct ToolchainId {
     pub projection_version: u32,
     /// Native/WASM compilation driver version.
     pub driver_version: u32,
-    /// Hex-encoded `BLAKE3` workspace build fingerprint (or explicit `"dev"` for tests).
+    /// Lower-hex `BLAKE3` digest of the pinned running executable, or a non-hex ephemeral marker
+    /// (for example [`EPHEMERAL_EXE_DIGEST`]) that persistent stores reject.
     pub exe_digest: String,
     /// Optional `rustc -vV` identity for native compilation artifacts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,39 +273,53 @@ pub struct ToolchainId {
     /// Optional Lean 4 version for kernel proof receipts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lean_version: Option<String>,
+    /// Optional `BLAKE3` digest of the `kore-lean` checker binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kore_lean_digest: Option<String>,
 }
 
 impl ToolchainId {
-    /// Builds the [`ToolchainId`] for the current workspace build fingerprint.
+    /// Builds the [`ToolchainId`] for the pinned running executable.
+    ///
+    /// Falls back to [`EPHEMERAL_EXE_DIGEST`] when no fingerprint is available, which makes the
+    /// identity non-persistable.
     #[must_use]
     pub fn current() -> Self {
         Self {
-            eval_version: TOOLCHAIN_EVAL_VERSION,
-            canon_version: TOOLCHAIN_CANON_VERSION,
-            projection_version: TOOLCHAIN_PROJECTION_VERSION,
-            driver_version: TOOLCHAIN_DRIVER_VERSION,
-            exe_digest: workspace_build_fingerprint().to_owned(),
-            rustc_version: None,
-            wasmtime_version: None,
-            z3_version: None,
-            lean_version: None,
+            exe_digest: exe_fingerprint().unwrap_or(EPHEMERAL_EXE_DIGEST).to_owned(),
+            ..Self::ephemeral()
         }
     }
 
-    /// Builds a [`ToolchainId`] with an explicit `"dev"` opt-out for deterministic unit tests.
+    /// Builds a non-persistable [`ToolchainId`] keyed by [`EPHEMERAL_EXE_DIGEST`], valid only for
+    /// in-memory caches and deterministic unit tests.
     #[must_use]
-    pub fn dev() -> Self {
+    pub fn ephemeral() -> Self {
         Self {
             eval_version: TOOLCHAIN_EVAL_VERSION,
             canon_version: TOOLCHAIN_CANON_VERSION,
             projection_version: TOOLCHAIN_PROJECTION_VERSION,
             driver_version: TOOLCHAIN_DRIVER_VERSION,
-            exe_digest: "dev".to_owned(),
+            exe_digest: EPHEMERAL_EXE_DIGEST.to_owned(),
             rustc_version: None,
             wasmtime_version: None,
             z3_version: None,
             lean_version: None,
+            kore_lean_digest: None,
         }
+    }
+
+    /// Returns `true` when this identity may key entries in a persistent store.
+    #[must_use]
+    pub fn is_persistable(&self) -> bool {
+        is_lower_hex_digest(&self.exe_digest)
+    }
+
+    /// Attaches an explicit `kore-lean` binary digest.
+    #[must_use]
+    pub fn with_kore_lean_digest(mut self, digest: impl Into<String>) -> Self {
+        self.kore_lean_digest = Some(digest.into());
+        self
     }
 
     /// Attaches an explicit `rustc -vV` version string.
@@ -357,6 +364,7 @@ impl ToolchainId {
         update_opt_len_prefixed(&mut hasher, self.wasmtime_version.as_deref());
         update_opt_len_prefixed(&mut hasher, self.z3_version.as_deref());
         update_opt_len_prefixed(&mut hasher, self.lean_version.as_deref());
+        update_opt_len_prefixed(&mut hasher, self.kore_lean_digest.as_deref());
         ContentDigest::from_bytes(*hasher.finalize().as_bytes())
     }
 }
@@ -474,6 +482,14 @@ pub enum CacheError {
     /// Serialization or deserialization error.
     #[error("artifact cache serialization error: {0}")]
     Serialization(String),
+    /// A persistent store refused a ref keyed by a non-persistable [`ToolchainId`].
+    #[error("refusing persistent ref in `{namespace}` under ephemeral toolchain `{exe_digest}`")]
+    EphemeralToolchain {
+        /// Ref namespace of the refused write.
+        namespace: String,
+        /// Offending executable identity.
+        exe_digest: String,
+    },
 }
 
 /// Storage-agnostic content-addressed artifact cache trait.
@@ -522,6 +538,12 @@ pub trait ArtifactCache: Send + Sync {
     /// # Errors
     /// Returns [`CacheError`] if acquiring the lease fails.
     fn acquire_lease(&self, owner: &str) -> Result<CacheLeaseGuard, CacheError>;
+
+    /// Returns `true` when entries outlive the process, so refs require a persistable
+    /// [`ToolchainId`].
+    fn is_persistent(&self) -> bool {
+        false
+    }
 }
 
 /// Disabled cache implementation that always misses and never persists data.
@@ -678,13 +700,28 @@ impl ArtifactCache for MemoryCache {
     }
 }
 
-/// Atomically writes `bytes` to `path` via a unique same-directory temporary file, `sync_all`,
-/// and atomic rename.
+/// Atomically replaces `path` with `bytes` using a sibling temp file, `sync_all`, and `rename`.
 ///
 /// # Errors
 /// Returns an [`std::io::Error`] if directory creation, file writing, syncing, or renaming fails.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_replace_inner(path, bytes, true)
+}
+
+/// Atomically replaces a derived, self-verifying cache file at `path` via sibling temp file and
+/// `rename` without per-file `fsync` (avoiding thousands of sequential journal flushes on cold
+/// cache population while still preventing torn reads across concurrent processes).
+///
+/// # Errors
+/// Returns an [`std::io::Error`] if directory creation, file writing, or renaming fails.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn atomic_replace_cached(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_replace_inner(path, bytes, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn atomic_replace_inner(path: &std::path::Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
     use std::fs::{self, OpenOptions};
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -708,7 +745,13 @@ pub fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
             .open(&temp_path)
         {
             Ok(mut file) => {
-                let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+                let write_res = file.write_all(bytes).and_then(|()| {
+                    if sync {
+                        file.sync_all()
+                    } else {
+                        Ok(())
+                    }
+                });
                 if let Err(err) = write_res {
                     let _ = fs::remove_file(&temp_path);
                     return Err(err);
@@ -729,19 +772,48 @@ pub fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
 }
 
 #[cfg(test)]
-#[path = "../prelude_inputs.rs"]
-mod prelude_inputs;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn workspace_fingerprint_is_valid_blake3_hex() {
-        let fp = workspace_build_fingerprint();
-        assert_eq!(fp.len(), 64, "expected 64-char hex BLAKE3 digest, got {fp}");
-        assert!(fp.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert!(!rustc_version_verbose().is_empty());
+    fn toolchain_id_v2_layout_and_persistability() {
+        let eph = ToolchainId::ephemeral();
+        assert_eq!(eph.exe_digest, EPHEMERAL_EXE_DIGEST);
+        assert!(!eph.is_persistable());
+        assert_eq!(eph.kore_lean_digest, None);
+        assert_eq!(eph.digest(), ToolchainId::ephemeral().digest());
+
+        let current = ToolchainId::current();
+        assert_eq!(
+            current.exe_digest,
+            exe_fingerprint().unwrap_or(EPHEMERAL_EXE_DIGEST)
+        );
+        assert_eq!(current.is_persistable(), exe_fingerprint().is_some());
+
+        let with_kl = eph.clone().with_kore_lean_digest("k");
+        assert_eq!(with_kl.kore_lean_digest.as_deref(), Some("k"));
+        assert_ne!(with_kl.digest(), eph.digest());
+    }
+
+    #[test]
+    fn cas_cache_key_length_prefixes_domain() {
+        let a = CasCacheKey::new(b"ab", 1, "c", &[]);
+        let b = CasCacheKey::new(b"a", 1, "bc", &[]);
+        assert_ne!(a.digest(), b.digest());
+    }
+
+    #[test]
+    fn caches_default_to_non_persistent() {
+        assert!(!MemoryCache::new().is_persistent());
+        assert!(!NoopCache.is_persistent());
+        let cache = MemoryCache::new();
+        let key = CacheKey::from_parts("test", 1, ToolchainId::ephemeral(), &[b"input"]);
+        let digest = cache
+            .put_blob(ArtifactKind::OutcomeRecord, 1, &[], b"x")
+            .expect("put_blob");
+        cache
+            .put_ref("test", &key, digest)
+            .expect("memory cache accepts ephemeral identity");
     }
 
     #[test]

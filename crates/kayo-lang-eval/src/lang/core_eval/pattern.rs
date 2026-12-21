@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Pattern matching (literals, constructors, structs, bit-fields, lists, OR-patterns) and
 //! temporal query clause evaluation.
+//!
+//! Matching binds directly into the caller's [`Env`] and undoes its own bindings on failure.
 
 use super::expr::eval_expr;
 use super::stdlib::val_eq;
@@ -8,20 +10,60 @@ use super::{Env, EvalFlow, Val, World};
 use crate::lang::core_ir::IntWidth;
 use crate::lang::core_ir::{BitField, FieldPat, Pat, QueryClause};
 use crate::lang::u256::KayoU256;
+use crate::lang::val::Mark;
 use std::collections::BTreeMap;
 
-pub(super) fn match_pat(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
-    match_pat_inner(pat, val, env, None, None)
+/// Which earlier bindings a pattern observes for `EqVar`, repeated `x @ p` and bit-field names.
+#[derive(Clone, Copy)]
+pub(super) enum Scope {
+    /// Every live binding: matching against an accumulated environment.
+    All,
+    /// Only bindings made after the mark: matching into a fresh environment that is then merged,
+    /// so a binding without a CST node keeps the node the slot already had.
+    Fresh(Mark),
 }
 
-pub(super) fn match_pat_with_node(
+impl Scope {
+    pub(super) fn fresh(env: &Env) -> Self {
+        Self::Fresh(env.mark())
+    }
+
+    fn lookup(self, env: &Env, id: u32) -> Option<&Val> {
+        match self {
+            Self::All => env.get(id),
+            Self::Fresh(m) => env.get_since(m, id),
+        }
+    }
+
+    fn bind(self, env: &mut Env, id: u32, v: Val, node: Option<u64>) {
+        match self {
+            Self::All => env.bind(id, v, node),
+            Self::Fresh(_) => env.bind_keep_node(id, v, node),
+        }
+    }
+}
+
+/// Matches `pat` against `val` on a copy of `env`, returning the extended copy.
+pub(super) fn match_pat(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
+    let mut out = env.clone();
+    match_into(pat, val, &mut out, Scope::All, None, None).then_some(out)
+}
+
+/// Matches `pat` against `val`, binding into `env`; on failure every binding it made is undone.
+pub(super) fn match_into(
     pat: &Pat,
     val: &Val,
-    env: &Env,
+    env: &mut Env,
+    scope: Scope,
     node_id: Option<u64>,
-    w: &World<'_>,
-) -> Option<Env> {
-    match_pat_inner(pat, val, env, node_id, Some(w))
+    w: Option<&World<'_>>,
+) -> bool {
+    let m = env.mark();
+    let ok = match_rec(pat, val, env, scope, node_id, w);
+    if !ok {
+        env.undo_to(m);
+    }
+    ok
 }
 
 fn child_node(w: Option<&World<'_>>, node_id: Option<u64>, idx: usize) -> Option<u64> {
@@ -32,42 +74,51 @@ fn child_node(w: Option<&World<'_>>, node_id: Option<u64>, idx: usize) -> Option
         .and_then(|n| n.children.get(idx).copied())
 }
 
-fn match_pat_inner(
+fn match_rec(
     pat: &Pat,
     val: &Val,
-    env: &Env,
+    env: &mut Env,
+    scope: Scope,
     node_id: Option<u64>,
     w: Option<&World<'_>>,
-) -> Option<Env> {
+) -> bool {
     match (pat, val) {
-        (Pat::Wild, _) | (Pat::None, Val::None) => Some(env.clone()),
-        (Pat::Int(n), Val::Int(_, m)) => (*n == *m).then(|| env.clone()),
-        (Pat::Int(n), Val::U256(u)) => (KayoU256::from_i128(*n) == Some(*u)).then(|| env.clone()),
-        (Pat::Int(n), Val::Z(m)) => (*m == (*n).into()).then(|| env.clone()),
-        (Pat::BigInt(u), Val::Z(m)) => (m.to_string() == *u).then(|| env.clone()),
-        (Pat::BigInt(u), Val::U256(m)) => (m.to_dec_string() == *u).then(|| env.clone()),
+        (Pat::Wild, _) | (Pat::None, Val::None) => true,
+        (Pat::Int(n), Val::Int(_, m)) => *n == *m,
+        (Pat::Int(n), Val::U256(u)) => KayoU256::from_i128(*n) == Some(*u),
+        (Pat::Int(n), Val::Z(m)) => *m == (*n).into(),
+        (Pat::BigZ(u), Val::Z(m)) => m == u,
+        (Pat::U256(u), Val::U256(m)) => m == u,
         (Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits), Val::F32(x)) => {
-            (u64::from(x.to_bits()) == *bits).then(|| env.clone())
+            u64::from(x.to_bits()) == *bits
         }
         (Pat::Float(crate::lang::core_ir::FloatWidth::F64, bits), Val::F64(x)) => {
-            (x.to_bits() == *bits).then(|| env.clone())
+            x.to_bits() == *bits
         }
-        (Pat::Bool(b1), Val::Bool(b2)) => (*b1 == *b2).then(|| env.clone()),
-        (Pat::Str(s1), Val::Str(s2)) => (s1 == s2).then(|| env.clone()),
-        (Pat::Bind(x), v) => Some(bind_with_node(x.id, v, node_id, env)),
-        (Pat::EqVar(x), v) => val_eq(env.get(x.id)?, v).then(|| env.clone()),
+        (Pat::Bool(b1), Val::Bool(b2)) => *b1 == *b2,
+        (Pat::Str(s1), Val::Str(s2)) => s1 == s2,
+        (Pat::Bind(x), v) => {
+            scope.bind(env, x.id, v.clone(), node_id);
+            true
+        }
+        (Pat::EqVar(x), v) => scope.lookup(env, x.id).is_some_and(|prev| val_eq(prev, v)),
         (Pat::At(x, p), v) => {
-            let e1 = bind_with_node(x.id, v, node_id, env);
-            match_pat_inner(p, v, &e1, node_id, w)
+            bind_or_check(x.id, v, node_id, env, scope) && match_rec(p, v, env, scope, node_id, w)
         }
-        (Pat::Or(p1, p2), v) => match_pat_inner(p1, v, env, node_id, w)
-            .or_else(|| match_pat_inner(p2, v, env, node_id, w)),
+        (Pat::Or(p1, p2), v) => {
+            let m = env.mark();
+            if match_rec(p1, v, env, scope, node_id, w) {
+                return true;
+            }
+            env.undo_to(m);
+            match_rec(p2, v, env, scope, node_id, w)
+        }
         (Pat::Some(p), Val::Some(v)) | (Pat::Ok(p), Val::Ok(v)) | (Pat::Err(p), Val::Err(v)) => {
-            match_pat_inner(p, v, env, child_node(w, node_id, 0), w)
+            match_rec(p, v, env, scope, child_node(w, node_id, 0), w)
         }
         (Pat::Tuple(p1, p2), Val::Tuple(v1, v2)) => {
-            let e1 = match_pat_inner(p1, v1, env, child_node(w, node_id, 0), w)?;
-            match_pat_inner(p2, v2, &e1, child_node(w, node_id, 1), w)
+            match_rec(p1, v1, env, scope, child_node(w, node_id, 0), w)
+                && match_rec(p2, v2, env, scope, child_node(w, node_id, 1), w)
         }
         (
             Pat::Ctor {
@@ -77,13 +128,11 @@ fn match_pat_inner(
                 ..
             },
             Val::Ctor(e2, v2, vs),
-        ) if e1 == e2 && v1 == v2 && ps.len() == vs.len() => {
-            let mut cur = env.clone();
-            for (idx, (p, v)) in ps.iter().zip(vs).enumerate() {
-                cur = match_pat_inner(p, v, &cur, child_node(w, node_id, idx), w)?;
-            }
-            Some(cur)
-        }
+        ) if e1 == e2 && v1 == v2 && ps.len() == vs.len() => ps
+            .iter()
+            .zip(vs)
+            .enumerate()
+            .all(|(idx, (p, v))| match_rec(p, v, env, scope, child_node(w, node_id, idx), w)),
         (
             Pat::CtorStruct {
                 enum_name: e1,
@@ -92,7 +141,7 @@ fn match_pat_inner(
                 ..
             },
             Val::CtorStruct(e2, v2, map),
-        ) if e1 == e2 && v1 == v2 => match_field_pats(fps, map, env),
+        ) if e1 == e2 && v1 == v2 => match_field_pats(fps, map, env, scope),
         (
             Pat::Struct {
                 name: opt_name,
@@ -100,27 +149,31 @@ fn match_pat_inner(
                 ..
             },
             Val::Struct(s2, map),
-        ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_field_pats(fps, map, env),
-        (Pat::Bits(bfs), Val::Int(_, raw)) => match_bits_pat(bfs, *raw, env),
-        (Pat::ListEmpty, Val::List(vs)) if vs.is_empty() => Some(env.clone()),
+        ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_field_pats(fps, map, env, scope),
+        (Pat::Bits(bfs), Val::Int(_, raw)) => match_bits_pat(bfs, *raw, env, scope),
+        (Pat::ListEmpty, Val::List(vs)) => vs.is_empty(),
         (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => {
-            match_pat_inner(p, &vs[0], env, child_node(w, node_id, 0), w)
+            match_rec(p, &vs[0], env, scope, child_node(w, node_id, 0), w)
         }
         (Pat::ListCons { head, tail, .. }, Val::List(vs)) if !vs.is_empty() => {
-            let e1 = match_pat_inner(head, &vs[0], env, child_node(w, node_id, 0), w)?;
-            match_pat_inner(tail, &Val::List(vs[1..].to_vec()), &e1, None, w)
+            match_rec(head, &vs[0], env, scope, child_node(w, node_id, 0), w)
+                && match_rec(tail, &Val::List(vs.tail_from(1)), env, scope, None, w)
         }
-        _ => None,
+        _ => false,
     }
 }
 
-fn bind_with_node(id: u32, v: &Val, node_id: Option<u64>, env: &Env) -> Env {
-    let mut out = env.clone();
-    out.insert_with_node(id, v.clone(), node_id);
-    out
+/// Lowering reuses an in-scope `VarId` for a repeated `x @ p` or bit-field name, which makes
+/// the occurrence a non-linear equality constraint instead of a fresh binding.
+fn bind_or_check(id: u32, v: &Val, node_id: Option<u64>, env: &mut Env, scope: Scope) -> bool {
+    if let Some(prev) = scope.lookup(env, id) {
+        return val_eq(prev, v);
+    }
+    scope.bind(env, id, v.clone(), node_id);
+    true
 }
 
-pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &Env) -> Option<Env> {
+pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &mut Env, scope: Scope) -> bool {
     let total: u32 = bfs
         .iter()
         .map(|b| match b {
@@ -128,14 +181,13 @@ pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &Env) -> Option<E
         })
         .sum();
     let mut rem = total;
-    let mut cur = env.clone();
     for bf in bfs {
         match bf {
             BitField::Lit { value, width, .. } => {
                 rem = rem.saturating_sub(*width);
                 let extracted = (raw >> rem) & ((1i128 << *width) - 1);
                 if extracted != *value {
-                    return None;
+                    return false;
                 }
             }
             BitField::Var { name, width, .. } => {
@@ -154,50 +206,56 @@ pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &Env) -> Option<E
                     }
                     _ => Val::Int(w, extracted),
                 };
-                cur = match_pat(&Pat::Bind(name.clone()), &val, &cur)?;
+                if !bind_or_check(name.id, &val, None, env, scope) {
+                    return false;
+                }
             }
         }
     }
-    Some(cur)
+    true
 }
 
 pub(super) fn match_field_pats(
     fps: &[FieldPat],
     map: &BTreeMap<String, Val>,
-    env: &Env,
-) -> Option<Env> {
-    let mut cur = env.clone();
+    env: &mut Env,
+    scope: Scope,
+) -> bool {
     for fp in fps {
-        match fp {
-            FieldPat::Rest => {}
-            FieldPat::Named(f, p) => {
-                let v = map.get(f)?;
-                cur = match_pat(p, v, &cur)?;
-            }
-            FieldPat::Shorthand(f) => {
-                let v = map.get(&f.name_hint)?;
-                cur = match_pat(&Pat::Bind(f.clone()), v, &cur)?;
-            }
+        let ok = match fp {
+            FieldPat::Rest => true,
+            FieldPat::Named(f, p) => map
+                .get(f)
+                .is_some_and(|v| match_rec(p, v, env, scope, None, None)),
+            FieldPat::Shorthand(f) => map.get(&f.name_hint).is_some_and(|v| {
+                scope.bind(env, f.id, v.clone(), None);
+                true
+            }),
+        };
+        if !ok {
+            return false;
         }
     }
-    Some(cur)
+    true
 }
 
 pub(super) enum QueryClauseFlow {
-    Matched(Env),
+    Matched,
     Failed,
     Abort(EvalFlow),
 }
 
+/// Evaluates temporal `where` clauses, leaving their bindings in `env` on [`QueryClauseFlow::Matched`].
+///
+/// Callers scope `env` so that the bindings are undone afterwards on every outcome.
 pub(super) fn eval_query_clauses(
     clauses: &[QueryClause],
-    env: &Env,
+    env: &mut Env,
     w: &World<'_>,
 ) -> QueryClauseFlow {
-    let mut cur = env.clone();
     for c in clauses {
         match c {
-            QueryClause::Requires(e) => match eval_expr(e, w, &cur) {
+            QueryClause::Requires(e) => match eval_expr(e, w, env) {
                 EvalFlow::Ok(Val::Bool(true)) => {}
                 EvalFlow::Ok(_) => return QueryClauseFlow::Failed,
                 other => return QueryClauseFlow::Abort(other),
@@ -205,29 +263,163 @@ pub(super) fn eval_query_clauses(
             QueryClause::RequiresForall {
                 var, list_id, pred, ..
             } => {
-                let Some(Val::List(elems)) = cur.get(list_id.id).cloned() else {
+                let Some(Val::List(elems)) = env.get(list_id.id).cloned() else {
                     return QueryClauseFlow::Failed;
                 };
-                for el in elems {
-                    let mut e2 = cur.clone();
-                    e2.insert(var.id, el);
-                    match eval_expr(pred, w, &e2) {
+                for el in &elems {
+                    let res = env.scoped(|env| {
+                        env.insert(var.id, el.clone());
+                        eval_expr(pred, w, env)
+                    });
+                    match res {
                         EvalFlow::Ok(Val::Bool(true)) => {}
                         EvalFlow::Ok(_) => return QueryClauseFlow::Failed,
                         other => return QueryClauseFlow::Abort(other),
                     }
                 }
             }
-            QueryClause::Let(p, e) => match eval_expr(e, w, &cur) {
+            QueryClause::Let(p, e) => match eval_expr(e, w, env) {
                 EvalFlow::Ok(v) => {
-                    let Some(next) = match_pat(p, &v, &cur) else {
+                    if !match_into(p, &v, env, Scope::All, None, None) {
                         return QueryClauseFlow::Failed;
-                    };
-                    cur = next;
+                    }
                 }
                 other => return QueryClauseFlow::Abort(other),
             },
         }
     }
-    QueryClauseFlow::Matched(cur)
+    QueryClauseFlow::Matched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{EvalOutcome, Val, eval_program_all_tests};
+    use super::{Env, Pat, Scope, match_into};
+    use crate::lang::core_ir::VarId;
+
+    fn outcomes(src: &str) -> Vec<EvalOutcome> {
+        let core = crate::lang::elaborate_spec(src).expect("valid spec");
+        eval_program_all_tests(&core)
+            .into_iter()
+            .map(|(_, o)| o)
+            .collect()
+    }
+
+    fn var(id: u32) -> VarId {
+        VarId {
+            id,
+            name_hint: format!("v{id}"),
+        }
+    }
+
+    #[test]
+    fn repeated_at_binder_is_an_equality_constraint() {
+        let got = outcomes(
+            "fn same(p: (U8, U8)) -> Bool { match (p) { (x, x @ _) => true, _ => false } }
+             test eq { same((5, 5)) }
+             test ne { same((5, 6)) }",
+        );
+        assert_eq!(
+            got,
+            vec![
+                EvalOutcome::Finished(Val::Bool(true)),
+                EvalOutcome::Finished(Val::Bool(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_bit_field_is_an_equality_constraint() {
+        let got = outcomes(
+            "fn twin(x: U8) -> Bool { match x { bits![a:4, a:4] => true, _ => false } }
+             test eq { twin(85) }
+             test ne { twin(86) }",
+        );
+        assert_eq!(
+            got,
+            vec![
+                EvalOutcome::Finished(Val::Bool(true)),
+                EvalOutcome::Finished(Val::Bool(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_match_undoes_partial_bindings() {
+        let mut env = Env::new();
+        env.insert(0, Val::Bool(true));
+        let pat = Pat::Tuple(Box::new(Pat::Bind(var(0))), Box::new(Pat::Bool(false)));
+        let val = Val::Tuple(Box::new(Val::Unit), Box::new(Val::Bool(true)));
+        let before = env.mark();
+        assert!(!match_into(&pat, &val, &mut env, Scope::All, None, None));
+        assert_eq!(env.mark(), before);
+        assert_eq!(env.get(0), Some(&Val::Bool(true)));
+    }
+
+    #[test]
+    fn or_pattern_undoes_the_failed_alternative() {
+        let mut env = Env::new();
+        let left = Pat::Tuple(Box::new(Pat::Bind(var(1))), Box::new(Pat::Bool(false)));
+        let right = Pat::Tuple(Box::new(Pat::Wild), Box::new(Pat::Bind(var(2))));
+        let pat = Pat::Or(Box::new(left), Box::new(right));
+        let val = Val::Tuple(Box::new(Val::Unit), Box::new(Val::Bool(true)));
+        assert!(match_into(&pat, &val, &mut env, Scope::All, None, None));
+        assert_eq!(env.get(1), None);
+        assert_eq!(env.get(2), Some(&Val::Bool(true)));
+    }
+
+    #[test]
+    fn fresh_scope_hides_outer_bindings_from_eqvar() {
+        let mut env = Env::new();
+        env.insert(3, Val::Bool(true));
+        let scope = Scope::fresh(&env);
+        assert!(!match_into(&Pat::EqVar(var(3)), &Val::Bool(true), &mut env, scope, None, None));
+        assert!(match_into(&Pat::EqVar(var(3)), &Val::Bool(true), &mut env, Scope::All, None, None));
+    }
+
+    #[test]
+    fn fresh_scope_keeps_the_outer_node_when_binding_without_one() {
+        let mut env = Env::new();
+        env.insert_with_node(4, Val::Unit, Some(7));
+        let scope = Scope::fresh(&env);
+        assert!(match_into(&Pat::Bind(var(4)), &Val::Bool(false), &mut env, scope, None, None));
+        assert_eq!(env.get_node_id(4), Some(7));
+        assert!(match_into(&Pat::Bind(var(4)), &Val::Bool(false), &mut env, Scope::All, None, None));
+        assert_eq!(env.get_node_id(4), None);
+    }
+
+    #[test]
+    fn bigz_and_u256_patterns_never_cross_match() {
+        let big = "340282366920938463463374607431768211456";
+        let z: kayo_native_rt::KayoInt = big.parse().expect("decimal");
+        let u = crate::lang::u256::KayoU256(z.checked_words().expect("fits U256"));
+        let mut env = Env::new();
+        let bigz = Pat::BigZ(z.clone());
+        let u256 = Pat::U256(u);
+        assert!(match_into(&bigz, &Val::Z(z.clone()), &mut env, Scope::All, None, None));
+        assert!(match_into(&u256, &Val::U256(u), &mut env, Scope::All, None, None));
+        assert!(!match_into(&bigz, &Val::U256(u), &mut env, Scope::All, None, None));
+        assert!(!match_into(&u256, &Val::Z(z), &mut env, Scope::All, None, None));
+    }
+
+    #[test]
+    fn bigint_literal_patterns_evaluate_by_type() {
+        let got = outcomes(
+            "fn z(n: Int) -> Bool { match n { 340282366920938463463374607431768211456 => true, _ => false } }
+             fn u(n: U256) -> Bool { match n { 340282366920938463463374607431768211456 => true, _ => false } }
+             test zt { z(340282366920938463463374607431768211456) }
+             test zf { z(340282366920938463463374607431768211457) }
+             test ut { u(340282366920938463463374607431768211456) }
+             test uf { u(1) }",
+        );
+        assert_eq!(
+            got,
+            vec![
+                EvalOutcome::Finished(Val::Bool(true)),
+                EvalOutcome::Finished(Val::Bool(false)),
+                EvalOutcome::Finished(Val::Bool(true)),
+                EvalOutcome::Finished(Val::Bool(false)),
+            ]
+        );
+    }
 }

@@ -19,6 +19,10 @@ pub fn eval_builtin_qual(op: B, args: &[Val], program: &CoreProgram) -> EvalFlow
         return flow;
     }
 
+    if let Some(w) = op.fixed_width_bit_op() {
+        return eval_fixed_width_op(op, w, args);
+    }
+
     if op.width() == Some(W::U256)
         && let [a, b] = args
         && let (Some(ua), Some(ub)) = (val_as_u256(a), val_as_u256(b))
@@ -55,6 +59,38 @@ pub fn eval_builtin_qual(op: B, args: &[Val], program: &CoreProgram) -> EvalFlow
     }
 
     EvalFlow::Refused("invalid-builtin-arguments".into())
+}
+
+/// Evaluate a pure `BuiltinOp` with owned arguments.
+///
+/// List-updating builtins consume their list argument,
+/// so a uniquely owned buffer is updated in place instead of being copied.
+#[must_use]
+pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> EvalFlow {
+    let set_index = match (op, args.as_slice()) {
+        (B::ListSet, [Val::List(_), idx, _]) => val_as_usize(idx),
+        _ => None,
+    };
+    if let (Some(i), [Val::List(vs), _, val]) = (set_index, args.as_mut_slice()) {
+        let mut out = std::mem::take(vs);
+        if i < out.len() {
+            out[i] = std::mem::replace(val, Val::Unit);
+        }
+        return EvalFlow::Ok(Val::List(out));
+    }
+    match (op, args.as_mut_slice()) {
+        (B::ListPush, [Val::List(vs), v]) => {
+            let mut out = std::mem::take(vs);
+            out.push(std::mem::replace(v, Val::Unit));
+            EvalFlow::Ok(Val::List(out))
+        }
+        (B::ListConcat, [Val::List(a), Val::List(b)]) => {
+            let mut out = std::mem::take(a);
+            out.extend(b.iter().cloned());
+            EvalFlow::Ok(Val::List(out))
+        }
+        _ => eval_builtin_qual(op, &args, program),
+    }
 }
 
 /// Evaluate pure collection (`Map`, `Set`, `List`, `Str`, numeric formatting) builtins.
@@ -122,11 +158,11 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
         }
         (B::ListTake, [Val::List(vs), n]) => {
             let k = val_as_usize(n)?;
-            EvalFlow::Ok(Val::List(vs.iter().take(k).cloned().collect()))
+            EvalFlow::Ok(Val::List(vs.slice(0, k)))
         }
         (B::ListDrop, [Val::List(vs), n]) => {
             let k = val_as_usize(n)?;
-            EvalFlow::Ok(Val::List(vs.iter().skip(k).cloned().collect()))
+            EvalFlow::Ok(Val::List(vs.tail_from(k)))
         }
         (B::ListReverse, [Val::List(vs)]) => {
             let mut v2 = vs.clone();
@@ -137,7 +173,7 @@ pub fn eval_collection_qual(op: B, args: &[Val], program: &CoreProgram) -> Optio
             let mut out = Vec::with_capacity(a.len() + b.len());
             out.extend(a.iter().cloned());
             out.extend(b.iter().cloned());
-            EvalFlow::Ok(Val::List(out))
+            EvalFlow::Ok(Val::List(out.into()))
         }
         _ => return eval_str_and_num_qual(op, args),
     };
@@ -477,6 +513,195 @@ pub fn eval_width_op(width: IntWidth, op: B, a: i128, b: i128) -> EvalFlow {
         }
         _ => EvalFlow::Refused("unknown-width-op".to_owned()),
     }
+}
+
+const fn fixed_bits(w: IntWidth) -> u32 {
+    match w {
+        IntWidth::U8 => 8,
+        IntWidth::U16 => 16,
+        IntWidth::U32 => 32,
+        IntWidth::U256 => 256,
+        IntWidth::U64 | IntWidth::I64 | IntWidth::Int => 64,
+    }
+}
+
+fn fixed_signed(w: IntWidth, a: i128) -> i128 {
+    let m = 1i128 << fixed_bits(w);
+    let a = a.rem_euclid(m);
+    if a >= m >> 1 { a - m } else { a }
+}
+
+fn fixed_int(w: IntWidth, x: i128) -> EvalFlow {
+    EvalFlow::Ok(Val::Int(w, mask_width(w, x)))
+}
+
+fn fixed_unsigned(w: IntWidth, a: i128) -> u128 {
+    u128::try_from(mask_width(w, a)).unwrap_or_default()
+}
+
+fn fixed_from_unsigned(w: IntWidth, x: u128) -> EvalFlow {
+    let mask = (1u128 << fixed_bits(w)) - 1;
+    fixed_int(w, i128::try_from(x & mask).unwrap_or_default())
+}
+
+fn fixed_partial(w: IntWidth, checked: bool, r: Result<i128, &'static str>) -> EvalFlow {
+    match (r, checked) {
+        (Ok(x), false) => fixed_int(w, x),
+        (Ok(x), true) => EvalFlow::Ok(Val::Some(Box::new(Val::Int(w, mask_width(w, x))))),
+        (Err(_), true) => EvalFlow::Ok(Val::None),
+        (Err(code), false) => EvalFlow::Refused(code.to_owned()),
+    }
+}
+
+fn u256_partial(checked: bool, r: Result<KayoU256, &'static str>) -> EvalFlow {
+    match (r, checked) {
+        (Ok(x), false) => EvalFlow::Ok(Val::U256(x)),
+        (Ok(x), true) => EvalFlow::Ok(Val::Some(Box::new(Val::U256(x)))),
+        (Err(_), true) => EvalFlow::Ok(Val::None),
+        (Err(code), false) => EvalFlow::Refused(code.to_owned()),
+    }
+}
+
+fn shift_count(v: &Val) -> Option<u128> {
+    match v {
+        Val::Int(_, n) => u128::try_from(*n).ok(),
+        Val::Z(n) => u128::try_from(i128::try_from(n.clone()).ok()?).ok(),
+        Val::U256(u) => Some(u.to_u128().unwrap_or(u128::MAX)),
+        _ => None,
+    }
+}
+
+/// Evaluate a two's-complement fixed-width bit builtin (`clz`, `rotl`, `div_s`, `sext`, ...).
+#[must_use]
+pub fn eval_fixed_width_op(op: B, width: IntWidth, args: &[Val]) -> EvalFlow {
+    if !width.supports_fixed_width_bits() {
+        return EvalFlow::Refused("builtin-width-unsupported".to_owned());
+    }
+    if width == W::U256 {
+        return eval_u256_fixed_width_op(op, args)
+            .unwrap_or_else(|| EvalFlow::Refused("invalid-builtin-arguments".into()));
+    }
+    let bits = fixed_bits(width);
+    let (lhs, rhs_val) = match args {
+        [Val::Int(_, lhs)] => (*lhs, 0),
+        [Val::Int(_, lhs), rhs] => {
+            let Some(rhs_int) = shift_count(rhs) else {
+                return EvalFlow::Refused("invalid-builtin-arguments".into());
+            };
+            (*lhs, i128::try_from(rhs_int).unwrap_or(i128::MAX))
+        }
+        _ => return EvalFlow::Refused("invalid-builtin-arguments".into()),
+    };
+    let ua = fixed_unsigned(width, lhs);
+    let bits_i128 = i128::from(bits);
+    let rot = |shift: i128| -> u32 { u32::try_from(shift.rem_euclid(bits_i128)).unwrap_or(0) };
+    match op {
+        B::IntClz(_) => fixed_int(width, i128::from(ua.leading_zeros() - (128 - bits))),
+        B::IntCtz(_) => fixed_int(
+            width,
+            if ua == 0 {
+                bits_i128
+            } else {
+                i128::from(ua.trailing_zeros())
+            },
+        ),
+        B::IntPopcnt(_) => fixed_int(width, i128::from(ua.count_ones())),
+        B::IntRotl(_) | B::IntRotr(_) => {
+            let shift = rot(rhs_val);
+            let shift = if matches!(op, B::IntRotr(_)) {
+                (bits - shift) % bits
+            } else {
+                shift
+            };
+            fixed_from_unsigned(width, (ua << shift) | (ua >> (bits - shift)))
+        }
+        B::IntLtS(_) => EvalFlow::Ok(Val::Bool(
+            fixed_signed(width, lhs) < fixed_signed(width, rhs_val),
+        )),
+        B::IntLeS(_) => EvalFlow::Ok(Val::Bool(
+            fixed_signed(width, lhs) <= fixed_signed(width, rhs_val),
+        )),
+        B::IntGtS(_) => EvalFlow::Ok(Val::Bool(
+            fixed_signed(width, lhs) > fixed_signed(width, rhs_val),
+        )),
+        B::IntGeS(_) => EvalFlow::Ok(Val::Bool(
+            fixed_signed(width, lhs) >= fixed_signed(width, rhs_val),
+        )),
+        B::IntDivS(_) | B::IntCheckedDivS(_) => {
+            let (sa, sb) = (fixed_signed(width, lhs), fixed_signed(width, rhs_val));
+            let min = -(1i128 << (bits - 1));
+            let res = if sb == 0 {
+                Err("div-by-zero")
+            } else if sa == min && sb == -1 {
+                Err("signed-div-overflow")
+            } else {
+                Ok(sa / sb)
+            };
+            fixed_partial(width, matches!(op, B::IntCheckedDivS(_)), res)
+        }
+        B::IntRemS(_) | B::IntCheckedRemS(_) => {
+            let (sa, sb) = (fixed_signed(width, lhs), fixed_signed(width, rhs_val));
+            let res = if sb == 0 {
+                Err("div-by-zero")
+            } else {
+                Ok(sa % sb)
+            };
+            fixed_partial(width, matches!(op, B::IntCheckedRemS(_)), res)
+        }
+        B::IntShrSMasked(_) => fixed_int(width, fixed_signed(width, lhs) >> rot(rhs_val)),
+        B::IntShrSSat(_) => {
+            let shift = u32::try_from(rhs_val.clamp(0, bits_i128 - 1)).unwrap_or(bits - 1);
+            fixed_int(width, fixed_signed(width, lhs) >> shift)
+        }
+        B::IntSext(_) => match rhs_val {
+            0 => EvalFlow::Refused("sext-zero-width".to_owned()),
+            sext_bits if sext_bits >= bits_i128 => fixed_int(width, lhs),
+            sext_bits => {
+                let sext_bits = u32::try_from(sext_bits).unwrap_or(bits);
+                let masked = ua & ((1u128 << sext_bits) - 1);
+                let masked = i128::try_from(masked).unwrap_or_default();
+                fixed_int(
+                    width,
+                    if masked >= 1i128 << (sext_bits - 1) {
+                        masked - (1i128 << sext_bits)
+                    } else {
+                        masked
+                    },
+                )
+            }
+        },
+        _ => EvalFlow::Refused("unknown-width-op".to_owned()),
+    }
+}
+
+fn eval_u256_fixed_width_op(op: B, args: &[Val]) -> Option<EvalFlow> {
+    let a = val_as_u256(args.first()?)?;
+    let raw_b = args.get(1);
+    let b = || raw_b.and_then(val_as_u256);
+    let count = || raw_b.and_then(shift_count);
+    let small = |c: u128| u32::try_from(c.min(u128::from(u32::MAX))).unwrap_or(u32::MAX);
+    let int = |x: u32| EvalFlow::Ok(Val::U256(KayoU256::from_u64(u64::from(x))));
+    Some(match op {
+        B::IntClz(_) => int(a.leading_zeros()),
+        B::IntCtz(_) => int(a.trailing_zeros()),
+        B::IntPopcnt(_) => int(a.count_ones()),
+        B::IntRotl(_) => EvalFlow::Ok(Val::U256(a.rotl(u32::try_from(b()?.0[0] % 256).ok()?))),
+        B::IntRotr(_) => EvalFlow::Ok(Val::U256(a.rotr(u32::try_from(b()?.0[0] % 256).ok()?))),
+        B::IntLtS(_) => EvalFlow::Ok(Val::Bool(a.slt(b()?))),
+        B::IntLeS(_) => EvalFlow::Ok(Val::Bool(!b()?.slt(a))),
+        B::IntGtS(_) => EvalFlow::Ok(Val::Bool(b()?.slt(a))),
+        B::IntGeS(_) => EvalFlow::Ok(Val::Bool(!a.slt(b()?))),
+        B::IntDivS(_) => u256_partial(false, a.sdiv_checked(b()?)),
+        B::IntCheckedDivS(_) => u256_partial(true, a.sdiv_checked(b()?)),
+        B::IntRemS(_) => u256_partial(false, a.srem_checked(b()?)),
+        B::IntCheckedRemS(_) => u256_partial(true, a.srem_checked(b()?)),
+        B::IntShrSMasked(_) => {
+            EvalFlow::Ok(Val::U256(a.sar(u32::try_from(b()?.0[0] % 256).ok()?)))
+        }
+        B::IntShrSSat(_) => EvalFlow::Ok(Val::U256(a.sar(small(count()?).min(255)))),
+        B::IntSext(_) => u256_partial(false, a.sext_from_bit(small(count()?))),
+        _ => EvalFlow::Refused("unknown-width-op".to_owned()),
+    })
 }
 
 const fn width_bounds(w: IntWidth) -> Option<(i128, i128)> {

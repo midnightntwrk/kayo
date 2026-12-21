@@ -1,227 +1,18 @@
 module
+public import Spec.EvalDecls
+public import Spec.EvalCmp
+public import Spec.EvalCanon
 public import Spec.Types
 public import Spec.Ast
 public import Spec.Helpers
 public import Spec.EvalBase
 
-@[expose] public section
-set_option autoImplicit false
-set_option linter.unusedVariables false
-set_option linter.constructorNameAsVariable false
-set_option match.ignoreUnusedAlts true
-set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
-
-namespace KayoSpec
-inductive EvalFlow where
-  | Ok : KVal → EvalFlow
-  | PropNone : EvalFlow
-  | PropErr : KVal → EvalFlow
-  | Refused : String → EvalFlow
-structure HookEntry where
-  hook_ns : String
-  op_name : String
-  args : (List KVal)
-  res : KVal
-structure SealedFn where
-  name : String
-  params : (List KParam)
-  ret_ty : KType
-  req : (Option KExpr)
-  decreases : (Option KExpr)
-  body : KBlock
-structure SealedRule where
-  name : String
-  has_params : Bool
-  params : (List KParam)
-  ret_ty : (Option KType)
-  trans : (Option (KStatePat × KStateExpr))
-  diffs : (List KTapeDiff)
-  wh : (Option KBlock)
-structure SealedMachine where
-  name : String
-  tps : (KayoMap String KType)
-  ro_tps : (KayoSet String)
-  sts : (List KVariantDecl)
-  terminals : (KayoSet String)
-  rls : (List SealedRule)
-structure SealedMapping where
-  src_w : KWidth
-  arms : (List KMappingArm)
-structure EvalWorld where
-  consts : (KayoMap String KVal)
-  fns : (KayoMap String SealedFn)
-  queries : (KayoMap String ((List KParam) × (KType × KBlock)))
-  laws : (KayoMap String KLawBody)
-  mappings : (KayoMap String SealedMapping)
-  grammars : (KayoMap String ObjGrammar)
-  machines : (KayoMap String SealedMachine)
-  struct_fields : (KayoMap String (KayoMap String KType))
-  tapes_groups : (KayoMap String (List KTapeDecl))
-  tokens_groups : (KayoMap String (List ObjTokSpec))
-  hooks : (KayoSet String)
-  enums : (KayoMap String (KayoSet String))
-  hook_binds : (List HookEntry)
-  prev_measures : (KayoMap String Int)
-  in_rule_mode : Bool
-inductive RuleFireResult where
-  | Fired : KVal → KVal → RuleFireResult
-  | NotEnabled : RuleFireResult
-  | Refused : String → RuleFireResult
-inductive WhereOutcome where
-  | Matched : (KayoMap String KVal) → KVal → KVal → WhereOutcome
-  | Rollback : WhereOutcome
-  | Refused : String → WhereOutcome
-
-end KayoSpec
-end
-
 public section
 set_option autoImplicit false
 set_option linter.unusedVariables false
 set_option linter.constructorNameAsVariable false
 set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
-
-namespace KayoSpec
-def __kayo_canon_EvalFlow (x : EvalFlow) : String :=
-  match x with
-  | .Ok a0 => "ctor(EvalFlow::Ok(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .PropNone => "ctor(EvalFlow::PropNone" ++ String.intercalate ", " [] ++ ")"
-  | .PropErr a0 => "ctor(EvalFlow::PropErr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Refused a0 => "ctor(EvalFlow::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon EvalFlow := ⟨__kayo_canon_EvalFlow⟩
-instance : Repr EvalFlow where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_tag_EvalFlow : EvalFlow → Nat
-  | .Ok _ => 0
-  | .PropNone => 1
-  | .PropErr _ => 2
-  | .Refused _ => 3
-def __kayo_cmp_EvalFlow (x y : EvalFlow) : Ordering :=
-  match x with
-  | .Ok a0 => match y with | .Ok b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_EvalFlow y)
-  | .PropNone => match y with | .PropNone => Ordering.eq | _ => compare 1 (__kayo_tag_EvalFlow y)
-  | .PropErr a0 => match y with | .PropErr b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_EvalFlow y)
-  | .Refused a0 => match y with | .Refused b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_EvalFlow y)
-instance : KayoCmp EvalFlow := ⟨__kayo_cmp_EvalFlow⟩
-instance : BEq EvalFlow := ⟨fun x y => __kayo_cmp_EvalFlow x y == .eq⟩
-instance : KayoKeyOrd EvalFlow := ⟨fun x y => __kayo_cmp_EvalFlow x y == .lt⟩
-def __kayo_canon_HookEntry (x : HookEntry) : String :=
-  match x with
-  | .mk a0 a1 a2 a3 => "struct(HookEntry{" ++ String.intercalate ", " [("args: " ++ (KayoCanon.kCanon a2)), ("hook_ns: " ++ (KayoCanon.kCanon a0)), ("op_name: " ++ (KayoCanon.kCanon a1)), ("res: " ++ (KayoCanon.kCanon a3))] ++ "})"
-instance : KayoCanon HookEntry := ⟨__kayo_canon_HookEntry⟩
-instance : Repr HookEntry where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_HookEntry (x y : HookEntry) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
-instance : KayoCmp HookEntry := ⟨__kayo_cmp_HookEntry⟩
-instance : BEq HookEntry := ⟨fun x y => __kayo_cmp_HookEntry x y == .eq⟩
-instance : KayoKeyOrd HookEntry := ⟨fun x y => __kayo_cmp_HookEntry x y == .lt⟩
-def __kayo_canon_SealedFn (x : SealedFn) : String :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 => "struct(SealedFn{" ++ String.intercalate ", " [("body: " ++ (KayoCanon.kCanon a5)), ("decreases: " ++ (KayoCanon.kCanon a4)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1)), ("req: " ++ (KayoCanon.kCanon a3)), ("ret_ty: " ++ (KayoCanon.kCanon a2))] ++ "})"
-instance : KayoCanon SealedFn := ⟨__kayo_canon_SealedFn⟩
-instance : Repr SealedFn where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_SealedFn (x y : SealedFn) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp SealedFn := ⟨__kayo_cmp_SealedFn⟩
-instance : BEq SealedFn := ⟨fun x y => __kayo_cmp_SealedFn x y == .eq⟩
-instance : KayoKeyOrd SealedFn := ⟨fun x y => __kayo_cmp_SealedFn x y == .lt⟩
-def __kayo_canon_SealedRule (x : SealedRule) : String :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(SealedRule{" ++ String.intercalate ", " [("diffs: " ++ (KayoCanon.kCanon a5)), ("has_params: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a2)), ("ret_ty: " ++ (KayoCanon.kCanon a3)), ("trans: " ++ (KayoCanon.kCanon a4)), ("wh: " ++ (KayoCanon.kCanon a6))] ++ "})"
-instance : KayoCanon SealedRule := ⟨__kayo_canon_SealedRule⟩
-instance : Repr SealedRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_SealedRule (x y : SealedRule) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (KayoCmp.kCmp a6 b6) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp SealedRule := ⟨__kayo_cmp_SealedRule⟩
-instance : BEq SealedRule := ⟨fun x y => __kayo_cmp_SealedRule x y == .eq⟩
-instance : KayoKeyOrd SealedRule := ⟨fun x y => __kayo_cmp_SealedRule x y == .lt⟩
-def __kayo_canon_SealedMachine (x : SealedMachine) : String :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 => "struct(SealedMachine{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("rls: " ++ (KayoCanon.kCanon a5)), ("ro_tps: " ++ (KayoCanon.kCanon a2)), ("sts: " ++ (KayoCanon.kCanon a3)), ("terminals: " ++ (KayoCanon.kCanon a4)), ("tps: " ++ (KayoCanon.kCanon a1))] ++ "})"
-instance : KayoCanon SealedMachine := ⟨__kayo_canon_SealedMachine⟩
-instance : Repr SealedMachine where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_SealedMachine (x y : SealedMachine) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp SealedMachine := ⟨__kayo_cmp_SealedMachine⟩
-instance : BEq SealedMachine := ⟨fun x y => __kayo_cmp_SealedMachine x y == .eq⟩
-instance : KayoKeyOrd SealedMachine := ⟨fun x y => __kayo_cmp_SealedMachine x y == .lt⟩
-def __kayo_canon_SealedMapping (x : SealedMapping) : String :=
-  match x with
-  | .mk a0 a1 => "struct(SealedMapping{" ++ String.intercalate ", " [("arms: " ++ (KayoCanon.kCanon a1)), ("src_w: " ++ (KayoCanon.kCanon a0))] ++ "})"
-instance : KayoCanon SealedMapping := ⟨__kayo_canon_SealedMapping⟩
-instance : Repr SealedMapping where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_SealedMapping (x y : SealedMapping) : Ordering :=
-  match x with
-  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
-instance : KayoCmp SealedMapping := ⟨__kayo_cmp_SealedMapping⟩
-instance : BEq SealedMapping := ⟨fun x y => __kayo_cmp_SealedMapping x y == .eq⟩
-instance : KayoKeyOrd SealedMapping := ⟨fun x y => __kayo_cmp_SealedMapping x y == .lt⟩
-def __kayo_canon_EvalWorld (x : EvalWorld) : String :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 => "struct(EvalWorld{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("enums: " ++ (KayoCanon.kCanon a11)), ("fns: " ++ (KayoCanon.kCanon a1)), ("grammars: " ++ (KayoCanon.kCanon a5)), ("hook_binds: " ++ (KayoCanon.kCanon a12)), ("hooks: " ++ (KayoCanon.kCanon a10)), ("in_rule_mode: " ++ (KayoCanon.kCanon a14)), ("laws: " ++ (KayoCanon.kCanon a3)), ("machines: " ++ (KayoCanon.kCanon a6)), ("mappings: " ++ (KayoCanon.kCanon a4)), ("prev_measures: " ++ (KayoCanon.kCanon a13)), ("queries: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a7)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_groups: " ++ (KayoCanon.kCanon a9))] ++ "})"
-instance : KayoCanon EvalWorld := ⟨__kayo_canon_EvalWorld⟩
-instance : Repr EvalWorld where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_cmp_EvalWorld (x y : EvalWorld) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (match (KayoCmp.kCmp a10 b10) with | .eq => (match (KayoCmp.kCmp a11 b11) with | .eq => (match (KayoCmp.kCmp a12 b12) with | .eq => (match (KayoCmp.kCmp a13 b13) with | .eq => (KayoCmp.kCmp a14 b14) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp EvalWorld := ⟨__kayo_cmp_EvalWorld⟩
-instance : BEq EvalWorld := ⟨fun x y => __kayo_cmp_EvalWorld x y == .eq⟩
-instance : KayoKeyOrd EvalWorld := ⟨fun x y => __kayo_cmp_EvalWorld x y == .lt⟩
-def __kayo_canon_RuleFireResult (x : RuleFireResult) : String :=
-  match x with
-  | .Fired a0 a1 => "ctor(RuleFireResult::Fired(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .NotEnabled => "ctor(RuleFireResult::NotEnabled" ++ String.intercalate ", " [] ++ ")"
-  | .Refused a0 => "ctor(RuleFireResult::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon RuleFireResult := ⟨__kayo_canon_RuleFireResult⟩
-instance : Repr RuleFireResult where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_tag_RuleFireResult : RuleFireResult → Nat
-  | .Fired _ _ => 0
-  | .NotEnabled => 1
-  | .Refused _ => 2
-def __kayo_cmp_RuleFireResult (x y : RuleFireResult) : Ordering :=
-  match x with
-  | .Fired a0 a1 => match y with | .Fired b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 0 (__kayo_tag_RuleFireResult y)
-  | .NotEnabled => match y with | .NotEnabled => Ordering.eq | _ => compare 1 (__kayo_tag_RuleFireResult y)
-  | .Refused a0 => match y with | .Refused b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_RuleFireResult y)
-instance : KayoCmp RuleFireResult := ⟨__kayo_cmp_RuleFireResult⟩
-instance : BEq RuleFireResult := ⟨fun x y => __kayo_cmp_RuleFireResult x y == .eq⟩
-instance : KayoKeyOrd RuleFireResult := ⟨fun x y => __kayo_cmp_RuleFireResult x y == .lt⟩
-def __kayo_canon_WhereOutcome (x : WhereOutcome) : String :=
-  match x with
-  | .Matched a0 a1 a2 => "ctor(WhereOutcome::Matched(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
-  | .Rollback => "ctor(WhereOutcome::Rollback" ++ String.intercalate ", " [] ++ ")"
-  | .Refused a0 => "ctor(WhereOutcome::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon WhereOutcome := ⟨__kayo_canon_WhereOutcome⟩
-instance : Repr WhereOutcome where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_tag_WhereOutcome : WhereOutcome → Nat
-  | .Matched _ _ _ => 0
-  | .Rollback => 1
-  | .Refused _ => 2
-def __kayo_cmp_WhereOutcome (x y : WhereOutcome) : Ordering :=
-  match x with
-  | .Matched a0 a1 a2 => match y with | .Matched b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 0 (__kayo_tag_WhereOutcome y)
-  | .Rollback => match y with | .Rollback => Ordering.eq | _ => compare 1 (__kayo_tag_WhereOutcome y)
-  | .Refused a0 => match y with | .Refused b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_WhereOutcome y)
-instance : KayoCmp WhereOutcome := ⟨__kayo_cmp_WhereOutcome⟩
-instance : BEq WhereOutcome := ⟨fun x y => __kayo_cmp_WhereOutcome x y == .eq⟩
-instance : KayoKeyOrd WhereOutcome := ⟨fun x y => __kayo_cmp_WhereOutcome x y == .lt⟩
-
-end KayoSpec
-end
-
-public section
-set_option autoImplicit false
-set_option linter.unusedVariables false
-set_option linter.constructorNameAsVariable false
-set_option match.ignoreUnusedAlts true
-set_option maxRecDepth 16384
-set_option maxHeartbeats 8000000
 
 namespace KayoSpec
 def __kayo_fn_build_right_tuple (es : (List KVal)) : KVal :=
@@ -248,6 +39,7 @@ def __kayo_fn_merge_str_maps (base : (KayoMap String KVal)) (over : (KayoMap Str
   (KayoLift.kLift (__kayo_fn_merge_str_entries (over).entries base))
 def __kayo_fn_match_lexical (p : KPat) (value : KVal) (env : (KayoMap String KVal)) : Outcome (Option (KayoMap String KVal)) :=
   (KayoBody.finish ((do let __k_lv_1 ← (do let __k_tr_0 ← (KayoBody.lift (__kayo_fn_match_pat p value (KayoMap.empty : KayoMap String KVal))); KayoBody.opt __k_tr_0); (let bound := __k_lv_1; (do let __k_arg_2 ← (KayoLift.kLift (__kayo_fn_merge_str_maps env bound)); pure (Option.some __k_arg_2)))) : KayoBody Unit Unit Unit (Option (KayoMap String KVal))) (fun _ => none) : KayoBody Unit Unit Empty (Option (KayoMap String KVal))).run (fun _ => .timeout)
+@[expose] section
 inductive kayo_bind_fn_paramsIn where
   | call_bind_fn_params (ps : (List KParam)) (args : (List KVal)) (acc : (KayoMap String KVal))
 inductive kayo_bind_fn_paramsOut where
@@ -255,7 +47,7 @@ inductive kayo_bind_fn_paramsOut where
 abbrev __kayo_req_bind_fn_params {ε : Type} (ps : (List KParam)) (args : (List KVal)) (acc : (KayoMap String KVal)) : KayoBody kayo_bind_fn_paramsIn kayo_bind_fn_paramsOut ε (KayoMap String KVal) :=
   KayoBody.bind (KayoBody.request (.call_bind_fn_params ps args acc)) fun
     | .ret_bind_fn_params v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_bind_fn_params (ps : (List KParam)) (args : (List KVal)) (acc : (KayoMap String KVal)) : KayoBody kayo_bind_fn_paramsIn kayo_bind_fn_paramsOut Empty (KayoMap String KVal) :=
   (let __k_scrut_0 := (ps, args); (match __k_scrut_0 with | (((KParam.Param n ty) :: pr), (v :: ar)) => (do let __k_arg_2 ← (do let __k_v_1 ← (KayoBody.lift (__kayo_fn_coerce_val_type ty v)); pure (KayoMap.insert acc n __k_v_1)); (__kayo_req_bind_fn_params pr ar __k_arg_2)) | _ => (pure acc)))
 def kayo_bind_fn_params_body : kayo_bind_fn_paramsIn → KayoBody kayo_bind_fn_paramsIn kayo_bind_fn_paramsOut Empty kayo_bind_fn_paramsOut
@@ -266,8 +58,10 @@ theorem kayo_bind_fn_params_fuel_mono : FuelMono (runFuel kayo_bind_fn_params_st
 def __kayo_fn_bind_fn_params_fuel (fuel : Nat) (ps : (List KParam)) (args : (List KVal)) (acc : (KayoMap String KVal)) : Outcome (KayoMap String KVal) := do
   match ← runFuel kayo_bind_fn_params_step fuel (.call_bind_fn_params ps args acc) with
   | .ret_bind_fn_params v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_bind_fn_params := @__kayo_fn_bind_fn_params_fuel
 def __kayo_fn_bind_fn_params (ps : (List KParam)) (args : (List KVal)) (acc : (KayoMap String KVal)) : Outcome (KayoMap String KVal) := __kayo_fn_bind_fn_params_fuel defaultFuel ps args acc
+end
 def __kayo_fn_eval_field_access (v : KVal) (fname : String) : KayoRes EvalFlow :=
   (let __k_scrut_0 := (v, fname); (match __k_scrut_0 with | ((KVal.Tuple a _), "0") => (pure (EvalFlow.Ok a)) | ((KVal.Tuple _ b), "1") => (pure (EvalFlow.Ok b)) | ((KVal.List steps), "last") => (let n := (UInt64.ofNat (steps).length); (if (n == (0 : UInt64)) then (pure (EvalFlow.Refused "missing-field")) else (do let __k_ca_3 ← (do let __k_i_2 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoListGetOr steps __k_i_2 KVal.Unit)); pure (EvalFlow.Ok __k_ca_3)))) | ((KVal.List steps), "first") => (if ((UInt64.ofNat (steps).length) == (0 : UInt64)) then (pure (EvalFlow.Refused "missing-field")) else (pure (EvalFlow.Ok (kayoListGetOr steps (0 : UInt64) KVal.Unit)))) | ((KVal.List steps), f) => (let n := (UInt64.ofNat (steps).length); (if (n == (0 : UInt64)) then (pure (EvalFlow.Refused "missing-field")) else (do let __k_scrut_6 ← (do let __k_i_5 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoListGetOr steps __k_i_5 KVal.Unit)); (match __k_scrut_6 with | (KVal.Step _ sub_tps _ _) => (let __k_scrut_7 := (KayoMap.get sub_tps f); (match __k_scrut_7 with | (Option.some fv) => (pure (EvalFlow.Ok fv)) | Option.none => (pure (EvalFlow.Refused "missing-field")))) | _ => (pure (EvalFlow.Refused "missing-field")))))) | ((KVal.Step _ tps _ _), "tapes") => (pure (EvalFlow.Ok (KVal.Struct "Tapes" tps))) | ((KVal.Step _ _ st _), "state") => (pure (EvalFlow.Ok st)) | ((KVal.Step _ _ _ ev), "event") => (pure (EvalFlow.Ok ev)) | ((KVal.Struct _ fs), f) => (let __k_scrut_8 := (KayoMap.get fs f); (match __k_scrut_8 with | (Option.some fv) => (pure (EvalFlow.Ok fv)) | Option.none => (pure (EvalFlow.Refused "missing-field")))) | ((KVal.CtorStruct _ _ fs), f) => (let __k_scrut_9 := (KayoMap.get fs f); (match __k_scrut_9 with | (Option.some fv) => (pure (EvalFlow.Ok fv)) | Option.none => (pure (EvalFlow.Refused "missing-field")))) | _ => (pure (EvalFlow.Refused "missing-field"))))
 def __kayo_fn_lookup_var (x : String) (w : EvalWorld) (env : (KayoMap String KVal)) : (Option KVal) :=
@@ -285,6 +79,7 @@ def __kayo_fn_sub_is_guarded_rule (r : SealedRule) : KayoRes Bool :=
   (let __k_scrut_0 := (r).wh; (match __k_scrut_0 with | (Option.some wb) => (KayoLift.kLift (__kayo_fn_block_has_req_eval wb)) | Option.none => (pure false)))
 def __kayo_fn_bind_readonly_tapes (entries : (List (String × KVal))) (ro_tps : (KayoSet String)) (acc : (KayoMap String KVal)) : KayoRes (KayoMap String KVal) :=
   (match entries with | [] => (pure acc) | ((k, v) :: rest) => (do let __k_lv_0 ← (if (KayoSet.contains ro_tps k) then (pure (KayoMap.insert acc (KayoConcat.kConcat "#readonly:" k) v)) else (pure acc)); (let a2 := __k_lv_0; (KayoLift.kLift (__kayo_fn_bind_readonly_tapes rest ro_tps a2)))))
+@[expose] section
 inductive kayo_coerce_payloadIn where
   | call_coerce_payload (args : (List KVal)) (tys : (List KType))
 inductive kayo_coerce_payloadOut where
@@ -292,7 +87,7 @@ inductive kayo_coerce_payloadOut where
 abbrev __kayo_req_coerce_payload {ε : Type} (args : (List KVal)) (tys : (List KType)) : KayoBody kayo_coerce_payloadIn kayo_coerce_payloadOut ε (List KVal) :=
   KayoBody.bind (KayoBody.request (.call_coerce_payload args tys)) fun
     | .ret_coerce_payload v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_coerce_payload (args : (List KVal)) (tys : (List KType)) : KayoBody kayo_coerce_payloadIn kayo_coerce_payloadOut Empty (List KVal) :=
   (let __k_scrut_0 := (args, tys); (match __k_scrut_0 with | ((v :: vs), (ty :: ts)) => (do let __k_a_2 ← (do let __k_el_1 ← (KayoBody.lift (__kayo_fn_coerce_val_type ty v)); pure [__k_el_1]); let __k_b_3 ← ((__kayo_req_coerce_payload vs ts)); pure (__k_a_2 ++ __k_b_3)) | _ => (pure ([] : List KVal))))
 def kayo_coerce_payload_body : kayo_coerce_payloadIn → KayoBody kayo_coerce_payloadIn kayo_coerce_payloadOut Empty kayo_coerce_payloadOut
@@ -303,8 +98,10 @@ theorem kayo_coerce_payload_fuel_mono : FuelMono (runFuel kayo_coerce_payload_st
 def __kayo_fn_coerce_payload_fuel (fuel : Nat) (args : (List KVal)) (tys : (List KType)) : Outcome (List KVal) := do
   match ← runFuel kayo_coerce_payload_step fuel (.call_coerce_payload args tys) with
   | .ret_coerce_payload v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_coerce_payload := @__kayo_fn_coerce_payload_fuel
 def __kayo_fn_coerce_payload (args : (List KVal)) (tys : (List KType)) : Outcome (List KVal) := __kayo_fn_coerce_payload_fuel defaultFuel args tys
+end
 def __kayo_fn_field_decls_to_map (fs : (List KFieldDecl)) (acc : (KayoMap String KType)) : KayoRes (KayoMap String KType) :=
   (match fs with | [] => (pure acc) | ((KFieldDecl.Field n ty) :: rest) => (KayoLift.kLift (__kayo_fn_field_decls_to_map rest (KayoMap.insert acc n ty))))
 def __kayo_fn_eval_variant_name (v : KVariantDecl) : KayoRes String :=
@@ -325,6 +122,7 @@ def __kayo_fn_is_temporal_pat (pat : KPat) : (Option (String × (String × Strin
   (match pat with | (KPat.List es_l) => (match (__kayo_fn_list_pat_elem_list_vec es_l) with | ((KListPatElem.RestWild ) :: ((KListPatElem.Elem (KPat.Var s1)) :: ((KListPatElem.RestBind mid) :: ((KListPatElem.Elem (KPat.Var s2)) :: [(KListPatElem.RestWild )])))) => (Option.some (s1, (mid, s2))) | _ => Option.none) | _ => Option.none)
 def __kayo_fn_bytes_from_list (xs : (List KVal)) (acc : (List UInt8)) : EvalFlow :=
   Id.run ((match xs with | [] => (pure (EvalFlow.Ok (KVal.Bytes (KayoBytes.fromList acc)))) | ((KVal.Int _ n) :: rest) => (pure (__kayo_fn_bytes_from_list rest (acc ++ [(UInt8.ofNat (UInt64.ofInt n).toNat)]))) | _ => (pure (EvalFlow.Refused "bytes-from-list-non-u8"))) : Id EvalFlow)
+@[expose] section
 inductive kayo_key_partsIn where
   | call_key_parts (xs : (List KVal)) (ys : (List KVal))
   | call_key_fields (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal))
@@ -336,15 +134,15 @@ inductive kayo_key_partsOut where
 abbrev __kayo_req_key_parts {ε : Type} (xs : (List KVal)) (ys : (List KVal)) : KayoBody kayo_key_partsIn kayo_key_partsOut ε (List KVal) :=
   KayoBody.bind (KayoBody.request (.call_key_parts xs ys)) fun
     | .ret_key_parts v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_key_fields {ε : Type} (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) : KayoBody kayo_key_partsIn kayo_key_partsOut ε (KayoMap String KVal) :=
   KayoBody.bind (KayoBody.request (.call_key_fields xs ys)) fun
     | .ret_key_fields v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_key_like {ε : Type} (k : KVal) (sample : KVal) : KayoBody kayo_key_partsIn kayo_key_partsOut ε KVal :=
   KayoBody.bind (KayoBody.request (.call_key_like k sample)) fun
     | .ret_key_like v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_key_parts (xs : (List KVal)) (ys : (List KVal)) : KayoBody kayo_key_partsIn kayo_key_partsOut Empty (List KVal) :=
   (let __k_scrut_0 := (xs, ys); (match __k_scrut_0 with | ((x :: xr), (y :: yr)) => (do let __k_a_2 ← (do let __k_el_1 ← ((__kayo_req_key_like x y)); pure [__k_el_1]); let __k_b_3 ← ((__kayo_req_key_parts xr yr)); pure (__k_a_2 ++ __k_b_3)) | _ => (pure xs)))
 def __kayo_body_key_fields (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) : KayoBody kayo_key_partsIn kayo_key_partsOut Empty (KayoMap String KVal) :=
@@ -361,22 +159,27 @@ theorem kayo_key_parts_fuel_mono : FuelMono (runFuel kayo_key_parts_step) :=
 def __kayo_fn_key_parts_fuel (fuel : Nat) (xs : (List KVal)) (ys : (List KVal)) : Outcome (List KVal) := do
   match ← runFuel kayo_key_parts_step fuel (.call_key_parts xs ys) with
   | .ret_key_parts v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_key_parts := @__kayo_fn_key_parts_fuel
 def __kayo_fn_key_parts (xs : (List KVal)) (ys : (List KVal)) : Outcome (List KVal) := __kayo_fn_key_parts_fuel defaultFuel xs ys
 def __kayo_fn_key_fields_fuel (fuel : Nat) (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) : Outcome (KayoMap String KVal) := do
   match ← runFuel kayo_key_parts_step fuel (.call_key_fields xs ys) with
   | .ret_key_fields v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_key_fields := @__kayo_fn_key_fields_fuel
 def __kayo_fn_key_fields (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) : Outcome (KayoMap String KVal) := __kayo_fn_key_fields_fuel defaultFuel xs ys
 def __kayo_fn_key_like_fuel (fuel : Nat) (k : KVal) (sample : KVal) : Outcome KVal := do
   match ← runFuel kayo_key_parts_step fuel (.call_key_like k sample) with
   | .ret_key_like v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_key_like := @__kayo_fn_key_like_fuel
 def __kayo_fn_key_like (k : KVal) (sample : KVal) : Outcome KVal := __kayo_fn_key_like_fuel defaultFuel k sample
+end
 def __kayo_fn_collection_insert {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] [KayoCmp V] (m : (KayoMap KVal V)) (k : KVal) (value : V) : Outcome (KayoMap KVal V) :=
   ((let entries := (m).entries; (do let __k_lv_3 ← (do let __k_fl_1 ← (pure entries); let __k_fi_2 ← (pure k); __k_fl_1.foldlM (fun x p => (KayoBody.lift (__kayo_fn_key_like x (p).fst))) __k_fi_2); (let key := __k_lv_3; (do let __k_lv_7 ← (do let __k_fl_4 ← (pure entries); let __k_fi_5 ← (pure m); __k_fl_4.foldlM (fun acc p => (do let __k_lv_6 ← (KayoBody.lift (__kayo_fn_key_like (p).fst key)); (let x := __k_lv_6; (if (x == (p).fst) then (pure acc) else (pure (KayoMap.insert (KayoMap.remove acc (p).fst) x (p).snd)))))) __k_fi_5); (let refined := __k_lv_7; (pure (KayoMap.insert refined key value))))))) : KayoBody Unit Unit Empty (KayoMap KVal V)).run (fun _ => .timeout)
 def __kayo_fn_collection_key {V : Type} [BEq V] [KayoCanon V] [KayoKeyOrd V] [KayoCmp V] (m : (KayoMap KVal V)) (k : KVal) : Outcome KVal :=
   ((if (KayoMap.contains m k) then (pure k) else (do let __k_fl_0 ← (pure (m).entries); let __k_fi_1 ← (pure k); __k_fl_0.foldlM (fun found p => (do let __k_if_4 ← (do let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_key_like k (p).fst)); let __k_cmp_3 ← (KayoBody.lift (__kayo_fn_key_like (p).fst k)); pure (__k_cmp_2 == __k_cmp_3)); if __k_if_4 then (pure (p).fst) else (pure found))) __k_fi_1)) : KayoBody Unit Unit Empty KVal).run (fun _ => .timeout)
+@[expose] section
 inductive kayo_bind_closure_paramsIn where
   | call_bind_closure_params (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal))
 inductive kayo_bind_closure_paramsOut where
@@ -384,7 +187,7 @@ inductive kayo_bind_closure_paramsOut where
 abbrev __kayo_req_bind_closure_params {ε : Type} (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) : KayoBody kayo_bind_closure_paramsIn kayo_bind_closure_paramsOut ε (Option (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_bind_closure_params ps args env)) fun
     | .ret_bind_closure_params v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_bind_closure_params (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) : KayoBody kayo_bind_closure_paramsIn kayo_bind_closure_paramsOut Empty (Option (KayoMap String KVal)) :=
   KayoBody.finish ((let __k_scrut_0 := (ps, args); (match __k_scrut_0 with | ([], []) => (pure (Option.some env)) | ((p :: pr), (a :: ar)) => (do let __k_lv_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_match_pat p a (KayoMap.empty : KayoMap String KVal))); KayoBody.opt __k_tr_1); (let bound := __k_lv_2; (do let __k_arg_3 ← (KayoLift.kLift (__kayo_fn_merge_str_maps env bound)); (__kayo_req_bind_closure_params pr ar __k_arg_3)))) | _ => (pure (Option.some env)))) : KayoBody kayo_bind_closure_paramsIn kayo_bind_closure_paramsOut Unit (Option (KayoMap String KVal))) (fun _ => none)
 def kayo_bind_closure_params_body : kayo_bind_closure_paramsIn → KayoBody kayo_bind_closure_paramsIn kayo_bind_closure_paramsOut Empty kayo_bind_closure_paramsOut
@@ -395,14 +198,16 @@ theorem kayo_bind_closure_params_fuel_mono : FuelMono (runFuel kayo_bind_closure
 def __kayo_fn_bind_closure_params_fuel (fuel : Nat) (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) : Outcome (Option (KayoMap String KVal)) := do
   match ← runFuel kayo_bind_closure_params_step fuel (.call_bind_closure_params ps args env) with
   | .ret_bind_closure_params v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_bind_closure_params := @__kayo_fn_bind_closure_params_fuel
 def __kayo_fn_bind_closure_params (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) : Outcome (Option (KayoMap String KVal)) := __kayo_fn_bind_closure_params_fuel defaultFuel ps args env
+end
 def __kayo_fn_compose_is_terminal_val (v : KVal) (w : EvalWorld) : KayoRes Bool :=
   (match v with | (KVal.List steps) => (let n := (UInt64.ofNat (steps).length); (if (n == (0 : UInt64)) then (pure false) else (do let __k_scrut_2 ← (do let __k_i_1 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoListGetOr steps __k_i_1 KVal.Unit)); (match __k_scrut_2 with | (KVal.Step mname _ (KVal.Ctor _ st_name _) _) | (KVal.Step mname _ (KVal.CtorStruct _ st_name _) _) => (let __k_scrut_3 := (KayoMap.get (w).machines mname); (match __k_scrut_3 with | (Option.some sm) => (pure (KayoSet.contains (sm).terminals st_name)) | Option.none => (pure false))) | _ => (pure false))))) | _ => (pure false))
 def __kayo_fn_u256_opt_val (o : (Option KayoU256)) : KVal :=
   (match o with | (Option.some u) => (KVal.SomeVal (KVal.U256Val u)) | Option.none => (KVal.NoneVal ))
-def __kayo_fn_eval_width_qual (ns : String) (op : String) (args : (List KVal)) : KayoRes (Option EvalFlow) :=
-  (if (ns == "F32") then (let __k_scrut_0 := (op, args); (match __k_scrut_0 with | ("from_bits", [v]) => (let __k_scrut_1 := (__kayo_fn_val_to_int v); (match __k_scrut_1 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.fromBits (UInt32.ofNat (UInt64.ofInt n).toNat)))))) | Option.none => (pure Option.none))) | ("to_bits", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U32 (Int.ofNat (KayoF32.toBits x).toNat))))) | ("is_nan", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.isNaN x))))) | ("is_infinite", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.isInfinite x))))) | ("neg", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.neg x))))) | ("abs", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.abs x))))) | ("sqrt", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.sqrt x))))) | ("add", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.add a b))))) | ("sub", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.sub a b))))) | ("mul", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.mul a b))))) | ("div", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.div a b))))) | ("rem", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.rem a b))))) | ("ieee_eq", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeEq a b))))) | ("ieee_lt", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeLt a b))))) | ("ieee_le", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeLe a b))))) | ("ieee_gt", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeGt a b))))) | ("ieee_ge", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeGe a b))))) | ("to_f64", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF32.toF64 x))))) | _ => (pure Option.none))) else (if (ns == "F64") then (let __k_scrut_2 := (op, args); (match __k_scrut_2 with | ("from_bits", [v]) => (let __k_scrut_3 := (__kayo_fn_val_to_int v); (match __k_scrut_3 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.fromBits (UInt64.ofInt n)))))) | Option.none => (pure Option.none))) | ("to_bits", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U64 (Int.ofNat (KayoF64.toBits x).toNat))))) | ("is_nan", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.isNaN x))))) | ("is_infinite", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.isInfinite x))))) | ("neg", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.neg x))))) | ("abs", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.abs x))))) | ("sqrt", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.sqrt x))))) | ("add", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.add a b))))) | ("sub", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.sub a b))))) | ("mul", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.mul a b))))) | ("div", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.div a b))))) | ("rem", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.rem a b))))) | ("ieee_eq", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeEq a b))))) | ("ieee_lt", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeLt a b))))) | ("ieee_le", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeLe a b))))) | ("ieee_gt", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeGt a b))))) | ("ieee_ge", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeGe a b))))) | ("to_f32", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF64.toF32 x))))) | _ => (pure Option.none))) else (if (ns == "U256") then (let __k_scrut_4 := (op, args); (match __k_scrut_4 with | ("from_u64", [v]) => (do let __k_scrut_5 ← (KayoLift.kLift (__kayo_fn_cast_source KWidth.U64 v)); (match __k_scrut_5 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoIntToU256 n))))) | Option.none => (pure Option.none))) | ("from_int", [v]) => (let __k_scrut_6 := (__kayo_fn_val_to_u256 v); (match __k_scrut_6 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val u)))) | Option.none => (pure Option.none))) | ("to_u64", [v]) => (let __k_scrut_7 := (__kayo_fn_val_to_u256 v); (match __k_scrut_7 with | (Option.some u) => (do let __k_arg_9 ← (do let __k_ca_8 ← (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U64 u)); pure (EvalFlow.Ok __k_ca_8)); pure (Option.some __k_arg_9)) | Option.none => (pure Option.none))) | ("to_u8", [v]) => (let __k_scrut_10 := (__kayo_fn_val_to_u256 v); (match __k_scrut_10 with | (Option.some u) => (do let __k_arg_12 ← (do let __k_ca_11 ← (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U8 u)); pure (EvalFlow.Ok __k_ca_11)); pure (Option.some __k_arg_12)) | Option.none => (pure Option.none))) | ("to_int", [v]) => (let __k_scrut_13 := (__kayo_fn_val_to_u256 v); (match __k_scrut_13 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_to_int_val u)))) | Option.none => (pure Option.none))) | ("to_str", [v]) => (let __k_scrut_14 := (__kayo_fn_val_to_u256 v); (match __k_scrut_14 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (KVal.Str (KayoU256.toStr u))))) | Option.none => (pure Option.none))) | ("to_hex", [v]) => (let __k_scrut_15 := (__kayo_fn_val_to_u256 v); (match __k_scrut_15 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (KVal.Str (KayoU256.toHex u))))) | Option.none => (pure Option.none))) | ("from_hex", [(KVal.Str s)]) => (do let __k_arg_18 ← (do let __k_ca_17 ← (let __k_scrut_16 := (KayoU256.fromHex s); (match __k_scrut_16 with | (Option.some u) => (pure (KVal.SomeVal (KVal.U256Val u))) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_17)); pure (Option.some __k_arg_18)) | ("wrapping_add", (a :: [b])) => (let __k_scrut_19 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_19 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoWrapAddU256 x y))))) | _ => (pure Option.none))) | ("wrapping_sub", (a :: [b])) => (let __k_scrut_20 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_20 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoWrapSubU256 x y))))) | _ => (pure Option.none))) | ("wrapping_mul", (a :: [b])) => (let __k_scrut_21 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_21 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoWrapMulU256 x y))))) | _ => (pure Option.none))) | ("checked_add", (a :: [b])) => (let __k_scrut_22 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_22 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedAdd x y))))) | _ => (pure Option.none))) | ("checked_sub", (a :: [b])) => (let __k_scrut_23 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_23 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedSub x y))))) | _ => (pure Option.none))) | ("checked_mul", (a :: [b])) => (let __k_scrut_24 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_24 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedMul x y))))) | _ => (pure Option.none))) | ("checked_div", (a :: [b])) => (let __k_scrut_25 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_25 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedDiv x y))))) | _ => (pure Option.none))) | ("checked_rem", (a :: [b])) => (let __k_scrut_26 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_26 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedRem x y))))) | _ => (pure Option.none))) | ("trunc_div", (a :: [b])) => (let __k_scrut_27 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_27 with | ((Option.some x), (Option.some y)) => (do let __k_arg_29 ← (let __k_scrut_28 := (kayoCheckedDiv x y); (match __k_scrut_28 with | (Option.some v) => (pure (EvalFlow.Ok (KVal.U256Val v))) | Option.none => (pure (EvalFlow.Refused "div-by-zero")))); pure (Option.some __k_arg_29)) | _ => (pure Option.none))) | ("trunc_rem", (a :: [b])) => (let __k_scrut_30 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_30 with | ((Option.some x), (Option.some y)) => (do let __k_arg_32 ← (let __k_scrut_31 := (kayoCheckedRem x y); (match __k_scrut_31 with | (Option.some v) => (pure (EvalFlow.Ok (KVal.U256Val v))) | Option.none => (pure (EvalFlow.Refused "div-by-zero")))); pure (Option.some __k_arg_32)) | _ => (pure Option.none))) | ("saturating_add", (a :: [b])) => (let __k_scrut_33 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_33 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoSatAddU256 x y))))) | _ => (pure Option.none))) | ("saturating_sub", (a :: [b])) => (let __k_scrut_34 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_34 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoSatSub x y))))) | _ => (pure Option.none))) | ("saturating_mul", (a :: [b])) => (let __k_scrut_35 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_35 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoSatMulU256 x y))))) | _ => (pure Option.none))) | _ => (pure Option.none))) else (do let __k_if_40 ← (do let __k_sc_39 ← (do let __k_sc_38 ← (do let __k_sc_37 ← (do let __k_sc_36 ← (if (ns == "U8") then pure true else (pure (ns == "U16"))); if __k_sc_36 then pure true else (pure (ns == "U32"))); if __k_sc_37 then pure true else (pure (ns == "U64"))); if __k_sc_38 then pure true else (pure (ns == "I64"))); if __k_sc_39 then pure true else (pure (ns == "Int"))); if __k_if_40 then (do let __k_lv_41 ← (if (ns == "U8") then (pure KWidth.U8) else (if (ns == "U16") then (pure KWidth.U16) else (if (ns == "U32") then (pure KWidth.U32) else (if (ns == "U64") then (pure KWidth.U64) else (if (ns == "I64") then (pure KWidth.I64) else (pure KWidth.Int)))))); (let w := __k_lv_41; (let __k_scrut_42 := (op, args); (match __k_scrut_42 with | ("to_u8", [v]) => (do let __k_scrut_43 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_43 with | (Option.some n) => (do let __k_arg_46 ← (do let __k_ca_45 ← (do let __k_ca_44 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U8 n)); pure (KVal.Int KWidth.U8 __k_ca_44)); pure (EvalFlow.Ok __k_ca_45)); pure (Option.some __k_arg_46)) | Option.none => (pure Option.none))) | ("to_u32", [v]) => (do let __k_scrut_47 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_47 with | (Option.some n) => (do let __k_arg_50 ← (do let __k_ca_49 ← (do let __k_ca_48 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U32 n)); pure (KVal.Int KWidth.U32 __k_ca_48)); pure (EvalFlow.Ok __k_ca_49)); pure (Option.some __k_arg_50)) | Option.none => (pure Option.none))) | ("to_u64", [v]) => (do let __k_scrut_51 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_51 with | (Option.some n) => (do let __k_arg_54 ← (do let __k_ca_53 ← (do let __k_ca_52 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U64 n)); pure (KVal.Int KWidth.U64 __k_ca_52)); pure (EvalFlow.Ok __k_ca_53)); pure (Option.some __k_arg_54)) | Option.none => (pure Option.none))) | ("to_i64", [v]) => (do let __k_scrut_55 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_55 with | (Option.some n) => (do let __k_arg_58 ← (do let __k_ca_57 ← (do let __k_ca_56 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.I64 n)); pure (KVal.Int KWidth.I64 __k_ca_56)); pure (EvalFlow.Ok __k_ca_57)); pure (Option.some __k_arg_58)) | Option.none => (pure Option.none))) | ("to_str", [v]) => (let __k_scrut_59 := (__kayo_fn_val_to_int v); (match __k_scrut_59 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.Str (toString (n : Int)))))) | Option.none => (pure Option.none))) | ("to_int", [v]) => (do let __k_scrut_60 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_60 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.Int n)))) | Option.none => (pure Option.none))) | ("to_u256", [v]) => (do let __k_scrut_61 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_61 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoIntToU256 n))))) | Option.none => (pure Option.none))) | ("wrapping_add", (a :: [b])) => (let __k_scrut_62 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_62 with | ((Option.some x), (Option.some y)) => (do let __k_arg_66 ← (do let __k_ca_65 ← (do let __k_ca_64 ← (do let __k_arg_63 ← (KayoLift.kLift (KayoInt.kAdd x y)); KayoLift.kLift (__kayo_checked_mask_width w __k_arg_63)); pure (KVal.Int w __k_ca_64)); pure (EvalFlow.Ok __k_ca_65)); pure (Option.some __k_arg_66)) | _ => (pure Option.none))) | ("wrapping_sub", (a :: [b])) => (let __k_scrut_67 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_67 with | ((Option.some x), (Option.some y)) => (do let __k_arg_71 ← (do let __k_ca_70 ← (do let __k_ca_69 ← (do let __k_arg_68 ← (KayoLift.kLift (KayoInt.kSub x y)); KayoLift.kLift (__kayo_checked_mask_width w __k_arg_68)); pure (KVal.Int w __k_ca_69)); pure (EvalFlow.Ok __k_ca_70)); pure (Option.some __k_arg_71)) | _ => (pure Option.none))) | ("wrapping_mul", (a :: [b])) => (let __k_scrut_72 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_72 with | ((Option.some x), (Option.some y)) => (do let __k_arg_75 ← (do let __k_ca_74 ← (do let __k_ca_73 ← (KayoLift.kLift (__kayo_checked_wrapping_mul_int w x y)); pure (KVal.Int w __k_ca_73)); pure (EvalFlow.Ok __k_ca_74)); pure (Option.some __k_arg_75)) | _ => (pure Option.none))) | ("saturating_add", (a :: [b])) => (let __k_scrut_76 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_76 with | ((Option.some x), (Option.some y)) => (do let __k_arg_79 ← (do let __k_ca_78 ← (do let __k_arg_77 ← (KayoLift.kLift (KayoInt.kAdd x y)); KayoLift.kLift (__kayo_checked_saturating_int w __k_arg_77)); pure (EvalFlow.Ok __k_ca_78)); pure (Option.some __k_arg_79)) | _ => (pure Option.none))) | ("saturating_sub", (a :: [b])) => (let __k_scrut_80 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_80 with | ((Option.some x), (Option.some y)) => (do let __k_arg_83 ← (do let __k_ca_82 ← (do let __k_arg_81 ← (KayoLift.kLift (KayoInt.kSub x y)); KayoLift.kLift (__kayo_checked_saturating_int w __k_arg_81)); pure (EvalFlow.Ok __k_ca_82)); pure (Option.some __k_arg_83)) | _ => (pure Option.none))) | ("saturating_mul", (a :: [b])) => (let __k_scrut_84 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_84 with | ((Option.some x), (Option.some y)) => (do let __k_arg_86 ← (do let __k_ca_85 ← (KayoLift.kLift (__kayo_checked_saturating_mul_int w x y)); pure (EvalFlow.Ok __k_ca_85)); pure (Option.some __k_arg_86)) | _ => (pure Option.none))) | ("checked_add", (a :: [b])) => (let __k_scrut_87 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_87 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_89 ← (do let __k_arg_88 ← (KayoLift.kLift (KayoInt.kAdd x y)); KayoLift.kLift (__kayo_checked_checked_int w __k_arg_88)); (match __k_scrut_89 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_sub", (a :: [b])) => (let __k_scrut_90 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_90 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_92 ← (do let __k_arg_91 ← (KayoLift.kLift (KayoInt.kSub x y)); KayoLift.kLift (__kayo_checked_checked_int w __k_arg_91)); (match __k_scrut_92 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_mul", (a :: [b])) => (let __k_scrut_93 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_93 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_94 ← (KayoLift.kLift (__kayo_checked_checked_mul_int w x y)); (match __k_scrut_94 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_div", (a :: [b])) => (let __k_scrut_95 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_95 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_96 ← (KayoLift.kLift (__kayo_checked_checked_div w x y)); (match __k_scrut_96 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_rem", (a :: [b])) => (let __k_scrut_97 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_97 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_98 ← (KayoLift.kLift (__kayo_checked_checked_rem w x y)); (match __k_scrut_98 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("trunc_div", (a :: [b])) => (let __k_scrut_99 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_99 with | ((Option.some x), (Option.some y)) => (do let __k_arg_101 ← (do let __k_arg_100 ← (KayoLift.kLift (__kayo_checked_checked_trunc_div w x y)); pure (__kayo_fn_wrap_res_flow __k_arg_100)); pure (Option.some __k_arg_101)) | _ => (pure Option.none))) | ("trunc_rem", (a :: [b])) => (let __k_scrut_102 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_102 with | ((Option.some x), (Option.some y)) => (do let __k_arg_104 ← (do let __k_arg_103 ← (KayoLift.kLift (__kayo_checked_checked_trunc_rem w x y)); pure (__kayo_fn_wrap_res_flow __k_arg_103)); pure (Option.some __k_arg_104)) | _ => (pure Option.none))) | _ => (pure Option.none))))) else (pure Option.none)))))
+def __kayo_fn_eval_width_qual (ns : String) (op : String) (args : (List KVal)) : Outcome (Option EvalFlow) :=
+  ((if (ns == "F32") then (let __k_scrut_0 := (op, args); (match __k_scrut_0 with | ("from_bits", [v]) => (let __k_scrut_1 := (__kayo_fn_val_to_int v); (match __k_scrut_1 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.fromBits (UInt32.ofNat (UInt64.ofInt n).toNat)))))) | Option.none => (pure Option.none))) | ("to_bits", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U32 (Int.ofNat (KayoF32.toBits x).toNat))))) | ("is_nan", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.isNaN x))))) | ("is_infinite", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.isInfinite x))))) | ("neg", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.neg x))))) | ("abs", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.abs x))))) | ("sqrt", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.sqrt x))))) | ("add", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.add a b))))) | ("sub", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.sub a b))))) | ("mul", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.mul a b))))) | ("div", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.div a b))))) | ("rem", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF32.rem a b))))) | ("ieee_eq", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeEq a b))))) | ("ieee_lt", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeLt a b))))) | ("ieee_le", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeLe a b))))) | ("ieee_gt", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeGt a b))))) | ("ieee_ge", ((KVal.F32Val a) :: [(KVal.F32Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF32.ieeeGe a b))))) | ("to_f64", [(KVal.F32Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF32.toF64 x))))) | _ => (pure Option.none))) else (if (ns == "F64") then (let __k_scrut_2 := (op, args); (match __k_scrut_2 with | ("from_bits", [v]) => (let __k_scrut_3 := (__kayo_fn_val_to_int v); (match __k_scrut_3 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.fromBits (UInt64.ofInt n)))))) | Option.none => (pure Option.none))) | ("to_bits", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U64 (Int.ofNat (KayoF64.toBits x).toNat))))) | ("is_nan", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.isNaN x))))) | ("is_infinite", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.isInfinite x))))) | ("neg", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.neg x))))) | ("abs", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.abs x))))) | ("sqrt", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.sqrt x))))) | ("add", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.add a b))))) | ("sub", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.sub a b))))) | ("mul", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.mul a b))))) | ("div", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.div a b))))) | ("rem", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.F64Val (KayoF64.rem a b))))) | ("ieee_eq", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeEq a b))))) | ("ieee_lt", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeLt a b))))) | ("ieee_le", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeLe a b))))) | ("ieee_gt", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeGt a b))))) | ("ieee_ge", ((KVal.F64Val a) :: [(KVal.F64Val b)])) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (KayoF64.ieeeGe a b))))) | ("to_f32", [(KVal.F64Val x)]) => (pure (Option.some (EvalFlow.Ok (KVal.F32Val (KayoF64.toF32 x))))) | _ => (pure Option.none))) else (if (ns == "U256") then (let __k_scrut_4 := (op, args); (match __k_scrut_4 with | ("from_u64", [v]) => (do let __k_scrut_5 ← (KayoLift.kLift (__kayo_fn_cast_source KWidth.U64 v)); (match __k_scrut_5 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoIntToU256 n))))) | Option.none => (pure Option.none))) | ("from_int", [v]) => (let __k_scrut_6 := (__kayo_fn_val_to_u256 v); (match __k_scrut_6 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val u)))) | Option.none => (pure Option.none))) | ("to_u64", [v]) => (let __k_scrut_7 := (__kayo_fn_val_to_u256 v); (match __k_scrut_7 with | (Option.some u) => (do let __k_arg_9 ← (do let __k_ca_8 ← (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U64 u)); pure (EvalFlow.Ok __k_ca_8)); pure (Option.some __k_arg_9)) | Option.none => (pure Option.none))) | ("to_u8", [v]) => (let __k_scrut_10 := (__kayo_fn_val_to_u256 v); (match __k_scrut_10 with | (Option.some u) => (do let __k_arg_12 ← (do let __k_ca_11 ← (KayoLift.kLift (__kayo_checked_narrow_u256 KWidth.U8 u)); pure (EvalFlow.Ok __k_ca_11)); pure (Option.some __k_arg_12)) | Option.none => (pure Option.none))) | ("to_int", [v]) => (let __k_scrut_13 := (__kayo_fn_val_to_u256 v); (match __k_scrut_13 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_to_int_val u)))) | Option.none => (pure Option.none))) | ("to_str", [v]) => (let __k_scrut_14 := (__kayo_fn_val_to_u256 v); (match __k_scrut_14 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (KVal.Str (KayoU256.toStr u))))) | Option.none => (pure Option.none))) | ("to_hex", [v]) => (let __k_scrut_15 := (__kayo_fn_val_to_u256 v); (match __k_scrut_15 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (KVal.Str (KayoU256.toHex u))))) | Option.none => (pure Option.none))) | ("from_hex", [(KVal.Str s)]) => (do let __k_arg_18 ← (do let __k_ca_17 ← (let __k_scrut_16 := (KayoU256.fromHex s); (match __k_scrut_16 with | (Option.some u) => (pure (KVal.SomeVal (KVal.U256Val u))) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_17)); pure (Option.some __k_arg_18)) | ("wrapping_add", (a :: [b])) => (let __k_scrut_19 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_19 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoWrapAddU256 x y))))) | _ => (pure Option.none))) | ("wrapping_sub", (a :: [b])) => (let __k_scrut_20 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_20 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoWrapSubU256 x y))))) | _ => (pure Option.none))) | ("wrapping_mul", (a :: [b])) => (let __k_scrut_21 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_21 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoWrapMulU256 x y))))) | _ => (pure Option.none))) | ("checked_add", (a :: [b])) => (let __k_scrut_22 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_22 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedAdd x y))))) | _ => (pure Option.none))) | ("checked_sub", (a :: [b])) => (let __k_scrut_23 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_23 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedSub x y))))) | _ => (pure Option.none))) | ("checked_mul", (a :: [b])) => (let __k_scrut_24 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_24 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedMul x y))))) | _ => (pure Option.none))) | ("checked_div", (a :: [b])) => (let __k_scrut_25 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_25 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedDiv x y))))) | _ => (pure Option.none))) | ("checked_rem", (a :: [b])) => (let __k_scrut_26 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_26 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (__kayo_fn_u256_opt_val (kayoCheckedRem x y))))) | _ => (pure Option.none))) | ("trunc_div", (a :: [b])) => (let __k_scrut_27 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_27 with | ((Option.some x), (Option.some y)) => (do let __k_arg_29 ← (let __k_scrut_28 := (kayoCheckedDiv x y); (match __k_scrut_28 with | (Option.some v) => (pure (EvalFlow.Ok (KVal.U256Val v))) | Option.none => (pure (EvalFlow.Refused "div-by-zero")))); pure (Option.some __k_arg_29)) | _ => (pure Option.none))) | ("trunc_rem", (a :: [b])) => (let __k_scrut_30 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_30 with | ((Option.some x), (Option.some y)) => (do let __k_arg_32 ← (let __k_scrut_31 := (kayoCheckedRem x y); (match __k_scrut_31 with | (Option.some v) => (pure (EvalFlow.Ok (KVal.U256Val v))) | Option.none => (pure (EvalFlow.Refused "div-by-zero")))); pure (Option.some __k_arg_32)) | _ => (pure Option.none))) | ("saturating_add", (a :: [b])) => (let __k_scrut_33 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_33 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoSatAddU256 x y))))) | _ => (pure Option.none))) | ("saturating_sub", (a :: [b])) => (let __k_scrut_34 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_34 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoSatSub x y))))) | _ => (pure Option.none))) | ("saturating_mul", (a :: [b])) => (let __k_scrut_35 := ((__kayo_fn_val_to_u256 a), (__kayo_fn_val_to_u256 b)); (match __k_scrut_35 with | ((Option.some x), (Option.some y)) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoSatMulU256 x y))))) | _ => (pure Option.none))) | _ => (do let __k_scrut_36 ← (KayoBody.lift (__kayo_fn_eval_fixed_width_qual KWidth.U256 op args)); (match __k_scrut_36 with | (Option.some res) => (pure (Option.some (__kayo_fn_wrap_res_flow res))) | Option.none => (pure Option.none))))) else (do let __k_if_41 ← (do let __k_sc_40 ← (do let __k_sc_39 ← (do let __k_sc_38 ← (do let __k_sc_37 ← (if (ns == "U8") then pure true else (pure (ns == "U16"))); if __k_sc_37 then pure true else (pure (ns == "U32"))); if __k_sc_38 then pure true else (pure (ns == "U64"))); if __k_sc_39 then pure true else (pure (ns == "I64"))); if __k_sc_40 then pure true else (pure (ns == "Int"))); if __k_if_41 then (do let __k_lv_42 ← (if (ns == "U8") then (pure KWidth.U8) else (if (ns == "U16") then (pure KWidth.U16) else (if (ns == "U32") then (pure KWidth.U32) else (if (ns == "U64") then (pure KWidth.U64) else (if (ns == "I64") then (pure KWidth.I64) else (pure KWidth.Int)))))); (let w := __k_lv_42; (let __k_scrut_43 := (op, args); (match __k_scrut_43 with | ("to_u8", [v]) => (do let __k_scrut_44 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_44 with | (Option.some n) => (do let __k_arg_47 ← (do let __k_ca_46 ← (do let __k_ca_45 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U8 n)); pure (KVal.Int KWidth.U8 __k_ca_45)); pure (EvalFlow.Ok __k_ca_46)); pure (Option.some __k_arg_47)) | Option.none => (pure Option.none))) | ("to_u32", [v]) => (do let __k_scrut_48 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_48 with | (Option.some n) => (do let __k_arg_51 ← (do let __k_ca_50 ← (do let __k_ca_49 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U32 n)); pure (KVal.Int KWidth.U32 __k_ca_49)); pure (EvalFlow.Ok __k_ca_50)); pure (Option.some __k_arg_51)) | Option.none => (pure Option.none))) | ("to_u64", [v]) => (do let __k_scrut_52 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_52 with | (Option.some n) => (do let __k_arg_55 ← (do let __k_ca_54 ← (do let __k_ca_53 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.U64 n)); pure (KVal.Int KWidth.U64 __k_ca_53)); pure (EvalFlow.Ok __k_ca_54)); pure (Option.some __k_arg_55)) | Option.none => (pure Option.none))) | ("to_i64", [v]) => (do let __k_scrut_56 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_56 with | (Option.some n) => (do let __k_arg_59 ← (do let __k_ca_58 ← (do let __k_ca_57 ← (KayoLift.kLift (__kayo_checked_mask_width KWidth.I64 n)); pure (KVal.Int KWidth.I64 __k_ca_57)); pure (EvalFlow.Ok __k_ca_58)); pure (Option.some __k_arg_59)) | Option.none => (pure Option.none))) | ("to_str", [v]) => (let __k_scrut_60 := (__kayo_fn_val_to_int v); (match __k_scrut_60 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.Str (toString (n : Int)))))) | Option.none => (pure Option.none))) | ("to_int", [v]) => (do let __k_scrut_61 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_61 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.Int n)))) | Option.none => (pure Option.none))) | ("to_u256", [v]) => (do let __k_scrut_62 ← (KayoLift.kLift (__kayo_fn_cast_source w v)); (match __k_scrut_62 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (kayoIntToU256 n))))) | Option.none => (pure Option.none))) | ("wrapping_add", (a :: [b])) => (let __k_scrut_63 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_63 with | ((Option.some x), (Option.some y)) => (do let __k_arg_67 ← (do let __k_ca_66 ← (do let __k_ca_65 ← (do let __k_arg_64 ← (KayoLift.kLift (KayoInt.kAdd x y)); KayoLift.kLift (__kayo_checked_mask_width w __k_arg_64)); pure (KVal.Int w __k_ca_65)); pure (EvalFlow.Ok __k_ca_66)); pure (Option.some __k_arg_67)) | _ => (pure Option.none))) | ("wrapping_sub", (a :: [b])) => (let __k_scrut_68 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_68 with | ((Option.some x), (Option.some y)) => (do let __k_arg_72 ← (do let __k_ca_71 ← (do let __k_ca_70 ← (do let __k_arg_69 ← (KayoLift.kLift (KayoInt.kSub x y)); KayoLift.kLift (__kayo_checked_mask_width w __k_arg_69)); pure (KVal.Int w __k_ca_70)); pure (EvalFlow.Ok __k_ca_71)); pure (Option.some __k_arg_72)) | _ => (pure Option.none))) | ("wrapping_mul", (a :: [b])) => (let __k_scrut_73 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_73 with | ((Option.some x), (Option.some y)) => (do let __k_arg_76 ← (do let __k_ca_75 ← (do let __k_ca_74 ← (KayoLift.kLift (__kayo_checked_wrapping_mul_int w x y)); pure (KVal.Int w __k_ca_74)); pure (EvalFlow.Ok __k_ca_75)); pure (Option.some __k_arg_76)) | _ => (pure Option.none))) | ("saturating_add", (a :: [b])) => (let __k_scrut_77 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_77 with | ((Option.some x), (Option.some y)) => (do let __k_arg_80 ← (do let __k_ca_79 ← (do let __k_arg_78 ← (KayoLift.kLift (KayoInt.kAdd x y)); KayoLift.kLift (__kayo_checked_saturating_int w __k_arg_78)); pure (EvalFlow.Ok __k_ca_79)); pure (Option.some __k_arg_80)) | _ => (pure Option.none))) | ("saturating_sub", (a :: [b])) => (let __k_scrut_81 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_81 with | ((Option.some x), (Option.some y)) => (do let __k_arg_84 ← (do let __k_ca_83 ← (do let __k_arg_82 ← (KayoLift.kLift (KayoInt.kSub x y)); KayoLift.kLift (__kayo_checked_saturating_int w __k_arg_82)); pure (EvalFlow.Ok __k_ca_83)); pure (Option.some __k_arg_84)) | _ => (pure Option.none))) | ("saturating_mul", (a :: [b])) => (let __k_scrut_85 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_85 with | ((Option.some x), (Option.some y)) => (do let __k_arg_87 ← (do let __k_ca_86 ← (KayoLift.kLift (__kayo_checked_saturating_mul_int w x y)); pure (EvalFlow.Ok __k_ca_86)); pure (Option.some __k_arg_87)) | _ => (pure Option.none))) | ("checked_add", (a :: [b])) => (let __k_scrut_88 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_88 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_90 ← (do let __k_arg_89 ← (KayoLift.kLift (KayoInt.kAdd x y)); KayoLift.kLift (__kayo_checked_checked_int w __k_arg_89)); (match __k_scrut_90 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_sub", (a :: [b])) => (let __k_scrut_91 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_91 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_93 ← (do let __k_arg_92 ← (KayoLift.kLift (KayoInt.kSub x y)); KayoLift.kLift (__kayo_checked_checked_int w __k_arg_92)); (match __k_scrut_93 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_mul", (a :: [b])) => (let __k_scrut_94 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_94 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_95 ← (KayoLift.kLift (__kayo_checked_checked_mul_int w x y)); (match __k_scrut_95 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_div", (a :: [b])) => (let __k_scrut_96 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_96 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_97 ← (KayoLift.kLift (__kayo_checked_checked_div w x y)); (match __k_scrut_97 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("checked_rem", (a :: [b])) => (let __k_scrut_98 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_98 with | ((Option.some x), (Option.some y)) => (do let __k_scrut_99 ← (KayoLift.kLift (__kayo_checked_checked_rem w x y)); (match __k_scrut_99 with | (Except.ok v) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | (Except.error _) => (pure (Option.some (EvalFlow.Ok KVal.NoneVal))))) | _ => (pure Option.none))) | ("trunc_div", (a :: [b])) => (let __k_scrut_100 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_100 with | ((Option.some x), (Option.some y)) => (do let __k_arg_102 ← (do let __k_arg_101 ← (KayoLift.kLift (__kayo_checked_checked_trunc_div w x y)); pure (__kayo_fn_wrap_res_flow __k_arg_101)); pure (Option.some __k_arg_102)) | _ => (pure Option.none))) | ("trunc_rem", (a :: [b])) => (let __k_scrut_103 := ((__kayo_fn_val_to_int a), (__kayo_fn_val_to_int b)); (match __k_scrut_103 with | ((Option.some x), (Option.some y)) => (do let __k_arg_105 ← (do let __k_arg_104 ← (KayoLift.kLift (__kayo_checked_checked_trunc_rem w x y)); pure (__kayo_fn_wrap_res_flow __k_arg_104)); pure (Option.some __k_arg_105)) | _ => (pure Option.none))) | _ => (do let __k_scrut_106 ← (KayoBody.lift (__kayo_fn_eval_fixed_width_qual w op args)); (match __k_scrut_106 with | (Option.some res) => (pure (Option.some (__kayo_fn_wrap_res_flow res))) | Option.none => (pure Option.none))))))) else (pure Option.none))))) : KayoBody Unit Unit Empty (Option EvalFlow)).run (fun _ => .timeout)
 def __kayo_fn_find_hook_bind (binds : (List HookEntry)) (ns : String) (op : String) (args : (List KVal)) : Outcome (Option KVal) :=
   ((match binds with | [] => (pure Option.none) | (b :: rest) => (do let __k_if_1 ← (do let __k_sc_0 ← (if ((b).hook_ns == ns) then (pure ((b).op_name == op)) else pure false); if __k_sc_0 then (KayoBody.lift (__kayo_fn_val_lists_eq (b).args args)) else pure false); if __k_if_1 then (pure (Option.some (b).res)) else (KayoBody.lift (__kayo_fn_find_hook_bind rest ns op args)))) : KayoBody Unit Unit Empty (Option KVal)).run (fun _ => .timeout)
 def __kayo_fn_eval_tuple_index (v : KVal) (i : Int) : EvalFlow :=
@@ -422,6 +227,7 @@ def __kayo_fn_prune_pool_entries (entries : (List (Int × KVal))) (w : EvalWorld
   (match entries with | [] => (pure acc) | ((id, p_val) :: rest) => (do let __k_lv_1 ← (do let __k_if_0 ← (KayoLift.kLift (__kayo_fn_compose_is_terminal_val p_val w)); if __k_if_0 then (pure acc) else (pure (KayoMap.insert acc id p_val))); (let acc2 := __k_lv_1; (KayoLift.kLift (__kayo_fn_prune_pool_entries rest w acc2)))))
 def __kayo_fn_prune_pool_val (v : KVal) (w : EvalWorld) : KayoRes KVal :=
   (match v with | (KVal.Pool pm next_id items) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_prune_pool_entries (items).entries w (KayoMap.empty : KayoMap Int KVal))); pure (KVal.Pool pm next_id __k_ca_0)) | other => (pure other))
+@[expose] section
 inductive kayo_eval_trace_method_callIn where
   | call_eval_trace_method_call (rv : KVal) (mname : String) (args : (List KVal)) (w : EvalWorld)
   | call_eval_submachine_method_call (sub_val : KVal) (rname : String) (args : (List KVal)) (w : EvalWorld)
@@ -481,8 +287,8 @@ inductive kayo_eval_trace_method_callOut where
   | ret_eval_list_filter_loop : EvalFlow → kayo_eval_trace_method_callOut
   | ret_eval_collection_qual : (Option EvalFlow) → kayo_eval_trace_method_callOut
   | ret_eval_qual_call_dispatch : (EvalFlow × (KayoMap String KVal)) → kayo_eval_trace_method_callOut
-  | ret_try_temporal_pairs : (Option (KayoMap String KVal)) → kayo_eval_trace_method_callOut
-  | ret_eval_where_guard : (Option (KayoMap String KVal)) → kayo_eval_trace_method_callOut
+  | ret_try_temporal_pairs : (Except String (Option (KayoMap String KVal))) → kayo_eval_trace_method_callOut
+  | ret_eval_where_guard : (Except String (Option (KayoMap String KVal))) → kayo_eval_trace_method_callOut
   | ret_eval_match_arms_eff : (EvalFlow × (KayoMap String KVal)) → kayo_eval_trace_method_callOut
   | ret_try_run_handle_arms : RuleFireResult → kayo_eval_trace_method_callOut
   | ret_try_fire_rule : RuleFireResult → kayo_eval_trace_method_callOut
@@ -513,175 +319,175 @@ inductive kayo_eval_trace_method_callOut where
 abbrev __kayo_req_eval_trace_method_call {ε : Type} (rv : KVal) (mname : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_trace_method_call rv mname args w)) fun
     | .ret_eval_trace_method_call v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_submachine_method_call {ε : Type} (sub_val : KVal) (rname : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_submachine_method_call sub_val rname args w)) fun
     | .ret_eval_submachine_method_call v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_invoke_effect_handler {ε : Type} (h_val : KVal) (op : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Except EvalFlow (KVal × KVal)) :=
   KayoBody.bind (KayoBody.request (.call_invoke_effect_handler h_val op args w)) fun
     | .ret_invoke_effect_handler v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_pool_map_step_pure {ε : Type} (pm : String) (next_id : Int) (entries : (List (Int × KVal))) (cl : KVal) (w : EvalWorld) (new_items : (KayoMap Int KVal)) (outputs : (List KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_pool_map_step_pure pm next_id entries cl w new_items outputs)) fun
     | .ret_eval_pool_map_step_pure v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_map_retain_loop {ε : Type} (es : (List (KVal × KVal))) (cl : KVal) (w : EvalWorld) (acc : (KayoMap KVal KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_map_retain_loop es cl w acc)) fun
     | .ret_eval_map_retain_loop v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_map_reduce_by_key_loop {ε : Type} (es : (List KVal)) (init_v : KVal) (cl : KVal) (w : EvalWorld) (acc : (KayoMap KVal KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_map_reduce_by_key_loop es init_v cl w acc)) fun
     | .ret_eval_map_reduce_by_key_loop v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_map_map_step_pure {ε : Type} (entries : (List (KVal × KVal))) (cl : KVal) (w : EvalWorld) (new_map : (KayoMap KVal KVal)) (outputs : (List KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_map_map_step_pure entries cl w new_map outputs)) fun
     | .ret_eval_map_map_step_pure v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_list_map_loop {ε : Type} (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_list_map_loop xs cl w acc)) fun
     | .ret_eval_list_map_loop v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_list_fold_loop {ε : Type} (xs : (List KVal)) (acc : KVal) (cl : KVal) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_list_fold_loop xs acc cl w)) fun
     | .ret_eval_list_fold_loop v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_list_filter_map_loop {ε : Type} (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_list_filter_map_loop xs cl w acc)) fun
     | .ret_eval_list_filter_map_loop v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_apply_closure {ε : Type} (cl : KVal) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_apply_closure cl args w)) fun
     | .ret_eval_apply_closure v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_list_filter_loop {ε : Type} (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_list_filter_loop xs cl w acc)) fun
     | .ret_eval_list_filter_loop v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_collection_qual {ε : Type} (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Option EvalFlow) :=
   KayoBody.bind (KayoBody.request (.call_eval_collection_qual ns op args w)) fun
     | .ret_eval_collection_qual v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_qual_call_dispatch {ε : Type} (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (EvalFlow × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_qual_call_dispatch ns op args w effs)) fun
     | .ret_eval_qual_call_dispatch v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
-abbrev __kayo_req_try_temporal_pairs {ε : Type} (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Option (KayoMap String KVal)) :=
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_try_temporal_pairs {ε : Type} (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Except String (Option (KayoMap String KVal))) :=
   KayoBody.bind (KayoBody.request (.call_try_temporal_pairs steps i j n s1n midn s2n wh w env)) fun
     | .ret_try_temporal_pairs v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
-abbrev __kayo_req_eval_where_guard {ε : Type} (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Option (KayoMap String KVal)) :=
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_eval_where_guard {ε : Type} (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Except String (Option (KayoMap String KVal))) :=
   KayoBody.bind (KayoBody.request (.call_eval_where_guard b w env)) fun
     | .ret_eval_where_guard v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_match_arms_eff {ε : Type} (arms : (List KMatchArm)) (scr : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (EvalFlow × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_match_arms_eff arms scr w env effs)) fun
     | .ret_eval_match_arms_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_try_run_handle_arms {ε : Type} (sm : SealedMachine) (arms : (List KHandleArm)) (cur_step : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε RuleFireResult :=
   KayoBody.bind (KayoBody.request (.call_try_run_handle_arms sm arms cur_step w env)) fun
     | .ret_try_run_handle_arms v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_try_fire_rule {ε : Type} (sm : SealedMachine) (r : SealedRule) (args : (List KVal)) (cur_step : KVal) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε RuleFireResult :=
   KayoBody.bind (KayoBody.request (.call_try_fire_rule sm r args cur_step w)) fun
     | .ret_try_fire_rule v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_try_auto_rules {ε : Type} (sm : SealedMachine) (rls : (List SealedRule)) (cur_step : KVal) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε RuleFireResult :=
   KayoBody.bind (KayoBody.request (.call_try_auto_rules sm rls cur_step w)) fun
     | .ret_try_auto_rules v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_machine_run_loop {ε : Type} (sm : SealedMachine) (steps : (List KVal)) (cur_step : KVal) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (budget : Int) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_machine_run_loop sm steps cur_step handle_arms w env budget)) fun
     | .ret_machine_run_loop v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_machine_or_compose_run {ε : Type} (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_machine_or_compose_run mname fm handle_arms w env)) fun
     | .ret_eval_machine_or_compose_run v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_list_elems_eff {ε : Type} (es : (List KListElem)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε ((Except EvalFlow (List KVal)) × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_list_elems_eff es w env effs)) fun
     | .ret_eval_list_elems_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_state_match_arms {ε : Type} (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_state_match_arms arms sv sm w env)) fun
     | .ret_eval_state_match_arms v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_field_inits {ε : Type} (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Except EvalFlow (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_field_inits fs w env acc)) fun
     | .ret_eval_field_inits v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_state_expr {ε : Type} (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_state_expr se sm w env)) fun
     | .ret_eval_state_expr v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_rule_where_eff {ε : Type} (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) (emitted : KVal) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (WhereOutcome × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_rule_where_eff b w env emitted effs)) fun
     | .ret_eval_rule_where_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_try_fire_rule_eff {ε : Type} (sm : SealedMachine) (r : SealedRule) (args : (List KVal)) (cur_step : KVal) (w : EvalWorld) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (RuleFireResult × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_try_fire_rule_eff sm r args cur_step w effs)) fun
     | .ret_try_fire_rule_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_expr_list {ε : Type} (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (Except EvalFlow (List KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_expr_list es w env)) fun
     | .ret_eval_expr_list v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_handle_effect_expr {ε : Type} (inner : KExpr) (binds : (List (String × String))) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_handle_effect_expr inner binds w env)) fun
     | .ret_eval_handle_effect_expr v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_forall_list {ε : Type} (xs : (List KVal)) (var_n : String) (body : KExpr) (is_forall : Bool) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_forall_list xs var_n body is_forall w env)) fun
     | .ret_eval_forall_list v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_field_inits_eff {ε : Type} (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε ((Except EvalFlow (KayoMap String KVal)) × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_field_inits_eff fs w env acc effs)) fun
     | .ret_eval_field_inits_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_expr_list_eff {ε : Type} (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε ((Except EvalFlow (List KVal)) × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_expr_list_eff es w env effs)) fun
     | .ret_eval_expr_list_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_law_steps_pairs {ε : Type} (steps : (List KVal)) (s1n : String) (s2n : String) (pred : KExpr) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_law_steps_pairs steps s1n s2n pred w)) fun
     | .ret_eval_law_steps_pairs v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_law_call {ε : Type} (lb : KLawBody) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_law_call lb args w)) fun
     | .ret_eval_law_call v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_expr {ε : Type} (expr : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_expr expr w env)) fun
     | .ret_eval_expr v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_fn_call {ε : Type} (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_fn_call sf args w)) fun
     | .ret_eval_fn_call v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_block {ε : Type} (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_block b w env)) fun
     | .ret_eval_block v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_call_named {ε : Type} (callee : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε EvalFlow :=
   KayoBody.bind (KayoBody.request (.call_eval_call_named callee args w)) fun
     | .ret_eval_call_named v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_block_eff {ε : Type} (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (EvalFlow × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_block_eff b w env effs)) fun
     | .ret_eval_block_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_bin_eff {ε : Type} (op : String) (a : KExpr) (b : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (EvalFlow × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_bin_eff op a b w env effs)) fun
     | .ret_eval_bin_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_expr_eff {ε : Type} (expr : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε (EvalFlow × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_eval_expr_eff expr w env effs)) fun
     | .ret_eval_expr_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_apply_rule_writes_eff {ε : Type} (diffs : (List KTapeDiff)) (tp_tys : (KayoMap String KType)) (tps : (KayoMap String KVal)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut ε ((Except EvalFlow (KayoMap String KVal)) × (KayoMap String KVal)) :=
   KayoBody.bind (KayoBody.request (.call_apply_rule_writes_eff diffs tp_tys tps w env effs)) fun
     | .ret_apply_rule_writes_eff v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_eval_trace_method_call (rv : KVal) (mname : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty EvalFlow :=
   (match rv with | (KVal.List steps) => (let n := (UInt64.ofNat (steps).length); (if (n == (0 : UInt64)) then (pure (EvalFlow.Refused "invalid-trace-method")) else (do let __k_lv_2 ← (do let __k_i_1 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoListGetOr steps __k_i_1 KVal.Unit)); (let last_s := __k_lv_2; (match last_s with | (KVal.Step mach_n _ _ _) => (let __k_scrut_3 := (KayoMap.get (w).machines mach_n); (match __k_scrut_3 with | (Option.some sm) => (do let __k_scrut_4 ← (KayoLift.kLift (__kayo_fn_find_sealed_rule (sm).rls mname)); (match __k_scrut_4 with | (Option.some r) => (do let __k_scrut_5 ← ((__kayo_req_try_fire_rule sm r args last_s w)); (match __k_scrut_5 with | (RuleFireResult.Fired ns _) => ((__kayo_req_machine_run_loop sm (steps ++ [ns]) ns ([] : List KHandleArm) w (KayoMap.empty : KayoMap String KVal) (500 : Int))) | (RuleFireResult.NotEnabled ) => (pure (EvalFlow.Refused "input-rule-not-enabled")) | (RuleFireResult.Refused c) => (pure (EvalFlow.Refused c)))) | Option.none => (pure (EvalFlow.Refused "invalid-trace-method")))) | Option.none => (pure (EvalFlow.Refused "unknown-machine")))) | _ => (pure (EvalFlow.Refused "invalid-trace-method"))))))) | _ => (pure (EvalFlow.Refused "invalid-trace-method")))
 def __kayo_body_eval_submachine_method_call (sub_val : KVal) (rname : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty EvalFlow :=
@@ -709,13 +515,13 @@ def __kayo_body_eval_list_filter_loop (xs : (List KVal)) (cl : KVal) (w : EvalWo
 def __kayo_body_eval_collection_qual (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty (Option EvalFlow) :=
   (let __k_scrut_0 := (ns, (op, args)); (match __k_scrut_0 with | ("Option", ("Some", [v])) => (pure (Option.some (EvalFlow.Ok (KVal.SomeVal v)))) | ("Result", ("Ok", [v])) => (pure (Option.some (EvalFlow.Ok (KVal.OkVal v)))) | ("Result", ("Err", [v])) => (pure (Option.some (EvalFlow.Ok (KVal.ErrVal v)))) | ("Map", ("empty", [])) => (pure (Option.some (EvalFlow.Ok (KVal.Map (KayoMap.empty : KayoMap KVal KVal))))) | ("Map", ("insert", ((KVal.Map m) :: (k :: [v])))) => (do let __k_arg_3 ← (do let __k_ca_2 ← (do let __k_ca_1 ← (KayoBody.lift (__kayo_fn_collection_insert m k v)); pure (KVal.Map __k_ca_1)); pure (EvalFlow.Ok __k_ca_2)); pure (Option.some __k_arg_3)) | ("Map", ("get", ((KVal.Map m) :: [k]))) => (do let __k_arg_7 ← (do let __k_ca_6 ← (do let __k_scrut_5 ← (do let __k_k_4 ← (KayoBody.lift (__kayo_fn_collection_key m k)); pure (KayoMap.get m __k_k_4)); (match __k_scrut_5 with | (Option.some v) => (pure (KVal.SomeVal v)) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_6)); pure (Option.some __k_arg_7)) | ("Map", ("get_or", ((KVal.Map m) :: (k :: [«def»])))) => (do let __k_arg_10 ← (do let __k_ca_9 ← (do let __k_k_8 ← (KayoBody.lift (__kayo_fn_collection_key m k)); pure (KayoMap.getOr m __k_k_8 «def»)); pure (EvalFlow.Ok __k_ca_9)); pure (Option.some __k_arg_10)) | ("Map", ("contains", ((KVal.Map m) :: [k]))) => (do let __k_arg_14 ← (do let __k_ca_13 ← (do let __k_ca_12 ← (do let __k_k_11 ← (KayoBody.lift (__kayo_fn_collection_key m k)); pure (KayoMap.contains m __k_k_11)); pure (KVal.Bool __k_ca_12)); pure (EvalFlow.Ok __k_ca_13)); pure (Option.some __k_arg_14)) | ("Map", ("remove", ((KVal.Map m) :: [k]))) => (do let __k_arg_18 ← (do let __k_ca_17 ← (do let __k_ca_16 ← (do let __k_k_15 ← (KayoBody.lift (__kayo_fn_collection_key m k)); pure (KayoMap.remove m __k_k_15)); pure (KVal.Map __k_ca_16)); pure (EvalFlow.Ok __k_ca_17)); pure (Option.some __k_arg_18)) | ("Map", ("entries", [(KVal.Map m)])) => (do let __k_lv_23 ← (do let __k_fl_19 ← (KayoBody.lift (__kayo_fn_ordered_entries m)); let __k_fi_20 ← (pure ([] : List KVal)); __k_fl_19.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_22 ← (match p with | (k, v) => (pure (KVal.Tuple k v))); pure (__fold_acc_0 ++ [__k_e_22])))) __k_fi_20); (let pairs := __k_lv_23; (pure (Option.some (EvalFlow.Ok (KVal.List pairs)))))) | ("Map", ("retain", ((KVal.Map m) :: [cl]))) => (do let __k_arg_25 ← (do let __k_arg_24 ← (KayoBody.lift (__kayo_fn_ordered_entries m)); (__kayo_req_eval_map_retain_loop __k_arg_24 cl w (KayoMap.empty : KayoMap KVal KVal))); pure (Option.some __k_arg_25)) | ("Map", ("reduce_by_key", ((KVal.List xs) :: (init_v :: [cl])))) => (do let __k_arg_26 ← ((__kayo_req_eval_map_reduce_by_key_loop xs init_v cl w (KayoMap.empty : KayoMap KVal KVal))); pure (Option.some __k_arg_26)) | ("Map", ("map_step", ((KVal.Map m) :: [cl]))) => (do let __k_arg_28 ← (do let __k_arg_27 ← (KayoBody.lift (__kayo_fn_ordered_entries m)); (__kayo_req_eval_map_map_step_pure __k_arg_27 cl w (KayoMap.empty : KayoMap KVal KVal) ([] : List KVal))); pure (Option.some __k_arg_28)) | ("Set", ("empty", [])) => (pure (Option.some (EvalFlow.Ok (KVal.Set (KayoMap.empty : KayoMap KVal Bool))))) | ("Set", ("insert", ((KVal.Set s) :: [v]))) => (do let __k_arg_31 ← (do let __k_ca_30 ← (do let __k_ca_29 ← (KayoBody.lift (__kayo_fn_collection_insert s v true)); pure (KVal.Set __k_ca_29)); pure (EvalFlow.Ok __k_ca_30)); pure (Option.some __k_arg_31)) | ("Set", ("contains", ((KVal.Set s) :: [v]))) => (do let __k_arg_35 ← (do let __k_ca_34 ← (do let __k_ca_33 ← (do let __k_k_32 ← (KayoBody.lift (__kayo_fn_collection_key s v)); pure (KayoMap.contains s __k_k_32)); pure (KVal.Bool __k_ca_33)); pure (EvalFlow.Ok __k_ca_34)); pure (Option.some __k_arg_35)) | ("List", ("len", [(KVal.List xs)])) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U64 (Int.ofNat (UInt64.ofNat (xs).length).toNat))))) | ("List", ("push", ((KVal.List xs) :: [v]))) => (pure (Option.some (EvalFlow.Ok (KVal.List (xs ++ [v]))))) | ("List", ("first", [(KVal.List xs)])) | ("List", ("head", [(KVal.List xs)])) | ("List", ("last", [(KVal.List xs)])) => (do let __k_arg_39 ← (do let __k_ca_38 ← (do let __k_scrut_37 ← (do let __k_l_36 ← (if (op == "last") then (pure (xs).reverse) else (pure xs)); pure (kayoListGet __k_l_36 (0 : UInt64))); (match __k_scrut_37 with | (Option.some v) => (pure (KVal.SomeVal v)) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_38)); pure (Option.some __k_arg_39)) | ("List", ("get", ((KVal.List xs) :: [idx_v]))) => (let __k_scrut_40 := (__kayo_fn_val_to_int idx_v); (match __k_scrut_40 with | (Option.some i) => (do let __k_arg_43 ← (do let __k_ca_42 ← (if (decide (i < (0 : Int))) then (pure KVal.NoneVal) else (let __k_scrut_41 := (kayoListGet xs (UInt64.ofInt i)); (match __k_scrut_41 with | (Option.some v) => (pure (KVal.SomeVal v)) | Option.none => (pure KVal.NoneVal)))); pure (EvalFlow.Ok __k_ca_42)); pure (Option.some __k_arg_43)) | Option.none => (pure Option.none))) | ("List", ("get_or", ((KVal.List xs) :: (idx_v :: [«def»])))) => (let __k_scrut_44 := (__kayo_fn_val_to_int idx_v); (match __k_scrut_44 with | (Option.some i) => (do let __k_arg_46 ← (do let __k_ca_45 ← (if (decide (i < (0 : Int))) then (pure «def») else (pure (kayoListGetOr xs (UInt64.ofInt i) «def»))); pure (EvalFlow.Ok __k_ca_45)); pure (Option.some __k_arg_46)) | Option.none => (pure Option.none))) | ("List", ("set", ((KVal.List xs) :: (idx_v :: [val])))) => (let __k_scrut_47 := (__kayo_fn_val_to_int idx_v); (match __k_scrut_47 with | (Option.some i) => (pure (Option.some (EvalFlow.Ok (KVal.List (kayoListSet xs (UInt64.ofInt i) val))))) | Option.none => (pure Option.none))) | ("List", ("take", ((KVal.List xs) :: [n_v]))) => (let __k_scrut_48 := (__kayo_fn_val_to_int n_v); (match __k_scrut_48 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.List (kayoListTake xs (UInt64.ofInt n)))))) | Option.none => (pure Option.none))) | ("List", ("drop", ((KVal.List xs) :: [n_v]))) => (let __k_scrut_49 := (__kayo_fn_val_to_int n_v); (match __k_scrut_49 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.List (kayoListDrop xs (UInt64.ofInt n)))))) | Option.none => (pure Option.none))) | ("List", ("reverse", [(KVal.List xs)])) => (pure (Option.some (EvalFlow.Ok (KVal.List (xs).reverse)))) | ("List", ("concat", ((KVal.List a) :: [(KVal.List b)]))) => (pure (Option.some (EvalFlow.Ok (KVal.List (a ++ b))))) | ("List", ("fold", ((KVal.List xs) :: (init_v :: [cl])))) => (do let __k_arg_50 ← ((__kayo_req_eval_list_fold_loop xs init_v cl w)); pure (Option.some __k_arg_50)) | ("List", ("map", ((KVal.List xs) :: [cl]))) => (do let __k_arg_51 ← ((__kayo_req_eval_list_map_loop xs cl w ([] : List KVal))); pure (Option.some __k_arg_51)) | ("List", ("filter", ((KVal.List xs) :: [cl]))) => (do let __k_arg_52 ← ((__kayo_req_eval_list_filter_loop xs cl w ([] : List KVal))); pure (Option.some __k_arg_52)) | ("List", ("filter_map", ((KVal.List xs) :: [cl]))) => (do let __k_arg_53 ← ((__kayo_req_eval_list_filter_map_loop xs cl w ([] : List KVal))); pure (Option.some __k_arg_53)) | ("Str", ("len", [(KVal.Str s)])) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U64 (Int.ofNat (UInt64.ofNat (s).utf8ByteSize).toNat))))) | ("Str", ("concat", ((KVal.Str a) :: [(KVal.Str b)]))) => (pure (Option.some (EvalFlow.Ok (KVal.Str (KayoConcat.kConcat a b))))) | ("Str", ("starts_with", ((KVal.Str a) :: [(KVal.Str b)]))) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (kayoStrStartsWith a b))))) | ("Str", ("ends_with", ((KVal.Str a) :: [(KVal.Str b)]))) => (pure (Option.some (EvalFlow.Ok (KVal.Bool (kayoStrEndsWith a b))))) | ("Str", ("strip_prefix", ((KVal.Str a) :: [(KVal.Str b)]))) => (do let __k_arg_56 ← (do let __k_ca_55 ← (let __k_scrut_54 := (kayoStrStripPrefix a b); (match __k_scrut_54 with | (Option.some r) => (pure (KVal.SomeVal (KVal.Str r))) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_55)); pure (Option.some __k_arg_56)) | ("Str", ("strip_suffix", ((KVal.Str a) :: [(KVal.Str b)]))) => (do let __k_arg_59 ← (do let __k_ca_58 ← (let __k_scrut_57 := (kayoStrStripSuffix a b); (match __k_scrut_57 with | (Option.some r) => (pure (KVal.SomeVal (KVal.Str r))) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_58)); pure (Option.some __k_arg_59)) | ("Str", ("slice", ((KVal.Str s) :: (a_v :: [b_v])))) => (let __k_scrut_60 := ((__kayo_fn_val_to_int a_v), (__kayo_fn_val_to_int b_v)); (match __k_scrut_60 with | ((Option.some a), (Option.some b)) => (pure (Option.some (EvalFlow.Ok (KVal.Str (kayoStrSlice s (UInt64.ofInt a) (UInt64.ofInt b)))))) | _ => (pure Option.none))) | ("Str", ("byte_at", ((KVal.Str s) :: [i_v]))) => (let __k_scrut_61 := (__kayo_fn_val_to_int i_v); (match __k_scrut_61 with | (Option.some i) => (do let __k_arg_64 ← (do let __k_ca_63 ← (let __k_scrut_62 := (kayoStrByteAt s (UInt64.ofInt i)); (match __k_scrut_62 with | (Option.some b) => (pure (KVal.SomeVal (KVal.Int KWidth.U8 (Int.ofNat b.toNat)))) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_63)); pure (Option.some __k_arg_64)) | Option.none => (pure Option.none))) | ("Str", ("unescape_lit", [(KVal.Str s)])) => (pure (Option.some (EvalFlow.Ok (KVal.Str (kayoStrUnescapeLit s))))) | ("Bytes", ("from_list", [(KVal.List xs)])) => (pure (Option.some (__kayo_fn_bytes_from_list xs ([] : List UInt8)))) | ("Bytes", ("get", ((KVal.Bytes bs) :: [idx]))) => (let __k_scrut_65 := (__kayo_fn_val_to_int idx); (match __k_scrut_65 with | (Option.some i) => (do let __k_arg_68 ← (do let __k_ca_67 ← (let __k_scrut_66 := (KayoBytes.get bs (UInt64.ofInt i)); (match __k_scrut_66 with | (Option.some b) => (pure (KVal.SomeVal (KVal.Int KWidth.U8 (Int.ofNat b.toNat)))) | Option.none => (pure KVal.NoneVal))); pure (EvalFlow.Ok __k_ca_67)); pure (Option.some __k_arg_68)) | Option.none => (pure Option.none))) | ("Bytes", ("get_or", ((KVal.Bytes bs) :: (idx :: [fallback])))) => (let __k_scrut_69 := ((__kayo_fn_val_to_int idx), (__kayo_fn_val_to_int fallback)); (match __k_scrut_69 with | ((Option.some i), (Option.some d)) => (let b := (KayoBytes.getOr bs (UInt64.ofInt i) (UInt8.ofNat (UInt64.ofInt d).toNat)); (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U8 (Int.ofNat b.toNat)))))) | _ => (pure Option.none))) | ("Bytes", ("empty", [])) => (pure (Option.some (EvalFlow.Ok (KVal.Bytes KayoBytes.empty)))) | ("Bytes", ("from_u8", [v])) => (let __k_scrut_71 := (__kayo_fn_val_to_int v); (match __k_scrut_71 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.Bytes (KayoBytes.fromU8 (UInt8.ofNat (UInt64.ofInt n).toNat)))))) | Option.none => (pure Option.none))) | ("Bytes", ("zeros", [v])) => (let __k_scrut_72 := (__kayo_fn_val_to_int v); (match __k_scrut_72 with | (Option.some n) => (pure (Option.some (EvalFlow.Ok (KVal.Bytes (KayoBytes.zeros (UInt64.ofInt n)))))) | Option.none => (pure Option.none))) | ("Bytes", ("len", [(KVal.Bytes bs)])) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U64 (Int.ofNat (KayoBytes.len bs).toNat))))) | ("Bytes", ("slice", ((KVal.Bytes bs) :: (off_v :: [len_v])))) => (let __k_scrut_73 := ((__kayo_fn_val_to_int off_v), (__kayo_fn_val_to_int len_v)); (match __k_scrut_73 with | ((Option.some o), (Option.some l)) => (pure (Option.some (EvalFlow.Ok (KVal.Bytes (KayoBytes.slice bs (UInt64.ofInt o) (UInt64.ofInt l)))))) | _ => (pure Option.none))) | ("Bytes", ("concat", ((KVal.Bytes a) :: [(KVal.Bytes b)]))) => (pure (Option.some (EvalFlow.Ok (KVal.Bytes (KayoBytes.concat a b))))) | ("Bytes", ("to_u256_be", [(KVal.Bytes bs)])) => (pure (Option.some (EvalFlow.Ok (KVal.U256Val (KayoBytes.toU256Be bs))))) | ("Bytes", ("from_u256_be", [v])) => (let __k_scrut_74 := (__kayo_fn_val_to_u256 v); (match __k_scrut_74 with | (Option.some u) => (pure (Option.some (EvalFlow.Ok (KVal.Bytes (KayoBytes.fromU256Be u))))) | Option.none => (pure Option.none))) | ("Pool", ("empty", [])) => (pure (Option.some (EvalFlow.Ok (KVal.Pool "" (0 : Int) (KayoMap.empty : KayoMap Int KVal))))) | ("Pool", ("spawn", ((KVal.Pool pm next_id items) :: [init_v]))) => (do let __k_lv_75 ← (if (pm != "") then (pure pm) else (match init_v with | (KVal.List ((KVal.Step mn _ _ _) :: _)) => (pure mn) | _ => (pure pm))); (let pm2 := __k_lv_75; (do let __k_arg_78 ← (do let __k_ca_77 ← (do let __k_ca_76 ← (KayoLift.kLift (KayoInt.kAdd next_id (1 : Int))); pure (KVal.Pool pm2 __k_ca_76 (KayoMap.insert items next_id init_v))); pure (EvalFlow.Ok __k_ca_77)); pure (Option.some __k_arg_78)))) | ("Pool", ("map_step", ((KVal.Pool pm next_id items) :: [cl]))) => (do let __k_arg_79 ← ((__kayo_req_eval_pool_map_step_pure pm next_id (items).entries cl w (KayoMap.empty : KayoMap Int KVal) ([] : List KVal))); pure (Option.some __k_arg_79)) | ("Pool", ("len", [(KVal.Pool _ _ items)])) => (pure (Option.some (EvalFlow.Ok (KVal.Int KWidth.U64 (Int.ofNat (UInt64.ofNat ((items).entries).length).toNat))))) | ("Pool", ("entries", [(KVal.Pool _ _ items)])) => (do let __k_lv_84 ← (do let __k_fl_80 ← (pure (items).entries); let __k_fi_81 ← (pure ([] : List KVal)); __k_fl_80.foldlM (fun __fold_acc_2 __fold_el_3 => (let p := __fold_el_3; (do let __k_e_83 ← (match p with | (id, v) => (pure (KVal.Tuple (KVal.Int KWidth.U64 id) v))); pure (__fold_acc_2 ++ [__k_e_83])))) __k_fi_81); (let ps := __k_lv_84; (pure (Option.some (EvalFlow.Ok (KVal.List ps)))))) | _ => (pure Option.none)))
 def __kayo_body_eval_qual_call_dispatch (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty (EvalFlow × (KayoMap String KVal)) :=
-  (let __k_scrut_0 := (KayoMap.get effs ns); (match __k_scrut_0 with | (Option.some h_val) => (do let __k_scrut_1 ← ((__kayo_req_invoke_effect_handler h_val op args w)); (match __k_scrut_1 with | (Except.ok (new_h, ret_v)) => (pure ((EvalFlow.Ok ret_v), (KayoMap.insert effs ns new_h))) | (Except.error fl) => (pure (fl, effs)))) | Option.none => (do let __k_t1_6 ← (do let __k_scrut_2 ← (KayoLift.kLift (__kayo_fn_eval_width_qual ns op args)); (match __k_scrut_2 with | (Option.some fl) => (pure fl) | Option.none => (do let __k_scrut_3 ← ((__kayo_req_eval_collection_qual ns op args w)); (match __k_scrut_3 with | (Option.some fl) => (pure fl) | Option.none => (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_find_hook_bind (w).hook_binds ns op args)); (match __k_scrut_4 with | (Option.some hv) => (pure (EvalFlow.Ok hv)) | Option.none => (if (KayoSet.contains (w).hooks ns) then (pure (EvalFlow.Refused "hook-unbound")) else (let __k_scrut_5 := (KayoMap.get (w).enums ns); (match __k_scrut_5 with | (Option.some vset) => (if (KayoSet.contains vset op) then (pure (EvalFlow.Ok (KVal.Ctor ns op args))) else (pure (EvalFlow.Refused "unknown-qual-call"))) | Option.none => (pure (EvalFlow.Refused "unknown-qual-call"))))))))))); pure (__k_t1_6, effs))))
-def __kayo_body_try_temporal_pairs (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty (Option (KayoMap String KVal)) :=
-  (do let __k_if_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); pure (decide (__k_cmp_0 >= n))); if __k_if_1 then (pure Option.none) else (if (decide (j >= n)) then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd i (2 : UInt64))); (__kayo_req_try_temporal_pairs steps __k_arg_2 __k_arg_3 n s1n midn s2n wh w env)) else (let s1 := (kayoListGetOr steps i KVal.Unit); (let s2 := (kayoListGetOr steps j KVal.Unit); (do let __k_lv_10 ← (do let __k_l_7 ← (do let __k_n_6 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); pure (kayoListDrop steps __k_n_6)); let __k_n_9 ← (do let __k_a_8 ← (KayoLift.kLift (KayoInt.kSub j i)); KayoLift.kLift (KayoInt.kSub __k_a_8 (1 : UInt64))); pure (kayoListTake __k_l_7 __k_n_9)); (let mid := __k_lv_10; (let env1 := (KayoMap.insert (KayoMap.insert (KayoMap.insert env s1n s1) midn (KVal.List mid)) s2n s2); (do let __k_lv_12 ← (match wh with | Option.none => (pure (Option.some env1)) | (Option.some wb) => ((__kayo_req_eval_where_guard wb w env1))); (let ok_opt := __k_lv_12; (match ok_opt with | (Option.some env2) => (pure (Option.some env2)) | Option.none => (do let __k_arg_13 ← (KayoLift.kLift (KayoInt.kAdd j (1 : UInt64))); (__kayo_req_try_temporal_pairs steps i __k_arg_13 n s1n midn s2n wh w env))))))))))))
-def __kayo_body_eval_where_guard (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty (Option (KayoMap String KVal)) :=
-  (match b with | (KBlock.Empty ) => (pure (Option.some env)) | (KBlock.Tail _) => (pure (Option.some env)) | (KBlock.ExprSeq e rest) => (do let __k_scrut_0 ← ((__kayo_req_eval_expr e w env)); (match __k_scrut_0 with | (EvalFlow.Ok _) => ((__kayo_req_eval_where_guard rest w env)) | _ => (pure Option.none))) | (KBlock.StmtSeq s rest) => (match s with | (KStmt.Requires e) => (do let __k_scrut_1 ← ((__kayo_req_eval_expr e w env)); (match __k_scrut_1 with | (EvalFlow.Ok (KVal.Bool true)) => ((__kayo_req_eval_where_guard rest w env)) | _ => (pure Option.none))) | (KStmt.Let pat opt_ty val_e) => (do let __k_scrut_3 ← (do let __k_arg_2 ← (KayoBody.lift (__kayo_fn_resolve_binding pat opt_ty val_e (KExpr.Block rest) env)); (__kayo_req_eval_expr __k_arg_2 w env)); (match __k_scrut_3 with | (EvalFlow.Ok v) => (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_match_lexical pat v env)); (match __k_scrut_4 with | (Option.some env2) => ((__kayo_req_eval_where_guard rest w env2)) | Option.none => (pure Option.none))) | _ => (pure Option.none))) | _ => ((__kayo_req_eval_where_guard rest w env))))
+  (let __k_scrut_0 := (KayoMap.get effs ns); (match __k_scrut_0 with | (Option.some h_val) => (do let __k_scrut_1 ← ((__kayo_req_invoke_effect_handler h_val op args w)); (match __k_scrut_1 with | (Except.ok (new_h, ret_v)) => (pure ((EvalFlow.Ok ret_v), (KayoMap.insert effs ns new_h))) | (Except.error fl) => (pure (fl, effs)))) | Option.none => (do let __k_t1_6 ← (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_eval_width_qual ns op args)); (match __k_scrut_2 with | (Option.some fl) => (pure fl) | Option.none => (do let __k_scrut_3 ← ((__kayo_req_eval_collection_qual ns op args w)); (match __k_scrut_3 with | (Option.some fl) => (pure fl) | Option.none => (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_find_hook_bind (w).hook_binds ns op args)); (match __k_scrut_4 with | (Option.some hv) => (pure (EvalFlow.Ok hv)) | Option.none => (if (KayoSet.contains (w).hooks ns) then (pure (EvalFlow.Refused "hook-unbound")) else (let __k_scrut_5 := (KayoMap.get (w).enums ns); (match __k_scrut_5 with | (Option.some vset) => (if (KayoSet.contains vset op) then (pure (EvalFlow.Ok (KVal.Ctor ns op args))) else (pure (EvalFlow.Refused "unknown-qual-call"))) | Option.none => (pure (EvalFlow.Refused "unknown-qual-call"))))))))))); pure (__k_t1_6, effs))))
+def __kayo_body_try_temporal_pairs (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty (Except String (Option (KayoMap String KVal))) :=
+  (do let __k_if_1 ← (do let __k_cmp_0 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); pure (decide (__k_cmp_0 >= n))); if __k_if_1 then (pure (Except.ok Option.none)) else (if (decide (j >= n)) then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); let __k_arg_3 ← (KayoLift.kLift (KayoInt.kAdd i (2 : UInt64))); (__kayo_req_try_temporal_pairs steps __k_arg_2 __k_arg_3 n s1n midn s2n wh w env)) else (let s1 := (kayoListGetOr steps i KVal.Unit); (let s2 := (kayoListGetOr steps j KVal.Unit); (do let __k_lv_10 ← (do let __k_l_7 ← (do let __k_n_6 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); pure (kayoListDrop steps __k_n_6)); let __k_n_9 ← (do let __k_a_8 ← (KayoLift.kLift (KayoInt.kSub j i)); KayoLift.kLift (KayoInt.kSub __k_a_8 (1 : UInt64))); pure (kayoListTake __k_l_7 __k_n_9)); (let mid := __k_lv_10; (let env1 := (KayoMap.insert (KayoMap.insert (KayoMap.insert env s1n s1) midn (KVal.List mid)) s2n s2); (do let __k_lv_12 ← (match wh with | Option.none => (pure (Except.ok (Option.some env1))) | (Option.some wb) => ((__kayo_req_eval_where_guard wb w env1))); (let ok_opt := __k_lv_12; (match ok_opt with | (Except.ok Option.none) => (do let __k_arg_13 ← (KayoLift.kLift (KayoInt.kAdd j (1 : UInt64))); (__kayo_req_try_temporal_pairs steps i __k_arg_13 n s1n midn s2n wh w env)) | _ => (pure ok_opt)))))))))))
+def __kayo_body_eval_where_guard (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty (Except String (Option (KayoMap String KVal))) :=
+  (match b with | (KBlock.Empty ) => (pure (Except.ok (Option.some env))) | (KBlock.Tail e) => (do let __k_scrut_0 ← ((__kayo_req_eval_expr e w env)); (match __k_scrut_0 with | (EvalFlow.Ok _) => (pure (Except.ok (Option.some env))) | (EvalFlow.Refused code) => (pure (Except.error code)) | _ => (pure (Except.ok Option.none)))) | (KBlock.ExprSeq e rest) => (do let __k_scrut_1 ← ((__kayo_req_eval_expr e w env)); (match __k_scrut_1 with | (EvalFlow.Ok _) => ((__kayo_req_eval_where_guard rest w env)) | (EvalFlow.Refused code) => (pure (Except.error code)) | _ => (pure (Except.ok Option.none)))) | (KBlock.StmtSeq s rest) => (match s with | (KStmt.Requires e) => (do let __k_scrut_2 ← ((__kayo_req_eval_expr e w env)); (match __k_scrut_2 with | (EvalFlow.Ok (KVal.Bool true)) => ((__kayo_req_eval_where_guard rest w env)) | (EvalFlow.Refused code) => (pure (Except.error code)) | _ => (pure (Except.ok Option.none)))) | (KStmt.Let pat opt_ty val_e) => (do let __k_scrut_4 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_resolve_binding pat opt_ty val_e (KExpr.Block rest) env)); (__kayo_req_eval_expr __k_arg_3 w env)); (match __k_scrut_4 with | (EvalFlow.Ok v) => (do let __k_scrut_5 ← (KayoBody.lift (__kayo_fn_match_lexical pat v env)); (match __k_scrut_5 with | (Option.some env2) => ((__kayo_req_eval_where_guard rest w env2)) | Option.none => (pure (Except.ok Option.none)))) | (EvalFlow.Refused code) => (pure (Except.error code)) | _ => (pure (Except.ok Option.none)))) | (KStmt.Expr e) | (KStmt.Discard e) => (do let __k_scrut_6 ← ((__kayo_req_eval_expr e w env)); (match __k_scrut_6 with | (EvalFlow.Ok _) => ((__kayo_req_eval_where_guard rest w env)) | (EvalFlow.Refused code) => (pure (Except.error code)) | _ => (pure (Except.ok Option.none)))) | (KStmt.Emit _) => ((__kayo_req_eval_where_guard rest w env))))
 def __kayo_body_eval_match_arms_eff (arms : (List KMatchArm)) (scr : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty (EvalFlow × (KayoMap String KVal)) :=
-  (match arms with | [] => (pure ((EvalFlow.Refused "non-exhaustive-match"), effs)) | ((KMatchArm.Arm pat wh rhs) :: rest) => (let __k_scrut_0 := (__kayo_fn_is_temporal_pat pat); (match __k_scrut_0 with | (Option.some (s1n, (midn, s2n))) => (match scr with | (KVal.List steps) => (do let __k_scrut_1 ← ((__kayo_req_try_temporal_pairs steps (0 : UInt64) (1 : UInt64) (UInt64.ofNat (steps).length) s1n midn s2n wh w env)); (match __k_scrut_1 with | (Option.some env2) => ((__kayo_req_eval_expr_eff rhs w env2 effs)) | Option.none => ((__kayo_req_eval_match_arms_eff rest scr w env effs)))) | _ => (pure ((EvalFlow.Refused "temporal-match-non-list"), effs))) | Option.none => (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_match_pat pat scr (KayoMap.empty : KayoMap String KVal))); (match __k_scrut_2 with | (Option.some bound) => (do let __k_lv_3 ← (KayoLift.kLift (__kayo_fn_merge_str_maps env bound)); (let env1 := __k_lv_3; (match wh with | Option.none => ((__kayo_req_eval_expr_eff rhs w env1 effs)) | (Option.some wb) => (do let __k_scrut_4 ← ((__kayo_req_eval_where_guard wb w env1)); (match __k_scrut_4 with | (Option.some env2) => ((__kayo_req_eval_expr_eff rhs w env2 effs)) | Option.none => ((__kayo_req_eval_match_arms_eff rest scr w env effs))))))) | Option.none => ((__kayo_req_eval_match_arms_eff rest scr w env effs)))))))
+  (match arms with | [] => (pure ((EvalFlow.Refused "non-exhaustive-match"), effs)) | ((KMatchArm.Arm pat wh rhs) :: rest) => (let __k_scrut_0 := (__kayo_fn_is_temporal_pat pat); (match __k_scrut_0 with | (Option.some (s1n, (midn, s2n))) => (match scr with | (KVal.List steps) => (do let __k_scrut_1 ← ((__kayo_req_try_temporal_pairs steps (0 : UInt64) (1 : UInt64) (UInt64.ofNat (steps).length) s1n midn s2n wh w env)); (match __k_scrut_1 with | (Except.ok (Option.some env2)) => ((__kayo_req_eval_expr_eff rhs w env2 effs)) | (Except.ok Option.none) => ((__kayo_req_eval_match_arms_eff rest scr w env effs)) | (Except.error code) => (pure ((EvalFlow.Refused code), effs)))) | _ => (pure ((EvalFlow.Refused "temporal-match-non-list"), effs))) | Option.none => (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_match_pat pat scr (KayoMap.empty : KayoMap String KVal))); (match __k_scrut_2 with | (Option.some bound) => (do let __k_lv_3 ← (KayoLift.kLift (__kayo_fn_merge_str_maps env bound)); (let env1 := __k_lv_3; (match wh with | Option.none => ((__kayo_req_eval_expr_eff rhs w env1 effs)) | (Option.some wb) => (do let __k_scrut_4 ← ((__kayo_req_eval_where_guard wb w env1)); (match __k_scrut_4 with | (Except.ok (Option.some env2)) => ((__kayo_req_eval_expr_eff rhs w env2 effs)) | (Except.ok Option.none) => ((__kayo_req_eval_match_arms_eff rest scr w env effs)) | (Except.error code) => (pure ((EvalFlow.Refused code), effs))))))) | Option.none => ((__kayo_req_eval_match_arms_eff rest scr w env effs)))))))
 def __kayo_body_try_run_handle_arms (sm : SealedMachine) (arms : (List KHandleArm)) (cur_step : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty RuleFireResult :=
   (match cur_step with | (KVal.Step _ _ cur_st _) => (match arms with | [] => (pure RuleFireResult.NotEnabled) | ((KHandleArm.Arm sp rhs) :: rest) => (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_match_state_pat sp (sm).name cur_st env)); (match __k_scrut_0 with | (Option.some henv) => (match rhs with | (KExpr.Call rname args_l) => (do let __k_scrut_1 ← ((__kayo_req_eval_expr_list (__kayo_fn_expr_list_vec args_l) w henv)); (match __k_scrut_1 with | (Except.ok args) => (do let __k_scrut_2 ← (KayoLift.kLift (__kayo_fn_find_sealed_rule (sm).rls rname)); (match __k_scrut_2 with | (Option.some r) => (do let __k_scrut_3 ← ((__kayo_req_try_fire_rule sm r args cur_step w)); (match __k_scrut_3 with | (RuleFireResult.NotEnabled ) => (pure (RuleFireResult.Refused "input-rule-not-enabled")) | result => (pure result))) | Option.none => (pure (RuleFireResult.Refused "input-rule-not-enabled")))) | (Except.error (EvalFlow.Refused c)) => (pure (RuleFireResult.Refused c)) | (Except.error _) => (pure RuleFireResult.NotEnabled))) | _ => (pure RuleFireResult.NotEnabled)) | Option.none => ((__kayo_req_try_run_handle_arms sm rest cur_step w env))))) | _ => (pure RuleFireResult.NotEnabled))
 def __kayo_body_try_fire_rule (sm : SealedMachine) (r : SealedRule) (args : (List KVal)) (cur_step : KVal) (w : EvalWorld) : KayoBody kayo_eval_trace_method_callIn kayo_eval_trace_method_callOut Empty RuleFireResult :=
@@ -818,218 +624,262 @@ theorem kayo_eval_trace_method_call_fuel_mono : FuelMono (runFuel kayo_eval_trac
 def __kayo_fn_eval_trace_method_call_fuel (fuel : Nat) (rv : KVal) (mname : String) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_trace_method_call rv mname args w) with
   | .ret_eval_trace_method_call v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_trace_method_call := @__kayo_fn_eval_trace_method_call_fuel
 def __kayo_fn_eval_trace_method_call (rv : KVal) (mname : String) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_trace_method_call_fuel defaultFuel rv mname args w
 def __kayo_fn_eval_submachine_method_call_fuel (fuel : Nat) (sub_val : KVal) (rname : String) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_submachine_method_call sub_val rname args w) with
   | .ret_eval_submachine_method_call v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_submachine_method_call := @__kayo_fn_eval_submachine_method_call_fuel
 def __kayo_fn_eval_submachine_method_call (sub_val : KVal) (rname : String) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_submachine_method_call_fuel defaultFuel sub_val rname args w
 def __kayo_fn_invoke_effect_handler_fuel (fuel : Nat) (h_val : KVal) (op : String) (args : (List KVal)) (w : EvalWorld) : Outcome (Except EvalFlow (KVal × KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_invoke_effect_handler h_val op args w) with
   | .ret_invoke_effect_handler v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_invoke_effect_handler := @__kayo_fn_invoke_effect_handler_fuel
 def __kayo_fn_invoke_effect_handler (h_val : KVal) (op : String) (args : (List KVal)) (w : EvalWorld) : Outcome (Except EvalFlow (KVal × KVal)) := __kayo_fn_invoke_effect_handler_fuel defaultFuel h_val op args w
 def __kayo_fn_eval_pool_map_step_pure_fuel (fuel : Nat) (pm : String) (next_id : Int) (entries : (List (Int × KVal))) (cl : KVal) (w : EvalWorld) (new_items : (KayoMap Int KVal)) (outputs : (List KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_pool_map_step_pure pm next_id entries cl w new_items outputs) with
   | .ret_eval_pool_map_step_pure v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_pool_map_step_pure := @__kayo_fn_eval_pool_map_step_pure_fuel
 def __kayo_fn_eval_pool_map_step_pure (pm : String) (next_id : Int) (entries : (List (Int × KVal))) (cl : KVal) (w : EvalWorld) (new_items : (KayoMap Int KVal)) (outputs : (List KVal)) : Outcome EvalFlow := __kayo_fn_eval_pool_map_step_pure_fuel defaultFuel pm next_id entries cl w new_items outputs
 def __kayo_fn_eval_map_retain_loop_fuel (fuel : Nat) (es : (List (KVal × KVal))) (cl : KVal) (w : EvalWorld) (acc : (KayoMap KVal KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_map_retain_loop es cl w acc) with
   | .ret_eval_map_retain_loop v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_map_retain_loop := @__kayo_fn_eval_map_retain_loop_fuel
 def __kayo_fn_eval_map_retain_loop (es : (List (KVal × KVal))) (cl : KVal) (w : EvalWorld) (acc : (KayoMap KVal KVal)) : Outcome EvalFlow := __kayo_fn_eval_map_retain_loop_fuel defaultFuel es cl w acc
 def __kayo_fn_eval_map_reduce_by_key_loop_fuel (fuel : Nat) (es : (List KVal)) (init_v : KVal) (cl : KVal) (w : EvalWorld) (acc : (KayoMap KVal KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_map_reduce_by_key_loop es init_v cl w acc) with
   | .ret_eval_map_reduce_by_key_loop v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_map_reduce_by_key_loop := @__kayo_fn_eval_map_reduce_by_key_loop_fuel
 def __kayo_fn_eval_map_reduce_by_key_loop (es : (List KVal)) (init_v : KVal) (cl : KVal) (w : EvalWorld) (acc : (KayoMap KVal KVal)) : Outcome EvalFlow := __kayo_fn_eval_map_reduce_by_key_loop_fuel defaultFuel es init_v cl w acc
 def __kayo_fn_eval_map_map_step_pure_fuel (fuel : Nat) (entries : (List (KVal × KVal))) (cl : KVal) (w : EvalWorld) (new_map : (KayoMap KVal KVal)) (outputs : (List KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_map_map_step_pure entries cl w new_map outputs) with
   | .ret_eval_map_map_step_pure v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_map_map_step_pure := @__kayo_fn_eval_map_map_step_pure_fuel
 def __kayo_fn_eval_map_map_step_pure (entries : (List (KVal × KVal))) (cl : KVal) (w : EvalWorld) (new_map : (KayoMap KVal KVal)) (outputs : (List KVal)) : Outcome EvalFlow := __kayo_fn_eval_map_map_step_pure_fuel defaultFuel entries cl w new_map outputs
 def __kayo_fn_eval_list_map_loop_fuel (fuel : Nat) (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_list_map_loop xs cl w acc) with
   | .ret_eval_list_map_loop v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_list_map_loop := @__kayo_fn_eval_list_map_loop_fuel
 def __kayo_fn_eval_list_map_loop (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : Outcome EvalFlow := __kayo_fn_eval_list_map_loop_fuel defaultFuel xs cl w acc
 def __kayo_fn_eval_list_fold_loop_fuel (fuel : Nat) (xs : (List KVal)) (acc : KVal) (cl : KVal) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_list_fold_loop xs acc cl w) with
   | .ret_eval_list_fold_loop v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_list_fold_loop := @__kayo_fn_eval_list_fold_loop_fuel
 def __kayo_fn_eval_list_fold_loop (xs : (List KVal)) (acc : KVal) (cl : KVal) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_list_fold_loop_fuel defaultFuel xs acc cl w
 def __kayo_fn_eval_list_filter_map_loop_fuel (fuel : Nat) (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_list_filter_map_loop xs cl w acc) with
   | .ret_eval_list_filter_map_loop v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_list_filter_map_loop := @__kayo_fn_eval_list_filter_map_loop_fuel
 def __kayo_fn_eval_list_filter_map_loop (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : Outcome EvalFlow := __kayo_fn_eval_list_filter_map_loop_fuel defaultFuel xs cl w acc
 def __kayo_fn_eval_apply_closure_fuel (fuel : Nat) (cl : KVal) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_apply_closure cl args w) with
   | .ret_eval_apply_closure v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_apply_closure := @__kayo_fn_eval_apply_closure_fuel
 def __kayo_fn_eval_apply_closure (cl : KVal) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_apply_closure_fuel defaultFuel cl args w
 def __kayo_fn_eval_list_filter_loop_fuel (fuel : Nat) (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_list_filter_loop xs cl w acc) with
   | .ret_eval_list_filter_loop v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_list_filter_loop := @__kayo_fn_eval_list_filter_loop_fuel
 def __kayo_fn_eval_list_filter_loop (xs : (List KVal)) (cl : KVal) (w : EvalWorld) (acc : (List KVal)) : Outcome EvalFlow := __kayo_fn_eval_list_filter_loop_fuel defaultFuel xs cl w acc
 def __kayo_fn_eval_collection_qual_fuel (fuel : Nat) (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) : Outcome (Option EvalFlow) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_collection_qual ns op args w) with
   | .ret_eval_collection_qual v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_collection_qual := @__kayo_fn_eval_collection_qual_fuel
 def __kayo_fn_eval_collection_qual (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) : Outcome (Option EvalFlow) := __kayo_fn_eval_collection_qual_fuel defaultFuel ns op args w
 def __kayo_fn_eval_qual_call_dispatch_fuel (fuel : Nat) (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_qual_call_dispatch ns op args w effs) with
   | .ret_eval_qual_call_dispatch v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_qual_call_dispatch := @__kayo_fn_eval_qual_call_dispatch_fuel
 def __kayo_fn_eval_qual_call_dispatch (ns : String) (op : String) (args : (List KVal)) (w : EvalWorld) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := __kayo_fn_eval_qual_call_dispatch_fuel defaultFuel ns op args w effs
-def __kayo_fn_try_temporal_pairs_fuel (fuel : Nat) (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Option (KayoMap String KVal)) := do
+def __kayo_fn_try_temporal_pairs_fuel (fuel : Nat) (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Except String (Option (KayoMap String KVal))) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_try_temporal_pairs steps i j n s1n midn s2n wh w env) with
   | .ret_try_temporal_pairs v => pure v
-  | _ => .refused "invalid-dispatch"
-def __kayo_fn_try_temporal_pairs (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Option (KayoMap String KVal)) := __kayo_fn_try_temporal_pairs_fuel defaultFuel steps i j n s1n midn s2n wh w env
-def __kayo_fn_eval_where_guard_fuel (fuel : Nat) (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Option (KayoMap String KVal)) := do
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_try_temporal_pairs := @__kayo_fn_try_temporal_pairs_fuel
+def __kayo_fn_try_temporal_pairs (steps : (List KVal)) (i : UInt64) (j : UInt64) (n : UInt64) (s1n : String) (midn : String) (s2n : String) (wh : (Option KBlock)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Except String (Option (KayoMap String KVal))) := __kayo_fn_try_temporal_pairs_fuel defaultFuel steps i j n s1n midn s2n wh w env
+def __kayo_fn_eval_where_guard_fuel (fuel : Nat) (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Except String (Option (KayoMap String KVal))) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_where_guard b w env) with
   | .ret_eval_where_guard v => pure v
-  | _ => .refused "invalid-dispatch"
-def __kayo_fn_eval_where_guard (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Option (KayoMap String KVal)) := __kayo_fn_eval_where_guard_fuel defaultFuel b w env
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_where_guard := @__kayo_fn_eval_where_guard_fuel
+def __kayo_fn_eval_where_guard (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Except String (Option (KayoMap String KVal))) := __kayo_fn_eval_where_guard_fuel defaultFuel b w env
 def __kayo_fn_eval_match_arms_eff_fuel (fuel : Nat) (arms : (List KMatchArm)) (scr : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_match_arms_eff arms scr w env effs) with
   | .ret_eval_match_arms_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_match_arms_eff := @__kayo_fn_eval_match_arms_eff_fuel
 def __kayo_fn_eval_match_arms_eff (arms : (List KMatchArm)) (scr : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := __kayo_fn_eval_match_arms_eff_fuel defaultFuel arms scr w env effs
 def __kayo_fn_try_run_handle_arms_fuel (fuel : Nat) (sm : SealedMachine) (arms : (List KHandleArm)) (cur_step : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome RuleFireResult := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_try_run_handle_arms sm arms cur_step w env) with
   | .ret_try_run_handle_arms v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_try_run_handle_arms := @__kayo_fn_try_run_handle_arms_fuel
 def __kayo_fn_try_run_handle_arms (sm : SealedMachine) (arms : (List KHandleArm)) (cur_step : KVal) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome RuleFireResult := __kayo_fn_try_run_handle_arms_fuel defaultFuel sm arms cur_step w env
 def __kayo_fn_try_fire_rule_fuel (fuel : Nat) (sm : SealedMachine) (r : SealedRule) (args : (List KVal)) (cur_step : KVal) (w : EvalWorld) : Outcome RuleFireResult := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_try_fire_rule sm r args cur_step w) with
   | .ret_try_fire_rule v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_try_fire_rule := @__kayo_fn_try_fire_rule_fuel
 def __kayo_fn_try_fire_rule (sm : SealedMachine) (r : SealedRule) (args : (List KVal)) (cur_step : KVal) (w : EvalWorld) : Outcome RuleFireResult := __kayo_fn_try_fire_rule_fuel defaultFuel sm r args cur_step w
 def __kayo_fn_try_auto_rules_fuel (fuel : Nat) (sm : SealedMachine) (rls : (List SealedRule)) (cur_step : KVal) (w : EvalWorld) : Outcome RuleFireResult := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_try_auto_rules sm rls cur_step w) with
   | .ret_try_auto_rules v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_try_auto_rules := @__kayo_fn_try_auto_rules_fuel
 def __kayo_fn_try_auto_rules (sm : SealedMachine) (rls : (List SealedRule)) (cur_step : KVal) (w : EvalWorld) : Outcome RuleFireResult := __kayo_fn_try_auto_rules_fuel defaultFuel sm rls cur_step w
 def __kayo_fn_machine_run_loop_fuel (fuel : Nat) (sm : SealedMachine) (steps : (List KVal)) (cur_step : KVal) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (budget : Int) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_machine_run_loop sm steps cur_step handle_arms w env budget) with
   | .ret_machine_run_loop v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_machine_run_loop := @__kayo_fn_machine_run_loop_fuel
 def __kayo_fn_machine_run_loop (sm : SealedMachine) (steps : (List KVal)) (cur_step : KVal) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) (budget : Int) : Outcome EvalFlow := __kayo_fn_machine_run_loop_fuel defaultFuel sm steps cur_step handle_arms w env budget
 def __kayo_fn_eval_machine_or_compose_run_fuel (fuel : Nat) (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_machine_or_compose_run mname fm handle_arms w env) with
   | .ret_eval_machine_or_compose_run v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_machine_or_compose_run := @__kayo_fn_eval_machine_or_compose_run_fuel
 def __kayo_fn_eval_machine_or_compose_run (mname : String) (fm : (KayoMap String KVal)) (handle_arms : (List KHandleArm)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := __kayo_fn_eval_machine_or_compose_run_fuel defaultFuel mname fm handle_arms w env
 def __kayo_fn_eval_list_elems_eff_fuel (fuel : Nat) (es : (List KListElem)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (List KVal)) × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_list_elems_eff es w env effs) with
   | .ret_eval_list_elems_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_list_elems_eff := @__kayo_fn_eval_list_elems_eff_fuel
 def __kayo_fn_eval_list_elems_eff (es : (List KListElem)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (List KVal)) × (KayoMap String KVal)) := __kayo_fn_eval_list_elems_eff_fuel defaultFuel es w env effs
 def __kayo_fn_eval_state_match_arms_fuel (fuel : Nat) (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_state_match_arms arms sv sm w env) with
   | .ret_eval_state_match_arms v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_state_match_arms := @__kayo_fn_eval_state_match_arms_fuel
 def __kayo_fn_eval_state_match_arms (arms : KStateMatchArmList) (sv : KVal) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := __kayo_fn_eval_state_match_arms_fuel defaultFuel arms sv sm w env
 def __kayo_fn_eval_field_inits_fuel (fuel : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) : Outcome (Except EvalFlow (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_field_inits fs w env acc) with
   | .ret_eval_field_inits v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_field_inits := @__kayo_fn_eval_field_inits_fuel
 def __kayo_fn_eval_field_inits (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) : Outcome (Except EvalFlow (KayoMap String KVal)) := __kayo_fn_eval_field_inits_fuel defaultFuel fs w env acc
 def __kayo_fn_eval_state_expr_fuel (fuel : Nat) (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_state_expr se sm w env) with
   | .ret_eval_state_expr v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_state_expr := @__kayo_fn_eval_state_expr_fuel
 def __kayo_fn_eval_state_expr (se : KStateExpr) (sm : SealedMachine) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := __kayo_fn_eval_state_expr_fuel defaultFuel se sm w env
 def __kayo_fn_eval_rule_where_eff_fuel (fuel : Nat) (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) (emitted : KVal) (effs : (KayoMap String KVal)) : Outcome (WhereOutcome × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_rule_where_eff b w env emitted effs) with
   | .ret_eval_rule_where_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_rule_where_eff := @__kayo_fn_eval_rule_where_eff_fuel
 def __kayo_fn_eval_rule_where_eff (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) (emitted : KVal) (effs : (KayoMap String KVal)) : Outcome (WhereOutcome × (KayoMap String KVal)) := __kayo_fn_eval_rule_where_eff_fuel defaultFuel b w env emitted effs
 def __kayo_fn_try_fire_rule_eff_fuel (fuel : Nat) (sm : SealedMachine) (r : SealedRule) (args : (List KVal)) (cur_step : KVal) (w : EvalWorld) (effs : (KayoMap String KVal)) : Outcome (RuleFireResult × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_try_fire_rule_eff sm r args cur_step w effs) with
   | .ret_try_fire_rule_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_try_fire_rule_eff := @__kayo_fn_try_fire_rule_eff_fuel
 def __kayo_fn_try_fire_rule_eff (sm : SealedMachine) (r : SealedRule) (args : (List KVal)) (cur_step : KVal) (w : EvalWorld) (effs : (KayoMap String KVal)) : Outcome (RuleFireResult × (KayoMap String KVal)) := __kayo_fn_try_fire_rule_eff_fuel defaultFuel sm r args cur_step w effs
 def __kayo_fn_eval_expr_list_fuel (fuel : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Except EvalFlow (List KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_expr_list es w env) with
   | .ret_eval_expr_list v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_expr_list := @__kayo_fn_eval_expr_list_fuel
 def __kayo_fn_eval_expr_list (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome (Except EvalFlow (List KVal)) := __kayo_fn_eval_expr_list_fuel defaultFuel es w env
 def __kayo_fn_eval_handle_effect_expr_fuel (fuel : Nat) (inner : KExpr) (binds : (List (String × String))) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_handle_effect_expr inner binds w env) with
   | .ret_eval_handle_effect_expr v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_handle_effect_expr := @__kayo_fn_eval_handle_effect_expr_fuel
 def __kayo_fn_eval_handle_effect_expr (inner : KExpr) (binds : (List (String × String))) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := __kayo_fn_eval_handle_effect_expr_fuel defaultFuel inner binds w env
 def __kayo_fn_eval_forall_list_fuel (fuel : Nat) (xs : (List KVal)) (var_n : String) (body : KExpr) (is_forall : Bool) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_forall_list xs var_n body is_forall w env) with
   | .ret_eval_forall_list v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_forall_list := @__kayo_fn_eval_forall_list_fuel
 def __kayo_fn_eval_forall_list (xs : (List KVal)) (var_n : String) (body : KExpr) (is_forall : Bool) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := __kayo_fn_eval_forall_list_fuel defaultFuel xs var_n body is_forall w env
 def __kayo_fn_eval_field_inits_eff_fuel (fuel : Nat) (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (KayoMap String KVal)) × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_field_inits_eff fs w env acc effs) with
   | .ret_eval_field_inits_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_field_inits_eff := @__kayo_fn_eval_field_inits_eff_fuel
 def __kayo_fn_eval_field_inits_eff (fs : (List KFieldInit)) (w : EvalWorld) (env : (KayoMap String KVal)) (acc : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (KayoMap String KVal)) × (KayoMap String KVal)) := __kayo_fn_eval_field_inits_eff_fuel defaultFuel fs w env acc effs
 def __kayo_fn_eval_expr_list_eff_fuel (fuel : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (List KVal)) × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_expr_list_eff es w env effs) with
   | .ret_eval_expr_list_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_expr_list_eff := @__kayo_fn_eval_expr_list_eff_fuel
 def __kayo_fn_eval_expr_list_eff (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (List KVal)) × (KayoMap String KVal)) := __kayo_fn_eval_expr_list_eff_fuel defaultFuel es w env effs
 def __kayo_fn_eval_law_steps_pairs_fuel (fuel : Nat) (steps : (List KVal)) (s1n : String) (s2n : String) (pred : KExpr) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_law_steps_pairs steps s1n s2n pred w) with
   | .ret_eval_law_steps_pairs v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_law_steps_pairs := @__kayo_fn_eval_law_steps_pairs_fuel
 def __kayo_fn_eval_law_steps_pairs (steps : (List KVal)) (s1n : String) (s2n : String) (pred : KExpr) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_law_steps_pairs_fuel defaultFuel steps s1n s2n pred w
 def __kayo_fn_eval_law_call_fuel (fuel : Nat) (lb : KLawBody) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_law_call lb args w) with
   | .ret_eval_law_call v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_law_call := @__kayo_fn_eval_law_call_fuel
 def __kayo_fn_eval_law_call (lb : KLawBody) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_law_call_fuel defaultFuel lb args w
 def __kayo_fn_eval_expr_fuel (fuel : Nat) (expr : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_expr expr w env) with
   | .ret_eval_expr v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_expr := @__kayo_fn_eval_expr_fuel
 def __kayo_fn_eval_expr (expr : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := __kayo_fn_eval_expr_fuel defaultFuel expr w env
 def __kayo_fn_eval_fn_call_fuel (fuel : Nat) (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_fn_call sf args w) with
   | .ret_eval_fn_call v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_fn_call := @__kayo_fn_eval_fn_call_fuel
 def __kayo_fn_eval_fn_call (sf : SealedFn) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_fn_call_fuel defaultFuel sf args w
 def __kayo_fn_eval_block_fuel (fuel : Nat) (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_block b w env) with
   | .ret_eval_block v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_block := @__kayo_fn_eval_block_fuel
 def __kayo_fn_eval_block (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) : Outcome EvalFlow := __kayo_fn_eval_block_fuel defaultFuel b w env
 def __kayo_fn_eval_call_named_fuel (fuel : Nat) (callee : String) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_call_named callee args w) with
   | .ret_eval_call_named v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_call_named := @__kayo_fn_eval_call_named_fuel
 def __kayo_fn_eval_call_named (callee : String) (args : (List KVal)) (w : EvalWorld) : Outcome EvalFlow := __kayo_fn_eval_call_named_fuel defaultFuel callee args w
 def __kayo_fn_eval_block_eff_fuel (fuel : Nat) (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_block_eff b w env effs) with
   | .ret_eval_block_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_block_eff := @__kayo_fn_eval_block_eff_fuel
 def __kayo_fn_eval_block_eff (b : KBlock) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := __kayo_fn_eval_block_eff_fuel defaultFuel b w env effs
 def __kayo_fn_eval_bin_eff_fuel (fuel : Nat) (op : String) (a : KExpr) (b : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_bin_eff op a b w env effs) with
   | .ret_eval_bin_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_bin_eff := @__kayo_fn_eval_bin_eff_fuel
 def __kayo_fn_eval_bin_eff (op : String) (a : KExpr) (b : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := __kayo_fn_eval_bin_eff_fuel defaultFuel op a b w env effs
 def __kayo_fn_eval_expr_eff_fuel (fuel : Nat) (expr : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_eval_expr_eff expr w env effs) with
   | .ret_eval_expr_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_eval_expr_eff := @__kayo_fn_eval_expr_eff_fuel
 def __kayo_fn_eval_expr_eff (expr : KExpr) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome (EvalFlow × (KayoMap String KVal)) := __kayo_fn_eval_expr_eff_fuel defaultFuel expr w env effs
 def __kayo_fn_apply_rule_writes_eff_fuel (fuel : Nat) (diffs : (List KTapeDiff)) (tp_tys : (KayoMap String KType)) (tps : (KayoMap String KVal)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (KayoMap String KVal)) × (KayoMap String KVal)) := do
   match ← runFuel kayo_eval_trace_method_call_step fuel (.call_apply_rule_writes_eff diffs tp_tys tps w env effs) with
   | .ret_apply_rule_writes_eff v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_apply_rule_writes_eff := @__kayo_fn_apply_rule_writes_eff_fuel
 def __kayo_fn_apply_rule_writes_eff (diffs : (List KTapeDiff)) (tp_tys : (KayoMap String KType)) (tps : (KayoMap String KVal)) (w : EvalWorld) (env : (KayoMap String KVal)) (effs : (KayoMap String KVal)) : Outcome ((Except EvalFlow (KayoMap String KVal)) × (KayoMap String KVal)) := __kayo_fn_apply_rule_writes_eff_fuel defaultFuel diffs tp_tys tps w env effs
+end
 def __kayo_fn_collect_eval_variant_names (vs : (List KVariantDecl)) (acc : (KayoSet String)) : KayoRes (KayoSet String) :=
   (match vs with | [] => (pure acc) | (v :: rest) => (do let __k_arg_1 ← (do let __k_e_0 ← (KayoLift.kLift (__kayo_fn_eval_variant_name v)); pure (KayoSet.insert acc __k_e_0)); KayoLift.kLift (__kayo_fn_collect_eval_variant_names rest __k_arg_1)))
 def __kayo_fn_find_decreases_attr (attrs : (List KAttr)) : KayoRes (Option KExpr) :=
@@ -1038,6 +888,7 @@ def __kayo_fn_eval_variant_terminal (v : KVariantDecl) : Bool :=
   Id.run ((match v with | (KVariantDecl.TermUnit _) | (KVariantDecl.TermTuple _ _) | (KVariantDecl.TermStruct _ _) => (pure true) | _ => (pure false)) : Id Bool)
 def __kayo_fn_collect_eval_terms (vs : (List KVariantDecl)) (acc : (KayoSet String)) : KayoRes (KayoSet String) :=
   (match vs with | [] => (pure acc) | (v :: rest) => (do let __k_lv_1 ← (if (__kayo_fn_eval_variant_terminal v) then (do let __k_e_0 ← (KayoLift.kLift (__kayo_fn_eval_variant_name v)); pure (KayoSet.insert acc __k_e_0)) else (pure acc)); (let a2 := __k_lv_1; (KayoLift.kLift (__kayo_fn_collect_eval_terms rest a2)))))
+@[expose] section
 inductive kayo_expand_eval_tapes_roIn where
   | call_expand_eval_tapes_ro (ts : (List KTapeDecl)) (groups : (KayoMap String (List KTapeDecl))) (acc : (KayoMap String KType)) (ro : (KayoSet String))
 inductive kayo_expand_eval_tapes_roOut where
@@ -1045,7 +896,7 @@ inductive kayo_expand_eval_tapes_roOut where
 abbrev __kayo_req_expand_eval_tapes_ro {ε : Type} (ts : (List KTapeDecl)) (groups : (KayoMap String (List KTapeDecl))) (acc : (KayoMap String KType)) (ro : (KayoSet String)) : KayoBody kayo_expand_eval_tapes_roIn kayo_expand_eval_tapes_roOut ε ((KayoMap String KType) × (KayoSet String)) :=
   KayoBody.bind (KayoBody.request (.call_expand_eval_tapes_ro ts groups acc ro)) fun
     | .ret_expand_eval_tapes_ro v => pure v
-    | _ => KayoLift.kRefuse "invalid-dispatch"
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_expand_eval_tapes_ro (ts : (List KTapeDecl)) (groups : (KayoMap String (List KTapeDecl))) (acc : (KayoMap String KType)) (ro : (KayoSet String)) : KayoBody kayo_expand_eval_tapes_roIn kayo_expand_eval_tapes_roOut Empty ((KayoMap String KType) × (KayoSet String)) :=
   (match ts with | [] => (pure (acc, ro)) | (t :: rest) => (do let __k_lv_0 ← (match t with | (KTapeDecl.Rw n ty) => (pure ((KayoMap.insert acc n ty), ro)) | (KTapeDecl.Ro n ty) => (pure ((KayoMap.insert acc n ty), (KayoSet.insert ro n))) | (KTapeDecl.Spread g) => ((__kayo_req_expand_eval_tapes_ro (KayoMap.getOr groups g ([] : List KTapeDecl)) groups acc ro))); (let __k_p1_1 := (__k_lv_0).1; let __k_p2_2 := (__k_lv_0).2; (let acc2 := __k_p1_1; (let ro2 := __k_p2_2; ((__kayo_req_expand_eval_tapes_ro rest groups acc2 ro2)))))))
 def kayo_expand_eval_tapes_ro_body : kayo_expand_eval_tapes_roIn → KayoBody kayo_expand_eval_tapes_roIn kayo_expand_eval_tapes_roOut Empty kayo_expand_eval_tapes_roOut
@@ -1056,8 +907,10 @@ theorem kayo_expand_eval_tapes_ro_fuel_mono : FuelMono (runFuel kayo_expand_eval
 def __kayo_fn_expand_eval_tapes_ro_fuel (fuel : Nat) (ts : (List KTapeDecl)) (groups : (KayoMap String (List KTapeDecl))) (acc : (KayoMap String KType)) (ro : (KayoSet String)) : Outcome ((KayoMap String KType) × (KayoSet String)) := do
   match ← runFuel kayo_expand_eval_tapes_ro_step fuel (.call_expand_eval_tapes_ro ts groups acc ro) with
   | .ret_expand_eval_tapes_ro v => pure v
-  | _ => .refused "invalid-dispatch"
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_expand_eval_tapes_ro := @__kayo_fn_expand_eval_tapes_ro_fuel
 def __kayo_fn_expand_eval_tapes_ro (ts : (List KTapeDecl)) (groups : (KayoMap String (List KTapeDecl))) (acc : (KayoMap String KType)) (ro : (KayoSet String)) : Outcome ((KayoMap String KType) × (KayoSet String)) := __kayo_fn_expand_eval_tapes_ro_fuel defaultFuel ts groups acc ro
+end
 def __kayo_fn_remove_sealed_rule (rls : (List SealedRule)) (target : String) : KayoRes (List SealedRule) :=
   (match rls with | [] => (pure ([] : List SealedRule)) | (r :: rest) => (if ((r).name == target) then (pure rest) else (do let __k_b_0 ← (KayoLift.kLift (__kayo_fn_remove_sealed_rule rest target)); pure ([r] ++ __k_b_0))))
 def __kayo_fn_replace_sealed_rule (rls : (List SealedRule)) (target : String) (new_r : SealedRule) : KayoRes (List SealedRule) :=

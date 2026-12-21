@@ -898,7 +898,7 @@ theorem sound (h : Checked q x) (existsModel : P3 (Structural.standard (Split.st
     have eq : n-1+1 = n := by omega
     exact eq ▸ right (more := m) h σ ρ (n-1) (by omega)
 
-theorem verified {id : String} {host : Builtin.Host} (rules : Judgments)
+theorem verified {id : String} {host : Exec.HostCompiler} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.loose q⟩ = true) :
     (catalogueFor Backend.runtime (Structural.standard (Split.std ps priority)) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with

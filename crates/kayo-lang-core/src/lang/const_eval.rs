@@ -171,7 +171,7 @@ fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::List(out))
+            EvalFlow::Ok(Val::List(out.into()))
         }
         Expr::ListCons { head, tail, .. } => {
             let h = match eval_const_expr(head, w, env) {
@@ -186,7 +186,7 @@ fn eval_const_expr(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalFlow {
             let mut out = Vec::with_capacity(t.len() + 1);
             out.push(h);
             out.extend(t);
-            EvalFlow::Ok(Val::List(out))
+            EvalFlow::Ok(Val::List(out.into()))
         }
         Expr::ListFold {
             list,
@@ -427,8 +427,8 @@ fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
         (Pat::Int(n), Val::Int(_, m)) => (*n == *m).then(|| env.clone()),
         (Pat::Int(n), Val::U256(u)) => (KayoU256::from_i128(*n) == Some(*u)).then(|| env.clone()),
         (Pat::Int(n), Val::Z(m)) => (*m == (*n).into()).then(|| env.clone()),
-        (Pat::BigInt(u), Val::Z(m)) => (m.to_string() == *u).then(|| env.clone()),
-        (Pat::BigInt(u), Val::U256(m)) => (m.to_dec_string() == *u).then(|| env.clone()),
+        (Pat::BigZ(u), Val::Z(m)) => (m == u).then(|| env.clone()),
+        (Pat::U256(u), Val::U256(m)) => (m == u).then(|| env.clone()),
         (Pat::Float(crate::lang::core_ir::FloatWidth::F32, bits), Val::F32(x)) => {
             (u64::from(x.to_bits()) == *bits).then(|| env.clone())
         }
@@ -493,7 +493,7 @@ fn match_pat_pure(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
         (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => match_pat_pure(p, &vs[0], env),
         (Pat::ListCons { head, tail, .. }, Val::List(vs)) if !vs.is_empty() => {
             let e1 = match_pat_pure(head, &vs[0], env)?;
-            match_pat_pure(tail, &Val::List(vs[1..].to_vec()), &e1)
+            match_pat_pure(tail, &Val::List(vs.tail_from(1)), &e1)
         }
         _ => None,
     }

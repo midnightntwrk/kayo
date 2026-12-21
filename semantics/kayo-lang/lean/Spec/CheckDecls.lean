@@ -1,0 +1,70 @@
+module
+public import KayoPrelude
+public import Spec.AstDecls
+public import Spec.HelpersDecls
+
+@[expose] public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+
+namespace KayoSpec
+structure CheckedRule where
+  has_params : Bool
+  from_state : (Option String)
+  to_states : (List String)
+  is_guarded : Bool
+  ret_ty : (Option KType)
+  param_tys : (List KType)
+structure CheckedMachine where
+  tps : (KayoMap String (Bool × KType))
+  sts : (List String)
+  terminals : (KayoSet String)
+  rules : (KayoMap String CheckedRule)
+  rule_decls : (List KRuleDecl)
+  has_emits : Bool
+  hooks : (KayoSet String)
+structure CheckEnv where
+  pending : (KayoMap String Bool)
+  recovering : Bool
+  private_items : (KayoMap String Bool)
+  type_params : (KayoMap String (List String))
+  resource_floor : (Option String)
+  struct_kinds : (KayoMap String String)
+  struct_fields : (KayoMap String (List KFieldDecl))
+  enums : (KayoMap String (List String))
+  variants : (KayoMap String (List KVariantDecl))
+  local_types : (KayoMap String KType)
+  bound_vars : (KayoSet String)
+  tapes_groups : (KayoMap String (List KTapeDecl))
+  tokens_groups : (KayoSet String)
+  tokens_group_names : (KayoMap String (List String))
+  hooks : (KayoSet String)
+  effect_ops : (KayoMap String (List (String × UInt64)))
+  queries : (KayoSet String)
+  fns_ret : (KayoMap String KType)
+  fn_args : (KayoMap String (List KType))
+  generic_fns : (KayoMap String ((List String) × (List KType)))
+  declared_machines : (KayoSet String)
+  machine_refines : (KayoMap String String)
+  machine_items : (KayoMap String (List KMachineItem))
+  machines : (KayoMap String CheckedMachine)
+structure KChecked where
+  prog : KProgram
+  env : CheckEnv
+inductive MPat where
+  | Wild : MPat
+  | Ctor : String → (List MPat) → MPat
+  | Rec : String → (List (String × MPat)) → MPat
+inductive SubValShape where
+  | Plain : SubValShape
+  | Sub : String → (List String) → SubValShape
+  | OptSub : String → (List String) → SubValShape
+  | Tuple : (List SubValShape) → SubValShape
+  | OptTuple : (List SubValShape) → SubValShape
+  | MapOf : String → SubValShape
+  | PoolOf : String → SubValShape
+
+end KayoSpec

@@ -5,21 +5,21 @@ use std::{fs, path::Path};
 macro_rules! sensitive {
     ($ty:ident { $($field:ident: $value:expr => $changed:expr),+ $(,)? }) => {{
         let base = $ty { $($field: $value),+ };
-        let key = base.to_cache_key(ToolchainId::dev());
+        let key = base.to_cache_key(ToolchainId::ephemeral());
         $(
             let mut variant = base;
             variant.$field = $changed;
-            assert_ne!(key.digest(), variant.to_cache_key(ToolchainId::dev()).digest(),
+            assert_ne!(key.digest(), variant.to_cache_key(ToolchainId::ephemeral()).digest(),
                 "{}.{}", stringify!($ty), stringify!($field));
         )+
-        assert_ne!(key.digest(), base.to_cache_key(ToolchainId::dev().with_rustc_version("other")).digest());
+        assert_ne!(key.digest(), base.to_cache_key(ToolchainId::ephemeral().with_rustc_version("other")).digest());
         base
     }};
 }
 
 fn upgraded(key: &CacheKey, old: &CacheKey) {
     assert_eq!(key.domain, old.domain);
-    assert_eq!((key.schema_version, old.schema_version), (3, 2));
+    assert_eq!(key.schema_version, old.schema_version + 1);
     assert_ne!(key.payload_digest, old.payload_digest);
     assert_ne!(key.digest(), old.digest());
     let mut old_schema = key.clone();
@@ -40,7 +40,7 @@ fn spec_binds_vector_order_budget_and_effective_timeout() {
         budget: 100_000 => 100_001,
         sources: &["a", "bc"] => &["bc", "a"],
     });
-    let key = input.to_cache_key(ToolchainId::dev());
+    let key = input.to_cache_key(ToolchainId::ephemeral());
     let old = legacy(
         "hillclimb-spec",
         2,
@@ -62,7 +62,7 @@ fn spec_binds_vector_order_budget_and_effective_timeout() {
     };
     assert_ne!(
         key.digest(),
-        split.to_cache_key(ToolchainId::dev()).digest()
+        split.to_cache_key(ToolchainId::ephemeral()).digest()
     );
 }
 
@@ -76,7 +76,7 @@ fn object_binds_timeout_and_distinguishes_explicit_zero() {
         budget: 100_000 => 1,
     });
     upgraded(
-        &input.to_cache_key(ToolchainId::dev()),
+        &input.to_cache_key(ToolchainId::ephemeral()),
         &legacy(
             "hillclimb-object",
             2,
@@ -96,7 +96,7 @@ fn self_tests_keep_wave_2a_wire() {
         budget: 100_000 => 1,
     });
     assert_eq!(
-        input.to_cache_key(ToolchainId::dev()),
+        input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "hillclimb-self-tests",
             2,
@@ -120,7 +120,7 @@ fn lean_live_uses_first_test_and_fixed_leg() {
         hooks_digest: "hooks" => "other",
     });
     assert_eq!(
-        input.to_cache_key(ToolchainId::dev()),
+        input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "hillclimb-spec-lean-live",
             2,
@@ -135,17 +135,55 @@ fn lean_live_uses_first_test_and_fixed_leg() {
 }
 
 #[test]
-fn fuzz_summary_keeps_tables_and_lean_flag() {
+fn fuzz_summary_binds_tables_effective_legs_and_hooks() {
     let input = sensitive!(FuzzSummaryKey {
         base_digest: "base" => "other",
         eval_fn: "eval" => "other",
         seed: 42 => 43,
         tables_digest: [7; 32] => [8; 32],
-        lean_available: true => false,
+        lean_leg: true => false,
+        hooks_digest: "hooks" => "other",
     });
+    let key = input.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(
-        input.to_cache_key(ToolchainId::dev()),
+        key,
         legacy(
+            "hillclimb-fuzz-summary",
+            3,
+            &[
+                b"kayo-dsl:v1:fuzz-summary-key\0",
+                b"base",
+                b"eval",
+                &42u64.to_le_bytes(),
+                &[7; 32],
+                b"native,lean",
+                b"hooks"
+            ]
+        )
+    );
+    let native_only = FuzzSummaryKey {
+        lean_leg: false,
+        ..input
+    };
+    assert_eq!(
+        native_only.to_cache_key(ToolchainId::ephemeral()),
+        legacy(
+            "hillclimb-fuzz-summary",
+            3,
+            &[
+                b"kayo-dsl:v1:fuzz-summary-key\0",
+                b"base",
+                b"eval",
+                &42u64.to_le_bytes(),
+                &[7; 32],
+                b"native",
+                b"hooks"
+            ]
+        )
+    );
+    upgraded(
+        &key,
+        &legacy(
             "hillclimb-fuzz-summary",
             2,
             &[
@@ -154,35 +192,85 @@ fn fuzz_summary_keeps_tables_and_lean_flag() {
                 b"eval",
                 &42u64.to_le_bytes(),
                 &[7; 32],
-                &[1]
-            ]
-        )
+                &[1],
+            ],
+        ),
     );
 }
 
 #[test]
-fn fuzz_spec_isolates_hook_blind_batches() {
-    let input = sensitive!(FuzzSpecBatchKey {
-        base_digest: "base" => "other",
-        eval_fn: "eval" => "other",
-        seed: 42 => 43,
-        count: 1024 => 1023,
-        hooks_digest: "hooks" => "other",
-    });
-    upgraded(
-        &input.to_cache_key(ToolchainId::dev()),
-        &legacy(
-            "hillclimb-fuzz-spec",
-            2,
-            &[
-                b"native",
-                b"base",
-                b"eval",
-                &42u64.to_le_bytes(),
-                &1024u64.to_le_bytes(),
-            ],
-        ),
+fn fuzz_spec_vectors_bind_shared_inputs_and_each_vector() {
+    let base = FuzzSpecVectorSharedKey {
+        base_digest: "base",
+        eval_fn: "eval",
+        hooks_digest: "hooks",
+    };
+    let shared = OutcomeVectorSharedKey::FuzzSpec(base);
+    assert_eq!(
+        (shared.domain(), shared.schema()),
+        ("hillclimb-fuzz-spec", 4)
     );
+    assert!(matches!(shared.leg(), CompareLeg::Native));
+    let tc = ToolchainId::ephemeral();
+    let vectors: [&[u8]; 3] = [b"a", b"bc", b"a"];
+    let keys = shared.vector_keys(&tc, &vectors);
+    assert_eq!(keys.len(), vectors.len());
+    assert_eq!(keys[0], keys[2], "a vector key is independent of its batch position");
+    assert_ne!(keys[0].digest(), keys[1].digest());
+
+    let mut hasher = blake3::Hasher::new();
+    let shared_parts: [&[u8]; 4] = [b"native", b"base", b"eval", b"hooks"];
+    for part in shared_parts {
+        update_len_prefixed(&mut hasher, part);
+    }
+    assert_eq!(
+        keys[1],
+        legacy(
+            "hillclimb-fuzz-spec",
+            4,
+            &[hasher.finalize().as_bytes(), b"bc"]
+        )
+    );
+
+    let first = |key: FuzzSpecVectorSharedKey<'_>, tc: &ToolchainId| {
+        OutcomeVectorSharedKey::FuzzSpec(key).vector_keys(tc, &vectors[..1])[0].digest()
+    };
+    for (field, variant) in [
+        (
+            "base_digest",
+            FuzzSpecVectorSharedKey {
+                base_digest: "other",
+                ..base
+            },
+        ),
+        (
+            "eval_fn",
+            FuzzSpecVectorSharedKey {
+                eval_fn: "other",
+                ..base
+            },
+        ),
+        (
+            "hooks_digest",
+            FuzzSpecVectorSharedKey {
+                hooks_digest: "other",
+                ..base
+            },
+        ),
+    ] {
+        assert_ne!(keys[0].digest(), first(variant, &tc), "{field}");
+    }
+    assert_ne!(
+        keys[0].digest(),
+        first(base, &tc.clone().with_rustc_version("other"))
+    );
+    let ambiguous = FuzzSpecVectorSharedKey {
+        base_digest: "bas",
+        eval_fn: "eeval",
+        ..base
+    };
+    assert_ne!(keys[0].digest(), first(ambiguous, &tc), "shared parts are framed");
+    assert!(shared.vector_keys(&tc, &[]).is_empty());
 }
 
 #[test]
@@ -194,7 +282,7 @@ fn fuzz_rust_keeps_both_leg_namespaces() {
         chunk_index: 3 => 4,
     });
     assert_eq!(
-        input.to_cache_key(ToolchainId::dev()),
+        input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "hillclimb-fuzz-rust-native",
             2,
@@ -211,7 +299,7 @@ fn fuzz_rust_keeps_both_leg_namespaces() {
         ..input
     };
     assert_eq!(
-        lean.to_cache_key(ToolchainId::dev()),
+        lean.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "hillclimb-fuzz-rust-lean",
             2,
@@ -227,12 +315,12 @@ fn fuzz_rust_keeps_both_leg_namespaces() {
 
 #[test]
 fn transform_probe_is_fixed_except_for_toolchain() {
-    let key = TransformProbeKey.to_cache_key(ToolchainId::dev());
+    let key = TransformProbeKey.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(key, legacy("transform-probe", 2, &[b"core-eval", b"k"]));
     assert_ne!(
         key.digest(),
         TransformProbeKey
-            .to_cache_key(ToolchainId::dev().with_lean_version("other"))
+            .to_cache_key(ToolchainId::ephemeral().with_lean_version("other"))
             .digest()
     );
 }
@@ -242,7 +330,7 @@ fn digest(byte: u8) -> ContentDigest {
 }
 
 #[test]
-fn package_audit_binds_sandbox_and_sorted_statement_pairs() {
+fn package_audit_binds_sandbox_paranoid_and_sorted_statement_pairs() {
     let statements = |id: &str, text: &str| {
         BTreeMap::from([
             ("z".to_owned(), "last".to_owned()),
@@ -254,16 +342,34 @@ fn package_audit_binds_sandbox_and_sorted_statement_pairs() {
     let input = sensitive!(LeanPackageAuditKey {
         package_digest: digest(1) => digest(2),
         sandboxed: true => false,
+        paranoid: false => true,
         statements: &original => &changed,
     });
-    let key = input.to_cache_key(ToolchainId::dev());
+    let key = input.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(
         key,
         legacy(
             "hillclimb-lean-package-audit",
-            3,
-            &[&[1; 32], &[1], b"a", b"first", b"z", b"last"]
+            4,
+            &[&[1; 32], &[1, 0], b"a", b"first", b"z", b"last"]
         )
+    );
+    upgraded(
+        &key,
+        &legacy(
+            "hillclimb-lean-package-audit",
+            3,
+            &[&[1; 32], &[1], b"a", b"first", b"z", b"last"],
+        ),
+    );
+    let swapped = LeanPackageAuditKey {
+        sandboxed: false,
+        paranoid: true,
+        ..input
+    };
+    assert_ne!(
+        key.digest(),
+        swapped.to_cache_key(ToolchainId::ephemeral()).digest()
     );
     let renamed = LeanPackageAuditKey {
         statements: &statements("b", "first"),
@@ -271,7 +377,7 @@ fn package_audit_binds_sandbox_and_sorted_statement_pairs() {
     };
     assert_ne!(
         key.digest(),
-        renamed.to_cache_key(ToolchainId::dev()).digest()
+        renamed.to_cache_key(ToolchainId::ephemeral()).digest()
     );
 }
 
@@ -279,7 +385,7 @@ fn package_audit_binds_sandbox_and_sorted_statement_pairs() {
 fn obligations_keep_hex_executable_identity() {
     let input = sensitive!(LeanObligationsKey { executable_key: "affe" => "effe" });
     assert_eq!(
-        input.to_cache_key(ToolchainId::dev()),
+        input.to_cache_key(ToolchainId::ephemeral()),
         legacy("hillclimb-lean-obligations", 2, &[b"affe"])
     );
 }
@@ -292,7 +398,7 @@ fn killer_hint_keeps_ordered_world_digests_and_leg() {
         leg: "core-eval" => "native",
     });
     assert_eq!(
-        input.to_cache_key(ToolchainId::dev()),
+        input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "mutant-kill-witness",
             1,
@@ -309,16 +415,25 @@ fn killer_hint_keeps_ordered_world_digests_and_leg() {
 #[test]
 fn case_witnesses_share_case_tag_but_use_separate_namespaces() {
     let outcome = sensitive!(CaseOutcomeWitnessKey { case_id: "a" => "b" });
-    let coverage = sensitive!(CaseRichCoverageKey { case_id: "a" => "b" });
+    let coverage = sensitive!(CaseRichCoverageKey {
+        case_id: "a" => "b",
+        schema_dense_digest: [9; 32] => [8; 32],
+    });
     let parts: &[&[u8]] = &[b"kayo-dsl:v1:case-id\0", b"a"];
     assert_eq!(
-        outcome.to_cache_key(ToolchainId::dev()),
+        outcome.to_cache_key(ToolchainId::ephemeral()),
         legacy("case-outcome-witness", 2, parts)
     );
+    let coverage_key = coverage.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(
-        coverage.to_cache_key(ToolchainId::dev()),
-        legacy("case-rich-coverage", 3, parts)
+        coverage_key,
+        legacy(
+            "case-rich-coverage",
+            4,
+            &[b"kayo-dsl:v1:case-id\0", b"a", &[9; 32]]
+        )
     );
+    upgraded(&coverage_key, &legacy("case-rich-coverage", 3, parts));
 }
 
 #[test]
@@ -328,7 +443,7 @@ fn formatter_binds_case_source_grammar_and_policy() {
         source_blake3: "abcd" => "abce",
         fingerprint: "grammar:policy" => "grammar:other",
     });
-    let key = input.to_cache_key(ToolchainId::dev());
+    let key = input.to_cache_key(ToolchainId::ephemeral());
     assert_eq!(
         key,
         legacy(
@@ -348,50 +463,106 @@ fn formatter_binds_case_source_grammar_and_policy() {
     };
     assert_ne!(
         key.digest(),
-        changed.to_cache_key(ToolchainId::dev()).digest()
+        changed.to_cache_key(ToolchainId::ephemeral()).digest()
     );
 }
 
 #[test]
-fn law_binds_optional_digest_case_count_order_names_and_scripts() {
-    let cases = [("a".into(), "first".into()), ("b".into(), "second".into())];
+fn query_outcome_binds_class_solver_and_exact_script() {
+    let input = sensitive!(Z3QueryOutcomeKey {
+        class: Z3ObligationClass::Overlap => Z3ObligationClass::Bound,
+        encoding_version: 3 => 4,
+        resource_limit: 5_000_000 => 10,
+        z3_identity: b"z3:a" => b"z3:b",
+        script: "(assert true)" => "(assert false)",
+    });
+    assert_eq!(
+        input.to_cache_key(ToolchainId::ephemeral()),
+        legacy(
+            "z3-query-outcome",
+            1,
+            &[
+                b"kayo-dsl:v1:z3-query-key\0",
+                b"overlap",
+                &3u32.to_le_bytes(),
+                &5_000_000u64.to_le_bytes(),
+                b"z3:a",
+                b"(assert true)"
+            ]
+        )
+    );
+    assert_eq!(Z3ObligationClass::Bound.tag(), b"bound");
+}
+
+fn law_case(
+    name: &str,
+    intermediate: Option<&str>,
+    script: &str,
+    premises: Option<&str>,
+) -> Z3LawCaseScripts {
+    Z3LawCaseScripts {
+        name: name.to_owned(),
+        intermediate_safety: intermediate.map(str::to_owned),
+        script: script.to_owned(),
+        premises_only: premises.map(str::to_owned),
+    }
+}
+
+#[test]
+fn law_binds_solver_tagged_digest_and_every_case_script() {
+    let cases = [
+        law_case("a", Some("safe"), "first", Some("prem")),
+        law_case("b", None, "second", None),
+    ];
     let reordered = [cases[1].clone(), cases[0].clone()];
     let input = sensitive!(Z3LawVerdictKey {
         encoding_version: 3 => 4,
         resource_limit: 5_000_000 => 10,
+        z3_identity: b"z3:a" => b"z3:b",
         law: "law" => "other",
         law_digest: Some(digest(1)) => Some(digest(2)),
         cases: &cases => &reordered,
     });
-    let key = input.to_cache_key(ToolchainId::dev());
+    let key = input.to_cache_key(ToolchainId::ephemeral());
     let encoding = 3u32.to_le_bytes();
     let limit = 5_000_000u64.to_le_bytes();
     let count = 2u64.to_le_bytes();
-    let mut parts: Vec<&[u8]> = vec![
-        b"kayo-dsl:v1:z3-law-key\0",
+    let present = [&[1u8][..], &[1u8; 32][..]].concat();
+    let parts: Vec<&[u8]> = vec![
+        b"kayo-dsl:v2:z3-law-key\0",
         &encoding,
         &limit,
+        b"z3:a",
         b"law",
-        &[1; 32],
+        present.as_slice(),
         &count,
         b"a",
+        b"\x01safe",
         b"first",
+        b"\x01prem",
         b"b",
+        &[0],
         b"second",
+        &[0],
     ];
-    assert_eq!(key, legacy("z3-law-verdict", 1, &parts));
-    parts.remove(4);
+    assert_eq!(key, legacy("z3-law-verdict", 2, &parts));
+    let mut absent_parts = parts.clone();
+    absent_parts[5] = &[0];
     let absent = Z3LawVerdictKey {
         law_digest: None,
         ..input
     }
-    .to_cache_key(ToolchainId::dev());
-    assert_eq!(absent, legacy("z3-law-verdict", 1, &parts));
+    .to_cache_key(ToolchainId::ephemeral());
+    assert_eq!(absent, legacy("z3-law-verdict", 2, &absent_parts));
     assert_ne!(absent.digest(), key.digest());
     for changed in [
         vec![cases[0].clone()],
-        vec![cases[0].clone(), ("c".into(), "second".into())],
-        vec![cases[0].clone(), ("b".into(), "other".into())],
+        vec![cases[0].clone(), law_case("c", None, "second", None)],
+        vec![cases[0].clone(), law_case("b", None, "other", None)],
+        vec![cases[0].clone(), law_case("b", Some(""), "second", None)],
+        vec![cases[0].clone(), law_case("b", None, "second", Some(""))],
+        vec![law_case("a", None, "first", Some("prem")), cases[1].clone()],
+        vec![law_case("a", Some("safe"), "first", None), cases[1].clone()],
     ] {
         let variant = Z3LawVerdictKey {
             cases: &changed,
@@ -399,7 +570,7 @@ fn law_binds_optional_digest_case_count_order_names_and_scripts() {
         };
         assert_ne!(
             key.digest(),
-            variant.to_cache_key(ToolchainId::dev()).digest()
+            variant.to_cache_key(ToolchainId::ephemeral()).digest()
         );
     }
 }
@@ -411,22 +582,22 @@ fn rule_window_keeps_machine_rule_direction_and_solver_identity() {
         machine: "M" => "N",
         rule_a: "a" => "c",
         rule_b: "b" => "c",
-        z3_version: "none" => "4.13",
+        z3_identity: b"z3:none" => b"z3:4.13",
         encoding_version: 3 => 4,
         resource_limit: 5_000_000 => 10,
     });
     assert_eq!(
-        input.to_cache_key(ToolchainId::dev()),
+        input.to_cache_key(ToolchainId::ephemeral()),
         legacy(
             "z3-rule-window",
-            2,
+            3,
             &[
-                b"kayo-dsl:v2:z3-rule-window-key\0",
+                b"kayo-dsl:v3:z3-rule-window-key\0",
                 &[1; 32],
                 b"M",
                 b"a",
                 b"b",
-                b"none",
+                b"z3:none",
                 &3u32.to_le_bytes(),
                 &5_000_000u64.to_le_bytes()
             ]

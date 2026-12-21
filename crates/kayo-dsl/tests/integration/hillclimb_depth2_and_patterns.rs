@@ -441,7 +441,7 @@ test t { used(4) }
     let c1 = elaborate_spec(spec_v1).expect("c1");
     let c2 = elaborate_spec(spec_v2).expect("c2");
     let cache = MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
 
     let (w1, hit1) = eval_program_rich_coverage_cached(&c1, &cache, &tc, "case-1").expect("cas 1");
     assert!(!hit1);
@@ -978,7 +978,7 @@ machine CallableSelf {
 
     // 3. Cached Z3 rule-window lookup returns identical Unreachable verdict on warm hit.
     let cache = MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let tbl = st_core.digest_table();
     let (c1, _) = check_rule_window_reachability_cached(
         &st_core,
@@ -1048,7 +1048,7 @@ test t { decode_byte(18) }
 
     // Shared-schema cached evaluation hits `bits::decode_byte#...` and hits CAS after editing `cold_fn`!
     let cache = MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let table = core.digest_table();
     let (w1, _ds1, hit1) = eval_test_rich_coverage_cached(
         &core,

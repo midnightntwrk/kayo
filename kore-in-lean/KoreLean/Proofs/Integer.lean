@@ -1,5 +1,5 @@
 import KoreLean.Proofs.Integer.Runtime
-import KoreLean.Proofs.Generated.Runtime
+import KoreLean.Proofs.Generated.PlainRuntime
 import KoreLean.Proofs.Results
 
 namespace KoreLean.IntegerModel

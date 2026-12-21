@@ -5,7 +5,7 @@ use crate::ast::{
     VariableKind,
 };
 use crate::lexer::{Lexer, Token, TokenKind};
-use crate::string::unquote_strict;
+use crate::string::{quote_str, unquote_lenient_code_points, unquote_strict};
 
 /// Byte spans of attribute lists within a single parsed [`Module`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,11 +146,43 @@ impl<T> SmallArgs<T> {
     }
 }
 
+/// Message of the [`KoreError::Validation`] raised by the canonical-string parse entry points.
+pub(crate) const NON_CANONICAL_STRING_MESSAGE: &str =
+    "non-canonical KORE string escape spelling requires kore-syntax.k fallback";
+
+/// Parses a complete KORE definition while refusing any string literal whose escape spelling is
+/// not the canonical [`crate::string::quote_str`] spelling, in a single lexing pass.
+///
+/// # Errors
+/// Returns [`KoreError::Syntax`] on malformed input, or [`KoreError::Validation`] with
+/// [`NON_CANONICAL_STRING_MESSAGE`] on the first non-canonical string literal.
+pub(crate) fn parse_definition_canonical(input: &str) -> Result<Definition, KoreError> {
+    let mut parser = Parser::new(input);
+    parser.canonical_strings = true;
+    let definition = parser.definition(None)?;
+    parser.expect_eof()?;
+    Ok(definition)
+}
+
+/// Parses a single KORE pattern while refusing non-canonical string literal spellings, in a
+/// single lexing pass.
+///
+/// # Errors
+/// Same as [`parse_definition_canonical`].
+pub(crate) fn parse_pattern_canonical(input: &str) -> Result<Pattern, KoreError> {
+    let mut parser = Parser::new(input);
+    parser.canonical_strings = true;
+    let pattern = parser.pattern()?;
+    parser.expect_eof()?;
+    Ok(pattern)
+}
+
 struct Parser<'a> {
     lexer: Lexer<'a>,
     sort_stack: Vec<SortFrame>,
     pattern_stack: Vec<PatternFrame>,
     last_attr_span: Span,
+    canonical_strings: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -160,7 +192,18 @@ impl<'a> Parser<'a> {
             sort_stack: Vec::new(),
             pattern_stack: Vec::new(),
             last_attr_span: Span::new(0, 0),
+            canonical_strings: false,
         }
+    }
+
+    fn decode_string_token(&self, tok: &Token<'a>) -> Result<String, KoreError> {
+        if self.canonical_strings && tok.text.contains('\\') {
+            let lenient = unquote_lenient_code_points(tok.text)?;
+            if quote_str(&lenient) != tok.text {
+                return Err(KoreError::Validation(NON_CANONICAL_STRING_MESSAGE.to_owned()));
+            }
+        }
+        unquote_strict(tok.text, tok.span.start)
     }
 
     fn expect_eof(&mut self) -> Result<(), KoreError> {
@@ -586,7 +629,7 @@ impl<'a> Parser<'a> {
         match tok.kind {
             TokenKind::String => {
                 let _ = self.lexer.next_token()?;
-                let decoded = unquote_strict(tok.text, tok.span.start)?;
+                let decoded = self.decode_string_token(&tok)?;
                 Ok(Started::Complete(Pattern::StringLiteral(decoded)))
             }
             TokenKind::Id if self.colon_follows()? => {
@@ -717,7 +760,7 @@ impl<'a> Parser<'a> {
         let sort = self.one_sort()?;
         self.expect(TokenKind::LParen)?;
         let lit_tok = self.expect(TokenKind::String)?;
-        let value = unquote_strict(lit_tok.text, lit_tok.span.start)?;
+        let value = self.decode_string_token(&lit_tok)?;
         self.expect(TokenKind::RParen)?;
         Ok(Pattern::DomainValue { sort, value })
     }

@@ -2,6 +2,7 @@ import KoreLean.Logic
 import KayoPrelude
 import KayoBridge.Encode
 import KayoBridge.Model
+import KayoBridge.EqModel.Preservation
 
 /-!
 # Signed & Arbitrary-Width Pure-Expression Adequacy (`WB-04`)

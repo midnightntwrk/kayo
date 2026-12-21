@@ -12,8 +12,8 @@ use kayo_bundle::{
     CompiledBundle, NullTelemetrySink,
 };
 use kayo_check::{
-    ActiveKeySource, ArtifactKind, ArtifactStore, CasStore, CaseId, DiscoveryRule, EvaluatorId,
-    RunArtifact, SpecId, discover_corpus_cases,
+    ActiveKeySource, ArtifactKind, ArtifactStore, CasStore, CaseId, EvaluatorId, RunArtifact,
+    SpecId,
 };
 use kayo_dsl::lang::backend::Backend as _;
 use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
@@ -201,36 +201,6 @@ fn real_kore_syntax_grammar_lexer_and_large_semantics_outer_parse() {
     assert!(
         elapsed < Duration::from_secs(2),
         "outer parsing of kore*.k took {elapsed:?}, exceeding the 2s budget"
-    );
-}
-
-#[test]
-fn real_kore_controls_zero_sidecar_discovery() {
-    let native_root = kore_native_root();
-    let controls_dir = native_root.join("controls");
-    let shared_def = native_root.join("kore.k");
-    if !controls_dir.exists() || !shared_def.exists() {
-        return;
-    }
-
-    let rule = DiscoveryRule::new("*/*.kore").with_shared_definition(shared_def);
-    let started = Instant::now();
-    let cases = discover_corpus_cases(&controls_dir, &rule)
-        .expect("discover real KORE cases without sidecar TOMLs");
-    let elapsed = started.elapsed();
-
-    assert!(
-        cases.len() > 1_500,
-        "expected > 1,500 discovered cases under controls/, found {}",
-        cases.len()
-    );
-    assert!(
-        cases.windows(2).all(|pair| pair[0].id < pair[1].id),
-        "discovered cases must be in strictly deterministic sorted order"
-    );
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "corpus discovery took {elapsed:?}, exceeding the 500ms budget"
     );
 }
 

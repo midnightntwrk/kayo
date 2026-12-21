@@ -389,19 +389,7 @@ impl ExactFloat {
         let emax = i128::from(format.max_exponent());
         let min_sub = i128::from(min_subnormal_exp(format));
 
-        // Exact floor(log2(num / den)) in O(bit_len).
-        let num_bits = i128::from(num.bits());
-        let den_bits = i128::from(den.bits());
-        let diff = num_bits - den_bits;
-        let log2_q = if diff >= 0 {
-            let shifted_den = &den << u64_from_nonneg_i128(diff);
-            if num < shifted_den { diff - 1 } else { diff }
-        } else {
-            let shifted_num = &num << u64_from_nonneg_i128(-diff);
-            if shifted_num < den { diff - 1 } else { diff }
-        };
-
-        let floor_log2 = log2_q + i128::from(pow2);
+        let floor_log2 = floor_log2_rational(&num, &den, pow2);
 
         if floor_log2 > emax {
             return RationalRound::Overflow { negative };
@@ -491,12 +479,22 @@ impl ExactFloat {
         pow2: i64,
         format: FloatFormat,
     ) -> Self {
+        let tie_exponent = (format.precision() == 1 && !num.is_zero() && !den.is_zero())
+            .then(|| floor_log2_rational(&num, &den, pow2) + 1);
         match Self::round_rational_checked(negative, num, den, pow2, format) {
             RationalRound::Finite(f) => f,
             RationalRound::Overflow { negative } => Self::infinity(format, negative),
             RationalRound::UnruledP1Tie => {
-                // Fall back to ties-away-from-zero when `p == 1` tie occurs in numeric ops.
-                Self::infinity(format, negative)
+                // Numeric ops resolve the `p == 1` midpoint tie away from zero: `2^(k+1)`.
+                match tie_exponent.and_then(|e| i64::try_from(e).ok()) {
+                    Some(e)
+                        if i128::from(e) <= i128::from(format.max_exponent())
+                            && format.exponent_bits() > 1 =>
+                    {
+                        Self::make_finite(format, negative, BigUint::one(), e)
+                    }
+                    _ => Self::infinity(format, negative),
+                }
             }
         }
     }
@@ -1169,11 +1167,18 @@ impl ExactFloat {
     /// for intermediate high degrees.
     /// # Errors
     ///
-    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host
+    /// limits, or if `degree` is negative (outside the unsigned `mpfr_rootn_ui` domain).
+    /// `degree == 0` yields NaN, matching `mpfr_rootn_ui(x, 0)`.
     pub fn root(&self, degree: &SmallInt) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_exact_box(fmt, "FLOAT.root")?;
-        if self.is_nan() {
+        if degree.is_negative() {
+            return Err(ExactFloatError::HostRefused(format!(
+                "FLOAT.root: negative degree {degree} is outside the unsigned root domain"
+            )));
+        }
+        if self.is_nan() || degree.is_zero() {
             return Ok(Self::nan(fmt));
         }
         let is_odd = degree.bit_and(&SmallInt::ONE) == SmallInt::ONE;
@@ -2008,6 +2013,9 @@ impl ExactFloat {
             } else {
                 p_str.parse::<usize>().ok()?
             };
+            if p_val > MAX_MPFR_FORMAT_PRECISION {
+                return None;
+            }
             (Some(p_val), &after_dot[r_pos..])
         } else {
             (None, rest)
@@ -2416,6 +2424,23 @@ fn format_mpfr_general(
 #[must_use]
 const fn min_subnormal_exp(format: FloatFormat) -> i64 {
     format.min_exponent() - (format.precision() as i64) + 1
+}
+
+/// Largest explicit `%.<prec>R?` precision accepted by [`ExactFloat::format_mpfr`]; larger
+/// requests are refused instead of allocating unbounded digit strings.
+pub const MAX_MPFR_FORMAT_PRECISION: usize = 1 << 16;
+
+/// Exact `floor(log2(num / den)) + pow2` for `num > 0`, `den > 0`, in `O(bit_len)`.
+fn floor_log2_rational(num: &BigUint, den: &BigUint, pow2: i64) -> i128 {
+    let diff = i128::from(num.bits()) - i128::from(den.bits());
+    let log2_q = if diff >= 0 {
+        if *num < (den << u64_from_nonneg_i128(diff)) { diff - 1 } else { diff }
+    } else if (num << u64_from_nonneg_i128(-diff)) < *den {
+        diff - 1
+    } else {
+        diff
+    };
+    log2_q + i128::from(pow2)
 }
 
 #[inline]
@@ -3668,6 +3693,69 @@ mod tests {
         ExactFloat::parse(s)
             .expect("within host box")
             .expect("valid float literal")
+    }
+
+    #[test]
+    fn root_degree_zero_is_nan_and_negative_degree_is_refused() {
+        for lit in ["3.0p53x11", "4.0p53x11", "1.0p53x11", "-8.0p53x11", "0.0p53x11"] {
+            let x = parse_f(lit);
+            assert!(x.root(&SmallInt::from(0_i64)).expect(lit).is_nan(), "{lit}");
+            for deg in [-1_i64, -2, -3] {
+                assert!(x.root(&SmallInt::from(deg)).is_err(), "{lit} root {deg}");
+            }
+        }
+        assert_eq!(
+            parse_f("9.0p53x11").root(&SmallInt::from(2_i64)).expect("sqrt").to_kore_string(),
+            "3.0p53x11"
+        );
+    }
+
+    #[test]
+    fn precision_one_midpoint_ties_round_away_from_zero() {
+        use num_bigint::BigUint;
+
+        let fmt = FloatFormat::new(1, 5).expect("p1x5");
+        let emax = fmt.max_exponent();
+        for negative in [false, true] {
+            let tie = ExactFloat::from_rational(negative, BigUint::from(3_u32), BigUint::from(1_u32), 0, fmt);
+            let away = ExactFloat::from_rational(negative, BigUint::from(4_u32), BigUint::from(1_u32), 0, fmt);
+            assert!(!tie.is_infinite(), "1.5 * 2^1 must stay finite");
+            assert_eq!(tie, away);
+
+            let three_quarters =
+                ExactFloat::from_rational(negative, BigUint::from(3_u32), BigUint::from(4_u32), 0, fmt);
+            let one = ExactFloat::from_rational(negative, BigUint::from(1_u32), BigUint::from(1_u32), 0, fmt);
+            assert_eq!(three_quarters, one);
+
+            let below_max = ExactFloat::from_rational(negative, BigUint::from(3_u32), BigUint::from(1_u32), emax - 2, fmt);
+            let max = ExactFloat::from_rational(negative, BigUint::from(1_u32), BigUint::from(1_u32), emax, fmt);
+            assert!(!max.is_infinite());
+            assert_eq!(below_max, max);
+
+            let at_max = ExactFloat::from_rational(negative, BigUint::from(3_u32), BigUint::from(1_u32), emax - 1, fmt);
+            assert!(at_max.is_infinite(), "away-from-zero past emax overflows");
+            assert_eq!(at_max, ExactFloat::infinity(fmt, negative));
+        }
+    }
+
+    #[test]
+    fn format_mpfr_refuses_unbounded_precision() {
+        let zero = parse_f("0.0p53x11");
+        let one = parse_f("1.5p53x11");
+        for spec in [
+            "%.10000000000Rf",
+            "%.18446744073709551615Re",
+            "%.18446744073709551615Rg",
+            "%.99999999999999999999999Rf",
+        ] {
+            assert_eq!(zero.format_mpfr(spec), None, "{spec}");
+            assert_eq!(one.format_mpfr(spec), None, "{spec}");
+        }
+        let at_limit = format!("%.{}Rf", super::MAX_MPFR_FORMAT_PRECISION);
+        let rendered = one.format_mpfr(&at_limit).expect("limit precision is accepted");
+        assert_eq!(rendered.len(), 2 + super::MAX_MPFR_FORMAT_PRECISION);
+        assert_eq!(one.format_mpfr("%.3Rf").as_deref(), Some("1.500"));
+        assert_eq!(one.format_mpfr("%.2Re").as_deref(), Some("1.50e+00"));
     }
 
     #[test]

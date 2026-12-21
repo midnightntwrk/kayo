@@ -443,7 +443,8 @@ pub(super) fn emit_machine_types(
     let _ = writeln!(out, "instance : KayoCanon {mn}StepRec where");
     let _ = writeln!(
         out,
-        "  kCanon s := s!\"step({mn}, {{KayoCanon.kCanon s.tapes}}, {{KayoCanon.kCanon s.state}}, {{KayoCanon.kCanon s.event}})\"\n"
+        "  kCanon s :=\n    let x := s.tapes\n    s!\"step({mn}, state={{KayoCanon.kCanon s.state}}, tapes=\\{{{{String.intercalate \", \" [{}]}}}}, event={{KayoCanon.kCanon s.event}})\"\n",
+        canon_parts.join(", ")
     );
     let _ = writeln!(
         out,
@@ -547,14 +548,20 @@ fn emit_rule_body(core: &CoreProgram, types: &TypeCtx, m: &CoreMachine, r: &Rule
     for (n, t) in r.input.iter().chain(&r.extra_inputs) {
         ectx.locals.insert(n.clone(), t.clone());
     }
-    let body = emit_diffs_chain_lr(
-        &mut ectx,
-        m,
-        r,
-        &r.diffs,
-        &mut BTreeSet::new(),
-        "Option.none",
-    );
+    let mut bound = BTreeSet::new();
+    let body = if let Some(st) = &r.state_trans {
+        let pat = state_pat_to_pat(&m.name, &st.from);
+        emit_pat_then(
+            &mut ectx,
+            "__kayo_cfg.state",
+            &pat,
+            None,
+            &mut bound,
+            |ec, b| emit_diffs_chain_lr(ec, m, r, &r.diffs, b, "Option.none"),
+        )
+    } else {
+        emit_diffs_chain_lr(&mut ectx, m, r, &r.diffs, &mut bound, "Option.none")
+    };
     if lets.is_empty() {
         body
     } else {
@@ -604,17 +611,6 @@ fn emit_diffs_chain_lr(
     ev_var: &str,
 ) -> String {
     let Some((first, rest)) = diffs.split_first() else {
-        if let Some(st) = &r.state_trans {
-            let pat = state_pat_to_pat(&m.name, &st.from);
-            return emit_pat_then(
-                ectx,
-                "__kayo_cfg.state",
-                &pat,
-                None,
-                &mut BTreeSet::new(),
-                |ec, _| emit_rule_params(ec, m, r, ev_var),
-            );
-        }
         return emit_rule_params(ectx, m, r, ev_var);
     };
     let t_ty = m

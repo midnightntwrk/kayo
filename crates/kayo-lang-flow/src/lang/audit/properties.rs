@@ -130,18 +130,81 @@ impl AuditSettings {
     }
 }
 
+fn relocate_generated_lean(spec_mod: &str, src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 64);
+    for segment in src.split_inclusive('\n') {
+        let (line, nl) = segment
+            .strip_suffix('\n')
+            .map_or((segment, ""), |l| (l, "\n"));
+        if let Some(rest) = line.strip_prefix("public import Spec.") {
+            out.push_str("public import ");
+            out.push_str(spec_mod);
+            out.push('.');
+            out.push_str(rest);
+        } else if line == "namespace KayoSpec" {
+            out.push_str("namespace KayoSpec.");
+            out.push_str(spec_mod);
+        } else if line == "end KayoSpec" {
+            out.push_str("end KayoSpec.");
+            out.push_str(spec_mod);
+        } else {
+            out.push_str(&replace_out_to_rule(line));
+        }
+        out.push_str(nl);
+    }
+    out
+}
+
+fn replace_out_to_rule(line: &str) -> String {
+    const NEEDLE: &str = "out.toRule";
+    if !line.contains(NEEDLE) {
+        return line.to_owned();
+    }
+    let bytes = line.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut pos = 0;
+    while let Some(rel) = line[pos..].find(NEEDLE) {
+        let start = pos + rel;
+        let end = start + NEEDLE.len();
+        let left_ok = start == 0 || !is_word(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_word(bytes[end]);
+        out.push_str(&line[pos..start]);
+        if left_ok && right_ok {
+            out.push_str("(KayoStepOut.toRule out)");
+        } else {
+            out.push_str(NEEDLE);
+        }
+        pos = end;
+    }
+    out.push_str(&line[pos..]);
+    out
+}
+
 fn check_sources(
     dir: &Path,
     generated: &crate::lang::backend::BackendOutput,
 ) -> Result<(), String> {
+    let (spec_mod, _) = audit::detect_spec_root(dir);
     for file in &generated.files {
         if Path::new(&file.path)
             .extension()
             .is_some_and(|ext| ext == "lean")
             && file.path != "lakefile.lean"
-            && std::fs::read_to_string(dir.join(&file.path)).as_ref().ok() != Some(&file.contents)
         {
-            return Err(format!("missing or stale generated module {}", file.path));
+            let (dest_path, expected) = if spec_mod == "Spec" {
+                (file.path.clone(), file.contents.clone())
+            } else if let Some(rest) = file.path.strip_prefix("Spec") {
+                (
+                    format!("{spec_mod}{rest}"),
+                    relocate_generated_lean(&spec_mod, &file.contents),
+                )
+            } else {
+                (file.path.clone(), file.contents.clone())
+            };
+            if std::fs::read_to_string(dir.join(&dest_path)).as_ref().ok() != Some(&expected) {
+                return Err(format!("missing or stale generated module {dest_path}"));
+            }
         }
     }
     Ok(())
@@ -160,21 +223,25 @@ pub(super) struct LiveAudit {
     result: Result<audit::AuditSummary, String>,
 }
 
-fn audit_package(dir: &Path) -> Result<audit::AuditSummary, String> {
+fn audit_package(dir: &Path, paranoid: bool) -> Result<audit::AuditSummary, String> {
     let _timer = crate::lang::Profile::start("proof.audit");
     audit::run_with_policy(
         dir,
-        audit::Mode::Audit { paranoid: false },
+        audit::Mode::Audit { paranoid },
         audit::AuditPolicy::default(),
     )
     .map_err(|e| e.to_string())
 }
 
-pub(super) fn live_audit(dir: &Path, core: &CoreProgram) -> Result<LiveAudit, String> {
+pub(super) fn live_audit(
+    dir: &Path,
+    core: &CoreProgram,
+    paranoid: bool,
+) -> Result<LiveAudit, String> {
     let digest = audit::package_digest(dir).map_err(|e| e.to_string())?;
     let generated = generated_package(core)?;
     check_sources(dir, &generated)?;
-    let result = audit_package(dir);
+    let result = audit_package(dir, paranoid);
     check_sources(dir, &generated)?;
     Ok(LiveAudit { digest, result })
 }
@@ -182,6 +249,7 @@ pub(super) fn live_audit(dir: &Path, core: &CoreProgram) -> Result<LiveAudit, St
 #[derive(Default)]
 pub(super) struct Assertions {
     pub(super) live: Option<Result<LiveAudit, String>>,
+    pub(super) paranoid: bool,
     rows: Vec<SpecProperty>,
     unchecked_laws: usize,
     unchecked_bounds: bool,
@@ -198,6 +266,13 @@ pub(super) struct Assertions {
 }
 
 impl Assertions {
+    pub(super) fn with_paranoid(paranoid: bool) -> Self {
+        Self {
+            paranoid,
+            ..Self::default()
+        }
+    }
+
     pub fn inspect(
         &mut self,
         id: &str,
@@ -610,10 +685,16 @@ impl Assertions {
         let mut lean_row = SpecProperty::new("lean_proofs", s.lean_proofs, "spec", vec![]);
         if verified || (all && proofs.laws_unknown > 0 && dir.is_some()) {
             let result = self.verify(dir, cache);
+            let spec_ns = dir.map_or_else(
+                || "KayoSpec".to_owned(),
+                |d| audit::detect_spec_root(d).1,
+            );
             for theorem in &mut proofs.lean_theorems {
                 theorem.zero_sorry = result.as_ref().is_ok_and(|(summary, _)| {
-                    let name = format!("KayoSpec.{}", theorem.theorem_name);
-                    summary.theorem_names.binary_search(&name).is_ok()
+                    let primary = format!("{spec_ns}.{}", theorem.theorem_name);
+                    let fallback = format!("KayoSpec.{}", theorem.theorem_name);
+                    summary.theorem_names.binary_search(&primary).is_ok()
+                        || summary.theorem_names.binary_search(&fallback).is_ok()
                 });
                 theorem.status = if theorem.zero_sorry {
                     "proved"
@@ -669,10 +750,11 @@ impl Assertions {
             "0 laws declared".into()
         } else {
             format!(
-                "{} proved, {} unknown, {} refuted",
+                "{} proved, {} unknown, {} refuted, {} tool error",
                 proofs.laws_proved,
                 proofs.laws_unknown + self.unchecked_laws,
-                proofs.laws_refuted
+                proofs.laws_refuted,
+                proofs.laws_tool_error
             )
         };
         law_row.evidence.insert(0, summary);
@@ -705,8 +787,17 @@ impl Assertions {
                 target_leaves.insert(format!("law_{law}"));
             }
         }
-        let cache = cache
-            .map(|c| ProofCache::new(c, &pkg_digest, &self.statements, audit::sandbox_required()));
+        let cache = cache.map(|c| {
+            ProofCache::new(
+                c,
+                &pkg_digest,
+                &self.statements,
+                ProofPolicy {
+                    sandboxed: audit::sandbox_required(),
+                    paranoid: self.paranoid,
+                },
+            )
+        });
         if let Some(hit) = cache.as_ref().and_then(ProofCache::load) {
             return Ok(hit);
         }
@@ -718,8 +809,11 @@ impl Assertions {
             }
             checked.result.clone()?
         } else {
-            audit_package(dir)?
+            audit_package(dir, self.paranoid)?
         };
+        if self.paranoid && !summary.paranoid {
+            return Err("Lean audit did not replay the external kernel checkers (--paranoid)".into());
+        }
 
         let timer = crate::lang::Profile::start("proof.discover");
         let discovered =
@@ -740,7 +834,7 @@ impl Assertions {
         }
         if !obligations_to_check.is_empty() {
             let timer = crate::lang::Profile::start("proof.statements");
-            audit::verify_law_statements(dir, &obligations_to_check, false)
+            audit::verify_law_statements(dir, &obligations_to_check, self.paranoid)
                 .map_err(|e| e.to_string())?;
             drop(timer);
         }
@@ -828,10 +922,17 @@ fn machine_determinism(
     }
 }
 
+/// Evidence requirements a cached Lean package audit must meet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ProofPolicy {
+    sandboxed: bool,
+    paranoid: bool,
+}
+
 struct ProofCache<'a> {
     cache: &'a dyn ArtifactCache,
     key: CacheKey,
-    sandboxed: bool,
+    policy: ProofPolicy,
 }
 
 impl<'a> ProofCache<'a> {
@@ -839,25 +940,24 @@ impl<'a> ProofCache<'a> {
         cache: &'a dyn ArtifactCache,
         digest: &kayo_kore::ContentDigest,
         statements: &BTreeMap<String, String>,
-        sandboxed: bool,
+        policy: ProofPolicy,
     ) -> Self {
         let key = LeanPackageAuditKey {
             package_digest: *digest,
-            sandboxed,
+            sandboxed: policy.sandboxed,
+            paranoid: policy.paranoid,
             statements,
         }
         .to_cache_key(crate::lang::cache::detect_external_tools());
-        Self {
-            cache,
-            key,
-            sandboxed,
-        }
+        Self { cache, key, policy }
     }
 
     fn load(&self) -> Option<(audit::AuditSummary, BTreeMap<String, String>)> {
         let (summary, discharged): (audit::AuditSummary, _) =
             load_outcome_record(self.cache, &self.key)?;
-        if self.sandboxed && !summary.sandboxed {
+        if (self.policy.sandboxed && !summary.sandboxed)
+            || (self.policy.paranoid && !summary.paranoid)
+        {
             return None;
         }
         Some((summary, discharged))
@@ -958,8 +1058,16 @@ mod tests {
         let cache = crate::lang::cache::MemoryCache::new();
         let digest = kayo_kore::ContentDigest::from_bytes([1; 32]);
         let statements = BTreeMap::new();
-        let opt_out = ProofCache::new(&cache, &digest, &statements, false);
-        let required = ProofCache::new(&cache, &digest, &statements, true);
+        let opt_out = ProofCache::new(&cache, &digest, &statements, ProofPolicy::default());
+        let required = ProofCache::new(
+            &cache,
+            &digest,
+            &statements,
+            ProofPolicy {
+                sandboxed: true,
+                paranoid: false,
+            },
+        );
         let mut summary = audit::AuditSummary {
             judgement: "accepted".into(),
             sandboxed: false,
@@ -984,5 +1092,42 @@ mod tests {
         summary.sandboxed = true;
         required.store(&summary, &BTreeMap::new());
         assert!(required.load().is_some());
+    }
+
+    #[test]
+    fn default_kernel_evidence_cannot_satisfy_a_paranoid_request() {
+        let cache = crate::lang::cache::MemoryCache::new();
+        let digest = kayo_kore::ContentDigest::from_bytes([2; 32]);
+        let statements = BTreeMap::new();
+        let default_kernels = ProofCache::new(&cache, &digest, &statements, ProofPolicy::default());
+        let paranoid = ProofCache::new(
+            &cache,
+            &digest,
+            &statements,
+            ProofPolicy {
+                sandboxed: false,
+                paranoid: true,
+            },
+        );
+        assert_ne!(default_kernels.key.digest(), paranoid.key.digest());
+        let mut summary = audit::AuditSummary {
+            judgement: "accepted".into(),
+            sandboxed: false,
+            paranoid: false,
+            axioms: vec![],
+            kernels: vec!["Lean default".into()],
+            modules: 1,
+            theorems: 1,
+            theorem_names: vec!["Proof".into()],
+            summary_line: String::new(),
+        };
+        default_kernels.store(&summary, &BTreeMap::new());
+        assert!(default_kernels.load().is_some());
+        assert!(paranoid.load().is_none());
+        paranoid.store(&summary, &BTreeMap::new());
+        assert!(paranoid.load().is_none());
+        summary.paranoid = true;
+        paranoid.store(&summary, &BTreeMap::new());
+        assert!(paranoid.load().is_some());
     }
 }

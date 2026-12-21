@@ -455,6 +455,16 @@ impl PersistentMap {
     /// Constructs a validated sorted B-tree from already-sorted, strictly distinct canonical entries.
     #[must_use]
     pub fn from_sorted_validated(entries: &[(Term, Term)]) -> Self {
+        debug_assert!(
+            entries
+                .windows(2)
+                .all(|w| cmp_term(&w[0].0, &w[1].0) == Ordering::Less),
+            "from_sorted_validated requires strictly increasing keys"
+        );
+        debug_assert!(
+            entries.iter().all(|(k, _)| k.is_canonical_key()),
+            "from_sorted_validated requires canonical keys"
+        );
         Self(PersistentMapInner::Tree(MapNode::from_sorted_slice(entries)))
     }
 
@@ -514,6 +524,7 @@ impl PersistentMap {
     /// Only valid when `self.is_validated_distinct()` is `true`.
     #[must_use]
     pub fn tree_insert(&self, key: Term, val: Term) -> (Self, Option<Term>) {
+        debug_assert!(key.is_canonical_key(), "tree_insert requires a canonical key");
         match &self.0 {
             PersistentMapInner::Tree(None) => {
                 let mut entries = SmallVec::new();
@@ -963,6 +974,16 @@ impl PersistentSet {
     /// Constructs a validated sorted B-tree from already-sorted, strictly distinct canonical elements.
     #[must_use]
     pub fn from_sorted_validated(elems: &[Term]) -> Self {
+        debug_assert!(
+            elems
+                .windows(2)
+                .all(|w| cmp_term(&w[0], &w[1]) == Ordering::Less),
+            "from_sorted_validated requires strictly increasing elements"
+        );
+        debug_assert!(
+            elems.iter().all(Term::is_canonical_key),
+            "from_sorted_validated requires canonical elements"
+        );
         Self(PersistentSetInner::Tree(SetNode::from_sorted_slice(elems)))
     }
 
@@ -1019,6 +1040,7 @@ impl PersistentSet {
     /// O(log N) persistent insertion on a validated tree. Returns `(next, inserted)`.
     #[must_use]
     pub fn tree_insert(&self, elem: Term) -> (Self, bool) {
+        debug_assert!(elem.is_canonical_key(), "tree_insert requires a canonical element");
         match &self.0 {
             PersistentSetInner::Tree(None) => {
                 let mut elems = SmallVec::new();

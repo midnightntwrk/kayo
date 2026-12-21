@@ -141,35 +141,35 @@ theorem stationary_outputs (x : Request) (host : Builtin.Host) :
 /-- The answer and its replay have a uniform two-tick search budget even
     when equations leave residuals. This is independent of the extra cost
     of local reduction, which the search budget does not count. -/
-theorem stationary_run (host : Builtin.Host) (hv : P1.Answerable x)
+theorem stationary_run (host : Exec.HostCompiler) (hv : P1.Answerable x)
     (hc : inconsistent? x.signature = none) (hr : refute? host x = none)
     (hn : x.signature.rules = [])
-    (hf : x.start.finalForm = true) {qs : List Pat} (hst : stationaryTerms? x host = .ok qs) :
+    (hf : x.start.finalForm = true) {qs : List Pat} (hst : stationaryTerms? x (host x) = .ok qs) :
     let r : Report := ⟨.finals qs, .graph [⟨x.start, ⟨qs, []⟩⟩]⟩
     run host x 2 = some r ∧ verify host x r = true := by
   let r : Report := ⟨.finals qs, .graph [⟨x.start, ⟨qs, []⟩⟩]⟩
-  have prep : prepare x host = .ok (stationaryStep x host) := by simp [prepare, hn]
+  have prep : prepare x (host x) = .ok (stationaryStep x (host x)) := by simp [prepare, hn]
   have result : run host x 2 = some r := by
     simp only [run, (P1.refusal_none x).mpr hv, runValid, hc, hr, prep,
-      stationary_search x host hf hst, Option.map, summarize, outputs, List.flatMap_cons,
-      List.flatMap_nil, List.append_nil, stationary_writable host hv hf hst, ite_true, r]
+      stationary_search x (host x) hf hst, Option.map, summarize, outputs, List.flatMap_cons,
+      List.flatMap_nil, List.append_nil, stationary_writable (host x) hv hf hst, ite_true, r]
   obtain ⟨_, _, _, replay⟩ := graph_of_finals (fs := qs) result rfl
   exact ⟨result, replay⟩
 
-theorem stationary_realizable (host : Builtin.Host) (hv : P1.Answerable x)
+theorem stationary_realizable (host : Exec.HostCompiler) (hv : P1.Answerable x)
     (hc : inconsistent? x.signature = none) (hr : refute? host x = none)
     (hn : x.signature.rules = [])
-    (hf : x.start.finalForm = true) {qs : List Pat} (hst : stationaryTerms? x host = .ok qs) :
+    (hf : x.start.finalForm = true) {qs : List Pat} (hst : stationaryTerms? x (host x) = .ok qs) :
     Realizable host x qs := by
-  refine ⟨hv, hc, hr, stationaryStep x host, [⟨x.start, ⟨qs, []⟩⟩], by simp [prepare, hn],
-    search_iff.mp ⟨2, stationary_search x host hf hst⟩, ?_, ?_⟩
-  · simpa [outputs] using stationary_writable host hv hf hst
+  refine ⟨hv, hc, hr, stationaryStep x (host x), [⟨x.start, ⟨qs, []⟩⟩], by simp [prepare, hn],
+    search_iff.mp ⟨2, stationary_search x (host x) hf hst⟩, ?_, ?_⟩
+  · simpa [outputs] using stationary_writable (host x) hv hf hst
   · simp [outputs]; exact fun _ => Iff.rfl
 
-theorem stationary_answer (host : Builtin.Host) (hv : P1.Answerable x)
+theorem stationary_answer (host : Exec.HostCompiler) (hv : P1.Answerable x)
     (hc : inconsistent? x.signature = none) (hr : refute? host x = none)
     (hn : x.signature.rules = [])
-    (hf : x.start.finalForm = true) {qs : List Pat} (hst : stationaryTerms? x host = .ok qs) :
+    (hf : x.start.finalForm = true) {qs : List Pat} (hst : stationaryTerms? x (host x) = .ok qs) :
     Answers (evaluator host) x (.finals qs) := by
   refine ⟨2, ?_⟩
   rw [evaluator, (stationary_run host hv hc hr hn hf hst).1] <;> rfl

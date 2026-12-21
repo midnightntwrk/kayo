@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use kayo_process::ProcessSpec;
 
 use kayo_check::{
-    AnswerTerm, CorpusManifest, FlowConfig, MutantOutcome, VerdictKind, compare_answer_terms,
+    AnswerTerm, FlowConfig, MutantOutcome, VerdictKind, compare_answer_terms,
     gate_passed,
 };
 use kayo_dsl::lang::audit::review::{
@@ -105,7 +105,7 @@ fn gate_rejects_zero_obligations_unknown_keys_and_refused_assertions() {
         out.stdout_lossy()
     );
 
-    // (d) Unknown manifest key in FLOW.toml / hillclimb.toml / kayo.toml / CorpusManifest.
+    // (d) Unknown manifest key in FLOW.toml / hillclimb.toml / kayo.toml.
     let bad_hillclimb = dir.path().join("bad-hillclimb.toml");
     fs::write(
         &bad_hillclimb,
@@ -130,10 +130,6 @@ fn gate_rejects_zero_obligations_unknown_keys_and_refused_assertions() {
     assert!(
         FlowConfig::load(&bad_k_flow).is_err(),
         "FlowConfig must reject unknown keys"
-    );
-    assert!(
-        CorpusManifest::from_toml_str("unknown_field = 123\n").is_err(),
-        "CorpusManifest must reject unknown keys"
     );
     assert!(
         KayoManifest::parse(

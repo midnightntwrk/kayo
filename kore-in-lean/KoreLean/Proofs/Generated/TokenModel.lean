@@ -1,4 +1,4 @@
-import KoreLean.Proofs.Generated.Runtime
+import KoreLean.Proofs.Generated.PlainRuntime
 
 /-! Models of static rewrite systems with unhooked sorts. The carrier
     contains trees, tokens and an extra element, so use it only where

@@ -4,6 +4,7 @@
 
 use crate::lang::core_ir::DeclNamespace as Ns;
 use crate::lang::core_ir::{BinOp, Expr, FieldPat, FnDecl, Pat, TypeExpr, UnOp};
+use crate::lang::core_ir::{BitField, QueryClause, StatePat};
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use crate::lang::core_ir::{CoreProgramData, FnEffects, RecursionClass};
 use std::collections::{BTreeMap, BTreeSet};
@@ -296,6 +297,15 @@ fn scan_direct_effects(
                     refuse("int-overflow");
                 }
             }
+            match builtin {
+                Some(B::IntDivS(_)) => {
+                    refuse("div-by-zero");
+                    refuse("signed-div-overflow");
+                }
+                Some(B::IntRemS(_)) => refuse("div-by-zero"),
+                Some(B::IntSext(_)) => refuse("sext-zero-width"),
+                _ => {}
+            }
         }
         Expr::Let { pat, .. } if !pat_is_irrefutable_simple(pat) => refuse("let-pattern-mismatch"),
         Expr::Match { arms, .. } if !match_has_catchall(arms, variants) => {
@@ -391,13 +401,12 @@ fn find_structural_param(f: &FnDecl, inductive_names: &BTreeSet<&str>) -> Option
         }
         let mut scc_params = BTreeMap::new();
         scc_params.insert(f.name.as_str(), idx);
-        let mut subterms: BTreeSet<String> = BTreeSet::new();
         let mut saw_call = false;
         let ok = check_structural_calls(
             &f.body,
             &scc_params,
-            &param.name,
-            &mut subterms,
+            param.id,
+            &StrictSet::new(),
             &mut saw_call,
         );
         if ok && saw_call {
@@ -445,13 +454,7 @@ fn find_scc_structural_params(
             let f = fn_map[fname];
             let before = idxs.len();
             idxs.retain(|&idx| {
-                let mut subterms = BTreeSet::new();
-                check_scc_calls_any(
-                    &f.body,
-                    &snapshot,
-                    &f.params[idx].name,
-                    &mut subterms,
-                )
+                check_scc_calls_any(&f.body, &snapshot, f.params[idx].id, &StrictSet::new())
             });
             if idxs.is_empty() {
                 return BTreeMap::new();
@@ -470,53 +473,94 @@ fn find_scc_structural_params(
     let mut chosen = BTreeMap::new();
     for (&name, &idx) in &scc_params {
         let f = fn_map[name];
-        let pname = &f.params[idx].name;
-        let mut subterms = BTreeSet::new();
+        let param = &f.params[idx];
         let mut saw_call = false;
-        if !check_structural_calls(&f.body, &scc_params, pname, &mut subterms, &mut saw_call) {
+        if !check_structural_calls(
+            &f.body,
+            &scc_params,
+            param.id,
+            &StrictSet::new(),
+            &mut saw_call,
+        ) {
             return BTreeMap::new();
         }
-        chosen.insert(name.to_owned(), (idx, pname.clone()));
+        chosen.insert(name.to_owned(), (idx, param.name.clone()));
     }
     chosen
 }
 
+/// Binder identities ([`VarId::id`](crate::lang::core_ir::VarId)) known to denote strict
+/// subterms of the decreasing parameter. Termination decisions never read `name_hint`.
+type StrictSet = BTreeSet<u32>;
+
 fn check_scc_calls_any(
     expr: &Expr,
     candidates: &BTreeMap<&str, Vec<usize>>,
-    param_name: &str,
-    strict_subterms: &mut BTreeSet<String>,
+    param: u32,
+    strict: &StrictSet,
 ) -> bool {
+    let mut on_call = |callee: &str, args: &[Expr], scope: &StrictSet| {
+        candidates.get(callee).is_none_or(|target_idxs| {
+            target_idxs.iter().any(|&ti| {
+                args.get(ti)
+                    .is_some_and(|a| is_strict_subterm_expr(a, param, scope))
+            })
+        })
+    };
+    walk_structural(expr, param, strict, &mut on_call)
+}
+
+fn check_structural_calls(
+    expr: &Expr,
+    scc_params: &BTreeMap<&str, usize>,
+    param: u32,
+    strict: &StrictSet,
+    saw_call: &mut bool,
+) -> bool {
+    let mut on_call = |callee: &str, args: &[Expr], scope: &StrictSet| {
+        let Some(&target_idx) = scc_params.get(callee) else {
+            return true;
+        };
+        *saw_call = true;
+        args.get(target_idx)
+            .is_some_and(|a| is_strict_subterm_expr(a, param, scope))
+    };
+    walk_structural(expr, param, strict, &mut on_call)
+}
+
+/// Walk `expr`, threading the strict-subterm set through every binder, and consult `on_call`
+/// at each plain call with the set in scope at that call.
+#[expect(clippy::too_many_lines, reason = "exhaustive Expr AST walk threading VarId-keyed strict-subterm sets")]
+fn walk_structural<F>(expr: &Expr, param: u32, strict: &StrictSet, on_call: &mut F) -> bool
+where
+    F: FnMut(&str, &[Expr], &StrictSet) -> bool,
+{
     match expr {
         Expr::Call { callee, args, .. } => {
-            if let Some(target_idxs) = candidates.get(callee.as_str()) {
-                let ok = target_idxs.iter().any(|&ti| {
-                    args.get(ti)
-                        .is_some_and(|a| is_strict_subterm_expr(a, param_name, strict_subterms))
-                });
-                if !ok {
+            if !on_call(callee, args, strict) {
+                return false;
+            }
+            for a in args {
+                if !walk_structural(a, param, strict, on_call) {
                     return false;
                 }
             }
-            args.iter()
-                .all(|a| check_scc_calls_any(a, candidates, param_name, strict_subterms))
+            true
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            if !check_scc_calls_any(scrutinee, candidates, param_name, strict_subterms) {
+            if !walk_structural(scrutinee, param, strict, on_call) {
                 return false;
             }
-            let matching_target = matches!(
-                scrutinee.as_ref(),
-                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
-            ) || is_strict_subterm_expr(scrutinee, param_name, strict_subterms);
+            let matching_target = is_target_var(scrutinee, param, strict)
+                || is_strict_subterm_expr(scrutinee, param, strict);
             for (pat, body) in arms {
-                let mut arm_sub = strict_subterms.clone();
-                if matching_target && pat_destructures_strict(pat) {
-                    collect_strict_subterm_vars(pat, &mut arm_sub);
-                }
-                if !check_scc_calls_any(body, candidates, param_name, &mut arm_sub) {
+                let destructures = matching_target && pat_destructures_strict(pat);
+                let Some(arm_sub) = pattern_scope(pat, param, strict, destructures) else {
+                    return false;
+                };
+                if !walk_structural(body, param, &arm_sub, on_call) {
                     return false;
                 }
             }
@@ -525,48 +569,129 @@ fn check_scc_calls_any(
         Expr::Let {
             pat, value, body, ..
         } => {
-            if !check_scc_calls_any(value, candidates, param_name, strict_subterms) {
+            if !walk_structural(value, param, strict, on_call) {
                 return false;
             }
-            let mut body_sub = strict_subterms.clone();
-            let val_is_target = matches!(
-                value.as_ref(),
-                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
-            );
-            if (val_is_target && pat_destructures_strict(pat))
-                || is_strict_subterm_expr(value, param_name, strict_subterms)
-            {
-                collect_strict_subterm_vars(pat, &mut body_sub);
-            }
-            check_scc_calls_any(body, candidates, param_name, &mut body_sub)
+            let destructures = (is_target_var(value, param, strict) && pat_destructures_strict(pat))
+                || is_strict_subterm_expr(value, param, strict);
+            let Some(body_sub) = pattern_scope(pat, param, strict, destructures) else {
+                return false;
+            };
+            walk_structural(body, param, &body_sub, on_call)
         }
         Expr::ListFold {
             list,
             init,
+            acc_var,
             elem_var,
             body,
             ..
         } => {
-            if !check_scc_calls_any(list, candidates, param_name, strict_subterms)
-                || !check_scc_calls_any(init, candidates, param_name, strict_subterms)
+            if !walk_structural(list, param, strict, on_call)
+                || !walk_structural(init, param, strict, on_call)
             {
                 return false;
             }
-            let mut body_sub = strict_subterms.clone();
-            if matches!(
-                list.as_ref(),
-                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
-            ) || is_strict_subterm_expr(list, param_name, strict_subterms)
-            {
-                body_sub.insert(elem_var.name_hint.clone());
+            if acc_var.id == param || elem_var.id == param {
+                return false;
             }
-            check_scc_calls_any(body, candidates, param_name, &mut body_sub)
+            let mut body_sub = strict.clone();
+            body_sub.remove(&acc_var.id);
+            body_sub.remove(&elem_var.id);
+            if is_target_var(list, param, strict) || is_strict_subterm_expr(list, param, strict) {
+                body_sub.insert(elem_var.id);
+            }
+            walk_structural(body, param, &body_sub, on_call)
+        }
+        Expr::Quantifier { var, pred, .. } => {
+            if var.id == param {
+                return false;
+            }
+            let mut pred_sub = strict.clone();
+            pred_sub.remove(&var.id);
+            walk_structural(pred, param, &pred_sub, on_call)
+        }
+        Expr::TemporalMatch {
+            trace,
+            s1,
+            mid,
+            s2,
+            clauses,
+            then_br,
+            else_br,
+            ..
+        } => {
+            if !walk_structural(trace, param, strict, on_call) {
+                return false;
+            }
+            let mut inner = strict.clone();
+            for v in [s1, mid, s2] {
+                if v.id == param {
+                    return false;
+                }
+                inner.remove(&v.id);
+            }
+            for c in clauses {
+                match c {
+                    QueryClause::Let(pat, _) => {
+                        if drop_binders(pat, param, &mut inner) {
+                            return false;
+                        }
+                    }
+                    QueryClause::RequiresForall { var, .. } => {
+                        if var.id == param {
+                            return false;
+                        }
+                        inner.remove(&var.id);
+                    }
+                    QueryClause::Requires(_) => {}
+                }
+            }
+            let clause_exprs = clauses.iter().map(|c| match c {
+                QueryClause::Requires(x) | QueryClause::Let(_, x) => x,
+                QueryClause::RequiresForall { pred, .. } => pred,
+            });
+            for x in clause_exprs.chain([then_br.as_ref(), else_br.as_ref()]) {
+                if !walk_structural(x, param, &inner, on_call) {
+                    return false;
+                }
+            }
+            true
+        }
+        Expr::MachineRun {
+            fields,
+            handle_arms,
+            hook_binds,
+            ..
+        } => {
+            for (_, x) in fields {
+                if !walk_structural(x, param, strict, on_call) {
+                    return false;
+                }
+            }
+            for arm in handle_arms {
+                let mut arm_sub = strict.clone();
+                if drop_state_binders(&arm.state_pat, param, &mut arm_sub) {
+                    return false;
+                }
+                if !walk_structural(&arm.arg, param, &arm_sub, on_call) {
+                    return false;
+                }
+            }
+            for hb in hook_binds {
+                for a in hb.args.iter().chain(std::iter::once(&hb.result)) {
+                    if !walk_structural(a, param, strict, on_call) {
+                        return false;
+                    }
+                }
+            }
+            true
         }
         _ => {
             let mut ok = true;
             super::core_ir::for_each_child(expr, &mut |child| {
                 if ok {
-                    ok = check_scc_calls_any(child, candidates, param_name, strict_subterms);
+                    ok = walk_structural(child, param, strict, on_call);
                 }
             });
             ok
@@ -574,17 +699,106 @@ fn check_scc_calls_any(
     }
 }
 
-fn collect_strict_subterm_vars(pat: &Pat, out: &mut BTreeSet<String>) {
+#[inline]
+fn is_target_var(e: &Expr, param: u32, strict: &StrictSet) -> bool {
+    matches!(e, Expr::Var(v, _) if v.id == param || strict.contains(&v.id))
+}
+
+/// Strict-subterm set for the scope under `pat`. Every identifier bound by `pat` is dropped
+/// first, then the strict subterms introduced by `pat` are added when `destructures` holds.
+/// Returns `None` when `pat` rebinds the decreasing parameter itself.
+fn pattern_scope(
+    pat: &Pat,
+    param: u32,
+    strict: &StrictSet,
+    destructures: bool,
+) -> Option<StrictSet> {
+    let mut sub = strict.clone();
+    if drop_binders(pat, param, &mut sub) {
+        return None;
+    }
+    if destructures {
+        collect_strict_subterm_vars(pat, &mut sub);
+    }
+    Some(sub)
+}
+
+/// Remove every identifier bound by `pat` from `set`. Returns `true` when `pat` binds `param`.
+fn drop_binders(pat: &Pat, param: u32, set: &mut StrictSet) -> bool {
+    let drop_id = |id: u32, set: &mut StrictSet| {
+        set.remove(&id);
+        id == param
+    };
+    match pat {
+        Pat::Bind(v) => drop_id(v.id, set),
+        Pat::At(v, p) => drop_id(v.id, set) | drop_binders(p, param, set),
+        Pat::Tuple(a, b) | Pat::Or(a, b) => {
+            drop_binders(a, param, set) | drop_binders(b, param, set)
+        }
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
+            drop_binders(p, param, set)
+        }
+        Pat::ListCons { head, tail } => {
+            drop_binders(head, param, set) | drop_binders(tail, param, set)
+        }
+        Pat::Ctor { args, .. } => args
+            .iter()
+            .fold(false, |acc, a| drop_binders(a, param, set) | acc),
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            drop_field_binders(fields, param, set)
+        }
+        Pat::Bits(bfs) => bfs.iter().fold(false, |acc, bf| match bf {
+            BitField::Var { name, .. } => drop_id(name.id, set) | acc,
+            BitField::Lit { .. } => acc,
+        }),
+        Pat::Wild
+        | Pat::EqVar(_)
+        | Pat::Int(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
+        | Pat::Float(_, _)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::ListEmpty => false,
+    }
+}
+
+fn drop_field_binders(fields: &[FieldPat], param: u32, set: &mut StrictSet) -> bool {
+    fields.iter().fold(false, |acc, f| {
+        let binds_param = match f {
+            FieldPat::Named(_, p) => drop_binders(p, param, set),
+            FieldPat::Shorthand(v) => {
+                set.remove(&v.id);
+                v.id == param
+            }
+            FieldPat::Rest => false,
+        };
+        binds_param | acc
+    })
+}
+
+fn drop_state_binders(sp: &StatePat, param: u32, set: &mut StrictSet) -> bool {
+    match sp {
+        StatePat::Unit(_) => false,
+        StatePat::Tuple(_, ps) => ps
+            .iter()
+            .fold(false, |acc, p| drop_binders(p, param, set) | acc),
+        StatePat::Struct(_, fs) => drop_field_binders(fs, param, set),
+    }
+}
+
+fn collect_strict_subterm_vars(pat: &Pat, out: &mut StrictSet) {
     match pat {
         Pat::Bind(v) | Pat::EqVar(v) => {
-            out.insert(v.name_hint.clone());
+            out.insert(v.id);
         }
         Pat::Tuple(a, b) => {
             collect_strict_subterm_vars(a, out);
             collect_strict_subterm_vars(b, out);
         }
         Pat::At(v, inner) => {
-            out.insert(v.name_hint.clone());
+            out.insert(v.id);
             collect_strict_subterm_vars(inner, out);
         }
         Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
@@ -604,24 +818,23 @@ fn collect_strict_subterm_vars(pat: &Pat, out: &mut BTreeSet<String>) {
                 match f {
                     FieldPat::Named(_, p) => collect_strict_subterm_vars(p, out),
                     FieldPat::Shorthand(name) => {
-                        out.insert(name.name_hint.clone());
+                        out.insert(name.id);
                     }
                     FieldPat::Rest => {}
                 }
             }
         }
         Pat::Or(a, b) => {
-            let mut sa = BTreeSet::new();
-            let mut sb = BTreeSet::new();
+            let mut sa = StrictSet::new();
+            let mut sb = StrictSet::new();
             collect_strict_subterm_vars(a, &mut sa);
             collect_strict_subterm_vars(b, &mut sb);
-            for v in sa.intersection(&sb) {
-                out.insert(v.clone());
-            }
+            out.extend(sa.intersection(&sb).copied());
         }
         Pat::Wild
         | Pat::Int(_)
-        | Pat::BigInt(_)
+        | Pat::BigZ(_)
+        | Pat::U256(_)
         | Pat::Float(_, _)
         | Pat::Bool(_)
         | Pat::Str(_)
@@ -649,119 +862,13 @@ fn pat_destructures_strict(pat: &Pat) -> bool {
     )
 }
 
-fn is_strict_subterm_expr(
-    expr: &Expr,
-    param_name: &str,
-    strict_subterms: &BTreeSet<String>,
-) -> bool {
+fn is_strict_subterm_expr(expr: &Expr, param: u32, strict: &StrictSet) -> bool {
     match expr {
-        Expr::Var(v, _) => strict_subterms.contains(&v.name_hint),
+        Expr::Var(v, _) => strict.contains(&v.id),
         Expr::Field { base, .. } => {
-            matches!(base.as_ref(), Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint))
-                || is_strict_subterm_expr(base, param_name, strict_subterms)
+            is_target_var(base, param, strict) || is_strict_subterm_expr(base, param, strict)
         }
         _ => false,
-    }
-}
-
-fn check_structural_calls(
-    expr: &Expr,
-    scc_params: &BTreeMap<&str, usize>,
-    param_name: &str,
-    strict_subterms: &mut BTreeSet<String>,
-    saw_call: &mut bool,
-) -> bool {
-    match expr {
-        Expr::Call { callee, args, .. } => {
-            if let Some(&target_idx) = scc_params.get(callee.as_str()) {
-                *saw_call = true;
-                let Some(arg) = args.get(target_idx) else {
-                    return false;
-                };
-                if !is_strict_subterm_expr(arg, param_name, strict_subterms) {
-                    return false;
-                }
-            }
-            args.iter()
-                .all(|a| check_structural_calls(a, scc_params, param_name, strict_subterms, saw_call))
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            if !check_structural_calls(scrutinee, scc_params, param_name, strict_subterms, saw_call)
-            {
-                return false;
-            }
-            let matching_target = matches!(
-                scrutinee.as_ref(),
-                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
-            ) || is_strict_subterm_expr(scrutinee, param_name, strict_subterms);
-            for (pat, body) in arms {
-                let mut arm_sub = strict_subterms.clone();
-                if matching_target && pat_destructures_strict(pat) {
-                    collect_strict_subterm_vars(pat, &mut arm_sub);
-                }
-                if !check_structural_calls(body, scc_params, param_name, &mut arm_sub, saw_call) {
-                    return false;
-                }
-            }
-            true
-        }
-        Expr::Let {
-            pat, value, body, ..
-        } => {
-            if !check_structural_calls(value, scc_params, param_name, strict_subterms, saw_call) {
-                return false;
-            }
-            let mut body_sub = strict_subterms.clone();
-            let val_is_target = matches!(
-                value.as_ref(),
-                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
-            );
-            if (val_is_target && pat_destructures_strict(pat))
-                || is_strict_subterm_expr(value, param_name, strict_subterms)
-            {
-                collect_strict_subterm_vars(pat, &mut body_sub);
-            }
-            check_structural_calls(body, scc_params, param_name, &mut body_sub, saw_call)
-        }
-        Expr::ListFold {
-            list,
-            init,
-            elem_var,
-            body,
-            ..
-        } => {
-            if !check_structural_calls(list, scc_params, param_name, strict_subterms, saw_call)
-                || !check_structural_calls(init, scc_params, param_name, strict_subterms, saw_call)
-            {
-                return false;
-            }
-            let mut body_sub = strict_subterms.clone();
-            if matches!(
-                list.as_ref(),
-                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
-            ) || is_strict_subterm_expr(list, param_name, strict_subterms)
-            {
-                body_sub.insert(elem_var.name_hint.clone());
-            }
-            check_structural_calls(body, scc_params, param_name, &mut body_sub, saw_call)
-        }
-        _ => {
-            let mut ok = true;
-            super::core_ir::for_each_child(expr, &mut |child| {
-                if ok {
-                    ok = check_structural_calls(
-                        child,
-                        scc_params,
-                        param_name,
-                        strict_subterms,
-                        saw_call,
-                    );
-                }
-            });
-            ok
-        }
     }
 }
 
@@ -937,5 +1044,63 @@ mod tests {
         assert!(!core.fn_effects["pure"].uses_hooks);
         assert!(core.fn_effects["direct"].uses_hooks);
         assert!(core.fn_effects["indirect"].uses_hooks);
+    }
+}
+
+#[cfg(test)]
+mod termination_ids {
+    use crate::lang::core_ir::RecursionClass;
+
+    fn assert_refused(src: &str) {
+        match crate::lang::elaborate_spec(src) {
+            Err(e) => assert_eq!(
+                e.refusal_code(),
+                Some("non-terminating-recursion"),
+                "unexpected refusal: {e}"
+            ),
+            Ok(core) => panic!(
+                "expected non-terminating-recursion, got {:?}",
+                core.fn_recursion
+            ),
+        }
+    }
+
+    #[test]
+    fn shadowed_param_refused() {
+        assert_refused(
+            "fn f(l: List<U8>) -> U8 { let l = [1, l @ ..]; match l { [] => 0, [_, t @ ..] => f(t) } }",
+        );
+    }
+
+    #[test]
+    fn structural_control_accepted() {
+        let core = crate::lang::elaborate_spec(
+            "fn g(l: List<U8>) -> U8 { match l { [] => 0, [_, t @ ..] => g(t) } }",
+        )
+        .expect("structural recursion");
+        assert!(
+            matches!(
+                core.fn_recursion.get("g"),
+                Some(RecursionClass::Structural { param_index: 0, .. })
+            ),
+            "got {:?}",
+            core.fn_recursion.get("g")
+        );
+    }
+
+    #[test]
+    fn mutual_shadow_refused() {
+        assert_refused(
+            "fn even(l: List<U8>) -> Bool { let l = [1, l @ ..]; match l { [] => true, [_, t @ ..] => odd(t) } }
+             fn odd(l: List<U8>) -> Bool { match l { [] => false, [_, t @ ..] => even(t) } }",
+        );
+    }
+
+    #[test]
+    fn enum_shadow_refused() {
+        assert_refused(
+            "enum Nat { Z, S(Nat) }
+             fn h(n: Nat) -> U8 { let n = Nat::S(n); match n { Nat::Z => 0, Nat::S(m) => h(m) } }",
+        );
     }
 }

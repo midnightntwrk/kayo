@@ -1,7 +1,8 @@
-import Spec.Main
+import IrSpec.Main
 import CoreIrProofs.Widths
 
 open KayoSpec
+open KayoSpec.IrSpec
 namespace CoreIrProofs
 
 theorem mask_u8_range : law_mask_u8_range := by
@@ -34,9 +35,9 @@ theorem euclidean_law : law_euclidean_reconstruction := by
       Int.ediv_mul_add_emod, Int.emod_nonneg a h]
 
 -- Checked exact-type wrappers discovered by `lake comparator` law verification.
-theorem law_mask_u8_range : KayoSpec.law_mask_u8_range := mask_u8_range
-theorem law_signed_i64_range : KayoSpec.law_signed_i64_range := signed_i64_range
-theorem law_narrow_u64_to_u8 : KayoSpec.law_narrow_u64_to_u8 := narrow_u64_to_u8
-theorem law_euclidean_reconstruction : KayoSpec.law_euclidean_reconstruction := euclidean_law
+theorem law_mask_u8_range : KayoSpec.IrSpec.law_mask_u8_range := mask_u8_range
+theorem law_signed_i64_range : KayoSpec.IrSpec.law_signed_i64_range := signed_i64_range
+theorem law_narrow_u64_to_u8 : KayoSpec.IrSpec.law_narrow_u64_to_u8 := narrow_u64_to_u8
+theorem law_euclidean_reconstruction : KayoSpec.IrSpec.law_euclidean_reconstruction := euclidean_law
 
 end CoreIrProofs

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use kayo_bundle::NullTelemetrySink;
 use kayo_hooks::lookup_hook;
 use kayo_kore::{
     Definition, KastTerm, Sentence, parse_definition, parse_definition_to_kast, parse_pattern,
@@ -21,6 +20,7 @@ use kayo_symbolic::{
     CoverageConfig, ExecutionBudget, ReadingPolicy, RunRequest, RuntimeConfig, SearchMode, SmtMode,
     StopReason, SymbolicEngine, TheoryKind,
 };
+use kayo_telemetry::NullTelemetrySink;
 
 fn controls_dir_path() -> PathBuf {
     std::env::var_os("KAYO_CONTROLS_DIR").map_or_else(
@@ -164,7 +164,7 @@ fn kast_to_native_term(
                 .sort_by_name(&sort_name)
                 .ok_or_else(|| format!("missing sort `{sort_name}`"))?
                 .id();
-            Term::domain_value(sort_id, value.as_str())
+            Term::canonical_domain_value(sort_id, value.as_str(), table)
         }
         KastTerm::Apply { label, args } => {
             let sym = label_map
@@ -251,14 +251,14 @@ fn build_init_config(
 
     let def_term = kast_to_native_term(&def_kast, sort_def, label_map, table)?;
     let pgm_term = kast_to_native_term(&pgm_kast, sort_pat, label_map, table)?;
-    let mod_term = Term::domain_value(sort_id, module_name);
+    let mod_term = Term::canonical_domain_value(sort_id, module_name, table);
     let rd_term = kast_to_native_term(&rd_kast, sort_pat, label_map, table)?;
 
     let make_key = |name: &str| {
         Term::injection(
             sort_cfg_var,
             sort_kitem,
-            Term::domain_value(sort_cfg_var, name),
+            Term::canonical_domain_value(sort_cfg_var, name, table),
         )
     };
 

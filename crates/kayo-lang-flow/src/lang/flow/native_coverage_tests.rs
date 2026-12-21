@@ -50,8 +50,8 @@ fn parity(root: &Path, count: usize, supported: bool) {
         assert_eq!(
             projections,
             BTreeMap::from([
-                ("result", 244),
-                ("static-check", 244),
+                ("result", 252),
+                ("static-check", 252),
                 ("modules-check", 50)
             ])
         );
@@ -64,8 +64,8 @@ fn native_coverage_full_corpora() {
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-            parity(&root.join("kayo-lang-ir"), 96, true);
-            parity(&root.join("kayo-lang"), 538, true);
+            parity(&root.join("kayo-lang-ir"), 100, true);
+            parity(&root.join("kayo-lang"), 554, true);
         })
         .expect("spawn parity worker")
         .join()
@@ -108,7 +108,7 @@ fn mixed_batch_preserves_order_and_reuses_cached_witnesses() {
     assert_eq!(native.len(), 2);
     assert!(!native.contains_key("b"));
     let cache = crate::lang::cache::MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let cases: Vec<_> = tests
         .iter()
         .map(|&t| (t.name.as_str(), t.name.as_str(), t))
@@ -184,7 +184,7 @@ fn warm_native_batch_replays_witness_without_deferred_search() {
     let path = named_flow(dir.path(), src, &["t", "other"]);
     let store = crate::lang::cache::MemoryCache::new();
     let cache = artifacts::Outcomes::new(Some(&store));
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let run = |warm| {
         let mut native = NativeBatch::default();
         let (manifest, loaded, baseline) = run_cached(
@@ -280,7 +280,7 @@ fn automatic_kill_witness_is_only_a_candidate_for_core_replay() {
     let campaign =
         schemata::Campaign::prepare(None, &loaded, &[], 1, vec![("edit".into(), mutant)]);
     let store = crate::lang::cache::MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let base = core.digest_table();
     let grade = |baseline: &KayoFlowReport| {
         grade_auto(
@@ -331,7 +331,7 @@ fn cached_composed_helper_preserves_child_rule_kill() {
     let base = check_and_elaborate(&loaded.base_program).expect("base");
     let schema = Arc::new(CoverageSchema::from_program(&base));
     let cache = crate::lang::cache::MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let collect = || {
         crate::lang::depset::eval_test_rich_coverage_cached(
             &base,
@@ -424,7 +424,7 @@ fn missing_native_hit_cannot_prune_tuple_key_killer() {
     assert_eq!(row.1.fn_hits.remove("hit"), Some(1));
     row.1.fn_hits.insert("miss".into(), 1);
     let cache = crate::lang::cache::MemoryCache::new();
-    let tc = ToolchainId::dev();
+    let tc = ToolchainId::ephemeral();
     let collect = |native| {
         collect_case_witnesses(
             &core,
@@ -612,6 +612,125 @@ fn mutation_grading_preserves_phase_and_rejects_unexecuted_legs() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises VerdictKind, Determination::meet_evaluated, and LegJudgment matrix"
+)]
+fn leg_judgments_never_count_tool_errors_or_skips_as_kills() {
+    use crate::lang::compare::NotRunReason;
+    use kayo_verify::{Determination, KillClass, VerdictKind};
+    let leg = CompareLeg::CoreEval;
+    let vector = PreparedVector {
+        id: "t".into(),
+        kayo_test_src: String::new(),
+        test_name: "t".into(),
+        oracle_outcome: None,
+        oracle_phase: None,
+        pinned_expect: None,
+        projection: VectorProjection::Raw,
+    };
+    let grade = |out| {
+        grade_vector_leg_outcomes(
+            &vector,
+            None,
+            false,
+            &[leg],
+            &BTreeMap::from([(leg, vec![out])]),
+            0,
+        )
+    };
+    let finished = |value: &str| {
+        grade(CanonicalOutcome::Finished {
+            value: value.into(),
+        })
+    };
+    let base = finished("1");
+    let killed = super::mutation_judgment(&base, &finished("2"), leg);
+    assert!(killed.is_kill());
+    assert_eq!(killed.kill_class, Some(KillClass::ValueDiff));
+    let survived = super::mutation_judgment(&base, &finished("1"), leg);
+    assert!(!survived.is_kill());
+    assert_eq!(survived.verdict, VerdictKind::Pass);
+    let errored = super::mutation_judgment(
+        &base,
+        &grade(CanonicalOutcome::Error {
+            message: "host".into(),
+        }),
+        leg,
+    );
+    assert!(!errored.is_kill());
+    assert_eq!(errored.verdict, VerdictKind::ToolError);
+    assert_eq!(errored.determination(), Determination::Inconclusive);
+
+    let kinds = [
+        (LegVerdict::Agree, VerdictKind::Pass),
+        (LegVerdict::StaticRefusalAgree, VerdictKind::Pass),
+        (
+            LegVerdict::Disagree {
+                expected: CanonicalOutcome::Finished { value: "1".into() },
+                actual: CanonicalOutcome::Finished { value: "2".into() },
+            },
+            VerdictKind::Fail,
+        ),
+        (
+            LegVerdict::Incomplete {
+                reason: "gap".into(),
+            },
+            VerdictKind::Inconclusive,
+        ),
+        (
+            LegVerdict::Error {
+                message: "boom".into(),
+            },
+            VerdictKind::ToolError,
+        ),
+        (LegVerdict::NotApplicable, VerdictKind::NotEvaluated),
+        (
+            LegVerdict::NotRun {
+                reason: NotRunReason::DisabledByCli,
+            },
+            VerdictKind::NotEvaluated,
+        ),
+        (
+            LegVerdict::NotRun {
+                reason: NotRunReason::ToolchainMissing {
+                    tool: "lean".into(),
+                },
+            },
+            VerdictKind::ToolError,
+        ),
+    ];
+    for (verdict, kind) in &kinds {
+        assert_eq!(super::leg_verdict_kind(verdict), *kind, "{verdict:?}");
+    }
+    let aggregate = |verdicts: &[LegVerdict]| {
+        Determination::meet_evaluated(verdicts.iter().map(super::leg_verdict_kind))
+    };
+    assert_eq!(
+        aggregate(&[
+            LegVerdict::Agree,
+            LegVerdict::NotRun {
+                reason: NotRunReason::DisabledByCli,
+            },
+        ]),
+        Determination::Holds
+    );
+    assert_eq!(
+        aggregate(&[
+            LegVerdict::Agree,
+            LegVerdict::Error {
+                message: "boom".into(),
+            },
+        ]),
+        Determination::Inconclusive
+    );
+    assert_eq!(
+        aggregate(&[LegVerdict::NotApplicable]),
+        Determination::Inconclusive
+    );
+}
+
+#[test]
 fn inline_double_underscore_function_is_covered_and_killed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let src = "fn f__x() -> Int { 7 } test t { f__x() + 1 }";
@@ -645,4 +764,29 @@ fn repeated_automatic_edits_keep_distinct_inconclusive_entries() {
     let report = grade_auto(&loaded, &baseline, None, &campaign, None);
     assert_eq!(report.total, 2);
     assert_eq!(report.inconclusive.len(), 2, "{report:?}");
+}
+
+#[test]
+fn spec_scope_id_is_repo_relative_and_machine_independent() {
+    let checkout_a = tempfile::tempdir().expect("tempdir a");
+    let checkout_b = tempfile::tempdir().expect("tempdir b");
+    for root in [checkout_a.path(), checkout_b.path()] {
+        std::fs::create_dir_all(root.join(".git")).expect("mkdir .git");
+        std::fs::create_dir_all(root.join("specs/demo")).expect("mkdir spec dir");
+        std::fs::write(root.join("specs/demo/spec.kayo"), "").expect("write spec");
+    }
+    let a = spec_scope_id(&checkout_a.path().join("specs/demo/spec.kayo"));
+    let b = spec_scope_id(&checkout_b.path().join("specs/demo/spec.kayo"));
+    assert_eq!(a, "specs/demo/spec.kayo");
+    assert_eq!(a, b, "the same spec in two checkouts shares coverage cache ids");
+
+    let loose = tempfile::tempdir().expect("tempdir loose");
+    let nested = loose.path().join("x/y");
+    std::fs::create_dir_all(&nested).expect("mkdir loose");
+    std::fs::write(nested.join("solo.kayo"), "").expect("write loose spec");
+    let scope = spec_scope_id(&nested.join("solo.kayo"));
+    assert!(
+        scope == "solo.kayo" || !Path::new(&scope).is_absolute(),
+        "outside a repository the scope never embeds an absolute path: {scope}"
+    );
 }

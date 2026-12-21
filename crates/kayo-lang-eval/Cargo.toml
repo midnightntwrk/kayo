@@ -12,19 +12,9 @@ default = []
 wasm-hooks = ["kayo-hooks/wasm-components"]
 
 [dependencies]
-blake3 = { workspace = true }
-kayo-cas-core = { workspace = true }
 kayo-hooks = { workspace = true }
-kayo-kore = { workspace = true }
 kayo-lang-core = { workspace = true }
 kayo-native-rt = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-toml = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

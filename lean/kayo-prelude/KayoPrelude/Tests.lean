@@ -1,4 +1,5 @@
 import KayoPrelude.Collections
+import KayoPrelude.Float
 import KayoPrelude.Machine
 
 namespace KayoSpec.Tests
@@ -65,6 +66,44 @@ example (m : KayoMap UInt8 Bool) : (m.insert 1 true).get 2 = m.get 2 :=
 example {σ : Type} {R : σ → σ → Prop} {a b c : σ} (h : Diamond R)
     (ab : StepsN R 2 a b) (ac : Star R a c) (hb : Terminal R b) (hc : Terminal R c) : b = c :=
   h.confluent.terminal_unique ab.star ac hb hc
+
+example : KayoBitPattern.bitsNat (-1 : Int64) = 18446744073709551615 := by decide
+example : Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat (-1 : Int64)) 56) 255 = 255 := by decide
+example : KayoBitPattern.bitsNat (Int64.ofInt (-9223372036854775808)) = 9223372036854775808 := by decide
+example : KayoInt.kToNat (-1 : Int64) = 0 := by decide
+
+example : kayoParseIntTok "-0x10" = some (-16) := by decide
+example : kayoParseIntTok "-0Xf_F" = some (-255) := by decide
+example : ["--1", "+-1", "-+1", "0x", "-0x", "0x-1"].all (fun s => (kayoParseIntTok s).isNone) := by decide
+example : kayoFieldFirst ([] : List Nat) = .refused "missing-field" := rfl
+example : kayoFieldLast ([] : List Nat) = .refused "missing-field" := rfl
+
+example : ¬ FuelLawValid (fun _ => .timeout) := by
+  rintro ⟨⟨_, h⟩, _⟩
+  cases h
+
+example (c : String) : ¬ FuelLawValid (fun _ => .refused c) := by
+  rintro ⟨⟨_, h⟩, _⟩
+  cases h
+
+example : ¬ FuelLawValid (fun _ => .ok false) := by
+  rintro ⟨⟨_, h⟩, _⟩
+  cases h
+
+example : FuelLawValid (fun k => if k = 0 then .timeout else .ok true) := by
+  constructor
+  · exact ⟨1, rfl⟩
+  · intro k
+    cases k <;> simp
+
+example : [0x7F800001, 0xFF800001, 0x7FC00001, 0xFFC00001].all
+    (fun b => (KayoF32.fromBits b).toBits == 0x7FC00000) := by decide
+example : [0x7FF0000000000001, 0xFFF0000000000001, 0x7FF8000000000001, 0xFFF8000000000001].all
+    (fun b => (KayoF64.fromBits b).toBits == 0x7FF8000000000000) := by decide
+example : KayoF32.nan.ieeeEq KayoF32.nan = false := by decide
+example : KayoF64.nan.ieeeEq KayoF64.nan = false := by decide
+example : (KayoF32.fromBits 0x80000000).toBits = 0x80000000 := by decide
+example : (KayoF64.fromBits 0x8000000000000000).toBits = 0x8000000000000000 := by decide
 
 namespace Countdown
 

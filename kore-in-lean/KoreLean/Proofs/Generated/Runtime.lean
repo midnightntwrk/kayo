@@ -258,7 +258,7 @@ theorem detect_sound (rules : Rulings.Judgments) :
   have hooks : ∀ w : Frame, w.Realizes (Structural.deployed priority) x → conversions.hooks x.signature w.choice w.M :=
     fun w hw => laws.laws hw
   refine Rulings.Unwritten.detect_sound
-    (compare := (Builtin.Equality.reader (cache x)).compare x.signature x.readings)
+    (compare := (Builtin.Equality.reader (cache x)).compare x.signature x.readings) rfl
     (fun s id p call hits => hits.elim (FreePart.witness priority rules valid s id p call)
       (FreeSequence.witness priority rules valid s id p call))
     (fun w hw => (hooks w hw).2.2.1)
@@ -275,7 +275,7 @@ theorem detect_sound (rules : Rulings.Judgments) :
 
 theorem judged (rules : Rulings.Judgments) :
     Obligations.T3 (Rulings.catalogueFor runtime (Structural.deployed priority) rules)
-      (fun x => Exec.judge detect (runtime.host x) x) :=
+      (fun x => Exec.judge detect runtime.host x) :=
   Rulings.t3_judged runtime_sound (deployed_support priority) rules (detect_sound priority rules)
 
 end KoreLean.Backend

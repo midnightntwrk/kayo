@@ -324,7 +324,7 @@ theorem sound (h : Checked q x) (existsModel : P3 (standard ps priority) x) :
     · exact (by decide : (1 : Nat) ≠ 2) (Frame.final_path hw.2.2.2 (final h 1 (by decide)) rest)
     · contradiction
 
-theorem verified {id : String} {host : Host} (rules : Judgments)
+theorem verified {id : String} {host : Exec.HostCompiler} (rules : Judgments)
     (ok : Exec.verify host x ⟨.undetermined id,.wordRule q⟩ = true) :
     (catalogueFor Backend.runtime (standard ps priority) rules).Holds x (.undetermined id) := by
   cases v : P1.refusal x with

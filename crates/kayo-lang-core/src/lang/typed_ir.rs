@@ -253,59 +253,22 @@ impl TypedProgram<'_> {
     }
     pub(crate) fn check_coverage(&self, enums: &EnumSigs) -> Result<(), LangError> {
         let types = self.types();
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.matches.len() >= 32 {
-            let chunk_len = self.matches.len().div_ceil(4);
-            let results: Vec<Result<(), LangError>> = std::thread::scope(|s| {
-                #[expect(
-                    clippy::needless_collect,
-                    reason = "must spawn all worker threads before joining"
-                )]
-                let handles: Vec<_> = self
-                    .matches
-                    .chunks(chunk_len)
-                    .map(|chunk| {
-                        s.spawn(move || {
-                            for (span, subject, pats) in chunk {
-                                let cov = analyze_typed_pats(pats, enums, types.expr(subject));
-                                if !cov.exhaustive {
-                                    return Err(LangError::refusal(
-                                        "non-exhaustive-match",
-                                        *span,
-                                        format!(
-                                            "non-exhaustive `match`: pattern `{}` is not covered",
-                                            cov.witness.unwrap_or_else(|| "_".to_owned())
-                                        ),
-                                    ));
-                                }
-                            }
-                            Ok(())
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("coverage worker panicked"))
-                    .collect()
-            });
-            for res in results {
-                res?;
+        let results = kayo_par::map_chunks(&self.matches, 32, 4, |chunk| {
+            for (span, subject, pats) in chunk {
+                let cov = analyze_typed_pats(pats, enums, types.expr(subject));
+                if !cov.exhaustive {
+                    return Err(LangError::refusal(
+                        "non-exhaustive-match",
+                        *span,
+                        format!(
+                            "non-exhaustive `match`: pattern `{}` is not covered",
+                            cov.witness.unwrap_or_else(|| "_".to_owned())
+                        ),
+                    ));
+                }
             }
-            return Ok(());
-        }
-        for (span, subject, pats) in &self.matches {
-            let cov = analyze_typed_pats(pats, enums, types.expr(subject));
-            if !cov.exhaustive {
-                return Err(LangError::refusal(
-                    "non-exhaustive-match",
-                    *span,
-                    format!(
-                        "non-exhaustive `match`: pattern `{}` is not covered",
-                        cov.witness.unwrap_or_else(|| "_".to_owned())
-                    ),
-                ));
-            }
-        }
-        Ok(())
+            Ok(())
+        });
+        results.into_iter().collect()
     }
 }

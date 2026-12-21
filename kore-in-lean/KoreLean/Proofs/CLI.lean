@@ -9,15 +9,27 @@ variable (priority : Choice → Formula → Option Nat) (rules : Judgments)
 def Classified (x : Request) (e : End) : Prop :=
   (catalogueFor Backend.runtime (Structural.deployed priority) rules).Holds x e
 
+private theorem unbuilt {b : Backend} {std : Standard} {x : Request}
+    (h : Applicable b std x "unsupported:unbuilt") :
+    inconsistent? x.signature = none ∧ Issued (b.host x) x outputGap := by
+  generalize eq : "unsupported:unbuilt" = id at h
+  cases h with
+  | search _ _ clear issued => cases eq; exact ⟨clear, issued⟩
+  | gap fs _ _ _ site =>
+    cases site with
+    | priority => contradiction
+    | application p k => cases k <;> contradiction
+  | _ => contradiction
+
 private theorem retried {x : Request} (valid : P1.Answerable x) {e : End} {n : Nat}
-    (ok : ((runValid (Backend.runtime.host x) x n).any fun r =>
-      (retry (Backend.runtime.host x) x n r).answer == e) = true) :
+    (ok : ((runValid Backend.runtime.host x n).any fun r =>
+      (retry Backend.runtime.host x n r).answer == e) = true) :
     Classified priority rules x e := by
   obtain ⟨⟨a,ev⟩,runOk,equal⟩ := (Option.any_eq_true _ _).mp ok
   have hx := (P1.Spec.answerable_iff x).mp valid
   have seen : Answers Backend.runtime.evaluate x a := by
     refine ⟨n,?_⟩
-    change (run (Backend.runtime.host x) x n).map Report.answer = some a
+    change (run Backend.runtime.host x n).map Report.answer = some a
     rw [run,(P1.refusal_none x).mpr valid,runOk]
     rfl
   have held := Rulings.t3 Backend.runtime_sound (Backend.deployed_support priority) rules x hx a seen
@@ -27,15 +39,20 @@ private theorem retried {x : Request} (valid : P1.Answerable x) {e : End} {n : N
   split
   · dsimp only
     split
-    · exact List.mem_of_getElem? (l := Registry.tickets) (i := 62) rfl
+    next site =>
+      obtain ⟨name, live⟩ := Bool.and_eq_true_iff.mp site
+      cases eq_of_beq name
+      obtain ⟨clear, issued⟩ := unbuilt held.2
+      exact ⟨List.mem_of_getElem? (l := Registry.tickets) (i := 62) rfl,
+        .silent valid clear issued live⟩
     · exact held
   · exact held
   · exact held
 
-private theorem graph {x : Request} {text : String} {rows : List Row} {a : End}
+private theorem graph {x : Request} {text : Gaps.GapSource} {rows : List Row} {a : End}
     (ok : confirm (Structural.detector text (Backend.cache x) (Backend.runtime.host x))
-      (Backend.runtime.host x) x ⟨a,.graph rows⟩ = true) : Classified priority rules x a := by
-  have checked : verify (Backend.runtime.host x) x ⟨.finals (outputs rows),.graph rows⟩ = true := by
+      Backend.runtime.host x ⟨a,.graph rows⟩ = true) : Classified priority rules x a := by
+  have checked : verify Backend.runtime.host x ⟨.finals (outputs rows),.graph rows⟩ = true := by
     cases a <;> exact (Bool.and_eq_true_iff.mp ok).1
   obtain ⟨valid,held⟩ := Backend.runtime_sound.graph (Backend.deployed_support priority) checked
   have detect := Structural.sound priority rules text x valid _ a held
@@ -53,16 +70,16 @@ private theorem graph {x : Request} {text : String} {rows : List Row} {a : End}
       exact detect (hit.trans (congrArg some eq))
   | _ => exact detect (eq_of_beq (Bool.and_eq_true_iff.mp ok).2)
 
-private theorem confirmed {x : Request} {text : String} {r : Report} (valid : P1.Answerable x)
+private theorem confirmed {x : Request} {text : Gaps.GapSource} {r : Report} (valid : P1.Answerable x)
     (ok : confirm (Structural.detector text (Backend.cache x) (Backend.runtime.host x))
-      (Backend.runtime.host x) x r = true) : Classified priority rules x r.answer := by
+      Backend.runtime.host x r = true) : Classified priority rules x r.answer := by
   have good := (P1.refusal_none x).mpr valid
   obtain ⟨a,ev⟩ := r
   cases a with
   | noModel ids => exact (confirmed_structural_no_model priority rules ok).2
   | unwritable s id => exact (confirmed_structural_unwritable priority rules ok).1
   | undetermined id =>
-    have plain (v : Evidence) (h : verify (Backend.runtime.host x) x ⟨.undetermined id,v⟩ = true) :
+    have plain (v : Evidence) (h : verify Backend.runtime.host x ⟨.undetermined id,v⟩ = true) :
         Classified priority rules x (.undetermined id) :=
       verified_undetermined (priority := priority) (ps := Registry.parameters) rules h
     cases ev with
@@ -75,7 +92,7 @@ private theorem confirmed {x : Request} {text : String} {r : Report} (valid : P1
     | inadmissible =>
       simp [confirm,verify,good] at ok
       rw [ok.1]
-      exact Registry.Issuable.reading
+      exact ⟨Registry.Issuable.reading, .inadmissible ok.2⟩
     | _ => simp [confirm,verify,good] at ok
   | openPoints ids =>
     cases ev with
@@ -140,8 +157,9 @@ theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Opt
     have valid : P1.Answerable { y with evalMode := mode } := src.2.2.2.2
     apply SoundFor.accepted (y := y) src.1 valid (RuleAliases.meaning read)
     split at ok
-    · rw [← (Result.answer.inj ok).1]
-      exact Registry.Issuable.reading
+    next bad =>
+      rw [← (Result.answer.inj ok).1]
+      exact ⟨Registry.Issuable.reading, .inadmissible (by simpa using bad)⟩
     split at ok
     case h_2 => contradiction
     split at ok
@@ -157,14 +175,14 @@ theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Opt
     rw [← (Result.answer.inj ok).1]
     exact confirmed priority rules (x := { y with evalMode := mode }) valid (Bool.and_eq_true_iff.mp (Result.answer.inj ok).2).2
 
-private theorem retry_answer_eq (host : Builtin.Host) (x : Request) (n m : Nat) (r : Report) :
+private theorem retry_answer_eq (host : Exec.HostCompiler) (x : Request) (n m : Nat) (r : Report) :
     (retry host x n r).answer = (retry host x m r).answer := by
   unfold retry
   cases r with
   | mk a ev =>
     cases a <;> cases ev <;> rfl
 
-private theorem confirm_retry_stable (detect : Detector) (host : Builtin.Host) (x : Request)
+private theorem confirm_retry_stable (detect : Detector) (host : Exec.HostCompiler) (x : Request)
     {n m : Nat} (hle : n ≤ m) {r₀ r : Report}
     (hrun : runValid host x n = some r₀) :
     confirm detect host x (retry host x n r) = confirm detect host x (retry host x m r) := by
@@ -225,17 +243,17 @@ theorem evaluate_stable {text root initial : String} {rs : Readings} {replay : B
           simp only [hn0', hm0', Bool.false_eq_true, ite_false] at ok ⊢
           let x := { request with evalMode := mode }
           let cache := Builtin.Equality.prepare x.signature x.readings
-          let host := (Backend.runtimePlugin x cache).host
+          let host := Backend.runtimeCompiler
           cases hpre : Structural.beforeSearch host x with
           | some pre =>
-            simp only [x, cache, host] at hpre
+            simp only [x, host] at hpre
             rw [hpre] at ok
             exact ok
           | none =>
-            simp only [x, cache, host] at hpre
+            simp only [x, host] at hpre
             rw [hpre] at ok
             dsimp only at ok ⊢
-            let detect := Structural.detector text cache host
+            let detect := Structural.detector ⟨text, initial⟩ cache (Backend.runtimePlugin x cache).host
             cases hrun : runValid host x n with
             | none =>
               have hc : concludeValid detect host x n = none := by simp [concludeValid, hrun]
