@@ -1799,10 +1799,39 @@ impl<'a> LeanEmitCtx<'a> {
                     &format!("KayoLift.kRefuse \"unsupported-builtin:{callee}\""),
                 ));
             }
-            CalleeTarget::Fn(_)
-            | CalleeTarget::Query(_)
-            | CalleeTarget::Law(_)
-            | CalleeTarget::Mapping { .. } => {}
+            CalleeTarget::Query(_) => {
+                if let Some((ptys, _)) = self.types.queries.get(callee).cloned() {
+                    let (lets, vars) = self.emit_call_args(args, &ptys);
+                    let call = format!(
+                        "__kayo_query_{}{} __kayo_hooks {}",
+                        lean_ident(callee),
+                        if self.law_fuel_param && self.types.world_fuel.contains(callee) {
+                            "_fuel __kayo_fuel"
+                        } else {
+                            ""
+                        },
+                        vars.join(" ")
+                    );
+                    return Term::Action(wrap_call_lets(&lets, &call));
+                }
+            }
+            CalleeTarget::Law(_) => {
+                if let Some(ptys) = self.types.laws.get(callee).cloned() {
+                    let (lets, vars) = self.emit_call_args(args, &ptys);
+                    let call = format!(
+                        "__kayo_law_{}{} __kayo_hooks {}",
+                        lean_ident(callee),
+                        if self.law_fuel_param && self.types.world_fuel.contains(callee) {
+                            "_fuel __kayo_fuel"
+                        } else {
+                            ""
+                        },
+                        vars.join(" ")
+                    );
+                    return Term::Action(wrap_call_lets(&lets, &call));
+                }
+            }
+            CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => {}
         }
         if let Some((ptys, _, has_dec)) = self.types.fns.get(callee).cloned() {
             let (lets, mut vars) = self.emit_call_args(args, &ptys);

@@ -505,9 +505,6 @@ pub struct CoreGrammar {
     pub ast_ty: String,
     /// Combined lexical tokens.
     pub tokens: Vec<CoreTokenSpec>,
-    /// Resolved productions (for single-nonterminal grammars, identical to `nonterms[0].rules`;
-    /// for multi-nonterminal grammars, flattened across all nonterminals for literal/scope lookup).
-    pub rules: Vec<CoreGrammarRule>,
     /// All sealed nonterminals (`nonterms[0]` is always the start nonterminal).
     pub nonterms: Vec<CoreNonTerm>,
     /// Compiled deterministic byte-level token DFAs keyed by token name.
@@ -526,6 +523,17 @@ pub struct CoreGrammar {
 }
 
 impl CoreGrammar {
+    /// Iterates over every sealed production across all nonterminals (`nonterms[0]` first).
+    pub fn all_rules(&self) -> impl Iterator<Item = &CoreGrammarRule> {
+        self.nonterms.iter().flat_map(|nt| nt.rules.iter())
+    }
+
+    /// Total number of sealed productions across all nonterminals.
+    #[must_use]
+    pub fn rule_count(&self) -> usize {
+        self.nonterms.iter().map(|nt| nt.rules.len()).sum()
+    }
+
     /// Resets the lazy compiled runtime and formatting policy cache (must be called after mutating
     /// grammar rules/precedence/tokens in place so stale `OnceLock` tables are never aliased).
     pub fn clear_runtime_cache(&mut self) {
@@ -756,6 +764,125 @@ pub struct CoreProgramData {
     pub cov_site_digest: [u8; 32],
 }
 
+impl CoreProgramData {
+    /// Visits every root [`Expr`] embedded anywhere in this program (consts, function
+    /// preconditions/measures/bodies, hook laws, grammar guards and item expressions, machine
+    /// rule diffs/where-clauses/state-transitions/return-expressions, laws, queries, and tests
+    /// including mock hook bindings).
+    #[expect(clippy::too_many_lines, reason = "exhaustive destructure over every CoreProgramData root Expr")]
+    pub fn for_each_expr(&self, mut f: impl FnMut(&Expr)) {
+        fn visit_law(body: &LawBody, f: &mut impl FnMut(&Expr)) {
+            match body {
+                LawBody::Expr(e)
+                | LawBody::ForallVal { body: e, .. }
+                | LawBody::Steps { body: e, .. }
+                | LawBody::Runs { body: e, .. } => f(e),
+            }
+        }
+        let Self {
+            smt: _,
+            semantic_digest: _,
+            structs: _,
+            enums: _,
+            consts,
+            hooks,
+            fns,
+            mappings: _,
+            grammars,
+            machines,
+            laws,
+            queries,
+            tests,
+            tape_groups: _,
+            overlaps: _,
+            modules: _,
+            decl_modules: _,
+            pub_decls: _,
+            fn_effects: _,
+            fn_recursion: _,
+            cov_site_digest: _,
+        } = self;
+        for c in consts {
+            f(&c.value);
+        }
+        for h in hooks {
+            for l in &h.laws {
+                visit_law(&l.body, &mut f);
+            }
+        }
+        for func in fns {
+            if let Some(req) = &func.requires {
+                f(req);
+            }
+            if let Some(dec) = &func.decreases {
+                f(dec);
+            }
+            f(&func.body);
+        }
+        for g in grammars {
+            for r in g.all_rules() {
+                if let Some(guard) = &r.guard {
+                    f(guard);
+                }
+                for item in &r.items {
+                    match item {
+                        GrammarItem::ByteRead {
+                            len_expr: Some(e), ..
+                        } => f(e),
+                        GrammarItem::TypedNonTerm { args, .. } => {
+                            for a in args {
+                                f(a);
+                            }
+                        }
+                        GrammarItem::Lit(_)
+                        | GrammarItem::TokCap { .. }
+                        | GrammarItem::TokVariant { .. }
+                        | GrammarItem::NonTerm(_)
+                        | GrammarItem::ByteRead { len_expr: None, .. } => {}
+                    }
+                }
+            }
+        }
+        for m in machines {
+            for r in &m.rules {
+                for d in &r.diffs {
+                    if let Some(after) = &d.after {
+                        f(after);
+                    }
+                }
+                for wc in &r.where_clauses {
+                    match wc {
+                        WhereClause::Requires(e)
+                        | WhereClause::Let(_, e)
+                        | WhereClause::Emit(e) => f(e),
+                    }
+                }
+                if let Some(st) = &r.state_trans {
+                    f(&st.to);
+                }
+                if let Some(out) = &r.ret_expr {
+                    f(out);
+                }
+            }
+        }
+        for l in laws {
+            visit_law(&l.body, &mut f);
+        }
+        for q in queries {
+            f(&q.body);
+        }
+        for t in tests {
+            for h in &t.hook_binds {
+                for a in &h.args {
+                    f(a);
+                }
+                f(&h.result);
+            }
+            f(&t.body);
+        }
+    }
+}
+
 /// Sealed, statically validated `kayo-lang` Core-IR program.
 ///
 /// Fields are private and readable via [`std::ops::Deref`]. The only ways to construct or modify a
@@ -808,11 +935,6 @@ impl CoreProgram {
         precomputed: Option<super::core_hash::CoreDigestTable>,
     ) -> Result<Self, super::LangError> {
         for g in &mut data.grammars {
-            if let Some(start) = g.nonterms.first()
-                && g.rules != start.rules
-            {
-                g.rules = start.rules.clone();
-            }
             g.clear_runtime_cache();
         }
         super::lower::order_and_check_const_cycles(&mut data)?;
@@ -877,11 +999,6 @@ impl CoreProgram {
 
     fn refresh_mutated_grammars(old: &[CoreGrammar], draft: &mut [CoreGrammar]) {
         for g in draft {
-            if let Some(start) = g.nonterms.first()
-                && g.rules != start.rules
-            {
-                g.rules = start.rules.clone();
-            }
             let unchanged = old
                 .iter()
                 .find(|og| og.name == g.name)

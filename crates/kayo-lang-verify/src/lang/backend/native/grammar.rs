@@ -646,10 +646,10 @@ fn emit_native_van_wyk_scanner(
         for idx in &skip_idxs {
             let _ = writeln!(
                 out,
-                "        skip = skip.max(__kayo_prefix_{gname}_{idx}(&src[pos..]));"
+                "        let __m = __kayo_prefix_{gname}_{idx}(&src[pos..]);\n        if __m > 0 && src.is_char_boundary(pos + __m) {{ skip = skip.max(__m); }}"
             );
         }
-        out.push_str("        if skip > 0 && src.is_char_boundary(pos + skip) { pos += skip; continue; }\n");
+        out.push_str("        if skip > 0 { pos += skip; continue; }\n");
         if has_block_slash_star {
             out.push_str("        if b[pos..].starts_with(b\"/*\") { return None; }\n");
         }
@@ -1323,9 +1323,9 @@ fn emit_native_unparse_tok(
     ty: NativeTokTy,
     val_expr: &str,
 ) -> String {
-    let is_hex = tok_pos
+    let hex_fmt = tok_pos
         .and_then(|ti| g.tokens.get(ti))
-        .is_some_and(|t| crate::lang::cst::is_hex_token_spec(g, t));
+        .and_then(|t| crate::lang::cst::detect_hex_token_format(g, t));
     let validate_and_push = |s_expr: &str, already_owned: bool| -> String {
         let push_expr = if already_owned {
             "out.push(__s);"
@@ -1340,12 +1340,42 @@ fn emit_native_unparse_tok(
             format!("{{ let __s = {s_expr}; {push_expr} true }}")
         }
     };
-    match ty {
-        NativeTokTy::Bool => validate_and_push(
+    let emit_hex_from_raw = |raw_expr: &str, neg_expr: &str, fmt: crate::lang::cst::HexTokenFormat| -> String {
+        let prefix = fmt.prefix;
+        let min_w = fmt.min_digits;
+        let upper = fmt.uppercase;
+        let allows_neg = fmt.allows_negative;
+        let check_expr = if let Some(ti) = tok_pos {
+            format!(
+                "let __cand = alloc::format!(\"{{}}{{}}{{}}\", __sign, {prefix:?}, __digits); \
+                 if __kayo_tok_dfa_{gname}_{ti}(&__cand) {{ out.push(__cand); true }} else {{ \
+                     let __cand2 = alloc::format!(\"{{}}{{}}0{{}}\", __sign, {prefix:?}, __digits); \
+                     if __kayo_tok_dfa_{gname}_{ti}(&__cand2) {{ out.push(__cand2); true }} else {{ false }} \
+                 }}"
+            )
+        } else {
+            format!(
+                "out.push(alloc::format!(\"{{}}{{}}{{}}\", __sign, {prefix:?}, __digits)); true"
+            )
+        };
+        format!(
+            "{{ let __neg: bool = {neg_expr}; if __neg && !{allows_neg} {{ false }} else {{ \
+                let __raw: String = {raw_expr}; \
+                let __pad = {min_w}usize.saturating_sub(__raw.len()); \
+                let mut __digits = String::with_capacity(__pad + __raw.len()); \
+                for _ in 0..__pad {{ __digits.push('0'); }} \
+                if {upper} {{ __digits.push_str(&__raw.to_ascii_uppercase()); }} else {{ __digits.push_str(&__raw); }} \
+                let __sign = if __neg {{ \"-\" }} else {{ \"\" }}; \
+                {check_expr} \
+            }} }}"
+        )
+    };
+    match (ty, hex_fmt) {
+        (NativeTokTy::Bool, _) => validate_and_push(
             &format!("if *({val_expr}) {{ \"true\" }} else {{ \"false\" }}"),
             false,
         ),
-        NativeTokTy::Str => {
+        (NativeTokTy::Str, _) => {
             if let Some(ti) = tok_pos {
                 format!(
                     "{{ if !__kayo_tok_dfa_{gname}_{ti}({val_expr}) {{ false }} else {{ out.push(({val_expr}).clone()); true }} }}"
@@ -1354,25 +1384,34 @@ fn emit_native_unparse_tok(
                 format!("{{ out.push(({val_expr}).clone()); true }}")
             }
         }
-        NativeTokTy::U256 if is_hex => validate_and_push(
+        (NativeTokTy::U256, Some(fmt)) => emit_hex_from_raw(
             &format!(
-                "{{ let __h = ({val_expr}).to_hex_string(); let __t = __h.trim_start_matches('0'); alloc::format!(\"0x{{}}\", if __t.is_empty() {{ \"0\" }} else {{ __t }}) }}"
+                "{{ let __h = ({val_expr}).to_hex_string(); let __t = __h.trim_start_matches('0'); String::from(if __t.is_empty() {{ \"0\" }} else {{ __t }}) }}"
             ),
-            true,
+            "false",
+            fmt,
         ),
-        NativeTokTy::U256 => validate_and_push(&format!("({val_expr}).to_dec_string()"), true),
-        NativeTokTy::Int if is_hex => {
-            let inner = validate_and_push(&format!("alloc::format!(\"0x{{:x}}\", {val_expr})"), true);
-            format!("{{ if ({val_expr}).negative() {{ false }} else {inner} }}")
+        (NativeTokTy::U256, None) => {
+            validate_and_push(&format!("({val_expr}).to_dec_string()"), true)
         }
-        NativeTokTy::I64 if is_hex => {
-            let inner = validate_and_push(&format!("alloc::format!(\"0x{{:x}}\", {val_expr})"), true);
-            format!("{{ if *({val_expr}) < 0 {{ false }} else {inner} }}")
-        }
-        NativeTokTy::Other if is_hex => {
-            validate_and_push(&format!("alloc::format!(\"0x{{:x}}\", {val_expr})"), true)
-        }
-        NativeTokTy::Int | NativeTokTy::I64 | NativeTokTy::Other => {
+        (NativeTokTy::Int, Some(fmt)) => emit_hex_from_raw(
+            &format!(
+                "{{ if ({val_expr}).negative() {{ alloc::format!(\"{{:x}}\", -({val_expr}).clone()) }} else {{ alloc::format!(\"{{:x}}\", {val_expr}) }} }}"
+            ),
+            &format!("({val_expr}).negative()"),
+            fmt,
+        ),
+        (NativeTokTy::I64, Some(fmt)) => emit_hex_from_raw(
+            &format!("alloc::format!(\"{{:x}}\", (*({val_expr})).unsigned_abs())"),
+            &format!("*({val_expr}) < 0"),
+            fmt,
+        ),
+        (NativeTokTy::Other, Some(fmt)) => emit_hex_from_raw(
+            &format!("alloc::format!(\"{{:x}}\", {val_expr})"),
+            "false",
+            fmt,
+        ),
+        (NativeTokTy::Int | NativeTokTy::I64 | NativeTokTy::Other, None) => {
             validate_and_push(&format!("alloc::format!(\"{{}}\", {val_expr})"), true)
         }
     }

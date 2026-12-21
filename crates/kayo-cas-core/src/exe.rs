@@ -106,7 +106,7 @@ pub fn is_lower_hex_digest(text: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn digest_reader(file: &File) -> Result<String, ExeFingerprintError> {
-    use std::io::{Seek as _, SeekFrom};
+    use std::io::{Read as _, Seek as _, SeekFrom};
 
     let mut reader: &File = file;
     reader
@@ -114,8 +114,16 @@ pub(crate) fn digest_reader(file: &File) -> Result<String, ExeFingerprintError> 
         .map_err(|e| ExeFingerprintError::Read(e.to_string()))?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(EXE_DIGEST_DOMAIN);
-    std::io::copy(&mut reader, &mut hasher)
-        .map_err(|e| ExeFingerprintError::Read(e.to_string()))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| ExeFingerprintError::Read(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Ok(hasher.finalize().to_hex().to_string())
 }
 

@@ -79,6 +79,10 @@ pub struct ManifestPlanInputs<'a> {
 
 /// Unmet-requirement message recorded when `--no-prove` overrides a manifest proof requirement.
 pub const UNMET_PROOFS: &str = "manifest requires proofs; disabled by --no-prove";
+/// Unmet-requirement message recorded when `--no-fuzz` disables strict differential fuzzing.
+pub const UNMET_FUZZ: &str = "differential fuzzing disabled by --no-fuzz";
+/// Unmet-requirement message recorded when `--fast` drops full verification legs.
+pub const UNMET_FAST: &str = "full verification legs disabled by --fast";
 
 /// Single source of truth for which legs and axes an audit executes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +191,12 @@ impl EffectiveExecutionPlan {
         let mut unmet_manifest_requirements = Vec::new();
         if manifest.needs_proofs && !z3_proofs.value {
             unmet_manifest_requirements.push(UNMET_PROOFS.to_owned());
+        }
+        if req.fast {
+            unmet_manifest_requirements.push(UNMET_FAST.to_owned());
+        }
+        if req.fuzz == Some(false) {
+            unmet_manifest_requirements.push(UNMET_FUZZ.to_owned());
         }
 
         Self {
@@ -329,6 +339,7 @@ mod tests {
         assert!(plan.z3_proofs.value);
         assert!(!plan.runs_fuzz());
         assert_eq!(plan.subject_not_run_reason(), NotRunReason::FastMode);
+        assert_eq!(plan.unmet_manifest_requirements, vec![UNMET_FAST.to_owned()]);
     }
 
     #[test]
@@ -374,6 +385,7 @@ mod tests {
             &ManifestPlanInputs::default(),
         );
         assert_eq!(plan.mutations, Axis::new(false, PlanSource::Cli));
+        assert!(plan.unmet_manifest_requirements.is_empty());
     }
 
     #[test]
@@ -387,6 +399,10 @@ mod tests {
         );
         assert_eq!(no_fuzz.fuzz_legs, Axis::new(Vec::new(), PlanSource::Cli));
         assert!(!no_fuzz.runs_fuzz());
+        assert_eq!(
+            no_fuzz.unmet_manifest_requirements,
+            vec![UNMET_FUZZ.to_owned()]
+        );
 
         let lean_no_prove = EffectiveExecutionPlan::resolve(
             &PlanRequest {

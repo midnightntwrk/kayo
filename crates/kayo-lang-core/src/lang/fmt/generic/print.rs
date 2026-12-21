@@ -606,7 +606,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 } else if item.is_comment() {
                     emitted_any = true;
                     let s = item.text(src);
-                    self.sink.push_byte(b' ', track);
+                    if !s.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+                        self.sink.push_byte(b' ', track);
+                    }
                     self.sink.push_str(s, track);
                     if item.kind == TriviaKind::LineComment {
                         emitted_line_comment = true;
@@ -994,12 +996,22 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                     if self.sink.at_line_start() {
                         // Never flush `pending_break` BEFORE an own-line `kayo-fmt: on` comment:
                         // doing so injects a blank line INSIDE the `[off, on)` verbatim region!
-                        // Any buffered top-level break stays queued and flushes AFTER `kayo-fmt: on`.
+                        // Flush immediately AFTER `kayo-fmt: on\n` for regular leading tokens so
+                        // subsequent doc comments stay attached to their declaration, and discard
+                        // any queued break before `}` or EOF (`Dangling` / `Eof`).
                         self.sink.push_indent_levels(ind, track);
                         self.sink.push_str(text, track);
                         self.sink.push_byte(b'\n', track);
                         self.left = LeftBoundary::LineStart;
                         self.block_open_mark = false;
+                        match mode {
+                            CommentEmitMode::Leading { .. } => {
+                                self.flush_pending_break();
+                            }
+                            CommentEmitMode::Eof | CommentEmitMode::Dangling => {
+                                self.pending_break = PendingBreak::None;
+                            }
+                        }
                         prev_was_comment = true;
                         prev_was_inline_on = false;
                         newlines_since_comment = 0;
@@ -1056,7 +1068,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                     && !has_following_nl
                     && !text.contains('\n')
                 {
-                    self.sink.push_byte(b' ', track);
+                    if !text.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+                        self.sink.push_byte(b' ', track);
+                    }
                     self.sink.push_str(text, track);
                     self.block_open_mark = false;
                     prev_was_inline_on = false;
@@ -1165,7 +1179,9 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 }
             } else if item.is_comment() {
                 let s = item.text(src);
-                self.sink.push_byte(b' ', track);
+                if !s.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+                    self.sink.push_byte(b' ', track);
+                }
                 self.sink.push_str(s, track);
                 if item.kind == TriviaKind::LineComment {
                     emitted_line_comment = true;
@@ -1203,7 +1219,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         self.flush_pending_trailing();
 
         let t = *self.arena.token(id);
-        let was_off = self.verbatim_off;
         let lead_mode = if t.kind == GRAMMAR_EOF_KIND {
             CommentEmitMode::Eof
         } else if is_block_close {
@@ -1245,12 +1260,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             self.pending_break = PendingBreak::None;
             self.left = LeftBoundary::LineStart;
             return;
-        }
-
-        // If we just transitioned from VerbatimOff -> Active (e.g. own-line `// kayo-fmt: on`
-        // after a top-level verbatim decl), flush any queued break AFTER the `on` directive.
-        if was_off && self.sink.at_line_start() {
-            self.flush_pending_break();
         }
 
         let track = self.track_span();
@@ -1467,7 +1476,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             return;
         };
         let last = self.arena.last_token(node).unwrap_or(first);
-        let was_off = self.verbatim_off;
         self.emit_leading_trivia(
             first,
             CommentEmitMode::Leading {
@@ -1551,9 +1559,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             self.block_open_mark = false;
             self.pending_break = PendingBreak::None;
             return;
-        }
-        if was_off && self.sink.at_line_start() {
-            self.flush_pending_break();
         }
         let track = self.track_span();
         let first_text = self.arena.token_text(first);

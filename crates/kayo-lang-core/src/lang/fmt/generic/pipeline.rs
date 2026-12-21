@@ -84,6 +84,30 @@ pub fn format_grammar_source(g: &CoreGrammar, src: &str) -> Result<String, Strin
     format_grammar_internal(g, src, None, false).map(|d| d.formatted)
 }
 
+/// Formatted output (`Cow::Borrowed(src)` when unchanged) paired with `(before_lints, post_lints)`.
+pub type FormatCowOutput<'a> = (
+    std::borrow::Cow<'a, str>,
+    Vec<SmashedLineLint>,
+    Vec<SmashedLineLint>,
+);
+
+/// Fast production entry point returning `Cow::Borrowed(src)` on already-canonical inputs
+/// (zero output allocation) along with `(before_lints, post_lints)` without collecting coverage.
+///
+/// # Errors
+/// Returns an error message if `src` fails to parse or fails any preservation/idempotence check.
+pub fn format_grammar_source_cow_with_lints<'a>(
+    g: &CoreGrammar,
+    src: &'a str,
+) -> Result<FormatCowOutput<'a>, String> {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    let before = crate::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
+    let (cow, _, _, before_lints, lints) =
+        format_parsed_cow_with_runtime(&rt, &policy, src, &before, None, false)?;
+    Ok((cow, before_lints, lints))
+}
+
 /// Fast production entry point returning formatted text + lints WITHOUT collecting coverage sets
 /// (eliminates 2 `String` allocations per token boundary in `kayo fmt --spec`).
 ///
@@ -134,6 +158,38 @@ pub(crate) fn format_parsed_with_runtime(
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
 ) -> Result<GenericFormatDetailed, String> {
+    let (formatted, unchanged, coverage, before_lints, lints) =
+        format_parsed_cow_with_runtime(rt, policy, src, before, mutant, collect_coverage)?;
+    Ok(GenericFormatDetailed {
+        formatted: formatted.into_owned(),
+        unchanged,
+        coverage,
+        before_lints,
+        lints,
+    })
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "internal tuple shared between Cow and GenericFormatDetailed wrappers"
+)]
+fn format_parsed_cow_with_runtime<'a>(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &'a str,
+    before: &GrammarCstResult,
+    mutant: Option<GenericFmtMutantKind>,
+    collect_coverage: bool,
+) -> Result<
+    (
+        std::borrow::Cow<'a, str>,
+        bool,
+        GenericFmtCoverage,
+        Vec<SmashedLineLint>,
+        Vec<SmashedLineLint>,
+    ),
+    String,
+> {
     if !before.is_ok() {
         let first = before
             .diagnostics
@@ -146,13 +202,13 @@ pub(crate) fn format_parsed_with_runtime(
     let is_unchanged = matches!(&formatted_cow, std::borrow::Cow::Borrowed(_))
         || formatted_cow.as_ref() == src;
     if is_unchanged && mutant.is_none() {
-        return Ok(GenericFormatDetailed {
-            formatted: formatted_cow.into_owned(),
-            unchanged: true,
+        return Ok((
+            std::borrow::Cow::Borrowed(src),
+            true,
             coverage,
-            lints: before_lints.clone(),
+            before_lints.clone(),
             before_lints,
-        });
+        ));
     }
     let formatted = formatted_cow.into_owned();
     let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &formatted, false);
@@ -198,13 +254,13 @@ pub(crate) fn format_parsed_with_runtime(
         .map_err(|detail| {
             format!("generic formatter self-check failed: output is not idempotent ({detail})")
         })?;
-    Ok(GenericFormatDetailed {
-        formatted,
-        unchanged: false,
+    Ok((
+        std::borrow::Cow::Owned(formatted),
+        false,
         coverage,
         before_lints,
-        lints: after_lints,
-    })
+        after_lints,
+    ))
 }
 
 /// Verifies AST equivalence when token spelling changed only in `policy.separators()` (used by
@@ -224,42 +280,29 @@ fn ast_valid_after_separator_change(
             crate::lang::grammar_lr::CfgAction::UserRule { .. }
         )
     });
-    if !has_user_actions {
-        let seps = policy.separators();
+    let non_sep_equal = |seps: &std::collections::BTreeSet<String>| {
         let non_sep_before = before_arena
             .tokens
             .iter()
             .enumerate()
             .map(|(i, _)| before_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-            .filter(|t| !seps.contains(*t));
+            .filter(|t| !t.is_empty() && !seps.contains(*t));
         let non_sep_after = after_arena
             .tokens
             .iter()
             .enumerate()
             .map(|(i, _)| after_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-            .filter(|t| !seps.contains(*t));
-        return non_sep_before.eq(non_sep_after);
+            .filter(|t| !t.is_empty() && !seps.contains(*t));
+        non_sep_before.eq(non_sep_after)
+    };
+    if !has_user_actions {
+        return non_sep_equal(policy.separators());
     }
     let before_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
     let after_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, true);
     match (before_ast.ast.as_ref(), after_ast.ast.as_ref()) {
         (Some(b), Some(a)) => b == a || asts_equivalent_modulo_trailing_sep(Some(b), Some(a)),
-        (None, None) => {
-            let seps = policy.separators();
-            let non_sep_before = before_arena
-                .tokens
-                .iter()
-                .enumerate()
-                .map(|(i, _)| before_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-                .filter(|t| !seps.contains(*t));
-            let non_sep_after = after_arena
-                .tokens
-                .iter()
-                .enumerate()
-                .map(|(i, _)| after_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
-                .filter(|t| !seps.contains(*t));
-            non_sep_before.eq(non_sep_after)
-        }
+        (None, None) => non_sep_equal(policy.separators()),
         _ => false,
     }
 }

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::LangError;
 use crate::lang::ast::BinOp;
 use crate::lang::cache::{
-    ArtifactCache, GrammarGenBatchKey, GrammarGenSummaryKey, OutcomeBatchKey, compute_hooks_digest,
+    GrammarGenBatchKey, GrammarGenSummaryKey, OutcomeBatchKey, compute_hooks_digest,
 };
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks, unavailable_reason,
@@ -100,12 +100,14 @@ fn select_even<T: Clone>(items: &[T], max: usize) -> Vec<T> {
     out
 }
 
-/// Slices `base_core` down to `g` plus its exact transitive AST `enum`/`struct` closure using
-/// `CoreDigestTable::transitive_closure` (zero hand-rolled wildcard BFS!) so Tier-1
-/// grammar-intrinsic batches (`base_digest = ""`) are 100% isolated from unrelated spec `const`s,
-/// functions, queries, hooks, and machines. Returns `None` cleanly if `g` transitively depends on
-/// any machine, function, constant, hook, mapping, or sibling grammar.
-fn slice_core_for_tier1_grammar(base_core: &CoreProgram, g: &CoreGrammar) -> Option<CoreProgram> {
+/// Cheap read-only precheck computing whether `g` can be cleanly isolated to its transitive AST
+/// `enum`/`struct` closure (zero `CoreProgram` cloning or resealing on warm CAS hits!).
+/// Returns `None` if `g` transitively depends on any machine, function, constant, hook, mapping,
+/// query, law, or sibling grammar.
+fn tier1_needed_types(
+    base_core: &CoreProgram,
+    g: &CoreGrammar,
+) -> Option<std::collections::BTreeSet<String>> {
     use crate::lang::core_ir::DeclNamespace;
     use std::collections::BTreeSet;
 
@@ -121,12 +123,18 @@ fn slice_core_for_tier1_grammar(base_core: &CoreProgram, g: &CoreGrammar) -> Opt
             }
             DeclNamespace::Grammar if name == &g.name => {}
             DeclNamespace::Tokens => {}
-            // Grammar transitively references a Machine, Fn, Const, Hook, Mapping, Query, Law,
-            // or sibling Grammar — fall back cleanly to the full `base_core`.
             _ => return None,
         }
     }
+    Some(needed_types)
+}
 
+/// Materializes the isolated Tier-1 `CoreProgram` slice after a CAS summary miss.
+fn materialize_tier1_slice(
+    base_core: &CoreProgram,
+    g: &CoreGrammar,
+    needed_types: &std::collections::BTreeSet<String>,
+) -> Option<CoreProgram> {
     base_core
         .try_reseal(|draft| {
             draft.enums.retain(|e| needed_types.contains(&e.name));
@@ -341,7 +349,11 @@ fn grade_parity_pair(
     let is_deterministic = |o: &CanonicalOutcome| match expect {
         ProbeExpectation::Tier2Parity => matches!(
             o,
-            CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
+            CanonicalOutcome::Finished { .. }
+                | CanonicalOutcome::Refused {
+                    phase: crate::lang::compare::RefusalPhase::Runtime,
+                    ..
+                }
         ),
         _ => matches!(o, CanonicalOutcome::Finished { .. }),
     };
@@ -425,6 +437,7 @@ fn run_parity_batch(
             probes_digest,
             hooks_digest,
         }),
+        tests.len(),
         || evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, base_core, &refs, wasm_hooks),
     )?;
     let other_outs = outcomes_cache.batch(
@@ -439,6 +452,7 @@ fn run_parity_batch(
             probes_digest,
             hooks_digest,
         }),
+        tests.len(),
         || evaluate_core_leg_batch_with_hooks(other_leg, base_core, &refs, wasm_hooks),
     )?;
     if core_outs.len() != meta.len() || other_outs.len() != meta.len() {
@@ -489,7 +503,6 @@ pub(super) fn run_grammar_cross_leg_parity(
     legs: &[CompareLeg],
     wasm_hooks: &BTreeMap<String, Arc<kayo_hooks::WasmHookRuntime>>,
     outcomes_cache: &Outcomes<'_>,
-    _artifact_cache: Option<&dyn ArtifactCache>,
 ) -> Result<GrammarFuzzSummary, LangError> {
     let run_native = legs.contains(&CompareLeg::Native)
         && unavailable_reason(CompareLeg::Native).is_none();
@@ -540,16 +553,10 @@ pub(super) fn run_grammar_cross_leg_parity(
             .defs
             .get(&(DeclNamespace::Grammar, g.name.clone()))
             .map_or_else(|| canon_core_grammar(g), |d| d.transitive);
-        // Slice BEFORE constructing `GrammarGenSummaryKey` so a fallback to full `base_core`
-        // properly folds `base_core.semantic_digest` into the summary cache key!
-        let sliced_tier1 = slice_core_for_tier1_grammar(base_core, g);
-        let tier1_core = sliced_tier1.as_ref().unwrap_or(base_core);
-        let tier1_base_digest = if sliced_tier1.is_some() {
-            ""
-        } else {
-            base_core.semantic_digest.as_str()
-        };
-        let summary_base_digest = if eval_fn_key.is_empty() && sliced_tier1.is_some() {
+        // Cheap read-only slice eligibility check BEFORE `read_json` so warm CAS hits never
+        // clone or reseal `base_core`!
+        let needed_types = tier1_needed_types(base_core, g);
+        let summary_base_digest = if eval_fn_key.is_empty() && needed_types.is_some() {
             ""
         } else {
             base_core.semantic_digest.as_str()
@@ -580,6 +587,16 @@ pub(super) fn run_grammar_cross_leg_parity(
             }
             continue;
         }
+
+        let sliced_tier1 = needed_types
+            .as_ref()
+            .and_then(|needed| materialize_tier1_slice(base_core, g, needed));
+        let tier1_core = sliced_tier1.as_ref().unwrap_or(base_core);
+        let tier1_base_digest = if sliced_tier1.is_some() {
+            ""
+        } else {
+            base_core.semantic_digest.as_str()
+        };
 
         let synth = cached_default_synthesis(g);
         // Prioritize Purdom k=1 production coverage BEFORE Tribble k=2 so large grammars
@@ -863,7 +880,6 @@ fn run_source(s: Str) -> Option<Int> {
             &[CompareLeg::CoreEval, CompareLeg::Native],
             &hooks,
             &outcomes,
-            Some(&mem),
         )
         .expect("cold grammar cross-leg parity");
         assert!(
@@ -886,7 +902,6 @@ fn run_source(s: Str) -> Option<Int> {
             &[CompareLeg::CoreEval, CompareLeg::Native],
             &hooks,
             &outcomes,
-            Some(&mem),
         )
         .expect("warm grammar cross-leg parity");
         assert_eq!(s1, s2);
@@ -1033,7 +1048,9 @@ fn unrelated() -> Int { 1 }
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "covers persistent cache, ephemeral toolchain, and runtime/static Refused parity")]
     fn grammar_fuzz_p1_13_to_p1_15_persistent_ephemeral_and_tier2_refused_parity() {
+        use crate::lang::cache::ArtifactCache;
         struct StrictPersistentCache(MemoryCache);
         impl ArtifactCache for StrictPersistentCache {
             fn is_persistent(&self) -> bool {
@@ -1098,11 +1115,30 @@ fn unrelated() -> Int { 1 }
             &r1,
             &mut any_transient,
         );
-        assert!(res.is_ok(), "agreeing Tier-2 Refused must pass: {res:?}");
+        assert!(res.is_ok(), "agreeing Tier-2 runtime Refused must pass: {res:?}");
         assert!(
             !any_transient,
-            "agreeing deterministic Tier-2 Refused must NOT set any_transient"
+            "agreeing deterministic Tier-2 runtime Refused must NOT set any_transient"
         );
+        let static_ref = CanonicalOutcome::Refused {
+            code: "static-harness-bug".to_owned(),
+            phase: crate::lang::compare::RefusalPhase::Static,
+        };
+        let mut static_transient = false;
+        assert!(
+            grade_parity_pair(
+                "Native",
+                "eval_source(neg#0)",
+                "bad input",
+                ProbeExpectation::Tier2Parity,
+                &static_ref,
+                &static_ref,
+                &mut static_transient,
+            )
+            .is_err(),
+            "RefusalPhase::Static harness bug on Tier-2 probe must NEVER pass"
+        );
+        assert!(static_transient);
 
         // P1-13: `Outcomes::store_json` / `read_json` never crash when cache is persistent
         // (`is_persistent() == true`) and toolchain is ephemeral!

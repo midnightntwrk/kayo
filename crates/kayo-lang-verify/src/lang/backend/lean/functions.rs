@@ -496,8 +496,7 @@ fn walk_core_purity(
                 walk_core_purity(types, a, ptys.get(i), needs_res, needs_coercion);
             }
             let is_pure_call = match target {
-                CalleeTarget::Fn(_) => types.pure.contains(callee),
-                CalleeTarget::Mapping { .. } => true,
+                CalleeTarget::Fn(_) | CalleeTarget::Mapping { .. } => types.pure.contains(callee),
                 CalleeTarget::Grammar { op, .. } => matches!(
                     op,
                     GrammarOp::Parse | GrammarOp::ParseStr | GrammarOp::Lex | GrammarOp::Highlight

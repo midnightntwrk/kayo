@@ -1270,52 +1270,61 @@ partial fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalF
                     (Option::Some(sm), [arg]) => EvalFlow::Ok(eval_mapping_encode(sm.arms, arg, sm.src_w)),
                     _ => EvalFlow::Refused("unknown-fn"),
                 },
-                Option::None => match Str::strip_suffix(callee, "_parse_str") {
+                Option::None => match Str::strip_suffix(callee, "_lex") {
                     Option::Some(gname) => match (Map::get(w.grammars, gname), args) {
-                        (Option::Some(og), [KVal::Str(src)]) => EvalFlow::Ok(match obj_parse_str(og, src) {
-                            Option::Some(ast_v) => KVal::SomeVal(ast_v),
-                            Option::None => KVal::NoneVal,
+                        (Option::Some(og), [KVal::Str(src)]) => EvalFlow::Ok(match obj_lex_str(og, src) {
+                            Option::Some(toks) => KVal::List(List::map(toks, |t| KVal::Str(t))),
+                            Option::None => KVal::List([]),
                         }),
                         _ => EvalFlow::Refused("unknown-fn"),
                     },
-                    Option::None => match Str::strip_suffix(callee, "_parse") {
+                    Option::None => match Str::strip_suffix(callee, "_parse_str") {
                         Option::Some(gname) => match (Map::get(w.grammars, gname), args) {
-                            (Option::Some(og), [KVal::List(vs)]) => {
-                                let toks = List::map(vs, |v| match v {
-                                    KVal::Str(s) => s,
-                                    _ => "",
-                                });
-                                EvalFlow::Ok(match obj_parse_tokens(og, toks) {
-                                    Option::Some(ast_v) => KVal::SomeVal(ast_v),
-                                    Option::None => KVal::NoneVal,
-                                })
-                            },
+                            (Option::Some(og), [KVal::Str(src)]) => EvalFlow::Ok(match obj_parse_str(og, src) {
+                                Option::Some(ast_v) => KVal::SomeVal(ast_v),
+                                Option::None => KVal::NoneVal,
+                            }),
                             _ => EvalFlow::Refused("unknown-fn"),
                         },
-                        Option::None => match Str::strip_suffix(callee, "_highlight") {
+                        Option::None => match Str::strip_suffix(callee, "_parse") {
                             Option::Some(gname) => match (Map::get(w.grammars, gname), args) {
                                 (Option::Some(og), [KVal::List(vs)]) => {
                                     let toks = List::map(vs, |v| match v {
                                         KVal::Str(s) => s,
                                         _ => "",
                                     });
-                                    EvalFlow::Ok(obj_highlight_tokens(og, toks))
+                                    EvalFlow::Ok(match obj_parse_tokens(og, toks) {
+                                        Option::Some(ast_v) => KVal::SomeVal(ast_v),
+                                        Option::None => KVal::NoneVal,
+                                    })
                                 },
                                 _ => EvalFlow::Refused("unknown-fn"),
                             },
-                            Option::None => match Map::get(w.fns, callee) {
-                                Option::Some(sf) => eval_fn_call(sf, args, w),
-                                Option::None => match Map::get(w.queries, callee) {
-                                    Option::Some((ps, ret_ty, qbody)) => {
-                                        let qenv = bind_fn_params(ps, args, Map::empty());
-                                        match eval_block(qbody, w, qenv) {
-                                            EvalFlow::Ok(v) => EvalFlow::Ok(coerce_val_type(ret_ty, v)),
-                                            other => other,
-                                        }
+                            Option::None => match Str::strip_suffix(callee, "_highlight") {
+                                Option::Some(gname) => match (Map::get(w.grammars, gname), args) {
+                                    (Option::Some(og), [KVal::List(vs)]) => {
+                                        let toks = List::map(vs, |v| match v {
+                                            KVal::Str(s) => s,
+                                            _ => "",
+                                        });
+                                        EvalFlow::Ok(obj_highlight_tokens(og, toks))
                                     },
-                                    Option::None => match Map::get(w.laws, callee) {
-                                        Option::Some(lb) => eval_law_call(lb, args, w),
-                                        Option::None => EvalFlow::Refused("unknown-fn"),
+                                    _ => EvalFlow::Refused("unknown-fn"),
+                                },
+                                Option::None => match Map::get(w.fns, callee) {
+                                    Option::Some(sf) => eval_fn_call(sf, args, w),
+                                    Option::None => match Map::get(w.queries, callee) {
+                                        Option::Some((ps, ret_ty, qbody)) => {
+                                            let qenv = bind_fn_params(ps, args, Map::empty());
+                                            match eval_block(qbody, w, qenv) {
+                                                EvalFlow::Ok(v) => EvalFlow::Ok(coerce_val_type(ret_ty, v)),
+                                                other => other,
+                                            }
+                                        },
+                                        Option::None => match Map::get(w.laws, callee) {
+                                            Option::Some(lb) => eval_law_call(lb, args, w),
+                                            Option::None => EvalFlow::Refused("unknown-fn"),
+                                        },
                                     },
                                 },
                             },

@@ -1036,6 +1036,7 @@ fn audit_prepared_driver<'scope>(
                     resolved_digest: lean_live_digest(base_core),
                     hooks_digest: &crate::lang::cache::compute_hooks_digest(&loaded.wasm_hooks),
                 }),
+                1,
                 || {
                     vec![crate::lang::compare::evaluate_core_leg_with_hooks(
                         CompareLeg::Lean,
@@ -1384,7 +1385,6 @@ fn audit_prepared_driver<'scope>(
         base_core,
         plan: &plan,
         outcomes: cache,
-        artifact_cache: objects.cache,
         spec_root: &spec_root,
         case_dep_sets: spec_cov.case_dep_sets.len(),
         active_universe: &active_universe,
@@ -1602,7 +1602,6 @@ struct AxisContext<'a, 'o> {
     base_core: &'a crate::lang::core_ir::CoreProgram,
     plan: &'a super::EffectiveExecutionPlan,
     outcomes: &'a Outcomes<'o>,
-    artifact_cache: Option<&'a dyn crate::lang::cache::ArtifactCache>,
     spec_root: &'a Path,
     case_dep_sets: usize,
     active_universe: &'a BTreeSet<String>,
@@ -1768,7 +1767,7 @@ impl AuditAxis for SemanticCoverageAxis {
         if coverage.syntax_paths.effective_depth(coverage.depth) >= 2 {
             let mut prec_labels: BTreeSet<String> = BTreeSet::new();
             for g in &ctx.base_core.grammars {
-                for r in &g.rules {
+                for r in g.all_rules() {
                     if r.level > 0 {
                         match &r.rhs {
                             crate::lang::core_ir::GrammarRhs::Ctor {
@@ -1945,7 +1944,6 @@ impl AuditAxis for GeneratedFuzzAxis {
                 eval_fn,
                 &ctx.loaded.wasm_hooks,
                 ctx.outcomes,
-                ctx.artifact_cache,
                 plan.fuzz_includes_lean(),
             )?;
             report.axes.push(super::AxisScore::build(
@@ -2051,26 +2049,13 @@ impl AuditAxis for GrammarGenParityAxis {
         }
         let tier2_eval = (ctx.manifest.spec.driver == "source"
             && ctx.manifest.oracle.kind != "kayo-dsl")
-            .then(|| {
-                ctx.manifest
-                    .spec
-                    .eval
-                    .as_deref()
-                    .or_else(|| {
-                        ctx.manifest
-                            .projection
-                            .first()
-                            .and_then(|p| p.eval.as_deref())
-                    })
-                    .unwrap_or("eval_source")
-            });
+            .then(|| ctx.manifest.primary_source_eval());
         let gf_summary = super::grammar_fuzz::run_grammar_cross_leg_parity(
             ctx.base_core,
             tier2_eval,
             legs,
             &ctx.loaded.wasm_hooks,
             ctx.outcomes,
-            ctx.artifact_cache,
         )?;
         if gf_summary.total_probes > 0 {
             report.axes.push(super::AxisScore::build(
@@ -3022,8 +3007,8 @@ test emi_probe { pick(5) }
             value: "int(42)".to_owned(),
         }];
         let probe = OutcomeBatchKey::Transform(TransformProbeKey);
-        let cold = outcomes.batch(probe, || clean.clone());
-        let warm = outcomes.batch(probe, || {
+        let cold = outcomes.batch(probe, clean.len(), || clean.clone());
+        let warm = outcomes.batch(probe, clean.len(), || {
             vec![CanonicalOutcome::Error {
                 message: "unexpected uncached re-execution on warm run".to_owned(),
             }]
@@ -3434,6 +3419,7 @@ fn self_test_batches(
                 timeout_secs: timeout.as_secs(),
                 budget: crate::lang::compare::KORE_LEAN_BUDGET,
             }),
+            tests.len(),
             || evaluate_batch_with_timeout(leg, core, &tests, hooks, timeout),
         )?;
         if results.len() != tests.len() {
@@ -4024,6 +4010,7 @@ refusals=["code"]"#,
                         timeout_secs: 30,
                         budget: crate::lang::compare::KORE_LEAN_BUDGET,
                     }),
+                    2,
                     || {
                         vec![
                             CanonicalOutcome::Finished {

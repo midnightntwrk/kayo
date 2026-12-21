@@ -17,12 +17,12 @@ use kayo_dsl::lang::audit::review::unified_diff;
 use kayo_dsl::lang::cache::ToolchainId;
 use kayo_dsl::lang::core_ir::CoreGrammar;
 use kayo_dsl::lang::cst::{
-    expand_grammar_smashed_lines, format_grammar_source_with_lints, lint_grammar_smashed_lines,
+    expand_grammar_smashed_lines, format_grammar_source_cow_with_lints, lint_grammar_smashed_lines,
     parse_grammar_cst_resilient,
 };
 use kayo_dsl::lang::fmt::{
     FormatError, SmashedLineLint, SourceCorpusExclusionCache, expand_smashed_lines,
-    fmt_policy_blake3, format_source_with_lints, lint_kayo_smashed_lines, parse_kayo_cst,
+    fmt_policy_blake3, format_source_cow_with_lints, lint_kayo_smashed_lines, parse_kayo_cst,
     sort_imports,
 };
 use serde::{Deserialize, Serialize};
@@ -187,10 +187,38 @@ impl FmtErrorDetail {
 /// - Git-style racily-clean guard (`entry.mtime >= index_mtime` falls back to BLAKE3).
 /// - Post-open `fstat` avoids pre-read stat TOCTOU.
 /// - Exclusive lockfile + reload-and-merge on `flush()` prevents concurrent writers clobbering.
+///
+/// Fast `fstat` identity of the running `kayo` executable `(dev, ino, mtime_secs, mtime_nanos, len)`
+/// so warm `CleanIndexStore` runs avoid re-hashing the 33 MB binary on every CLI invocation.
+type ExeStatTuple = (u64, u64, u64, u32, u64);
+
+fn current_exe_stat() -> Option<ExeStatTuple> {
+    #[cfg(target_os = "linux")]
+    let meta = fs::metadata("/proc/self/exe").ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let meta = fs::metadata(std::env::current_exe().ok()?).ok()?;
+
+    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let (dev, ino) = (0u64, 0u64);
+    Some((dev, ino, mtime.as_secs(), mtime.subsec_nanos(), meta.len()))
+}
+
+fn is_lower_hex_64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CleanIndexFile {
     version: u32,
     toolchain_hash: String,
+    #[serde(default)]
+    exe_stat: Option<ExeStatTuple>,
     entries: BTreeMap<String, CleanIndexEntry>,
 }
 
@@ -207,13 +235,23 @@ struct CleanIndexStore {
     path: PathBuf,
     lock_path: PathBuf,
     toolchain_hash: String,
+    exe_stat: Option<ExeStatTuple>,
     index_mtime: Option<(u64, u32)>,
     entries: BTreeMap<String, CleanIndexEntry>,
     updates: Mutex<Vec<(String, CleanIndexEntry)>>,
 }
 
 impl CleanIndexStore {
+    #[cfg(test)]
     fn open(dir: &Path, toolchain_hash: String) -> Self {
+        Self::open_with_exe_stat(dir, toolchain_hash, None)
+    }
+
+    fn open_with_exe_stat(
+        dir: &Path,
+        toolchain_hash: String,
+        exe_stat: Option<ExeStatTuple>,
+    ) -> Self {
         let path = dir.join(CLEAN_INDEX_FILENAME);
         let lock_path = dir.join(CLEAN_INDEX_LOCK_FILENAME);
         let index_mtime = fs::metadata(&path)
@@ -230,10 +268,52 @@ impl CleanIndexStore {
             path,
             lock_path,
             toolchain_hash,
+            exe_stat,
             index_mtime,
             entries,
             updates: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Opens the clean index for the running executable using a single `stat("/proc/self/exe")`
+    /// fast path (~0.005 ms): reuses the persisted `toolchain_hash` whenever `(dev, ino, mtime, len)`
+    /// matches, and falls back to full BLAKE3 hashing via `ToolchainId::current()` on rebuilds or
+    /// cold starts.
+    fn open_for_current_exe(dir: &Path) -> Option<Self> {
+        let path = dir.join(CLEAN_INDEX_FILENAME);
+        let lock_path = dir.join(CLEAN_INDEX_LOCK_FILENAME);
+        let exe_stat = current_exe_stat();
+        let index_mtime = fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs(), d.subsec_nanos()));
+        if let Some(cur_stat) = exe_stat
+            && let Ok(bytes) = fs::read(&path)
+            && let Ok(file) = serde_json::from_slice::<CleanIndexFile>(&bytes)
+            && file.version == CLEAN_INDEX_VERSION
+            && file.exe_stat == Some(cur_stat)
+            && is_lower_hex_64(&file.toolchain_hash)
+        {
+            return Some(Self {
+                path,
+                lock_path,
+                toolchain_hash: file.toolchain_hash,
+                exe_stat: Some(cur_stat),
+                index_mtime,
+                entries: file.entries,
+                updates: Mutex::new(Vec::new()),
+            });
+        }
+        let toolchain = ToolchainId::current();
+        if !toolchain.is_persistable() {
+            return None;
+        }
+        Some(Self::open_with_exe_stat(
+            dir,
+            toolchain.digest().to_string(),
+            exe_stat,
+        ))
     }
 
     fn key(policy_hash: &str, canonical_path: &Path) -> String {
@@ -370,6 +450,7 @@ impl CleanIndexStore {
             let file = CleanIndexFile {
                 version: CLEAN_INDEX_VERSION,
                 toolchain_hash: self.toolchain_hash,
+                exe_stat: self.exe_stat,
                 entries: merged,
             };
             if let Ok(bytes) = serde_json::to_vec(&file) {
@@ -445,13 +526,11 @@ impl FmtBackend<'_> {
     fn format_with_lints(
         self,
         src: &str,
-    ) -> Result<(String, Vec<SmashedLineLint>, Vec<SmashedLineLint>), FmtErrorDetail> {
+    ) -> Result<kayo_dsl::lang::fmt::FormatCowOutput<'_>, FmtErrorDetail> {
         match self {
-            Self::KayoLang => format_source_with_lints(src)
-                .map(|d| (d.formatted, d.before_lints, d.lints))
+            Self::KayoLang => format_source_cow_with_lints(src)
                 .map_err(|e| FmtErrorDetail::from_kayo_err(&e)),
-            Self::Generic(g) => format_grammar_source_with_lints(g, src)
-                .map(|d| (d.formatted, d.before_lints, d.lints))
+            Self::Generic(g) => format_grammar_source_cow_with_lints(g, src)
                 .map_err(|msg| FmtErrorDetail::from_grammar_err(g, src, msg)),
         }
     }
@@ -740,6 +819,48 @@ impl WorkspaceRouter {
         found.map(|(_, lm)| lm)
     }
 
+    /// Checks if `dir` directly contains a `kayo.toml` with `[[grammar]]` declarations (1 stat per
+    /// directory instead of per-file `canonicalize` + `Mutex` lookups during directory walks).
+    fn manifest_directly_in_dir(&self, dir: &Path) -> Option<Arc<LazyManifest>> {
+        let RouterMode::Auto { manifests, .. } = &self.mode else {
+            return None;
+        };
+        let candidate = dir.join("kayo.toml");
+        if !candidate.is_file() {
+            return None;
+        }
+        let canon_cand = fs::canonicalize(&candidate).unwrap_or(candidate);
+        if let Ok(guard) = manifests.lock()
+            && let Some(lm) = guard.get(&canon_cand)
+        {
+            return Some(Arc::clone(lm));
+        }
+        let manifest = kayo_dsl::lang::manifest::KayoManifest::load(&canon_cand).ok()?;
+        if manifest.grammars.is_empty() {
+            return None;
+        }
+        let mut ext_to_name = BTreeMap::new();
+        for decl in &manifest.grammars {
+            for ext in &decl.extensions {
+                ext_to_name.insert(ext.to_ascii_lowercase(), decl.name.clone());
+            }
+        }
+        if ext_to_name.is_empty() {
+            return None;
+        }
+        manifests.lock().ok().map(|mut map| {
+            map.entry(canon_cand.clone())
+                .or_insert_with(|| {
+                    Arc::new(LazyManifest {
+                        manifest_path: canon_cand,
+                        ext_to_name,
+                        loaded: OnceLock::new(),
+                    })
+                })
+                .clone()
+        })
+    }
+
     /// Fast discovery filter (zero spec elaboration!): matches `.kayo` files and any file whose
     /// nearest `kayo.toml` declares its extension (or every file in `--spec` mode).
     fn matches_path(&self, path: &Path) -> bool {
@@ -974,9 +1095,9 @@ fn run_stdin_str(
         .format_with_lints(&working)
         .map_err(|err| CliError::InvalidArgument(format!("{label}: {}", err.message)))?;
     if !mode.is_check() && !json_output {
-        return Ok((true, formatted));
+        return Ok((true, formatted.into_owned()));
     }
-    let unchanged = formatted == src;
+    let unchanged = formatted.as_ref() == src;
     let lints = if mode.is_check() && !unchanged {
         if working.as_ref() == src {
             before_lints
@@ -986,7 +1107,7 @@ fn run_stdin_str(
     } else {
         post_lints
     };
-    let formatted_text = (!mode.is_check() && json_output).then(|| formatted.clone());
+    let formatted_text = (!mode.is_check() && json_output).then(|| formatted.as_ref().to_owned());
     let outcome = if unchanged {
         FileOutcome::Unchanged {
             lints,
@@ -996,7 +1117,7 @@ fn run_stdin_str(
         let diff = if mode.write == WriteMode::Diff {
             let (_, _, diff_text) = unified_diff(
                 src,
-                &formatted,
+                formatted.as_ref(),
                 &format!("a/{label}"),
                 &format!("b/{label}"),
                 3,
@@ -1067,7 +1188,7 @@ fn run_stdout(
     let (formatted, _, _) = backend
         .format_with_lints(&working)
         .map_err(|err| CliError::InvalidArgument(format!("{}: {}", inputs[0].display(), err.message)))?;
-    Ok((true, formatted))
+    Ok((true, formatted.into_owned()))
 }
 
 /// Pre-canonicalized file entry carrying display path, canonical path, and once-fetched `stat`
@@ -1135,16 +1256,10 @@ fn open_clean_index(
     mode: FmtExecMode,
     dir: Option<&Path>,
 ) -> Option<CleanIndexStore> {
-    let toolchain = ToolchainId::current();
-    if args.cleanups.no_cache
-        || mode.expand_smashed
-        || mode.sort_imports
-        || !toolchain.is_persistable()
-    {
-        None
-    } else {
-        Some(CleanIndexStore::open(dir?, toolchain.digest().to_string()))
+    if args.cleanups.no_cache || mode.expand_smashed || mode.sort_imports {
+        return None;
     }
+    CleanIndexStore::open_for_current_exe(dir?)
 }
 
 fn assemble_report(
@@ -1591,19 +1706,47 @@ fn collect_targets(
         }
         return Ok(());
     }
-    for entry in fs::read_dir(path)? {
+    let root_manifest = router.nearest_lazy_manifest(path);
+    collect_targets_dir(path, router, root_manifest.as_ref(), out)
+}
+
+fn collect_targets_dir(
+    dir: &Path,
+    router: &WorkspaceRouter,
+    inherited_manifest: Option<&Arc<LazyManifest>>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), CliError> {
+    let local_manifest = if router.is_explicit_spec() {
+        None
+    } else {
+        router.manifest_directly_in_dir(dir)
+    };
+    let active_manifest = local_manifest.as_ref().or(inherited_manifest);
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let child = entry.path();
         let name = entry.file_name();
         if let Some(s) = name.to_str()
             && matches!(s, ".git" | "target" | ".lake" | "node_modules")
         {
             continue;
         }
-        if entry.file_type()?.is_dir() {
-            collect_targets(&child, router, out)?;
-        } else if !child.is_dir() && router.matches_path(&child) {
-            out.push(child);
+        let ft = entry.file_type()?;
+        let child = entry.path();
+        if ft.is_dir() {
+            collect_targets_dir(&child, router, active_manifest, out)?;
+        } else if ft.is_file() || (ft.is_symlink() && !child.is_dir()) {
+            let matched = if router.is_explicit_spec() {
+                true
+            } else if let Some(ext) = child.extension().and_then(|e| e.to_str()) {
+                let lower = ext.to_ascii_lowercase();
+                lower == "kayo"
+                    || active_manifest.is_some_and(|lm| lm.ext_to_name.contains_key(&lower))
+            } else {
+                false
+            };
+            if matched {
+                out.push(child);
+            }
         }
     }
     Ok(())

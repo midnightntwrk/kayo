@@ -963,6 +963,11 @@ def parseLoop : Nat → List Nat → List Value → List String → Option Value
         let next ← reduceFn (vs.take count).reverse
         parseLoop n ((dest-1) :: stack) (next :: vs.drop count) ts
 
+def isUtf8Boundary (bs : ByteArray) (p : Nat) : Bool :=
+  match bs[p]? with
+  | none => true
+  | some b => b < 128 || b ≥ 192
+
 def skipTrivia (bs : ByteArray) (pos : Nat) : Option Nat :=
   let rec go : Nat → Nat → Option Nat
     | 0, p => some p
@@ -973,7 +978,9 @@ def skipTrivia (bs : ByteArray) (pos : Nat) : Option Nat :=
         | some b => if isAsciiWsByte b then go fuel (p + 1) else some p
         | none => some p
       else
-        let best := skipDfas.foldl (fun acc f => match f bs p with | some len => max acc len | none => acc) 0
+        let best := skipDfas.foldl (fun acc f => match f bs p with
+          | some len => if len > 0 && isUtf8Boundary bs (p + len) then max acc len else acc
+          | none => acc) 0
         if best > 0 then go fuel (p + best)
         else if hasBlockSlashStar && bs[p]? == some 47 && bs[p + 1]? == some 42 then none
         else some p

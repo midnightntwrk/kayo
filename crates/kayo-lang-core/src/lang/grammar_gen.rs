@@ -502,21 +502,24 @@ fn find_paren_wrappable_nts(
             paren_edges.push((prod.lhs, mid));
         }
     }
-    for nt in 0..num_nt {
-        let mut reachable = vec![false; num_nt];
-        let mut stack = vec![nt];
-        reachable[nt] = true;
+    let mut reach: Vec<Vec<bool>> = vec![vec![false; num_nt]; num_nt];
+    for (start, row) in reach.iter_mut().enumerate() {
+        let mut stack = vec![start];
+        row[start] = true;
         while let Some(cur) = stack.pop() {
             for &next in &unit_edges[cur] {
-                if !reachable[next] {
-                    reachable[next] = true;
+                if !row[next] {
+                    row[next] = true;
                     stack.push(next);
                 }
             }
         }
+    }
+    for nt in 0..num_nt {
+        // `nt` is paren-wrappable iff `nt ->* owner -> "(" inner ")"` AND `inner ->* nt`.
         if paren_edges
             .iter()
-            .any(|&(owner, inner)| reachable[owner] && inner == nt)
+            .any(|&(owner, inner)| reach[nt][owner] && reach[inner][nt])
         {
             wrappable[nt] = true;
         }

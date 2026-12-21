@@ -36,21 +36,20 @@ pub fn dry_check_backends(core: &CoreProgram) -> Result<(), LangError> {
         }
     }
     check_backend_call_targets(core, "native", true)?;
-    check_backend_call_targets(core, "lean", false)?;
     Ok(())
 }
 
 /// Checks that every `Expr::Call` target in `core` is supported by `backend` (returning a clean
 /// [`LangError::Backend`] instead of letting unsupported operations emit broken target code).
-#[expect(clippy::too_many_lines, reason = "exhaustive CalleeTarget check across all CoreProgram bodies")]
 pub(crate) fn check_backend_call_targets(
     core: &CoreProgram,
     backend: &'static str,
     allow_unparse_and_cst: bool,
 ) -> Result<(), LangError> {
-    use crate::lang::core_ir::{CalleeTarget, Expr, GrammarOp, LawBody, for_each_child};
+    use crate::lang::core_ir::{CalleeTarget, Expr, GrammarOp, GrammarSourceKind, for_each_child};
 
     fn walk(
+        core: &CoreProgram,
         e: &Expr,
         backend: &'static str,
         allow_unparse_and_cst: bool,
@@ -68,17 +67,29 @@ pub(crate) fn check_backend_call_targets(
                 | CalleeTarget::Query(_)
                 | CalleeTarget::Law(_)
                 | CalleeTarget::Mapping { .. } => {}
-                CalleeTarget::Grammar { op, .. } => match op {
+                CalleeTarget::Grammar { grammar, op } => match op {
                     GrammarOp::Parse
                     | GrammarOp::ParseStr
                     | GrammarOp::Lex
                     | GrammarOp::Highlight => {}
-                    GrammarOp::Unparse
-                    | GrammarOp::ParseCst
-                    | GrammarOp::UnparseCst
-                    | GrammarOp::ParseBytes
-                    | GrammarOp::UnparseBytes => {
+                    GrammarOp::Unparse | GrammarOp::ParseCst | GrammarOp::UnparseCst => {
                         if !allow_unparse_and_cst {
+                            *err = Some(LangError::Backend {
+                                backend,
+                                detail: format!(
+                                    "grammar operation `{callee}` is unsupported by `{backend}` backend"
+                                ),
+                            });
+                            return;
+                        }
+                    }
+                    GrammarOp::ParseBytes | GrammarOp::UnparseBytes => {
+                        let is_bytes_grammar = core
+                            .grammars
+                            .iter()
+                            .find(|g| g.name == *grammar)
+                            .is_some_and(|g| g.source_kind == GrammarSourceKind::Bytes);
+                        if !allow_unparse_and_cst || !is_bytes_grammar {
                             *err = Some(LangError::Backend {
                                 backend,
                                 detail: format!(
@@ -100,56 +111,13 @@ pub(crate) fn check_backend_call_targets(
                 }
             }
         }
-        for_each_child(e, &mut |child| walk(child, backend, allow_unparse_and_cst, err));
+        for_each_child(e, &mut |child| {
+            walk(core, child, backend, allow_unparse_and_cst, err);
+        });
     }
 
     let mut err = None;
-    for c in &core.consts {
-        walk(&c.value, backend, allow_unparse_and_cst, &mut err);
-    }
-    for f in &core.fns {
-        walk(&f.body, backend, allow_unparse_and_cst, &mut err);
-    }
-    for q in &core.queries {
-        walk(&q.body, backend, allow_unparse_and_cst, &mut err);
-    }
-    for l in &core.laws {
-        match &l.body {
-            LawBody::Expr(e) | LawBody::ForallVal { body: e, .. } => {
-                walk(e, backend, allow_unparse_and_cst, &mut err);
-            }
-            LawBody::Steps { body, .. } | LawBody::Runs { body, .. } => {
-                walk(body, backend, allow_unparse_and_cst, &mut err);
-            }
-        }
-    }
-    for t in &core.tests {
-        walk(&t.body, backend, allow_unparse_and_cst, &mut err);
-    }
-    for m in &core.machines {
-        for r in &m.rules {
-            for d in &r.diffs {
-                if let Some(after) = &d.after {
-                    walk(after, backend, allow_unparse_and_cst, &mut err);
-                }
-            }
-            for wc in &r.where_clauses {
-                match wc {
-                    crate::lang::core_ir::WhereClause::Requires(e)
-                    | crate::lang::core_ir::WhereClause::Let(_, e)
-                    | crate::lang::core_ir::WhereClause::Emit(e) => {
-                        walk(e, backend, allow_unparse_and_cst, &mut err);
-                    }
-                }
-            }
-            if let Some(st) = &r.state_trans {
-                walk(&st.to, backend, allow_unparse_and_cst, &mut err);
-            }
-            if let Some(out) = &r.ret_expr {
-                walk(out, backend, allow_unparse_and_cst, &mut err);
-            }
-        }
-    }
+    core.for_each_expr(|e| walk(core, e, backend, allow_unparse_and_cst, &mut err));
     if let Some(e) = err {
         return Err(e);
     }

@@ -1479,37 +1479,75 @@ fn fit_obj_tok_int(ty: KType, n: Int) -> Option<KVal> {
     }
 }
 
+partial fn check_all_hex_chars(s: Str, idx: U64, len: U64) -> Bool {
+    if idx >= len {
+        true
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::Some(b) => if (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) || b == 95 {
+                check_all_hex_chars(s, idx + 1, len)
+            } else {
+                false
+            },
+            Option::None => false,
+        }
+    }
+}
+
+fn is_hex_str_tok(tok: Str) -> Bool {
+    let n = Str::len(tok);
+    (Str::starts_with(tok, "0x") || Str::starts_with(tok, "0X")) && n > 2 && check_all_hex_chars(tok, 2, n)
+}
+
 fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal> {
-    if Str::starts_with(spec.pat, "0x") {
-        if Str::starts_with(tok, "0x") || Str::starts_with(tok, "0X") {
-            let n = parse_dec_str(tok, true)?;
-            match spec.ty {
-                Option::Some(ty) => fit_obj_tok_int(ty, n),
-                Option::None => Option::Some(KVal::Int(KWidth::Int, n)),
-            }
+    match spec.ty {
+        Option::Some(KType::Bool) => if tok == "true" {
+            Option::Some(KVal::Bool(true))
+        } else if tok == "false" {
+            Option::Some(KVal::Bool(false))
         } else {
             Option::None
-        }
-    } else {
-        match spec.ty {
-            Option::Some(KType::Bool) => if tok == "true" {
-                Option::Some(KVal::Bool(true))
-            } else if tok == "false" {
-                Option::Some(KVal::Bool(false))
+        },
+        Option::Some(ty @ (KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256)) => if Str::starts_with(spec.pat, "0x") {
+            if Str::starts_with(tok, "0x") || Str::starts_with(tok, "0X") {
+                let n = parse_dec_str(tok, true)?;
+                fit_obj_tok_int(ty, n)
             } else {
                 Option::None
-            },
-            Option::Some(ty @ (KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256)) => {
-                let allow_hex = pat_has_hex_x(spec.pat, 0, Str::len(spec.pat));
-                let n = parse_dec_str(tok, allow_hex)?;
-                fit_obj_tok_int(ty, n)
-            },
-            _ => if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            }
+        } else {
+            let allow_hex = pat_has_hex_x(spec.pat, 0, Str::len(spec.pat));
+            let n = parse_dec_str(tok, allow_hex)?;
+            fit_obj_tok_int(ty, n)
+        },
+        Option::Some(KType::Str) => if Str::starts_with(spec.pat, "0x") {
+            if is_hex_str_tok(tok) && !Set::contains(g.lits, tok) {
                 Option::Some(KVal::Str(tok))
             } else {
                 Option::None
-            },
-        }
+            }
+        } else if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            Option::Some(KVal::Str(tok))
+        } else {
+            Option::None
+        },
+        Option::None => if Str::starts_with(spec.pat, "0x") {
+            if Str::starts_with(tok, "0x") || Str::starts_with(tok, "0X") {
+                let n = parse_dec_str(tok, true)?;
+                Option::Some(KVal::Int(KWidth::Int, n))
+            } else {
+                Option::None
+            }
+        } else if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            Option::Some(KVal::Str(tok))
+        } else {
+            Option::None
+        },
+        _ => if is_ident_str(tok) && !Set::contains(g.lits, tok) {
+            Option::Some(KVal::Str(tok))
+        } else {
+            Option::None
+        },
     }
 }
 

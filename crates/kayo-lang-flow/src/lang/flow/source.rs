@@ -62,6 +62,19 @@ impl KayoFlowManifest {
             None
         }
     }
+
+    /// Resolves the primary `driver = "source"` evaluation function name consistently across
+    /// corpus preparation and grammar parity checks (skipping host-tool `kind == "fmt"`
+    /// projections and honoring per-projection `eval` overrides before `[spec].eval`).
+    #[must_use]
+    pub fn primary_source_eval(&self) -> &str {
+        self.projection
+            .iter()
+            .find(|p| p.kind != "fmt")
+            .and_then(|p| p.eval.as_deref())
+            .or(self.spec.eval.as_deref())
+            .unwrap_or("eval_source")
+    }
 }
 
 pub(crate) struct ReviewInput {

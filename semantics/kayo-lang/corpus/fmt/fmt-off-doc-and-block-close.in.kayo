@@ -1,0 +1,51 @@
+// Golden formatter pair pinning `kayo-fmt: on` before doc comments, `kayo-fmt: on` before `}`,
+// multi-line block comments, group own-line comments, and EOF blank-line + `kayo-fmt: on` handling.
+
+enum MiniTok { A, B }
+tokens MiniTokLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+}
+grammar MiniTokG: MiniTokLex <-> MiniTok {
+    // group own-line comment on grammar rule
+    "a" <-> MiniTok::A;
+    // second grouped grammar rule comment
+    "b" <-> MiniTok::B;
+}
+
+// kayo-fmt: off
+fn   raw_a(x:Int)->Int{x+1}
+// kayo-fmt: on
+// doc comment must stay attached to `formatted_b`
+fn   formatted_b(x:Int)->Int{
+    /* multi-line
+       block comment inside block */
+    // kayo-fmt: off
+    let   y=x+2;
+    // kayo-fmt: on
+    // statement comment stays attached after fmt: on
+    let  w=y+1;
+    w-1
+}
+
+fn  close_brace_on(x:Int)->Int{
+    // kayo-fmt: off
+    let   z=x+3;
+    z
+    // kayo-fmt: on
+}
+
+test fmt_off_doc_and_block_close {
+    let items=[
+        raw_a(1),
+        formatted_b(2),
+        close_brace_on(3),
+    ];
+    items
+}
+
+// kayo-fmt: off
+// verbatim trailing comment
+// kayo-fmt: on
+
+

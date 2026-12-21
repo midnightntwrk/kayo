@@ -32,7 +32,8 @@ pub use crate::lang::fmt::generic::{
     FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind,
     GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_source,
     format_grammar_source_detailed, format_grammar_source_detailed_with_lr_hits,
-    format_grammar_source_with_lints, format_grammar_source_with_mutant,
+    format_grammar_source_cow_with_lints, format_grammar_source_with_lints,
+    format_grammar_source_with_mutant,
     grammar_applicable_fmt_mutants, grammar_applicable_trivia_shapes,
     grammar_directive_trivia_pairs, grammar_formable_merge_hazards,
     grammar_format_directive_keys,
@@ -861,23 +862,133 @@ fn unparse_typed_item<'a>(
     }
 }
 
-/// Returns `true` when `spec` represents a hexadecimal numeric token (via `#[highlight(hex)]`
-/// or DFA acceptance of a hex probe while rejecting decimal probes).
-#[must_use]
-pub fn is_hex_token_spec(g: &CoreGrammar, spec: &crate::lang::core_ir::CoreTokenSpec) -> bool {
-    if spec.scope == "hex" {
-        return true;
+/// Canonical hex-formatting parameters derived directly from a token's compiled [`TokenDfa`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HexTokenFormat {
+    /// Hex prefix accepted by the DFA (`"0x"` or `"0X"`).
+    pub prefix: &'static str,
+    /// Emit uppercase hex digits (`A`–`F`) when lowercase (`a`–`f`) is not accepted.
+    pub uppercase: bool,
+    /// Minimum hex digit count required by the DFA (e.g. `4` for `0x[0-9a-f]{4}`, `1` for `0x[0-9a-f]+`).
+    pub min_digits: usize,
+    /// Whether the DFA accepts a leading `'-'` before the hex prefix (e.g. `-?0x[0-9a-f]+`).
+    pub allows_negative: bool,
+}
+
+fn dfa_accepts_nonempty_alphabet(
+    dfa: &crate::lang::grammar_lr::TokenDfa,
+    start: u32,
+    alphabet: &[u8],
+) -> Option<usize> {
+    if dfa.states.is_empty() {
+        return None;
     }
-    let accepts = |probe: &str| {
-        if let Some(dfa) = g.token_dfas.get(&spec.name) {
-            dfa.matches_exact(probe)
+    let mut visited = vec![false; dfa.states.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for &b in alphabet {
+        if let Some(next) = dfa.step(start, b) {
+            let idx = next as usize;
+            if idx < dfa.states.len() && !visited[idx] {
+                visited[idx] = true;
+                if dfa.states[idx].accept {
+                    return Some(1);
+                }
+                queue.push_back((next, 1usize));
+            }
+        }
+    }
+    while let Some((st, dist)) = queue.pop_front() {
+        for &b in alphabet {
+            if let Some(next) = dfa.step(st, b) {
+                let idx = next as usize;
+                if idx < dfa.states.len() && !visited[idx] {
+                    visited[idx] = true;
+                    if dfa.states[idx].accept {
+                        return Some(dist + 1);
+                    }
+                    queue.push_back((next, dist + 1));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Inspects `spec`'s compiled [`TokenDfa`] to determine whether it represents a hexadecimal
+/// numeric token (and its exact prefix, case, minimum zero-pad width, and sign support).
+#[must_use]
+pub fn detect_hex_token_format(
+    g: &CoreGrammar,
+    spec: &crate::lang::core_ir::CoreTokenSpec,
+) -> Option<HexTokenFormat> {
+    let owned_dfa;
+    let dfa = if let Some(d) = g.token_dfas.get(&spec.name) {
+        d
+    } else {
+        owned_dfa = crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok()?;
+        &owned_dfa
+    };
+    if spec.scope != "hex"
+        && dfa_accepts_nonempty_alphabet(dfa, dfa.start, b"0123456789").is_some()
+    {
+        return None;
+    }
+    let probe_prefix = |start: u32, x_byte: u8| -> Option<(bool, usize)> {
+        let s0 = dfa.step(start, b'0')?;
+        let sx = dfa.step(s0, x_byte)?;
+        if let Some(min_d) = dfa_accepts_nonempty_alphabet(dfa, sx, b"abcdef") {
+            Some((false, min_d))
+        } else if let Some(min_d) = dfa_accepts_nonempty_alphabet(dfa, sx, b"ABCDEF") {
+            Some((true, min_d))
         } else {
-            crate::lang::grammar_lr::token_matches_spec(spec, probe)
+            dfa_accepts_nonempty_alphabet(dfa, sx, b"0123456789").map(|min_d| (false, min_d))
         }
     };
-    let accepts_hex = accepts("0x1") || accepts("0x10") || accepts("0xFF") || accepts("0x0000");
-    let accepts_dec = accepts("1") || accepts("10") || accepts("100");
-    accepts_hex && !accepts_dec
+    let (prefix, uppercase, min_digits, x_byte) =
+        if let Some((upper, min_d)) = probe_prefix(dfa.start, b'x') {
+            ("0x", upper, min_d, b'x')
+        } else if let Some((upper, min_d)) = probe_prefix(dfa.start, b'X') {
+            ("0X", upper, min_d, b'X')
+        } else {
+            return None;
+        };
+    let allows_negative = dfa
+        .step(dfa.start, b'-')
+        .and_then(|s_neg| probe_prefix(s_neg, x_byte))
+        .is_some();
+    Some(HexTokenFormat {
+        prefix,
+        uppercase,
+        min_digits,
+        allows_negative,
+    })
+}
+
+/// Returns `true` when `spec` represents a hexadecimal numeric token (via `#[highlight(hex)]`
+/// or DFA acceptance of a hex token while rejecting pure decimal tokens).
+#[must_use]
+pub fn is_hex_token_spec(g: &CoreGrammar, spec: &crate::lang::core_ir::CoreTokenSpec) -> bool {
+    detect_hex_token_format(g, spec).is_some()
+}
+
+/// Formats unsigned lowercase hex digits `raw_lower` according to `fmt` (zero-padding to
+/// `fmt.min_digits`, applying uppercase when required, and optionally prefixing `'-'`).
+#[must_use]
+pub fn format_hex_digits(raw_lower: &str, neg: bool, fmt: HexTokenFormat, min_width: usize) -> String {
+    let sign = if neg { "-" } else { "" };
+    let pad = min_width.saturating_sub(raw_lower.len());
+    let mut out = String::with_capacity(sign.len() + fmt.prefix.len() + pad + raw_lower.len());
+    out.push_str(sign);
+    out.push_str(fmt.prefix);
+    for _ in 0..pad {
+        out.push('0');
+    }
+    if fmt.uppercase {
+        out.push_str(&raw_lower.to_ascii_uppercase());
+    } else {
+        out.push_str(raw_lower);
+    }
+    out
 }
 
 /// Validates that formatted token text `s` is accepted by `tok_name`'s compiled DFA in `g`.
@@ -901,37 +1012,56 @@ fn token_text_matches_dfa(
 #[must_use]
 pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<String> {
     let spec = g.tokens.iter().find(|t| t.name == tok_name);
-    let is_hex = spec.is_some_and(|s| is_hex_token_spec(g, s));
-    let formatted = match val {
-        Val::Z(n) if is_hex => {
-            if n.negative() {
-                return None;
-            }
-            format!("0x{n:x}")
+    let hex_fmt = spec.and_then(|s| detect_hex_token_format(g, s));
+    let finish_hex = |raw_lower: String, neg: bool, fmt: HexTokenFormat| -> Option<String> {
+        if neg && !fmt.allows_negative {
+            return None;
         }
-        Val::Z(n) => n.to_string(),
-        Val::Int(_, n) if is_hex => {
-            if *n < 0 {
-                return None;
-            }
-            format!("0x{n:x}")
+        let base_w = fmt.min_digits.max(raw_lower.len());
+        let cand = format_hex_digits(&raw_lower, neg, fmt, base_w);
+        if token_text_matches_dfa(g, spec, tok_name, &cand) {
+            return Some(cand);
         }
-        Val::Int(_, n) => n.to_string(),
-        Val::U256(u) if is_hex => {
-            let [l0, l1, l2, l3] = u.0;
-            if l3 != 0 {
-                format!("0x{l3:x}{l2:016x}{l1:016x}{l0:016x}")
-            } else if l2 != 0 {
-                format!("0x{l2:x}{l1:016x}{l0:016x}")
-            } else if l1 != 0 {
-                format!("0x{l1:x}{l0:016x}")
+        // Fallback for even-length byte-hex tokens like `0x([0-9a-f]{2})+`.
+        let padded = format_hex_digits(&raw_lower, neg, fmt, base_w + 1);
+        if token_text_matches_dfa(g, spec, tok_name, &padded) {
+            return Some(padded);
+        }
+        None
+    };
+    let formatted = match (val, hex_fmt) {
+        (Val::Z(n), Some(fmt)) => {
+            let neg = n.negative();
+            let raw = if neg {
+                format!("{:x}", -n.clone())
             } else {
-                format!("0x{l0:x}")
-            }
+                format!("{n:x}")
+            };
+            return finish_hex(raw, neg, fmt);
         }
-        Val::U256(u) => u.to_string(),
-        Val::Bool(b) => (if *b { "true" } else { "false" }).to_owned(),
-        Val::Str(s) => s.clone(),
+        (Val::Z(n), None) => n.to_string(),
+        (Val::Int(_, n), Some(fmt)) => {
+            let neg = *n < 0;
+            let raw = format!("{:x}", n.unsigned_abs());
+            return finish_hex(raw, neg, fmt);
+        }
+        (Val::Int(_, n), None) => n.to_string(),
+        (Val::U256(u), Some(fmt)) => {
+            let [l0, l1, l2, l3] = u.0;
+            let raw = if l3 != 0 {
+                format!("{l3:x}{l2:016x}{l1:016x}{l0:016x}")
+            } else if l2 != 0 {
+                format!("{l2:x}{l1:016x}{l0:016x}")
+            } else if l1 != 0 {
+                format!("{l1:x}{l0:016x}")
+            } else {
+                format!("{l0:x}")
+            };
+            return finish_hex(raw, false, fmt);
+        }
+        (Val::U256(u), None) => u.to_string(),
+        (Val::Bool(b), _) => (if *b { "true" } else { "false" }).to_owned(),
+        (Val::Str(s), _) => s.clone(),
         _ => return None,
     };
     if !token_text_matches_dfa(g, spec, tok_name, &formatted) {
@@ -971,7 +1101,7 @@ pub fn classify_grammar_literal(lit: &str) -> &'static str {
 }
 
 impl GrammarLiteralClasses {
-    /// Collects and classifies every literal across `g.rules` and `g.nonterms` (including EBNF
+    /// Collects and classifies every literal across `g.nonterms` (including EBNF
     /// `Sep0`/`Sep1` separators).
     #[must_use]
     pub fn from_grammar(g: &CoreGrammar) -> Self {
@@ -987,11 +1117,7 @@ impl GrammarLiteralClasses {
                 out.operators.insert(lit.to_owned());
             }
         };
-        for r in g
-            .rules
-            .iter()
-            .chain(g.nonterms.iter().flat_map(|nt| nt.rules.iter()))
-        {
+        for r in g.all_rules() {
             for it in &r.items {
                 match it {
                     GrammarItem::Lit(lit) => insert_lit(lit),
@@ -2776,6 +2902,66 @@ grammar PyLang : PyLex <-> Mod {
             1,
             "expected single top-level Expr::Add node without orphaned Lit(1), got {} children",
             non_eof.len()
+        );
+    }
+
+    #[test]
+    fn dfa_guided_hex_unparse_handles_fixed_widths_uppercase_signed_and_even_bytes() {
+        let src = r#"
+enum H {
+    Len3(U32),
+    Len8(U32),
+    Len40(U256),
+    Up(U32),
+    Signed(Int),
+    Even(U32),
+}
+tokens HexLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Hex3: U32 = "0x[0-9a-f]{3}",
+    Hex8: U32 = "0x[0-9a-f]{8}",
+    Hex40: U256 = "0x[0-9a-f]{40}",
+    HexUp: U32 = "0x[0-9A-F]+",
+    HexSigned: Int = "-?0x[0-9a-f]+",
+    HexEven: U32 = "0x([0-9a-f]{2})+",
+}
+grammar HexG: HexLex <-> H {
+    "a" Hex3(v) <-> H::Len3(v);
+    "b" Hex8(v) <-> H::Len8(v);
+    "c" Hex40(v) <-> H::Len40(v);
+    "d" HexUp(v) <-> H::Up(v);
+    "e" HexSigned(v) <-> H::Signed(v);
+    "f" HexEven(v) <-> H::Even(v);
+}
+"#;
+        let g = first_grammar(src);
+        assert_eq!(
+            unparse_token_val(&g, "Hex3", &Val::Int(crate::lang::core_ir::IntWidth::U32, 1)),
+            Some("0x001".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&g, "Hex8", &Val::Int(crate::lang::core_ir::IntWidth::U32, 0xff)),
+            Some("0x000000ff".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(
+                &g,
+                "Hex40",
+                &Val::U256(crate::lang::u256::KayoU256::from_u64(0xab)),
+            ),
+            Some(format!("0x{}ab", "0".repeat(38)))
+        );
+        assert_eq!(
+            unparse_token_val(&g, "HexUp", &Val::Int(crate::lang::core_ir::IntWidth::U32, 0xbeef)),
+            Some("0xBEEF".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&g, "HexSigned", &Val::Z((-15).into())),
+            Some("-0xf".to_owned())
+        );
+        assert_eq!(
+            unparse_token_val(&g, "HexEven", &Val::Int(crate::lang::core_ir::IntWidth::U32, 0x123)),
+            Some("0x0123".to_owned())
         );
     }
 }

@@ -931,6 +931,7 @@ pub(crate) fn run_prepared(
                     budget: KORE_LEAN_BUDGET,
                     sources: &sources,
                 }),
+                selected.len(),
                 run,
             )?
         } else {

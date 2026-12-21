@@ -61,14 +61,19 @@ impl<'a> Outcomes<'a> {
     pub fn batch(
         &self,
         batch: OutcomeBatchKey<'_>,
+        expected_len: usize,
         run: impl FnOnce() -> Vec<CanonicalOutcome>,
     ) -> Result<Vec<CanonicalOutcome>, LangError> {
         if self.cache.is_none() {
-            return Ok(run());
+            let outs = run();
+            check_vector_len(expected_len, outs.len())?;
+            return Ok(outs);
         }
         let Some((cache, toolchain)) = self.usable_cache() else {
             self.misses.fetch_add(1, Ordering::Relaxed);
-            return Ok(run());
+            let outs = run();
+            check_vector_len(expected_len, outs.len())?;
+            return Ok(outs);
         };
         let key = batch.to_cache_key(toolchain.clone());
         if let Some(digest) = cache.get_ref(key.domain, &key).map_err(error)?
@@ -77,13 +82,15 @@ impl<'a> Outcomes<'a> {
             if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != key.schema_version {
                 return Err(error("invalid outcome envelope"));
             }
-            self.hits.fetch_add(1, Ordering::Relaxed);
             let stored: Vec<PersistableOutcome> =
                 serde_json::from_slice(&blob.payload).map_err(error)?;
+            check_vector_len(expected_len, stored.len())?;
+            self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(stored.into_iter().map(Into::into).collect());
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
         let outs = run();
+        check_vector_len(expected_len, outs.len())?;
         if !outs.is_empty()
             && let Ok(persistable) = outs
                 .iter()
@@ -91,6 +98,7 @@ impl<'a> Outcomes<'a> {
                 .collect::<Result<Vec<_>, _>>()
         {
             let bytes = serde_json::to_vec(&persistable).map_err(error)?;
+            let lease = cache.acquire_lease(key.domain).map_err(error)?;
             let d = cache
                 .put_blob(
                     CacheArtifactKind::OutcomeRecord,
@@ -100,6 +108,7 @@ impl<'a> Outcomes<'a> {
                 )
                 .map_err(error)?;
             cache.put_ref(key.domain, &key, d).map_err(error)?;
+            drop(lease);
         }
         Ok(outs)
     }
@@ -181,14 +190,20 @@ impl<'a> Outcomes<'a> {
         &self,
         make_key: impl FnOnce(&ToolchainId) -> CacheKey,
     ) -> Result<Option<T>, LangError> {
+        if self.cache.is_none() {
+            return Ok(None);
+        }
         let Some((cache, toolchain)) = self.usable_cache() else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         let key = make_key(toolchain);
         let Some(digest) = cache.get_ref(key.domain, &key).map_err(error)? else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         let Some(blob) = cache.get_blob(&digest).map_err(error)? else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != key.schema_version {
@@ -274,7 +289,9 @@ mod tests {
             let expected = vec![CanonicalOutcome::Finished {
                 value: "int(1)".into(),
             }];
-            cache.batch(batch, || expected.clone()).expect("cold");
+            cache
+                .batch(batch, expected.len(), || expected.clone())
+                .expect("cold");
             let digest = store
                 .get_ref(key.domain, &key)
                 .expect("lookup")
@@ -283,7 +300,7 @@ mod tests {
             assert_eq!(blob.schema, key.schema_version);
             assert_eq!(
                 cache
-                    .batch(batch, || panic!("unexpected miss"))
+                    .batch(batch, expected.len(), || panic!("unexpected miss"))
                     .expect("warm"),
                 expected
             );
@@ -425,5 +442,48 @@ mod tests {
         assert_eq!(runs.get(), 15);
         run(fuzz_spec("spec-iso-2", "eval", "hooks-a"));
         assert_eq!(runs.get(), 20);
+    }
+
+    #[test]
+    fn batch_rejects_truncated_outcomes_and_read_json_tracks_misses() {
+        let store = MemoryCache::new();
+        let outcomes = Outcomes::new(Some(&store));
+        let key = OutcomeBatchKey::Transform(TransformProbeKey);
+        let err = outcomes
+            .batch(key, 2, || vec![finished(0)])
+            .expect_err("truncated batch must fail closed and never poison CAS");
+        assert!(err.to_string().contains("batch length mismatch"));
+        assert_eq!(
+            outcomes
+                .batch(key, 2, || vec![finished(0), finished(1)])
+                .expect("subsequent valid batch must run cleanly"),
+            vec![finished(0), finished(1)]
+        );
+        assert!(
+            outcomes
+                .read_json::<u32>(|tc| OutcomeBatchKey::Transform(TransformProbeKey)
+                    .to_cache_key(tc.clone()))
+                .is_err()
+        );
+        let json_key = |tc: &ToolchainId| {
+            crate::lang::cache::GrammarGenSummaryKey {
+                base_digest: "b",
+                grammar_name: "G",
+                grammar_digest: kayo_kore::ContentDigest::from_bytes([7u8; 32]),
+                eval_fn: "",
+                legs_tag: "core-eval,native",
+                hooks_digest: "",
+                max_k2: 1,
+                max_negatives: 1,
+            }
+            .to_cache_key(tc.clone())
+        };
+        let misses_before = outcomes.misses.load(Ordering::Relaxed);
+        assert!(outcomes.read_json::<u32>(json_key).expect("miss").is_none());
+        assert_eq!(
+            outcomes.misses.load(Ordering::Relaxed),
+            misses_before + 1,
+            "read_json miss must increment misses counter"
+        );
     }
 }

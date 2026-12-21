@@ -62,11 +62,15 @@ sym LitAtK(B, T, I, I, T, V) : I fn
 sym PrefAt(T, I, I, T) : B fn
 sym PrefAtK(B, T, I, T) : B fn
 sym GLexLits(V, I) : V fn
+sym GLexLineC(V) : B fn
+sym GLexBlockC(V) : B fn
 sym GLex(T, V) : V fn
 sym GLexL(T, I, I, V, V) : V fn
 sym GLexA(B, T, I, I, V, V) : V fn
 sym GLexWs(B, I, T, I, I, V, V) : V fn
 sym GLexSl(I, I, T, I, I, V, V) : V fn
+sym GLexSlLine(B, T, I, I, V, V) : V fn
+sym GLexSlBlock(B, T, I, I, V, V) : V fn
 sym GLexD(B, I, T, I, I, V, V) : V fn
 sym GLexI(B, I, T, I, I, V, V) : V fn
 sym GLexLit(I, I, T, I, I, V, V) : V fn
@@ -93,6 +97,11 @@ sym BestLen(V) : I fn
 sym PickTok(V, I, I, V) : V fn
 sym PickScan(V, V) : V fn
 sym PickScanK(B, V, V) : V fn
+sym IsU8B(T, I, I) : B fn
+sym IsU8BK(B, T, I) : B fn
+sym IsU8BC(I) : B fn
+sym BoundLen(T, I, I, I) : I fn
+sym BoundLenK(B, I) : I fn
 
 IsWs(c) => BoolOr(BoolOr(IntEq(c, 32), IntEq(c, 9)), BoolOr(BoolOr(IntEq(c, 10), IntEq(c, 13)), IntEq(c, 12))) @20
 IsDig(c) => BoolAnd(IntGe(c, 48), IntLe(c, 57)) @20
@@ -155,14 +164,20 @@ PrefAt(s, i, n, l) => PrefAtK(IntLe(IntAdd(i, StrLen(l)), n), s, i, l) @20
 PrefAtK(true, s, i, l) => StrEq(SafeSub(s, i, IntAdd(i, StrLen(l))), l) @20
 PrefAtK(false, s, i, l) => false @20
 GLexLits(tag, c) => LNil() @owise
+GLexLineC(tag) => true @owise
+GLexBlockC(tag) => true @owise
 GLex(s, lits) => LRev(GLexL(s, 0, StrLen(s), lits, LNil()), LNil()) @20
 GLexL(s, i, n, lits, acc) => GLexA(IntGe(i, n), s, i, n, lits, acc) @20
 GLexA(true, s, i, n, lits, acc) => acc @20
 GLexA(false, s, i, n, lits, acc) => GLexWs(IsWs(Ch(s, i)), Ch(s, i), s, i, n, lits, acc) @20
 GLexWs(true, c, s, i, n, lits, acc) => GLexL(s, IntAdd(i, 1), n, lits, acc) @20
 GLexWs(false, c, s, i, n, lits, acc) => GLexSl(c, ChOr(s, IntAdd(i, 1), n), s, i, n, lits, acc) @20
-GLexSl(47, 47, s, i, n, lits, acc) => GLexL(s, LineEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
-GLexSl(47, 42, s, i, n, lits, acc) => GLexL(s, BlockEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
+GLexSl(47, 47, s, i, n, lits, acc) => GLexSlLine(GLexLineC(lits), s, i, n, lits, acc) @20
+GLexSlLine(true, s, i, n, lits, acc) => GLexL(s, LineEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
+GLexSlLine(false, s, i, n, lits, acc) => GLexLit(LitAt(s, i, n, GLexLits(lits, 47)), 47, s, i, n, lits, acc) @20
+GLexSl(47, 42, s, i, n, lits, acc) => GLexSlBlock(GLexBlockC(lits), s, i, n, lits, acc) @20
+GLexSlBlock(true, s, i, n, lits, acc) => GLexL(s, BlockEnd(s, IntAdd(i, 2), n), n, lits, acc) @20
+GLexSlBlock(false, s, i, n, lits, acc) => GLexLit(LitAt(s, i, n, GLexLits(lits, 47)), 47, s, i, n, lits, acc) @20
 GLexSl(34, d, s, i, n, lits, acc) => GLexPush(s, i, StrEnd(s, IntAdd(i, 1), n), n, lits, acc) @20
 GLexSl(48, 120, s, i, n, lits, acc) => GLexPush(s, i, SpanCls(2, s, IntAdd(i, 2), n), n, lits, acc) @20
 GLexSl(48, 88, s, i, n, lits, acc) => GLexPush(s, i, SpanCls(2, s, IntAdd(i, 2), n), n, lits, acc) @20
@@ -212,6 +227,13 @@ PickScan(l, VNone()) => l @20
 PickScan(VTuple(lt, VTuple(lv, VInt(lw, ll))), VTuple(tt, VTuple(tv, VInt(tw, tl)))) => PickScanK(IntGe(ll, tl), VTuple(lt, VTuple(lv, VInt(lw, ll))), VTuple(tt, VTuple(tv, VInt(tw, tl)))) @20
 PickScanK(true, l, t) => l @20
 PickScanK(false, l, t) => t @20
+IsU8B(s, j, n) => IsU8BK(IntGe(j, n), s, j) @20
+IsU8BK(true, s, j) => true @20
+IsU8BK(false, s, j) => IsU8BC(Ch(s, j)) @20
+IsU8BC(c) => BoolOr(IntLt(c, 128), IntGe(c, 192)) @20
+BoundLen(s, i, n, len) => BoundLenK(BoolAnd(IntGt(len, 0), IsU8B(s, IntAdd(i, len), n)), len) @20
+BoundLenK(true, len) => len @20
+BoundLenK(false, len) => 0 @20
 "#,
     );
     let _ = writeln!(s, "TkInt(n, 0) => TkIntR(BoolAnd(IntGe(n, 0), IntLe(n, 255)), n, 0) @10");
@@ -324,8 +346,15 @@ impl Lowerer<'_> {
         self.eq(&format!("{name}(Abr(x)) => Abr(x) @10"));
         let lits = format!("VStr({})", lit_str(&name));
         if suffix == "_lex" {
+            let sym_lits = symbolic_literals(g);
+            if sym_lits.iter().any(|l| l == "//") {
+                self.eq(&format!("GLexLineC({lits}) => false @20"));
+            }
+            if sym_lits.iter().any(|l| l == "/*") {
+                self.eq(&format!("GLexBlockC({lits}) => false @20"));
+            }
             let mut buckets: BTreeMap<i32, Vec<String>> = BTreeMap::new();
-            for literal in symbolic_literals(g) {
+            for literal in sym_lits {
                 if literal.len() > 1 {
                     let first = i32::from(literal.as_bytes()[0]);
                     buckets.entry(first).or_default().push(literal);
@@ -568,7 +597,7 @@ impl Lowerer<'_> {
             let mut max_expr = String::from("0");
             for (ti, spec) in skip_specs {
                 let pf = self.emit_token_dfa_prefix(g, ti, spec);
-                let call = format!("{pf}(s, i, n)");
+                let call = format!("BoundLen(s, i, n, {pf}(s, i, n))");
                 max_expr = if max_expr == "0" {
                     call
                 } else {

@@ -53,10 +53,10 @@ impl TokenDfa {
         None
     }
 
-    /// Returns `true` iff the entire byte slice of `s` is accepted by this DFA.
+    /// Returns `true` iff the entire non-empty byte slice of `s` is accepted by this DFA.
     #[must_use]
     pub fn matches_exact(&self, s: &str) -> bool {
-        if self.states.is_empty() {
+        if s.is_empty() || self.states.is_empty() {
             return false;
         }
         let mut st = self.start;
@@ -1387,28 +1387,44 @@ pub fn check_cfg_ll1(cfg: &CfgGrammar) -> bool {
                 }
             }
             EbnfNtKind::Sep1(_, sep_tid) => {
-                // When `__sep1` is used exclusively inside its synthetic `__sep1t` trailing-sep
-                // wrapper (`__sep1t -> __sep1 | __sep1 sep`), `sep_tid` is trivially in
-                // `FOLLOW(__sep1)` via `__sep1t` itself; LL(1) is checked on `__sep1t` below!
-                let only_in_trailing_wrapper = cfg.prods.iter().skip(1).all(|p| {
-                    p.lhs == nt_idx
-                        || !p.rhs.contains(&CfgSym::NonTerm(nt_idx))
+                // When `__sep1` is shared with a `__sep1t` trailing-sep wrapper
+                // (`__sep1t -> __sep1 | __sep1 sep`), `sep_tid` enters `FOLLOW(__sep1)` purely
+                // through `__sep1t`. Check whether any non-`trailing_sep` occurrence of `__sep1`
+                // can be followed by `sep_tid` (`__sep1t` itself is checked in the arm below).
+                let has_non_trailing_sep_follow = cfg.prods.iter().skip(1).any(|p| {
+                    if p.lhs == nt_idx
                         || cfg
                             .nonterms
                             .get(p.lhs)
                             .is_some_and(|parent| parent.trailing_sep)
+                    {
+                        return false;
+                    }
+                    p.rhs.iter().enumerate().any(|(k, sym)| {
+                        if *sym != CfgSym::NonTerm(nt_idx) {
+                            return false;
+                        }
+                        let (suff_null, suff_first) =
+                            first_of_seq(&p.rhs[k + 1..], &cfg.nullable, &cfg.first);
+                        suff_first.contains(&sep_tid)
+                            || (suff_null && cfg.follow[p.lhs].contains(&sep_tid))
+                    })
                 });
-                if !only_in_trailing_wrapper && cfg.follow[nt_idx].contains(&sep_tid) {
+                if has_non_trailing_sep_follow {
                     return false;
                 }
             }
             EbnfNtKind::Sep0(sep1_id) if nt.trailing_sep => {
                 // `__sep1t -> __sep1 | __sep1 sep` is LL(1)-equivalent (right-recursive
-                // `Elem (sep (Elem ... | ε))?`) iff `FIRST(Elem) ∩ FOLLOW(nt) == ∅` and
-                // `sep_tid ∉ FOLLOW(nt)` (when the underlying `sep1` has a separator).
+                // `Elem (sep (Elem ... | ε))?`) iff `Elem` is non-nullable (otherwise `sep`
+                // followed by `ε` vs `Elem =>* ε` is ambiguous), `FIRST(Elem) ∩ FOLLOW(nt) == ∅`,
+                // and `sep_tid ∉ FOLLOW(nt)`.
                 if let Some(EbnfNtKind::Sep1(elem, sep_tid)) =
                     cfg.nonterms.get(sep1_id).map(|s| s.ebnf_kind)
                 {
+                    if matches!(elem, CfgSym::NonTerm(e) if cfg.nullable[e]) {
+                        return false;
+                    }
                     let elem_first = first_of_sym(elem, &cfg.first);
                     if cfg.follow[nt_idx].contains(&sep_tid)
                         || elem_first.intersection(&cfg.follow[nt_idx]).next().is_some()
@@ -2229,7 +2245,7 @@ pub fn symbolic_literals(grammar: &CoreGrammar) -> Vec<String> {
 ///
 /// Automatically skips whitespace (`#[skip]`) and line/block comments (`//...`, `/*...*/`),
 /// recognizes string literals, hex literals, decimal numbers, identifiers, and longest-match
-/// literal punctuation/operators declared in `grammar.rules`.
+/// literal punctuation/operators declared in `grammar.nonterms`.
 #[must_use]
 pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
     let sym_lits = symbolic_literals(grammar);
@@ -2786,16 +2802,6 @@ test ok_comment {
                 scope: "whitespace".to_owned(),
                 is_skip: true,
             }],
-            rules: vec![CoreGrammarRule { bindings:std::collections::BTreeMap::default(),
-                level: 0,
-                assoc: Assoc::Left,
-                items: vec![GrammarItem::Lit(lit.to_owned())],
-                rhs: GrammarRhs::UnitCtor {
-                    enum_name: "Ast".to_owned(),
-                    variant: "Unit".to_owned(),
-                },
-                guard: Some(Expr::Bool(true, crate::lang::core_ir::CoreTy::Bool)),
-            }],
             nonterms: vec![CoreNonTerm {
                 name: "Start".to_owned(),
                 params: Vec::new(),
@@ -2926,6 +2932,69 @@ grammar NumG : NumLex <-> NumAst {
         assert!(
             dup_res.is_err(),
             "P1-4b: duplicate enum declaration must be refused by verify_core"
+        );
+    }
+
+    #[test]
+    fn nullable_dfa_and_trailing_sep_ll1_regressions() {
+        let nullable_dfa = super::compile_token_dfa("a*").expect("compile nullable DFA");
+        assert!(
+            !nullable_dfa.matches_exact(""),
+            "nullable DFA must reject empty string to stay in parity with Native/Lean/Symbolic"
+        );
+        assert!(nullable_dfa.matches_exact("aaa"));
+
+        // Shared `(Elem, ",")` used by BOTH non-trailing `Sep1` and trailing `Sep1Trailing`
+        // must still be recognized as LL(1).
+        let shared_src = r#"
+enum Elem { Id(Str) }
+enum Root { Call(List<Elem>), Arr(List<Elem>) }
+tokens SharedLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar SharedG: SharedLex <-> Root {
+    Root {
+        "(" xs:{Elem ","}+ ")" <-> Root::Call(xs);
+        "[" xs:{Elem ","?}+ "]" <-> Root::Arr(xs);
+    }
+    Elem {
+        Id(x) <-> Elem::Id(x);
+    }
+}
+"#;
+        let parsed = crate::lang::parser::parse_program(shared_src).expect("parse shared");
+        let core = crate::lang::check_and_elaborate(&parsed).expect("elaborate shared");
+        let table = cached_lalr1_table(&core.grammars[0]);
+        assert!(
+            table.is_ll1,
+            "shared Sep1 + Sep1Trailing on non-nullable Elem must pass check_cfg_ll1"
+        );
+
+        // Trailing-separator list over a nullable element (`OptElem -> Id?`) is ambiguous
+        // (`[ , ]` = 1 elem + trailing comma vs 2 elems) and must NOT be classified LL(1).
+        let null_elem_src = r#"
+enum OptElem { Maybe(Option<Str>) }
+enum Root { Arr(List<OptElem>) }
+tokens NullLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Id: Str = "[a-z]+",
+}
+grammar NullTrailingG: NullLex <-> Root {
+    Root {
+        "[" xs:{OptElem ","?}+ "]" <-> Root::Arr(xs);
+    }
+    OptElem {
+        x:Id? <-> OptElem::Maybe(x);
+    }
+}
+"#;
+        let p2 = crate::lang::parser::parse_program(null_elem_src).expect("parse null_elem");
+        let c2 = crate::lang::check_and_elaborate(&p2).expect("elaborate null_elem");
+        let t2 = cached_lalr1_table(&c2.grammars[0]);
+        assert!(
+            !t2.is_ll1,
+            "Sep1Trailing over nullable OptElem must be rejected by check_cfg_ll1"
         );
     }
 }

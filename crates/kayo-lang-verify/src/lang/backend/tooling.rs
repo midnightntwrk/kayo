@@ -615,7 +615,7 @@ fn emit_textmate(g: &CoreGrammar) -> Result<String, LangError> {
 }
 
 fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> String {
-    let max_level = g.rules.iter().map(|r| r.level).max().unwrap_or(0);
+    let max_level = g.all_rules().map(|r| r.level).max().unwrap_or(0);
     let mut out = String::with_capacity(1024);
     let _ = writeln!(
         out,
@@ -663,7 +663,7 @@ fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> String {
         let tok_set: BTreeSet<&str> = g.tokens.iter().map(|t| t.name.as_str()).collect();
         out.push_str("    source_file: $ => $.expr,\n");
         out.push_str("    expr: $ => choice(\n");
-        for r in &g.rules {
+        for r in g.all_rules() {
             let seq = emit_ts_rule_body(r, max_level, "expr", &tok_set);
             let _ = writeln!(out, "      {seq},");
         }
@@ -685,12 +685,7 @@ fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> String {
     // generated `grammar.js` NEVER contains dangling `$.tok_*` / `$.bytes_*` references (`GGEN-4`).
     let mut extra_variants: BTreeSet<String> = BTreeSet::new();
     let mut extra_byte_reads: BTreeSet<String> = BTreeSet::new();
-    let all_rules: Vec<&CoreGrammarRule> = if g.nonterms.is_empty() {
-        g.rules.iter().collect()
-    } else {
-        g.nonterms.iter().flat_map(|nt| nt.rules.iter()).collect()
-    };
-    for r in all_rules {
+    for r in g.all_rules() {
         for it in &r.items {
             match it {
                 GrammarItem::TokVariant { variant, .. } => {
@@ -850,7 +845,7 @@ fn emit_unparse_table(g: &CoreGrammar) -> String {
         "# Lossless Unparse Table for `grammar {} -> {}` (loosest -> tightest)",
         g.name, g.ast_ty
     );
-    for r in &g.rules {
+    for r in g.all_rules() {
         let rhs_label = match &r.rhs {
             GrammarRhs::Ctor {
                 enum_name,
@@ -1614,8 +1609,7 @@ pub fn verify_tooling_with_purdom(g: &CoreGrammar, output: &BackendOutput) -> Re
         .find(|f| f.path == hl_path)
         .ok_or_else(|| format!("missing `{hl_path}`"))?;
     let has_any_highlightable = g.tokens.iter().any(|t| !t.is_skip)
-        || g.rules
-            .iter()
+        || g.all_rules()
             .any(|r| r.items.iter().any(|it| matches!(it, GrammarItem::Lit(_))));
     if has_any_highlightable && hl_file.contents.trim().is_empty() {
         return Err(format!("`{hl_path}` is empty for grammar `{}`", g.name));
@@ -1672,6 +1666,27 @@ pub fn verify_tooling_with_purdom(g: &CoreGrammar, output: &BackendOutput) -> Re
     if paren_depth != 0 || bracket_depth != 0 {
         return Err(format!(
             "`{hl_path}` has unclosed delimiters (paren_depth={paren_depth}, bracket_depth={bracket_depth})"
+        ));
+    }
+
+    // 4. Validate `{slug}.unparse.txt` exists and covers every sealed production across all
+    //    nonterminals (prevents silent truncation on multi-nonterminal grammars).
+    let unparse_path = format!("{slug}.unparse.txt");
+    let unparse_file = output
+        .files
+        .iter()
+        .find(|f| f.path == unparse_path)
+        .ok_or_else(|| format!("missing `{unparse_path}`"))?;
+    let expected_rules = g.rule_count();
+    let emitted_rules = unparse_file
+        .contents
+        .lines()
+        .filter(|l| l.starts_with("level="))
+        .count();
+    if emitted_rules != expected_rules {
+        return Err(format!(
+            "`{unparse_path}` emitted {emitted_rules} rule(s), expected {expected_rules} across {} nonterminal(s)",
+            g.nonterms.len()
         ));
     }
 

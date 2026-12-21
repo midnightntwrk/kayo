@@ -715,6 +715,50 @@ theorem check_all_ident_chars_request_run (__k : Nat) (s : String) (idx : UInt64
   cases __kayo_fn_check_all_ident_chars_fuel __k s idx len <;> rfl
 
 
+theorem check_all_hex_chars_zero (s : String) (idx : UInt64) (len : UInt64) :
+    __kayo_fn_check_all_hex_chars_fuel 0 s idx len = .timeout := rfl
+
+theorem check_all_hex_chars_raw_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
+    runFuel kayo_check_all_hex_chars_step (__k + 1) (.call_check_all_hex_chars s idx len) =
+      tagOutcome kayo_check_all_hex_charsOut.ret_check_all_hex_chars (KayoProg.run (__kayo_body_check_all_hex_chars s idx len) (runFuel kayo_check_all_hex_chars_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_all_hex_chars s idx len) (runFuel kayo_check_all_hex_chars_step __k) kayo_check_all_hex_charsOut.ret_check_all_hex_chars
+
+theorem check_all_hex_chars_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
+    __kayo_fn_check_all_hex_chars_fuel (__k + 1) s idx len = KayoProg.run (__kayo_body_check_all_hex_chars s idx len) (runFuel kayo_check_all_hex_chars_step __k) := by
+  unfold __kayo_fn_check_all_hex_chars_fuel
+  rw [check_all_hex_chars_raw_succ]
+  cases KayoProg.run (__kayo_body_check_all_hex_chars s idx len) (runFuel kayo_check_all_hex_chars_step __k) <;> rfl
+
+theorem check_all_hex_chars_dispatch (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
+    runFuel kayo_check_all_hex_chars_step __k (.call_check_all_hex_chars s idx len) = tagOutcome kayo_check_all_hex_charsOut.ret_check_all_hex_chars (__kayo_fn_check_all_hex_chars_fuel __k s idx len) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [check_all_hex_chars_raw_succ, check_all_hex_chars_succ]
+
+theorem check_all_hex_chars_return_tag (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_check_all_hex_charsOut)
+    (__h : runFuel kayo_check_all_hex_chars_step __k (.call_check_all_hex_chars s idx len) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_check_all_hex_chars __v ∧ __kayo_fn_check_all_hex_chars_fuel __k s idx len = .ok __v := by
+  rw [check_all_hex_chars_dispatch] at __h
+  cases __r : __kayo_fn_check_all_hex_chars_fuel __k s idx len <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem check_all_hex_chars_request_eval {ε : Type} (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
+    KayoProg.eval (__kayo_req_check_all_hex_chars (ε := ε) s idx len) (runFuel kayo_check_all_hex_chars_step __k) =
+      match __kayo_fn_check_all_hex_chars_fuel __k s idx len with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_check_all_hex_chars KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_all_hex_chars_dispatch]
+  cases __kayo_fn_check_all_hex_chars_fuel __k s idx len <;> rfl
+
+theorem check_all_hex_chars_request_run (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
+    KayoProg.run (__kayo_req_check_all_hex_chars (ε := Empty) s idx len) (runFuel kayo_check_all_hex_chars_step __k) = __kayo_fn_check_all_hex_chars_fuel __k s idx len := by
+  unfold KayoProg.run
+  rw [check_all_hex_chars_request_eval]
+  cases __kayo_fn_check_all_hex_chars_fuel __k s idx len <;> rfl
+
+
 theorem parse_dec_str_loop_zero (s : String) (idx : UInt64) (len : UInt64) (radix : Int) (acc : Int) (saw_digit : Bool) :
     __kayo_fn_parse_dec_str_loop_fuel 0 s idx len radix acc saw_digit = .timeout := rfl
 

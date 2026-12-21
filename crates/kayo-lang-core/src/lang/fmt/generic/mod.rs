@@ -32,11 +32,11 @@ pub(crate) use print::{
     verify_grammar_cst_idempotent,
 };
 pub use pipeline::{
-    GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_range,
-    format_grammar_resilient, format_grammar_source, format_grammar_source_detailed,
-    format_grammar_source_detailed_with_lr_hits, format_grammar_source_with_lints,
-    format_grammar_source_with_mutant, lint_grammar_smashed_lines,
-    try_format_grammar_source_detailed_with_lr_hits,
+    FormatCowOutput, GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_range,
+    format_grammar_resilient, format_grammar_source, format_grammar_source_cow_with_lints,
+    format_grammar_source_detailed, format_grammar_source_detailed_with_lr_hits,
+    format_grammar_source_with_lints, format_grammar_source_with_mutant,
+    lint_grammar_smashed_lines, try_format_grammar_source_detailed_with_lr_hits,
 };
 pub(crate) use pipeline::{
     format_parsed_with_runtime, format_range_from_parsed, format_resilient_from_parsed,

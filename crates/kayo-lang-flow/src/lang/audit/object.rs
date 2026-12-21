@@ -161,6 +161,7 @@ impl Driver<'_> {
                         timeout_secs: self.timeout.as_secs(),
                         budget: KORE_LEAN_BUDGET,
                     }),
+                    1,
                     || {
                         vec![match leg {
                             CompareLeg::CoreEval => reference.clone(),

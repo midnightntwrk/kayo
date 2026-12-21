@@ -1,0 +1,38 @@
+// 226: Multi-leg parity for `HexStr: Str = "0x[0-9a-f]+"` (>64-bit hex strings must remain `Str`),
+// fixed-width/uppercase hex tokens, and nullable token DFAs (`"a*"` must reject empty token `""`).
+
+tokens HexNullLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(hex)]
+    HexStr: Str = "0x[0-9a-f]+",
+    #[highlight(hex)]
+    Hex4: U32 = "0x[0-9a-f]{4}",
+    #[highlight(hex)]
+    HexUpper: U32 = "0x[0-9A-F]+",
+    #[highlight(identifier)]
+    OptA: Str = "a*",
+}
+
+enum HexNullAst {
+    StrHex(Str),
+    Fixed4(U32),
+    UpperHex(U32),
+    As(Str),
+}
+
+grammar HexNullLang: HexNullLex <-> HexNullAst {
+    "s" HexStr(h) <-> HexNullAst::StrHex(h);
+    "f" Hex4(v) <-> HexNullAst::Fixed4(v);
+    "u" HexUpper(v) <-> HexNullAst::UpperHex(v);
+    "a" OptA(s) <-> HexNullAst::As(s);
+}
+
+test grammar_hex_str_and_nullable_dfa {
+    let long_hex = HexNullLang_parse(["s", "0x1234567890abcdef1234567890abcdef"]);
+    let fixed4 = HexNullLang_parse(["f", "0x00ff"]);
+    let upper = HexNullLang_parse(["u", "0xAB"]);
+    let ok_a = HexNullLang_parse(["a", "aaa"]);
+    let bad_empty_a = HexNullLang_parse(["a", ""]);
+    ((long_hex, fixed4), (upper, (ok_a, bad_empty_a)))
+}

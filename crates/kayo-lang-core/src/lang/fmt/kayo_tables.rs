@@ -32,8 +32,16 @@ pub(crate) static KAYO_LANG_TABLES_BIN: &[u8] = include_bytes!("kayo_lang_tables
 /// Precompiled `kayo-lang` CST parser + declarative formatter engine loaded once from static tables.
 pub(crate) struct KayoLangEngine {
     /// BLAKE3 digest of `(canon_core_grammar(KayoLang), fmt_policy_blake3)` proving freshness.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read directly from KLT3 header in production; verified in tests")
+    )]
     pub(crate) syntax_digest: [u8; 32],
     /// Exact World-2 `fmt_policy_blake3` for clean-index & CAS invalidation.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read directly from KLT3 header in production; verified in tests")
+    )]
     pub(crate) fmt_policy_blake3: String,
     /// Compiled dense `LALR(1)` + `FastDfa` runtime.
     pub(crate) runtime: Arc<CompiledGrammarRuntime>,
@@ -54,6 +62,27 @@ pub(crate) fn kayo_lang_engine() -> &'static KayoLangEngine {
         decode_kayo_lang_tables(KAYO_LANG_TABLES_BIN)
             .expect("embedded kayo_lang_tables.bin must decode cleanly")
     })
+}
+
+/// Reads the 32-byte `syntax_digest` directly from the `KLT3` header without decoding tables.
+#[must_use]
+pub(crate) fn kayo_lang_tables_digest_header() -> [u8; 32] {
+    debug_assert!(KAYO_LANG_TABLES_BIN.len() >= 38 && &KAYO_LANG_TABLES_BIN[..4] == MAGIC);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&KAYO_LANG_TABLES_BIN[4..36]);
+    out
+}
+
+/// Reads `fmt_policy_blake3` directly from the `KLT3` header without decoding tables (~10 ns).
+#[must_use]
+pub(crate) fn kayo_lang_fmt_policy_blake3_header() -> &'static str {
+    debug_assert!(KAYO_LANG_TABLES_BIN.len() >= 38 && &KAYO_LANG_TABLES_BIN[..4] == MAGIC);
+    let len = usize::from(u16::from_le_bytes([
+        KAYO_LANG_TABLES_BIN[36],
+        KAYO_LANG_TABLES_BIN[37],
+    ]));
+    std::str::from_utf8(&KAYO_LANG_TABLES_BIN[38..38 + len])
+        .expect("embedded KLT3 header fmt_policy_blake3 must be valid UTF-8")
 }
 
 /// Computes the deterministic freshness digest for a `CoreGrammar` + its World-2 `format` policy.

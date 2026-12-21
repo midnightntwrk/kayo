@@ -988,12 +988,61 @@ fn rule_display_name(r: &super::core_ir::CoreGrammarRule, idx: usize) -> String 
     }
 }
 
-fn sync_grammar_rules_and_clear_table(g: &mut super::core_ir::CoreGrammar) {
-    g.rules = g
+fn grammar_nonterms_productive(g: &super::core_ir::CoreGrammar, required_nts: &[usize]) -> bool {
+    use super::core_ir::{GrammarItem, GrammarRepeat};
+    let n = g.nonterms.len();
+    if n == 0 {
+        return false;
+    }
+    let name_to_idx: std::collections::BTreeMap<&str, usize> = g
         .nonterms
         .iter()
-        .flat_map(|nt| nt.rules.iter().cloned())
+        .enumerate()
+        .map(|(i, nt)| (nt.name.as_str(), i))
         .collect();
+    let mut prod = vec![false; n];
+    loop {
+        let mut changed = false;
+        for (ni, nt) in g.nonterms.iter().enumerate() {
+            if prod[ni] {
+                continue;
+            }
+            let ok = nt.rules.iter().any(|r| {
+                r.items.iter().all(|it| match it {
+                    GrammarItem::NonTerm(_) => prod[ni],
+                    GrammarItem::TypedNonTerm {
+                        nonterm, repeat, ..
+                    } => match repeat {
+                        GrammarRepeat::Opt
+                        | GrammarRepeat::Many0
+                        | GrammarRepeat::Sep0(_)
+                        | GrammarRepeat::Sep0Trailing(_) => true,
+                        GrammarRepeat::One
+                        | GrammarRepeat::Many1
+                        | GrammarRepeat::Sep1(_)
+                        | GrammarRepeat::Sep1Trailing(_) => name_to_idx
+                            .get(nonterm.as_str())
+                            .is_some_and(|&idx| prod[idx]),
+                    },
+                    GrammarItem::Lit(_)
+                    | GrammarItem::TokCap { .. }
+                    | GrammarItem::TokVariant { .. }
+                    | GrammarItem::ByteRead { .. } => true,
+                })
+            });
+            if ok {
+                prod[ni] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    required_nts.iter().all(|&i| prod.get(i).copied().unwrap_or(false))
+}
+
+fn sync_grammar_rules_and_clear_table(g: &mut super::core_ir::CoreGrammar) {
     g.lr_table = None;
     g.clear_runtime_cache();
     g.lr_table = Some(crate::lang::grammar_lr::cached_lalr1_table(g));
@@ -1198,8 +1247,9 @@ fn generate_grammar_auto_mutants(
             }
         }
 
-        // (d) Rule drop across distinct nonterminals with >= 2 alternatives (when 2 alternatives,
-        //     only drop a rule if the remaining rule is non-recursive so the NT stays productive).
+        // (d) Rule drop across distinct nonterminals with >= 2 alternatives, filtering out any
+        //     drop that destroys CFG productivity of the mutated or start nonterminal via a
+        //     bottom-up productivity fixpoint across all nonterminals.
         for (ni, nt) in g.nonterms.iter().enumerate() {
             if drop_rules.len() >= cap {
                 break;
@@ -1211,20 +1261,12 @@ fn generate_grammar_auto_mutants(
                 if drop_rules.len() >= cap {
                     break;
                 }
-                if nt.rules.len() == 2 {
-                    let other = &nt.rules[1 - drop_idx];
-                    let other_is_self_rec = other.items.iter().any(|it| match it {
-                        GrammarItem::NonTerm(_) => true,
-                        GrammarItem::TypedNonTerm { nonterm, .. } => nonterm == &nt.name,
-                        _ => false,
-                    });
-                    if other_is_self_rec {
-                        continue;
-                    }
-                }
                 let rn = rule_display_name(&nt.rules[drop_idx], drop_idx);
                 let mut dg = g.clone();
                 dg.nonterms[ni].rules.remove(drop_idx);
+                if !grammar_nonterms_productive(&dg, &[0, ni]) {
+                    continue;
+                }
                 sync_grammar_rules_and_clear_table(&mut dg);
                 if try_push_grammar_candidate(
                     &baseline,

@@ -1078,10 +1078,42 @@ impl CompiledGrammarRuntime {
                 return (pos, had_non_ws);
             }
             let b = bytes[pos];
+            if self.comment_start_bytes[usize::from(b)] {
+                let mut comment_matched = 0usize;
+                for c in &self.comment_skips {
+                    if let Some(m) = c.dfa.longest_prefix(&bytes[pos..])
+                        && m > comment_matched
+                        && src.is_char_boundary(pos + m)
+                    {
+                        comment_matched = m;
+                    }
+                }
+                let mut ws_matched = 0usize;
+                for w in &self.ws_skips {
+                    if let Some(m) = w.longest_prefix(&bytes[pos..])
+                        && m > ws_matched
+                        && src.is_char_boundary(pos + m)
+                    {
+                        ws_matched = m;
+                    }
+                }
+                if comment_matched > 0 && comment_matched >= ws_matched {
+                    had_non_ws = true;
+                    pos += comment_matched;
+                    continue;
+                }
+                if ws_matched > 0 {
+                    pos += ws_matched;
+                    continue;
+                }
+            }
             // Zero-skip implicit ASCII whitespace (matches `u8::is_ascii_whitespace` in CoreEval/Native/Lean, including `\x0c`).
             if self.has_implicit_ws_skip && b.is_ascii_whitespace() {
                 pos += 1;
-                while pos < len && bytes[pos].is_ascii_whitespace() {
+                while pos < len
+                    && bytes[pos].is_ascii_whitespace()
+                    && !self.comment_start_bytes[usize::from(bytes[pos])]
+                {
                     pos += 1;
                 }
                 continue;
@@ -1089,31 +1121,20 @@ impl CompiledGrammarRuntime {
             // Fast path for ASCII whitespace when the grammar declares a sound `[ \t\r\n]+`-compatible skip token.
             if self.has_ws_skip && matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                 pos += 1;
-                while pos < len && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+                while pos < len
+                    && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n')
+                    && !self.comment_start_bytes[usize::from(bytes[pos])]
+                {
                     pos += 1;
                 }
                 continue;
-            }
-            if self.comment_start_bytes[usize::from(b)] {
-                let mut matched = 0usize;
-                for c in &self.comment_skips {
-                    if let Some(m) = c.dfa.longest_prefix(&bytes[pos..])
-                        && m > matched
-                    {
-                        matched = m;
-                    }
-                }
-                if matched > 0 {
-                    had_non_ws = true;
-                    pos += matched;
-                    continue;
-                }
             }
             if !self.ws_skips.is_empty() {
                 let mut matched = 0usize;
                 for w in &self.ws_skips {
                     if let Some(m) = w.longest_prefix(&bytes[pos..])
                         && m > matched
+                        && src.is_char_boundary(pos + m)
                     {
                         matched = m;
                     }
@@ -1408,46 +1429,14 @@ impl CompiledGrammarRuntime {
         let mut i = gap_start;
         while i < gap_end {
             let b = bytes[i];
-            if b == b'\n' {
-                out.push(ArenaTrivia {
-                    kind: TriviaKind::Newline,
-                    start: u32::try_from(i).unwrap_or(u32::MAX),
-                    len: 1,
-                });
-                i += 1;
-            } else if b == b'\r' {
-                let len = if i + 1 < gap_end && bytes[i + 1] == b'\n' {
-                    2
-                } else {
-                    1
-                };
-                out.push(ArenaTrivia {
-                    kind: TriviaKind::Newline,
-                    start: u32::try_from(i).unwrap_or(u32::MAX),
-                    len,
-                });
-                i += len as usize;
-            } else if matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
-                let start = i;
-                i += 1;
-                while i < gap_end && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c') {
-                    i += 1;
-                }
-                out.push(ArenaTrivia {
-                    kind: TriviaKind::Whitespace,
-                    start: u32::try_from(start).unwrap_or(u32::MAX),
-                    len: u32::try_from(i - start).unwrap_or(u32::MAX),
-                });
-            } else {
-                // Zero-Drop Trivia Conservation: try comment DFAs, then fallback to LineComment!
+            if had_non_ws && self.comment_start_bytes[usize::from(b)] {
                 let mut best: Option<(usize, bool)> = None;
-                if had_non_ws && self.comment_start_bytes[usize::from(b)] {
-                    for c in &self.comment_skips {
-                        if let Some(m) = c.dfa.longest_prefix(&bytes[i..gap_end])
-                            && best.is_none_or(|(bl, _)| m > bl)
-                        {
-                            best = Some((m, c.is_block));
-                        }
+                for c in &self.comment_skips {
+                    if let Some(m) = c.dfa.longest_prefix(&bytes[i..gap_end])
+                        && src.is_char_boundary(i + m)
+                        && best.is_none_or(|(bl, _)| m > bl)
+                    {
+                        best = Some((m, c.is_block));
                     }
                 }
                 if let Some((m, is_block)) = best {
@@ -1472,12 +1461,45 @@ impl CompiledGrammarRuntime {
                         continue;
                     }
                 }
+            }
+            if b == b'\n' {
+                out.push(ArenaTrivia {
+                    kind: TriviaKind::Newline,
+                    start: u32::try_from(i).unwrap_or(u32::MAX),
+                    len: 1,
+                });
+                i += 1;
+            } else if b == b'\r' {
+                let len = if i + 1 < gap_end && bytes[i + 1] == b'\n' {
+                    2
+                } else {
+                    1
+                };
+                out.push(ArenaTrivia {
+                    kind: TriviaKind::Newline,
+                    start: u32::try_from(i).unwrap_or(u32::MAX),
+                    len,
+                });
+                i += len as usize;
+            } else if matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
                 let start = i;
                 i += 1;
                 while i < gap_end
-                    && bytes[i] != b'\n'
-                    && !(bytes[i] == b'\r' && i + 1 < gap_end && bytes[i + 1] == b'\n')
+                    && matches!(bytes[i], b' ' | b'\t' | b'\x0b' | b'\x0c')
+                    && !(had_non_ws && self.comment_start_bytes[usize::from(bytes[i])])
                 {
+                    i += 1;
+                }
+                out.push(ArenaTrivia {
+                    kind: TriviaKind::Whitespace,
+                    start: u32::try_from(start).unwrap_or(u32::MAX),
+                    len: u32::try_from(i - start).unwrap_or(u32::MAX),
+                });
+            } else {
+                // Zero-Drop Trivia Conservation fallback: preserve unrecognized trivia as LineComment.
+                let start = i;
+                i += 1;
+                while i < gap_end && bytes[i] != b'\n' && bytes[i] != b'\r' {
                     i += 1;
                 }
                 out.push(ArenaTrivia {
@@ -2213,8 +2235,7 @@ fn find_rule_child_bindings(
                 .find(|r| &r.rhs == rhs && r.items.len() == rhs_len)
         })
         .or_else(|| {
-            g.rules
-                .iter()
+            g.all_rules()
                 .find(|r| &r.rhs == rhs && r.items.len() == rhs_len)
         });
     let Some(rule) = matching_rule else {

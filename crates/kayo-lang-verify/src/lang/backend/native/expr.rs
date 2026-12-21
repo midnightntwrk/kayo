@@ -1337,11 +1337,7 @@ impl<'a> EmitCtx<'a> {
                     format!("__kayo_fn_{callee}({})?", rendered.join(", "))
                 }
             },
-            CalleeTarget::Builtin(_) => {
-                format!(
-                    "return Err(KayoError::Unsupported(String::from({callee:?})))"
-                )
-            }
+            CalleeTarget::Builtin(_) => "return Err(\"unsupported-builtin\")".to_owned(),
         }
     }
 

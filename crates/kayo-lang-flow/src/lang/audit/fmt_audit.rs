@@ -367,14 +367,14 @@ impl Fmt2dAccumulator {
         &mut self,
         entry: &Fmt2dCacheEntry,
         prod_prefix: &str,
-        track_lint_and_dirty: bool,
+        credit_corpus_trivia_and_lints: bool,
         fmt_fired_rules: &mut BTreeSet<String>,
     ) {
         for k in &entry.lr_conflicts_hit {
             fmt_fired_rules.insert(format!("fmt_lr_conflict::{k}"));
             self.lr_conflicts_hit.insert(k.clone());
         }
-        if track_lint_and_dirty && !entry.unchanged {
+        if credit_corpus_trivia_and_lints && !entry.unchanged {
             self.dirty_transform_cases += 1;
         }
         for p in &entry.prods_hit {
@@ -387,23 +387,26 @@ impl Fmt2dAccumulator {
         }
         self.term_pairs_hit
             .extend(entry.token_term_pairs_hit.iter().copied());
-        for sh_name in &entry.trivia_shapes_hit {
-            fmt_fired_rules.insert(format!("fmt_trivia::{sh_name}"));
-            if let Some(sh) = parse_trivia_shape(sh_name) {
-                self.trivia_shapes_hit.insert(sh);
+        // Only corpus entries (not untouched canonical `spec/*.kayo` files) may satisfy 1D/2D
+        // trivia, merge-hazard, and lint obligations — preventing canonical self-hosted spec files
+        // from masking missing formatter corpus entries.
+        if credit_corpus_trivia_and_lints {
+            for sh_name in &entry.trivia_shapes_hit {
+                fmt_fired_rules.insert(format!("fmt_trivia::{sh_name}"));
+                if let Some(sh) = parse_trivia_shape(sh_name) {
+                    self.trivia_shapes_hit.insert(sh);
+                }
             }
-        }
-        for dt_key in &entry.directive_trivia_hits {
-            fmt_fired_rules.insert(dt_key.clone());
-            if let Some(pair) = parse_dir_trivia(dt_key) {
-                self.directive_trivia_hits.insert(pair);
+            for dt_key in &entry.directive_trivia_hits {
+                fmt_fired_rules.insert(dt_key.clone());
+                if let Some(pair) = parse_dir_trivia(dt_key) {
+                    self.directive_trivia_hits.insert(pair);
+                }
             }
-        }
-        for mh in &entry.merge_hazards_hit {
-            fmt_fired_rules.insert(format!("fmt_hazard::{mh}"));
-            self.merge_hazards_hit.insert(mh.clone());
-        }
-        if track_lint_and_dirty {
+            for mh in &entry.merge_hazards_hit {
+                fmt_fired_rules.insert(format!("fmt_hazard::{mh}"));
+                self.merge_hazards_hit.insert(mh.clone());
+            }
             let code = LintRule::SmashedLine.code().to_owned();
             if entry.has_lints {
                 fmt_fired_rules.insert(format!("fmt_lint::{code}"));

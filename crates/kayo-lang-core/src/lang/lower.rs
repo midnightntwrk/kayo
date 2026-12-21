@@ -1544,10 +1544,6 @@ impl<'a> Lower<'a> {
             source_kind: g.source_kind.clone(),
             ast_ty: g.ast_ty.clone(),
             tokens: g.tokens.clone(),
-            rules: nonterms
-                .iter()
-                .flat_map(|nt| nt.rules.iter().cloned())
-                .collect(),
             nonterms,
             token_dfas,
             lr_table: None,
