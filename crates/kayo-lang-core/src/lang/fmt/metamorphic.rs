@@ -1,23 +1,28 @@
 #![forbid(unsafe_code)]
 //! Universal metamorphic formatter verification operators.
 //!
-//! Exercises five grammar-agnostic properties over any compiled CST runtime & format policy:
+//! Exercises nine grammar-agnostic properties over any compiled CST runtime & format policy:
 //! 1. Prefix-truncation & token-deletion sweep (lossless CST + resilient formatter idempotence)
-//! 2. Product-space trivia injection (comments, block comments, `fmt: off` own-line/trailing, CRLF)
+//! 2. Product-space trivia & `kayo-fmt: off/on` automaton sweep (comments, mid-leading toggles, CRLF)
 //! 3. Declaration-isolation monotonicity (`fmt(A + "\n\n" + B)` preserves isolated `fmt(A)` and `fmt(B)`)
-//! 4. `format_range` boundary sweep (bounds, char boundaries, `fmt: off` respect, broken files)
-//! 5. Adversarial non-C synthetic DSL suite (`#`/`--` comments, `|`/`:`/`.` seps, non-C list names)
+//! 4. `format_range` boundary sweep (bounds, char boundaries, `fmt: off` respect, full-range parity)
+//! 5. Multiline steerable-list sweep
+//! 6. Adversarial non-C synthetic DSL suite (`#`/`--`/`{- -}` comments, `|`/`:`/`.` seps, non-C lists)
+//! 7. Purdom synthesis & delimiter-break sweep
+//! 8. DFA/LR merge-hazard sweep
+//! 9. Negative & adversarial trivia sweep
 
 use crate::lang::cst::{GrammarCstResult, parse_grammar_cst_with_runtime};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
 use crate::lang::fmt::generic::{
-    CompiledFormatPolicy, GenericFormatDetailed, PF_EBNF_SEP, PF_STEERABLE,
+    CompiledFormatPolicy, GenericFormatDetailed, PF_MAYBE_STEERABLE,
     format_grammar_cst_once, format_grammar_range, format_grammar_resilient, format_grammar_source,
     format_parsed_with_runtime, format_range_from_parsed, format_resilient_from_parsed,
     lint_arena_smashed_lines,
 };
 use crate::lang::fmt::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
+    check_verbatim_regions_fidelity_arena, synthesize_crlf_from_arena,
 };
 use crate::lang::syntax_tree::NodeId;
 use std::sync::OnceLock;
@@ -33,7 +38,7 @@ pub struct MetamorphicOpResult {
     pub failure: Option<String>,
 }
 
-/// Summary of all 5 universal metamorphic formatter operators.
+/// Summary of all 9 universal metamorphic formatter operators.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MetamorphicSuiteResult {
     /// Per-operator outcomes in deterministic order.
@@ -63,7 +68,7 @@ impl MetamorphicSuiteResult {
     }
 }
 
-/// Runs all 6 universal metamorphic formatter operators against `(rt, policy)` and a corpus of
+/// Runs all 9 universal metamorphic formatter operators against `(rt, policy)` and a corpus of
 /// valid source strings (sorted deterministically by caller or internally).
 #[must_use]
 pub(crate) fn run_metamorphic_suite(
@@ -85,6 +90,7 @@ pub(crate) fn run_metamorphic_suite(
     let picked = select_deterministic(&sample, 8);
     let sweep_sample = select_deterministic(&sample, 24);
 
+    let purdom_report = super::purdom::synthesize_purdom_report(rt);
     let results = vec![
         op_prefix_and_deletion_sweep(rt, policy, &picked),
         op_trivia_product_injection(rt, policy, &picked, verify_kayo_parser),
@@ -92,8 +98,20 @@ pub(crate) fn run_metamorphic_suite(
         op_format_range_boundary_sweep(rt, policy, &picked),
         op_steerable_multiline_sweep(rt, policy, &sweep_sample, verify_kayo_parser),
         op_adversarial_non_c_synthetic_suite(),
-        super::purdom::op_purdom_and_delim_break_sweep(rt, policy, &picked, verify_kayo_parser),
-        super::purdom::op_dfa_lr_merge_hazard_sweep(rt, policy, &picked, verify_kayo_parser),
+        super::purdom::op_purdom_and_delim_break_sweep(
+            rt,
+            policy,
+            &purdom_report,
+            &picked,
+            verify_kayo_parser,
+        ),
+        super::purdom::op_dfa_lr_merge_hazard_sweep(
+            rt,
+            policy,
+            &purdom_report,
+            &picked,
+            verify_kayo_parser,
+        ),
         super::purdom::op_negative_and_adversarial_trivia_sweep(rt, policy, &picked),
     ];
     MetamorphicSuiteResult { results }
@@ -328,6 +346,11 @@ pub(crate) fn check_resilient_invariants(
             comments_after.len()
         ));
     }
+    if let Err(detail) = check_verbatim_regions_fidelity_arena(&p1.arena, &p2.arena) {
+        return Err(format!(
+            "resilient formatter altered verbatim region: {detail}"
+        ));
+    }
     let r2 = format_resilient_from_parsed(rt, policy, &r1.formatted, &p2);
     if r2.formatted != r1.formatted {
         return Err("resilient formatter is not idempotent".to_owned());
@@ -375,6 +398,57 @@ pub(crate) fn detect_block_comment_delims(
     detect_all_block_comment_delims(rt).into_iter().next()
 }
 
+fn push_cartesian_toggle_variants(
+    base_parsed: &GrammarCstResult,
+    src: &str,
+    line_prefix: Option<&str>,
+    block_delims: Option<(&str, &str)>,
+    variants: &mut Vec<(&'static str, String)>,
+) {
+    let mut off_forms: Vec<String> = Vec::new();
+    let mut on_forms: Vec<String> = Vec::new();
+    if let Some(lp) = line_prefix {
+        off_forms.push(format!("{lp} kayo-fmt: off\n"));
+        on_forms.push(format!("{lp} kayo-fmt: on\n"));
+    }
+    if let Some((bo, bc)) = block_delims {
+        off_forms.push(format!("{bo} kayo-fmt: off {bc}"));
+        on_forms.push(format!("{bo} kayo-fmt: on {bc}"));
+    }
+    let interior_pair: Option<(usize, usize)> =
+        base_parsed.arena.tokens.windows(2).find_map(|w| {
+            let s0 = w[0].text_start as usize;
+            let s1 = w[1].text_start as usize;
+            let e1 = s1 + w[1].text_len as usize;
+            if w[0].text_len == 0
+                || w[1].text_len == 0
+                || e1 > src.len()
+                || !src.is_char_boundary(s0)
+                || !src.is_char_boundary(s1)
+                || !src.is_char_boundary(e1)
+            {
+                return None;
+            }
+            let t1 = &src[s1..e1];
+            matches!(t1, ")" | "}" | ";" | ",").then_some((s0, s1))
+        });
+    for off_s in &off_forms {
+        for on_s in &on_forms {
+            variants.push(("cartesian-leading-toggle", format!("{off_s} {on_s}{src}")));
+            if let Some((s0, s1)) = interior_pair {
+                variants.push((
+                    "cartesian-same-slot-toggle",
+                    format!("{} {off_s} {on_s}{}", &src[..s1], &src[s1..]),
+                ));
+                variants.push((
+                    "cartesian-split-token-toggle",
+                    format!("{} {off_s} {} {on_s}{}", &src[..s0], &src[s0..s1], &src[s1..]),
+                ));
+            }
+        }
+    }
+}
+
 /// Operator 2: Product-space trivia injection (own-line/trailing comments, newline block comments,
 /// own-line & trailing `kayo-fmt: off`, CRLF inside & outside `fmt: off`).
 #[expect(
@@ -415,11 +489,32 @@ fn op_trivia_product_injection(
                 ));
             }
             // 4. Own-line fmt: off + CRLF verbatim preservation inside off region.
-            let crlf_body = src.replace("\r\n", "\n").replace('\n', "\r\n");
+            let crlf_body = synthesize_crlf_from_arena(&base_parsed.arena);
             let off_block = format!(
                 "{lp} kayo-fmt: off\r\n{crlf_body}\r\n{lp} kayo-fmt: on\n"
             );
             variants.push(("fmt-off-own-line-crlf", off_block));
+            // 4b. Trivia-automaton product probes: multi-comment leading slices, misindented
+            //     comments inside `off..on` before `on`, comment-only `off..on`, and 2+ blank
+            //     lines (including whitespace-only blank lines) before `kayo-fmt: off` at BOF/EOF.
+            variants.push((
+                "trivia-automaton-comment-only-off-on",
+                format!(
+                    "{lp} active header\n{lp} kayo-fmt: off\n   {lp}   kept   aligned   comment\n\n   {lp}   second   kept\n{lp} kayo-fmt: on\n{src}"
+                ),
+            ));
+            variants.push((
+                "trivia-automaton-blank-lines-before-off-eof",
+                format!(
+                    "{src}\n\n   \n\n{lp} kayo-fmt: off\n  {lp}   verbatim   eof   note\n"
+                ),
+            ));
+            variants.push((
+                "trivia-automaton-comment-before-on",
+                format!(
+                    "{lp} kayo-fmt: off\n{src}\n      {lp}   keep   6-space   indent\n  {lp} kayo-fmt: on\n"
+                ),
+            ));
         }
         // 3. Newline block comment when grammar defines block comments.
         if let Some((bo, bc)) = block_delims {
@@ -428,17 +523,23 @@ fn op_trivia_product_injection(
                 format!("{bo} metamorphic block {bc}\n{src}"),
             ));
         }
-        // 5. Full CRLF normalization outside fmt: off.
-        let crlf_body = src.replace("\r\n", "\n").replace('\n', "\r\n");
+        // 5. Full CRLF normalization outside fmt: off (token-aware so strings/block comments stay intact).
+        let crlf_body = synthesize_crlf_from_arena(&base_parsed.arena);
         variants.push(("crlf-outside-fmt-off", crlf_body));
 
         // 6. Token-span-guided INTERIOR trivia injections (never inside strings/comments!):
         //    (a) newline block comment right before `;`, `,`, or `)`
         //    (b) own-line comment right before closing `}`, `]`, or `)`
         //    (c) trailing `// kayo-fmt: off` before an interior newline / statement
+        //    (d) trailing `/* kayo-fmt: off */` block comment before an interior newline / statement
+        //    (e) 2+ blank lines + whitespace blank line before `// kayo-fmt: off` right after `{`
+        //    (f) comment strictly inside `off..on` right before `// kayo-fmt: on` and `}`
         let mut injected_before_sep = false;
         let mut injected_before_close = false;
         let mut injected_interior_fmt_off = false;
+        let mut injected_trailing_block_fmt_off = false;
+        let mut injected_blanks_after_open_brace = false;
+        let mut injected_comment_before_on_close = false;
         for tok in &base_parsed.arena.tokens {
             let s = tok.text_start as usize;
             let e = s + tok.text_len as usize;
@@ -446,6 +547,30 @@ fn op_trivia_product_injection(
                 continue;
             }
             let text = &src[s..e];
+            if !injected_blanks_after_open_brace
+                && text == "{"
+                && let Some(lp) = line_prefix
+            {
+                injected_blanks_after_open_brace = true;
+                variants.push((
+                    "interior-double-blank-before-off-after-brace",
+                    format!("{}\n\n   \n{lp} kayo-fmt: off\n{}", &src[..e], &src[e..]),
+                ));
+            }
+            if !injected_comment_before_on_close
+                && text == "}"
+                && let Some(lp) = line_prefix
+            {
+                injected_comment_before_on_close = true;
+                variants.push((
+                    "interior-comment-before-on-at-close-brace",
+                    format!(
+                        "{}\n{lp} kayo-fmt: off\n      {lp}   keep   indent\n{lp} kayo-fmt: on\n{}",
+                        &src[..s],
+                        &src[s..]
+                    ),
+                ));
+            }
             if !injected_before_sep
                 && matches!(text, ";" | "," | ")")
                 && let Some((bo, bc)) = block_delims
@@ -466,9 +591,8 @@ fn op_trivia_product_injection(
                     format!("{}\n{lp} before-close\n{}", &src[..s], &src[s..]),
                 ));
             }
-            if !injected_interior_fmt_off
+            if (!injected_interior_fmt_off || !injected_trailing_block_fmt_off)
                 && matches!(text, ";" | ",")
-                && let Some(lp) = line_prefix
             {
                 let rest = &src[e..];
                 let ws_len = rest
@@ -482,19 +606,48 @@ fn op_trivia_product_injection(
                     usize::from(after_ws.starts_with('\n'))
                 };
                 if nl_len > 0 {
-                    injected_interior_fmt_off = true;
                     let nl = &after_ws[..nl_len];
                     let tail = &after_ws[nl_len..];
-                    variants.push((
-                        "interior-trailing-fmt-off",
-                        format!("{} {lp} kayo-fmt: off{nl}{tail}", &src[..e]),
-                    ));
+                    if !injected_interior_fmt_off
+                        && let Some(lp) = line_prefix
+                    {
+                        injected_interior_fmt_off = true;
+                        variants.push((
+                            "interior-trailing-fmt-off",
+                            format!("{} {lp} kayo-fmt: off{nl}{tail}", &src[..e]),
+                        ));
+                    }
+                    if !injected_trailing_block_fmt_off
+                        && let Some((bo, bc)) = block_delims
+                    {
+                        injected_trailing_block_fmt_off = true;
+                        variants.push((
+                            "interior-trailing-block-fmt-off",
+                            format!("{} {bo} kayo-fmt: off {bc}{nl}{tail}", &src[..e]),
+                        ));
+                    }
                 }
             }
-            if injected_before_sep && injected_before_close && injected_interior_fmt_off {
+            if injected_before_sep
+                && injected_before_close
+                && injected_interior_fmt_off
+                && injected_trailing_block_fmt_off
+                && injected_blanks_after_open_brace
+                && injected_comment_before_on_close
+            {
                 break;
             }
         }
+
+        // 7. Compact Cartesian trivia-toggle sweep:
+        //    `{own-line, same-slot, split-token} × {off-line, off-block} × {on-line, on-block}`.
+        push_cartesian_toggle_variants(
+            &base_parsed,
+            src,
+            line_prefix,
+            block_delims,
+            &mut variants,
+        );
 
         for (label, candidate) in variants {
             let parsed = parse_grammar_cst_with_runtime(rt, &candidate, false);
@@ -502,14 +655,38 @@ fn op_trivia_product_injection(
                 continue;
             }
             probes += 1;
-            if let Err(err) =
-                verify_metamorphic_candidate(rt, policy, &candidate, &parsed, verify_kayo_parser)
+            match verify_metamorphic_candidate(rt, policy, &candidate, &parsed, verify_kayo_parser)
             {
-                return MetamorphicOpResult {
-                    id: ID,
-                    probes,
-                    failure: Some(format!("variant `{label}` failed oracle: {err}")),
-                };
+                Ok(det) => {
+                    if label == "crlf-outside-fmt-off"
+                        && det.formatted.contains('\r')
+                        && !src.contains('\r')
+                    {
+                        return MetamorphicOpResult {
+                            id: ID,
+                            probes,
+                            failure: Some(
+                                "variant `crlf-outside-fmt-off` retained raw '\\r' in formatted output"
+                                    .to_owned(),
+                            ),
+                        };
+                    }
+                }
+                Err(err) => {
+                    let preview_end = candidate
+                        .char_indices()
+                        .take_while(|&(i, _)| i < 240)
+                        .last()
+                        .map_or(0, |(i, c)| i + c.len_utf8());
+                    return MetamorphicOpResult {
+                        id: ID,
+                        probes,
+                        failure: Some(format!(
+                            "variant `{label}` failed oracle: {err} (input={:?})",
+                            &candidate[..preview_end]
+                        )),
+                    };
+                }
             }
         }
 
@@ -871,7 +1048,7 @@ fn op_steerable_multiline_sweep(
             let Some((_, pf)) = policy.prod_info_for(nd.kind) else {
                 continue;
             };
-            if (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) == 0
+            if (pf.flags & PF_MAYBE_STEERABLE) == 0
                 || nd.has_any_newline()
                 || nd.full_len == 0
             {
@@ -939,7 +1116,10 @@ fn op_steerable_multiline_sweep(
 }
 
 /// Operator 4: `format_range` boundary sweep over valid, `fmt: off`, and broken inputs.
-#[expect(clippy::too_many_lines, reason = "sweeps full, empty, and partial sub-file ranges with prefix/suffix preservation checks")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "sweeps range bounds, canonical full-range parity, fmt-off protection, and broken files"
+)]
 fn op_format_range_boundary_sweep(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
@@ -950,7 +1130,26 @@ fn op_format_range_boundary_sweep(
     let line_prefix = detect_line_comment_prefix(rt);
 
     for &src in sources.iter().take(4) {
+        if let Ok(det) = format_parsed_with_runtime(rt, policy, src, &parse_grammar_cst_with_runtime(rt, src, false), None, false) {
+            let canon = det.formatted;
+            let p_canon = parse_grammar_cst_with_runtime(rt, &canon, false);
+            probes += 1;
+            if let Some(edit) = format_range_from_parsed(rt, policy, &canon, &p_canon, 0, canon.len())
+            {
+                return MetamorphicOpResult {
+                    id: ID,
+                    probes,
+                    failure: Some(format!(
+                        "format_range(0..len) disagreed with full-file canonical format: {edit:?}"
+                    )),
+                };
+            }
+        }
         let mut cases: Vec<(&str, String, bool)> = vec![("valid", src.to_owned(), true)];
+        let perturbed = src.replace("  ", "   ").replace(" = ", "   =   ");
+        if perturbed != src {
+            cases.push(("perturbed", perturbed, true));
+        }
         let half = src.len() / 2;
         let cut = (0..=half)
             .rev()
@@ -1012,15 +1211,6 @@ fn op_format_range_boundary_sweep(
                         edited.push_str(&text[..s]);
                         edited.push_str(&repl);
                         edited.push_str(&text[e..]);
-                        if !edited.starts_with(&text[..s]) || !edited.ends_with(&text[e..]) {
-                            return MetamorphicOpResult {
-                                id: ID,
-                                probes,
-                                failure: Some(format!(
-                                    "format_range failed prefix/suffix byte preservation for ({rs}..{re}) in `{label}`"
-                                )),
-                            };
-                        }
                         let after = parse_grammar_cst_with_runtime(rt, &edited, false);
                         if !after.is_ok() {
                             return MetamorphicOpResult {
@@ -1245,14 +1435,26 @@ grammar HLang: HLex <-> HExpr {
                 )),
             };
         }
-        if let Err(err) = format_grammar_range(g, &formatted, 0, formatted.len()) {
-            return MetamorphicOpResult {
-                id: ID,
-                probes,
-                failure: Some(format!(
-                    "synthetic DSL `{label}` format_grammar_range failed: {err}"
-                )),
-            };
+        match format_grammar_range(g, &formatted, 0, formatted.len()) {
+            Ok(None) => {}
+            Ok(Some(edit)) => {
+                return MetamorphicOpResult {
+                    id: ID,
+                    probes,
+                    failure: Some(format!(
+                        "synthetic DSL `{label}` format_grammar_range(0..len) disagreed with full format: {edit:?}"
+                    )),
+                };
+            }
+            Err(err) => {
+                return MetamorphicOpResult {
+                    id: ID,
+                    probes,
+                    failure: Some(format!(
+                        "synthetic DSL `{label}` format_grammar_range failed: {err}"
+                    )),
+                };
+            }
         }
     }
 

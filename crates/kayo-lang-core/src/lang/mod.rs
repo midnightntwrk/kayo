@@ -22,6 +22,7 @@ pub mod cst_runtime;
 pub mod desugar;
 pub mod diagnostics;
 pub mod fmt;
+pub mod grammar_gen;
 pub mod grammar_lr;
 pub mod hash;
 pub mod ide;

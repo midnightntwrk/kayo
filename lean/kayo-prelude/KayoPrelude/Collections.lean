@@ -247,22 +247,28 @@ def kayoTemporalScan {α β : Type} (xs : List α) (chk : α → List α → α 
   scanI xs
 
 def kayoParseIntTok (s : String) : Option Int :=
-  let clean := s.toList.filter (· != '_')
-  let (negative, rest) := match clean with
-    | '-' :: ds => (true, ds)
-    | ds => (false, ds)
-  let (base, digits) := match rest with
-    | '0' :: 'x' :: ds | '0' :: 'X' :: ds => (16, ds)
-    | ds => (10, ds)
-  if digits.isEmpty then none
-  else do
-    let n ← digits.foldlM (fun acc c => do
-      let d ← if c >= '0' && c <= '9' then some (c.toNat - '0'.toNat)
-        else if c >= 'a' && c <= 'f' then some (10 + c.toNat - 'a'.toNat)
-        else if c >= 'A' && c <= 'F' then some (10 + c.toNat - 'A'.toNat)
-        else none
-      if d < base then some (acc * base + d) else none) (0 : Nat)
-    pure (if negative then Int.negOfNat n else Int.ofNat n)
+  let rec goHex (acc : Nat) (seen : Bool) : List Char → Option Nat
+    | [] => if seen then some acc else none
+    | c :: rest =>
+      if c == '_' then goHex acc seen rest
+      else if c >= '0' && c <= '9' then goHex (acc * 16 + (c.toNat - '0'.toNat)) true rest
+      else if c >= 'a' && c <= 'f' then goHex (acc * 16 + (10 + c.toNat - 'a'.toNat)) true rest
+      else if c >= 'A' && c <= 'F' then goHex (acc * 16 + (10 + c.toNat - 'A'.toNat)) true rest
+      else none
+  let rec goDec (acc : Nat) (seen : Bool) : List Char → Option Nat
+    | [] => if seen then some acc else none
+    | c :: rest =>
+      if c == '_' then goDec acc seen rest
+      else if c.isDigit then goDec (acc * 10 + (c.toNat - '0'.toNat)) true rest
+      else none
+  let (neg, afterSign) := match s.toList with
+    | '-' :: cs => (true, cs)
+    | '+' :: cs => (false, cs)
+    | cs => (false, cs)
+  let mag := match afterSign with
+    | '0' :: 'x' :: rest | '0' :: 'X' :: rest => goHex 0 false rest
+    | rest => goDec 0 false rest
+  mag.map (fun n => if neg then Int.negOfNat n else Int.ofNat n)
 
 def kayoStrStartsWith (a b : String) : Bool := a.startsWith b
 def kayoStrEndsWith (a b : String) : Bool := a.endsWith b

@@ -939,7 +939,7 @@ fn default_tok_scope(ty: Option<KType>, pat: Str, is_skip: Bool) -> Str {
         "number"
     } else {
         match ty {
-            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64) => "number",
+            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256) => "number",
             Option::Some(KType::Str) => "ident",
             _ => "token",
         }
@@ -1210,7 +1210,8 @@ fn lower_rule_syms(
                 let (sh1, hm1) = ensure_helper_rules(h1, r1, seen_helpers, helpers);
                 let (sh2, hm2) = ensure_helper_rules(h0, r0, sh1, hm1);
                 let (lits2, ll2) = add_lit(sep, lits, lit_list);
-                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(h0)), List::push(binds, (v, pos)), sh2, hm2, lits2, hl_lits, ll2)
+                let hl_lits2 = Set::insert(hl_lits, sep);
+                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(h0)), List::push(binds, (v, pos)), sh2, hm2, lits2, hl_lits2, ll2)
             },
             KGrammarSym::TypedSep1(v, nt, raw_sep) => {
                 let sep = Str::unescape_lit(raw_sep);
@@ -1222,7 +1223,8 @@ fn lower_rule_syms(
                 ];
                 let (sh2, hm2) = ensure_helper_rules(h1, r1, seen_helpers, helpers);
                 let (lits2, ll2) = add_lit(sep, lits, lit_list);
-                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(h1)), List::push(binds, (v, pos)), sh2, hm2, lits2, hl_lits, ll2)
+                let hl_lits2 = Set::insert(hl_lits, sep);
+                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(h1)), List::push(binds, (v, pos)), sh2, hm2, lits2, hl_lits2, ll2)
             },
             KGrammarSym::TypedSep0Trailing(v, nt, raw_sep) | KGrammarSym::TypedSep1Trailing(v, nt, raw_sep) => {
                 // `{Nt "sep"?}+` = `sep1 sep?`; `{Nt "sep"?}*` = `ε | sep1 sep?`. The optional
@@ -1261,7 +1263,8 @@ fn lower_rule_syms(
                     h1t
                 };
                 let (lits2, ll2) = add_lit(sep, lits, lit_list);
-                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(top)), List::push(binds, (v, pos)), sh3, hm3, lits2, hl_lits, ll2)
+                let hl_lits2 = Set::insert(hl_lits, sep);
+                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(top)), List::push(binds, (v, pos)), sh3, hm3, lits2, hl_lits2, ll2)
             },
             KGrammarSym::TypedCall(v, nt, _) => lower_rule_syms(
                 cur_nt,
@@ -1358,27 +1361,75 @@ fn is_ascii_alnum_b(b: U8) -> Bool {
     is_ascii_alpha_b(b) || is_ascii_digit_b(b)
 }
 
-partial fn parse_dec_str_loop(s: Str, idx: U64, len: U64, acc: Int) -> Option<Int> {
+fn digit_val_for_radix(b: U8, radix: Int) -> Option<Int> {
+    if b >= 48 && b <= 57 {
+        Option::Some(U8::to_int(b - 48))
+    } else if radix == 16 && b >= 65 && b <= 70 {
+        Option::Some(U8::to_int(b - 65) + 10)
+    } else if radix == 16 && b >= 97 && b <= 102 {
+        Option::Some(U8::to_int(b - 97) + 10)
+    } else {
+        Option::None
+    }
+}
+
+partial fn parse_dec_str_loop(s: Str, idx: U64, len: U64, radix: Int, acc: Int, saw_digit: Bool) -> Option<Int> {
     if idx >= len {
-        Option::Some(acc)
+        if saw_digit {
+            Option::Some(acc)
+        } else {
+            Option::None
+        }
     } else {
         let b = Str::byte_at(s, idx)?;
         if b == 95 {
-            parse_dec_str_loop(s, idx + 1, len, acc)
-        } else if is_ascii_digit_b(b) {
-            parse_dec_str_loop(s, idx + 1, len, acc * 10 + U8::to_int(b - 48))
+            parse_dec_str_loop(s, idx + 1, len, radix, acc, saw_digit)
         } else {
-            Option::None
+            let d = digit_val_for_radix(b, radix)?;
+            parse_dec_str_loop(s, idx + 1, len, radix, acc * radix + d, true)
         }
     }
 }
 
-fn parse_dec_str(s: Str) -> Option<Int> {
-    let n = Str::len(s);
-    if n == 0 {
-        Option::None
+partial fn pat_has_hex_x(s: Str, idx: U64, len: U64) -> Bool {
+    if idx >= len {
+        false
     } else {
-        parse_dec_str_loop(s, 0, n, 0)
+        match Str::byte_at(s, idx) {
+            Option::Some(b) => if b == 120 || b == 88 {
+                true
+            } else {
+                pat_has_hex_x(s, idx + 1, len)
+            },
+            Option::None => false,
+        }
+    }
+}
+
+fn parse_dec_str(s: Str, allow_hex: Bool) -> Option<Int> {
+    let (neg, rest) = match Str::strip_prefix(s, "-") {
+        Option::Some(r) => (true, r),
+        Option::None => match Str::strip_prefix(s, "+") {
+            Option::Some(r) => (false, r),
+            Option::None => (false, s),
+        },
+    };
+    let (radix, body) = if allow_hex {
+        match Str::strip_prefix(rest, "0x") {
+            Option::Some(r) => (16, r),
+            Option::None => match Str::strip_prefix(rest, "0X") {
+                Option::Some(r) => (16, r),
+                Option::None => (10, rest),
+            },
+        }
+    } else {
+        (10, rest)
+    };
+    let v = parse_dec_str_loop(body, 0, Str::len(body), radix, 0, false)?;
+    if neg {
+        Option::Some(0 - v)
+    } else {
+        Option::Some(v)
     }
 }
 
@@ -1419,8 +1470,16 @@ fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal>
         }
     } else {
         match spec.ty {
-            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64) => {
-                let n = parse_dec_str(tok)?;
+            Option::Some(KType::Bool) => if tok == "true" {
+                Option::Some(KVal::Bool(true))
+            } else if tok == "false" {
+                Option::Some(KVal::Bool(false))
+            } else {
+                Option::None
+            },
+            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256) => {
+                let allow_hex = pat_has_hex_x(spec.pat, 0, Str::len(spec.pat));
+                let n = parse_dec_str(tok, allow_hex)?;
                 Option::Some(KVal::Int(KWidth::Int, n))
             },
             _ => if is_ident_str(tok) && !Set::contains(g.lits, tok) {

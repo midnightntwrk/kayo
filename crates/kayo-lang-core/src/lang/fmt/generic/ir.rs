@@ -123,16 +123,16 @@ pub(crate) enum FmtOp {
     SynthSep { sep_id: u16 },
     /// Ensures output is at start of a new line (no-op if empty or already at line start).
     Newline,
-    /// Ensures a blank line (`\n\n`) unless at start of file or suppressed by `BlockOpenMark`.
+    /// Ensures a blank line (`\n\n`) unless at start of file or suppressed by `BlockOpenNewline`.
     BlankLine,
-    /// Marks that a multiline block `{` just opened (`{\n`), suppressing an immediately
-    /// following `BlankLine`; cleared by any token, comment, or verbatim emission.
-    BlockOpenMark,
+    /// Ensures a newline AND marks that a multiline block `{` just opened (`{\n`), suppressing an
+    /// immediately following `BlankLine`; cleared by any token, comment, or verbatim emission.
+    BlockOpenNewline,
     /// Increases indentation by 1 level (does NOT flush `pending_trailing`).
     Indent,
     /// Decreases indentation by 1 level (does NOT flush `pending_trailing`).
     Dedent,
-    /// Opens a single-line steerable list span (`meta_idx` indexes `LoweredStream::list_spans`).
+    /// Opens a single-line steerable list span (`meta_idx` indexes the sink's list-span table).
     ListSpanStart { meta_idx: u32 },
     /// Closes the innermost single-line steerable list span and evaluates `smashed-line` lint.
     ListSpanEnd,
@@ -140,9 +140,20 @@ pub(crate) enum FmtOp {
 
 const _: () = assert!(std::mem::size_of::<FmtOp>() == 8);
 
-/// Complete lowered IR stream produced by Pass 1 (`lower.rs`).
-#[derive(Debug, Default)]
-pub(crate) struct LoweredStream {
-    pub(crate) ops: Vec<FmtOp>,
-    pub(crate) list_spans: Vec<ListSpanMeta>,
+/// Zero-allocation streaming sink consumed directly by Pass 1 (`lower.rs`, `FMT-31`).
+///
+/// Implemented by `Printer<'a, S>` via a 1-op peephole buffer (streaming directly into
+/// `EmitSink`, fail-fast `VerifySink`, or `LintOnlySink` with zero intermediate `Vec<FmtOp>`
+/// allocation!).
+pub(super) trait OpSink {
+    fn op_count(&self) -> usize;
+    fn last_op(&self) -> Option<FmtOp>;
+    fn last_op_mut(&mut self) -> Option<&mut FmtOp>;
+    fn push_op(&mut self, op: FmtOp);
+    fn push_list_span(&mut self, meta: ListSpanMeta) -> u32;
+    fn coverage_mut(&mut self) -> &mut super::coverage::GenericFmtCoverage;
+    #[inline]
+    fn aborted(&self) -> bool {
+        false
+    }
 }

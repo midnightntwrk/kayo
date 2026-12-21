@@ -4,11 +4,14 @@
 
 mod expr;
 mod grammar;
+mod grammar_codec;
 mod grammar_ddg;
 mod machine;
 mod pattern;
 mod stdlib;
 mod wasm_hooks;
+
+pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};
 
 #[doc(hidden)]
 pub use wasm_hooks::{component_val_to_val, eval_wasm_hook_runtime, val_to_component_val};
@@ -655,33 +658,6 @@ pub fn check_constants(program: &CoreProgram) -> Result<(), String> {
     initialize_constants(&function_world(program, &BTreeMap::new()))
 }
 
-#[doc(hidden)]
-pub fn grammar_roundtrip(
-    program: &CoreProgram,
-    g: &CoreGrammar,
-    source: &str,
-) -> Result<(), String> {
-    let world = function_world(program, &BTreeMap::new());
-    initialize_constants(&world)?;
-    let Val::Some(ast) = grammar::grammar_parse_str(g, source, &world) else {
-        return Err("AST parse refused".into());
-    };
-    let text = if g.is_data_dependent() {
-        grammar_ddg::unparse_ddg_str(g, &ast, &world)
-    } else {
-        crate::lang::cst::unparse_ast(g, &ast)
-    }
-    .ok_or("AST unparse refused")?;
-    if grammar::grammar_parse_str(g, &text, &world) != Val::Some(ast) {
-        return Err(format!("AST roundtrip mismatch on {text:?}"));
-    }
-    let tree = crate::lang::cst::cst_tree_from_green(g, source).ok_or("CST parse refused")?;
-    if crate::lang::cst::unparse_cst(&tree) != source {
-        return Err("CST roundtrip mismatch".into());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[test]
 fn incomplete_hook_arguments_and_results_preserve_depth_limit() {
@@ -712,3 +688,4 @@ fn incomplete_hook_arguments_and_results_preserve_depth_limit() {
         .join()
         .expect("depth test");
 }
+

@@ -1,6 +1,6 @@
 use super::{AuditSettings, BTreeMap, CodecPolicyRequirement as Policy, CoreProgram, SpecProperty};
 use crate::lang::{
-    core_eval::{EvalOutcome, Val, eval_fn_with_coverage, grammar_roundtrip},
+    core_eval::{EvalOutcome, Val, eval_fn_with_coverage, grammar_codec_laws},
     core_ir::{BitField, IntWidth, MappingDecl, Pat, TypeExpr as T, VariantKind},
 };
 
@@ -52,24 +52,32 @@ pub(super) fn inspect(
             rows.push(row);
         }
     }
-    for g in &core.grammars {
+    for (gi, g) in core.grammars.iter().enumerate() {
         let p = policy(&g.name);
         if p == Policy::Any {
             continue;
         }
-        let mut failures = vec![];
-        for (case, source) in sources {
-            if let Err(err) = grammar_roundtrip(core, g, source) {
-                failures.push(format!("{case} {err}"));
-            }
-        }
-        let count = sources.len();
-        if count == 0 {
+        // When a spec declares multiple grammars, feed the spec's source corpus only to the
+        // primary grammar (`gi == 0`); secondary grammars still run full synthetic L1-L4 codec laws.
+        let grammar_sources: &[(String, String)] = if gi == 0 { sources } else { &[] };
+        let rep = grammar_codec_laws(core, g, p == Policy::Bijective, grammar_sources);
+        let mut failures = rep.failures;
+        if gi == 0
+            && sources.is_empty()
+            && !matches!(
+                g.source_kind,
+                crate::lang::core_ir::GrammarSourceKind::Bytes
+            )
+        {
             failures.push("no positive source cases for grammar roundtrip".into());
+        } else if rep.positive_probes == 0 {
+            failures.push("no positive corpus or synthesized probes for grammar codec check".into());
         }
         let mut row = SpecProperty::new("codec_policy", p, &format!("{id}::{}", g.name), failures);
+        let synth_pos = rep.positive_probes.saturating_sub(rep.corpus_checked);
         row.evidence.push(format!(
-            "AST and lossless CST roundtrips on {count} positive source file(s)"
+            "{} L1-L4 codec laws verified on {} positive source file(s) (+{} synthetic positive, {} negative probes)",
+            rep.tier, rep.corpus_checked, synth_pos, rep.negative_probes
         ));
         rows.push(row);
     }

@@ -1,0 +1,46 @@
+// TDD corpus fixture for Tier-C Str `where { requires ... }` unparse guard enforcement
+// and `codec_policy = "bijective"` verification on Tier A/C grammars.
+
+tokens GuardLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+
+enum PosNum {
+    Pos(Int),
+}
+
+grammar GuardedStr: GuardLex <-> PosNum {
+    PosNum {
+        Num(n) <-> PosNum::Pos(n) where { requires n > 0; };
+    }
+}
+
+enum ParensExpr {
+    Lit(Int),
+    Add(ParensExpr, ParensExpr),
+}
+
+// Intentionally non-bijective (parentheses are dropped in AST):
+// `codec_policy = "bijective"` MUST detect `"( 0 )"` -> `"0"`.
+grammar NonBijectiveParens: GuardLex <-> ParensExpr {
+    ParensExpr {
+        Num(n) <-> ParensExpr::Lit(n);
+        "(" e:ParensExpr ")" <-> e;
+        a:ParensExpr "+" b:ParensExpr <-> ParensExpr::Add(a, b);
+
+        precedence {
+            left ParensExpr::Add;
+        }
+    }
+}
+
+test tier_c_str_guard_roundtrip {
+    let ok = GuardedStr_parse_str("42");
+    let bad = GuardedStr_parse_str("0");
+    let rt = match ok {
+        Option::Some(v) => GuardedStr_parse_str(GuardedStr_unparse(v)) == Option::Some(v),
+        Option::None => false,
+    };
+    (rt, bad == Option::None)
+}

@@ -51,13 +51,13 @@ pub struct GitScopeArgs {
 /// Optional compiler-verified cleanup & cache control flags for `kayo fmt`.
 #[derive(Debug, Default, Args)]
 pub struct CleanupArgs {
-    /// Disable local stat+BLAKE3 `O(1)` `--check` memoization (`FMT-22`).
+    /// Disable local stat+BLAKE3 `O(1)` `--check` memoization.
     #[arg(long)]
     pub no_cache: bool,
-    /// Opt-in compiler-verified cleanup: auto-expand `smashed-line` lists (`FMT-8`).
+    /// Opt-in compiler-verified cleanup: auto-expand `smashed-line` lists.
     #[arg(long)]
     pub expand_smashed: bool,
-    /// Opt-in compiler-verified cleanup: sort contiguous top-level `import` blocks (`FMT-8`).
+    /// Opt-in compiler-verified cleanup: sort contiguous top-level `import` blocks.
     #[arg(long)]
     pub sort_imports: bool,
 }
@@ -89,7 +89,7 @@ pub struct FmtArgs {
     /// Optional `.kayo` specification or `kayo.toml` defining a `grammar` to format files of that user DSL.
     #[arg(long)]
     pub spec: Option<PathBuf>,
-    /// Grammar name to select when `--spec` defines multiple `grammar` declarations (`FMT-28a`).
+    /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
     #[arg(long)]
     pub grammar: Option<String>,
     /// Git & corpus-filtering scope flags.
@@ -1571,7 +1571,7 @@ fn collect_targets(
         }
         if entry.file_type()?.is_dir() {
             collect_targets(&child, router, out)?;
-        } else if router.matches_path(&child) {
+        } else if !child.is_dir() && router.matches_path(&child) {
             out.push(child);
         }
     }

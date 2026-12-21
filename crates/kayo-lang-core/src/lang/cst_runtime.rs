@@ -144,26 +144,27 @@ impl FastDfa {
     }
 
     /// Synthesizes a short, readable, valid UTF-8 token accepted by this DFA that is NOT in
-    /// `forbidden` (used by Purdom '72 grammar-driven sentence generation — `FMT-30b`).
+    /// `forbidden` (used by Purdom '72 grammar-driven sentence generation).
     pub(crate) fn find_shortest_accepted(
         &self,
         forbidden: &BTreeSet<String>,
     ) -> Option<String> {
         use std::collections::VecDeque;
 
-        const PREFERRED_BYTES: &[u8] = b"a0_\"x1b2c3A9-+.!#$%&'()*,/:;<=>?@[\\]^`{|}~BCDEFGHIJKLMNOPQRSTUVWXYZdefghijklmnopqrstuvwyz45678 ";
+        const PREFERRED_BYTES: &[u8] = b"a0_\"x1b2c3A9-+.!#$%&'()*,/:;<=>?@[\\]^`{|}~BCDEFGHIJKLMNOPQRSTUVWXYZdefghijklmnopqrstuvwyz45678 \t\n\r";
         if self.accept.is_empty() {
             return None;
         }
         // Prefer readable lowercase/digit/quote/punctuation ASCII bytes so generated sentences
-        // are human-readable and avoid control characters.
+        // are human-readable and avoid control characters, falling back to full UTF-8 bytes when
+        // a token matches non-ASCII characters (e.g. Greek letters or Unicode arrows).
         let mut queue: VecDeque<(u16, Vec<u8>)> = VecDeque::new();
         let mut visits = vec![0u8; self.accept.len()];
         queue.push_back((self.start, Vec::new()));
 
         let mut expansions = 0usize;
         while let Some((st, bytes)) = queue.pop_front() {
-            if expansions >= 512 {
+            if expansions >= 2048 {
                 break;
             }
             expansions += 1;
@@ -175,18 +176,30 @@ impl FastDfa {
             {
                 return Some(s.to_owned());
             }
-            if bytes.len() >= 16 {
+            if bytes.len() >= 64 {
                 continue;
             }
             let row = usize::from(st) * 256;
-            // First try preferred readable ASCII bytes, then any remaining printable ASCII.
+            let mut pushed = false;
             for &b in PREFERRED_BYTES {
                 let next = self.trans[row + usize::from(b)];
-                if next != u16::MAX && visits[usize::from(next)] < 4 {
+                if next != u16::MAX && visits[usize::from(next)] < 32 {
                     visits[usize::from(next)] += 1;
                     let mut nb = bytes.clone();
                     nb.push(b);
                     queue.push_back((next, nb));
+                    pushed = true;
+                }
+            }
+            if !pushed {
+                for b in 0x80u8..=0xFFu8 {
+                    let next = self.trans[row + usize::from(b)];
+                    if next != u16::MAX && visits[usize::from(next)] < 8 {
+                        visits[usize::from(next)] += 1;
+                        let mut nb = bytes.clone();
+                        nb.push(b);
+                        queue.push_back((next, nb));
+                    }
                 }
             }
         }
@@ -194,8 +207,9 @@ impl FastDfa {
     }
 
     /// Synthesizes a short non-empty printable ASCII prefix that enters a live, NON-accepting
-    /// DFA state (e.g. `"\"a"`, `"/*"`, `"0x"`, `"1."`), for universal negative lexer testing
-    /// (`FMT-30b`).
+    /// DFA state (e.g. `"\"a"`, `"/*"`, `"0x"`, `"1."`), for universal negative lexer testing.
+    /// Prefers length >= 2 prefixes when reachable so multi-character incomplete tokens like
+    /// `"0x"` or `"0."` are not shadowed by single-digit `"0"`.
     pub(crate) fn find_non_accepting_prefix(&self) -> Option<String> {
         use std::collections::VecDeque;
 
@@ -208,6 +222,7 @@ impl FastDfa {
         seen[usize::from(self.start)] = true;
         queue.push_back((self.start, Vec::new()));
 
+        let mut len1_fallback: Option<String> = None;
         let mut expansions = 0usize;
         while let Some((st, bytes)) = queue.pop_front() {
             if expansions >= 256 {
@@ -218,7 +233,12 @@ impl FastDfa {
                 && !self.accept[usize::from(st)]
                 && let Ok(s) = std::str::from_utf8(&bytes)
             {
-                return Some(s.to_owned());
+                if bytes.len() >= 2 {
+                    return Some(s.to_owned());
+                }
+                if len1_fallback.is_none() {
+                    len1_fallback = Some(s.to_owned());
+                }
             }
             if bytes.len() >= 8 {
                 continue;
@@ -234,7 +254,7 @@ impl FastDfa {
                 }
             }
         }
-        None
+        len1_fallback
     }
 }
 
@@ -306,6 +326,7 @@ pub(crate) struct CompiledTokDfa {
 pub(crate) enum TokenValKind {
     Eof,
     Str,
+    Bool,
     Int(TypeExpr),
 }
 
@@ -320,6 +341,7 @@ pub(crate) struct CompiledGrammarRuntime {
     pub(crate) lex_classes: Vec<LexClassTable>,
     pub(crate) tok_dfas: Vec<CompiledTokDfa>,
     pub(crate) lex_class: Vec<u32>,
+    pub(crate) has_implicit_ws_skip: bool,
     pub(crate) has_ws_skip: bool,
     pub(crate) ws_skips: Vec<FastDfa>,
     pub(crate) comment_skips: Vec<SkipCommentDfa>,
@@ -354,7 +376,7 @@ impl CompiledGrammarRuntime {
         let num_nonterms = table.cfg.nonterms.len();
 
         let (actions, gotos) = build_dense_lr_tables(&table, num_states, num_terms, num_nonterms);
-        let (has_ws_skip, ws_skips, comment_skips, comment_start_bytes) =
+        let (has_implicit_ws_skip, has_ws_skip, ws_skips, comment_skips, comment_start_bytes) =
             build_skip_classifiers(g);
         let tok_dfas = build_active_tok_dfas(g, &table);
         let (lex_classes, lex_class) =
@@ -377,6 +399,7 @@ impl CompiledGrammarRuntime {
             lex_classes,
             tok_dfas,
             lex_class,
+            has_implicit_ws_skip,
             has_ws_skip,
             ws_skips,
             comment_skips,
@@ -407,21 +430,15 @@ impl CompiledGrammarRuntime {
         let num_nonterms = table.cfg.nonterms.len();
         let (actions, gotos) = build_dense_lr_tables(&table, num_states, num_terms, num_nonterms);
 
+        let has_implicit_ws_skip = skip_dfas.is_empty();
         let mut has_ws_skip = false;
         let mut ws_skips = Vec::new();
         let mut comment_skips = Vec::new();
         let mut comment_start_bytes = [false; 256];
         for (dfa, name, scope, is_block_hint) in skip_dfas {
             let fast = FastDfa::from_token_dfa(&dfa);
-            let accepts_only_ws = (0u8..=u8::MAX).all(|b| {
-                !fast.start_bytes[usize::from(b)]
-                    || matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c')
-            });
-            if accepts_only_ws {
-                if fast.start_bytes[usize::from(b' ')]
-                    && fast.start_bytes[usize::from(b'\n')]
-                    && fast.start_bytes[usize::from(b'\t')]
-                {
+            if dfa_accepts_only_ws(&fast) {
+                if ws_fast_path_is_sound(&fast) {
                     has_ws_skip = true;
                 }
                 ws_skips.push(fast);
@@ -476,6 +493,7 @@ impl CompiledGrammarRuntime {
             lex_classes,
             tok_dfas,
             lex_class,
+            has_implicit_ws_skip,
             has_ws_skip,
             ws_skips,
             comment_skips,
@@ -903,7 +921,15 @@ impl CompiledGrammarRuntime {
                 return (pos, had_non_ws);
             }
             let b = bytes[pos];
-            // Fast path for ASCII whitespace when the grammar declares a whitespace skip token.
+            // Zero-skip implicit ASCII whitespace (matches `u8::is_ascii_whitespace` in CoreEval/Native/Lean, including `\x0c`).
+            if self.has_implicit_ws_skip && b.is_ascii_whitespace() {
+                pos += 1;
+                while pos < len && bytes[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                continue;
+            }
+            // Fast path for ASCII whitespace when the grammar declares a sound `[ \t\r\n]+`-compatible skip token.
             if self.has_ws_skip && matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                 pos += 1;
                 while pos < len && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
@@ -994,6 +1020,13 @@ impl CompiledGrammarRuntime {
                 {
                     continue;
                 }
+                if sl.ends_word
+                    && rest_bytes
+                        .get(lit_bytes.len())
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    continue;
+                }
                 best_lit = Some((usize::from(sl.tid), lit_bytes.len()));
                 break;
             }
@@ -1008,6 +1041,9 @@ impl CompiledGrammarRuntime {
             let td = &self.tok_dfas[tok_idx];
             if let Some(len) = td.dfa.longest_prefix(rest_bytes)
                 && best_tok.is_none_or(|(_, bl)| len > bl)
+                && src
+                    .get(tok_start..tok_start + len)
+                    .is_some_and(|tok_s| self.token_val_is_valid(usize::from(td.tid), tok_s))
             {
                 best_tok = Some((usize::from(td.tid), len));
             }
@@ -1016,6 +1052,9 @@ impl CompiledGrammarRuntime {
             let td = &self.tok_dfas[usize::from(tok_idx)];
             if let Some(len) = td.dfa.longest_prefix(rest_bytes)
                 && best_tok.is_none_or(|(_, bl)| len > bl)
+                && src
+                    .get(tok_start..tok_start + len)
+                    .is_some_and(|tok_s| self.token_val_is_valid(usize::from(td.tid), tok_s))
             {
                 best_tok = Some((usize::from(td.tid), len));
             }
@@ -1057,8 +1096,40 @@ impl CompiledGrammarRuntime {
         match self.token_val_kinds.get(tid)? {
             TokenValKind::Eof => Some(Val::Unit),
             TokenValKind::Str => Some(Val::Str(text.to_owned())),
+            TokenValKind::Bool => match text {
+                "true" => Some(Val::Bool(true)),
+                "false" => Some(Val::Bool(false)),
+                _ => None,
+            },
             TokenValKind::Int(ty) => parse_int_token_for_type(ty, text),
         }
+    }
+
+    /// Zero-allocation typed-token range validator matching `CoreEval`, `Native`, and `Lean`
+    /// (`U8`..`U256`, `I64`, `Int`, `Bool`).
+    #[inline]
+    pub(crate) fn token_val_is_valid(&self, tid: usize, text: &str) -> bool {
+        match self.token_val_kinds.get(tid) {
+            Some(TokenValKind::Int(ty)) => parse_int_token_for_type(ty, text).is_some(),
+            Some(TokenValKind::Bool) => matches!(text, "true" | "false"),
+            Some(TokenValKind::Eof | TokenValKind::Str) => true,
+            None => false,
+        }
+    }
+
+    /// Returns `true` when `src[pos..]` starts an unterminated `/*` block comment declared by a
+    /// `#[skip]` block-comment DFA (matching `grammar_has_slash_star_block_comment`).
+    #[inline]
+    pub(crate) fn has_unterminated_block_comment_at(&self, src: &str, pos: usize) -> bool {
+        let rest = &src.as_bytes()[pos.min(src.len())..];
+        if !rest.starts_with(b"/*") {
+            return false;
+        }
+        self.comment_skips.iter().any(|c| {
+            c.dfa.longest_prefix(b"/* */") == Some(5)
+                && c.dfa.longest_prefix(b" ").is_none()
+                && c.dfa.longest_prefix(rest).is_none()
+        })
     }
 
     /// Zero-allocation arena trivia emitter for leading-only gaps (e.g. file start `0..first_tok`).
@@ -1413,6 +1484,7 @@ pub struct CoreGrammarCache {
     runtime: Arc<OnceLock<Arc<CompiledGrammarRuntime>>>,
     format_policy: Arc<OnceLock<Arc<CompiledFormatPolicy>>>,
     fmt_policy_hash: Arc<OnceLock<String>>,
+    default_ggen: Arc<OnceLock<Arc<crate::lang::grammar_gen::GrammarGenCorpus>>>,
 }
 
 impl CoreGrammarCache {
@@ -1436,6 +1508,13 @@ impl CoreGrammarCache {
 
     pub(crate) fn fmt_policy_hash(&self, compute: impl FnOnce() -> String) -> &str {
         self.fmt_policy_hash.get_or_init(compute).as_str()
+    }
+
+    pub(crate) fn default_ggen(
+        &self,
+        build: impl FnOnce() -> crate::lang::grammar_gen::GrammarGenCorpus,
+    ) -> Arc<crate::lang::grammar_gen::GrammarGenCorpus> {
+        Arc::clone(self.default_ggen.get_or_init(|| Arc::new(build())))
     }
 }
 
@@ -1481,13 +1560,47 @@ fn build_dense_lr_tables(
     (actions, gotos)
 }
 
+/// Soundness check for the `[ \t\r\n]+` whitespace fast path: requires the DFA to accept every
+/// single one-byte char in `{' ', '\t', '\r', '\n'}` AND multi-byte repetitions (excluding
+/// fixed-length tokens like `[ \t\r\n]{4}` and `\r`-excluding tokens like `[ \t\n]+`).
+fn dfa_accepts_only_ws(fast: &FastDfa) -> bool {
+    let mut saw_edge = false;
+    for st in 0..fast.accept.len() {
+        let row = st * 256;
+        for b in 0u8..=u8::MAX {
+            if fast.trans[row + usize::from(b)] != u16::MAX {
+                saw_edge = true;
+                if !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c') {
+                    return false;
+                }
+            }
+        }
+    }
+    saw_edge
+}
+
+fn ws_fast_path_is_sound(fast: &FastDfa) -> bool {
+    fast.longest_prefix(b" ") == Some(1)
+        && fast.longest_prefix(b"\t") == Some(1)
+        && fast.longest_prefix(b"\r") == Some(1)
+        && fast.longest_prefix(b"\n") == Some(1)
+        && fast.longest_prefix(b" \t\r\n") == Some(4)
+}
+
 fn build_skip_classifiers(
     g: &CoreGrammar,
-) -> (bool, Vec<FastDfa>, Vec<SkipCommentDfa>, [bool; 256]) {
+) -> (bool, bool, Vec<FastDfa>, Vec<SkipCommentDfa>, [bool; 256]) {
     let mut has_ws_skip = false;
     let mut ws_skips = Vec::new();
     let mut comment_skips = Vec::new();
     let mut comment_start_bytes = [false; 256];
+
+    let has_explicit_skip = g.tokens.iter().any(|t| t.is_skip);
+    if !has_explicit_skip {
+        // Match `CoreEval`, `Native`, and `Lean`: grammars with zero `#[skip]` tokens implicitly
+        // skip ASCII whitespace (`u8::is_ascii_whitespace`, including `\x0c`).
+        return (true, false, ws_skips, comment_skips, comment_start_bytes);
+    }
 
     for spec in &g.tokens {
         if !spec.is_skip {
@@ -1502,15 +1615,8 @@ fn build_skip_classifiers(
             continue;
         };
         let fast = FastDfa::from_token_dfa(&dfa);
-        let accepts_only_ws = (0u8..=u8::MAX).all(|b| {
-            !fast.start_bytes[usize::from(b)]
-                || matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c')
-        });
-        if accepts_only_ws {
-            if fast.start_bytes[usize::from(b' ')]
-                && fast.start_bytes[usize::from(b'\n')]
-                && fast.start_bytes[usize::from(b'\t')]
-            {
+        if dfa_accepts_only_ws(&fast) {
+            if ws_fast_path_is_sound(&fast) {
                 has_ws_skip = true;
             }
             ws_skips.push(fast);
@@ -1530,7 +1636,7 @@ fn build_skip_classifiers(
         }
     }
 
-    (has_ws_skip, ws_skips, comment_skips, comment_start_bytes)
+    (false, has_ws_skip, ws_skips, comment_skips, comment_start_bytes)
 }
 
 fn build_active_tok_dfas(g: &CoreGrammar, table: &LrTable) -> Vec<CompiledTokDfa> {
@@ -1668,6 +1774,7 @@ fn build_per_state_lex_tables(
 }
 
 fn build_token_val_kinds(g: &CoreGrammar, table: &LrTable) -> Vec<TokenValKind> {
+    use crate::lang::grammar_lr::{TokenDecoder, token_decoder_for_type};
     table
         .cfg
         .terms
@@ -1676,19 +1783,12 @@ fn build_token_val_kinds(g: &CoreGrammar, table: &LrTable) -> Vec<TokenValKind> 
             CfgTerm::Eof => TokenValKind::Eof,
             CfgTerm::Lit(_) => TokenValKind::Str,
             CfgTerm::Tok(tname) => {
-                if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname)
-                    && matches!(
-                        spec.ty,
-                        TypeExpr::Int
-                            | TypeExpr::U8
-                            | TypeExpr::U16
-                            | TypeExpr::U32
-                            | TypeExpr::U64
-                            | TypeExpr::I64
-                            | TypeExpr::U256
-                    )
-                {
-                    TokenValKind::Int(spec.ty.clone())
+                if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname) {
+                    match token_decoder_for_type(&spec.ty) {
+                        TokenDecoder::Bool => TokenValKind::Bool,
+                        TokenDecoder::Int(_) => TokenValKind::Int(spec.ty.clone()),
+                        TokenDecoder::Str => TokenValKind::Str,
+                    }
                 } else {
                     TokenValKind::Str
                 }

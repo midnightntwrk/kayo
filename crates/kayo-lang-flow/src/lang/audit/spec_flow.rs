@@ -1393,6 +1393,7 @@ fn audit_prepared_driver<'scope>(
     };
     clock.record(|t| &mut t.flow_ms);
     SemanticCoverageAxis.attach(&axes, &mut report)?;
+    GrammarObligationBnfEnricher.attach(&axes, &mut report)?;
     LegBlindSpotAxis.attach(&axes, &mut report)?;
     WaiverGateAxis {
         failures: waiver_gate_failures,
@@ -1400,6 +1401,8 @@ fn audit_prepared_driver<'scope>(
     .attach(&axes, &mut report)?;
     clock.record(|t| &mut t.coverage_ms);
     GeneratedFuzzAxis.attach(&axes, &mut report)?;
+    GrammarToolingAxis.attach(&axes, &mut report)?;
+    GrammarGenParityAxis.attach(&axes, &mut report)?;
     clock.record(|t| &mut t.fuzz_ms);
     TransformAxis.attach(&axes, &mut report)?;
     clock.record(|t| &mut t.flow_ms);
@@ -1666,9 +1669,14 @@ trait AuditAxis {
 struct SemanticCoverageAxis;
 
 impl AuditAxis for SemanticCoverageAxis {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "attaches depth-1/depth-2 coverage row, strict fn-branch gates, and clustered syntax-path gaps"
+    )]
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         let coverage = &ctx.flow_meta.coverage;
         let show_semantic_cov = coverage.depth >= 2
+            || coverage.syntax_paths.effective_depth(coverage.depth) >= 2
             || coverage.fn_branches != crate::lang::coverage::FnBranchMode::Off
             || !ctx.flow_meta.waiver.is_empty();
         if !show_semantic_cov || ctx.active_universe.is_empty() {
@@ -1727,20 +1735,24 @@ impl AuditAxis for SemanticCoverageAxis {
             }
         }
 
-        if coverage.depth >= 2 {
-            let uncovered_d2: Vec<&String> = ctx
+        let non_syntax_depth2 = coverage.depth >= 2
+            || coverage.rule_windows.effective_depth(coverage.depth) >= 2
+            || coverage.call_edges.effective_depth(coverage.depth) >= 2
+            || coverage.effect_edges.effective_depth(coverage.depth) >= 2
+            || coverage.bits_pairs.effective_depth(coverage.depth) >= 2;
+        if non_syntax_depth2 {
+            let uncovered_non_syntax: Vec<&String> = ctx
                 .active_universe
                 .iter()
                 .filter(|id| {
                     (id.starts_with("rule_win::")
                         || id.starts_with("call_edge::")
                         || id.starts_with("effect_edge::")
-                        || id.starts_with("syntax_path::")
                         || id.starts_with("bits::"))
                         && ctx.uncovered(id)
                 })
                 .collect();
-            for oid in uncovered_d2.iter().take(15) {
+            for oid in uncovered_non_syntax.iter().take(10) {
                 report.gaps.push(ctx.gap(
                     super::GapSeverity::Coverage,
                     "semantic-depth-coverage",
@@ -1750,6 +1762,117 @@ impl AuditAxis for SemanticCoverageAxis {
                         "Add a Holds corpus case exercising `{oid}` or add a justified `[[waiver]]`"
                     ),
                 ));
+            }
+        }
+
+        if coverage.syntax_paths.effective_depth(coverage.depth) >= 2 {
+            let mut prec_labels: BTreeSet<String> = BTreeSet::new();
+            for g in &ctx.base_core.grammars {
+                for r in &g.rules {
+                    if r.level > 0 {
+                        match &r.rhs {
+                            crate::lang::core_ir::GrammarRhs::Ctor {
+                                enum_name, variant, ..
+                            }
+                            | crate::lang::core_ir::GrammarRhs::UnitCtor {
+                                enum_name, variant,
+                            } => {
+                                prec_labels.insert(format!("{}::{enum_name}::{variant}", g.name));
+                            }
+                            crate::lang::core_ir::GrammarRhs::BracketVar(_) => {}
+                        }
+                    }
+                }
+            }
+
+            let mut syntax_clusters: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+            for id in ctx
+                .active_universe
+                .iter()
+                .filter(|id| id.starts_with("syntax_path::") && ctx.uncovered(id))
+            {
+                let Some((parent_key, child_key, c_short)) = parse_syntax_path_id(id) else {
+                    continue;
+                };
+                let is_prec = prec_labels.contains(parent_key) && prec_labels.contains(child_key);
+                syntax_clusters
+                    .entry(parent_key.to_owned())
+                    .or_default()
+                    .push((c_short.to_owned(), is_prec));
+            }
+            let mut ranked_clusters: Vec<_> = syntax_clusters
+                .into_iter()
+                .map(|(parent_key, mut children)| {
+                    children.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    let prec_count = children.iter().filter(|(_, p)| *p).count();
+                    let total = children.len();
+                    (prec_count, total, parent_key, children)
+                })
+                .collect();
+            ranked_clusters.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for (prec_count, _, parent_key, children) in ranked_clusters.into_iter().take(8) {
+                let preview: Vec<String> = children
+                    .iter()
+                    .take(5)
+                    .map(|(c, p)| {
+                        if *p {
+                            format!("{c} [prec-interaction]")
+                        } else {
+                            c.clone()
+                        }
+                    })
+                    .collect();
+                let more = children.len().saturating_sub(preview.len());
+                let suffix = if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                };
+                let prec_note = if prec_count > 0 {
+                    format!(" ({prec_count} precedence-interaction pair(s))")
+                } else {
+                    String::new()
+                };
+                report.gaps.push(ctx.gap(
+                    super::GapSeverity::Coverage,
+                    "semantic-depth-coverage",
+                    format!("syntax_path::{parent_key}"),
+                    format!(
+                        "Parent `{parent_key}` has {} uncovered depth-2 child nesting(s){prec_note}: {}{suffix}",
+                        children.len(),
+                        preview.join(", ")
+                    ),
+                    format!(
+                        "Add a corpus case nesting one of [{}] directly under `{parent_key}` (or waive)",
+                        preview.join(", ")
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Enriches uncovered `grammar-obligations` gaps with anti-anchored structural BNF signatures
+/// (`LHS ::= sym1 sym2 ...` — runs even for specs without `[coverage]`, e.g., `kayo-lang-ir`).
+struct GrammarObligationBnfEnricher;
+
+impl AuditAxis for GrammarObligationBnfEnricher {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        for gap in &mut report.gaps {
+            if gap.axis == "grammar-obligations"
+                && let Some((gname, label)) = parse_grammar_obligation_id(&gap.id)
+                && let Some(g) = ctx.base_core.grammars.iter().find(|g| g.name == gname)
+                && let Some(bnf) =
+                    crate::lang::grammar_gen::render_production_bnf_for_grammar(g, label)
+            {
+                gap.action = format!(
+                    "Add a corpus case exercising `{label}` (BNF: `{bnf}`) in `{gname}`"
+                );
             }
         }
         Ok(())
@@ -1849,6 +1972,119 @@ impl AuditAxis for GeneratedFuzzAxis {
                 );
             }
             report.fuzz = Some(fuzz_summary);
+            report.cache_hits = ctx.outcomes.hits.load(std::sync::atomic::Ordering::Relaxed);
+            report.cache_misses = ctx
+                .outcomes
+                .misses
+                .load(std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+/// Verifies `ToolingLayer` artifacts (`.tmLanguage.json`, `grammar.js`, `highlights.scm`) against
+/// synthesized Purdom tokens whenever a spec declares grammars.
+struct GrammarToolingAxis;
+
+impl AuditAxis for GrammarToolingAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        use kayo_lang_verify::lang::backend::Backend as _;
+        if ctx.base_core.grammars.is_empty() {
+            return Ok(());
+        }
+        let mut tooling_pass = 0usize;
+        let mut tooling_fail = 0usize;
+        let mut tooling_errs: Vec<String> = Vec::new();
+        match kayo_lang_verify::lang::backend::tooling::ToolingBackend.emit(ctx.base_core) {
+            Ok(tooling_out) => {
+                for g in &ctx.base_core.grammars {
+                    match kayo_lang_verify::lang::backend::tooling::verify_tooling_with_purdom(
+                        g,
+                        &tooling_out,
+                    ) {
+                        Ok(()) => tooling_pass += 1,
+                        Err(err) => {
+                            tooling_fail += 1;
+                            tooling_errs.push(format!("{}: {err}", g.name));
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                tooling_fail = ctx.base_core.grammars.len();
+                tooling_errs.push(format!("ToolingBackend::emit failed: {err}"));
+            }
+        }
+        report.axes.push(super::AxisScore::build(
+            "checks",
+            "grammar-tooling",
+            "Grammar Tooling [TextMate / Tree-sitter]".to_owned(),
+            true,
+            tooling_pass,
+            tooling_fail,
+            0,
+            0,
+            "overview",
+        ));
+        for fail in &tooling_errs {
+            ctx.soundness_failure(
+                report,
+                "grammar-tooling",
+                "grammar-tooling-purdom",
+                fail,
+                "Fix TextMate / Tree-sitter emission or token highlighting rules",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Grammar-driven cross-leg parity axis (Tier-1 intrinsic `parse_str`/`unparse`/`highlight(lex)`
+/// + Tier-2 `driver = "source"` `eval_fn` for non-kayo-dsl specs like `kayo-lang-ir`).
+struct GrammarGenParityAxis;
+
+impl AuditAxis for GrammarGenParityAxis {
+    fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
+        let legs = &ctx.plan.subject_legs.value;
+        if ctx.base_core.grammars.is_empty() || legs.is_empty() {
+            return Ok(());
+        }
+        let tier2_eval = (ctx.manifest.spec.driver == "source"
+            && ctx.manifest.oracle.kind != "kayo-dsl")
+            .then_some(ctx.manifest.spec.eval.as_deref())
+            .flatten();
+        let gf_summary = super::grammar_fuzz::run_grammar_cross_leg_parity(
+            ctx.base_core,
+            tier2_eval,
+            legs,
+            &ctx.loaded.wasm_hooks,
+            ctx.outcomes,
+            ctx.artifact_cache,
+        )?;
+        if gf_summary.total_probes > 0 {
+            report.axes.push(super::AxisScore::build(
+                "checks",
+                "grammar-gen-parity",
+                format!(
+                    "Grammar Cross-Leg Parity ({})",
+                    gf_summary.grammars_checked.join(", ")
+                ),
+                true,
+                gf_summary.passed,
+                gf_summary.failed,
+                0,
+                0,
+                "overview",
+            ));
+            for fail in &gf_summary.failures {
+                ctx.soundness_failure(
+                    report,
+                    "grammar-gen-parity",
+                    "grammar-cross-leg-parity",
+                    fail,
+                    "Fix CoreEval vs Native grammar parser/highlighter/eval divergence on the minimal counterexample above",
+                );
+            }
             report.cache_hits = ctx.outcomes.hits.load(std::sync::atomic::Ordering::Relaxed);
             report.cache_misses = ctx
                 .outcomes
@@ -3543,6 +3779,35 @@ pub(super) fn rel_display(path: &Path, repo_root: Option<&Path>) -> String {
         }
     }
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// Parses canonical `grammar-obligations` gap IDs produced by `finalize.rs`:
+/// - `"<scope>::grammar::<GName>::<Label>"` -> `Some((GName, Label))`
+/// - `"grammar::<GName>::<Label>"` -> `Some((GName, Label))`
+/// - `"<GName>::<Label>"` -> `Some((GName, Label))`
+fn parse_grammar_obligation_id(id: &str) -> Option<(&str, &str)> {
+    let tail = if let Some((_, after)) = id.split_once("::grammar::") {
+        after
+    } else if let Some(after) = id.strip_prefix("grammar::") {
+        after
+    } else {
+        id
+    };
+    tail.split_once("::")
+}
+
+/// Parses canonical `syntax_path::` obligation IDs produced by `coverage.rs`:
+/// `"syntax_path::G::Parent->G::Child"` (or with spaces around `->`) ->
+/// `Some((parent_full, child_full, child_short))`.
+fn parse_syntax_path_id(id: &str) -> Option<(&str, &str, &str)> {
+    let body = id.strip_prefix("syntax_path::")?;
+    let (parent_key, child_key) = body
+        .split_once(" -> ")
+        .or_else(|| body.split_once("->"))?;
+    let c_short = child_key
+        .split_once("::")
+        .map_or(child_key, |(_, rest)| rest);
+    Some((parent_key, child_key, c_short))
 }
 
 #[cfg(test)]

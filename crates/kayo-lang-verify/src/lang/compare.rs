@@ -1250,7 +1250,13 @@ pub fn evaluate_batch_with_timeout(
         CompareLeg::Lean => eval_core_lean_batch(base_core, tests),
         CompareLeg::KoreLean => eval_core_kore_lean_batch(base_core, tests, kore_timeout),
         CompareLeg::Symbolic if wasm_hooks.is_empty() => symbolic_batch(base_core, tests),
-        CompareLeg::Symbolic | CompareLeg::Tooling => tests
+        CompareLeg::Tooling => {
+            // `ToolingBackend::emit` + `verify_tooling_with_purdom` depend solely on
+            // `base_core.grammars` and `base_core.hooks`, NOT on individual `TestDecl`s!
+            let outcome = eval_core_tooling(base_core);
+            vec![outcome; tests.len()]
+        }
+        CompareLeg::Symbolic => tests
             .iter()
             .map(|t| match base_core.with_tests(vec![(*t).clone()]) {
                 Ok(single) => evaluate_core_leg_with_hooks(leg, &single, wasm_hooks),
@@ -3290,6 +3296,11 @@ fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
         if !has_ts || !has_hl || !has_unp {
             return CanonicalOutcome::Error {
                 message: format!("incomplete ToolingLayer artifact set for `{}`", g.name),
+            };
+        }
+        if let Err(err) = crate::lang::backend::tooling::verify_tooling_with_purdom(g, &output) {
+            return CanonicalOutcome::Error {
+                message: format!("ToolingLayer Purdom verification failed for `{}`: {err}", g.name),
             };
         }
     }

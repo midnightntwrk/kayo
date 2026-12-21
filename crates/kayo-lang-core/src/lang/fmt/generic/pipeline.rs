@@ -21,7 +21,7 @@ use crate::lang::fmt::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
     check_token_spelling_fidelity_arena,
 };
-use crate::lang::syntax_tree::{NodeId, SyntaxArena};
+use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
 use crate::lang::trivia::TriviaKind;
 
 /// Detailed result of formatting a user-defined [`CoreGrammar`] source string.
@@ -167,18 +167,28 @@ pub(crate) fn format_parsed_with_runtime(
             .map_err(|detail| {
                 format!("generic formatter self-check failed: token spelling drifted ({detail})")
             })?;
-    if !tokens_identical {
-        let before_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
-        let after_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &formatted, true);
-        if before_ast.ast != after_ast.ast
-            && !asts_equivalent_modulo_trailing_sep(before_ast.ast.as_ref(), after_ast.ast.as_ref())
-        {
-            return Err("generic formatter self-check failed: AST drifted".to_owned());
-        }
+    if !tokens_identical
+        && !ast_valid_after_separator_change(
+            rt,
+            policy,
+            src,
+            &before.arena,
+            &formatted,
+            &after.arena,
+        )
+    {
+        return Err("generic formatter self-check failed: AST drifted".to_owned());
     }
     if let Err(detail) = check_comment_attachment_fidelity_arena(&before.arena, &after.arena) {
         return Err(format!(
             "generic formatter self-check failed: comments changed ({detail})"
+        ));
+    }
+    if let Err(detail) =
+        crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(&before.arena, &after.arena)
+    {
+        return Err(format!(
+            "generic formatter self-check failed: verbatim region drifted ({detail})"
         ));
     }
     let after_lints = verify_grammar_cst_idempotent(rt, &after, policy, &formatted, mutant)
@@ -192,6 +202,37 @@ pub(crate) fn format_parsed_with_runtime(
         before_lints,
         lints: after_lints,
     })
+}
+
+/// Verifies AST equivalence when token spelling changed only in `policy.separators()` (used by
+/// both full-file formatting and `format_range_from_parsed`, guarding against `(None, None)`
+/// bypassing verification while respecting custom-separator DSLs).
+fn ast_valid_after_separator_change(
+    rt: &CompiledGrammarRuntime,
+    policy: &CompiledFormatPolicy,
+    src: &str,
+    before_arena: &SyntaxArena,
+    formatted: &str,
+    after_arena: &SyntaxArena,
+) -> bool {
+    let before_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
+    let after_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, true);
+    match (before_ast.ast.as_ref(), after_ast.ast.as_ref()) {
+        (Some(b), Some(a)) => b == a || asts_equivalent_modulo_trailing_sep(Some(b), Some(a)),
+        (None, None) => {
+            let seps = policy.separators();
+            let non_sep_before: Vec<&str> = (0..before_arena.tokens.len())
+                .map(|i| before_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
+                .filter(|t| !seps.contains(*t))
+                .collect();
+            let non_sep_after: Vec<&str> = (0..after_arena.tokens.len())
+                .map(|i| after_arena.token_text(TokenId(u32::try_from(i).unwrap_or(0))))
+                .filter(|t| !seps.contains(*t))
+                .collect();
+            non_sep_before == non_sep_after
+        }
+        _ => false,
+    }
 }
 
 /// Resilient generic CST formatter for LSP / mid-edit buffers: formats valid subtrees cleanly
@@ -212,13 +253,18 @@ pub(crate) fn format_resilient_from_parsed(
     parsed: &GrammarCstResult,
 ) -> ResilientFormatResult {
     let had_errors = !parsed.is_ok();
-    if !had_errors
-        && let Ok(det) = format_parsed_with_runtime(rt, policy, src, parsed, None, false)
-    {
-        return ResilientFormatResult {
-            formatted: det.formatted,
-            had_errors: false,
-            preserved_error_nodes: 0,
+    if !had_errors {
+        return match format_parsed_with_runtime(rt, policy, src, parsed, None, false) {
+            Ok(det) => ResilientFormatResult {
+                formatted: det.formatted,
+                had_errors: false,
+                preserved_error_nodes: 0,
+            },
+            Err(_) => ResilientFormatResult {
+                formatted: src.to_owned(),
+                had_errors: false,
+                preserved_error_nodes: 0,
+            },
         };
     }
     let (candidate, _, _) = format_grammar_cst_once(rt, parsed, policy, src, None, false);
@@ -233,6 +279,11 @@ pub(crate) fn format_resilient_from_parsed(
     if check_resilient_token_preservation_arena(&parsed.arena, &reparsed.arena, &policy.separators)
         .is_ok()
         && check_comment_attachment_fidelity_arena(&parsed.arena, &reparsed.arena).is_ok()
+        && crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(
+            &parsed.arena,
+            &reparsed.arena,
+        )
+        .is_ok()
         && verify_grammar_cst_idempotent(rt, &reparsed, policy, &candidate, None).is_ok()
     {
         return ResilientFormatResult {
@@ -275,6 +326,10 @@ pub fn format_grammar_range(
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "snaps byte range to top-level declarations, formats with line/blank_line mode, and runs all 6 oracle checks"
+)]
 pub(crate) fn format_range_from_parsed(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
@@ -296,7 +351,14 @@ pub(crate) fn format_range_from_parsed(
     }
 
     let mut items: Vec<NodeId> = Vec::new();
-    collect_top_level_items(parsed, parsed.arena.root, &mut items);
+    let mut top_join = TopLevelJoin::Inline;
+    collect_top_level_items_with_mode(
+        parsed,
+        policy,
+        parsed.arena.root,
+        &mut items,
+        &mut top_join,
+    );
     let mut selected: Vec<(usize, usize, NodeId)> = Vec::new();
     for item in items {
         let item_start = item_range_start(&parsed.arena, item);
@@ -326,10 +388,22 @@ pub(crate) fn format_range_from_parsed(
                 .first_token(item)
                 .is_some_and(|t| parsed.arena.token(t).has_leading_blank_line());
             let grouped = items_in_same_group_family(&parsed.arena, policy, selected[idx - 1].2, item);
-            if grouped && !author_blank {
-                out.push('\n');
-            } else {
-                out.push_str("\n\n");
+            match top_join {
+                TopLevelJoin::Inline => out.push(' '),
+                TopLevelJoin::Line => {
+                    if author_blank {
+                        out.push_str("\n\n");
+                    } else {
+                        out.push('\n');
+                    }
+                }
+                TopLevelJoin::BlankLine => {
+                    if grouped && !author_blank {
+                        out.push('\n');
+                    } else {
+                        out.push_str("\n\n");
+                    }
+                }
             }
         }
         let formatted_node = format_node_ir(rt, parsed, policy, src, item, &off_ranges);
@@ -348,10 +422,22 @@ pub(crate) fn format_range_from_parsed(
         if !after.is_ok() {
             return None;
         }
-        if check_token_spelling_fidelity_arena(&parsed.arena, &after.arena, policy.separators())
-            .is_err()
+        match check_token_spelling_fidelity_arena(&parsed.arena, &after.arena, policy.separators())
         {
-            return None;
+            Ok(true) => {}
+            Ok(false) => {
+                if !ast_valid_after_separator_change(
+                    rt,
+                    policy,
+                    src,
+                    &parsed.arena,
+                    &candidate,
+                    &after.arena,
+                ) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
         }
     } else if check_resilient_token_preservation_arena(
         &parsed.arena,
@@ -363,6 +449,11 @@ pub(crate) fn format_range_from_parsed(
         return None;
     }
     if check_comment_attachment_fidelity_arena(&parsed.arena, &after.arena).is_err() {
+        return None;
+    }
+    if crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(&parsed.arena, &after.arena)
+        .is_err()
+    {
         return None;
     }
     Some((snap_start, snap_end, out))
@@ -408,27 +499,105 @@ fn item_range_end(arena: &SyntaxArena, item: NodeId) -> usize {
     te
 }
 
-pub(super) fn collect_top_level_items(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>) {
-    for &el in cst.arena.node_children(node) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TopLevelJoin {
+    Inline,
+    Line,
+    BlankLine,
+}
+
+pub(super) fn collect_top_level_items(
+    cst: &GrammarCstResult,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    out: &mut Vec<NodeId>,
+) {
+    let mut top_join = TopLevelJoin::Inline;
+    collect_top_level_items_with_mode(cst, policy, node, out, &mut top_join);
+}
+
+fn collect_top_level_items_with_mode(
+    cst: &GrammarCstResult,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    out: &mut Vec<NodeId>,
+    top_join: &mut TopLevelJoin,
+) {
+    let has_blocking_policy = |kind: crate::lang::syntax_tree::SyntaxKind| -> bool {
+        policy.prod_info_for(kind).is_some_and(|(prod_idx, pf)| {
+            (pf.flags
+                & (super::policy::PF_MAYBE_STEERABLE
+                    | super::policy::PF_VERBATIM
+                    | super::policy::PF_INLINE
+                    | super::policy::PF_TIGHT
+                    | super::policy::PF_BLOCK))
+                != 0
+                || pf.scope_ids != [super::policy::NO_SCOPE, super::policy::NO_SCOPE]
+                || policy
+                    .prod_child_actions
+                    .get(prod_idx)
+                    .is_some_and(|acts| {
+                        acts.iter()
+                            .any(|&(a, _)| a == super::policy::ChildBindingAction::Indent)
+                    })
+        })
+    };
+    let is_unwrappable_list = |kind: crate::lang::syntax_tree::SyntaxKind| -> bool {
+        if has_blocking_policy(kind) {
+            return false;
+        }
+        cst.prod_info(kind).is_some_and(|m| {
+            m.is_recursive_list
+                && m.default_sep.is_none()
+                && !matches!(
+                    m.ebnf_list,
+                    crate::lang::cst::EbnfListKind::Sep(_)
+                        | crate::lang::cst::EbnfListKind::SepTrailing(_)
+                )
+        })
+    };
+    let node_kind = cst.arena.node(node).kind;
+    if has_blocking_policy(node_kind) {
+        if cst.arena.node(node).full_len > 0 {
+            out.push(node);
+        }
+        return;
+    }
+    if let Some((_, pf)) = policy.prod_info_for(node_kind)
+        && (pf.flags & super::policy::PF_LINE_NT) != 0
+    {
+        *top_join = TopLevelJoin::Line;
+    }
+    for (ci, &el) in cst.arena.node_children(node).iter().enumerate() {
         if let Some(child) = el.as_node() {
             let cn = cst.arena.node(child);
-            let is_wrapper = cst.prod_info(cn.kind).is_some_and(|m| {
-                m.is_recursive_list
-                    || (node == cst.arena.root
-                        && cst
-                            .arena
-                            .node_children(child)
-                            .iter()
-                            .all(|&gc| gc.as_node().is_some())
-                        && cst.arena.node_children(child).iter().any(|&gc| {
-                            gc.as_node().is_some_and(|gcn| {
-                                cst.prod_info(cst.arena.node(gcn).kind)
-                                    .is_some_and(|gm| gm.is_recursive_list)
-                            })
-                        }))
-            });
+            let is_wrapper = is_unwrappable_list(cn.kind)
+                || (node == cst.arena.root
+                    && !has_blocking_policy(cn.kind)
+                    && cst
+                        .arena
+                        .node_children(child)
+                        .iter()
+                        .all(|&gc| gc.as_node().is_some())
+                    && cst.arena.node_children(child).iter().any(|&gc| {
+                        gc.as_node()
+                            .is_some_and(|gcn| is_unwrappable_list(cst.arena.node(gcn).kind))
+                    }));
             if is_wrapper {
-                collect_top_level_items(cst, child, out);
+                if let Some((prod_idx, _)) = policy.prod_info_for(node_kind)
+                    && let Some(acts) = policy.prod_child_actions.get(prod_idx)
+                {
+                    match acts.get(ci).map(|&(a, _)| a) {
+                        Some(super::policy::ChildBindingAction::Line) => {
+                            *top_join = TopLevelJoin::Line;
+                        }
+                        Some(super::policy::ChildBindingAction::BlankLine) => {
+                            *top_join = TopLevelJoin::BlankLine;
+                        }
+                        _ => {}
+                    }
+                }
+                collect_top_level_items_with_mode(cst, policy, child, out, top_join);
             } else if cn.full_len > 0 {
                 out.push(child);
             }

@@ -379,6 +379,38 @@ def runDfa (start : Nat) (stateOff trans accept : ByteArray) (tok : String) : Bo
   | some st => accept[st]?.getD 48 == 49
   | none => false
 
+def dfaPrefix (start : Nat) (stateOff trans accept : ByteArray) (bs : ByteArray) (pos : Nat) : Option Nat :=
+  let rec go : Nat → Nat → Nat → Option Nat → Option Nat
+    | 0, _, _, best => best
+    | fuel + 1, st, i, best =>
+      match bs[i]? with
+      | none => best
+      | some b =>
+        let lo := readU24 stateOff st
+        let hi := readU24 stateOff (st + 1)
+        match dfaScan trans b.toNat (hi - lo) lo with
+        | none => best
+        | some st' =>
+          let nextI := i + 1
+          let best' := if accept[st']?.getD 48 == 49 then some (nextI - pos) else best
+          go fuel st' nextI best'
+  go (bs.size - pos) start pos none
+
+def bytesStartsWith (bs pat : ByteArray) (pos : Nat) : Bool :=
+  if pos + pat.size > bs.size then false
+  else
+    let rec go : Nat → Nat → Bool
+      | 0, _ => true
+      | fuel + 1, k =>
+        if bs[pos + k]? == pat[k]? then go fuel (k + 1) else false
+    go pat.size 0
+
+def isWordByte (b : UInt8) : Bool :=
+  (48 ≤ b && b ≤ 57) || (65 ≤ b && b ≤ 90) || (97 ≤ b && b ≤ 122) || b == 95
+
+def isAsciiWsByte (b : UInt8) : Bool :=
+  b == 9 || b == 10 || b == 12 || b == 13 || b == 32
+
 def bsearch (col : Nat) : Nat → Nat → Nat → Nat
   | 0, _, _ => 0
   | fuel + 1, lo, hi =>
@@ -397,15 +429,27 @@ def cell (row col : Nat) : Nat :=
 
 def tokDfa_0 (tok : String) : Bool :=
   runDfa 0 "AAAADAAAGAAA".toUTF8 "JoABAAN0ABAAgACBAAJoABAAN0ABAAgACBAA".toUTF8 "01".toUTF8 tok
+def tokPrefix_0 (bs : ByteArray) (pos : Nat) : Option Nat :=
+  dfaPrefix 0 "AAAADAAAGAAA".toUTF8 "JoABAAN0ABAAgACBAAJoABAAN0ABAAgACBAA".toUTF8 "01".toUTF8 bs pos
 def tokDfa_1 (tok : String) : Bool :=
   runDfa 0 "AAAABAAAOAAAOAAAYAAAZAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAA".toUTF8 "iICBAAAECBAAiICCAAjsFBAAcxFDAAd9HBAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkABAAL8HBAAC/NLAAgDOMAAhzONAAt3OOAAu/ONAAwDPPAAxPPQAA0TPRAAA+LBAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LBAAg+LLAAA+LLAAA+JLAAQ+LNAAA+LNAAA+INAA".toUTF8 "001000000000000000".toUTF8 tok
+def tokPrefix_1 (bs : ByteArray) (pos : Nat) : Option Nat :=
+  dfaPrefix 0 "AAAABAAAOAAAOAAAYAAAZAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAA".toUTF8 "iICBAAAECBAAiICCAAjsFBAAcxFDAAd9HBAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkABAAL8HBAAC/NLAAgDOMAAhzONAAt3OOAAu/ONAAwDPPAAxPPQAA0TPRAAA+LBAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LBAAg+LLAAA+LLAAA+JLAAQ+LNAAA+LNAAA+INAA".toUTF8 "001000000000000000".toUTF8 bs pos
 def tokDfa_2 (tok : String) : Bool :=
   runDfa 0 "AAAABAAACAAA".toUTF8 "wkDBAAwkDBAA".toUTF8 "01".toUTF8 tok
+def tokPrefix_2 (bs : ByteArray) (pos : Nat) : Option Nat :=
+  dfaPrefix 0 "AAAABAAACAAA".toUTF8 "wkDBAAwkDBAA".toUTF8 "01".toUTF8 bs pos
 def tokDfa_3 (tok : String) : Bool :=
   runDfa 0 "AAAADAAAHAAA".toUTF8 "BpFBAAf9FBAAhpHBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8 tok
+def tokPrefix_3 (bs : ByteArray) (pos : Nat) : Option Nat :=
+  dfaPrefix 0 "AAAADAAAHAAA".toUTF8 "BpFBAAf9FBAAhpHBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8 bs pos
 def symbols := (["..", "(", ")", "-", "[", "]"] : List String).map String.toList
 def literals : List (String × Nat) := [("(", 7), (")", 8), ("-", 16), ("..", 59), ("BytesConcat", 96), ("BytesEmpty", 88), ("BytesFromList", 90), ("BytesFromU256Be", 98), ("BytesFromU8", 89), ("BytesGet", 93), ("BytesGetOr", 94), ("BytesLen", 92), ("BytesSlice", 95), ("BytesToU256Be", 97), ("BytesZeros", 91), ("FloatAbs", 121), ("FloatAdd", 122), ("FloatCast", 133), ("FloatDiv", 125), ("FloatFromBits", 116), ("FloatIeeeEq", 128), ("FloatIeeeGe", 132), ("FloatIeeeGt", 131), ("FloatIeeeLe", 130), ("FloatIeeeLt", 129), ("FloatIsInfinite", 119), ("FloatIsNaN", 118), ("FloatMul", 124), ("FloatNeg", 120), ("FloatRem", 126), ("FloatSqrt", 127), ("FloatSub", 123), ("FloatToBits", 117), ("IntCast", 115), ("IntCheckedAdd", 104), ("IntCheckedDiv", 107), ("IntCheckedDivS", 145), ("IntCheckedMul", 106), ("IntCheckedRem", 108), ("IntCheckedRemS", 146), ("IntCheckedSub", 105), ("IntClz", 134), ("IntCtz", 135), ("IntDivS", 143), ("IntGeS", 142), ("IntGtS", 141), ("IntLeS", 140), ("IntLtS", 139), ("IntPopcnt", 136), ("IntRemS", 144), ("IntRotl", 137), ("IntRotr", 138), ("IntSaturatingAdd", 111), ("IntSaturatingMul", 113), ("IntSaturatingSub", 112), ("IntSext", 149), ("IntShrSMasked", 147), ("IntShrSSat", 148), ("IntToStr", 114), ("IntTruncDiv", 109), ("IntTruncRem", 110), ("IntWrappingAdd", 101), ("IntWrappingMul", 103), ("IntWrappingSub", 102), ("ListConcat", 78), ("ListDrop", 76), ("ListGet", 72), ("ListGetOr", 73), ("ListLen", 70), ("ListPush", 71), ("ListReverse", 77), ("ListSet", 74), ("ListTake", 75), ("MapContains", 64), ("MapEmpty", 60), ("MapEntries", 66), ("MapGet", 62), ("MapGetOr", 63), ("MapInsert", 61), ("MapRemove", 65), ("SetContains", 69), ("SetEmpty", 67), ("SetInsert", 68), ("StrByteAt", 86), ("StrConcat", 80), ("StrEndsWith", 82), ("StrLen", 79), ("StrSlice", 85), ("StrStartsWith", 81), ("StrStripPrefix", 83), ("StrStripSuffix", 84), ("StrUnescapeLit", 87), ("U256FromHex", 100), ("U256ToHex", 99), ("[", 4), ("]", 5), ("_", 17), ("assert", 42), ("at", 52), ("binary", 47), ("bind", 50), ("bits", 54), ("builtin", 36), ("call", 37), ("coerce", 26), ("cons", 33), ("const", 12), ("core1", 1), ("ctor", 38), ("enum", 6), ("eqvar", 51), ("err", 31), ("false", 22), ("field", 40), ("float", 20), ("fn", 13), ("fold", 34), ("if", 44), ("is", 48), ("let", 43), ("list", 32), ("lit", 57), ("match", 45), ("nil", 55), ("none", 29), ("num", 19), ("ok", 30), ("or", 53), ("pair", 27), ("quant", 35), ("record", 11), ("single", 56), ("some", 28), ("str", 23), ("struct", 2), ("take", 58), ("test", 14), ("true", 21), ("try", 41), ("tuple", 10), ("unary", 46), ("unconstrained", 18), ("unit", 9), ("var", 25), ("variant", 39), ("wild", 49)]
-def tokens : List (Nat × (String → Option Value)) := [(24, fun t => if tokDfa_1 t then some (.v36 t) else none), (15, fun t => if tokDfa_2 t then (kayoParseIntTok (t.replace "_" "")).map (fun n => .v37 n) else none), (3, fun t => if tokDfa_3 t then some (.v36 t) else none)]
+def litsSorted : List (String × ByteArray × Bool × Nat) := [("IntSaturatingAdd", "IntSaturatingAdd".toUTF8, true, 111), ("IntSaturatingMul", "IntSaturatingMul".toUTF8, true, 113), ("IntSaturatingSub", "IntSaturatingSub".toUTF8, true, 112), ("BytesFromU256Be", "BytesFromU256Be".toUTF8, true, 98), ("FloatIsInfinite", "FloatIsInfinite".toUTF8, true, 119), ("IntCheckedDivS", "IntCheckedDivS".toUTF8, true, 145), ("IntCheckedRemS", "IntCheckedRemS".toUTF8, true, 146), ("IntWrappingAdd", "IntWrappingAdd".toUTF8, true, 101), ("IntWrappingMul", "IntWrappingMul".toUTF8, true, 103), ("IntWrappingSub", "IntWrappingSub".toUTF8, true, 102), ("StrStripPrefix", "StrStripPrefix".toUTF8, true, 83), ("StrStripSuffix", "StrStripSuffix".toUTF8, true, 84), ("StrUnescapeLit", "StrUnescapeLit".toUTF8, true, 87), ("BytesFromList", "BytesFromList".toUTF8, true, 90), ("BytesToU256Be", "BytesToU256Be".toUTF8, true, 97), ("FloatFromBits", "FloatFromBits".toUTF8, true, 116), ("IntCheckedAdd", "IntCheckedAdd".toUTF8, true, 104), ("IntCheckedDiv", "IntCheckedDiv".toUTF8, true, 107), ("IntCheckedMul", "IntCheckedMul".toUTF8, true, 106), ("IntCheckedRem", "IntCheckedRem".toUTF8, true, 108), ("IntCheckedSub", "IntCheckedSub".toUTF8, true, 105), ("IntShrSMasked", "IntShrSMasked".toUTF8, true, 147), ("StrStartsWith", "StrStartsWith".toUTF8, true, 81), ("unconstrained", "unconstrained".toUTF8, true, 18), ("BytesConcat", "BytesConcat".toUTF8, true, 96), ("BytesFromU8", "BytesFromU8".toUTF8, true, 89), ("FloatIeeeEq", "FloatIeeeEq".toUTF8, true, 128), ("FloatIeeeGe", "FloatIeeeGe".toUTF8, true, 132), ("FloatIeeeGt", "FloatIeeeGt".toUTF8, true, 131), ("FloatIeeeLe", "FloatIeeeLe".toUTF8, true, 130), ("FloatIeeeLt", "FloatIeeeLt".toUTF8, true, 129), ("FloatToBits", "FloatToBits".toUTF8, true, 117), ("IntTruncDiv", "IntTruncDiv".toUTF8, true, 109), ("IntTruncRem", "IntTruncRem".toUTF8, true, 110), ("ListReverse", "ListReverse".toUTF8, true, 77), ("MapContains", "MapContains".toUTF8, true, 64), ("SetContains", "SetContains".toUTF8, true, 69), ("StrEndsWith", "StrEndsWith".toUTF8, true, 82), ("U256FromHex", "U256FromHex".toUTF8, true, 100), ("BytesEmpty", "BytesEmpty".toUTF8, true, 88), ("BytesGetOr", "BytesGetOr".toUTF8, true, 94), ("BytesSlice", "BytesSlice".toUTF8, true, 95), ("BytesZeros", "BytesZeros".toUTF8, true, 91), ("FloatIsNaN", "FloatIsNaN".toUTF8, true, 118), ("IntShrSSat", "IntShrSSat".toUTF8, true, 148), ("ListConcat", "ListConcat".toUTF8, true, 78), ("MapEntries", "MapEntries".toUTF8, true, 66), ("FloatCast", "FloatCast".toUTF8, true, 133), ("FloatSqrt", "FloatSqrt".toUTF8, true, 127), ("IntPopcnt", "IntPopcnt".toUTF8, true, 136), ("ListGetOr", "ListGetOr".toUTF8, true, 73), ("MapInsert", "MapInsert".toUTF8, true, 61), ("MapRemove", "MapRemove".toUTF8, true, 65), ("SetInsert", "SetInsert".toUTF8, true, 68), ("StrByteAt", "StrByteAt".toUTF8, true, 86), ("StrConcat", "StrConcat".toUTF8, true, 80), ("U256ToHex", "U256ToHex".toUTF8, true, 99), ("BytesGet", "BytesGet".toUTF8, true, 93), ("BytesLen", "BytesLen".toUTF8, true, 92), ("FloatAbs", "FloatAbs".toUTF8, true, 121), ("FloatAdd", "FloatAdd".toUTF8, true, 122), ("FloatDiv", "FloatDiv".toUTF8, true, 125), ("FloatMul", "FloatMul".toUTF8, true, 124), ("FloatNeg", "FloatNeg".toUTF8, true, 120), ("FloatRem", "FloatRem".toUTF8, true, 126), ("FloatSub", "FloatSub".toUTF8, true, 123), ("IntToStr", "IntToStr".toUTF8, true, 114), ("ListDrop", "ListDrop".toUTF8, true, 76), ("ListPush", "ListPush".toUTF8, true, 71), ("ListTake", "ListTake".toUTF8, true, 75), ("MapEmpty", "MapEmpty".toUTF8, true, 60), ("MapGetOr", "MapGetOr".toUTF8, true, 63), ("SetEmpty", "SetEmpty".toUTF8, true, 67), ("StrSlice", "StrSlice".toUTF8, true, 85), ("IntCast", "IntCast".toUTF8, true, 115), ("IntDivS", "IntDivS".toUTF8, true, 143), ("IntRemS", "IntRemS".toUTF8, true, 144), ("IntRotl", "IntRotl".toUTF8, true, 137), ("IntRotr", "IntRotr".toUTF8, true, 138), ("IntSext", "IntSext".toUTF8, true, 149), ("ListGet", "ListGet".toUTF8, true, 72), ("ListLen", "ListLen".toUTF8, true, 70), ("ListSet", "ListSet".toUTF8, true, 74), ("builtin", "builtin".toUTF8, true, 36), ("variant", "variant".toUTF8, true, 39), ("IntClz", "IntClz".toUTF8, true, 134), ("IntCtz", "IntCtz".toUTF8, true, 135), ("IntGeS", "IntGeS".toUTF8, true, 142), ("IntGtS", "IntGtS".toUTF8, true, 141), ("IntLeS", "IntLeS".toUTF8, true, 140), ("IntLtS", "IntLtS".toUTF8, true, 139), ("MapGet", "MapGet".toUTF8, true, 62), ("StrLen", "StrLen".toUTF8, true, 79), ("assert", "assert".toUTF8, true, 42), ("binary", "binary".toUTF8, true, 47), ("coerce", "coerce".toUTF8, true, 26), ("record", "record".toUTF8, true, 11), ("single", "single".toUTF8, true, 56), ("struct", "struct".toUTF8, true, 2), ("const", "const".toUTF8, true, 12), ("core1", "core1".toUTF8, true, 1), ("eqvar", "eqvar".toUTF8, true, 51), ("false", "false".toUTF8, true, 22), ("field", "field".toUTF8, true, 40), ("float", "float".toUTF8, true, 20), ("match", "match".toUTF8, true, 45), ("quant", "quant".toUTF8, true, 35), ("tuple", "tuple".toUTF8, true, 10), ("unary", "unary".toUTF8, true, 46), ("bind", "bind".toUTF8, true, 50), ("bits", "bits".toUTF8, true, 54), ("call", "call".toUTF8, true, 37), ("cons", "cons".toUTF8, true, 33), ("ctor", "ctor".toUTF8, true, 38), ("enum", "enum".toUTF8, true, 6), ("fold", "fold".toUTF8, true, 34), ("list", "list".toUTF8, true, 32), ("none", "none".toUTF8, true, 29), ("pair", "pair".toUTF8, true, 27), ("some", "some".toUTF8, true, 28), ("take", "take".toUTF8, true, 58), ("test", "test".toUTF8, true, 14), ("true", "true".toUTF8, true, 21), ("unit", "unit".toUTF8, true, 9), ("wild", "wild".toUTF8, true, 49), ("err", "err".toUTF8, true, 31), ("let", "let".toUTF8, true, 43), ("lit", "lit".toUTF8, true, 57), ("nil", "nil".toUTF8, true, 55), ("num", "num".toUTF8, true, 19), ("str", "str".toUTF8, true, 23), ("try", "try".toUTF8, true, 41), ("var", "var".toUTF8, true, 25), ("..", "..".toUTF8, false, 59), ("at", "at".toUTF8, true, 52), ("fn", "fn".toUTF8, true, 13), ("if", "if".toUTF8, true, 44), ("is", "is".toUTF8, true, 48), ("ok", "ok".toUTF8, true, 30), ("or", "or".toUTF8, true, 53), ("(", "(".toUTF8, false, 7), (")", ")".toUTF8, false, 8), ("-", "-".toUTF8, false, 16), ("[", "[".toUTF8, false, 4), ("]", "]".toUTF8, false, 5), ("_", "_".toUTF8, true, 17)]
+def skipDfas : List (ByteArray → Nat → Option Nat) := [tokPrefix_0]
+def hasBlockSlashStar : Bool := false
+def tokens : List (Nat × (String → Option Value)) := [(24, fun t => if tokDfa_1 t then some (.v36 t) else none), (15, fun t => if tokDfa_2 t then (kayoParseIntTok t).map (fun n => .v37 n) else none), (3, fun t => if tokDfa_3 t then some (.v36 t) else none)]
+def scanTokens : List (Nat × (ByteArray → Nat → Option Nat) × (String → Option Value)) := [(24, tokPrefix_1, fun t => some (.v36 t)), (15, tokPrefix_2, fun t => (kayoParseIntTok t).map (fun n => .v37 n)), (3, tokPrefix_3, fun t => some (.v36 t))]
 
 def choose (s : Nat) (t : String) : Option (Nat × Value) := do
   if let some (_, i) := literals.find? (fun p => p.1 == t) then
@@ -452,21 +496,98 @@ def parseLoop : Nat → List Nat → List Value → List String → Option Value
       else
         let next ← reduceFn (vs.take count).reverse
         parseLoop n ((dest-1) :: stack) (next :: vs.drop count) ts
+
+def skipTrivia (bs : ByteArray) (pos : Nat) : Option Nat :=
+  let rec go : Nat → Nat → Option Nat
+    | 0, p => some p
+    | fuel + 1, p =>
+      if p ≥ bs.size then some p
+      else if skipDfas.isEmpty then
+        match bs[p]? with
+        | some b => if isAsciiWsByte b then go fuel (p + 1) else some p
+        | none => some p
+      else
+        let best := skipDfas.foldl (fun acc f => match f bs p with | some len => max acc len | none => acc) 0
+        if best > 0 then go fuel (p + best)
+        else if hasBlockSlashStar && bs[p]? == some 47 && bs[p + 1]? == some 42 then none
+        else some p
+  go (bs.size - pos) pos
+
+def scanAt (s : Nat) (bs : ByteArray) (pos : Nat) : Option (Nat × Value × Nat) :=
+  if pos ≥ bs.size then some (cell s 0, .literal "", 0)
+  else
+    let bestLit : Option (Nat × Value × Nat) :=
+      litsSorted.findSome? fun (litStr, litBs, endsWord, tid) =>
+        let a := cell s tid
+        if a != 0 && bytesStartsWith bs litBs pos &&
+           !(endsWord && (bs[pos + litBs.size]?.map isWordByte |>.getD false)) then
+          some (a, .literal litStr, litBs.size)
+        else none
+    let bestTok : Option (Nat × Value × Nat) :=
+      scanTokens.foldl (fun acc (tid, prefixFn, readFn) =>
+        let a := cell s tid
+        if a == 0 then acc
+        else
+          match prefixFn bs pos with
+          | none => acc
+          | some len =>
+            let curLen := match acc with | some (_, _, l) => l | none => 0
+            if len > curLen then
+              match String.fromUTF8? (bs.extract pos (pos + len)) with
+              | none => acc
+              | some tokStr =>
+                match readFn tokStr with
+                | some v => some (a, v, len)
+                | none => acc
+            else acc
+      ) none
+    match bestLit, bestTok with
+    | some l@(_, _, lLen), some t@(_, _, tLen) => if lLen ≥ tLen then some l else some t
+    | some l, none => some l
+    | none, some t => some t
+    | none, none => none
+
+def parseStrLoop : Nat → List Nat → List Value → ByteArray → Nat → Option Value
+  | 0, _, _, _, _ => none
+  | n + 1, states, vs, bs, pos => do
+    let s ← states.head?
+    let (a, v, len) ← scanAt s bs pos
+    if a == 0 || a == 2 then none
+    else if a == 1 then vs.head?
+    else if a % 2 == 0 then
+      let pNext ← skipTrivia bs (pos + len)
+      parseStrLoop n ((a / 2 - 2) :: states) (v :: vs) bs pNext
+    else
+      let prodIdx := a / 2 - 1
+      let reduceFn ← reductions[prodIdx]?
+      let lhs := readU16 prodMeta (2 * prodIdx)
+      let count := readU16 prodMeta (2 * prodIdx + 1)
+      let stack := states.drop count
+      let top ← stack.head?
+      let dest := cell top (termCount + lhs)
+      if dest == 0 then none
+      else
+        let next ← reduceFn (vs.take count).reverse
+        parseStrLoop n ((dest - 1) :: stack) (next :: vs.drop count) bs pos
 def parse (ts : List String) : Option CoreProgram := do
   let v ← parseLoop ((ts.length + 1) * 1034) [0] [] ts
   as_v0 v
+def parseStr (src : String) : Option CoreProgram := do
+  let bs := src.toUTF8
+  let p0 ← skipTrivia bs 0
+  let v ← parseStrLoop ((bs.size + 1) * 1034) [0] [] bs p0
+  as_v0 v
 end CoreDumpLR
-def __kayo_fn_CoreDump_lex (src : String) : List String := CoreDumpLR.lex false false CoreDumpLR.symbols src
+def __kayo_fn_CoreDump_lex (src : String) : List String := CoreDumpLR.lex true true CoreDumpLR.symbols src
 def __kayo_fn_CoreDump_parse (ts : List String) : Option CoreProgram := CoreDumpLR.parse ts
 def __kayo_fn_CoreDump_parse_str (src : String) : Option CoreProgram :=
-  __kayo_fn_CoreDump_parse (__kayo_fn_CoreDump_lex src)
+  CoreDumpLR.parseStr src
 def __kayo_fn_CoreDump_highlight (toks : List String) : List (String × String) :=
   toks.map (fun t =>
     let cls : String :=
       if (["BytesConcat", "BytesEmpty", "BytesFromList", "BytesFromU256Be", "BytesFromU8", "BytesGet", "BytesGetOr", "BytesLen", "BytesSlice", "BytesToU256Be", "BytesZeros", "FloatAbs", "FloatAdd", "FloatCast", "FloatDiv", "FloatFromBits", "FloatIeeeEq", "FloatIeeeGe", "FloatIeeeGt", "FloatIeeeLe", "FloatIeeeLt", "FloatIsInfinite", "FloatIsNaN", "FloatMul", "FloatNeg", "FloatRem", "FloatSqrt", "FloatSub", "FloatToBits", "IntCast", "IntCheckedAdd", "IntCheckedDiv", "IntCheckedDivS", "IntCheckedMul", "IntCheckedRem", "IntCheckedRemS", "IntCheckedSub", "IntClz", "IntCtz", "IntDivS", "IntGeS", "IntGtS", "IntLeS", "IntLtS", "IntPopcnt", "IntRemS", "IntRotl", "IntRotr", "IntSaturatingAdd", "IntSaturatingMul", "IntSaturatingSub", "IntSext", "IntShrSMasked", "IntShrSSat", "IntToStr", "IntTruncDiv", "IntTruncRem", "IntWrappingAdd", "IntWrappingMul", "IntWrappingSub", "ListConcat", "ListDrop", "ListGet", "ListGetOr", "ListLen", "ListPush", "ListReverse", "ListSet", "ListTake", "MapContains", "MapEmpty", "MapEntries", "MapGet", "MapGetOr", "MapInsert", "MapRemove", "SetContains", "SetEmpty", "SetInsert", "StrByteAt", "StrConcat", "StrEndsWith", "StrLen", "StrSlice", "StrStartsWith", "StrStripPrefix", "StrStripSuffix", "StrUnescapeLit", "U256FromHex", "U256ToHex", "_", "assert", "at", "binary", "bind", "bits", "builtin", "call", "coerce", "cons", "const", "core1", "ctor", "enum", "eqvar", "err", "false", "field", "float", "fn", "fold", "if", "is", "let", "list", "lit", "match", "nil", "none", "num", "ok", "or", "pair", "quant", "record", "single", "some", "str", "struct", "take", "test", "true", "try", "tuple", "unary", "unconstrained", "unit", "var", "variant", "wild"] : List String).contains t then "keyword"
       else if (["-", ".."] : List String).contains t then "operator"
       else if (["(", ")", "[", "]"] : List String).contains t then "punctuation"
-      else if CoreDumpLR.tokDfa_0 t then "whitespace"
       else if CoreDumpLR.tokDfa_1 t then "ident"
       else if CoreDumpLR.tokDfa_2 t then "number"
       else if CoreDumpLR.tokDfa_3 t then "ident"

@@ -36,6 +36,38 @@ def runDfa (start : Nat) (stateOff trans accept : ByteArray) (tok : String) : Bo
   | some st => accept[st]?.getD 48 == 49
   | none => false
 
+def dfaPrefix (start : Nat) (stateOff trans accept : ByteArray) (bs : ByteArray) (pos : Nat) : Option Nat :=
+  let rec go : Nat → Nat → Nat → Option Nat → Option Nat
+    | 0, _, _, best => best
+    | fuel + 1, st, i, best =>
+      match bs[i]? with
+      | none => best
+      | some b =>
+        let lo := readU24 stateOff st
+        let hi := readU24 stateOff (st + 1)
+        match dfaScan trans b.toNat (hi - lo) lo with
+        | none => best
+        | some st' =>
+          let nextI := i + 1
+          let best' := if accept[st']?.getD 48 == 49 then some (nextI - pos) else best
+          go fuel st' nextI best'
+  go (bs.size - pos) start pos none
+
+def bytesStartsWith (bs pat : ByteArray) (pos : Nat) : Bool :=
+  if pos + pat.size > bs.size then false
+  else
+    let rec go : Nat → Nat → Bool
+      | 0, _ => true
+      | fuel + 1, k =>
+        if bs[pos + k]? == pat[k]? then go fuel (k + 1) else false
+    go pat.size 0
+
+def isWordByte (b : UInt8) : Bool :=
+  (48 ≤ b && b ≤ 57) || (65 ≤ b && b ≤ 90) || (97 ≤ b && b ≤ 122) || b == 95
+
+def isAsciiWsByte (b : UInt8) : Bool :=
+  b == 9 || b == 10 || b == 12 || b == 13 || b == 32
+
 def bsearch (col : Nat) : Nat → Nat → Nat → Nat
   | 0, _, _ => 0
   | fuel + 1, lo, hi =>
@@ -97,3 +129,76 @@ def parseLoop : Nat → List Nat → List Value → List String → Option Value
       else
         let next ← reduceFn (vs.take count).reverse
         parseLoop n ((dest-1) :: stack) (next :: vs.drop count) ts
+
+def skipTrivia (bs : ByteArray) (pos : Nat) : Option Nat :=
+  let rec go : Nat → Nat → Option Nat
+    | 0, p => some p
+    | fuel + 1, p =>
+      if p ≥ bs.size then some p
+      else if skipDfas.isEmpty then
+        match bs[p]? with
+        | some b => if isAsciiWsByte b then go fuel (p + 1) else some p
+        | none => some p
+      else
+        let best := skipDfas.foldl (fun acc f => match f bs p with | some len => max acc len | none => acc) 0
+        if best > 0 then go fuel (p + best)
+        else if hasBlockSlashStar && bs[p]? == some 47 && bs[p + 1]? == some 42 then none
+        else some p
+  go (bs.size - pos) pos
+
+def scanAt (s : Nat) (bs : ByteArray) (pos : Nat) : Option (Nat × Value × Nat) :=
+  if pos ≥ bs.size then some (cell s 0, .literal "", 0)
+  else
+    let bestLit : Option (Nat × Value × Nat) :=
+      litsSorted.findSome? fun (litStr, litBs, endsWord, tid) =>
+        let a := cell s tid
+        if a != 0 && bytesStartsWith bs litBs pos &&
+           !(endsWord && (bs[pos + litBs.size]?.map isWordByte |>.getD false)) then
+          some (a, .literal litStr, litBs.size)
+        else none
+    let bestTok : Option (Nat × Value × Nat) :=
+      scanTokens.foldl (fun acc (tid, prefixFn, readFn) =>
+        let a := cell s tid
+        if a == 0 then acc
+        else
+          match prefixFn bs pos with
+          | none => acc
+          | some len =>
+            let curLen := match acc with | some (_, _, l) => l | none => 0
+            if len > curLen then
+              match String.fromUTF8? (bs.extract pos (pos + len)) with
+              | none => acc
+              | some tokStr =>
+                match readFn tokStr with
+                | some v => some (a, v, len)
+                | none => acc
+            else acc
+      ) none
+    match bestLit, bestTok with
+    | some l@(_, _, lLen), some t@(_, _, tLen) => if lLen ≥ tLen then some l else some t
+    | some l, none => some l
+    | none, some t => some t
+    | none, none => none
+
+def parseStrLoop : Nat → List Nat → List Value → ByteArray → Nat → Option Value
+  | 0, _, _, _, _ => none
+  | n + 1, states, vs, bs, pos => do
+    let s ← states.head?
+    let (a, v, len) ← scanAt s bs pos
+    if a == 0 || a == 2 then none
+    else if a == 1 then vs.head?
+    else if a % 2 == 0 then
+      let pNext ← skipTrivia bs (pos + len)
+      parseStrLoop n ((a / 2 - 2) :: states) (v :: vs) bs pNext
+    else
+      let prodIdx := a / 2 - 1
+      let reduceFn ← reductions[prodIdx]?
+      let lhs := readU16 prodMeta (2 * prodIdx)
+      let count := readU16 prodMeta (2 * prodIdx + 1)
+      let stack := states.drop count
+      let top ← stack.head?
+      let dest := cell top (termCount + lhs)
+      if dest == 0 then none
+      else
+        let next ← reduceFn (vs.take count).reverse
+        parseStrLoop n ((dest - 1) :: stack) (next :: vs.drop count) bs pos

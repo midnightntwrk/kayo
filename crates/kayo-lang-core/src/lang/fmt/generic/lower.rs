@@ -6,8 +6,8 @@
 //! `PF_TIGHT`) is resolved statically onto each token's 1-byte [`TokenEdges`] during lowering so
 //! Pass 2 (`print.rs`) is a pure, linear, scope-free interpreter.
 
-use super::coverage::{GenericFmtCoverage, GenericFmtMutantKind};
-use super::ir::{EdgeSpacing, FmtOp, ListSpanMeta, LoweredStream, TokenEdges};
+use super::coverage::GenericFmtMutantKind;
+use super::ir::{EdgeSpacing, FmtOp, ListSpanMeta, OpSink, TokenEdges};
 use super::policy::{
     BracePlanKind, ChildBindingAction, CompiledFormatPolicy, DelimSteerablePlan, NO_SCOPE,
     PF_CHAIN, PF_EBNF_SEP, PF_EBNF_SEP_TRAILING, PF_INLINE, PF_LINE_NT, PF_MAYBE_STEERABLE,
@@ -103,34 +103,36 @@ struct ActiveInside<'a> {
     open_op_idx: usize,
 }
 
-/// Pass-1 CST -> [`LoweredStream`] lowerer.
+/// Pass-1 CST -> [`OpSink`] streaming lowerer (`FMT-31`).
 #[expect(clippy::struct_excessive_bools, reason = "internal Pass-1 lowering flags")]
-pub(super) struct Lowerer<'a> {
+pub(super) struct Lowerer<'a, O: OpSink> {
     cst: &'a GrammarCstResult,
     arena: &'a SyntaxArena,
     policy: &'a CompiledFormatPolicy,
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
-    pub(super) stream: LoweredStream,
-    pub(super) coverage: GenericFmtCoverage,
+    pub(super) sink: O,
     current_node_scopes: [u16; 2],
     current_node_tight: bool,
     in_inline_single_line: bool,
     node_depth: u32,
     inside_stack: Vec<ActiveInside<'a>>,
+    /// Reusable stack-pooled scratch buffers for steerable items/seps (safe across recursion!).
+    items_pool: Vec<ArenaChild>,
+    seps_pool: Vec<TokenId>,
     /// Lightweight `fmt: off` mirror used ONLY for `group` run reset, blank-line suppression
     /// before `fmt: off` block children, and the `DropFmtOffInSteerable` mutant hook.
     /// Authoritative verbatim gating always lives in Pass 2 (`print.rs`)!
     hint_fmt_off: bool,
 }
 
-impl<'a> Lowerer<'a> {
+impl<'a, O: OpSink> Lowerer<'a, O> {
     pub(super) fn new(
         cst: &'a GrammarCstResult,
         policy: &'a CompiledFormatPolicy,
         mutant: Option<GenericFmtMutantKind>,
         collect_coverage: bool,
-        cap_ops: usize,
+        sink: O,
     ) -> Self {
         Self {
             cst,
@@ -138,16 +140,14 @@ impl<'a> Lowerer<'a> {
             policy,
             mutant,
             collect_coverage,
-            stream: LoweredStream {
-                ops: Vec::with_capacity(cap_ops),
-                list_spans: Vec::new(),
-            },
-            coverage: GenericFmtCoverage::default(),
+            sink,
             current_node_scopes: [NO_SCOPE, NO_SCOPE],
             current_node_tight: false,
             in_inline_single_line: false,
             node_depth: 0,
             inside_stack: Vec::new(),
+            items_pool: Vec::new(),
+            seps_pool: Vec::new(),
             hint_fmt_off: false,
         }
     }
@@ -165,7 +165,7 @@ impl<'a> Lowerer<'a> {
             Some(s) => format!("in:{s}:{kind}:{arg}"),
             None => format!("{kind}:{arg}"),
         };
-        self.coverage.directives_hit.insert(key);
+        self.sink.coverage_mut().directives_hit.insert(key);
     }
 
     fn record_pair_directive(&mut self, prefix: Option<&str>, kind: &str, a: &str, b: &str) {
@@ -176,7 +176,7 @@ impl<'a> Lowerer<'a> {
             Some(s) => format!("in:{s}:{kind}:{a}:{b}"),
             None => format!("{kind}:{a}:{b}"),
         };
-        self.coverage.directives_hit.insert(key);
+        self.sink.coverage_mut().directives_hit.insert(key);
     }
 
     fn record_list_wrapper_prods(&mut self, el: ArenaChild) {
@@ -188,7 +188,7 @@ impl<'a> Lowerer<'a> {
             && (pf.flags & (PF_RECURSIVE_LIST | PF_EBNF_SEP)) != 0
         {
             if let Some(m) = self.cst.prod_meta.get(prod_idx) {
-                self.coverage.prods_hit.insert(m.label.clone());
+                self.sink.coverage_mut().prods_hit.insert(m.label.clone());
             }
             let n = *self.arena.node(nid);
             let s = n.child_start as usize;
@@ -335,11 +335,17 @@ impl<'a> Lowerer<'a> {
         {
             return;
         }
-        // Only patch if the immediately preceding op is a `Token` (no intervening newline/close).
-        let Some(FmtOp::Token {
-            id: prev_tok,
-            edges: prev_edges,
-        }) = self.stream.ops.last().copied()
+        // Only patch if the immediately preceding op is a `Token` or `BlockClose` (no intervening newline).
+        let Some(
+            FmtOp::Token {
+                id: prev_tok,
+                edges: prev_edges,
+            }
+            | FmtOp::BlockClose {
+                id: prev_tok,
+                edges: prev_edges,
+            },
+        ) = self.sink.last_op()
         else {
             return;
         };
@@ -382,7 +388,8 @@ impl<'a> Lowerer<'a> {
             }
         }
         if patched != EdgeSpacing::Default
-            && let Some(FmtOp::Token { edges, .. }) = self.stream.ops.last_mut()
+            && let Some(FmtOp::Token { edges, .. } | FmtOp::BlockClose { edges, .. }) =
+                self.sink.last_op_mut()
         {
             *edges = edges.with_right(patched);
         }
@@ -432,7 +439,7 @@ impl<'a> Lowerer<'a> {
         self.update_hint_from_token(tok);
         let t = *self.arena.token(tok);
         if t.kind == GRAMMAR_EOF_KIND {
-            self.stream.ops.push(FmtOp::Token {
+            self.sink.push_op(FmtOp::Token {
                 id: tok,
                 edges: TokenEdges::DEFAULT,
             });
@@ -457,15 +464,13 @@ impl<'a> Lowerer<'a> {
                 .is_some_and(|ins| ins.depth == self.node_depth && ins.close == text);
             if matching_close {
                 let ins = self.inside_stack.pop().expect("checked last");
-                let is_empty_inside = ins.open_op_idx + 1 == self.stream.ops.len();
+                let is_empty_inside = ins.open_op_idx + 1 == self.sink.op_count();
                 if ins.is_tight {
                     left = EdgeSpacing::InsideTight;
                 } else if is_empty_inside {
                     // Empty `space_inside "{" "}"` (including `new Foo { /* c */ }`):
-                    // unconditional `ForceNoSpace` on both edges!
-                    if let Some(FmtOp::Token { edges, .. }) =
-                        self.stream.ops.get_mut(ins.open_op_idx)
-                    {
+                    // opener is still in the 1-op peephole slot — patch unconditionally!
+                    if let Some(FmtOp::Token { edges, .. }) = self.sink.last_op_mut() {
                         *edges = edges.with_right(EdgeSpacing::ForceNoSpace);
                     }
                     left = EdgeSpacing::ForceNoSpace;
@@ -477,7 +482,7 @@ impl<'a> Lowerer<'a> {
             {
                 self.record_pair_directive(sk, "tight_inside", text, close);
                 right = EdgeSpacing::InsideTight;
-                let op_idx = self.stream.ops.len();
+                let op_idx = self.sink.op_count();
                 self.inside_stack.push(ActiveInside {
                     depth: self.node_depth,
                     close,
@@ -489,7 +494,7 @@ impl<'a> Lowerer<'a> {
             {
                 self.record_pair_directive(sk, "space_inside", text, close);
                 right = EdgeSpacing::InsideSpace;
-                let op_idx = self.stream.ops.len();
+                let op_idx = self.sink.op_count();
                 self.inside_stack.push(ActiveInside {
                     depth: self.node_depth,
                     close,
@@ -499,13 +504,16 @@ impl<'a> Lowerer<'a> {
             }
         }
 
-        self.stream.ops.push(FmtOp::Token {
+        self.sink.push_op(FmtOp::Token {
             id: tok,
             edges: TokenEdges::new(left, right),
         });
     }
 
     pub(super) fn lower_node(&mut self, node: NodeId, list_mode: LowerListMode) {
+        if self.sink.aborted() {
+            return;
+        }
         let saved_depth = self.node_depth;
         self.node_depth += 1;
         let my_depth = self.node_depth;
@@ -523,7 +531,9 @@ impl<'a> Lowerer<'a> {
     fn lower_node_inner(&mut self, node: NodeId, list_mode: LowerListMode) {
         let n = *self.arena.node(node);
         if n.kind == GRAMMAR_ERROR_KIND {
-            self.stream.ops.push(FmtOp::ErrorNode { id: node });
+            self.hint_fmt_off =
+                update_fmt_off_from_arena_child(self.arena, ArenaChild::node(node), self.hint_fmt_off);
+            self.sink.push_op(FmtOp::ErrorNode { id: node });
             return;
         }
 
@@ -532,12 +542,9 @@ impl<'a> Lowerer<'a> {
             if self.collect_coverage
                 && let Some(m) = self.cst.prod_meta.get(prod_idx)
             {
-                self.coverage.prods_hit.insert(m.label.clone());
+                self.sink.coverage_mut().prods_hit.insert(m.label.clone());
             }
             if self.try_lower_verbatim_or_steerable(node, prod_idx, pf, list_mode) {
-                return;
-            }
-            if (pf.flags & PF_CHAIN) != 0 && self.try_lower_chain(node, prod_idx) {
                 return;
             }
         }
@@ -547,7 +554,24 @@ impl<'a> Lowerer<'a> {
         let saved_inline_single = self.in_inline_single_line;
         let (is_inline_node, is_line_nt) = self.enter_node_policy(pinfo);
 
-        let active_braces = self.resolve_active_braces(node, pinfo);
+        if let Some((prod_idx, pf)) = pinfo
+            && (pf.flags & PF_CHAIN) != 0
+            && self.try_lower_chain(node, prod_idx)
+        {
+            self.current_node_scopes = saved_scopes;
+            self.current_node_tight = saved_tight;
+            self.in_inline_single_line = saved_inline_single;
+            return;
+        }
+
+        let has_brace_plans = pinfo
+            .and_then(|(pi, _)| self.policy.layout_plan(pi))
+            .is_some_and(|pl| !pl.brace_plans.is_empty());
+        let active_braces = if has_brace_plans {
+            self.resolve_active_braces(node, pinfo)
+        } else {
+            ActiveBraces::empty()
+        };
         if is_inline_node && active_braces.is_empty() {
             self.in_inline_single_line = true;
         } else if !active_braces.is_empty() {
@@ -569,7 +593,7 @@ impl<'a> Lowerer<'a> {
                 .last_token(node)
                 .is_some_and(|t| self.arena.token(t).has_trailing_newline())
             {
-                self.stream.ops.push(FmtOp::Newline);
+                self.sink.push_op(FmtOp::Newline);
             }
         }
 
@@ -700,23 +724,32 @@ impl<'a> Lowerer<'a> {
             .and_then(|(pi, _)| self.policy.layout_plan(pi))
             .map_or(&[][..], |pl| pl.delim_steerables.as_slice());
 
-        let mut inside_block_braces = false;
+        let mut block_brace_depth: u32 = 0;
+        let mut paren_depth: u32 = 0;
         let mut prev_was_nonempty_blank_list = false;
         let mut prev_was_node_child = false;
         let mut idx = 0usize;
 
         while idx < child_len {
+            if self.sink.aborted() {
+                return;
+            }
             let el = self.arena.children[child_start + idx];
 
             // Static Pass-0 `DelimSteerablePlan` dispatch at `open_idx`:
             // - Always eligible for `(`/`[` spans (even inside `PF_BLOCK` nodes like `KFnDecl::Fn`).
-            // - Eligible for `{` spans ONLY when `active_braces` is empty (non-block containers
-            //   like `KExpr::StructLit`, `KExpr::MachineInit`, inline `KRuleBody::TransBrace`).
+            // - Eligible for `{` spans whenever THIS specific brace pair is not an active block
+            //   brace (fixes 2-brace productions where one pair is steerable and the other is a block).
             if let Some(dp) = delim_steerables
                 .iter()
                 .find(|dp| usize::from(dp.open_idx) == idx)
-                && (!dp.is_brace || active_braces.is_empty())
-                && self.try_lower_delim_steerable(node, dp)
+                && (!dp.is_brace || active_braces.find_open(idx).is_none())
+                && self.try_lower_delim_steerable(
+                    node,
+                    dp,
+                    idx + 1 < child_len,
+                    prev_was_node_child,
+                )
             {
                 idx = usize::from(dp.close_idx) + 1;
                 prev_was_node_child = false;
@@ -734,6 +767,7 @@ impl<'a> Lowerer<'a> {
                 continue;
             }
 
+            let inside_block_braces = block_brace_depth > 0;
             let child_list_mode = if inside_block_braces {
                 LowerListMode::ForceMultilineBlock
             } else {
@@ -747,76 +781,96 @@ impl<'a> Lowerer<'a> {
                         .first_token(child)
                         .is_some_and(|t| self.arena.token(t).has_leading_blank_line())
                     && !self.hint_fmt_off
-                {
-                    // Guard against emitting a blank line immediately before a `kayo-fmt: off`
-                    // token when it would differ from `engine.rs` — wait: in `engine.rs`
-                    // `ensure_blank_line` DID run inside `KBlock` when `at_line_start && !{\n`!
-                    // `BlockOpenMark` in Pass 2 handles `!ends_with("{\n")` automatically!
-                    if self.stream.ops.last().is_some_and(|op| {
+                    && self.sink.last_op().is_some_and(|op| {
                         matches!(
                             op,
-                            FmtOp::Newline | FmtOp::BlankLine | FmtOp::BlockOpenMark | FmtOp::Indent
+                            FmtOp::Newline
+                                | FmtOp::BlankLine
+                                | FmtOp::BlockOpenNewline
+                                | FmtOp::Indent
                         )
-                    }) {
-                        self.stream.ops.push(FmtOp::BlankLine);
-                    }
+                    })
+                {
+                    self.sink.push_op(FmtOp::BlankLine);
                 }
                 self.lower_node(child, child_list_mode);
-                let next_is_terminator = idx + 1 < child_len
-                    && self.arena.children[child_start + idx + 1]
-                        .as_token()
-                        .is_some_and(|t| matches!(self.arena.token_text(t), ";" | ","));
+                let next_el = self.arena.children.get(child_start + idx + 1).copied();
+                let next_is_terminator = next_el.and_then(ArenaChild::as_token).is_some_and(|t| {
+                    let s = self.arena.token_text(t);
+                    matches!(s, ";" | "," | ".")
+                        || (s.len() == 1
+                            && !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            && !matches!(s, "{" | "}" | "(" | ")" | "[" | "]"))
+                });
                 if is_line_nt
                     && !self.in_inline_single_line
                     && child_len == 2
                     && !next_is_terminator
                     && idx + 1 < child_len
-                    && self
-                        .cst
-                        .prod_info(self.arena.node(child).kind)
-                        .map(|cm| cm.nonterm.as_str())
-                        != pinfo
-                            .and_then(|(pi, _)| self.cst.prod_meta.get(pi))
-                            .map(|m| m.nonterm.as_str())
                 {
-                    self.stream.ops.push(FmtOp::Newline);
+                    let child_nt = self
+                        .policy
+                        .prod_info_for(self.arena.node(child).kind)
+                        .map(|(_, cpf)| cpf.lhs_nt);
+                    let my_nt = pinfo.map(|(_, pf)| pf.lhs_nt);
+                    let next_is_nonempty = next_el.is_some_and(|nel| {
+                        nel.as_token().is_some()
+                            || nel
+                                .as_node()
+                                .is_some_and(|nid| self.arena.node(nid).full_len > 0)
+                    });
+                    if child_nt != my_nt
+                        || (self.arena.node(child).full_len > 0 && next_is_nonempty)
+                    {
+                        self.sink.push_op(FmtOp::Newline);
+                    }
                 }
                 prev_was_node_child = true;
             } else if let Some(tok) = el.as_token() {
                 if let Some(ab) = active_braces.find_open(idx) {
                     if ab.collapse_empty {
                         self.emit_token_in_node(tok, idx == 0, idx + 1 < child_len, prev_was_node_child);
-                        if let Some(FmtOp::Token { edges, .. }) = self.stream.ops.last_mut() {
+                        if let Some(FmtOp::Token { edges, .. }) = self.sink.last_op_mut() {
                             *edges = edges.with_right(EdgeSpacing::ForceNoSpace);
                         }
                     } else {
                         self.emit_token_in_node(tok, idx == 0, idx + 1 < child_len, prev_was_node_child);
-                        self.stream.ops.push(FmtOp::Newline);
-                        self.stream.ops.push(FmtOp::BlockOpenMark);
-                        self.stream.ops.push(FmtOp::Indent);
-                        inside_block_braces = true;
+                        self.sink.push_op(FmtOp::BlockOpenNewline);
+                        self.sink.push_op(FmtOp::Indent);
+                        block_brace_depth += 1;
                     }
                 } else if let Some(ab) = active_braces.find_close(idx) {
-                    inside_block_braces = false;
                     if ab.collapse_empty {
                         self.emit_token_in_node(tok, idx == 0, idx + 1 < child_len, prev_was_node_child);
-                        if let Some(FmtOp::Token { edges, .. }) = self.stream.ops.last_mut() {
+                        if let Some(FmtOp::Token { edges, .. }) = self.sink.last_op_mut() {
                             *edges = edges.with_left(EdgeSpacing::ForceNoSpace);
                         }
                     } else {
+                        block_brace_depth = block_brace_depth.saturating_sub(1);
+                        let ct = *self.arena.token(tok);
+                        let close_text = self.arena.token_text(tok);
+                        let (_, close_right) =
+                            self.compute_scope_edges(ct.term_id, close_text, false, idx + 1 < child_len);
                         self.update_hint_from_token(tok);
-                        self.stream.ops.push(FmtOp::BlockClose {
+                        self.sink.push_op(FmtOp::BlockClose {
                             id: tok,
-                            edges: TokenEdges::DEFAULT,
+                            edges: TokenEdges::new(EdgeSpacing::Default, close_right),
                         });
                     }
                 } else {
                     let has_more = idx + 1 < child_len;
+                    let tok_text = self.arena.token_text(tok);
+                    if matches!(tok_text, "(" | "[") {
+                        paren_depth += 1;
+                    } else if matches!(tok_text, ")" | "]") {
+                        paren_depth = paren_depth.saturating_sub(1);
+                    }
                     self.emit_token_in_node(tok, idx == 0, has_more, prev_was_node_child);
                     if (inside_block_braces || (is_line_nt && !self.in_inline_single_line))
-                        && self.arena.token_text(tok) == ";"
+                        && paren_depth == 0
+                        && tok_text == ";"
                     {
-                        self.stream.ops.push(FmtOp::Newline);
+                        self.sink.push_op(FmtOp::Newline);
                     }
                 }
                 prev_was_node_child = false;
@@ -825,7 +879,13 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn try_lower_delim_steerable(&mut self, node: NodeId, dp: &'a DelimSteerablePlan) -> bool {
+    fn try_lower_delim_steerable(
+        &mut self,
+        node: NodeId,
+        dp: &'a DelimSteerablePlan,
+        close_has_more_siblings: bool,
+        prev_was_node_child: bool,
+    ) -> bool {
         let open_idx = usize::from(dp.open_idx);
         let close_idx = usize::from(dp.close_idx);
         let children = self.arena.node_children(node);
@@ -856,10 +916,9 @@ impl<'a> Lowerer<'a> {
             }
         }
 
-        let inner = &children[open_idx + 1..close_idx];
-        let mut items: Vec<ArenaChild> = Vec::new();
-        let mut seps: Vec<TokenId> = Vec::new();
-        for &el in inner {
+        let items_base = self.items_pool.len();
+        let seps_base = self.seps_pool.len();
+        for &el in &children[open_idx + 1..close_idx] {
             if self.collect_coverage {
                 self.record_list_wrapper_prods(el);
             }
@@ -868,18 +927,30 @@ impl<'a> Lowerer<'a> {
                 self.policy,
                 el,
                 sep_str,
-                &mut items,
-                &mut seps,
+                &mut self.items_pool,
+                &mut self.seps_pool,
             );
         }
-        if items.is_empty() {
+        let items_end = self.items_pool.len();
+        let seps_end = self.seps_pool.len();
+        let items_len = items_end - items_base;
+        if items_len == 0 {
+            self.items_pool.truncate(items_base);
+            self.seps_pool.truncate(seps_base);
             return false;
         }
-        let (has_newline, has_line_comment) =
-            shallow_steerable_trivia(self.arena, Some(open_tok), Some(close_tok), &items, &seps);
-        let has_trailing_sep = seps.len() >= items.len();
+        let (has_newline, has_line_comment) = shallow_steerable_trivia(
+            self.arena,
+            Some(open_tok),
+            Some(close_tok),
+            &self.items_pool[items_base..items_end],
+            &self.seps_pool[seps_base..seps_end],
+        );
+        let has_trailing_sep = (seps_end - seps_base) >= items_len;
         let collapse = self.mutant == Some(GenericFmtMutantKind::CollapseMultilineSteerable);
         if collapse || !(has_trailing_sep || has_newline || has_line_comment) {
+            self.items_pool.truncate(items_base);
+            self.seps_pool.truncate(seps_base);
             return false;
         }
 
@@ -888,19 +959,38 @@ impl<'a> Lowerer<'a> {
         let ot = *self.arena.token(open_tok);
         let open_text = self.arena.token_text(open_tok);
         let (open_left, _) = self.compute_scope_edges(ot.term_id, open_text, open_idx == 0, true);
+        if prev_was_node_child {
+            self.maybe_patch_prev_child_after_edge(open_left);
+        }
         self.update_hint_from_token(open_tok);
-        self.stream.ops.push(FmtOp::Token {
+        self.sink.push_op(FmtOp::Token {
             id: open_tok,
             edges: TokenEdges::new(open_left, EdgeSpacing::Default),
         });
-        self.stream.ops.push(FmtOp::Newline);
-        self.stream.ops.push(FmtOp::BlockOpenMark);
-        self.stream.ops.push(FmtOp::Indent);
-        self.lower_steerable_multiline_items(&items, &seps, dp.sep_id, dp.no_trailing_sep);
+        self.sink.push_op(FmtOp::BlockOpenNewline);
+        self.sink.push_op(FmtOp::Indent);
+        self.lower_steerable_multiline_items_pooled(
+            items_base,
+            items_len,
+            seps_base,
+            seps_end - seps_base,
+            dp.sep_id,
+            dp.no_trailing_sep,
+        );
+        self.items_pool.truncate(items_base);
+        self.seps_pool.truncate(seps_base);
+        let ct = *self.arena.token(close_tok);
+        let close_text = self.arena.token_text(close_tok);
+        let (_, close_right) = self.compute_scope_edges(
+            ct.term_id,
+            close_text,
+            false,
+            close_has_more_siblings && usize::from(dp.close_idx) + 1 < children.len(),
+        );
         self.update_hint_from_token(close_tok);
-        self.stream.ops.push(FmtOp::BlockClose {
+        self.sink.push_op(FmtOp::BlockClose {
             id: close_tok,
-            edges: TokenEdges::DEFAULT,
+            edges: TokenEdges::new(EdgeSpacing::Default, close_right),
         });
         true
     }
@@ -935,7 +1025,7 @@ impl<'a> Lowerer<'a> {
             ChildBindingAction::BlankLine => {
                 self.record_directive(None, "blank_line", bk);
                 if *prev_was_nonempty_blank_list && self.arena.node(child_node).full_len > 0 {
-                    self.stream.ops.push(FmtOp::BlankLine);
+                    self.sink.push_op(FmtOp::BlankLine);
                 }
                 let emitted = self.lower_vertical_list(child_node, true);
                 if emitted > 0 {
@@ -950,11 +1040,11 @@ impl<'a> Lowerer<'a> {
             }
             ChildBindingAction::Indent => {
                 self.record_directive(None, "indent", bk);
-                self.stream.ops.push(FmtOp::Newline);
-                self.stream.ops.push(FmtOp::Indent);
+                self.sink.push_op(FmtOp::Newline);
+                self.sink.push_op(FmtOp::Indent);
                 self.lower_node(child_node, LowerListMode::Steerable);
-                self.stream.ops.push(FmtOp::Dedent);
-                self.stream.ops.push(FmtOp::Newline);
+                self.sink.push_op(FmtOp::Dedent);
+                self.sink.push_op(FmtOp::Newline);
                 true
             }
             ChildBindingAction::None => false,
@@ -969,10 +1059,13 @@ impl<'a> Lowerer<'a> {
         collect_repeated_items(self.arena, self.policy, node, &mut items);
         let count = items.len();
         if count > 0 {
-            self.stream.ops.push(FmtOp::Newline);
+            self.sink.push_op(FmtOp::Newline);
         }
         let mut prev_group_info: Option<&'a ProdFormatInfo> = None;
         for (idx, item) in items.into_iter().enumerate() {
+            if self.sink.aborted() {
+                break;
+            }
             let item_has_comments = self.arena.node(item).has_comments();
             let leading_toggle = if item_has_comments || self.hint_fmt_off {
                 self.arena
@@ -988,12 +1081,12 @@ impl<'a> Lowerer<'a> {
             if item_is_fmt_off {
                 let was_off = self.hint_fmt_off;
                 if idx > 0 && !was_off && blank_lines {
-                    self.stream.ops.push(FmtOp::BlankLine);
+                    self.sink.push_op(FmtOp::BlankLine);
                 }
                 // Lower normally: Pass 2's single-door `verbatim_off` emits every token verbatim
                 // (preserving exact raw bytes and handling any mid-decl `kayo-fmt: on` cleanly!).
                 self.lower_node(item, LowerListMode::Steerable);
-                self.stream.ops.push(FmtOp::Newline);
+                self.sink.push_op(FmtOp::Newline);
                 if !child_contains_fmt_on_toggle(self.arena, ArenaChild::node(item)) {
                     self.hint_fmt_off =
                         update_fmt_off_from_arena_child(self.arena, ArenaChild::node(item), true);
@@ -1019,15 +1112,15 @@ impl<'a> Lowerer<'a> {
                     {
                         self.record_directive(None, "group", gk);
                     }
-                    self.stream.ops.push(FmtOp::Newline);
+                    self.sink.push_op(FmtOp::Newline);
                 } else if blank_lines || author_blank {
-                    self.stream.ops.push(FmtOp::BlankLine);
+                    self.sink.push_op(FmtOp::BlankLine);
                 } else {
-                    self.stream.ops.push(FmtOp::Newline);
+                    self.sink.push_op(FmtOp::Newline);
                 }
             }
             self.lower_node(item, LowerListMode::Steerable);
-            self.stream.ops.push(FmtOp::Newline);
+            self.sink.push_op(FmtOp::Newline);
             prev_group_info = cur_info;
         }
         count
@@ -1046,7 +1139,9 @@ impl<'a> Lowerer<'a> {
             {
                 self.record_directive(None, "verbatim", key);
             }
-            self.stream.ops.push(FmtOp::VerbatimNode {
+            self.hint_fmt_off =
+                update_fmt_off_from_arena_child(self.arena, ArenaChild::node(node), self.hint_fmt_off);
+            self.sink.push_op(FmtOp::VerbatimNode {
                 id: node,
                 edges: TokenEdges::DEFAULT,
             });
@@ -1059,34 +1154,43 @@ impl<'a> Lowerer<'a> {
                 self.record_directive(sk, "steerable", &m.nonterm);
             }
             let sep: &'a str = pf.sep_str.as_deref().unwrap_or(",");
-            let can_empty = self
-                .policy
-                .nt_can_derive_empty
-                .get(usize::from(pf.lhs_nt))
-                .copied()
-                .unwrap_or(true);
             if self.try_lower_steerable_list(
                 node,
+                Some((prod_idx, pf)),
                 sep,
-                no_trailing_sep || !can_empty,
+                pf.sep_id,
+                no_trailing_sep || !pf.can_trailing_sep,
                 list_mode,
             ) {
                 return true;
             }
         } else if (pf.flags & PF_EBNF_SEP) != 0 {
             let sep: &'a str = pf.sep_str.as_deref().unwrap_or(",");
-            let no_trailing_sep = (pf.flags & PF_EBNF_SEP_TRAILING) == 0;
-            if self.try_lower_steerable_list(node, sep, no_trailing_sep, list_mode) {
+            let no_trailing_sep = (pf.flags & PF_EBNF_SEP_TRAILING) == 0 || !pf.can_trailing_sep;
+            if self.try_lower_steerable_list(
+                node,
+                Some((prod_idx, pf)),
+                sep,
+                pf.sep_id,
+                no_trailing_sep,
+                list_mode,
+            ) {
                 return true;
             }
         }
         false
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles steerable list fast-reject, policy scope entry, multiline/single-line lowering, and smashed-line span tracking"
+    )]
     fn try_lower_steerable_list(
         &mut self,
         node: NodeId,
+        pinfo: Option<(usize, &'a ProdFormatInfo)>,
         sep: &'a str,
+        sep_id: u16,
         no_trailing_sep: bool,
         list_mode: LowerListMode,
     ) -> bool {
@@ -1102,80 +1206,119 @@ impl<'a> Lowerer<'a> {
         {
             return false;
         }
-        let mut items: Vec<ArenaChild> = Vec::new();
-        let mut seps: Vec<TokenId> = Vec::new();
+        let items_base = self.items_pool.len();
+        let seps_base = self.seps_pool.len();
         if self.collect_coverage {
             self.record_list_wrapper_prods(ArenaChild::node(node));
         }
-        collect_separated_items_fast(self.arena, self.policy, node, sep, &mut items, &mut seps);
-        if items.is_empty() {
+        collect_separated_items_fast(
+            self.arena,
+            self.policy,
+            node,
+            sep,
+            &mut self.items_pool,
+            &mut self.seps_pool,
+        );
+        let items_end = self.items_pool.len();
+        let seps_end = self.seps_pool.len();
+        let items_len = items_end - items_base;
+        let seps_len = seps_end - seps_base;
+        if items_len == 0 {
+            self.items_pool.truncate(items_base);
+            self.seps_pool.truncate(seps_base);
             return false;
         }
-        let has_trailing_sep = seps.len() >= items.len();
-        let (has_newline, has_line_comment) =
-            shallow_steerable_trivia(self.arena, None, None, &items, &seps);
+        let saved_scopes = self.current_node_scopes;
+        let saved_tight = self.current_node_tight;
+        let _ = self.enter_node_policy(pinfo);
+        let has_trailing_sep = seps_len >= items_len;
+        let (has_newline, has_line_comment) = shallow_steerable_trivia(
+            self.arena,
+            None,
+            None,
+            &self.items_pool[items_base..items_end],
+            &self.seps_pool[seps_base..seps_end],
+        );
 
         let collapse = self.mutant == Some(GenericFmtMutantKind::CollapseMultilineSteerable);
         let force_block = list_mode == LowerListMode::ForceMultilineBlock;
         let is_multiline =
             !collapse && (force_block || has_trailing_sep || has_newline || has_line_comment);
-        let sep_id = self.policy.sep_id_of(sep);
 
         if is_multiline {
-            self.stream.ops.push(FmtOp::Newline);
-            self.lower_steerable_multiline_items(&items, &seps, sep_id, no_trailing_sep);
+            self.sink.push_op(FmtOp::Newline);
+            self.lower_steerable_multiline_items_pooled(
+                items_base,
+                items_len,
+                seps_base,
+                seps_len,
+                sep_id,
+                no_trailing_sep,
+            );
         } else {
-            let len = items.len();
-            let track_span = len >= SMASHED_LIST_MIN_ITEMS;
+            let track_span = items_len >= SMASHED_LIST_MIN_ITEMS;
             if track_span {
-                let second_item_off = items
-                    .get(1)
-                    .and_then(|&el| arena_child_first_token(self.arena, el))
+                let second_item_off = (items_len >= 2)
+                    .then(|| self.items_pool[items_base + 1])
+                    .and_then(|el| arena_child_first_token(self.arena, el))
                     .map(|t| self.arena.token_full_range(t).0);
-                let meta_idx = u32::try_from(self.stream.list_spans.len()).unwrap_or(u32::MAX);
-                self.stream.list_spans.push(ListSpanMeta {
+                let meta_idx = self.sink.push_list_span(ListSpanMeta {
                     node,
-                    item_count: u32::try_from(len).unwrap_or(u32::MAX),
+                    item_count: u32::try_from(items_len).unwrap_or(u32::MAX),
                     sep_id,
                     second_item_off: second_item_off
                         .and_then(|p| u32::try_from(p).ok())
                         .unwrap_or(0),
                     has_second_item_off: second_item_off.is_some(),
                 });
-                self.stream.ops.push(FmtOp::ListSpanStart { meta_idx });
+                self.sink.push_op(FmtOp::ListSpanStart { meta_idx });
             }
-            for (idx, item) in items.into_iter().enumerate() {
+            for idx in 0..items_len {
+                if self.sink.aborted() {
+                    break;
+                }
+                let item = self.items_pool[items_base + idx];
                 if let Some(n) = item.as_node() {
                     self.lower_node(n, LowerListMode::Steerable);
                 } else if let Some(t) = item.as_token() {
                     self.emit_token(t);
                 }
-                if idx + 1 < len {
-                    if let Some(&sep_tok) = seps.get(idx) {
+                if idx + 1 < items_len {
+                    if idx < seps_len {
+                        let sep_tok = self.seps_pool[seps_base + idx];
                         self.emit_token(sep_tok);
                     } else {
-                        self.stream.ops.push(FmtOp::SynthSep { sep_id });
+                        self.sink.push_op(FmtOp::SynthSep { sep_id });
                     }
                 }
             }
             if track_span {
-                self.stream.ops.push(FmtOp::ListSpanEnd);
+                self.sink.push_op(FmtOp::ListSpanEnd);
             }
         }
+        self.current_node_scopes = saved_scopes;
+        self.current_node_tight = saved_tight;
+        self.items_pool.truncate(items_base);
+        self.seps_pool.truncate(seps_base);
         true
     }
 
-    fn lower_steerable_multiline_items(
+    fn lower_steerable_multiline_items_pooled(
         &mut self,
-        items: &[ArenaChild],
-        seps: &[TokenId],
+        items_base: usize,
+        items_len: usize,
+        seps_base: usize,
+        seps_len: usize,
         sep_id: u16,
         no_trailing_sep: bool,
     ) {
         let synthesize_trailing = !no_trailing_sep
             && self.mutant != Some(GenericFmtMutantKind::DropSteerableTrailingSep);
-        let len = items.len();
-        for (idx, &item) in items.iter().enumerate() {
+        for idx in 0..items_len {
+            if self.sink.aborted() {
+                break;
+            }
+            let item = self.items_pool[items_base + idx];
             let first_tok = arena_child_first_token(self.arena, item);
             let lead_toggle = first_tok.and_then(|t| arena_token_leading_fmt_toggle(self.arena, t));
             let item_starts_fmt_off =
@@ -1183,7 +1326,7 @@ impl<'a> Lowerer<'a> {
             if !item_starts_fmt_off
                 && first_tok.is_some_and(|t| self.arena.token(t).has_leading_blank_line())
             {
-                self.stream.ops.push(FmtOp::BlankLine);
+                self.sink.push_op(FmtOp::BlankLine);
             }
             if let Some(n) = item.as_node() {
                 self.lower_node(n, LowerListMode::Steerable);
@@ -1194,21 +1337,23 @@ impl<'a> Lowerer<'a> {
             if item_starts_fmt_off
                 && self.mutant == Some(GenericFmtMutantKind::DropFmtOffInSteerable)
             {
-                self.stream.ops.push(FmtOp::Newline);
+                self.sink.push_op(FmtOp::Newline);
                 continue;
             }
 
-            let is_last = idx + 1 == len;
+            let is_last = idx + 1 == items_len;
             if !is_last || synthesize_trailing {
-                if let Some(&sep_tok) = seps.get(idx) {
+                if idx < seps_len {
+                    let sep_tok = self.seps_pool[seps_base + idx];
                     self.emit_token(sep_tok);
                 } else {
-                    self.stream.ops.push(FmtOp::SynthSep { sep_id });
+                    self.sink.push_op(FmtOp::SynthSep { sep_id });
                 }
-            } else if let Some(&sep_tok) = seps.get(idx) {
+            } else if idx < seps_len {
+                let sep_tok = self.seps_pool[seps_base + idx];
                 self.emit_token(sep_tok);
             }
-            self.stream.ops.push(FmtOp::Newline);
+            self.sink.push_op(FmtOp::Newline);
         }
     }
 
@@ -1273,14 +1418,14 @@ impl<'a> Lowerer<'a> {
         }
         for ((op_tok, rhs_el), (break_before, break_after)) in links.into_iter().zip(step_breaks) {
             if break_before {
-                self.stream.ops.push(FmtOp::Indent);
-                self.stream.ops.push(FmtOp::Newline);
+                self.sink.push_op(FmtOp::Indent);
+                self.sink.push_op(FmtOp::Newline);
                 self.emit_token(op_tok);
-                self.stream.ops.push(FmtOp::Dedent);
+                self.sink.push_op(FmtOp::Dedent);
             } else {
                 self.emit_token(op_tok);
                 if break_after {
-                    self.stream.ops.push(FmtOp::Newline);
+                    self.sink.push_op(FmtOp::Newline);
                 }
             }
             if let Some(nid) = rhs_el.as_node() {
@@ -1310,6 +1455,7 @@ impl<'a> Lowerer<'a> {
             let rhs = children[2];
             if let Some(lhs_node) = lhs.as_node()
                 && self.arena.node(lhs_node).child_len == 3
+                && self.arena.node_children(lhs_node)[1].as_token().is_some()
                 && self
                     .policy
                     .prod_info_for(self.arena.node(lhs_node).kind)
@@ -1321,19 +1467,20 @@ impl<'a> Lowerer<'a> {
             }
             if let Some(rhs_node) = rhs.as_node()
                 && self.arena.node(rhs_node).child_len == 3
+                && self.arena.node_children(rhs_node)[1].as_token().is_some()
                 && self
                     .policy
                     .prod_info_for(self.arena.node(rhs_node).kind)
                     .is_some_and(|(_, pf)| (pf.flags & PF_CHAIN) != 0)
             {
+                let slot = links.len();
+                links.push((op_tok, rhs));
                 let mut rhs_head = None;
-                let mut rhs_links = Vec::new();
-                self.flatten_chain(rhs_node, &mut rhs_head, &mut rhs_links);
+                self.flatten_chain(rhs_node, &mut rhs_head, links);
                 if let Some(rh_el) = rhs_head {
-                    links.push((op_tok, rh_el));
-                    links.extend(rhs_links);
-                    return;
+                    links[slot].1 = rh_el;
                 }
+                return;
             }
             links.push((op_tok, rhs));
         }
@@ -1345,7 +1492,8 @@ impl<'a> Lowerer<'a> {
 // ---------------------------------------------------------------------------
 
 /// Exact sound upper bound on single-line rendered char width of `n`:
-/// formatting inserts at most 1 space per inter-token gap (`last_tok - first_tok`).
+/// formatting inserts at most 1 space per inter-token gap (`last_tok - first_tok`), plus at most
+/// 1 space per comment gap when `n.has_comments()`.
 #[inline]
 pub(super) fn single_line_max_rendered_width(n: &crate::lang::syntax_tree::ArenaNode) -> usize {
     let gaps = if n.first_tok == ARENA_NO_TOKEN || n.last_tok == ARENA_NO_TOKEN {
@@ -1353,13 +1501,202 @@ pub(super) fn single_line_max_rendered_width(n: &crate::lang::syntax_tree::Arena
     } else {
         (n.last_tok.saturating_sub(n.first_tok)) as usize
     };
-    (n.full_len as usize).saturating_add(gaps)
+    let comment_slack = if n.has_comments() {
+        gaps.saturating_add((n.full_len as usize) / 2).saturating_add(4)
+    } else {
+        0
+    };
+    (n.full_len as usize)
+        .saturating_add(gaps)
+        .saturating_add(comment_slack)
+}
+
+/// Shared steerable-spine descent predicate used by `scan_steerable_spine_shallow`,
+/// `steerable_spine_children_may_be_smashed`, and `collect_separated_items_for_lhs` so lint
+/// pruning and formatter lowering can never drift.
+#[inline]
+fn next_steerable_spine_child(
+    policy: &CompiledFormatPolicy,
+    child_kind: SyntaxKind,
+    is_unit_wrapper: bool,
+    my_lhs: u16,
+    parent_is_ebnf_sep: bool,
+    sep: &str,
+) -> Option<(u16, bool)> {
+    let (_, pf) = policy.prod_info_for(child_kind)?;
+    let same_nt_or_ebnf = (my_lhs != u16::MAX && pf.lhs_nt == my_lhs)
+        || (parent_is_ebnf_sep
+            && (pf.flags & PF_EBNF_SEP) != 0
+            && pf.sep_str.as_deref().unwrap_or(",") == sep);
+    let unit_steerable_delegate = is_unit_wrapper
+        && (pf.flags & PF_MAYBE_STEERABLE) != 0
+        && pf.sep_str.as_deref().unwrap_or(",") == sep;
+    if same_nt_or_ebnf || unit_steerable_delegate {
+        let next_lhs = if unit_steerable_delegate {
+            pf.lhs_nt
+        } else {
+            my_lhs
+        };
+        let next_ebnf = if unit_steerable_delegate {
+            (pf.flags & PF_EBNF_SEP) != 0
+        } else {
+            parent_is_ebnf_sep
+        };
+        Some((next_lhs, next_ebnf))
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+struct ShallowSpineScan {
+    items: usize,
+    seps: usize,
+    shallow_multiline: bool,
+    prev_item_trailing_ml: bool,
+}
+
+/// Zero-allocation shallow steerable-spine scanner mirroring `collect_separated_items_for_lhs`
+/// and `shallow_steerable_trivia`: determines whether THIS steerable list can possibly remain
+/// single-line with `>= SMASHED_LIST_MIN_ITEMS` items, avoiding Pass-1/2 lowering on every
+/// already-multiline `KStmtList` / `KFieldList` without leaking external leading/trailing trivia
+/// from undelimited lists.
+fn scan_steerable_spine_shallow(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    my_lhs: u16,
+    parent_is_ebnf_sep: bool,
+    sep: &str,
+    scan: &mut ShallowSpineScan,
+) {
+    let children = arena.node_children(node);
+    let is_unit_wrapper = children.len() == 1;
+    for &el in children {
+        if let Some(t) = el.as_token() {
+            let tk = arena.token(t);
+            if arena.token_text(t) == sep {
+                scan.seps += 1;
+                if tk.has_any_newline() || tk.has_line_comment() {
+                    scan.shallow_multiline = true;
+                }
+            } else if tk.full_len > 0 {
+                if scan.prev_item_trailing_ml {
+                    scan.shallow_multiline = true;
+                }
+                let is_first = scan.items == 0;
+                scan.items += 1;
+                if !is_first
+                    && !scan.shallow_multiline
+                    && ((tk.has_any_newline()
+                        && arena.token_leading(t).iter().any(|tr| tr.is_newline()))
+                        || (tk.has_leading_comment()
+                            && arena
+                                .token_leading(t)
+                                .iter()
+                                .any(|tr| tr.kind == TriviaKind::LineComment)))
+                {
+                    scan.shallow_multiline = true;
+                }
+                scan.prev_item_trailing_ml = tk.has_trailing_newline()
+                    || (tk.has_trailing_comment()
+                        && arena
+                            .token_trailing(t)
+                            .iter()
+                            .any(|tr| tr.kind == TriviaKind::LineComment));
+            }
+        } else if let Some(n) = el.as_node() {
+            let nd = arena.node(n);
+            if let Some((next_lhs, next_ebnf)) = next_steerable_spine_child(
+                policy,
+                nd.kind,
+                is_unit_wrapper,
+                my_lhs,
+                parent_is_ebnf_sep,
+                sep,
+            ) {
+                scan_steerable_spine_shallow(arena, policy, n, next_lhs, next_ebnf, sep, scan);
+                continue;
+            }
+            if nd.full_len > 0 {
+                if scan.prev_item_trailing_ml {
+                    scan.shallow_multiline = true;
+                }
+                let is_first = scan.items == 0;
+                scan.items += 1;
+                if !is_first
+                    && !scan.shallow_multiline
+                    && let Some(ft) = arena.first_token(n)
+                {
+                    let t = arena.token(ft);
+                    if (t.has_any_newline()
+                        && arena.token_leading(ft).iter().any(|tr| tr.is_newline()))
+                        || (t.has_leading_comment()
+                            && arena
+                                .token_leading(ft)
+                                .iter()
+                                .any(|tr| tr.kind == TriviaKind::LineComment))
+                    {
+                        scan.shallow_multiline = true;
+                    }
+                }
+                scan.prev_item_trailing_ml = arena.last_token(n).is_some_and(|lt| {
+                    let t = arena.token(lt);
+                    t.has_trailing_newline()
+                        || (t.has_trailing_comment()
+                            && arena
+                                .token_trailing(lt)
+                                .iter()
+                                .any(|tr| tr.kind == TriviaKind::LineComment))
+                });
+            }
+        }
+    }
+}
+
+/// Checks whether any non-spine item subtree inside an already-multiline or short steerable list
+/// may contain an inner smashed list.
+fn steerable_spine_children_may_be_smashed(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    my_lhs: u16,
+    parent_is_ebnf_sep: bool,
+    sep: &str,
+) -> bool {
+    let children = arena.node_children(node);
+    let is_unit_wrapper = children.len() == 1;
+    for &el in children {
+        let Some(n) = el.as_node() else {
+            continue;
+        };
+        let nd = arena.node(n);
+        if let Some((next_lhs, next_ebnf)) = next_steerable_spine_child(
+            policy,
+            nd.kind,
+            is_unit_wrapper,
+            my_lhs,
+            parent_is_ebnf_sep,
+            sep,
+        ) {
+            if steerable_spine_children_may_be_smashed(
+                arena, policy, n, next_lhs, next_ebnf, sep,
+            ) {
+                return true;
+            }
+            continue;
+        }
+        if subtree_may_contain_smashed_list(arena, policy, n) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Sound monotone over-approximation for fast `lint_arena_smashed_lines` skipping:
 /// returns `false` ONLY when NO steerable list inside `node` can possibly exceed
-/// `SMASHED_LINE_MAX_CHARS` (NEVER prunes on `has_any_newline()` because a multi-line function
-/// can contain a crammed single-line list!).
+/// `SMASHED_LINE_MAX_CHARS` (prunes already-multiline or `< 4`-item steerable spines in zero
+/// allocations while recursing into their item subtrees!).
 pub(super) fn subtree_may_contain_smashed_list(
     arena: &SyntaxArena,
     policy: &CompiledFormatPolicy,
@@ -1377,7 +1714,19 @@ pub(super) fn subtree_may_contain_smashed_list(
             return false;
         }
         if (pf.flags & PF_MAYBE_STEERABLE) != 0 {
-            return true;
+            let sep = pf.sep_str.as_deref().unwrap_or(",");
+            let is_ebnf = (pf.flags & PF_EBNF_SEP) != 0;
+            let mut scan = ShallowSpineScan::default();
+            scan_steerable_spine_shallow(arena, policy, node, pf.lhs_nt, is_ebnf, sep, &mut scan);
+            if scan.items >= SMASHED_LIST_MIN_ITEMS
+                && !scan.shallow_multiline
+                && scan.seps < scan.items
+            {
+                return true;
+            }
+            return steerable_spine_children_may_be_smashed(
+                arena, policy, node, pf.lhs_nt, is_ebnf, sep,
+            );
         }
     }
     for &ch in arena.node_children(node) {
@@ -1503,8 +1852,10 @@ fn shallow_steerable_trivia(
             has_line_comment = true;
         }
     }
-    for &item in items {
-        if let Some(ft) = arena_child_first_token(arena, item) {
+    for (idx, &item) in items.iter().enumerate() {
+        if (idx > 0 || open_tok.is_some())
+            && let Some(ft) = arena_child_first_token(arena, item)
+        {
             let t = arena.token(ft);
             if t.has_any_newline()
                 && arena.token_leading(ft).iter().any(|tr| tr.is_newline())
@@ -1520,7 +1871,9 @@ fn shallow_steerable_trivia(
                 has_line_comment = true;
             }
         }
-        if let Some(lt) = arena_child_last_token(arena, item) {
+        if (idx + 1 < items.len() || close_tok.is_some())
+            && let Some(lt) = arena_child_last_token(arena, item)
+        {
             let t = arena.token(lt);
             if t.has_trailing_newline() {
                 has_newline = true;
@@ -1621,7 +1974,9 @@ fn collect_separated_items_for_lhs(
     items: &mut Vec<ArenaChild>,
     seps: &mut Vec<TokenId>,
 ) {
-    for &el in arena.node_children(node) {
+    let children = arena.node_children(node);
+    let is_unit_wrapper = children.len() == 1;
+    for &el in children {
         if let Some(t) = el.as_token() {
             if arena.token_text(t) == sep {
                 seps.push(t);
@@ -1630,24 +1985,20 @@ fn collect_separated_items_for_lhs(
             }
         } else if let Some(n) = el.as_node() {
             let nd = arena.node(n);
-            let same_nt_or_ebnf = policy.prod_info_for(nd.kind).is_some_and(|(_, pf)| {
-                (my_lhs != u16::MAX && pf.lhs_nt == my_lhs)
-                    || (parent_is_ebnf_sep
-                        && (pf.flags & PF_EBNF_SEP) != 0
-                        && pf.sep_str.as_deref().unwrap_or(",") == sep)
-            });
-            if same_nt_or_ebnf {
+            if let Some((next_lhs, next_ebnf)) = next_steerable_spine_child(
+                policy,
+                nd.kind,
+                is_unit_wrapper,
+                my_lhs,
+                parent_is_ebnf_sep,
+                sep,
+            ) {
                 collect_separated_items_for_lhs(
-                    arena,
-                    policy,
-                    n,
-                    my_lhs,
-                    parent_is_ebnf_sep,
-                    sep,
-                    items,
-                    seps,
+                    arena, policy, n, next_lhs, next_ebnf, sep, items, seps,
                 );
-            } else if nd.full_len > 0 {
+                continue;
+            }
+            if nd.full_len > 0 {
                 items.push(el);
             }
         }

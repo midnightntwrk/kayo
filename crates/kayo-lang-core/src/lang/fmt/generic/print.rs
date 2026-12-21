@@ -7,7 +7,7 @@
 //! - Single-door `kayo-fmt: off`/`on` verbatim handling across both `Token` and `BlockClose`.
 
 use super::coverage::{GenericFmtCoverage, GenericFmtMutantKind, collect_arena_2d_coverage};
-use super::ir::{EdgeSpacing, FmtOp, LoweredStream, TokenEdges};
+use super::ir::{EdgeSpacing, FmtOp, ListSpanMeta, OpSink, TokenEdges};
 use super::lower::{LowerListMode, Lowerer, subtree_may_contain_smashed_list};
 use super::policy::{
     CompiledFormatPolicy, TF_DEFAULT_NO_SPACE_AFTER, TF_DEFAULT_NO_SPACE_BEFORE, TF_SPACE_AFTER,
@@ -17,49 +17,133 @@ use crate::lang::cst::{GRAMMAR_EOF_KIND, GrammarCstResult};
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
 use crate::lang::fmt::lint::{
     GIANT_ATOM_MIN_LEN, LintTextEdit, SMASHED_LINE_MAX_CHARS, SmashedLineLint,
-    arena_token_leading_fmt_toggle, arena_token_trailing_fmt_toggle,
-    collect_fmt_off_byte_ranges_arena,
+    collect_fmt_off_byte_ranges_arena, comment_toggles_fmt, update_fmt_off_from_arena_child,
+    update_fmt_off_interior_node,
 };
 use crate::lang::syntax_tree::{
-    ARENA_NO_TOKEN, NodeId, SyntaxArena, TokenId, offset_to_line_col,
+    ARENA_NO_TOKEN, ArenaChild, NodeId, SyntaxArena, TokenId, offset_to_line_col,
 };
 use crate::lang::trivia::TriviaKind;
 
+const INDENT_WIDTH: usize = 4;
+
 // ---------------------------------------------------------------------------
-// Monomorphized output sinks (`Emit | Verify | LintOnly`)
+// Monomorphized output sinks (`Emit | Verify | LintOnly`) over shared `SinkState`
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
+struct SinkState {
+    non_empty: bool,
+    tail_nl: u8,
+    char_count: usize,
+    newline_count: u32,
+}
+
+impl SinkState {
+    #[inline]
+    const fn is_empty(&self) -> bool {
+        !self.non_empty
+    }
+    #[inline]
+    const fn at_line_start(&self) -> bool {
+        !self.non_empty || self.tail_nl >= 1
+    }
+    #[inline]
+    const fn ends_with_nl(&self) -> bool {
+        self.tail_nl >= 1
+    }
+    #[inline]
+    const fn ends_with_double_nl(&self) -> bool {
+        self.tail_nl >= 2
+    }
+    #[inline]
+    fn record_byte(&mut self, b: u8, track_span: bool) {
+        self.non_empty = true;
+        if b == b'\n' {
+            self.tail_nl = (self.tail_nl + 1).min(2);
+            if track_span {
+                self.newline_count = self.newline_count.saturating_add(1);
+            }
+        } else {
+            self.tail_nl = 0;
+        }
+        if track_span {
+            self.char_count += 1;
+        }
+    }
+    #[inline]
+    fn record_str(&mut self, s: &str, track_span: bool) {
+        self.non_empty = true;
+        self.tail_nl = update_tail_nl(self.tail_nl, s);
+        if track_span {
+            let (c, nl) = count_chars_and_nls(s);
+            self.char_count += c;
+            self.newline_count = self.newline_count.saturating_add(nl);
+        }
+    }
+}
+
 trait PrintSink {
-    fn is_empty(&self) -> bool;
-    fn at_line_start(&self) -> bool;
-    fn ends_with_nl(&self) -> bool;
-    fn ends_with_double_nl(&self) -> bool;
+    fn state(&self) -> &SinkState;
+    fn state_mut(&mut self) -> &mut SinkState;
     fn aborted(&self) -> bool {
         false
     }
-    fn char_count(&self) -> usize;
-    fn newline_count(&self) -> u32;
-    fn push_byte(&mut self, b: u8, track_span: bool);
-    fn push_str(&mut self, s: &str, track_span: bool);
+    fn write_byte(&mut self, b: u8) -> bool;
+    fn write_str(&mut self, s: &str) -> bool;
 
     #[inline]
-    fn push_indent_levels(&mut self, levels: usize, indent_width: usize, track_span: bool) {
+    fn is_empty(&self) -> bool {
+        self.state().is_empty()
+    }
+    #[inline]
+    fn at_line_start(&self) -> bool {
+        self.state().at_line_start()
+    }
+    #[inline]
+    fn ends_with_nl(&self) -> bool {
+        self.state().ends_with_nl()
+    }
+    #[inline]
+    fn ends_with_double_nl(&self) -> bool {
+        self.state().ends_with_double_nl()
+    }
+    #[inline]
+    fn char_count(&self) -> usize {
+        self.state().char_count
+    }
+    #[inline]
+    fn newline_count(&self) -> u32 {
+        self.state().newline_count
+    }
+    #[inline]
+    fn push_byte(&mut self, b: u8, track_span: bool) {
+        if self.write_byte(b) {
+            self.state_mut().record_byte(b, track_span);
+        }
+    }
+    #[inline]
+    fn push_str(&mut self, s: &str, track_span: bool) {
+        if !s.is_empty() && self.write_str(s) {
+            self.state_mut().record_str(s, track_span);
+        }
+    }
+    #[inline]
+    fn push_indent_levels(&mut self, levels: usize, track_span: bool) {
         const SPACES: &str = "                                                                ";
-        let mut rem = levels * indent_width;
+        let mut rem = levels * INDENT_WIDTH;
         while rem > 0 {
             let chunk = rem.min(SPACES.len());
             self.push_str(&SPACES[..chunk], track_span);
             rem -= chunk;
         }
     }
-
     #[inline]
     fn ensure_newline(&mut self, track_span: bool) {
         if !self.at_line_start() {
             self.push_byte(b'\n', track_span);
         }
     }
-
     #[inline]
     fn ensure_blank_line(&mut self, track_span: bool) {
         if self.is_empty() {
@@ -68,21 +152,6 @@ trait PrintSink {
         self.ensure_newline(track_span);
         if !self.ends_with_double_nl() {
             self.push_byte(b'\n', track_span);
-        }
-    }
-
-    fn push_verbatim(&mut self, text: &str, track_span: bool) {
-        if text.contains('\r') {
-            for (i, chunk) in text.split("\r\n").enumerate() {
-                if i > 0 {
-                    self.push_byte(b'\n', track_span);
-                }
-                if !chunk.is_empty() {
-                    self.push_str(chunk, track_span);
-                }
-            }
-        } else {
-            self.push_str(text, track_span);
         }
     }
 }
@@ -120,74 +189,36 @@ fn update_tail_nl(prev: u8, s: &str) -> u8 {
 
 struct EmitSink {
     out: String,
-    tail_nl: u8,
-    char_count: usize,
-    newline_count: u32,
+    state: SinkState,
 }
 
 impl EmitSink {
     fn new(cap: usize) -> Self {
         Self {
             out: String::with_capacity(cap),
-            tail_nl: 0,
-            char_count: 0,
-            newline_count: 0,
+            state: SinkState::default(),
         }
     }
 }
 
 impl PrintSink for EmitSink {
     #[inline]
-    fn is_empty(&self) -> bool {
-        self.out.is_empty()
+    fn state(&self) -> &SinkState {
+        &self.state
     }
     #[inline]
-    fn at_line_start(&self) -> bool {
-        self.out.is_empty() || self.tail_nl >= 1
+    fn state_mut(&mut self) -> &mut SinkState {
+        &mut self.state
     }
     #[inline]
-    fn ends_with_nl(&self) -> bool {
-        self.tail_nl >= 1
-    }
-    #[inline]
-    fn ends_with_double_nl(&self) -> bool {
-        self.tail_nl >= 2
-    }
-    #[inline]
-    fn char_count(&self) -> usize {
-        self.char_count
-    }
-    #[inline]
-    fn newline_count(&self) -> u32 {
-        self.newline_count
-    }
-    #[inline]
-    fn push_byte(&mut self, b: u8, track_span: bool) {
+    fn write_byte(&mut self, b: u8) -> bool {
         self.out.push(char::from(b));
-        if b == b'\n' {
-            self.tail_nl = (self.tail_nl + 1).min(2);
-            if track_span {
-                self.newline_count = self.newline_count.saturating_add(1);
-            }
-        } else {
-            self.tail_nl = 0;
-        }
-        if track_span {
-            self.char_count += 1;
-        }
+        true
     }
     #[inline]
-    fn push_str(&mut self, s: &str, track_span: bool) {
-        if s.is_empty() {
-            return;
-        }
+    fn write_str(&mut self, s: &str) -> bool {
         self.out.push_str(s);
-        self.tail_nl = update_tail_nl(self.tail_nl, s);
-        if track_span {
-            let (c, nl) = count_chars_and_nls(s);
-            self.char_count += c;
-            self.newline_count = self.newline_count.saturating_add(nl);
-        }
+        true
     }
 }
 
@@ -195,20 +226,16 @@ struct VerifySink<'v> {
     target: &'v str,
     pos: usize,
     failed: bool,
-    tail_nl: u8,
-    char_count: usize,
-    newline_count: u32,
+    state: SinkState,
 }
 
 impl<'v> VerifySink<'v> {
-    const fn new(target: &'v str) -> Self {
+    fn new(target: &'v str) -> Self {
         Self {
             target,
             pos: 0,
             failed: false,
-            tail_nl: 0,
-            char_count: 0,
-            newline_count: 0,
+            state: SinkState::default(),
         }
     }
 
@@ -220,151 +247,87 @@ impl<'v> VerifySink<'v> {
 
 impl PrintSink for VerifySink<'_> {
     #[inline]
-    fn is_empty(&self) -> bool {
-        self.pos == 0
+    fn state(&self) -> &SinkState {
+        &self.state
     }
     #[inline]
-    fn at_line_start(&self) -> bool {
-        self.pos == 0 || self.tail_nl >= 1
-    }
-    #[inline]
-    fn ends_with_nl(&self) -> bool {
-        self.tail_nl >= 1
-    }
-    #[inline]
-    fn ends_with_double_nl(&self) -> bool {
-        self.tail_nl >= 2
+    fn state_mut(&mut self) -> &mut SinkState {
+        &mut self.state
     }
     #[inline]
     fn aborted(&self) -> bool {
         self.failed
     }
     #[inline]
-    fn char_count(&self) -> usize {
-        self.char_count
-    }
-    #[inline]
-    fn newline_count(&self) -> u32 {
-        self.newline_count
-    }
-    #[inline]
-    fn push_byte(&mut self, b: u8, track_span: bool) {
+    fn write_byte(&mut self, b: u8) -> bool {
         if self.failed {
-            return;
+            return false;
         }
         if self.target.as_bytes().get(self.pos) == Some(&b) {
             self.pos += 1;
-            if b == b'\n' {
-                self.tail_nl = (self.tail_nl + 1).min(2);
-                if track_span {
-                    self.newline_count = self.newline_count.saturating_add(1);
-                }
-            } else {
-                self.tail_nl = 0;
-            }
-            if track_span {
-                self.char_count += 1;
-            }
+            true
         } else {
             self.failed = true;
+            false
         }
     }
     #[inline]
-    fn push_str(&mut self, s: &str, track_span: bool) {
-        if self.failed || s.is_empty() {
-            return;
+    fn write_str(&mut self, s: &str) -> bool {
+        if self.failed {
+            return false;
         }
         let end = self.pos + s.len();
         if end <= self.target.len() && self.target.as_bytes()[self.pos..end] == *s.as_bytes() {
             self.pos = end;
-            self.tail_nl = update_tail_nl(self.tail_nl, s);
-            if track_span {
-                let (c, nl) = count_chars_and_nls(s);
-                self.char_count += c;
-                self.newline_count = self.newline_count.saturating_add(nl);
-            }
+            true
         } else {
             self.failed = true;
+            false
         }
     }
 }
 
 struct LintOnlySink {
-    empty: bool,
-    tail_nl: u8,
-    char_count: usize,
-    newline_count: u32,
+    state: SinkState,
 }
 
 impl LintOnlySink {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
-            empty: true,
-            tail_nl: 0,
-            char_count: 0,
-            newline_count: 0,
+            state: SinkState::default(),
         }
     }
 }
 
 impl PrintSink for LintOnlySink {
     #[inline]
-    fn is_empty(&self) -> bool {
-        self.empty
+    fn state(&self) -> &SinkState {
+        &self.state
     }
     #[inline]
-    fn at_line_start(&self) -> bool {
-        self.empty || self.tail_nl >= 1
+    fn state_mut(&mut self) -> &mut SinkState {
+        &mut self.state
     }
     #[inline]
-    fn ends_with_nl(&self) -> bool {
-        self.tail_nl >= 1
+    fn write_byte(&mut self, _b: u8) -> bool {
+        true
     }
     #[inline]
-    fn ends_with_double_nl(&self) -> bool {
-        self.tail_nl >= 2
-    }
-    #[inline]
-    fn char_count(&self) -> usize {
-        self.char_count
-    }
-    #[inline]
-    fn newline_count(&self) -> u32 {
-        self.newline_count
-    }
-    #[inline]
-    fn push_byte(&mut self, b: u8, track_span: bool) {
-        self.empty = false;
-        if b == b'\n' {
-            self.tail_nl = (self.tail_nl + 1).min(2);
-            if track_span {
-                self.newline_count = self.newline_count.saturating_add(1);
-            }
-        } else {
-            self.tail_nl = 0;
-        }
-        if track_span {
-            self.char_count += 1;
-        }
-    }
-    #[inline]
-    fn push_str(&mut self, s: &str, track_span: bool) {
-        if s.is_empty() {
-            return;
-        }
-        self.empty = false;
-        self.tail_nl = update_tail_nl(self.tail_nl, s);
-        if track_span {
-            let (c, nl) = count_chars_and_nls(s);
-            self.char_count += c;
-            self.newline_count = self.newline_count.saturating_add(nl);
-        }
+    fn write_str(&mut self, _s: &str) -> bool {
+        true
     }
 }
 
 // ---------------------------------------------------------------------------
-// Linear Pass-2 Printer
+// Streaming Pass-2 Printer (1-op peephole `OpSink`)
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum CommentEmitMode {
+    Leading { allow_inline_block: bool },
+    Dangling,
+    Eof,
+}
 
 #[derive(Clone, Copy)]
 struct PrevToken<'a> {
@@ -372,7 +335,35 @@ struct PrevToken<'a> {
     tid: u16,
     right_edge: EdgeSpacing,
     had_trailing_trivia: bool,
-    had_trailing_nl: bool,
+}
+
+#[derive(Clone, Copy)]
+enum LeftBoundary<'a> {
+    /// At start of file or immediately after a newline.
+    LineStart,
+    /// Preceded on the same line by an emitted token.
+    Token(PrevToken<'a>),
+    /// Preceded on the same line by an inline block comment (active or `/* kayo-fmt: on */`).
+    InlineBlockComment {
+        prev_tok: Option<PrevToken<'a>>,
+        ends_with_ws: bool,
+    },
+    /// Preceded on the same line by raw verbatim bytes (from `VerbatimOff` or `ErrorNode`).
+    VerbatimInline {
+        last_tok: Option<&'a str>,
+        ends_with_ws: bool,
+    },
+}
+
+impl<'a> LeftBoundary<'a> {
+    #[inline]
+    const fn prev_tok(self) -> Option<PrevToken<'a>> {
+        match self {
+            Self::Token(p) => Some(p),
+            Self::InlineBlockComment { prev_tok, .. } => prev_tok,
+            Self::LineStart | Self::VerbatimInline { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -382,7 +373,7 @@ enum PendingBreak {
     BlankLine,
 }
 
-#[expect(clippy::struct_excessive_bools, reason = "compact Pass-2 linear printer state flags")]
+#[expect(clippy::struct_excessive_bools, reason = "compact Pass-2 streaming printer state flags")]
 struct Printer<'a, S: PrintSink> {
     rt: &'a CompiledGrammarRuntime,
     cst: &'a GrammarCstResult,
@@ -391,10 +382,12 @@ struct Printer<'a, S: PrintSink> {
     src: &'a str,
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
-    off_ranges: &'a [(usize, usize)],
+    /// Optional precomputed `off_ranges` (borrowed) or lazily computed only when a list > 140 chars!
+    borrowed_off_ranges: Option<&'a [(usize, usize)]>,
+    lazy_off_ranges: Option<Vec<(usize, usize)>>,
     sink: S,
     indent: usize,
-    prev: Option<PrevToken<'a>>,
+    left: LeftBoundary<'a>,
     /// 4-byte deferred trailing-comment token (`ARENA_NO_TOKEN` when none pending).
     pending_trailing: u32,
     last_flush_emitted_comment: bool,
@@ -402,12 +395,17 @@ struct Printer<'a, S: PrintSink> {
     block_open_mark: bool,
     verbatim_off: bool,
     pending_break: PendingBreak,
+    /// 1-op peephole slot enabling zero-alloc streaming `OpSink` from Pass 1 (`FMT-31`).
+    pending_op: Option<FmtOp>,
+    emitted_ops: usize,
+    list_spans: Vec<ListSpanMeta>,
     list_stack: Vec<(u32, usize, u32)>,
     lints: Vec<SmashedLineLint>,
+    coverage: GenericFmtCoverage,
 }
 
 impl<'a, S: PrintSink> Printer<'a, S> {
-    #[expect(clippy::too_many_arguments, reason = "internal Pass-2 linear printer constructor")]
+    #[expect(clippy::too_many_arguments, reason = "internal Pass-2 streaming printer constructor")]
     fn new(
         rt: &'a CompiledGrammarRuntime,
         cst: &'a GrammarCstResult,
@@ -415,7 +413,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         src: &'a str,
         mutant: Option<GenericFmtMutantKind>,
         collect_coverage: bool,
-        off_ranges: &'a [(usize, usize)],
+        borrowed_off_ranges: Option<&'a [(usize, usize)]>,
         sink: S,
         initial_verbatim_off: bool,
     ) -> Self {
@@ -427,18 +425,33 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             src,
             mutant,
             collect_coverage,
-            off_ranges,
+            borrowed_off_ranges,
+            lazy_off_ranges: None,
             sink,
             indent: 0,
-            prev: None,
+            left: LeftBoundary::LineStart,
             pending_trailing: ARENA_NO_TOKEN,
             last_flush_emitted_comment: false,
             block_open_mark: false,
             verbatim_off: initial_verbatim_off,
             pending_break: PendingBreak::None,
+            pending_op: None,
+            emitted_ops: 0,
+            list_spans: Vec::new(),
             list_stack: Vec::new(),
             lints: Vec::new(),
+            coverage: GenericFmtCoverage::default(),
         }
+    }
+
+    fn off_ranges(&mut self) -> &[(usize, usize)] {
+        if let Some(r) = self.borrowed_off_ranges {
+            return r;
+        }
+        let arena = self.arena;
+        self.lazy_off_ranges
+            .get_or_insert_with(|| collect_fmt_off_byte_ranges_arena(arena))
+            .as_slice()
     }
 
     #[inline]
@@ -479,54 +492,179 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         let drop = self.mutant == Some(GenericFmtMutantKind::DropTrailingComment);
         let mut emitted_any = false;
         let mut emitted_line_comment = false;
+        let mut emitted_newline = false;
+        let mut in_verbatim_tail = false;
         let track = self.track_span();
 
         if !drop && t.has_trailing_comment() {
             let src = self.arena.source();
             for &item in self.arena.token_trailing(tok) {
-                if item.is_comment() {
+                if in_verbatim_tail {
+                    if item.kind == TriviaKind::Newline {
+                        self.sink.push_byte(b'\n', track);
+                        emitted_newline = true;
+                        self.left = LeftBoundary::LineStart;
+                    } else {
+                        let s = item.text(src);
+                        self.sink.push_str(s, track);
+                        if item.is_comment() && comment_toggles_fmt(s) == Some(false) {
+                            self.verbatim_off = false;
+                            in_verbatim_tail = false;
+                            if item.kind == TriviaKind::LineComment {
+                                emitted_line_comment = true;
+                            } else {
+                                self.left = LeftBoundary::InlineBlockComment {
+                                    prev_tok: self.left.prev_tok(),
+                                    ends_with_ws: false,
+                                };
+                            }
+                        } else {
+                            self.left = LeftBoundary::VerbatimInline {
+                                last_tok: None,
+                                ends_with_ws: item.kind == TriviaKind::Whitespace
+                                    || s.ends_with([' ', '\t']),
+                            };
+                        }
+                    }
+                } else if item.is_comment() {
                     emitted_any = true;
+                    let s = item.text(src);
                     self.sink.push_byte(b' ', track);
-                    self.sink.push_str(item.text(src), track);
+                    self.sink.push_str(s, track);
                     if item.kind == TriviaKind::LineComment {
                         emitted_line_comment = true;
                     }
+                    if let Some(toggle) = comment_toggles_fmt(s) {
+                        self.verbatim_off = toggle;
+                        if toggle {
+                            in_verbatim_tail = true;
+                            self.left = LeftBoundary::VerbatimInline {
+                                last_tok: None,
+                                ends_with_ws: false,
+                            };
+                        } else {
+                            self.left = LeftBoundary::InlineBlockComment {
+                                prev_tok: self.left.prev_tok(),
+                                ends_with_ws: false,
+                            };
+                        }
+                    } else if item.kind == TriviaKind::BlockComment {
+                        self.left = LeftBoundary::InlineBlockComment {
+                            prev_tok: self.left.prev_tok(),
+                            ends_with_ws: false,
+                        };
+                    }
                 }
             }
-            if emitted_line_comment {
+            if emitted_line_comment && !emitted_newline && !in_verbatim_tail {
                 self.sink.push_byte(b'\n', track);
+                emitted_newline = true;
             }
-        }
-        if t.has_trailing_comment()
-            && let Some(toggle) = arena_token_trailing_fmt_toggle(self.arena, tok)
-        {
-            self.verbatim_off = toggle;
+        } else if t.has_trailing_comment() {
+            let src = self.arena.source();
+            for &item in self.arena.token_trailing(tok) {
+                if item.is_comment()
+                    && let Some(toggle) = comment_toggles_fmt(item.text(src))
+                {
+                    self.verbatim_off = toggle;
+                }
+            }
         }
         if emitted_any {
             self.block_open_mark = false;
         }
-        if emitted_line_comment {
-            self.prev = None;
+        if emitted_line_comment || emitted_newline {
+            self.left = LeftBoundary::LineStart;
         }
         self.last_flush_emitted_comment = emitted_any;
     }
 
-    /// Resolves exact asymmetric spacing between `prev` and `(next_tid, next_text, next_left)`
-    /// (1:1 match with `engine.rs` `decide_space` / `decide_space_raw`).
     #[inline]
-    #[expect(clippy::too_many_arguments, reason = "hot spacing decision needs prev/next/next2 lookahead and coverage sink")]
+    fn decide_space_after_left(
+        &mut self,
+        next_tid: u16,
+        next_text: &str,
+        next_left: EdgeSpacing,
+        next_tok_for_lookahead: Option<TokenId>,
+        adjacent_raw: bool,
+    ) -> bool {
+        match self.left {
+            LeftBoundary::LineStart => false,
+            LeftBoundary::Token(prev) => self.decide_space(
+                prev,
+                next_tid,
+                next_text,
+                next_left,
+                next_tok_for_lookahead,
+                adjacent_raw,
+            ),
+            LeftBoundary::InlineBlockComment {
+                prev_tok,
+                ends_with_ws,
+            } => {
+                if ends_with_ws {
+                    return false;
+                }
+                if let Some(prev) = prev_tok {
+                    return self.decide_space(
+                        prev,
+                        next_tid,
+                        next_text,
+                        next_left,
+                        next_tok_for_lookahead,
+                        false,
+                    );
+                }
+                if matches!(
+                    next_left,
+                    EdgeSpacing::ForceNoSpace
+                        | EdgeSpacing::InsideTight
+                        | EdgeSpacing::ShallowTight
+                        | EdgeSpacing::ScopeTight
+                ) {
+                    return false;
+                }
+                let no_space_before = self
+                    .policy
+                    .default_term_flags
+                    .get(usize::from(next_tid))
+                    .is_some_and(|&nf| (nf & TF_DEFAULT_NO_SPACE_BEFORE) != 0);
+                !no_space_before
+            }
+            LeftBoundary::VerbatimInline {
+                last_tok,
+                ends_with_ws,
+            } => {
+                if ends_with_ws {
+                    return false;
+                }
+                if let Some(lt) = last_tok {
+                    let next2 =
+                        next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
+                    return self
+                        .rt
+                        .tokens_merge_under_lexer(lt, next_text, next2, false);
+                }
+                false
+            }
+        }
+    }
+
+    /// Resolves exact asymmetric spacing between `prev` and `(next_tid, next_text, next_left)`
+    /// with lazy `next2` lookup (only computed when `raw_decision == false`, saving ~70% of
+    /// lookahead slices!).
+    #[inline]
     fn decide_space(
         &mut self,
         prev: PrevToken<'a>,
         next_tid: u16,
         next_text: &str,
         next_left: EdgeSpacing,
-        next2: Option<&str>,
+        next_tok_for_lookahead: Option<TokenId>,
         adjacent_raw: bool,
-        coverage: &mut GenericFmtCoverage,
     ) -> bool {
         if self.collect_coverage {
-            coverage
+            self.coverage
                 .token_pairs_hit
                 .insert((prev.text.to_owned(), next_text.to_owned()));
         }
@@ -542,6 +680,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             if raw_decision {
                 return true;
             }
+            let next2 = next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
             return self
                 .rt
                 .tokens_merge_under_lexer(prev.text, next_text, next2, adjacent_raw);
@@ -553,7 +692,6 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             next_text,
             next_left,
             adjacent_raw,
-            coverage,
         );
         if raw_decision {
             return true;
@@ -561,19 +699,19 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         if self.mutant == Some(GenericFmtMutantKind::DropMaximalMunchGuard) {
             return false;
         }
+        let next2 = next_tok_for_lookahead.and_then(|t| self.next_non_trivia_text_after(t));
         self.rt
             .tokens_merge_under_lexer(prev.text, next_text, next2, adjacent_raw)
     }
 
     #[inline]
     fn decide_space_raw(
-        &self,
+        &mut self,
         prev: PrevToken<'a>,
         next_tid: u16,
         next_text: &str,
         next_left: EdgeSpacing,
         adjacent_raw: bool,
-        coverage: &mut GenericFmtCoverage,
     ) -> bool {
         let break_tight = self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
 
@@ -615,7 +753,7 @@ impl<'a, S: PrintSink> Printer<'a, S> {
                 return d;
             }
         } else if let Some(d) =
-            self.check_root_scope_slow(prev.tid, next_tid, prev.text, next_text, coverage)
+            self.check_root_scope_slow(prev.tid, next_tid, prev.text, next_text)
         {
             return d;
         }
@@ -630,12 +768,11 @@ impl<'a, S: PrintSink> Printer<'a, S> {
     }
 
     fn check_root_scope_slow(
-        &self,
+        &mut self,
         prev_tid: u16,
         next_tid: u16,
         prev: &str,
         next: &str,
-        coverage: &mut GenericFmtCoverage,
     ) -> Option<bool> {
         let sc = &self.policy.scopes[0];
         let break_tight = self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
@@ -645,27 +782,39 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         ) {
             if (nf & TF_SPACE_BEFORE) != 0 {
                 if self.collect_coverage {
-                    coverage.directives_hit.insert(format!("space_before:{next}"));
+                    self.coverage
+                        .directives_hit
+                        .insert(format!("space_before:{next}"));
                 }
                 return Some(true);
             }
             if (pf & TF_SPACE_AFTER) != 0 {
                 if self.collect_coverage {
-                    coverage.directives_hit.insert(format!("space_after:{prev}"));
+                    self.coverage
+                        .directives_hit
+                        .insert(format!("space_after:{prev}"));
                 }
                 return Some(true);
             }
             if (nf & TF_TIGHT_BEFORE) != 0 {
                 if self.collect_coverage {
-                    coverage.directives_hit.insert(format!("tight_before:{next}"));
-                    coverage.directives_hit.insert(format!("tight_around:{next}"));
+                    self.coverage
+                        .directives_hit
+                        .insert(format!("tight_before:{next}"));
+                    self.coverage
+                        .directives_hit
+                        .insert(format!("tight_around:{next}"));
                 }
                 return Some(break_tight);
             }
             if (pf & TF_TIGHT_AFTER) != 0 {
                 if self.collect_coverage {
-                    coverage.directives_hit.insert(format!("tight_after:{prev}"));
-                    coverage.directives_hit.insert(format!("tight_around:{prev}"));
+                    self.coverage
+                        .directives_hit
+                        .insert(format!("tight_after:{prev}"));
+                    self.coverage
+                        .directives_hit
+                        .insert(format!("tight_around:{prev}"));
                 }
                 return Some(break_tight);
             }
@@ -673,257 +822,353 @@ impl<'a, S: PrintSink> Printer<'a, S> {
         }
         if sc.raw.space_before.contains(next) {
             if self.collect_coverage {
-                coverage.directives_hit.insert(format!("space_before:{next}"));
+                self.coverage
+                    .directives_hit
+                    .insert(format!("space_before:{next}"));
             }
             return Some(true);
         }
         if sc.raw.space_after.contains(prev) {
             if self.collect_coverage {
-                coverage.directives_hit.insert(format!("space_after:{prev}"));
+                self.coverage
+                    .directives_hit
+                    .insert(format!("space_after:{prev}"));
             }
             return Some(true);
         }
         if sc.raw.tight_before.contains(next) {
             if self.collect_coverage {
-                coverage.directives_hit.insert(format!("tight_before:{next}"));
-                coverage.directives_hit.insert(format!("tight_around:{next}"));
+                self.coverage
+                    .directives_hit
+                    .insert(format!("tight_before:{next}"));
+                self.coverage
+                    .directives_hit
+                    .insert(format!("tight_around:{next}"));
             }
             return Some(break_tight);
         }
         if sc.raw.tight_after.contains(prev) {
             if self.collect_coverage {
-                coverage.directives_hit.insert(format!("tight_after:{prev}"));
-                coverage.directives_hit.insert(format!("tight_around:{prev}"));
+                self.coverage
+                    .directives_hit
+                    .insert(format!("tight_after:{prev}"));
+                self.coverage
+                    .directives_hit
+                    .insert(format!("tight_around:{prev}"));
             }
             return Some(break_tight);
         }
         None
     }
 
-    fn emit_leading_comments(&mut self, tok: TokenId, allow_inline_block: bool) -> bool {
-        if !self.arena.token(tok).has_leading_comment() {
-            return false;
+    /// Unified item-by-item leading / dangling / EOF trivia state machine.
+    ///
+    /// Transitions `self.verbatim_off` at the exact `ArenaTrivia` comment item that carries
+    /// `kayo-fmt: off` or `kayo-fmt: on` — never collapsing a token's leading slice into a single
+    /// scalar toggle, and never stripping newlines retroactively with `strip_one`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "unified item-by-item active/verbatim leading trivia state machine"
+    )]
+    fn emit_leading_trivia(&mut self, tok: TokenId, mode: CommentEmitMode) {
+        let t = self.arena.token(tok);
+        if !self.verbatim_off && !t.has_leading_comment() {
+            return;
         }
         let src = self.arena.source();
         let track = self.track_span();
         let ind = self.effective_indent();
-        let mut emitted_own_line = false;
+        let leading = self.arena.token_leading(tok);
         let mut prev_was_comment = false;
         let mut newlines_since_comment = 0usize;
 
-        for &item in self.arena.token_leading(tok) {
+        let mut li = 0usize;
+        while li < leading.len() {
+            let item = leading[li];
+            if self.verbatim_off {
+                if item.kind == TriviaKind::Newline {
+                    self.sink.push_byte(b'\n', track);
+                    self.left = LeftBoundary::LineStart;
+                    self.block_open_mark = false;
+                    li += 1;
+                    continue;
+                }
+                // Indentation whitespace immediately preceding an own-line `kayo-fmt: on` comment
+                // belongs to the `on` directive's canonical line, not the verbatim interior.
+                if item.kind == TriviaKind::Whitespace
+                    && self.sink.at_line_start()
+                    && leading.get(li + 1).is_some_and(|next| {
+                        next.is_comment() && comment_toggles_fmt(next.text(src)) == Some(false)
+                    })
+                {
+                    li += 1;
+                    continue;
+                }
+                let text = item.text(src);
+                if item.is_comment() && comment_toggles_fmt(text) == Some(false) {
+                    self.verbatim_off = false;
+                    if self.sink.at_line_start() {
+                        self.flush_pending_break();
+                        self.sink.push_indent_levels(ind, track);
+                        self.sink.push_str(text, track);
+                        self.sink.push_byte(b'\n', track);
+                        self.left = LeftBoundary::LineStart;
+                        self.block_open_mark = false;
+                        prev_was_comment = true;
+                        newlines_since_comment = 0;
+                    } else {
+                        self.pending_break = PendingBreak::None;
+                        self.sink.push_str(text, track);
+                        if item.kind == TriviaKind::LineComment {
+                            self.sink.push_byte(b'\n', track);
+                            self.left = LeftBoundary::LineStart;
+                        } else {
+                            self.left = LeftBoundary::InlineBlockComment {
+                                prev_tok: self.left.prev_tok(),
+                                ends_with_ws: false,
+                            };
+                        }
+                        prev_was_comment = true;
+                        newlines_since_comment = 0;
+                        self.block_open_mark = false;
+                    }
+                    li += 1;
+                    continue;
+                }
+                self.sink.push_str(text, track);
+                self.block_open_mark = false;
+                self.left = LeftBoundary::VerbatimInline {
+                    last_tok: None,
+                    ends_with_ws: item.kind == TriviaKind::Whitespace
+                        || text.ends_with([' ', '\t']),
+                };
+                li += 1;
+                continue;
+            }
+
+            // Active mode
             if item.is_newline() {
                 newlines_since_comment += 1;
             } else if item.is_comment() {
                 let text = item.text(src);
-                match item.kind {
-                    TriviaKind::BlockComment
-                        if allow_inline_block
-                            && !self.sink.at_line_start()
-                            && !text.contains('\n') =>
-                    {
-                        self.sink.push_byte(b' ', track);
-                        self.sink.push_str(text, track);
-                        self.block_open_mark = false;
-                    }
-                    _ => {
-                        emitted_own_line = true;
-                        let want_blank = if prev_was_comment {
-                            newlines_since_comment >= 2
-                        } else {
-                            newlines_since_comment >= 1 && !self.sink.is_empty()
+                let toggle = comment_toggles_fmt(text);
+                if let CommentEmitMode::Leading {
+                    allow_inline_block: true,
+                } = mode
+                    && item.kind == TriviaKind::BlockComment
+                    && !self.sink.at_line_start()
+                    && !text.contains('\n')
+                {
+                    self.sink.push_byte(b' ', track);
+                    self.sink.push_str(text, track);
+                    self.block_open_mark = false;
+                    if toggle == Some(true) {
+                        self.verbatim_off = true;
+                        self.pending_break = PendingBreak::None;
+                        self.left = LeftBoundary::VerbatimInline {
+                            last_tok: None,
+                            ends_with_ws: false,
                         };
-                        if want_blank && !self.sink.is_empty() && !self.block_open_mark {
-                            self.sink.ensure_blank_line(track);
-                        } else {
-                            self.sink.ensure_newline(track);
-                        }
-                        self.sink.push_indent_levels(ind, 4, track);
-                        self.sink.push_str(text, track);
-                        self.sink.push_byte(b'\n', track);
-                        self.block_open_mark = false;
+                    } else {
+                        self.left = LeftBoundary::InlineBlockComment {
+                            prev_tok: self.left.prev_tok(),
+                            ends_with_ws: false,
+                        };
                         prev_was_comment = true;
                         newlines_since_comment = 0;
                     }
+                    li += 1;
+                    continue;
                 }
-            }
-        }
-        if prev_was_comment && newlines_since_comment >= 2 {
-            self.sink.ensure_blank_line(track);
-        }
-        emitted_own_line
-    }
-
-    fn emit_dangling_leading_comments(&mut self, close_tok: TokenId) {
-        if !self.arena.token(close_tok).has_leading_comment() {
-            return;
-        }
-        let src = self.arena.source();
-        let track = self.track_span();
-        let ind = self.effective_indent();
-        let mut saw_comment = false;
-        let mut newlines_since_comment = 0usize;
-        for &item in self.arena.token_leading(close_tok) {
-            if item.is_newline() {
-                newlines_since_comment += 1;
-            } else if item.is_comment() {
-                if saw_comment && newlines_since_comment >= 2 {
-                    self.sink.ensure_blank_line(track);
-                } else {
-                    self.sink.ensure_newline(track);
-                }
-                self.sink.push_indent_levels(ind, 4, track);
-                self.sink.push_str(item.text(src), track);
-                self.sink.push_byte(b'\n', track);
-                self.block_open_mark = false;
-                saw_comment = true;
-                newlines_since_comment = 0;
-            }
-        }
-    }
-
-    fn emit_eof_comments(&mut self, eof: TokenId) {
-        if !self.arena.token(eof).has_leading_comment() {
-            return;
-        }
-        let src = self.arena.source();
-        let track = self.track_span();
-        let ind = self.effective_indent();
-        let mut prev_was_comment = false;
-        let mut newlines_since_comment = 0usize;
-        for &item in self.arena.token_leading(eof) {
-            if item.is_newline() {
-                newlines_since_comment += 1;
-            } else if item.is_comment() {
-                let want_blank = if prev_was_comment {
-                    newlines_since_comment >= 2
-                } else {
-                    newlines_since_comment >= 1 && !self.sink.is_empty()
+                let want_blank = match mode {
+                    CommentEmitMode::Dangling => prev_was_comment && newlines_since_comment >= 2,
+                    CommentEmitMode::Leading { .. } | CommentEmitMode::Eof => {
+                        if prev_was_comment {
+                            newlines_since_comment >= 2
+                        } else {
+                            newlines_since_comment >= 1 && !self.sink.is_empty()
+                        }
+                    }
                 };
-                if want_blank {
+                let suppress_block_open = matches!(mode, CommentEmitMode::Leading { .. })
+                    && (self.sink.is_empty() || self.block_open_mark);
+                if want_blank && !suppress_block_open {
                     self.sink.ensure_blank_line(track);
                 } else {
                     self.sink.ensure_newline(track);
                 }
-                self.sink.push_indent_levels(ind, 4, track);
-                self.sink.push_str(item.text(src), track);
-                self.sink.push_byte(b'\n', track);
+                self.sink.push_indent_levels(ind, track);
+                self.sink.push_str(text, track);
                 self.block_open_mark = false;
-                prev_was_comment = true;
-                newlines_since_comment = 0;
+                if toggle == Some(true) {
+                    // Enter verbatim mode immediately: any trailing `\n` / whitespace / comments
+                    // after `kayo-fmt: off` in this leading slice will now emit verbatim.
+                    self.verbatim_off = true;
+                    self.pending_break = PendingBreak::None;
+                    self.left = LeftBoundary::VerbatimInline {
+                        last_tok: None,
+                        ends_with_ws: false,
+                    };
+                } else {
+                    self.sink.push_byte(b'\n', track);
+                    self.left = LeftBoundary::LineStart;
+                    prev_was_comment = true;
+                    newlines_since_comment = 0;
+                }
             }
+            li += 1;
+        }
+
+        if !self.verbatim_off
+            && matches!(mode, CommentEmitMode::Leading { .. })
+            && prev_was_comment
+            && newlines_since_comment >= 2
+        {
+            self.sink.ensure_blank_line(track);
+            self.left = LeftBoundary::LineStart;
+        }
+    }
+
+    /// Emits `tok`'s trailing trivia item-by-item when `tok` itself was emitted in `verbatim_off`
+    /// mode (preserving CRLF-safe interior bytes while cleanly resuming active mode immediately
+    /// after an inline `/* kayo-fmt: on */` without leaking trailing spaces).
+    fn emit_verbatim_trailing_trivia(&mut self, tok: TokenId, prev_tok: PrevToken<'a>) {
+        let src = self.arena.source();
+        let track = self.track_span();
+        let mut emitted_line_comment = false;
+        let mut emitted_newline = false;
+        for &item in self.arena.token_trailing(tok) {
+            if self.verbatim_off {
+                if item.kind == TriviaKind::Newline {
+                    self.sink.push_byte(b'\n', track);
+                    self.left = LeftBoundary::LineStart;
+                    emitted_newline = true;
+                } else {
+                    let s = item.text(src);
+                    self.sink.push_str(s, track);
+                    if item.is_comment() && comment_toggles_fmt(s) == Some(false) {
+                        self.verbatim_off = false;
+                        if item.kind == TriviaKind::LineComment {
+                            emitted_line_comment = true;
+                        } else {
+                            self.left = LeftBoundary::InlineBlockComment {
+                                prev_tok: Some(prev_tok),
+                                ends_with_ws: false,
+                            };
+                        }
+                    } else {
+                        self.left = LeftBoundary::VerbatimInline {
+                            last_tok: None,
+                            ends_with_ws: item.kind == TriviaKind::Whitespace
+                                || s.ends_with([' ', '\t']),
+                        };
+                    }
+                }
+            } else if item.is_comment() {
+                let s = item.text(src);
+                self.sink.push_byte(b' ', track);
+                self.sink.push_str(s, track);
+                if item.kind == TriviaKind::LineComment {
+                    emitted_line_comment = true;
+                }
+                if let Some(toggle) = comment_toggles_fmt(s) {
+                    self.verbatim_off = toggle;
+                    if toggle {
+                        self.left = LeftBoundary::VerbatimInline {
+                            last_tok: None,
+                            ends_with_ws: false,
+                        };
+                    } else {
+                        self.left = LeftBoundary::InlineBlockComment {
+                            prev_tok: Some(prev_tok),
+                            ends_with_ws: false,
+                        };
+                    }
+                } else if item.kind == TriviaKind::BlockComment {
+                    self.left = LeftBoundary::InlineBlockComment {
+                        prev_tok: Some(prev_tok),
+                        ends_with_ws: false,
+                    };
+                }
+            }
+        }
+        if emitted_line_comment && !emitted_newline && !self.verbatim_off {
+            self.sink.push_byte(b'\n', track);
+            self.left = LeftBoundary::LineStart;
         }
     }
 
     /// Single-door token emitter handling BOTH `FmtOp::Token` and `FmtOp::BlockClose` —
     /// guarantees `kayo-fmt: off`/`on` can NEVER be bypassed on closing braces (`FMT-30b`/`30c`)!
-    #[expect(clippy::too_many_lines, reason = "single-door verbatim_off + BlockClose + Token emitter")]
-    fn emit_token_op(
-        &mut self,
-        id: TokenId,
-        edges: TokenEdges,
-        is_block_close: bool,
-        coverage: &mut GenericFmtCoverage,
-    ) {
+    fn emit_token_op(&mut self, id: TokenId, edges: TokenEdges, is_block_close: bool) {
         self.flush_pending_trailing();
 
         let t = *self.arena.token(id);
-        let lead_toggle = if t.has_leading_comment() {
-            arena_token_leading_fmt_toggle(self.arena, id)
-        } else {
-            None
-        };
         let was_off = self.verbatim_off;
-        if let Some(b) = lead_toggle {
-            self.verbatim_off = b;
-        }
+        let lead_mode = if t.kind == GRAMMAR_EOF_KIND {
+            CommentEmitMode::Eof
+        } else if is_block_close {
+            CommentEmitMode::Dangling
+        } else {
+            CommentEmitMode::Leading {
+                allow_inline_block: !self.sink.at_line_start(),
+            }
+        };
+
+        self.emit_leading_trivia(id, lead_mode);
 
         if self.verbatim_off {
             if is_block_close {
                 self.indent = self.indent.saturating_sub(1);
             }
-            let raw = self.arena.token_full_text(id);
             let track = self.track_span();
-            // When entering `VerbatimOff` via a leading `kayo-fmt: off` comment whose preceding
-            // token ended with a newline in the original source (so `raw` starts with horizontal
-            // indent rather than `\n`), ensure we are on a fresh line so an own-line comment never
-            // collapses into a trailing comment on the previous token (`FMT-30d` catch!).
-            if !was_off
-                && !self.sink.at_line_start()
-                && !raw.starts_with('\n')
-                && !raw.starts_with("\r\n")
-                && (is_block_close || self.prev.is_some_and(|p| p.had_trailing_nl))
-            {
-                self.sink.push_byte(b'\n', track);
+            let text = self.arena.token_text(id);
+            if !text.is_empty() {
+                self.sink.push_str(text, track);
+                self.left = LeftBoundary::VerbatimInline {
+                    last_tok: Some(text),
+                    ends_with_ws: false,
+                };
             }
-            let slice = if !was_off && self.sink.ends_with_double_nl() {
-                raw.trim_start_matches(['\n', '\r'])
-            } else if !was_off && self.sink.ends_with_nl() {
-                raw.strip_prefix("\r\n")
-                    .or_else(|| raw.strip_prefix('\n'))
-                    .unwrap_or(raw)
-            } else {
-                raw
+            let prev_tok = PrevToken {
+                text,
+                tid: t.term_id,
+                right_edge: edges.right(),
+                had_trailing_trivia: t.trail_len > 0,
             };
-            self.sink.push_verbatim(slice, track);
-            self.prev = None;
+            self.emit_verbatim_trailing_trivia(id, prev_tok);
             self.block_open_mark = false;
             self.pending_break = PendingBreak::None;
-            if t.has_trailing_comment()
-                && let Some(b) = arena_token_trailing_fmt_toggle(self.arena, id)
-            {
-                self.verbatim_off = b;
-            }
             return;
         }
 
-        // If we just transitioned from VerbatimOff -> Active via `lead_toggle == Some(false)`,
-        // flush any buffered inter-decl break!
-        if was_off {
-            let pb = self.pending_break;
-            self.pending_break = PendingBreak::None;
-            let track = self.track_span();
-            match pb {
-                PendingBreak::BlankLine => {
-                    if self.block_open_mark {
-                        self.sink.ensure_newline(track);
-                    } else {
-                        self.sink.ensure_blank_line(track);
-                    }
-                    self.prev = None;
-                }
-                PendingBreak::Newline => {
-                    self.sink.ensure_newline(track);
-                    self.prev = None;
-                }
-                PendingBreak::None => {}
-            }
+        // If we just transitioned from VerbatimOff -> Active on an inline `/* kayo-fmt: on */`
+        // or had a buffered break, ensure any pending break is flushed before active EOF/token.
+        if was_off && self.sink.at_line_start() {
+            self.flush_pending_break();
         }
 
         if t.kind == GRAMMAR_EOF_KIND {
-            self.emit_eof_comments(id);
-            self.prev = None;
+            self.left = LeftBoundary::LineStart;
             return;
         }
 
         let track = self.track_span();
         if is_block_close {
-            self.emit_dangling_leading_comments(id);
             self.indent = self.indent.saturating_sub(1);
             self.sink.ensure_newline(track);
-            self.prev = None;
+            self.left = LeftBoundary::LineStart;
             self.block_open_mark = false;
             if self.sink.at_line_start() {
-                self.sink.push_indent_levels(self.effective_indent(), 4, track);
+                self.sink.push_indent_levels(self.effective_indent(), track);
             }
             let text = self.arena.token_text(id);
             self.sink.push_str(text, track);
-            self.prev = Some(PrevToken {
+            self.left = LeftBoundary::Token(PrevToken {
                 text,
                 tid: t.term_id,
                 right_edge: edges.right(),
                 had_trailing_trivia: t.trail_len > 0,
-                had_trailing_nl: t.has_trailing_newline(),
             });
             if t.has_trailing_comment() {
                 self.pending_trailing = id.0;
@@ -931,25 +1176,20 @@ impl<'a, S: PrintSink> Printer<'a, S> {
             return;
         }
 
-        let emitted_own_line = self.emit_leading_comments(id, !self.sink.at_line_start());
-        if emitted_own_line {
-            self.prev = None;
-        }
-
         let text = self.arena.token_text(id);
         if self.sink.at_line_start() {
-            self.sink.push_indent_levels(self.effective_indent(), 4, track);
-        } else if let Some(prev) = self.prev {
-            let adjacent_raw = !prev.had_trailing_trivia && t.lead_len == 0;
-            let next2 = self.next_non_trivia_text_after(id);
-            if self.decide_space(
-                prev,
+            self.sink.push_indent_levels(self.effective_indent(), track);
+        } else {
+            let adjacent_raw = match self.left {
+                LeftBoundary::Token(prev) => !prev.had_trailing_trivia && t.lead_len == 0,
+                _ => false,
+            };
+            if self.decide_space_after_left(
                 t.term_id,
                 text,
                 edges.left(),
-                next2,
+                Some(id),
                 adjacent_raw,
-                coverage,
             ) {
                 self.sink.push_byte(b' ', track);
             }
@@ -957,246 +1197,461 @@ impl<'a, S: PrintSink> Printer<'a, S> {
 
         self.sink.push_str(text, track);
         self.block_open_mark = false;
-        self.prev = Some(PrevToken {
+        self.left = LeftBoundary::Token(PrevToken {
             text,
             tid: t.term_id,
             right_edge: edges.right(),
             had_trailing_trivia: t.trail_len > 0,
-            had_trailing_nl: t.has_trailing_newline(),
         });
         if t.has_trailing_comment() {
             self.pending_trailing = id.0;
         }
     }
 
+    fn flush_pending_break(&mut self) {
+        let pb = self.pending_break;
+        self.pending_break = PendingBreak::None;
+        let track = self.track_span();
+        match pb {
+            PendingBreak::BlankLine => {
+                if self.block_open_mark {
+                    self.sink.ensure_newline(track);
+                } else {
+                    self.sink.ensure_blank_line(track);
+                }
+                self.left = LeftBoundary::LineStart;
+            }
+            PendingBreak::Newline => {
+                self.sink.ensure_newline(track);
+                self.left = LeftBoundary::LineStart;
+            }
+            PendingBreak::None => {}
+        }
+    }
+
+    /// Emits `node` full verbatim text while normalizing `\r\n` ONLY on `TriviaKind::Newline`
+    /// items (used by `emit_error_node`).
+    fn emit_node_verbatim_crlf_safe(&mut self, node: NodeId) {
+        let n = *self.arena.node(node);
+        if n.first_tok == ARENA_NO_TOKEN || n.last_tok == ARENA_NO_TOKEN {
+            return;
+        }
+        let raw = self.arena.node_full_text(node);
+        let track = self.track_span();
+        if !raw.contains('\r') {
+            self.sink.push_str(raw, track);
+            return;
+        }
+        let src = self.arena.source();
+        for tidx in n.first_tok..=n.last_tok {
+            let tid = TokenId(tidx);
+            for &item in self.arena.token_leading(tid) {
+                if item.kind == TriviaKind::Newline {
+                    self.sink.push_byte(b'\n', track);
+                } else {
+                    self.sink.push_str(item.text(src), track);
+                }
+            }
+            self.sink.push_str(self.arena.token_text(tid), track);
+            for &item in self.arena.token_trailing(tid) {
+                if item.kind == TriviaKind::Newline {
+                    self.sink.push_byte(b'\n', track);
+                } else {
+                    self.sink.push_str(item.text(src), track);
+                }
+            }
+        }
+    }
+
+    /// Emits `node` trimmed range (used by active `VerbatimNode`) while normalizing `\r\n` ONLY on
+    /// `TriviaKind::Newline` items (`FMT-31`).
+    fn emit_node_trimmed_crlf_safe(&mut self, node: NodeId) {
+        let (ts, te) = self.arena.node_trimmed_range(node);
+        let trimmed = &self.src[ts..te];
+        let track = self.track_span();
+        if !trimmed.contains('\r') {
+            self.sink.push_str(trimmed, track);
+            return;
+        }
+        let n = *self.arena.node(node);
+        if n.first_tok == ARENA_NO_TOKEN || n.last_tok == ARENA_NO_TOKEN {
+            return;
+        }
+        let src = self.arena.source();
+        for tidx in n.first_tok..=n.last_tok {
+            let tid = TokenId(tidx);
+            if tidx > n.first_tok {
+                for &item in self.arena.token_leading(tid) {
+                    if item.kind == TriviaKind::Newline {
+                        self.sink.push_byte(b'\n', track);
+                    } else {
+                        self.sink.push_str(item.text(src), track);
+                    }
+                }
+            }
+            self.sink.push_str(self.arena.token_text(tid), track);
+            if tidx < n.last_tok {
+                for &item in self.arena.token_trailing(tid) {
+                    if item.kind == TriviaKind::Newline {
+                        self.sink.push_byte(b'\n', track);
+                    } else {
+                        self.sink.push_str(item.text(src), track);
+                    }
+                }
+            }
+        }
+    }
+
     fn emit_error_node(&mut self, node: NodeId) {
+        // 0-token CPCT+ `Insert` ghost nodes have zero source bytes; never flush trailing trivia
+        // or clobber `self.left` / `block_open_mark` on an empty ghost!
+        let Some(first_err_tok) = self.arena.first_token(node) else {
+            return;
+        };
         self.flush_pending_trailing();
         let track = self.track_span();
-        if let Some(prev) = self.prev
-            && let Some(first_err_tok) = self.arena.first_token(node)
-            && self.arena.token(first_err_tok).lead_len == 0
-        {
-            let next_text = self.arena.token_text(first_err_tok);
-            let next2 = self.next_non_trivia_text_after(first_err_tok);
-            if self
-                .rt
-                .tokens_merge_under_lexer(prev.text, next_text, next2, false)
-            {
-                self.sink.push_byte(b' ', track);
+        if self.arena.token(first_err_tok).lead_len == 0 {
+            let prev_text = match self.left {
+                LeftBoundary::Token(p) => Some(p.text),
+                LeftBoundary::VerbatimInline { last_tok, ends_with_ws: false } => last_tok,
+                LeftBoundary::LineStart
+                | LeftBoundary::InlineBlockComment { .. }
+                | LeftBoundary::VerbatimInline { ends_with_ws: true, .. } => None,
+            };
+            if let Some(pt) = prev_text {
+                let next_text = self.arena.token_text(first_err_tok);
+                let next2 = self.next_non_trivia_text_after(first_err_tok);
+                if self.rt.tokens_merge_under_lexer(pt, next_text, next2, false) {
+                    self.sink.push_byte(b' ', track);
+                }
             }
         }
         let raw = self.arena.node_full_text(node);
-        self.sink.push_verbatim(raw, track);
+        self.emit_node_verbatim_crlf_safe(node);
         self.block_open_mark = false;
+        let prev_off = self.verbatim_off;
+        self.verbatim_off =
+            update_fmt_off_from_arena_child(self.arena, ArenaChild::node(node), prev_off);
+        if prev_off && !self.verbatim_off {
+            self.pending_break = PendingBreak::None;
+        }
         if raw.ends_with('\n') || raw.ends_with('\r') {
-            self.prev = None;
+            self.left = LeftBoundary::LineStart;
         } else if let Some(last_tok) = self.arena.last_token(node) {
             let lt = self.arena.token(last_tok);
             if lt.trail_len > 0 {
-                self.prev = None;
+                self.left = LeftBoundary::VerbatimInline {
+                    last_tok: None,
+                    ends_with_ws: raw.ends_with([' ', '\t']),
+                };
             } else {
-                self.prev = Some(PrevToken {
+                self.left = LeftBoundary::Token(PrevToken {
                     text: self.arena.token_text(last_tok),
                     tid: lt.term_id,
                     right_edge: EdgeSpacing::Default,
                     had_trailing_trivia: false,
-                    had_trailing_nl: lt.has_trailing_newline(),
                 });
             }
         } else {
-            self.prev = None;
+            self.left = LeftBoundary::LineStart;
         }
     }
 
-    fn emit_verbatim_node(
-        &mut self,
-        node: NodeId,
-        edges: TokenEdges,
-        coverage: &mut GenericFmtCoverage,
-    ) {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles verbatim-off and active-verbatim node emission with interior toggle tracking"
+    )]
+    fn emit_verbatim_node(&mut self, node: NodeId, edges: TokenEdges) {
         self.flush_pending_trailing();
-        let track = self.track_span();
-        if self.verbatim_off {
-            let raw = self.arena.node_full_text(node);
-            self.sink.push_verbatim(raw, track);
-            self.prev = None;
-            self.block_open_mark = false;
-            return;
-        }
         let Some(first) = self.arena.first_token(node) else {
             return;
         };
         let last = self.arena.last_token(node).unwrap_or(first);
-        if self.emit_leading_comments(first, !self.sink.at_line_start()) {
-            self.prev = None;
+        let was_off = self.verbatim_off;
+        self.emit_leading_trivia(
+            first,
+            CommentEmitMode::Leading {
+                allow_inline_block: !self.sink.at_line_start(),
+            },
+        );
+        if self.verbatim_off {
+            let track = self.track_span();
+            let src = self.arena.source();
+            for tidx in first.0..=last.0 {
+                let tid = TokenId(tidx);
+                if tidx > first.0 {
+                    for &item in self.arena.token_leading(tid) {
+                        if item.kind == TriviaKind::Newline {
+                            self.sink.push_byte(b'\n', track);
+                            self.left = LeftBoundary::LineStart;
+                        } else {
+                            let s = item.text(src);
+                            self.sink.push_str(s, track);
+                            if item.is_comment()
+                                && let Some(toggle) = comment_toggles_fmt(s)
+                            {
+                                self.verbatim_off = toggle;
+                            }
+                            self.left = LeftBoundary::VerbatimInline {
+                                last_tok: None,
+                                ends_with_ws: item.kind == TriviaKind::Whitespace
+                                    || s.ends_with([' ', '\t']),
+                            };
+                        }
+                    }
+                }
+                let txt = self.arena.token_text(tid);
+                self.sink.push_str(txt, track);
+                let tk = *self.arena.token(tid);
+                let ptok = PrevToken {
+                    text: txt,
+                    tid: tk.term_id,
+                    right_edge: if tidx == last.0 {
+                        edges.right()
+                    } else {
+                        EdgeSpacing::Default
+                    },
+                    had_trailing_trivia: tk.trail_len > 0,
+                };
+                self.left = LeftBoundary::VerbatimInline {
+                    last_tok: Some(txt),
+                    ends_with_ws: false,
+                };
+                if tidx == last.0 {
+                    if self.verbatim_off {
+                        self.emit_verbatim_trailing_trivia(tid, ptok);
+                    } else {
+                        self.left = LeftBoundary::Token(ptok);
+                        if tk.has_trailing_comment() {
+                            self.pending_trailing = tid.0;
+                        }
+                    }
+                } else {
+                    for &item in self.arena.token_trailing(tid) {
+                        if item.kind == TriviaKind::Newline {
+                            self.sink.push_byte(b'\n', track);
+                            self.left = LeftBoundary::LineStart;
+                        } else {
+                            let s = item.text(src);
+                            self.sink.push_str(s, track);
+                            if item.is_comment()
+                                && let Some(toggle) = comment_toggles_fmt(s)
+                            {
+                                self.verbatim_off = toggle;
+                            }
+                            self.left = LeftBoundary::VerbatimInline {
+                                last_tok: None,
+                                ends_with_ws: item.kind == TriviaKind::Whitespace
+                                    || s.ends_with([' ', '\t']),
+                            };
+                        }
+                    }
+                }
+            }
+            self.block_open_mark = false;
+            self.pending_break = PendingBreak::None;
+            return;
         }
+        if was_off && self.sink.at_line_start() {
+            self.flush_pending_break();
+        }
+        let track = self.track_span();
         let first_text = self.arena.token_text(first);
         let first_tid = self.arena.token(first).term_id;
         if self.sink.at_line_start() {
-            self.sink.push_indent_levels(self.effective_indent(), 4, track);
-        } else if let Some(prev) = self.prev
-            && self.decide_space(
-                prev,
-                first_tid,
-                first_text,
-                edges.left(),
-                self.next_non_trivia_text_after(first),
-                false,
-                coverage,
-            )
-        {
+            self.sink.push_indent_levels(self.effective_indent(), track);
+        } else if self.decide_space_after_left(
+            first_tid,
+            first_text,
+            edges.left(),
+            Some(first),
+            false,
+        ) {
             self.sink.push_byte(b' ', track);
         }
-        let (ts, te) = self.arena.node_trimmed_range(node);
-        self.sink.push_str(&self.src[ts..te], track);
+        self.emit_node_trimmed_crlf_safe(node);
         self.block_open_mark = false;
-        let lt = self.arena.token(last);
-        self.prev = Some(PrevToken {
+        let interior_off = update_fmt_off_interior_node(self.arena, node, self.verbatim_off);
+        let lt = *self.arena.token(last);
+        let last_ptok = PrevToken {
             text: self.arena.token_text(last),
             tid: lt.term_id,
             right_edge: edges.right(),
             had_trailing_trivia: lt.trail_len > 0,
-            had_trailing_nl: lt.has_trailing_newline(),
-        });
+        };
+        if !self.verbatim_off && interior_off {
+            self.verbatim_off = true;
+            self.left = LeftBoundary::VerbatimInline {
+                last_tok: Some(last_ptok.text),
+                ends_with_ws: false,
+            };
+            self.emit_verbatim_trailing_trivia(last, last_ptok);
+            self.pending_trailing = ARENA_NO_TOKEN;
+            self.pending_break = PendingBreak::None;
+            return;
+        }
+        self.verbatim_off = interior_off;
+        self.left = LeftBoundary::Token(last_ptok);
         if lt.has_trailing_comment() {
             self.pending_trailing = last.0;
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "linear Pass-2 dispatch over all 12 FmtOp variants")]
-    fn run(&mut self, stream: &LoweredStream, coverage: &mut GenericFmtCoverage) {
-        let ops = &stream.ops;
-        for (ip, &op) in ops.iter().enumerate() {
-            if self.sink.aborted() {
-                return;
+    #[expect(clippy::too_many_lines, reason = "streaming Pass-2 dispatch over all 11 FmtOp variants")]
+    fn exec_op(&mut self, op: FmtOp, next_is_synth_sep: bool) {
+        if self.sink.aborted() {
+            return;
+        }
+        match op {
+            FmtOp::Token { id, edges } => {
+                self.emit_token_op(id, edges, false);
             }
-            match op {
-                FmtOp::Token { id, edges } => {
-                    self.emit_token_op(id, edges, false, coverage);
+            FmtOp::BlockClose { id, edges } => {
+                self.emit_token_op(id, edges, true);
+            }
+            FmtOp::ErrorNode { id } => {
+                self.emit_error_node(id);
+            }
+            FmtOp::VerbatimNode { id, edges } => {
+                self.emit_verbatim_node(id, edges);
+            }
+            FmtOp::SynthSep { sep_id } => {
+                if self.verbatim_off {
+                    return;
                 }
-                FmtOp::BlockClose { id, edges } => {
-                    self.emit_token_op(id, edges, true, coverage);
-                }
-                FmtOp::ErrorNode { id } => {
-                    self.emit_error_node(id);
-                }
-                FmtOp::VerbatimNode { id, edges } => {
-                    self.emit_verbatim_node(id, edges, coverage);
-                }
-                FmtOp::SynthSep { sep_id } => {
-                    if self.verbatim_off {
-                        continue;
-                    }
-                    let sep = self.policy.sep_text(sep_id);
-                    if self.mutant == Some(GenericFmtMutantKind::DropTrailingSepBeforeComment) {
-                        self.flush_pending_trailing();
-                    }
-                    let track = self.track_span();
-                    self.sink.push_str(sep, track);
-                    self.block_open_mark = false;
-                    self.prev = Some(PrevToken {
-                        text: sep,
-                        tid: u16::MAX,
-                        right_edge: EdgeSpacing::Default,
-                        had_trailing_trivia: false,
-                        had_trailing_nl: false,
-                    });
-                }
-                FmtOp::Newline => {
+                let sep = self.policy.sep_text(sep_id);
+                let sep_tid = self.policy.sep_tid(sep_id);
+                if self.mutant == Some(GenericFmtMutantKind::DropTrailingSepBeforeComment) {
                     self.flush_pending_trailing();
-                    if self.verbatim_off {
-                        if self.pending_break == PendingBreak::None {
-                            self.pending_break = PendingBreak::Newline;
-                        }
-                        continue;
+                }
+                let track = self.track_span();
+                if self.sink.at_line_start() {
+                    self.sink.push_indent_levels(self.effective_indent(), track);
+                } else if self.decide_space_after_left(sep_tid, sep, EdgeSpacing::Default, None, false) {
+                    self.sink.push_byte(b' ', track);
+                }
+                self.sink.push_str(sep, track);
+                self.block_open_mark = false;
+                self.left = LeftBoundary::Token(PrevToken {
+                    text: sep,
+                    tid: sep_tid,
+                    right_edge: EdgeSpacing::Default,
+                    had_trailing_trivia: false,
+                });
+            }
+            FmtOp::Newline => {
+                self.flush_pending_trailing();
+                if self.verbatim_off {
+                    if self.pending_break == PendingBreak::None {
+                        self.pending_break = PendingBreak::Newline;
                     }
-                    let track = self.track_span();
-                    self.sink.ensure_newline(track);
-                    self.prev = None;
+                    return;
                 }
-                FmtOp::BlankLine => {
-                    self.flush_pending_trailing();
-                    if self.verbatim_off {
-                        self.pending_break = PendingBreak::BlankLine;
-                        continue;
+                let track = self.track_span();
+                self.sink.ensure_newline(track);
+                self.left = LeftBoundary::LineStart;
+            }
+            FmtOp::BlankLine => {
+                self.flush_pending_trailing();
+                if self.verbatim_off {
+                    self.pending_break = PendingBreak::BlankLine;
+                    return;
+                }
+                if self.block_open_mark {
+                    return;
+                }
+                let track = self.track_span();
+                self.sink.ensure_blank_line(track);
+                self.left = LeftBoundary::LineStart;
+            }
+            FmtOp::BlockOpenNewline => {
+                self.flush_pending_trailing();
+                if self.verbatim_off {
+                    if self.pending_break == PendingBreak::None {
+                        self.pending_break = PendingBreak::Newline;
                     }
-                    if self.block_open_mark {
-                        continue;
-                    }
-                    let track = self.track_span();
-                    self.sink.ensure_blank_line(track);
-                    self.prev = None;
+                    return;
                 }
-                FmtOp::BlockOpenMark => {
-                    if !self.verbatim_off && !self.last_flush_emitted_comment {
-                        self.block_open_mark = true;
-                    }
-                }
-                FmtOp::Indent => {
-                    self.indent += 1;
-                }
-                FmtOp::Dedent => {
-                    self.indent = self.indent.saturating_sub(1);
-                }
-                FmtOp::ListSpanStart { meta_idx } => {
-                    self.flush_pending_trailing();
-                    self.list_stack.push((
-                        meta_idx,
-                        self.sink.char_count(),
-                        self.sink.newline_count(),
-                    ));
-                }
-                FmtOp::ListSpanEnd => {
-                    let next_is_synth_sep =
-                        matches!(ops.get(ip + 1), Some(FmtOp::SynthSep { .. }));
-                    let (extra_chars, extra_nls) = if next_is_synth_sep {
-                        self.measure_pending_trailing()
-                    } else {
-                        self.flush_pending_trailing();
-                        (0, 0)
-                    };
-                    if let Some((meta_idx, start_chars, start_nls)) = self.list_stack.pop()
-                        && let Some(meta) = stream.list_spans.get(meta_idx as usize)
-                    {
-                        let end_nls = self.sink.newline_count().saturating_add(extra_nls);
-                        let rendered_width = self
-                            .sink
-                            .char_count()
-                            .saturating_add(extra_chars)
-                            .saturating_sub(start_chars);
-                        if end_nls == start_nls && rendered_width > SMASHED_LINE_MAX_CHARS {
-                            let (ts, te) = self.arena.node_trimmed_range(meta.node);
-                            let inside_fmt_off =
-                                self.off_ranges.iter().any(|&(os, oe)| ts >= os && te <= oe);
-                            if !inside_fmt_off && !has_giant_token(self.arena, meta.node) {
-                                let (line, col) = offset_to_line_col(self.src, ts);
-                                let fix = meta.has_second_item_off.then(|| LintTextEdit {
-                                    start: meta.second_item_off as usize,
-                                    end: meta.second_item_off as usize,
-                                    replacement: "\n".to_owned(),
-                                });
-                                let kind_name =
-                                    self.cst.kind_name(self.arena.node(meta.node).kind);
-                                let sep = self.policy.sep_text(meta.sep_id);
-                                let len = meta.item_count as usize;
-                                self.lints.push(SmashedLineLint {
-                                    start: ts,
-                                    end: te,
-                                    line,
-                                    col,
-                                    kind: kind_name.clone(),
-                                    item_count: len,
-                                    width: rendered_width,
-                                    message: format!(
-                                        "{len}-item {kind_name} crammed onto one {rendered_width}-char line; add a newline or trailing `{sep}` to expand",
-                                    ),
-                                    fix,
-                                });
-                            }
-                        }
-                    }
+                let track = self.track_span();
+                self.sink.ensure_newline(track);
+                self.left = LeftBoundary::LineStart;
+                if !self.last_flush_emitted_comment {
+                    self.block_open_mark = true;
                 }
             }
+            FmtOp::Indent => {
+                self.indent += 1;
+            }
+            FmtOp::Dedent => {
+                self.indent = self.indent.saturating_sub(1);
+            }
+            FmtOp::ListSpanStart { meta_idx } => {
+                self.flush_pending_trailing();
+                let leading_indent = if self.sink.at_line_start() {
+                    self.effective_indent().saturating_mul(INDENT_WIDTH)
+                } else {
+                    0
+                };
+                self.list_stack.push((
+                    meta_idx,
+                    self.sink.char_count().saturating_add(leading_indent),
+                    self.sink.newline_count(),
+                ));
+            }
+            FmtOp::ListSpanEnd => {
+                let (extra_chars, extra_nls) = if next_is_synth_sep {
+                    self.measure_pending_trailing()
+                } else {
+                    self.flush_pending_trailing();
+                    (0, 0)
+                };
+                if let Some((meta_idx, start_chars, start_nls)) = self.list_stack.pop()
+                    && let Some(&meta) = self.list_spans.get(meta_idx as usize)
+                {
+                    let end_nls = self.sink.newline_count().saturating_add(extra_nls);
+                    let rendered_width = self
+                        .sink
+                        .char_count()
+                        .saturating_add(extra_chars)
+                        .saturating_sub(start_chars);
+                    if end_nls == start_nls && rendered_width > SMASHED_LINE_MAX_CHARS {
+                        let (ts, te) = self.arena.node_trimmed_range(meta.node);
+                        let inside_fmt_off =
+                            self.off_ranges().iter().any(|&(os, oe)| ts < oe && te > os);
+                        if !inside_fmt_off && !has_giant_token(self.arena, meta.node) {
+                            let (line, col) = offset_to_line_col(self.src, ts);
+                            let fix = meta.has_second_item_off.then(|| LintTextEdit {
+                                start: meta.second_item_off as usize,
+                                end: meta.second_item_off as usize,
+                                replacement: "\n".to_owned(),
+                            });
+                            let kind_name =
+                                self.cst.kind_name(self.arena.node(meta.node).kind);
+                            let sep = self.policy.sep_text(meta.sep_id);
+                            let len = meta.item_count as usize;
+                            self.lints.push(SmashedLineLint {
+                                start: ts,
+                                end: te,
+                                line,
+                                col,
+                                kind: kind_name.clone(),
+                                item_count: len,
+                                width: rendered_width,
+                                message: format!(
+                                    "{len}-item {kind_name} crammed onto one {rendered_width}-char line; add a newline or trailing `{sep}` to expand",
+                                ),
+                                fix,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(prev) = self.pending_op.take() {
+            self.exec_op(prev, false);
         }
         self.flush_pending_trailing();
     }
@@ -1245,6 +1700,42 @@ impl<'a, S: PrintSink> Printer<'a, S> {
     }
 }
 
+impl<S: PrintSink> OpSink for Printer<'_, S> {
+    #[inline]
+    fn op_count(&self) -> usize {
+        self.emitted_ops
+    }
+    #[inline]
+    fn last_op(&self) -> Option<FmtOp> {
+        self.pending_op
+    }
+    #[inline]
+    fn last_op_mut(&mut self) -> Option<&mut FmtOp> {
+        self.pending_op.as_mut()
+    }
+    #[inline]
+    fn push_op(&mut self, op: FmtOp) {
+        if let Some(prev) = self.pending_op.replace(op) {
+            self.exec_op(prev, matches!(op, FmtOp::SynthSep { .. }));
+        }
+        self.emitted_ops += 1;
+    }
+    #[inline]
+    fn push_list_span(&mut self, meta: ListSpanMeta) -> u32 {
+        let idx = u32::try_from(self.list_spans.len()).unwrap_or(u32::MAX);
+        self.list_spans.push(meta);
+        idx
+    }
+    #[inline]
+    fn coverage_mut(&mut self) -> &mut GenericFmtCoverage {
+        &mut self.coverage
+    }
+    #[inline]
+    fn aborted(&self) -> bool {
+        self.sink.aborted()
+    }
+}
+
 fn has_giant_token(arena: &SyntaxArena, node: NodeId) -> bool {
     let n = arena.node(node);
     if n.first_tok == ARENA_NO_TOKEN || n.last_tok == ARENA_NO_TOKEN {
@@ -1258,7 +1749,7 @@ fn has_giant_token(arena: &SyntaxArena, node: NodeId) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Public Pass 1 + Pass 2 entry points
+// Public Pass 1 + Pass 2 streaming entry points
 // ---------------------------------------------------------------------------
 
 pub(crate) fn format_grammar_cst_once<'a>(
@@ -1269,37 +1760,33 @@ pub(crate) fn format_grammar_cst_once<'a>(
     mutant: Option<GenericFmtMutantKind>,
     collect_coverage: bool,
 ) -> (String, GenericFmtCoverage, Vec<SmashedLineLint>) {
-    let off_ranges = collect_fmt_off_byte_ranges_arena(&cst.arena);
-    let mut lowerer = Lowerer::new(
-        cst,
-        policy,
-        mutant,
-        collect_coverage,
-        cst.arena.tokens.len().saturating_mul(2),
-    );
-    lowerer.lower_node(cst.arena.root, LowerListMode::Steerable);
-
-    let mut printer = Printer::new(
+    let printer = Printer::new(
         rt,
         cst,
         policy,
         src,
         mutant,
         collect_coverage,
-        &off_ranges,
+        None,
         EmitSink::new(src.len() + 64),
         false,
     );
-    printer.run(&lowerer.stream, &mut lowerer.coverage);
-    printer.finish_eof_newline();
+    let mut lowerer = Lowerer::new(cst, policy, mutant, collect_coverage, printer);
+    lowerer.lower_node(cst.arena.root, LowerListMode::Steerable);
+    lowerer.sink.finish();
+    lowerer.sink.finish_eof_newline();
 
     if collect_coverage {
-        collect_arena_2d_coverage(&cst.arena, policy, &mut lowerer.coverage);
+        collect_arena_2d_coverage(&cst.arena, policy, &mut lowerer.sink.coverage);
     }
-    (printer.sink.out, lowerer.coverage, printer.lints)
+    (
+        lowerer.sink.sink.out,
+        lowerer.sink.coverage,
+        lowerer.sink.lints,
+    )
 }
 
-/// Zero-allocation Pass-2 idempotence verifier via Pass 1 + Pass 2 `VerifySink`.
+/// Zero-allocation, fail-fast Pass-2 idempotence verifier via streaming `VerifySink`.
 pub(crate) fn verify_grammar_cst_idempotent<'a>(
     rt: &'a CompiledGrammarRuntime,
     cst: &'a GrammarCstResult,
@@ -1307,39 +1794,31 @@ pub(crate) fn verify_grammar_cst_idempotent<'a>(
     expected: &'a str,
     mutant: Option<GenericFmtMutantKind>,
 ) -> Result<Vec<SmashedLineLint>, String> {
-    let off_ranges = collect_fmt_off_byte_ranges_arena(&cst.arena);
-    let mut lowerer = Lowerer::new(
-        cst,
-        policy,
-        mutant,
-        false,
-        cst.arena.tokens.len().saturating_mul(2),
-    );
-    lowerer.lower_node(cst.arena.root, LowerListMode::Steerable);
-
-    let mut printer = Printer::new(
+    let printer = Printer::new(
         rt,
         cst,
         policy,
         expected,
         mutant,
         false,
-        &off_ranges,
+        None,
         VerifySink::new(expected),
         false,
     );
-    printer.run(&lowerer.stream, &mut lowerer.coverage);
-    printer.finish_eof_newline();
+    let mut lowerer = Lowerer::new(cst, policy, mutant, false, printer);
+    lowerer.lower_node(cst.arena.root, LowerListMode::Steerable);
+    lowerer.sink.finish();
+    lowerer.sink.finish_eof_newline();
 
-    if printer.sink.matches_exact() {
-        return Ok(printer.lints);
+    if lowerer.sink.sink.matches_exact() {
+        return Ok(lowerer.sink.lints);
     }
     let (second, _, _) = format_grammar_cst_once(rt, cst, policy, expected, mutant, false);
     Err(crate::lang::fmt::oracle::first_diff_line(expected, &second))
 }
 
-/// Zero-String-allocation `smashed-line` arena linter via sound `PF_MAYBE_STEERABLE` prefilter +
-/// Pass 1 + Pass 2 `LintOnlySink` (100% parity with `format_grammar_cst_once.lints`!).
+/// Zero-String-allocation `smashed-line` arena linter via sound shallow steerable-spine pruning
+/// + streaming `LintOnlySink` (100% parity with `format_grammar_cst_once.lints`!).
 pub(crate) fn lint_arena_smashed_lines(
     rt: &CompiledGrammarRuntime,
     cst: &GrammarCstResult,
@@ -1347,7 +1826,7 @@ pub(crate) fn lint_arena_smashed_lines(
     src: &str,
 ) -> Vec<SmashedLineLint> {
     let mut top_items = Vec::new();
-    super::pipeline::collect_top_level_items(cst, cst.arena.root, &mut top_items);
+    super::pipeline::collect_top_level_items(cst, policy, cst.arena.root, &mut top_items);
     if top_items.is_empty() {
         if (cst.arena.node(cst.arena.root).full_len as usize).saturating_mul(2)
             <= SMASHED_LINE_MAX_CHARS
@@ -1369,23 +1848,22 @@ pub(crate) fn lint_arena_smashed_lines(
             continue;
         }
         let start_off = off.iter().any(|&(os, oe)| is >= os && is < oe);
-        let mut lowerer = Lowerer::new(cst, policy, None, false, 128);
-        lowerer.set_hint_fmt_off(start_off);
-        lowerer.lower_node(item, LowerListMode::Steerable);
-
-        let mut printer = Printer::new(
+        let printer = Printer::new(
             rt,
             cst,
             policy,
             src,
             None,
             false,
-            off,
+            Some(off.as_slice()),
             LintOnlySink::new(),
             start_off,
         );
-        printer.run(&lowerer.stream, &mut lowerer.coverage);
-        out.extend(printer.lints);
+        let mut lowerer = Lowerer::new(cst, policy, None, false, printer);
+        lowerer.set_hint_fmt_off(start_off);
+        lowerer.lower_node(item, LowerListMode::Steerable);
+        lowerer.sink.finish();
+        out.extend(lowerer.sink.lints);
     }
     out
 }
@@ -1399,20 +1877,19 @@ pub(crate) fn format_node_ir(
     node: NodeId,
     off_ranges: &[(usize, usize)],
 ) -> String {
-    let mut lowerer = Lowerer::new(cst, policy, None, false, 128);
-    lowerer.lower_node(node, LowerListMode::Steerable);
-
-    let mut printer = Printer::new(
+    let printer = Printer::new(
         rt,
         cst,
         policy,
         src,
         None,
         false,
-        off_ranges,
+        Some(off_ranges),
         EmitSink::new((cst.arena.node(node).full_len as usize).saturating_add(64)),
         false,
     );
-    printer.run(&lowerer.stream, &mut lowerer.coverage);
-    printer.sink.out
+    let mut lowerer = Lowerer::new(cst, policy, None, false, printer);
+    lowerer.lower_node(node, LowerListMode::Steerable);
+    lowerer.sink.finish();
+    lowerer.sink.sink.out
 }

@@ -334,7 +334,19 @@ impl<'a> DdgCtx<'a, '_> {
                 match self.input {
                     DdgInput::Str(s) => {
                         if s[p..].starts_with(lit.as_str()) {
-                            self.match_items(nt, rule, idx + 1, p + lit.len(), env)
+                            let ends_word = lit
+                                .as_bytes()
+                                .last()
+                                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+                            let next_is_word = s
+                                .as_bytes()
+                                .get(p + lit.len())
+                                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+                            if ends_word && next_is_word {
+                                None
+                            } else {
+                                self.match_items(nt, rule, idx + 1, p + lit.len(), env)
+                            }
                         } else {
                             None
                         }
@@ -551,8 +563,7 @@ impl<'a> DdgCtx<'a, '_> {
         let spec = self.g.tokens.iter().find(|t| t.name == tok_name)?;
         let len = match_token_prefix(spec, &src[p..])?;
         let slice = &src[p..p + len];
-        let val = match_token_spec_contextual(self.g, spec, slice, false)
-            .unwrap_or_else(|| Val::Str(slice.to_owned()));
+        let val = match_token_spec_contextual(self.g, spec, slice, false)?;
         Some((val, p + len))
     }
 
@@ -726,12 +737,36 @@ fn unparse_ddg_bytes_nt(
                 && let Some(Val::Bytes(bs)) = bindings.get(var)
             {
                 let n = i128::try_from(bs.len()).ok()?;
-                bindings.insert(len_var.name_hint.clone(), Val::Int(IntWidth::U64, n));
+                let width = rule
+                    .items
+                    .iter()
+                    .find_map(|other| match other {
+                        GrammarItem::ByteRead { var: v, kind, .. }
+                            if v == &len_var.name_hint =>
+                        {
+                            match kind {
+                                ByteReadKind::U8 => Some(IntWidth::U8),
+                                ByteReadKind::U16Be | ByteReadKind::U16Le => Some(IntWidth::U16),
+                                ByteReadKind::U32Be | ByteReadKind::U32Le => Some(IntWidth::U32),
+                                ByteReadKind::Take => None,
+                            }
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(IntWidth::U64);
+                bindings.insert(len_var.name_hint.clone(), Val::Int(width, n));
             }
         }
-        // 2. Solve implicit equality variables from trailing `where { requires lhs == rhs; }`!
+        // 2. Solve implicit equality variables from trailing `where { requires lhs == rhs; }`
+        //    and verify the guard holds so out-of-image ASTs return `None` (`GGEN-2`).
         if let Some(guard) = &rule.guard {
             solve_guard_equalities(guard, w, &mut bindings, rule);
+            if !matches!(
+                eval_expr(guard, w, &mut locals(rule, &bindings)),
+                EvalFlow::Ok(Val::Bool(true))
+            ) {
+                continue;
+            }
         }
 
         let mut trial = Vec::new();
@@ -739,11 +774,33 @@ fn unparse_ddg_bytes_nt(
         for it in &rule.items {
             match it {
                 GrammarItem::Lit(lit) => trial.extend_from_slice(lit.as_bytes()),
-                GrammarItem::ByteRead { var, kind, .. } => {
+                GrammarItem::ByteRead {
+                    var,
+                    kind,
+                    len_expr,
+                } => {
                     let Some(v) = bindings.get(var) else {
                         ok = false;
                         break;
                     };
+                    if *kind == ByteReadKind::Take
+                        && let Some(len_box) = len_expr
+                    {
+                        let expected_len = match eval_expr(len_box, w, &mut locals(rule, &bindings)) {
+                            EvalFlow::Ok(Val::Int(_, n)) => usize::try_from(n).ok(),
+                            EvalFlow::Ok(Val::Z(n)) => {
+                                u64::try_from(n).ok().and_then(|v| usize::try_from(v).ok())
+                            }
+                            _ => None,
+                        };
+                        match (v, expected_len) {
+                            (Val::Bytes(bs), Some(exp)) if bs.len() == exp => {}
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
                     if write_byte_read(*kind, v, &mut trial).is_none() {
                         ok = false;
                         break;
@@ -837,9 +894,13 @@ pub(super) fn unparse_ddg_str(g: &CoreGrammar, ast: &Val, w: &World<'_>) -> Opti
     let start_nt = g.nonterms.first()?;
     let nt_map: BTreeMap<&str, &CoreNonTerm> =
         g.nonterms.iter().map(|nt| (nt.name.as_str(), nt)).collect();
-    let mut out = String::new();
-    unparse_ddg_str_nt(&nt_map, start_nt, ast, w, &mut out)?;
-    Some(out)
+    let mut toks = Vec::new();
+    unparse_ddg_str_nt(g, &nt_map, start_nt, ast, w, &mut toks)?;
+    Some(crate::lang::cst::join_tokens_safely(g, &toks))
+}
+
+fn format_ddg_token_val(g: &CoreGrammar, tok_name: &str, v: &Val) -> Option<String> {
+    crate::lang::cst::unparse_token_val(g, tok_name, v)
 }
 
 #[expect(
@@ -847,11 +908,12 @@ pub(super) fn unparse_ddg_str(g: &CoreGrammar, ast: &Val, w: &World<'_>) -> Opti
     reason = "guard-aware recursive unparser for Tier C text grammars"
 )]
 fn unparse_ddg_str_nt(
+    g: &CoreGrammar,
     nt_map: &BTreeMap<&str, &CoreNonTerm>,
     nt: &CoreNonTerm,
     val: &Val,
     w: &World<'_>,
-    out: &mut String,
+    out: &mut Vec<String>,
 ) -> Option<()> {
     for rule in &nt.rules {
         let Some(mut bindings) = match_rule_rhs_bindings(&rule.rhs, val) else {
@@ -859,33 +921,35 @@ fn unparse_ddg_str_nt(
         };
         if let Some(guard) = &rule.guard {
             solve_guard_equalities(guard, w, &mut bindings, rule);
+            if !matches!(
+                eval_expr(guard, w, &mut locals(rule, &bindings)),
+                EvalFlow::Ok(Val::Bool(true))
+            ) {
+                continue;
+            }
         }
-        let mut trial = String::new();
+        let mut trial: Vec<String> = Vec::new();
         let mut ok = true;
         for it in &rule.items {
             match it {
-                GrammarItem::Lit(lit) => trial.push_str(lit),
-                GrammarItem::TokCap { var, .. } => {
+                GrammarItem::Lit(lit) => trial.push(lit.clone()),
+                GrammarItem::TokCap { tok_name, var } => {
                     let Some(v) = bindings.get(var) else {
                         ok = false;
                         break;
                     };
-                    match v {
-                        Val::Str(s) => trial.push_str(s),
-                        Val::Z(n) => trial.push_str(&n.to_string()),
-                        Val::Int(_, n) => trial.push_str(&n.to_string()),
-                        _ => {
-                            ok = false;
-                            break;
-                        }
-                    }
+                    let Some(formatted) = format_ddg_token_val(g, tok_name, v) else {
+                        ok = false;
+                        break;
+                    };
+                    trial.push(formatted);
                 }
                 GrammarItem::NonTerm(var) => {
                     let Some(v) = bindings.get(var) else {
                         ok = false;
                         break;
                     };
-                    if unparse_ddg_str_nt(nt_map, nt, v, w, &mut trial).is_none() {
+                    if unparse_ddg_str_nt(g, nt_map, nt, v, w, &mut trial).is_none() {
                         ok = false;
                         break;
                     }
@@ -900,25 +964,12 @@ fn unparse_ddg_str_nt(
                         ok = false;
                         break;
                     };
-                    let emit_one = |elem: &Val, dst: &mut String| -> Option<()> {
+                    let emit_one = |elem: &Val, dst: &mut Vec<String>| -> Option<()> {
                         if let Some(&sub_nt) = nt_map.get(nonterm.as_str()) {
-                            return unparse_ddg_str_nt(nt_map, sub_nt, elem, w, dst);
+                            return unparse_ddg_str_nt(g, nt_map, sub_nt, elem, w, dst);
                         }
-                        match elem {
-                            Val::Str(s) => {
-                                dst.push_str(s);
-                                Some(())
-                            }
-                            Val::Z(n) => {
-                                dst.push_str(&n.to_string());
-                                Some(())
-                            }
-                            Val::Int(_, n) => {
-                                dst.push_str(&n.to_string());
-                                Some(())
-                            }
-                            _ => None,
-                        }
+                        dst.push(format_ddg_token_val(g, nonterm, elem)?);
+                        Some(())
                     };
                     let res = match repeat {
                         GrammarRepeat::One => emit_one(v, &mut trial),
@@ -951,7 +1002,7 @@ fn unparse_ddg_str_nt(
                             } else {
                                 xs.iter().enumerate().try_for_each(|(i, x)| {
                                     if i > 0 {
-                                        trial.push_str(sep);
+                                        trial.push(sep.clone());
                                     }
                                     emit_one(x, &mut trial)
                                 })
@@ -970,7 +1021,7 @@ fn unparse_ddg_str_nt(
             }
         }
         if ok {
-            out.push_str(&trial);
+            out.extend(trial);
             return Some(());
         }
     }

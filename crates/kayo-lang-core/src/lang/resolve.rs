@@ -319,7 +319,22 @@ impl<'a> Declarations<'a> {
 
     fn register_grammar(&mut self, g: &super::ast::GrammarDeclBlock) {
         use TypeExpr as T;
-        let ast = T::Named(g.ast_ty.clone(), vec![]);
+        let ast = match g.ast_ty.as_str() {
+            "Unit" => T::Unit,
+            "Bool" => T::Bool,
+            "Str" => T::Str,
+            "Bytes" => T::Bytes,
+            "Int" => T::Int,
+            "U8" => T::U8,
+            "U16" => T::U16,
+            "U32" => T::U32,
+            "U64" => T::U64,
+            "I64" => T::I64,
+            "U256" => T::U256,
+            "F32" => T::F32,
+            "F64" => T::F64,
+            _ => T::Named(g.ast_ty.clone(), vec![]),
+        };
         let cst = T::Named("Cst".into(), vec![ast.clone()]);
         let token = self
             .scanner_tokens(&g.source)

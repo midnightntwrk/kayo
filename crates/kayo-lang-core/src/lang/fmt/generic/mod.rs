@@ -42,5 +42,6 @@ pub(crate) use pipeline::{
 };
 pub use policy::{
     CompiledFormatPolicy, PF_BLOCK, PF_CHAIN, PF_EBNF_SEP, PF_EBNF_SEP_TRAILING, PF_INLINE,
-    PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE, PF_TIGHT, ProdFormatInfo, cached_format_policy_for,
+    PF_LINE_NT, PF_MAYBE_STEERABLE, PF_SOFT_LINE, PF_STEERABLE, PF_TIGHT, ProdFormatInfo,
+    cached_format_policy_for,
 };

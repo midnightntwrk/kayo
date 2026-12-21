@@ -515,6 +515,11 @@ file = "corpus/fmt/core-dump-spacing.out.core"
 expect = "ok:int(8)"
 
 [[program]]
+id = "empty-program-no-tests"
+file = "corpus/empty-program-no-tests.core"
+expect = "ok:unit"
+
+[[program]]
 id = "syntax-refusal-missing-var"
 file = "syntax-refusals/syntax-refusal-missing-var.core"
 expect = "refused:parse-error"

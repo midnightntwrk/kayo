@@ -16,6 +16,8 @@ mod finalize;
 mod fmt_audit;
 mod fuzz;
 pub use fuzz::FuzzAuditSummary;
+mod grammar_fuzz;
+pub use grammar_fuzz::GrammarFuzzSummary;
 mod object;
 pub use object::ObjectOptions;
 pub mod grammar_analysis;

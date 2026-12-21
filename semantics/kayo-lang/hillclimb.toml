@@ -608,7 +608,7 @@ expect = "ok:tuple(tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello
 [[program]]
 id = "101-multi-nonterminal-grammar"
 file = "corpus/101-multi-nonterminal-grammar.kayo"
-expect = "ok:list([tuple(str(\"let\"), str(\"keyword\")), tuple(str(\"x1\"), str(\"ident\")), tuple(str(\"=\"), str(\"operator\")), tuple(str(\"f\"), str(\"ident\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"1\"), str(\"number\")), tuple(str(\",\"), str(\"unknown\")), tuple(str(\"2\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"3\"), str(\"number\")), tuple(str(\";\"), str(\"punctuation\"))])"
+expect = "ok:list([tuple(str(\"let\"), str(\"keyword\")), tuple(str(\"x1\"), str(\"ident\")), tuple(str(\"=\"), str(\"operator\")), tuple(str(\"f\"), str(\"ident\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"1\"), str(\"number\")), tuple(str(\",\"), str(\"punctuation\")), tuple(str(\"2\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"3\"), str(\"number\")), tuple(str(\";\"), str(\"punctuation\"))])"
 
 # --- Part VI: Match Exhaustiveness (Maranget usefulness) ---
 
@@ -1236,6 +1236,26 @@ file = "corpus/220-grammar-lr1-parse.kayo"
 expect = "ok:tuple(some(ctor(Prog::One(ctor(Stmt::Let(str(\"x\"), none, ctor(E::Add(ctor(E::Call(str(\"f\"), list([ctor(E::Lit(int(1))), ctor(E::Lit(int(2)))]))), ctor(E::Mul(ctor(E::Lit(int(3))), ctor(E::Lit(int(4)))))))))))), tuple(some(ctor(Prog::One(ctor(Stmt::Let(str(\"y\"), none, ctor(E::Pow(ctor(E::Lit(int(2))), ctor(E::Pow(ctor(E::Lit(int(3))), ctor(E::Lit(int(4)))))))))))), none))"
 
 [[program]]
+id = "221-grammar-highlight-sep-and-keywords"
+file = "corpus/221-grammar-highlight-sep-and-keywords.kayo"
+expect = "ok:list([tuple(str(\"u8\"), str(\"keyword\")), tuple(str(\"f32\"), str(\"keyword\")), tuple(str(\"i64\"), str(\"keyword\")), tuple(str(\"fn1\"), str(\"ident\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"1\"), str(\"number\")), tuple(str(\",\"), str(\"punctuation\")), tuple(str(\"2\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\"))])"
+
+[[program]]
+id = "222-grammar-u256-and-stratified-parse"
+file = "corpus/222-grammar-u256-and-stratified-parse.kayo"
+expect = "ok:tuple(some(ctor(WideExpr::Mul(ctor(WideExpr::Add(ctor(WideExpr::Lit(int(1))), ctor(WideExpr::Lit(int(2))))), ctor(WideExpr::Lit(int(3)))))), list([tuple(str(\"1\"), str(\"number\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"2\"), str(\"number\"))]))"
+
+[[program]]
+id = "223-grammar-bool-token-and-factored-parens"
+file = "corpus/223-grammar-bool-token-and-factored-parens.kayo"
+expect = "ok:tuple(some(ctor(BoolArith::Bit(bool(true)))), some(ctor(BoolArith::Div(ctor(BoolArith::Add(ctor(BoolArith::Lit(int(1))), ctor(BoolArith::Lit(int(2))))), ctor(BoolArith::Lit(int(3)))))))"
+
+[[program]]
+id = "224-grammar-signed-hex-and-edge-ints"
+file = "corpus/224-grammar-signed-hex-and-edge-ints.kayo"
+expect = "ok:tuple(tuple(some(ctor(EdgeInt::N(int(-16)))), some(ctor(EdgeInt::N(int(42))))), tuple(tuple(none, none), tuple(tuple(none, none), tuple(none, none))))"
+
+[[program]]
 id = "visibility-machine-init"
 files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
 entry = "machine-init.kayo"
@@ -1698,6 +1718,16 @@ id = "140-stuck-and-trailing-sep"
 file = "corpus/140-stuck-and-trailing-sep.kayo"
 expect = "ok:int(3)"
 
+[[program]]
+id = "fmt-trailing-block-fmt-off-and-scopes-in"
+file = "corpus/fmt/trailing-block-fmt-off-and-scopes.in.kayo"
+expect = "ok:int(20)"
+
+[[program]]
+id = "fmt-trailing-block-fmt-off-and-scopes-out"
+file = "corpus/fmt/trailing-block-fmt-off-and-scopes.out.kayo"
+expect = "ok:int(20)"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -1724,10 +1754,26 @@ compiler_cases = [
     { file = "corpus/compiler/unknown-method.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-str-op.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-trace-method.kayo", expect = "type-mismatch" },
+    { file = "compiler-refusals/builtin-width-unsupported.kayo", expect = "builtin-width-unsupported" },
+    { file = "compiler-refusals/cyclic-refines.kayo", expect = "cyclic-refines" },
+    { file = "compiler-refusals/duplicate-rule.kayo", expect = "duplicate-rule" },
+    { file = "compiler-refusals/effect-in-closure.kayo", expect = "effect-in-closure" },
+    { file = "compiler-refusals/effect-in-quantifier.kayo", expect = "effect-in-quantifier" },
+    { file = "compiler-refusals/else-arm-duplicate-update.kayo", expect = "else-arm-duplicate-update" },
+    { file = "compiler-refusals/else-arm-missing-state-target.kayo", expect = "else-arm-missing-state-target" },
+    { file = "compiler-refusals/else-arm-not-total.kayo", expect = "else-arm-not-total" },
+    { file = "compiler-refusals/else-arm-unknown-tape.kayo", expect = "else-arm-unknown-tape" },
+    { file = "compiler-refusals/else-condition-not-functional.kayo", expect = "else-condition-not-functional" },
+    { file = "compiler-refusals/else-on-input-rule.kayo", expect = "else-on-input-rule" },
+    { file = "compiler-refusals/else-on-irrefutable-let.kayo", expect = "else-on-irrefutable-let" },
     { file = "compiler-refusals/invalid-float-literal.kayo", expect = "invalid-float-literal" },
     { file = "compiler-refusals/linear-generic-violation.kayo", expect = "linear-generic-violation" },
     { file = "compiler-refusals/invalid-scanner-machine.kayo", expect = "invalid-scanner-machine" },
     { file = "compiler-refusals/linear-shadowing.kayo", expect = "linear-shadowing" },
+    { file = "compiler-refusals/nested-else.kayo", expect = "nested-else" },
+    { file = "compiler-refusals/reserved-rule-suffix.kayo", expect = "reserved-rule-suffix" },
+    { file = "compiler-refusals/stale-stuck-optout.kayo", expect = "stale-stuck-optout" },
+    { file = "compiler-refusals/unhandled-variant.kayo", expect = "unhandled-variant" },
     { file = "corpus/compiler/unbound-quantifier-list.kayo", expect = "unbound-quantifier-list" },
     { file = "corpus/compiler/unlowered-expression.kayo", expect = "unlowered-expression" },
     { file = "corpus/compiler/world2-cycle.kayo", expect = "world2-cycle" },
@@ -1827,6 +1873,7 @@ cases = [
   "fmt-machine-init-and-multiline-delims-out",
   "fmt-off-edge-topologies-out",
   "fmt-merge-hazards-and-lint-boundaries-out",
+  "fmt-trailing-block-fmt-off-and-scopes-out",
 ]
 
 [[property]]
@@ -2003,6 +2050,20 @@ description = "Merge-hazard spacing matrix (`> >`, `.0 .1`, `-`, `!`, `<=`, `>>`
 projection = "fmt"
 relation = "equivalent_outputs"
 cases = ["fmt-merge-hazards-and-lint-boundaries-in", "fmt-merge-hazards-and-lint-boundaries-out"]
+
+[[property]]
+name = "fmt-converges-trailing-block-fmt-off-and-scopes"
+description = "Trailing block-comment `/* kayo-fmt: off */` newline/whitespace preservation, right-assoc chains, and verbatim/steerable grammar scopes converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-trailing-block-fmt-off-and-scopes-in", "fmt-trailing-block-fmt-off-and-scopes-out"]
+
+[[property]]
+name = "fmt-eval-equiv-trailing-block-fmt-off-and-scopes"
+description = "Messy and formatted trailing block-comment fmt-off and scope programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-trailing-block-fmt-off-and-scopes-in", "fmt-trailing-block-fmt-off-and-scopes-out"]
 
 [[property]]
 name = "fmt-eval-equiv-merge-hazards-and-lint-boundaries"
@@ -2497,7 +2558,7 @@ rules = ["fmt::KTopItem::Grammar", "fmt::KTopItem::Machine", "fmt::KTopItem::Law
 id = "fmt:grammar-format-fmt-off-and-lints"
 category = "CST Formatter"
 description = "Formatter covers co-located grammar format { ... }, own-line & trailing // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
-cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out", "fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out"]
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out", "fmt-2d-invariants-and-mutants-in", "fmt-2d-invariants-and-mutants-out", "fmt-off-edge-topologies-in", "fmt-off-edge-topologies-out", "fmt-trailing-block-fmt-off-and-scopes-in", "fmt-trailing-block-fmt-off-and-scopes-out"]
 rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KPatList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing", "fmt_2d::steerable::fmt_off_own_line", "fmt_2d::group::blank_line"]
 
 [coverage]
@@ -2573,3 +2634,8 @@ id = "fmt-pat:3tok-merge-chained-tuple-index"
 description = "Chained tuple field access `x.0 .1` exercising the 3-token `FloatLit` merge guard"
 prev_token = { text = "0" }
 token = { text = "." }
+
+[[fmt_pattern]]
+id = "fmt-pat:trailing-block-fmt-off"
+description = "Trailing block comment on statement terminator `;` exercising verbatim-tail preservation"
+token = { text = ";", trailing = ["inline_block_comment"] }

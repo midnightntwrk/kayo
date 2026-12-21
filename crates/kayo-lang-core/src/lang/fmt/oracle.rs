@@ -229,6 +229,152 @@ pub(crate) fn check_comment_attachment_fidelity_arena(
     }
 }
 
+/// Verifies that every `kayo-fmt: off .. kayo-fmt: on` verbatim region is preserved byte-for-byte
+/// (normalizing `\r\n` to `\n` ONLY on `TriviaKind::Newline` items, allowing formatting of the
+/// boundary transition immediately before a closing `kayo-fmt: on` comment and the canonical EOF
+/// newline on unclosed regions).
+///
+/// # Errors
+/// Returns a concise diagnostic if any verbatim region is missing, shifted, or modified.
+pub(crate) fn check_verbatim_regions_fidelity_arena(
+    before: &SyntaxArena,
+    after: &SyntaxArena,
+) -> Result<(), String> {
+    if !before.node(before.root).has_comments() {
+        return Ok(());
+    }
+    let before_ranges = collect_fmt_off_payload_ranges(before);
+    if before_ranges.is_empty() {
+        return Ok(());
+    }
+    let after_ranges = collect_fmt_off_payload_ranges(after);
+    if before_ranges.len() != after_ranges.len() {
+        return Err(format!(
+            "verbatim `kayo-fmt: off` region count changed: {} -> {}",
+            before_ranges.len(),
+            after_ranges.len()
+        ));
+    }
+    for (idx, (&(bs, be, b_closed), &(as_, ae, a_closed))) in
+        before_ranges.iter().zip(&after_ranges).enumerate()
+    {
+        if b_closed != a_closed {
+            return Err(format!(
+                "verbatim `kayo-fmt: off` region #{idx} open/closed state changed"
+            ));
+        }
+        let b_raw = extract_verbatim_region_normalized(before, bs, be);
+        let a_raw = extract_verbatim_region_normalized(after, as_, ae);
+        // When closed by `kayo-fmt: on`, formatting resumes at the `on` comment (so the blank
+        // line / indentation immediately before `kayo-fmt: on` may be canonicalized). Everything
+        // strictly inside the verbatim region up to its last non-whitespace byte MUST match
+        // byte-for-byte!
+        let (b_cmp, a_cmp) = if b_closed {
+            (
+                b_raw.trim_end_matches([' ', '\t', '\n']),
+                a_raw.trim_end_matches([' ', '\t', '\n']),
+            )
+        } else if !b_raw.ends_with('\n') && a_raw.strip_suffix('\n') == Some(b_raw.as_str()) {
+            (b_raw.as_str(), b_raw.as_str())
+        } else {
+            (b_raw.as_str(), a_raw.as_str())
+        };
+        if b_cmp != a_cmp {
+            return Err(format!(
+                "verbatim `kayo-fmt: off` region #{idx} drifted ({})",
+                first_diff_line(b_cmp, a_cmp)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_fmt_off_payload_ranges(arena: &SyntaxArena) -> Vec<(usize, usize, bool)> {
+    let src = arena.source();
+    let mut ranges = Vec::new();
+    let mut off_start = None;
+    for (idx, t) in arena.tokens.iter().enumerate() {
+        if !t.has_comments() {
+            continue;
+        }
+        let tid = TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+        for &item in arena
+            .token_leading(tid)
+            .iter()
+            .chain(arena.token_trailing(tid).iter())
+        {
+            if item.is_comment()
+                && let Some(toggle) = super::lint::comment_toggles_fmt(item.text(src))
+            {
+                let start = item.start as usize;
+                if toggle && off_start.is_none() {
+                    off_start = Some(start);
+                } else if !toggle
+                    && let Some(s) = off_start.take()
+                {
+                    ranges.push((s, start, true));
+                }
+            }
+        }
+    }
+    if let Some(s) = off_start {
+        ranges.push((s, src.len(), false));
+    }
+    ranges
+}
+
+fn extract_verbatim_region_normalized(arena: &SyntaxArena, start: usize, end: usize) -> String {
+    let src = arena.source();
+    let mut out = String::with_capacity(end.saturating_sub(start));
+    for idx in 0..arena.tokens.len() {
+        let tid = TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+        let t = arena.token(tid);
+        let full_start = t.full_start as usize;
+        let full_end = full_start + t.full_len as usize;
+        if full_end <= start {
+            continue;
+        }
+        if full_start >= end {
+            break;
+        }
+        for &tr in arena.token_leading(tid) {
+            push_trivia_clipped(src, tr, start, end, &mut out);
+        }
+        let ts = t.text_start as usize;
+        let te = ts + t.text_len as usize;
+        let cs = ts.max(start);
+        let ce = te.min(end);
+        if cs < ce {
+            out.push_str(&src[cs..ce]);
+        }
+        for &tr in arena.token_trailing(tid) {
+            push_trivia_clipped(src, tr, start, end, &mut out);
+        }
+    }
+    out
+}
+
+fn push_trivia_clipped(
+    src: &str,
+    tr: crate::lang::syntax_tree::ArenaTrivia,
+    start: usize,
+    end: usize,
+    out: &mut String,
+) {
+    let s = tr.start as usize;
+    let e = s + tr.len as usize;
+    let cs = s.max(start);
+    let ce = e.min(end);
+    if cs >= ce {
+        return;
+    }
+    if tr.kind == TriviaKind::Newline {
+        out.push('\n');
+    } else {
+        out.push_str(&src[cs..ce]);
+    }
+}
+
 /// Formats a concise first-differing-line diagnostic when two formatted outputs disagree.
 #[must_use]
 pub(crate) fn first_diff_line(a: &str, b: &str) -> String {

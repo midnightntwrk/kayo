@@ -1,0 +1,69 @@
+// Trailing block-comment `/* kayo-fmt: off */` topologies, right-assoc chains,
+// KNoBraceExpr `==>`/`||` precedence & associativity, and non-C grammar `format` directives.
+
+fn   trailing_block_off_newline(x:Int)->Int{
+
+
+    // kayo-fmt: off
+    let   a = x   +   1;
+      //   keep   6-space   indent   before   on
+    // kayo-fmt: on
+    let   b=a+2; /* kayo-fmt: off */
+    let   c = b   +   1;
+    /* kayo-fmt: on */
+    let   d=c+3; /* kayo-fmt: off */
+
+    let   d2 = d   +   0;
+    /* kayo-fmt: on */
+    let   e=d2 /* kayo-fmt: off */ +   1 /* kayo-fmt: on */+0;
+    e
+}
+
+fn   right_assoc_chain(a:Bool,b:Bool,c:Bool,d:Bool)->Bool{
+    a==>b==>c==>d
+}
+
+fn   nobrace_implies_prec_and_assoc(a:Bool,b:Bool,c:Bool)->Int{
+    let   r1=if   a==>b==>c{1}else{0};
+    let   r2=if   b||a==>c{0}else{1};
+    r1+r2
+}
+
+tokens   PipeLex{
+    #[skip]   Ws="[ \t\r\n]+",
+    #[highlight(ident)]   Id:Str="[a-z]+",
+    #[highlight(number)]   Num:Int="[0-9]+",
+}
+
+enum   Row{
+    Pair(Str,Int),
+}
+
+enum   RowDoc{
+    Rows(List<Row>),
+}
+
+grammar   PipeDoc:PipeLex<->RowDoc{
+    RowDoc{
+        rs:{Row "|"}*<->RowDoc::Rows(rs);
+    }
+
+    Row{
+        Id(k) ":" Num(v)<->Row::Pair(k,v);
+    }
+
+    format{
+        steerable(no_trailing_sep)   RowDoc;
+        in   RowDoc{
+            tight_around   "|";
+        }
+        verbatim   Row;
+    }
+}
+
+test   trailing_block_fmt_off_and_scopes{
+    let   n=trailing_block_off_newline(10);
+    let   ok=right_assoc_chain(false,true,false,true);
+    let   p=nobrace_implies_prec_and_assoc(false,true,false);
+    if   ok{n+p}else{0}
+}

@@ -88,11 +88,14 @@ sym TkId(T, V) : V fn
 sym TkIdK(B, T) : V fn
 sym TkIntStr(T, I) : V fn
 sym TkIntStrNeg(B, T, I) : V fn
+sym TkIntStrPos(B, T, I) : V fn
 sym TkIntStrHex(B, T, I, B) : V fn
 sym TkIntStrC(T, I, I, B) : V fn
 sym TkIntStrD(B, T, I, I, B) : V fn
+sym IntCls(I) : I fn
 sym TkIntNeg(B, I, I) : V fn
-sym TkDfaVal(B, T, I, B) : V fn
+sym TkBool(T) : V fn
+sym TkDfaVal(B, T, I, I) : V fn
 sym OptOr(V, V) : V fn
 sym LRAcc(V) : V fn
 
@@ -105,6 +108,10 @@ IsIdC(c) => BoolOr(IsIdS(c), IsDig(c)) @20
 Cls(0, c) => BoolOr(IsDig(c), IntEq(c, 95)) @20
 Cls(1, c) => IsIdC(c) @20
 Cls(2, c) => BoolOr(IsHex(c), IntEq(c, 95)) @20
+Cls(3, c) => IsDig(c) @20
+Cls(4, c) => IsHex(c) @20
+IntCls(16) => 4 @10
+IntCls(b) => 3 @owise
 Ch(s, i) => StrOrd(SafeSub(s, i, IntAdd(i, 1))) @20
 ChOr(s, i, n) => ChOrK(BoolAnd(IntGe(i, 0), IntLt(i, n)), s, i) @20
 ChOrK(true, s, i) => Ch(s, i) @20
@@ -200,17 +207,23 @@ TkIdK(true, t) => VSome(VStr(t)) @20
 TkIdK(false, t) => VNone() @20
 TkIntStr(t, w) => TkIntStrNeg(StrPre(t, "-"), t, w) @20
 TkIntStrNeg(true, t, w) => TkIntStrHex(BoolOr(StrPre(SafeSub(t, 1, StrLen(t)), "0x"), StrPre(SafeSub(t, 1, StrLen(t)), "0X")), SafeSub(t, 1, StrLen(t)), w, true) @20
-TkIntStrNeg(false, t, w) => TkIntStrHex(BoolOr(StrPre(t, "0x"), StrPre(t, "0X")), t, w, false) @20
+TkIntStrNeg(false, t, w) => TkIntStrPos(StrPre(t, "+"), t, w) @20
+TkIntStrPos(true, t, w) => TkIntStrHex(BoolOr(StrPre(SafeSub(t, 1, StrLen(t)), "0x"), StrPre(SafeSub(t, 1, StrLen(t)), "0X")), SafeSub(t, 1, StrLen(t)), w, false) @20
+TkIntStrPos(false, t, w) => TkIntStrHex(BoolOr(StrPre(t, "0x"), StrPre(t, "0X")), t, w, false) @20
 TkIntStrHex(true, t, w, neg) => TkIntStrC(StrReplaceAll(SafeSub(t, 2, StrLen(t)), "_", ""), 16, w, neg) @20
 TkIntStrHex(false, t, w, neg) => TkIntStrC(StrReplaceAll(t, "_", ""), 10, w, neg) @20
-TkIntStrC(c, base, w, neg) => TkIntStrD(IntGt(StrLen(c), 0), c, base, w, neg) @20
+TkIntStrC(c, base, w, neg) => TkIntStrD(BoolAnd(IntGt(StrLen(c), 0), AllCls(IntCls(base), c)), c, base, w, neg) @20
 TkIntStrD(true, c, base, w, neg) => TkIntNeg(neg, StrToBase(c, base), w) @20
 TkIntStrD(false, c, base, w, neg) => VNone() @20
 TkIntNeg(true, n, w) => TkInt(IntSub(0, n), w) @20
 TkIntNeg(false, n, w) => TkInt(n, w) @20
-TkDfaVal(false, t, w, isint) => VNone() @20
-TkDfaVal(true, t, w, true) => TkIntStr(t, w) @20
-TkDfaVal(true, t, w, false) => VSome(VStr(t)) @20
+TkBool("true") => VSome(VBool(true)) @10
+TkBool("false") => VSome(VBool(false)) @10
+TkBool(t) => VNone() @owise
+TkDfaVal(false, t, w, kind) => VNone() @20
+TkDfaVal(true, t, w, 1) => TkIntStr(t, w) @10
+TkDfaVal(true, t, w, 2) => TkBool(t) @10
+TkDfaVal(true, t, w, kind) => VSome(VStr(t)) @owise
 OptOr(VSome(v), y) => VSome(v) @20
 OptOr(VNone(), y) => y @20
 LRAcc(LCons(x, r)) => VSome(x) @20
@@ -240,17 +253,13 @@ fn width_code(ty: &TypeExpr) -> u8 {
     }
 }
 
-const fn is_int_ty(ty: &TypeExpr) -> bool {
-    matches!(
-        ty,
-        TypeExpr::Int
-            | TypeExpr::U8
-            | TypeExpr::U16
-            | TypeExpr::U32
-            | TypeExpr::U64
-            | TypeExpr::I64
-            | TypeExpr::U256
-    )
+const fn tok_decoder_kind_code(ty: &TypeExpr) -> u8 {
+    use kayo_lang_core::lang::grammar_lr::{TokenDecoder, token_decoder_for_type};
+    match token_decoder_for_type(ty) {
+        TokenDecoder::Str => 0,
+        TokenDecoder::Int(_) => 1,
+        TokenDecoder::Bool => 2,
+    }
 }
 
 fn str_chain(items: &[String]) -> String {
@@ -308,28 +317,7 @@ fn sym_lits(g: &CoreGrammar) -> Vec<String> {
     out
 }
 
-/// Literals of `is_grammar_lit` (top-level `rules` only).
-fn grammar_lits(g: &CoreGrammar) -> Vec<String> {
-    let mut set = BTreeSet::new();
-    for r in &g.rules {
-        for it in &r.items {
-            if let GrammarItem::Lit(l) = it {
-                set.insert(l.clone());
-            }
-        }
-    }
-    set.into_iter().collect()
-}
-
-fn lit_scope(tok: &str) -> &'static str {
-    if !tok.is_empty() && tok.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') {
-        return "keyword";
-    }
-    if matches!(tok, "(" | ")" | "{" | "}" | "[" | "]" | "," | ";") {
-        return "punctuation";
-    }
-    "operator"
-}
+// Literal classification uses `kayo_lang_core::lang::cst::GrammarLiteralClasses` as the SSOT.
 
 impl Lowerer<'_> {
     /// Lower a grammar entry-point call when `callee` names one.
@@ -497,7 +485,7 @@ impl Lowerer<'_> {
         format!(
             "TkDfaVal({dfa_fn}({var}), {var}, {}, {})",
             width_code(&spec.ty),
-            is_int_ty(&spec.ty)
+            tok_decoder_kind_code(&spec.ty)
         )
     }
 
@@ -514,13 +502,15 @@ impl Lowerer<'_> {
             "{list}(LCons(VStr(s), r)) => LCons(VTuple(VStr(s), VStr({tok}(s))), {list}(r)) @20"
         ));
         self.eq(&format!("{list}(LCons(x, r)) => {list}(r) @owise"));
-        let glits = grammar_lits(g);
-        for l in &glits {
-            self.eq(&format!(
-                "{tok}({}) => \"{}\" @20",
-                lit_str(l),
-                lit_scope(l)
-            ));
+        let classes = kayo_lang_core::lang::cst::GrammarLiteralClasses::from_grammar(g);
+        for l in &classes.punctuation {
+            self.eq(&format!("{tok}({}) => \"punctuation\" @20", lit_str(l)));
+        }
+        for l in &classes.keywords {
+            self.eq(&format!("{tok}({}) => \"keyword\" @20", lit_str(l)));
+        }
+        for l in &classes.operators {
+            self.eq(&format!("{tok}({}) => \"operator\" @20", lit_str(l)));
         }
         let specs: Vec<(usize, &CoreTokenSpec)> = g
             .tokens
@@ -536,11 +526,16 @@ impl Lowerer<'_> {
         for (i, &(tok_idx, spec)) in specs.iter().enumerate() {
             let si = step(i);
             let k = format!("{si}K");
-            let m = self.token_match_dfa(g, tok_idx, spec, "s");
-            self.sym_ret(&k, &[KSort::Val, KSort::Str], KSort::Str);
-            self.eq(&format!("{si}(s) => {k}({m}, s) @20"));
-            self.eq(&format!("{k}(VSome(v), s) => {} @20", lit_str(&spec.scope)));
-            self.eq(&format!("{k}(VNone(), s) => {}(s) @20", step(i + 1)));
+            let dfa_fn = self.emit_token_dfa(g, tok_idx, spec);
+            let scope = if spec.scope.is_empty() {
+                "token"
+            } else {
+                spec.scope.as_str()
+            };
+            self.sym_ret(&k, &[KSort::Bool, KSort::Str], KSort::Str);
+            self.eq(&format!("{si}(s) => {k}({dfa_fn}(s), s) @20"));
+            self.eq(&format!("{k}(true, s) => {} @20", lit_str(scope)));
+            self.eq(&format!("{k}(false, s) => {}(s) @20", step(i + 1)));
         }
         self.eq(&format!("{}(s) => \"unknown\" @20", step(specs.len())));
         list

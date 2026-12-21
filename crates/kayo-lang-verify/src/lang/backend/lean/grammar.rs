@@ -5,12 +5,12 @@
 use super::lean_type;
 use crate::lang::backend::lean::expr::lean_str_lit;
 use crate::lang::core_ir::CoreGrammar;
-use crate::lang::core_ir::{GrammarItem, GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{GrammarRhs, TypeExpr};
 use crate::lang::grammar_lr::{
     CfgAction, CfgGrammar, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
     cached_lalr1_table,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 pub(super) fn emit_lean_grammar(out: &mut String, g: &CoreGrammar) {
@@ -19,7 +19,6 @@ pub(super) fn emit_lean_grammar(out: &mut String, g: &CoreGrammar) {
 }
 
 fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) {
-    let gn = &g.name;
     for (idx, spec) in g.tokens.iter().enumerate() {
         let dfa = g
             .token_dfas
@@ -44,38 +43,25 @@ fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) {
             }
             let _ = writeln!(
                 out,
-                "def tokDfa_{idx} (tok : String) : Bool :=\n  runDfa {} \"{state_off}\".toUTF8 \"{trans}\".toUTF8 \"{accept}\".toUTF8 tok",
-                dfa.start
+                "def tokDfa_{idx} (tok : String) : Bool :=\n  runDfa {} \"{state_off}\".toUTF8 \"{trans}\".toUTF8 \"{accept}\".toUTF8 tok\ndef tokPrefix_{idx} (bs : ByteArray) (pos : Nat) : Option Nat :=\n  dfaPrefix {} \"{state_off}\".toUTF8 \"{trans}\".toUTF8 \"{accept}\".toUTF8 bs pos",
+                dfa.start, dfa.start
             );
         } else {
+            let pat_lit = lean_str_lit(&spec.pattern);
             let _ = writeln!(
                 out,
-                "def tokDfa_{idx} (tok : String) : Bool := tok == {}",
-                lean_str_lit(&spec.pattern)
+                "def tokDfa_{idx} (tok : String) : Bool := tok == {pat_lit}\ndef tokPrefix_{idx} (bs : ByteArray) (pos : Nat) : Option Nat :=\n  let p := {pat_lit}.toUTF8; if bytesStartsWith bs p pos then some p.size else none"
             );
         }
     }
-    let _ = gn;
 }
 
 fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
     let gn = &g.name;
-    let mut kw_lits = BTreeSet::new();
-    let mut op_lits = BTreeSet::new();
-    let mut punct_lits = BTreeSet::new();
-    for r in &g.rules {
-        for item in &r.items {
-            if let GrammarItem::Lit(lit) = item {
-                if lit.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    kw_lits.insert(lit.clone());
-                } else if matches!(lit.as_str(), "(" | ")" | "[" | "]" | "{" | "}" | "," | ";") {
-                    punct_lits.insert(lit.clone());
-                } else {
-                    op_lits.insert(lit.clone());
-                }
-            }
-        }
-    }
+    let classes = crate::lang::cst::GrammarLiteralClasses::from_grammar(g);
+    let kw_lits = &classes.keywords;
+    let op_lits = &classes.operators;
+    let punct_lits = &classes.punctuation;
     let _ = writeln!(
         out,
         "def __kayo_fn_{gn}_highlight (toks : List String) : List (String × String) :="
@@ -109,14 +95,39 @@ fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
         );
     }
     for (idx, spec) in g.tokens.iter().enumerate() {
+        if spec.is_skip {
+            continue;
+        }
+        let scope = if spec.scope.is_empty() {
+            "token"
+        } else {
+            spec.scope.as_str()
+        };
         let _ = writeln!(
             out,
             "      else if {gn}LR.tokDfa_{idx} t then {}",
-            lean_str_lit(&spec.scope)
+            lean_str_lit(scope)
         );
     }
     out.push_str("      else \"unknown\"\n");
     out.push_str("    (t, cls))\n\n");
+}
+
+fn lean_ast_ty_name(ty: &str) -> String {
+    match ty {
+        "Str" => "String".into(),
+        "Int" => "Int".into(),
+        "Bool" => "Bool".into(),
+        "U8" => "UInt8".into(),
+        "U16" => "UInt16".into(),
+        "U32" => "UInt32".into(),
+        "U64" => "UInt64".into(),
+        "I64" => "Int64".into(),
+        "U256" => "KayoU256".into(),
+        "Bytes" => "ByteArray".into(),
+        "Unit" => "Unit".into(),
+        other => other.to_owned(),
+    }
 }
 
 fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
@@ -132,8 +143,7 @@ fn value_type(cfg: &CfgGrammar, g: &CoreGrammar, s: CfgSym) -> String {
         CfgSym::NonTerm(i) => {
             let nt = &cfg.nonterms[i];
             match nt.ebnf_kind {
-                EbnfNtKind::User if nt.ast_ty == "Str" => "String".into(),
-                EbnfNtKind::User => nt.ast_ty.clone(),
+                EbnfNtKind::User => lean_ast_ty_name(&nt.ast_ty),
                 EbnfNtKind::Opt => {
                     let e = cfg
                         .prods
@@ -317,6 +327,10 @@ fn emit_table(out: &mut String, t: &LrTable) {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits Lean token classifiers, skip DFAs, sorted literals, and Van Wyk scanTokens table"
+)]
 fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &ValueTypePool) {
     let literals = cfg
         .lit_to_term
@@ -339,7 +353,39 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &Value
         out,
         "def symbols := ([{syms}] : List String).map String.toList\ndef literals : List (String × Nat) := [{literals}]"
     );
+    let mut lits_sorted: Vec<(&String, &usize)> = cfg.lit_to_term.iter().collect();
+    lits_sorted.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    let lits_sorted_str = lits_sorted
+        .iter()
+        .map(|(lit, tid)| {
+            let ends_word = lit
+                .as_bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+            let l = lean_str_lit(lit);
+            format!("({l}, {l}.toUTF8, {ends_word}, {tid})")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(
+        out,
+        "def litsSorted : List (String × ByteArray × Bool × Nat) := [{lits_sorted_str}]"
+    );
+    let skip_dfas: Vec<String> = g
+        .tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_skip)
+        .map(|(idx, _)| format!("tokPrefix_{idx}"))
+        .collect();
+    let has_block_slash_star = crate::lang::grammar_lr::grammar_has_slash_star_block_comment(g);
+    let _ = writeln!(
+        out,
+        "def skipDfas : List (ByteArray → Nat → Option Nat) := [{}]\ndef hasBlockSlashStar : Bool := {has_block_slash_star}",
+        skip_dfas.join(", ")
+    );
     let mut tokens = vec![];
+    let mut scan_tokens = vec![];
     for (idx, spec) in g.tokens.iter().enumerate() {
         let Some(&i) = cfg.tok_to_term.get(&spec.name) else {
             continue;
@@ -348,41 +394,52 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar, pool: &Value
             continue;
         }
         let c = pool.ctor(CfgSym::Term(i));
-        let read = match spec.ty {
-            TypeExpr::Str => format!("some (.v{c} t)"),
-            TypeExpr::Unit => format!("some (.v{c} ())"),
-            TypeExpr::Int => {
-                format!(r#"(kayoParseIntTok (t.replace "_" "")).map (fun n => .v{c} n)"#)
+        let read = match crate::lang::grammar_lr::token_decoder_for_type(&spec.ty) {
+            crate::lang::grammar_lr::TokenDecoder::Str => {
+                if spec.ty == TypeExpr::Unit {
+                    format!("some (.v{c} ())")
+                } else {
+                    format!("some (.v{c} t)")
+                }
             }
-            TypeExpr::I64 => format!(
-                "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.v{c} (Int64.ofInt n)) else none)"
-            ),
-            _ => {
-                let n = match spec.ty {
-                    TypeExpr::U256 => "kayoIntToU256 n".to_owned(),
-                    TypeExpr::Int | TypeExpr::I64 => "n".to_owned(),
+            crate::lang::grammar_lr::TokenDecoder::Bool => {
+                format!(r#"if t == "true" then some (.v{c} true) else if t == "false" then some (.v{c} false) else none"#)
+            }
+            crate::lang::grammar_lr::TokenDecoder::Int(crate::lang::core_ir::IntWidth::Int) => {
+                format!("(kayoParseIntTok t).map (fun n => .v{c} n)")
+            }
+            crate::lang::grammar_lr::TokenDecoder::Int(crate::lang::core_ir::IntWidth::I64) => {
+                format!(
+                    "(kayoParseIntTok t).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.v{c} (Int64.ofInt n)) else none)"
+                )
+            }
+            crate::lang::grammar_lr::TokenDecoder::Int(width) => {
+                let n = match width {
+                    crate::lang::core_ir::IntWidth::U256 => "kayoIntToU256 n".to_owned(),
                     _ => format!("{}.ofNat n.toNat", lean_type(&spec.ty)),
                 };
-                let bound = match spec.ty {
-                    TypeExpr::U256 => "2^256",
-                    TypeExpr::U8 => "2^8",
-                    TypeExpr::U16 => "2^16",
-                    TypeExpr::U32 => "2^32",
+                let bound = match width {
+                    crate::lang::core_ir::IntWidth::U256 => "2^256",
+                    crate::lang::core_ir::IntWidth::U8 => "2^8",
+                    crate::lang::core_ir::IntWidth::U16 => "2^16",
+                    crate::lang::core_ir::IntWidth::U32 => "2^32",
                     _ => "2^64",
                 };
                 format!(
-                    "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if 0 ≤ n && n < {bound} then some (.v{c} ({n})) else none)"
+                    "(kayoParseIntTok t).bind (fun n => if 0 ≤ n && n < {bound} then some (.v{c} ({n})) else none)"
                 )
             }
         };
         tokens.push(format!(
             "({i}, fun t => if tokDfa_{idx} t then {read} else none)"
         ));
+        scan_tokens.push(format!("({i}, tokPrefix_{idx}, fun t => {read})"));
     }
     let _ = writeln!(
         out,
-        "def tokens : List (Nat × (String → Option Value)) := [{}]",
-        tokens.join(", ")
+        "def tokens : List (Nat × (String → Option Value)) := [{}]\ndef scanTokens : List (Nat × (ByteArray → Nat → Option Nat) × (String → Option Value)) := [{}]",
+        tokens.join(", "),
+        scan_tokens.join(", ")
     );
 }
 
@@ -428,25 +485,17 @@ fn emit_lr(out: &mut String, g: &CoreGrammar) {
     out.push_str("\ndef choose ");
     out.push_str(parser_tail);
     let start_ctor = pool.ctor(CfgSym::NonTerm(1));
+    let ast_lean = lean_ast_ty_name(ast);
+    let fuel_mult = 2 * t.state_count + cfg.prods.len();
     let _ = writeln!(
         out,
-        "def parse (ts : List String) : Option {ast} := do\n  let v ← parseLoop ((ts.length + 1) * {}) [0] [] ts\n  as_v{start_ctor} v\nend {n}LR",
-        2 * t.state_count + cfg.prods.len()
+        "def parse (ts : List String) : Option {ast_lean} := do\n  let v ← parseLoop ((ts.length + 1) * {fuel_mult}) [0] [] ts\n  as_v{start_ctor} v\ndef parseStr (src : String) : Option {ast_lean} := do\n  let bs := src.toUTF8\n  let p0 ← skipTrivia bs 0\n  let v ← parseStrLoop ((bs.size + 1) * {fuel_mult}) [0] [] bs p0\n  as_v{start_ctor} v\nend {n}LR"
     );
-    let skip_line_comment = g.tokens.iter().any(|t| {
-        t.is_skip
-            && g.token_dfas
-                .get(&t.name)
-                .is_some_and(|dfa| dfa.matches_exact("//x"))
-    });
-    let skip_block_comment = g.tokens.iter().any(|t| {
-        t.is_skip
-            && g.token_dfas
-                .get(&t.name)
-                .is_some_and(|dfa| dfa.matches_exact("/* x */"))
-    });
+    let sym_lits = crate::lang::grammar_lr::symbolic_literals(g);
+    let skip_line_comment = !sym_lits.iter().any(|s| s == "//");
+    let skip_block_comment = !sym_lits.iter().any(|s| s == "/*");
     let _ = writeln!(
         out,
-        "def __kayo_fn_{n}_lex (src : String) : List String := {n}LR.lex {skip_line_comment} {skip_block_comment} {n}LR.symbols src\ndef __kayo_fn_{n}_parse (ts : List String) : Option {ast} := {n}LR.parse ts\ndef __kayo_fn_{n}_parse_str (src : String) : Option {ast} :=\n  __kayo_fn_{n}_parse (__kayo_fn_{n}_lex src)"
+        "def __kayo_fn_{n}_lex (src : String) : List String := {n}LR.lex {skip_line_comment} {skip_block_comment} {n}LR.symbols src\ndef __kayo_fn_{n}_parse (ts : List String) : Option {ast_lean} := {n}LR.parse ts\ndef __kayo_fn_{n}_parse_str (src : String) : Option {ast_lean} :=\n  {n}LR.parseStr src"
     );
 }

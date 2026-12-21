@@ -9,7 +9,7 @@ fn parity(root: &Path, count: usize, supported: bool) {
     let core = check_and_elaborate(&loaded.base_program).expect("elaborate spec");
     let schema = Arc::new(CoverageSchema::from_program(&core));
     let vectors: Vec<_> = loaded.vectors.iter().flat_map(|(_, vs)| vs).collect();
-    assert_eq!(vectors.len(), count);
+    assert_eq!(vectors.len(), count, "vector count in {}", root.display());
     let tests: Vec<_> = vectors
         .iter()
         .map(|v| resolve_vector_test(&loaded, &core, v).expect("resolve vector"))
@@ -50,8 +50,8 @@ fn parity(root: &Path, count: usize, supported: bool) {
         assert_eq!(
             projections,
             BTreeMap::from([
-                ("result", 253),
-                ("static-check", 253),
+                ("result", 259),
+                ("static-check", 259),
                 ("modules-check", 50)
             ])
         );
@@ -64,8 +64,8 @@ fn native_coverage_full_corpora() {
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics");
-            parity(&root.join("kayo-lang-ir"), 100, true);
-            parity(&root.join("kayo-lang"), 556, true);
+            parity(&root.join("kayo-lang-ir"), 101, true);
+            parity(&root.join("kayo-lang"), 568, true);
         })
         .expect("spawn parity worker")
         .join()

@@ -1952,6 +1952,9 @@ pub(super) fn eval_and_seal_consts(core: &CoreProgram) -> Result<(), LangError> 
 }
 
 struct VerifyCtx<'a> {
+    structs: BTreeSet<&'a str>,
+    enums: BTreeSet<&'a str>,
+    machines: BTreeSet<&'a str>,
     consts: BTreeSet<&'a str>,
     fn_arities: BTreeMap<&'a str, usize>,
     query_arities: BTreeMap<&'a str, usize>,
@@ -2055,7 +2058,13 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             );
         }
     }
+    let structs: BTreeSet<&str> = core.structs.iter().map(|s| s.name.as_str()).collect();
+    let enums: BTreeSet<&str> = core.enums.iter().map(|e| e.name.as_str()).collect();
+    let machines: BTreeSet<&str> = core.machines.iter().map(|m| m.name.as_str()).collect();
     let ctx = VerifyCtx {
+        structs,
+        enums,
+        machines,
         consts,
         fn_arities,
         query_arities,
@@ -2066,23 +2075,29 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
         ctors,
     };
 
+    verify_core_decl_types(core, &ctx)?;
+
     for f in &core.fns {
         let mut scope = BTreeSet::new();
         for p in &f.params {
+            verify_type_expr(&p.ty, &f.type_params, &ctx)?;
             if !scope.insert(p.id) {
                 return Err(invalid(&format!("duplicate param id in fn `{}`", f.name)));
             }
         }
+        verify_type_expr(&f.ret_ty, &f.type_params, &ctx)?;
         for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
             verify_expr(e, &f.type_params, &scope, &ctx)?;
         }
     }
     for c in &core.consts {
+        verify_type_expr(&c.ty, &[], &ctx)?;
         verify_expr(&c.value, &[], &BTreeSet::new(), &ctx)?;
     }
     for q in &core.queries {
         let mut scope = BTreeSet::new();
         for p in &q.params {
+            verify_type_expr(&p.ty, &[], &ctx)?;
             if !scope.insert(p.id) {
                 return Err(invalid(&format!(
                     "duplicate param id in query `{}`",
@@ -2090,6 +2105,7 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
                 )));
             }
         }
+        verify_type_expr(&q.ret_ty, &[], &ctx)?;
         verify_expr(&q.body, &[], &scope, &ctx)?;
     }
     for t in tests {
@@ -2273,18 +2289,145 @@ fn invalid(detail: &str) -> LangError {
     LangError::refusal("invalid-core", Span::default(), detail)
 }
 
-fn verify_type(ty: &T, params: &[String]) -> Result<(), LangError> {
+#[inline(never)]
+fn verify_core_decl_types(core: &CoreProgramData, ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
+    for s in &core.structs {
+        for f in &s.fields {
+            verify_type_expr(&f.ty, &s.type_params, ctx)?;
+        }
+    }
+    for e in &core.enums {
+        for v in &e.variants {
+            match &v.kind {
+                VariantKind::Unit => {}
+                VariantKind::Tuple(ts) => {
+                    for t in ts {
+                        verify_type_expr(t, &e.type_params, ctx)?;
+                    }
+                }
+                VariantKind::Struct(fs) => {
+                    for f in fs {
+                        verify_type_expr(&f.ty, &e.type_params, ctx)?;
+                    }
+                }
+            }
+        }
+    }
+    for g in &core.grammars {
+        verify_named_type_ref(&g.ast_ty, &[], ctx)?;
+        for tok in &g.tokens {
+            verify_type_expr(&tok.ty, &[], ctx)?;
+        }
+        for nt in &g.nonterms {
+            if !nt.ast_ty.is_empty() {
+                verify_named_type_ref(&nt.ast_ty, &[], ctx)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_named_type_ref(
+    name: &str,
+    params: &[String],
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    if matches!(
+        name,
+        "Unit"
+            | "Bool"
+            | "Str"
+            | "Bytes"
+            | "Int"
+            | "U8"
+            | "U16"
+            | "U32"
+            | "U64"
+            | "I64"
+            | "U256"
+            | "F32"
+            | "F64"
+            | "Span"
+            | "Cst"
+            | "Step"
+            | "Tapes"
+            | "State"
+    ) || params.iter().any(|p| p == name)
+        || ctx.structs.contains(name)
+        || ctx.enums.contains(name)
+        || ctx.machines.contains(name)
+    {
+        Ok(())
+    } else {
+        Err(invalid(&format!("dangling type reference `{name}`")))
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn verify_type_expr(
+    ty: &TypeExpr,
+    params: &[String],
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
+    match ty {
+        TypeExpr::Unit
+        | TypeExpr::Bool
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::I64
+        | TypeExpr::U256
+        | TypeExpr::Int
+        | TypeExpr::F32
+        | TypeExpr::F64
+        | TypeExpr::Str
+        | TypeExpr::Bytes => Ok(()),
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Trace(t)
+        | TypeExpr::Pool(t) => verify_type_expr(t, params, ctx),
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            verify_type_expr(a, params, ctx)?;
+            verify_type_expr(b, params, ctx)
+        }
+        TypeExpr::Named(name, args) => {
+            verify_named_type_ref(name, params, ctx)?;
+            args.iter().try_for_each(|a| verify_type_expr(a, params, ctx))
+        }
+    }
+}
+
+fn verify_type(ty: &T, params: &[String], ctx: &VerifyCtx<'_>) -> Result<(), LangError> {
     match ty {
         T::TypeParam(p) if !params.contains(p) => {
             Err(invalid(&format!("unbound type parameter {p}")))
         }
-        T::List(t) | T::Option(t) | T::Set(t) => verify_type(t, params),
+        T::List(t) | T::Option(t) | T::Set(t) => verify_type(t, params, ctx),
         T::Pair(a, b) | T::Map(a, b) | T::Result(a, b) => {
-            verify_type(a, params)?;
-            verify_type(b, params)
+            verify_type(a, params, ctx)?;
+            verify_type(b, params, ctx)
         }
-        T::Struct(_, args) | T::Enum(_, args) => {
-            args.iter().try_for_each(|t| verify_type(t, params))
+        T::Struct(name, args) => {
+            if !ctx.structs.contains(name.as_str())
+                && !matches!(name.as_str(), "Span" | "Cst")
+            {
+                return Err(invalid(&format!("dangling struct type `{name}`")));
+            }
+            args.iter().try_for_each(|t| verify_type(t, params, ctx))
+        }
+        T::Enum(name, args) => {
+            if !ctx.enums.contains(name.as_str()) && !ctx.machines.contains(name.as_str()) {
+                return Err(invalid(&format!("dangling enum type `{name}`")));
+            }
+            args.iter().try_for_each(|t| verify_type(t, params, ctx))
+        }
+        T::MachineState(name) | T::Trace(name) | T::Step(name) | T::Tapes(name) => {
+            if !ctx.machines.contains(name.as_str()) {
+                return Err(invalid(&format!("dangling machine type `{name}`")));
+            }
+            Ok(())
         }
         T::Unit
         | T::Bool
@@ -2292,10 +2435,6 @@ fn verify_type(ty: &T, params: &[String]) -> Result<(), LangError> {
         | T::Bytes
         | T::Int(_)
         | T::Float(_)
-        | T::MachineState(_)
-        | T::Trace(_)
-        | T::Step(_)
-        | T::Tapes(_)
         | T::TypeParam(_) => Ok(()),
     }
 }
@@ -2315,7 +2454,7 @@ fn verify_expr(
     scope: &BTreeSet<u32>,
     ctx: &VerifyCtx<'_>,
 ) -> Result<(), LangError> {
-    verify_type(e.ty(), params)?;
+    verify_type(e.ty(), params, ctx)?;
     match e {
         Expr::Int(v, t) => {
             let T::Int(w) = t else {

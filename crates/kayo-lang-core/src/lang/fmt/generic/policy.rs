@@ -48,18 +48,13 @@ pub const PF_STEERABLE: u16 = 1 << 8;
 pub(super) const PF_STEERABLE_NO_TRAIL: u16 = 1 << 9;
 #[doc(hidden)]
 pub const PF_EBNF_SEP: u16 = 1 << 10;
-/// Production RHS contains literal `"{"` and `"}"` (eliminates child scans in `analyze_brace_layout`).
-pub(super) const PF_HAS_BRACE: u16 = 1 << 11;
-/// Production RHS contains a matched literal delimiter pair `( )`, `[ ]`, or `{ }`
-/// (eliminates child scans in `try_fmt_delimited_steerable_container`).
-pub(super) const PF_HAS_DELIM_PAIR: u16 = 1 << 12;
 /// Production is steerable in root scope, any named `in` scope, or is an EBNF separated list
 /// (enables `O(N)` zero-alloc arena-flag fast path for `smashed-line` linting).
-pub(super) const PF_MAYBE_STEERABLE: u16 = 1 << 13;
+pub const PF_MAYBE_STEERABLE: u16 = 1 << 11;
 /// EBNF separated list whose grammar admits one optional trailing separator (`{E sep?}*` /
 /// `{E sep?}+`); always set together with [`PF_EBNF_SEP`] (`FMT-30`).
 #[doc(hidden)]
-pub const PF_EBNF_SEP_TRAILING: u16 = 1 << 14;
+pub const PF_EBNF_SEP_TRAILING: u16 = 1 << 12;
 
 pub(super) const NO_SCOPE: u16 = u16::MAX;
 
@@ -126,7 +121,6 @@ pub(crate) struct DelimSteerablePlan {
     pub(crate) close_idx: u16,
     pub(crate) is_brace: bool,
     pub(crate) is_head_tail: bool,
-    pub(crate) list_child_idx: u16,
     pub(crate) list_nt: u16,
     pub(crate) sep_id: u16,
     pub(crate) sep_str: String,
@@ -155,8 +149,12 @@ pub struct ProdFormatInfo {
     /// families, falling back to `group_families` if > 64).
     pub group_mask: u64,
     pub(super) group_key: Option<String>,
-    /// Index into `prod_steerable_seps` (or `u16::MAX` for default `","`).
+    /// Separator string for list productions (`None` defaults to `","`).
     pub(crate) sep_str: Option<String>,
+    /// Precomputed interned `sep_id` into `CompiledFormatPolicy::sep_table` (`FMT-31`).
+    pub(crate) sep_id: u16,
+    /// Exact CFG reachability answer for whether `lhs_nt` accepts a trailing `sep` (`FMT-31`).
+    pub(crate) can_trailing_sep: bool,
     /// Coverage directive keys cached when `collect_coverage == true`.
     pub(super) tight_cov_key: Option<String>,
     pub(super) block_cov_key: Option<String>,
@@ -190,9 +188,12 @@ pub struct CompiledFormatPolicy {
     pub(super) separators: BTreeSet<String>,
     /// Interned separator string table indexed by `sep_id: u16` (index `0` is always `","`).
     pub(crate) sep_table: Vec<String>,
+    /// Terminal IDs parallel to `sep_table` (`u16::MAX` when separator is not a CFG literal).
+    pub(crate) sep_tids: Vec<u16>,
     /// Precompiled per-production layout plans indexed by `prod_idx` (`FMT-30c` Pass 0).
     pub(crate) prod_plans: Vec<ProdLayoutPlan>,
     /// Static `can_derive_empty[nt]` fixed-point over `cfg.prods` (valid even on `KLT3` tables).
+    #[cfg(test)]
     pub(crate) nt_can_derive_empty: Vec<bool>,
     /// L1-resident packed bitmatrix (`prev_tid * root_space_stride + next_tid`) caching the exact
     /// root-scope + default spacing decision (`true` = insert space) in 1 load + 1 shift (`FMT-27`).
@@ -305,35 +306,35 @@ impl RawPolicyBuilder {
             CoreFormatDirective::Tight(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}tight:{k}"));
+                    self.declared_keys.push(format!("tight:{k}"));
                     self.tight_targets.insert(k);
                 }
             }
             CoreFormatDirective::Line(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}line:{k}"));
+                    self.declared_keys.push(format!("line:{k}"));
                     self.line_targets.insert(k);
                 }
             }
             CoreFormatDirective::SoftLine(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}soft_line:{k}"));
+                    self.declared_keys.push(format!("soft_line:{k}"));
                     self.soft_line_targets.insert(k);
                 }
             }
             CoreFormatDirective::BlankLine(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}blank_line:{k}"));
+                    self.declared_keys.push(format!("blank_line:{k}"));
                     self.blank_line_targets.insert(k);
                 }
             }
             CoreFormatDirective::Chain(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}chain:{k}"));
+                    self.declared_keys.push(format!("chain:{k}"));
                     self.chain_targets.insert(k);
                 }
             }
@@ -341,7 +342,7 @@ impl RawPolicyBuilder {
                 let mut fam = BTreeSet::new();
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}group:{k}"));
+                    self.declared_keys.push(format!("group:{k}"));
                     self.group_targets.insert(k.clone());
                     fam.insert(k);
                 }
@@ -352,21 +353,21 @@ impl RawPolicyBuilder {
             CoreFormatDirective::Block(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}block:{k}"));
+                    self.declared_keys.push(format!("block:{k}"));
                     self.block_targets.insert(k);
                 }
             }
             CoreFormatDirective::Inline(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}inline:{k}"));
+                    self.declared_keys.push(format!("inline:{k}"));
                     self.inline_targets.insert(k);
                 }
             }
             CoreFormatDirective::Indent(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}indent:{k}"));
+                    self.declared_keys.push(format!("indent:{k}"));
                     self.indent_targets.insert(k);
                 }
             }
@@ -389,7 +390,7 @@ impl RawPolicyBuilder {
             CoreFormatDirective::Verbatim(ts) => {
                 for t in ts {
                     let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}verbatim:{k}"));
+                    self.declared_keys.push(format!("verbatim:{k}"));
                     self.verbatim_targets.insert(k);
                 }
             }
@@ -507,36 +508,6 @@ impl CompiledFormatPolicy {
             if m.is_recursive_list {
                 flags |= PF_RECURSIVE_LIST;
             }
-            // Precompute static RHS delimiter flags once per grammar (`FMT-27`).
-            if let Some(prod) = rt.table.cfg.prods.get(prod_idx) {
-                let mut open_brace = false;
-                let mut close_brace = false;
-                let mut open_paren = false;
-                let mut close_paren = false;
-                let mut open_square = false;
-                let mut close_square = false;
-                for sym in &prod.rhs {
-                    if let crate::lang::grammar_lr::CfgSym::Term(tid) = *sym
-                        && let Some(CfgTerm::Lit(lit)) = terms.get(tid)
-                    {
-                        match lit.as_str() {
-                            "{" => open_brace = true,
-                            "}" => close_brace = true,
-                            "(" => open_paren = true,
-                            ")" => close_paren = true,
-                            "[" => open_square = true,
-                            "]" => close_square = true,
-                            _ => {}
-                        }
-                    }
-                }
-                if open_brace && close_brace {
-                    flags |= PF_HAS_BRACE | PF_HAS_DELIM_PAIR;
-                }
-                if (open_paren && close_paren) || (open_square && close_square) {
-                    flags |= PF_HAS_DELIM_PAIR;
-                }
-            }
             let mut scope_ids = [NO_SCOPE; 2];
             let mut slot = 0usize;
             if let Some(ctor) = &m.ctor
@@ -555,11 +526,13 @@ impl CompiledFormatPolicy {
                 .ctor
                 .as_deref()
                 .filter(|c| raw.tight_targets.contains(*c))
+                .or_else(|| {
+                    raw.tight_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
                 .map(str::to_owned);
-            if tight_cov_key.is_some()
-                || raw.tight_targets.contains(&m.nonterm)
-                || m.prec_arity == PrecArity::Unary
-            {
+            if tight_cov_key.is_some() || m.prec_arity == PrecArity::Unary {
                 flags |= PF_TIGHT;
             }
 
@@ -626,6 +599,7 @@ impl CompiledFormatPolicy {
             if m.ctor
                 .as_deref()
                 .is_some_and(|c| raw.chain_targets.contains(c))
+                || raw.chain_targets.contains(&m.nonterm)
             {
                 flags |= PF_CHAIN;
             }
@@ -645,15 +619,17 @@ impl CompiledFormatPolicy {
                 EbnfListKind::SepTrailing(_) => flags |= PF_EBNF_SEP | PF_EBNF_SEP_TRAILING,
                 EbnfListKind::None | EbnfListKind::Many => {}
             }
-            if (flags & PF_MAYBE_STEERABLE) != 0 && m.default_sep.is_none() {
-                separators.insert(",".to_owned());
-            }
 
             let mut group_mask = 0u64;
             let group_key = m
                 .ctor
                 .as_deref()
                 .filter(|c| raw.group_targets.contains(*c))
+                .or_else(|| {
+                    raw.group_targets
+                        .contains(&m.nonterm)
+                        .then_some(m.nonterm.as_str())
+                })
                 .map(str::to_owned);
             if let Some(gk) = &group_key {
                 for (fidx, fam) in raw.group_families.iter().enumerate() {
@@ -677,6 +653,8 @@ impl CompiledFormatPolicy {
                 group_mask,
                 group_key,
                 sep_str: m.default_sep.clone(),
+                sep_id: 0,
+                can_trailing_sep: false,
                 tight_cov_key,
                 block_cov_key,
                 inline_cov_key,
@@ -735,9 +713,51 @@ impl CompiledFormatPolicy {
                 Some(table)
             })
             .collect();
+        // Propagate inferred separators from delegate nonterminals into optional/unit wrapper
+        // steerable lists (e.g., `ArgsOpt -> ArgsNE | ε` inherits `ArgsNE`'s `";"` or `"|"`)
+        // before falling back to `","`.
+        let mut nt_sep: Vec<Option<String>> = vec![None; rt.table.cfg.nonterms.len()];
+        for pf in &prod_info {
+            let lhs = usize::from(pf.lhs_nt);
+            if lhs < nt_sep.len()
+                && nt_sep[lhs].is_none()
+                && let Some(s) = &pf.sep_str
+            {
+                nt_sep[lhs] = Some(s.clone());
+            }
+        }
+        for _ in 0..4 {
+            let mut changed = false;
+            for (pidx, prod) in rt.table.cfg.prods.iter().enumerate() {
+                if prod.rhs.len() == 1
+                    && let crate::lang::grammar_lr::CfgSym::NonTerm(child_nt) = prod.rhs[0]
+                    && prod.lhs < nt_sep.len()
+                    && child_nt < nt_sep.len()
+                    && nt_sep[prod.lhs].is_none()
+                    && let Some(s) = nt_sep[child_nt].clone()
+                {
+                    nt_sep[prod.lhs] = Some(s);
+                    changed = true;
+                }
+                let _ = pidx;
+            }
+            if !changed {
+                break;
+            }
+        }
+        let grammar_has_comma = rt.table.cfg.lit_to_term.contains_key(",");
         for pf in &mut prod_info {
             if (pf.flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
                 pf.flags |= PF_MAYBE_STEERABLE;
+            }
+            if pf.sep_str.is_none() {
+                let lhs = usize::from(pf.lhs_nt);
+                if let Some(Some(inferred)) = nt_sep.get(lhs) {
+                    pf.sep_str = Some(inferred.clone());
+                    separators.insert(inferred.clone());
+                } else if (pf.flags & PF_MAYBE_STEERABLE) != 0 && grammar_has_comma {
+                    separators.insert(",".to_owned());
+                }
             }
         }
 
@@ -775,13 +795,26 @@ impl CompiledFormatPolicy {
                 sep_table.push(s.clone());
             }
         }
+        #[cfg_attr(not(test), expect(unused_variables, reason = "only exposed for Pass-0 tests"))]
         let (nt_can_derive_empty, prod_plans) = compile_prod_layout_plans(
             rt,
             &scopes,
-            &prod_info,
+            &mut prod_info,
             &scoped_steerable,
             &mut sep_table,
         );
+        let sep_tids: Vec<u16> = sep_table
+            .iter()
+            .map(|s| {
+                rt.table
+                    .cfg
+                    .terms
+                    .iter()
+                    .position(|t| matches!(t, CfgTerm::Lit(lit) if lit == s))
+                    .and_then(|i| u16::try_from(i).ok())
+                    .unwrap_or(u16::MAX)
+            })
+            .collect();
 
         Self {
             scopes,
@@ -795,21 +828,13 @@ impl CompiledFormatPolicy {
             merge_hazards: rt.merge_hazards.clone(),
             separators,
             sep_table,
+            sep_tids,
             prod_plans,
+            #[cfg(test)]
             nt_can_derive_empty,
             root_space_bits,
             root_space_stride,
         }
-    }
-
-    /// Returns the interned `sep_id` for `sep`, falling back to `0` (`","`).
-    #[inline]
-    pub(crate) fn sep_id_of(&self, sep: &str) -> u16 {
-        self.sep_table
-            .iter()
-            .position(|s| s == sep)
-            .and_then(|i| u16::try_from(i).ok())
-            .unwrap_or(0)
     }
 
     /// Returns the interned separator text for `sep_id`.
@@ -818,6 +843,15 @@ impl CompiledFormatPolicy {
         self.sep_table
             .get(usize::from(sep_id))
             .map_or(",", String::as_str)
+    }
+
+    /// Returns the compiled terminal ID for `sep_id` (`u16::MAX` if not a CFG literal).
+    #[inline]
+    pub(crate) fn sep_tid(&self, sep_id: u16) -> u16 {
+        self.sep_tids
+            .get(usize::from(sep_id))
+            .copied()
+            .unwrap_or(u16::MAX)
     }
 
     /// Returns the precompiled Pass-0 [`ProdLayoutPlan`] for `prod_idx`.
@@ -882,7 +916,7 @@ impl CompiledFormatPolicy {
 fn compile_prod_layout_plans(
     rt: &CompiledGrammarRuntime,
     scopes: &[CompiledSpaceScope],
-    prod_info: &[ProdFormatInfo],
+    prod_info: &mut [ProdFormatInfo],
     scoped_steerable: &[Option<Vec<Option<bool>>>],
     sep_table: &mut Vec<String>,
 ) -> (Vec<bool>, Vec<ProdLayoutPlan>) {
@@ -975,24 +1009,88 @@ fn compile_prod_layout_plans(
         }
     };
 
+    // Exact CFG check: `list_nt` accepts a trailing `sep` iff some spine-reachable NT `A`
+    // (reachable via unit productions `X -> Y` or tail-factor helpers `X -> ... Y` where `Y` has a
+    // production starting with `sep`) has a production containing `Lit(sep)` followed solely by
+    // zero or more nullable nonterminals (`FMT-31`).
     let can_accept_trailing_sep = |list_nt: usize, sep: &str| -> bool {
-        if can_derive_empty.get(list_nt).copied().unwrap_or(false) {
-            return true;
+        let mut visited = vec![false; num_nt];
+        let mut queue = Vec::with_capacity(8);
+        if list_nt < num_nt {
+            visited[list_nt] = true;
+            queue.push(list_nt);
         }
-        prods_by_lhs.get(list_nt).is_some_and(|pids| {
-            pids.iter().any(|&pi| {
-                prod_info
-                    .get(pi)
-                    .is_some_and(|lpf| (lpf.flags & PF_EBNF_SEP_TRAILING) != 0)
-                    || cfg
-                        .prods
-                        .get(pi)
-                        .and_then(|p| p.rhs.last().copied())
-                        .and_then(term_lit)
-                        == Some(sep)
-            })
-        })
+        let mut head = 0usize;
+        while head < queue.len() {
+            let nt = queue[head];
+            head += 1;
+            let Some(pids) = prods_by_lhs.get(nt) else {
+                continue;
+            };
+            let nt_is_recursive = pids.iter().any(|&p| {
+                cfg.prods
+                    .get(p)
+                    .is_some_and(|pr| pr.rhs.contains(&CfgSym::NonTerm(nt)))
+            });
+            for &pi in pids {
+                let Some(prod) = cfg.prods.get(pi) else {
+                    continue;
+                };
+                for (k, &sym) in prod.rhs.iter().enumerate() {
+                    if term_lit(sym) == Some(sep) {
+                        let rest_nullable = prod.rhs[k + 1..].iter().all(|&s| match s {
+                            CfgSym::Term(_) => false,
+                            CfgSym::NonTerm(rnt) => {
+                                can_derive_empty.get(rnt).copied().unwrap_or(false)
+                            }
+                        });
+                        if rest_nullable {
+                            return true;
+                        }
+                    }
+                }
+                // Follow unit wrapper `A -> B` ONLY when `A` is non-recursive (e.g. optional
+                // wrapper `Args -> ArgsNE | ε`). Never follow a recursive list's base-case
+                // element rule (`StmtList -> Stmt`) into the element grammar!
+                if !nt_is_recursive
+                    && let [CfgSym::NonTerm(b)] = prod.rhs.as_slice()
+                    && *b < num_nt
+                    && !visited[*b]
+                {
+                    visited[*b] = true;
+                    queue.push(*b);
+                }
+                // Follow tail-factor helper `A -> ... B` where `B` starts with `sep`.
+                if let Some(&CfgSym::NonTerm(b)) = prod.rhs.last()
+                    && b < num_nt
+                    && !visited[b]
+                    && prods_by_lhs.get(b).is_some_and(|bpids| {
+                        bpids.iter().any(|&bpi| {
+                            cfg.prods
+                                .get(bpi)
+                                .and_then(|bp| bp.rhs.first().copied())
+                                .and_then(term_lit)
+                                == Some(sep)
+                        })
+                    })
+                {
+                    visited[b] = true;
+                    queue.push(b);
+                }
+            }
+        }
+        false
     };
+
+    // Precompute `sep_id` and `can_trailing_sep` onto every `ProdFormatInfo` once in Pass 0!
+    for pf in prod_info.iter_mut() {
+        let sep = pf.sep_str.as_deref().unwrap_or(",");
+        pf.sep_id = intern_sep(sep_table, sep);
+        if (pf.flags & PF_MAYBE_STEERABLE) != 0 && usize::from(pf.lhs_nt) < num_nt {
+            pf.can_trailing_sep = (pf.flags & PF_EBNF_SEP_TRAILING) != 0
+                || can_accept_trailing_sep(usize::from(pf.lhs_nt), sep);
+        }
+    }
 
     let mut plans = Vec::with_capacity(prod_info.len());
     for (prod_idx, pf) in prod_info.iter().enumerate() {
@@ -1019,8 +1117,6 @@ fn compile_prod_layout_plans(
         // A. Balanced delimiter matching via stack (`()`, `[]`, `{}`).
         let mut stack: Vec<(usize, &'static str)> = Vec::new();
         let mut balanced_delims: Vec<(usize, usize, bool)> = Vec::new();
-        let mut raw_braces: Vec<(usize, usize)> = Vec::new();
-        let mut brace_open: Option<usize> = None;
 
         for (i, &sym) in prod.rhs.iter().enumerate() {
             let Some(lit) = term_lit(sym) else {
@@ -1029,18 +1125,8 @@ fn compile_prod_layout_plans(
             match lit {
                 "(" => stack.push((i, ")")),
                 "[" => stack.push((i, "]")),
-                "{" => {
-                    stack.push((i, "}"));
-                    if brace_open.is_none() {
-                        brace_open = Some(i);
-                    }
-                }
+                "{" => stack.push((i, "}")),
                 ")" | "]" | "}" => {
-                    if lit == "}"
-                        && let Some(oi) = brace_open.take()
-                    {
-                        raw_braces.push((oi, i));
-                    }
                     if let Some(pos) = stack.iter().rposition(|&(_, exp)| exp == lit) {
                         let (oi, _) = stack.remove(pos);
                         stack.truncate(pos);
@@ -1051,6 +1137,11 @@ fn compile_prod_layout_plans(
             }
         }
         balanced_delims.sort_by_key(|&(oi, ci, _)| (oi, ci));
+        let raw_braces: Vec<(usize, usize)> = balanced_delims
+            .iter()
+            .filter(|&&(_, _, is_brace)| is_brace)
+            .map(|&(oi, ci, _)| (oi, ci))
+            .collect();
 
         // B. Compile `brace_plans` with exact 1:1 equivalence to `analyze_brace_layout`.
         let raw_count = raw_braces.len();
@@ -1097,8 +1188,8 @@ fn compile_prod_layout_plans(
         let mut delim_steerables = Vec::new();
         for &(oi, ci, is_brace) in &balanced_delims {
             let inner = &prod.rhs[oi + 1..ci];
-            let (is_head_tail, list_child_idx, list_nt, head_sep_lit) = match inner {
-                [CfgSym::NonTerm(nt)] => (false, oi + 1, *nt, None),
+            let (is_head_tail, list_nt, head_sep_lit) = match inner {
+                [CfgSym::NonTerm(nt)] => (false, *nt, None),
                 [head, sep_sym, CfgSym::NonTerm(nt)] => {
                     if let Some(hlit) = term_lit(*head)
                         && matches!(hlit, "{" | "}" | "(" | ")" | "[" | "]")
@@ -1108,7 +1199,7 @@ fn compile_prod_layout_plans(
                     let Some(slit) = term_lit(*sep_sym) else {
                         continue;
                     };
-                    (true, oi + 3, *nt, Some(slit))
+                    (true, *nt, Some(slit))
                 }
                 _ => continue,
             };
@@ -1217,7 +1308,6 @@ fn compile_prod_layout_plans(
                 close_idx: u16::try_from(ci).unwrap_or(u16::MAX),
                 is_brace,
                 is_head_tail,
-                list_child_idx: u16::try_from(list_child_idx).unwrap_or(u16::MAX),
                 list_nt: u16::try_from(list_nt).unwrap_or(u16::MAX),
                 sep_id,
                 sep_str,

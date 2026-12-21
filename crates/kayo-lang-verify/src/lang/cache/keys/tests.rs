@@ -606,6 +606,35 @@ fn rule_window_keeps_machine_rule_direction_and_solver_identity() {
 }
 
 #[test]
+fn grammar_gen_keys_bind_every_field_and_toolchain() {
+    let batch = sensitive!(GrammarGenBatchKey {
+        leg: CompareLeg::CoreEval => CompareLeg::Native,
+        base_digest: "base" => "other",
+        grammar_name: "KayoLang" => "ExprG",
+        grammar_digest: digest(1) => digest(2),
+        tier: "tier1-intrinsic" => "tier2-source-eval",
+        eval_fn: "" => "eval_src",
+        probe_count: 64 => 65,
+        probes_digest: digest(3) => digest(4),
+        hooks_digest: "hooks" => "other",
+    });
+    assert_eq!(
+        OutcomeBatchKey::GrammarGen(batch).to_cache_key(ToolchainId::ephemeral()),
+        batch.to_cache_key(ToolchainId::ephemeral())
+    );
+    let _summary = sensitive!(GrammarGenSummaryKey {
+        base_digest: "base" => "other",
+        grammar_name: "KayoLang" => "ExprG",
+        grammar_digest: digest(1) => digest(2),
+        eval_fn: "" => "eval_src",
+        legs_tag: "core-eval,native" => "core-eval",
+        hooks_digest: "hooks" => "other",
+        max_k2: 96 => 128,
+        max_negatives: 48 => 64,
+    });
+}
+
+#[test]
 fn raw_cache_keys_are_confined_to_the_typed_module() {
     fn check(dir: &Path, keys: &Path) {
         for entry in fs::read_dir(dir).expect("source directory") {

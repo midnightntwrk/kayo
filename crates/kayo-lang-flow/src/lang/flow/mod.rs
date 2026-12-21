@@ -2649,10 +2649,36 @@ pub(crate) fn generate_auto(
     loaded: &LoadedFlowSpec,
     cap: usize,
 ) -> Vec<(String, CoreProgram)> {
-    let mut mutants = generate_surface_mutants(&loaded.base_program, cap);
+    let mut mutants = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Reserve dedicated slots WITHIN `cap` for symmetric-Purdom `CoreGrammar` auto-mutants
+    // (`GGEN-4`) so specs with many functions/machines never starve grammar mutants to zero,
+    // while strictly honoring `mutants.len() <= cap`!
+    if cap >= 2 && !base_core.grammars.is_empty() {
+        let grammar_cap = (cap / 2).min(4);
+        for (tag, mcore) in
+            crate::lang::hillclimb::generate_grammar_auto_mutants_standalone(base_core, grammar_cap)
+        {
+            if mutants.len() >= cap {
+                break;
+            }
+            if seen.insert(tag.clone()) {
+                mutants.push((tag, mcore));
+            }
+        }
+    }
+    let rem = cap.saturating_sub(mutants.len());
+    if rem > 0 {
+        for (tag, mcore) in generate_surface_mutants(&loaded.base_program, rem) {
+            if mutants.len() >= cap {
+                break;
+            }
+            if seen.insert(tag.clone()) {
+                mutants.push((tag, mcore));
+            }
+        }
+    }
     if mutants.len() < cap {
-        let mut seen: std::collections::BTreeSet<String> =
-            mutants.iter().map(|(t, _)| t.clone()).collect();
         for (tag, mcore) in generate_core_mutants(base_core, cap) {
             if mutants.len() >= cap {
                 break;

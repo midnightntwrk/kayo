@@ -1,0 +1,308 @@
+// TDD corpus fixture for multi-NT TypedNonTerm precedence unparse, U256 hex unparse,
+// Comment-before-Ws skip separator selection, mutual pass-through cycle guard,
+// EBNF Sep0/Sep1 + digit-bearing keyword highlighting, and polyglot fmt edge topologies.
+
+tokens EdgeLex {
+    #[skip] LineComment = "//[^\n]*",
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(hex)] Hex: U256 = "0x[0-9a-fA-F]+",
+    #[highlight(number)] Num: Int = "[0-9]+",
+    #[highlight(ident)] Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum EProg {
+    Run(EExpr),
+    Hex(U256),
+    Call(Str, List<EExpr>),
+}
+
+enum EExpr {
+    Lit(Int),
+    Add(EExpr, EExpr),
+    Mul(EExpr, EExpr),
+}
+
+grammar EdgeLang: EdgeLex <-> EProg {
+    EProg {
+        "u8" e:EExpr <-> EProg::Run(e);
+        "f32" Hex(h) <-> EProg::Hex(h);
+        Ident(f) "(" args:{EExpr ","}* ")" <-> EProg::Call(f, args);
+    }
+
+    EExpr {
+        Num(n) <-> EExpr::Lit(n);
+        "(" e:EExpr ")" <-> e;
+        a:EExpr "*" b:EExpr <-> EExpr::Mul(a, b);
+        a:EExpr "+" b:EExpr <-> EExpr::Add(a, b);
+
+        precedence {
+            left EExpr::Mul;
+            left EExpr::Add;
+        }
+    }
+}
+
+enum LoopVal {
+    Leaf(Int),
+}
+
+// Mutually recursive pass-through rules (`LoopVal <-> LoopMid <-> LoopVal`)
+// must never stack-overflow during unparsing.
+grammar MutualPass: EdgeLex <-> LoopVal {
+    LoopVal {
+        Num(n) <-> LoopVal::Leaf(n);
+        "[" m:LoopMid "]" <-> m;
+    }
+
+    LoopMid -> LoopVal {
+        "(" v:LoopVal ")" <-> v;
+    }
+}
+
+enum StratVal {
+    Num(Int),
+    Add(StratVal, StratVal),
+    Wrap(StratVal),
+}
+
+// Stratified pass-through + constructor recursion (`StratExpr -> StratAtom -> "[" StratExpr "]"`)
+// MUST reset `active_pt` on constructor child recursion so `Wrap(Num(1))` unparses cleanly on
+// BOTH `CoreEval` and `Native`!
+grammar StratLang: EdgeLex <-> StratVal {
+    StratExpr -> StratVal {
+        a:StratExpr "+" b:StratExpr <-> StratVal::Add(a, b);
+        a:StratAtom <-> a;
+
+        precedence {
+            left StratVal::Add;
+        }
+    }
+
+    StratAtom -> StratVal {
+        Num(n) <-> StratVal::Num(n);
+        "[" e:StratExpr "]" <-> StratVal::Wrap(e);
+    }
+}
+
+enum RetVal {
+    Num(Int),
+    Ret(Option<RetVal>),
+}
+
+// Recursive `Option<RetVal>` (`Box<Option<RetVal>>` in Native) MUST compile and unparse cleanly!
+grammar RetOpt: EdgeLex <-> RetVal {
+    RetVal {
+        Num(n) <-> RetVal::Num(n);
+        "return" e:RetVal? <-> RetVal::Ret(e);
+    }
+}
+
+enum SPVal {
+    Num(Int),
+    Add(SPVal, SPVal),
+    Mul(SPVal, SPVal),
+}
+
+// Stratified multi-NT precedence (`SPExpr -> SPTerm`) MUST NOT leak `SPExpr` precedence into
+// `SPTerm` during pass-through unparsing (`1 + 2 * 3`, not `1 + ( 2 * 3 )`)!
+grammar StratPrec: EdgeLex <-> SPVal {
+    SPExpr -> SPVal {
+        a:SPExpr "+" b:SPExpr <-> SPVal::Add(a, b);
+        t:SPTerm <-> t;
+
+        precedence {
+            left SPVal::Add;
+        }
+    }
+
+    SPTerm -> SPVal {
+        a:SPTerm "*" b:SPTerm <-> SPVal::Mul(a, b);
+        Num(n) <-> SPVal::Num(n);
+        "(" t:SPTerm ")" <-> t;
+
+        precedence {
+            left SPVal::Mul;
+        }
+    }
+}
+
+enum BtVal {
+    Num(Int),
+    Add(BtVal, BtVal),
+}
+
+// Constructor arm failing on a child MUST backtrack cleanly to pass-through `x:BtFull <-> x;`!
+grammar BacktrackLang: EdgeLex <-> BtVal {
+    BtExpr -> BtVal {
+        a:BtAtom "+" b:BtAtom <-> BtVal::Add(a, b);
+        x:BtFull <-> x;
+    }
+
+    BtFull -> BtVal {
+        "add" "(" a:BtExpr "," b:BtExpr ")" <-> BtVal::Add(a, b);
+        x:BtAtom <-> x;
+    }
+
+    BtAtom -> BtVal {
+        Num(n) <-> BtVal::Num(n);
+    }
+}
+
+enum StmtProg {
+    Seq(StmtList),
+    Raw(RawBlock, Str),
+}
+
+enum StmtList {
+    One(StmtItem),
+    Cons(StmtList, StmtItem),
+}
+
+enum StmtItem {
+    Var(Str),
+    Pass,
+}
+
+enum RawBlock {
+    Pair(Str, Str),
+}
+
+// Polyglot fmt TDD grammar:
+// 1. `steerable StmtList` with `StmtList := Stmt | StmtList ";" Stmt` where `Stmt` can end in `";"`
+//    must NOT treat `StmtList` as accepting a trailing `";"`!
+// 2. `verbatim RawBlock` with interior `// kayo-fmt: off` followed by a token must NOT glue tokens!
+grammar FmtEdgeDsl: EdgeLex <-> StmtProg {
+    StmtProg {
+        ss:StmtList <-> StmtProg::Seq(ss);
+        r:RawBlock Ident(tail) <-> StmtProg::Raw(r, tail);
+    }
+
+    StmtList {
+        s:StmtItem <-> StmtList::One(s);
+        ss:StmtList ";" s:StmtItem <-> StmtList::Cons(ss, s);
+    }
+
+    StmtItem {
+        Ident(x) <-> StmtItem::Var(x);
+        "pass" ";" <-> StmtItem::Pass;
+    }
+
+    RawBlock {
+        "raw" Ident(a) Ident(b) <-> RawBlock::Pair(a, b);
+    }
+
+    format {
+        steerable StmtList;
+        verbatim RawBlock;
+        tight_before ";";
+    }
+}
+
+// 9. Str DFA validation & backtracking in G_unparse (`Lower` `[a-z]+` vs `":" Upper` `[A-Z]+`).
+tokens CaseLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Lower: Str = "[a-z]+",
+    Upper: Str = "[A-Z]+",
+}
+
+enum CaseName {
+    Name(Str),
+}
+
+grammar StrBacktrack: CaseLex <-> CaseName {
+    CaseName {
+        Lower(s) <-> CaseName::Name(s);
+        ":" Upper(s) <-> CaseName::Name(s);
+    }
+}
+
+// 10. Primitive-returning grammar (`U256`) + TokCap pass-through unparse.
+tokens PrimHexLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(hex)] Hex: U256 = "0[xX][0-9a-fA-F]+",
+}
+
+grammar PrimU256: PrimHexLex <-> U256 {
+    PrimU256 -> U256 {
+        Hex(x) <-> x;
+    }
+}
+
+// 11. Bracket delimiter scoping (`"[" a:Atom "]" <-> a` vs `"(" e:Expr ")" <-> e`):
+//     unparsing `Mul(Add(1, 2), 3)` MUST choose `(...)`, NOT `[...]`.
+enum BScopeExpr {
+    Num(Int),
+    Add(BScopeExpr, BScopeExpr),
+    Mul(BScopeExpr, BScopeExpr),
+}
+
+grammar BracketScope: EdgeLex <-> BScopeExpr {
+    BScopeExpr {
+        x:BScopeAtom <-> x;
+        "[" a:BScopeAtom "]" <-> a;
+        "(" e:BScopeExpr ")" <-> e;
+        a:BScopeExpr "*" b:BScopeExpr <-> BScopeExpr::Mul(a, b);
+        a:BScopeExpr "+" b:BScopeExpr <-> BScopeExpr::Add(a, b);
+
+        precedence {
+            left BScopeExpr::Mul;
+            left BScopeExpr::Add;
+        }
+    }
+
+    BScopeAtom -> BScopeExpr {
+        Num(n) <-> BScopeExpr::Num(n);
+    }
+}
+
+test edge_unparse_highlight_and_passthrough {
+    let ast = EProg::Run(EExpr::Mul(
+        EExpr::Add(EExpr::Lit(1), EExpr::Lit(2)),
+        EExpr::Lit(3),
+    ));
+    let u_prec = EdgeLang_unparse(ast);
+    let rt_prec = EdgeLang_parse_str(u_prec) == Option::Some(ast);
+
+    let hex_ast = EdgeLang_parse_str("f32 0xdeadbeef");
+    let rt_hex = match hex_ast {
+        Option::Some(v) => EdgeLang_parse_str(EdgeLang_unparse(v)) == Option::Some(v),
+        Option::None => false,
+    };
+
+    let mp_ast = LoopVal::Leaf(7);
+    let rt_mp = MutualPass_parse_str(MutualPass_unparse(mp_ast)) == Option::Some(mp_ast);
+
+    let strat_ast = StratVal::Wrap(StratVal::Add(StratVal::Num(1), StratVal::Num(2)));
+    let rt_strat = StratLang_parse_str(StratLang_unparse(strat_ast)) == Option::Some(strat_ast);
+
+    let ret_ast = RetVal::Ret(Option::Some(RetVal::Num(9)));
+    let rt_ret = RetOpt_parse_str(RetOpt_unparse(ret_ast)) == Option::Some(ret_ast);
+
+    let sp_ast = SPVal::Add(SPVal::Num(1), SPVal::Mul(SPVal::Num(2), SPVal::Num(3)));
+    let sp_txt = StratPrec_unparse(sp_ast);
+    let rt_sp = sp_txt == "1 + 2 * 3" && StratPrec_parse_str(sp_txt) == Option::Some(sp_ast);
+
+    let bt_ast = BtVal::Add(BtVal::Add(BtVal::Num(1), BtVal::Num(2)), BtVal::Num(3));
+    let rt_bt = BacktrackLang_parse_str(BacktrackLang_unparse(bt_ast)) == Option::Some(bt_ast);
+
+    let sb_upper = StrBacktrack_unparse(CaseName::Name("FOO"));
+    let sb_lower = StrBacktrack_unparse(CaseName::Name("abc"));
+    let rt_sb = sb_upper == ": FOO"
+        && sb_lower == "abc"
+        && StrBacktrack_parse_str(sb_upper) == Option::Some(CaseName::Name("FOO"))
+        && StrBacktrack_parse_str(sb_lower) == Option::Some(CaseName::Name("abc"));
+
+    let u42 = 0x000000000000000000000000000000000000000000000000000000000000002a;
+    let rt_prim = PrimU256_parse_str("0x2a") == Option::Some(u42)
+        && PrimU256_unparse(u42) == "0x2a";
+
+    let bs_ast = BScopeExpr::Mul(
+        BScopeExpr::Add(BScopeExpr::Num(1), BScopeExpr::Num(2)),
+        BScopeExpr::Num(3),
+    );
+    let bs_txt = BracketScope_unparse(bs_ast);
+    let rt_bs = bs_txt == "( 1 + 2 ) * 3" && BracketScope_parse_str(bs_txt) == Option::Some(bs_ast);
+
+    let hl = EdgeLang_highlight(["u8", "f32", "foo", "(", "1", ",", "2", ")"]);
+    ((((rt_prec, rt_hex), (rt_mp, rt_strat)), ((rt_ret, rt_sp), rt_bt)), (((rt_sb, rt_prim), rt_bs), hl))
+}

@@ -1,0 +1,38 @@
+// 222: TDD corpus case for decimal `U256` token highlighting/parsing in `eval_base.kayo`
+// and stratified multi-nonterminal bracketed parsing.
+
+tokens U256Lex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(number)]
+    WideNum: U256 = "[0-9]+",
+}
+
+enum WideExpr {
+    Lit(U256),
+    Add(WideExpr, WideExpr),
+    Mul(WideExpr, WideExpr),
+}
+
+grammar WideLang: U256Lex <-> WideExpr {
+    WideExpr {
+        a:WideExpr "+" b:WideTerm <-> WideExpr::Add(a, b);
+        t:WideTerm <-> t;
+    }
+
+    WideTerm -> WideExpr {
+        a:WideTerm "*" b:WideAtom <-> WideExpr::Mul(a, b);
+        x:WideAtom <-> x;
+    }
+
+    WideAtom -> WideExpr {
+        WideNum(n) <-> WideExpr::Lit(n);
+        "(" e:WideExpr ")" <-> e;
+    }
+}
+
+test grammar_u256_and_stratified_parse {
+    let parsed = WideLang_parse_str("(1 + 2) * 3");
+    let hl = WideLang_highlight(["1", "+", "2"]);
+    (parsed, hl)
+}

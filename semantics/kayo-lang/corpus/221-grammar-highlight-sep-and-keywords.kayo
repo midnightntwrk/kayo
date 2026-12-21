@@ -1,0 +1,32 @@
+// 221: TDD corpus case for G_highlight parity on digit-bearing keywords (`u8`, `f32`, `i64`),
+// EBNF `Sep0`/`Sep1` separator literals (`,`), and empty `effect` block (`hs:KHookItem*`).
+effect EmptyEff {}
+
+tokens SepKwLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(number)]
+    Num: Int = "[0-9]+",
+    #[highlight(ident)]
+    Id: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum SepKwProg {
+    Call(Str, List<Int>),
+    U8Val(Int),
+    F32Val(Int),
+    I64Val(Int),
+}
+
+grammar SepKwLang : SepKwLex <-> SepKwProg {
+    SepKwProg {
+        Id(f) "(" args:{Num ","}* ")" <-> SepKwProg::Call(f, args);
+        "u8" Num(n) <-> SepKwProg::U8Val(n);
+        "f32" Num(n) <-> SepKwProg::F32Val(n);
+        "i64" Num(n) <-> SepKwProg::I64Val(n);
+    }
+}
+
+test grammar_highlight_sep_and_digit_keywords {
+    SepKwLang_highlight(["u8", "f32", "i64", "fn1", "(", "1", ",", "2", ")"])
+}

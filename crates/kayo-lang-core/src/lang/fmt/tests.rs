@@ -1162,6 +1162,7 @@ fn fmt30b_purdom_synthesis_coverage_and_universal_delim_sweep() {
     let op_p = super::purdom::op_purdom_and_delim_break_sweep(
         &eng.runtime,
         &eng.policy,
+        &rep,
         &sample,
         true,
     );
@@ -1176,7 +1177,8 @@ fn fmt30b_purdom_synthesis_coverage_and_universal_delim_sweep() {
         op_p.probes
     );
 
-    let op_h = super::purdom::op_dfa_lr_merge_hazard_sweep(&eng.runtime, &eng.policy, &sample, true);
+    let op_h =
+        super::purdom::op_dfa_lr_merge_hazard_sweep(&eng.runtime, &eng.policy, &rep, &sample, true);
     assert!(
         op_h.failure.is_none(),
         "DFA+LR merge-hazard sweep failed: {:?}",
@@ -1470,4 +1472,578 @@ grammar TrailSep: TrailLex <-> Doc {
         .filter(|p| !dir_trivia_hit.contains(p))
         .collect();
     assert!(miss_dt.is_empty(), "missing 2D dir x trivia cells: {miss_dt:?}");
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "pins streaming formatter regression fixtures in one test")]
+fn streaming_formatter_correctness_regressions() {
+    // 1. VerbatimNode respects `// kayo-fmt: off` and `// kayo-fmt: on` toggles!
+    let verb_spec = r#"
+enum VProg { VProg(VStmtList) }
+enum VStmtList { Nil, Cons(VStmt, VStmtList) }
+enum VStmt { Raw(Str), Keep(Str) }
+tokens VLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] Cmt = "//[^\n]*",
+    Ident: Str = "[a-z]+",
+}
+grammar VLang: VLex <-> VProg {
+    VProg {
+        s:VStmtList <-> VProg::VProg(s);
+    }
+    VStmtList {
+        <-> VStmtList::Nil;
+        h:VStmt t:VStmtList <-> VStmtList::Cons(h, t);
+    }
+    VStmt {
+        "raw" Ident(x) ";" <-> VStmt::Raw(x);
+        "keep" Ident(x) ";" <-> VStmt::Keep(x);
+    }
+    format {
+        line VStmtList;
+        verbatim VStmt::Raw;
+    }
+}
+"#;
+    let vcore = crate::lang::elaborate_spec(verb_spec).expect("elaborate VLang");
+    let vg = &vcore.grammars[0];
+    let v_src = "// kayo-fmt: off\nkeep   a;\n// kayo-fmt: on\nraw   b;\nkeep   c;\n";
+    let v_out = super::format_grammar_source(vg, v_src).expect("VLang format");
+    assert!(
+        v_out.contains("keep   a;"),
+        "stmt under fmt: off must stay verbatim:\n{v_out}"
+    );
+    assert!(
+        v_out.contains("keep c;"),
+        "stmt after `// kayo-fmt: on` on VerbatimNode must resume formatting:\n{v_out}"
+    );
+    let v_src2 = "// kayo-fmt: off\nraw   a;\nkeep   b;\n";
+    let v_out2 = super::format_grammar_source(vg, v_src2).expect("VLang off on verbatim");
+    assert!(
+        v_out2.contains("keep   b;"),
+        "fmt: off attached to VerbatimNode must persist into following stmt:\n{v_out2}"
+    );
+
+    // 2. ErrorNode `// kayo-fmt: off`/`on` does NOT leak across healthy siblings in resilient fmt!
+    let err_src = "fn   a() -> Int {\n    1\n}\n\nfn   b() -> Int {\n    let x = ???;\n    // kayo-fmt: off\n    let y = ???;\n    // kayo-fmt: on\n    let   z = 1 + 2;\n    z\n}\n";
+    let res = super::format_source_resilient(err_src);
+    assert!(res.had_errors);
+    assert!(
+        res.formatted.contains("fn a() -> Int {"),
+        "healthy decl before error must format:\n{}",
+        res.formatted
+    );
+    assert!(
+        res.formatted.contains("let z = 1 + 2;"),
+        "healthy sibling after ErrorNode with `// kayo-fmt: on` must resume formatting:\n{}",
+        res.formatted
+    );
+    // Also check ErrorNode containing `// kayo-fmt: off` with NO `on`: subsequent sibling MUST stay verbatim!
+    let err_off_src = "fn   a() -> Int {\n    1\n}\n\nfn   b() -> Int {\n    // kayo-fmt: off\n    let y = ???;\n    let   z = 1 + 2;\n    z\n}\n";
+    let res_off = super::format_source_resilient(err_off_src);
+    assert!(res_off.had_errors);
+    assert!(
+        res_off.formatted.contains("fn a() -> Int {"),
+        "decl before fmt: off error must format:\n{}",
+        res_off.formatted
+    );
+    assert!(
+        res_off.formatted.contains("let   z = 1 + 2;"),
+        "sibling after ErrorNode with `// kayo-fmt: off` must stay verbatim:\n{}",
+        res_off.formatted
+    );
+
+    // 3. CRLF inside multi-line string literal & multi-line block comment under `kayo-fmt: off`
+    //    is preserved verbatim while trivia `\r\n` normalizes to `\n`!
+    let crlf_off = "// kayo-fmt: off\r\nfn   f() -> Str {\r\n    /* line1\r\nline2 */\r\n    \"hello\r\nworld\"\r\n}\r\n// kayo-fmt: on\r\nfn   g() -> Int {\r\n    1\r\n}\r\n";
+    let crlf_out = format_source(crlf_off).expect("CRLF under fmt: off");
+    assert!(
+        crlf_out.contains("\"hello\r\nworld\""),
+        "CRLF inside string literal under fmt: off must NOT be corrupted:\n{crlf_out:?}"
+    );
+    assert!(
+        crlf_out.contains("/* line1\r\nline2 */"),
+        "CRLF inside block comment under fmt: off must NOT be corrupted:\n{crlf_out:?}"
+    );
+    assert!(
+        crlf_out.contains("fn g() -> Int {\n    1\n}\n"),
+        "CRLF trivia after fmt: on must normalize cleanly:\n{crlf_out:?}"
+    );
+
+    // 4. `FmtOp::SynthSep` with non-comma separator (`"|"`, `"and"`) runs `decide_space`!
+    let word_sep_spec = r#"
+enum WProg { WProg(WList) }
+enum WList { Nil, One(Str), Cons(Str, WList) }
+tokens WLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar WordSepLang: WLex <-> WProg {
+    WProg {
+        xs:WList <-> WProg::WProg(xs);
+    }
+    WList {
+        <-> WList::Nil;
+        Ident(x) <-> WList::One(x);
+        Ident(x) "and" rest:WList <-> WList::Cons(x, rest);
+    }
+    format {
+        steerable WList;
+    }
+}
+"#;
+    let wcore = crate::lang::elaborate_spec(word_sep_spec).expect("elaborate WordSepLang");
+    let wg = &wcore.grammars[0];
+    let w_out = super::format_grammar_source(wg, "alpha and\nbeta\n").expect("WordSepLang format");
+    assert!(
+        w_out.contains("beta and\n"),
+        "SynthSep word separator must insert space before `and` instead of gluing `betaand`:\n{w_out:?}"
+    );
+
+    // 5. 2-brace production (one block brace + one steerable brace) is idempotent!
+    let two_brace_spec = r#"
+enum TB { TB(AList, BList) }
+enum AList { Nil, One(Str), Cons(Str, AList) }
+enum BList { Nil, Cons(Str, BList) }
+tokens TBLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar TwoBraceLang: TBLex <-> TB {
+    TB {
+        "{" a:AList "}" "{" b:BList "}" <-> TB::TB(a, b);
+    }
+    AList {
+        <-> AList::Nil;
+        Ident(x) <-> AList::One(x);
+        Ident(x) "," r:AList <-> AList::Cons(x, r);
+    }
+    BList {
+        <-> BList::Nil;
+        Ident(x) ";" r:BList <-> BList::Cons(x, r);
+    }
+    format {
+        steerable AList;
+        line BList;
+    }
+}
+"#;
+    let tbcore = crate::lang::elaborate_spec(two_brace_spec).expect("elaborate TwoBraceLang");
+    let tbg = &tbcore.grammars[0];
+    let tb_out = super::format_grammar_source(tbg, "{ alpha,\nbeta } { x; y; }\n")
+        .expect("TwoBraceLang format");
+    assert!(
+        tb_out.contains("alpha,\n    beta,\n}"),
+        "first steerable brace pair in 2-brace prod must format cleanly & idempotently:\n{tb_out}"
+    );
+
+    // 6. Exact CFG `can_accept_trailing_sep`: `Args -> ε | ArgsNE`, `ArgsNE -> x | x "," ArgsNE`
+    //    MUST NOT synthesize an illegal trailing comma!
+    let no_trail_spec = r#"
+enum Call { Call(Args) }
+enum Args { Empty, NonEmpty(ArgsNE) }
+enum ArgsNE { One(Str), Cons(Str, ArgsNE) }
+tokens SALex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar StrictArgsLang: SALex <-> Call {
+    Call {
+        "(" a:Args ")" <-> Call::Call(a);
+    }
+    Args {
+        <-> Args::Empty;
+        ne:ArgsNE <-> Args::NonEmpty(ne);
+    }
+    ArgsNE {
+        Ident(x) <-> ArgsNE::One(x);
+        Ident(x) "," r:ArgsNE <-> ArgsNE::Cons(x, r);
+    }
+    format {
+        steerable Args;
+        steerable ArgsNE;
+    }
+}
+"#;
+    let ntcore = crate::lang::elaborate_spec(no_trail_spec).expect("elaborate StrictArgsLang");
+    let ntg = &ntcore.grammars[0];
+    let nt_out = super::format_grammar_source(ntg, "(alpha,\nbeta)\n")
+        .expect("StrictArgsLang must not synthesize illegal trailing comma");
+    assert!(
+        !nt_out.contains("beta,"),
+        "must not synthesize trailing comma for Args -> ε | ArgsNE:\n{nt_out}"
+    );
+
+    // 7. `collect_top_level_items` on separator-delimited top-level list: LintOnly == EmitSink
+    //    AND `format_grammar_range` preserves `|`!
+    let pipe_spec = r#"
+enum PProg { PProg(RowSeq) }
+enum RowSeq { One(Str), Cons(Str, RowSeq) }
+tokens PLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar TopPipeLang: PLex <-> PProg {
+    PProg {
+        xs:RowSeq <-> PProg::PProg(xs);
+    }
+    RowSeq {
+        Ident(x) <-> RowSeq::One(x);
+        Ident(x) "|" rest:RowSeq <-> RowSeq::Cons(x, rest);
+    }
+    format {
+        steerable RowSeq;
+    }
+}
+"#;
+    let pcore = crate::lang::elaborate_spec(pipe_spec).expect("elaborate TopPipeLang");
+    let pg = &pcore.grammars[0];
+    let crammed_pipe = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa | bbbbbbbbbbbbbbbbbbbbbbbbbbbb | cccccccccccccccccccccccccccc | dddddddddddddddddddddddddddd | eeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let p_rt = pg.runtime_cache.runtime(pg);
+    let p_pol = super::generic::cached_format_policy_for(pg);
+    let p_cst = crate::lang::cst::parse_grammar_cst_with_runtime(&p_rt, crammed_pipe, false);
+    let (_, _, p_full) =
+        super::generic::format_grammar_cst_once(&p_rt, &p_cst, &p_pol, crammed_pipe, None, false);
+    let p_fast = super::generic::lint_arena_smashed_lines(&p_rt, &p_cst, &p_pol, crammed_pipe);
+    assert_eq!(p_fast.len(), 1, "LintOnlySink must detect top-level sep list");
+    assert_eq!(p_fast, p_full, "LintOnlySink == EmitSink on top-level sep list");
+    let p_dirty = "a   |   b   |   c";
+    if let Some((_, _, rep)) = super::format_grammar_range(pg, p_dirty, 0, p_dirty.len()).expect("range") {
+        assert!(rep.contains('|'), "format_range must preserve `|`: {rep:?}");
+    }
+
+    // 8. Scoped `in ChainCtor { tight_around "."; }` works on multiline chains + left-recursive `line`!
+    let chain_left_spec = r#"
+enum CLProg { CLProg(Stmts) }
+enum Stmts { Nil, Snoc(Stmts, CLExpr) }
+enum CLExpr { Id(Str), Dot(CLExpr, Str) }
+tokens CLLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar ChainLeftLang: CLLex <-> CLProg {
+    CLProg {
+        xs:Stmts <-> CLProg::CLProg(xs);
+    }
+    Stmts {
+        <-> Stmts::Nil;
+        r:Stmts e:CLExpr <-> Stmts::Snoc(r, e);
+    }
+    CLExpr {
+        Ident(x) <-> CLExpr::Id(x);
+        a:CLExpr "." Ident(b) <-> CLExpr::Dot(a, b);
+    }
+    format {
+        line Stmts;
+        chain CLExpr::Dot;
+        in CLExpr::Dot {
+            tight_around ".";
+        }
+    }
+}
+"#;
+    let clcore = crate::lang::elaborate_spec(chain_left_spec).expect("elaborate ChainLeftLang");
+    let clg = &clcore.grammars[0];
+    let cl_out = super::format_grammar_source(clg, "foo\n. bar\nbaz\n").expect("ChainLeftLang");
+    assert!(
+        cl_out.contains(".bar"),
+        "scoped `in CLExpr::Dot {{ tight_around \".\"; }}` must apply on multiline chain:\n{cl_out}"
+    );
+    assert!(
+        cl_out.contains(".bar\nbaz\n"),
+        "left-recursive `line Stmts` must emit newline between Stmts and CLExpr:\n{cl_out}"
+    );
+}
+
+#[test]
+fn formatter_verbatim_interior_fmt_off_and_recursive_list_trailing_sep() {
+    let src = include_str!(
+        "../../../../../semantics/kayo-lang/corpus/grammar-tiers/tier-a-unparse-and-fmt-edges.kayo"
+    );
+    let core = crate::lang::elaborate_spec(src).expect("elaborate tier-a-unparse-and-fmt-edges");
+    let dsl = core
+        .grammars
+        .iter()
+        .find(|g| g.name == "FmtEdgeDsl")
+        .expect("FmtEdgeDsl");
+
+    // 1. VerbatimNode containing interior `// kayo-fmt: off` followed by `tail` must NOT glue
+    //    `b` and `tail` into `btail`, AND must clear `pending_trailing` to `ARENA_NO_TOKEN` (not
+    //    `0`, which would re-emit TokenId(0)'s trailing comment in the middle of the file!).
+    let verb_in = "raw // hdr\na\n// kayo-fmt: off\nb\ntail\n";
+    let verb_out =
+        super::format_grammar_source(dsl, verb_in).expect("verbatim interior fmt-off formats");
+    assert!(
+        !verb_out.contains("btail"),
+        "interior kayo-fmt: off in VerbatimNode must preserve newline before following token:\n{verb_out:?}"
+    );
+    assert!(
+        verb_out.contains("b\ntail"),
+        "expected separated `b\\ntail`, got:\n{verb_out:?}"
+    );
+    assert_eq!(
+        verb_out.matches("// hdr").count(),
+        1,
+        "TokenId(0) trailing comment must appear exactly once (pending_trailing = ARENA_NO_TOKEN):\n{verb_out:?}"
+    );
+    assert_eq!(
+        super::format_grammar_source(dsl, &verb_out).expect("idempotent"),
+        verb_out
+    );
+
+    // 2. Recursive `StmtList := Stmt | StmtList ";" Stmt` where `Stmt := "pass" ";"` must NOT
+    //    mistakenly conclude `StmtList` accepts a trailing `;`!
+    let list_in = "x;\ny\n";
+    let list_out =
+        super::format_grammar_source(dsl, list_in).expect("StmtList multiline must format cleanly");
+    assert_eq!(
+        list_out, "x;\ny\n",
+        "recursive StmtList must NOT synthesize illegal trailing `;`: got {list_out:?}"
+    );
+
+    // 3. Trailing block comment `/* kayo-fmt: off */` preserves its trailing newline, blank line,
+    //    and same-line trailing whitespace without swallowing newlines or crashing idempotence!
+    let tb1 = "fn f() -> Int {\n    let x = 1; /* kayo-fmt: off */\n    x\n}\n";
+    let tb1_out = super::format_source(tb1).expect("trailing block fmt-off formats cleanly");
+    assert_eq!(tb1_out, tb1, "trailing block fmt-off must preserve newline");
+    let tb2 = "fn f() -> Int {\n    let x = 1; /* kayo-fmt: off */\n\n    x\n}\n";
+    let tb2_out = super::format_source(tb2).expect("trailing block fmt-off + blank line idempotent");
+    assert_eq!(tb2_out, tb2);
+    let tb3 = "fn f() -> Int {\n    1 /* kayo-fmt: off */ +   2 /* kayo-fmt: on */\n}\n";
+    let tb3_out = super::format_source(tb3).expect("same-line block fmt-off formats cleanly");
+    assert_eq!(tb3_out, tb3);
+
+    // 4. Undelimited steerable list (`PipeDoc`) stays single-line when terminated by `\n`,
+    //    AND `in RowDoc { tight_around "|"; }` applies identically at <= 140 AND > 140 chars!
+    let pipe_spec = include_str!(
+        "../../../../../semantics/kayo-lang/corpus/fmt/trailing-block-fmt-off-and-scopes.out.kayo"
+    );
+    let pipe_core = crate::lang::elaborate_spec(pipe_spec).expect("elaborate PipeDoc");
+    let pipe_g = pipe_core
+        .grammars
+        .iter()
+        .find(|g| g.name == "PipeDoc")
+        .expect("PipeDoc");
+    let short_pipe = super::format_grammar_source(pipe_g, "a: 1 | b: 2\n").expect("short PipeDoc");
+    assert_eq!(
+        short_pipe, "a: 1|b: 2\n",
+        "undelimited steerable list must stay single-line and honor `in RowDoc {{ tight_around \"|\"; }}`"
+    );
+    let long_items: Vec<String> = (0..18)
+        .map(|i| format!("row{}: {i}", char::from(b'a' + u8::try_from(i).unwrap_or(0))))
+        .collect();
+    let long_in = format!("{}\n", long_items.join(" | "));
+    let long_out = super::format_grammar_source(pipe_g, &long_in).expect("long PipeDoc");
+    assert!(
+        long_out.contains("rowa: 0|rowb: 1"),
+        "long >140-char steerable list must STILL honor `in RowDoc {{ tight_around \"|\"; }}`, got:\n{long_out:?}"
+    );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "pins all Wave A trivia-cursor, LeftBoundary, range, and exclude regressions")]
+fn trivia_cursor_left_boundary_range_and_exclude_regressions() {
+    // 1. Misindented comment strictly inside `kayo-fmt: off .. on` before `// kayo-fmt: on`
+    //    AND comment-only `off .. on` blocks must preserve exact interior bytes and pass 6th oracle.
+    let comment_before_on = "fn f() -> Int {\n    // kayo-fmt: off\n    let   a = 1;\n      //   keep   6-space   indent\n    // kayo-fmt: on\n    a\n}\n";
+    let out1 = super::format_source(comment_before_on).expect("comment before on must pass oracle");
+    assert_eq!(out1, comment_before_on);
+
+    let comment_only = "// kayo-fmt: off\n  // col1    col2\n\n  // col3    col4\n// kayo-fmt: on\nfn f() -> Int {\n    1\n}\n";
+    let out2 = super::format_source(comment_only).expect("comment-only off..on must pass oracle");
+    assert_eq!(out2, comment_only);
+
+    // 2. 2+ blank lines (and whitespace-only blank lines) before `// kayo-fmt: off` inside `{`,
+    //    inside steerable `[...]`, and at EOF must be strictly idempotent in one pass!
+    let blanks_cases = [
+        "fn f() -> List<Int> {\n    [\n        1,\n\n\n        // kayo-fmt: off\n        2   +   3,\n        // kayo-fmt: on\n    ]\n}\n",
+        "fn f() -> Int {\n\n   \n    // kayo-fmt: off\n    1   +   2\n    // kayo-fmt: on\n}\n",
+        "fn f() -> Int {\n    1\n}\n\n   \n\n// kayo-fmt: off\n  // note\n",
+    ];
+    for src in blanks_cases {
+        let p1 = super::format_source(src).unwrap_or_else(|e| panic!("failed on {src:?}: {e}"));
+        let p2 = super::format_source(&p1).unwrap_or_else(|e| panic!("not idempotent on {p1:?}: {e}"));
+        assert_eq!(p1, p2);
+    }
+
+    // 3. Inline `/* kayo-fmt: on */+2` inserts canonical space after `on`, and trailing space
+    //    after `/* kayo-fmt: on */ ` does NOT leak before `\n`.
+    let inline_on = "fn f(d: Int) -> Int {\n    let e = d /* kayo-fmt: off */ +   1 /* kayo-fmt: on */+2;\n    e\n}\n";
+    let out_inline = super::format_source(inline_on).expect("inline on+2 formats cleanly");
+    assert!(
+        out_inline.contains("/* kayo-fmt: on */ + 2;"),
+        "expected space after inline `/* kayo-fmt: on */`: {out_inline:?}"
+    );
+    let trail_ws_after_on = "fn f() -> Int {\n    // kayo-fmt: off\n    let   b = 2; /* kayo-fmt: on */ \n    let   c = 3;\n    b + c\n}\n";
+    let out_trail = super::format_source(trail_ws_after_on).expect("trailing ws after on");
+    assert!(
+        !out_trail.contains("/* kayo-fmt: on */ \n"),
+        "must not leak trailing space before newline after `/* kayo-fmt: on */`: {out_trail:?}"
+    );
+    assert!(out_trail.contains("let c = 3;"));
+
+    // 4. Empty CPCT+ `Insert` ghost nodes must NOT glue tokens or abort resilient formatting of
+    //    healthy sibling declarations!
+    let broken_with_healthy_sibling = "fn   healthy()  ->  Int  {  1  +  2  }\n\nfn broken() -> Int { let x 1; x }\n";
+    let res1 = super::format_source_resilient(broken_with_healthy_sibling);
+    assert!(
+        res1.formatted.contains("fn healthy() -> Int {\n    1 + 2\n}"),
+        "healthy sibling must still format cleanly alongside missing-`=` ghost node:\n{}",
+        res1.formatted
+    );
+    assert!(
+        !res1.formatted.contains("let x1;"),
+        "ghost Insert node must never glue `x` and `1`: {}",
+        res1.formatted
+    );
+    let missing_arrow = "fn   foo() Int { 1 }\n";
+    let res2 = super::format_source_resilient(missing_arrow);
+    assert!(
+        !res2.formatted.contains(")Int"),
+        "ghost Insert node must never glue `)` and `Int`: {}",
+        res2.formatted
+    );
+
+    // 5. `format_grammar_range(0..len)` must preserve `line`-list separation on non-C DSLs!
+    let line_dsl_spec = r#"
+enum LineStmt { Val(Str, Int) }
+enum LineList { One(LineStmt), More(LineStmt, LineList) }
+enum LineMod { Prog(LineList) }
+tokens LineLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+    Num: Int = "[0-9]+",
+}
+grammar LineDsl : LineLex <-> LineMod {
+    LineMod { stmts:LineList <-> LineMod::Prog(stmts); }
+    LineList {
+        s:LineStmt <-> LineList::One(s);
+        s:LineStmt rest:LineList <-> LineList::More(s, rest);
+    }
+    LineStmt { "val" Ident(n) "=" Num(v) ";" <-> LineStmt::Val(n, v); }
+    format { line LineMod::Prog.stmts; }
+}
+"#;
+    let line_core = crate::lang::elaborate_spec(line_dsl_spec).expect("elaborate LineDsl");
+    let line_g = line_core
+        .grammars
+        .iter()
+        .find(|g| g.name == "LineDsl")
+        .expect("LineDsl");
+    let line_canon = "val x = 1;\nval y = 2;\n";
+    assert_eq!(
+        super::format_grammar_source(line_g, line_canon).expect("format LineDsl"),
+        line_canon
+    );
+    assert_eq!(
+        super::format_grammar_range(line_g, line_canon, 0, line_canon.len())
+            .expect("range LineDsl"),
+        None,
+        "format_grammar_range(0..len) must agree with full-file `line`-list formatting"
+    );
+
+    // 6. `SourceCorpusExclusionCache` resolves symlinks and ignores empty nested `FLOW.toml`.
+    #[cfg(unix)]
+    {
+        let tmp = std::env::temp_dir().join(format!(
+            "kayo-fmt-excl-symlink-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let corpus_dir = tmp.join("spec/corpus/nested");
+        let outside_dir = tmp.join("outside");
+        std::fs::create_dir_all(&corpus_dir).expect("mkdir corpus");
+        std::fs::create_dir_all(&outside_dir).expect("mkdir outside");
+        std::fs::write(
+            tmp.join("spec/hillclimb.toml"),
+            "[spec]\ndriver = \"source\"\n[[program]]\nname = \"c1\"\nfile = \"corpus/nested/case.kayo\"\n",
+        )
+        .expect("write hillclimb.toml");
+        // Empty nested FLOW.toml must NOT shadow ancestor hillclimb.toml!
+        std::fs::write(corpus_dir.join("FLOW.toml"), "[spec]\n").expect("write nested FLOW.toml");
+        let target = corpus_dir.join("case.kayo");
+        std::fs::write(&target, "test t { 1 }\n").expect("write target");
+        let link = outside_dir.join("link.kayo");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        let mut cache = super::SourceCorpusExclusionCache::new();
+        assert!(
+            cache.is_excluded(&target),
+            "nested empty FLOW.toml must not shadow ancestor source-driver hillclimb.toml"
+        );
+        assert!(
+            cache.is_excluded(&link),
+            "symlink outside corpus pointing into excluded source corpus must be excluded"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[test]
+fn verbatim_toggle_cartesian_and_inline_list_regressions() {
+    // 1. All 3 `// kayo-fmt: on` transition sites MUST preserve the trailing newline after
+    //    `// kayo-fmt: on` so the following token is never commented out!
+    let toggle_cases = [
+        // Trailing `// kayo-fmt: on` after a token inside parens (`emit_verbatim_trailing_trivia`).
+        "fn f() -> Int {\n    // kayo-fmt: off\n    (1 // kayo-fmt: on\n)\n}\n",
+        // Same-trailing `/* kayo-fmt: off */ // kayo-fmt: on` (`flush_pending_trailing`).
+        "fn f() -> Int {\n    (1 /* kayo-fmt: off */ // kayo-fmt: on\n)\n}\n",
+        // Leading `/* kayo-fmt: off */ // kayo-fmt: on` (`emit_leading_trivia` `!at_line_start`).
+        "/* kayo-fmt: off */ // kayo-fmt: on\nfn f() -> Int {\n    1\n}\n",
+        // Mid-node `off -> on` tail inside `emit_verbatim_node` (must update `LeftBoundary` and
+        // preserve canonical spacing before following tokens).
+        "fn f(a: Int, b: Int) -> Int {\n    // kayo-fmt: off\n    (a /* kayo-fmt: on */ + b) + 1\n}\n",
+        "fn f(a: Int, b: Int) -> Int {\n    /* kayo-fmt: off */ a + /* kayo-fmt: on */ b + 1\n}\n",
+        // Leading `/* kayo-fmt: off */ /* kayo-fmt: on */` followed immediately by `// comment`
+        // (must not inflate a blank line on pass 2).
+        "/* kayo-fmt: off */ /* kayo-fmt: on */// header\nfn f() -> Int {\n    1\n}\n",
+        // Synthesized trailing `,` immediately after `// kayo-fmt: on\n` (`FmtOp::SynthSep` at line start).
+        "enum Cmd {\n    Add( // kayo-fmt: off\n U64 // kayo-fmt: on\n),\n    Mul(U64),\n}\n",
+    ];
+    for src in toggle_cases {
+        let p1 = super::format_source(src)
+            .unwrap_or_else(|e| panic!("verbatim toggle case failed oracle on {src:?}: {e}"));
+        assert!(
+            !p1.contains("// kayo-fmt: on)") && !p1.contains("// kayo-fmt: onfn"),
+            "newline dropped after `// kayo-fmt: on` in {p1:?}"
+        );
+        let p2 = super::format_source(&p1)
+            .unwrap_or_else(|e| panic!("not idempotent on {p1:?}: {e}"));
+        assert_eq!(p1, p2, "verbatim toggle case not idempotent");
+    }
+
+    // 2. Unadorned inline recursive list (declaring neither `line` nor `blank_line`) must join
+    //    items with `' '` in BOTH `format_grammar_source` and `format_grammar_range(0..len)`.
+    let inline_dsl_spec = r#"
+enum WordList { One(Str), More(Str, WordList) }
+enum InlineMod { Prog(WordList) }
+tokens InlineLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z]+",
+}
+grammar InlineDsl : InlineLex <-> InlineMod {
+    InlineMod { words:WordList <-> InlineMod::Prog(words); }
+    WordList {
+        w:Ident <-> WordList::One(w);
+        w:Ident rest:WordList <-> WordList::More(w, rest);
+    }
+}
+"#;
+    let inline_core = crate::lang::elaborate_spec(inline_dsl_spec).expect("elaborate InlineDsl");
+    let inline_g = inline_core
+        .grammars
+        .iter()
+        .find(|g| g.name == "InlineDsl")
+        .expect("InlineDsl");
+    let inline_canon = "alpha beta gamma\n";
+    assert_eq!(
+        super::format_grammar_source(inline_g, inline_canon).expect("format InlineDsl"),
+        inline_canon
+    );
+    assert_eq!(
+        super::format_grammar_range(inline_g, inline_canon, 0, inline_canon.len())
+            .expect("range InlineDsl"),
+        None,
+        "format_grammar_range(0..len) must NOT inject blank lines into an unadorned inline list"
+    );
 }

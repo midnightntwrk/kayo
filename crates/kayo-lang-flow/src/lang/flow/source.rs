@@ -156,17 +156,24 @@ impl KayoFlowProgramEntry {
     }
 }
 
-/// List every source corpus path, including project members, without running the driver.
+/// List every source corpus path, including project members and declared negative
+/// `[hillclimb] compiler_cases` fixtures, without running the driver.
 ///
 /// # Errors
 /// Returns manifest and project resolution errors.
 pub fn source_corpus_files(input: &Path) -> Result<BTreeSet<PathBuf>, LangError> {
     let path = super::resolve_hillclimb_manifest(input);
+    let base = path.parent().unwrap_or(Path::new("."));
     let manifest = KayoFlowManifest::load(&path)?;
     let mut paths = BTreeSet::new();
     if manifest.spec.driver == "source" {
         for entry in manifest.program {
-            paths.extend(entry.paths(path.parent().unwrap_or(Path::new(".")))?.1);
+            paths.extend(entry.paths(base)?.1);
+        }
+    }
+    if let Ok(meta) = crate::lang::audit::load_flow_audit_metadata(&path) {
+        for cc in &meta.audit.compiler_cases {
+            paths.insert(base.join(cc.file()));
         }
     }
     Ok(paths)

@@ -409,26 +409,11 @@ fn wit_ident(raw: &str) -> String {
 }
 
 fn collect_literals(g: &CoreGrammar) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut keywords = BTreeSet::new();
-    let mut punctuation = BTreeSet::new();
-    let mut operators = BTreeSet::new();
-    for r in &g.rules {
-        for item in &r.items {
-            if let GrammarItem::Lit(lit) = item {
-                if !lit.is_empty() && lit.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') {
-                    keywords.insert(lit.clone());
-                } else if matches!(lit.as_str(), "(" | ")" | "{" | "}" | "[" | "]" | "," | ";") {
-                    punctuation.insert(lit.clone());
-                } else {
-                    operators.insert(lit.clone());
-                }
-            }
-        }
-    }
+    let classes = crate::lang::cst::GrammarLiteralClasses::from_grammar(g);
     (
-        keywords.into_iter().collect(),
-        punctuation.into_iter().collect(),
-        operators.into_iter().collect(),
+        classes.keywords.into_iter().collect(),
+        classes.punctuation.into_iter().collect(),
+        classes.operators.into_iter().collect(),
     )
 }
 
@@ -448,12 +433,70 @@ fn textmate_scope_priority(scope: &str) -> u8 {
     }
 }
 
+fn block_comment_begin_end(pattern: &str) -> Option<(&'static str, &'static str)> {
+    if pattern.starts_with("/\\*") || pattern.starts_with("\\/\\*") {
+        Some(("/\\*", "\\*/"))
+    } else if pattern.starts_with("\\(\\*") {
+        Some(("\\(\\*", "\\*\\)"))
+    } else if pattern.starts_with("\\{-") || pattern.starts_with("{-") {
+        Some(("\\{-", "-\\}"))
+    } else if pattern.starts_with("<!--") {
+        Some(("<!--", "-->"))
+    } else {
+        None
+    }
+}
+
+fn textmate_word_boundaries_safe(tok: &crate::lang::core_ir::CoreTokenSpec) -> bool {
+    if tok.pattern.starts_with("\\b") {
+        return false;
+    }
+    let Ok(dfa) = crate::lang::grammar_lr::compile_token_dfa(&tok.pattern) else {
+        return false;
+    };
+    let Some(start) = dfa.states.get(dfa.start as usize) else {
+        return false;
+    };
+    if start.accept {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let starts_word_only = !start.transitions.is_empty()
+        && start
+            .transitions
+            .iter()
+            .all(|&(lo, hi, _)| (lo..=hi).all(is_word));
+    if !starts_word_only {
+        return false;
+    }
+    // Every byte entering an accepting state must also be an ASCII word byte so `\b` at the end
+    // never blocks non-word suffixes (e.g. `10%`, `1.`).
+    let mut has_accept_edge = false;
+    for st in &dfa.states {
+        for &(lo, hi, next) in &st.transitions {
+            if dfa.states.get(next as usize).is_some_and(|n| n.accept) {
+                has_accept_edge = true;
+                if !(lo..=hi).all(is_word) {
+                    return false;
+                }
+            }
+        }
+    }
+    has_accept_edge
+}
+
 fn emit_textmate_token(tok: &crate::lang::core_ir::CoreTokenSpec, slug: &str) -> Value {
     if tok.scope == "block_comment" {
+        if let Some((begin, end)) = block_comment_begin_end(&tok.pattern) {
+            return json!({
+                "name": format!("comment.block.{slug}"),
+                "begin": begin,
+                "end": end,
+            });
+        }
         return json!({
             "name": format!("comment.block.{slug}"),
-            "begin": "/\\*",
-            "end": "\\*/",
+            "match": tok.pattern.clone(),
         });
     }
     let tm_scope = match tok.scope.as_str() {
@@ -470,7 +513,7 @@ fn emit_textmate_token(tok: &crate::lang::core_ir::CoreTokenSpec, slug: &str) ->
         other => format!("entity.name.{other}.{slug}"),
     };
     let pattern = match tok.scope.as_str() {
-        "hex" | "number" if !tok.pattern.starts_with("\\b") => {
+        "hex" | "number" if textmate_word_boundaries_safe(tok) => {
             format!("\\b(?:{})\\b", tok.pattern)
         }
         _ => tok.pattern.clone(),
@@ -486,8 +529,13 @@ fn emit_textmate(g: &CoreGrammar) -> Result<String, LangError> {
     let (keywords, punctuation, operators) = collect_literals(g);
     let mut patterns: Vec<Value> = Vec::new();
 
-    let mut ordered_tokens: Vec<&crate::lang::core_ir::CoreTokenSpec> =
-        g.tokens.iter().filter(|t| !t.is_skip).collect();
+    // Include `#[skip]` comment/block_comment tokens so TextMate highlights comments (`GGEN-4`),
+    // while continuing to omit pure whitespace skip rules!
+    let mut ordered_tokens: Vec<&crate::lang::core_ir::CoreTokenSpec> = g
+        .tokens
+        .iter()
+        .filter(|t| !t.is_skip || matches!(t.scope.as_str(), "comment" | "block_comment"))
+        .collect();
     ordered_tokens.sort_by_key(|t| textmate_scope_priority(&t.scope));
 
     // 1. Comments, strings, attributes, and explicit keyword tokens first (so comments/strings
@@ -598,11 +646,11 @@ fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> String {
         let start_rule = g
             .nonterms
             .first()
-            .map_or("expr".to_owned(), |nt| nt.name.to_ascii_lowercase());
+            .map_or("expr".to_owned(), |nt| ts_nt_rule_name(&nt.name));
         let tok_set: BTreeSet<&str> = g.tokens.iter().map(|t| t.name.as_str()).collect();
         let _ = writeln!(out, "    source_file: $ => $.{start_rule},");
         for nt in &g.nonterms {
-            let nt_slug = nt.name.to_ascii_lowercase();
+            let nt_slug = ts_nt_rule_name(&nt.name);
             let nt_max = nt.rules.iter().map(|r| r.level).max().unwrap_or(0);
             let _ = writeln!(out, "    {nt_slug}: $ => choice(");
             for r in &nt.rules {
@@ -621,18 +669,61 @@ fn emit_treesitter_grammar(g: &CoreGrammar, lang_id: &str) -> String {
         }
         out.push_str("    ),\n");
     }
+    let mut emitted_tok_rules: BTreeSet<String> = BTreeSet::new();
     for tok in &g.tokens {
         if !tok.is_skip || tok.scope != "whitespace" {
+            let rname = format!("tok_{}", tok.name.to_ascii_lowercase());
+            emitted_tok_rules.insert(rname.clone());
             let _ = writeln!(
                 out,
-                "    tok_{}: _ => /{}/,",
-                tok.name.to_ascii_lowercase(),
+                "    {rname}: _ => /{}/,",
                 escape_js_regex(&tok.pattern)
             );
         }
     }
+    // Emit concrete stub rules for Tier B (`TokVariant`) and Tier C (`ByteRead`) items so
+    // generated `grammar.js` NEVER contains dangling `$.tok_*` / `$.bytes_*` references (`GGEN-4`).
+    let mut extra_variants: BTreeSet<String> = BTreeSet::new();
+    let mut extra_byte_reads: BTreeSet<String> = BTreeSet::new();
+    let all_rules: Vec<&CoreGrammarRule> = if g.nonterms.is_empty() {
+        g.rules.iter().collect()
+    } else {
+        g.nonterms.iter().flat_map(|nt| nt.rules.iter()).collect()
+    };
+    for r in all_rules {
+        for it in &r.items {
+            match it {
+                GrammarItem::TokVariant { variant, .. } => {
+                    let rname = format!("tok_{}", variant.to_ascii_lowercase());
+                    if !emitted_tok_rules.contains(&rname) {
+                        extra_variants.insert(rname);
+                    }
+                }
+                GrammarItem::ByteRead { kind, .. } => {
+                    let rname = format!("bytes_{}", format!("{kind:?}").to_ascii_lowercase());
+                    extra_byte_reads.insert(rname);
+                }
+                _ => {}
+            }
+        }
+    }
+    for rname in extra_variants {
+        let _ = writeln!(out, "    {rname}: _ => /[^\\s]+/,");
+    }
+    for rname in extra_byte_reads {
+        let _ = writeln!(out, "    {rname}: _ => /[\\x00-\\xff]+/,");
+    }
     out.push_str("  }\n});\n");
     out
+}
+
+fn ts_nt_rule_name(name: &str) -> String {
+    let slug = name.to_ascii_lowercase();
+    if slug == "source_file" {
+        "nt_source_file".to_owned()
+    } else {
+        slug
+    }
 }
 
 fn emit_ts_rule_body(
@@ -662,7 +753,7 @@ fn emit_ts_rule_body(
                 let base = if tok_set.contains(nonterm.as_str()) {
                     format!("$.tok_{}", nonterm.to_ascii_lowercase())
                 } else {
-                    format!("$.{}", nonterm.to_ascii_lowercase())
+                    format!("$.{}", ts_nt_rule_name(nonterm))
                 };
                 match repeat {
                     GrammarRepeat::One => base,
@@ -816,7 +907,33 @@ fn regex_escape(s: &str) -> String {
 }
 
 fn escape_js_regex(s: &str) -> String {
-    s.replace('/', "\\/")
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            match ch {
+                '\n' => out.push('n'),
+                '\r' => out.push('r'),
+                '\t' => out.push('t'),
+                _ => out.push(ch),
+            }
+            escaped = false;
+        } else if ch == '\\' {
+            out.push('\\');
+            escaped = true;
+        } else if ch == '/' {
+            out.push_str("\\/");
+        } else if ch == '\n' {
+            out.push_str("\\n");
+        } else if ch == '\r' {
+            out.push_str("\\r");
+        } else if ch == '\t' {
+            out.push_str("\\t");
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Generates ready-to-install VS Code (`vscode/<slug>/`) and Neovim Tree-sitter (`nvim/<slug>/`)
@@ -858,7 +975,7 @@ pub fn emit_editor_bundles(
         let ts_js = emit_treesitter_grammar(g, &lang_id);
         let ts_hl = emit_treesitter_highlights(g);
         let pkg_json = emit_vscode_package_json(&g.name, &slug, &ext)?;
-        let lang_cfg = emit_vscode_language_config()?;
+        let lang_cfg = emit_vscode_language_config(g)?;
         let nvim_lua = emit_nvim_plugin_lua(&slug, &lang_id, &ext);
 
         files.push(EmittedFile {
@@ -922,12 +1039,55 @@ fn emit_vscode_package_json(
     })
 }
 
-fn emit_vscode_language_config() -> Result<String, LangError> {
+fn derive_vscode_comments(g: &CoreGrammar) -> (Option<&'static str>, Option<[&'static str; 2]>) {
+    let mut line_cmt = None;
+    let mut block_cmt = None;
+    for tok in &g.tokens {
+        if !tok.is_skip {
+            continue;
+        }
+        if tok.scope == "comment" && line_cmt.is_none() {
+            line_cmt = if tok.pattern.starts_with("//") || tok.pattern.starts_with("\\/\\/") {
+                Some("//")
+            } else if tok.pattern.starts_with("--") {
+                Some("--")
+            } else if tok.pattern.starts_with('#') {
+                Some("#")
+            } else if tok.pattern.starts_with(';') {
+                Some(";")
+            } else if tok.pattern.starts_with('%') {
+                Some("%")
+            } else {
+                None
+            };
+        } else if tok.scope == "block_comment" && block_cmt.is_none() {
+            block_cmt = if tok.pattern.starts_with("/\\*") || tok.pattern.starts_with("\\/\\*") {
+                Some(["/*", "*/"])
+            } else if tok.pattern.starts_with("\\(\\*") {
+                Some(["(*", "*)"])
+            } else if tok.pattern.starts_with("\\{-") || tok.pattern.starts_with("{-") {
+                Some(["{-", "-}"])
+            } else if tok.pattern.starts_with("<!--") {
+                Some(["<!--", "-->"])
+            } else {
+                None
+            };
+        }
+    }
+    (line_cmt, block_cmt)
+}
+
+fn emit_vscode_language_config(g: &CoreGrammar) -> Result<String, LangError> {
+    let (line_cmt, block_cmt) = derive_vscode_comments(g);
+    let mut comments = serde_json::Map::new();
+    if let Some(lc) = line_cmt {
+        comments.insert("lineComment".to_owned(), json!(lc));
+    }
+    if let Some(bc) = block_cmt {
+        comments.insert("blockComment".to_owned(), json!(bc));
+    }
     let doc = json!({
-        "comments": {
-            "lineComment": "//",
-            "blockComment": ["/*", "*/"]
-        },
+        "comments": Value::Object(comments),
         "brackets": [
             ["{", "}"],
             ["[", "]"],
@@ -1037,7 +1197,7 @@ end
 }
 
 #[cfg(test)]
-mod tests {
+mod lua_tests {
     use super::{emit_editor_bundles, emit_nvim_plugin_lua, ts_lang_id};
 
     fn strip_lua_strings(src: &str) -> String {
@@ -1201,5 +1361,481 @@ mod tests {
         assert_eq!(pkg["contributes"]["languages"][0]["id"], lua_ft);
         assert!(lua.contains(r#"["tql"] = "tiny-query""#), "{lua}");
         assert_lua_structurally_sound(lua);
+    }
+}
+
+struct CompiledTmPatterns {
+    match_patterns: Vec<(String, Box<crate::lang::grammar_lr::CompiledRegexPattern>)>,
+    all_scopes: Vec<String>,
+}
+
+#[inline(never)]
+fn compile_tm_patterns(tm_path: &str, tm_json: &Value) -> Result<CompiledTmPatterns, String> {
+    let mut match_patterns = Vec::new();
+    let mut all_scopes = Vec::new();
+    if let Some(arr) = tm_json.get("patterns").and_then(Value::as_array) {
+        for entry in arr {
+            let scope = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            all_scopes.push(scope.clone());
+            for field in ["match", "begin", "end"] {
+                if let Some(pat) = entry.get(field).and_then(Value::as_str) {
+                    if field == "match" {
+                        let compiled =
+                            crate::lang::grammar_lr::CompiledRegexPattern::compile_full(pat)
+                                .map_err(|e| format!("`{tm_path}` invalid `{field}` regex: {e}"))?;
+                        match_patterns.push((scope.clone(), Box::new(compiled)));
+                    } else {
+                        crate::lang::grammar_lr::validate_regex_pattern(pat, None)
+                            .map_err(|e| format!("`{tm_path}` invalid `{field}` regex: {e}"))?;
+                    }
+                }
+            }
+            if entry.get("match").is_none()
+                && let (Some(begin), Some(end)) = (
+                    entry.get("begin").and_then(Value::as_str),
+                    entry.get("end").and_then(Value::as_str),
+                )
+            {
+                let span_pat = format!(r"(?:{begin})[\s\S]*?(?:{end})");
+                let compiled =
+                    crate::lang::grammar_lr::CompiledRegexPattern::compile_full(&span_pat)
+                        .map_err(|e| format!("`{tm_path}` invalid begin/end regex: {e}"))?;
+                match_patterns.push((scope, Box::new(compiled)));
+            }
+        }
+    }
+    Ok(CompiledTmPatterns {
+        match_patterns,
+        all_scopes,
+    })
+}
+
+/// Pure-Rust, zero-CLI verification of `ToolingLayer` artifacts (`.tmLanguage.json`,
+/// `grammar.js`, `queries/highlights.scm`) against `GGEN-1` synthesized tokens (`GGEN-4`).
+///
+/// Checks:
+/// 1. Every `"match"`, `"begin"`, and `"end"` regex in `{slug}.tmLanguage.json` compiles cleanly.
+/// 2. Every concrete non-skip token synthesized for `g` matches at least one `TextMate` rule, and
+///    any `#[skip] #[highlight(comment|block_comment)]` token emits a comment scope.
+/// 3. `{slug}/grammar.js` has ZERO dangling `$.<rule>` references and valid JS regex escaping.
+/// 4. `{slug}/queries/highlights.scm` is non-empty whenever `g` defines tokens or literals.
+///
+/// # Errors
+/// Returns a concise diagnostic on the first failed check.
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies TextMate JSON regexes, Purdom token coverage, grammar.js rule refs, and highlights.scm"
+)]
+pub fn verify_tooling_with_purdom(g: &CoreGrammar, output: &BackendOutput) -> Result<(), String> {
+    let slug = g.name.to_ascii_lowercase();
+
+    // 1. Validate `.tmLanguage.json` regexes and token scope coverage.
+    let tm_path = format!("{slug}.tmLanguage.json");
+    let tm_file = output
+        .files
+        .iter()
+        .find(|f| f.path == tm_path)
+        .ok_or_else(|| format!("missing `{tm_path}`"))?;
+    let tm_json: Value = serde_json::from_str(&tm_file.contents)
+        .map_err(|e| format!("invalid JSON in `{tm_path}`: {e}"))?;
+
+    let CompiledTmPatterns {
+        match_patterns: compiled_match_patterns,
+        all_scopes,
+    } = compile_tm_patterns(&tm_path, &tm_json)?;
+
+    // Check every `#[skip]` comment/block_comment token individually produced a matching
+    // TextMate comment scope (line comments -> `comment.line.*`, block comments -> `comment.block.*`).
+    for tok in &g.tokens {
+        if !tok.is_skip {
+            continue;
+        }
+        if tok.scope == "comment" && !all_scopes.iter().any(|sc| sc.starts_with("comment.line.")) {
+            return Err(format!(
+                "`{tm_path}` omitted TextMate line-comment rule for #[skip] token `{}` in `{}`",
+                tok.name, g.name
+            ));
+        }
+        if tok.scope == "block_comment"
+            && !all_scopes.iter().any(|sc| sc.starts_with("comment.block."))
+        {
+            return Err(format!(
+                "`{tm_path}` omitted TextMate block-comment rule for #[skip] token `{}` in `{}`",
+                tok.name, g.name
+            ));
+        }
+    }
+
+    // Check concrete Purdom token samples for Tier A grammars match a full-token TextMate rule
+    // whose priority-ordered scope matches the token's declared scope family (so e.g. `Ident`
+    // cannot mask a broken `Hex` or `String` rule!).
+    if !g.is_data_dependent() && g.scanner_machine().is_none() {
+        for (tok_name, sample) in crate::lang::grammar_gen::sample_tokens_for_grammar(g) {
+            let first_scope = compiled_match_patterns.iter().find_map(|(sc, pat)| {
+                pat.matches_full(&sample)
+                    .ok()
+                    .filter(|&ok| ok)
+                    .map(|_| sc.as_str())
+            });
+            let Some(matched_scope) = first_scope else {
+                return Err(format!(
+                    "`{tm_path}` has no full-token pattern matching synthesized token `{tok_name}` sample {sample:?}"
+                ));
+            };
+            if let Some(tok_spec) = g.tokens.iter().find(|t| t.name == tok_name) {
+                let expected_prefix = match tok_spec.scope.as_str() {
+                    "comment" | "block_comment" => Some("comment."),
+                    "string" => Some("string."),
+                    "attribute" => Some("meta.attribute."),
+                    "hex" => Some("constant.numeric.hex."),
+                    "number" => Some("constant.numeric."),
+                    "keyword" => Some("keyword."),
+                    "constant" => Some("constant."),
+                    "type" => Some("entity.name.type."),
+                    "operator" => Some("keyword.operator."),
+                    "ident" => Some("variable.other."),
+                    _ => None,
+                };
+                if let Some(prefix) = expected_prefix
+                    && !matched_scope.starts_with(prefix)
+                {
+                    return Err(format!(
+                        "`{tm_path}` misclassified synthesized token `{tok_name}` sample {sample:?} as `{matched_scope}` (expected `{prefix}*`)"
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. Validate `{slug}/grammar.js`: zero dangling `$.<rule>` references (skipping JS string,
+    //    regex, and comment literals so literals like `"$.foo"` never cause false positives).
+    let ts_path = format!("{slug}/grammar.js");
+    let grammar_js = output
+        .files
+        .iter()
+        .find(|f| f.path == ts_path)
+        .ok_or_else(|| format!("missing `{ts_path}`"))?;
+    let mut defined_rules: BTreeSet<&str> = BTreeSet::new();
+    for line in grammar_js.contents.lines() {
+        let trimmed = line.trim_start();
+        if let Some((lhs, rest)) = trimmed.split_once(':')
+            && (rest.trim_start().starts_with("$ =>") || rest.trim_start().starts_with("_ =>"))
+            && !lhs.is_empty()
+            && lhs
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            defined_rules.insert(lhs);
+        }
+    }
+    let bytes = grammar_js.contents.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // Skip JS line comments `// ... \n`
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Skip JS single/double quoted strings and `/.../` regex literals (with backslash escapes).
+        if matches!(bytes[i], b'\'' | b'"' | b'/') {
+            let quote = bytes[i];
+            i += 1;
+            let mut in_class = false;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if quote == b'/' {
+                    if bytes[i] == b'[' {
+                        in_class = true;
+                    } else if bytes[i] == b']' {
+                        in_class = false;
+                    } else if bytes[i] == b'/' && !in_class {
+                        i += 1;
+                        closed = true;
+                        break;
+                    } else if matches!(bytes[i], b'\n' | b'\r') {
+                        return Err(format!(
+                            "`{ts_path}` contains raw newline inside JS regex literal"
+                        ));
+                    }
+                } else if bytes[i] == quote {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err(format!(
+                    "`{ts_path}` contains unterminated JS literal starting with `{}`",
+                    char::from(quote)
+                ));
+            }
+            continue;
+        }
+        if i + 2 < bytes.len() && bytes[i] == b'$' && bytes[i + 1] == b'.' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+            {
+                end += 1;
+            }
+            if end > start {
+                let name = &grammar_js.contents[start..end];
+                if !defined_rules.contains(name) {
+                    return Err(format!(
+                        "`{ts_path}` contains dangling rule reference `$.{name}`"
+                    ));
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+
+    // 3. Validate `{slug}/queries/highlights.scm` exists, is non-empty when highlightable, has
+    //    balanced S-expression delimiters, and references only rules defined in `grammar.js`.
+    let hl_path = format!("{slug}/queries/highlights.scm");
+    let hl_file = output
+        .files
+        .iter()
+        .find(|f| f.path == hl_path)
+        .ok_or_else(|| format!("missing `{hl_path}`"))?;
+    let has_any_highlightable = g.tokens.iter().any(|t| !t.is_skip)
+        || g.rules
+            .iter()
+            .any(|r| r.items.iter().any(|it| matches!(it, GrammarItem::Lit(_))));
+    if has_any_highlightable && hl_file.contents.trim().is_empty() {
+        return Err(format!("`{hl_path}` is empty for grammar `{}`", g.name));
+    }
+    let mut paren_depth: i32 = 0;
+    let mut bracket_depth: i32 = 0;
+    for line in hl_file.contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') {
+            continue;
+        }
+        let mut in_str = false;
+        let mut esc = false;
+        for ch in trimmed.chars() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_str = true,
+                '(' => paren_depth += 1,
+                ')' => paren_depth -= 1,
+                '[' => bracket_depth += 1,
+                ']' => bracket_depth -= 1,
+                _ => {}
+            }
+            if paren_depth < 0 || bracket_depth < 0 {
+                return Err(format!(
+                    "`{hl_path}` has unbalanced delimiters on line: {trimmed}"
+                ));
+            }
+        }
+        if in_str {
+            return Err(format!(
+                "`{hl_path}` has unterminated string literal on line: {trimmed}"
+            ));
+        }
+        if let Some(rest) = trimmed.strip_prefix('(')
+            && let Some((rule_name, _)) = rest.split_once(')')
+            && (rule_name.starts_with("tok_") || rule_name.starts_with("comment_"))
+            && !defined_rules.contains(rule_name)
+        {
+            return Err(format!(
+                "`{hl_path}` references undefined grammar.js rule `({rule_name})`"
+            ));
+        }
+    }
+    if paren_depth != 0 || bracket_depth != 0 {
+        return Err(format!(
+            "`{hl_path}` has unclosed delimiters (paren_depth={paren_depth}, bracket_depth={bracket_depth})"
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::backend::Backend;
+
+    #[test]
+    fn tooling_skip_comments_block_delims_js_escape_and_tier_c_stubs() {
+        // 1. escape_js_regex must not double-escape already-escaped `\/`, AND must escape raw
+        //    `\n`/`\r` so generated Tree-sitter `/.../` regex literals are valid ECMA-262 JS!
+        assert_eq!(escape_js_regex(r"\/\*"), r"\/\*");
+        assert_eq!(escape_js_regex("//[^\n]*"), r"\/\/[^\n]*");
+        assert_eq!(escape_js_regex("[ \t\r\n]+"), r"[ \t\r\n]+");
+
+        // 2. Non-C block comment (`(* ... *)`) + `#[skip] #[highlight(comment)]` preserved in TextMate!
+        let ml_spec = r#"
+enum MExpr { Num(Int) }
+tokens MLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] #[highlight(comment)] LineCmt = "--[^\n]*",
+    #[skip] #[highlight(block_comment)] BlockCmt = "\(\*([^*]|\*[^)])*\*\)",
+    #[highlight(number)] Num: Int = "[0-9]+",
+}
+grammar MLang: MLex <-> MExpr {
+    MExpr {
+        Num(n) <-> MExpr::Num(n);
+    }
+}
+"#;
+        let core = crate::lang::elaborate_spec(ml_spec).expect("elaborate MLang");
+        let out = ToolingBackend.emit(&core).expect("emit MLang tooling");
+        verify_tooling_with_purdom(&core.grammars[0], &out).expect("verify MLang tooling");
+        let tm = out
+            .files
+            .iter()
+            .find(|f| f.path == "mlang.tmLanguage.json")
+            .expect("tm");
+        assert!(
+            tm.contents.contains("comment.line.mlang"),
+            "TextMate must include #[skip] line comment:\n{}",
+            tm.contents
+        );
+        assert!(
+            tm.contents.contains(r"\\(\\*") || tm.contents.contains(r"\(\*"),
+            "TextMate block_comment must derive (* *) instead of hardcoded /* */:\n{}",
+            tm.contents
+        );
+        assert!(
+            !tm.contents.contains(r"/\\*"),
+            "TextMate block_comment must NOT hardcode /* */ for ML comments:\n{}",
+            tm.contents
+        );
+
+        // 3. Tier C Bytes grammar produces zero dangling `$.bytes_*` refs in `grammar.js`!
+        let bin_spec = r"
+enum Pkt { Frame(U8, Bytes) }
+grammar BinG: Bytes <-> Pkt {
+    Pkt {
+        len: Bytes::u8 body: Bytes::take(len) <-> Pkt::Frame(len, body);
+    }
+}
+";
+        let bcore = crate::lang::elaborate_spec(bin_spec).expect("elaborate BinG");
+        let bout = ToolingBackend.emit(&bcore).expect("emit BinG tooling");
+        verify_tooling_with_purdom(&bcore.grammars[0], &bout)
+            .expect("Tier C grammar.js must have zero dangling $.bytes_* refs");
+
+        // 4. VS Code language-configuration derives non-C comments (`--` and `(* *)`) from grammar!
+        let vsc_cfg = emit_vscode_language_config(&core.grammars[0]).expect("vscode lang cfg");
+        assert!(
+            vsc_cfg.contains(r#""lineComment": "--""#),
+            "expected ML lineComment `--`, got:\n{vsc_cfg}"
+        );
+        assert!(
+            vsc_cfg.contains(r#""(*""#) && vsc_cfg.contains(r#""*)""#),
+            "expected ML blockComment `(* *)`, got:\n{vsc_cfg}"
+        );
+    }
+
+    #[test]
+    fn tooling_sabotage_broken_hex_rule_fails_purdom_verifier_and_js_str_literal_passes() {
+        let src = include_str!(
+            "../../../../../semantics/kayo-lang/corpus/grammar-tiers/tier-a-unparse-and-fmt-edges.kayo"
+        );
+        let core = crate::lang::elaborate_spec(src).expect("elaborate EdgeLang");
+        let edge_g = core
+            .grammars
+            .iter()
+            .find(|g| g.name == "EdgeLang")
+            .expect("EdgeLang");
+        let out = ToolingBackend.emit(&core).expect("emit EdgeLang tooling");
+
+        // Baseline passes cleanly AND classifies `u8`/`f32` as keywords (not operators)!
+        verify_tooling_with_purdom(edge_g, &out).expect("EdgeLang tooling valid");
+        let tm = out
+            .files
+            .iter()
+            .find(|f| f.path == "edgelang.tmLanguage.json")
+            .expect("tm");
+        assert!(
+            tm.contents.contains("keyword.control.edgelang")
+                && tm.contents.contains("u8")
+                && tm.contents.contains("f32"),
+            "digit-bearing keywords u8/f32 must be in keyword.control:\n{}",
+            tm.contents
+        );
+
+        // Sabotage: remove the Hex rule from TextMate JSON. Anchored full-token + scope-family
+        // verification MUST fail (proving `Ident` cannot mask a broken `Hex` rule!).
+        let mut sabotaged = out.clone();
+        let tm_mut = sabotaged
+            .files
+            .iter_mut()
+            .find(|f| f.path == "edgelang.tmLanguage.json")
+            .expect("tm_mut");
+        let mut doc: Value = serde_json::from_str(&tm_mut.contents).expect("json");
+        if let Some(arr) = doc.get_mut("patterns").and_then(Value::as_array_mut) {
+            arr.retain(|entry| {
+                !entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.starts_with("constant.numeric.hex."))
+            });
+        }
+        tm_mut.contents = serde_json::to_string_pretty(&doc).expect("ser");
+        assert!(
+            verify_tooling_with_purdom(edge_g, &sabotaged).is_err(),
+            "sabotaged TextMate JSON missing Hex rule MUST fail verify_tooling_with_purdom!"
+        );
+
+        // Literal `"$.foo"` inside a grammar rule must NOT trigger a false-positive dangling ref
+        // in `grammar.js`!
+        let js_lit_spec = r#"
+enum JExpr { Dollar }
+tokens JLex { #[skip] Ws = "[ \t\r\n]+", }
+grammar JLang: JLex <-> JExpr {
+    JExpr { "$.foo" <-> JExpr::Dollar; }
+}
+"#;
+        let jcore = crate::lang::elaborate_spec(js_lit_spec).expect("elaborate JLang");
+        let jout = ToolingBackend.emit(&jcore).expect("emit JLang");
+        verify_tooling_with_purdom(&jcore.grammars[0], &jout)
+            .expect("literal $.foo inside JS string must not false-positive as dangling ref");
+
+        // Non-skip `#[highlight(block_comment)]` token (emitted with TextMate `begin`/`end`)
+        // MUST pass `verify_tooling_with_purdom` without false-failing!
+        let doc_spec = r#"
+enum DocNode { Comment(Str) }
+tokens DocLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(block_comment)] Doc: Str = "/\*([^*]|\*[^/])*\*/",
+}
+grammar DocLang: DocLex <-> DocNode {
+    DocNode { Doc(s) <-> DocNode::Comment(s); }
+}
+"#;
+        let dcore = crate::lang::elaborate_spec(doc_spec).expect("elaborate DocLang");
+        let dout = ToolingBackend.emit(&dcore).expect("emit DocLang");
+        verify_tooling_with_purdom(&dcore.grammars[0], &dout)
+            .expect("non-skip #[highlight(block_comment)] token must pass verify_tooling_with_purdom");
     }
 }

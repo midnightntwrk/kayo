@@ -90,6 +90,66 @@ impl TokenDfa {
     }
 }
 
+/// Precompiled `TextMate` / Oniguruma-compatible regex pattern backed by `regex-automata` hybrid
+/// DFA, supporting full-string anchored matching (`\A(?:pattern)\z`) without re-compiling per token
+/// (`GGEN-4`).
+pub struct CompiledRegexPattern {
+    dfa: regex_automata::hybrid::dfa::DFA,
+}
+
+impl CompiledRegexPattern {
+    /// Compiles `pattern` for full-token anchored matching (`\A(?:pattern)\z`).
+    ///
+    /// # Errors
+    /// Returns an error message when `pattern` fails to compile as a regex.
+    pub fn compile_full(pattern: &str) -> Result<Self, String> {
+        use regex_automata::hybrid::dfa::{self, DFA};
+        let anchored = format!(r"\A(?:{pattern})\z");
+        let dfa = DFA::builder()
+            .configure(dfa::Config::new().unicode_word_boundary(true))
+            .build(&anchored)
+            .map_err(|e| format!("invalid regex `{pattern}`: {e}"))?;
+        Ok(Self { dfa })
+    }
+
+    /// Returns `true` iff `text` matches the entire compiled pattern (`\A(?:pattern)\z`).
+    ///
+    /// # Errors
+    /// Returns an error message on DFA search failure.
+    pub fn matches_full(&self, text: &str) -> Result<bool, String> {
+        use regex_automata::Input;
+        let mut cache = self.dfa.create_cache();
+        let hit = self
+            .dfa
+            .try_search_fwd(&mut cache, &Input::new(text))
+            .map_err(|e| format!("regex search error: {e}"))?;
+        Ok(hit.is_some())
+    }
+}
+
+/// Validates a `TextMate` / Oniguruma-compatible regex `pattern` via `regex-automata` hybrid DFA
+/// and checks whether it matches `haystack` (if provided). Pure Rust & `wasm32`-clean (`GGEN-4`).
+///
+/// # Errors
+/// Returns an error message when `pattern` fails to compile as a regex.
+pub fn validate_regex_pattern(pattern: &str, haystack: Option<&str>) -> Result<bool, String> {
+    use regex_automata::Input;
+    use regex_automata::hybrid::dfa::{self, DFA};
+
+    let dfa = DFA::builder()
+        .configure(dfa::Config::new().unicode_word_boundary(true))
+        .build(pattern)
+        .map_err(|e| format!("invalid regex `{pattern}`: {e}"))?;
+    let Some(text) = haystack else {
+        return Ok(false);
+    };
+    let mut cache = dfa.create_cache();
+    let hit = dfa
+        .try_search_fwd(&mut cache, &Input::new(text))
+        .map_err(|e| format!("regex search error on `{pattern}`: {e}"))?;
+    Ok(hit.is_some())
+}
+
 /// Compile a regex `pattern` into a deterministic, self-contained [`TokenDfa`].
 ///
 /// # Errors
@@ -173,35 +233,60 @@ pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
     Ok(TokenDfa { start: 0, states })
 }
 
+/// Closed semantic decoder contract for lexical tokens across all backends (`CoreEval`, `CST`,
+/// `Native`, `Lean`, `Symbolic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenDecoder {
+    /// Raw source string token.
+    Str,
+    /// Exact `"true"` / `"false"` boolean token.
+    Bool,
+    /// Signed/unsigned integer token with exact width range check.
+    Int(IntWidth),
+}
+
+/// Maps a grammar token's declared [`TypeExpr`] to its closed [`TokenDecoder`].
+#[must_use]
+pub const fn token_decoder_for_type(ty: &TypeExpr) -> TokenDecoder {
+    match ty {
+        TypeExpr::Bool => TokenDecoder::Bool,
+        TypeExpr::Int => TokenDecoder::Int(IntWidth::Int),
+        TypeExpr::U8 => TokenDecoder::Int(IntWidth::U8),
+        TypeExpr::U16 => TokenDecoder::Int(IntWidth::U16),
+        TypeExpr::U32 => TokenDecoder::Int(IntWidth::U32),
+        TypeExpr::U64 => TokenDecoder::Int(IntWidth::U64),
+        TypeExpr::I64 => TokenDecoder::Int(IntWidth::I64),
+        TypeExpr::U256 => TokenDecoder::Int(IntWidth::U256),
+        _ => TokenDecoder::Str,
+    }
+}
+
+/// Uniform typed token value decoder shared across `CoreEval` and CST construction.
+#[must_use]
+pub fn parse_token_val_for_type(ty: &TypeExpr, text: &str) -> Option<crate::lang::val::Val> {
+    use crate::lang::val::Val;
+    match token_decoder_for_type(ty) {
+        TokenDecoder::Str => Some(Val::Str(text.to_owned())),
+        TokenDecoder::Bool => match text {
+            "true" => Some(Val::Bool(true)),
+            "false" => Some(Val::Bool(false)),
+            _ => None,
+        },
+        TokenDecoder::Int(_) => parse_int_token_for_type(ty, text),
+    }
+}
+
 /// Uniform range-checked integer token parser shared across `CoreEval` and CST construction.
+///
+/// Exact 5-leg contract: optional single leading `'-'` or `'+'`, optional `"0x"`/`"0X"` hex
+/// prefix, followed by non-empty unsigned digits (ignoring `'_'`). Double signs (`"--5"`,
+/// `"-+5"`, `"0x-5"`) are rejected everywhere.
 #[must_use]
 pub fn parse_int_token_for_type(ty: &TypeExpr, text: &str) -> Option<crate::lang::val::Val> {
     use crate::lang::val::Val;
     use crate::lang::u256::KayoU256;
 
-    let clean: String = text.chars().filter(|&c| c != '_').collect();
-    if clean.is_empty() {
-        return None;
-    }
-    let (neg, rest) = match clean.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, clean.as_str()),
-    };
-    let (radix, digits) = if let Some(hex) = rest
-        .strip_prefix("0x")
-        .or_else(|| rest.strip_prefix("0X"))
-    {
-        (16u32, hex)
-    } else {
-        (10u32, rest)
-    };
-    if digits.is_empty() {
-        return None;
-    }
-    let mut parsed = kayo_native_rt::KayoInt::from_str_radix(digits, radix)?;
-    if neg {
-        parsed = -parsed;
-    }
+    let parsed = kayo_native_rt::KayoInt::parse_int_token(text)?;
     match ty {
         TypeExpr::Int => Some(Val::Z(parsed)),
         TypeExpr::U8 => u8::try_from(parsed)
@@ -227,6 +312,23 @@ pub fn parse_int_token_for_type(ty: &TypeExpr, text: &str) -> Option<crate::lang
         }
         _ => None,
     }
+}
+
+/// Single-source-of-truth predicate for whether `grammar` declares a `#[skip]` block-comment DFA
+/// matching `/* ... */` (used uniformly by `CoreEval`, `CST`, `Native`, and `Lean` for
+/// unterminated `/*` rejection).
+#[must_use]
+pub fn grammar_has_slash_star_block_comment(grammar: &CoreGrammar) -> bool {
+    grammar.tokens.iter().any(|t| {
+        t.is_skip && {
+            let dfa = grammar
+                .token_dfas
+                .get(&t.name)
+                .cloned()
+                .or_else(|| compile_token_dfa(&t.pattern).ok());
+            dfa.is_some_and(|d| d.matches_exact("/* */") && !d.matches_exact(" "))
+        }
+    })
 }
 
 /// Span-free, deterministic `BLAKE3` content digest of a [`CoreGrammar`].
@@ -2223,63 +2325,15 @@ impl fmt::Display for TriviaError {
 
 impl std::error::Error for TriviaError {}
 
-fn is_block_comment_pattern(pat: &str) -> bool {
-    pat.starts_with("/*") || pat.starts_with("/\\*")
-}
-
-fn is_whitespace_pattern(pat: &str) -> bool {
-    matches!(
-        pat,
-        "\\s+" | "\\s*" | "[ \\t\\r\\n]+" | "[ \t\r\n]+" | "[ \\t]+" | "[ \t]+"
-    ) || (pat.starts_with('[')
-        && (pat.ends_with("]+") || pat.ends_with("]*"))
-        && pat[1..pat.len() - 2]
-            .replace("\\t", "\t")
-            .replace("\\r", "\r")
-            .replace("\\n", "\n")
-            .bytes()
-            .all(|b| b.is_ascii_whitespace()))
-}
-
-fn match_whitespace_pattern(pat: &str, rest: &str) -> Option<usize> {
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-    if pat == "\\s+" || pat == "\\s*" {
-        let len = bytes
-            .iter()
-            .take_while(|b| b.is_ascii_whitespace())
-            .count();
-        return (len > 0).then_some(len);
-    }
-    if let Some(inner) = pat
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix("]+").or_else(|| s.strip_suffix("]*")))
-    {
-        let allowed = inner
-            .replace("\\t", "\t")
-            .replace("\\r", "\r")
-            .replace("\\n", "\n");
-        let allowed_bytes = allowed.as_bytes();
-        let len = bytes
-            .iter()
-            .take_while(|b| allowed_bytes.contains(b))
-            .count();
-        return (len > 0).then_some(len);
-    }
-    None
-}
-
-/// Advance `pos` past leading trivia declared by `grammar` (`#[skip]` tokens and unreferenced
-/// `#[highlight(comment)]` / `#[highlight(block_comment)]` tokens).
+/// Advance `pos` past leading trivia declared by `grammar` (`#[skip]` tokens, or implicit ASCII
+/// whitespace when `grammar` declares zero `#[skip]` tokens).
 ///
-/// Unlike legacy hardcoded trivia skipping, this honors the grammar's declared skip tokens so a
-/// user grammar that uses `//` or `/*` as a real token parses cleanly, and fails loudly on
-/// unterminated `/*` block comments instead of silently consuming to EOF.
+/// Always executes the compiled `#[skip]` DFAs (zero pattern string-sniffing) and rejects an
+/// unclosed `/*` whenever [`grammar_has_slash_star_block_comment`] holds — matching `CST`,
+/// `Native`, and `Lean` identically.
 ///
 /// # Errors
-/// Returns [`TriviaError::UnterminatedBlockComment`] if a skipped block comment reaches EOF
+/// Returns [`TriviaError::UnterminatedBlockComment`] if a skipped `/*` block comment reaches EOF
 /// without a closing `*/`.
 pub fn try_skip_grammar_trivia_for_grammar(
     grammar: &CoreGrammar,
@@ -2298,20 +2352,11 @@ pub fn try_skip_grammar_trivia_for_grammar(
         let rest = &src[pos..];
         let mut best_len = 0usize;
         for spec in &trivia_specs {
-            if is_block_comment_pattern(&spec.pattern) && rest.starts_with("/*") {
-                let mut i = 2;
-                while i + 1 < rest.len()
-                    && !(rest.as_bytes()[i] == b'*' && rest.as_bytes()[i + 1] == b'/')
-                {
-                    i += 1;
-                }
-                if i + 1 >= rest.len() {
-                    return Err(TriviaError::UnterminatedBlockComment { offset: pos });
-                }
-                best_len = best_len.max(i + 2);
-                continue;
-            }
-            if let Some(len) = match_token_prefix(spec, rest) {
+            let len = grammar
+                .token_dfas
+                .get(&spec.name)
+                .map_or_else(|| match_token_prefix(spec, rest), |dfa| dfa.longest_prefix(rest));
+            if let Some(len) = len {
                 best_len = best_len.max(len);
             }
         }
@@ -2322,6 +2367,12 @@ pub fn try_skip_grammar_trivia_for_grammar(
         if !has_explicit_skip && bytes[pos].is_ascii_whitespace() {
             pos += 1;
             continue;
+        }
+        if has_explicit_skip
+            && rest.starts_with("/*")
+            && grammar_has_slash_star_block_comment(grammar)
+        {
+            return Err(TriviaError::UnterminatedBlockComment { offset: pos });
         }
         break;
     }
@@ -2459,10 +2510,21 @@ pub fn scan_next_token_context_aware(
         if !state_acts.contains_key(&tid) {
             continue;
         }
-        if let Some(len) = match_token_prefix(spec, rest)
+        let len = grammar
+            .token_dfas
+            .get(&spec.name)
+            .map_or_else(|| match_token_prefix(spec, rest), |dfa| dfa.longest_prefix(rest));
+        if let Some(len) = len
             && best_tok.is_none_or(|(_, bl)| len > bl)
         {
-            best_tok = Some((tid, len));
+            let valid = match token_decoder_for_type(&spec.ty) {
+                TokenDecoder::Str => true,
+                TokenDecoder::Bool => matches!(&rest[..len], "true" | "false"),
+                TokenDecoder::Int(_) => parse_int_token_for_type(&spec.ty, &rest[..len]).is_some(),
+            };
+            if valid {
+                best_tok = Some((tid, len));
+            }
         }
     }
 
@@ -2489,16 +2551,17 @@ pub fn scan_next_token_context_aware(
     ))
 }
 
-/// Match a single lexed token string against a [`CoreTokenSpec`] pattern (pure Rust, `wasm32`-safe).
+/// Match a single lexed token string against a [`CoreTokenSpec`] pattern using the exact compiled
+/// DFA (falling back to legacy pattern heuristics only if regex compilation fails — `GGEN-1`).
 #[must_use]
 pub fn token_matches_spec(spec: &CoreTokenSpec, tok: &str) -> bool {
     if tok.is_empty() {
         return false;
     }
-    let pat = spec.pattern.as_str();
-    if is_whitespace_pattern(pat) {
-        return match_whitespace_pattern(pat, tok) == Some(tok.len());
+    if let Ok(dfa) = compile_token_dfa(&spec.pattern) {
+        return dfa.matches_exact(tok);
     }
+    let pat = spec.pattern.as_str();
     if pat.starts_with("//") {
         return tok.starts_with("//");
     }

@@ -2090,3 +2090,620 @@ fn kernel_checked_package_lists_every_theorem_and_its_origin() {
             .success()
     );
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end verification of grammar unparse edges, Van Wyk cross-leg parity, and tooling gate"
+)]
+fn grammar_unparse_edges_van_wyk_parity_and_tooling_gate() {
+    use kayo_dsl::lang::audit::{AuditOptions, LegsSource, run_audit};
+    use kayo_dsl::lang::compare::{CompareLeg, evaluate_leg};
+
+    // 1. TDD corpus fixture: multi-NT TypedNonTerm prec parens, U256 hex unparse,
+    //    Comment-before-Ws join_sep, mutual pass-through cycle guard, and EBNF Sep0/digit-keyword
+    //    highlighting MUST agree identically across `CoreEval` AND `Native`!
+    let edge_src = include_str!(
+        "../../../../semantics/kayo-lang/corpus/grammar-tiers/tier-a-unparse-and-fmt-edges.kayo"
+    );
+    let core_out = evaluate_leg(CompareLeg::CoreEval, edge_src);
+    let native_out = evaluate_leg(CompareLeg::Native, edge_src);
+    assert_eq!(
+        native_out, core_out,
+        "CoreEval vs Native disagreed on tier-a-unparse-and-fmt-edges.kayo!"
+    );
+    let kayo_dsl::lang::compare::CanonicalOutcome::Finished { value: rendered } = core_out else {
+        panic!("expected Finished outcome, got {core_out:?}");
+    };
+    assert!(
+        !rendered.contains("bool(false)"),
+        "all roundtrip assertions in tier-a-unparse-and-fmt-edges.kayo must be true: {rendered}"
+    );
+    assert!(
+        rendered.contains(r#"tuple(str("u8"), str("keyword"))"#)
+            && rendered.contains(r#"tuple(str("f32"), str("keyword"))"#)
+            && rendered.contains(r#"tuple(str(","), str("punctuation"))"#),
+        "expected u8/f32 keywords and EBNF Sep0 `,` punctuation in G_highlight: {rendered}"
+    );
+
+    // 2. Live GGEN-4 activation test on a spec with >= 10 functions (proving dedicated grammar
+    //    mutant budget is NOT starved!) + uncovered production (proving `--next` emits `BNF:`)
+    //    + `[coverage.syntax_paths] depth = 2` with `depth = 1` (proving clustered `syntax_path::`
+    //    AND `[prec-interaction]` fire live!).
+    let tmp = tempfile::tempdir().expect("ggen4 scratch");
+    std::fs::create_dir_all(tmp.path().join("corpus")).expect("corpus dir");
+    let spec = r#"
+enum Expr { Num(Int), Add(Expr, Expr), Mul(Expr, Expr), Neg(Expr) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar ExprG: Lex <-> Expr {
+    Expr {
+        Num(n) <-> Expr::Num(n);
+        "-" e:Expr <-> Expr::Neg(e);
+        a:Expr "*" b:Expr <-> Expr::Mul(a, b);
+        a:Expr "+" b:Expr <-> Expr::Add(a, b);
+        "(" e:Expr ")" <-> e;
+        precedence {
+            Expr::Neg;
+            left Expr::Mul;
+            left Expr::Add;
+        }
+    }
+}
+fn h0(x: Int) -> Int { x + 1 }
+fn h1(x: Int) -> Int { x + 2 }
+fn h2(x: Int) -> Int { x + 3 }
+fn h3(x: Int) -> Int { x + 4 }
+fn h4(x: Int) -> Int { x + 5 }
+fn h5(x: Int) -> Int { x + 6 }
+fn h6(x: Int) -> Int { x + 7 }
+fn h7(x: Int) -> Int { x + 8 }
+fn h8(x: Int) -> Int { x + 9 }
+fn h9(x: Int) -> Int { x + 10 }
+fn eval_e(e: Expr) -> Int {
+    match e {
+        Expr::Num(n) => n,
+        Expr::Neg(x) => 0 - eval_e(x),
+        Expr::Add(a, b) => eval_e(a) + eval_e(b),
+        Expr::Mul(a, b) => eval_e(a) * eval_e(b),
+    }
+}
+fn run_src(s: Str) -> Option<Int> {
+    match ExprG_parse_str(s) {
+        Option::Some(e) => Option::Some(eval_e(e)),
+        Option::None => Option::None,
+    }
+}
+"#;
+    std::fs::write(tmp.path().join("spec.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.path().join("corpus/basic.txt"), "1 + 2").expect("write case");
+    let manifest = r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "run_src"
+legs = ["core-eval"]
+
+[coverage]
+depth = 1
+
+[coverage.syntax_paths]
+depth = 2
+
+[[program]]
+id = "basic"
+file = "corpus/basic.txt"
+expect = "ok:some(int(3))"
+"#;
+    std::fs::write(tmp.path().join("hillclimb.toml"), manifest).expect("write manifest");
+
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Cli,
+        run_mutations: true,
+        mutation_cap: 8,
+        ..AuditOptions::default()
+    };
+    let rep = run_audit(tmp.path(), &opts).expect("run_audit ggen4 live");
+
+    // (a) Uncovered `Expr::Neg` / `Expr::Mul` MUST emit structural `BNF:` in `--next`!
+    assert!(
+        rep.gaps
+            .iter()
+            .any(|g| g.axis == "grammar-obligations" && g.action.contains("(BNF: `")),
+        "expected BNF hint on uncovered grammar-obligations gap, got: {:#?}",
+        rep.gaps
+            .iter()
+            .filter(|g| g.axis == "grammar-obligations")
+            .collect::<Vec<_>>()
+    );
+    // (b) `[coverage.syntax_paths] depth = 2` with `depth = 1` MUST emit clustered `syntax_path::`
+    //     gaps with `[prec-interaction]` tags!
+    assert!(
+        rep.gaps
+            .iter()
+            .any(|g| g.id.starts_with("syntax_path::") && g.summary.contains("[prec-interaction]")),
+        "expected clustered syntax_path gap with [prec-interaction] tag, got: {:#?}",
+        rep.gaps
+            .iter()
+            .filter(|g| g.axis == "semantic-depth-coverage")
+            .collect::<Vec<_>>()
+    );
+    // (c) Dedicated grammar mutant budget MUST run non-zero grammar auto-mutants even with 10 fns!
+    let mut_axis = rep
+        .axes
+        .iter()
+        .find(|a| a.key == "mutations")
+        .expect("mutations axis");
+    assert!(
+        mut_axis.label.contains("grammar="),
+        "expected non-zero grammar auto-mutants in mutations axis label, got: {}",
+        mut_axis.label
+    );
+    // (d) `grammar-tooling` Purdom verifier axis MUST run automatically on every grammar spec!
+    let tooling_axis = rep
+        .axes
+        .iter()
+        .find(|a| a.key == "grammar-tooling")
+        .expect("grammar-tooling axis must run unconditionally on specs with grammars");
+    assert_eq!(
+        (tooling_axis.passed, tooling_axis.failed),
+        (1, 0),
+        "expected grammar-tooling axis to pass 1/1, got: {tooling_axis:?}"
+    );
+
+    // 3. Cross-leg Van Wyk context-aware DFA scanner parity across CoreEval == Native == Lean
+    //    (non-C tokens: floats, `$kebab-var`, `#` skip comments, unterminated `/*` rejection,
+    //    and typed U8 vs Int range fallback) + SymbolicLayer G_highlight parity!
+    let van_wyk_src = r##"
+tokens VwLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] #[highlight(comment)] HashCmt = "#[^\n]*",
+    #[skip] #[highlight(block_comment)] BlockCmt = "/\\*([^*]|\\*+[^*/])*\\*/",
+    #[highlight(number)] Float: Str = "[0-9]+\\.[0-9]+",
+    #[highlight(ident)] Var: Str = "\\$[a-z][a-z0-9-]*",
+    #[highlight(number)] Small: U8 = "[0-9]+",
+    #[highlight(number)] Big: Int = "[0-9]+",
+}
+
+enum VwVal {
+    Pair(Str, Str),
+    Byte(U8),
+    Large(Int),
+}
+
+grammar VwLang : VwLex <-> VwVal {
+    VwVal {
+        Var(v) "+" Float(f) <-> VwVal::Pair(v, f);
+        Small(b) <-> VwVal::Byte(b);
+        Big(n) <-> VwVal::Large(n);
+    }
+}
+
+test van_wyk_cross_leg_dfa_scanner_parity {
+    let p1 = VwLang_parse_str("# header comment\n$my-var + 3.14");
+    let p2 = VwLang_parse_str("$a + 1.0 /* unclosed");
+    let p3 = VwLang_parse_str("200");
+    let p4 = VwLang_parse_str("300");
+    ((p1, p2), (p3, p4))
+}
+"##;
+    let vw_core = evaluate_leg(CompareLeg::CoreEval, van_wyk_src);
+    let vw_native = evaluate_leg(CompareLeg::Native, van_wyk_src);
+    assert_eq!(
+        vw_native, vw_core,
+        "CoreEval vs Native disagreed on Van Wyk DFA scanner parity!"
+    );
+    if kayo_dsl::lang::compare::unavailable_reason(CompareLeg::Lean).is_none() {
+        let vw_lean = evaluate_leg(CompareLeg::Lean, van_wyk_src);
+        assert_eq!(
+            vw_lean, vw_core,
+            "CoreEval vs Lean disagreed on Van Wyk DFA scanner parity!"
+        );
+    }
+    let kayo_dsl::lang::compare::CanonicalOutcome::Finished { value: vw_val } = vw_core else {
+        panic!("expected Finished outcome on Van Wyk parity test, got {vw_core:?}");
+    };
+    assert!(
+        vw_val.contains("VwVal::Pair(str(\"$my-var\"), str(\"3.14\"))")
+            && vw_val.contains("none")
+            && vw_val.contains("VwVal::Byte(")
+            && vw_val.contains("VwVal::Large(int(300))"),
+        "unexpected Van Wyk parse results: {vw_val}"
+    );
+
+    // 4. SymbolicLayer G_highlight parity with CoreEval on digit-bearing keywords & Sep0/Sep1!
+    let hl_src = include_str!(
+        "../../../../semantics/kayo-lang/corpus/221-grammar-highlight-sep-and-keywords.kayo"
+    );
+    let hl_core = evaluate_leg(CompareLeg::CoreEval, hl_src);
+    let hl_native = evaluate_leg(CompareLeg::Native, hl_src);
+    assert_eq!(hl_native, hl_core, "Native vs CoreEval G_highlight mismatch");
+    if kayo_dsl::lang::compare::unavailable_reason(CompareLeg::Symbolic).is_none() {
+        let hl_sym = evaluate_leg(CompareLeg::Symbolic, hl_src);
+        assert_eq!(
+            hl_sym, hl_core,
+            "SymbolicLayer vs CoreEval G_highlight mismatch on 221!"
+        );
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Tier-1 Adversarial Grammar-Schema Matrix verifying 7 orthogonal grammar schemas across CoreEval, CST, Native, Lean, Symbolic, Tooling, Codec, and verify_core"
+)]
+fn adversarial_grammar_schema_matrix_cross_leg_parity() {
+    use kayo_dsl::lang::audit::{AuditOptions, LegsSource, run_audit};
+    use kayo_dsl::lang::backend::tooling::{ToolingBackend, verify_tooling_with_purdom};
+    use kayo_dsl::lang::backend::Backend;
+    use kayo_dsl::lang::check::check_and_elaborate;
+    use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_leg};
+    use kayo_dsl::lang::core_eval::grammar_codec_laws;
+    use kayo_dsl::lang::cst::{
+        grammar_accepts_str, parse_cst_lr, parse_grammar_cst_resilient, unparse_ast,
+    };
+    use kayo_dsl::lang::parser::parse_program;
+
+    let check_all_legs =
+        |label: &str, src: &str, check_lean: bool, check_symbolic: bool| -> String {
+            let core_out = evaluate_leg(CompareLeg::CoreEval, src);
+            let native_out = evaluate_leg(CompareLeg::Native, src);
+            assert_eq!(native_out, core_out, "{label}: Native != CoreEval");
+            if check_lean
+                && kayo_dsl::lang::compare::unavailable_reason(CompareLeg::Lean).is_none()
+            {
+                let lean_out = evaluate_leg(CompareLeg::Lean, src);
+                assert_eq!(lean_out, core_out, "{label}: Lean != CoreEval");
+            }
+            if check_symbolic
+                && kayo_dsl::lang::compare::unavailable_reason(CompareLeg::Symbolic).is_none()
+            {
+                let sym_out = evaluate_leg(CompareLeg::Symbolic, src);
+                assert_eq!(sym_out, core_out, "{label}: Symbolic != CoreEval");
+            }
+            let CanonicalOutcome::Finished { value } = core_out else {
+                panic!("{label}: expected Finished, got {core_out:?}");
+            };
+            value
+        };
+
+    // Uniform per-schema verifier: runs Purdom synthesis, CST roundtrip, grammar_codec_laws, and
+    // ToolingBackend + verify_tooling_with_purdom on every schema in the matrix so no schema can
+    // silently opt out of an invariant.
+    let verify_schema_uniform =
+        |label: &str, core: &kayo_dsl::lang::core_ir::CoreProgram, samples: &[(&str, &str)]| {
+            let g = &core.grammars[0];
+            let purdom = kayo_dsl::lang::grammar_gen::synthesize_purdom_for_grammar(g, false);
+            assert!(
+                !purdom.sentences.is_empty(),
+                "{label}: Purdom synthesis produced 0 sentences"
+            );
+            for s in &purdom.sentences {
+                assert!(
+                    parse_cst_lr(g, &s.text).is_some(),
+                    "{label}: Purdom sentence {:?} failed parse_cst_lr",
+                    s.text
+                );
+            }
+            let sample_pairs: Vec<(String, String)> = samples
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let codec_rep = grammar_codec_laws(core, g, false, &sample_pairs);
+            assert!(
+                codec_rep.failures.is_empty(),
+                "{label}: grammar_codec_laws failed: {:?}",
+                codec_rep.failures
+            );
+            let tool_out = ToolingBackend.emit(core).expect("emit tooling");
+            verify_tooling_with_purdom(g, &tool_out)
+                .unwrap_or_else(|e| panic!("{label}: verify_tooling_with_purdom failed: {e}"));
+        };
+
+    // Schema 1: Zero-skip grammar with adjacent keyword + Ident (`"let" Ident "=" Num`) + form
+    //           feed (`\x0c`) across CoreEval == CST == Native == Lean AND Purdom/Codec/Tooling!
+    let zero_skip_src = "tokens ZeroLex {\n    #[highlight(identifier)] Ident: Str = \"[a-z]+\",\n    #[highlight(number)] Num: Int = \"[0-9]+\",\n}\nenum ZVal { Let(Str, Int) }\ngrammar ZeroSkip : ZeroLex <-> ZVal {\n    ZVal { \"let\" Ident(x) \"=\" Num(n) <-> ZVal::Let(x, n); }\n}\ntest zero_skip_ff { ZeroSkip_parse_str(\"\x0clet\x0cx\x0c=\x0c1\") }\n";
+    let zs_val = check_all_legs("zero-skip-ff", zero_skip_src, true, false);
+    assert!(zs_val.contains("ZVal::Let(str(\"x\"), int(1))"), "unexpected {zs_val}");
+    let zs_core = check_and_elaborate(&parse_program(zero_skip_src).expect("parse zs")).expect("zs");
+    let zs_g = &zs_core.grammars[0];
+    assert!(grammar_accepts_str(zs_g, "\x0clet\x0cx\x0c=\x0c1"), "CST grammar_accepts_str must skip \\x0c");
+    assert!(parse_grammar_cst_resilient(zs_g, "\x0clet\x0cx\x0c=\x0c1").is_ok(), "CST resilient must skip \\x0c");
+    verify_schema_uniform("schema1-zero-skip", &zs_core, &[("ff", "\x0clet\x0cx\x0c=\x0c1")]);
+
+    // Schema 2: `TypeExpr::Bool` token parse + unparse across ALL 5 legs (CoreEval == CST ==
+    //           Native == Lean == Symbolic), PLUS restricted `Bool = "true"` unparse refusal parity!
+    let bool_tok_src = r#"
+tokens FlagLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(constant)] Flag: Bool = "true|false",
+}
+enum FlagAst { Bit(Bool) }
+grammar FlagLang : FlagLex <-> FlagAst { FlagAst { Flag(b) <-> FlagAst::Bit(b); } }
+test bool_tok_5leg {
+    (
+        FlagLang_parse_str("true"),
+        FlagLang_parse_str("false"),
+        FlagLang_unparse(FlagAst::Bit(true)),
+        FlagLang_unparse(FlagAst::Bit(false))
+    )
+}
+"#;
+    let bool_core = check_and_elaborate(&parse_program(bool_tok_src).expect("parse bool")).expect("bool");
+    let bool_val = check_all_legs("bool-tok", bool_tok_src, false, false);
+    assert!(
+        bool_val.contains("FlagAst::Bit(bool(true))")
+            && bool_val.contains("FlagAst::Bit(bool(false))")
+            && bool_val.contains("str(\"true\")")
+            && bool_val.contains("str(\"false\")"),
+        "unexpected bool token parse+unparse result: {bool_val}"
+    );
+    // Parse-only 5-leg check (including Lean & Symbolic, which don't emit `*_unparse`).
+    let bool_parse_only = bool_tok_src.replace(
+        "test bool_tok_5leg {\n    (\n        FlagLang_parse_str(\"true\"),\n        FlagLang_parse_str(\"false\"),\n        FlagLang_unparse(FlagAst::Bit(true)),\n        FlagLang_unparse(FlagAst::Bit(false))\n    )\n}",
+        "test bool_tok_5leg { (FlagLang_parse_str(\"true\"), FlagLang_parse_str(\"false\")) }",
+    );
+    let _ = check_all_legs("bool-tok-parse-5leg", &bool_parse_only, true, true);
+    let bool_tree = parse_cst_lr(&bool_core.grammars[0], "true").expect("CST parse Bool");
+    assert_eq!(format!("{:?}", bool_tree.ast), "Ctor(\"FlagAst\", \"Bit\", [Bool(true)])");
+    assert_eq!(
+        unparse_ast(&bool_core.grammars[0], &bool_tree.ast).as_deref(),
+        Some("true")
+    );
+    verify_schema_uniform("schema2-bool-tok", &bool_core, &[("t", "true"), ("f", "false")]);
+
+    // Restricted `OnlyTrue: Bool = "true"` MUST refuse `unparse(Bit(false))` on BOTH CoreEval & Native!
+    let only_true_src = r#"
+tokens TrueOnlyLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(constant)] Flag: Bool = "true",
+}
+enum FlagAst { Bit(Bool) }
+grammar TrueOnlyLang : TrueOnlyLex <-> FlagAst { FlagAst { Flag(b) <-> FlagAst::Bit(b); } }
+test only_true_unparse_refuses_false { TrueOnlyLang_unparse(FlagAst::Bit(false)) }
+"#;
+    let ot_core = evaluate_leg(CompareLeg::CoreEval, only_true_src);
+    let ot_native = evaluate_leg(CompareLeg::Native, only_true_src);
+    assert_eq!(ot_native, ot_core, "Native vs CoreEval must both refuse Bool DFA mismatch on unparse");
+    assert!(
+        matches!(ot_core, CanonicalOutcome::Refused { .. }),
+        "expected Refused on restricted Bool unparse(false), got {ot_core:?}"
+    );
+
+    // Schema 3: Signed/hex/double-sign/underscore-before-prefix exact int contract across:
+    //           - `parse_str`: all 4 Van Wyk scanner legs (CoreEval == CST == Native == Lean)
+    //           - `parse([tok])`: ALL 5 legs including Symbolic `TkDfaVal`/`TkIntStr`!
+    let int_edge_src = r#"
+tokens EdgeIntLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(number)] Num: Int = "[-+0-9a-fA-FxX_]+",
+}
+enum EdgeInt { N(Int) }
+grammar EdgeIntLang : EdgeIntLex <-> EdgeInt { EdgeInt { Num(n) <-> EdgeInt::N(n); } }
+test signed_hex_and_double_sign {
+    (
+        (EdgeIntLang_parse_str("-0x10"), EdgeIntLang_parse_str("+42")),
+        (
+            (EdgeIntLang_parse_str("--5"), EdgeIntLang_parse_str("0x-5")),
+            (EdgeIntLang_parse_str("1a"), EdgeIntLang_parse_str("_0x10")),
+            (EdgeIntLang_parse_str("0_x10"), EdgeIntLang_parse_str("_-1"))
+        )
+    )
+}
+"#;
+    let int_val = check_all_legs("signed-hex-double-sign-4leg-str", int_edge_src, true, false);
+    assert!(
+        int_val.contains("EdgeInt::N(int(-16))")
+            && int_val.contains("EdgeInt::N(int(42))")
+            && int_val.matches("none").count() == 6,
+        "unexpected signed/hex/double-sign result: {int_val}"
+    );
+    let int_edge_tok_src = r#"
+tokens EdgeIntLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(number)] Num: Int = "[-+0-9a-fA-FxX_]+",
+}
+enum EdgeInt { N(Int) }
+grammar EdgeIntLang : EdgeIntLex <-> EdgeInt { EdgeInt { Num(n) <-> EdgeInt::N(n); } }
+test signed_hex_and_double_sign_toks {
+    (
+        (EdgeIntLang_parse(["-0x10"]), EdgeIntLang_parse(["+42"])),
+        (
+            (EdgeIntLang_parse(["--5"]), EdgeIntLang_parse(["0x-5"])),
+            (EdgeIntLang_parse(["1a"]), EdgeIntLang_parse(["_0x10"])),
+            (EdgeIntLang_parse(["0_x10"]), EdgeIntLang_parse(["_-1"]))
+        )
+    )
+}
+"#;
+    let int_tok_val = check_all_legs("signed-hex-double-sign-5leg-tok", int_edge_tok_src, true, true);
+    assert_eq!(int_tok_val, int_val, "token-level 5-leg parse must match parse_str");
+    let int_core = check_and_elaborate(&parse_program(int_edge_src).expect("parse int")).expect("int");
+    let int_g = &int_core.grammars[0];
+    assert!(grammar_accepts_str(int_g, "-0x10") && grammar_accepts_str(int_g, "+42"));
+    for bad in ["--5", "0x-5", "1a", "_0x10", "0_x10", "_-1"] {
+        assert!(!grammar_accepts_str(int_g, bad), "CST must reject {bad:?}");
+    }
+    verify_schema_uniform("schema3-edge-int", &int_core, &[("neg_hex", "-0x10"), ("pos", "+42")]);
+
+    // Schema 4: Restricted `/*[^*]*\*/` block comment + unterminated `/*` with `/` and `*` ops
+    //           across CoreEval == CST == Native == Lean + uniform Purdom/Codec/Tooling!
+    let block_cmt_src = r#"
+tokens StrictCmtLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] #[highlight(block_comment)] StrictBlk = "/\\*[^*]*\\*/",
+    #[highlight(number)] Num: Int = "[0-9]+",
+}
+enum SVal { N(Int), Div(SVal, SVal), Deref(SVal) }
+grammar StrictCmtLang : StrictCmtLex <-> SVal {
+    SVal {
+        Num(n) <-> SVal::N(n);
+        "*" e <-> SVal::Deref(e);
+        a "/" b <-> SVal::Div(a, b);
+    }
+}
+test restricted_block_and_unterminated {
+    (
+        StrictCmtLang_parse_str("/* ok */ 1"),
+        StrictCmtLang_parse_str("/* a * b */ 1"),
+        StrictCmtLang_parse_str("1 /*unclosed")
+    )
+}
+"#;
+    let blk_val = check_all_legs("restricted-block-comment", block_cmt_src, true, false);
+    assert!(
+        blk_val.contains("some(ctor(SVal::N(int(1))))")
+            && blk_val.matches("none").count() == 2,
+        "unexpected restricted block-comment result: {blk_val}"
+    );
+    let blk_core = check_and_elaborate(&parse_program(block_cmt_src).expect("parse blk")).expect("blk");
+    let blk_g = &blk_core.grammars[0];
+    assert!(!parse_grammar_cst_resilient(blk_g, "1 /*unclosed").is_ok());
+    assert!(!grammar_accepts_str(blk_g, "/* a * b */ 1"));
+    verify_schema_uniform("schema4-strict-block", &blk_core, &[("ok", "/* ok */ 1")]);
+
+    // Schema 5: Factored `Expr -> Atom -> "(" Expr ")"` `G_unparse` + `query` + `Result` AST field
+    //           (verifies factored parens on CoreEval & Native AND Tier-1 `slice_core_for_tier1_grammar`!).
+    let factored_src = r#"
+tokens FactLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[highlight(number)] Num: Int = "[0-9]+",
+}
+enum ExtraErr { Bad }
+struct UnusedRes { r: Result<Int, ExtraErr> }
+enum FactExpr {
+    Lit(Int),
+    Add(FactExpr, FactExpr),
+    Mul(FactExpr, FactExpr),
+    Wrap(UnusedRes),
+}
+machine DummyM {
+    tapes { x: U64 }
+    rule step { x: v => v + 1 }
+}
+query dummy_q(t: Trace<DummyM>) -> U64 { 0 }
+grammar FactLang : FactLex <-> FactExpr {
+    FactExpr {
+        a "*" b <-> FactExpr::Mul(a, b);
+        a "+" b <-> FactExpr::Add(a, b);
+        x:Atom <-> x;
+        precedence {
+            left FactExpr::Mul;
+            left FactExpr::Add;
+        }
+    }
+    Atom -> FactExpr {
+        Num(n) <-> FactExpr::Lit(n);
+        "(" e:FactExpr ")" <-> e;
+    }
+}
+test factored_unparse_parens {
+    let ast = FactExpr::Mul(FactExpr::Add(FactExpr::Lit(1), FactExpr::Lit(2)), FactExpr::Lit(3));
+    let txt = FactLang_unparse(ast);
+    (txt, FactLang_parse_str(txt))
+}
+"#;
+    let fact_core =
+        check_and_elaborate(&parse_program(factored_src).expect("parse factored")).expect("factored");
+    let fact_val = check_all_legs("factored-unparse", factored_src, false, false);
+    assert!(
+        fact_val.contains("FactExpr::Mul(ctor(FactExpr::Add("),
+        "factored G_unparse must parenthesize looser Add inside Mul: {fact_val}"
+    );
+    let fact_tree = parse_cst_lr(&fact_core.grammars[0], "(1 + 2) * 3").expect("CST factored");
+    let unparsed = unparse_ast(&fact_core.grammars[0], &fact_tree.ast).expect("unparse factored");
+    assert!(
+        unparsed.contains('(') && unparsed.contains(')'),
+        "cst::unparse_ast must insert parens via factored Atom nonterminal, got {unparsed:?}"
+    );
+    verify_schema_uniform("schema5-factored", &fact_core, &[("paren", "(1 + 2) * 3")]);
+    // Run full hillclimb audit (including Tier-1 `slice_core_for_tier1_grammar`) on a spec with
+    // `query` + `machine` + `Result` AST field!
+    let fact_dir = std::env::temp_dir().join(format!(
+        "kayo_adv_factored_slice_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&fact_dir);
+    std::fs::create_dir_all(fact_dir.join("corpus")).expect("mkdir fact_dir");
+    let fact_driver_spec = factored_src.replace(
+        "test factored_unparse_parens {\n    let ast = FactExpr::Mul(FactExpr::Add(FactExpr::Lit(1), FactExpr::Lit(2)), FactExpr::Lit(3));\n    let txt = FactLang_unparse(ast);\n    (txt, FactLang_parse_str(txt))\n}",
+        "pub fn eval_source(s: Str) -> Int { match (FactLang_parse_str(s)) { Option::Some(_) => 1, Option::None => 0 } }",
+    );
+    std::fs::write(fact_dir.join("spec.kayo"), fact_driver_spec).expect("write fact spec");
+    std::fs::write(fact_dir.join("corpus/c1.kayo"), "(1 + 2) * 3\n").expect("write c1");
+    std::fs::write(
+        fact_dir.join("hillclimb.toml"),
+        "[spec]\nentry = \"spec.kayo\"\ndriver = \"source\"\neval = \"eval_source\"\n[hillclimb]\ngrammar_class = \"lr1\"\ncodec_policy = \"roundtrip\"\n[[program]]\nid = \"c1\"\nfile = \"corpus/c1.kayo\"\nexpect = \"ok:int(1)\"\n",
+    )
+    .expect("write hillclimb.toml");
+    let fact_rep = run_audit(
+        &fact_dir,
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval, CompareLeg::Native],
+            legs_source: LegsSource::Cli,
+            run_mutations: false,
+            run_prove: false,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("run factored audit");
+    let _ = std::fs::remove_dir_all(&fact_dir);
+    assert!(
+        fact_rep.soundness_ok,
+        "Tier-1 slicer must handle specs with query/machine/Result without compile failure: {:?}",
+        fact_rep.gate_failures
+    );
+
+    // Schema 6: Non-C `#ff00aa` hex + `[ \t\r\n]{4}` fixed ws + `source_file` NT + `attribute` scope!
+    let non_c_tool_src = r##"
+tokens NonCToolLex {
+    #[skip] Ws4 = "[ \t\r\n]{4}",
+    #[highlight(attribute)] Attr: Str = "@[a-z]+",
+    #[highlight(hex)] Color: Str = "#[0-9a-fA-F]{6}",
+    #[highlight(number)] Float: Str = "[0-9]+\\.[0-9]+",
+}
+enum ToolAst {
+    Item(Str, Str, Str),
+}
+grammar NonCTool : NonCToolLex <-> ToolAst {
+    Source_File -> ToolAst {
+        Attr(a) Color(c) Float(f) <-> ToolAst::Item(a, c, f);
+    }
+}
+"##;
+    let nct_core =
+        check_and_elaborate(&parse_program(non_c_tool_src).expect("parse non-c tool")).expect("nct");
+    let nct_g = &nct_core.grammars[0];
+    // Fixed-length `[ \t\r\n]{4}` must NOT skip single space in cst_runtime!
+    assert!(!grammar_accepts_str(nct_g, "@a #ff00aa 1.5"));
+    assert!(grammar_accepts_str(nct_g, "@a    #ff00aa    1.5"));
+    verify_schema_uniform("schema6-non-c-tool", &nct_core, &[("sample", "@a    #ff00aa    1.5")]);
+
+    // Schema 7: Tier-0 `verify_core` invariant MUST reject dangling Struct/Enum/Machine on
+    //           `try_reseal` AND reject unembedded phantom `M__Inst`/`Pool__M`/`effect` value
+    //           params that Native/Lean cannot emit!
+    let bad_slice = fact_core.try_reseal(|draft| {
+        draft.machines.clear();
+    });
+    assert!(
+        bad_slice.is_err(),
+        "verify_core must reject dangling machine reference from retained `query dummy_q(t: Trace<DummyM>)`"
+    );
+    let phantom_mpe_src = r"
+effect Ping { fn ping() -> Int; }
+machine Worker {
+    tapes { count: U64 }
+    rule tick { count: c => c + 1 }
+}
+fn id_machine(m: Worker) -> Worker { m }
+test t { 1 }
+";
+    assert!(
+        check_and_elaborate(&parse_program(phantom_mpe_src).expect("parse phantom")).is_err(),
+        "verify_core must reject unembedded Worker__Inst that backends do not synthesize"
+    );
+}

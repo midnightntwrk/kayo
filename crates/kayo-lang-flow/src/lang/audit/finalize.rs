@@ -399,10 +399,27 @@ pub(super) fn finalize_audit_report(
         }
     }
     if plan.mutations.value {
+        let is_grammar_tag = |s: &str| {
+            let tag = s.split_once("::").map_or(s, |(_, m)| m);
+            tag.starts_with("grammar.")
+        };
+        let grammar_total = mutations
+            .killed_tags
+            .iter()
+            .chain(mutations.survived.iter())
+            .chain(mutations.inconclusive.keys())
+            .filter(|t| is_grammar_tag(t))
+            .count();
+        let non_grammar_total = mutations.total.saturating_sub(grammar_total);
+        let axis_label = if grammar_total > 0 {
+            format!("Mutant Kills (surface/core={non_grammar_total}, grammar={grammar_total})")
+        } else {
+            "Mutant Kills (surface AST + Core-IR)".to_owned()
+        };
         axes.push(AxisScore::build(
             "coverage",
             "mutations",
-            "Mutant Kills (surface AST + Core-IR)",
+            axis_label,
             false,
             mutations.killed,
             mutations.inconclusive.len(),
@@ -423,6 +440,11 @@ pub(super) fn finalize_audit_report(
         for s in &mutations.survived {
             let (cid, mtag) = s.split_once("::").unwrap_or((s.as_str(), ""));
             let is_lie = mutations.coverage_lies.contains(s);
+            let action = if mtag.starts_with("grammar.") {
+                format!("Add a corpus case exercising the grammar distinction `{mtag}`")
+            } else {
+                format!("Strengthen assertions in `{cid}` to kill `{mtag}`")
+            };
             gaps.push(GapItem {
                 severity: GapSeverity::Mutation,
                 axis: if is_lie {
@@ -437,7 +459,7 @@ pub(super) fn finalize_audit_report(
                 } else {
                     format!("Surviving mutant `{mtag}` in `{cid}`")
                 },
-                action: format!("Strengthen assertions in `{cid}` to kill `{mtag}`"),
+                action,
             });
         }
     }

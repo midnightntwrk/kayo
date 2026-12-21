@@ -143,7 +143,7 @@ pub(crate) fn child_contains_fmt_on_toggle(arena: &SyntaxArena, child: ArenaChil
 fn is_toggle_boundary(after: &str) -> bool {
     match after.chars().next() {
         None => true,
-        Some(c) => !c.is_ascii_alphanumeric() && c != '_',
+        Some(c) => !c.is_alphanumeric() && c != '_',
     }
 }
 
@@ -227,6 +227,49 @@ pub(crate) fn update_fmt_off_from_arena_child(
                 .iter()
                 .chain(arena.token_trailing(tid).iter())
             {
+                if item.is_comment()
+                    && let Some(toggle) = comment_toggles_fmt(item.text(src))
+                {
+                    state = toggle;
+                }
+            }
+        }
+    }
+    state
+}
+
+/// Updates `fmt_off` state across the interior trivia of an active `VerbatimNode`
+/// (everything strictly AFTER `first_tok`'s leading trivia and strictly BEFORE `last_tok`'s
+/// trailing trivia, which are handled by the caller and `pending_trailing` respectively).
+pub(crate) fn update_fmt_off_interior_node(
+    arena: &SyntaxArena,
+    node: crate::lang::syntax_tree::NodeId,
+    mut state: bool,
+) -> bool {
+    let n = arena.node(node);
+    if !n.has_comments() || n.first_tok == ARENA_NO_TOKEN {
+        return state;
+    }
+    let src = arena.source();
+    let first = n.first_tok as usize;
+    let last = n.last_tok as usize;
+    for idx in first..=last {
+        let tid = TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+        let t = arena.token(tid);
+        if !t.has_comments() {
+            continue;
+        }
+        if idx > first && t.has_leading_comment() {
+            for &item in arena.token_leading(tid) {
+                if item.is_comment()
+                    && let Some(toggle) = comment_toggles_fmt(item.text(src))
+                {
+                    state = toggle;
+                }
+            }
+        }
+        if idx < last && t.has_trailing_comment() {
+            for &item in arena.token_trailing(tid) {
                 if item.is_comment()
                     && let Some(toggle) = comment_toggles_fmt(item.text(src))
                 {

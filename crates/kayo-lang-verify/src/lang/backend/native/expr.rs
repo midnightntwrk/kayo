@@ -1301,6 +1301,15 @@ impl<'a> EmitCtx<'a> {
                 .collect();
             return format!("__kayo_fn_{callee}({})?", rendered.join(", "));
         }
+        if callee.ends_with("_unparse")
+            || callee.ends_with("_unparse_cst")
+            || callee.ends_with("_parse_str")
+            || callee.ends_with("_parse_cst")
+            || callee.ends_with("_lex")
+        {
+            let rendered: Vec<String> = args.iter().map(|a| self.emit_expr(a, None)).collect();
+            return format!("__kayo_fn_{callee}({})?", rendered.join(", "));
+        }
         let rendered: Vec<String> = args.iter().map(|a| self.emit_expr(a, None)).collect();
         format!("{}({})", bare_ident(callee), rendered.join(", "))
     }

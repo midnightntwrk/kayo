@@ -3,6 +3,7 @@
 //!
 //! Isolates all `std::fs` / `hillclimb.toml` lookups from pure CST formatting modules.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -22,12 +23,15 @@ pub fn register_corpus_files_resolver(resolver: CorpusFilesResolver) {
 #[derive(Debug, Default)]
 pub struct SourceCorpusExclusionCache {
     /// Ancestor directory containing `hillclimb.toml` -> cached excluded canonical files & dirs.
+    #[cfg(not(target_arch = "wasm32"))]
     manifests: BTreeMap<PathBuf, Option<ManifestExclusions>>,
-    /// Raw parent directory -> `(canonical_dir, nearest_manifest_dir)` so repeated files in the
-    /// same directory do zero `canonicalize` or `hillclimb.toml` `stat` syscalls.
-    dir_lookup: BTreeMap<PathBuf, (PathBuf, Option<PathBuf>)>,
+    /// Raw parent directory -> `(canonical_dir, ancestor_manifests)` so repeated non-symlink files
+    /// in the same directory do zero `canonicalize` or `hillclimb.toml` `stat` syscalls.
+    #[cfg(not(target_arch = "wasm32"))]
+    dir_lookup: BTreeMap<PathBuf, (PathBuf, Vec<PathBuf>)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 struct ManifestExclusions {
     files: BTreeSet<PathBuf>,
@@ -39,18 +43,40 @@ impl SourceCorpusExclusionCache {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             manifests: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             dir_lookup: BTreeMap::new(),
         }
     }
 
     /// Returns `true` when `path` belongs to a `driver = "source"` corpus declared by an ancestor
-    /// `hillclimb.toml` manifest, reusing both directory canonicalization and parsed manifests.
+    /// `hillclimb.toml` (or legacy `FLOW.toml`) manifest, reusing both directory canonicalization
+    /// and parsed manifests.
+    #[cfg(target_arch = "wasm32")]
+    pub fn is_excluded(&mut self, _path: &Path) -> bool {
+        false
+    }
+
+    /// Returns `true` when `path` belongs to a `driver = "source"` corpus declared by an ancestor
+    /// `hillclimb.toml` (or legacy `FLOW.toml`) manifest, reusing both directory canonicalization
+    /// and parsed manifests.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn is_excluded(&mut self, path: &Path) -> bool {
-        let Some(raw_parent) = path.parent() else {
+        // Resolve symlinks to their target path so a symlink outside a source corpus cannot
+        // bypass exclusion and overwrite a corpus file; regular files avoid per-file canonicalize.
+        let is_symlink = std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.file_type().is_symlink());
+        let resolved_symlink = if is_symlink {
+            std::fs::canonicalize(path).ok()
+        } else {
+            None
+        };
+        let effective_path = resolved_symlink.as_deref().unwrap_or(path);
+        let Some(raw_parent) = effective_path.parent() else {
             return false;
         };
-        let Some(file_name) = path.file_name() else {
+        let Some(file_name) = effective_path.file_name().map(std::ffi::OsStr::to_os_string) else {
             return false;
         };
         let parent_key = if raw_parent.as_os_str().is_empty() {
@@ -59,19 +85,22 @@ impl SourceCorpusExclusionCache {
             raw_parent.to_path_buf()
         };
 
-        let (canon_parent, manifest_dir) = if let Some(hit) = self.dir_lookup.get(&parent_key) {
+        let (canon_parent, manifest_paths) = if let Some(hit) = self.dir_lookup.get(&parent_key) {
             (hit.0.clone(), hit.1.clone())
         } else {
             let canon = std::fs::canonicalize(&parent_key)
                 .or_else(|_| std::path::absolute(&parent_key))
                 .unwrap_or_else(|_| parent_key.clone());
-            let mut found = None;
+            let mut found = Vec::new();
             let mut cur = Some(canon.as_path());
             while let Some(dir) = cur {
-                let candidate = dir.join("hillclimb.toml");
-                if candidate.is_file() {
-                    found = Some(dir.to_path_buf());
-                    break;
+                let hc = dir.join("hillclimb.toml");
+                if hc.is_file() {
+                    found.push(hc);
+                }
+                let flow = dir.join("FLOW.toml");
+                if flow.is_file() {
+                    found.push(flow);
                 }
                 cur = dir.parent();
             }
@@ -80,73 +109,133 @@ impl SourceCorpusExclusionCache {
             (canon, found)
         };
 
-        let Some(mdir) = manifest_dir else {
+        if manifest_paths.is_empty() {
             return false;
-        };
-        let abs_path = canon_parent.join(file_name);
-        let manifest_path = mdir.join("hillclimb.toml");
-        let entry = self
-            .manifests
-            .entry(mdir.clone())
-            .or_insert_with(|| load_manifest_exclusions(&manifest_path, &mdir));
-        entry.as_ref().is_some_and(|ex| {
-            ex.files.contains(&abs_path) || ex.dirs.iter().any(|d| abs_path.starts_with(d))
-        })
+        }
+        let abs_path = resolved_symlink.unwrap_or_else(|| canon_parent.join(file_name));
+        for manifest_path in manifest_paths {
+            let mdir = manifest_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf();
+            let entry = self
+                .manifests
+                .entry(manifest_path.clone())
+                .or_insert_with(|| load_manifest_exclusions(&manifest_path, &mdir));
+            if entry.as_ref().is_some_and(|ex| {
+                ex.files.contains(&abs_path) || ex.dirs.iter().any(|d| abs_path.starts_with(d))
+            }) {
+                return true;
+            }
+        }
+        false
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_manifest_exclusions(
     manifest_path: &Path,
     manifest_dir: &Path,
 ) -> Option<ManifestExclusions> {
-    if let Some(resolver) = CORPUS_FILES_RESOLVER.get()
-        && let Some(files) = resolver(manifest_path)
-    {
-        let mut set = BTreeSet::new();
-        for f in files {
-            if let Ok(c) = std::fs::canonicalize(&f) {
-                set.insert(c);
-            }
-            set.insert(f);
-        }
-        return Some(ManifestExclusions {
-            files: set,
-            dirs: Vec::new(),
-        });
-    }
-    let raw = std::fs::read_to_string(manifest_path).ok()?;
-    let table = raw.parse::<toml::Table>().ok()?;
-    let is_source_driver = table
-        .get("spec")
-        .and_then(toml::Value::as_table)
-        .and_then(|s| s.get("driver"))
-        .and_then(toml::Value::as_str)
-        == Some("source");
-    if !is_source_driver {
-        return None;
-    }
-    let programs = table.get("program").and_then(toml::Value::as_array)?;
     let mut files = BTreeSet::new();
     let mut dirs = Vec::new();
-    for prog in programs {
-        let Some(ptbl) = prog.as_table() else {
-            continue;
-        };
-        if let Some(rel) = ptbl.get("file").and_then(toml::Value::as_str) {
-            let candidate = manifest_dir.join(rel);
-            let norm = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-            if let Some(parent) = norm.parent()
-                && parent != manifest_dir
-            {
-                dirs.push(parent.to_path_buf());
+    if let Some(resolver) = CORPUS_FILES_RESOLVER.get()
+        && let Some(resolved_files) = resolver(manifest_path)
+    {
+        for f in resolved_files {
+            if let Ok(c) = std::fs::canonicalize(&f) {
+                files.insert(c);
             }
-            files.insert(norm);
+            files.insert(f);
         }
-        if let Some(rel_dir) = ptbl.get("dir").and_then(toml::Value::as_str) {
-            let candidate = manifest_dir.join(rel_dir);
-            let norm = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-            dirs.push(norm);
+        return if files.is_empty() {
+            None
+        } else {
+            Some(ManifestExclusions { files, dirs })
+        };
+    }
+    if let Ok(raw) = std::fs::read_to_string(manifest_path)
+        && let Ok(table) = raw.parse::<toml::Table>()
+    {
+        let is_source_driver = table
+            .get("spec")
+            .and_then(toml::Value::as_table)
+            .and_then(|s| s.get("driver"))
+            .and_then(toml::Value::as_str)
+            == Some("source");
+        if is_source_driver
+            && let Some(programs) = table.get("program").and_then(toml::Value::as_array)
+        {
+            for prog in programs {
+                let Some(ptbl) = prog.as_table() else {
+                    continue;
+                };
+                if let Some(rel) = ptbl.get("file").and_then(toml::Value::as_str) {
+                    let candidate = manifest_dir.join(rel);
+                    if let Ok(norm) = std::fs::canonicalize(&candidate) {
+                        files.insert(norm);
+                    }
+                    files.insert(candidate);
+                }
+                if let Some(arr) = ptbl.get("files").and_then(toml::Value::as_array) {
+                    for item in arr {
+                        if let Some(rel) = item.as_str() {
+                            let candidate = manifest_dir.join(rel);
+                            if let Ok(norm) = std::fs::canonicalize(&candidate) {
+                                files.insert(norm);
+                            }
+                            files.insert(candidate);
+                        }
+                    }
+                }
+                if let Some(rel_dir) = ptbl.get("dir").and_then(toml::Value::as_str) {
+                    let candidate = manifest_dir.join(rel_dir);
+                    let norm = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                    dirs.push(norm);
+                }
+                if let Some(rel_proj) = ptbl.get("project").and_then(toml::Value::as_str) {
+                    let candidate = manifest_dir.join(rel_proj);
+                    let proj_dir = if candidate.is_file()
+                        || candidate.extension().is_some_and(|e| e == "toml")
+                    {
+                        candidate
+                            .parent()
+                            .map_or_else(|| candidate.clone(), Path::to_path_buf)
+                    } else {
+                        candidate
+                    };
+                    let norm = std::fs::canonicalize(&proj_dir).unwrap_or(proj_dir);
+                    dirs.push(norm);
+                }
+            }
         }
+        // Fallback when no external corpus resolver is registered: exclude negative
+        // `[hillclimb] compiler_cases` (or legacy `[audit] compiler_cases`) fixtures.
+        for section in ["hillclimb", "audit"] {
+            if let Some(cases) = table
+                .get(section)
+                .and_then(toml::Value::as_table)
+                .and_then(|t| t.get("compiler_cases"))
+                .and_then(toml::Value::as_array)
+            {
+                for cc in cases {
+                    if let Some(rel) = cc
+                        .as_table()
+                        .and_then(|t| t.get("file"))
+                        .and_then(toml::Value::as_str)
+                    {
+                        let candidate = manifest_dir.join(rel);
+                        if let Ok(norm) = std::fs::canonicalize(&candidate) {
+                            files.insert(norm);
+                        }
+                        files.insert(candidate);
+                    }
+                }
+            }
+        }
+    }
+    if files.is_empty() && dirs.is_empty() {
+        return None;
     }
     Some(ManifestExclusions { files, dirs })
 }

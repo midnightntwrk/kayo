@@ -9,7 +9,7 @@
 //! 2. **Canonical AST roundtrip**: `parse_str(unparse(ast)) == Some(ast)` with automatic minimal
 //!    parenthesization derived directly from the grammar's `precedence { ... }` table.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::val::Val;
 use crate::lang::core_ir::{
     Assoc, CoreGrammar, CoreGrammarRule, CoreNonTerm, GrammarItem, GrammarRepeat, GrammarRhs,
-    IntWidth, TypeExpr,
+    IntWidth,
 };
 use crate::lang::cst_runtime::{ArenaTriviaSpan, CompiledGrammarRuntime, PackedAction};
 use crate::lang::grammar_lr::{
@@ -159,19 +159,8 @@ fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -
         CfgTerm::Eof => Some(Val::Unit),
         CfgTerm::Lit(_) => Some(Val::Str(text.to_owned())),
         CfgTerm::Tok(tname) => {
-            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname)
-                && matches!(
-                    spec.ty,
-                    TypeExpr::Int
-                        | TypeExpr::U8
-                        | TypeExpr::U16
-                        | TypeExpr::U32
-                        | TypeExpr::U64
-                        | TypeExpr::I64
-                        | TypeExpr::U256
-                )
-            {
-                return crate::lang::grammar_lr::parse_int_token_for_type(&spec.ty, text);
+            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname) {
+                return crate::lang::grammar_lr::parse_token_val_for_type(&spec.ty, text);
             }
             Some(Val::Str(text.to_owned()))
         }
@@ -438,8 +427,9 @@ pub fn unparse_ast(g: &CoreGrammar, ast: &Val) -> Option<String> {
     let nt_map: BTreeMap<&str, &CoreNonTerm> =
         g.nonterms.iter().map(|nt| (nt.name.as_str(), nt)).collect();
     let mut toks = Vec::new();
-    unparse_nt(g, &nt_map, start_nt, ast, None, &mut toks)?;
-    Some(join_tokens_safely(&toks))
+    let mut active_pt = Vec::new();
+    unparse_nt(g, &nt_map, start_nt, ast, None, 0, &mut active_pt, &mut toks)?;
+    Some(join_tokens_safely(g, &toks))
 }
 
 #[derive(Clone, Copy)]
@@ -449,23 +439,60 @@ struct ParentPrec {
     is_right_child: bool,
 }
 
-fn find_bracket_delims(nt: &CoreNonTerm) -> Option<(&str, &str)> {
-    for r in &nt.rules {
-        if let GrammarRhs::BracketVar(_) = &r.rhs
-            && let [
-                GrammarItem::Lit(open),
-                GrammarItem::NonTerm(_)
-                | GrammarItem::TypedNonTerm {
-                    repeat: GrammarRepeat::One,
-                    ..
-                },
-                GrammarItem::Lit(close),
-            ] = r.items.as_slice()
-        {
-            return Some((open.as_str(), close.as_str()));
+/// Finds grouping bracket delimiters `open e close <-> e;` reachable from `nt` either directly
+/// or through single-item pass-through nonterminals (e.g. `Expr -> Atom -> "(" Expr ")"`).
+#[must_use]
+pub fn find_bracket_delims<'a>(
+    g: &'a CoreGrammar,
+    nt: &'a CoreNonTerm,
+) -> Option<(&'a str, &'a str)> {
+    fn search<'a>(
+        g: &'a CoreGrammar,
+        cur: &'a CoreNonTerm,
+        target: &str,
+        visited: &mut BTreeSet<&'a str>,
+    ) -> Option<(&'a str, &'a str)> {
+        if !visited.insert(cur.name.as_str()) {
+            return None;
         }
+        for r in &cur.rules {
+            if let GrammarRhs::BracketVar(_) = &r.rhs
+                && let [GrammarItem::Lit(open), mid, GrammarItem::Lit(close)] = r.items.as_slice()
+            {
+                let matches_target = match mid {
+                    GrammarItem::NonTerm(_) => cur.name == target,
+                    GrammarItem::TypedNonTerm {
+                        nonterm,
+                        repeat: GrammarRepeat::One,
+                        ..
+                    } => nonterm == target,
+                    _ => false,
+                };
+                if matches_target {
+                    return Some((open.as_str(), close.as_str()));
+                }
+            }
+        }
+        // Follow single-item pass-through rules (`x:SubNt <-> x;`) to factored atom nonterminals.
+        for r in &cur.rules {
+            if let GrammarRhs::BracketVar(_) = &r.rhs
+                && let [
+                    GrammarItem::TypedNonTerm {
+                        nonterm,
+                        repeat: GrammarRepeat::One,
+                        ..
+                    },
+                ] = r.items.as_slice()
+                && let Some(sub) = g.nonterms.iter().find(|candidate| candidate.name == *nonterm)
+                && let Some(delims) = search(g, sub, target, visited)
+            {
+                return Some(delims);
+            }
+        }
+        None
     }
-    None
+    let mut visited = BTreeSet::new();
+    search(g, nt, &nt.name, &mut visited)
 }
 
 fn needs_parens(rule: &CoreGrammarRule, parent: Option<ParentPrec>) -> bool {
@@ -490,18 +517,26 @@ fn needs_parens(rule: &CoreGrammarRule, parent: Option<ParentPrec>) -> bool {
     }
 }
 
+const MAX_UNPARSE_DEPTH: usize = 256;
+
 #[expect(
     clippy::too_many_lines,
-    reason = "recursive precedence-aware AST-to-token unparser across all EBNF forms"
+    clippy::too_many_arguments,
+    reason = "recursive precedence-aware AST-to-token unparser across all EBNF forms with cycle guard"
 )]
-fn unparse_nt(
+fn unparse_nt<'a>(
     g: &CoreGrammar,
-    nt_map: &BTreeMap<&str, &CoreNonTerm>,
-    nt: &CoreNonTerm,
+    nt_map: &BTreeMap<&'a str, &'a CoreNonTerm>,
+    nt: &'a CoreNonTerm,
     val: &Val,
     parent: Option<ParentPrec>,
+    depth: usize,
+    active_pass_through: &mut Vec<&'a str>,
     out: &mut Vec<String>,
 ) -> Option<()> {
+    if depth >= MAX_UNPARSE_DEPTH {
+        return None;
+    }
     // 1. Try direct constructor rules (`Ctor` / `UnitCtor`) in this nonterminal first.
     for rule in &nt.rules {
         let bindings = match (&rule.rhs, val) {
@@ -529,7 +564,11 @@ fn unparse_nt(
 
         let mut trial = Vec::new();
         let wrap = needs_parens(rule, parent);
-        let delims = if wrap { find_bracket_delims(nt) } else { None };
+        let delims = if wrap {
+            find_bracket_delims(g, nt)
+        } else {
+            None
+        };
         if let Some((open, _)) = delims {
             trial.push(open.to_owned());
         }
@@ -539,7 +578,15 @@ fn unparse_nt(
             .items
             .iter()
             .enumerate()
-            .filter_map(|(i, it)| matches!(it, GrammarItem::NonTerm(_)).then_some(i))
+            .filter_map(|(i, it)| match it {
+                GrammarItem::NonTerm(_) => Some(i),
+                GrammarItem::TypedNonTerm {
+                    nonterm,
+                    repeat: GrammarRepeat::One,
+                    ..
+                } if nonterm == &nt.name => Some(i),
+                _ => None,
+            })
             .collect();
         let first_nt_pos = nt_positions.first().copied();
 
@@ -572,7 +619,19 @@ fn unparse_nt(
                     } else {
                         None
                     };
-                    if unparse_nt(g, nt_map, nt, arg_val, child_parent, &mut trial).is_none() {
+                    let mut child_pt = Vec::new();
+                    if unparse_nt(
+                        g,
+                        nt_map,
+                        nt,
+                        arg_val,
+                        child_parent,
+                        depth + 1,
+                        &mut child_pt,
+                        &mut trial,
+                    )
+                    .is_none()
+                    {
                         ok = false;
                         break;
                     }
@@ -587,7 +646,44 @@ fn unparse_nt(
                         ok = false;
                         break;
                     };
-                    if unparse_typed_item(g, nt_map, nonterm, repeat, arg_val, &mut trial).is_none()
+                    let mut child_pt = Vec::new();
+                    if matches!(repeat, GrammarRepeat::One) && nonterm == &nt.name {
+                        let is_right = first_nt_pos.is_some_and(|fp| idx > fp);
+                        let child_parent = if rule.level > 0 {
+                            Some(ParentPrec {
+                                level: rule.level,
+                                assoc: rule.assoc,
+                                is_right_child: is_right,
+                            })
+                        } else {
+                            None
+                        };
+                        if unparse_nt(
+                            g,
+                            nt_map,
+                            nt,
+                            arg_val,
+                            child_parent,
+                            depth + 1,
+                            &mut child_pt,
+                            &mut trial,
+                        )
+                        .is_none()
+                        {
+                            ok = false;
+                            break;
+                        }
+                    } else if unparse_typed_item(
+                        g,
+                        nt_map,
+                        nonterm,
+                        repeat,
+                        arg_val,
+                        depth + 1,
+                        &mut child_pt,
+                        &mut trial,
+                    )
+                    .is_none()
                     {
                         ok = false;
                         break;
@@ -609,17 +705,30 @@ fn unparse_nt(
         }
     }
 
-    // 2. Try pass-through wrapper rules (`x:SubNt <-> x;` or `"(" e ")" <-> e;` / `"else" e:If <-> e;`).
+    // 2. Try pass-through wrapper rules (`x:SubNt <-> x;` or `"(" e ")" <-> e;` / `"else" e:If <-> e;`)
+    //    guarded against mutual pass-through cycles (`A <-> B <-> A`, `GGEN-1`).
+    if active_pass_through.contains(&nt.name.as_str()) {
+        return None;
+    }
+    active_pass_through.push(nt.name.as_str());
+    let mut found = None;
     for rule in &nt.rules {
         let GrammarRhs::BracketVar(bvar) = &rule.rhs else {
             continue;
         };
         // Skip self-recursive grouping brackets like `"(" e ")" <-> e;` to prevent infinite loops!
-        if rule
-            .items
-            .iter()
-            .any(|it| matches!(it, GrammarItem::NonTerm(v) if v == bvar))
-        {
+        if rule.items.iter().any(|it| {
+            matches!(it, GrammarItem::NonTerm(v) if v == bvar)
+                || matches!(
+                    it,
+                    GrammarItem::TypedNonTerm {
+                        var,
+                        nonterm,
+                        repeat: GrammarRepeat::One,
+                        ..
+                    } if var == bvar && nonterm == &nt.name
+                )
+        }) {
             continue;
         }
         let mut trial = Vec::new();
@@ -640,7 +749,18 @@ fn unparse_nt(
                     repeat,
                     ..
                 } if var == bvar => {
-                    if unparse_typed_item(g, nt_map, nonterm, repeat, val, &mut trial).is_none() {
+                    if unparse_typed_item(
+                        g,
+                        nt_map,
+                        nonterm,
+                        repeat,
+                        val,
+                        depth + 1,
+                        active_pass_through,
+                        &mut trial,
+                    )
+                    .is_none()
+                    {
                         ok = false;
                         break;
                     }
@@ -653,24 +773,28 @@ fn unparse_nt(
         }
         if ok {
             out.extend(trial);
-            return Some(());
+            found = Some(());
+            break;
         }
     }
-
-    None
+    active_pass_through.pop();
+    found
 }
 
-fn unparse_typed_item(
+#[expect(clippy::too_many_arguments, reason = "internal recursive EBNF unparse helper")]
+fn unparse_typed_item<'a>(
     g: &CoreGrammar,
-    nt_map: &BTreeMap<&str, &CoreNonTerm>,
+    nt_map: &BTreeMap<&'a str, &'a CoreNonTerm>,
     target: &str,
     repeat: &GrammarRepeat,
     val: &Val,
+    depth: usize,
+    active_pass_through: &mut Vec<&'a str>,
     out: &mut Vec<String>,
 ) -> Option<()> {
-    let emit_single = |v: &Val, dst: &mut Vec<String>| -> Option<()> {
+    let mut emit_single = |v: &Val, dst: &mut Vec<String>| -> Option<()> {
         if let Some(&sub_nt) = nt_map.get(target) {
-            unparse_nt(g, nt_map, sub_nt, v, None, dst)
+            unparse_nt(g, nt_map, sub_nt, v, None, depth, active_pass_through, dst)
         } else {
             let txt = unparse_token_val(g, target, v)?;
             dst.push(txt);
@@ -737,21 +861,74 @@ fn unparse_typed_item(
     }
 }
 
-fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<String> {
+/// Returns `true` when `spec` represents a hexadecimal numeric token (via `#[highlight(hex)]`
+/// or DFA acceptance of `"0x1"` while rejecting plain `"1"`).
+#[must_use]
+pub fn is_hex_token_spec(g: &CoreGrammar, spec: &crate::lang::core_ir::CoreTokenSpec) -> bool {
+    if spec.scope == "hex" {
+        return true;
+    }
+    if let Some(dfa) = g.token_dfas.get(&spec.name) {
+        return dfa.matches_exact("0x1") && !dfa.matches_exact("1");
+    }
+    crate::lang::grammar_lr::token_matches_spec(spec, "0x1")
+        && !crate::lang::grammar_lr::token_matches_spec(spec, "1")
+}
+
+/// Formats a typed [`Val`] for token `tok_name` in `g`, shared across `cst`, `grammar_ddg`, and
+/// codec verification.
+#[must_use]
+pub fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<String> {
     let spec = g.tokens.iter().find(|t| t.name == tok_name);
+    let is_hex = spec.is_some_and(|s| is_hex_token_spec(g, s));
     match val {
-        Val::Z(n) if spec.is_some_and(|s| s.pattern.starts_with("0x")) => Some(format!("0x{n:x}")),
-        Val::Z(n) => Some(n.to_string()),
-        Val::Int(_, n) => {
-            if let Some(sp) = spec
-                && sp.pattern.starts_with("0x")
-            {
-                return Some(format!("0x{n:x}"));
+        Val::Z(n) if is_hex => {
+            if n.negative() {
+                return None;
             }
-            Some(n.to_string())
+            Some(format!("0x{n:x}"))
+        }
+        Val::Z(n) => Some(n.to_string()),
+        Val::Int(_, n) if is_hex => {
+            if *n < 0 {
+                return None;
+            }
+            Some(format!("0x{n:x}"))
+        }
+        Val::Int(_, n) => Some(n.to_string()),
+        Val::U256(u) if is_hex => {
+            let [l0, l1, l2, l3] = u.0;
+            let hex = if l3 != 0 {
+                format!("0x{l3:x}{l2:016x}{l1:016x}{l0:016x}")
+            } else if l2 != 0 {
+                format!("0x{l2:x}{l1:016x}{l0:016x}")
+            } else if l1 != 0 {
+                format!("0x{l1:x}{l0:016x}")
+            } else {
+                format!("0x{l0:x}")
+            };
+            Some(hex)
+        }
+        Val::U256(u) => Some(u.to_string()),
+        Val::Bool(b) => {
+            let s = if *b { "true" } else { "false" };
+            if let Some(dfa) = g.token_dfas.get(tok_name) {
+                if !dfa.matches_exact(s) {
+                    return None;
+                }
+            } else if let Some(sp) = spec
+                && !crate::lang::grammar_lr::token_matches_spec(sp, s)
+            {
+                return None;
+            }
+            Some(s.to_owned())
         }
         Val::Str(s) => {
-            if let Some(sp) = spec
+            if let Some(dfa) = g.token_dfas.get(tok_name) {
+                if !dfa.matches_exact(s) {
+                    return None;
+                }
+            } else if let Some(sp) = spec
                 && !crate::lang::grammar_lr::token_matches_spec(sp, s)
             {
                 return None;
@@ -762,15 +939,133 @@ fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<Strin
     }
 }
 
-/// Join emitted tokens with minimal spaces so adjacent tokens never accidentally glue together
-/// during re-scanning (e.g. `ident`+`ident`, `>`+`>` in nested generics if separated, `-`+`-`).
-fn join_tokens_safely(toks: &[String]) -> String {
+/// Single-source-of-truth literal classifier shared by `CoreEval`, `Native`, `Lean`, and
+/// `ToolingLayer` (`GGEN-3` / `FMT-31b`): prevents keyword/operator/punctuation drift across
+/// backends and includes EBNF `Sep0`/`Sep1` separators.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrammarLiteralClasses {
+    /// Identifier-shaped literals (e.g. `fn`, `u8`, `f32`).
+    pub keywords: std::collections::BTreeSet<String>,
+    /// Symbolic or multi-char operator literals (e.g. `+`, `->`, `::`).
+    pub operators: std::collections::BTreeSet<String>,
+    /// Single-character delimiter/separator punctuation literals (`( ) { } [ ] , ;`).
+    pub punctuation: std::collections::BTreeSet<String>,
+}
+
+/// Classifies a single grammar literal string into `"punctuation"`, `"keyword"`, or `"operator"`.
+#[must_use]
+pub fn classify_grammar_literal(lit: &str) -> &'static str {
+    if matches!(lit, "(" | ")" | "{" | "}" | "[" | "]" | "," | ";") {
+        return "punctuation";
+    }
+    let bs = lit.as_bytes();
+    if bs
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && bs.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return "keyword";
+    }
+    "operator"
+}
+
+impl GrammarLiteralClasses {
+    /// Collects and classifies every literal across `g.rules` and `g.nonterms` (including EBNF
+    /// `Sep0`/`Sep1` separators).
+    #[must_use]
+    pub fn from_grammar(g: &CoreGrammar) -> Self {
+        let mut out = Self::default();
+        let mut insert_lit = |lit: &str| match classify_grammar_literal(lit) {
+            "punctuation" => {
+                out.punctuation.insert(lit.to_owned());
+            }
+            "keyword" => {
+                out.keywords.insert(lit.to_owned());
+            }
+            _ => {
+                out.operators.insert(lit.to_owned());
+            }
+        };
+        for r in g
+            .rules
+            .iter()
+            .chain(g.nonterms.iter().flat_map(|nt| nt.rules.iter()))
+        {
+            for it in &r.items {
+                match it {
+                    GrammarItem::Lit(lit) => insert_lit(lit),
+                    GrammarItem::TypedNonTerm {
+                        repeat:
+                            GrammarRepeat::Sep0(sep)
+                            | GrammarRepeat::Sep1(sep)
+                            | GrammarRepeat::Sep0Trailing(sep)
+                            | GrammarRepeat::Sep1Trailing(sep),
+                        ..
+                    } => insert_lit(sep),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns the literal highlight scope for `tok`, or `None` if `tok` is not a grammar literal.
+    #[must_use]
+    pub fn classify(&self, tok: &str) -> Option<&'static str> {
+        if self.punctuation.contains(tok) {
+            Some("punctuation")
+        } else if self.keywords.contains(tok) {
+            Some("keyword")
+        } else if self.operators.contains(tok) {
+            Some("operator")
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns the preferred whitespace separator skipped by `g` (e.g. `" "`, `"\t"`, `"\n"`), or `""`
+/// when `g` declares explicit `#[skip]` tokens none of which skip whitespace (matching `CoreEval`,
+/// `cst_runtime`, `Native`, and `Lean`, where zero `#[skip]` tokens implicitly skip ASCII
+/// whitespace).
+#[must_use]
+pub fn grammar_unparse_sep(g: &CoreGrammar) -> &'static str {
+    if !g.tokens.iter().any(|t| t.is_skip) {
+        return " ";
+    }
+    for candidate in [" ", "\t", "\n"] {
+        for tok in &g.tokens {
+            if !tok.is_skip {
+                continue;
+            }
+            if let Some(dfa) = g.token_dfas.get(&tok.name) {
+                if dfa.matches_exact(candidate) {
+                    return candidate;
+                }
+            } else if crate::lang::grammar_lr::token_matches_spec(tok, candidate) {
+                return candidate;
+            }
+        }
+    }
+    ""
+}
+
+/// Join emitted tokens with minimal spaces when the grammar skips whitespace, or directly when
+/// the grammar is whitespace-free.
+#[must_use]
+pub fn join_tokens_safely(g: &CoreGrammar, toks: &[String]) -> String {
+    let sep = grammar_unparse_sep(g);
     let mut out = String::new();
-    for (i, tok) in toks.iter().enumerate() {
-        if i > 0 && !tok.is_empty() {
-            out.push(' ');
+    let mut emitted = false;
+    for tok in toks {
+        if tok.is_empty() {
+            continue;
+        }
+        if emitted && !sep.is_empty() {
+            out.push_str(sep);
         }
         out.push_str(tok);
+        emitted = true;
     }
     out
 }
@@ -1338,6 +1633,79 @@ pub(crate) fn parse_grammar_cst_with_runtime(
     parse_grammar_cst_with_runtime_and_lr_hits(rt, src, build_ast, None)
 }
 
+/// Fast zero-allocation LR(1) acceptance predicate: aborts immediately on the first
+/// `PackedAction::Error` or missing `goto` with ZERO `SyntaxArena` allocation and ZERO 500-node
+/// CPCT+ error recovery BFS (`GGEN-1` / `GGEN-4` negative probe & mutant classification fast path).
+#[must_use]
+pub(crate) fn accepts_grammar_str(rt: &CompiledGrammarRuntime, src: &str) -> bool {
+    let mut state_stack: Vec<usize> = Vec::with_capacity(64);
+    state_stack.push(0);
+    let (mut tok_start, _) = rt.skip_trivia_fast_flagged(src, 0);
+    if rt.has_unterminated_block_comment_at(src, tok_start) {
+        return false;
+    }
+    let mut cached_la: Option<(u32, Option<(usize, usize)>)> = None;
+    let mut steps = 0usize;
+    let max_steps = src.len().saturating_mul(16).max(256);
+
+    while steps < max_steps {
+        steps += 1;
+        let state = *state_stack.last().unwrap_or(&0);
+        let cur_cls = rt.lex_class[state];
+        let tok_res = match cached_la {
+            Some((cls, res)) if cls == cur_cls => res,
+            _ => {
+                let res = rt.scan_token_at(state, src, tok_start);
+                cached_la = Some((cur_cls, res));
+                res
+            }
+        };
+        let action = tok_res.map_or(PackedAction::Error, |(tid, _)| rt.action(state, tid));
+        match (tok_res, action) {
+            (Some((tid, next_pos)), PackedAction::Shift(next_state)) => {
+                let text = src.get(tok_start..next_pos).unwrap_or("");
+                if !rt.token_val_is_valid(tid, text) {
+                    return false;
+                }
+                let (after_gap, _) = rt.skip_trivia_fast_flagged(src, next_pos);
+                if rt.has_unterminated_block_comment_at(src, after_gap) {
+                    return false;
+                }
+                tok_start = after_gap;
+                state_stack.push(next_state as usize);
+                cached_la = None;
+            }
+            (_, PackedAction::Reduce(prod_idx_u32)) => {
+                let prod = &rt.table.cfg.prods[prod_idx_u32 as usize];
+                let pop_n = prod.rhs.len();
+                if state_stack.len() <= pop_n {
+                    return false;
+                }
+                if matches!(prod.action, CfgAction::Accept) {
+                    return true;
+                }
+                state_stack.truncate(state_stack.len() - pop_n);
+                let top = *state_stack.last().unwrap_or(&0);
+                let Some(next_state) = rt.goto(top, prod.lhs) else {
+                    return false;
+                };
+                state_stack.push(next_state);
+            }
+            (_, PackedAction::Accept) => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Public fast LR(1) acceptance predicate for any [`CoreGrammar`] (zero `SyntaxArena` / CPCT+
+/// error-recovery allocation).
+#[must_use]
+pub fn grammar_accepts_str(g: &CoreGrammar, src: &str) -> bool {
+    let rt = g.runtime_cache.runtime(g);
+    accepts_grammar_str(&rt, src)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "shift-reduce flat-arena CST builder with lookahead cache, CPCT+ recovery, and FIRST-set sync"
@@ -1361,6 +1729,20 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
     let mut diagnostics: Vec<GrammarParseDiagnostic> = Vec::new();
 
     let (mut tok_start, lead_non_ws) = rt.skip_trivia_fast_flagged(src, 0);
+    if rt.has_unterminated_block_comment_at(src, tok_start) {
+        let (line, col) = line_col_at(src, tok_start);
+        diagnostics.push(GrammarParseDiagnostic {
+            message: "unterminated block comment".to_owned(),
+            span: NodeSpan {
+                start: tok_start,
+                end: src.len(),
+                line,
+                col,
+            },
+            repair: String::new(),
+        });
+        val_stack = None;
+    }
     let mut pending_leading =
         rt.push_leading_trivia_arena(src, 0, tok_start, lead_non_ws, &mut arena.trivia);
     let mut cached_la: Option<(u32, Option<(usize, usize)>)> = None;
@@ -1391,15 +1773,52 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
 
         match (tok_res, action) {
             (Some((tid, next_pos)), PackedAction::Shift(next_state)) => {
+                let text = src.get(tok_start..next_pos).unwrap_or("");
                 if let Some(vs) = &mut val_stack {
-                    let text = src.get(tok_start..next_pos).unwrap_or("");
                     if let Some(v) = rt.token_val(tid, text) {
                         vs.push(v);
                     } else {
                         val_stack = None;
+                        let (line, col) = line_col_at(src, tok_start);
+                        diagnostics.push(GrammarParseDiagnostic {
+                            message: format!("token `{text}` value out of range"),
+                            span: NodeSpan {
+                                start: tok_start,
+                                end: next_pos,
+                                line,
+                                col,
+                            },
+                            repair: String::new(),
+                        });
                     }
+                } else if !rt.token_val_is_valid(tid, text) {
+                    let (line, col) = line_col_at(src, tok_start);
+                    diagnostics.push(GrammarParseDiagnostic {
+                        message: format!("token `{text}` value out of range"),
+                        span: NodeSpan {
+                            start: tok_start,
+                            end: next_pos,
+                            line,
+                            col,
+                        },
+                        repair: String::new(),
+                    });
                 }
                 let (after_gap, gap_non_ws) = rt.skip_trivia_fast_flagged(src, next_pos);
+                if rt.has_unterminated_block_comment_at(src, after_gap) {
+                    let (line, col) = line_col_at(src, after_gap);
+                    diagnostics.push(GrammarParseDiagnostic {
+                        message: "unterminated block comment".to_owned(),
+                        span: NodeSpan {
+                            start: after_gap,
+                            end: src.len(),
+                            line,
+                            col,
+                        },
+                        repair: String::new(),
+                    });
+                    val_stack = None;
+                }
                 let (trail_span, next_lead) = rt.push_roslyn_gap_arena(
                     src,
                     next_pos,

@@ -170,19 +170,28 @@ impl KayoInt {
         }
     }
 
-    /// Parse a Kayo integer token: `_` separators, at most one leading `-`, then either decimal
-    /// digits or `0x`/`0X` followed by hexadecimal digits.
+    /// Parse a Kayo integer token under the exact 5-leg contract: optional single leading
+    /// `'-'` or `'+'`, optional `"0x"`/`"0X"` hex prefix, followed by non-empty unsigned digits
+    /// with `'_'` separators permitted only inside the digit body.
     #[must_use]
     pub fn parse_int_token(s: &str) -> Option<Self> {
-        let clean: alloc::string::String = s.chars().filter(|&c| c != '_').collect();
-        let (negative, rest) = match clean.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, clean.as_str()),
+        let (negative, after_sign) = if let Some(rest) = s.strip_prefix('-') {
+            (true, rest)
+        } else if let Some(rest) = s.strip_prefix('+') {
+            (false, rest)
+        } else {
+            (false, s)
         };
-        let magnitude = match rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
-            Some(hex) => Self::from_str_radix(hex, 16)?,
-            None => Self::from_str_radix(rest, 10)?,
+        let (radix, raw_digits) = if let Some(hex) = after_sign
+            .strip_prefix("0x")
+            .or_else(|| after_sign.strip_prefix("0X"))
+        {
+            (16, hex)
+        } else {
+            (10, after_sign)
         };
+        let digits: alloc::string::String = raw_digits.chars().filter(|&c| c != '_').collect();
+        let magnitude = Self::from_str_radix(&digits, radix)?;
         Some(if negative { -magnitude } else { magnitude })
     }
 
@@ -554,6 +563,9 @@ mod tests {
     fn int_token_parsing_refuses_double_signs() {
         for (token, expected) in [
             ("5", 5),
+            ("+1", 1),
+            ("+42", 42),
+            ("+0x1f", 31),
             ("-5", -5),
             ("1_000", 1000),
             ("-0x1f", -31),
@@ -563,7 +575,8 @@ mod tests {
             assert_eq!(Z::parse_int_token(token), Some(Z::from(expected)), "{token}");
         }
         for invalid in [
-            "--1", "+-1", "-+1", "+1", "-0x-1", "0x-1", "0x+1", "-", "0x", "-0x", "", "_", "1-",
+            "--1", "++1", "+-1", "-+1", "-0x-1", "0x-1", "0x+1", "-", "+", "0x", "-0x", "+0x", "",
+            "_", "_-1", "_0x10", "0_x10", "1-",
         ] {
             assert_eq!(Z::parse_int_token(invalid), None, "{invalid}");
         }

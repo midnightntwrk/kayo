@@ -221,6 +221,12 @@ pub enum FormatError {
         /// Comment divergence diagnostic.
         detail: String,
     },
+    /// Formatted output modified text inside a `kayo-fmt: off .. on` verbatim region.
+    #[error("formatter self-check failed: verbatim region drifted ({detail})")]
+    VerbatimMismatch {
+        /// Verbatim divergence diagnostic.
+        detail: String,
+    },
     /// A second pass over the formatted output did not produce identical bytes.
     #[error("formatter self-check failed: output is not idempotent on second pass ({detail})")]
     NotIdempotent {
@@ -363,6 +369,11 @@ fn format_parsed_detailed_with_mutant(
 
     if let Err(detail) = check_comment_attachment_fidelity_arena(&before.arena, &after.arena) {
         return Err(FormatError::CommentMismatch { detail });
+    }
+    if let Err(detail) =
+        oracle::check_verbatim_regions_fidelity_arena(&before.arena, &after.arena)
+    {
+        return Err(FormatError::VerbatimMismatch { detail });
     }
 
     // Parser-Determinism Fast Oracle: when `tokens_identical` is true, two deterministic parses

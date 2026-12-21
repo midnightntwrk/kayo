@@ -1,0 +1,39 @@
+// 224: Normative multi-leg parity for signed, hexadecimal, and malformed integer grammar tokens
+// (`-0x10`, `+42`, `--5`, `0x-5`, `1a`, `_0x10`, `0_x10`, `_-1`) across CoreEval, Native, Lean,
+// Symbolic, and self-hosted `semantics/kayo-lang`.
+
+tokens EdgeIntLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(number)]
+    Num: Int = "[-+0-9a-fA-FxX_]+",
+}
+
+enum EdgeInt {
+    N(Int),
+}
+
+grammar EdgeIntLang: EdgeIntLex <-> EdgeInt {
+    EdgeInt {
+        Num(n) <-> EdgeInt::N(n);
+    }
+}
+
+test grammar_signed_hex_and_edge_ints {
+    let ok_neg_hex = EdgeIntLang_parse(["-0x10"]);
+    let ok_pos = EdgeIntLang_parse(["+42"]);
+    let bad_dbl = EdgeIntLang_parse(["--5"]);
+    let bad_hex_sign = EdgeIntLang_parse(["0x-5"]);
+    let bad_alpha = EdgeIntLang_parse(["1a"]);
+    let bad_us_hex = EdgeIntLang_parse(["_0x10"]);
+    let bad_us_mid = EdgeIntLang_parse(["0_x10"]);
+    let bad_us_sign = EdgeIntLang_parse(["_-1"]);
+    (
+        (ok_neg_hex, ok_pos),
+        (
+            (bad_dbl, bad_hex_sign),
+            (bad_alpha, bad_us_hex),
+            (bad_us_mid, bad_us_sign),
+        ),
+    )
+}

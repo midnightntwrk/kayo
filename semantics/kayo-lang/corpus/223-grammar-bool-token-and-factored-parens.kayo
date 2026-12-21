@@ -1,0 +1,44 @@
+// 223: Normative multi-leg parity for `TypeExpr::Bool` grammar tokens, `//` as a real operator
+// (when no comment `#[skip]` token is declared), and factored `Expr -> Atom -> "(" Expr ")"`
+// precedence/associativity parsing.
+
+tokens BoolArithLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[highlight(constant)]
+    Flag: Bool = "true|false",
+    #[highlight(number)]
+    Num: Int = "[0-9]+",
+}
+
+enum BoolArith {
+    Lit(Int),
+    Bit(Bool),
+    Add(BoolArith, BoolArith),
+    Div(BoolArith, BoolArith),
+}
+
+grammar BoolArithLang: BoolArithLex <-> BoolArith {
+    BoolArith {
+        a "//" b <-> BoolArith::Div(a, b);
+        a "+" b <-> BoolArith::Add(a, b);
+        x:Atom <-> x;
+
+        precedence {
+            left BoolArith::Div;
+            left BoolArith::Add;
+        }
+    }
+
+    Atom -> BoolArith {
+        Flag(b) <-> BoolArith::Bit(b);
+        Num(n) <-> BoolArith::Lit(n);
+        "(" e:BoolArith ")" <-> e;
+    }
+}
+
+test grammar_bool_token_and_factored_parens {
+    let p_bool = BoolArithLang_parse_str("true");
+    let p_div = BoolArithLang_parse_str("(1 + 2) // 3");
+    (p_bool, p_div)
+}

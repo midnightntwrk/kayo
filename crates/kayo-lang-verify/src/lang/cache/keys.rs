@@ -403,6 +403,8 @@ pub enum OutcomeBatchKey<'a> {
     LeanLive(LeanLiveProbeKey<'a>),
     /// Bundled differential checks.
     FuzzRust(FuzzRustChunkKey<'a>),
+    /// Grammar-driven cross-leg parity batch (Tier-1 intrinsic & Tier-2 `driver = "source"`).
+    GrammarGen(GrammarGenBatchKey<'a>),
     /// Cold/warm probe.
     Transform(TransformProbeKey),
 }
@@ -417,8 +419,104 @@ impl OutcomeBatchKey<'_> {
             Self::SelfTests(k) => k.to_cache_key(toolchain),
             Self::LeanLive(k) => k.to_cache_key(toolchain),
             Self::FuzzRust(k) => k.to_cache_key(toolchain),
+            Self::GrammarGen(k) => k.to_cache_key(toolchain),
             Self::Transform(k) => k.to_cache_key(toolchain),
         }
+    }
+}
+
+/// Batched evaluation of grammar-synthesized positive & negative probes on one backend (`GGEN-3`).
+#[derive(Clone, Copy)]
+pub struct GrammarGenBatchKey<'a> {
+    /// Selected backend leg.
+    pub leg: CompareLeg,
+    /// World-1 semantic digest.
+    pub base_digest: &'a str,
+    /// Target grammar name.
+    pub grammar_name: &'a str,
+    /// Canonical World-1 grammar digest.
+    pub grammar_digest: ContentDigest,
+    /// Verification tier (`"tier1-intrinsic"` or `"tier2-source-eval"`).
+    pub tier: &'a str,
+    /// Spec evaluator name (empty for Tier-1 intrinsic batch).
+    pub eval_fn: &'a str,
+    /// Exact number of probes in the batch.
+    pub probe_count: u64,
+    /// BLAKE3 digest over the exact synthesized probe strings in order.
+    pub probes_digest: ContentDigest,
+    /// Hook providers and limits, including the empty set.
+    pub hooks_digest: &'a str,
+}
+
+impl GrammarGenBatchKey<'_> {
+    namespace!("hillclimb-grammar-gen-batch", 2);
+
+    /// Encode the grammar-gen cross-leg batch identity.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            toolchain,
+            &[
+                b"kayo-dsl:v2:grammar-gen-batch\0",
+                self.leg.as_str().as_bytes(),
+                self.base_digest.as_bytes(),
+                self.grammar_name.as_bytes(),
+                self.grammar_digest.as_bytes(),
+                self.tier.as_bytes(),
+                self.eval_fn.as_bytes(),
+                &self.probe_count.to_le_bytes(),
+                self.probes_digest.as_bytes(),
+                self.hooks_digest.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Cached summary for grammar-driven codec & cross-leg parity verification (`GGEN-3`).
+#[derive(Clone, Copy)]
+pub struct GrammarGenSummaryKey<'a> {
+    /// World-1 semantic digest (empty for Tier-1-only runs to enable grammar-only early cutoff).
+    pub base_digest: &'a str,
+    /// Target grammar name.
+    pub grammar_name: &'a str,
+    /// Canonical World-1 grammar digest.
+    pub grammar_digest: ContentDigest,
+    /// Spec evaluator name (empty when Tier-1 only).
+    pub eval_fn: &'a str,
+    /// Active comparison legs (e.g. `"core-eval,native"`).
+    pub legs_tag: &'a str,
+    /// Hook providers and limits.
+    pub hooks_digest: &'a str,
+    /// Configured $k=2$ cap.
+    pub max_k2: u64,
+    /// Configured negative probe cap.
+    pub max_negatives: u64,
+}
+
+impl GrammarGenSummaryKey<'_> {
+    namespace!("hillclimb-grammar-gen-summary", 2);
+
+    /// Encode the full grammar-gen summary identity.
+    #[must_use]
+    pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        CacheKey::from_parts(
+            Self::DOMAIN,
+            Self::SCHEMA,
+            toolchain,
+            &[
+                b"kayo-dsl:v2:grammar-gen-summary\0",
+                self.base_digest.as_bytes(),
+                self.grammar_name.as_bytes(),
+                self.grammar_digest.as_bytes(),
+                self.eval_fn.as_bytes(),
+                self.legs_tag.as_bytes(),
+                self.hooks_digest.as_bytes(),
+                &self.max_k2.to_le_bytes(),
+                &self.max_negatives.to_le_bytes(),
+            ],
+        )
     }
 }
 

@@ -836,7 +836,408 @@ fn core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
             }
         }
     }
+
+    // 4. Symmetric-Purdom CoreGrammar auto-mutants (`GGEN-4`):
+    //    precedence swap, associativity flip, rule drop, and EBNF quantifier flip, filtered by
+    //    Phase 1–3 distinguishability so equivalent/unwitnessed auto-mutants are NEVER emitted!
+    if out.len() < cap && !core.grammars.is_empty() {
+        generate_grammar_auto_mutants(core, cap, &mut out);
+    }
     out
+}
+
+/// Precomputed original-grammar synthesis baseline hoisted ONCE per grammar across all candidate
+/// grammar auto-mutants (`GGEN-4` perf fix: avoids re-synthesizing & re-parsing `orig` M times!).
+#[derive(Clone)]
+enum CachedOrigAst {
+    Unchecked,
+    Rejected,
+    Parsed(Option<crate::lang::val::Val>),
+}
+
+struct PreparedGrammarBaseline<'a> {
+    orig: &'a super::core_ir::CoreGrammar,
+    orig_pos_texts: Vec<String>,
+    orig_pos_asts: std::cell::RefCell<Vec<CachedOrigAst>>,
+    orig_negatives: Vec<String>,
+}
+
+impl<'a> PreparedGrammarBaseline<'a> {
+    fn prepare(orig: &'a super::core_ir::CoreGrammar) -> Option<Self> {
+        if orig.is_data_dependent() || orig.scanner_machine().is_some() {
+            return None;
+        }
+        let synth = crate::lang::grammar_gen::cached_default_synthesis(orig);
+        let orig_pos_texts: Vec<String> = synth
+            .positive_texts()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let orig_pos_asts =
+            std::cell::RefCell::new(vec![CachedOrigAst::Unchecked; orig_pos_texts.len()]);
+        let orig_negatives = synth.negatives.iter().map(|n| n.text.clone()).collect();
+        Some(Self {
+            orig,
+            orig_pos_texts,
+            orig_pos_asts,
+            orig_negatives,
+        })
+    }
+
+    fn orig_ast_at(&self, idx: usize) -> CachedOrigAst {
+        let mut cache = self.orig_pos_asts.borrow_mut();
+        match &cache[idx] {
+            CachedOrigAst::Unchecked => {}
+            other => return other.clone(),
+        }
+        let p = crate::lang::cst::parse_grammar_cst_with_options(
+            self.orig,
+            &self.orig_pos_texts[idx],
+            true,
+        );
+        let entry = if p.is_ok() {
+            CachedOrigAst::Parsed(p.ast)
+        } else {
+            CachedOrigAst::Rejected
+        };
+        cache[idx] = entry.clone();
+        entry
+    }
+
+    /// Classifies `mutated` against `self.orig` using fast-path Phase 2a (`orig` positive probes,
+    /// parsed lazily on demand) and Phase 3 (`orig` negative probes via zero-CPCT
+    /// `grammar_accepts_str`) BEFORE lazily synthesizing `S(G')` (with `max_negatives: 0`).
+    fn classify(&self, mutated: &super::core_ir::CoreGrammar) -> Option<&'static str> {
+        use crate::lang::cst::{grammar_accepts_str, parse_grammar_cst_with_options};
+        use crate::lang::grammar_gen::{GrammarGenConfig, synthesize_for_grammar};
+
+        if mutated.is_data_dependent() || mutated.scanner_machine().is_some() {
+            return None;
+        }
+
+        // Phase 2a: parse S(G) under G' -> catches narrowing AND AST-changing!
+        for (idx, text) in self.orig_pos_texts.iter().enumerate() {
+            let CachedOrigAst::Parsed(orig_ast) = self.orig_ast_at(idx) else {
+                continue;
+            };
+            let p_mut = parse_grammar_cst_with_options(mutated, text, true);
+            if !p_mut.is_ok() {
+                return Some("narrowing");
+            }
+            if orig_ast != p_mut.ast {
+                return Some("ast-changing");
+            }
+        }
+
+        // Phase 3: parse Pottier LR(1) (including completed `NonAssocReject`) & Lämmel negatives
+        // of G under G' using fast zero-CPCT `grammar_accepts_str` -> catches widening!
+        for neg in &self.orig_negatives {
+            if grammar_accepts_str(mutated, neg) {
+                return Some("widening");
+            }
+        }
+
+        // Phase 2b (lazy fallback): synthesize S(G') (NO dead `negatives`!) and parse under G.
+        let s_mut = synthesize_for_grammar(
+            mutated,
+            &GrammarGenConfig {
+                max_k2: 48,
+                max_negatives: 0,
+                trailing_newline: false,
+            },
+        );
+        for text in s_mut.positive_texts() {
+            let p_mut = parse_grammar_cst_with_options(mutated, text, true);
+            if !p_mut.is_ok() {
+                continue;
+            }
+            let p_orig = parse_grammar_cst_with_options(self.orig, text, true);
+            if !p_orig.is_ok() {
+                return Some("widening");
+            }
+            if p_orig.ast != p_mut.ast {
+                return Some("ast-changing");
+            }
+        }
+
+        None
+    }
+}
+
+/// Classifies a grammar mutant against its original [`CoreGrammar`] using Phase 1–3
+/// Symmetric-Purdom distinguishability (`GGEN-4`):
+/// - `Some("narrowing")`: original accepts a sentence that mutant rejects.
+/// - `Some("widening")`: mutant accepts a sentence (or original negative probe) that original rejects.
+/// - `Some("ast-changing")`: both accept the same sentence but produce different ASTs (e.g. prec/assoc swap).
+/// - `None`: no distinguishing witness found (equivalent or unreachable — prune from auto-mutants!).
+///
+/// Strictly returns an anti-anchored classification tag — NEVER leaks a copy-pasteable witness!
+#[must_use]
+pub fn classify_grammar_mutant_kind(
+    orig: &super::core_ir::CoreGrammar,
+    mutated: &super::core_ir::CoreGrammar,
+) -> Option<&'static str> {
+    PreparedGrammarBaseline::prepare(orig)?.classify(mutated)
+}
+
+fn rule_display_name(r: &super::core_ir::CoreGrammarRule, idx: usize) -> String {
+    match &r.rhs {
+        super::core_ir::GrammarRhs::Ctor { variant, .. }
+        | super::core_ir::GrammarRhs::UnitCtor { variant, .. } => variant.clone(),
+        super::core_ir::GrammarRhs::BracketVar(_) => format!("rule{idx}"),
+    }
+}
+
+fn sync_grammar_rules_and_clear_table(g: &mut super::core_ir::CoreGrammar) {
+    g.rules = g
+        .nonterms
+        .iter()
+        .flat_map(|nt| nt.rules.iter().cloned())
+        .collect();
+    g.lr_table = None;
+    g.clear_runtime_cache();
+    g.lr_table = Some(crate::lang::grammar_lr::cached_lalr1_table(g));
+}
+
+fn try_push_grammar_candidate(
+    baseline: &PreparedGrammarBaseline<'_>,
+    gi: usize,
+    tag: &str,
+    mutated_g: super::core_ir::CoreGrammar,
+    cap: usize,
+    out: &mut Vec<(usize, String, super::core_ir::CoreGrammar)>,
+) -> bool {
+    if out.len() >= cap {
+        return false;
+    }
+    if mutated_g
+        .lr_table
+        .as_ref()
+        .is_some_and(|t| t.state_limit_exceeded)
+    {
+        return false;
+    }
+    if let Some(kind) = baseline.classify(&mutated_g) {
+        out.push((gi, format!("{tag}[{kind}]"), mutated_g));
+        true
+    } else {
+        false
+    }
+}
+
+/// Generates up to `cap` distinguishability-filtered `CoreGrammar` auto-mutants with a dedicated
+/// budget (so specs with many functions/machines never starve grammar mutants to zero — `GGEN-4`).
+#[must_use]
+pub fn generate_grammar_auto_mutants_standalone(
+    core: &CoreProgram,
+    cap: usize,
+) -> Vec<(String, CoreProgram)> {
+    let mut out = Vec::new();
+    if cap > 0 && !core.grammars.is_empty() {
+        generate_grammar_auto_mutants(core, cap, &mut out);
+        distinguish_mutants(&mut out);
+    }
+    out
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "generates family-balanced distinguishability-filtered CoreGrammar auto-mutants (prec swap, assoc flip, EBNF flip, rule drop)"
+)]
+fn generate_grammar_auto_mutants(
+    core: &CoreProgram,
+    cap: usize,
+    out: &mut Vec<(String, CoreProgram)>,
+) {
+    use super::core_ir::{Assoc, CoreGrammar, GrammarItem, GrammarRepeat};
+
+    // Collect lightweight `(grammar_idx, tag, CoreGrammar)` candidates across 4 distinct mutation
+    // families across ALL nonterminals, classify them BEFORE resealing, interleave round-robin,
+    // and ONLY call `core.try_reseal(...)` on the final `cap` winners (~4x fewer full reseals!).
+    let mut prec_swaps: Vec<(usize, String, CoreGrammar)> = Vec::new();
+    let mut assoc_flips: Vec<(usize, String, CoreGrammar)> = Vec::new();
+    let mut ebnf_flips: Vec<(usize, String, CoreGrammar)> = Vec::new();
+    let mut drop_rules: Vec<(usize, String, CoreGrammar)> = Vec::new();
+
+    for (gi, g) in core.grammars.iter().enumerate() {
+        let Some(baseline) = PreparedGrammarBaseline::prepare(g) else {
+            continue;
+        };
+
+        // (a) Precedence level swaps across all nonterminals.
+        for (ni, nt) in g.nonterms.iter().enumerate() {
+            if prec_swaps.len() >= cap {
+                break;
+            }
+            let leveled: Vec<(usize, usize)> = nt
+                .rules
+                .iter()
+                .enumerate()
+                .filter_map(|(ri, r)| (r.level > 0).then_some((ri, r.level)))
+                .collect();
+            'prec_swap: for a in 0..leveled.len() {
+                for b in (a + 1)..leveled.len() {
+                    if prec_swaps.len() >= cap {
+                        break 'prec_swap;
+                    }
+                    let (ra, la) = leveled[a];
+                    let (rb, lb) = leveled[b];
+                    if la == lb {
+                        continue;
+                    }
+                    let mut dg = g.clone();
+                    dg.nonterms[ni].rules[ra].level = lb;
+                    dg.nonterms[ni].rules[rb].level = la;
+                    sync_grammar_rules_and_clear_table(&mut dg);
+                    let na = rule_display_name(&nt.rules[ra], ra);
+                    let nb = rule_display_name(&nt.rules[rb], rb);
+                    if try_push_grammar_candidate(
+                        &baseline,
+                        gi,
+                        &format!("grammar.{}.{}.prec-swap-{na}-{nb}", g.name, nt.name),
+                        dg,
+                        cap,
+                        &mut prec_swaps,
+                    ) {
+                        break 'prec_swap;
+                    }
+                }
+            }
+        }
+
+        // (b) Associativity flips (`Left <-> Right`, `NonAssoc -> Left`).
+        for (ni, nt) in g.nonterms.iter().enumerate() {
+            if assoc_flips.len() >= cap {
+                break;
+            }
+            for (ri, r) in nt.rules.iter().enumerate() {
+                if assoc_flips.len() >= cap {
+                    break;
+                }
+                if r.level == 0 {
+                    continue;
+                }
+                let flipped = match r.assoc {
+                    Assoc::Left => Assoc::Right,
+                    Assoc::Right | Assoc::NonAssoc => Assoc::Left,
+                };
+                let mut dg = g.clone();
+                dg.nonterms[ni].rules[ri].assoc = flipped;
+                sync_grammar_rules_and_clear_table(&mut dg);
+                let rn = rule_display_name(r, ri);
+                try_push_grammar_candidate(
+                    &baseline,
+                    gi,
+                    &format!("grammar.{}.{}.assoc-flip-{rn}", g.name, nt.name),
+                    dg,
+                    cap,
+                    &mut assoc_flips,
+                );
+            }
+        }
+
+        // (c) Type-preserving EBNF quantifier flips (`Many1 <-> Many0`, `Sep1 <-> Sep0`),
+        //     spreading across distinct nonterminals.
+        for (ni, nt) in g.nonterms.iter().enumerate() {
+            if ebnf_flips.len() >= cap {
+                break;
+            }
+            'nt_ebnf: for (ri, r) in nt.rules.iter().enumerate() {
+                for (ii, it) in r.items.iter().enumerate() {
+                    if ebnf_flips.len() >= cap {
+                        break 'nt_ebnf;
+                    }
+                    let GrammarItem::TypedNonTerm { repeat, .. } = it else {
+                        continue;
+                    };
+                    let flipped_rep = match repeat {
+                        GrammarRepeat::Many1 => GrammarRepeat::Many0,
+                        GrammarRepeat::Many0 => GrammarRepeat::Many1,
+                        GrammarRepeat::Sep1(s) => GrammarRepeat::Sep0(s.clone()),
+                        GrammarRepeat::Sep0(s) => GrammarRepeat::Sep1(s.clone()),
+                        GrammarRepeat::Sep1Trailing(s) => GrammarRepeat::Sep0Trailing(s.clone()),
+                        GrammarRepeat::Sep0Trailing(s) => GrammarRepeat::Sep1Trailing(s.clone()),
+                        GrammarRepeat::Opt | GrammarRepeat::One => continue,
+                    };
+                    let mut dg = g.clone();
+                    if let GrammarItem::TypedNonTerm { repeat, .. } =
+                        &mut dg.nonterms[ni].rules[ri].items[ii]
+                    {
+                        *repeat = flipped_rep;
+                    }
+                    sync_grammar_rules_and_clear_table(&mut dg);
+                    let rn = rule_display_name(r, ri);
+                    if try_push_grammar_candidate(
+                        &baseline,
+                        gi,
+                        &format!("grammar.{}.{}.ebnf-flip-{rn}-{ii}", g.name, nt.name),
+                        dg,
+                        cap,
+                        &mut ebnf_flips,
+                    ) {
+                        break 'nt_ebnf;
+                    }
+                }
+            }
+        }
+
+        // (d) Rule drop across distinct nonterminals with > 2 alternatives.
+        for (ni, nt) in g.nonterms.iter().enumerate() {
+            if drop_rules.len() >= cap {
+                break;
+            }
+            if nt.rules.len() <= 2 {
+                continue;
+            }
+            for drop_idx in (0..nt.rules.len()).rev() {
+                if drop_rules.len() >= cap {
+                    break;
+                }
+                let rn = rule_display_name(&nt.rules[drop_idx], drop_idx);
+                let mut dg = g.clone();
+                dg.nonterms[ni].rules.remove(drop_idx);
+                sync_grammar_rules_and_clear_table(&mut dg);
+                if try_push_grammar_candidate(
+                    &baseline,
+                    gi,
+                    &format!("grammar.{}.{}.drop-rule-{rn}", g.name, nt.name),
+                    dg,
+                    cap,
+                    &mut drop_rules,
+                ) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Round-robin interleave across the 4 families and reseal ONLY the `cap` selected winners!
+    let mut queues = [
+        prec_swaps.into_iter(),
+        assoc_flips.into_iter(),
+        ebnf_flips.into_iter(),
+        drop_rules.into_iter(),
+    ];
+    while out.len() < cap {
+        let mut progressed = false;
+        for q in &mut queues {
+            if out.len() >= cap {
+                break;
+            }
+            for (gi, tag, mut_g) in q.by_ref() {
+                progressed = true;
+                if let Ok(m) = core.try_reseal(|draft| {
+                    draft.grammars[gi] = mut_g;
+                }) {
+                    out.push((tag, m));
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
 }
 
 fn collect_core_mutations(
@@ -1379,5 +1780,103 @@ mod tests {
         let broken_probe = diag("error", Some("E0433"), "failed to resolve: use of undeclared crate");
         assert!(!negative_probe_is_e0599(&broken_probe, "open"));
         assert!(!negative_probe_is_e0599("", "open"));
+    }
+
+    #[test]
+    fn symmetric_purdom_grammar_auto_mutants_classify_narrowing_widening_and_ast_changing() {
+        let src = r#"
+enum Expr { Num(Int), Add(Expr, Expr), Mul(Expr, Expr), Eq(Expr, Expr) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar ExprG: Lex <-> Expr {
+    Expr {
+        Num(n) <-> Expr::Num(n);
+        a:Expr "*" b:Expr <-> Expr::Mul(a, b);
+        a:Expr "+" b:Expr <-> Expr::Add(a, b);
+        a:Expr "==" b:Expr <-> Expr::Eq(a, b);
+        "(" e:Expr ")" <-> e;
+        precedence {
+            left Expr::Mul;
+            left Expr::Add;
+            non_assoc Expr::Eq;
+        }
+    }
+}
+"#;
+        let core = crate::lang::elaborate_spec(src).expect("elaborate ExprG");
+        let mutants = generate_core_mutants(&core, 12);
+        assert!(
+            mutants.iter().any(|(tag, _)| tag.contains("prec-swap") && tag.ends_with("[ast-changing]")),
+            "expected ast-changing prec-swap grammar mutant, got: {:?}",
+            mutants.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        assert!(
+            mutants.iter().any(|(tag, _)| tag.contains("assoc-flip") && tag.ends_with("[widening]")),
+            "expected widening non_assoc->left assoc-flip grammar mutant, got: {:?}",
+            mutants.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        assert!(
+            mutants.iter().any(|(tag, _)| tag.contains("drop-rule") && tag.ends_with("[narrowing]")),
+            "expected narrowing drop-rule grammar mutant, got: {:?}",
+            mutants.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        // Constructor-named tags (not raw indices!)
+        assert!(
+            mutants.iter().any(|(tag, _)| tag.contains("prec-swap-Mul-Add")
+                || tag.contains("prec-swap-Add-Eq")
+                || tag.contains("prec-swap-Eq-Add")),
+            "expected constructor-named prec-swap tag, got: {:?}",
+            mutants.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+
+        // Sabotage test: Phase 3 `NonAssocReject` MUST synthesize a completed probe (e.g. `0 == 0 == 0`)
+        // that `NonAssoc -> Left` accepts directly via `grammar_accepts_str` (independent of k=2)!
+        let orig_g = &core.grammars[0];
+        let synth = crate::lang::grammar_gen::cached_default_synthesis(orig_g);
+        let non_assoc_negs: Vec<&str> = synth
+            .negatives
+            .iter()
+            .filter(|n| matches!(n.kind, crate::lang::grammar_gen::NegativeKind::NonAssocReject { .. }))
+            .map(|n| n.text.as_str())
+            .collect();
+        assert!(
+            !non_assoc_negs.is_empty(),
+            "expected NonAssocReject probe for non_assoc Expr::Eq"
+        );
+        let eq_left_mutant = core
+            .try_reseal(|draft| {
+                let dg = &mut draft.grammars[0];
+                for r in &mut dg.nonterms[0].rules {
+                    if matches!(r.rhs, crate::lang::core_ir::GrammarRhs::Ctor { ref variant, .. } if variant == "Eq") {
+                        r.assoc = crate::lang::core_ir::Assoc::Left;
+                    }
+                }
+                sync_grammar_rules_and_clear_table(dg);
+            })
+            .expect("reseal eq-left");
+        assert!(
+            non_assoc_negs
+                .iter()
+                .any(|neg| crate::lang::cst::grammar_accepts_str(&eq_left_mutant.grammars[0], neg)),
+            "completed NonAssocReject probe must be accepted by NonAssoc->Left mutant! probes={non_assoc_negs:?}"
+        );
+
+        // Ill-typed `Opt -> One` EBNF mutation MUST NOT be emitted.
+        let opt_src = r#"
+enum OptWrap { Wrap(Option<Int>) }
+tokens OptLex { #[skip] Ws = "[ \t\r\n]+", Num: Int = "[0-9]+", }
+grammar OptG: OptLex <-> OptWrap {
+    OptWrap { "x" n:Num? <-> OptWrap::Wrap(n); }
+}
+"#;
+        let opt_core = crate::lang::elaborate_spec(opt_src).expect("elaborate OptG");
+        let opt_muts = generate_grammar_auto_mutants_standalone(&opt_core, 8);
+        assert!(
+            !opt_muts.iter().any(|(t, _)| t.contains("ebnf-flip")),
+            "Opt -> One must never be emitted as an auto-mutant: {:?}",
+            opt_muts.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
     }
 }

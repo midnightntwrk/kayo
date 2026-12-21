@@ -526,6 +526,12 @@ pub struct CoreGrammar {
 }
 
 impl CoreGrammar {
+    /// Resets the lazy compiled runtime and formatting policy cache (must be called after mutating
+    /// grammar rules/precedence/tokens in place so stale `OnceLock` tables are never aliased).
+    pub fn clear_runtime_cache(&mut self) {
+        self.runtime_cache = crate::lang::cst_runtime::CoreGrammarCache::default();
+    }
+
     /// Computes (and caches) the deterministic World-2 BLAKE3 policy digest covering this
     /// grammar's semantic digest + optional `format { ... }` specification (used for `O(1)` CAS
     /// invalidation of generic DSL `fmt` checks without perturbing World-1 proofs).
@@ -801,6 +807,9 @@ impl CoreProgram {
         build_smt_plan: bool,
         precomputed: Option<super::core_hash::CoreDigestTable>,
     ) -> Result<Self, super::LangError> {
+        for g in &mut data.grammars {
+            g.clear_runtime_cache();
+        }
         super::lower::order_and_check_const_cycles(&mut data)?;
         data.cov_site_digest = super::coverage::assign_cov_sites(&mut data.fns);
         let (verify_res, (table, (fn_effects, fn_recursion))) = kayo_par::join(

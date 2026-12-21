@@ -2,10 +2,9 @@
 //! Embedded `grammar` LALR(1) parsing, fallback parser, and syntax highlighting for `core_eval`.
 
 use super::{Val, World};
-use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, GrammarItem, GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, GrammarRhs};
 use crate::lang::grammar_lr::{
-    CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, parse_int_token_for_type,
-    scan_next_token_context_aware,
+    CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, scan_next_token_context_aware,
 };
 use std::sync::Arc;
 
@@ -107,16 +106,7 @@ pub(super) fn match_token_spec_contextual(
     if !matched {
         return None;
     }
-    match spec.ty {
-        TypeExpr::Int
-        | TypeExpr::U8
-        | TypeExpr::U16
-        | TypeExpr::U32
-        | TypeExpr::U64
-        | TypeExpr::I64
-        | TypeExpr::U256 => parse_int_token_for_type(&spec.ty, tok),
-        _ => Some(Val::Str(tok.to_owned())),
-    }
+    crate::lang::grammar_lr::parse_token_val_for_type(&spec.ty, tok)
 }
 
 fn token_val_for_term(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
@@ -327,19 +317,12 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
     }
 }
 
-pub(super) fn is_grammar_lit(g: &CoreGrammar, tok: &str) -> bool {
-    g.rules.iter().any(|r| {
-        r.items
-            .iter()
-            .any(|it| matches!(it, GrammarItem::Lit(l) if l == tok))
-    })
-}
-
 pub(super) fn grammar_highlight(g: &CoreGrammar, toks: &[Val]) -> Vec<Val> {
+    let lit_classes = crate::lang::cst::GrammarLiteralClasses::from_grammar(g);
     toks.iter()
         .filter_map(|v| match v {
             Val::Str(s) => {
-                let scope = classify_token(g, s);
+                let scope = classify_token_with_classes(g, &lit_classes, s);
                 Some(Val::Tuple(
                     Box::new(Val::Str(s.clone())),
                     Box::new(Val::Str(scope)),
@@ -350,19 +333,29 @@ pub(super) fn grammar_highlight(g: &CoreGrammar, toks: &[Val]) -> Vec<Val> {
         .collect()
 }
 
-pub(super) fn classify_token(g: &CoreGrammar, tok: &str) -> String {
-    if is_grammar_lit(g, tok) {
-        if tok.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') && !tok.is_empty() {
-            return "keyword".to_owned();
-        }
-        if matches!(tok, "(" | ")" | "{" | "}" | "[" | "]" | "," | ";") {
-            return "punctuation".to_owned();
-        }
-        return "operator".to_owned();
+fn classify_token_with_classes(
+    g: &CoreGrammar,
+    lit_classes: &crate::lang::cst::GrammarLiteralClasses,
+    tok: &str,
+) -> String {
+    if let Some(cls) = lit_classes.classify(tok) {
+        return cls.to_owned();
     }
     for spec in &g.tokens {
-        if !spec.is_skip && match_token_spec_contextual(g, spec, tok, false).is_some() {
-            return spec.scope.clone();
+        if spec.is_skip {
+            continue;
+        }
+        let matched = if let Some(dfa) = g.token_dfas.get(&spec.name) {
+            dfa.matches_exact(tok)
+        } else {
+            crate::lang::grammar_lr::token_matches_spec(spec, tok)
+        };
+        if matched {
+            return if spec.scope.is_empty() {
+                "token".to_owned()
+            } else {
+                spec.scope.clone()
+            };
         }
     }
     "unknown".to_owned()

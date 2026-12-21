@@ -23,6 +23,14 @@ pub struct CompilerCase {
     action: Action,
 }
 
+impl CompilerCase {
+    /// Path to this compiler fixture relative to the manifest directory.
+    #[must_use]
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
@@ -91,6 +99,13 @@ pub fn check(
     let mut hits = BTreeMap::<String, Vec<String>>::new();
     for case in cases {
         if case.action == Action::ParseError {
+            if case.expect != "parse-error" {
+                return Err(error(format!(
+                    "{} (ParseError) must expect `parse-error`, got `{}`",
+                    case.file.display(),
+                    case.expect
+                )));
+            }
             let path = base.join(&case.file);
             let src = std::fs::read_to_string(&path).map_err(|e| LangError::Io {
                 context: path.display().to_string(),
