@@ -52,7 +52,9 @@ def run (u : Runtime) (k : Kind) (c : Call) : Result :=
             u.sig.profile? r.concat = some ([r.sort, r.sort], r.sort) ∧
             u.sig.result? p = some r.sort ∧ p.every (P1.nodeOK u.sig []) = true ∧
             u.sig.result? q = some r.sort ∧ q.every (P1.nodeOK u.sig []) = true then
-          .value (render r.sort q (f.solve (depth p) p rows))
+          match f.solveBounded reach p rows with
+          | some sols => .value (render r.sort q sols)
+          | none => .unknown
         else .unknown
   | _ => .unknown
 
@@ -93,10 +95,15 @@ theorem run_correct (b : Basis u choice M ρ c)
           let A := Spec.ofAlgebra g.toAlgebra
           obtain ⟨ready, _⟩ := read_sound g.toAlgebra b.atoms found
           have fine := reading (r := r) b.atoms ready ((status_sound b.atoms ready valid).mp rfl)
-          change SameRegion (M.denotes ρ (.app c.op.head c.args)) _
-          rw [args, head]
-          exact A.meet hm hρ elemP concatP fine _ outP nodesP
-            (hm.of_every _ _ nodesQ outQ ρ hρ)
+          split
+          next sols bounded =>
+            have whole := Shape.solveBounded_exact bounded
+            subst whole
+            change SameRegion (M.denotes ρ (.app c.op.head c.args)) _
+            rw [args, head]
+            exact A.meet hm hρ elemP concatP fine _ outP nodesP
+              (hm.of_every _ _ nodesQ outQ ρ hρ)
+          next => exact True.intro
         next => exact True.intro
   next => exact True.intro
 

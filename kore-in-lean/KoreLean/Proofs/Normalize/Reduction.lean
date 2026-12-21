@@ -1316,9 +1316,23 @@ theorem denyCase (b : Basis ctx M) (sep : Separates ctx M)
     · contradiction
   · contradiction
 
+/-- Evaluating the condition alone replaces the conditional. -/
+theorem branchTested {f : Pat → Pat} (safe : Preserves ctx.sig M f) {g : Head} {a l r : Pat}
+    (hp : Checked ctx.sig [] s (.app g [a,l,r])) :
+    Replaces ctx.sig M s (.app g [a,l,r]) (.app g [f a,l,r]) := by
+  obtain ⟨ts, profile, sorts, types, children⟩ := P1.checked_app hp.2 hp.1
+  cases ts with
+  | nil => first | contradiction | simp [P1.argumentsOK] at types
+  | cons t ts =>
+    obtain ⟨head,rest⟩ := P1.checked_args_cons types
+    have first := safe t a ⟨head, children _ (.head _)⟩
+    have tail : ReplacedArgs ctx.sig M ts [l,r] [l,r] :=
+      ⟨rest,fun _ mem => children _ (.tail _ mem),fun _ h => h,fun _ _ => rfl⟩
+    exact (ReplacedArgs.cons first tail).app g profile sorts
+
 theorem chooseBranch (b : Basis ctx M) (sep : Separates ctx M)
     {f : Pat → Pat} (safe : Preserves ctx.sig M f) {p : Pat}
-    (hp : Checked ctx.sig [] s p) (hit : ctx.chooseBranch f p = some q) :
+    (hp : Checked ctx.sig [] s p) (hit : ctx.chooseBranch f p = .selected q) :
     Replaces ctx.sig M s p q := by
   unfold Context.chooseBranch at hit
   split at hit
@@ -1330,18 +1344,53 @@ theorem chooseBranch (b : Basis ctx M) (sep : Separates ctx M)
       · contradiction
       next =>
         cases hit
-        obtain ⟨ts, profile, sorts, types, children⟩ := P1.checked_app hp.2 hp.1
-        cases ts with
-        | nil => contradiction
-        | cons t ts =>
-          obtain ⟨head,rest⟩ := P1.checked_args_cons types
-          have first := safe t a ⟨head, children _ (.head _)⟩
-          have tail : ReplacedArgs ctx.sig M ts [l,r] [l,r] :=
-            ⟨rest,fun _ mem => children _ (.tail _ mem),fun _ h => h,fun _ _ => rfl⟩
-          have rep := (ReplacedArgs.cons first tail).app h profile sorts
-          exact rep.trans (simplifyRoot b sep _ _ rep.checked)
+        have rep := branchTested safe hp
+        exact rep.trans (simplifyRoot b sep _ _ rep.checked)
     · contradiction
   · contradiction
+
+/-- A residual conditional differs from the written one in its condition only. -/
+theorem residualBranch {f : Pat → Pat} (safe : Preserves ctx.sig M f) {p : Pat}
+    (hp : Checked ctx.sig [] s p) (hit : ctx.chooseBranch f p = .residual q) :
+    Replaces ctx.sig M s p q := by
+  unfold Context.chooseBranch at hit
+  split at hit
+  next h a l r =>
+    split at hit
+    next =>
+      dsimp only at hit
+      split at hit
+      next =>
+        cases hit
+        exact branchTested safe hp
+      · contradiction
+    · contradiction
+  · contradiction
+
+theorem groundBranch (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    {f : Context.GroundFn} {ds : Context.GroundFrame}
+    (safe : ∀ parent ds, ReadyValues ctx ds.values → Preserves ctx.sig M (f parent ds))
+    (ready : ReadyValues ctx ds.values) (d : Bool) (parent : Option Head) {p : Pat}
+    (hp : Checked ctx.sig [] s p) (attempt : Context.BranchAttempt)
+    (hit : ctx.chooseBranch (f none ds) p = attempt) :
+    Replaces ctx.sig M s p (ctx.groundBranch cap f d parent ds p attempt) := by
+  cases attempt with
+  | selected q =>
+    have rep := chooseBranch b sep (safe none ds ready) hp hit
+    exact rep.trans (safe none ds ready _ _ rep.checked)
+  | residual q =>
+    have rep := residualBranch (safe none ds ready) hp hit
+    rw [Context.groundBranch]
+    split
+    · exact rep
+    · exact rep.trans (groundRoot b sep eqs ready (safe none) cap _ _ rep.checked)
+  | ordinary =>
+    have sub := descend (ctx := ctx) (safe (ctx.spineHead p) ds ready) _ _ hp
+    rw [Context.groundBranch]
+    dsimp only
+    split
+    · exact sub
+    · exact sub.trans (groundRoot b sep eqs ready (safe none) cap _ _ sub.checked)
 
 theorem GroundPass.sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     {n : Nat} {f : Context.GroundFn} (pass : GroundPass ctx cap n f)
@@ -1360,15 +1409,7 @@ theorem GroundPass.sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equati
     next _ hit =>
       refine denyCase b sep (fun vs rv => ih none {ds with values := vs ++ ds.values} ?_) hp hit
       exact fun p h => (List.mem_append.mp h).elim (rv p) (ready p)
-    split
-    next q hit =>
-      have rep := chooseBranch b sep (ih none ds ready) hp hit
-      exact rep.trans (ih none ds ready _ _ rep.checked)
-    · have sub := descend (ctx := ctx) (ih (ctx.spineHead p) ds ready) _ _ hp
-      dsimp only
-      split
-      · exact sub
-      · exact sub.trans (groundRoot b sep eqs ready (ih none) cap _ _ sub.checked)
+    exact groundBranch b sep eqs ih ready d parent hp _ rfl
 
 theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     (cap n : Nat) (parent : Option Head) (ds : Context.GroundFrame) (ready : ReadyValues ctx ds.values) :
@@ -1423,6 +1464,21 @@ theorem groundRoundsM_sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equ
   refine (groundRoundsM_refines (P := Replaces ctx.sig M s p) (.refl hp) ?_ h).1
   intro f pass r rep
   exact rep.trans (pass.sound b sep eqs none {} (by simp [ReadyValues]) _ _ rep.checked)
+
+/-- Only a stable outcome carries a term. A conflict and an ended
+    allowance each leave the pattern as written. -/
+theorem groundOutcome (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    {s : KSort} {p q : Pat} (hp : Checked ctx.sig [] s p)
+    (h : ctx.groundOutcome p = .stable q) :
+    Replaces ctx.sig M s p q := by
+  unfold Context.groundOutcome at h
+  dsimp only at h
+  split at h
+  next _ _ ok =>
+    cases h
+    exact groundRoundsM_sound b sep eqs _ _ _ hp ok
+  · contradiction
+  · contradiction
 
 theorem normalizeChecked (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     {s : KSort} {p q : Pat} (hp : Checked ctx.sig [] s p)

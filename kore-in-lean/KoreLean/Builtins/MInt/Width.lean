@@ -280,6 +280,10 @@ def Width (sig : Signature) (choice : Choice) (s : KSort) (w : Nat) : Prop :=
     s.ground = true ∧ ∃ x, sig.sorts[n]? = some x ∧ x.params.length = ts.length ∧
       (ts = [] ∨ compound sig = true) ∧ Marked sig choice s n ts x w
 
+/-- A word value occupies its width in bits. A wider sort has no
+    executable width, so no value of it is ever built. -/
+def maxWidth : Nat := 65536
+
 def widthWith? (literals : KSort → Option Nat) (sig : Signature) (rs : Readings) (s : KSort) :
     Option Nat :=
   match s with
@@ -290,7 +294,7 @@ def widthWith? (literals : KSort → Option Nat) (sig : Signature) (rs : Reading
     let x ← sig.sorts[n]?
     guard (s.ground = true ∧ x.params.length = ts.length ∧ (ts = [] ∨ compound sig = true))
     let w ← markedWith (literals s) rs n ts x
-    guard (0 < w)
+    guard (0 < w ∧ w ≤ maxWidth)
     return w
   | _ => none
 
@@ -308,10 +312,27 @@ theorem width_sound {sig : Signature} {choice : Choice} {rs : Readings} {s : KSo
     obtain ⟨x, hx, rest⟩ := bind_some rest
     obtain ⟨⟨ground,arity,shape⟩, rest⟩ := guard_some rest
     obtain ⟨k, found, rest⟩ := bind_some rest
-    obtain ⟨pos, value⟩ := guard_some rest
+    obtain ⟨⟨pos, _⟩, value⟩ := guard_some rest
     have eq : k = w := Option.some.inj value
     subst k
     exact ⟨pos, ext _ _ mode, m, n, d, ts, rfl, hd, params, hook, ground, x, hx, arity, shape, marked_sound ext found⟩
+  next => contradiction
+
+theorem width_bounded {sig : Signature} {rs : Readings} {s : KSort} {w : Nat}
+    (ok : width? sig rs s = some w) : w ≤ maxWidth := by
+  unfold width? widthWith? at ok
+  split at ok
+  next m n ts =>
+    obtain ⟨_, rest⟩ := guard_some ok
+    obtain ⟨_, _, rest⟩ := bind_some rest
+    obtain ⟨_, rest⟩ := guard_some rest
+    obtain ⟨_, _, rest⟩ := bind_some rest
+    obtain ⟨_, rest⟩ := guard_some rest
+    obtain ⟨k, _, rest⟩ := bind_some rest
+    obtain ⟨⟨_, bounded⟩, value⟩ := guard_some rest
+    have eq : k = w := Option.some.inj value
+    subst k
+    exact bounded
   next => contradiction
 
 /-- The width the request writes at a sort. The suffixes of the written

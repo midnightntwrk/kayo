@@ -45,15 +45,17 @@ def fromConclusion? (premise : Option Pat) (conclusion : Pat)
   let instPat := fun p : Pat => p.instantiate σ
   return ⟨h.subst σ, args.map instPat, instPat rhs, premise.map instPat, rank⟩
 
-def equation? (f : Formula) : Option Equation := do
+/-- The rank is resolved by the consultation the equation order uses, so
+    an indexed equation keeps the rank of its preparation. -/
+def equation? (q : Priority.Consult) (f : Formula) : Option Equation := do
   guard (asserted f)
-  let rank := Priority.resolve (fun _ => none) .equation f.attrs
+  let rank := Priority.resolve q .equation f.attrs
   match f.body with
   | .bin .imp _ cond rhs => fromConclusion? (some cond) rhs rank
   | _ => fromConclusion? none f.body rank
 
-def candidate? : Sentence → Option Equation
-  | .ax f => equation? f
+def candidate? (q : Priority.Consult) : Sentence → Option Equation
+  | .ax f => equation? q f
   | .aliasDecl d (.app h args) rhs =>
     if d.params.isEmpty then some ⟨h, args, rhs, none, none⟩ else none
   | _ => none
@@ -220,10 +222,10 @@ def readings (sig : Signature) : Pat → List Pat
 
 /-- A sentence that is no equation as written can still entail one. Each
     reading is checked as a sentence of the same parameters and result. -/
-def derivedBodies (sig : Signature) (f : Formula) : List Pat :=
+def derivedBodies (sig : Signature) (q : Priority.Consult) (f : Formula) : List Pat :=
   if !asserted f then []
   else if flipped sig f.body then [swapEq f.body]
-  else if (equation? f).isSome && !reversed sig f.body then []
+  else if (equation? q f).isSome && !reversed sig f.body then []
   else readings sig f.body
 
 /-- A held equation's key, read from its own right side: variables covered
@@ -278,19 +280,19 @@ def heldChoice (sig : Signature) (hits : List ((Nat × Nat × Nat) × Pat)) : Se
     | some v => .Unique v
     | none => .Conflict
 
-def derived (sig : Signature) (f : Formula) : List Equation :=
-  (derivedBodies sig f).filterMap fun b =>
+def derived (sig : Signature) (q : Priority.Consult) (f : Formula) : List Equation :=
+  (derivedBodies sig q f).filterMap fun b =>
     if sig.result? b == sig.result? f.body && P1.patternOK sig f.params b then
-      equation? ⟨f.params, b, f.attrs⟩
+      equation? q ⟨f.params, b, f.attrs⟩
     else none
 
 /-- The same readings with each equality stated from its other side. -/
-def mirrored (sig : Signature) (f : Formula) : List Equation :=
+def mirrored (sig : Signature) (q : Priority.Consult) (f : Formula) : List Equation :=
   if !asserted f then []
   else (f.body :: readings sig f.body).filterMap fun b =>
     let b := swapEq b
     if sig.result? b == sig.result? f.body && P1.patternOK sig f.params b then
-      equation? ⟨f.params, b, f.attrs⟩
+      equation? q ⟨f.params, b, f.attrs⟩
     else none
 
 /-- These heads have their own dispatch conditions. Ordered equations
@@ -307,8 +309,9 @@ def insertEquation (skip : Std.HashSet String) (eqn : Equation) (m : Index) : In
   let key := eqn.head.name
   if skip.contains key then m else m.insert key (eqn :: m.getD key [])
 
-def indexStep (skip : Std.HashSet String) (sentence : Sentence) (m : Index) : Index :=
-  match candidate? sentence with
+def indexStep (q : Priority.Consult) (skip : Std.HashSet String) (sentence : Sentence)
+    (m : Index) : Index :=
+  match candidate? q sentence with
   | none => m
   | some eqn =>
     let key := eqn.head.name
@@ -321,14 +324,15 @@ def derivedStep (sig : Signature) (rs : Readings) (groups : EquationOrder.Famili
   | .ax f =>
     if EquationOrder.usable rs groups sentence &&
         !hasOverload f.conventions then
-      (derived sig f).foldr (insertEquation skip) m
+      (derived sig (selected rs) f).foldr (insertEquation skip) m
     else m
   | _ => m
 
 def buildIndex (sig : Signature) (rs : Readings) (groups : EquationOrder.Families) : Index :=
   let skip := (sig.sentences.filterMap excluded?).foldl
     (fun (set : Std.HashSet String) n => set.insert n) {}
-  (sig.sentences.filterMap (EquationOrder.prepare? sig rs groups)).foldr (indexStep skip) {}
+  (sig.sentences.filterMap (EquationOrder.prepare? sig rs groups)).foldr
+    (indexStep (selected rs) skip) {}
 
 def index (sig : Signature) (rs : Readings) : Index :=
   buildIndex sig rs (EquationOrder.families sig)

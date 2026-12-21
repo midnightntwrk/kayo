@@ -3,7 +3,7 @@
 use crate::CliError;
 use kayo_dsl::lang::backend::lean::audit::{self, Mode};
 use kayo_dsl::lang::backend::lean::{
-    LeanBackend, MetaConfig, MetaKind, emit_meta, is_counterexample_module,
+    LeanBackend, MetaConfig, MetaKind, MetaVerdict, emit_meta_module,
 };
 use kayo_dsl::lang::elaborate_project_or_path;
 use std::{path::PathBuf, time::Instant};
@@ -64,8 +64,7 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
         invariant: args.invariant.clone(),
         final_predicate: args.final_predicate.clone(),
     };
-    let proof = emit_meta(&core, &args.machine, args.kind, &cfg)?;
-    let is_counterexample = is_counterexample_module(&proof);
+    let module = emit_meta_module(&core, &args.machine, args.kind, &cfg)?;
     let prelude = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
         .ok_or_else(|| {
             CliError::InvalidArgument(
@@ -83,14 +82,9 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
         })
         .unwrap_or_default();
     LeanBackend::write_modular_project(&core, &args.out, &prelude)?;
-    let suffix = if is_counterexample {
-        "Counterexample"
-    } else {
-        ""
-    };
-    let mod_name = format!("{}Meta{:?}{suffix}", args.machine, args.kind);
+    let mod_name = meta_module_name(&args.machine, args.kind, module.verdict);
     let path = args.out.join(format!("{mod_name}.lean"));
-    std::fs::write(&path, proof)?;
+    std::fs::write(&path, &module.source)?;
     if let Ok(mut lakefile) = std::fs::read_to_string(&lakefile_path) {
         let mut changed = false;
         for line in preserved_libs
@@ -109,6 +103,9 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
         }
     }
     println!("Wrote {}", path.display());
+    if let Some(report) = verdict_report(args.kind, module.verdict) {
+        eprintln!("{report}");
+    }
     let build_ok = if args.audit {
         run(&LeanCommand::Audit {
             dir: args.out.clone(),
@@ -122,7 +119,54 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
     } else {
         true
     };
-    Ok(build_ok && !is_counterexample)
+    Ok(build_ok && module.verdict == MetaVerdict::Proof)
+}
+
+fn meta_module_name(machine: &str, kind: MetaKind, verdict: MetaVerdict) -> String {
+    format!("{machine}Meta{kind:?}{}", verdict.module_suffix())
+}
+
+/// Status line for a module that does not prove the requested property.
+/// Only a proof exits zero: a counterexample refutes the property and an inconclusive
+/// module leaves it open.
+fn verdict_report(kind: MetaKind, verdict: MetaVerdict) -> Option<String> {
+    match verdict {
+        MetaVerdict::Proof => None,
+        MetaVerdict::Counterexample => Some(format!(
+            "{kind:?} refuted: the module states a counterexample"
+        )),
+        MetaVerdict::Inconclusive => Some(format!(
+            "{kind:?} inconclusive: a pair of rules does not commute in one step, \
+             which neither proves nor refutes the property"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_proof_is_reported_as_success_and_each_verdict_names_its_module() {
+        let kind = MetaKind::Confluence;
+        assert_eq!(
+            meta_module_name("Bank", kind, MetaVerdict::Proof),
+            "BankMetaConfluence"
+        );
+        assert_eq!(
+            meta_module_name("Bank", kind, MetaVerdict::Counterexample),
+            "BankMetaConfluenceCounterexample"
+        );
+        assert_eq!(
+            meta_module_name("Bank", kind, MetaVerdict::Inconclusive),
+            "BankMetaConfluenceInconclusive"
+        );
+        assert!(verdict_report(kind, MetaVerdict::Proof).is_none());
+        let refuted = verdict_report(kind, MetaVerdict::Counterexample).expect("refuted");
+        assert!(refuted.contains("refuted"), "{refuted}");
+        let open = verdict_report(kind, MetaVerdict::Inconclusive).expect("inconclusive");
+        assert!(open.contains("inconclusive") && !open.contains("refuted"), "{open}");
+    }
 }
 
 /// Operations on a generated Lake package.

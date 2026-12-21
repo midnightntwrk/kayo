@@ -18,6 +18,12 @@ inductive GroundCut where
   | conflict
   deriving Inhabited, Repr, BEq, DecidableEq
 
+/-- A conflict is a property of the matching equations. Every other cut
+    reports an allowance that ended. -/
+def GroundCut.exhausted : GroundCut → Bool
+  | .conflict => false
+  | _ => true
+
 abbrev GroundM (α : Type) :=
   StateT GroundAllowance (Except GroundCut) α
 

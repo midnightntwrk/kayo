@@ -172,7 +172,7 @@ def token : Pat → Bool
 
 def owiseTie (sig : Signature) (h : Head) : Bool :=
   2 ≤ (sig.axioms.filter fun f => Entry.owise f &&
-    (Equation.equation? f).any fun e => e.head.name == h.name).length
+    (Equation.equation? (fun _ => none) f).any fun e => e.head.name == h.name).length
 
 def hooked (ctx : Context) (h : Head) : Bool :=
   (ctx.info.plain[h.name]?).any fun d => hookForm d.attrs
@@ -721,7 +721,8 @@ def clashRoute (ctx : Context) (f : Finding) (cs : List Convention) : Route := I
         | .cmp .eq .. => true
         | _ => false) then
     return ⟨base, cs.filter (· != .constructorApart)⟩
-  let eqs := ctx.sig.axioms.filterMap fun l => (Equation.equation? l).filter (·.head == h)
+  let eqs := ctx.sig.axioms.filterMap fun l =>
+    (Equation.equation? (selected ctx.readings) l).filter (·.head == h)
   if (nothing a || nothing b) && eqs.any (fun eq => castEquality ctx eq.rhs) then
     return ⟨.coherence :: base, cs⟩
   if ctx.info.functions.contains h && ctx.marked h "idem" && eqs.any (fun eq => eq.args == [eq.rhs,eq.rhs]) then

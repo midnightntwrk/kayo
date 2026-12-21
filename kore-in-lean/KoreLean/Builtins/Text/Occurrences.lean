@@ -130,6 +130,14 @@ def spliced (r t : List Char) (n : Nat) (gaps : List (List Char)) (rest : List C
 def before (r : List Char) (n : Nat) (xs : List Char) : List Char :=
   (xs.take n).flatMap (r ++ [·]) ++ (if xs.length < n then r else []) ++ xs.drop n
 
+/-- The most characters a replacement may write. -/
+def maxOutput : Nat := 16777216
+
+/-- A bound on the text after `count` replacements by `r`, read from
+    lengths alone. An answer above the limit is declined before it is built. -/
+def roomy (xs r : List Char) (count : Nat) : Bool :=
+  decide (xs.length + count * r.length ≤ maxOutput)
+
 def direction : Point := ⟨"rfind-direction","kk:t245-rfind-direction"⟩
 def atLength : Point := ⟨"search-at-length","kk:t245-rfind-direction"⟩
 def belowZero : Point := ⟨"rfind-below-zero","kk:t494-rfind-out-of-range"⟩
@@ -297,22 +305,26 @@ def replaceAnswer (rs : Readings) (a : counted.Args) : replaceRule.Answer rs a :
     else none
   else if empty : t = [] then
     if sel : n = 0 ∨ (emptyReplace.key,"description") ∈ rs then
-      some ⟨some (String.ofList (before r n.toNat xs)), fun _ ext => by
-        change Replace _ xs t r n (some (String.ofList (before r n.toNat xs)).toList)
-        rw [String.toList_ofList]
-        refine ⟨Int.not_lt.mp neg, ?_⟩
-        rw [ite_eq_left empty]
-        exact ⟨fun pos => sel.elim (fun zero => by omega) (ext _ _), rfl⟩⟩
+      if roomy xs r (min n.toNat (xs.length + 1)) then
+        some ⟨some (String.ofList (before r n.toNat xs)), fun _ ext => by
+          change Replace _ xs t r n (some (String.ofList (before r n.toNat xs)).toList)
+          rw [String.toList_ofList]
+          refine ⟨Int.not_lt.mp neg, ?_⟩
+          rw [ite_eq_left empty]
+          exact ⟨fun pos => sel.elim (fun zero => by omega) (ext _ _), rfl⟩⟩
+      else none
     else none
   else
     let found := cuts t (xs.length + 1) xs
-    some ⟨some (String.ofList (spliced r t n.toNat found.1 found.2)), fun _ _ => by
-      change Replace _ xs t r n
-        (some (String.ofList (spliced r t n.toNat found.1 found.2)).toList)
-      rw [String.toList_ofList]
-      refine ⟨Int.not_lt.mp neg, ?_⟩
-      rw [ite_eq_right empty]
-      exact ⟨_, _, cuts_sound empty _ _ (Nat.lt_succ_self _), rfl⟩⟩
+    if roomy xs r (min n.toNat found.1.length) then
+      some ⟨some (String.ofList (spliced r t n.toNat found.1 found.2)), fun _ _ => by
+        change Replace _ xs t r n
+          (some (String.ofList (spliced r t n.toNat found.1 found.2)).toList)
+        rw [String.toList_ofList]
+        refine ⟨Int.not_lt.mp neg, ?_⟩
+        rw [ite_eq_right empty]
+        exact ⟨_, _, cuts_sound empty _ _ (Nat.lt_succ_self _), rfl⟩⟩
+    else none
 
 def replaceAllAnswer (rs : Readings) (a : triple.Args) : replaceAllRule.Answer rs a :=
   let xs := a.1.toList
@@ -320,19 +332,23 @@ def replaceAllAnswer (rs : Readings) (a : triple.Args) : replaceAllRule.Answer r
   let r := a.2.2.1.toList
   if empty : t = [] then
     if sel : (emptyCount.key,"description") ∈ rs ∧ (emptyReplace.key,"description") ∈ rs then
-      some ⟨some (String.ofList (before r (xs.length + 1) xs)), fun _ ext => ⟨_, by
-        rw [String.toList_ofList]
-        unfold ReplaceAll
-        rw [ite_eq_left empty]
-        exact ⟨ext _ _ sel.1, ext _ _ sel.2, rfl⟩, rfl⟩⟩
+      if roomy xs r (xs.length + 1) then
+        some ⟨some (String.ofList (before r (xs.length + 1) xs)), fun _ ext => ⟨_, by
+          rw [String.toList_ofList]
+          unfold ReplaceAll
+          rw [ite_eq_left empty]
+          exact ⟨ext _ _ sel.1, ext _ _ sel.2, rfl⟩, rfl⟩⟩
+      else none
     else none
   else
     let found := cuts t (xs.length + 1) xs
-    some ⟨some (String.ofList (spliced r t found.1.length found.1 found.2)), fun _ _ => ⟨_, by
-      rw [String.toList_ofList]
-      unfold ReplaceAll
-      rw [ite_eq_right empty]
-      exact ⟨_, _, cuts_sound empty _ _ (Nat.lt_succ_self _), rfl⟩, rfl⟩⟩
+    if roomy xs r found.1.length then
+      some ⟨some (String.ofList (spliced r t found.1.length found.1 found.2)), fun _ _ => ⟨_, by
+        rw [String.toList_ofList]
+        unfold ReplaceAll
+        rw [ite_eq_right empty]
+        exact ⟨_, _, cuts_sound empty _ _ (Nat.lt_succ_self _), rfl⟩, rfl⟩⟩
+    else none
 
 def replaceFirstAnswer (rs : Readings) (a : triple.Args) : replaceFirstRule.Answer rs a :=
   let xs := a.1.toList
@@ -340,18 +356,22 @@ def replaceFirstAnswer (rs : Readings) (a : triple.Args) : replaceFirstRule.Answ
   let r := a.2.2.1.toList
   if empty : t = [] then
     if sel : xs ≠ [] ∨ (atLength.key,"occurs-at-length") ∈ rs then
-      some ⟨some (String.ofList (r ++ xs)), fun _ ext => ⟨_, by
-        rw [String.toList_ofList]
-        unfold ReplaceFirst
-        rw [ite_eq_left empty]
-        exact ⟨fun none => sel.elim (fun some => absurd none some) (ext _ _), rfl⟩, rfl⟩⟩
+      if roomy xs r 1 then
+        some ⟨some (String.ofList (r ++ xs)), fun _ ext => ⟨_, by
+          rw [String.toList_ofList]
+          unfold ReplaceFirst
+          rw [ite_eq_left empty]
+          exact ⟨fun none => sel.elim (fun some => absurd none some) (ext _ _), rfl⟩, rfl⟩⟩
+      else none
     else none
   else
     let found := cuts t (xs.length + 1) xs
-    some ⟨some (String.ofList (spliced r t 1 found.1 found.2)), fun _ _ => ⟨_, by
-      rw [String.toList_ofList]
-      unfold ReplaceFirst
-      rw [ite_eq_right empty]
-      exact ⟨_, _, cuts_sound empty _ _ (Nat.lt_succ_self _), rfl⟩, rfl⟩⟩
+    if roomy xs r 1 then
+      some ⟨some (String.ofList (spliced r t 1 found.1 found.2)), fun _ _ => ⟨_, by
+        rw [String.toList_ofList]
+        unfold ReplaceFirst
+        rw [ite_eq_right empty]
+        exact ⟨_, _, cuts_sound empty _ _ (Nat.lt_succ_self _), rfl⟩, rfl⟩⟩
+    else none
 
 end KoreLean.Builtin.Text

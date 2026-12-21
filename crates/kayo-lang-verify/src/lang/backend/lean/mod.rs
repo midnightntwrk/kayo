@@ -10,7 +10,7 @@ pub mod meta;
 pub mod obligations;
 pub mod trace_val;
 pub use certify::certify;
-pub use meta::{MetaConfig, MetaKind, emit_meta, is_counterexample_module};
+pub use meta::{MetaConfig, MetaKind, MetaModule, MetaVerdict, emit_meta, emit_meta_module};
 pub use trace_val::{
     TraceValidationReport, assert_false_law_unprovable_in_lean, emit_trace_validation_module,
     validate_core_eval_trace_in_lean,

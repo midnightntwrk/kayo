@@ -185,10 +185,11 @@ fn check_toolchain(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Discover Lean modules, including declared source roots under the package tools directory.
+/// Discover Lean modules, including declared source roots under the package tools directory
+/// and declared source roots outside the package.
 pub(crate) fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
     collect_module_tree(dir, prefix, true, out)?;
-    for root in inputs::tools_roots(dir)? {
+    for root in inputs::extra_source_roots(dir)? {
         collect_module_tree(&root, "", false, out)?;
     }
     Ok(())
@@ -300,6 +301,43 @@ fn ensure_lake_manifest(dir: &Path, modules: &[String]) -> io::Result<()> {
     let out = spec.arg("build").run().map_err(proc_err)?;
     checked_output(&out, "lake build (manifest initialization)")?;
     Ok(())
+}
+
+/// Build exactly `targets` from their current sources.
+///
+/// The default targets of a package can omit a module, and an omitted module keeps whatever
+/// `.olean` an earlier build left behind. Naming every audited module makes Lake rebuild each
+/// one whose source changed, and fail for a module that no library of the package owns, before
+/// `leanexport` reads it. `sources` is the full module list of a `-Ksources` configuration.
+fn build_modules(
+    dir: &Path,
+    sources: &[String],
+    targets: &[String],
+    label: &str,
+) -> io::Result<()> {
+    if targets.is_empty() {
+        return Err(Error::other("no Lean modules found to audit"));
+    }
+    let mut spec = lake_command()
+        .current_dir(dir)
+        .timeout(std::time::Duration::from_secs(600));
+    if uses_sources_config(dir) && !sources.is_empty() {
+        spec = spec
+            .arg("-R")
+            .arg(format!("-Ksources={}", sources.join(",")));
+    }
+    let out = spec
+        .arg("build")
+        .args(module_targets(targets))
+        .run()
+        .map_err(proc_err)?;
+    checked_output(&out, label)?;
+    Ok(())
+}
+
+/// Lake target specifiers that select the Lean artifacts of each module.
+fn module_targets(modules: &[String]) -> Vec<String> {
+    modules.iter().map(|module| format!("+{module}")).collect()
 }
 
 fn parse_lake_json<T: for<'de> Deserialize<'de>>(stdout: &str, label: &str) -> io::Result<T> {
@@ -1063,18 +1101,10 @@ fn run_lake_check(
     ensure_lake_manifest(dir, modules)?;
     scan_implemented_by(dir)?;
 
-    // Build once, export once to an immutable file (simultaneously enforcing the Rust policy pass),
-    // and replay that exact immutable export through `lake check --from-export [--paranoid] --json`.
-    let mut build_spec = lake_command()
-        .current_dir(dir)
-        .timeout(std::time::Duration::from_secs(600));
-    if uses_sources_config(dir) && !modules.is_empty() {
-        build_spec = build_spec
-            .arg("-R")
-            .arg(format!("-Ksources={}", modules.join(",")));
-    }
-    let build_out = build_spec.arg("build").run().map_err(proc_err)?;
-    checked_output(&build_out, "lake build (for single-export audit)")?;
+    // Build every audited module, export once to an immutable file (simultaneously enforcing the
+    // Rust policy pass), and replay that exact immutable export through
+    // `lake check --from-export [--paranoid] --json`.
+    build_modules(dir, modules, modules, "lake build (audited modules)")?;
 
     let export_tmp = tempfile::Builder::new()
         .prefix("kayo-lean-export-")
@@ -1178,6 +1208,27 @@ fn validate_lake_comparator_json(
     verify_kernel_reports(&parsed.report.kernel_reports, paranoid, "lake comparator")
 }
 
+/// Run `lake comparator --config <config> [--paranoid] --json` in `dir` and parse its report.
+fn lake_comparator(dir: &Path, config: &Path, paranoid: bool) -> io::Result<LakeComparatorJson> {
+    let mut spec = lake_command()
+        .current_dir(dir)
+        .arg("comparator")
+        .arg("--config")
+        .arg(config)
+        .timeout(std::time::Duration::from_secs(600));
+    if paranoid {
+        spec = spec.arg("--paranoid");
+    }
+    if !sandbox_required() {
+        spec = spec.arg("--inadvisably-no-sandbox");
+    }
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
+        return Err(format_sandbox_hint(&output, "lake comparator"));
+    }
+    parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")
+}
+
 fn run_lake_comparator(
     dir: &Path,
     config: &Path,
@@ -1195,24 +1246,7 @@ fn run_lake_comparator(
     ensure_lake_manifest(dir, modules)?;
     scan_implemented_by(dir)?;
 
-    let mut spec = lake_command()
-        .current_dir(dir)
-        .arg("comparator")
-        .arg("--config")
-        .arg(config)
-        .timeout(std::time::Duration::from_secs(600));
-    if paranoid {
-        spec = spec.arg("--paranoid");
-    }
-    if !sandbox_required() {
-        spec = spec.arg("--inadvisably-no-sandbox");
-    }
-    let output = spec.arg("--json").run().map_err(proc_err)?;
-    if !output.success() {
-        return Err(format_sandbox_hint(&output, "lake comparator"));
-    }
-    let parsed: LakeComparatorJson =
-        parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")?;
+    let parsed = lake_comparator(dir, config, paranoid)?;
     let kernels = validate_lake_comparator_json(&parsed, paranoid, &expected.solution_module)?;
     if expected.theorem_names != parsed.report.config.theorem_names
         || expected.permitted_axioms != parsed.report.config.permitted_axioms
@@ -1222,6 +1256,12 @@ fn run_lake_comparator(
         ));
     }
     let solution_modules = vec![parsed.report.config.solution_module.clone()];
+    build_modules(
+        dir,
+        modules,
+        &solution_modules,
+        "lake build (comparator solution module)",
+    )?;
     let theorem_names = verify_leanexport_policy(dir, &solution_modules, policy)?;
     let theorems = theorem_names.len();
     let axioms = PERMITTED_AXIOMS
@@ -1325,9 +1365,143 @@ fn stage_pkg_tree(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Lake package and root module of the prelude that law statements are compared against.
+const PRELUDE_PACKAGE: &str = "kayo-prelude";
+const PRELUDE_MODULE: &str = "KayoPrelude";
+
+/// The prelude shipped with this toolchain. A law comparison never takes the prelude from the
+/// package under test.
+fn trusted_prelude() -> io::Result<PathBuf> {
+    kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+        .ok_or_else(|| {
+            Error::other("cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)")
+        })?
+        .canonicalize()
+}
+
+/// Lake configuration of the comparator workspace.
+///
+/// The workspace requires the trusted prelude itself and before the target, so the prelude
+/// requirement of the target configuration does not choose the prelude of either side.
+fn comparator_lakefile(prelude: &str, target: &str) -> io::Result<String> {
+    let prelude = serde_json::to_string(prelude).map_err(Error::other)?;
+    let target = serde_json::to_string(target).map_err(Error::other)?;
+    Ok(format!(
+        "import Lake\nopen Lake DSL\n\npackage «kayo-law-compare»\nrequire «{PRELUDE_PACKAGE}» from {prelude}\nrequire «kayo-target» from {target}\n\nlean_lib KayoLawChallenge\nlean_lib KayoLawSolution\n"
+    ))
+}
+
+/// Challenge module stating each law with a `sorry` proof.
+///
+/// It imports the trusted prelude before the generated spec. A target module that declares a
+/// prelude name again then fails to import, instead of defining that name for both sides.
+fn challenge_source(spec_mod: &str, spec_ns: &str, obligations: &[(String, String)]) -> String {
+    let mut src = format!("import {PRELUDE_MODULE}\nimport {spec_mod}\nopen {spec_ns}\n");
+    for (thm_name, spec_law_ident) in obligations {
+        if let Some((ns, leaf)) = thm_name.rsplit_once('.') {
+            let _ = writeln!(
+                src,
+                "namespace {ns}\ntheorem {leaf} : {spec_ns}.{spec_law_ident} := sorry\nend {ns}"
+            );
+        } else {
+            let _ = writeln!(
+                src,
+                "theorem {thm_name} : {spec_ns}.{spec_law_ident} := sorry"
+            );
+        }
+    }
+    src
+}
+
+#[derive(Deserialize)]
+struct ResolvedManifest {
+    #[serde(rename = "packagesDir")]
+    packages_dir: Option<PathBuf>,
+    #[serde(default)]
+    packages: Vec<ResolvedPackage>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedPackage {
+    name: String,
+    dir: Option<PathBuf>,
+}
+
+/// Whether `dir` holds a file or directory that Lake can resolve as the module `module`.
+fn declares_module(dir: &Path, module: &str) -> io::Result<bool> {
+    let source = format!("{module}.lean");
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".lake" || name == ".git" {
+            continue;
+        }
+        if name == module || name == source.as_str() {
+            return Ok(true);
+        }
+        let ty = entry.file_type()?;
+        if ty.is_symlink() && entry.path().is_dir() {
+            return Err(Error::other(format!(
+                "unsupported linked Lean directory {}",
+                entry.path().display()
+            )));
+        }
+        if ty.is_dir() && declares_module(&entry.path(), module)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Check the dependency resolution Lake recorded for the comparator workspace `ws`.
+///
+/// The prelude package must be the trusted prelude, and no other resolved package, including
+/// the target, may provide a `KayoPrelude` module. Otherwise a tampered target configuration
+/// or source tree could define the arithmetic of both the challenge and the solution.
+fn verify_prelude_resolution(ws: &Path, prelude: &Path) -> io::Result<()> {
+    let manifest: ResolvedManifest =
+        serde_json::from_slice(&fs::read(ws.join("lake-manifest.json"))?).map_err(Error::other)?;
+    let trusted = prelude.canonicalize()?;
+    let packages_dir = manifest
+        .packages_dir
+        .unwrap_or_else(|| PathBuf::from(".lake/packages"));
+    let mut pinned = false;
+    for package in &manifest.packages {
+        let name = package.name.trim_matches(['«', '»']);
+        let dir = ws.join(
+            package
+                .dir
+                .clone()
+                .unwrap_or_else(|| packages_dir.join(name)),
+        );
+        let resolved = dir.canonicalize()?;
+        if name == PRELUDE_PACKAGE {
+            if resolved != trusted {
+                return Err(Error::other(format!(
+                    "law comparison resolved {PRELUDE_PACKAGE} to {} instead of the trusted {}",
+                    resolved.display(),
+                    trusted.display()
+                )));
+            }
+            pinned = true;
+        } else if resolved != trusted && declares_module(&resolved, PRELUDE_MODULE)? {
+            return Err(Error::other(format!(
+                "package {name} shadows the trusted {PRELUDE_MODULE} module in a law comparison"
+            )));
+        }
+    }
+    if !pinned {
+        return Err(Error::other(format!(
+            "law comparison did not resolve the trusted {PRELUDE_PACKAGE} package"
+        )));
+    }
+    Ok(())
+}
+
 fn write_comparator_workspace(
     ws: &Path,
     pkg_abs: &Path,
+    prelude: &Path,
     solution_imports: &[&str],
     obligations: &[(String, String)],
 ) -> io::Result<PathBuf> {
@@ -1351,32 +1525,17 @@ fn write_comparator_workspace(
     } else {
         pkg_abs.to_string_lossy().into_owned()
     };
-    let pkg_lit = serde_json::to_string(&pkg_ref).map_err(Error::other)?;
     fs::write(
         ws.join("lakefile.lean"),
-        format!(
-            "import Lake\nopen Lake DSL\n\npackage «kayo-law-compare»\nrequire «kayo-target» from {pkg_lit}\n\nlean_lib KayoLawChallenge\nlean_lib KayoLawSolution\n"
-        ),
+        comparator_lakefile(&prelude.to_string_lossy(), &pkg_ref)?,
     )?;
 
     let (spec_mod, spec_ns) = detect_spec_root(pkg_abs);
-    let mut challenge_src = format!("import {spec_mod}\nopen {spec_ns}\n");
-    let mut theorem_names = Vec::with_capacity(obligations.len());
-    for (thm_name, spec_law_ident) in obligations {
-        theorem_names.push(thm_name.clone());
-        if let Some((ns, leaf)) = thm_name.rsplit_once('.') {
-            let _ = writeln!(
-                challenge_src,
-                "namespace {ns}\ntheorem {leaf} : {spec_ns}.{spec_law_ident} := sorry\nend {ns}"
-            );
-        } else {
-            let _ = writeln!(
-                challenge_src,
-                "theorem {thm_name} : {spec_ns}.{spec_law_ident} := sorry"
-            );
-        }
-    }
-    fs::write(ws.join("KayoLawChallenge.lean"), challenge_src)?;
+    let theorem_names: Vec<&String> = obligations.iter().map(|(name, _)| name).collect();
+    fs::write(
+        ws.join("KayoLawChallenge.lean"),
+        challenge_source(&spec_mod, &spec_ns, obligations),
+    )?;
 
     let mut sol_src = String::new();
     for m in solution_imports {
@@ -1411,11 +1570,18 @@ pub fn verify_law_statements(
         return run_with_policy(dir, Mode::Audit { paranoid }, AuditPolicy::default());
     }
     let pkg_abs = dir.canonicalize()?;
+    let prelude = trusted_prelude()?;
     let mut modules = Vec::new();
     collect_modules(&pkg_abs, "", &mut modules)?;
     modules.sort();
     ensure_lake_manifest(&pkg_abs, &modules)?;
     scan_implemented_by(&pkg_abs)?;
+    build_modules(
+        &pkg_abs,
+        &modules,
+        &modules,
+        "lake build (law proof modules)",
+    )?;
 
     let solution_imports: Vec<&str> = modules
         .iter()
@@ -1430,7 +1596,8 @@ pub fn verify_law_statements(
 
     let tmp = tempfile::tempdir()?;
     let ws = tmp.path();
-    let cfg_path = write_comparator_workspace(ws, &pkg_abs, &solution_imports, obligations)?;
+    let cfg_path =
+        write_comparator_workspace(ws, &pkg_abs, &prelude, &solution_imports, obligations)?;
     let upd = lake_command()
         .current_dir(ws)
         .arg("update")
@@ -1438,25 +1605,9 @@ pub fn verify_law_statements(
         .run()
         .map_err(proc_err)?;
     checked_output(&upd, "lake update (comparator workspace)")?;
+    verify_prelude_resolution(ws, &prelude)?;
 
-    let mut spec = lake_command()
-        .current_dir(ws)
-        .arg("comparator")
-        .arg("--config")
-        .arg(&cfg_path)
-        .timeout(std::time::Duration::from_secs(600));
-    if paranoid {
-        spec = spec.arg("--paranoid");
-    }
-    if !sandbox_required() {
-        spec = spec.arg("--inadvisably-no-sandbox");
-    }
-    let output = spec.arg("--json").run().map_err(proc_err)?;
-    if !output.success() {
-        return Err(format_sandbox_hint(&output, "lake comparator"));
-    }
-    let parsed: LakeComparatorJson =
-        parse_lake_json(&String::from_utf8_lossy(&output.stdout), "lake comparator")?;
+    let parsed = lake_comparator(ws, &cfg_path, paranoid)?;
     let kernels = validate_lake_comparator_json(&parsed, paranoid, "KayoLawSolution")?;
     if !parsed
         .report
@@ -1892,6 +2043,114 @@ def s : String := "implemented_by"
                 assert_eq!(rejected.report.compare_statements.judgement, "failure", "{error}");
             }
         }
+    }
+
+    #[test]
+    fn comparator_workspace_pins_the_trusted_prelude_before_the_target() {
+        let lakefile = comparator_lakefile("/trusted/kayo-prelude", "kayo-target").unwrap();
+        let prelude = lakefile
+            .find("require «kayo-prelude» from \"/trusted/kayo-prelude\"")
+            .expect("trusted prelude requirement");
+        let target = lakefile
+            .find("require «kayo-target» from \"kayo-target\"")
+            .expect("target requirement");
+        assert!(prelude < target, "{lakefile}");
+        assert_eq!(lakefile.matches("require ").count(), 2, "{lakefile}");
+
+        let challenge = challenge_source(
+            "IrSpec",
+            "KayoSpec.IrSpec",
+            &[
+                ("Proofs.law_x".to_owned(), "law_x".to_owned()),
+                ("law_y".to_owned(), "law_y".to_owned()),
+            ],
+        );
+        assert_eq!(
+            challenge,
+            "import KayoPrelude\nimport IrSpec\nopen KayoSpec.IrSpec\n\
+             namespace Proofs\ntheorem law_x : KayoSpec.IrSpec.law_x := sorry\nend Proofs\n\
+             theorem law_y : KayoSpec.IrSpec.law_y := sorry\n"
+        );
+    }
+
+    #[test]
+    fn comparator_rejects_a_prelude_that_the_target_redirects_or_shadows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let trusted = tmp.path().join("trusted");
+        let target = tmp.path().join("target");
+        let tampered = tmp.path().join("tampered");
+        for dir in [&ws, &trusted, &target, &tampered] {
+            fs::create_dir(dir).unwrap();
+        }
+        for dir in [&trusted, &tampered] {
+            fs::write(dir.join("KayoPrelude.lean"), "").unwrap();
+        }
+        fs::write(target.join("Spec.lean"), "").unwrap();
+        let resolve = |packages: serde_json::Value| {
+            let manifest = serde_json::json!({
+                "version": "1.1.0",
+                "packagesDir": ".lake/packages",
+                "packages": packages,
+            });
+            fs::write(ws.join("lake-manifest.json"), manifest.to_string()).unwrap();
+            verify_prelude_resolution(&ws, &trusted)
+        };
+        let path = |name: &str, dir: &str| {
+            serde_json::json!({"type": "path", "name": name, "dir": dir})
+        };
+        let pinned = path("kayo-prelude", "../trusted");
+        let package = path("kayo-target", "../target");
+
+        resolve(serde_json::json!([pinned, package])).unwrap();
+        resolve(serde_json::json!([path("«kayo-prelude»", "../trusted"), package])).unwrap();
+
+        let redirected = resolve(serde_json::json!([path("kayo-prelude", "../tampered"), package]))
+            .unwrap_err()
+            .to_string();
+        assert!(redirected.contains("instead of the trusted"), "{redirected}");
+
+        let unpinned = resolve(serde_json::json!([package])).unwrap_err().to_string();
+        assert!(unpinned.contains("did not resolve"), "{unpinned}");
+
+        let renamed = resolve(serde_json::json!([pinned, package, path("helper", "../tampered")]))
+            .unwrap_err()
+            .to_string();
+        assert!(renamed.contains("helper shadows"), "{renamed}");
+
+        fs::create_dir_all(ws.join(".lake/packages/remote/src/KayoPrelude")).unwrap();
+        let remote = serde_json::json!({
+            "type": "git",
+            "name": "remote",
+            "url": "https://example.invalid/remote",
+        });
+        let fetched = resolve(serde_json::json!([pinned, package, remote]))
+            .unwrap_err()
+            .to_string();
+        assert!(fetched.contains("remote shadows"), "{fetched}");
+
+        fs::create_dir_all(target.join(".lake/build/KayoPrelude")).unwrap();
+        resolve(serde_json::json!([pinned, package])).unwrap();
+        fs::create_dir(target.join("Spec")).unwrap();
+        fs::write(target.join("Spec/KayoPrelude.lean"), "").unwrap();
+        let shadowed = resolve(serde_json::json!([pinned, package]))
+            .unwrap_err()
+            .to_string();
+        assert!(shadowed.contains("kayo-target shadows"), "{shadowed}");
+
+        fs::remove_file(ws.join("lake-manifest.json")).unwrap();
+        assert!(verify_prelude_resolution(&ws, &trusted).is_err());
+    }
+
+    #[test]
+    fn audited_modules_are_built_as_explicit_lake_targets() {
+        assert_eq!(
+            module_targets(&["Spec".to_owned(), "Proofs.Laws".to_owned()]),
+            ["+Spec", "+Proofs.Laws"]
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let err = build_modules(tmp.path(), &[], &[], "lake build").unwrap_err();
+        assert!(err.to_string().contains("no Lean modules"), "{err}");
     }
 
     #[test]

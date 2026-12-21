@@ -199,8 +199,9 @@ theorem readings_entail (hm : M.Sorted sig) {ρ : Valuation M} (sorted : ρ.Sort
       | exact notEq
 
 /-- Each derived body holds wherever its sentence does. -/
-theorem bodies_entail (hm : M.Sorted sig) {ρ : Valuation M} (sorted : ρ.Sorted sig σ) (f : Formula) :
-    ∀ b ∈ derivedBodies sig f, M.denote σ ρ f.body z → M.denote σ ρ b z := by
+theorem bodies_entail {consult : Priority.Consult} (hm : M.Sorted sig) {ρ : Valuation M}
+    (sorted : ρ.Sorted sig σ) (f : Formula) :
+    ∀ b ∈ derivedBodies sig consult f, M.denote σ ρ f.body z → M.denote σ ρ b z := by
   intro b mem holds
   unfold derivedBodies at mem
   split at mem
@@ -213,12 +214,13 @@ theorem bodies_entail (hm : M.Sorted sig) {ρ : Valuation M} (sorted : ρ.Sorted
   exact readings_entail hm sorted f.body b mem holds
 
 variable {x : Request} {w : Frame} {std : Standard} {eqn : Equation}
+  {consult : Priority.Consult}
 
 theorem derived_supported (valid : P1.Answerable x) (hw : w.Realizes std x)
     {f : Formula} (source : f ∈ x.signature.axioms)
     (keep : CellErratum.retained x.signature f = true)
     (safe : EquationOrder.usable x.readings (EquationOrder.families x.signature) (.ax f) = true)
-    (found : eqn ∈ derived x.signature f) : Supported eqn x.signature w.M := by
+    (found : eqn ∈ derived x.signature consult f) : Supported eqn x.signature w.M := by
   unfold derived at found
   obtain ⟨b, reading, picked⟩ := List.mem_filterMap.mp found
   have active : asserted f = true := by
@@ -244,7 +246,7 @@ theorem mirrored_supported (valid : P1.Answerable x) (hw : w.Realizes std x)
     {f : Formula} (source : f ∈ x.signature.axioms)
     (keep : CellErratum.retained x.signature f = true)
     (safe : EquationOrder.usable x.readings (EquationOrder.families x.signature) (.ax f) = true)
-    (found : eqn ∈ mirrored x.signature f) : Supported eqn x.signature w.M := by
+    (found : eqn ∈ mirrored x.signature consult f) : Supported eqn x.signature w.M := by
   unfold mirrored at found
   have active : asserted f = true := by
     cases h : asserted f

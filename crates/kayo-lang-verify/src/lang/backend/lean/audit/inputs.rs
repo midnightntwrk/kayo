@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Error};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 type TranslateConfigMemo = Mutex<BTreeMap<(PathBuf, [u8; 32]), String>>;
@@ -17,14 +17,50 @@ struct Lakefile {
     src_dir: PathBuf,
     #[serde(rename = "lean_lib", default)]
     libraries: Vec<Library>,
+    #[serde(rename = "lean_exe", default)]
+    executables: Vec<Library>,
     #[serde(default)]
     require: Vec<Requirement>,
+}
+
+impl Lakefile {
+    /// Source directories of the package and of each library and executable, relative to the
+    /// directory of the configuration.
+    fn source_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        let targets = self.libraries.iter().chain(&self.executables);
+        std::iter::once(self.src_dir.clone())
+            .chain(targets.map(|target| self.src_dir.join(&target.src_dir)))
+    }
 }
 
 #[derive(Deserialize)]
 struct Library {
     #[serde(rename = "srcDir", default)]
     src_dir: PathBuf,
+}
+
+/// Local inputs outside a package tree that its configuration and sources name.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Edges {
+    /// Lake packages required by path.
+    packages: BTreeSet<PathBuf>,
+    /// Source directories that leave the package tree, such as `srcDir = "../shared"`.
+    sources: BTreeSet<PathBuf>,
+}
+
+/// Whether a relative path can name a location outside the directory it is resolved against.
+/// A linked directory inside the tree is rejected by [`collect_tree`], so the test is lexical.
+fn leaves_package(path: &Path) -> bool {
+    let mut depth = 0_usize;
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
 }
 
 #[derive(Deserialize)]
@@ -50,45 +86,46 @@ struct Manifest {
 
 #[derive(Default)]
 struct PackageInputs {
-    deps: BTreeSet<PathBuf>,
+    edges: Edges,
     tools_roots: BTreeSet<PathBuf>,
+    external_roots: BTreeSet<PathBuf>,
 }
 
-fn requirement_dependencies(config: Vec<Requirement>, deps: &mut BTreeSet<PathBuf>) {
-    for req in config {
+fn config_edges(config: Lakefile, edges: &mut Edges) {
+    edges
+        .sources
+        .extend(config.source_dirs().filter(|dir| leaves_package(dir)));
+    for req in config.require {
         if let Some(path) = req.path {
-            deps.insert(path);
+            edges.packages.insert(path);
         }
         if let Some(Source::Path { dir }) = req.source {
-            deps.insert(dir);
+            edges.packages.insert(dir);
         }
     }
 }
 
-fn toml_dependencies(src: &str, deps: &mut BTreeSet<PathBuf>) -> io::Result<()> {
-    let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
-    requirement_dependencies(config.require, deps);
+fn toml_edges(src: &str, edges: &mut Edges) -> io::Result<()> {
+    config_edges(toml::from_str(src).map_err(Error::other)?, edges);
     Ok(())
 }
 
 impl PackageInputs {
     fn add_toml(&mut self, root: &Path, src: &str) -> io::Result<()> {
         let config: Lakefile = toml::from_str(src).map_err(Error::other)?;
-        requirement_dependencies(config.require, &mut self.deps);
-        let package = root.join(config.src_dir);
-        let libraries = config
-            .libraries
-            .into_iter()
-            .map(|lib| package.join(lib.src_dir));
         let tools = root.join("tools");
-        for dir in std::iter::once(package.clone()).chain(libraries) {
+        for relative in config.source_dirs() {
+            let dir = root.join(relative);
             if dir.try_exists()? {
                 let resolved = dir.canonicalize()?;
                 if dir.starts_with(&tools) || resolved.starts_with(&tools) {
                     self.tools_roots.insert(resolved);
+                } else if !resolved.starts_with(root) {
+                    self.external_roots.insert(resolved);
                 }
             }
         }
+        config_edges(config, &mut self.edges);
         Ok(())
     }
 
@@ -147,56 +184,145 @@ fn translate_config(dir: &Path, lakefile: &[u8]) -> io::Result<String> {
     Ok(translated)
 }
 
-/// Records the local dependencies declared by the Lake input at `rel` (relative to `root`).
+/// Records the local inputs declared by the Lake input at `rel` (relative to `root`).
 ///
 /// Nested subpackage configurations resolve their paths against their own directory, so every
-/// recorded dependency is relative to `root`.
-fn dependencies(
-    root: &Path,
-    rel: &Path,
-    bytes: &[u8],
-    deps: &mut BTreeSet<PathBuf>,
-) -> io::Result<()> {
+/// recorded path is relative to `root`.
+fn dependencies(root: &Path, rel: &Path, bytes: &[u8], edges: &mut Edges) -> io::Result<()> {
     let base = rel.parent().unwrap_or_else(|| Path::new(""));
-    let mut local = BTreeSet::new();
+    let mut local = Edges::default();
     match rel.file_name().and_then(|name| name.to_str()) {
         Some("lakefile.toml") => {
-            toml_dependencies(std::str::from_utf8(bytes).map_err(Error::other)?, &mut local)?;
+            toml_edges(std::str::from_utf8(bytes).map_err(Error::other)?, &mut local)?;
         }
         Some("lakefile.lean") => {
-            toml_dependencies(&translate_config(&root.join(base), bytes)?, &mut local)?;
+            toml_edges(&translate_config(&root.join(base), bytes)?, &mut local)?;
         }
         Some("lake-manifest.json") => {
             let manifest: Manifest = serde_json::from_slice(bytes).map_err(Error::other)?;
             for package in manifest.packages {
                 if let Source::Path { dir } = package {
-                    local.insert(dir);
+                    local.packages.insert(dir);
                 }
             }
         }
         _ => {}
     }
-    for dep in local {
+    for dep in local.packages {
         if dep.as_os_str().is_empty() {
             return Err(Error::other(format!(
                 "empty Lake dependency path in {}",
                 root.join(base).display()
             )));
         }
-        deps.insert(base.join(dep));
+        edges.packages.insert(base.join(dep));
+    }
+    for dir in local.sources {
+        edges.sources.insert(base.join(dir));
     }
     Ok(())
 }
 
-pub(super) fn tools_roots(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
-    if !dir.join("tools").try_exists()? {
-        return Ok(BTreeSet::new());
+/// String literals that follow `include_str` in Lean source, including occurrences in comments.
+///
+/// `include_str` reads its file while Lean elaborates, relative to the including source, so the
+/// file is a build input that no Lake configuration names.
+/// A literal with an escape sequence is rejected instead of being resolved incorrectly.
+fn included_paths(src: &str) -> io::Result<Vec<String>> {
+    const KEYWORD: &str = "include_str";
+    let mut paths = Vec::new();
+    let mut rest = src;
+    while let Some(at) = rest.find(KEYWORD) {
+        rest = skip_trivia(&rest[at + KEYWORD.len()..]);
+        let Some(literal) = rest.strip_prefix('"') else {
+            continue;
+        };
+        let end = literal
+            .find('"')
+            .ok_or_else(|| Error::other("unterminated include_str path"))?;
+        let path = &literal[..end];
+        if path.contains('\\') {
+            return Err(Error::other(format!(
+                "unsupported escape in include_str path \"{path}\""
+            )));
+        }
+        paths.push(path.to_owned());
+        rest = &literal[end + 1..];
     }
-    Ok(PackageInputs::load(dir)?.tools_roots)
+    Ok(paths)
+}
+
+/// Skip Lean whitespace, line comments and nested block comments.
+fn skip_trivia(mut src: &str) -> &str {
+    loop {
+        src = src.trim_start();
+        if let Some(comment) = src.strip_prefix("--") {
+            src = comment.find('\n').map_or("", |end| &comment[end..]);
+        } else if let Some(mut body) = src.strip_prefix("/-") {
+            let mut depth = 1_usize;
+            while depth > 0 {
+                let (open, close) = (body.find("/-"), body.find("-/"));
+                match (open, close) {
+                    (Some(open), Some(close)) if open < close => {
+                        depth += 1;
+                        body = &body[open + 2..];
+                    }
+                    (_, Some(close)) => {
+                        depth -= 1;
+                        body = &body[close + 2..];
+                    }
+                    (_, None) => return "",
+                }
+            }
+            src = body;
+        } else {
+            return src;
+        }
+    }
+}
+
+/// Fingerprint the files that `source` at `file` includes: a missing file hashes differently
+/// from every present file, so creating it later changes the digest.
+fn hash_included(h: &mut blake3::Hasher, file: &Path, source: &[u8]) -> io::Result<()> {
+    let paths = included_paths(&String::from_utf8_lossy(source))?;
+    h.update(&(paths.len() as u64).to_le_bytes());
+    let base = file.parent().unwrap_or_else(|| Path::new(""));
+    for path in paths {
+        update_len_prefixed(h, path.as_bytes());
+        let target = base.join(&path);
+        match fs::read(&target) {
+            Ok(bytes) => {
+                h.update(&[1]);
+                update_len_prefixed(h, &bytes);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                h.update(&[0]);
+            }
+            Err(e) => return Err(at(&target, &e)),
+        }
+    }
+    Ok(())
+}
+
+/// Declared source roots that the walk of the package tree does not reach: roots under the
+/// package `tools` directory and roots outside the package.
+pub(super) fn extra_source_roots(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
+    let PackageInputs {
+        mut tools_roots,
+        external_roots,
+        ..
+    } = PackageInputs::load(dir)?;
+    tools_roots.extend(external_roots);
+    Ok(tools_roots)
 }
 
 pub(super) fn collect_inputs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    collect_tree(dir, tools_roots(dir)?.is_empty(), out)
+    let inputs = PackageInputs::load(dir)?;
+    collect_tree(dir, inputs.tools_roots.is_empty(), out)?;
+    for root in &inputs.external_roots {
+        collect_tree(root, false, out)?;
+    }
+    Ok(())
 }
 
 fn collect_tree(dir: &Path, skip_tools: bool, out: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -237,29 +363,36 @@ fn collect_tree(dir: &Path, skip_tools: bool, out: &mut Vec<PathBuf>) -> io::Res
     Ok(())
 }
 
-/// Fingerprint the package and all declared local dependencies, including cycles.
+/// Fingerprint the package and every local input it names, including cycles: required
+/// packages, source directories outside the package tree and files read by `include_str`.
+///
+/// A Lean source can still read a file through its own elaboration-time code.
+/// Such a file is outside this fingerprint.
 ///
 /// # Errors
 /// Returns an error for unreadable inputs or unresolved Lake configurations.
 pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
     let mut visited = BTreeMap::new();
-    let mut pending = vec![dir.to_owned()];
+    let mut pending = vec![(dir.to_owned(), false)];
     let mut h = blake3::Hasher::new();
-    while let Some(path) = pending.pop() {
+    while let Some((path, source_root)) = pending.pop() {
         let root = path.canonicalize().map_err(|e| at(&path, &e))?;
         // Encode graph edges by traversal index, independent of checkout location.
         let index = visited.len() as u64;
-        let id = *visited.entry(root.clone()).or_insert(index);
+        let id = *visited.entry((root.clone(), source_root)).or_insert(index);
         h.update(&id.to_le_bytes());
         if id != index {
             continue;
         }
         let mut files = Vec::new();
         let PackageInputs {
-            mut deps,
+            mut edges,
             tools_roots,
+            ..
         } = PackageInputs::load(&root).map_err(|e| at(&root, &e))?;
-        collect_tree(&root, tools_roots.is_empty(), &mut files).map_err(|e| at(&root, &e))?;
+        // Only a package root reserves `tools` for scripts. Every file of a source root is a module.
+        collect_tree(&root, !source_root && tools_roots.is_empty(), &mut files)
+            .map_err(|e| at(&root, &e))?;
         files.sort();
         h.update(&(files.len() as u64).to_le_bytes());
         for file in files {
@@ -267,18 +400,23 @@ pub fn package_digest(dir: &Path) -> io::Result<kayo_kore::ContentDigest> {
             let bytes = fs::read(&file).map_err(|e| at(&file, &e))?;
             update_len_prefixed(&mut h, rel.as_os_str().as_encoded_bytes());
             update_len_prefixed(&mut h, &bytes);
-            dependencies(&root, rel, &bytes, &mut deps).map_err(|e| at(&file, &e))?;
-        }
-        h.update(&(deps.len() as u64).to_le_bytes());
-        for dep in deps {
-            if dep.as_os_str().is_empty() {
-                return Err(Error::other(format!(
-                    "empty Lake dependency path in {}",
-                    root.display()
-                )));
+            if file.extension().is_some_and(|ext| ext == "lean") {
+                hash_included(&mut h, &file, &bytes).map_err(|e| at(&file, &e))?;
             }
-            update_len_prefixed(&mut h, dep.as_os_str().as_encoded_bytes());
-            pending.push(root.join(dep));
+            dependencies(&root, rel, &bytes, &mut edges).map_err(|e| at(&file, &e))?;
+        }
+        for (is_source_root, paths) in [(false, edges.packages), (true, edges.sources)] {
+            h.update(&(paths.len() as u64).to_le_bytes());
+            for dep in paths {
+                if dep.as_os_str().is_empty() {
+                    return Err(Error::other(format!(
+                        "empty Lake dependency path in {}",
+                        root.display()
+                    )));
+                }
+                update_len_prefixed(&mut h, dep.as_os_str().as_encoded_bytes());
+                pending.push((root.join(dep), is_source_root));
+            }
         }
     }
     Ok(kayo_kore::ContentDigest::from_bytes(
@@ -433,15 +571,111 @@ require helper from
         fs::write(&leaf_proof, "def m := 2")?;
         assert_ne!(helper_changed, package_digest(&root)?);
 
-        let mut deps = BTreeSet::new();
+        let mut edges = Edges::default();
         dependencies(
             &root,
             Path::new("Spec/lakefile.toml"),
-            b"[[require]]\nname='helper'\npath='../../helper'",
-            &mut deps,
+            b"srcDir='../../shared'\n[[require]]\nname='helper'\npath='../../helper'",
+            &mut edges,
         )?;
-        assert_eq!(deps, BTreeSet::from([PathBuf::from("Spec/../../helper")]));
+        assert_eq!(
+            edges,
+            Edges {
+                packages: BTreeSet::from([PathBuf::from("Spec/../../helper")]),
+                sources: BTreeSet::from([PathBuf::from("Spec/../../shared")]),
+            }
+        );
         Ok(())
+    }
+
+    #[test]
+    fn external_source_dirs_invalidate_package_digest() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("root");
+        let shared = tmp.path().join("shared");
+        fs::create_dir_all(root.join("src"))?;
+        fs::create_dir_all(shared.join("tools"))?;
+        let sources = [shared.join("Shared.lean"), shared.join("tools/Hidden.lean")];
+        for config in [
+            "srcDir='../shared'",
+            "[[lean_lib]]\nname='Shared'\nsrcDir='../shared'",
+            "[[lean_exe]]\nname='tool'\nsrcDir='../shared'",
+            "srcDir='src'\n[[lean_lib]]\nname='Shared'\nsrcDir='../../shared'",
+        ] {
+            fs::write(root.join("lakefile.toml"), config)?;
+            for source in &sources {
+                fs::write(source, "def n := 1")?;
+                let warm = package_digest(&root)?;
+                assert_eq!(warm, package_digest(&root)?);
+                fs::write(source, "def n := 2")?;
+                assert_ne!(warm, package_digest(&root)?, "{config}: {}", source.display());
+            }
+        }
+
+        let mut inputs = Vec::new();
+        collect_inputs(&root, &mut inputs)?;
+        assert!(inputs.iter().any(|path| path.ends_with("shared/Shared.lean")));
+        fs::write(&sources[0], "namespace Lean")?;
+        assert!(super::super::scan_implemented_by(&root).is_err());
+        fs::write(&sources[0], "def n := 3")?;
+        let mut modules = Vec::new();
+        super::super::collect_modules(&root, "", &mut modules)?;
+        modules.sort();
+        assert_eq!(modules, ["Shared", "tools.Hidden"]);
+
+        fs::write(root.join("lakefile.toml"), "srcDir='src'")?;
+        let internal = package_digest(&root)?;
+        fs::write(&sources[0], "def n := 4")?;
+        assert_eq!(internal, package_digest(&root)?);
+
+        fs::write(root.join("lakefile.toml"), "srcDir='../shared'")?;
+        fs::remove_dir_all(&shared)?;
+        let err = package_digest(&root).expect_err("missing external source directory");
+        assert!(err.to_string().contains("shared"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn included_files_invalidate_package_digest() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("root");
+        fs::create_dir(&root)?;
+        let proof = root.join("Proof.lean");
+        fs::write(
+            &proof,
+            "def law : String := include_str \"../data/law.txt\"\ndef note : String := include_str\n  -- kept beside the proof\n  /- nested /- comment -/ -/ \"note.txt\"\n-- mentions include_str. without a path\n",
+        )?;
+        assert_eq!(
+            included_paths(&fs::read_to_string(&proof)?)?,
+            ["../data/law.txt", "note.txt"]
+        );
+        let absent = package_digest(&root)?;
+        assert_eq!(absent, package_digest(&root)?);
+        fs::create_dir(tmp.path().join("data"))?;
+        fs::write(tmp.path().join("data/law.txt"), "a")?;
+        let present = package_digest(&root)?;
+        assert_ne!(absent, present);
+        fs::write(tmp.path().join("data/law.txt"), "b")?;
+        let changed = package_digest(&root)?;
+        assert_ne!(present, changed);
+        fs::write(root.join("note.txt"), "n")?;
+        assert_ne!(changed, package_digest(&root)?);
+
+        fs::write(&proof, "def law : String := include_str \"..\\x2fdata\"")?;
+        assert!(package_digest(&root).is_err());
+        fs::write(&proof, "def law : String := include_str \"data")?;
+        assert!(package_digest(&root).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_paths_that_leave_the_package_are_external() {
+        for inside in ["", ".", "src", "src/../lib", "./a/b/../.."] {
+            assert!(!leaves_package(Path::new(inside)), "{inside}");
+        }
+        for outside in ["..", "../shared", "src/../../shared", "/abs", "a/../../b"] {
+            assert!(leaves_package(Path::new(outside)), "{outside}");
+        }
     }
 
     #[test]
@@ -456,9 +690,13 @@ require helper from
             .expect("memo")
             .insert((dir.clone(), *blake3::hash(lakefile).as_bytes()), seeded.clone());
         assert_eq!(translate_config(&dir, lakefile)?, seeded);
-        let mut deps = BTreeSet::new();
-        dependencies(tmp.path(), Path::new("pkg/lakefile.lean"), lakefile, &mut deps)?;
-        assert_eq!(deps, BTreeSet::from([PathBuf::from("pkg/../seeded")]));
+        let mut edges = Edges::default();
+        dependencies(tmp.path(), Path::new("pkg/lakefile.lean"), lakefile, &mut edges)?;
+        assert_eq!(
+            edges.packages,
+            BTreeSet::from([PathBuf::from("pkg/../seeded")])
+        );
+        assert!(edges.sources.is_empty());
         Ok(())
     }
 

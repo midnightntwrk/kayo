@@ -5,7 +5,8 @@ use crate::lang::{
     LangError,
     core_eval::{EvalOutcome, Val, eval_program},
     core_ir::{
-        BinOp, Expr, LawBody, Pat, RuleDecl, TestDecl, TypeExpr, UnOp, VariantKind, WhereClause,
+        BinOp, BinaryMode, Expr, LawBody, Pat, RuleDecl, TestDecl, TypeExpr, UnOp, VariantKind,
+        WhereClause,
     },
     core_ir::{CoreMachine, CoreProgram},
     core_ir::{CoreTy as T, IntWidth, VarId},
@@ -23,6 +24,39 @@ pub enum MetaKind {
     Confluence,
     /// Public state and event trace equality up to disclosure.
     NonInterference,
+}
+
+/// Conclusion stated by the theorems of a generated module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetaVerdict {
+    /// The module states the requested property.
+    Proof,
+    /// The module states a witness that refutes the requested property.
+    Counterexample,
+    /// The module states evidence that neither proves nor refutes the requested property.
+    /// A pair of rules that fails to commute in one step is inconclusive for confluence.
+    Inconclusive,
+}
+
+impl MetaVerdict {
+    /// Suffix that distinguishes the Lean module name of each conclusion.
+    #[must_use]
+    pub const fn module_suffix(self) -> &'static str {
+        match self {
+            Self::Proof => "",
+            Self::Counterexample => "Counterexample",
+            Self::Inconclusive => "Inconclusive",
+        }
+    }
+}
+
+/// Generated Lean source together with the conclusion its theorems state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaModule {
+    /// Lean source importing the modular `Spec` package.
+    pub source: String,
+    /// Conclusion stated by the module once Lean accepts it.
+    pub verdict: MetaVerdict,
 }
 
 /// Predicate expressions use Kayo operators and tape names.
@@ -185,121 +219,150 @@ fn predicate(m: &CoreMachine, src: &str) -> Result<(Expr, String), LangError> {
         return Err(error("expected one predicate"));
     };
     let mut guards = Vec::new();
-    let (term, ty) = predicate_term(m, &test.body, &mut guards)?;
-    if ty != TypeExpr::Bool {
+    let (term, sort) = predicate_term(m, &test.body, &mut guards)?;
+    if sort != Sort::Bool {
         return Err(error("expected a boolean predicate"));
     }
     guards.push(term);
     Ok((test.body.clone(), guards.join(" ∧ ")))
 }
 
-fn guard_range(ty: &TypeExpr, term: &str, guards: &mut Vec<String>) -> Result<(), LangError> {
-    let max = match ty {
-        TypeExpr::Int => return Ok(()),
-        TypeExpr::I64 => {
-            guards.push(format!(
-                "(-9223372036854775808 ≤ {term} ∧ {term} ≤ 9223372036854775807)"
-            ));
-            return Ok(());
-        }
-        TypeExpr::U8 => "255",
-        TypeExpr::U16 => "65535",
-        TypeExpr::U32 => "4294967295",
-        TypeExpr::U64 => "18446744073709551615",
-        TypeExpr::U256 => "(Int.ofNat KAYO_U256_MAX)",
-        _ => return Err(error("expected integer arithmetic")),
+/// Sort of a predicate subterm. Integer terms are Lean `Int` values that carry the width
+/// at which the type checker evaluates them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Bool,
+    Int(IntWidth),
+}
+
+/// Range of a checked arithmetic result at `width`. A value outside it is a Kayo refusal.
+fn guard_range(width: IntWidth, term: &str, guards: &mut Vec<String>) {
+    let (min, max) = match width {
+        IntWidth::Int => return,
+        IntWidth::I64 => ("-9223372036854775808", "9223372036854775807"),
+        IntWidth::U8 => ("0", "255"),
+        IntWidth::U16 => ("0", "65535"),
+        IntWidth::U32 => ("0", "4294967295"),
+        IntWidth::U64 => ("0", "18446744073709551615"),
+        IntWidth::U256 => ("0", "(Int.ofNat KAYO_U256_MAX)"),
     };
-    guards.push(format!("(0 ≤ {term} ∧ {term} ≤ {max})"));
-    Ok(())
+    guards.push(format!("({min} ≤ {term} ∧ {term} ≤ {max})"));
+}
+
+fn tape_term(machine: &CoreMachine, name: &VarId) -> Result<(String, Sort), LangError> {
+    let tape = machine
+        .tapes
+        .iter()
+        .find(|tape| tape.name == name.name_hint)
+        .ok_or_else(|| error(format!("unknown tape {name}")))?;
+    let field = format!("c.tapes.{}", lean_ident(name));
+    Ok(match tape.ty {
+        TypeExpr::Bool => (format!("({field} = true)"), Sort::Bool),
+        TypeExpr::Int => (field, Sort::Int(IntWidth::Int)),
+        TypeExpr::I64 => (format!("{field}.toInt"), Sort::Int(IntWidth::I64)),
+        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => (
+            format!("(Int.ofNat {field}.toNat)"),
+            Sort::Int(IntWidth::from_type(&tape.ty)),
+        ),
+        TypeExpr::U256 => (
+            format!("(Int.ofNat {field}.val)"),
+            Sort::Int(IntWidth::U256),
+        ),
+        _ => return Err(error("expected a scalar tape")),
+    })
 }
 
 fn predicate_term(
     machine: &CoreMachine,
     expr: &Expr,
     guards: &mut Vec<String>,
-) -> Result<(String, TypeExpr), LangError> {
+) -> Result<(String, Sort), LangError> {
     Ok(match expr {
-        Expr::Var(name, _) => {
-            let tape = machine
-                .tapes
-                .iter()
-                .find(|tape| tape.name == name.name_hint)
-                .ok_or_else(|| error(format!("unknown tape {name}")))?;
-            let field = format!("c.tapes.{}", lean_ident(name));
-            let term = match tape.ty {
-                TypeExpr::Bool => format!("({field} = true)"),
-                TypeExpr::Int => field,
-                TypeExpr::I64 => format!("{field}.toInt"),
-                TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
-                    format!("(Int.ofNat {field}.toNat)")
-                }
-                TypeExpr::U256 => format!("(Int.ofNat {field}.val)"),
-                _ => return Err(error("expected a scalar tape")),
+        Expr::Var(name, _) => tape_term(machine, name)?,
+        Expr::Int(n, T::Int(width)) => (format!("({n} : Int)"), Sort::Int(*width)),
+        Expr::BigInt(digits, T::Int(width)) => (format!("({digits} : Int)"), Sort::Int(*width)),
+        Expr::Bool(b, _) => (if *b { "True" } else { "False" }.to_owned(), Sort::Bool),
+        Expr::Unary {
+            op: UnOp::Not,
+            expr,
+            ..
+        } => {
+            let (arg, sort) = predicate_term(machine, expr, guards)?;
+            if sort != Sort::Bool {
+                return Err(error("expected boolean negation"));
+            }
+            (format!("(¬{arg})"), Sort::Bool)
+        }
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr,
+            result_ty,
+        } => {
+            let T::Int(width) = result_ty else {
+                return Err(error("expected integer arithmetic"));
             };
-            (term, tape.ty.clone())
+            let (arg, _) = predicate_term(machine, expr, guards)?;
+            let term = format!("(-{arg})");
+            guard_range(*width, &term, guards);
+            (term, Sort::Int(*width))
         }
-        Expr::Int(n, _) => (format!("({n} : Int)"), TypeExpr::Int),
-        Expr::Bool(b, _) => (if *b { "True" } else { "False" }.to_owned(), TypeExpr::Bool),
-        Expr::Unary { op, expr, .. } => {
-            let (arg, ty) = predicate_term(machine, expr, guards)?;
-            match op {
-                UnOp::Neg => {
-                    let term = format!("(-{arg})");
-                    guard_range(&ty, &term, guards)?;
-                    (term, ty)
-                }
-                UnOp::Not if ty == TypeExpr::Bool => (format!("(¬{arg})"), ty),
-                UnOp::Not => return Err(error("expected boolean negation")),
-            }
-        }
-        Expr::Binary { op, lhs, rhs, .. } => {
-            let (left, left_ty) = predicate_term(machine, lhs, guards)?;
-            let mut rhs_guards = Vec::new();
-            let (right, right_ty) = predicate_term(machine, rhs, &mut rhs_guards)?;
-            let symbol = match op {
-                BinOp::Eq | BinOp::Ne if left_ty == TypeExpr::Bool => "↔",
-                BinOp::Eq => "=",
-                BinOp::Ne => "≠",
-                BinOp::Lt => "<",
-                BinOp::Gt => ">",
-                BinOp::Le => "≤",
-                BinOp::Ge => "≥",
-                BinOp::Add => "+",
-                BinOp::Sub => "-",
-                BinOp::Mul => "*",
-                BinOp::And => "∧",
-                BinOp::Or => "∨",
-                BinOp::Implies => "→",
-                _ => return Err(error("unsupported predicate operator")),
-            };
-            let boolean = matches!(op, BinOp::And | BinOp::Or | BinOp::Implies);
-            if boolean && !rhs_guards.is_empty() {
-                let condition = if *op == BinOp::Or {
-                    format!("¬{left}")
-                } else {
-                    left.clone()
-                };
-                guards.push(format!("({condition} → {})", rhs_guards.join(" ∧ ")));
-            } else {
-                guards.extend(rhs_guards);
-            }
-            let term = format!("({left} {symbol} {right})");
-            if *op == BinOp::Ne && left_ty == TypeExpr::Bool {
-                return Ok((format!("(¬{term})"), TypeExpr::Bool));
-            }
-            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                let ty = if left_ty == TypeExpr::Int {
-                    right_ty
-                } else {
-                    left_ty
-                };
-                guard_range(&ty, &term, guards)?;
-                (term, ty)
-            } else {
-                (term, TypeExpr::Bool)
-            }
-        }
+        Expr::Binary {
+            op, mode, lhs, rhs, ..
+        } => binary_term(machine, *op, *mode, lhs, rhs, guards)?,
         _ => return Err(error("expected a scalar predicate over machine tapes")),
+    })
+}
+
+/// Translate a binary operation. Arithmetic is guarded at the width the type checker
+/// recorded in `mode`, including arithmetic whose operands are both literals.
+fn binary_term(
+    machine: &CoreMachine,
+    op: BinOp,
+    mode: BinaryMode,
+    lhs: &Expr,
+    rhs: &Expr,
+    guards: &mut Vec<String>,
+) -> Result<(String, Sort), LangError> {
+    let (left, left_sort) = predicate_term(machine, lhs, guards)?;
+    let mut rhs_guards = Vec::new();
+    let (right, _) = predicate_term(machine, rhs, &mut rhs_guards)?;
+    let symbol = match op {
+        BinOp::Eq | BinOp::Ne if left_sort == Sort::Bool => "↔",
+        BinOp::Eq => "=",
+        BinOp::Ne => "≠",
+        BinOp::Lt => "<",
+        BinOp::Gt => ">",
+        BinOp::Le => "≤",
+        BinOp::Ge => "≥",
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::And => "∧",
+        BinOp::Or => "∨",
+        BinOp::Implies => "→",
+        _ => return Err(error("unsupported predicate operator")),
+    };
+    if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) && !rhs_guards.is_empty() {
+        let condition = if matches!(op, BinOp::Or) {
+            format!("¬{left}")
+        } else {
+            left.clone()
+        };
+        guards.push(format!("({condition} → {})", rhs_guards.join(" ∧ ")));
+    } else {
+        guards.extend(rhs_guards);
+    }
+    let term = format!("({left} {symbol} {right})");
+    Ok(match op {
+        BinOp::Ne if left_sort == Sort::Bool => (format!("(¬{term})"), Sort::Bool),
+        BinOp::Add | BinOp::Sub | BinOp::Mul => {
+            let BinaryMode::Numeric(width) = mode else {
+                return Err(error("expected integer arithmetic"));
+            };
+            guard_range(width, &term, guards);
+            (term, Sort::Int(width))
+        }
+        _ => (term, Sort::Bool),
     })
 }
 
@@ -329,12 +392,43 @@ fn literals(e: &Expr, out: &mut BTreeSet<i128>) {
     }
 }
 
+/// Outcome of one labeled step. A refusal, a disabled label and an exhausted bound stay
+/// distinct, because only `Ok` is a transition of the step relation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ProbeOutcome {
     Ok(Val),
     Refused(String),
     Timeout,
     Skipped,
+}
+
+/// Evaluation of a predicate at one configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Truth {
+    Holds,
+    Fails,
+    /// Evaluation refused with this code instead of producing a Boolean.
+    Refused(String),
+    Unknown,
+}
+
+impl Truth {
+    /// Whether the emitted Lean predicate is false here. The Lean predicate conjoins the range
+    /// guard of every checked operation, so an arithmetic refusal falsifies it as `Fails` does.
+    fn refutes(&self) -> bool {
+        match self {
+            Self::Fails => true,
+            Self::Refused(code) => matches!(code.as_str(), "int-overflow" | "int-underflow"),
+            Self::Holds | Self::Unknown => false,
+        }
+    }
+}
+
+/// Seed at which two rules fire and reach different configurations.
+struct Peak {
+    seed: usize,
+    left: usize,
+    right: usize,
 }
 
 fn sample_input_args(r: &RuleDecl) -> Option<Vec<(Vec<Expr>, String)>> {
@@ -576,13 +670,6 @@ impl Search {
         }
     }
 
-    fn ordered(&mut self, seed: usize, rs: &[Rule<'_>]) -> Option<Val> {
-        match self.probe_auto(seed, rs) {
-            ProbeOutcome::Ok(v) => Some(v),
-            ProbeOutcome::Refused(_) | ProbeOutcome::Timeout | ProbeOutcome::Skipped => None,
-        }
-    }
-
     fn run(&mut self, seed: usize, rs: &[&Rule<'_>]) -> Option<Val> {
         if let EvalOutcome::Finished(v) = self.evaluate(seed, rs) {
             Some(v)
@@ -591,7 +678,89 @@ impl Search {
         }
     }
 
-    fn holds(&mut self, v: &Val, e: &Expr) -> Option<bool> {
+    /// Whether the one-step peak `first`/`second` at `seed` closes within one further step.
+    fn closes(
+        &mut self,
+        seed: usize,
+        (first, second): (&Rule<'_>, &Rule<'_>),
+        (after_first, after_second): (&Val, &Val),
+    ) -> bool {
+        let first_then_second = self.run(seed, &[first, second]);
+        let second_then_first = self.run(seed, &[second, first]);
+        first_then_second
+            .as_ref()
+            .is_some_and(|v| same_cfg(v, after_second))
+            || second_then_first
+                .as_ref()
+                .is_some_and(|v| same_cfg(v, after_first))
+            || matches!(
+                (&first_then_second, &second_then_first),
+                (Some(v), Some(w)) if same_cfg(v, w)
+            )
+    }
+
+    /// Two rule paths from `seed` that end in distinct configurations where no rule fires.
+    /// The search is bounded and only proposes a witness for the kernel to check.
+    fn divergence(&mut self, seed: usize, rs: &[Rule<'_>]) -> Option<(Vec<usize>, Vec<usize>)> {
+        let start = self.run(seed, &[])?;
+        let mut visited = vec![start.clone()];
+        let mut stuck: Vec<(Vec<usize>, Val)> = Vec::new();
+        let mut frontier = vec![(Vec::new(), start)];
+        for _ in 0..=DIVERGENCE_DEPTH {
+            let mut next = Vec::new();
+            for (path, state) in frontier {
+                let mut fired = false;
+                for index in 0..rs.len() {
+                    let mut extended = path.clone();
+                    extended.push(index);
+                    let steps: Vec<&Rule<'_>> = extended.iter().map(|&step| &rs[step]).collect();
+                    match self.evaluate(seed, &steps) {
+                        EvalOutcome::Finished(reached) => {
+                            fired = true;
+                            if visited.len() < DIVERGENCE_STATES
+                                && !visited.iter().any(|known| same_cfg(known, &reached))
+                            {
+                                visited.push(reached.clone());
+                                next.push((extended, reached));
+                            }
+                        }
+                        EvalOutcome::Refused(_) => {}
+                        EvalOutcome::Incomplete { .. } => return None,
+                    }
+                }
+                if !fired {
+                    if let Some((other, _)) = stuck.iter().find(|(_, end)| !same_cfg(end, &state))
+                    {
+                        return Some((other.clone(), path));
+                    }
+                    stuck.push((path, state));
+                }
+            }
+            frontier = next;
+        }
+        None
+    }
+
+    fn holds(&mut self, v: &Val, e: &Expr) -> Truth {
+        let Some(body) = self.bind_tapes(v, e) else {
+            return Truth::Unknown;
+        };
+        let Ok(probe_core) = self.core.with_tests(vec![TestDecl {
+            name: "probe".to_owned(),
+            body,
+            hook_binds: vec![],
+        }]) else {
+            return Truth::Unknown;
+        };
+        match eval_program(&probe_core) {
+            EvalOutcome::Finished(Val::Bool(true)) => Truth::Holds,
+            EvalOutcome::Finished(Val::Bool(false)) => Truth::Fails,
+            EvalOutcome::Refused(code) => Truth::Refused(code),
+            EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. } => Truth::Unknown,
+        }
+    }
+
+    fn bind_tapes(&self, v: &Val, e: &Expr) -> Option<Expr> {
         let Val::Step { tapes, .. } = v else {
             return None;
         };
@@ -625,24 +794,16 @@ impl Search {
                 result_ty: T::Bool,
             };
         }
-        let Ok(probe_core) = self.core.with_tests(vec![TestDecl {
-            name: "probe".to_owned(),
-            body,
-            hook_binds: vec![],
-        }]) else {
-            return None;
-        };
-        match eval_program(&probe_core) {
-            EvalOutcome::Finished(Val::Bool(b)) => Some(b),
-            EvalOutcome::Refused(code)
-                if matches!(code.as_str(), "int-overflow" | "int-underflow") =>
-            {
-                Some(false)
-            }
-            _ => None,
-        }
+        Some(body)
     }
 }
+
+/// Rule applications explored from one seed while searching for divergent terminal states.
+const DIVERGENCE_DEPTH: usize = 6;
+/// Distinct configurations explored from one seed.
+const DIVERGENCE_STATES: usize = 48;
+/// Seeds with a peak that does not close in one step from which divergence is searched.
+const DIVERGENCE_SEEDS: usize = 8;
 
 fn same_cfg(x: &Val, y: &Val) -> bool {
     matches!((x, y), (
@@ -651,34 +812,35 @@ fn same_cfg(x: &Val, y: &Val) -> bool {
     ) if left == right && first == second)
 }
 
-fn overlap(search: &mut Search, rs: &[Rule<'_>], conflict: bool) -> Option<(String, usize, usize)> {
-    for (i, a) in rs.iter().enumerate() {
-        for (j, b) in rs.iter().enumerate().skip(i + 1) {
-            if conflict && independent(a, b) {
+/// Up to `limit` seeds where two rules reach different configurations.
+/// With `conflict`, a peak that closes within one further step is skipped.
+fn peaks(search: &mut Search, rs: &[Rule<'_>], conflict: bool, limit: usize) -> Vec<Peak> {
+    let mut found = Vec::new();
+    for (left, first) in rs.iter().enumerate() {
+        for (right, second) in rs.iter().enumerate().skip(left + 1) {
+            if conflict && independent(first, second) {
                 continue;
             }
-            for k in 0..search.seeds.len() {
-                let (Some(x), Some(y)) = (search.run(k, &[a]), search.run(k, &[b])) else {
+            for seed in 0..search.seeds.len() {
+                if found.len() >= limit {
+                    return found;
+                }
+                let (Some(after_first), Some(after_second)) =
+                    (search.run(seed, &[first]), search.run(seed, &[second]))
+                else {
                     continue;
                 };
-                if same_cfg(&x, &y) {
+                if same_cfg(&after_first, &after_second)
+                    || (conflict
+                        && search.closes(seed, (first, second), (&after_first, &after_second)))
+                {
                     continue;
                 }
-                if conflict {
-                    let xy = search.run(k, &[a, b]);
-                    let yx = search.run(k, &[b, a]);
-                    if xy.as_ref().is_some_and(|v| same_cfg(v, &y))
-                        || yx.as_ref().is_some_and(|v| same_cfg(v, &x))
-                        || matches!((&xy,&yx),(Some(v),Some(w)) if same_cfg(v,w))
-                    {
-                        continue;
-                    }
-                }
-                return Some((search.seeds[k].cfg.clone(), i, j));
+                found.push(Peak { seed, left, right });
             }
         }
     }
-    None
+    found
 }
 
 const REDUCE: &str = "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, KayoInt.kDiv, KayoInt.kRem, KayoInt.kTruncDiv, KayoInt.kTruncRem, KayoInt.kNeg, kayoCheckInt, KayoRes.bind, KayoStepOut.toRule";
@@ -711,23 +873,31 @@ theorem {proof}_terminal_unique (h : __KayoHooks) {{a b c : {n}Cfg}}
     );
 }
 
-fn determinism(out: &mut String, n: &str, rs: &[Rule<'_>], search: Option<&mut Search>) {
+fn determinism(
+    out: &mut String,
+    n: &str,
+    rs: &[Rule<'_>],
+    search: Option<&mut Search>,
+) -> MetaVerdict {
     let _ = writeln!(
         out,
         "theorem ordered (h : __KayoHooks) : Deterministic ({n}StepRel h) := {n}_deterministic h"
     );
     unique(out, n, &format!("{n}StepRel"), "ordered");
     unordered(out, n, rs);
-    if let Some((seed, i, j)) = search.and_then(|s| overlap(s, rs, false)) {
+    if let Some(search) = search
+        && let Some(peak) = peaks(search, rs, false, 1).into_iter().next()
+    {
         let _ = writeln!(
             out,
             r"
 theorem overlap : OverlapWitness (UnorderedStep __KayoHooks.empty) := by
-  refine ⟨{seed}, _, _, .r{i} ⟨_, rfl⟩, .r{j} ⟨_, rfl⟩, ?_⟩
+  refine ⟨{}, _, _, .r{} ⟨_, rfl⟩, .r{} ⟨_, rfl⟩, ?_⟩
   intro eq
-  simp at eq"
+  simp at eq",
+            search.seeds[peak.seed].cfg, peak.left, peak.right
         );
-        return;
+        return MetaVerdict::Counterexample;
     }
     out.push_str("\ntheorem unordered (h : __KayoHooks) : Deterministic (UnorderedStep h) := by\n  intro a b c left right\n");
     if rs.is_empty() {
@@ -756,28 +926,96 @@ theorem overlap : OverlapWitness (UnorderedStep __KayoHooks.empty) := by
         }
     }
     unique(out, n, "UnorderedStep", "unordered");
+    MetaVerdict::Proof
 }
 
-fn confluence(out: &mut String, n: &str, rs: &[Rule<'_>], search: Option<&mut Search>) {
-    unordered(out, n, rs);
-    if let Some((seed, i, j)) = search.and_then(|s| overlap(s, rs, true)) {
-        let _ = writeln!(
-            out,
-            r"
+/// Kernel-checked failure of one pair of rules to commute in one step.
+/// The union of all rules can still be confluent, so this theorem refutes nothing.
+fn noncommuting(out: &mut String, rs: &[Rule<'_>], seed: &str, peak: &Peak) {
+    let (i, j) = (peak.left, peak.right);
+    let _ = writeln!(
+        out,
+        r"
 theorem conflict : ∃ a b c, R{i} __KayoHooks.empty a b ∧ R{j} __KayoHooks.empty a c ∧
     ¬ ∃ d, (b = d ∨ R{j} __KayoHooks.empty b d) ∧ (c = d ∨ R{i} __KayoHooks.empty c d) := by
   refine ⟨{seed}, _, _, ⟨_, rfl⟩, ⟨_, rfl⟩, ?_⟩
   rintro ⟨d, x, y⟩
-  simp [R{i}, R{j}, {}, {}, {REDUCE}] at x y
-  grind
+  simp [R{i}, R{j}, {}, {}, {REDUCE}] at x y <;> grind
 
 theorem noncommuting : ¬ Commutes (R{i} __KayoHooks.empty) (R{j} __KayoHooks.empty) := by
   obtain ⟨_, _, _, p, q, noJoin⟩ := conflict
   exact fun comm => noJoin (comm p q)",
-            rs[i].name, rs[j].name
+        rs[i].name, rs[j].name
+    );
+}
+
+fn star_chain(path: &[usize]) -> String {
+    path.iter().rev().fold(".refl".to_owned(), |rest, rule| {
+        format!(".step (.r{rule} ⟨_, rfl⟩) ({rest})")
+    })
+}
+
+/// Kernel-checked refutation of confluence: two runs from one configuration that end in
+/// distinct terminal configurations, which therefore have no common reduct.
+fn nonconfluent(out: &mut String, rs: &[Rule<'_>], seed: &str, left: &[usize], right: &[usize]) {
+    let mut stuck = String::from("  · intro _ step\n    cases step with\n");
+    let mut rules = String::new();
+    for (index, rule) in rs.iter().enumerate() {
+        let _ = writeln!(
+            stuck,
+            "    | r{index} p =>\n      obtain ⟨_, p⟩ := p\n      simp [{}, {REDUCE}] at p <;> (repeat' first | contradiction | split at p) <;> grind",
+            rule.name
         );
-        return;
+        let _ = write!(rules, "{}, ", rule.name);
     }
+    let _ = writeln!(
+        out,
+        r"
+theorem divergent : ∃ a b c, Star (UnorderedStep __KayoHooks.empty) a b ∧
+    Star (UnorderedStep __KayoHooks.empty) a c ∧
+    Terminal (UnorderedStep __KayoHooks.empty) b ∧ Terminal (UnorderedStep __KayoHooks.empty) c ∧
+    b ≠ c := by
+  refine ⟨{seed}, _, _, {}, {}, ?_, ?_, ?_⟩
+{stuck}{stuck}  · intro same
+    first | (simp at same <;> grind) | (simp [{rules}{REDUCE}] at same <;> grind)
+
+theorem nonconfluent : ¬ Confluent (UnorderedStep __KayoHooks.empty) := by
+  obtain ⟨_, _, _, left, right, stuckLeft, stuckRight, distinct⟩ := divergent
+  exact fun conf => distinct (conf.terminal_unique left right stuckLeft stuckRight)",
+        star_chain(left),
+        star_chain(right)
+    );
+}
+
+fn confluence(
+    out: &mut String,
+    n: &str,
+    rs: &[Rule<'_>],
+    search: Option<&mut Search>,
+) -> MetaVerdict {
+    unordered(out, n, rs);
+    if let Some(search) = search {
+        let found = peaks(search, rs, true, DIVERGENCE_SEEDS);
+        let mut explored = BTreeSet::new();
+        for peak in &found {
+            if explored.insert(peak.seed)
+                && let Some((left, right)) = search.divergence(peak.seed, rs)
+            {
+                nonconfluent(out, rs, &search.seeds[peak.seed].cfg, &left, &right);
+                return MetaVerdict::Counterexample;
+            }
+        }
+        if let Some(peak) = found.first() {
+            noncommuting(out, rs, &search.seeds[peak.seed].cfg, peak);
+            return MetaVerdict::Inconclusive;
+        }
+    }
+    commuting(out, n, rs);
+    MetaVerdict::Proof
+}
+
+/// Confluence from pairwise one-step commutation of every pair of rules.
+fn commuting(out: &mut String, n: &str, rs: &[Rule<'_>]) {
     for (i, r) in rs.iter().enumerate() {
         for (j, s) in rs.iter().enumerate().skip(i + 1) {
             let _ = writeln!(
@@ -939,60 +1177,70 @@ fn supply_predicate(core: &CoreProgram, m: &CoreMachine) -> Result<(String, Stri
     ))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "emits invariant preservation, progress, and violation proofs over labeled transitions"
-)]
+/// Witness of a labeled step from a configuration where `expr` holds to one where the emitted
+/// predicate is false. Only an `Ok` step is a transition: a refused or disabled label has no
+/// successor and cannot violate preservation.
+fn violation(
+    search: &mut Search,
+    m: &CoreMachine,
+    rs: &[Rule<'_>],
+    expr: &Expr,
+) -> Option<String> {
+    let n = &m.name;
+    let inputs = input_rule_entries(m);
+    for seed in 0..search.seeds.len() {
+        let Some(start) = search.run(seed, &[]) else {
+            continue;
+        };
+        if search.holds(&start, expr) != Truth::Holds {
+            continue;
+        }
+        let cfg = search.seeds[seed].cfg.clone();
+        if let ProbeOutcome::Ok(next) = search.probe_auto(seed, rs)
+            && search.holds(&next, expr).refutes()
+        {
+            return Some(format!("⟨{cfg}, _, ⟨_, .auto, {n}_step_sound rfl⟩, ?_, ?_⟩"));
+        }
+        for (rn, rule) in &inputs {
+            let Some(arg_sets) = sample_input_args(rule) else {
+                continue;
+            };
+            for (arg_exprs, lean_args) in arg_sets {
+                if let ProbeOutcome::Ok(next) = search.probe_input(seed, &rule.name, &arg_exprs)
+                    && search.holds(&next, expr).refutes()
+                {
+                    return Some(format!(
+                        "⟨{cfg}, _, ⟨_, .input_{rn}{lean_args}, .input_{rn}{lean_args} rfl⟩, ?_, ?_⟩"
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn invariant(
     out: &mut String,
     m: &CoreMachine,
     rs: &[Rule<'_>],
     cfg: &MetaConfig,
     core: &CoreProgram,
-) -> Result<(), LangError> {
+) -> Result<MetaVerdict, LangError> {
     let n = &m.name;
     let inputs = input_rule_entries(m);
     let (assertion, parameter) = if let Some(src) = &cfg.invariant {
         let (expr, inv) = predicate(m, src)?;
         let _ = writeln!(out, "def I (c : {n}Cfg) : Prop := {inv}");
-        if let Some(mut s) = Search::new(core, m, Some(&expr)) {
-            for k in 0..s.seeds.len() {
-                let Some(a) = s.run(k, &[]) else { continue };
-                if s.holds(&a, &expr) != Some(true) {
-                    continue;
-                }
-                if let Some(b) = s.ordered(k, rs)
-                    && s.holds(&b, &expr) == Some(false)
-                {
-                    let _ = writeln!(
-                        out,
-                        r"
+        if let Some(witness) =
+            Search::new(core, m, Some(&expr)).and_then(|mut s| violation(&mut s, m, rs, &expr))
+        {
+            let _ = writeln!(
+                out,
+                r"
 theorem violation : ∃ a b, {n}HandledStepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b := by
-  refine ⟨{}, _, ⟨_, .auto, {n}_step_sound rfl⟩, ?_, ?_⟩ <;> unfold I <;> decide",
-                        s.seeds[k].cfg
-                    );
-                    return Ok(());
-                }
-                for (rn, r) in &inputs {
-                    let Some(arg_sets) = sample_input_args(r) else {
-                        continue;
-                    };
-                    for (arg_exprs, lean_args) in arg_sets {
-                        if let ProbeOutcome::Ok(b) = s.probe_input(k, &r.name, &arg_exprs)
-                            && s.holds(&b, &expr) == Some(false)
-                        {
-                            let _ = writeln!(
-                                out,
-                                r"
-theorem violation : ∃ a b, {n}HandledStepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b := by
-  refine ⟨{}, _, ⟨_, .input_{rn}{lean_args}, .input_{rn}{lean_args} rfl⟩, ?_, ?_⟩ <;> unfold I <;> decide",
-                                s.seeds[k].cfg
-                            );
-                            return Ok(());
-                        }
-                    }
-                }
-            }
+  refine {witness} <;> unfold I <;> decide"
+            );
+            return Ok(MetaVerdict::Counterexample);
         }
         ("I", "")
     } else {
@@ -1064,7 +1312,7 @@ theorem final_of_terminal (h : __KayoHooks) {{a b}} (ha : {assertion} a)
     (ab : {n}Star h a b) (hb : Terminal ({n}StepRel h) b) : Final h b :=
   (progress {parameter}h).final_of_terminal (preserved {parameter}h) ha ab hb"
     );
-    Ok(())
+    Ok(MetaVerdict::Proof)
 }
 
 fn public_equal(a: &Val, b: &Val, cfg: &MetaConfig) -> bool {
@@ -1216,7 +1464,7 @@ fn privacy(
     rs: &[Rule<'_>],
     cfg: &MetaConfig,
     search: Option<&mut Search>,
-) -> Result<(), LangError> {
+) -> Result<MetaVerdict, LangError> {
     let n = &m.name;
     let ev = m
         .emits
@@ -1248,7 +1496,7 @@ def ObsStepOut (out : KayoStepOut {n}Cfg {ev}) := match out with
   | .refused code => KayoStepOut.refused code
   | .timeout => KayoStepOut.timeout"
     );
-    if let Some((a, b, lbl)) = search.and_then(|s| leak(s, m, rs, cfg)) {
+    let verdict = if let Some((a, b, lbl)) = search.and_then(|s| leak(s, m, rs, cfg)) {
         let _ = writeln!(
             out,
             r"
@@ -1257,6 +1505,7 @@ theorem interference : ∃ a b lbl, EqPub a b ∧
   refine ⟨{a}, {b}, {lbl}, by simp [EqPub, Public], ?_⟩
   simp [view, {n}_eval_label, {all_simp}, Public]"
         );
+        MetaVerdict::Counterexample
     } else {
         let mut input_arms = String::new();
         for (rn, r) in &inputs {
@@ -1373,36 +1622,44 @@ theorem secure_events (h : __KayoHooks) :
     exact Prod.ext he (hb.trans hc.symm)
 "
         );
-    }
-    Ok(())
+        MetaVerdict::Proof
+    };
+    Ok(verdict)
 }
 
-/// Returns `true` if `emit_meta` produced a counterexample witness rather than a proof candidate.
-#[must_use]
-pub fn is_counterexample_module(lean_source: &str) -> bool {
-    lean_source.contains("\ntheorem overlap ")
-        || lean_source.contains("\ntheorem conflict ")
-        || lean_source.contains("\ntheorem noncommuting ")
-        || lean_source.contains("\ntheorem violation ")
-        || lean_source.contains("\ntheorem interference ")
-}
-
-/// Generate a Lean proof candidate importing the modular `Spec` package.
-/// Ordered properties use automatic steps. Unordered relations include all nullary rules,
-/// including callable compose steps. Counterexample search probes up to 512 scalar tape
-/// assignments per payload-free state using literals and adjacent values.
-/// Build and audit the module before relying on the result. Search is bounded,
-/// and an unsuccessful proof attempt is a Lean build error.
+/// Generate the Lean source of [`emit_meta_module`] without its verdict.
 ///
 /// # Errors
-/// Returns an error for unknown machines, input-rule machines on autonomous properties,
-/// invalid predicates or invalid partitions.
+/// Returns the errors of [`emit_meta_module`].
 pub fn emit_meta(
     core: &CoreProgram,
     machine: &str,
     kind: MetaKind,
     cfg: &MetaConfig,
 ) -> Result<String, LangError> {
+    emit_meta_module(core, machine, kind, cfg).map(|module| module.source)
+}
+
+/// Generate a Lean module importing the modular `Spec` package, with the conclusion it states.
+/// Ordered properties use automatic steps. Unordered relations include all nullary rules,
+/// including callable compose steps. Counterexample search probes up to 512 scalar tape
+/// assignments per payload-free state using literals and adjacent values.
+/// Build and audit the module before relying on the result. Search is bounded,
+/// and an unsuccessful proof attempt is a Lean build error.
+///
+/// A confluence module is a [`MetaVerdict::Counterexample`] only when it states
+/// `¬ Confluent` from two runs that end in distinct terminal configurations.
+/// A pair of rules that fails to commute in one step yields [`MetaVerdict::Inconclusive`].
+///
+/// # Errors
+/// Returns an error for unknown machines, input-rule machines on autonomous properties,
+/// invalid predicates or invalid partitions.
+pub fn emit_meta_module(
+    core: &CoreProgram,
+    machine: &str,
+    kind: MetaKind,
+    cfg: &MetaConfig,
+) -> Result<MetaModule, LangError> {
     let m = core
         .machines
         .iter()
@@ -1420,12 +1677,200 @@ pub fn emit_meta(
         "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\nset_option maxHeartbeats 2000000\nnamespace {machine}Meta{kind:?}\n"
     );
     let search = || Search::new(core, m, None);
-    match kind {
+    let verdict = match kind {
         MetaKind::Determinism => determinism(&mut out, machine, &rs, search().as_mut()),
         MetaKind::InvariantProgress => invariant(&mut out, m, &rs, cfg, core)?,
         MetaKind::Confluence => confluence(&mut out, machine, &rs, search().as_mut()),
         MetaKind::NonInterference => privacy(&mut out, m, &rs, cfg, search().as_mut())?,
-    }
+    };
     let _ = writeln!(out, "end {machine}Meta{kind:?}");
-    Ok(out)
+    Ok(MetaModule {
+        source: out,
+        verdict,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::elaborate_spec;
+    use std::collections::BTreeMap;
+
+    fn seed(search: &Search, cfg: &str) -> usize {
+        search
+            .seeds
+            .iter()
+            .position(|seed| seed.cfg == cfg)
+            .expect("seed configuration")
+    }
+
+    #[test]
+    fn literal_arithmetic_keeps_its_checked_width() {
+        let core = elaborate_spec("machine Byte { tapes { x: U8, } rule stay { x: v => v, } }")
+            .expect("byte");
+        let machine = &core.machines[0];
+        let byte = T::Int(IntWidth::U8);
+        let sum = Expr::Binary {
+            op: BinOp::Add,
+            mode: BinaryMode::Numeric(IntWidth::U8),
+            lhs: Box::new(Expr::Int(255, byte.clone())),
+            rhs: Box::new(Expr::Int(1, byte.clone())),
+            result_ty: byte.clone(),
+        };
+        let tape = Expr::Var(
+            VarId {
+                id: 0,
+                name_hint: "x".to_owned(),
+            },
+            byte,
+        );
+        let below = Expr::Binary {
+            op: BinOp::Lt,
+            mode: BinaryMode::Comparison,
+            lhs: Box::new(tape),
+            rhs: Box::new(sum),
+            result_ty: T::Bool,
+        };
+        let mut guards = Vec::new();
+        let (term, sort) = predicate_term(machine, &below, &mut guards).expect("predicate");
+        assert!(sort == Sort::Bool);
+        assert_eq!(
+            term,
+            "((Int.ofNat c.tapes.x.toNat) < ((255 : Int) + (1 : Int)))"
+        );
+        assert_eq!(
+            guards,
+            ["(0 ≤ ((255 : Int) + (1 : Int)) ∧ ((255 : Int) + (1 : Int)) ≤ 255)"]
+        );
+
+        for (width, bound) in [
+            (IntWidth::U16, "≤ 65535)"),
+            (IntWidth::U32, "≤ 4294967295)"),
+            (IntWidth::U64, "≤ 18446744073709551615)"),
+            (IntWidth::I64, "≤ 9223372036854775807)"),
+            (IntWidth::U256, "≤ (Int.ofNat KAYO_U256_MAX))"),
+        ] {
+            let mut guards = Vec::new();
+            guard_range(width, "t", &mut guards);
+            assert!(guards[0].ends_with(bound), "{guards:?}");
+        }
+        let mut unbounded = Vec::new();
+        guard_range(IntWidth::Int, "t", &mut unbounded);
+        assert!(unbounded.is_empty());
+    }
+
+    #[test]
+    fn overflowing_predicate_is_a_refusal_and_not_a_false_invariant() {
+        let core = elaborate_spec("machine Byte { tapes { x: U8, } rule stay { x: v => v, } }")
+            .expect("byte");
+        let machine = &core.machines[0];
+        let (expr, lean) = predicate(machine, "x + 1 == 0").expect("predicate");
+        assert!(lean.contains("≤ 255)"), "{lean}");
+        let mut search = Search::new(&core, machine, Some(&expr)).expect("search");
+        let at = |x: i128| Val::Step {
+            machine: "Byte".to_owned(),
+            tapes: BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U8, x))]),
+            state: Box::new(Val::Unit),
+            event: Box::new(Val::None),
+        };
+        let overflow = search.holds(&at(255), &expr);
+        assert_eq!(overflow, Truth::Refused("int-overflow".to_owned()));
+        assert!(overflow.refutes());
+        let unequal = search.holds(&at(1), &expr);
+        assert_eq!(unequal, Truth::Fails);
+        assert!(unequal.refutes());
+        assert!(!Truth::Refused("div-by-zero".to_owned()).refutes());
+        assert!(!Truth::Unknown.refutes());
+        assert!(!Truth::Holds.refutes());
+    }
+
+    #[test]
+    fn automatic_probe_preserves_refusal_skip_and_step() {
+        let core = elaborate_spec(
+            "machine Byte { tapes { x: U8, } rule dec { x: v => v - 1, } where { requires v != 2; } }",
+        )
+        .expect("byte");
+        let machine = &core.machines[0];
+        let rs = rules(machine, false);
+        let mut search = Search::new(&core, machine, None).expect("search");
+        let refused = seed(&search, "⟨⟨0⟩, ()⟩");
+        let stepped = seed(&search, "⟨⟨1⟩, ()⟩");
+        let skipped = seed(&search, "⟨⟨2⟩, ()⟩");
+        assert_eq!(
+            search.probe_auto(refused, &rs),
+            ProbeOutcome::Refused("int-underflow".to_owned())
+        );
+        assert!(matches!(
+            search.probe_auto(stepped, &rs),
+            ProbeOutcome::Ok(Val::Step { .. })
+        ));
+        assert_eq!(search.probe_auto(skipped, &rs), ProbeOutcome::Skipped);
+
+        let invariant = MetaConfig {
+            invariant: Some("x <= 3".to_owned()),
+            ..MetaConfig::default()
+        };
+        let module = emit_meta_module(&core, "Byte", MetaKind::InvariantProgress, &invariant)
+            .expect("invariant");
+        assert_eq!(module.verdict, MetaVerdict::Proof);
+        assert!(!module.source.contains("theorem violation"));
+    }
+
+    const SQUARE: &str = r"
+machine Square {
+    tapes { node: Int, }
+    rule fork_a { node: 0 => 1, }
+    rule fork_b { node: 0 => 2, }
+    rule close_a { node: 1 => 3, }
+    rule close_b { node: 2 => 3, }
+}";
+
+    #[test]
+    fn confluent_square_that_does_not_commute_is_inconclusive() {
+        let core = elaborate_spec(SQUARE).expect("square");
+        let module =
+            emit_meta_module(&core, "Square", MetaKind::Confluence, &MetaConfig::default())
+                .expect("confluence");
+        assert_eq!(module.verdict, MetaVerdict::Inconclusive);
+        assert_eq!(module.verdict.module_suffix(), "Inconclusive");
+        assert!(module.source.contains("\ntheorem noncommuting "));
+        assert!(!module.source.contains("Confluent"), "{}", module.source);
+    }
+
+    #[test]
+    fn distinct_terminal_states_refute_confluence() {
+        let core = elaborate_spec(&SQUARE.replace("node: 2 => 3", "node: 2 => 4")).expect("fork");
+        let module =
+            emit_meta_module(&core, "Square", MetaKind::Confluence, &MetaConfig::default())
+                .expect("confluence");
+        assert_eq!(module.verdict, MetaVerdict::Counterexample);
+        assert!(module.source.contains(
+            "\ntheorem nonconfluent : ¬ Confluent (UnorderedStep __KayoHooks.empty)"
+        ));
+        assert!(module.source.contains(
+            "refine ⟨⟨⟨0⟩, ()⟩, _, _, .step (.r0 ⟨_, rfl⟩) (.step (.r2 ⟨_, rfl⟩) (.refl)), \
+             .step (.r1 ⟨_, rfl⟩) (.step (.r3 ⟨_, rfl⟩) (.refl)), ?_, ?_, ?_⟩"
+        ));
+        assert!(!module.source.contains("theorem noncommuting"));
+    }
+
+    #[test]
+    fn commuting_rules_and_overlaps_keep_their_verdicts() {
+        let core = elaborate_spec(
+            "machine Pair { tapes { a: Int, b: Int, } rule bump_a { a: x => x + 1, } rule bump_b { b: y => y + 1, } }",
+        )
+        .expect("pair");
+        let config = MetaConfig::default();
+        let confluent =
+            emit_meta_module(&core, "Pair", MetaKind::Confluence, &config).expect("confluence");
+        assert_eq!(confluent.verdict, MetaVerdict::Proof);
+        assert!(confluent.source.contains("\ntheorem confluent "));
+        let overlap =
+            emit_meta_module(&core, "Pair", MetaKind::Determinism, &config).expect("determinism");
+        assert_eq!(overlap.verdict, MetaVerdict::Counterexample);
+        assert_eq!(
+            emit_meta(&core, "Pair", MetaKind::Determinism, &config).expect("source"),
+            overlap.source
+        );
+    }
 }
