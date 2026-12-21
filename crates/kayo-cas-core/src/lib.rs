@@ -2,9 +2,13 @@
 //! Dependency-free content-addressed cache primitives, unified [`ArtifactKind`], the runtime
 //! pinned-executable fingerprint ([`exe_fingerprint`]), canonical framing helpers, and
 //! `wasm32`-clean [`ArtifactCache`] traits shared across the entire Kayo workspace.
+//!
+//! The `store` feature adds the locked on-disk content-addressed store (`store::CasStore`).
 
 mod digest;
 mod exe;
+#[cfg(all(feature = "store", not(target_arch = "wasm32")))]
+pub mod store;
 
 pub use digest::{ContentDigest, digest_bytes};
 pub use exe::{
@@ -822,6 +826,8 @@ mod tests {
         for kind in ArtifactKind::ALL {
             assert_eq!(ArtifactKind::from_domain_tag(kind.domain_tag()), Some(kind));
         }
+        assert_eq!(ArtifactKind::from_domain_tag(0), None);
+        assert_eq!(ArtifactKind::from_domain_tag(255), None);
         let d1 = compute_blob_digest(ArtifactKind::OutcomeRecord, b"payload");
         let d2 = compute_blob_digest(ArtifactKind::DepSet, b"payload");
         assert_ne!(d1, d2);

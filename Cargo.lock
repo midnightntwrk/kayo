@@ -791,8 +791,13 @@ name = "kayo-cas-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-par",
+ "postcard",
  "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
+ "zstd",
 ]
 
 [[package]]
@@ -819,7 +824,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
- "zstd",
 ]
 
 [[package]]

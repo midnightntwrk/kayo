@@ -32,7 +32,7 @@ wasm-hooks = [
 blake3 = { workspace = true }
 clap = { workspace = true }
 kayo-bundle = { workspace = true }
-kayo-cas-core = { workspace = true }
+kayo-cas-core = { workspace = true, features = ["store"] }
 kayo-check = { workspace = true }
 kayo-dsl = { workspace = true }
 kayo-flow-adapters = { workspace = true, optional = true }

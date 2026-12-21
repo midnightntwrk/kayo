@@ -785,6 +785,25 @@ pub enum CheckError {
     },
 }
 
+impl From<kayo_cas_core::store::StoreError> for CheckError {
+    fn from(err: kayo_cas_core::store::StoreError) -> Self {
+        use kayo_cas_core::store::StoreError;
+        match err {
+            StoreError::Io(err) => Self::Io(err),
+            StoreError::Integrity(msg) => Self::StoreIntegrity(msg),
+            StoreError::Serialization(msg) => Self::Serialization(msg),
+            StoreError::GcAborted(msg) => Self::GcAborted(msg),
+            StoreError::EphemeralToolchain {
+                namespace,
+                exe_digest,
+            } => Self::EphemeralToolchain {
+                namespace,
+                exe_digest,
+            },
+        }
+    }
+}
+
 /// Content-addressed artifact store boundary for raw evaluator run artifacts.
 pub trait ArtifactStore: Send + Sync {
     /// Fetches a raw artifact by `(evaluator, case)` if cached.

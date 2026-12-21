@@ -1208,7 +1208,7 @@ pub fn run_audit_with_objects(
     let git_head = git_rev_short("HEAD", repo_root.as_deref());
     let curated = inspect_sibling_mutations_toml(target, repo_root.as_deref());
 
-    let mut report = if is_kayo_flow_manifest(target) {
+    let mut report = if is_kayo_flow_manifest(target)? {
         run_external_driver_audit(
             target,
             &ledger_path,

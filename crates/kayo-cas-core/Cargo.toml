@@ -5,13 +5,24 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Dependency-free content-addressed cache primitives, unified ArtifactKind, atomic replacement, and the pinned running-executable fingerprint"
+description = "Content-addressed cache primitives, unified ArtifactKind, atomic replacement, the pinned running-executable fingerprint, and the optional locked on-disk CAS store"
 build = false
+
+[features]
+default = []
+store = ["dep:kayo-par", "dep:postcard", "dep:serde_json", "dep:zstd"]
 
 [dependencies]
 blake3 = { workspace = true }
+kayo-par = { workspace = true, optional = true }
+postcard = { workspace = true, optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
+zstd = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

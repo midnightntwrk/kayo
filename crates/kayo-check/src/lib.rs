@@ -10,9 +10,9 @@ pub mod mutation;
 
 pub use cas::{
     ActiveKeySource, ArtifactKind, CAS_BLOB_SCHEMA_VERSION, CAS_REF_SCHEMA_VERSION, CasLease,
-    CasStore, GC_REPORT_SCHEMA, GC_REPORT_SCHEMA_VERSION, GcOptions, GcReport, StoredBlob,
-    atomic_write, compute_blob_digest, compute_blob_digest_with_refs, current_exe_digest,
-    parse_digest_hex,
+    CasStore, GC_REPORT_SCHEMA, GC_REPORT_SCHEMA_VERSION, GcOptions, GcReport, StoreError,
+    StoredBlob, atomic_write, compute_blob_digest, compute_blob_digest_with_refs,
+    current_exe_digest, lockfile_source, parse_digest_hex, run_keys_source,
 };
 pub use flow_gate::{
     AnswerKind, AnswerTerm, BoundaryStatus, CaseGateOutcome, CaseInput, CompiledFlowSpec,

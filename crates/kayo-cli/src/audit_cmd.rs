@@ -127,7 +127,7 @@ fn parse_legs_csv(csv: &str) -> Result<Vec<CompareLeg>, CliError> {
 fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, CliError> {
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
-    if is_kayo_flow_manifest(target) {
+    if is_kayo_flow_manifest(target)? {
         let (manifest, loaded) =
             prepare_kayo_flow(target, None).map_err(|e| CliError::Lang(Box::new(e)))?;
         let mut out = Vec::with_capacity(manifest.program.len());
@@ -177,9 +177,8 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         None
     } else {
         crate::cache_adapter::default_user_cas_dir()
-            .map(crate::cache_adapter::CasArtifactCache::open)
-            .transpose()
-            .map_err(|e| CliError::InvalidArgument(e.to_string()))?
+            .map(kayo_cas_core::store::CasStore::open)
+            .transpose()?
     };
     let objects = ObjectOptions {
         legs: object_legs,
@@ -445,7 +444,7 @@ struct ReviewApiPayload {
 
 fn collect_observed_outcomes(target: &Path) -> BTreeMap<String, String> {
     let mut outcomes = BTreeMap::new();
-    if is_kayo_flow_manifest(target)
+    if matches!(is_kayo_flow_manifest(target), Ok(true))
         && let Ok((_, _, flow_report)) = run_kayo_flow(target, None, None)
     {
         for fc in &flow_report.cases {

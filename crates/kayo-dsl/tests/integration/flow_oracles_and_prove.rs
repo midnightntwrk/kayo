@@ -69,7 +69,7 @@ file = "case_zero"
     )
     .expect("write FLOW.toml");
 
-    assert!(is_kayo_flow_manifest(&flow_path));
+    assert!(is_kayo_flow_manifest(&flow_path).expect("FLOW.toml parses"));
     let (manifest, loaded, report) =
         run_kayo_flow(&flow_path, Some(&[CompareLeg::CoreEval]), None).expect("run flow");
     assert!(report.is_clean(), "{}", report.render_text());

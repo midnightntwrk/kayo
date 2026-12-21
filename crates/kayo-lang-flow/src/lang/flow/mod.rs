@@ -290,17 +290,37 @@ pub fn find_sibling_mutations_toml(manifest_path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Returns `true` when `manifest_path` is a TOML file with `[spec] entry` pointing to a `.kayo`
-/// file or `kayo.toml` project manifest.
+/// Parses `manifest_path` as a TOML table when it names a `.toml` file.
+///
+/// Returns `Ok(None)` for any other path (a `.kayo` source, a corpus directory), which is never
+/// a hillclimb manifest.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when a `.toml` path cannot be read or is not valid TOML; the detail
+/// carries the TOML parser's line and column.
+pub fn load_manifest_toml(manifest_path: &Path) -> Result<Option<toml::Table>, LangError> {
+    let is_toml = manifest_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+    if !is_toml {
+        return Ok(None);
+    }
+    let context = manifest_path.display().to_string();
+    let raw = fs::read_to_string(manifest_path).map_err(|e| LangError::Io {
+        context: context.clone(),
+        detail: e.to_string(),
+    })?;
+    toml::from_str(&raw).map(Some).map_err(|e| LangError::Io {
+        context,
+        detail: format!("manifest parse error: {e}"),
+    })
+}
+
+/// Returns `true` when `manifest` has a `[spec] entry` naming a `.kayo` file, a `kayo.toml`
+/// project manifest, or the project directory `.`.
 #[must_use]
-pub fn is_kayo_flow_manifest(manifest_path: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(manifest_path) else {
-        return false;
-    };
-    let Ok(val) = toml::from_str::<toml::Value>(&raw) else {
-        return false;
-    };
-    let Some(entry) = val
+pub fn has_kayo_spec_entry(manifest: &toml::Table) -> bool {
+    let Some(entry) = manifest
         .get("spec")
         .and_then(|s| s.get("entry"))
         .and_then(toml::Value::as_str)
@@ -312,6 +332,16 @@ pub fn is_kayo_flow_manifest(manifest_path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
         || entry.ends_with("kayo.toml")
         || entry == "."
+}
+
+/// Returns `true` when `manifest_path` is a `.toml` file whose `[spec] entry` names a `.kayo`
+/// file or `kayo.toml` project manifest.
+///
+/// # Errors
+/// Returns [`LangError::Io`] when a `.toml` path cannot be read or is not valid TOML, so a
+/// syntax error surfaces with its line and column instead of misclassifying the manifest.
+pub fn is_kayo_flow_manifest(manifest_path: &Path) -> Result<bool, LangError> {
+    Ok(load_manifest_toml(manifest_path)?.is_some_and(|table| has_kayo_spec_entry(&table)))
 }
 
 /// Prepared runnable vector lowered by a domain driver (`wasm`, `mir`, `evm`, `kayo-tests`).
@@ -2927,6 +2957,32 @@ mod tests {
         .expect_err("hung oracle must time out");
         assert!(err.to_string().contains("timed out"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn manifest_classifier_surfaces_toml_parse_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let malformed = dir.path().join("hillclimb.toml");
+        std::fs::write(&malformed, "[spec\nentry = \"spec.kayo\"\n").expect("write manifest");
+        let err = super::is_kayo_flow_manifest(&malformed)
+            .expect_err("malformed TOML must not classify as `false`");
+        let rendered = err.to_string();
+        assert!(rendered.contains("TOML parse error"), "{rendered}");
+        assert!(rendered.contains("line 1"), "{rendered}");
+        assert!(rendered.contains("column"), "{rendered}");
+
+        let kayo_flow = dir.path().join("FLOW.toml");
+        std::fs::write(&kayo_flow, "[spec]\nentry = \"spec.kayo\"\n").expect("write manifest");
+        assert!(super::is_kayo_flow_manifest(&kayo_flow).expect("valid manifest"));
+
+        let k_flow = dir.path().join("k-flow.toml");
+        std::fs::write(&k_flow, "[spec]\nentry = \"main.k\"\n").expect("write manifest");
+        assert!(!super::is_kayo_flow_manifest(&k_flow).expect("valid manifest"));
+
+        let source = dir.path().join("spec.kayo");
+        std::fs::write(&source, "fn id(x: Int) -> Int { x }\n").expect("write source");
+        assert!(!super::is_kayo_flow_manifest(&source).expect("sources are not manifests"));
+        assert!(!super::is_kayo_flow_manifest(dir.path()).expect("directories are not manifests"));
     }
 
     fn graded(oracle: &str, pin: Option<&str>, spec_value: &str) -> super::KayoFlowCaseReport {

@@ -46,7 +46,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::cas::{ArtifactKind, CasStore, current_exe_digest};
+use crate::cas::{ArtifactKind, CasStore, StoreError, current_exe_digest};
 use crate::frontend::{
     KBubbleKind, KCompileRequest, KFrontend, KPatchOutcome, KRuleBubble, KRulePatch, KSource,
     KSourceSet, KSyntaxParser, KWorkspace, RustKFrontend, SYNTAX_FALLBACK_UNAVAILABLE,
@@ -5068,7 +5068,7 @@ fn probe_flow_cache(
     // whose payload no longer decodes is a per-case miss that re-execution overwrites.
     let blobs = match store.get_typed_batch::<CachedCaseRun>(ArtifactKind::RunArtifact, &present) {
         Ok(blobs) => blobs,
-        Err(CheckError::StoreIntegrity(detail)) => {
+        Err(StoreError::Integrity(detail)) => {
             eprintln!("flow-gate cache: undecodable run entry treated as a miss: {detail}");
             present
                 .iter()
@@ -5079,7 +5079,7 @@ fn probe_flow_cache(
                 })
                 .collect()
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(err.into()),
     };
     let mut blobs = blobs.into_iter();
     Ok(targets

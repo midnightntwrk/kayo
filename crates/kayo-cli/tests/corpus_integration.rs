@@ -13,7 +13,7 @@ use kayo_bundle::{
 };
 use kayo_check::{
     ActiveKeySource, ArtifactKind, ArtifactStore, CasStore, CaseId, EvaluatorId, RunArtifact,
-    SpecId,
+    SpecId, run_keys_source,
 };
 use kayo_dsl::lang::backend::Backend as _;
 use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
@@ -290,7 +290,7 @@ fn verify_cas_storage_and_gc(
     let report = store
         .gc(&[
             ActiveKeySource::Digests(active_digests),
-            ActiveKeySource::RunKeys(active_runs),
+            run_keys_source(&active_runs),
         ])
         .expect("CAS GC should succeed");
     assert_eq!(report.total_before, 3);

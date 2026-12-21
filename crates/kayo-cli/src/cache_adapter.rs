@@ -1,17 +1,13 @@
-//! CLI adapter bridging `kayo-dsl`'s storage-agnostic [`ArtifactCache`] trait to
-//! `kayo-check`'s locked on-disk [`CasStore`].
+//! `kayo cache` maintenance over the locked on-disk [`CasStore`] and per-user CAS directory
+//! resolution.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use kayo_check::cas::{CasStats, RefPrunePolicy, RefPruneReport, VerifyReport};
-use kayo_check::{CasStore, CheckError, GcOptions, GcReport};
-use kayo_dsl::lang::cache::{
-    ArtifactCache, CacheArtifactKind, CacheBlob, CacheError, CacheKey, CacheLeaseGuard,
+use kayo_cas_core::store::{
+    CasStats, CasStore, GcOptions, GcReport, RefPrunePolicy, RefPruneReport, VerifyReport,
 };
-use kayo_kore::ContentDigest;
 use serde::Serialize;
 
 use crate::CliError;
@@ -221,117 +217,12 @@ pub fn user_cas_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Optio
         .or_else(|| absolute(home).map(|home| home.join(".cache").join("kayo").join("cas")))
 }
 
-/// [`ArtifactCache`] adapter backed by `kayo-check`'s locked, self-verifying [`CasStore`].
-#[derive(Clone, Debug)]
-pub struct CasArtifactCache {
-    store: Arc<CasStore>,
-}
-
-impl CasArtifactCache {
-    /// Wraps an already-opened [`CasStore`].
-    #[must_use]
-    pub const fn new(store: Arc<CasStore>) -> Self {
-        Self { store }
-    }
-
-    /// Opens or initializes a [`CasStore`] at `root` and wraps it as an [`ArtifactCache`].
-    ///
-    /// # Errors
-    /// Returns [`CacheError`] if the store directory cannot be created.
-    pub fn open(root: impl Into<PathBuf>) -> Result<Self, CacheError> {
-        let store = CasStore::open(root).map_err(map_check_error)?;
-        Ok(Self {
-            store: Arc::new(store),
-        })
-    }
-
-    /// Returns a reference to the underlying [`CasStore`].
-    #[must_use]
-    pub fn store(&self) -> &CasStore {
-        &self.store
-    }
-}
-
-impl ArtifactCache for CasArtifactCache {
-    fn put_blob(
-        &self,
-        kind: CacheArtifactKind,
-        schema: u16,
-        refs: &[ContentDigest],
-        payload: &[u8],
-    ) -> Result<ContentDigest, CacheError> {
-        self.store
-            .put_blob_with_refs(kind, schema, refs, payload)
-            .map_err(map_check_error)
-    }
-
-    fn get_blob(&self, digest: &ContentDigest) -> Result<Option<CacheBlob>, CacheError> {
-        let Some(stored) = self
-            .store
-            .get_blob_envelope(digest)
-            .map_err(map_check_error)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(CacheBlob {
-            kind: stored.kind,
-            schema: stored.schema,
-            refs: stored.refs,
-            payload: stored.payload,
-        }))
-    }
-
-    fn put_ref(
-        &self,
-        namespace: &str,
-        key: &CacheKey,
-        target: ContentDigest,
-    ) -> Result<(), CacheError> {
-        self.store
-            .put_cache_ref(namespace, key, target)
-            .map_err(map_check_error)
-    }
-
-    fn get_ref(
-        &self,
-        namespace: &str,
-        key: &CacheKey,
-    ) -> Result<Option<ContentDigest>, CacheError> {
-        self.store
-            .get_cache_ref(namespace, key)
-            .map_err(map_check_error)
-    }
-
-    fn acquire_lease(&self, owner: &str) -> Result<CacheLeaseGuard, CacheError> {
-        let lease = self.store.acquire_lease(owner).map_err(map_check_error)?;
-        Ok(CacheLeaseGuard::wrap(lease))
-    }
-
-    fn is_persistent(&self) -> bool {
-        true
-    }
-}
-
-fn map_check_error(err: CheckError) -> CacheError {
-    match err {
-        CheckError::StoreIntegrity(msg) => CacheError::Integrity(msg),
-        CheckError::Serialization(msg) => CacheError::Serialization(msg),
-        CheckError::EphemeralToolchain {
-            namespace,
-            exe_digest,
-        } => CacheError::EphemeralToolchain {
-            namespace,
-            exe_digest,
-        },
-        other => CacheError::Io(other.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
+    use kayo_cas_core::store::CasStore;
     use kayo_dsl::lang::cache::{
         ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId,
         compute_cache_blob_digest,
@@ -339,7 +230,7 @@ mod tests {
     use kayo_kore::ContentDigest;
     use tempfile::tempdir;
 
-    use super::{CasArtifactCache, user_cas_dir_from};
+    use super::user_cas_dir_from;
 
     fn persistable_test_toolchain() -> ToolchainId {
         ToolchainId {
@@ -375,9 +266,9 @@ mod tests {
 
         let dir = tempdir().expect("create tempdir");
         let cas = dir.path().join("cas");
-        let cache = CasArtifactCache::open(&cas).expect("open cas adapter");
-        cache
-            .put_blob(CacheArtifactKind::LalrTable, 1, &[], b"orphan")
+        let store = CasStore::open(&cas).expect("open cas");
+        store
+            .put_blob(CacheArtifactKind::LalrTable, b"orphan")
             .expect("put orphan");
         let cas_arg = cas.to_str().expect("utf-8 tempdir").to_owned();
         let run = |argv: &[&str]| {
@@ -399,15 +290,16 @@ mod tests {
         assert!(clean, "{verify}");
         let (_, dry) = run(&["gc", "--all", "--dry-run"]);
         assert!(dry.contains("\"swept_entries\": 1"), "{dry}");
-        assert_eq!(cache.store().entry_count().expect("count"), 1);
+        assert_eq!(store.entry_count().expect("count"), 1);
         run(&["gc", "--all"]);
-        assert_eq!(cache.store().entry_count().expect("count"), 0);
+        assert_eq!(store.entry_count().expect("count"), 0);
     }
 
     #[test]
-    fn cas_adapter_rejects_ephemeral() {
+    fn cas_store_artifact_cache_rejects_ephemeral() {
         let dir = tempdir().expect("create tempdir");
-        let cache = CasArtifactCache::open(dir.path().join("cas")).expect("open cas adapter");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let cache: &dyn ArtifactCache = &store;
         assert!(cache.is_persistent());
         let target = cache
             .put_blob(CacheArtifactKind::OutcomeRecord, 1, &[], b"x")
@@ -421,9 +313,10 @@ mod tests {
     }
 
     #[test]
-    fn cas_artifact_cache_roundtrip_digest_parity_and_gc_survival() {
+    fn cas_store_artifact_cache_roundtrip_digest_parity_and_gc_survival() {
         let dir = tempdir().expect("create tempdir");
-        let cache = CasArtifactCache::open(dir.path().join("cas")).expect("open cas adapter");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let cache: &dyn ArtifactCache = &store;
 
         let lease = cache.acquire_lease("adapter-test").expect("acquire lease");
         let leaf = cache
@@ -454,7 +347,7 @@ mod tests {
             .put_blob(CacheArtifactKind::LalrTable, 1, &[], b"orphan-table")
             .expect("put orphan");
 
-        let report = cache.store().gc(&[]).expect("GC keeps ref-rooted graph");
+        let report = store.gc(&[]).expect("GC keeps ref-rooted graph");
         assert_eq!(report.kept_entries, 2);
         assert_eq!(report.swept_entries, 1);
 
@@ -480,7 +373,8 @@ mod tests {
 
         let dir = tempdir().expect("create tempdir");
         let cas_path = dir.path().join("cas");
-        let cache = CasArtifactCache::open(&cas_path).expect("open cas adapter");
+        let store = CasStore::open(&cas_path).expect("open cas");
+        let cache: &dyn ArtifactCache = &store;
         let tc = persistable_test_toolchain();
 
         let base_src = r"
@@ -491,22 +385,19 @@ test positive { entry(5) }
 ";
         let base = elaborate_spec(base_src).expect("base");
         let first =
-            eval_program_cached(&base, &cache, &tc, "cli-cas/positive").expect("first cached eval");
+            eval_program_cached(&base, cache, &tc, "cli-cas/positive").expect("first cached eval");
         assert!(!first.cache_hit);
 
         let orphan = cache
             .put_blob(CacheArtifactKind::LalrTable, 1, &[], b"unreachable")
             .expect("put orphan");
-        let gc = cache
-            .store()
-            .gc(&[])
-            .expect("GC keeps OutcomeRecord + DepSet");
+        let gc = store.gc(&[]).expect("GC keeps OutcomeRecord + DepSet");
         assert_eq!(gc.kept_entries, 2);
         assert_eq!(gc.swept_entries, 1);
         assert!(cache.get_blob(&orphan).expect("check orphan").is_none());
 
         // Re-open CAS from disk and verify dead-branch Spec-EMI edit hits the persisted witness.
-        let reopened = CasArtifactCache::open(&cas_path).expect("reopen cas adapter");
+        let reopened = CasStore::open(&cas_path).expect("reopen cas");
         let dead_branch_mut =
             elaborate_spec(&base_src.replace("x + 100", "x * 555")).expect("mutated");
         assert_ne!(base.semantic_digest, dead_branch_mut.semantic_digest);
