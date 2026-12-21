@@ -20,7 +20,7 @@ use crate::native::index::{
 };
 use crate::native::matcher::{
     MatchOutcome, Substitution, apply_substitution, apply_substitution_predicate,
-    conjoin_predicates, match_term_all_tracked, match_term_tracked,
+    conjoin_predicates, match_term_all_tracked, match_term_candidates_tracked,
 };
 use crate::native::predicate::{PatternState, Predicate};
 use crate::native::prune::{TheoryEditSummary, summarize_rule_overlay_by_name};
@@ -540,7 +540,7 @@ struct WorkerScratch {
     next_fresh_var_id: u32,
     mode: FreshMode,
     rename: FxHashMap<u32, u32>,
-    fresh_elem_vars: Vec<(u32, SortId)>,
+    fresh_rule_vars: Vec<(u32, SortId)>,
 }
 
 impl WorkerScratch {
@@ -549,7 +549,7 @@ impl WorkerScratch {
             next_fresh_var_id,
             mode,
             rename: FxHashMap::default(),
-            fresh_elem_vars: Vec::new(),
+            fresh_rule_vars: Vec::new(),
         }
     }
 
@@ -563,13 +563,11 @@ impl WorkerScratch {
 
     fn bind_plan(&mut self, plan: &FreshPlan, start: u32) {
         self.rename.clear();
-        self.fresh_elem_vars.clear();
-        for (offset, &(old, sort, is_set)) in plan.vars.iter().enumerate() {
+        self.fresh_rule_vars.clear();
+        for (offset, &(old, sort, _)) in plan.vars.iter().enumerate() {
             let fresh = start + u32::try_from(offset).expect("plan count validated by reserve");
             self.rename.insert(old, fresh);
-            if !is_set {
-                self.fresh_elem_vars.push((fresh, sort));
-            }
+            self.fresh_rule_vars.push((fresh, sort));
         }
     }
 }
@@ -1453,7 +1451,7 @@ impl RewriteEngine {
         }
         let rule_cow = materialize_fresh_rule(raw_rule, &plan, scratch, start);
         let scratch: &WorkerScratch = scratch;
-        let fresh_rule_vars = scratch.fresh_elem_vars.as_slice();
+        let fresh_rule_vars = scratch.fresh_rule_vars.as_slice();
         let rule = rule_cow.as_ref();
         let simplifier = self.simplifier();
         let matches =
@@ -1606,7 +1604,6 @@ impl RewriteEngine {
         let start = scratch.reserve(plan.count()?)?;
         // Renaming-invariant filters: identical verdicts on the raw and the freshened rule.
         if !raw_rule.requires.is_true()
-            || !plan.rhs_closed
             || raw_rule.lhs.is_ground()
             || matches!(
                 raw_rule.lhs.kind(),
@@ -1643,6 +1640,7 @@ impl RewriteEngine {
         let lhs_vars = plan.renamed_lhs_elem_vars(&scratch.rename);
         let meet = Predicate::meet(lhs_vars.clone(), rule.lhs.clone(), state.term.clone());
         let cut = Predicate::not_exists_term(lhs_vars, rule.lhs.clone());
+        let linkage_guard = Predicate::equals(rule.lhs.clone(), state.term.clone());
         let empty_subst = Substitution::new();
         ctx.coverage.record_hit(rule.id);
         ctx.coverage.record_rewrite_fire(rule.id);
@@ -1651,7 +1649,7 @@ impl RewriteEngine {
             state,
             remaining_predicate,
             &empty_subst,
-            &meet,
+            &linkage_guard,
         );
         Ok(vec![RuleStepOutcome::SymbolicBranch {
             next_state,
@@ -1724,35 +1722,32 @@ impl RewriteEngine {
         for (target_index, pattern) in state_matches.iter().enumerate() {
             polls.poll()?;
             collector.record_overhead("state_match", 1);
-            match match_term_tracked(pattern, &state.term, &self.theory.symbol_table, polls)? {
-                MatchOutcome::NoMatch => {}
-                MatchOutcome::Matched {
-                    substitution,
-                    side_condition,
-                } => {
-                    if knowledge.check_predicate(&side_condition) != KnowledgeVerdict::Refuted {
-                        any_matched = true;
-                        matched_targets.push(TargetMatch {
-                            target_index,
-                            state: state.clone(),
-                            substitution,
-                            guard: side_condition,
-                        });
-                    }
-                }
-                MatchOutcome::SymbolicBranch {
-                    substitution,
-                    guard,
-                } => {
-                    if knowledge.check_predicate(&guard) != KnowledgeVerdict::Refuted {
-                        any_matched = true;
-                        matched_targets.push(TargetMatch {
-                            target_index,
-                            state: state.clone(),
-                            substitution,
-                            guard,
-                        });
-                    }
+            let candidates = match_term_candidates_tracked(
+                pattern,
+                &state.term,
+                &self.theory.symbol_table,
+                polls,
+            )?;
+            for outcome in candidates {
+                let (substitution, guard) = match outcome {
+                    MatchOutcome::NoMatch => continue,
+                    MatchOutcome::Matched {
+                        substitution,
+                        side_condition,
+                    } => (substitution, side_condition),
+                    MatchOutcome::SymbolicBranch {
+                        substitution,
+                        guard,
+                    } => (substitution, guard),
+                };
+                if knowledge.check_predicate(&guard) != KnowledgeVerdict::Refuted {
+                    any_matched = true;
+                    matched_targets.push(TargetMatch {
+                        target_index,
+                        state: state.clone(),
+                        substitution,
+                        guard,
+                    });
                 }
             }
         }
@@ -2100,17 +2095,13 @@ fn materialize_fresh_rule<'a>(
     Cow::Owned(renamed)
 }
 
-fn collect_free_term_elem_vars(
+fn collect_free_term_vars(
     term: &Term,
     bound: &FxHashSet<u32>,
     out: &mut FxHashSet<u32>,
 ) {
     let _ = term.visit_terms(&mut |sub| {
-        if let TermKind::Variable {
-            id,
-            is_set: false,
-            ..
-        } = sub.kind()
+        if let TermKind::Variable { id, .. } = sub.kind()
             && !bound.contains(id)
         {
             out.insert(*id);
@@ -2119,7 +2110,7 @@ fn collect_free_term_elem_vars(
     });
 }
 
-fn collect_free_pred_elem_vars(
+fn collect_free_pred_vars(
     pred: &Predicate,
     bound: &mut FxHashSet<u32>,
     out: &mut FxHashSet<u32>,
@@ -2128,13 +2119,13 @@ fn collect_free_pred_elem_vars(
     match pred.kind() {
         PredicateKind::True | PredicateKind::False => {}
         PredicateKind::Equals(l, r) | PredicateKind::In(l, r) => {
-            collect_free_term_elem_vars(l, bound, out);
-            collect_free_term_elem_vars(r, bound, out);
+            collect_free_term_vars(l, bound, out);
+            collect_free_term_vars(r, bound, out);
         }
         PredicateKind::Ceil(t) | PredicateKind::NotTerm(t) => {
-            collect_free_term_elem_vars(t, bound, out);
+            collect_free_term_vars(t, bound, out);
         }
-        PredicateKind::Not(inner) => collect_free_pred_elem_vars(inner, bound, out),
+        PredicateKind::Not(inner) => collect_free_pred_vars(inner, bound, out),
         PredicateKind::NotExistsTerm(p) => {
             let mut newly_bound = Vec::new();
             for &(v, _) in &p.vars {
@@ -2142,37 +2133,37 @@ fn collect_free_pred_elem_vars(
                     newly_bound.push(v);
                 }
             }
-            collect_free_term_elem_vars(&p.term, bound, out);
+            collect_free_term_vars(&p.term, bound, out);
             for v in newly_bound {
                 bound.remove(&v);
             }
         }
         PredicateKind::Meet(p) => {
             // `lhs_vars` are existentially bound over `p.lhs`, while `p.subject` is outside the binder.
-            collect_free_term_elem_vars(&p.subject, bound, out);
+            collect_free_term_vars(&p.subject, bound, out);
             let mut newly_bound = Vec::new();
             for &(v, _) in &p.lhs_vars {
                 if bound.insert(v) {
                     newly_bound.push(v);
                 }
             }
-            collect_free_term_elem_vars(&p.lhs, bound, out);
+            collect_free_term_vars(&p.lhs, bound, out);
             for v in newly_bound {
                 bound.remove(&v);
             }
         }
         PredicateKind::And(items) | PredicateKind::Or(items) => {
             for item in items {
-                collect_free_pred_elem_vars(item, bound, out);
+                collect_free_pred_vars(item, bound, out);
             }
         }
         PredicateKind::Implies(a, b) => {
-            collect_free_pred_elem_vars(a, bound, out);
-            collect_free_pred_elem_vars(b, bound, out);
+            collect_free_pred_vars(a, bound, out);
+            collect_free_pred_vars(b, bound, out);
         }
         PredicateKind::Exists { var_id, body, .. } => {
             let inserted = bound.insert(*var_id);
-            collect_free_pred_elem_vars(body, bound, out);
+            collect_free_pred_vars(body, bound, out);
             if inserted {
                 bound.remove(var_id);
             }
@@ -2189,7 +2180,7 @@ fn negate_guard_quantifying_unbound(
     }
     let mut bound = FxHashSet::default();
     let mut guard_vars = FxHashSet::default();
-    collect_free_pred_elem_vars(guard, &mut bound, &mut guard_vars);
+    collect_free_pred_vars(guard, &mut bound, &mut guard_vars);
     let mut inner = guard.clone();
     for &(var_id, sort) in fresh_rule_vars.iter().rev() {
         if guard_vars.contains(&var_id) {
@@ -2472,7 +2463,7 @@ mod tests {
         let renamed = super::materialize_fresh_rule(&rule, &plan, &mut last_fit, start);
         assert_eq!(
             last_fit
-                .fresh_elem_vars
+                .fresh_rule_vars
                 .iter()
                 .map(|(id, _)| *id)
                 .collect::<Vec<_>>(),
@@ -2820,6 +2811,202 @@ mod tests {
         assert!(
             polls_per_sec > 100_000,
             "expected >100k polls/s in dev mode, observed {polls_per_sec} polls/s ({polls} polls in {elapsed_nanos} ns)"
+        );
+    }
+
+    #[test]
+    fn remainder_keeps_instances_outside_the_instantiated_guard() {
+        use crate::native::definedness::{Apartness, check_terms_apart_with_table};
+        use crate::native::matcher::{
+            MatchOutcome, Substitution, apply_substitution_predicate, conjoin_predicates,
+            match_term,
+        };
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(21));
+        let sort_int = table.intern_sort("SortInt").id();
+        let sort_bool = table.intern_sort("SortBool").id();
+        let f = table.intern_symbol(
+            "f",
+            &[sort_int, sort_int],
+            sort_int,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+        let c = table.intern_symbol("c", &[sort_int], sort_int, SymbolFlags::CONSTRUCTOR, None);
+        let gt = table.intern_symbol(
+            "gtInt",
+            &[sort_int, sort_int],
+            sort_bool,
+            SymbolFlags::FUNCTION,
+            None,
+        );
+
+        let x_id = 0;
+        let y_id = 1;
+        let x = Term::element_variable(x_id, sort_int);
+        let y = Term::element_variable(y_id, sort_int);
+        let int = |v: i64| Term::int_literal(sort_int, v);
+        let lhs = Term::application(f.clone(), [Term::application(c.clone(), [x.clone()]), x.clone()]);
+        let requires = Predicate::equals(
+            Term::application(gt, [x, int(0)]),
+            Term::bool_literal(sort_bool, true),
+        );
+        let subject = Term::application(f, [y.clone(), int(1)]);
+
+        let MatchOutcome::SymbolicBranch {
+            substitution,
+            guard,
+        } = match_term(&lhs, &subject, &table)
+        else {
+            panic!("expected a symbolic branch for f(Y, 1)");
+        };
+        assert_eq!(
+            guard,
+            Predicate::equals(y, Term::application(c.clone(), [int(1)]))
+        );
+        let req = apply_substitution_predicate(&requires, &substitution, &table);
+        let combined = conjoin_predicates(vec![guard, req]);
+        let remainder = super::negate_guard_quantifying_unbound(&combined, &[(x_id, sort_int)]);
+        assert_eq!(remainder, Predicate::not(combined));
+
+        let mut witness = Substitution::new();
+        witness.insert(y_id, Term::application(c.clone(), [int(2)]));
+        let at_witness = apply_substitution_predicate(&remainder, &witness, &table);
+        let mut excluded_eq = None;
+        let _ = at_witness.visit_terms(&mut |sub| {
+            if let crate::native::term::TermKind::Application { symbol, args } = sub.kind()
+                && *symbol == c
+                && args.first() == Some(&int(2))
+            {
+                excluded_eq = Some(sub.clone());
+                return std::ops::ControlFlow::Break(());
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+        let witness_term = excluded_eq.expect("witness substituted into remainder");
+        assert_eq!(
+            check_terms_apart_with_table(
+                &witness_term,
+                &Term::application(c, [int(1)]),
+                &table,
+                ReadingPolicy::strict(),
+            ),
+            Apartness::Apart,
+            "Y = c(2) must satisfy the remainder"
+        );
+    }
+
+    #[test]
+    fn cross_head_successor_keeps_lhs_rhs_variable_linkage() {
+        use crate::native::term::TermKind;
+
+        let mut table = SymbolTable::new(DefinitionEpoch::new(23));
+        let sort_s = table.intern_sort("SortS").id();
+        let a = table.intern_symbol("a", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let g = table.intern_symbol("g", &[sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let h = table.intern_symbol("h", &[sort_s], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let k = table.intern_symbol("k", &[sort_s], sort_s, SymbolFlags::NONE, None);
+        let x = Term::element_variable(0, sort_s);
+        let rules = vec![CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Rewrite,
+            Term::application(g.clone(), [x.clone()]),
+            Term::application(h.clone(), [x]),
+        )];
+        let theory = Arc::new(NativeTheory::new(
+            Arc::new(table),
+            rules,
+            digest_bytes(b"cross-head-linkage"),
+        ));
+        let engine = RewriteEngine::new(theory);
+        let initial =
+            PatternState::from_term(Term::application(k, [Term::application(a, [])]));
+        let out = engine
+            .search_bfs(
+                initial,
+                SearchMode::AllStates,
+                &[],
+                ReadingPolicy::strict(),
+                ExecutionBudget::unbounded().with_max_steps(4),
+                CoverageConfig::pruning_summary(),
+            )
+            .expect("bfs succeeds");
+
+        let linked = out.states.iter().any(|state| {
+            let TermKind::Application { symbol, args } = state.term.kind() else {
+                return false;
+            };
+            if *symbol != h || args.len() != 1 {
+                return false;
+            }
+            let rhs_arg = &args[0];
+            if !matches!(rhs_arg.kind(), TermKind::Variable { .. }) {
+                return false;
+            }
+            let mut found = false;
+            let _ = state.predicate.visit_terms(&mut |sub| {
+                if let TermKind::Application {
+                    symbol: s,
+                    args: sargs,
+                } = sub.kind()
+                    && *s == g
+                    && sargs.first() == Some(rhs_arg)
+                {
+                    found = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+            found
+        });
+        assert!(linked, "cross-head successor lost LHS/RHS variable linkage: {out:?}");
+    }
+
+    #[test]
+    fn remainder_quantifies_fresh_rule_set_variables() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(22));
+        let sort_s = table.intern_sort("SortS").id();
+        let wrap = table.intern_symbol(
+            "wrap",
+            &[sort_s, sort_s],
+            sort_s,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+        let elem = Term::element_variable(0, sort_s);
+        let rule = CompiledRule::new(
+            RuleId::new(0),
+            TheoryKind::Rewrite,
+            Term::application(wrap.clone(), [elem.clone(), Term::set_variable(1, sort_s)]),
+            elem,
+        );
+
+        let plan = super::FreshPlan::of(&rule);
+        let count = plan
+            .count()
+            .unwrap_or_else(|_| panic!("two rule variables fit u32"));
+        let mut scratch = super::WorkerScratch::new(50, super::FreshMode::Eager);
+        let start = scratch
+            .reserve(count)
+            .unwrap_or_else(|_| panic!("two ids fit below u32::MAX"));
+        let _ = super::materialize_fresh_rule(&rule, &plan, &mut scratch, start);
+        assert_eq!(scratch.fresh_rule_vars, vec![(50, sort_s), (51, sort_s)]);
+
+        let guard = Predicate::equals(
+            Term::element_variable(100, sort_s),
+            Term::application(
+                wrap,
+                [Term::element_variable(50, sort_s), Term::set_variable(51, sort_s)],
+            ),
+        );
+        let remainder = super::negate_guard_quantifying_unbound(&guard, &scratch.fresh_rule_vars);
+        assert_eq!(
+            remainder,
+            Predicate::not(Predicate::exists(
+                50,
+                sort_s,
+                Predicate::exists(51, sort_s, guard),
+            ))
         );
     }
 }

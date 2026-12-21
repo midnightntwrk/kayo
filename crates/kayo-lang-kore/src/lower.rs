@@ -1313,6 +1313,47 @@ impl<'a> Lowerer<'a> {
         st
     }
 
+    /// Guards and binders of `bits!` fields over the non-negative carrier integer `n`.
+    fn bits_fields(bfs: &[BitField], n: &str, mut st: Alt, outer: &BTreeSet<String>) -> Alt {
+        use kayo_lang_core::lang::core_ir::IntWidth;
+        use kayo_lang_core::lang::u256::KayoU256;
+        let total: u32 = bfs
+            .iter()
+            .map(|b| match b {
+                BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
+            })
+            .sum();
+        let mut rem = total;
+        for bf in bfs {
+            let (BitField::Lit { width, .. } | BitField::Var { width, .. }) = bf;
+            rem = rem.saturating_sub(*width);
+            let ext = if *width >= 256 {
+                format!("IntShr({n}, {rem})")
+            } else {
+                let mask = KayoU256::ONE.shl(*width).wrapping_sub(KayoU256::ONE);
+                format!("IntAnd(IntShr({n}, {rem}), {})", mask.to_dec_string())
+            };
+            match bf {
+                BitField::Lit { value, .. } => {
+                    st.guards.push(format!("IntEq({ext}, {value})"));
+                }
+                BitField::Var { name, .. } => {
+                    let term = match IntWidth::for_bit_width(*width) {
+                        IntWidth::U8 => format!("VInt(0, {ext})"),
+                        IntWidth::U16 => format!("VInt(1, {ext})"),
+                        IntWidth::U32 => format!("VInt(2, {ext})"),
+                        IntWidth::U64 => format!("VInt(3, {ext})"),
+                        IntWidth::I64 => format!("VInt(4, {ext})"),
+                        IntWidth::U256 => format!("VU256({ext})"),
+                        IntWidth::Int => format!("VInt(6, {ext})"),
+                    };
+                    st = Self::bind_term(name, &term, st, outer);
+                }
+            }
+        }
+        st
+    }
+
     fn check_alts_budget(&mut self, len: usize) {
         if len > MAX_ALTS && self.err.is_none() {
             self.err = Some(format!(
@@ -1493,44 +1534,25 @@ impl<'a> Lowerer<'a> {
                 out
             }
             Pat::Bits(bfs) => {
-                let mut st = st;
-                let w = self.fresh_var(&mut st, "w", KSort::Int);
-                let n = self.fresh_var(&mut st, "n", KSort::Int);
-                let total: u32 = bfs
-                    .iter()
-                    .map(|b| match b {
-                        BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
-                    })
-                    .sum();
-                let mut rem = total;
-                for bf in bfs {
-                    let (width, ext) = match bf {
-                        BitField::Lit { width, .. } | BitField::Var { width, .. } => {
-                            rem = rem.saturating_sub(*width);
-                            let mask = (1u128 << (*width).min(127)) - 1;
-                            (*width, format!("IntAnd(IntShr({n}, {rem}), {mask})"))
-                        }
-                    };
-                    let _ = width;
-                    match bf {
-                        BitField::Lit { value, .. } => {
-                            st.guards.push(format!("IntEq({ext}, {value})"));
-                        }
-                        BitField::Var { name, .. } => {
-                            let fw = match kayo_lang_core::lang::core_ir::IntWidth::for_bit_width(width) {
-                                kayo_lang_core::lang::core_ir::IntWidth::U8 => 0,
-                                kayo_lang_core::lang::core_ir::IntWidth::U16 => 1,
-                                kayo_lang_core::lang::core_ir::IntWidth::U32 => 2,
-                                kayo_lang_core::lang::core_ir::IntWidth::U64 => 3,
-                                kayo_lang_core::lang::core_ir::IntWidth::I64 => 4,
-                                kayo_lang_core::lang::core_ir::IntWidth::U256 => 5,
-                                kayo_lang_core::lang::core_ir::IntWidth::Int => 6,
-                            };
-                            st = Self::bind_term(name, &format!("VInt({fw}, {ext})"), st, outer);
-                        }
-                    }
-                }
-                vec![(st, format!("VInt({w}, {n})"))]
+                let mut fixed = st.clone();
+                let w = self.fresh_var(&mut fixed, "w", KSort::Int);
+                let n = self.fresh_var(&mut fixed, "n", KSort::Int);
+                fixed.guards.push(format!("IntGe({n}, 0)"));
+                fixed.guards.push(format!("IntNe({w}, 6)"));
+                let fixed = Self::bits_fields(bfs, &n, fixed, outer);
+                let mut neg_i64 = st.clone();
+                let ni = self.fresh_var(&mut neg_i64, "n", KSort::Int);
+                neg_i64.guards.push(format!("IntLt({ni}, 0)"));
+                let twos = format!("IntAdd({ni}, 18446744073709551616)");
+                let neg_i64 = Self::bits_fields(bfs, &twos, neg_i64, outer);
+                let mut wide = st;
+                let u = self.fresh_var(&mut wide, "n", KSort::Int);
+                let wide = Self::bits_fields(bfs, &u, wide, outer);
+                vec![
+                    (fixed, format!("VInt({w}, {n})")),
+                    (neg_i64, format!("VInt(4, {ni})")),
+                    (wide, format!("VU256({u})")),
+                ]
             }
             Pat::ListEmpty | Pat::ListSingle(..) | Pat::ListCons { .. } => self
                 .list_tail(p, st, outer)

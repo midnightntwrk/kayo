@@ -150,7 +150,7 @@ fn match_rec(
             },
             Val::Struct(s2, map),
         ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_field_pats(fps, map, env, scope),
-        (Pat::Bits(bfs), Val::Int(_, raw)) => match_bits_pat(bfs, *raw, env, scope),
+        (Pat::Bits(bfs), v @ (Val::Int(..) | Val::U256(_))) => match_bits_pat(bfs, v, env, scope),
         (Pat::ListEmpty, Val::List(vs)) => vs.is_empty(),
         (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => {
             match_rec(p, &vs[0], env, scope, child_node(w, node_id, 0), w)
@@ -173,7 +173,44 @@ fn bind_or_check(id: u32, v: &Val, node_id: Option<u64>, env: &mut Env, scope: S
     true
 }
 
-pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &mut Env, scope: Scope) -> bool {
+/// Unsigned bit carrier of a `bits!` scrutinee (`I64` uses 64-bit two's-complement);
+/// `None` for unbounded `Int` and non-integer values.
+fn bits_carrier(val: &Val) -> Option<KayoU256> {
+    match val {
+        Val::Int(IntWidth::I64, raw) => {
+            let bits = i64::try_from(*raw).ok()?.cast_unsigned();
+            Some(KayoU256::from_u64(bits))
+        }
+        Val::Int(IntWidth::U8 | IntWidth::U16 | IntWidth::U32 | IntWidth::U64, raw) => {
+            KayoU256::from_i128(*raw)
+        }
+        Val::U256(u) => Some(*u),
+        _ => None,
+    }
+}
+
+/// Bits `[shift, shift + width)` of `raw`, for any `width` in `0..=256`.
+fn extract_bits(raw: KayoU256, shift: u32, width: u32) -> KayoU256 {
+    let shifted = raw.shr(shift);
+    if width >= 256 {
+        shifted
+    } else {
+        shifted.bitand(KayoU256::ONE.shl(width).wrapping_sub(KayoU256::ONE))
+    }
+}
+
+fn bits_field_val(bits: KayoU256, width: u32) -> Option<Val> {
+    match IntWidth::for_bit_width(width) {
+        IntWidth::U256 => Some(Val::U256(bits)),
+        IntWidth::Int => Some(Val::Z(kayo_native_rt::KayoInt::from_words(bits.0))),
+        w => bits.to_i128().map(|n| Val::Int(w, n)),
+    }
+}
+
+pub(super) fn match_bits_pat(bfs: &[BitField], val: &Val, env: &mut Env, scope: Scope) -> bool {
+    let Some(raw) = bits_carrier(val) else {
+        return false;
+    };
     let total: u32 = bfs
         .iter()
         .map(|b| match b {
@@ -185,28 +222,16 @@ pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &mut Env, scope: 
         match bf {
             BitField::Lit { value, width, .. } => {
                 rem = rem.saturating_sub(*width);
-                let extracted = (raw >> rem) & ((1i128 << *width) - 1);
-                if extracted != *value {
+                if KayoU256::from_i128(*value) != Some(extract_bits(raw, rem, *width)) {
                     return false;
                 }
             }
             BitField::Var { name, width, .. } => {
                 rem = rem.saturating_sub(*width);
-                let mask = if *width >= 127 {
-                    i128::MAX
-                } else {
-                    (1i128 << *width) - 1
+                let Some(field) = bits_field_val(extract_bits(raw, rem, *width), *width) else {
+                    return false;
                 };
-                let extracted = (raw >> rem) & mask;
-                let w = IntWidth::for_bit_width(*width);
-                let val = match w {
-                    IntWidth::Int => Val::Z(kayo_native_rt::KayoInt::from(extracted)),
-                    IntWidth::U256 => {
-                        Val::U256(crate::lang::u256::KayoU256::from_u128(extracted.cast_unsigned()))
-                    }
-                    _ => Val::Int(w, extracted),
-                };
-                if !bind_or_check(name.id, &val, None, env, scope) {
+                if !bind_or_check(name.id, &field, None, env, scope) {
                     return false;
                 }
             }

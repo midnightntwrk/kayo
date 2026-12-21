@@ -43,11 +43,14 @@ pub(super) fn eval_init_tapes(
     Ok(out)
 }
 
+/// Runs `m` to quiescence; `caller` is the environment of the `run` site, read by `handle` arms.
+#[expect(clippy::too_many_arguments, reason = "machine configuration plus the run-site environment")]
 pub(super) fn run_machine_loop(
     m: &CoreMachine,
     mut tapes: BTreeMap<String, Val>,
     mut cur_st: Val,
     handle_arms: &[HandleArm],
+    caller: &Env,
     mut trace: ListVal,
     fuel: usize,
     w: &World<'_>,
@@ -78,7 +81,7 @@ pub(super) fn run_machine_loop(
                 if handle_arms.is_empty() {
                     return EvalFlow::Ok(Val::List(trace));
                 }
-                match try_handle_arms(handle_arms, m, &tapes, &cur_st, w) {
+                match try_handle_arms(handle_arms, caller, m, &tapes, &cur_st, w) {
                     StepFlow::Stepped(step) => {
                         if let Some(cur_rid) = step.fired_rule_id {
                             if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w.rich_cov) {
@@ -212,8 +215,11 @@ pub(super) fn try_auto_rules(
     StepFlow::Stuck
 }
 
+/// Fires the first `handle` arm whose state pattern matches; its argument sees the captured
+/// run-site variables of `caller` and the state-pattern binders.
 pub(super) fn try_handle_arms(
     arms: &[HandleArm],
+    caller: &Env,
     m: &CoreMachine,
     tapes: &BTreeMap<String, Val>,
     cur_st: &Val,
@@ -222,6 +228,11 @@ pub(super) fn try_handle_arms(
     let w2 = with_mode(w, 2);
     for arm in arms {
         let mut bind_env = Env::new();
+        for x in &arm.captures {
+            if let Some(v) = caller.get(x.id) {
+                bind_env.insert(x.id, v.clone());
+            }
+        }
         if match_state_pat(&arm.state_pat, &m.name, cur_st, &mut bind_env) {
             let arg_v = match eval_expr(&arm.arg, &w2, &mut bind_env) {
                 EvalFlow::Ok(v) => v,

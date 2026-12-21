@@ -682,21 +682,36 @@ fn build_rule_commit(
     } else {
         "__kayo_cfg.state".to_owned()
     };
-    let mut updates = Vec::new();
-    for t in &m.tapes {
-        if !t.readonly
-            && let Some(diff) = r
-                .diffs
-                .iter()
-                .find(|d| d.tape == t.name && d.after.is_some())
-            && let Some(after) = &diff.after
-        {
+    let writes: Vec<_> = r
+        .diffs
+        .iter()
+        .filter_map(|d| {
+            let after = d.after.as_ref()?;
+            let t = m.tapes.iter().find(|t| t.name == d.tape && !t.readonly)?;
+            Some((t, after))
+        })
+        .collect();
+    let mut written: BTreeMap<&str, String> = BTreeMap::new();
+    for (i, (t, after)) in writes.iter().enumerate() {
+        if writes[i + 1..].iter().any(|(later, _)| later.name == t.name) {
+            let ea = ectx.emit_expr(after, Some(&t.ty));
+            lets.push(format!("let _ ← {ea}"));
+        } else {
             let tv = ectx.fresh("nt");
             let ea = ectx.emit_expr(after, Some(&t.ty));
             lets.push(format!("let {tv} ← {ea}"));
-            updates.push(format!("{} := {tv}", lean_ident(&t.name)));
+            written.insert(t.name.as_str(), tv);
         }
     }
+    let updates: Vec<String> = m
+        .tapes
+        .iter()
+        .filter_map(|t| {
+            written
+                .get(t.name.as_str())
+                .map(|tv| format!("{} := {tv}", lean_ident(&t.name)))
+        })
+        .collect();
     let next_tapes = if updates.is_empty() {
         "__kayo_cfg.tapes".to_owned()
     } else {

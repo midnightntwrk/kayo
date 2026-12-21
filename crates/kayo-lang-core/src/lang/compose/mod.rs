@@ -13,7 +13,8 @@ pub use synth::specialization_name;
 mod typestate;
 
 pub(crate) use linearity::{
-    check_body_linearity, check_fn_linearity, check_machine_linearity, data_linearities,
+    check_body_linearity, check_fn_linearity, check_machine_linearity, check_test_linearity,
+    data_linearities,
 };
 pub use linearity::{compute_struct_linearities, type_linearity};
 pub(crate) use rewrite::rewrite_submachine_inits;

@@ -129,52 +129,54 @@ impl Lowerer<'_> {
             };
             self.lower_rule(m, r, &sym, &inputs);
         }
-        self.gen_loop(m, None, false, "Run");
-        self.gen_loop(m, None, true, "RunL");
+        self.gen_loop(m, None, false, "Run", &[]);
+        self.gen_loop(m, None, true, "RunL", &[]);
     }
 
     fn loop_name(m: &str, tag: &str) -> String {
         format!("{tag}'{}", esc(m))
     }
 
-    /// Emit a run loop; returns the loop symbol name. `tag` distinguishes per-site loops.
+    /// Loop-variable suffix `, hc0, .., hc{n-1}` carrying `n` lifted `handle` captures.
+    fn cap_vars(n: usize) -> String {
+        (0..n)
+            .map(|i| format!(", hc{i}"))
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    /// Emit a run loop; returns the loop symbol name. `tag` distinguishes per-site loops, and
+    /// `caps` are the run-site names captured by `arms`, threaded as trailing loop arguments.
     fn gen_loop(
         &mut self,
         m: &CoreMachine,
         arms: Option<&[HandleArm]>,
         last: bool,
         tag: &str,
+        caps: &[String],
     ) -> String {
         let lp = Self::loop_name(&m.name, tag);
         let k = format!("{lp}'K");
         let ml = lit_str(&m.name);
-        self.sym(
-            &lp,
-            &[KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int],
-        );
-        self.sym(
-            &k,
-            &[
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-                KSort::Int,
-            ],
-        );
+        let cv = Self::cap_vars(caps.len());
+        let mut lp_sig = vec![KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int];
+        lp_sig.extend(vec![KSort::Val; caps.len()]);
+        self.sym(&lp, &lp_sig);
+        let mut k_sig = vec![KSort::Val];
+        k_sig.extend(lp_sig);
+        self.sym(&k, &k_sig);
         let pick = Self::pick_call(m, "t", "s", "h", "d");
         self.eq(&format!(
-            "{lp}(t, s, acc, h, d) => {k}({pick}, t, s, acc, h, d) @20"
+            "{lp}(t, s, acc, h, d{cv}) => {k}({pick}, t, s, acc, h, d{cv}) @20"
         ));
-        self.eq(&format!("{k}(Abr(x), t, s, acc, h, d) => Abr(x) @10"));
+        self.eq(&format!("{k}(Abr(x), t, s, acc, h, d{cv}) => Abr(x) @10"));
         let next = if last {
-            format!("{lp}(t2, s2, e2, h, d)")
+            format!("{lp}(t2, s2, e2, h, d{cv})")
         } else {
-            format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d)")
+            format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d{cv})")
         };
         self.eq(&format!(
-            "{k}(StepOk(t2, s2, e2), t, s, acc, h, d) => {next} @20"
+            "{k}(StepOk(t2, s2, e2), t, s, acc, h, d{cv}) => {next} @20"
         ));
         let done = if last {
             format!("VStep({ml}, t, s, acc)")
@@ -182,21 +184,39 @@ impl Lowerer<'_> {
             "VList(LRev(acc, LNil()))".to_owned()
         };
         let stuck = match arms {
-            Some(a) if !a.is_empty() => self.handle_arms(m, a, &lp, last),
+            Some(a) if !a.is_empty() => self.handle_arms(m, a, &lp, last, caps),
             _ => done,
         };
-        self.eq(&format!("{k}(StepStuck(), t, s, acc, h, d) => {stuck} @20"));
+        self.eq(&format!(
+            "{k}(StepStuck(), t, s, acc, h, d{cv}) => {stuck} @20"
+        ));
         lp
     }
 
-    /// Handle-arm dispatcher on stuck; returns the call term over loop variables `t, s, acc, h, d`.
-    fn handle_arms(&mut self, m: &CoreMachine, arms: &[HandleArm], lp: &str, last: bool) -> String {
+    /// Handle-arm dispatcher on stuck; returns the call term over loop variables
+    /// `t, s, acc, h, d, hc0..`, where `hc{i}` carries the run-site value of `caps[i]`.
+    fn handle_arms(
+        &mut self,
+        m: &CoreMachine,
+        arms: &[HandleArm],
+        lp: &str,
+        last: bool,
+        caps: &[String],
+    ) -> String {
         let ml = lit_str(&m.name);
-        let reserved = ["#t".to_owned(), "#s".to_owned(), "#acc".to_owned()];
+        let held: Vec<String> = (0..caps.len()).map(|i| format!("#hc{i}")).collect();
+        let mut reserved = vec!["#t".to_owned(), "#s".to_owned(), "#acc".to_owned()];
+        reserved.extend(held.iter().cloned());
         let cx = Cx {
-            scope: reserved.to_vec(),
+            scope: reserved.clone(),
             ..Cx::new(2)
         };
+        let cv = Self::cap_vars(caps.len());
+        let held_args = held
+            .iter()
+            .map(|c| format!(", {}", uv(c)))
+            .collect::<Vec<_>>()
+            .concat();
         let n = self.fresh();
         let mut out = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
@@ -206,44 +226,52 @@ impl Lowerer<'_> {
             let acx = Cx {
                 scope: names.clone(),
                 ..Cx::new(2)
-            };
-            let arg = self.ex(&arm.arg, &acx);
+            }
+            .with(caps);
+            let lifted: BTreeMap<String, String> = caps
+                .iter()
+                .zip(&held)
+                .filter(|(c, _)| !names.contains(*c))
+                .map(|(c, h)| (uv(c), uv(h)))
+                .collect();
+            let arg = super::lower::subst(&self.ex(&arm.arg, &acx), &lifted);
             let ha = format!("HA'{n}'{i}");
-            self.sym(
-                &ha,
-                &[
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Int,
-                ],
-            );
+            let mut ha_sig = vec![
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Int,
+            ];
+            ha_sig.extend(vec![KSort::Val; caps.len()]);
+            self.sym(&ha, &ha_sig);
             self.eq(&format!(
-                "{ha}(Abr(Refused(c)), t, s, acc, h, d) => Abr(Refused(c)) @10"
+                "{ha}(Abr(Refused(c)), t, s, acc, h, d{cv}) => Abr(Refused(c)) @10"
             ));
             self.eq(&format!(
-                "{ha}(Abr(x), t, s, acc, h, d) => {} @11",
+                "{ha}(Abr(x), t, s, acc, h, d{cv}) => {} @11",
                 rf("handle-arg-eval-error")
             ));
             let inv = self.invoke_by_name(m, &arm.rule_name, &["v".to_owned()], "t", "s", "h", "d");
             let hi = format!("HI'{n}'{i}");
-            self.sym(&hi, &[KSort::Val, KSort::Val, KSort::Val, KSort::Int]);
+            let mut hi_sig = vec![KSort::Val, KSort::Val, KSort::Val, KSort::Int];
+            hi_sig.extend(vec![KSort::Val; caps.len()]);
+            self.sym(&hi, &hi_sig);
             self.eq(&format!(
-                "{ha}(v, t, s, acc, h, d) => {hi}({inv}, acc, h, d) @20"
+                "{ha}(v, t, s, acc, h, d{cv}) => {hi}({inv}, acc, h, d{cv}) @20"
             ));
-            self.eq(&format!("{hi}(Abr(x), acc, h, d) => Abr(x) @10"));
+            self.eq(&format!("{hi}(Abr(x), acc, h, d{cv}) => Abr(x) @10"));
             let next = if last {
-                format!("{lp}(t2, s2, e2, h, d)")
+                format!("{lp}(t2, s2, e2, h, d{cv})")
             } else {
-                format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d)")
+                format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d{cv})")
             };
             self.eq(&format!(
-                "{hi}(StepOk(t2, s2, e2), acc, h, d) => {next} @20"
+                "{hi}(StepOk(t2, s2, e2), acc, h, d{cv}) => {next} @20"
             ));
             let body = format!(
-                "{ha}({arg}, {}, {}, {}, h, d)",
+                "{ha}({arg}, {}, {}, {}, h, d{held_args})",
                 uv("#t"),
                 uv("#s"),
                 uv("#acc")
@@ -270,6 +298,9 @@ impl Lowerer<'_> {
         map.insert(uv("#t"), "t".to_owned());
         map.insert(uv("#s"), "s".to_owned());
         map.insert(uv("#acc"), "acc".to_owned());
+        for (i, h) in held.iter().enumerate() {
+            map.insert(uv(h), format!("hc{i}"));
+        }
         super::lower::subst(&call, &map)
     }
 
@@ -713,19 +744,27 @@ impl Lowerer<'_> {
     }
 
     /// Hooks, mode check and tape initialisation shared by `M { .. }` and `run M { .. }`.
+    ///
+    /// `carried` names stay bound as `uv(name)` in the body built by `then`.
     fn machine_prologue(
         &mut self,
         m: &CoreMachine,
         fields: &[(String, Expr)],
         hook_binds: &[HookBind],
+        carried: &[String],
         cx: &Cx,
         then: &dyn Fn(&str, &str) -> String,
     ) -> String {
-        let mut ments = BTreeSet::new();
+        let mut ments: BTreeSet<String> = carried.iter().cloned().collect();
         for (_, f) in fields {
             ments.extend(super::lower::mentions(f));
         }
         let caps = Self::caps(cx, &ments, &[]);
+        let carried_vars = carried
+            .iter()
+            .map(|c| format!(", {}", uv(c)))
+            .collect::<Vec<_>>()
+            .concat();
         let hb = self.hook_binds(hook_binds, cx, "HNil()");
         let tps = tapes(m);
         let mut keyed: BTreeMap<String, String> = BTreeMap::new();
@@ -748,9 +787,10 @@ impl Lowerer<'_> {
         }
         let mut tape_sig = vec![KSort::Val; vals.len()];
         tape_sig.extend([KSort::Val, KSort::Int]);
+        tape_sig.extend(vec![KSort::Val; carried.len()]);
         self.sym(&mt, &tape_sig);
         let slots: Vec<String> = (0..vals.len()).map(|i| format!("a{i}")).collect();
-        let ready = self.strict_args(&mt, &tape_sig, "", &slots, ", h, d");
+        let ready = self.strict_args(&mt, &tape_sig, "", &slots, &format!(", h, d{carried_vars}"));
         for (i, (k, _)) in vals.iter().enumerate() {
             keyed.insert(k.clone(), slots[i].clone());
         }
@@ -762,7 +802,7 @@ impl Lowerer<'_> {
         let body = then(&chain(&entries), &init_state);
         let sep = if slots.is_empty() { "" } else { ", " };
         self.eq(&format!(
-            "{ready}({}{sep}h, d) => {body} @20",
+            "{ready}({}{sep}h, d{carried_vars}) => {body} @20",
             slots.join(", ")
         ));
         let mut sub = BTreeMap::new();
@@ -774,7 +814,7 @@ impl Lowerer<'_> {
         let sep2 = if field_args.is_empty() { "" } else { ", " };
         self.eq(&format!("{mi}(Abr(x), {tail}) => Abr(x) @10"));
         self.eq(&format!(
-            "{mi}(h2, {tail}) => {mt}({}{sep2}h2, d) @20",
+            "{mi}(h2, {tail}) => {mt}({}{sep2}h2, d{carried_vars}) @20",
             field_args.join(", ")
         ));
         format!("{mi}(HAppend({hb}, h), {tail})")
@@ -812,21 +852,31 @@ impl Lowerer<'_> {
         };
         let ml = lit_str(&m.name);
         if !is_run {
-            return self.machine_prologue(&m, fields, hook_binds, cx, &|t, s| {
+            return self.machine_prologue(&m, fields, hook_binds, &[], cx, &|t, s| {
                 format!("VList(LCons(VStep({ml}, {t}, {s}, VNone()), LNil()))")
             });
         }
+        let captured: BTreeSet<String> = arms
+            .iter()
+            .flat_map(|a| a.captures.iter().map(|x| x.name_hint.clone()))
+            .collect();
+        let caps = Self::caps(cx, &captured, &[]);
         let lp = if arms.is_empty() {
             Self::loop_name(&m.name, if last { "RunL" } else { "Run" })
         } else {
             let tag = format!("{}{}", if last { "RunL" } else { "Run" }, self.fresh());
-            self.gen_loop(&m, Some(arms), last, &tag)
+            self.gen_loop(&m, Some(arms), last, &tag, &caps)
         };
-        self.machine_prologue(&m, fields, hook_binds, cx, &|t, s| {
+        let cv = caps
+            .iter()
+            .map(|c| format!(", {}", uv(c)))
+            .collect::<Vec<_>>()
+            .concat();
+        self.machine_prologue(&m, fields, hook_binds, &caps, cx, &|t, s| {
             if last {
-                format!("{lp}({t}, {s}, VNone(), h, d)")
+                format!("{lp}({t}, {s}, VNone(), h, d{cv})")
             } else {
-                format!("{lp}({t}, {s}, LCons(VStep({ml}, {t}, {s}, VNone()), LNil()), h, d)")
+                format!("{lp}({t}, {s}, LCons(VStep({ml}, {t}, {s}, VNone()), LNil()), h, d{cv})")
             }
         })
     }

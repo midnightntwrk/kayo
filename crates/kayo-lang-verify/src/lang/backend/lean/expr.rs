@@ -2445,7 +2445,7 @@ impl<'a> LeanEmitCtx<'a> {
             Pat::ListCons { head, tail, .. } => {
                 self.emit_list_cons_pat_cps(val_var, head, tail, ty, bound, ok_k, fail_k)
             }
-            Pat::Bits(bfs) => self.emit_bits_pat_cps(val_var, bfs, bound, ok_k, fail_k),
+            Pat::Bits(bfs) => self.emit_bits_pat_cps(val_var, bfs, ty, bound, ok_k, fail_k),
             Pat::Ctor {
                 enum_name,
                 variant,
@@ -2495,10 +2495,19 @@ impl<'a> LeanEmitCtx<'a> {
         &mut self,
         val_var: &str,
         bfs: &[BitField],
+        ty: Option<&TypeExpr>,
         bound: &mut BTreeSet<String>,
         ok_k: &str,
         fail_k: &str,
     ) -> String {
+        if matches!(ty, Some(TypeExpr::Int)) {
+            for bf in bfs {
+                if let BitField::Var { name, .. } = bf {
+                    bound.insert(name.name_hint.clone());
+                }
+            }
+            return fail_k.to_owned();
+        }
         let total: u32 = bfs
             .iter()
             .map(|b| match b {

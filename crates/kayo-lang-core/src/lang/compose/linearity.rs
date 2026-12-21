@@ -2,8 +2,8 @@
 //! Static `linear`/`affine` type checker for `fn`, `rule`, `test`, and `compose`.
 
 use crate::lang::ast::{
-    BinOp, BitField, Expr, FieldDecl, FieldPat, Linearity, Param, Pat, StructDecl, TypeExpr,
-    VariantKind,
+    BinOp, BitField, Expr, FieldDecl, FieldPat, HookBind, Linearity, Param, Pat, StructDecl,
+    TypeExpr, VariantKind,
 };
 use crate::lang::resolve::{Declarations, unknown_type};
 use crate::lang::span::{LangError, Span};
@@ -20,13 +20,27 @@ pub fn type_linearity(ty: &TypeExpr, struct_lin: &BTreeMap<String, Linearity>) -
                 max_linearity(acc, type_linearity(a, struct_lin))
             })
         }
-        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Pool(t) => {
-            type_linearity(t, struct_lin)
-        }
+        TypeExpr::Option(t)
+        | TypeExpr::List(t)
+        | TypeExpr::Set(t)
+        | TypeExpr::Pool(t)
+        | TypeExpr::Trace(t) => type_linearity(t, struct_lin),
         TypeExpr::Map(a, b) | TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
             max_linearity(type_linearity(a, struct_lin), type_linearity(b, struct_lin))
         }
-        _ => Linearity::Copyable,
+        TypeExpr::Bool
+        | TypeExpr::U8
+        | TypeExpr::U16
+        | TypeExpr::U32
+        | TypeExpr::U64
+        | TypeExpr::U256
+        | TypeExpr::F32
+        | TypeExpr::F64
+        | TypeExpr::I64
+        | TypeExpr::Int
+        | TypeExpr::Unit
+        | TypeExpr::Str
+        | TypeExpr::Bytes => Linearity::Copyable,
     }
 }
 
@@ -817,6 +831,60 @@ fn check_callback(
     inner.ensure_all_consumed_since(&env.vars.keys().cloned().collect(), body.span())
 }
 
+/// An effect mock answers every matching call, so its arguments and result can neither capture
+/// an outer resource nor yield one.
+fn check_hook_binds_lin(
+    hook_binds: &[HookBind],
+    env: &LinEnv,
+    ctx: LinCtx<'_>,
+) -> Result<(), LangError> {
+    for hook in hook_binds {
+        for e in hook.args.iter().chain(std::iter::once(&hook.result)) {
+            let mut inner = env.clone();
+            for entry in inner.vars.values_mut() {
+                entry.consumed = true;
+            }
+            let (lin, _) = check_expr_lin(e, &mut inner, ctx)?;
+            if lin != Linearity::Copyable {
+                return Err(LangError::refusal(
+                    "linear-already-consumed",
+                    e.span(),
+                    format!(
+                        "effect mock `{}::{}` answers every matching call and cannot yield a {lin:?} value",
+                        hook.hook, hook.op
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Static linearity check for a `test` body and its `with { ... }` effect mocks.
+///
+/// # Errors
+///
+/// Returns [`LangError::Refusal`] on linear/affine consumption violations.
+pub(crate) fn check_test_linearity(
+    hook_binds: &[HookBind],
+    body: &Expr,
+    struct_lin: &BTreeMap<String, Linearity>,
+    decls: &Declarations<'_>,
+) -> Result<(), LangError> {
+    if struct_lin.values().all(|&l| l == Linearity::Copyable) {
+        return Ok(());
+    }
+    let visiting = GenericVisits::new();
+    let lctx = LinCtx {
+        struct_lin,
+        decls,
+        visiting_generics: &visiting,
+        in_rule: false,
+    };
+    check_hook_binds_lin(hook_binds, &LinEnv::default(), lctx)?;
+    check_fn_linearity(&[], body, struct_lin, decls)
+}
+
 fn check_args(args: &[Expr], env: &mut LinEnv, ctx: LinCtx<'_>) -> Result<(), LangError> {
     for arg in args {
         check_expr_lin(arg, env, ctx)?;
@@ -953,10 +1021,7 @@ pub(super) fn check_expr_lin(
         | Expr::MachineRun {
             fields, hook_binds, ..
         } => {
-            for hook in hook_binds {
-                check_args(&hook.args, env, lctx)?;
-                check_expr_lin(&hook.result, env, lctx)?;
-            }
+            check_hook_binds_lin(hook_binds, env, lctx)?;
             if let Expr::MachineRun { handle_arms, .. } = expr {
                 for arm in handle_arms {
                     check_callback(&[], &[], &arm.arg, env, lctx)?;

@@ -712,7 +712,15 @@ impl KayoU256 {
         if v >= 0 { Self::from_u128(v as u128) } else { Self::ZERO.wrapping_sub(Self::from_u128(v.unsigned_abs())) }
     }
     pub const fn to_u8(self) -> u8 { self.0[0] as u8 }
+    pub const fn to_u16(self) -> u16 { self.0[0] as u16 }
+    pub const fn to_u32(self) -> u32 { self.0[0] as u32 }
     pub const fn to_u64(self) -> u64 { self.0[0] }
+    pub const fn extract_bits(self, shift: u32, width: u32) -> Self {
+        let v = self.shr_bits(shift);
+        if width >= 256 { return v; }
+        let m = Self::ONE.shl_bits(width).wrapping_sub(Self::ONE);
+        Self([v.0[0] & m.0[0], v.0[1] & m.0[1], v.0[2] & m.0[2], v.0[3] & m.0[3]])
+    }
     pub const fn to_i128(self) -> i128 { ((self.0[0] as u128) | ((self.0[1] as u128) << 64)) as i128 }
     pub const fn is_zero(self) -> bool { self.0[0] == 0 && self.0[1] == 0 && self.0[2] == 0 && self.0[3] == 0 }
     pub const fn overflowing_add(self, rhs: Self) -> (Self, bool) {
@@ -863,6 +871,15 @@ impl KayoCanon for KayoBytes {
         format!("bytes([{}])", parts.join(", "))
     }
 }
+
+pub trait KayoBitsCarrier { fn k_bits(&self) -> Option<KayoU256>; }
+impl KayoBitsCarrier for u8 { fn k_bits(&self) -> Option<KayoU256> { Some(KayoU256::from_u64(u64::from(*self))) } }
+impl KayoBitsCarrier for u16 { fn k_bits(&self) -> Option<KayoU256> { Some(KayoU256::from_u64(u64::from(*self))) } }
+impl KayoBitsCarrier for u32 { fn k_bits(&self) -> Option<KayoU256> { Some(KayoU256::from_u64(u64::from(*self))) } }
+impl KayoBitsCarrier for u64 { fn k_bits(&self) -> Option<KayoU256> { Some(KayoU256::from_u64(*self)) } }
+impl KayoBitsCarrier for i64 { fn k_bits(&self) -> Option<KayoU256> { Some(KayoU256::from_u64(self.cast_unsigned())) } }
+impl KayoBitsCarrier for KayoU256 { fn k_bits(&self) -> Option<KayoU256> { Some(*self) } }
+impl KayoBitsCarrier for KayoInt { fn k_bits(&self) -> Option<KayoU256> { None } }
 
 pub trait KayoShiftCount: Copy { fn k_shift_u32(self) -> u32; }
 impl KayoShiftCount for u8 { fn k_shift_u32(self) -> u32 { u32::from(self) } }

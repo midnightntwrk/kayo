@@ -274,7 +274,12 @@ fn scan_direct_effects(
             op: UnOp::Neg,
             result_ty,
             ..
-        } if !matches!(result_ty, CoreTy::Int(W::Int)) => refuse("int-underflow"),
+        } if !matches!(result_ty, CoreTy::Int(W::Int)) => {
+            refuse("int-underflow");
+            if matches!(result_ty, CoreTy::Int(W::I64)) {
+                refuse("int-overflow");
+            }
+        }
         Expr::Binary {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             mode: BinaryMode::Numeric(w),

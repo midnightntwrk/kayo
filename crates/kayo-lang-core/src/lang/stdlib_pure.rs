@@ -468,6 +468,31 @@ pub fn val_as_u256(v: &Val) -> Option<KayoU256> {
     }
 }
 
+/// Fixed-width integer value (`U8`..`U64`, `I64` two's-complement, or `U256`) as a `KayoU256`
+/// together with its declared bit width; `None` for unbounded `Int` and non-integer values.
+#[must_use]
+pub fn val_to_bits_u256(v: &Val) -> Option<(KayoU256, u32)> {
+    match v {
+        Val::Int(w @ (W::U8 | W::U16 | W::U32 | W::U64), n) => {
+            let masked = mask_width(*w, *n).cast_unsigned();
+            Some((KayoU256::from_u128(masked), w.bit_width()?))
+        }
+        Val::Int(W::I64, n) => {
+            let bits = i64::try_from(*n).ok()?.cast_unsigned();
+            Some((KayoU256::from_u64(bits), 64))
+        }
+        Val::U256(u) => Some((*u, 256)),
+        _ => None,
+    }
+}
+
+/// Bits `shift .. shift + width` of `val`; widths and shifts beyond 256 bits read as zero.
+#[must_use]
+pub const fn extract_bits_u256(val: &KayoU256, shift: u32, width: u32) -> KayoU256 {
+    let mask = KayoU256::ONE.shl(width).wrapping_sub(KayoU256::ONE);
+    val.shr(shift).bitand(mask)
+}
+
 /// Evaluate a fixed-width (`U8`/`U16`/`U32`/`U64`/`I64`) wrapping/checked/saturating builtin.
 #[must_use]
 pub fn eval_width_op(width: IntWidth, op: B, a: i128, b: i128) -> EvalFlow {

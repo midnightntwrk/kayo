@@ -340,42 +340,62 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     }
     // 3. Evaluate all `where` clauses atomically
     let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &fail_stmt);
-
-    // 4. Compute next state + ALL `after` tape expressions against pre-step bindings (CoW `Arc::clone` for unchanged tapes!)
-    let next_st = if let Some(st) = &rule.state_trans {
-        emit_state_expr(mn, m, &st.to, &mut ectx)
-    } else {
-        "__cur_st.clone()".to_owned()
-    };
-
-    let mut next_fields = Vec::new();
-    for t in &m.tapes {
-        if let Some(diff) = rule
-            .diffs
-            .iter()
-            .find(|d| d.tape == t.name && d.after.is_some())
-            && let Some(after) = &diff.after
-        {
-            let rhs = ectx.emit_expr(after, Some(&t.ty));
-            next_fields.push(format!("{}: alloc::sync::Arc::new({rhs})", rust_ident(&t.name)));
-        } else {
-            next_fields.push(format!(
-                "{}: alloc::sync::Arc::clone(&__tapes.{})",
-                rust_ident(&t.name),
-                rust_ident(&t.name)
-            ));
-        }
-    }
-    let step = format!(
-        "({mn}Tapes {{ {} }}, {next_st}, {emitted_expr})",
-        next_fields.join(", ")
-    );
+    // 4. Next state, then the `after` updates.
+    let step = emit_rule_commit(&mut body, m, rule, &mut ectx, &emitted_expr);
     let _ = write!(out, "    '__rule_{idx}: {{ {body} ");
     if let Some(slots) = coverage {
         emit_covered_step(out, m, rule, slots, &step);
     } else {
         let _ = writeln!(out, "return Ok(Some({step})); }}");
     }
+}
+
+/// Binds the next state, then each `after` RHS in `rule.diffs` order, against pre-step bindings;
+/// returns the `(tapes, state, event)` step tuple built from those bindings.
+fn emit_rule_commit(
+    body: &mut String,
+    m: &CoreMachine,
+    rule: &RuleDecl,
+    ectx: &mut EmitCtx<'_>,
+    emitted_expr: &str,
+) -> String {
+    let mn = &m.name;
+    let next_st = if let Some(st) = &rule.state_trans {
+        emit_state_expr(mn, m, &st.to, ectx)
+    } else {
+        "__cur_st.clone()".to_owned()
+    };
+    let next_st_v = ectx.fresh("next_st");
+    let _ = write!(body, "let {next_st_v} = {next_st}; ");
+
+    let mut updated: BTreeMap<&str, String> = BTreeMap::new();
+    for diff in &rule.diffs {
+        let Some(after) = &diff.after else { continue };
+        if updated.contains_key(diff.tape.as_str()) {
+            continue;
+        }
+        let t_ty = m.tapes.iter().find(|t| t.name == diff.tape).map(|t| &t.ty);
+        let rhs = ectx.emit_expr(after, t_ty);
+        let diff_v = ectx.fresh("diff");
+        let _ = write!(body, "let {diff_v} = {rhs}; ");
+        updated.insert(diff.tape.as_str(), diff_v);
+    }
+
+    let next_fields: Vec<String> = m
+        .tapes
+        .iter()
+        .map(|t| {
+            let field = rust_ident(&t.name);
+            updated.get(t.name.as_str()).map_or_else(
+                || format!("{field}: alloc::sync::Arc::clone(&__tapes.{field})"),
+                |v| format!("{field}: alloc::sync::Arc::new({v})"),
+            )
+        })
+        .collect();
+    format!(
+        "({mn}Tapes {{ {} }}, {next_st_v}, {emitted_expr})",
+        next_fields.join(", ")
+    )
 }
 
 fn emit_covered_step(
@@ -787,7 +807,9 @@ fn emit_rule_where_clauses(
             }
             WhereClause::Emit(ev) => {
                 let ev_e = ectx.emit_expr(ev, m.emits.as_ref());
-                emitted_expr = format!("Some({ev_e})");
+                let ev_v = ectx.fresh("wev");
+                let _ = write!(body, "let {ev_v} = {ev_e}; ");
+                emitted_expr = format!("Some({ev_v})");
             }
         }
     }

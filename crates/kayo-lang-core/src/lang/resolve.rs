@@ -81,17 +81,49 @@ pub(crate) struct RefinementClosure<'a> {
     parent: BTreeMap<&'a str, &'a str>,
     ancestors: BTreeMap<&'a str, BTreeSet<&'a str>>,
     cycle: Option<&'a str>,
+    /// Refinements whose traces are not traces of their direct base: they declare a different
+    /// `emits` type, a `states` block, or `remove rule`.
+    incompatible: BTreeSet<&'a str>,
 }
 
 impl<'a> RefinementClosure<'a> {
     fn build(program: &'a Program) -> Self {
-        let parent: BTreeMap<&'a str, &'a str> = program
+        let machines: BTreeMap<&'a str, &'a super::ast::MachineDecl> = program
             .items
             .iter()
             .filter_map(|item| match item {
-                TopItem::Machine(m) => m.refines.as_deref().map(|b| (m.name.as_str(), b)),
+                TopItem::Machine(m) => Some((m.name.as_str(), m)),
                 _ => None,
             })
+            .collect();
+        let parent: BTreeMap<&'a str, &'a str> = machines
+            .values()
+            .filter_map(|&m| m.refines.as_deref().map(|b| (m.name.as_str(), b)))
+            .collect();
+        let effective_emits = |start: &'a str| -> Option<&'a TypeExpr> {
+            let mut cur = start;
+            for _ in 0..=parent.len() {
+                let m = *machines.get(cur)?;
+                if let Some(t) = &m.emits {
+                    return Some(t);
+                }
+                cur = *parent.get(cur)?;
+            }
+            None
+        };
+        let incompatible = parent
+            .iter()
+            .filter(|&(&m, &base)| {
+                machines.get(m).is_some_and(|decl| {
+                    decl.items.iter().any(|item| {
+                        matches!(item, MachineItem::States(..) | MachineItem::RemoveRule(..))
+                    }) || decl
+                        .emits
+                        .as_ref()
+                        .is_some_and(|t| effective_emits(base) != Some(t))
+                })
+            })
+            .map(|(&m, _)| m)
             .collect();
         let mut cycle = None;
         let mut ancestors = BTreeMap::new();
@@ -114,6 +146,7 @@ impl<'a> RefinementClosure<'a> {
             parent,
             ancestors,
             cycle,
+            incompatible,
         }
     }
 
@@ -121,6 +154,29 @@ impl<'a> RefinementClosure<'a> {
     #[must_use]
     pub(crate) fn refines(&self, sub: &str, base: &str) -> bool {
         self.ancestors.get(sub).is_some_and(|a| a.contains(base))
+    }
+
+    /// Whether `Trace<sub>` is a subtype of `Trace<base>`: `sub` refines `base` and no
+    /// machine on the chain changes the `emits` type, the `states` block, or removes a rule.
+    #[must_use]
+    pub(crate) fn subsumes(&self, sub: &str, base: &str) -> bool {
+        if !self.refines(sub, base) {
+            return false;
+        }
+        let mut cur = sub;
+        for _ in 0..=self.parent.len() {
+            if cur == base {
+                return true;
+            }
+            if self.incompatible.contains(cur) {
+                return false;
+            }
+            let Some(&next) = self.parent.get(cur) else {
+                return false;
+            };
+            cur = next;
+        }
+        false
     }
 
     /// A machine that lies on a `refines` cycle, if any.
@@ -660,6 +716,7 @@ pub(crate) fn resolve<'a>(
 ) -> Result<NameTable<'a>, LangError> {
     let mut table = NameTable::default();
     let mut callables = BTreeSet::new();
+    let mut type_like = BTreeSet::new();
     let owner = |id| program.modules.iter().find(|m| m.items.contains(&id));
     for (id, item) in program.items.iter().enumerate() {
         let Some(key) = decl_key(item) else { continue };
@@ -700,6 +757,8 @@ pub(crate) fn resolve<'a>(
                 || (k.0 == Ns::Constant && decls.generated.contains_key(&k.1))
                 || (matches!(k.0, Ns::Value | Ns::Query | Ns::Law)
                     && !callables.insert(k.1.clone()))
+                || (matches!(k.0, Ns::Type | Ns::Machine | Ns::Effect)
+                    && !type_like.insert(k.1.clone()))
                 || table.items.insert(k.clone(), entry).is_some()
             {
                 let span = match item {

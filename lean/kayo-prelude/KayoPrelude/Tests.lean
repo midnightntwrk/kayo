@@ -71,6 +71,9 @@ example : KayoBitPattern.bitsNat (-1 : Int64) = 18446744073709551615 := by decid
 example : Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat (-1 : Int64)) 56) 255 = 255 := by decide
 example : KayoBitPattern.bitsNat (Int64.ofInt (-9223372036854775808)) = 9223372036854775808 := by decide
 example : KayoInt.kToNat (-1 : Int64) = 0 := by decide
+example : Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat (0xABCD : UInt16)) 4) (2^8 - 1) = 0xBC := by decide
+example : Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat (KayoU256.ofNat KAYO_U256_MAX)) 4) (2^252 - 1) =
+    2^252 - 1 := by decide
 
 example : kayoParseIntTok "-0x10" = some (-16) := by decide
 example : kayoParseIntTok "-0Xf_F" = some (-255) := by decide

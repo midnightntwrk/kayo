@@ -22,7 +22,7 @@ use crate::native::hooks_eval::{
 use crate::native::index::{CompiledRule, RuleId, RuleIndex};
 use crate::native::matcher::{
     MatchOutcome, Substitution, apply_substitution, apply_substitution_predicate,
-    conjoin_predicates, match_term_tracked,
+    conjoin_predicates, match_term_candidates_tracked,
 };
 use crate::native::predicate::{PatternState, Predicate, PredicateKind};
 use crate::native::smt::{GuardDecision, ValidityDecider};
@@ -2537,94 +2537,93 @@ impl<'a> Simplifier<'a> {
                             VmExec::Fallback => {}
                         }
                     }
-                    let match_res =
-                        match match_term_tracked(&rule.lhs, app_term, self.symbol_table, ctx.polls)
-                        {
-                            Ok(outcome) => outcome,
-                            Err(reason) => {
-                                ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
-                                stopped = Some(SimplifyHalt::Stop(reason));
-                                return ControlFlow::Break(());
-                            }
-                        };
-                    match match_res {
-                        MatchOutcome::NoMatch => {
+                    let candidates = match match_term_candidates_tracked(
+                        &rule.lhs,
+                        app_term,
+                        self.symbol_table,
+                        ctx.polls,
+                    ) {
+                        Ok(outcomes) => outcomes,
+                        Err(reason) => {
                             ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
+                            stopped = Some(SimplifyHalt::Stop(reason));
+                            return ControlFlow::Break(());
                         }
-                        MatchOutcome::SymbolicBranch { .. } => {
-                            ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
-                            blocked_by_symbolic = true;
-                        }
-                        MatchOutcome::Matched {
-                            substitution,
-                            side_condition,
-                        } => {
-                            match self.check_rule_guards(rule, &substitution, &side_condition, ctx)
-                            {
+                    };
+                    let mut entailed: Option<Substitution> = None;
+                    for outcome in candidates {
+                        match outcome {
+                            MatchOutcome::NoMatch => {}
+                            MatchOutcome::SymbolicBranch { .. } => blocked_by_symbolic = true,
+                            MatchOutcome::Matched {
+                                substitution,
+                                side_condition,
+                            } => match self.check_rule_guards(
+                                rule,
+                                &substitution,
+                                &side_condition,
+                                ctx,
+                            ) {
                                 Ok(KnowledgeVerdict::Entailed) => {
-                                    ctx.coverage.record_hit(rule.id);
-                                    ctx.coverage.record_equation_fire(symbol.id(), rule.id);
-                                    if rule.is_self_equation {
-                                        ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
-                                        return ControlFlow::Break(());
-                                    }
-                                    let rhs = apply_substitution(
-                                        &rule.rhs,
-                                        &substitution,
-                                        self.symbol_table,
-                                    );
-                                    if !rule.ensures.is_true() {
-                                        let ens = apply_substitution_predicate(
-                                            &rule.ensures,
-                                            &substitution,
-                                            self.symbol_table,
-                                        );
-                                        let simplified_ens = if ctx.side_depth < MAX_SIDE_CONDITION_DEPTH {
-                                            let mut nested = SimplifyContext {
-                                                knowledge: ctx.knowledge,
-                                                policy: ctx.policy,
-                                                polls: ctx.polls,
-                                                coverage: ctx.coverage,
-                                                side_depth: ctx.side_depth + 1,
-                                            };
-                                            match self.simplify_predicate_terms(&ens, &mut nested) {
-                                                Ok(p) => p,
-                                                Err(reason) => {
-                                                    ctx.coverage
-                                                        .exit_rule(rule_scope, ctx.polls.polls());
-                                                    stopped = Some(reason);
-                                                    return ControlFlow::Break(());
-                                                }
-                                            }
-                                        } else {
-                                            ens
-                                        };
-                                        if simplified_ens.is_false() {
-                                            fired = Some((Term::bottom(app_term.sort()), rule_scope));
-                                            return ControlFlow::Break(());
-                                        }
-                                        if !simplified_ens.is_true() {
-                                            ctx.knowledge.conjoin(simplified_ens);
-                                        }
-                                    }
-                                    fired = Some((rhs, rule_scope));
+                                    entailed = Some(substitution);
+                                    break;
+                                }
+                                Ok(KnowledgeVerdict::Refuted) => {}
+                                Ok(KnowledgeVerdict::Unknown) => blocked_by_symbolic = true,
+                                Err(reason) => {
+                                    ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
+                                    stopped = Some(reason);
                                     return ControlFlow::Break(());
                                 }
-                                Ok(KnowledgeVerdict::Refuted) => {
-                                    ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
-                                }
-                                Ok(KnowledgeVerdict::Unknown) => {
-                                    ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
-                                    blocked_by_symbolic = true;
-                                }
+                            },
+                        }
+                    }
+                    let Some(substitution) = entailed else {
+                        ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
+                        continue;
+                    };
+                    ctx.coverage.record_hit(rule.id);
+                    ctx.coverage.record_equation_fire(symbol.id(), rule.id);
+                    if rule.is_self_equation {
+                        ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
+                        return ControlFlow::Break(());
+                    }
+                    let rhs = apply_substitution(&rule.rhs, &substitution, self.symbol_table);
+                    if !rule.ensures.is_true() {
+                        let ens = apply_substitution_predicate(
+                            &rule.ensures,
+                            &substitution,
+                            self.symbol_table,
+                        );
+                        let simplified_ens = if ctx.side_depth < MAX_SIDE_CONDITION_DEPTH {
+                            let mut nested = SimplifyContext {
+                                knowledge: ctx.knowledge,
+                                policy: ctx.policy,
+                                polls: ctx.polls,
+                                coverage: ctx.coverage,
+                                side_depth: ctx.side_depth + 1,
+                            };
+                            match self.simplify_predicate_terms(&ens, &mut nested) {
+                                Ok(p) => p,
                                 Err(reason) => {
                                     ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
                                     stopped = Some(reason);
                                     return ControlFlow::Break(());
                                 }
                             }
+                        } else {
+                            ens
+                        };
+                        if simplified_ens.is_false() {
+                            fired = Some((Term::bottom(app_term.sort()), rule_scope));
+                            return ControlFlow::Break(());
+                        }
+                        if !simplified_ens.is_true() {
+                            ctx.knowledge.conjoin(simplified_ens);
                         }
                     }
+                    fired = Some((rhs, rule_scope));
+                    return ControlFlow::Break(());
                 }
                 if blocked_by_symbolic {
                     any_unknown_guard = true;

@@ -354,7 +354,7 @@ pub(super) fn eval_machine_run_last(
                     halted = true;
                     break;
                 }
-                match try_handle_arms(handle_arms, m, &tapes, &cur_st, &w2) {
+                match try_handle_arms(handle_arms, env, m, &tapes, &cur_st, &w2) {
                     StepFlow::Stepped(step) => {
                         if let Some(cur_rid) = step.fired_rule_id {
                             if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w2.rich_cov) {
@@ -417,7 +417,7 @@ pub(super) fn eval_machine_run(
         state: Box::new(init_st.clone()),
         event: Box::new(Val::None),
     }]);
-    run_machine_loop(m, init_tapes, init_st, handle_arms, trace, 200_000, &w2)
+    run_machine_loop(m, init_tapes, init_st, handle_arms, env, trace, 200_000, &w2)
 }
 
 pub(super) fn eval_method_call(
@@ -457,7 +457,7 @@ pub(super) fn eval_method_call(
         return EvalFlow::Refused("unknown-machine".to_owned());
     };
     if method == "resume" && arg_vals.is_empty() {
-        return run_machine_loop(m, tapes, *state, &[], trace, 200_000, w);
+        return run_machine_loop(m, tapes, *state, &[], env, trace, 200_000, w);
     }
     match invoke_input_rule(m, method, arg_vals, &tapes, &state, w) {
         StepFlow::Stepped(step) => {
