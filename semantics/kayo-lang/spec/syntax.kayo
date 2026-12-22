@@ -313,9 +313,14 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         Ident(id) tail:KGrammarIdentTail <-> KGrammarItemDecl::IdentRule(id, tail);
     }
 
+    KGrammarGuardStmt -> KStmt {
+        "let" p:KPat ty:KOptTypeAnn? "=" val:KExpr ";" <-> KStmt::Let(p, ty, val);
+        "requires" e:KExpr ";" <-> KStmt::Requires(e);
+    }
+
     KGrammarRuleEnd -> KGrammarRhs {
         "<->" rhs:KGrammarRhs ";" <-> rhs;
-        "<->" rhs:KGrammarRhs "where" "{" b:KBlock "}" ";" <-> rhs;
+        "<->" rhs:KGrammarRhs "where" "{" stmts:KGrammarGuardStmt* "}" ";" <-> KGrammarRhs::Guarded(rhs, stmts);
     }
 
     KOptVarList -> KIdList {

@@ -1,0 +1,16 @@
+// Refusal: untyped grammar guard binder constrained to conflicting types (`type-mismatch`).
+enum E {
+    Num(Int),
+}
+
+tokens Lex {
+    Num: Int = "[0-9]+",
+}
+
+grammar G: Lex <-> E {
+    E {
+        n:Num <-> E::Num(n) where {
+            requires n == 1 && n == "s";
+        };
+    }
+}

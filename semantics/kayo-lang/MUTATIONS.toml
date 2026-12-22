@@ -223,8 +223,8 @@ id = "unknown-tokens-group-accepted"
 misunderstanding = "referencing an undeclared `tokens` source in `grammar Name : Source <-> Ast` is silently ignored"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "else if Set::contains(env.tokens_groups, g_src) || Set::contains(env.declared_machines, g_src) {\n                        Result::Ok(())\n                    } else {\n                        Result::Err(\"unknown-tokens-group\")\n                    }"
-  replace = "else if Set::contains(env.tokens_groups, g_src) || Set::contains(env.declared_machines, g_src) {\n                        Result::Ok(())\n                    } else {\n                        Result::Ok(())\n                    }"
+  find = "else if Set::contains(seen_tokens, g_src) || Set::contains(env.declared_machines, g_src) {\n                    Result::Ok(())\n                } else {\n                    Result::Err(\"unknown-tokens-group\")\n                }"
+  replace = "else if Set::contains(seen_tokens, g_src) || Set::contains(env.declared_machines, g_src) {\n                    Result::Ok(())\n                } else {\n                    Result::Ok(())\n                }"
 
 [[mutation]]
 id = "unknown-precedence-ctor-accepted"

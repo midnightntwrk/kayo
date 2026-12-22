@@ -1,0 +1,11 @@
+import lib::{Base};
+
+machine Child refines Base {
+    rule double {
+        x: n => n * 2
+    }
+}
+
+test t {
+    0
+}

@@ -10,224 +10,180 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem refinement_incompatible_zero (m : String) (base : String) (env : CheckEnv) :
-    __kayo_fn_refinement_incompatible_fuel 0 m base env = .timeout := rfl
+theorem merge_type_lists_zero (xs : KTypeList) (ys : KTypeList) :
+    __kayo_fn_merge_type_lists_fuel 0 xs ys = .timeout := rfl
 
-theorem refinement_incompatible_raw_succ (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
-    runFuel kayo_refinement_incompatible_step (__k + 1) (.call_refinement_incompatible m base env) =
-      tagOutcome kayo_refinement_incompatibleOut.ret_refinement_incompatible (KayoProg.run (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k) kayo_refinement_incompatibleOut.ret_refinement_incompatible
+theorem merge_type_lists_raw_succ (__k : Nat) (xs : KTypeList) (ys : KTypeList) :
+    runFuel kayo_merge_type_lists_step (__k + 1) (.call_merge_type_lists xs ys) =
+      tagOutcome kayo_merge_type_listsOut.ret_merge_type_lists (KayoProg.run (__kayo_body_merge_type_lists xs ys) (runFuel kayo_merge_type_lists_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_merge_type_lists xs ys) (runFuel kayo_merge_type_lists_step __k) kayo_merge_type_listsOut.ret_merge_type_lists
 
-theorem refinement_incompatible_succ (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
-    __kayo_fn_refinement_incompatible_fuel (__k + 1) m base env = KayoProg.run (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k) := by
-  unfold __kayo_fn_refinement_incompatible_fuel
-  rw [refinement_incompatible_raw_succ]
-  cases KayoProg.run (__kayo_body_refinement_incompatible m base env) (runFuel kayo_refinement_incompatible_step __k) <;> rfl
+theorem merge_type_lists_succ (__k : Nat) (xs : KTypeList) (ys : KTypeList) :
+    __kayo_fn_merge_type_lists_fuel (__k + 1) xs ys = KayoProg.run (__kayo_body_merge_type_lists xs ys) (runFuel kayo_merge_type_lists_step __k) := by
+  unfold __kayo_fn_merge_type_lists_fuel
+  rw [merge_type_lists_raw_succ]
+  cases KayoProg.run (__kayo_body_merge_type_lists xs ys) (runFuel kayo_merge_type_lists_step __k) <;> rfl
 
-theorem refinement_incompatible_dispatch (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
-    runFuel kayo_refinement_incompatible_step __k (.call_refinement_incompatible m base env) = tagOutcome kayo_refinement_incompatibleOut.ret_refinement_incompatible (__kayo_fn_refinement_incompatible_fuel __k m base env) := by
+theorem merge_type_lists_dispatch (__k : Nat) (xs : KTypeList) (ys : KTypeList) :
+    runFuel kayo_merge_type_lists_step __k (.call_merge_type_lists xs ys) = tagOutcome kayo_merge_type_listsOut.ret_merge_type_lists (__kayo_fn_merge_type_lists_fuel __k xs ys) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [refinement_incompatible_raw_succ, refinement_incompatible_succ]
+  | succ k => rw [merge_type_lists_raw_succ, merge_type_lists_succ]
 
-theorem refinement_incompatible_return_tag (__k : Nat) (m : String) (base : String) (env : CheckEnv) (__out : kayo_refinement_incompatibleOut)
-    (__h : runFuel kayo_refinement_incompatible_step __k (.call_refinement_incompatible m base env) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_refinement_incompatible __v ∧ __kayo_fn_refinement_incompatible_fuel __k m base env = .ok __v := by
-  rw [refinement_incompatible_dispatch] at __h
-  cases __r : __kayo_fn_refinement_incompatible_fuel __k m base env <;> rw [__r] at __h <;> cases __h
+theorem merge_type_lists_return_tag (__k : Nat) (xs : KTypeList) (ys : KTypeList) (__out : kayo_merge_type_listsOut)
+    (__h : runFuel kayo_merge_type_lists_step __k (.call_merge_type_lists xs ys) = .ok __out) :
+    ∃ __v : KTypeList, __out = .ret_merge_type_lists __v ∧ __kayo_fn_merge_type_lists_fuel __k xs ys = .ok __v := by
+  rw [merge_type_lists_dispatch] at __h
+  cases __r : __kayo_fn_merge_type_lists_fuel __k xs ys <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem refinement_incompatible_request_eval {ε : Type} (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_refinement_incompatible (ε := ε) m base env) (runFuel kayo_refinement_incompatible_step __k) =
-      match __kayo_fn_refinement_incompatible_fuel __k m base env with
+theorem merge_type_lists_request_eval {ε : Type} (__k : Nat) (xs : KTypeList) (ys : KTypeList) :
+    KayoProg.eval (__kayo_req_merge_type_lists (ε := ε) xs ys) (runFuel kayo_merge_type_lists_step __k) =
+      match __kayo_fn_merge_type_lists_fuel __k xs ys with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_refinement_incompatible KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, refinement_incompatible_dispatch]
-  cases __kayo_fn_refinement_incompatible_fuel __k m base env <;> rfl
+  unfold __kayo_req_merge_type_lists KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, merge_type_lists_dispatch]
+  cases __kayo_fn_merge_type_lists_fuel __k xs ys <;> rfl
 
-theorem refinement_incompatible_request_run (__k : Nat) (m : String) (base : String) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_refinement_incompatible (ε := Empty) m base env) (runFuel kayo_refinement_incompatible_step __k) = __kayo_fn_refinement_incompatible_fuel __k m base env := by
+theorem merge_type_lists_request_run (__k : Nat) (xs : KTypeList) (ys : KTypeList) :
+    KayoProg.run (__kayo_req_merge_type_lists (ε := Empty) xs ys) (runFuel kayo_merge_type_lists_step __k) = __kayo_fn_merge_type_lists_fuel __k xs ys := by
   unfold KayoProg.run
-  rw [refinement_incompatible_request_eval]
-  cases __kayo_fn_refinement_incompatible_fuel __k m base env <;> rfl
+  rw [merge_type_lists_request_eval]
+  cases __kayo_fn_merge_type_lists_fuel __k xs ys <;> rfl
 
 
-theorem machine_subsumes_loop_zero (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
-    __kayo_fn_machine_subsumes_loop_fuel 0 cur sup env fuel = .timeout := rfl
+theorem merge_components_zero (a : KType) (b : KType) :
+    __kayo_fn_merge_components_fuel 0 a b = .timeout := rfl
 
-theorem machine_subsumes_loop_raw_succ (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
-    runFuel kayo_machine_subsumes_loop_step (__k + 1) (.call_machine_subsumes_loop cur sup env fuel) =
-      tagOutcome kayo_machine_subsumes_loopOut.ret_machine_subsumes_loop (KayoProg.run (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) kayo_machine_subsumes_loopOut.ret_machine_subsumes_loop
+theorem merge_components_raw_succ (__k : Nat) (a : KType) (b : KType) :
+    runFuel kayo_merge_type_lists_step (__k + 1) (.call_merge_components a b) =
+      tagOutcome kayo_merge_type_listsOut.ret_merge_components (KayoProg.run (__kayo_body_merge_components a b) (runFuel kayo_merge_type_lists_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_merge_components a b) (runFuel kayo_merge_type_lists_step __k) kayo_merge_type_listsOut.ret_merge_components
 
-theorem machine_subsumes_loop_succ (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
-    __kayo_fn_machine_subsumes_loop_fuel (__k + 1) cur sup env fuel = KayoProg.run (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) := by
-  unfold __kayo_fn_machine_subsumes_loop_fuel
-  rw [machine_subsumes_loop_raw_succ]
-  cases KayoProg.run (__kayo_body_machine_subsumes_loop cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) <;> rfl
+theorem merge_components_succ (__k : Nat) (a : KType) (b : KType) :
+    __kayo_fn_merge_components_fuel (__k + 1) a b = KayoProg.run (__kayo_body_merge_components a b) (runFuel kayo_merge_type_lists_step __k) := by
+  unfold __kayo_fn_merge_components_fuel
+  rw [merge_components_raw_succ]
+  cases KayoProg.run (__kayo_body_merge_components a b) (runFuel kayo_merge_type_lists_step __k) <;> rfl
 
-theorem machine_subsumes_loop_dispatch (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
-    runFuel kayo_machine_subsumes_loop_step __k (.call_machine_subsumes_loop cur sup env fuel) = tagOutcome kayo_machine_subsumes_loopOut.ret_machine_subsumes_loop (__kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel) := by
+theorem merge_components_dispatch (__k : Nat) (a : KType) (b : KType) :
+    runFuel kayo_merge_type_lists_step __k (.call_merge_components a b) = tagOutcome kayo_merge_type_listsOut.ret_merge_components (__kayo_fn_merge_components_fuel __k a b) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [machine_subsumes_loop_raw_succ, machine_subsumes_loop_succ]
+  | succ k => rw [merge_components_raw_succ, merge_components_succ]
 
-theorem machine_subsumes_loop_return_tag (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) (__out : kayo_machine_subsumes_loopOut)
-    (__h : runFuel kayo_machine_subsumes_loop_step __k (.call_machine_subsumes_loop cur sup env fuel) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_machine_subsumes_loop __v ∧ __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel = .ok __v := by
-  rw [machine_subsumes_loop_dispatch] at __h
-  cases __r : __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel <;> rw [__r] at __h <;> cases __h
+theorem merge_components_return_tag (__k : Nat) (a : KType) (b : KType) (__out : kayo_merge_type_listsOut)
+    (__h : runFuel kayo_merge_type_lists_step __k (.call_merge_components a b) = .ok __out) :
+    ∃ __v : KType, __out = .ret_merge_components __v ∧ __kayo_fn_merge_components_fuel __k a b = .ok __v := by
+  rw [merge_components_dispatch] at __h
+  cases __r : __kayo_fn_merge_components_fuel __k a b <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem machine_subsumes_loop_request_eval {ε : Type} (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
-    KayoProg.eval (__kayo_req_machine_subsumes_loop (ε := ε) cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) =
-      match __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel with
+theorem merge_components_request_eval {ε : Type} (__k : Nat) (a : KType) (b : KType) :
+    KayoProg.eval (__kayo_req_merge_components (ε := ε) a b) (runFuel kayo_merge_type_lists_step __k) =
+      match __kayo_fn_merge_components_fuel __k a b with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_machine_subsumes_loop KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, machine_subsumes_loop_dispatch]
-  cases __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel <;> rfl
+  unfold __kayo_req_merge_components KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, merge_components_dispatch]
+  cases __kayo_fn_merge_components_fuel __k a b <;> rfl
 
-theorem machine_subsumes_loop_request_run (__k : Nat) (cur : String) (sup : String) (env : CheckEnv) (fuel : UInt64) :
-    KayoProg.run (__kayo_req_machine_subsumes_loop (ε := Empty) cur sup env fuel) (runFuel kayo_machine_subsumes_loop_step __k) = __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel := by
+theorem merge_components_request_run (__k : Nat) (a : KType) (b : KType) :
+    KayoProg.run (__kayo_req_merge_components (ε := Empty) a b) (runFuel kayo_merge_type_lists_step __k) = __kayo_fn_merge_components_fuel __k a b := by
   unfold KayoProg.run
-  rw [machine_subsumes_loop_request_eval]
-  cases __kayo_fn_machine_subsumes_loop_fuel __k cur sup env fuel <;> rfl
+  rw [merge_components_request_eval]
+  cases __kayo_fn_merge_components_fuel __k a b <;> rfl
 
 
-theorem type_lists_compatible_zero (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) :
-    __kayo_fn_type_lists_compatible_fuel 0 xs ys env = .timeout := rfl
+theorem unify_type_zero (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_type_fuel 0 formal actual inferred = .timeout := rfl
 
-theorem type_lists_compatible_raw_succ (__k : Nat) (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) :
-    runFuel kayo_type_lists_compatible_step (__k + 1) (.call_type_lists_compatible xs ys env) =
-      tagOutcome kayo_type_lists_compatibleOut.ret_type_lists_compatible (KayoProg.run (__kayo_body_type_lists_compatible xs ys env) (runFuel kayo_type_lists_compatible_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_type_lists_compatible xs ys env) (runFuel kayo_type_lists_compatible_step __k) kayo_type_lists_compatibleOut.ret_type_lists_compatible
+theorem unify_type_raw_succ (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step (__k + 1) (.call_unify_type formal actual inferred) =
+      tagOutcome kayo_unify_typeOut.ret_unify_type (KayoProg.run (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k) kayo_unify_typeOut.ret_unify_type
 
-theorem type_lists_compatible_succ (__k : Nat) (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) :
-    __kayo_fn_type_lists_compatible_fuel (__k + 1) xs ys env = KayoProg.run (__kayo_body_type_lists_compatible xs ys env) (runFuel kayo_type_lists_compatible_step __k) := by
-  unfold __kayo_fn_type_lists_compatible_fuel
-  rw [type_lists_compatible_raw_succ]
-  cases KayoProg.run (__kayo_body_type_lists_compatible xs ys env) (runFuel kayo_type_lists_compatible_step __k) <;> rfl
+theorem unify_type_succ (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_type_fuel (__k + 1) formal actual inferred = KayoProg.run (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k) := by
+  unfold __kayo_fn_unify_type_fuel
+  rw [unify_type_raw_succ]
+  cases KayoProg.run (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k) <;> rfl
 
-theorem type_lists_compatible_dispatch (__k : Nat) (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) :
-    runFuel kayo_type_lists_compatible_step __k (.call_type_lists_compatible xs ys env) = tagOutcome kayo_type_lists_compatibleOut.ret_type_lists_compatible (__kayo_fn_type_lists_compatible_fuel __k xs ys env) := by
+theorem unify_type_dispatch (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step __k (.call_unify_type formal actual inferred) = tagOutcome kayo_unify_typeOut.ret_unify_type (__kayo_fn_unify_type_fuel __k formal actual inferred) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [type_lists_compatible_raw_succ, type_lists_compatible_succ]
+  | succ k => rw [unify_type_raw_succ, unify_type_succ]
 
-theorem type_lists_compatible_return_tag (__k : Nat) (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) (__out : kayo_type_lists_compatibleOut)
-    (__h : runFuel kayo_type_lists_compatible_step __k (.call_type_lists_compatible xs ys env) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_type_lists_compatible __v ∧ __kayo_fn_type_lists_compatible_fuel __k xs ys env = .ok __v := by
-  rw [type_lists_compatible_dispatch] at __h
-  cases __r : __kayo_fn_type_lists_compatible_fuel __k xs ys env <;> rw [__r] at __h <;> cases __h
+theorem unify_type_return_tag (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) (__out : kayo_unify_typeOut)
+    (__h : runFuel kayo_unify_type_step __k (.call_unify_type formal actual inferred) = .ok __out) :
+    ∃ __v : (KayoMap String KType), __out = .ret_unify_type __v ∧ __kayo_fn_unify_type_fuel __k formal actual inferred = .ok __v := by
+  rw [unify_type_dispatch] at __h
+  cases __r : __kayo_fn_unify_type_fuel __k formal actual inferred <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem type_lists_compatible_request_eval {ε : Type} (__k : Nat) (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_type_lists_compatible (ε := ε) xs ys env) (runFuel kayo_type_lists_compatible_step __k) =
-      match __kayo_fn_type_lists_compatible_fuel __k xs ys env with
+theorem unify_type_request_eval {ε : Type} (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    KayoProg.eval (__kayo_req_unify_type (ε := ε) formal actual inferred) (runFuel kayo_unify_type_step __k) =
+      match __kayo_fn_unify_type_fuel __k formal actual inferred with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_type_lists_compatible KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, type_lists_compatible_dispatch]
-  cases __kayo_fn_type_lists_compatible_fuel __k xs ys env <;> rfl
+  unfold __kayo_req_unify_type KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unify_type_dispatch]
+  cases __kayo_fn_unify_type_fuel __k formal actual inferred <;> rfl
 
-theorem type_lists_compatible_request_run (__k : Nat) (xs : (List KType)) (ys : (List KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_type_lists_compatible (ε := Empty) xs ys env) (runFuel kayo_type_lists_compatible_step __k) = __kayo_fn_type_lists_compatible_fuel __k xs ys env := by
+theorem unify_type_request_run (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    KayoProg.run (__kayo_req_unify_type (ε := Empty) formal actual inferred) (runFuel kayo_unify_type_step __k) = __kayo_fn_unify_type_fuel __k formal actual inferred := by
   unfold KayoProg.run
-  rw [type_lists_compatible_request_eval]
-  cases __kayo_fn_type_lists_compatible_fuel __k xs ys env <;> rfl
+  rw [unify_type_request_eval]
+  cases __kayo_fn_unify_type_fuel __k formal actual inferred <;> rfl
 
 
-theorem types_compatible_zero (expected : KType) (actual : KType) (env : CheckEnv) :
-    __kayo_fn_types_compatible_fuel 0 expected actual env = .timeout := rfl
+theorem unify_types_zero (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_types_fuel 0 xs ys inferred = .timeout := rfl
 
-theorem types_compatible_raw_succ (__k : Nat) (expected : KType) (actual : KType) (env : CheckEnv) :
-    runFuel kayo_type_lists_compatible_step (__k + 1) (.call_types_compatible expected actual env) =
-      tagOutcome kayo_type_lists_compatibleOut.ret_types_compatible (KayoProg.run (__kayo_body_types_compatible expected actual env) (runFuel kayo_type_lists_compatible_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_types_compatible expected actual env) (runFuel kayo_type_lists_compatible_step __k) kayo_type_lists_compatibleOut.ret_types_compatible
+theorem unify_types_raw_succ (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step (__k + 1) (.call_unify_types xs ys inferred) =
+      tagOutcome kayo_unify_typeOut.ret_unify_types (KayoProg.run (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k) kayo_unify_typeOut.ret_unify_types
 
-theorem types_compatible_succ (__k : Nat) (expected : KType) (actual : KType) (env : CheckEnv) :
-    __kayo_fn_types_compatible_fuel (__k + 1) expected actual env = KayoProg.run (__kayo_body_types_compatible expected actual env) (runFuel kayo_type_lists_compatible_step __k) := by
-  unfold __kayo_fn_types_compatible_fuel
-  rw [types_compatible_raw_succ]
-  cases KayoProg.run (__kayo_body_types_compatible expected actual env) (runFuel kayo_type_lists_compatible_step __k) <;> rfl
+theorem unify_types_succ (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_types_fuel (__k + 1) xs ys inferred = KayoProg.run (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k) := by
+  unfold __kayo_fn_unify_types_fuel
+  rw [unify_types_raw_succ]
+  cases KayoProg.run (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k) <;> rfl
 
-theorem types_compatible_dispatch (__k : Nat) (expected : KType) (actual : KType) (env : CheckEnv) :
-    runFuel kayo_type_lists_compatible_step __k (.call_types_compatible expected actual env) = tagOutcome kayo_type_lists_compatibleOut.ret_types_compatible (__kayo_fn_types_compatible_fuel __k expected actual env) := by
+theorem unify_types_dispatch (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step __k (.call_unify_types xs ys inferred) = tagOutcome kayo_unify_typeOut.ret_unify_types (__kayo_fn_unify_types_fuel __k xs ys inferred) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [types_compatible_raw_succ, types_compatible_succ]
+  | succ k => rw [unify_types_raw_succ, unify_types_succ]
 
-theorem types_compatible_return_tag (__k : Nat) (expected : KType) (actual : KType) (env : CheckEnv) (__out : kayo_type_lists_compatibleOut)
-    (__h : runFuel kayo_type_lists_compatible_step __k (.call_types_compatible expected actual env) = .ok __out) :
-    ∃ __v : Bool, __out = .ret_types_compatible __v ∧ __kayo_fn_types_compatible_fuel __k expected actual env = .ok __v := by
-  rw [types_compatible_dispatch] at __h
-  cases __r : __kayo_fn_types_compatible_fuel __k expected actual env <;> rw [__r] at __h <;> cases __h
+theorem unify_types_return_tag (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) (__out : kayo_unify_typeOut)
+    (__h : runFuel kayo_unify_type_step __k (.call_unify_types xs ys inferred) = .ok __out) :
+    ∃ __v : (KayoMap String KType), __out = .ret_unify_types __v ∧ __kayo_fn_unify_types_fuel __k xs ys inferred = .ok __v := by
+  rw [unify_types_dispatch] at __h
+  cases __r : __kayo_fn_unify_types_fuel __k xs ys inferred <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem types_compatible_request_eval {ε : Type} (__k : Nat) (expected : KType) (actual : KType) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_types_compatible (ε := ε) expected actual env) (runFuel kayo_type_lists_compatible_step __k) =
-      match __kayo_fn_types_compatible_fuel __k expected actual env with
+theorem unify_types_request_eval {ε : Type} (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    KayoProg.eval (__kayo_req_unify_types (ε := ε) xs ys inferred) (runFuel kayo_unify_type_step __k) =
+      match __kayo_fn_unify_types_fuel __k xs ys inferred with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_types_compatible KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, types_compatible_dispatch]
-  cases __kayo_fn_types_compatible_fuel __k expected actual env <;> rfl
+  unfold __kayo_req_unify_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unify_types_dispatch]
+  cases __kayo_fn_unify_types_fuel __k xs ys inferred <;> rfl
 
-theorem types_compatible_request_run (__k : Nat) (expected : KType) (actual : KType) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_types_compatible (ε := Empty) expected actual env) (runFuel kayo_type_lists_compatible_step __k) = __kayo_fn_types_compatible_fuel __k expected actual env := by
+theorem unify_types_request_run (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    KayoProg.run (__kayo_req_unify_types (ε := Empty) xs ys inferred) (runFuel kayo_unify_type_step __k) = __kayo_fn_unify_types_fuel __k xs ys inferred := by
   unfold KayoProg.run
-  rw [types_compatible_request_eval]
-  cases __kayo_fn_types_compatible_fuel __k expected actual env <;> rfl
-
-
-theorem check_arguments_zero (args : (List KExpr)) (types : (List KType)) (env : CheckEnv) :
-    __kayo_fn_check_arguments_fuel 0 args types env = .timeout := rfl
-
-theorem check_arguments_raw_succ (__k : Nat) (args : (List KExpr)) (types : (List KType)) (env : CheckEnv) :
-    runFuel kayo_check_arguments_step (__k + 1) (.call_check_arguments args types env) =
-      tagOutcome kayo_check_argumentsOut.ret_check_arguments (KayoProg.run (__kayo_body_check_arguments args types env) (runFuel kayo_check_arguments_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_arguments args types env) (runFuel kayo_check_arguments_step __k) kayo_check_argumentsOut.ret_check_arguments
-
-theorem check_arguments_succ (__k : Nat) (args : (List KExpr)) (types : (List KType)) (env : CheckEnv) :
-    __kayo_fn_check_arguments_fuel (__k + 1) args types env = KayoProg.run (__kayo_body_check_arguments args types env) (runFuel kayo_check_arguments_step __k) := by
-  unfold __kayo_fn_check_arguments_fuel
-  rw [check_arguments_raw_succ]
-  cases KayoProg.run (__kayo_body_check_arguments args types env) (runFuel kayo_check_arguments_step __k) <;> rfl
-
-theorem check_arguments_dispatch (__k : Nat) (args : (List KExpr)) (types : (List KType)) (env : CheckEnv) :
-    runFuel kayo_check_arguments_step __k (.call_check_arguments args types env) = tagOutcome kayo_check_argumentsOut.ret_check_arguments (__kayo_fn_check_arguments_fuel __k args types env) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [check_arguments_raw_succ, check_arguments_succ]
-
-theorem check_arguments_return_tag (__k : Nat) (args : (List KExpr)) (types : (List KType)) (env : CheckEnv) (__out : kayo_check_argumentsOut)
-    (__h : runFuel kayo_check_arguments_step __k (.call_check_arguments args types env) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_check_arguments __v ∧ __kayo_fn_check_arguments_fuel __k args types env = .ok __v := by
-  rw [check_arguments_dispatch] at __h
-  cases __r : __kayo_fn_check_arguments_fuel __k args types env <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem check_arguments_request_eval {ε : Type} (__k : Nat) (args : (List KExpr)) (types : (List KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_check_arguments (ε := ε) args types env) (runFuel kayo_check_arguments_step __k) =
-      match __kayo_fn_check_arguments_fuel __k args types env with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_check_arguments KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_arguments_dispatch]
-  cases __kayo_fn_check_arguments_fuel __k args types env <;> rfl
-
-theorem check_arguments_request_run (__k : Nat) (args : (List KExpr)) (types : (List KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_check_arguments (ε := Empty) args types env) (runFuel kayo_check_arguments_step __k) = __kayo_fn_check_arguments_fuel __k args types env := by
-  unfold KayoProg.run
-  rw [check_arguments_request_eval]
-  cases __kayo_fn_check_arguments_fuel __k args types env <;> rfl
+  rw [unify_types_request_eval]
+  cases __kayo_fn_unify_types_fuel __k xs ys inferred <;> rfl
 
 
 end KayoSpec

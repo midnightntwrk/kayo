@@ -1,0 +1,14 @@
+// Refusal: non-portable Unicode property `\p{L}` in token regex (`parse-error`).
+enum Tok {
+    Word(Str),
+}
+
+tokens BadLex {
+    Word: Str = "\\p{L}+",
+}
+
+grammar G: BadLex <-> Tok {
+    Tok {
+        Word(w) <-> Tok::Word(w);
+    }
+}

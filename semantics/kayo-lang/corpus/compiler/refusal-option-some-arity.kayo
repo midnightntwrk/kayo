@@ -1,0 +1,4 @@
+// Refusal: `Option::Some` given two arguments (`type-mismatch`).
+fn f() -> Option<Int> {
+    Option::Some(1, 2)
+}

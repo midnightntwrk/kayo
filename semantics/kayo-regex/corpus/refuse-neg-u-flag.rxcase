@@ -1,0 +1,2 @@
+// Negated Unicode flag `(?-u)` and `(?-ui)` are non-portable and rejected.
+check "(?-ui)a" "a"

@@ -1,0 +1,9 @@
+// Refusal: generic enum struct variant given a duplicate field (`type-mismatch`).
+enum O<T> {
+    N,
+    R { x: T },
+}
+
+fn f() -> O<Int> {
+    O::R { x: 1, x: 2 }
+}

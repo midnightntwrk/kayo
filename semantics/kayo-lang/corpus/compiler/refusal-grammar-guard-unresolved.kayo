@@ -1,0 +1,11 @@
+enum T {
+    A(Str),
+}
+
+tokens Lex {
+    W: Str = "[a-z]+",
+}
+
+grammar G : Lex <-> T {
+    W(w) <-> T::A(w) where { requires nope == w; };
+}

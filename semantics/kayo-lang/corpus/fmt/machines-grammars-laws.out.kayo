@@ -10,7 +10,7 @@ tokens MiniLex {
 }
 
 grammar MiniG: MiniLex <-> MiniExpr {
-    Num(n) <-> MiniExpr::Lit(n);
+    Num(n) <-> MiniExpr::Lit(n) where { let ok: Bool = n >= 0; requires ok; };
     "[" xs:{MiniExpr ","}+ "]" <-> MiniExpr::Pair(xs);
 }
 

@@ -1,0 +1,8 @@
+// Control escapes (\n, \r, \t, \f, \v, \a), hex escapes (\xHH), and escapeable ASCII punctuation.
+check "\\n\\r\\t" "\n\r\t"
+check "\\f" "f"
+check "\\v" "v"
+check "\\a" "a"
+check "\\x41\\x7a" "Az"
+check "\\_\\-\\ \\." "_- ."
+check "\\\\\\\"" "\\\""

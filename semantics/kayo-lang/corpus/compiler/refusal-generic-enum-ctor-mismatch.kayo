@@ -1,0 +1,8 @@
+// Refusal: generic enum tuple constructor arguments must unify consistently (`type-mismatch`).
+enum P<T> {
+    A(T, T),
+}
+
+fn f() -> P<Int> {
+    P::A(1, true)
+}

@@ -313,7 +313,19 @@ pub(crate) fn check_and_elaborate_with_options(
                             };
                             specs.extend(base.iter().cloned());
                         }
-                        TokenGroupEntry::Token(td) => specs.push(token_decl_to_spec(td)),
+                        TokenGroupEntry::Token(td) => {
+                            crate::lang::grammar_lr::validate_portable_token_regex(&td.pattern)
+                                .map_err(|detail| {
+                                    LangError::parse(
+                                        td.span,
+                                        format!(
+                                            "tokens `{name}` token `{}` regex failed to compile: {detail}",
+                                            td.name
+                                        ),
+                                    )
+                                })?;
+                            specs.push(token_decl_to_spec(td));
+                        }
                     }
                 }
                 token_groups.insert(name.clone(), specs);

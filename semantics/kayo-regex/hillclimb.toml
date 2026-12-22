@@ -1,0 +1,280 @@
+[spec]
+entry = "kayo.toml"
+driver = "source"
+eval = "eval_regex_case"
+legs = ["core-eval", "native", "lean"]
+
+[oracle]
+kind = "expected"
+jobs = 6
+
+[[projection]]
+name = "result"
+kind = "end"
+eval = "eval_regex_case"
+compare = ["result"]
+
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "RegexCase"
+
+[hillclimb]
+title = "Portable Kayo Token-Regex Dialect"
+grammar_class = "lr1"
+allowed_effects = []
+lean_proofs = "verified"
+codec_policy = "roundtrip"
+laws = "all_proved"
+require_signed_off = false
+fail_on_bounds_warnings = false
+
+# --- Positive Portable Token-Regex Dialect Corpus ---
+
+[[program]]
+id = "01-classes-and-ranges"
+file = "corpus/01-classes-and-ranges.rxcase"
+expect = "ok:FTTTTFTTTTTTTFTF"
+
+[[program]]
+id = "02-shorthands-and-unicode-ws"
+file = "corpus/02-shorthands-and-unicode-ws.rxcase"
+expect = "ok:TFTFFFFTTFFTTTFFTT"
+
+[[program]]
+id = "03-flags-and-case-folding"
+file = "corpus/03-flags-and-case-folding.rxcase"
+expect = "ok:TTFTFTFFFTTFT"
+
+[[program]]
+id = "04-groups-and-quantifiers"
+file = "corpus/04-groups-and-quantifiers.rxcase"
+expect = "ok:TTTTFTTTFTTTF"
+
+[[program]]
+id = "05-utf8-and-negated-classes"
+file = "corpus/05-utf8-and-negated-classes.rxcase"
+expect = "ok:TFFTTTTTFT"
+
+[[program]]
+id = "06-anchors-and-word-boundaries"
+file = "corpus/06-anchors-and-word-boundaries.rxcase"
+expect = "ok:TTFFTFTTTTFFF"
+
+[[program]]
+id = "07-escapes-and-punctuation"
+file = "corpus/07-escapes-and-punctuation.rxcase"
+expect = "ok:TFFFTTT"
+
+[[program]]
+id = "08-bounds-and-nesting"
+file = "corpus/08-bounds-and-nesting.rxcase"
+expect = "ok:TFTTTTTFTTTTTTFT"
+
+# --- Negative / Fail-Closed Non-Portable Regex & Syntax Refusals ---
+
+[[program]]
+id = "refuse-empty-pattern"
+file = "corpus/refuse-empty-pattern.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-unicode-prop"
+file = "corpus/refuse-unicode-prop.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-posix-class"
+file = "corpus/refuse-posix-class.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-unicode-escape"
+file = "corpus/refuse-unicode-escape.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-unsupported-flags"
+file = "corpus/refuse-unsupported-flags.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-neg-u-flag"
+file = "corpus/refuse-neg-u-flag.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-class-set-op"
+file = "corpus/refuse-class-set-op.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-repeat-overflow"
+file = "corpus/refuse-repeat-overflow.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-node-expansion-limit"
+file = "corpus/refuse-node-expansion-limit.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-total-node-limit"
+file = "corpus/refuse-total-node-limit.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-nesting-limit"
+file = "corpus/refuse-nesting-limit.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-quant-nesting-limit"
+file = "corpus/refuse-quant-nesting-limit.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-brace-nesting-limit"
+file = "corpus/refuse-brace-nesting-limit.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-inverted-range"
+file = "corpus/refuse-inverted-range.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-shorthand-range"
+file = "corpus/refuse-shorthand-range.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-angle-escape"
+file = "corpus/refuse-angle-escape.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-unescaped-brace"
+file = "corpus/refuse-unescaped-brace.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-inline-flag-quant"
+file = "corpus/refuse-inline-flag-quant.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-bad-named-group"
+file = "corpus/refuse-bad-named-group.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-bad-hex-escape"
+file = "corpus/refuse-bad-hex-escape.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-octal-escape"
+file = "corpus/refuse-octal-escape.rxcase"
+expect = "refused:invalid-regex"
+
+[[program]]
+id = "refuse-syntax-bad-stmt"
+file = "corpus/refuse-syntax-bad-stmt.rxcase"
+expect = "refused:parse-error"
+
+[[program]]
+id = "refuse-syntax-unterminated-str"
+file = "corpus/refuse-syntax-unterminated-str.rxcase"
+expect = "refused:parse-error"
+
+[[program]]
+id = "refuse-syntax-empty"
+file = "corpus/refuse-syntax-empty.rxcase"
+expect = "refused:parse-error"
+
+# --- Reasoned Deterministic Obligations ---
+
+[[obligation]]
+id = "classes-leading-bracket-and-hyphen"
+category = "Portable Regex Dialect"
+description = "Character classes handle leading `]`, leading `-` (`[--a]`), and escaped ASCII ranges"
+cases = ["01-classes-and-ranges"]
+
+[[obligation]]
+id = "shorthands-ascii-and-unicode-ws"
+category = "Portable Regex Dialect"
+description = "ASCII \\d/\\D/\\w/\\W and Unicode White_Space \\s/\\S agree inside and outside classes"
+cases = ["02-shorthands-and-unicode-ws"]
+
+[[obligation]]
+id = "flags-and-ascii-case-folding"
+category = "Portable Regex Dialect"
+description = "Inline/scoped (?i)/(?s)/(?u) flags use ASCII-only case folding (Kelvin sign U+212A not folded)"
+cases = ["03-flags-and-case-folding"]
+
+[[obligation]]
+id = "named-groups-and-quantifier-bounds"
+category = "Portable Regex Dialect"
+description = "(?<name>...) and (?P<name>...), lazy/stacked quantifiers, and brace bounds work"
+cases = ["04-groups-and-quantifiers"]
+
+[[obligation]]
+id = "utf8-literals-and-negated-classes"
+category = "Portable Regex Dialect"
+description = "2/3/4-byte UTF-8 literals and negated UTF-8 classes (Utf8MbExcept) match RFC-3629 scalars"
+cases = ["05-utf8-and-negated-classes"]
+
+[[obligation]]
+id = "anchors-and-word-boundary-quit"
+category = "Portable Regex Dialect"
+description = "Anchors (^, $, \\A, \\z) and \\b/\\B non-ASCII quit semantics match regex-automata"
+cases = ["06-anchors-and-word-boundaries"]
+
+[[obligation]]
+id = "escapes-and-punctuation"
+category = "Portable Regex Dialect"
+description = "Control escapes, \\xHH hex escapes, and escapeable ASCII punctuation parse and match"
+cases = ["07-escapes-and-punctuation"]
+
+[[obligation]]
+id = "bounds-repeat-expansion-and-nesting"
+category = "Portable Regex Dialect"
+description = "Exact {256} repeat cap, multi-byte source-atom node cap, and 64-level nesting cap accept at the boundary and reject past it"
+cases = ["08-bounds-and-nesting"]
+
+[[obligation]]
+id = "refuse-non-portable-regex-dialect"
+category = "Portable Regex Dialect"
+description = "Non-portable PCRE/Unicode regex constructs fail closed with invalid-regex"
+refusals = ["invalid-regex"]
+cases = [
+    "refuse-empty-pattern",
+    "refuse-unicode-prop",
+    "refuse-posix-class",
+    "refuse-unicode-escape",
+    "refuse-unsupported-flags",
+    "refuse-neg-u-flag",
+    "refuse-class-set-op",
+    "refuse-repeat-overflow",
+    "refuse-node-expansion-limit",
+    "refuse-total-node-limit",
+    "refuse-nesting-limit",
+    "refuse-quant-nesting-limit",
+    "refuse-brace-nesting-limit",
+    "refuse-inverted-range",
+    "refuse-shorthand-range",
+    "refuse-angle-escape",
+    "refuse-unescaped-brace",
+    "refuse-inline-flag-quant",
+    "refuse-bad-named-group",
+    "refuse-bad-hex-escape",
+    "refuse-octal-escape",
+]
+
+[[obligation]]
+id = "refuse-malformed-rxcase-syntax"
+category = "Grammar Negatives"
+description = "Malformed .rxcase files fail closed with parse-error"
+refusals = ["parse-error"]
+cases = ["refuse-syntax-bad-stmt", "refuse-syntax-unterminated-str", "refuse-syntax-empty"]

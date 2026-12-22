@@ -1,0 +1,13 @@
+name = "«kayo-regex-proofs»"
+defaultTargets = ["Spec", "RegexProofs"]
+
+[[require]]
+name = "«kayo-prelude»"
+path = "../../../lean/kayo-prelude"
+
+[[lean_lib]]
+name = "Spec"
+
+[[lean_lib]]
+name = "RegexProofs"
+globs = ["RegexProofs.+"]

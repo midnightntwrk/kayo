@@ -1,0 +1,8 @@
+// Refusal: using a struct-style enum variant as a bare path (`type-mismatch`).
+enum E {
+    S { x: Int },
+}
+
+fn f() -> E {
+    E::S
+}

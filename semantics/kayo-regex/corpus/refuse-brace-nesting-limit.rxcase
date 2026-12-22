@@ -1,0 +1,2 @@
+// Brace-quantifier nesting cap (> 64 via stacked quantifiers ending in `{1}`).
+check "a***************************************************************{1}" "a"

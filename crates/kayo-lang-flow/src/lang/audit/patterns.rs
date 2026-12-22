@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::core_eval::{EvalOutcome, Val, eval_query_by_name};
 use crate::lang::core_hash::hub_interface_digest;
-use crate::lang::core_ir::{CoreProgram, LawBody, TypeExpr};
+use crate::lang::core_ir::{CoreProgram, TypeExpr};
 use crate::lang::coverage::{CoverageConfig, CoverageSchema, RichCaseCoverage};
 use crate::lang::cst::GrammarCstResult;
 use crate::lang::fmt::FmtTriviaShape;
@@ -215,40 +215,14 @@ pub fn reconcile_waivers_with_fmt_mode(
         match w.scope {
             WaiverScope::Item => {
                 let item = w.item.clone().unwrap_or_default();
-                let owned_target = parse_obligation_target(program, &item);
-                let standing = if let Some(waived_law) = item.strip_prefix("law_antecedent::") {
-                    // `law_antecedent::<L>` checks non-vacuity of `L`'s antecedent, which ONLY Z3
-                    // verifies (Lean proves vacuous implications, and another law on the same
-                    // machine proves nothing about `L`'s antecedent). Grant `Proved` strictly when
-                    // `w.law == Some(L)` AND Z3 proved `L`.
-                    if w.law.as_deref() == Some(waived_law)
-                        && z3_laws
-                            .iter()
-                            .any(|l| l.law_name == waived_law && l.status == "proved")
-                    {
-                        WaiverStanding::Proved
-                    } else {
-                        match w
-                            .law
-                            .as_deref()
-                            .and_then(|ln| program.laws.iter().find(|l| l.name == ln))
-                        {
-                            Some(law) if matches!(law.body, LawBody::Runs { .. }) => {
-                                WaiverStanding::CheckedOnRuns
-                            }
-                            Some(_) => WaiverStanding::Connected,
-                            None => WaiverStanding::Text,
-                        }
-                    }
-                } else {
-                    compute_waiver_standing(
-                        program,
-                        w,
-                        owned_target.as_ref(),
-                        z3_laws,
-                        lean_theorems,
-                    )
-                };
+                let owned_target = parse_obligation_target(&item);
+                let standing = compute_waiver_standing(
+                    program,
+                    w,
+                    owned_target.as_ref(),
+                    z3_laws,
+                    lean_theorems,
+                );
                 let auto_lapsed = !item.is_empty() && hits.contains(&item);
                 let mut matched = 0usize;
                 if auto_lapsed {
@@ -399,7 +373,7 @@ enum OwnedWaiverTarget {
         grammar: String,
         symbol: Option<String>,
     },
-    Law,
+    LawAntecedent(String),
     Fmt,
 }
 
@@ -413,7 +387,8 @@ impl OwnedWaiverTarget {
                 grammar: grammar.as_str(),
                 symbol: symbol.as_deref(),
             },
-            Self::Law | Self::Fmt => WaiverTarget::Fmt,
+            Self::LawAntecedent(law) => WaiverTarget::LawAntecedent(law.as_str()),
+            Self::Fmt => WaiverTarget::Fmt,
         }
     }
 }
@@ -458,7 +433,7 @@ fn parse_hub_waiver_target(program: &CoreProgram, family: &str, target: &str) ->
     }
 }
 
-fn parse_obligation_target(program: &CoreProgram, item: &str) -> OwnedWaiverTarget {
+fn parse_obligation_target(item: &str) -> OwnedWaiverTarget {
     use crate::lang::coverage::ObligationId;
 
     match ObligationId::parse(item) {
@@ -513,16 +488,7 @@ fn parse_obligation_target(program: &CoreProgram, item: &str) -> OwnedWaiverTarg
             symbol: None,
         },
         Some(ObligationId::LawAntecedent { law: law_name }) => {
-            if let Some(law) = program.laws.iter().find(|l| l.name == law_name) {
-                match &law.body {
-                    LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
-                        OwnedWaiverTarget::Machine(machine.clone())
-                    }
-                    LawBody::Expr(_) | LawBody::ForallVal { .. } => OwnedWaiverTarget::Law,
-                }
-            } else {
-                OwnedWaiverTarget::Fmt
-            }
+            OwnedWaiverTarget::LawAntecedent(law_name.to_owned())
         }
         Some(ObligationId::Fmt2d { .. } | ObligationId::FmtLr { .. }) | None => {
             OwnedWaiverTarget::Fmt
@@ -570,6 +536,18 @@ fn hub_target_exists(program: &CoreProgram, family: &str, target: &str) -> bool 
     }
 }
 
+impl From<crate::lang::prove::WaiverProofStanding> for WaiverStanding {
+    fn from(s: crate::lang::prove::WaiverProofStanding) -> Self {
+        use crate::lang::prove::WaiverProofStanding;
+        match s {
+            WaiverProofStanding::Text => Self::Text,
+            WaiverProofStanding::Connected => Self::Connected,
+            WaiverProofStanding::CheckedOnRuns => Self::CheckedOnRuns,
+            WaiverProofStanding::Proved => Self::Proved,
+        }
+    }
+}
+
 fn compute_waiver_standing(
     program: &CoreProgram,
     w: &WaiverSpec,
@@ -577,27 +555,14 @@ fn compute_waiver_standing(
     z3_laws: &[ProofLawRow],
     lean_theorems: &[ProofLeanRow],
 ) -> WaiverStanding {
-    let Some(law_name) = w.law.as_deref() else {
-        return WaiverStanding::Text;
-    };
-    if crate::lang::prove::is_law_proved_for_waiver_kind(
+    crate::lang::prove::classify_waiver_proof_standing(
         program,
-        law_name,
+        w.law.as_deref(),
         target,
         z3_laws,
         lean_theorems,
-    ) {
-        return WaiverStanding::Proved;
-    }
-    if let Some(law) = program.laws.iter().find(|l| l.name == law_name) {
-        if matches!(law.body, LawBody::Runs { .. }) {
-            WaiverStanding::CheckedOnRuns
-        } else {
-            WaiverStanding::Connected
-        }
-    } else {
-        WaiverStanding::Text
-    }
+    )
+    .into()
 }
 
 fn grammar_prod_matches_hub_target(

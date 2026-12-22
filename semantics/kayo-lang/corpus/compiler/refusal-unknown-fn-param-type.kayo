@@ -1,0 +1,4 @@
+// Refusal: unknown parameter type in function signature (`type-mismatch`).
+fn f(x: Bogus) -> Int {
+    0
+}

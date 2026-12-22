@@ -1,0 +1,14 @@
+// Refusal: mutually recursive `tapes` group spreads terminate and refuse (`unknown-tapes-group`).
+tapes G {
+    ..H,
+}
+
+tapes H {
+    ..G,
+}
+
+machine M {
+    tapes {
+        ..G,
+    }
+}

@@ -585,6 +585,35 @@ def __kayo_cmp_KFieldDecl (x y : KFieldDecl) : Ordering :=
 instance : KayoCmp KFieldDecl := ⟨__kayo_cmp_KFieldDecl⟩
 instance : BEq KFieldDecl := ⟨fun x y => __kayo_cmp_KFieldDecl x y == .eq⟩
 instance : KayoKeyOrd KFieldDecl := ⟨fun x y => __kayo_cmp_KFieldDecl x y == .lt⟩
+def __kayo_tag_KAttr : KAttr → Nat
+  | .Flag _ => 0
+  | .Arg _ _ => 1
+  | .Decreases _ => 2
+  | .Stuck _ _ _ _ _ => 3
+def __kayo_cmp_KAttr (x y : KAttr) : Ordering :=
+  match x with
+  | .Flag a0 => match y with | .Flag b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KAttr y)
+  | .Arg a0 a1 => match y with | .Arg b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_KAttr y)
+  | .Decreases a0 => match y with | .Decreases b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_KAttr y)
+  | .Stuck a0 a1 a2 a3 a4 => match y with | .Stuck b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o) | _ => compare 3 (__kayo_tag_KAttr y)
+instance : KayoCmp KAttr := ⟨__kayo_cmp_KAttr⟩
+instance : BEq KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .eq⟩
+instance : KayoKeyOrd KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .lt⟩
+def __kayo_tag_KIdList : KIdList → Nat
+  | .Nil => 0
+  | .Single _ => 1
+  | .Cons _ _ => 2
+mutual
+def __kayo_cmp_KIdList (x y : KIdList) : Ordering :=
+  match x with
+  | .Nil => match y with | .Nil => Ordering.eq | _ => compare 0 (__kayo_tag_KIdList y)
+  | .Single a0 => match y with | .Single b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KIdList y)
+  | .Cons a0 a1 => match y with | .Cons b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KIdList a1 b1) | o => o) | _ => compare 2 (__kayo_tag_KIdList y)
+termination_by structural x
+end
+instance : KayoCmp KIdList := ⟨__kayo_cmp_KIdList⟩
+instance : BEq KIdList := ⟨fun x y => __kayo_cmp_KIdList x y == .eq⟩
+instance : KayoKeyOrd KIdList := ⟨fun x y => __kayo_cmp_KIdList x y == .lt⟩
 def __kayo_tag_KTapeDecl : KTapeDecl → Nat
   | .Rw _ _ => 0
   | .Ro _ _ => 1
@@ -629,6 +658,12 @@ def __kayo_cmp_KMachineItem (x y : KMachineItem) : Ordering :=
 instance : KayoCmp KMachineItem := ⟨__kayo_cmp_KMachineItem⟩
 instance : BEq KMachineItem := ⟨fun x y => __kayo_cmp_KMachineItem x y == .eq⟩
 instance : KayoKeyOrd KMachineItem := ⟨fun x y => __kayo_cmp_KMachineItem x y == .lt⟩
+def __kayo_cmp_KMachineDecl (x y : KMachineDecl) : Ordering :=
+  match x with
+  | .Machine a0 a1 a2 a3 a4 a5 => match y with | .Machine b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp KMachineDecl := ⟨__kayo_cmp_KMachineDecl⟩
+instance : BEq KMachineDecl := ⟨fun x y => __kayo_cmp_KMachineDecl x y == .eq⟩
+instance : KayoKeyOrd KMachineDecl := ⟨fun x y => __kayo_cmp_KMachineDecl x y == .lt⟩
 def __kayo_tag_KLawBody : KLawBody → Nat
   | .Expr _ => 0
   | .ForallSlice _ _ _ _ => 1
@@ -647,20 +682,6 @@ def __kayo_cmp_KMappingArm (x y : KMappingArm) : Ordering :=
 instance : KayoCmp KMappingArm := ⟨__kayo_cmp_KMappingArm⟩
 instance : BEq KMappingArm := ⟨fun x y => __kayo_cmp_KMappingArm x y == .eq⟩
 instance : KayoKeyOrd KMappingArm := ⟨fun x y => __kayo_cmp_KMappingArm x y == .lt⟩
-def __kayo_tag_KAttr : KAttr → Nat
-  | .Flag _ => 0
-  | .Arg _ _ => 1
-  | .Decreases _ => 2
-  | .Stuck _ _ _ _ _ => 3
-def __kayo_cmp_KAttr (x y : KAttr) : Ordering :=
-  match x with
-  | .Flag a0 => match y with | .Flag b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_KAttr y)
-  | .Arg a0 a1 => match y with | .Arg b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_KAttr y)
-  | .Decreases a0 => match y with | .Decreases b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_KAttr y)
-  | .Stuck a0 a1 a2 a3 a4 => match y with | .Stuck b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o) | _ => compare 3 (__kayo_tag_KAttr y)
-instance : KayoCmp KAttr := ⟨__kayo_cmp_KAttr⟩
-instance : BEq KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .eq⟩
-instance : KayoKeyOrd KAttr := ⟨fun x y => __kayo_cmp_KAttr x y == .lt⟩
 def __kayo_cmp_KHookBind (x y : KHookBind) : Ordering :=
   match x with
   | .Bind a0 a1 a2 a3 => match y with | .Bind b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
@@ -679,21 +700,6 @@ def __kayo_cmp_KTestDecl (x y : KTestDecl) : Ordering :=
 instance : KayoCmp KTestDecl := ⟨__kayo_cmp_KTestDecl⟩
 instance : BEq KTestDecl := ⟨fun x y => __kayo_cmp_KTestDecl x y == .eq⟩
 instance : KayoKeyOrd KTestDecl := ⟨fun x y => __kayo_cmp_KTestDecl x y == .lt⟩
-def __kayo_tag_KIdList : KIdList → Nat
-  | .Nil => 0
-  | .Single _ => 1
-  | .Cons _ _ => 2
-mutual
-def __kayo_cmp_KIdList (x y : KIdList) : Ordering :=
-  match x with
-  | .Nil => match y with | .Nil => Ordering.eq | _ => compare 0 (__kayo_tag_KIdList y)
-  | .Single a0 => match y with | .Single b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_KIdList y)
-  | .Cons a0 a1 => match y with | .Cons b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (__kayo_cmp_KIdList a1 b1) | o => o) | _ => compare 2 (__kayo_tag_KIdList y)
-termination_by structural x
-end
-instance : KayoCmp KIdList := ⟨__kayo_cmp_KIdList⟩
-instance : BEq KIdList := ⟨fun x y => __kayo_cmp_KIdList x y == .eq⟩
-instance : KayoKeyOrd KIdList := ⟨fun x y => __kayo_cmp_KIdList x y == .lt⟩
 def __kayo_tag_KOptTypeParams : KOptTypeParams → Nat
   | .None => 0
   | .Some _ => 1
@@ -764,11 +770,16 @@ def __kayo_tag_KGrammarRhs : KGrammarRhs → Nat
   | .Ctor _ _ _ => 0
   | .UnitCtor _ _ => 1
   | .BracketVar _ => 2
+  | .Guarded _ _ => 3
+mutual
 def __kayo_cmp_KGrammarRhs (x y : KGrammarRhs) : Ordering :=
   match x with
   | .Ctor a0 a1 a2 => match y with | .Ctor b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 0 (__kayo_tag_KGrammarRhs y)
   | .UnitCtor a0 a1 => match y with | .UnitCtor b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 1 (__kayo_tag_KGrammarRhs y)
   | .BracketVar a0 => match y with | .BracketVar b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_KGrammarRhs y)
+  | .Guarded a0 a1 => match y with | .Guarded b0 b1 => (match (__kayo_cmp_KGrammarRhs a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 3 (__kayo_tag_KGrammarRhs y)
+termination_by structural x
+end
 instance : KayoCmp KGrammarRhs := ⟨__kayo_cmp_KGrammarRhs⟩
 instance : BEq KGrammarRhs := ⟨fun x y => __kayo_cmp_KGrammarRhs x y == .eq⟩
 instance : KayoKeyOrd KGrammarRhs := ⟨fun x y => __kayo_cmp_KGrammarRhs x y == .lt⟩
@@ -919,12 +930,6 @@ def __kayo_cmp_KHookItem (x y : KHookItem) : Ordering :=
 instance : KayoCmp KHookItem := ⟨__kayo_cmp_KHookItem⟩
 instance : BEq KHookItem := ⟨fun x y => __kayo_cmp_KHookItem x y == .eq⟩
 instance : KayoKeyOrd KHookItem := ⟨fun x y => __kayo_cmp_KHookItem x y == .lt⟩
-def __kayo_cmp_KMachineDecl (x y : KMachineDecl) : Ordering :=
-  match x with
-  | .Machine a0 a1 a2 a3 a4 a5 => match y with | .Machine b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp KMachineDecl := ⟨__kayo_cmp_KMachineDecl⟩
-instance : BEq KMachineDecl := ⟨fun x y => __kayo_cmp_KMachineDecl x y == .eq⟩
-instance : KayoKeyOrd KMachineDecl := ⟨fun x y => __kayo_cmp_KMachineDecl x y == .lt⟩
 def __kayo_tag_KTokenDecl : KTokenDecl → Nat
   | .Spread _ => 0
   | .Token _ _ _ _ => 1

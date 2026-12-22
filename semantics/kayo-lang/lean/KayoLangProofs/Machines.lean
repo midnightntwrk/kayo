@@ -61,8 +61,13 @@ theorem checked_protects (name : String) (ty : KType) (decls : KayoMap String (B
         | ok r =>
           cases r <;> rw [he] at ok
           case error => cases ok
-          cases ht : __kayo_fn_check_rule_diffs ds decls env emits hooks <;>
-            rw [ht] at ok <;> first | exact ok | contradiction
+          cases hc : __kayo_fn_check_expected rhs t env with
+          | ok rc =>
+            cases rc <;> rw [hc] at ok
+            case error => cases ok
+            cases ht : __kayo_fn_check_rule_diffs ds decls env emits hooks <;>
+              rw [ht] at ok <;> first | exact ok | contradiction
+          | _ => rw [hc] at ok; contradiction
         | _ => rw [he] at ok; contradiction
 
 abbrev Run := kayo_eval_trace_method_callIn → Outcome kayo_eval_trace_method_callOut

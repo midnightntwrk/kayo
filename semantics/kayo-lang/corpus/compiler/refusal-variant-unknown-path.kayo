@@ -1,0 +1,8 @@
+// Refusal: unknown bare enum variant path `E::Nope` (`type-mismatch`).
+enum E {
+    T(Int),
+}
+
+fn f() -> E {
+    E::Nope
+}

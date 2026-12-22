@@ -267,6 +267,7 @@ pub enum KGrammarRhs {
     Ctor(Str, Str, KIdList),
     UnitCtor(Str, Str),
     BracketVar(Str),
+    Guarded(KGrammarRhs, List<KStmt>),
 }
 
 pub enum KTestDecl {

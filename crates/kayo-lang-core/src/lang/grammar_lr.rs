@@ -152,6 +152,7 @@ pub fn validate_regex_pattern(pattern: &str, haystack: Option<&str>) -> Result<b
 
 const MAX_PORTABLE_REPEAT: u64 = 256;
 const MAX_PORTABLE_NODES: usize = 2048;
+const MAX_PORTABLE_NESTING: usize = 64;
 
 const fn is_portable_escapeable_ascii(b: u8) -> bool {
     b < 128 && !b.is_ascii_alphanumeric() && b != b'<' && b != b'>'
@@ -650,20 +651,37 @@ fn parse_portable_brace_quant(
     }
 }
 
-/// Validates and normalizes `pattern` into the exact portable Kayo token-regex dialect shared
-/// bit-for-bit across Rust `CoreEval`, CST, Native, Lean 4, and self-hosted `eval_base.kayo`:
+/// Validates and normalizes `pattern` into the portable Kayo token-regex dialect shared
+/// across Rust `CoreEval`, CST, Native, Lean 4, `semantics/kayo-regex`, and `eval_base.kayo`:
 /// - ASCII-only `(?i)` case folding (preventing Unicode Kelvin/long-s mismatches),
 /// - ASCII `\d`/`\D`/`\w`/`\W` and Unicode `White_Space` `\s`/`\S`,
 /// - negated character classes with shorthands restricted to ASCII,
 /// - rejects non-portable PCRE/Unicode-property constructs (`\p`, `[[:alpha:]]`, `\u`, `\x{`,
 ///   class set ops `--`/`&&`/`~~`, nested `[`, unsupported flags `(?m)`/`(?x)`/`(?U)`/`(?-u)`,
-///   repeat counts `> 256`, or expanded node counts `> 2048`).
+///   repeat counts `> 256`, total expanded source-atom node counts `> 2048`, or
+///   group/quantifier nesting depth `> 64`).
+///
+/// Note: `compile_token_dfa` additionally enforces an operational `MAX_DFA_STATES = 4096`
+/// table-materialization cap when compiling a valid portable regex into a flat `[state * 256]`
+/// `TokenDfa` (e.g., exponential subset-construction patterns like `(?:a|b)*a(?:a|b){12}`),
+/// whereas lazy Antimirov derivative engines are bounded by evaluation fuel.
 #[expect(
     clippy::too_many_lines,
-    reason = "single-pass portable token-regex validator and normalizer matching eval_base.kayo"
+    reason = "single-pass portable token-regex validator and normalizer matching kayo-regex"
 )]
 fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
     use std::fmt::Write as _;
+
+    let nesting_err = || {
+        format!(
+            "group/quantifier nesting depth exceeds portable limit ({MAX_PORTABLE_NESTING}) in token regex `{pattern}`"
+        )
+    };
+    let nodes_err = || {
+        format!(
+            "expanded node count exceeds portable limit ({MAX_PORTABLE_NODES}) in token regex `{pattern}`"
+        )
+    };
 
     let bytes = pattern.as_bytes();
     let len = bytes.len();
@@ -672,8 +690,10 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
     let mut ci = false;
     let mut dot_nl = false;
     let mut last_nodes: Option<usize> = None;
+    let mut last_depth: Option<usize> = None;
     let mut group_nodes: usize = 0;
-    let mut stack: Vec<(bool, bool, usize)> = Vec::new();
+    let mut group_max_depth: usize = 0;
+    let mut stack: Vec<(bool, bool, usize, usize)> = Vec::new();
 
     while idx < len {
         let b = bytes[idx];
@@ -681,39 +701,63 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
             b'|' => {
                 out.push('|');
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
                 last_nodes = None;
+                last_depth = None;
                 idx += 1;
             }
             b'(' => {
                 if bytes.get(idx + 1) == Some(&b'?') {
                     if bytes.get(idx + 2) == Some(&b':') {
-                        stack.push((ci, dot_nl, group_nodes));
+                        if stack.len() + 1 > MAX_PORTABLE_NESTING {
+                            return Err(nesting_err());
+                        }
+                        stack.push((ci, dot_nl, group_nodes, group_max_depth));
                         group_nodes = 0;
+                        group_max_depth = 0;
                         last_nodes = None;
+                        last_depth = None;
                         out.push_str("(?:");
                         idx += 3;
                     } else if bytes.get(idx + 2) == Some(&b'P') && bytes.get(idx + 3) == Some(&b'<') {
+                        if stack.len() + 1 > MAX_PORTABLE_NESTING {
+                            return Err(nesting_err());
+                        }
                         let next_idx = parse_portable_named_group(bytes, idx + 4, pattern)?;
-                        stack.push((ci, dot_nl, group_nodes));
+                        stack.push((ci, dot_nl, group_nodes, group_max_depth));
                         group_nodes = 0;
+                        group_max_depth = 0;
                         last_nodes = None;
+                        last_depth = None;
                         out.push_str("(?:");
                         idx = next_idx;
                     } else if bytes.get(idx + 2) == Some(&b'<') {
+                        if stack.len() + 1 > MAX_PORTABLE_NESTING {
+                            return Err(nesting_err());
+                        }
                         let next_idx = parse_portable_named_group(bytes, idx + 3, pattern)?;
-                        stack.push((ci, dot_nl, group_nodes));
+                        stack.push((ci, dot_nl, group_nodes, group_max_depth));
                         group_nodes = 0;
+                        group_max_depth = 0;
                         last_nodes = None;
+                        last_depth = None;
                         out.push_str("(?:");
                         idx = next_idx;
                     } else {
                         match parse_portable_flags(bytes, idx + 2, ci, dot_nl, pattern)? {
                             PortableGroupHeader::Scoped(ci2, dot2, next_idx) => {
-                                stack.push((ci, dot_nl, group_nodes));
+                                if stack.len() + 1 > MAX_PORTABLE_NESTING {
+                                    return Err(nesting_err());
+                                }
+                                stack.push((ci, dot_nl, group_nodes, group_max_depth));
                                 ci = ci2;
                                 dot_nl = dot2;
                                 group_nodes = 0;
+                                group_max_depth = 0;
                                 last_nodes = None;
+                                last_depth = None;
                                 out.push_str("(?:");
                                 idx = next_idx;
                             }
@@ -721,34 +765,55 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
                                 ci = ci2;
                                 dot_nl = dot2;
                                 last_nodes = None;
+                                last_depth = None;
                                 idx = next_idx;
                             }
                         }
                     }
                 } else {
-                    stack.push((ci, dot_nl, group_nodes));
+                    if stack.len() + 1 > MAX_PORTABLE_NESTING {
+                        return Err(nesting_err());
+                    }
+                    stack.push((ci, dot_nl, group_nodes, group_max_depth));
                     group_nodes = 0;
+                    group_max_depth = 0;
                     last_nodes = None;
+                    last_depth = None;
                     out.push_str("(?:");
                     idx += 1;
                 }
             }
             b')' => {
-                let (outer_ci, outer_dot, outer_nodes) = stack
+                let (outer_ci, outer_dot, outer_nodes, outer_max_depth) = stack
                     .pop()
                     .ok_or_else(|| format!("unmatched `)` in token regex `{pattern}`"))?;
                 let inner = group_nodes.max(1);
+                let inner_depth = group_max_depth.max(1).saturating_add(1);
+                if stack.len().saturating_add(inner_depth) > MAX_PORTABLE_NESTING {
+                    return Err(nesting_err());
+                }
                 ci = outer_ci;
                 dot_nl = outer_dot;
                 group_nodes = outer_nodes.saturating_add(inner);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = outer_max_depth.max(inner_depth);
                 last_nodes = Some(inner);
+                last_depth = Some(inner_depth);
                 out.push(')');
                 idx += 1;
             }
             b'*' | b'+' | b'?' => {
-                let unit = last_nodes.ok_or_else(|| {
-                    format!("quantifier missing target atom in token regex `{pattern}`")
-                })?;
+                let (Some(unit), Some(d0)) = (last_nodes, last_depth) else {
+                    return Err(format!(
+                        "quantifier missing target atom in token regex `{pattern}`"
+                    ));
+                };
+                let d1 = d0.saturating_add(1);
+                if stack.len().saturating_add(d1) > MAX_PORTABLE_NESTING {
+                    return Err(nesting_err());
+                }
                 out.push(char::from(b));
                 let mut next_idx = idx + 1;
                 if bytes.get(next_idx) == Some(&b'?') {
@@ -757,13 +822,24 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
                 }
                 let q_nodes = unit.saturating_add(1);
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(d1);
                 last_nodes = Some(q_nodes);
+                last_depth = Some(d1);
                 idx = next_idx;
             }
             b'{' => {
-                let unit = last_nodes.ok_or_else(|| {
-                    format!("brace quantifier missing target atom in token regex `{pattern}`")
-                })?;
+                let (Some(unit), Some(d0)) = (last_nodes, last_depth) else {
+                    return Err(format!(
+                        "brace quantifier missing target atom in token regex `{pattern}`"
+                    ));
+                };
+                let d1 = d0.saturating_add(1);
+                if stack.len().saturating_add(d1) > MAX_PORTABLE_NESTING {
+                    return Err(nesting_err());
+                }
                 let (min_n, max_n, after_q) = parse_portable_brace_quant(bytes, idx + 1, pattern)?;
                 let copies = match max_n {
                     None => usize::try_from(min_n + 1).unwrap_or(usize::MAX),
@@ -772,9 +848,7 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
                 if unit > MAX_PORTABLE_NODES
                     || (copies > 0 && unit.saturating_mul(copies) > MAX_PORTABLE_NODES)
                 {
-                    return Err(format!(
-                        "brace quantifier exceeds portable expansion limit in `{pattern}`"
-                    ));
+                    return Err(nodes_err());
                 }
                 match max_n {
                     None => {
@@ -794,14 +868,24 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
                 }
                 let expanded = unit.saturating_mul(copies.max(1));
                 group_nodes = group_nodes.saturating_add(expanded);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(d1);
                 last_nodes = Some(expanded);
+                last_depth = Some(d1);
                 idx = next_idx;
             }
             b'[' => {
                 let (cls, after_c) = normalize_portable_class(pattern, bytes, idx + 1, ci)?;
                 out.push_str(&cls);
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(1);
                 last_nodes = Some(1);
+                last_depth = Some(1);
                 idx = after_c;
             }
             b'\\' => {
@@ -859,7 +943,12 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
                     }
                 }
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(1);
                 last_nodes = Some(1);
+                last_depth = Some(1);
             }
             b'.' => {
                 if dot_nl {
@@ -868,25 +957,45 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
                     out.push('.');
                 }
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(1);
                 last_nodes = Some(1);
+                last_depth = Some(1);
                 idx += 1;
             }
             b'^' => {
                 out.push_str(r"\A");
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(1);
                 last_nodes = Some(1);
+                last_depth = Some(1);
                 idx += 1;
             }
             b'$' => {
                 out.push_str(r"\z");
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(1);
                 last_nodes = Some(1);
+                last_depth = Some(1);
                 idx += 1;
             }
             _ if b < 128 => {
                 emit_portable_byte(&mut out, b, ci);
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(1);
                 last_nodes = Some(1);
+                last_depth = Some(1);
                 idx += 1;
             }
             _ => {
@@ -896,7 +1005,12 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
                     .ok_or_else(|| format!("invalid UTF-8 in token regex `{pattern}`"))?;
                 out.push(ch);
                 group_nodes = group_nodes.saturating_add(1);
+                if group_nodes > MAX_PORTABLE_NODES {
+                    return Err(nodes_err());
+                }
+                group_max_depth = group_max_depth.max(1);
                 last_nodes = Some(1);
+                last_depth = Some(1);
                 idx += ch.len_utf8();
             }
         }
@@ -905,7 +1019,21 @@ fn normalize_portable_token_regex(pattern: &str) -> Result<String, String> {
     if !stack.is_empty() {
         return Err(format!("unclosed `(` in token regex `{pattern}`"));
     }
+    if group_nodes > MAX_PORTABLE_NODES {
+        return Err(nodes_err());
+    }
     Ok(out)
+}
+
+/// Validate `pattern` against the portable Kayo token-regex dialect without materializing a DFA.
+///
+/// # Errors
+/// Returns an error message when `pattern` is empty or outside the portable token-regex dialect.
+pub fn validate_portable_token_regex(pattern: &str) -> Result<(), String> {
+    if pattern.is_empty() {
+        return Err("empty token regex pattern".to_owned());
+    }
+    normalize_portable_token_regex(pattern).map(|_| ())
 }
 
 /// Compile a regex `pattern` into a deterministic, self-contained [`TokenDfa`].
@@ -917,7 +1045,7 @@ pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
     use regex_automata::hybrid::dfa::{self, DFA};
     use regex_automata::{Anchored, Input};
 
-    const MAX_DFA_STATES: usize = 1024;
+    const MAX_DFA_STATES: usize = 4096;
     if pattern.is_empty() {
         return Err("empty token regex pattern".to_owned());
     }

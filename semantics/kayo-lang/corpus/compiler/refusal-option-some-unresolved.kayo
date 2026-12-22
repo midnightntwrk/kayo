@@ -1,0 +1,4 @@
+// Refusal: `Option::Some(nope, 1)` reports `unresolved-name` before arity/type mismatch.
+fn f() -> Option<Int> {
+    Option::Some(nope, 1)
+}

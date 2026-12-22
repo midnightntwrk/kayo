@@ -1,6 +1,7 @@
 module
 public import KayoPrelude
 public import Spec.AstDecls
+public import Spec.EvalBaseDecls
 public import Spec.HelpersDecls
 
 @[expose] public section
@@ -31,6 +32,7 @@ structure CheckEnv where
   recovering : Bool
   private_items : (KayoMap String Bool)
   type_params : (KayoMap String (List String))
+  active_type_params : (KayoSet String)
   resource_floor : (Option String)
   struct_kinds : (KayoMap String String)
   struct_fields : (KayoMap String (List KFieldDecl))
@@ -39,17 +41,21 @@ structure CheckEnv where
   local_types : (KayoMap String KType)
   bound_vars : (KayoSet String)
   tapes_groups : (KayoMap String (List KTapeDecl))
+  seen_tapes_groups : (KayoSet String)
   tokens_groups : (KayoSet String)
+  seen_tokens_groups : (KayoSet String)
   tokens_group_names : (KayoMap String (List String))
   hooks : (KayoSet String)
-  effect_ops : (KayoMap String (List (String × UInt64)))
+  effect_ops : (KayoMap String (List (String × ((List KType) × KType))))
   queries : (KayoSet String)
   fns_ret : (KayoMap String KType)
   fn_args : (KayoMap String (List KType))
   generic_fns : (KayoMap String ((List String) × (List KType)))
   declared_machines : (KayoSet String)
+  seen_machines : (KayoSet String)
   machine_refines : (KayoMap String String)
   machine_items : (KayoMap String (List KMachineItem))
+  machine_decls : (KayoMap String KMachineDecl)
   machine_emits : (KayoMap String String)
   machines : (KayoMap String CheckedMachine)
 structure KChecked where

@@ -1,0 +1,11 @@
+// Multi-byte UTF-8 literals (2/3/4-byte) and negated UTF-8 character classes.
+check "«[^»]*»" "«hi»"
+check "«[^»]*»" "«a»b»"
+check "(?i)[^k»]" "»"
+check "(?i)[^k»]" "«"
+check "(?i)[^k»]" "K"
+check "※.*" "※note🦀"
+check "[é🦀]+" "é🦀"
+check "[\\xe9]" "é"
+check "[^\\xe9]" "é"
+check "[^\\xe9]" "a"

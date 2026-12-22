@@ -1,0 +1,127 @@
+[[mutation]]
+id = "negated-shorthand-allows-multibyte"
+misunderstanding = "Negated character classes containing \\d/\\w/\\s shorthands falsely accept non-ASCII bytes"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "        if has_unicode_shorthand {\n            re_neg_ascii_class(eff_ranges, false)"
+replace = "        if has_unicode_shorthand {\n            re_neg_ascii_class(eff_ranges, true)"
+
+[[mutation]]
+id = "utf8-negated-class-drops-exclusion"
+misunderstanding = "Negated UTF-8 character classes (`[^»]`) ignore excluded multibyte scalars"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "re_mk_alt(Re::Class(true, List::concat(eff_ranges, [(128, 255)])), Re::Utf8MbExcept(neg_mb))"
+replace = "re_neg_ascii_class(eff_ranges, true)"
+
+[[mutation]]
+id = "word-boundary-no-non-ascii-quit"
+misunderstanding = "\\b/\\B patterns do not quit on non-ASCII bytes elsewhere in the input"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "Option::Some(b) => if has_wb && b >= 128 {\n                    ReStepRes::Done(false)"
+replace = "Option::Some(b) => if false && has_wb && b >= 128 {\n                    ReStepRes::Done(false)"
+
+[[mutation]]
+id = "unicode-ws-ascii-only"
+misunderstanding = "\\s only matches ASCII whitespace instead of Unicode White_Space"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "Option::Some((re_mk_alt(Re::Class(false, [(9, 13), (32, 32)]), re_utf8_ws()), idx + 1))"
+replace = "Option::Some((Re::Class(false, [(9, 13), (32, 32)]), idx + 1))"
+
+[[mutation]]
+id = "case-insensitive-ignored-in-class"
+misunderstanding = "(?i) flag is ignored inside character classes"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "    let eff_ranges = if ci {\n        re_fold_ci_ranges(ranges)\n    } else {\n        ranges\n    };"
+replace = "    let eff_ranges = ranges;"
+
+[[mutation]]
+id = "inline-flag-leaks-past-group"
+misunderstanding = "Inline (?i) inside a group leaks out past the closing parenthesis"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "                                    ci: frame.ci,\n                                    dot_nl: frame.dot_nl,"
+replace = "                                    ci: st.ci,\n                                    dot_nl: st.dot_nl,"
+
+[[mutation]]
+id = "inline-flag-preserves-quant-target"
+misunderstanding = "Inline flag (?i) leaves the preceding atom quantifiable (`a(?i)*` accepted)"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "                            Option::Some(ReGroupHeader::Inline(ci2, dot2, next_idx)) => ReParseStep::More(new ReParseState {\n                                ..st,\n                                idx: next_idx,\n                                prefix: saved_prefix,\n                                last: Option::None,"
+replace = "                            Option::Some(ReGroupHeader::Inline(ci2, dot2, next_idx)) => ReParseStep::More(new ReParseState {\n                                ..st,\n                                idx: next_idx,\n                                prefix: st.prefix,\n                                last: st.last,"
+
+[[mutation]]
+id = "named-group-allows-leading-digit"
+misunderstanding = "Named capture groups allow a leading digit (`(?<0>a)`)"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "(!saw && ((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)) || (saw && re_is_word_byte(b))"
+replace = "re_is_word_byte(b)"
+
+[[mutation]]
+id = "angle-brackets-escapeable"
+misunderstanding = "\\< and \\> are treated as identity escapes instead of rejected"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "b != 60 && b != 62"
+replace = "true"
+
+[[mutation]]
+id = "repeat-bounds-inverted-accepted"
+misunderstanding = "Inverted brace quantifier `a{5,2}` is accepted instead of rejected"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "if min_over || max_over || max_n < min_n {"
+replace = "if min_over || max_over {"
+
+[[mutation]]
+id = "empty-pattern-accepted"
+misunderstanding = "Empty token regex pattern is accepted instead of rejected"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "    if len == 0 {\n        Option::None"
+replace = "    if false && len == 0 {\n        Option::None"
+
+[[mutation]]
+id = "dot-always-matches-newline"
+misunderstanding = "`.` matches newlines even when `(?s)` is off"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "if dot_nl {\n        re_mk_alt(Re::Class(false, [(0, 127)]), re_utf8_multibyte())"
+replace = "if true || dot_nl {\n        re_mk_alt(Re::Class(false, [(0, 127)]), re_utf8_multibyte())"
+
+[[mutation]]
+id = "repeat-cap-off-by-one"
+misunderstanding = "Repeat cap rejects valid `{256}` as overflow"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "if v > 256 {"
+replace = "if v > 255 {"
+
+[[mutation]]
+id = "brace-nesting-cap-relaxed"
+misunderstanding = "Brace-quantifier nesting depth cap allows > 64 stacked quantifiers"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "                        Option::Some(a) => {\n                            let d1 = st.last_depth + 1;\n                            if st.stack_len + d1 > 64 {"
+replace = "                        Option::Some(a) => {\n                            let d1 = st.last_depth + 1;\n                            if st.stack_len + d1 > 128 {"
+
+[[mutation]]
+id = "nesting-cap-relaxed"
+misunderstanding = "Nesting depth cap allows > 64 nested groups or stacked quantifiers"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "if sl2 + inner_depth > 64 {"
+replace = "if sl2 + inner_depth > 128 {"
+
+[[mutation]]
+id = "total-node-cap-relaxed"
+misunderstanding = "Whole-pattern node cap allows > 2048 combined nodes across adjacent quantifiers"
+[[mutation.edit]]
+file = "spec/regex.kayo"
+find = "if a > 2048 || b > 2048 || a + b > 2048 {"
+replace = "if a > 8192 || b > 8192 || a + b > 8192 {"

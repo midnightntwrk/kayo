@@ -1,0 +1,11 @@
+enum Ast {
+    A(Str),
+}
+
+grammar G : Str <-> Ast {
+    token W: Str = "a{300}";
+
+    Ast {
+        x:MissingNt <-> Ast::A(x);
+    }
+}

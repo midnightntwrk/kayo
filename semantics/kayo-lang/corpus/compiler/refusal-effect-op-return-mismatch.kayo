@@ -1,0 +1,14 @@
+// Refusal: effect operation return type mismatched with target tape type (`type-mismatch`).
+effect Bus {
+    fn read(addr: U8) -> U8;
+}
+
+machine M [Bus] {
+    tapes {
+        x: Bool,
+    }
+
+    rule r {
+        x: _ => Bus::read(1),
+    }
+}

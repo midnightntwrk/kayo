@@ -10,92 +10,92 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem re_repeat_exact_zero (a : Re) (n : UInt64) :
-    __kayo_fn_re_repeat_exact_fuel 0 a n = .timeout := rfl
+theorem re_balanced_alt_zero (xs : (List Re)) :
+    __kayo_fn_re_balanced_alt_fuel 0 xs = .timeout := rfl
 
-theorem re_repeat_exact_raw_succ (__k : Nat) (a : Re) (n : UInt64) :
-    runFuel kayo_re_repeat_exact_step (__k + 1) (.call_re_repeat_exact a n) =
-      tagOutcome kayo_re_repeat_exactOut.ret_re_repeat_exact (KayoProg.run (__kayo_body_re_repeat_exact a n) (runFuel kayo_re_repeat_exact_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_re_repeat_exact a n) (runFuel kayo_re_repeat_exact_step __k) kayo_re_repeat_exactOut.ret_re_repeat_exact
+theorem re_balanced_alt_raw_succ (__k : Nat) (xs : (List Re)) :
+    runFuel kayo_re_balanced_alt_step (__k + 1) (.call_re_balanced_alt xs) =
+      tagOutcome kayo_re_balanced_altOut.ret_re_balanced_alt (KayoProg.run (__kayo_body_re_balanced_alt xs) (runFuel kayo_re_balanced_alt_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_re_balanced_alt xs) (runFuel kayo_re_balanced_alt_step __k) kayo_re_balanced_altOut.ret_re_balanced_alt
 
-theorem re_repeat_exact_succ (__k : Nat) (a : Re) (n : UInt64) :
-    __kayo_fn_re_repeat_exact_fuel (__k + 1) a n = KayoProg.run (__kayo_body_re_repeat_exact a n) (runFuel kayo_re_repeat_exact_step __k) := by
-  unfold __kayo_fn_re_repeat_exact_fuel
-  rw [re_repeat_exact_raw_succ]
-  cases KayoProg.run (__kayo_body_re_repeat_exact a n) (runFuel kayo_re_repeat_exact_step __k) <;> rfl
+theorem re_balanced_alt_succ (__k : Nat) (xs : (List Re)) :
+    __kayo_fn_re_balanced_alt_fuel (__k + 1) xs = KayoProg.run (__kayo_body_re_balanced_alt xs) (runFuel kayo_re_balanced_alt_step __k) := by
+  unfold __kayo_fn_re_balanced_alt_fuel
+  rw [re_balanced_alt_raw_succ]
+  cases KayoProg.run (__kayo_body_re_balanced_alt xs) (runFuel kayo_re_balanced_alt_step __k) <;> rfl
 
-theorem re_repeat_exact_dispatch (__k : Nat) (a : Re) (n : UInt64) :
-    runFuel kayo_re_repeat_exact_step __k (.call_re_repeat_exact a n) = tagOutcome kayo_re_repeat_exactOut.ret_re_repeat_exact (__kayo_fn_re_repeat_exact_fuel __k a n) := by
+theorem re_balanced_alt_dispatch (__k : Nat) (xs : (List Re)) :
+    runFuel kayo_re_balanced_alt_step __k (.call_re_balanced_alt xs) = tagOutcome kayo_re_balanced_altOut.ret_re_balanced_alt (__kayo_fn_re_balanced_alt_fuel __k xs) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [re_repeat_exact_raw_succ, re_repeat_exact_succ]
+  | succ k => rw [re_balanced_alt_raw_succ, re_balanced_alt_succ]
 
-theorem re_repeat_exact_return_tag (__k : Nat) (a : Re) (n : UInt64) (__out : kayo_re_repeat_exactOut)
-    (__h : runFuel kayo_re_repeat_exact_step __k (.call_re_repeat_exact a n) = .ok __out) :
-    ∃ __v : Re, __out = .ret_re_repeat_exact __v ∧ __kayo_fn_re_repeat_exact_fuel __k a n = .ok __v := by
-  rw [re_repeat_exact_dispatch] at __h
-  cases __r : __kayo_fn_re_repeat_exact_fuel __k a n <;> rw [__r] at __h <;> cases __h
+theorem re_balanced_alt_return_tag (__k : Nat) (xs : (List Re)) (__out : kayo_re_balanced_altOut)
+    (__h : runFuel kayo_re_balanced_alt_step __k (.call_re_balanced_alt xs) = .ok __out) :
+    ∃ __v : Re, __out = .ret_re_balanced_alt __v ∧ __kayo_fn_re_balanced_alt_fuel __k xs = .ok __v := by
+  rw [re_balanced_alt_dispatch] at __h
+  cases __r : __kayo_fn_re_balanced_alt_fuel __k xs <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem re_repeat_exact_request_eval {ε : Type} (__k : Nat) (a : Re) (n : UInt64) :
-    KayoProg.eval (__kayo_req_re_repeat_exact (ε := ε) a n) (runFuel kayo_re_repeat_exact_step __k) =
-      match __kayo_fn_re_repeat_exact_fuel __k a n with
+theorem re_balanced_alt_request_eval {ε : Type} (__k : Nat) (xs : (List Re)) :
+    KayoProg.eval (__kayo_req_re_balanced_alt (ε := ε) xs) (runFuel kayo_re_balanced_alt_step __k) =
+      match __kayo_fn_re_balanced_alt_fuel __k xs with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_re_repeat_exact KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, re_repeat_exact_dispatch]
-  cases __kayo_fn_re_repeat_exact_fuel __k a n <;> rfl
+  unfold __kayo_req_re_balanced_alt KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, re_balanced_alt_dispatch]
+  cases __kayo_fn_re_balanced_alt_fuel __k xs <;> rfl
 
-theorem re_repeat_exact_request_run (__k : Nat) (a : Re) (n : UInt64) :
-    KayoProg.run (__kayo_req_re_repeat_exact (ε := Empty) a n) (runFuel kayo_re_repeat_exact_step __k) = __kayo_fn_re_repeat_exact_fuel __k a n := by
+theorem re_balanced_alt_request_run (__k : Nat) (xs : (List Re)) :
+    KayoProg.run (__kayo_req_re_balanced_alt (ε := Empty) xs) (runFuel kayo_re_balanced_alt_step __k) = __kayo_fn_re_balanced_alt_fuel __k xs := by
   unfold KayoProg.run
-  rw [re_repeat_exact_request_eval]
-  cases __kayo_fn_re_repeat_exact_fuel __k a n <;> rfl
+  rw [re_balanced_alt_request_eval]
+  cases __kayo_fn_re_balanced_alt_fuel __k xs <;> rfl
 
 
-theorem re_repeat_opt_zero (a : Re) (n : UInt64) :
-    __kayo_fn_re_repeat_opt_fuel 0 a n = .timeout := rfl
+theorem re_balanced_seq_zero (xs : (List Re)) :
+    __kayo_fn_re_balanced_seq_fuel 0 xs = .timeout := rfl
 
-theorem re_repeat_opt_raw_succ (__k : Nat) (a : Re) (n : UInt64) :
-    runFuel kayo_re_repeat_opt_step (__k + 1) (.call_re_repeat_opt a n) =
-      tagOutcome kayo_re_repeat_optOut.ret_re_repeat_opt (KayoProg.run (__kayo_body_re_repeat_opt a n) (runFuel kayo_re_repeat_opt_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_re_repeat_opt a n) (runFuel kayo_re_repeat_opt_step __k) kayo_re_repeat_optOut.ret_re_repeat_opt
+theorem re_balanced_seq_raw_succ (__k : Nat) (xs : (List Re)) :
+    runFuel kayo_re_balanced_seq_step (__k + 1) (.call_re_balanced_seq xs) =
+      tagOutcome kayo_re_balanced_seqOut.ret_re_balanced_seq (KayoProg.run (__kayo_body_re_balanced_seq xs) (runFuel kayo_re_balanced_seq_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_re_balanced_seq xs) (runFuel kayo_re_balanced_seq_step __k) kayo_re_balanced_seqOut.ret_re_balanced_seq
 
-theorem re_repeat_opt_succ (__k : Nat) (a : Re) (n : UInt64) :
-    __kayo_fn_re_repeat_opt_fuel (__k + 1) a n = KayoProg.run (__kayo_body_re_repeat_opt a n) (runFuel kayo_re_repeat_opt_step __k) := by
-  unfold __kayo_fn_re_repeat_opt_fuel
-  rw [re_repeat_opt_raw_succ]
-  cases KayoProg.run (__kayo_body_re_repeat_opt a n) (runFuel kayo_re_repeat_opt_step __k) <;> rfl
+theorem re_balanced_seq_succ (__k : Nat) (xs : (List Re)) :
+    __kayo_fn_re_balanced_seq_fuel (__k + 1) xs = KayoProg.run (__kayo_body_re_balanced_seq xs) (runFuel kayo_re_balanced_seq_step __k) := by
+  unfold __kayo_fn_re_balanced_seq_fuel
+  rw [re_balanced_seq_raw_succ]
+  cases KayoProg.run (__kayo_body_re_balanced_seq xs) (runFuel kayo_re_balanced_seq_step __k) <;> rfl
 
-theorem re_repeat_opt_dispatch (__k : Nat) (a : Re) (n : UInt64) :
-    runFuel kayo_re_repeat_opt_step __k (.call_re_repeat_opt a n) = tagOutcome kayo_re_repeat_optOut.ret_re_repeat_opt (__kayo_fn_re_repeat_opt_fuel __k a n) := by
+theorem re_balanced_seq_dispatch (__k : Nat) (xs : (List Re)) :
+    runFuel kayo_re_balanced_seq_step __k (.call_re_balanced_seq xs) = tagOutcome kayo_re_balanced_seqOut.ret_re_balanced_seq (__kayo_fn_re_balanced_seq_fuel __k xs) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [re_repeat_opt_raw_succ, re_repeat_opt_succ]
+  | succ k => rw [re_balanced_seq_raw_succ, re_balanced_seq_succ]
 
-theorem re_repeat_opt_return_tag (__k : Nat) (a : Re) (n : UInt64) (__out : kayo_re_repeat_optOut)
-    (__h : runFuel kayo_re_repeat_opt_step __k (.call_re_repeat_opt a n) = .ok __out) :
-    ∃ __v : Re, __out = .ret_re_repeat_opt __v ∧ __kayo_fn_re_repeat_opt_fuel __k a n = .ok __v := by
-  rw [re_repeat_opt_dispatch] at __h
-  cases __r : __kayo_fn_re_repeat_opt_fuel __k a n <;> rw [__r] at __h <;> cases __h
+theorem re_balanced_seq_return_tag (__k : Nat) (xs : (List Re)) (__out : kayo_re_balanced_seqOut)
+    (__h : runFuel kayo_re_balanced_seq_step __k (.call_re_balanced_seq xs) = .ok __out) :
+    ∃ __v : Re, __out = .ret_re_balanced_seq __v ∧ __kayo_fn_re_balanced_seq_fuel __k xs = .ok __v := by
+  rw [re_balanced_seq_dispatch] at __h
+  cases __r : __kayo_fn_re_balanced_seq_fuel __k xs <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem re_repeat_opt_request_eval {ε : Type} (__k : Nat) (a : Re) (n : UInt64) :
-    KayoProg.eval (__kayo_req_re_repeat_opt (ε := ε) a n) (runFuel kayo_re_repeat_opt_step __k) =
-      match __kayo_fn_re_repeat_opt_fuel __k a n with
+theorem re_balanced_seq_request_eval {ε : Type} (__k : Nat) (xs : (List Re)) :
+    KayoProg.eval (__kayo_req_re_balanced_seq (ε := ε) xs) (runFuel kayo_re_balanced_seq_step __k) =
+      match __kayo_fn_re_balanced_seq_fuel __k xs with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_re_repeat_opt KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, re_repeat_opt_dispatch]
-  cases __kayo_fn_re_repeat_opt_fuel __k a n <;> rfl
+  unfold __kayo_req_re_balanced_seq KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, re_balanced_seq_dispatch]
+  cases __kayo_fn_re_balanced_seq_fuel __k xs <;> rfl
 
-theorem re_repeat_opt_request_run (__k : Nat) (a : Re) (n : UInt64) :
-    KayoProg.run (__kayo_req_re_repeat_opt (ε := Empty) a n) (runFuel kayo_re_repeat_opt_step __k) = __kayo_fn_re_repeat_opt_fuel __k a n := by
+theorem re_balanced_seq_request_run (__k : Nat) (xs : (List Re)) :
+    KayoProg.run (__kayo_req_re_balanced_seq (ε := Empty) xs) (runFuel kayo_re_balanced_seq_step __k) = __kayo_fn_re_balanced_seq_fuel __k xs := by
   unfold KayoProg.run
-  rw [re_repeat_opt_request_eval]
-  cases __kayo_fn_re_repeat_opt_fuel __k a n <;> rfl
+  rw [re_balanced_seq_request_eval]
+  cases __kayo_fn_re_balanced_seq_fuel __k xs <;> rfl
 
 
 theorem re_parse_u64_loop_zero (pat : String) (idx : UInt64) (len : UInt64) (acc : UInt64) (saw : Bool) (overflow : Bool) :

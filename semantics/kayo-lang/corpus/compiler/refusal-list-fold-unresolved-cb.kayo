@@ -1,0 +1,4 @@
+// Refusal: `List::fold` with an unresolved identifier callback resolves names first (`unresolved-name`).
+fn f() -> Int {
+    List::fold([1, 2], 0, nope)
+}

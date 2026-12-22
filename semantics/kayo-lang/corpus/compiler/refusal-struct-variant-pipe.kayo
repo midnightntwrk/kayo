@@ -1,0 +1,8 @@
+// Refusal: piping an argument into a struct-style enum variant (`type-mismatch`).
+enum E {
+    S { x: Int },
+}
+
+fn f() -> E {
+    1 |> E::S
+}

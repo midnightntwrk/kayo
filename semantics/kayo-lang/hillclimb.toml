@@ -1578,6 +1578,12 @@ entry = "public-tapes.kayo"
 expect = "ok:ok"
 
 [[program]]
+id = "visibility-public-refines"
+files = ["corpus/projects/public-refines/lib.kayo", "corpus/projects/public-refines/public-refines.kayo"]
+entry = "public-refines.kayo"
+expect = "ok:ok"
+
+[[program]]
 id = "visibility-private-tokens"
 files = ["corpus/projects/private-tokens/lib.kayo", "corpus/projects/private-tokens/private-tokens.kayo"]
 entry = "private-tokens.kayo"
@@ -2013,6 +2019,241 @@ expect = "refused:linear-field-borrow"
 id = "refusal-result-try-pipe-in-rule"
 file = "corpus/compiler/refusal-result-try-pipe-in-rule.kayo"
 expect = "refused:result-try-in-rule"
+
+[[program]]
+id = "refusal-struct-variant-call"
+file = "corpus/compiler/refusal-struct-variant-call.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-struct-variant-bare-path"
+file = "corpus/compiler/refusal-struct-variant-bare-path.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-struct-variant-pipe"
+file = "corpus/compiler/refusal-struct-variant-pipe.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-list-fold-arity"
+file = "corpus/compiler/refusal-list-fold-arity.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[program]]
+id = "refusal-list-fold-non-lambda"
+file = "corpus/compiler/refusal-list-fold-non-lambda.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-list-fold-unresolved-cb"
+file = "corpus/compiler/refusal-list-fold-unresolved-cb.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-option-some-arity"
+file = "corpus/compiler/refusal-option-some-arity.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-option-some-unresolved"
+file = "corpus/compiler/refusal-option-some-unresolved.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-variant-unresolved-before-arity"
+file = "corpus/compiler/refusal-variant-unresolved-before-arity.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-variant-unknown-path"
+file = "corpus/compiler/refusal-variant-unknown-path.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-variant-tuple-arg-type"
+file = "corpus/compiler/refusal-variant-tuple-arg-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-qual-struct-on-tuple-variant"
+file = "corpus/compiler/refusal-qual-struct-on-tuple-variant.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-qual-struct-missing-field"
+file = "corpus/compiler/refusal-qual-struct-missing-field.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-qual-struct-unknown-field"
+file = "corpus/compiler/refusal-qual-struct-unknown-field.kayo"
+expect = "refused:unknown-struct-field"
+
+[[program]]
+id = "refusal-qual-struct-unresolved-field"
+file = "corpus/compiler/refusal-qual-struct-unresolved-field.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-generic-enum-struct-missing-field"
+file = "corpus/compiler/refusal-generic-enum-struct-missing-field.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-generic-enum-struct-unknown-field"
+file = "corpus/compiler/refusal-generic-enum-struct-unknown-field.kayo"
+expect = "refused:unknown-struct-field"
+
+[[program]]
+id = "refusal-generic-enum-struct-dup-field"
+file = "corpus/compiler/refusal-generic-enum-struct-dup-field.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-effect-bare-path-arity"
+file = "corpus/compiler/refusal-effect-bare-path-arity.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[program]]
+id = "refusal-effect-call-arity"
+file = "corpus/compiler/refusal-effect-call-arity.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[program]]
+id = "refusal-multi-error-unresolved-priority"
+file = "corpus/compiler/refusal-multi-error-unresolved-priority.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-token-regex-non-portable-prop"
+file = "corpus/compiler/refusal-token-regex-non-portable-prop.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "refusal-token-regex-repeat-overflow"
+file = "corpus/compiler/refusal-token-regex-repeat-overflow.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "refusal-token-regex-after-type-error"
+file = "corpus/compiler/refusal-token-regex-after-type-error.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-inline-token-regex-after-unknown-nt"
+file = "corpus/compiler/refusal-inline-token-regex-after-unknown-nt.kayo"
+expect = "refused:unknown-nonterminal"
+
+[[program]]
+id = "refusal-unknown-token-type"
+file = "corpus/compiler/refusal-unknown-token-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-inline-unknown-token-type"
+file = "corpus/compiler/refusal-inline-unknown-token-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-refines-after-unresolved"
+file = "corpus/compiler/refusal-refines-after-unresolved.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-refines-forward-order"
+file = "corpus/compiler/refusal-refines-forward-order.kayo"
+expect = "refused:unknown-refines-base"
+
+[[program]]
+id = "refusal-generic-enum-concrete-arg-type"
+file = "corpus/compiler/refusal-generic-enum-concrete-arg-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-effect-op-arg-type"
+file = "corpus/compiler/refusal-effect-op-arg-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-guard-unresolved"
+file = "corpus/compiler/refusal-grammar-guard-unresolved.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-duplicate-variant-after-type-error"
+file = "corpus/compiler/refusal-duplicate-variant-after-type-error.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-tapes-group-forward-order"
+file = "corpus/compiler/refusal-tapes-group-forward-order.kayo"
+expect = "refused:unknown-tape"
+
+[[program]]
+id = "guard-bare-nonterm-binder"
+file = "corpus/compiler/guard-bare-nonterm-binder.kayo"
+expect = "ok:int(0)"
+
+[[program]]
+id = "refusal-grammar-guard-binder-conflict"
+file = "corpus/compiler/refusal-grammar-guard-binder-conflict.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-typed-call-arg-type"
+file = "corpus/compiler/refusal-grammar-typed-call-arg-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-byte-read-len-type"
+file = "corpus/compiler/refusal-grammar-byte-read-len-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-guard-tail-expr"
+file = "corpus/compiler/refusal-grammar-guard-tail-expr.kayo"
+expect = "refused:parse-error"
+
+[[program]]
+id = "refusal-cyclic-refines-before-typecheck"
+file = "corpus/compiler/refusal-cyclic-refines-before-typecheck.kayo"
+expect = "refused:cyclic-refines"
+
+[[program]]
+id = "refusal-forward-refines-write-type-mismatch"
+file = "corpus/compiler/refusal-forward-refines-write-type-mismatch.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-tapes-group-cycle"
+file = "corpus/compiler/refusal-tapes-group-cycle.kayo"
+expect = "refused:unknown-tapes-group"
+
+[[program]]
+id = "refusal-unknown-fn-param-type"
+file = "corpus/compiler/refusal-unknown-fn-param-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-generic-arity-mismatch"
+file = "corpus/compiler/refusal-generic-arity-mismatch.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-effect-op-return-mismatch"
+file = "corpus/compiler/refusal-effect-op-return-mismatch.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-generic-enum-ctor-mismatch"
+file = "corpus/compiler/refusal-generic-enum-ctor-mismatch.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "tokens-dfa-large-valid"
+file = "corpus/compiler/tokens-dfa-large-valid.kayo"
+expect = "ok:int(0)"
 
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
@@ -2939,6 +3180,76 @@ cases = [
     "syntax-refusal-bad-pipe-rhs",
     "refusal-linear-field-borrow-pipe",
     "refusal-result-try-pipe-in-rule",
+]
+
+[[obligation]]
+id = "regression:static-checker-variants-and-builtins"
+category = "Static Checker Parity"
+description = "Self-hosted 2-pass check.kayo matches Rust refusal codes on struct/tuple variants, Option::Some, List::fold, generic enum structs, effect-op arity, and multi-error name-resolution priority"
+cases = [
+    "refusal-struct-variant-call",
+    "refusal-struct-variant-bare-path",
+    "refusal-struct-variant-pipe",
+    "refusal-list-fold-arity",
+    "refusal-list-fold-non-lambda",
+    "refusal-list-fold-unresolved-cb",
+    "refusal-option-some-arity",
+    "refusal-option-some-unresolved",
+    "refusal-variant-unresolved-before-arity",
+    "refusal-variant-unknown-path",
+    "refusal-variant-tuple-arg-type",
+    "refusal-qual-struct-on-tuple-variant",
+    "refusal-qual-struct-missing-field",
+    "refusal-qual-struct-unknown-field",
+    "refusal-qual-struct-unresolved-field",
+    "refusal-generic-enum-struct-missing-field",
+    "refusal-generic-enum-struct-unknown-field",
+    "refusal-generic-enum-struct-dup-field",
+    "refusal-effect-bare-path-arity",
+    "refusal-effect-call-arity",
+    "refusal-multi-error-unresolved-priority",
+]
+
+[[obligation]]
+id = "regression:check-token-regex-portable-dialect"
+category = "Static Checker Parity"
+description = "Self-hosted check.kayo validates grammar token regexes against the portable Kayo regex dialect (matching Rust parse-error refusal)"
+refusals = ["parse-error"]
+cases = [
+    "refusal-token-regex-non-portable-prop",
+    "refusal-token-regex-repeat-overflow",
+]
+
+[[obligation]]
+id = "regression:three-pass-checker-and-guard-parity"
+category = "Static Checker Parity"
+description = "Self-hosted 3-pass check.kayo (resolve -> typecheck -> declaration-order structural checks) matches Rust multi-error ordering, token type checks, generic-enum/effect-op arg & return types, refines/tapes-group cycles & cross-module refines, type-existence/arity validation, and grammar guard syntax & typing"
+cases = [
+    "refusal-token-regex-after-type-error",
+    "refusal-inline-token-regex-after-unknown-nt",
+    "refusal-unknown-token-type",
+    "refusal-inline-unknown-token-type",
+    "refusal-refines-after-unresolved",
+    "refusal-refines-forward-order",
+    "refusal-generic-enum-concrete-arg-type",
+    "refusal-effect-op-arg-type",
+    "refusal-grammar-guard-unresolved",
+    "refusal-duplicate-variant-after-type-error",
+    "refusal-tapes-group-forward-order",
+    "guard-bare-nonterm-binder",
+    "refusal-grammar-guard-binder-conflict",
+    "refusal-grammar-typed-call-arg-type",
+    "refusal-grammar-byte-read-len-type",
+    "refusal-grammar-guard-tail-expr",
+    "refusal-cyclic-refines-before-typecheck",
+    "refusal-forward-refines-write-type-mismatch",
+    "refusal-tapes-group-cycle",
+    "refusal-unknown-fn-param-type",
+    "refusal-generic-arity-mismatch",
+    "refusal-effect-op-return-mismatch",
+    "refusal-generic-enum-ctor-mismatch",
+    "tokens-dfa-large-valid",
+    "visibility-public-refines",
 ]
 
 [coverage]

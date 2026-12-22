@@ -1,0 +1,11 @@
+machine Child refines Base {
+    rule bump {
+        x: 0 => 1,
+    }
+}
+
+machine Base {
+    tapes {
+        x: Int,
+    }
+}

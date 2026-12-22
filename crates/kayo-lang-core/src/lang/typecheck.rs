@@ -1171,9 +1171,12 @@ impl<'a> TypeChecker<'a, '_> {
                 GrammarItemDecl::Rule { items, guard, .. } => {
                     self.grammar_rule(items, guard.as_deref(), scope)?;
                 }
-                GrammarItemDecl::InlineToken(_)
-                | GrammarItemDecl::Precedence { .. }
-                | GrammarItemDecl::Format { .. } => {}
+                GrammarItemDecl::InlineToken(td) => {
+                    if let Some(ty) = &td.ty {
+                        self.validate_type_expr(ty, td.span)?;
+                    }
+                }
+                GrammarItemDecl::Precedence { .. } | GrammarItemDecl::Format { .. } => {}
             }
         }
         Ok(())
