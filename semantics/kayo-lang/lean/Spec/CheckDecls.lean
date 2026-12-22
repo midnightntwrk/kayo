@@ -52,8 +52,6 @@ structure CheckEnv where
   fn_args : (KayoMap String (List KType))
   generic_fns : (KayoMap String ((List String) × (List KType)))
   declared_machines : (KayoSet String)
-  seen_machines : (KayoSet String)
-  machine_refines : (KayoMap String String)
   machine_items : (KayoMap String (List KMachineItem))
   machine_decls : (KayoMap String KMachineDecl)
   machine_emits : (KayoMap String String)
@@ -73,5 +71,13 @@ inductive SubValShape where
   | OptTuple : (List SubValShape) → SubValShape
   | MapOf : String → SubValShape
   | PoolOf : String → SubValShape
+structure V2Decls where
+  abis : (KayoMap String ((List KGenericParam) × (List KAbiItem)))
+  machines : (KayoMap String KMachineDecl)
+  kinds : (KayoSet String)
+  variants : (KayoMap String (List String))
+  relations : (KayoMap String (List KType))
+  rel_flags : (List (String × Bool))
+  fns : (KayoMap String ((List KType) × KType))
 
 end KayoSpec

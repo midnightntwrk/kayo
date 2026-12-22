@@ -10,180 +10,136 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem scan_hex_end_zero (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_hex_end_fuel 0 s idx len = .timeout := rfl
+theorem val_lists_eq_zero (xs : (List KVal)) (ys : (List KVal)) :
+    __kayo_fn_val_lists_eq_fuel 0 xs ys = .timeout := rfl
 
-theorem scan_hex_end_raw_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_hex_end_step (__k + 1) (.call_scan_hex_end s idx len) =
-      tagOutcome kayo_scan_hex_endOut.ret_scan_hex_end (KayoProg.run (__kayo_body_scan_hex_end s idx len) (runFuel kayo_scan_hex_end_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_scan_hex_end s idx len) (runFuel kayo_scan_hex_end_step __k) kayo_scan_hex_endOut.ret_scan_hex_end
+theorem val_lists_eq_raw_succ (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    runFuel kayo_val_lists_eq_step (__k + 1) (.call_val_lists_eq xs ys) =
+      tagOutcome kayo_val_lists_eqOut.ret_val_lists_eq (KayoProg.run (__kayo_body_val_lists_eq xs ys) (runFuel kayo_val_lists_eq_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_val_lists_eq xs ys) (runFuel kayo_val_lists_eq_step __k) kayo_val_lists_eqOut.ret_val_lists_eq
 
-theorem scan_hex_end_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_hex_end_fuel (__k + 1) s idx len = KayoProg.run (__kayo_body_scan_hex_end s idx len) (runFuel kayo_scan_hex_end_step __k) := by
-  unfold __kayo_fn_scan_hex_end_fuel
-  rw [scan_hex_end_raw_succ]
-  cases KayoProg.run (__kayo_body_scan_hex_end s idx len) (runFuel kayo_scan_hex_end_step __k) <;> rfl
+theorem val_lists_eq_succ (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    __kayo_fn_val_lists_eq_fuel (__k + 1) xs ys = KayoProg.run (__kayo_body_val_lists_eq xs ys) (runFuel kayo_val_lists_eq_step __k) := by
+  unfold __kayo_fn_val_lists_eq_fuel
+  rw [val_lists_eq_raw_succ]
+  cases KayoProg.run (__kayo_body_val_lists_eq xs ys) (runFuel kayo_val_lists_eq_step __k) <;> rfl
 
-theorem scan_hex_end_dispatch (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_hex_end_step __k (.call_scan_hex_end s idx len) = tagOutcome kayo_scan_hex_endOut.ret_scan_hex_end (__kayo_fn_scan_hex_end_fuel __k s idx len) := by
+theorem val_lists_eq_dispatch (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    runFuel kayo_val_lists_eq_step __k (.call_val_lists_eq xs ys) = tagOutcome kayo_val_lists_eqOut.ret_val_lists_eq (__kayo_fn_val_lists_eq_fuel __k xs ys) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [scan_hex_end_raw_succ, scan_hex_end_succ]
+  | succ k => rw [val_lists_eq_raw_succ, val_lists_eq_succ]
 
-theorem scan_hex_end_return_tag (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_scan_hex_endOut)
-    (__h : runFuel kayo_scan_hex_end_step __k (.call_scan_hex_end s idx len) = .ok __out) :
-    ∃ __v : UInt64, __out = .ret_scan_hex_end __v ∧ __kayo_fn_scan_hex_end_fuel __k s idx len = .ok __v := by
-  rw [scan_hex_end_dispatch] at __h
-  cases __r : __kayo_fn_scan_hex_end_fuel __k s idx len <;> rw [__r] at __h <;> cases __h
+theorem val_lists_eq_return_tag (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) (__out : kayo_val_lists_eqOut)
+    (__h : runFuel kayo_val_lists_eq_step __k (.call_val_lists_eq xs ys) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_val_lists_eq __v ∧ __kayo_fn_val_lists_eq_fuel __k xs ys = .ok __v := by
+  rw [val_lists_eq_dispatch] at __h
+  cases __r : __kayo_fn_val_lists_eq_fuel __k xs ys <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem scan_hex_end_request_eval {ε : Type} (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.eval (__kayo_req_scan_hex_end (ε := ε) s idx len) (runFuel kayo_scan_hex_end_step __k) =
-      match __kayo_fn_scan_hex_end_fuel __k s idx len with
+theorem val_lists_eq_request_eval {ε : Type} (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    KayoProg.eval (__kayo_req_val_lists_eq (ε := ε) xs ys) (runFuel kayo_val_lists_eq_step __k) =
+      match __kayo_fn_val_lists_eq_fuel __k xs ys with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_scan_hex_end KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, scan_hex_end_dispatch]
-  cases __kayo_fn_scan_hex_end_fuel __k s idx len <;> rfl
+  unfold __kayo_req_val_lists_eq KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, val_lists_eq_dispatch]
+  cases __kayo_fn_val_lists_eq_fuel __k xs ys <;> rfl
 
-theorem scan_hex_end_request_run (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.run (__kayo_req_scan_hex_end (ε := Empty) s idx len) (runFuel kayo_scan_hex_end_step __k) = __kayo_fn_scan_hex_end_fuel __k s idx len := by
+theorem val_lists_eq_request_run (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    KayoProg.run (__kayo_req_val_lists_eq (ε := Empty) xs ys) (runFuel kayo_val_lists_eq_step __k) = __kayo_fn_val_lists_eq_fuel __k xs ys := by
   unfold KayoProg.run
-  rw [scan_hex_end_request_eval]
-  cases __kayo_fn_scan_hex_end_fuel __k s idx len <;> rfl
+  rw [val_lists_eq_request_eval]
+  cases __kayo_fn_val_lists_eq_fuel __k xs ys <;> rfl
 
 
-theorem scan_ident_end_zero (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_ident_end_fuel 0 s idx len = .timeout := rfl
+theorem val_field_maps_eq_zero (es : (List (String × KVal))) (other : (KayoMap String KVal)) :
+    __kayo_fn_val_field_maps_eq_fuel 0 es other = .timeout := rfl
 
-theorem scan_ident_end_raw_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_ident_end_step (__k + 1) (.call_scan_ident_end s idx len) =
-      tagOutcome kayo_scan_ident_endOut.ret_scan_ident_end (KayoProg.run (__kayo_body_scan_ident_end s idx len) (runFuel kayo_scan_ident_end_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_scan_ident_end s idx len) (runFuel kayo_scan_ident_end_step __k) kayo_scan_ident_endOut.ret_scan_ident_end
+theorem val_field_maps_eq_raw_succ (__k : Nat) (es : (List (String × KVal))) (other : (KayoMap String KVal)) :
+    runFuel kayo_val_lists_eq_step (__k + 1) (.call_val_field_maps_eq es other) =
+      tagOutcome kayo_val_lists_eqOut.ret_val_field_maps_eq (KayoProg.run (__kayo_body_val_field_maps_eq es other) (runFuel kayo_val_lists_eq_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_val_field_maps_eq es other) (runFuel kayo_val_lists_eq_step __k) kayo_val_lists_eqOut.ret_val_field_maps_eq
 
-theorem scan_ident_end_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_ident_end_fuel (__k + 1) s idx len = KayoProg.run (__kayo_body_scan_ident_end s idx len) (runFuel kayo_scan_ident_end_step __k) := by
-  unfold __kayo_fn_scan_ident_end_fuel
-  rw [scan_ident_end_raw_succ]
-  cases KayoProg.run (__kayo_body_scan_ident_end s idx len) (runFuel kayo_scan_ident_end_step __k) <;> rfl
+theorem val_field_maps_eq_succ (__k : Nat) (es : (List (String × KVal))) (other : (KayoMap String KVal)) :
+    __kayo_fn_val_field_maps_eq_fuel (__k + 1) es other = KayoProg.run (__kayo_body_val_field_maps_eq es other) (runFuel kayo_val_lists_eq_step __k) := by
+  unfold __kayo_fn_val_field_maps_eq_fuel
+  rw [val_field_maps_eq_raw_succ]
+  cases KayoProg.run (__kayo_body_val_field_maps_eq es other) (runFuel kayo_val_lists_eq_step __k) <;> rfl
 
-theorem scan_ident_end_dispatch (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_ident_end_step __k (.call_scan_ident_end s idx len) = tagOutcome kayo_scan_ident_endOut.ret_scan_ident_end (__kayo_fn_scan_ident_end_fuel __k s idx len) := by
+theorem val_field_maps_eq_dispatch (__k : Nat) (es : (List (String × KVal))) (other : (KayoMap String KVal)) :
+    runFuel kayo_val_lists_eq_step __k (.call_val_field_maps_eq es other) = tagOutcome kayo_val_lists_eqOut.ret_val_field_maps_eq (__kayo_fn_val_field_maps_eq_fuel __k es other) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [scan_ident_end_raw_succ, scan_ident_end_succ]
+  | succ k => rw [val_field_maps_eq_raw_succ, val_field_maps_eq_succ]
 
-theorem scan_ident_end_return_tag (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_scan_ident_endOut)
-    (__h : runFuel kayo_scan_ident_end_step __k (.call_scan_ident_end s idx len) = .ok __out) :
-    ∃ __v : UInt64, __out = .ret_scan_ident_end __v ∧ __kayo_fn_scan_ident_end_fuel __k s idx len = .ok __v := by
-  rw [scan_ident_end_dispatch] at __h
-  cases __r : __kayo_fn_scan_ident_end_fuel __k s idx len <;> rw [__r] at __h <;> cases __h
+theorem val_field_maps_eq_return_tag (__k : Nat) (es : (List (String × KVal))) (other : (KayoMap String KVal)) (__out : kayo_val_lists_eqOut)
+    (__h : runFuel kayo_val_lists_eq_step __k (.call_val_field_maps_eq es other) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_val_field_maps_eq __v ∧ __kayo_fn_val_field_maps_eq_fuel __k es other = .ok __v := by
+  rw [val_field_maps_eq_dispatch] at __h
+  cases __r : __kayo_fn_val_field_maps_eq_fuel __k es other <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem scan_ident_end_request_eval {ε : Type} (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.eval (__kayo_req_scan_ident_end (ε := ε) s idx len) (runFuel kayo_scan_ident_end_step __k) =
-      match __kayo_fn_scan_ident_end_fuel __k s idx len with
+theorem val_field_maps_eq_request_eval {ε : Type} (__k : Nat) (es : (List (String × KVal))) (other : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_val_field_maps_eq (ε := ε) es other) (runFuel kayo_val_lists_eq_step __k) =
+      match __kayo_fn_val_field_maps_eq_fuel __k es other with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_scan_ident_end KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, scan_ident_end_dispatch]
-  cases __kayo_fn_scan_ident_end_fuel __k s idx len <;> rfl
+  unfold __kayo_req_val_field_maps_eq KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, val_field_maps_eq_dispatch]
+  cases __kayo_fn_val_field_maps_eq_fuel __k es other <;> rfl
 
-theorem scan_ident_end_request_run (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.run (__kayo_req_scan_ident_end (ε := Empty) s idx len) (runFuel kayo_scan_ident_end_step __k) = __kayo_fn_scan_ident_end_fuel __k s idx len := by
+theorem val_field_maps_eq_request_run (__k : Nat) (es : (List (String × KVal))) (other : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_val_field_maps_eq (ε := Empty) es other) (runFuel kayo_val_lists_eq_step __k) = __kayo_fn_val_field_maps_eq_fuel __k es other := by
   unfold KayoProg.run
-  rw [scan_ident_end_request_eval]
-  cases __kayo_fn_scan_ident_end_fuel __k s idx len <;> rfl
+  rw [val_field_maps_eq_request_eval]
+  cases __kayo_fn_val_field_maps_eq_fuel __k es other <;> rfl
 
 
-theorem scan_line_comment_end_zero (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_line_comment_end_fuel 0 s idx len = .timeout := rfl
+theorem vals_eq_zero (a : KVal) (b : KVal) :
+    __kayo_fn_vals_eq_fuel 0 a b = .timeout := rfl
 
-theorem scan_line_comment_end_raw_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_line_comment_end_step (__k + 1) (.call_scan_line_comment_end s idx len) =
-      tagOutcome kayo_scan_line_comment_endOut.ret_scan_line_comment_end (KayoProg.run (__kayo_body_scan_line_comment_end s idx len) (runFuel kayo_scan_line_comment_end_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_scan_line_comment_end s idx len) (runFuel kayo_scan_line_comment_end_step __k) kayo_scan_line_comment_endOut.ret_scan_line_comment_end
+theorem vals_eq_raw_succ (__k : Nat) (a : KVal) (b : KVal) :
+    runFuel kayo_val_lists_eq_step (__k + 1) (.call_vals_eq a b) =
+      tagOutcome kayo_val_lists_eqOut.ret_vals_eq (KayoProg.run (__kayo_body_vals_eq a b) (runFuel kayo_val_lists_eq_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_vals_eq a b) (runFuel kayo_val_lists_eq_step __k) kayo_val_lists_eqOut.ret_vals_eq
 
-theorem scan_line_comment_end_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_line_comment_end_fuel (__k + 1) s idx len = KayoProg.run (__kayo_body_scan_line_comment_end s idx len) (runFuel kayo_scan_line_comment_end_step __k) := by
-  unfold __kayo_fn_scan_line_comment_end_fuel
-  rw [scan_line_comment_end_raw_succ]
-  cases KayoProg.run (__kayo_body_scan_line_comment_end s idx len) (runFuel kayo_scan_line_comment_end_step __k) <;> rfl
+theorem vals_eq_succ (__k : Nat) (a : KVal) (b : KVal) :
+    __kayo_fn_vals_eq_fuel (__k + 1) a b = KayoProg.run (__kayo_body_vals_eq a b) (runFuel kayo_val_lists_eq_step __k) := by
+  unfold __kayo_fn_vals_eq_fuel
+  rw [vals_eq_raw_succ]
+  cases KayoProg.run (__kayo_body_vals_eq a b) (runFuel kayo_val_lists_eq_step __k) <;> rfl
 
-theorem scan_line_comment_end_dispatch (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_line_comment_end_step __k (.call_scan_line_comment_end s idx len) = tagOutcome kayo_scan_line_comment_endOut.ret_scan_line_comment_end (__kayo_fn_scan_line_comment_end_fuel __k s idx len) := by
+theorem vals_eq_dispatch (__k : Nat) (a : KVal) (b : KVal) :
+    runFuel kayo_val_lists_eq_step __k (.call_vals_eq a b) = tagOutcome kayo_val_lists_eqOut.ret_vals_eq (__kayo_fn_vals_eq_fuel __k a b) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [scan_line_comment_end_raw_succ, scan_line_comment_end_succ]
+  | succ k => rw [vals_eq_raw_succ, vals_eq_succ]
 
-theorem scan_line_comment_end_return_tag (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_scan_line_comment_endOut)
-    (__h : runFuel kayo_scan_line_comment_end_step __k (.call_scan_line_comment_end s idx len) = .ok __out) :
-    ∃ __v : UInt64, __out = .ret_scan_line_comment_end __v ∧ __kayo_fn_scan_line_comment_end_fuel __k s idx len = .ok __v := by
-  rw [scan_line_comment_end_dispatch] at __h
-  cases __r : __kayo_fn_scan_line_comment_end_fuel __k s idx len <;> rw [__r] at __h <;> cases __h
+theorem vals_eq_return_tag (__k : Nat) (a : KVal) (b : KVal) (__out : kayo_val_lists_eqOut)
+    (__h : runFuel kayo_val_lists_eq_step __k (.call_vals_eq a b) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_vals_eq __v ∧ __kayo_fn_vals_eq_fuel __k a b = .ok __v := by
+  rw [vals_eq_dispatch] at __h
+  cases __r : __kayo_fn_vals_eq_fuel __k a b <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem scan_line_comment_end_request_eval {ε : Type} (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.eval (__kayo_req_scan_line_comment_end (ε := ε) s idx len) (runFuel kayo_scan_line_comment_end_step __k) =
-      match __kayo_fn_scan_line_comment_end_fuel __k s idx len with
+theorem vals_eq_request_eval {ε : Type} (__k : Nat) (a : KVal) (b : KVal) :
+    KayoProg.eval (__kayo_req_vals_eq (ε := ε) a b) (runFuel kayo_val_lists_eq_step __k) =
+      match __kayo_fn_vals_eq_fuel __k a b with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_scan_line_comment_end KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, scan_line_comment_end_dispatch]
-  cases __kayo_fn_scan_line_comment_end_fuel __k s idx len <;> rfl
+  unfold __kayo_req_vals_eq KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, vals_eq_dispatch]
+  cases __kayo_fn_vals_eq_fuel __k a b <;> rfl
 
-theorem scan_line_comment_end_request_run (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.run (__kayo_req_scan_line_comment_end (ε := Empty) s idx len) (runFuel kayo_scan_line_comment_end_step __k) = __kayo_fn_scan_line_comment_end_fuel __k s idx len := by
+theorem vals_eq_request_run (__k : Nat) (a : KVal) (b : KVal) :
+    KayoProg.run (__kayo_req_vals_eq (ε := Empty) a b) (runFuel kayo_val_lists_eq_step __k) = __kayo_fn_vals_eq_fuel __k a b := by
   unfold KayoProg.run
-  rw [scan_line_comment_end_request_eval]
-  cases __kayo_fn_scan_line_comment_end_fuel __k s idx len <;> rfl
-
-
-theorem scan_str_lit_end_zero (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_str_lit_end_fuel 0 s idx len = .timeout := rfl
-
-theorem scan_str_lit_end_raw_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_str_lit_end_step (__k + 1) (.call_scan_str_lit_end s idx len) =
-      tagOutcome kayo_scan_str_lit_endOut.ret_scan_str_lit_end (KayoProg.run (__kayo_body_scan_str_lit_end s idx len) (runFuel kayo_scan_str_lit_end_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_scan_str_lit_end s idx len) (runFuel kayo_scan_str_lit_end_step __k) kayo_scan_str_lit_endOut.ret_scan_str_lit_end
-
-theorem scan_str_lit_end_succ (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    __kayo_fn_scan_str_lit_end_fuel (__k + 1) s idx len = KayoProg.run (__kayo_body_scan_str_lit_end s idx len) (runFuel kayo_scan_str_lit_end_step __k) := by
-  unfold __kayo_fn_scan_str_lit_end_fuel
-  rw [scan_str_lit_end_raw_succ]
-  cases KayoProg.run (__kayo_body_scan_str_lit_end s idx len) (runFuel kayo_scan_str_lit_end_step __k) <;> rfl
-
-theorem scan_str_lit_end_dispatch (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    runFuel kayo_scan_str_lit_end_step __k (.call_scan_str_lit_end s idx len) = tagOutcome kayo_scan_str_lit_endOut.ret_scan_str_lit_end (__kayo_fn_scan_str_lit_end_fuel __k s idx len) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [scan_str_lit_end_raw_succ, scan_str_lit_end_succ]
-
-theorem scan_str_lit_end_return_tag (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) (__out : kayo_scan_str_lit_endOut)
-    (__h : runFuel kayo_scan_str_lit_end_step __k (.call_scan_str_lit_end s idx len) = .ok __out) :
-    ∃ __v : UInt64, __out = .ret_scan_str_lit_end __v ∧ __kayo_fn_scan_str_lit_end_fuel __k s idx len = .ok __v := by
-  rw [scan_str_lit_end_dispatch] at __h
-  cases __r : __kayo_fn_scan_str_lit_end_fuel __k s idx len <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem scan_str_lit_end_request_eval {ε : Type} (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.eval (__kayo_req_scan_str_lit_end (ε := ε) s idx len) (runFuel kayo_scan_str_lit_end_step __k) =
-      match __kayo_fn_scan_str_lit_end_fuel __k s idx len with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_scan_str_lit_end KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, scan_str_lit_end_dispatch]
-  cases __kayo_fn_scan_str_lit_end_fuel __k s idx len <;> rfl
-
-theorem scan_str_lit_end_request_run (__k : Nat) (s : String) (idx : UInt64) (len : UInt64) :
-    KayoProg.run (__kayo_req_scan_str_lit_end (ε := Empty) s idx len) (runFuel kayo_scan_str_lit_end_step __k) = __kayo_fn_scan_str_lit_end_fuel __k s idx len := by
-  unfold KayoProg.run
-  rw [scan_str_lit_end_request_eval]
-  cases __kayo_fn_scan_str_lit_end_fuel __k s idx len <;> rfl
+  rw [vals_eq_request_eval]
+  cases __kayo_fn_vals_eq_fuel __k a b <;> rfl
 
 
 theorem obj_lex_loop_zero (s : String) (idx : UInt64) (len : UInt64) (lits : (List String)) (line_comments : Bool) (block_comments : Bool) (acc : (List String)) (fuel : UInt64) :

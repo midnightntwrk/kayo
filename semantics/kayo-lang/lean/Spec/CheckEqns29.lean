@@ -1,36 +1,5 @@
 module
 public import Spec.Check
-public import Spec.EvalBaseEqns
-public import Spec.HelpersEqns
-public import Spec.CheckEqns0
-public import Spec.CheckEqns1
-public import Spec.CheckEqns2
-public import Spec.CheckEqns3
-public import Spec.CheckEqns4
-public import Spec.CheckEqns5
-public import Spec.CheckEqns6
-public import Spec.CheckEqns7
-public import Spec.CheckEqns8
-public import Spec.CheckEqns9
-public import Spec.CheckEqns10
-public import Spec.CheckEqns11
-public import Spec.CheckEqns12
-public import Spec.CheckEqns13
-public import Spec.CheckEqns14
-public import Spec.CheckEqns15
-public import Spec.CheckEqns16
-public import Spec.CheckEqns17
-public import Spec.CheckEqns18
-public import Spec.CheckEqns19
-public import Spec.CheckEqns20
-public import Spec.CheckEqns21
-public import Spec.CheckEqns22
-public import Spec.CheckEqns23
-public import Spec.CheckEqns24
-public import Spec.CheckEqns25
-public import Spec.CheckEqns26
-public import Spec.CheckEqns27
-public import Spec.CheckEqns28
 
 public section
 set_option autoImplicit false
@@ -41,39 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_expr_static_Unit (k : Nat) (env : CheckEnv) (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) .Unit env w r em hs = .ok (.ok ()) := by
-  rw [check_expr_static_succ]
-  rfl
+theorem desugar_opt_call_args_pipes_zero (oa : KOptCallArgs) :
+    __kayo_fn_desugar_opt_call_args_pipes_fuel 0 oa = .timeout := rfl
 
-theorem check_expr_static_Block (k : Nat) (b : KBlock) (env : CheckEnv)
-    (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) (.Block b) env w r em hs =
-      __kayo_fn_check_block_static_fuel k b env w r em hs := by
-  rw [check_expr_static_succ]
-  simp only [__kayo_body_check_expr_static, KayoBody.finish, KayoProg.run_finish, check_block_static_request_eval]
-  cases __kayo_fn_check_block_static_fuel k b env w r em hs <;> rfl
+theorem desugar_opt_call_args_pipes_raw_succ (__k : Nat) (oa : KOptCallArgs) :
+    runFuel kayo_desugar_opt_call_args_pipes_step (__k + 1) (.call_desugar_opt_call_args_pipes oa) =
+      tagOutcome kayo_desugar_opt_call_args_pipesOut.ret_desugar_opt_call_args_pipes (KayoProg.run (__kayo_body_desugar_opt_call_args_pipes oa) (runFuel kayo_desugar_opt_call_args_pipes_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_desugar_opt_call_args_pipes oa) (runFuel kayo_desugar_opt_call_args_pipes_step __k) kayo_desugar_opt_call_args_pipesOut.ret_desugar_opt_call_args_pipes
 
-theorem check_expr_static_Unconstrained (k : Nat) (t : KType) (env : CheckEnv)
-    (w r em : Bool) (hs : KayoSet String) :
-    __kayo_fn_check_expr_static_fuel (k + 1) (.Unconstrained t) env w r em hs =
-      __kayo_fn_visible_types [t] env := by
-  rw [check_expr_static_succ]
-  simp only [__kayo_body_check_expr_static]
-  cases __kayo_fn_visible_types [t] env <;> rfl
+theorem desugar_opt_call_args_pipes_succ (__k : Nat) (oa : KOptCallArgs) :
+    __kayo_fn_desugar_opt_call_args_pipes_fuel (__k + 1) oa = KayoProg.run (__kayo_body_desugar_opt_call_args_pipes oa) (runFuel kayo_desugar_opt_call_args_pipes_step __k) := by
+  unfold __kayo_fn_desugar_opt_call_args_pipes_fuel
+  rw [desugar_opt_call_args_pipes_raw_succ]
+  cases KayoProg.run (__kayo_body_desugar_opt_call_args_pipes oa) (runFuel kayo_desugar_opt_call_args_pipes_step __k) <;> rfl
 
-theorem normalize_pat_Var (k : Nat) (x : String) :
-    __kayo_fn_normalize_pat_fuel (k + 1) (.Var x) = .ok [(.Wild, [x], false)] := by
-  rw [normalize_pat_succ]
-  rfl
+theorem desugar_opt_call_args_pipes_dispatch (__k : Nat) (oa : KOptCallArgs) :
+    runFuel kayo_desugar_opt_call_args_pipes_step __k (.call_desugar_opt_call_args_pipes oa) = tagOutcome kayo_desugar_opt_call_args_pipesOut.ret_desugar_opt_call_args_pipes (__kayo_fn_desugar_opt_call_args_pipes_fuel __k oa) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [desugar_opt_call_args_pipes_raw_succ, desugar_opt_call_args_pipes_succ]
 
-theorem normalize_pat_Or (k : Nat) (l r : KPat) :
-    __kayo_fn_normalize_pat_fuel (k + 1) (.Or l r) =
-      (do let xs ← __kayo_fn_normalize_pat_fuel k l
-          let ys ← __kayo_fn_normalize_pat_fuel k r
-          pure (xs ++ ys)) := by
-  rw [normalize_pat_succ]
-  simp only [__kayo_body_normalize_pat, KayoProg.run_bind, normalize_pat_request_run]
-  cases __kayo_fn_normalize_pat_fuel k l <;> cases __kayo_fn_normalize_pat_fuel k r <;> rfl
+theorem desugar_opt_call_args_pipes_return_tag (__k : Nat) (oa : KOptCallArgs) (__out : kayo_desugar_opt_call_args_pipesOut)
+    (__h : runFuel kayo_desugar_opt_call_args_pipes_step __k (.call_desugar_opt_call_args_pipes oa) = .ok __out) :
+    ∃ __v : (Except String KOptCallArgs), __out = .ret_desugar_opt_call_args_pipes __v ∧ __kayo_fn_desugar_opt_call_args_pipes_fuel __k oa = .ok __v := by
+  rw [desugar_opt_call_args_pipes_dispatch] at __h
+  cases __r : __kayo_fn_desugar_opt_call_args_pipes_fuel __k oa <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem desugar_opt_call_args_pipes_request_eval {ε : Type} (__k : Nat) (oa : KOptCallArgs) :
+    KayoProg.eval (__kayo_req_desugar_opt_call_args_pipes (ε := ε) oa) (runFuel kayo_desugar_opt_call_args_pipes_step __k) =
+      match __kayo_fn_desugar_opt_call_args_pipes_fuel __k oa with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_desugar_opt_call_args_pipes KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, desugar_opt_call_args_pipes_dispatch]
+  cases __kayo_fn_desugar_opt_call_args_pipes_fuel __k oa <;> rfl
+
+theorem desugar_opt_call_args_pipes_request_run (__k : Nat) (oa : KOptCallArgs) :
+    KayoProg.run (__kayo_req_desugar_opt_call_args_pipes (ε := Empty) oa) (runFuel kayo_desugar_opt_call_args_pipes_step __k) = __kayo_fn_desugar_opt_call_args_pipes_fuel __k oa := by
+  unfold KayoProg.run
+  rw [desugar_opt_call_args_pipes_request_eval]
+  cases __kayo_fn_desugar_opt_call_args_pipes_fuel __k oa <;> rfl
+
 
 end KayoSpec

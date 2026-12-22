@@ -449,6 +449,54 @@ instance : KayoKeyOrd MaybeExpr := ⟨fun x y => __kayo_cmp_MaybeExpr x y == .lt
 instance : KayoCmp Node := ⟨__kayo_cmp_Node⟩
 instance : BEq Node := ⟨fun x y => __kayo_cmp_Node x y == .eq⟩
 instance : KayoKeyOrd Node := ⟨fun x y => __kayo_cmp_Node x y == .lt⟩
+def __kayo_cmp_Param (x y : Param) : Ordering :=
+  match x with
+  | .Arg a0 a1 => match y with | .Arg b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+instance : KayoCmp Param := ⟨__kayo_cmp_Param⟩
+instance : BEq Param := ⟨fun x y => __kayo_cmp_Param x y == .eq⟩
+instance : KayoKeyOrd Param := ⟨fun x y => __kayo_cmp_Param x y == .lt⟩
+def __kayo_cmp_CoreAbiFnSig (x y : CoreAbiFnSig) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreAbiFnSig := ⟨__kayo_cmp_CoreAbiFnSig⟩
+instance : BEq CoreAbiFnSig := ⟨fun x y => __kayo_cmp_CoreAbiFnSig x y == .eq⟩
+instance : KayoKeyOrd CoreAbiFnSig := ⟨fun x y => __kayo_cmp_CoreAbiFnSig x y == .lt⟩
+def __kayo_cmp_CoreAbiRuleSig (x y : CoreAbiRuleSig) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreAbiRuleSig := ⟨__kayo_cmp_CoreAbiRuleSig⟩
+instance : BEq CoreAbiRuleSig := ⟨fun x y => __kayo_cmp_CoreAbiRuleSig x y == .eq⟩
+instance : KayoKeyOrd CoreAbiRuleSig := ⟨fun x y => __kayo_cmp_CoreAbiRuleSig x y == .lt⟩
+def __kayo_tag_CoreGenericParam : CoreGenericParam → Nat
+  | .Type _ _ => 0
+  | .ConstNat _ => 1
+  | .RefBound _ _ _ => 2
+def __kayo_cmp_CoreGenericParam (x y : CoreGenericParam) : Ordering :=
+  match x with
+  | .Type a0 a1 => match y with | .Type b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 0 (__kayo_tag_CoreGenericParam y)
+  | .ConstNat a0 => match y with | .ConstNat b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_CoreGenericParam y)
+  | .RefBound a0 a1 a2 => match y with | .RefBound b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 2 (__kayo_tag_CoreGenericParam y)
+instance : KayoCmp CoreGenericParam := ⟨__kayo_cmp_CoreGenericParam⟩
+instance : BEq CoreGenericParam := ⟨fun x y => __kayo_cmp_CoreGenericParam x y == .eq⟩
+instance : KayoKeyOrd CoreGenericParam := ⟨fun x y => __kayo_cmp_CoreGenericParam x y == .lt⟩
+def __kayo_cmp_CoreUsingLawGroup (x y : CoreUsingLawGroup) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreUsingLawGroup := ⟨__kayo_cmp_CoreUsingLawGroup⟩
+instance : BEq CoreUsingLawGroup := ⟨fun x y => __kayo_cmp_CoreUsingLawGroup x y == .eq⟩
+instance : KayoKeyOrd CoreUsingLawGroup := ⟨fun x y => __kayo_cmp_CoreUsingLawGroup x y == .lt⟩
+def __kayo_cmp_CoreLawHeader (x y : CoreLawHeader) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreLawHeader := ⟨__kayo_cmp_CoreLawHeader⟩
+instance : BEq CoreLawHeader := ⟨fun x y => __kayo_cmp_CoreLawHeader x y == .eq⟩
+instance : KayoKeyOrd CoreLawHeader := ⟨fun x y => __kayo_cmp_CoreLawHeader x y == .lt⟩
+def __kayo_cmp_CoreAbi (x y : CoreAbi) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreAbi := ⟨__kayo_cmp_CoreAbi⟩
+instance : BEq CoreAbi := ⟨fun x y => __kayo_cmp_CoreAbi x y == .eq⟩
+instance : KayoKeyOrd CoreAbi := ⟨fun x y => __kayo_cmp_CoreAbi x y == .lt⟩
 def __kayo_cmp_CoreConst (x y : CoreConst) : Ordering :=
   match x with
   | .Const a0 a1 a2 => match y with | .Const b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
@@ -551,12 +599,6 @@ end
 instance : KayoCmp CoreVal := ⟨__kayo_cmp_CoreVal⟩
 instance : BEq CoreVal := ⟨fun x y => __kayo_cmp_CoreVal x y == .eq⟩
 instance : KayoKeyOrd CoreVal := ⟨fun x y => __kayo_cmp_CoreVal x y == .lt⟩
-def __kayo_cmp_Param (x y : Param) : Ordering :=
-  match x with
-  | .Arg a0 a1 => match y with | .Arg b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
-instance : KayoCmp Param := ⟨__kayo_cmp_Param⟩
-instance : BEq Param := ⟨fun x y => __kayo_cmp_Param x y == .eq⟩
-instance : KayoKeyOrd Param := ⟨fun x y => __kayo_cmp_Param x y == .lt⟩
 def __kayo_cmp_ParamName (x y : ParamName) : Ordering :=
   match x with
   | .Name a0 => match y with | .Name b0 => (KayoCmp.kCmp a0 b0)
@@ -617,6 +659,12 @@ def __kayo_cmp_CoreLaw (x y : CoreLaw) : Ordering :=
 instance : KayoCmp CoreLaw := ⟨__kayo_cmp_CoreLaw⟩
 instance : BEq CoreLaw := ⟨fun x y => __kayo_cmp_CoreLaw x y == .eq⟩
 instance : KayoKeyOrd CoreLaw := ⟨fun x y => __kayo_cmp_CoreLaw x y == .lt⟩
+def __kayo_cmp_CoreLawGroup (x y : CoreLawGroup) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreLawGroup := ⟨__kayo_cmp_CoreLawGroup⟩
+instance : BEq CoreLawGroup := ⟨fun x y => __kayo_cmp_CoreLawGroup x y == .eq⟩
+instance : KayoKeyOrd CoreLawGroup := ⟨fun x y => __kayo_cmp_CoreLawGroup x y == .lt⟩
 def __kayo_cmp_CoreStateTrans (x y : CoreStateTrans) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
@@ -677,6 +725,12 @@ def __kayo_cmp_CoreMachine (x y : CoreMachine) : Ordering :=
 instance : KayoCmp CoreMachine := ⟨__kayo_cmp_CoreMachine⟩
 instance : BEq CoreMachine := ⟨fun x y => __kayo_cmp_CoreMachine x y == .eq⟩
 instance : KayoKeyOrd CoreMachine := ⟨fun x y => __kayo_cmp_CoreMachine x y == .lt⟩
+def __kayo_cmp_CoreMachineHeader (x y : CoreMachineHeader) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreMachineHeader := ⟨__kayo_cmp_CoreMachineHeader⟩
+instance : BEq CoreMachineHeader := ⟨fun x y => __kayo_cmp_CoreMachineHeader x y == .eq⟩
+instance : KayoKeyOrd CoreMachineHeader := ⟨fun x y => __kayo_cmp_CoreMachineHeader x y == .lt⟩
 def __kayo_cmp_CoreMappingArm (x y : CoreMappingArm) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
@@ -747,6 +801,30 @@ def __kayo_cmp_CoreProgramFull (x y : CoreProgramFull) : Ordering :=
 instance : KayoCmp CoreProgramFull := ⟨__kayo_cmp_CoreProgramFull⟩
 instance : BEq CoreProgramFull := ⟨fun x y => __kayo_cmp_CoreProgramFull x y == .eq⟩
 instance : KayoKeyOrd CoreProgramFull := ⟨fun x y => __kayo_cmp_CoreProgramFull x y == .lt⟩
+def __kayo_cmp_CoreRefinement (x y : CoreRefinement) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (KayoCmp.kCmp a7 b7) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreRefinement := ⟨__kayo_cmp_CoreRefinement⟩
+instance : BEq CoreRefinement := ⟨fun x y => __kayo_cmp_CoreRefinement x y == .eq⟩
+instance : KayoKeyOrd CoreRefinement := ⟨fun x y => __kayo_cmp_CoreRefinement x y == .lt⟩
+def __kayo_cmp_CoreRelation (x y : CoreRelation) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp CoreRelation := ⟨__kayo_cmp_CoreRelation⟩
+instance : BEq CoreRelation := ⟨fun x y => __kayo_cmp_CoreRelation x y == .eq⟩
+instance : KayoKeyOrd CoreRelation := ⟨fun x y => __kayo_cmp_CoreRelation x y == .lt⟩
+def __kayo_cmp_CoreUseLawGroup (x y : CoreUseLawGroup) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreUseLawGroup := ⟨__kayo_cmp_CoreUseLawGroup⟩
+instance : BEq CoreUseLawGroup := ⟨fun x y => __kayo_cmp_CoreUseLawGroup x y == .eq⟩
+instance : KayoKeyOrd CoreUseLawGroup := ⟨fun x y => __kayo_cmp_CoreUseLawGroup x y == .lt⟩
+def __kayo_cmp_CoreProgramV2 (x y : CoreProgramV2) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (KayoCmp.kCmp a7 b7) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp CoreProgramV2 := ⟨__kayo_cmp_CoreProgramV2⟩
+instance : BEq CoreProgramV2 := ⟨fun x y => __kayo_cmp_CoreProgramV2 x y == .eq⟩
+instance : KayoKeyOrd CoreProgramV2 := ⟨fun x y => __kayo_cmp_CoreProgramV2 x y == .lt⟩
 def __kayo_cmp_CoreStep (x y : CoreStep) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)

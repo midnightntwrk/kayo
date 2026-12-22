@@ -185,6 +185,34 @@ inductive Node where
   | Is : CoreExpr → CorePat → Node
   | HookCall : String → String → (List CoreExpr) → Node
 end
+inductive Param where
+  | Arg : VarId → CoreTy → Param
+structure CoreAbiFnSig where
+  name : String
+  params : (List Param)
+  ret_ty : CoreTy
+structure CoreAbiRuleSig where
+  name : String
+  params : (List Param)
+  ret_ty : (Option CoreTy)
+inductive CoreGenericParam where
+  | Type : String → (Option CoreTy) → CoreGenericParam
+  | ConstNat : String → CoreGenericParam
+  | RefBound : String → CoreTy → CoreTy → CoreGenericParam
+structure CoreUsingLawGroup where
+  group : String
+  version : String
+  except : (List String)
+structure CoreLawHeader where
+  name : String
+  is_premise : Bool
+  using_groups : (List CoreUsingLawGroup)
+structure CoreAbi where
+  name : String
+  generic_params : (List CoreGenericParam)
+  fns : (List CoreAbiFnSig)
+  rules : (List CoreAbiRuleSig)
+  laws : (List CoreLawHeader)
 inductive CoreConst where
   | Const : String → CoreTy → CoreExpr → CoreConst
 structure CoreDeclMod where
@@ -207,8 +235,6 @@ inductive CoreVal where
   | Record : String → (KayoMap String CoreVal) → CoreVal
   | Ctor : String → String → (List CoreVal) → CoreVal
   | Variant : String → String → (KayoMap String CoreVal) → CoreVal
-inductive Param where
-  | Arg : VarId → CoreTy → Param
 inductive ParamName where
   | Name : String → ParamName
 inductive CoreFn where
@@ -242,6 +268,10 @@ inductive CoreLaw where
   | Expr : String → CoreExpr → CoreLaw
   | Steps : String → String → VarId → VarId → CoreExpr → CoreLaw
   | Runs : String → String → VarId → CoreExpr → CoreLaw
+structure CoreLawGroup where
+  name : String
+  version : String
+  laws : (List CoreLawHeader)
 structure CoreStateTrans where
   from_ctor : String
   from_pats : (List CorePat)
@@ -276,11 +306,15 @@ inductive Variant where
 structure CoreMachine where
   name : String
   emits_ty : (Option CoreTy)
-  refines_base : (Option String)
+  abi : (Option CoreTy)
   tape_decls : (List CoreTape)
   state_decls : (List Variant)
   terminals : (List String)
   rules : (List CoreRule)
+structure CoreMachineHeader where
+  name : String
+  generic_params : (List CoreGenericParam)
+  abi : (Option CoreTy)
 structure CoreMappingArm where
   src_pat : CorePat
   dst_pat : CorePat
@@ -335,6 +369,33 @@ structure CoreProgramFull where
   overlaps : (List CoreOverlap)
   modules : (List CoreModule)
   decl_modules : (List CoreDeclMod)
+structure CoreRefinement where
+  name : String
+  generic_params : (List CoreGenericParam)
+  impl_ty : CoreTy
+  spec_ty : CoreTy
+  map_relation : (Option String)
+  observes : (List String)
+  allow_undef : (List String)
+  using_groups : (List CoreUsingLawGroup)
+structure CoreRelation where
+  name : String
+  params : (List Param)
+  proof_only : Bool
+structure CoreUseLawGroup where
+  package : (Option String)
+  module : String
+  name : String
+  version : String
+structure CoreProgramV2 where
+  abis : (List CoreAbi)
+  law_groups : (List CoreLawGroup)
+  use_law_groups : (List CoreUseLawGroup)
+  relations : (List CoreRelation)
+  refinements : (List CoreRefinement)
+  transparent_fns : (List String)
+  law_headers : (List CoreLawHeader)
+  machine_headers : (List CoreMachineHeader)
 structure CoreStep where
   machine_name : String
   tape_vals : (KayoMap String CoreVal)

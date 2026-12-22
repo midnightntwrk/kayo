@@ -10,268 +10,180 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem match_tuple_pat_zero (ps : (List KPat)) (val : KVal) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_tuple_pat_fuel 0 ps val env = .timeout := rfl
+theorem instantiate_pat_list_zero (ps : (List KPat)) (env : (KayoMap String KVal)) (w : KWidth) :
+    __kayo_fn_instantiate_pat_list_fuel 0 ps env w = .timeout := rfl
 
-theorem match_tuple_pat_raw_succ (__k : Nat) (ps : (List KPat)) (val : KVal) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step (__k + 1) (.call_match_tuple_pat ps val env) =
-      tagOutcome kayo_match_tuple_patOut.ret_match_tuple_pat (KayoProg.run (__kayo_body_match_tuple_pat ps val env) (runFuel kayo_match_tuple_pat_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_match_tuple_pat ps val env) (runFuel kayo_match_tuple_pat_step __k) kayo_match_tuple_patOut.ret_match_tuple_pat
+theorem instantiate_pat_list_raw_succ (__k : Nat) (ps : (List KPat)) (env : (KayoMap String KVal)) (w : KWidth) :
+    runFuel kayo_instantiate_pat_list_step (__k + 1) (.call_instantiate_pat_list ps env w) =
+      tagOutcome kayo_instantiate_pat_listOut.ret_instantiate_pat_list (KayoProg.run (__kayo_body_instantiate_pat_list ps env w) (runFuel kayo_instantiate_pat_list_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_instantiate_pat_list ps env w) (runFuel kayo_instantiate_pat_list_step __k) kayo_instantiate_pat_listOut.ret_instantiate_pat_list
 
-theorem match_tuple_pat_succ (__k : Nat) (ps : (List KPat)) (val : KVal) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_tuple_pat_fuel (__k + 1) ps val env = KayoProg.run (__kayo_body_match_tuple_pat ps val env) (runFuel kayo_match_tuple_pat_step __k) := by
-  unfold __kayo_fn_match_tuple_pat_fuel
-  rw [match_tuple_pat_raw_succ]
-  cases KayoProg.run (__kayo_body_match_tuple_pat ps val env) (runFuel kayo_match_tuple_pat_step __k) <;> rfl
+theorem instantiate_pat_list_succ (__k : Nat) (ps : (List KPat)) (env : (KayoMap String KVal)) (w : KWidth) :
+    __kayo_fn_instantiate_pat_list_fuel (__k + 1) ps env w = KayoProg.run (__kayo_body_instantiate_pat_list ps env w) (runFuel kayo_instantiate_pat_list_step __k) := by
+  unfold __kayo_fn_instantiate_pat_list_fuel
+  rw [instantiate_pat_list_raw_succ]
+  cases KayoProg.run (__kayo_body_instantiate_pat_list ps env w) (runFuel kayo_instantiate_pat_list_step __k) <;> rfl
 
-theorem match_tuple_pat_dispatch (__k : Nat) (ps : (List KPat)) (val : KVal) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step __k (.call_match_tuple_pat ps val env) = tagOutcome kayo_match_tuple_patOut.ret_match_tuple_pat (__kayo_fn_match_tuple_pat_fuel __k ps val env) := by
+theorem instantiate_pat_list_dispatch (__k : Nat) (ps : (List KPat)) (env : (KayoMap String KVal)) (w : KWidth) :
+    runFuel kayo_instantiate_pat_list_step __k (.call_instantiate_pat_list ps env w) = tagOutcome kayo_instantiate_pat_listOut.ret_instantiate_pat_list (__kayo_fn_instantiate_pat_list_fuel __k ps env w) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [match_tuple_pat_raw_succ, match_tuple_pat_succ]
+  | succ k => rw [instantiate_pat_list_raw_succ, instantiate_pat_list_succ]
 
-theorem match_tuple_pat_return_tag (__k : Nat) (ps : (List KPat)) (val : KVal) (env : (KayoMap String KVal)) (__out : kayo_match_tuple_patOut)
-    (__h : runFuel kayo_match_tuple_pat_step __k (.call_match_tuple_pat ps val env) = .ok __out) :
-    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_match_tuple_pat __v ∧ __kayo_fn_match_tuple_pat_fuel __k ps val env = .ok __v := by
-  rw [match_tuple_pat_dispatch] at __h
-  cases __r : __kayo_fn_match_tuple_pat_fuel __k ps val env <;> rw [__r] at __h <;> cases __h
+theorem instantiate_pat_list_return_tag (__k : Nat) (ps : (List KPat)) (env : (KayoMap String KVal)) (w : KWidth) (__out : kayo_instantiate_pat_listOut)
+    (__h : runFuel kayo_instantiate_pat_list_step __k (.call_instantiate_pat_list ps env w) = .ok __out) :
+    ∃ __v : (Option (List KVal)), __out = .ret_instantiate_pat_list __v ∧ __kayo_fn_instantiate_pat_list_fuel __k ps env w = .ok __v := by
+  rw [instantiate_pat_list_dispatch] at __h
+  cases __r : __kayo_fn_instantiate_pat_list_fuel __k ps env w <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem match_tuple_pat_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) (val : KVal) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_match_tuple_pat (ε := ε) ps val env) (runFuel kayo_match_tuple_pat_step __k) =
-      match __kayo_fn_match_tuple_pat_fuel __k ps val env with
+theorem instantiate_pat_list_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) (env : (KayoMap String KVal)) (w : KWidth) :
+    KayoProg.eval (__kayo_req_instantiate_pat_list (ε := ε) ps env w) (runFuel kayo_instantiate_pat_list_step __k) =
+      match __kayo_fn_instantiate_pat_list_fuel __k ps env w with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_match_tuple_pat KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, match_tuple_pat_dispatch]
-  cases __kayo_fn_match_tuple_pat_fuel __k ps val env <;> rfl
+  unfold __kayo_req_instantiate_pat_list KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, instantiate_pat_list_dispatch]
+  cases __kayo_fn_instantiate_pat_list_fuel __k ps env w <;> rfl
 
-theorem match_tuple_pat_request_run (__k : Nat) (ps : (List KPat)) (val : KVal) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_match_tuple_pat (ε := Empty) ps val env) (runFuel kayo_match_tuple_pat_step __k) = __kayo_fn_match_tuple_pat_fuel __k ps val env := by
+theorem instantiate_pat_list_request_run (__k : Nat) (ps : (List KPat)) (env : (KayoMap String KVal)) (w : KWidth) :
+    KayoProg.run (__kayo_req_instantiate_pat_list (ε := Empty) ps env w) (runFuel kayo_instantiate_pat_list_step __k) = __kayo_fn_instantiate_pat_list_fuel __k ps env w := by
   unfold KayoProg.run
-  rw [match_tuple_pat_request_eval]
-  cases __kayo_fn_match_tuple_pat_fuel __k ps val env <;> rfl
+  rw [instantiate_pat_list_request_eval]
+  cases __kayo_fn_instantiate_pat_list_fuel __k ps env w <;> rfl
 
 
-theorem match_pat_list_zero (ps : (List KPat)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_pat_list_fuel 0 ps vs env = .timeout := rfl
+theorem instantiate_field_pats_zero (fps : (List KFieldPat)) (env : (KayoMap String KVal)) (w : KWidth) (acc : (KayoMap String KVal)) :
+    __kayo_fn_instantiate_field_pats_fuel 0 fps env w acc = .timeout := rfl
 
-theorem match_pat_list_raw_succ (__k : Nat) (ps : (List KPat)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step (__k + 1) (.call_match_pat_list ps vs env) =
-      tagOutcome kayo_match_tuple_patOut.ret_match_pat_list (KayoProg.run (__kayo_body_match_pat_list ps vs env) (runFuel kayo_match_tuple_pat_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_match_pat_list ps vs env) (runFuel kayo_match_tuple_pat_step __k) kayo_match_tuple_patOut.ret_match_pat_list
+theorem instantiate_field_pats_raw_succ (__k : Nat) (fps : (List KFieldPat)) (env : (KayoMap String KVal)) (w : KWidth) (acc : (KayoMap String KVal)) :
+    runFuel kayo_instantiate_pat_list_step (__k + 1) (.call_instantiate_field_pats fps env w acc) =
+      tagOutcome kayo_instantiate_pat_listOut.ret_instantiate_field_pats (KayoProg.run (__kayo_body_instantiate_field_pats fps env w acc) (runFuel kayo_instantiate_pat_list_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_instantiate_field_pats fps env w acc) (runFuel kayo_instantiate_pat_list_step __k) kayo_instantiate_pat_listOut.ret_instantiate_field_pats
 
-theorem match_pat_list_succ (__k : Nat) (ps : (List KPat)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_pat_list_fuel (__k + 1) ps vs env = KayoProg.run (__kayo_body_match_pat_list ps vs env) (runFuel kayo_match_tuple_pat_step __k) := by
-  unfold __kayo_fn_match_pat_list_fuel
-  rw [match_pat_list_raw_succ]
-  cases KayoProg.run (__kayo_body_match_pat_list ps vs env) (runFuel kayo_match_tuple_pat_step __k) <;> rfl
+theorem instantiate_field_pats_succ (__k : Nat) (fps : (List KFieldPat)) (env : (KayoMap String KVal)) (w : KWidth) (acc : (KayoMap String KVal)) :
+    __kayo_fn_instantiate_field_pats_fuel (__k + 1) fps env w acc = KayoProg.run (__kayo_body_instantiate_field_pats fps env w acc) (runFuel kayo_instantiate_pat_list_step __k) := by
+  unfold __kayo_fn_instantiate_field_pats_fuel
+  rw [instantiate_field_pats_raw_succ]
+  cases KayoProg.run (__kayo_body_instantiate_field_pats fps env w acc) (runFuel kayo_instantiate_pat_list_step __k) <;> rfl
 
-theorem match_pat_list_dispatch (__k : Nat) (ps : (List KPat)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step __k (.call_match_pat_list ps vs env) = tagOutcome kayo_match_tuple_patOut.ret_match_pat_list (__kayo_fn_match_pat_list_fuel __k ps vs env) := by
+theorem instantiate_field_pats_dispatch (__k : Nat) (fps : (List KFieldPat)) (env : (KayoMap String KVal)) (w : KWidth) (acc : (KayoMap String KVal)) :
+    runFuel kayo_instantiate_pat_list_step __k (.call_instantiate_field_pats fps env w acc) = tagOutcome kayo_instantiate_pat_listOut.ret_instantiate_field_pats (__kayo_fn_instantiate_field_pats_fuel __k fps env w acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [match_pat_list_raw_succ, match_pat_list_succ]
+  | succ k => rw [instantiate_field_pats_raw_succ, instantiate_field_pats_succ]
 
-theorem match_pat_list_return_tag (__k : Nat) (ps : (List KPat)) (vs : (List KVal)) (env : (KayoMap String KVal)) (__out : kayo_match_tuple_patOut)
-    (__h : runFuel kayo_match_tuple_pat_step __k (.call_match_pat_list ps vs env) = .ok __out) :
-    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_match_pat_list __v ∧ __kayo_fn_match_pat_list_fuel __k ps vs env = .ok __v := by
-  rw [match_pat_list_dispatch] at __h
-  cases __r : __kayo_fn_match_pat_list_fuel __k ps vs env <;> rw [__r] at __h <;> cases __h
+theorem instantiate_field_pats_return_tag (__k : Nat) (fps : (List KFieldPat)) (env : (KayoMap String KVal)) (w : KWidth) (acc : (KayoMap String KVal)) (__out : kayo_instantiate_pat_listOut)
+    (__h : runFuel kayo_instantiate_pat_list_step __k (.call_instantiate_field_pats fps env w acc) = .ok __out) :
+    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_instantiate_field_pats __v ∧ __kayo_fn_instantiate_field_pats_fuel __k fps env w acc = .ok __v := by
+  rw [instantiate_field_pats_dispatch] at __h
+  cases __r : __kayo_fn_instantiate_field_pats_fuel __k fps env w acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem match_pat_list_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_match_pat_list (ε := ε) ps vs env) (runFuel kayo_match_tuple_pat_step __k) =
-      match __kayo_fn_match_pat_list_fuel __k ps vs env with
+theorem instantiate_field_pats_request_eval {ε : Type} (__k : Nat) (fps : (List KFieldPat)) (env : (KayoMap String KVal)) (w : KWidth) (acc : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_instantiate_field_pats (ε := ε) fps env w acc) (runFuel kayo_instantiate_pat_list_step __k) =
+      match __kayo_fn_instantiate_field_pats_fuel __k fps env w acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_match_pat_list KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, match_pat_list_dispatch]
-  cases __kayo_fn_match_pat_list_fuel __k ps vs env <;> rfl
+  unfold __kayo_req_instantiate_field_pats KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, instantiate_field_pats_dispatch]
+  cases __kayo_fn_instantiate_field_pats_fuel __k fps env w acc <;> rfl
 
-theorem match_pat_list_request_run (__k : Nat) (ps : (List KPat)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_match_pat_list (ε := Empty) ps vs env) (runFuel kayo_match_tuple_pat_step __k) = __kayo_fn_match_pat_list_fuel __k ps vs env := by
+theorem instantiate_field_pats_request_run (__k : Nat) (fps : (List KFieldPat)) (env : (KayoMap String KVal)) (w : KWidth) (acc : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_instantiate_field_pats (ε := Empty) fps env w acc) (runFuel kayo_instantiate_pat_list_step __k) = __kayo_fn_instantiate_field_pats_fuel __k fps env w acc := by
   unfold KayoProg.run
-  rw [match_pat_list_request_eval]
-  cases __kayo_fn_match_pat_list_fuel __k ps vs env <;> rfl
+  rw [instantiate_field_pats_request_eval]
+  cases __kayo_fn_instantiate_field_pats_fuel __k fps env w acc <;> rfl
 
 
-theorem match_list_pat_elems_zero (es : (List KListPatElem)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_list_pat_elems_fuel 0 es vs env = .timeout := rfl
+theorem instantiate_pat_zero (pat : KPat) (env : (KayoMap String KVal)) (w : KWidth) :
+    __kayo_fn_instantiate_pat_fuel 0 pat env w = .timeout := rfl
 
-theorem match_list_pat_elems_raw_succ (__k : Nat) (es : (List KListPatElem)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step (__k + 1) (.call_match_list_pat_elems es vs env) =
-      tagOutcome kayo_match_tuple_patOut.ret_match_list_pat_elems (KayoProg.run (__kayo_body_match_list_pat_elems es vs env) (runFuel kayo_match_tuple_pat_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_match_list_pat_elems es vs env) (runFuel kayo_match_tuple_pat_step __k) kayo_match_tuple_patOut.ret_match_list_pat_elems
+theorem instantiate_pat_raw_succ (__k : Nat) (pat : KPat) (env : (KayoMap String KVal)) (w : KWidth) :
+    runFuel kayo_instantiate_pat_list_step (__k + 1) (.call_instantiate_pat pat env w) =
+      tagOutcome kayo_instantiate_pat_listOut.ret_instantiate_pat (KayoProg.run (__kayo_body_instantiate_pat pat env w) (runFuel kayo_instantiate_pat_list_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_instantiate_pat pat env w) (runFuel kayo_instantiate_pat_list_step __k) kayo_instantiate_pat_listOut.ret_instantiate_pat
 
-theorem match_list_pat_elems_succ (__k : Nat) (es : (List KListPatElem)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_list_pat_elems_fuel (__k + 1) es vs env = KayoProg.run (__kayo_body_match_list_pat_elems es vs env) (runFuel kayo_match_tuple_pat_step __k) := by
-  unfold __kayo_fn_match_list_pat_elems_fuel
-  rw [match_list_pat_elems_raw_succ]
-  cases KayoProg.run (__kayo_body_match_list_pat_elems es vs env) (runFuel kayo_match_tuple_pat_step __k) <;> rfl
+theorem instantiate_pat_succ (__k : Nat) (pat : KPat) (env : (KayoMap String KVal)) (w : KWidth) :
+    __kayo_fn_instantiate_pat_fuel (__k + 1) pat env w = KayoProg.run (__kayo_body_instantiate_pat pat env w) (runFuel kayo_instantiate_pat_list_step __k) := by
+  unfold __kayo_fn_instantiate_pat_fuel
+  rw [instantiate_pat_raw_succ]
+  cases KayoProg.run (__kayo_body_instantiate_pat pat env w) (runFuel kayo_instantiate_pat_list_step __k) <;> rfl
 
-theorem match_list_pat_elems_dispatch (__k : Nat) (es : (List KListPatElem)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step __k (.call_match_list_pat_elems es vs env) = tagOutcome kayo_match_tuple_patOut.ret_match_list_pat_elems (__kayo_fn_match_list_pat_elems_fuel __k es vs env) := by
+theorem instantiate_pat_dispatch (__k : Nat) (pat : KPat) (env : (KayoMap String KVal)) (w : KWidth) :
+    runFuel kayo_instantiate_pat_list_step __k (.call_instantiate_pat pat env w) = tagOutcome kayo_instantiate_pat_listOut.ret_instantiate_pat (__kayo_fn_instantiate_pat_fuel __k pat env w) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [match_list_pat_elems_raw_succ, match_list_pat_elems_succ]
+  | succ k => rw [instantiate_pat_raw_succ, instantiate_pat_succ]
 
-theorem match_list_pat_elems_return_tag (__k : Nat) (es : (List KListPatElem)) (vs : (List KVal)) (env : (KayoMap String KVal)) (__out : kayo_match_tuple_patOut)
-    (__h : runFuel kayo_match_tuple_pat_step __k (.call_match_list_pat_elems es vs env) = .ok __out) :
-    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_match_list_pat_elems __v ∧ __kayo_fn_match_list_pat_elems_fuel __k es vs env = .ok __v := by
-  rw [match_list_pat_elems_dispatch] at __h
-  cases __r : __kayo_fn_match_list_pat_elems_fuel __k es vs env <;> rw [__r] at __h <;> cases __h
+theorem instantiate_pat_return_tag (__k : Nat) (pat : KPat) (env : (KayoMap String KVal)) (w : KWidth) (__out : kayo_instantiate_pat_listOut)
+    (__h : runFuel kayo_instantiate_pat_list_step __k (.call_instantiate_pat pat env w) = .ok __out) :
+    ∃ __v : (Option KVal), __out = .ret_instantiate_pat __v ∧ __kayo_fn_instantiate_pat_fuel __k pat env w = .ok __v := by
+  rw [instantiate_pat_dispatch] at __h
+  cases __r : __kayo_fn_instantiate_pat_fuel __k pat env w <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem match_list_pat_elems_request_eval {ε : Type} (__k : Nat) (es : (List KListPatElem)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_match_list_pat_elems (ε := ε) es vs env) (runFuel kayo_match_tuple_pat_step __k) =
-      match __kayo_fn_match_list_pat_elems_fuel __k es vs env with
+theorem instantiate_pat_request_eval {ε : Type} (__k : Nat) (pat : KPat) (env : (KayoMap String KVal)) (w : KWidth) :
+    KayoProg.eval (__kayo_req_instantiate_pat (ε := ε) pat env w) (runFuel kayo_instantiate_pat_list_step __k) =
+      match __kayo_fn_instantiate_pat_fuel __k pat env w with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_match_list_pat_elems KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, match_list_pat_elems_dispatch]
-  cases __kayo_fn_match_list_pat_elems_fuel __k es vs env <;> rfl
+  unfold __kayo_req_instantiate_pat KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, instantiate_pat_dispatch]
+  cases __kayo_fn_instantiate_pat_fuel __k pat env w <;> rfl
 
-theorem match_list_pat_elems_request_run (__k : Nat) (es : (List KListPatElem)) (vs : (List KVal)) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_match_list_pat_elems (ε := Empty) es vs env) (runFuel kayo_match_tuple_pat_step __k) = __kayo_fn_match_list_pat_elems_fuel __k es vs env := by
+theorem instantiate_pat_request_run (__k : Nat) (pat : KPat) (env : (KayoMap String KVal)) (w : KWidth) :
+    KayoProg.run (__kayo_req_instantiate_pat (ε := Empty) pat env w) (runFuel kayo_instantiate_pat_list_step __k) = __kayo_fn_instantiate_pat_fuel __k pat env w := by
   unfold KayoProg.run
-  rw [match_list_pat_elems_request_eval]
-  cases __kayo_fn_match_list_pat_elems_fuel __k es vs env <;> rfl
+  rw [instantiate_pat_request_eval]
+  cases __kayo_fn_instantiate_pat_fuel __k pat env w <;> rfl
 
 
-theorem match_field_pats_zero (fps : (List KFieldPat)) (fs : (KayoMap String KVal)) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_field_pats_fuel 0 fps fs env = .timeout := rfl
+theorem fw_bit_len_zero (a : Int) :
+    __kayo_fn_fw_bit_len_fuel 0 a = .timeout := rfl
 
-theorem match_field_pats_raw_succ (__k : Nat) (fps : (List KFieldPat)) (fs : (KayoMap String KVal)) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step (__k + 1) (.call_match_field_pats fps fs env) =
-      tagOutcome kayo_match_tuple_patOut.ret_match_field_pats (KayoProg.run (__kayo_body_match_field_pats fps fs env) (runFuel kayo_match_tuple_pat_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_match_field_pats fps fs env) (runFuel kayo_match_tuple_pat_step __k) kayo_match_tuple_patOut.ret_match_field_pats
+theorem fw_bit_len_raw_succ (__k : Nat) (a : Int) :
+    runFuel kayo_fw_bit_len_step (__k + 1) (.call_fw_bit_len a) =
+      tagOutcome kayo_fw_bit_lenOut.ret_fw_bit_len (KayoProg.run (__kayo_body_fw_bit_len a) (runFuel kayo_fw_bit_len_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_fw_bit_len a) (runFuel kayo_fw_bit_len_step __k) kayo_fw_bit_lenOut.ret_fw_bit_len
 
-theorem match_field_pats_succ (__k : Nat) (fps : (List KFieldPat)) (fs : (KayoMap String KVal)) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_field_pats_fuel (__k + 1) fps fs env = KayoProg.run (__kayo_body_match_field_pats fps fs env) (runFuel kayo_match_tuple_pat_step __k) := by
-  unfold __kayo_fn_match_field_pats_fuel
-  rw [match_field_pats_raw_succ]
-  cases KayoProg.run (__kayo_body_match_field_pats fps fs env) (runFuel kayo_match_tuple_pat_step __k) <;> rfl
+theorem fw_bit_len_succ (__k : Nat) (a : Int) :
+    __kayo_fn_fw_bit_len_fuel (__k + 1) a = KayoProg.run (__kayo_body_fw_bit_len a) (runFuel kayo_fw_bit_len_step __k) := by
+  unfold __kayo_fn_fw_bit_len_fuel
+  rw [fw_bit_len_raw_succ]
+  cases KayoProg.run (__kayo_body_fw_bit_len a) (runFuel kayo_fw_bit_len_step __k) <;> rfl
 
-theorem match_field_pats_dispatch (__k : Nat) (fps : (List KFieldPat)) (fs : (KayoMap String KVal)) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step __k (.call_match_field_pats fps fs env) = tagOutcome kayo_match_tuple_patOut.ret_match_field_pats (__kayo_fn_match_field_pats_fuel __k fps fs env) := by
+theorem fw_bit_len_dispatch (__k : Nat) (a : Int) :
+    runFuel kayo_fw_bit_len_step __k (.call_fw_bit_len a) = tagOutcome kayo_fw_bit_lenOut.ret_fw_bit_len (__kayo_fn_fw_bit_len_fuel __k a) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [match_field_pats_raw_succ, match_field_pats_succ]
+  | succ k => rw [fw_bit_len_raw_succ, fw_bit_len_succ]
 
-theorem match_field_pats_return_tag (__k : Nat) (fps : (List KFieldPat)) (fs : (KayoMap String KVal)) (env : (KayoMap String KVal)) (__out : kayo_match_tuple_patOut)
-    (__h : runFuel kayo_match_tuple_pat_step __k (.call_match_field_pats fps fs env) = .ok __out) :
-    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_match_field_pats __v ∧ __kayo_fn_match_field_pats_fuel __k fps fs env = .ok __v := by
-  rw [match_field_pats_dispatch] at __h
-  cases __r : __kayo_fn_match_field_pats_fuel __k fps fs env <;> rw [__r] at __h <;> cases __h
+theorem fw_bit_len_return_tag (__k : Nat) (a : Int) (__out : kayo_fw_bit_lenOut)
+    (__h : runFuel kayo_fw_bit_len_step __k (.call_fw_bit_len a) = .ok __out) :
+    ∃ __v : Int, __out = .ret_fw_bit_len __v ∧ __kayo_fn_fw_bit_len_fuel __k a = .ok __v := by
+  rw [fw_bit_len_dispatch] at __h
+  cases __r : __kayo_fn_fw_bit_len_fuel __k a <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem match_field_pats_request_eval {ε : Type} (__k : Nat) (fps : (List KFieldPat)) (fs : (KayoMap String KVal)) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_match_field_pats (ε := ε) fps fs env) (runFuel kayo_match_tuple_pat_step __k) =
-      match __kayo_fn_match_field_pats_fuel __k fps fs env with
+theorem fw_bit_len_request_eval {ε : Type} (__k : Nat) (a : Int) :
+    KayoProg.eval (__kayo_req_fw_bit_len (ε := ε) a) (runFuel kayo_fw_bit_len_step __k) =
+      match __kayo_fn_fw_bit_len_fuel __k a with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_match_field_pats KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, match_field_pats_dispatch]
-  cases __kayo_fn_match_field_pats_fuel __k fps fs env <;> rfl
+  unfold __kayo_req_fw_bit_len KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, fw_bit_len_dispatch]
+  cases __kayo_fn_fw_bit_len_fuel __k a <;> rfl
 
-theorem match_field_pats_request_run (__k : Nat) (fps : (List KFieldPat)) (fs : (KayoMap String KVal)) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_match_field_pats (ε := Empty) fps fs env) (runFuel kayo_match_tuple_pat_step __k) = __kayo_fn_match_field_pats_fuel __k fps fs env := by
+theorem fw_bit_len_request_run (__k : Nat) (a : Int) :
+    KayoProg.run (__kayo_req_fw_bit_len (ε := Empty) a) (runFuel kayo_fw_bit_len_step __k) = __kayo_fn_fw_bit_len_fuel __k a := by
   unfold KayoProg.run
-  rw [match_field_pats_request_eval]
-  cases __kayo_fn_match_field_pats_fuel __k fps fs env <;> rfl
-
-
-theorem match_bit_fields_zero (bs : (List KBitField)) (rem : Int) (raw : Int) (w : KWidth) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_bit_fields_fuel 0 bs rem raw w env = .timeout := rfl
-
-theorem match_bit_fields_raw_succ (__k : Nat) (bs : (List KBitField)) (rem : Int) (raw : Int) (w : KWidth) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step (__k + 1) (.call_match_bit_fields bs rem raw w env) =
-      tagOutcome kayo_match_tuple_patOut.ret_match_bit_fields (KayoProg.run (__kayo_body_match_bit_fields bs rem raw w env) (runFuel kayo_match_tuple_pat_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_match_bit_fields bs rem raw w env) (runFuel kayo_match_tuple_pat_step __k) kayo_match_tuple_patOut.ret_match_bit_fields
-
-theorem match_bit_fields_succ (__k : Nat) (bs : (List KBitField)) (rem : Int) (raw : Int) (w : KWidth) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_bit_fields_fuel (__k + 1) bs rem raw w env = KayoProg.run (__kayo_body_match_bit_fields bs rem raw w env) (runFuel kayo_match_tuple_pat_step __k) := by
-  unfold __kayo_fn_match_bit_fields_fuel
-  rw [match_bit_fields_raw_succ]
-  cases KayoProg.run (__kayo_body_match_bit_fields bs rem raw w env) (runFuel kayo_match_tuple_pat_step __k) <;> rfl
-
-theorem match_bit_fields_dispatch (__k : Nat) (bs : (List KBitField)) (rem : Int) (raw : Int) (w : KWidth) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step __k (.call_match_bit_fields bs rem raw w env) = tagOutcome kayo_match_tuple_patOut.ret_match_bit_fields (__kayo_fn_match_bit_fields_fuel __k bs rem raw w env) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [match_bit_fields_raw_succ, match_bit_fields_succ]
-
-theorem match_bit_fields_return_tag (__k : Nat) (bs : (List KBitField)) (rem : Int) (raw : Int) (w : KWidth) (env : (KayoMap String KVal)) (__out : kayo_match_tuple_patOut)
-    (__h : runFuel kayo_match_tuple_pat_step __k (.call_match_bit_fields bs rem raw w env) = .ok __out) :
-    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_match_bit_fields __v ∧ __kayo_fn_match_bit_fields_fuel __k bs rem raw w env = .ok __v := by
-  rw [match_bit_fields_dispatch] at __h
-  cases __r : __kayo_fn_match_bit_fields_fuel __k bs rem raw w env <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem match_bit_fields_request_eval {ε : Type} (__k : Nat) (bs : (List KBitField)) (rem : Int) (raw : Int) (w : KWidth) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_match_bit_fields (ε := ε) bs rem raw w env) (runFuel kayo_match_tuple_pat_step __k) =
-      match __kayo_fn_match_bit_fields_fuel __k bs rem raw w env with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_match_bit_fields KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, match_bit_fields_dispatch]
-  cases __kayo_fn_match_bit_fields_fuel __k bs rem raw w env <;> rfl
-
-theorem match_bit_fields_request_run (__k : Nat) (bs : (List KBitField)) (rem : Int) (raw : Int) (w : KWidth) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_match_bit_fields (ε := Empty) bs rem raw w env) (runFuel kayo_match_tuple_pat_step __k) = __kayo_fn_match_bit_fields_fuel __k bs rem raw w env := by
-  unfold KayoProg.run
-  rw [match_bit_fields_request_eval]
-  cases __kayo_fn_match_bit_fields_fuel __k bs rem raw w env <;> rfl
-
-
-theorem match_pat_zero (pat : KPat) (val : KVal) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_pat_fuel 0 pat val env = .timeout := rfl
-
-theorem match_pat_raw_succ (__k : Nat) (pat : KPat) (val : KVal) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step (__k + 1) (.call_match_pat pat val env) =
-      tagOutcome kayo_match_tuple_patOut.ret_match_pat (KayoProg.run (__kayo_body_match_pat pat val env) (runFuel kayo_match_tuple_pat_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_match_pat pat val env) (runFuel kayo_match_tuple_pat_step __k) kayo_match_tuple_patOut.ret_match_pat
-
-theorem match_pat_succ (__k : Nat) (pat : KPat) (val : KVal) (env : (KayoMap String KVal)) :
-    __kayo_fn_match_pat_fuel (__k + 1) pat val env = KayoProg.run (__kayo_body_match_pat pat val env) (runFuel kayo_match_tuple_pat_step __k) := by
-  unfold __kayo_fn_match_pat_fuel
-  rw [match_pat_raw_succ]
-  cases KayoProg.run (__kayo_body_match_pat pat val env) (runFuel kayo_match_tuple_pat_step __k) <;> rfl
-
-theorem match_pat_dispatch (__k : Nat) (pat : KPat) (val : KVal) (env : (KayoMap String KVal)) :
-    runFuel kayo_match_tuple_pat_step __k (.call_match_pat pat val env) = tagOutcome kayo_match_tuple_patOut.ret_match_pat (__kayo_fn_match_pat_fuel __k pat val env) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [match_pat_raw_succ, match_pat_succ]
-
-theorem match_pat_return_tag (__k : Nat) (pat : KPat) (val : KVal) (env : (KayoMap String KVal)) (__out : kayo_match_tuple_patOut)
-    (__h : runFuel kayo_match_tuple_pat_step __k (.call_match_pat pat val env) = .ok __out) :
-    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_match_pat __v ∧ __kayo_fn_match_pat_fuel __k pat val env = .ok __v := by
-  rw [match_pat_dispatch] at __h
-  cases __r : __kayo_fn_match_pat_fuel __k pat val env <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem match_pat_request_eval {ε : Type} (__k : Nat) (pat : KPat) (val : KVal) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_match_pat (ε := ε) pat val env) (runFuel kayo_match_tuple_pat_step __k) =
-      match __kayo_fn_match_pat_fuel __k pat val env with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_match_pat KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, match_pat_dispatch]
-  cases __kayo_fn_match_pat_fuel __k pat val env <;> rfl
-
-theorem match_pat_request_run (__k : Nat) (pat : KPat) (val : KVal) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_match_pat (ε := Empty) pat val env) (runFuel kayo_match_tuple_pat_step __k) = __kayo_fn_match_pat_fuel __k pat val env := by
-  unfold KayoProg.run
-  rw [match_pat_request_eval]
-  cases __kayo_fn_match_pat_fuel __k pat val env <;> rfl
+  rw [fw_bit_len_request_eval]
+  cases __kayo_fn_fw_bit_len_fuel __k a <;> rfl
 
 
 end KayoSpec

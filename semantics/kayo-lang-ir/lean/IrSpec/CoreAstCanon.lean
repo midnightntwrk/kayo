@@ -261,6 +261,43 @@ instance : KayoCanon MaybeExpr := ⟨__kayo_canon_MaybeExpr⟩
 instance : Repr MaybeExpr where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 instance : KayoCanon Node := ⟨__kayo_canon_Node⟩
 instance : Repr Node where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_Param (x : Param) : String :=
+  match x with
+  | .Arg a0 a1 => "ctor(Param::Arg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+instance : KayoCanon Param := ⟨__kayo_canon_Param⟩
+instance : Repr Param where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreAbiFnSig (x : CoreAbiFnSig) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreAbiFnSig{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1)), ("ret_ty: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreAbiFnSig := ⟨__kayo_canon_CoreAbiFnSig⟩
+instance : Repr CoreAbiFnSig where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreAbiRuleSig (x : CoreAbiRuleSig) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreAbiRuleSig{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1)), ("ret_ty: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreAbiRuleSig := ⟨__kayo_canon_CoreAbiRuleSig⟩
+instance : Repr CoreAbiRuleSig where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreGenericParam (x : CoreGenericParam) : String :=
+  match x with
+  | .Type a0 a1 => "ctor(CoreGenericParam::Type(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .ConstNat a0 => "ctor(CoreGenericParam::ConstNat(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .RefBound a0 a1 a2 => "ctor(CoreGenericParam::RefBound(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+instance : KayoCanon CoreGenericParam := ⟨__kayo_canon_CoreGenericParam⟩
+instance : Repr CoreGenericParam where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreUsingLawGroup (x : CoreUsingLawGroup) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreUsingLawGroup{" ++ String.intercalate ", " [("except: " ++ (KayoCanon.kCanon a2)), ("group: " ++ (KayoCanon.kCanon a0)), ("version: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon CoreUsingLawGroup := ⟨__kayo_canon_CoreUsingLawGroup⟩
+instance : Repr CoreUsingLawGroup where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreLawHeader (x : CoreLawHeader) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreLawHeader{" ++ String.intercalate ", " [("is_premise: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("using_groups: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreLawHeader := ⟨__kayo_canon_CoreLawHeader⟩
+instance : Repr CoreLawHeader where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreAbi (x : CoreAbi) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 => "struct(CoreAbi{" ++ String.intercalate ", " [("fns: " ++ (KayoCanon.kCanon a2)), ("generic_params: " ++ (KayoCanon.kCanon a1)), ("laws: " ++ (KayoCanon.kCanon a4)), ("name: " ++ (KayoCanon.kCanon a0)), ("rules: " ++ (KayoCanon.kCanon a3))] ++ "})"
+instance : KayoCanon CoreAbi := ⟨__kayo_canon_CoreAbi⟩
+instance : Repr CoreAbi where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CoreConst (x : CoreConst) : String :=
   match x with
   | .Const a0 a1 a2 => "ctor(CoreConst::Const(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
@@ -326,11 +363,6 @@ termination_by structural x
 end
 instance : KayoCanon CoreVal := ⟨__kayo_canon_CoreVal⟩
 instance : Repr CoreVal where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_Param (x : Param) : String :=
-  match x with
-  | .Arg a0 a1 => "ctor(Param::Arg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-instance : KayoCanon Param := ⟨__kayo_canon_Param⟩
-instance : Repr Param where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_ParamName (x : ParamName) : String :=
   match x with
   | .Name a0 => "ctor(ParamName::Name(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
@@ -378,6 +410,11 @@ def __kayo_canon_CoreLaw (x : CoreLaw) : String :=
   | .Runs a0 a1 a2 a3 => "ctor(CoreLaw::Runs(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
 instance : KayoCanon CoreLaw := ⟨__kayo_canon_CoreLaw⟩
 instance : Repr CoreLaw where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreLawGroup (x : CoreLawGroup) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreLawGroup{" ++ String.intercalate ", " [("laws: " ++ (KayoCanon.kCanon a2)), ("name: " ++ (KayoCanon.kCanon a0)), ("version: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon CoreLawGroup := ⟨__kayo_canon_CoreLawGroup⟩
+instance : Repr CoreLawGroup where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CoreStateTrans (x : CoreStateTrans) : String :=
   match x with
   | .mk a0 a1 a2 a3 => "struct(CoreStateTrans{" ++ String.intercalate ", " [("from_ctor: " ++ (KayoCanon.kCanon a0)), ("from_pats: " ++ (KayoCanon.kCanon a1)), ("to_ctor: " ++ (KayoCanon.kCanon a2)), ("to_exprs: " ++ (KayoCanon.kCanon a3))] ++ "})"
@@ -419,9 +456,14 @@ instance : KayoCanon Variant := ⟨__kayo_canon_Variant⟩
 instance : Repr Variant where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CoreMachine (x : CoreMachine) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(CoreMachine{" ++ String.intercalate ", " [("emits_ty: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("refines_base: " ++ (KayoCanon.kCanon a2)), ("rules: " ++ (KayoCanon.kCanon a6)), ("state_decls: " ++ (KayoCanon.kCanon a4)), ("tape_decls: " ++ (KayoCanon.kCanon a3)), ("terminals: " ++ (KayoCanon.kCanon a5))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(CoreMachine{" ++ String.intercalate ", " [("abi: " ++ (KayoCanon.kCanon a2)), ("emits_ty: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("rules: " ++ (KayoCanon.kCanon a6)), ("state_decls: " ++ (KayoCanon.kCanon a4)), ("tape_decls: " ++ (KayoCanon.kCanon a3)), ("terminals: " ++ (KayoCanon.kCanon a5))] ++ "})"
 instance : KayoCanon CoreMachine := ⟨__kayo_canon_CoreMachine⟩
 instance : Repr CoreMachine where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreMachineHeader (x : CoreMachineHeader) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreMachineHeader{" ++ String.intercalate ", " [("abi: " ++ (KayoCanon.kCanon a2)), ("generic_params: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CoreMachineHeader := ⟨__kayo_canon_CoreMachineHeader⟩
+instance : Repr CoreMachineHeader where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CoreMappingArm (x : CoreMappingArm) : String :=
   match x with
   | .mk a0 a1 a2 a3 => "struct(CoreMappingArm{" ++ String.intercalate ", " [("dst_expr: " ++ (KayoCanon.kCanon a3)), ("dst_pat: " ++ (KayoCanon.kCanon a1)), ("src_expr: " ++ (KayoCanon.kCanon a2)), ("src_pat: " ++ (KayoCanon.kCanon a0))] ++ "})"
@@ -478,6 +520,26 @@ def __kayo_canon_CoreProgramFull (x : CoreProgramFull) : String :=
   | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 => "struct(CoreProgramFull{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a3)), ("decl_modules: " ++ (KayoCanon.kCanon a15)), ("enums: " ++ (KayoCanon.kCanon a2)), ("fns: " ++ (KayoCanon.kCanon a5)), ("grammars: " ++ (KayoCanon.kCanon a7)), ("hooks: " ++ (KayoCanon.kCanon a4)), ("laws: " ++ (KayoCanon.kCanon a9)), ("machines: " ++ (KayoCanon.kCanon a8)), ("mappings: " ++ (KayoCanon.kCanon a6)), ("modules: " ++ (KayoCanon.kCanon a14)), ("overlaps: " ++ (KayoCanon.kCanon a13)), ("queries: " ++ (KayoCanon.kCanon a10)), ("semantic_digest: " ++ (KayoCanon.kCanon a0)), ("structs: " ++ (KayoCanon.kCanon a1)), ("tape_groups: " ++ (KayoCanon.kCanon a12)), ("tests: " ++ (KayoCanon.kCanon a11))] ++ "})"
 instance : KayoCanon CoreProgramFull := ⟨__kayo_canon_CoreProgramFull⟩
 instance : Repr CoreProgramFull where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreRefinement (x : CoreRefinement) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => "struct(CoreRefinement{" ++ String.intercalate ", " [("allow_undef: " ++ (KayoCanon.kCanon a6)), ("generic_params: " ++ (KayoCanon.kCanon a1)), ("impl_ty: " ++ (KayoCanon.kCanon a2)), ("map_relation: " ++ (KayoCanon.kCanon a4)), ("name: " ++ (KayoCanon.kCanon a0)), ("observes: " ++ (KayoCanon.kCanon a5)), ("spec_ty: " ++ (KayoCanon.kCanon a3)), ("using_groups: " ++ (KayoCanon.kCanon a7))] ++ "})"
+instance : KayoCanon CoreRefinement := ⟨__kayo_canon_CoreRefinement⟩
+instance : Repr CoreRefinement where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreRelation (x : CoreRelation) : String :=
+  match x with
+  | .mk a0 a1 a2 => "struct(CoreRelation{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1)), ("proof_only: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreRelation := ⟨__kayo_canon_CoreRelation⟩
+instance : Repr CoreRelation where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreUseLawGroup (x : CoreUseLawGroup) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(CoreUseLawGroup{" ++ String.intercalate ", " [("module: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a2)), ("package: " ++ (KayoCanon.kCanon a0)), ("version: " ++ (KayoCanon.kCanon a3))] ++ "})"
+instance : KayoCanon CoreUseLawGroup := ⟨__kayo_canon_CoreUseLawGroup⟩
+instance : Repr CoreUseLawGroup where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_CoreProgramV2 (x : CoreProgramV2) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 => "struct(CoreProgramV2{" ++ String.intercalate ", " [("abis: " ++ (KayoCanon.kCanon a0)), ("law_groups: " ++ (KayoCanon.kCanon a1)), ("law_headers: " ++ (KayoCanon.kCanon a6)), ("machine_headers: " ++ (KayoCanon.kCanon a7)), ("refinements: " ++ (KayoCanon.kCanon a4)), ("relations: " ++ (KayoCanon.kCanon a3)), ("transparent_fns: " ++ (KayoCanon.kCanon a5)), ("use_law_groups: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CoreProgramV2 := ⟨__kayo_canon_CoreProgramV2⟩
+instance : Repr CoreProgramV2 where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CoreStep (x : CoreStep) : String :=
   match x with
   | .mk a0 a1 a2 a3 => "struct(CoreStep{" ++ String.intercalate ", " [("cur_state: " ++ (KayoCanon.kCanon a2)), ("event: " ++ (KayoCanon.kCanon a3)), ("machine_name: " ++ (KayoCanon.kCanon a0)), ("tape_vals: " ++ (KayoCanon.kCanon a1))] ++ "})"

@@ -1,11 +1,5 @@
 module
 public import Spec.Eval
-public import Spec.EvalBaseEqns
-public import Spec.HelpersEqns
-public import Spec.EvalEqns0
-public import Spec.EvalEqns1
-public import Spec.EvalEqns2
-public import Spec.EvalEqns3
 
 public section
 set_option autoImplicit false
@@ -16,46 +10,180 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem eval_expr_step (k : Nat) (e : KExpr) (w : EvalWorld) (env : KayoMap String KVal) :
-    __kayo_fn_eval_expr_fuel (k + 1) e w env =
-      (do let v ← __kayo_fn_eval_expr_eff_fuel k e w env KayoMap.empty; pure v.1) := by
-  rw [eval_expr_succ]
-  simp only [__kayo_body_eval_expr, KayoProg.run_bind, eval_expr_eff_request_run]
-  cases __kayo_fn_eval_expr_eff_fuel k e w env KayoMap.empty <;> rfl
+theorem bind_closure_params_zero (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) :
+    __kayo_fn_bind_closure_params_fuel 0 ps args env = .timeout := rfl
 
-theorem eval_expr_eff_Unit (k : Nat) (w : EvalWorld) (env effs : KayoMap String KVal) :
-    __kayo_fn_eval_expr_eff_fuel (k + 1) .Unit w env effs = .ok (.Ok .Unit, effs) := by
-  rw [eval_expr_eff_succ]
-  rfl
+theorem bind_closure_params_raw_succ (__k : Nat) (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) :
+    runFuel kayo_bind_closure_params_step (__k + 1) (.call_bind_closure_params ps args env) =
+      tagOutcome kayo_bind_closure_paramsOut.ret_bind_closure_params (KayoProg.run (__kayo_body_bind_closure_params ps args env) (runFuel kayo_bind_closure_params_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_bind_closure_params ps args env) (runFuel kayo_bind_closure_params_step __k) kayo_bind_closure_paramsOut.ret_bind_closure_params
 
-theorem eval_expr_eff_Block (k : Nat) (b : KBlock) (w : EvalWorld) (env effs : KayoMap String KVal) :
-    __kayo_fn_eval_expr_eff_fuel (k + 1) (.Block b) w env effs =
-      __kayo_fn_eval_block_eff_fuel k b w env effs := by
-  rw [eval_expr_eff_succ]
-  exact eval_block_eff_request_run k b w env effs
+theorem bind_closure_params_succ (__k : Nat) (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) :
+    __kayo_fn_bind_closure_params_fuel (__k + 1) ps args env = KayoProg.run (__kayo_body_bind_closure_params ps args env) (runFuel kayo_bind_closure_params_step __k) := by
+  unfold __kayo_fn_bind_closure_params_fuel
+  rw [bind_closure_params_raw_succ]
+  cases KayoProg.run (__kayo_body_bind_closure_params ps args env) (runFuel kayo_bind_closure_params_step __k) <;> rfl
 
-theorem eval_expr_eff_HexLit (k : Nat) (h : String) (w : EvalWorld) (env effs : KayoMap String KVal) :
-    __kayo_fn_eval_expr_eff_fuel (k + 1) (.HexLit h) w env effs =
-      (do let n ← __kayo_fn_hex_integer h
-          pure (.Ok (__kayo_fn_decimal_value n .Int), effs)) := by
-  rw [eval_expr_eff_succ]
-  simp only [__kayo_body_eval_expr_eff]
-  cases __kayo_fn_hex_integer h <;> rfl
+theorem bind_closure_params_dispatch (__k : Nat) (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) :
+    runFuel kayo_bind_closure_params_step __k (.call_bind_closure_params ps args env) = tagOutcome kayo_bind_closure_paramsOut.ret_bind_closure_params (__kayo_fn_bind_closure_params_fuel __k ps args env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [bind_closure_params_raw_succ, bind_closure_params_succ]
 
-theorem eval_match_arms_eff_nil (k : Nat) (v : KVal) (w : EvalWorld) (env effs : KayoMap String KVal) :
-    __kayo_fn_eval_match_arms_eff_fuel (k + 1) [] v w env effs =
-      .ok (.Refused "non-exhaustive-match", effs) := by
-  rw [eval_match_arms_eff_succ]
-  rfl
+theorem bind_closure_params_return_tag (__k : Nat) (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) (__out : kayo_bind_closure_paramsOut)
+    (__h : runFuel kayo_bind_closure_params_step __k (.call_bind_closure_params ps args env) = .ok __out) :
+    ∃ __v : (Option (KayoMap String KVal)), __out = .ret_bind_closure_params __v ∧ __kayo_fn_bind_closure_params_fuel __k ps args env = .ok __v := by
+  rw [bind_closure_params_dispatch] at __h
+  cases __r : __kayo_fn_bind_closure_params_fuel __k ps args env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
 
-theorem eval_match_arms_eff_miss (k : Nat) (p : KPat) (wh : Option KBlock)
-    (rhs : KExpr) (rest : List KMatchArm) (v : KVal) (w : EvalWorld) (env effs : KayoMap String KVal)
-    (regular : __kayo_fn_is_temporal_pat p = none)
-    (miss : __kayo_fn_match_pat p v KayoMap.empty = .ok none) :
-    __kayo_fn_eval_match_arms_eff_fuel (k + 1) (.Arm p wh rhs :: rest) v w env effs =
-      __kayo_fn_eval_match_arms_eff_fuel k rest v w env effs := by
-  rw [eval_match_arms_eff_succ]
-  simp only [__kayo_body_eval_match_arms_eff, regular, miss, KayoProg.run_bind,
-    KayoBody.lift, KayoProg.run_lift, eval_match_arms_eff_request_run]
+theorem bind_closure_params_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_bind_closure_params (ε := ε) ps args env) (runFuel kayo_bind_closure_params_step __k) =
+      match __kayo_fn_bind_closure_params_fuel __k ps args env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_bind_closure_params KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, bind_closure_params_dispatch]
+  cases __kayo_fn_bind_closure_params_fuel __k ps args env <;> rfl
+
+theorem bind_closure_params_request_run (__k : Nat) (ps : (List KPat)) (args : (List KVal)) (env : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_bind_closure_params (ε := Empty) ps args env) (runFuel kayo_bind_closure_params_step __k) = __kayo_fn_bind_closure_params_fuel __k ps args env := by
+  unfold KayoProg.run
+  rw [bind_closure_params_request_eval]
+  cases __kayo_fn_bind_closure_params_fuel __k ps args env <;> rfl
+
+
+theorem key_parts_zero (xs : (List KVal)) (ys : (List KVal)) :
+    __kayo_fn_key_parts_fuel 0 xs ys = .timeout := rfl
+
+theorem key_parts_raw_succ (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    runFuel kayo_key_parts_step (__k + 1) (.call_key_parts xs ys) =
+      tagOutcome kayo_key_partsOut.ret_key_parts (KayoProg.run (__kayo_body_key_parts xs ys) (runFuel kayo_key_parts_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_key_parts xs ys) (runFuel kayo_key_parts_step __k) kayo_key_partsOut.ret_key_parts
+
+theorem key_parts_succ (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    __kayo_fn_key_parts_fuel (__k + 1) xs ys = KayoProg.run (__kayo_body_key_parts xs ys) (runFuel kayo_key_parts_step __k) := by
+  unfold __kayo_fn_key_parts_fuel
+  rw [key_parts_raw_succ]
+  cases KayoProg.run (__kayo_body_key_parts xs ys) (runFuel kayo_key_parts_step __k) <;> rfl
+
+theorem key_parts_dispatch (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    runFuel kayo_key_parts_step __k (.call_key_parts xs ys) = tagOutcome kayo_key_partsOut.ret_key_parts (__kayo_fn_key_parts_fuel __k xs ys) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [key_parts_raw_succ, key_parts_succ]
+
+theorem key_parts_return_tag (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) (__out : kayo_key_partsOut)
+    (__h : runFuel kayo_key_parts_step __k (.call_key_parts xs ys) = .ok __out) :
+    ∃ __v : (List KVal), __out = .ret_key_parts __v ∧ __kayo_fn_key_parts_fuel __k xs ys = .ok __v := by
+  rw [key_parts_dispatch] at __h
+  cases __r : __kayo_fn_key_parts_fuel __k xs ys <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem key_parts_request_eval {ε : Type} (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    KayoProg.eval (__kayo_req_key_parts (ε := ε) xs ys) (runFuel kayo_key_parts_step __k) =
+      match __kayo_fn_key_parts_fuel __k xs ys with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_key_parts KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, key_parts_dispatch]
+  cases __kayo_fn_key_parts_fuel __k xs ys <;> rfl
+
+theorem key_parts_request_run (__k : Nat) (xs : (List KVal)) (ys : (List KVal)) :
+    KayoProg.run (__kayo_req_key_parts (ε := Empty) xs ys) (runFuel kayo_key_parts_step __k) = __kayo_fn_key_parts_fuel __k xs ys := by
+  unfold KayoProg.run
+  rw [key_parts_request_eval]
+  cases __kayo_fn_key_parts_fuel __k xs ys <;> rfl
+
+
+theorem key_fields_zero (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) :
+    __kayo_fn_key_fields_fuel 0 xs ys = .timeout := rfl
+
+theorem key_fields_raw_succ (__k : Nat) (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) :
+    runFuel kayo_key_parts_step (__k + 1) (.call_key_fields xs ys) =
+      tagOutcome kayo_key_partsOut.ret_key_fields (KayoProg.run (__kayo_body_key_fields xs ys) (runFuel kayo_key_parts_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_key_fields xs ys) (runFuel kayo_key_parts_step __k) kayo_key_partsOut.ret_key_fields
+
+theorem key_fields_succ (__k : Nat) (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) :
+    __kayo_fn_key_fields_fuel (__k + 1) xs ys = KayoProg.run (__kayo_body_key_fields xs ys) (runFuel kayo_key_parts_step __k) := by
+  unfold __kayo_fn_key_fields_fuel
+  rw [key_fields_raw_succ]
+  cases KayoProg.run (__kayo_body_key_fields xs ys) (runFuel kayo_key_parts_step __k) <;> rfl
+
+theorem key_fields_dispatch (__k : Nat) (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) :
+    runFuel kayo_key_parts_step __k (.call_key_fields xs ys) = tagOutcome kayo_key_partsOut.ret_key_fields (__kayo_fn_key_fields_fuel __k xs ys) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [key_fields_raw_succ, key_fields_succ]
+
+theorem key_fields_return_tag (__k : Nat) (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) (__out : kayo_key_partsOut)
+    (__h : runFuel kayo_key_parts_step __k (.call_key_fields xs ys) = .ok __out) :
+    ∃ __v : (KayoMap String KVal), __out = .ret_key_fields __v ∧ __kayo_fn_key_fields_fuel __k xs ys = .ok __v := by
+  rw [key_fields_dispatch] at __h
+  cases __r : __kayo_fn_key_fields_fuel __k xs ys <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem key_fields_request_eval {ε : Type} (__k : Nat) (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_key_fields (ε := ε) xs ys) (runFuel kayo_key_parts_step __k) =
+      match __kayo_fn_key_fields_fuel __k xs ys with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_key_fields KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, key_fields_dispatch]
+  cases __kayo_fn_key_fields_fuel __k xs ys <;> rfl
+
+theorem key_fields_request_run (__k : Nat) (xs : (KayoMap String KVal)) (ys : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_key_fields (ε := Empty) xs ys) (runFuel kayo_key_parts_step __k) = __kayo_fn_key_fields_fuel __k xs ys := by
+  unfold KayoProg.run
+  rw [key_fields_request_eval]
+  cases __kayo_fn_key_fields_fuel __k xs ys <;> rfl
+
+
+theorem key_like_zero (k : KVal) (sample : KVal) :
+    __kayo_fn_key_like_fuel 0 k sample = .timeout := rfl
+
+theorem key_like_raw_succ (__k : Nat) (k : KVal) (sample : KVal) :
+    runFuel kayo_key_parts_step (__k + 1) (.call_key_like k sample) =
+      tagOutcome kayo_key_partsOut.ret_key_like (KayoProg.run (__kayo_body_key_like k sample) (runFuel kayo_key_parts_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_key_like k sample) (runFuel kayo_key_parts_step __k) kayo_key_partsOut.ret_key_like
+
+theorem key_like_succ (__k : Nat) (k : KVal) (sample : KVal) :
+    __kayo_fn_key_like_fuel (__k + 1) k sample = KayoProg.run (__kayo_body_key_like k sample) (runFuel kayo_key_parts_step __k) := by
+  unfold __kayo_fn_key_like_fuel
+  rw [key_like_raw_succ]
+  cases KayoProg.run (__kayo_body_key_like k sample) (runFuel kayo_key_parts_step __k) <;> rfl
+
+theorem key_like_dispatch (__k : Nat) (k : KVal) (sample : KVal) :
+    runFuel kayo_key_parts_step __k (.call_key_like k sample) = tagOutcome kayo_key_partsOut.ret_key_like (__kayo_fn_key_like_fuel __k k sample) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [key_like_raw_succ, key_like_succ]
+
+theorem key_like_return_tag (__k : Nat) (k : KVal) (sample : KVal) (__out : kayo_key_partsOut)
+    (__h : runFuel kayo_key_parts_step __k (.call_key_like k sample) = .ok __out) :
+    ∃ __v : KVal, __out = .ret_key_like __v ∧ __kayo_fn_key_like_fuel __k k sample = .ok __v := by
+  rw [key_like_dispatch] at __h
+  cases __r : __kayo_fn_key_like_fuel __k k sample <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem key_like_request_eval {ε : Type} (__k : Nat) (k : KVal) (sample : KVal) :
+    KayoProg.eval (__kayo_req_key_like (ε := ε) k sample) (runFuel kayo_key_parts_step __k) =
+      match __kayo_fn_key_like_fuel __k k sample with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_key_like KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, key_like_dispatch]
+  cases __kayo_fn_key_like_fuel __k k sample <;> rfl
+
+theorem key_like_request_run (__k : Nat) (k : KVal) (sample : KVal) :
+    KayoProg.run (__kayo_req_key_like (ε := Empty) k sample) (runFuel kayo_key_parts_step __k) = __kayo_fn_key_like_fuel __k k sample := by
+  unfold KayoProg.run
+  rw [key_like_request_eval]
+  cases __kayo_fn_key_like_fuel __k k sample <;> rfl
+
 
 end KayoSpec

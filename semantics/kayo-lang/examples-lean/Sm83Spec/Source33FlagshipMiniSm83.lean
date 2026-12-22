@@ -4,7 +4,7 @@ public import Sm83Spec.Source33FlagshipMiniSm83Cmp
 public import Sm83Spec.Source33FlagshipMiniSm83Canon
 public import Sm83Spec.Types
 
-@[expose] public section
+public section
 set_option autoImplicit false
 set_option linter.unusedVariables false
 set_option linter.constructorNameAsVariable false
@@ -12,6 +12,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec.Sm83Spec
+def __kayo_fn_add_tick (acc : UInt64) (ev : (Option CpuEvent)) : KayoRes UInt64 :=
+  (match ev with | (Option.some (CpuEvent.Tick (cycles := cycles) ..)) => (KayoLift.kLift (KayoInt.kAdd acc cycles)) | _ => (pure acc))
 def __kayo_fn_read_reg (r : UInt8) (a : UInt8) (b : UInt8) : UInt8 :=
   (if (r == (0 : UInt8)) then a else b)
 def __kayo_fn_sm83_op_decode (raw : UInt8) : (Option Op) :=
@@ -479,17 +481,14 @@ theorem ZkSm83_run_with_sound (hooks : __KayoHooks) (tapes : ZkSm83Tapes)
     (ZkSm83_step_exec_sound hooks) h_handler
     200000 (ZkSm83_init_trace tapes) tr (KayoRun.single ⟨rfl, rfl⟩) h_run
 
-abbrev ZkSm83_refines_Sm83 (hooks : __KayoHooks) (Rel : ZkSm83Cfg → Sm83Cfg → Prop) :=
-  KayoRefinement (ZkSm83StepRel hooks) (Sm83StepRel hooks) Rel
-
-def ZkSm83_into_base (tr : List ZkSm83StepRec) : List Sm83StepRec :=
-  tr.map (fun s => { tapes := { a := s.tapes.a, b := s.tapes.b, pc := s.tapes.pc, rom := s.tapes.rom }, state := (), event := s.event })
-
 def __kayo_query_total_cycles (__kayo_hooks : __KayoHooks) (trace : (List Sm83StepRec)) : Outcome UInt64 :=
-  (do let __k_fl_0 ← (pure trace); let __k_fi_1 ← (pure (0 : UInt64)); __k_fl_0.foldlM (fun acc step => (let __k_scrut_2 := (step).event; (match __k_scrut_2 with | (Option.some (CpuEvent.Tick (cycles := cycles) ..)) => (KayoLift.kLift (KayoInt.kAdd acc cycles)) | _ => (pure acc)))) __k_fi_1)
+  (do let __k_fl_0 ← (pure trace); let __k_fi_1 ← (pure (0 : UInt64)); __k_fl_0.foldlM (fun acc step => (KayoLift.kLift (__kayo_fn_add_tick acc (step).event))) __k_fi_1)
+
+def __kayo_query_zk_total_cycles (__kayo_hooks : __KayoHooks) (trace : (List ZkSm83StepRec)) : Outcome UInt64 :=
+  (do let __k_fl_0 ← (pure trace); let __k_fi_1 ← (pure (0 : UInt64)); __k_fl_0.foldlM (fun acc step => (KayoLift.kLift (__kayo_fn_add_tick acc (step).event))) __k_fi_1)
 
 def __kayo_query_compare_refinement (__kayo_hooks : __KayoHooks) (base : (List Sm83StepRec)) (zk : (List ZkSm83StepRec)) : Outcome (Bool × (UInt64 × UInt64)) :=
-  (do let __k_lv_20 ← (do let __k_sc_13 ← (do let __k_sc_6 ← (do let __k_cmp_2 ← (do let __k_fb_1 ← (do let __k_fb_0 ← (KayoLift.kLift (kayoFieldLast base)); pure (__k_fb_0).tapes); pure (__k_fb_1).a); let __k_cmp_5 ← (do let __k_fb_4 ← (do let __k_fb_3 ← (KayoLift.kLift (kayoFieldLast zk)); pure (__k_fb_3).tapes); pure (__k_fb_4).a); pure (__k_cmp_2 == __k_cmp_5)); if __k_sc_6 then (do let __k_cmp_9 ← (do let __k_fb_8 ← (do let __k_fb_7 ← (KayoLift.kLift (kayoFieldLast base)); pure (__k_fb_7).tapes); pure (__k_fb_8).b); let __k_cmp_12 ← (do let __k_fb_11 ← (do let __k_fb_10 ← (KayoLift.kLift (kayoFieldLast zk)); pure (__k_fb_10).tapes); pure (__k_fb_11).b); pure (__k_cmp_9 == __k_cmp_12)) else pure false); if __k_sc_13 then (do let __k_cmp_16 ← (do let __k_fb_15 ← (do let __k_fb_14 ← (KayoLift.kLift (kayoFieldLast base)); pure (__k_fb_14).tapes); pure (__k_fb_15).pc); let __k_cmp_19 ← (do let __k_fb_18 ← (do let __k_fb_17 ← (KayoLift.kLift (kayoFieldLast zk)); pure (__k_fb_17).tapes); pure (__k_fb_18).pc); pure (__k_cmp_16 == __k_cmp_19)) else pure false); (let same_regs := __k_lv_20; (do let __k_t2_23 ← (do let __k_t1_21 ← (__kayo_query_total_cycles __kayo_hooks base); let __k_t2_22 ← (__kayo_query_total_cycles __kayo_hooks (ZkSm83_into_base zk)); pure (__k_t1_21, __k_t2_22)); pure (same_regs, __k_t2_23))))
+  (do let __k_lv_20 ← (do let __k_sc_13 ← (do let __k_sc_6 ← (do let __k_cmp_2 ← (do let __k_fb_1 ← (do let __k_fb_0 ← (KayoLift.kLift (kayoFieldLast base)); pure (__k_fb_0).tapes); pure (__k_fb_1).a); let __k_cmp_5 ← (do let __k_fb_4 ← (do let __k_fb_3 ← (KayoLift.kLift (kayoFieldLast zk)); pure (__k_fb_3).tapes); pure (__k_fb_4).a); pure (__k_cmp_2 == __k_cmp_5)); if __k_sc_6 then (do let __k_cmp_9 ← (do let __k_fb_8 ← (do let __k_fb_7 ← (KayoLift.kLift (kayoFieldLast base)); pure (__k_fb_7).tapes); pure (__k_fb_8).b); let __k_cmp_12 ← (do let __k_fb_11 ← (do let __k_fb_10 ← (KayoLift.kLift (kayoFieldLast zk)); pure (__k_fb_10).tapes); pure (__k_fb_11).b); pure (__k_cmp_9 == __k_cmp_12)) else pure false); if __k_sc_13 then (do let __k_cmp_16 ← (do let __k_fb_15 ← (do let __k_fb_14 ← (KayoLift.kLift (kayoFieldLast base)); pure (__k_fb_14).tapes); pure (__k_fb_15).pc); let __k_cmp_19 ← (do let __k_fb_18 ← (do let __k_fb_17 ← (KayoLift.kLift (kayoFieldLast zk)); pure (__k_fb_17).tapes); pure (__k_fb_18).pc); pure (__k_cmp_16 == __k_cmp_19)) else pure false); (let same_regs := __k_lv_20; (do let __k_t2_23 ← (do let __k_t1_21 ← (__kayo_query_total_cycles __kayo_hooks base); let __k_t2_22 ← (__kayo_query_zk_total_cycles __kayo_hooks zk); pure (__k_t1_21, __k_t2_22)); pure (same_regs, __k_t2_23))))
 
 def __kayo_test_main : String :=
   let res : Outcome _ := do

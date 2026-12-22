@@ -10,48 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem resolve_grammar_items_names_zero (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) :
-    __kayo_fn_resolve_grammar_items_names_fuel 0 ds locals env = .timeout := rfl
+theorem bind_types_zero (names : (List String)) (args : (List KType)) :
+    __kayo_fn_bind_types_fuel 0 names args = .timeout := rfl
 
-theorem resolve_grammar_items_names_raw_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) :
-    runFuel kayo_resolve_grammar_items_names_step (__k + 1) (.call_resolve_grammar_items_names ds locals env) =
-      tagOutcome kayo_resolve_grammar_items_namesOut.ret_resolve_grammar_items_names (KayoProg.run (__kayo_body_resolve_grammar_items_names ds locals env) (runFuel kayo_resolve_grammar_items_names_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_resolve_grammar_items_names ds locals env) (runFuel kayo_resolve_grammar_items_names_step __k) kayo_resolve_grammar_items_namesOut.ret_resolve_grammar_items_names
+theorem bind_types_raw_succ (__k : Nat) (names : (List String)) (args : (List KType)) :
+    runFuel kayo_bind_types_step (__k + 1) (.call_bind_types names args) =
+      tagOutcome kayo_bind_typesOut.ret_bind_types (KayoProg.run (__kayo_body_bind_types names args) (runFuel kayo_bind_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_bind_types names args) (runFuel kayo_bind_types_step __k) kayo_bind_typesOut.ret_bind_types
 
-theorem resolve_grammar_items_names_succ (__k : Nat) (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) :
-    __kayo_fn_resolve_grammar_items_names_fuel (__k + 1) ds locals env = KayoProg.run (__kayo_body_resolve_grammar_items_names ds locals env) (runFuel kayo_resolve_grammar_items_names_step __k) := by
-  unfold __kayo_fn_resolve_grammar_items_names_fuel
-  rw [resolve_grammar_items_names_raw_succ]
-  cases KayoProg.run (__kayo_body_resolve_grammar_items_names ds locals env) (runFuel kayo_resolve_grammar_items_names_step __k) <;> rfl
+theorem bind_types_succ (__k : Nat) (names : (List String)) (args : (List KType)) :
+    __kayo_fn_bind_types_fuel (__k + 1) names args = KayoProg.run (__kayo_body_bind_types names args) (runFuel kayo_bind_types_step __k) := by
+  unfold __kayo_fn_bind_types_fuel
+  rw [bind_types_raw_succ]
+  cases KayoProg.run (__kayo_body_bind_types names args) (runFuel kayo_bind_types_step __k) <;> rfl
 
-theorem resolve_grammar_items_names_dispatch (__k : Nat) (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) :
-    runFuel kayo_resolve_grammar_items_names_step __k (.call_resolve_grammar_items_names ds locals env) = tagOutcome kayo_resolve_grammar_items_namesOut.ret_resolve_grammar_items_names (__kayo_fn_resolve_grammar_items_names_fuel __k ds locals env) := by
+theorem bind_types_dispatch (__k : Nat) (names : (List String)) (args : (List KType)) :
+    runFuel kayo_bind_types_step __k (.call_bind_types names args) = tagOutcome kayo_bind_typesOut.ret_bind_types (__kayo_fn_bind_types_fuel __k names args) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [resolve_grammar_items_names_raw_succ, resolve_grammar_items_names_succ]
+  | succ k => rw [bind_types_raw_succ, bind_types_succ]
 
-theorem resolve_grammar_items_names_return_tag (__k : Nat) (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_grammar_items_namesOut)
-    (__h : runFuel kayo_resolve_grammar_items_names_step __k (.call_resolve_grammar_items_names ds locals env) = .ok __out) :
-    ∃ __v : (Except String Unit), __out = .ret_resolve_grammar_items_names __v ∧ __kayo_fn_resolve_grammar_items_names_fuel __k ds locals env = .ok __v := by
-  rw [resolve_grammar_items_names_dispatch] at __h
-  cases __r : __kayo_fn_resolve_grammar_items_names_fuel __k ds locals env <;> rw [__r] at __h <;> cases __h
+theorem bind_types_return_tag (__k : Nat) (names : (List String)) (args : (List KType)) (__out : kayo_bind_typesOut)
+    (__h : runFuel kayo_bind_types_step __k (.call_bind_types names args) = .ok __out) :
+    ∃ __v : (KayoMap String KType), __out = .ret_bind_types __v ∧ __kayo_fn_bind_types_fuel __k names args = .ok __v := by
+  rw [bind_types_dispatch] at __h
+  cases __r : __kayo_fn_bind_types_fuel __k names args <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem resolve_grammar_items_names_request_eval {ε : Type} (__k : Nat) (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_resolve_grammar_items_names (ε := ε) ds locals env) (runFuel kayo_resolve_grammar_items_names_step __k) =
-      match __kayo_fn_resolve_grammar_items_names_fuel __k ds locals env with
+theorem bind_types_request_eval {ε : Type} (__k : Nat) (names : (List String)) (args : (List KType)) :
+    KayoProg.eval (__kayo_req_bind_types (ε := ε) names args) (runFuel kayo_bind_types_step __k) =
+      match __kayo_fn_bind_types_fuel __k names args with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_resolve_grammar_items_names KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, resolve_grammar_items_names_dispatch]
-  cases __kayo_fn_resolve_grammar_items_names_fuel __k ds locals env <;> rfl
+  unfold __kayo_req_bind_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, bind_types_dispatch]
+  cases __kayo_fn_bind_types_fuel __k names args <;> rfl
 
-theorem resolve_grammar_items_names_request_run (__k : Nat) (ds : (List KGrammarItemDecl)) (locals : (KayoSet String)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_resolve_grammar_items_names (ε := Empty) ds locals env) (runFuel kayo_resolve_grammar_items_names_step __k) = __kayo_fn_resolve_grammar_items_names_fuel __k ds locals env := by
+theorem bind_types_request_run (__k : Nat) (names : (List String)) (args : (List KType)) :
+    KayoProg.run (__kayo_req_bind_types (ε := Empty) names args) (runFuel kayo_bind_types_step __k) = __kayo_fn_bind_types_fuel __k names args := by
   unfold KayoProg.run
-  rw [resolve_grammar_items_names_request_eval]
-  cases __kayo_fn_resolve_grammar_items_names_fuel __k ds locals env <;> rfl
+  rw [bind_types_request_eval]
+  cases __kayo_fn_bind_types_fuel __k names args <;> rfl
 
 
 end KayoSpec

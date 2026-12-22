@@ -32,6 +32,10 @@ inductive KType where
   | MachineTapes : KType → KType
   | Generic : String → KTypeList → KType
   | Tuple : KType → KTypeList → KType
+  | NatLit : Int → KType
+  | NatAdd : KType → KType → KType
+  | NatSub : KType → KType → KType
+  | NatMul : KType → KType → KType
 inductive KTypeList where
   | Nil : KTypeList
   | Single : KType → KTypeList
@@ -209,7 +213,6 @@ inductive KRuleBody where
   | TransBrace : KStatePat → String → (List KTapeOrInit) → KRuleSecondBrace → KRuleBody
 inductive KRuleDecl where
   | Rule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
-  | OverrideRule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
 inductive KFieldDecl where
   | Field : String → KType → KFieldDecl
 inductive KAttr where
@@ -236,15 +239,38 @@ inductive KMachineItem where
   | Tapes : (List KTapeDecl) → KMachineItem
   | States : (List KVariantDecl) → KMachineItem
   | Rule : KRuleDecl → KMachineItem
-  | RemoveRule : String → KMachineItem
+inductive KGenericParam where
+  | Type : String → KGenericParam
+  | Bound : String → KType → KGenericParam
+  | RefBound : String → KType → KType → KGenericParam
+  | ConstNat : String → KGenericParam
+inductive KMachineSig where
+  | Generic : (List KGenericParam) → KMachineSig
+  | GenericAbi : (List KGenericParam) → KType → KMachineSig
+  | Abi : KType → KMachineSig
 inductive KMachineDecl where
-  | Machine : (List KAttr) → String → (Option KIdList) → (Option String) → (Option String) → (List KMachineItem) → KMachineDecl
+  | Machine : (List KAttr) → String → (Option KIdList) → (Option String) → (List KMachineItem) → KMachineDecl
+  | Typed : (List KAttr) → String → KMachineSig → (Option KIdList) → (Option String) → (List KMachineItem) → KMachineDecl
 inductive KLawBody where
   | Expr : KExpr → KLawBody
   | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
   | ForallVals : (List KParam) → KExpr → KLawBody
 inductive KMappingArm where
   | Arm : KPat → KPat → KMappingArm
+inductive KUsingGroup where
+  | Group : String → String → KUsingGroup
+  | Except : String → String → KIdList → KUsingGroup
+inductive KUsing where
+  | None : KUsing
+  | Groups : (List KUsingGroup) → KUsing
+inductive KLawDecl where
+  | Law : String → KLawBody → KLawDecl
+  | LawUsing : String → KLawBody → KUsing → KLawDecl
+  | Premise : String → KLawBody → KUsing → KLawDecl
+inductive KAbiItem where
+  | FnSig : String → (List KParam) → KType → KAbiItem
+  | RuleSig : String → (List KParam) → (Option KType) → KAbiItem
+  | Law : KLawDecl → KAbiItem
 inductive KHookBind where
   | Bind : String → String → (List KExpr) → KExpr → KHookBind
 inductive KOptWith where
@@ -257,6 +283,11 @@ inductive KOptTypeParams where
 inductive KFnDecl where
   | Fn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
   | PartialFn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
+  | TransparentFn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
+  | TransparentPartialFn : (List KAttr) → String → KOptTypeParams → (List KParam) → KType → (Option KExpr) → KBlock → KFnDecl
+inductive KGenericParams where
+  | None : KGenericParams
+  | Some : (List KGenericParam) → KGenericParams
 inductive KFormatTarget where
   | NonTerm : String → KFormatTarget
   | Ctor : String → String → KFormatTarget
@@ -325,11 +356,13 @@ inductive KGrammarItemDecl where
   | RuleLead : KGrammarSym → (List KGrammarSym) → KGrammarRhs → KGrammarItemDecl
   | IdentRule : String → KGrammarIdentTail → KGrammarItemDecl
 end
-inductive KLawDecl where
-  | Law : String → KLawBody → KLawDecl
 inductive KHookItem where
   | FnSig : (List KAttr) → String → (List KParam) → KType → KHookItem
   | Law : KLawDecl → KHookItem
+inductive KRefineField where
+  | Map : KExpr → KRefineField
+  | Observes : KIdList → KRefineField
+  | AllowUndef : KIdList → KRefineField
 inductive KTokenDecl where
   | Spread : String → KTokenDecl
   | Token : (List KAttr) → String → (Option KType) → String → KTokenDecl
@@ -350,6 +383,12 @@ inductive KTopItem where
   | Grammar : String → String → String → (List KGrammarItemDecl) → KTopItem
   | Query : String → (List KParam) → KType → KBlock → KTopItem
   | Pub : KTopItem → KTopItem
+  | ImportPkg : String → String → KIdList → KTopItem
+  | UseLawGroup : (List String) → String → KTopItem
+  | Abi : String → KGenericParams → (List KAbiItem) → KTopItem
+  | Refinement : String → KGenericParams → KType → KType → (List KRefineField) → KUsing → KTopItem
+  | LawGroup : String → String → (List KLawDecl) → KTopItem
+  | Relation : (List KAttr) → String → (List KParam) → KTopItem
 inductive KProgram where
   | Program : (List KTopItem) → (List KTestDecl) → KProgram
 

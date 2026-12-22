@@ -186,48 +186,4 @@ theorem resolve_literals_request_run (__k : Nat) (e : KExpr) (expected : (Option
   cases __kayo_fn_resolve_literals_fuel __k e expected <;> rfl
 
 
-theorem width_hint_zero (e : KExpr) (scope : (KayoMap String WidthHint)) :
-    __kayo_fn_width_hint_fuel 0 e scope = .timeout := rfl
-
-theorem width_hint_raw_succ (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
-    runFuel kayo_width_hint_step (__k + 1) (.call_width_hint e scope) =
-      tagOutcome kayo_width_hintOut.ret_width_hint (KayoProg.run (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k) kayo_width_hintOut.ret_width_hint
-
-theorem width_hint_succ (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
-    __kayo_fn_width_hint_fuel (__k + 1) e scope = KayoProg.run (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k) := by
-  unfold __kayo_fn_width_hint_fuel
-  rw [width_hint_raw_succ]
-  cases KayoProg.run (__kayo_body_width_hint e scope) (runFuel kayo_width_hint_step __k) <;> rfl
-
-theorem width_hint_dispatch (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
-    runFuel kayo_width_hint_step __k (.call_width_hint e scope) = tagOutcome kayo_width_hintOut.ret_width_hint (__kayo_fn_width_hint_fuel __k e scope) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [width_hint_raw_succ, width_hint_succ]
-
-theorem width_hint_return_tag (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) (__out : kayo_width_hintOut)
-    (__h : runFuel kayo_width_hint_step __k (.call_width_hint e scope) = .ok __out) :
-    ∃ __v : WidthHint, __out = .ret_width_hint __v ∧ __kayo_fn_width_hint_fuel __k e scope = .ok __v := by
-  rw [width_hint_dispatch] at __h
-  cases __r : __kayo_fn_width_hint_fuel __k e scope <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem width_hint_request_eval {ε : Type} (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
-    KayoProg.eval (__kayo_req_width_hint (ε := ε) e scope) (runFuel kayo_width_hint_step __k) =
-      match __kayo_fn_width_hint_fuel __k e scope with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_width_hint KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, width_hint_dispatch]
-  cases __kayo_fn_width_hint_fuel __k e scope <;> rfl
-
-theorem width_hint_request_run (__k : Nat) (e : KExpr) (scope : (KayoMap String WidthHint)) :
-    KayoProg.run (__kayo_req_width_hint (ε := Empty) e scope) (runFuel kayo_width_hint_step __k) = __kayo_fn_width_hint_fuel __k e scope := by
-  unfold KayoProg.run
-  rw [width_hint_request_eval]
-  cases __kayo_fn_width_hint_fuel __k e scope <;> rfl
-
-
 end KayoSpec

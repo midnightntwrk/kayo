@@ -31,7 +31,19 @@ Spec/CheckEqns27.lean
 Spec/CheckEqns28.lean
 Spec/CheckEqns29.lean
 Spec/CheckEqns3.lean
+Spec/CheckEqns30.lean
+Spec/CheckEqns31.lean
+Spec/CheckEqns32.lean
+Spec/CheckEqns33.lean
+Spec/CheckEqns34.lean
+Spec/CheckEqns35.lean
+Spec/CheckEqns36.lean
+Spec/CheckEqns37.lean
+Spec/CheckEqns38.lean
+Spec/CheckEqns39.lean
 Spec/CheckEqns4.lean
+Spec/CheckEqns40.lean
+Spec/CheckEqns41.lean
 Spec/CheckEqns5.lean
 Spec/CheckEqns6.lean
 Spec/CheckEqns7.lean
@@ -45,6 +57,9 @@ Spec/EvalBaseDecls.lean
 Spec/EvalBaseEqns.lean
 Spec/EvalBaseEqns0.lean
 Spec/EvalBaseEqns1.lean
+Spec/EvalBaseEqns10.lean
+Spec/EvalBaseEqns11.lean
+Spec/EvalBaseEqns12.lean
 Spec/EvalBaseEqns2.lean
 Spec/EvalBaseEqns3.lean
 Spec/EvalBaseEqns4.lean
@@ -62,6 +77,7 @@ Spec/EvalEqns1.lean
 Spec/EvalEqns2.lean
 Spec/EvalEqns3.lean
 Spec/EvalEqns4.lean
+Spec/EvalEqns5.lean
 Spec/Helpers.lean
 Spec/HelpersCanon.lean
 Spec/HelpersCmp.lean
@@ -74,6 +90,8 @@ Spec/HelpersEqns3.lean
 Spec/HelpersEqns4.lean
 Spec/HelpersEqns5.lean
 Spec/HelpersEqns6.lean
+Spec/HelpersEqns7.lean
+Spec/HelpersEqns8.lean
 Spec/LowerToCore.lean
 Spec/LowerToCoreCanon.lean
 Spec/LowerToCoreCmp.lean
@@ -85,6 +103,10 @@ Spec/LowerToCoreEqns2.lean
 Spec/LowerToCoreEqns3.lean
 Spec/LowerToCoreEqns4.lean
 Spec/LowerToCoreEqns5.lean
+Spec/LowerToCoreEqns6.lean
+Spec/LowerToCoreEqns7.lean
+Spec/LowerToCoreEqns8.lean
+Spec/LowerToCoreEqns9.lean
 Spec/Main.lean
 Spec/Syntax.lean
 Spec/Types.lean

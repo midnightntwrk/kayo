@@ -10,136 +10,312 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec.IrSpec
 
-theorem render_list_zero (ds : (List DataDecl)) (xs : (List CoreVal)) :
-    __kayo_fn_render_list_fuel 0 ds xs = .timeout := rfl
+theorem select_zero (arms : (List Arm)) (v : CoreVal) (e : Env) (w : World) :
+    __kayo_fn_select_fuel 0 arms v e w = .timeout := rfl
 
-theorem render_list_raw_succ (__k : Nat) (ds : (List DataDecl)) (xs : (List CoreVal)) :
-    runFuel kayo_render_list_step (__k + 1) (.call_render_list ds xs) =
-      tagOutcome kayo_render_listOut.ret_render_list (KayoProg.run (__kayo_body_render_list ds xs) (runFuel kayo_render_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_render_list ds xs) (runFuel kayo_render_list_step __k) kayo_render_listOut.ret_render_list
+theorem select_raw_succ (__k : Nat) (arms : (List Arm)) (v : CoreVal) (e : Env) (w : World) :
+    runFuel kayo_select_step (__k + 1) (.call_select arms v e w) =
+      tagOutcome kayo_selectOut.ret_select (KayoProg.run (__kayo_body_select arms v e w) (runFuel kayo_select_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_select arms v e w) (runFuel kayo_select_step __k) kayo_selectOut.ret_select
 
-theorem render_list_succ (__k : Nat) (ds : (List DataDecl)) (xs : (List CoreVal)) :
-    __kayo_fn_render_list_fuel (__k + 1) ds xs = KayoProg.run (__kayo_body_render_list ds xs) (runFuel kayo_render_list_step __k) := by
-  unfold __kayo_fn_render_list_fuel
-  rw [render_list_raw_succ]
-  cases KayoProg.run (__kayo_body_render_list ds xs) (runFuel kayo_render_list_step __k) <;> rfl
+theorem select_succ (__k : Nat) (arms : (List Arm)) (v : CoreVal) (e : Env) (w : World) :
+    __kayo_fn_select_fuel (__k + 1) arms v e w = KayoProg.run (__kayo_body_select arms v e w) (runFuel kayo_select_step __k) := by
+  unfold __kayo_fn_select_fuel
+  rw [select_raw_succ]
+  cases KayoProg.run (__kayo_body_select arms v e w) (runFuel kayo_select_step __k) <;> rfl
 
-theorem render_list_dispatch (__k : Nat) (ds : (List DataDecl)) (xs : (List CoreVal)) :
-    runFuel kayo_render_list_step __k (.call_render_list ds xs) = tagOutcome kayo_render_listOut.ret_render_list (__kayo_fn_render_list_fuel __k ds xs) := by
+theorem select_dispatch (__k : Nat) (arms : (List Arm)) (v : CoreVal) (e : Env) (w : World) :
+    runFuel kayo_select_step __k (.call_select arms v e w) = tagOutcome kayo_selectOut.ret_select (__kayo_fn_select_fuel __k arms v e w) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [render_list_raw_succ, render_list_succ]
+  | succ k => rw [select_raw_succ, select_succ]
 
-theorem render_list_return_tag (__k : Nat) (ds : (List DataDecl)) (xs : (List CoreVal)) (__out : kayo_render_listOut)
-    (__h : runFuel kayo_render_list_step __k (.call_render_list ds xs) = .ok __out) :
-    ∃ __v : String, __out = .ret_render_list __v ∧ __kayo_fn_render_list_fuel __k ds xs = .ok __v := by
-  rw [render_list_dispatch] at __h
-  cases __r : __kayo_fn_render_list_fuel __k ds xs <;> rw [__r] at __h <;> cases __h
+theorem select_return_tag (__k : Nat) (arms : (List Arm)) (v : CoreVal) (e : Env) (w : World) (__out : kayo_selectOut)
+    (__h : runFuel kayo_select_step __k (.call_select arms v e w) = .ok __out) :
+    ∃ __v : (Except Exit CoreVal), __out = .ret_select __v ∧ __kayo_fn_select_fuel __k arms v e w = .ok __v := by
+  rw [select_dispatch] at __h
+  cases __r : __kayo_fn_select_fuel __k arms v e w <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem render_list_request_eval {ε : Type} (__k : Nat) (ds : (List DataDecl)) (xs : (List CoreVal)) :
-    KayoProg.eval (__kayo_req_render_list (ε := ε) ds xs) (runFuel kayo_render_list_step __k) =
-      match __kayo_fn_render_list_fuel __k ds xs with
+theorem select_request_eval {ε : Type} (__k : Nat) (arms : (List Arm)) (v : CoreVal) (e : Env) (w : World) :
+    KayoProg.eval (__kayo_req_select (ε := ε) arms v e w) (runFuel kayo_select_step __k) =
+      match __kayo_fn_select_fuel __k arms v e w with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_render_list KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, render_list_dispatch]
-  cases __kayo_fn_render_list_fuel __k ds xs <;> rfl
+  unfold __kayo_req_select KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, select_dispatch]
+  cases __kayo_fn_select_fuel __k arms v e w <;> rfl
 
-theorem render_list_request_run (__k : Nat) (ds : (List DataDecl)) (xs : (List CoreVal)) :
-    KayoProg.run (__kayo_req_render_list (ε := Empty) ds xs) (runFuel kayo_render_list_step __k) = __kayo_fn_render_list_fuel __k ds xs := by
+theorem select_request_run (__k : Nat) (arms : (List Arm)) (v : CoreVal) (e : Env) (w : World) :
+    KayoProg.run (__kayo_req_select (ε := Empty) arms v e w) (runFuel kayo_select_step __k) = __kayo_fn_select_fuel __k arms v e w := by
   unfold KayoProg.run
-  rw [render_list_request_eval]
-  cases __kayo_fn_render_list_fuel __k ds xs <;> rfl
+  rw [select_request_eval]
+  cases __kayo_fn_select_fuel __k arms v e w <;> rfl
 
 
-theorem render_fields_zero (ds : (List DataDecl)) (fs : (KayoMap String CoreVal)) :
-    __kayo_fn_render_fields_fuel 0 ds fs = .timeout := rfl
+theorem reduce_zero (xs : (List CoreVal)) (z : CoreVal) (a : VarId) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_reduce_fuel 0 xs z a v b e w = .timeout := rfl
 
-theorem render_fields_raw_succ (__k : Nat) (ds : (List DataDecl)) (fs : (KayoMap String CoreVal)) :
-    runFuel kayo_render_list_step (__k + 1) (.call_render_fields ds fs) =
-      tagOutcome kayo_render_listOut.ret_render_fields (KayoProg.run (__kayo_body_render_fields ds fs) (runFuel kayo_render_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_render_fields ds fs) (runFuel kayo_render_list_step __k) kayo_render_listOut.ret_render_fields
+theorem reduce_raw_succ (__k : Nat) (xs : (List CoreVal)) (z : CoreVal) (a : VarId) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_select_step (__k + 1) (.call_reduce xs z a v b e w) =
+      tagOutcome kayo_selectOut.ret_reduce (KayoProg.run (__kayo_body_reduce xs z a v b e w) (runFuel kayo_select_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_reduce xs z a v b e w) (runFuel kayo_select_step __k) kayo_selectOut.ret_reduce
 
-theorem render_fields_succ (__k : Nat) (ds : (List DataDecl)) (fs : (KayoMap String CoreVal)) :
-    __kayo_fn_render_fields_fuel (__k + 1) ds fs = KayoProg.run (__kayo_body_render_fields ds fs) (runFuel kayo_render_list_step __k) := by
-  unfold __kayo_fn_render_fields_fuel
-  rw [render_fields_raw_succ]
-  cases KayoProg.run (__kayo_body_render_fields ds fs) (runFuel kayo_render_list_step __k) <;> rfl
+theorem reduce_succ (__k : Nat) (xs : (List CoreVal)) (z : CoreVal) (a : VarId) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_reduce_fuel (__k + 1) xs z a v b e w = KayoProg.run (__kayo_body_reduce xs z a v b e w) (runFuel kayo_select_step __k) := by
+  unfold __kayo_fn_reduce_fuel
+  rw [reduce_raw_succ]
+  cases KayoProg.run (__kayo_body_reduce xs z a v b e w) (runFuel kayo_select_step __k) <;> rfl
 
-theorem render_fields_dispatch (__k : Nat) (ds : (List DataDecl)) (fs : (KayoMap String CoreVal)) :
-    runFuel kayo_render_list_step __k (.call_render_fields ds fs) = tagOutcome kayo_render_listOut.ret_render_fields (__kayo_fn_render_fields_fuel __k ds fs) := by
+theorem reduce_dispatch (__k : Nat) (xs : (List CoreVal)) (z : CoreVal) (a : VarId) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_select_step __k (.call_reduce xs z a v b e w) = tagOutcome kayo_selectOut.ret_reduce (__kayo_fn_reduce_fuel __k xs z a v b e w) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [render_fields_raw_succ, render_fields_succ]
+  | succ k => rw [reduce_raw_succ, reduce_succ]
 
-theorem render_fields_return_tag (__k : Nat) (ds : (List DataDecl)) (fs : (KayoMap String CoreVal)) (__out : kayo_render_listOut)
-    (__h : runFuel kayo_render_list_step __k (.call_render_fields ds fs) = .ok __out) :
-    ∃ __v : String, __out = .ret_render_fields __v ∧ __kayo_fn_render_fields_fuel __k ds fs = .ok __v := by
-  rw [render_fields_dispatch] at __h
-  cases __r : __kayo_fn_render_fields_fuel __k ds fs <;> rw [__r] at __h <;> cases __h
+theorem reduce_return_tag (__k : Nat) (xs : (List CoreVal)) (z : CoreVal) (a : VarId) (v : VarId) (b : CoreExpr) (e : Env) (w : World) (__out : kayo_selectOut)
+    (__h : runFuel kayo_select_step __k (.call_reduce xs z a v b e w) = .ok __out) :
+    ∃ __v : (Except Exit CoreVal), __out = .ret_reduce __v ∧ __kayo_fn_reduce_fuel __k xs z a v b e w = .ok __v := by
+  rw [reduce_dispatch] at __h
+  cases __r : __kayo_fn_reduce_fuel __k xs z a v b e w <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem render_fields_request_eval {ε : Type} (__k : Nat) (ds : (List DataDecl)) (fs : (KayoMap String CoreVal)) :
-    KayoProg.eval (__kayo_req_render_fields (ε := ε) ds fs) (runFuel kayo_render_list_step __k) =
-      match __kayo_fn_render_fields_fuel __k ds fs with
+theorem reduce_request_eval {ε : Type} (__k : Nat) (xs : (List CoreVal)) (z : CoreVal) (a : VarId) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    KayoProg.eval (__kayo_req_reduce (ε := ε) xs z a v b e w) (runFuel kayo_select_step __k) =
+      match __kayo_fn_reduce_fuel __k xs z a v b e w with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_render_fields KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, render_fields_dispatch]
-  cases __kayo_fn_render_fields_fuel __k ds fs <;> rfl
+  unfold __kayo_req_reduce KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, reduce_dispatch]
+  cases __kayo_fn_reduce_fuel __k xs z a v b e w <;> rfl
 
-theorem render_fields_request_run (__k : Nat) (ds : (List DataDecl)) (fs : (KayoMap String CoreVal)) :
-    KayoProg.run (__kayo_req_render_fields (ε := Empty) ds fs) (runFuel kayo_render_list_step __k) = __kayo_fn_render_fields_fuel __k ds fs := by
+theorem reduce_request_run (__k : Nat) (xs : (List CoreVal)) (z : CoreVal) (a : VarId) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    KayoProg.run (__kayo_req_reduce (ε := Empty) xs z a v b e w) (runFuel kayo_select_step __k) = __kayo_fn_reduce_fuel __k xs z a v b e w := by
   unfold KayoProg.run
-  rw [render_fields_request_eval]
-  cases __kayo_fn_render_fields_fuel __k ds fs <;> rfl
+  rw [reduce_request_eval]
+  cases __kayo_fn_reduce_fuel __k xs z a v b e w <;> rfl
 
 
-theorem render_zero (ds : (List DataDecl)) (v : CoreVal) :
-    __kayo_fn_render_fuel 0 ds v = .timeout := rfl
+theorem quantify_zero (all : Bool) (xs : (List CoreVal)) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_quantify_fuel 0 all xs v b e w = .timeout := rfl
 
-theorem render_raw_succ (__k : Nat) (ds : (List DataDecl)) (v : CoreVal) :
-    runFuel kayo_render_list_step (__k + 1) (.call_render ds v) =
-      tagOutcome kayo_render_listOut.ret_render (KayoProg.run (__kayo_body_render ds v) (runFuel kayo_render_list_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_render ds v) (runFuel kayo_render_list_step __k) kayo_render_listOut.ret_render
+theorem quantify_raw_succ (__k : Nat) (all : Bool) (xs : (List CoreVal)) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_select_step (__k + 1) (.call_quantify all xs v b e w) =
+      tagOutcome kayo_selectOut.ret_quantify (KayoProg.run (__kayo_body_quantify all xs v b e w) (runFuel kayo_select_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_quantify all xs v b e w) (runFuel kayo_select_step __k) kayo_selectOut.ret_quantify
 
-theorem render_succ (__k : Nat) (ds : (List DataDecl)) (v : CoreVal) :
-    __kayo_fn_render_fuel (__k + 1) ds v = KayoProg.run (__kayo_body_render ds v) (runFuel kayo_render_list_step __k) := by
-  unfold __kayo_fn_render_fuel
-  rw [render_raw_succ]
-  cases KayoProg.run (__kayo_body_render ds v) (runFuel kayo_render_list_step __k) <;> rfl
+theorem quantify_succ (__k : Nat) (all : Bool) (xs : (List CoreVal)) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_quantify_fuel (__k + 1) all xs v b e w = KayoProg.run (__kayo_body_quantify all xs v b e w) (runFuel kayo_select_step __k) := by
+  unfold __kayo_fn_quantify_fuel
+  rw [quantify_raw_succ]
+  cases KayoProg.run (__kayo_body_quantify all xs v b e w) (runFuel kayo_select_step __k) <;> rfl
 
-theorem render_dispatch (__k : Nat) (ds : (List DataDecl)) (v : CoreVal) :
-    runFuel kayo_render_list_step __k (.call_render ds v) = tagOutcome kayo_render_listOut.ret_render (__kayo_fn_render_fuel __k ds v) := by
+theorem quantify_dispatch (__k : Nat) (all : Bool) (xs : (List CoreVal)) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_select_step __k (.call_quantify all xs v b e w) = tagOutcome kayo_selectOut.ret_quantify (__kayo_fn_quantify_fuel __k all xs v b e w) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [render_raw_succ, render_succ]
+  | succ k => rw [quantify_raw_succ, quantify_succ]
 
-theorem render_return_tag (__k : Nat) (ds : (List DataDecl)) (v : CoreVal) (__out : kayo_render_listOut)
-    (__h : runFuel kayo_render_list_step __k (.call_render ds v) = .ok __out) :
-    ∃ __v : String, __out = .ret_render __v ∧ __kayo_fn_render_fuel __k ds v = .ok __v := by
-  rw [render_dispatch] at __h
-  cases __r : __kayo_fn_render_fuel __k ds v <;> rw [__r] at __h <;> cases __h
+theorem quantify_return_tag (__k : Nat) (all : Bool) (xs : (List CoreVal)) (v : VarId) (b : CoreExpr) (e : Env) (w : World) (__out : kayo_selectOut)
+    (__h : runFuel kayo_select_step __k (.call_quantify all xs v b e w) = .ok __out) :
+    ∃ __v : (Except Exit CoreVal), __out = .ret_quantify __v ∧ __kayo_fn_quantify_fuel __k all xs v b e w = .ok __v := by
+  rw [quantify_dispatch] at __h
+  cases __r : __kayo_fn_quantify_fuel __k all xs v b e w <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem render_request_eval {ε : Type} (__k : Nat) (ds : (List DataDecl)) (v : CoreVal) :
-    KayoProg.eval (__kayo_req_render (ε := ε) ds v) (runFuel kayo_render_list_step __k) =
-      match __kayo_fn_render_fuel __k ds v with
+theorem quantify_request_eval {ε : Type} (__k : Nat) (all : Bool) (xs : (List CoreVal)) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    KayoProg.eval (__kayo_req_quantify (ε := ε) all xs v b e w) (runFuel kayo_select_step __k) =
+      match __kayo_fn_quantify_fuel __k all xs v b e w with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_render KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, render_dispatch]
-  cases __kayo_fn_render_fuel __k ds v <;> rfl
+  unfold __kayo_req_quantify KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, quantify_dispatch]
+  cases __kayo_fn_quantify_fuel __k all xs v b e w <;> rfl
 
-theorem render_request_run (__k : Nat) (ds : (List DataDecl)) (v : CoreVal) :
-    KayoProg.run (__kayo_req_render (ε := Empty) ds v) (runFuel kayo_render_list_step __k) = __kayo_fn_render_fuel __k ds v := by
+theorem quantify_request_run (__k : Nat) (all : Bool) (xs : (List CoreVal)) (v : VarId) (b : CoreExpr) (e : Env) (w : World) :
+    KayoProg.run (__kayo_req_quantify (ε := Empty) all xs v b e w) (runFuel kayo_select_step __k) = __kayo_fn_quantify_fuel __k all xs v b e w := by
   unfold KayoProg.run
-  rw [render_request_eval]
-  cases __kayo_fn_render_fuel __k ds v <;> rfl
+  rw [quantify_request_eval]
+  cases __kayo_fn_quantify_fuel __k all xs v b e w <;> rfl
+
+
+theorem invoke_zero (n : String) (args : (List CoreVal)) (caller : Env) (w : World) :
+    __kayo_fn_invoke_fuel 0 n args caller w = .timeout := rfl
+
+theorem invoke_raw_succ (__k : Nat) (n : String) (args : (List CoreVal)) (caller : Env) (w : World) :
+    runFuel kayo_select_step (__k + 1) (.call_invoke n args caller w) =
+      tagOutcome kayo_selectOut.ret_invoke (KayoProg.run (__kayo_body_invoke n args caller w) (runFuel kayo_select_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_invoke n args caller w) (runFuel kayo_select_step __k) kayo_selectOut.ret_invoke
+
+theorem invoke_succ (__k : Nat) (n : String) (args : (List CoreVal)) (caller : Env) (w : World) :
+    __kayo_fn_invoke_fuel (__k + 1) n args caller w = KayoProg.run (__kayo_body_invoke n args caller w) (runFuel kayo_select_step __k) := by
+  unfold __kayo_fn_invoke_fuel
+  rw [invoke_raw_succ]
+  cases KayoProg.run (__kayo_body_invoke n args caller w) (runFuel kayo_select_step __k) <;> rfl
+
+theorem invoke_dispatch (__k : Nat) (n : String) (args : (List CoreVal)) (caller : Env) (w : World) :
+    runFuel kayo_select_step __k (.call_invoke n args caller w) = tagOutcome kayo_selectOut.ret_invoke (__kayo_fn_invoke_fuel __k n args caller w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [invoke_raw_succ, invoke_succ]
+
+theorem invoke_return_tag (__k : Nat) (n : String) (args : (List CoreVal)) (caller : Env) (w : World) (__out : kayo_selectOut)
+    (__h : runFuel kayo_select_step __k (.call_invoke n args caller w) = .ok __out) :
+    ∃ __v : (Except Exit CoreVal), __out = .ret_invoke __v ∧ __kayo_fn_invoke_fuel __k n args caller w = .ok __v := by
+  rw [invoke_dispatch] at __h
+  cases __r : __kayo_fn_invoke_fuel __k n args caller w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem invoke_request_eval {ε : Type} (__k : Nat) (n : String) (args : (List CoreVal)) (caller : Env) (w : World) :
+    KayoProg.eval (__kayo_req_invoke (ε := ε) n args caller w) (runFuel kayo_select_step __k) =
+      match __kayo_fn_invoke_fuel __k n args caller w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_invoke KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, invoke_dispatch]
+  cases __kayo_fn_invoke_fuel __k n args caller w <;> rfl
+
+theorem invoke_request_run (__k : Nat) (n : String) (args : (List CoreVal)) (caller : Env) (w : World) :
+    KayoProg.run (__kayo_req_invoke (ε := Empty) n args caller w) (runFuel kayo_select_step __k) = __kayo_fn_invoke_fuel __k n args caller w := by
+  unfold KayoProg.run
+  rw [invoke_request_eval]
+  cases __kayo_fn_invoke_fuel __k n args caller w <;> rfl
+
+
+theorem assign_zero (fs : (List FieldExpr)) (m : (KayoMap String CoreVal)) (e : Env) (w : World) :
+    __kayo_fn_assign_fuel 0 fs m e w = .timeout := rfl
+
+theorem assign_raw_succ (__k : Nat) (fs : (List FieldExpr)) (m : (KayoMap String CoreVal)) (e : Env) (w : World) :
+    runFuel kayo_select_step (__k + 1) (.call_assign fs m e w) =
+      tagOutcome kayo_selectOut.ret_assign (KayoProg.run (__kayo_body_assign fs m e w) (runFuel kayo_select_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_assign fs m e w) (runFuel kayo_select_step __k) kayo_selectOut.ret_assign
+
+theorem assign_succ (__k : Nat) (fs : (List FieldExpr)) (m : (KayoMap String CoreVal)) (e : Env) (w : World) :
+    __kayo_fn_assign_fuel (__k + 1) fs m e w = KayoProg.run (__kayo_body_assign fs m e w) (runFuel kayo_select_step __k) := by
+  unfold __kayo_fn_assign_fuel
+  rw [assign_raw_succ]
+  cases KayoProg.run (__kayo_body_assign fs m e w) (runFuel kayo_select_step __k) <;> rfl
+
+theorem assign_dispatch (__k : Nat) (fs : (List FieldExpr)) (m : (KayoMap String CoreVal)) (e : Env) (w : World) :
+    runFuel kayo_select_step __k (.call_assign fs m e w) = tagOutcome kayo_selectOut.ret_assign (__kayo_fn_assign_fuel __k fs m e w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [assign_raw_succ, assign_succ]
+
+theorem assign_return_tag (__k : Nat) (fs : (List FieldExpr)) (m : (KayoMap String CoreVal)) (e : Env) (w : World) (__out : kayo_selectOut)
+    (__h : runFuel kayo_select_step __k (.call_assign fs m e w) = .ok __out) :
+    ∃ __v : (Except Exit (KayoMap String CoreVal)), __out = .ret_assign __v ∧ __kayo_fn_assign_fuel __k fs m e w = .ok __v := by
+  rw [assign_dispatch] at __h
+  cases __r : __kayo_fn_assign_fuel __k fs m e w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem assign_request_eval {ε : Type} (__k : Nat) (fs : (List FieldExpr)) (m : (KayoMap String CoreVal)) (e : Env) (w : World) :
+    KayoProg.eval (__kayo_req_assign (ε := ε) fs m e w) (runFuel kayo_select_step __k) =
+      match __kayo_fn_assign_fuel __k fs m e w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_assign KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, assign_dispatch]
+  cases __kayo_fn_assign_fuel __k fs m e w <;> rfl
+
+theorem assign_request_run (__k : Nat) (fs : (List FieldExpr)) (m : (KayoMap String CoreVal)) (e : Env) (w : World) :
+    KayoProg.run (__kayo_req_assign (ε := Empty) fs m e w) (runFuel kayo_select_step __k) = __kayo_fn_assign_fuel __k fs m e w := by
+  unfold KayoProg.run
+  rw [assign_request_eval]
+  cases __kayo_fn_assign_fuel __k fs m e w <;> rfl
+
+
+theorem arguments_zero (xs : (List CoreExpr)) (e : Env) (w : World) :
+    __kayo_fn_arguments_fuel 0 xs e w = .timeout := rfl
+
+theorem arguments_raw_succ (__k : Nat) (xs : (List CoreExpr)) (e : Env) (w : World) :
+    runFuel kayo_select_step (__k + 1) (.call_arguments xs e w) =
+      tagOutcome kayo_selectOut.ret_arguments (KayoProg.run (__kayo_body_arguments xs e w) (runFuel kayo_select_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_arguments xs e w) (runFuel kayo_select_step __k) kayo_selectOut.ret_arguments
+
+theorem arguments_succ (__k : Nat) (xs : (List CoreExpr)) (e : Env) (w : World) :
+    __kayo_fn_arguments_fuel (__k + 1) xs e w = KayoProg.run (__kayo_body_arguments xs e w) (runFuel kayo_select_step __k) := by
+  unfold __kayo_fn_arguments_fuel
+  rw [arguments_raw_succ]
+  cases KayoProg.run (__kayo_body_arguments xs e w) (runFuel kayo_select_step __k) <;> rfl
+
+theorem arguments_dispatch (__k : Nat) (xs : (List CoreExpr)) (e : Env) (w : World) :
+    runFuel kayo_select_step __k (.call_arguments xs e w) = tagOutcome kayo_selectOut.ret_arguments (__kayo_fn_arguments_fuel __k xs e w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [arguments_raw_succ, arguments_succ]
+
+theorem arguments_return_tag (__k : Nat) (xs : (List CoreExpr)) (e : Env) (w : World) (__out : kayo_selectOut)
+    (__h : runFuel kayo_select_step __k (.call_arguments xs e w) = .ok __out) :
+    ∃ __v : (Except Exit (List CoreVal)), __out = .ret_arguments __v ∧ __kayo_fn_arguments_fuel __k xs e w = .ok __v := by
+  rw [arguments_dispatch] at __h
+  cases __r : __kayo_fn_arguments_fuel __k xs e w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem arguments_request_eval {ε : Type} (__k : Nat) (xs : (List CoreExpr)) (e : Env) (w : World) :
+    KayoProg.eval (__kayo_req_arguments (ε := ε) xs e w) (runFuel kayo_select_step __k) =
+      match __kayo_fn_arguments_fuel __k xs e w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_arguments KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, arguments_dispatch]
+  cases __kayo_fn_arguments_fuel __k xs e w <;> rfl
+
+theorem arguments_request_run (__k : Nat) (xs : (List CoreExpr)) (e : Env) (w : World) :
+    KayoProg.run (__kayo_req_arguments (ε := Empty) xs e w) (runFuel kayo_select_step __k) = __kayo_fn_arguments_fuel __k xs e w := by
+  unfold KayoProg.run
+  rw [arguments_request_eval]
+  cases __kayo_fn_arguments_fuel __k xs e w <;> rfl
+
+
+theorem eval_zero (x : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_eval_fuel 0 x e w = .timeout := rfl
+
+theorem eval_raw_succ (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_select_step (__k + 1) (.call_eval x e w) =
+      tagOutcome kayo_selectOut.ret_eval (KayoProg.run (__kayo_body_eval x e w) (runFuel kayo_select_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval x e w) (runFuel kayo_select_step __k) kayo_selectOut.ret_eval
+
+theorem eval_succ (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_eval_fuel (__k + 1) x e w = KayoProg.run (__kayo_body_eval x e w) (runFuel kayo_select_step __k) := by
+  unfold __kayo_fn_eval_fuel
+  rw [eval_raw_succ]
+  cases KayoProg.run (__kayo_body_eval x e w) (runFuel kayo_select_step __k) <;> rfl
+
+theorem eval_dispatch (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_select_step __k (.call_eval x e w) = tagOutcome kayo_selectOut.ret_eval (__kayo_fn_eval_fuel __k x e w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_raw_succ, eval_succ]
+
+theorem eval_return_tag (__k : Nat) (x : CoreExpr) (e : Env) (w : World) (__out : kayo_selectOut)
+    (__h : runFuel kayo_select_step __k (.call_eval x e w) = .ok __out) :
+    ∃ __v : (Except Exit CoreVal), __out = .ret_eval __v ∧ __kayo_fn_eval_fuel __k x e w = .ok __v := by
+  rw [eval_dispatch] at __h
+  cases __r : __kayo_fn_eval_fuel __k x e w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_request_eval {ε : Type} (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    KayoProg.eval (__kayo_req_eval (ε := ε) x e w) (runFuel kayo_select_step __k) =
+      match __kayo_fn_eval_fuel __k x e w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_dispatch]
+  cases __kayo_fn_eval_fuel __k x e w <;> rfl
+
+theorem eval_request_run (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    KayoProg.run (__kayo_req_eval (ε := Empty) x e w) (runFuel kayo_select_step __k) = __kayo_fn_eval_fuel __k x e w := by
+  unfold KayoProg.run
+  rw [eval_request_eval]
+  cases __kayo_fn_eval_fuel __k x e w <;> rfl
 
 
 end KayoSpec.IrSpec

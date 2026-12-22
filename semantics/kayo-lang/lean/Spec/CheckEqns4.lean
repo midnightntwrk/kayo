@@ -10,136 +10,92 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem check_patterns_zero (ps : (List KPat)) (env : CheckEnv) :
-    __kayo_fn_check_patterns_fuel 0 ps env = .timeout := rfl
+theorem unify_type_zero (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_type_fuel 0 formal actual inferred = .timeout := rfl
 
-theorem check_patterns_raw_succ (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
-    runFuel kayo_check_patterns_step (__k + 1) (.call_check_patterns ps env) =
-      tagOutcome kayo_check_patternsOut.ret_check_patterns (KayoProg.run (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k) kayo_check_patternsOut.ret_check_patterns
+theorem unify_type_raw_succ (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step (__k + 1) (.call_unify_type formal actual inferred) =
+      tagOutcome kayo_unify_typeOut.ret_unify_type (KayoProg.run (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k) kayo_unify_typeOut.ret_unify_type
 
-theorem check_patterns_succ (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
-    __kayo_fn_check_patterns_fuel (__k + 1) ps env = KayoProg.run (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k) := by
-  unfold __kayo_fn_check_patterns_fuel
-  rw [check_patterns_raw_succ]
-  cases KayoProg.run (__kayo_body_check_patterns ps env) (runFuel kayo_check_patterns_step __k) <;> rfl
+theorem unify_type_succ (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_type_fuel (__k + 1) formal actual inferred = KayoProg.run (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k) := by
+  unfold __kayo_fn_unify_type_fuel
+  rw [unify_type_raw_succ]
+  cases KayoProg.run (__kayo_body_unify_type formal actual inferred) (runFuel kayo_unify_type_step __k) <;> rfl
 
-theorem check_patterns_dispatch (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
-    runFuel kayo_check_patterns_step __k (.call_check_patterns ps env) = tagOutcome kayo_check_patternsOut.ret_check_patterns (__kayo_fn_check_patterns_fuel __k ps env) := by
+theorem unify_type_dispatch (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step __k (.call_unify_type formal actual inferred) = tagOutcome kayo_unify_typeOut.ret_unify_type (__kayo_fn_unify_type_fuel __k formal actual inferred) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [check_patterns_raw_succ, check_patterns_succ]
+  | succ k => rw [unify_type_raw_succ, unify_type_succ]
 
-theorem check_patterns_return_tag (__k : Nat) (ps : (List KPat)) (env : CheckEnv) (__out : kayo_check_patternsOut)
-    (__h : runFuel kayo_check_patterns_step __k (.call_check_patterns ps env) = .ok __out) :
-    ∃ __v : (Except String (List String)), __out = .ret_check_patterns __v ∧ __kayo_fn_check_patterns_fuel __k ps env = .ok __v := by
-  rw [check_patterns_dispatch] at __h
-  cases __r : __kayo_fn_check_patterns_fuel __k ps env <;> rw [__r] at __h <;> cases __h
+theorem unify_type_return_tag (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) (__out : kayo_unify_typeOut)
+    (__h : runFuel kayo_unify_type_step __k (.call_unify_type formal actual inferred) = .ok __out) :
+    ∃ __v : (KayoMap String KType), __out = .ret_unify_type __v ∧ __kayo_fn_unify_type_fuel __k formal actual inferred = .ok __v := by
+  rw [unify_type_dispatch] at __h
+  cases __r : __kayo_fn_unify_type_fuel __k formal actual inferred <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_patterns_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_check_patterns (ε := ε) ps env) (runFuel kayo_check_patterns_step __k) =
-      match __kayo_fn_check_patterns_fuel __k ps env with
+theorem unify_type_request_eval {ε : Type} (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    KayoProg.eval (__kayo_req_unify_type (ε := ε) formal actual inferred) (runFuel kayo_unify_type_step __k) =
+      match __kayo_fn_unify_type_fuel __k formal actual inferred with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_check_patterns KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_patterns_dispatch]
-  cases __kayo_fn_check_patterns_fuel __k ps env <;> rfl
+  unfold __kayo_req_unify_type KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unify_type_dispatch]
+  cases __kayo_fn_unify_type_fuel __k formal actual inferred <;> rfl
 
-theorem check_patterns_request_run (__k : Nat) (ps : (List KPat)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_check_patterns (ε := Empty) ps env) (runFuel kayo_check_patterns_step __k) = __kayo_fn_check_patterns_fuel __k ps env := by
+theorem unify_type_request_run (__k : Nat) (formal : KType) (actual : KType) (inferred : (KayoMap String KType)) :
+    KayoProg.run (__kayo_req_unify_type (ε := Empty) formal actual inferred) (runFuel kayo_unify_type_step __k) = __kayo_fn_unify_type_fuel __k formal actual inferred := by
   unfold KayoProg.run
-  rw [check_patterns_request_eval]
-  cases __kayo_fn_check_patterns_fuel __k ps env <;> rfl
+  rw [unify_type_request_eval]
+  cases __kayo_fn_unify_type_fuel __k formal actual inferred <;> rfl
 
 
-theorem check_field_patterns_zero (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
-    __kayo_fn_check_field_patterns_fuel 0 fs seen env = .timeout := rfl
+theorem unify_types_zero (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_types_fuel 0 xs ys inferred = .timeout := rfl
 
-theorem check_field_patterns_raw_succ (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
-    runFuel kayo_check_patterns_step (__k + 1) (.call_check_field_patterns fs seen env) =
-      tagOutcome kayo_check_patternsOut.ret_check_field_patterns (KayoProg.run (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k) kayo_check_patternsOut.ret_check_field_patterns
+theorem unify_types_raw_succ (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step (__k + 1) (.call_unify_types xs ys inferred) =
+      tagOutcome kayo_unify_typeOut.ret_unify_types (KayoProg.run (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k) kayo_unify_typeOut.ret_unify_types
 
-theorem check_field_patterns_succ (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
-    __kayo_fn_check_field_patterns_fuel (__k + 1) fs seen env = KayoProg.run (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k) := by
-  unfold __kayo_fn_check_field_patterns_fuel
-  rw [check_field_patterns_raw_succ]
-  cases KayoProg.run (__kayo_body_check_field_patterns fs seen env) (runFuel kayo_check_patterns_step __k) <;> rfl
+theorem unify_types_succ (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    __kayo_fn_unify_types_fuel (__k + 1) xs ys inferred = KayoProg.run (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k) := by
+  unfold __kayo_fn_unify_types_fuel
+  rw [unify_types_raw_succ]
+  cases KayoProg.run (__kayo_body_unify_types xs ys inferred) (runFuel kayo_unify_type_step __k) <;> rfl
 
-theorem check_field_patterns_dispatch (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
-    runFuel kayo_check_patterns_step __k (.call_check_field_patterns fs seen env) = tagOutcome kayo_check_patternsOut.ret_check_field_patterns (__kayo_fn_check_field_patterns_fuel __k fs seen env) := by
+theorem unify_types_dispatch (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    runFuel kayo_unify_type_step __k (.call_unify_types xs ys inferred) = tagOutcome kayo_unify_typeOut.ret_unify_types (__kayo_fn_unify_types_fuel __k xs ys inferred) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [check_field_patterns_raw_succ, check_field_patterns_succ]
+  | succ k => rw [unify_types_raw_succ, unify_types_succ]
 
-theorem check_field_patterns_return_tag (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) (__out : kayo_check_patternsOut)
-    (__h : runFuel kayo_check_patterns_step __k (.call_check_field_patterns fs seen env) = .ok __out) :
-    ∃ __v : (Except String (List String)), __out = .ret_check_field_patterns __v ∧ __kayo_fn_check_field_patterns_fuel __k fs seen env = .ok __v := by
-  rw [check_field_patterns_dispatch] at __h
-  cases __r : __kayo_fn_check_field_patterns_fuel __k fs seen env <;> rw [__r] at __h <;> cases __h
+theorem unify_types_return_tag (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) (__out : kayo_unify_typeOut)
+    (__h : runFuel kayo_unify_type_step __k (.call_unify_types xs ys inferred) = .ok __out) :
+    ∃ __v : (KayoMap String KType), __out = .ret_unify_types __v ∧ __kayo_fn_unify_types_fuel __k xs ys inferred = .ok __v := by
+  rw [unify_types_dispatch] at __h
+  cases __r : __kayo_fn_unify_types_fuel __k xs ys inferred <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem check_field_patterns_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_check_field_patterns (ε := ε) fs seen env) (runFuel kayo_check_patterns_step __k) =
-      match __kayo_fn_check_field_patterns_fuel __k fs seen env with
+theorem unify_types_request_eval {ε : Type} (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    KayoProg.eval (__kayo_req_unify_types (ε := ε) xs ys inferred) (runFuel kayo_unify_type_step __k) =
+      match __kayo_fn_unify_types_fuel __k xs ys inferred with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_check_field_patterns KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_field_patterns_dispatch]
-  cases __kayo_fn_check_field_patterns_fuel __k fs seen env <;> rfl
+  unfold __kayo_req_unify_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, unify_types_dispatch]
+  cases __kayo_fn_unify_types_fuel __k xs ys inferred <;> rfl
 
-theorem check_field_patterns_request_run (__k : Nat) (fs : (List KFieldPat)) (seen : (KayoSet String)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_check_field_patterns (ε := Empty) fs seen env) (runFuel kayo_check_patterns_step __k) = __kayo_fn_check_field_patterns_fuel __k fs seen env := by
+theorem unify_types_request_run (__k : Nat) (xs : (List KType)) (ys : (List KType)) (inferred : (KayoMap String KType)) :
+    KayoProg.run (__kayo_req_unify_types (ε := Empty) xs ys inferred) (runFuel kayo_unify_type_step __k) = __kayo_fn_unify_types_fuel __k xs ys inferred := by
   unfold KayoProg.run
-  rw [check_field_patterns_request_eval]
-  cases __kayo_fn_check_field_patterns_fuel __k fs seen env <;> rfl
-
-
-theorem check_pattern_zero (p : KPat) (env : CheckEnv) :
-    __kayo_fn_check_pattern_fuel 0 p env = .timeout := rfl
-
-theorem check_pattern_raw_succ (__k : Nat) (p : KPat) (env : CheckEnv) :
-    runFuel kayo_check_patterns_step (__k + 1) (.call_check_pattern p env) =
-      tagOutcome kayo_check_patternsOut.ret_check_pattern (KayoProg.run (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k) kayo_check_patternsOut.ret_check_pattern
-
-theorem check_pattern_succ (__k : Nat) (p : KPat) (env : CheckEnv) :
-    __kayo_fn_check_pattern_fuel (__k + 1) p env = KayoProg.run (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k) := by
-  unfold __kayo_fn_check_pattern_fuel
-  rw [check_pattern_raw_succ]
-  cases KayoProg.run (__kayo_body_check_pattern p env) (runFuel kayo_check_patterns_step __k) <;> rfl
-
-theorem check_pattern_dispatch (__k : Nat) (p : KPat) (env : CheckEnv) :
-    runFuel kayo_check_patterns_step __k (.call_check_pattern p env) = tagOutcome kayo_check_patternsOut.ret_check_pattern (__kayo_fn_check_pattern_fuel __k p env) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [check_pattern_raw_succ, check_pattern_succ]
-
-theorem check_pattern_return_tag (__k : Nat) (p : KPat) (env : CheckEnv) (__out : kayo_check_patternsOut)
-    (__h : runFuel kayo_check_patterns_step __k (.call_check_pattern p env) = .ok __out) :
-    ∃ __v : (Except String (List String)), __out = .ret_check_pattern __v ∧ __kayo_fn_check_pattern_fuel __k p env = .ok __v := by
-  rw [check_pattern_dispatch] at __h
-  cases __r : __kayo_fn_check_pattern_fuel __k p env <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem check_pattern_request_eval {ε : Type} (__k : Nat) (p : KPat) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_check_pattern (ε := ε) p env) (runFuel kayo_check_patterns_step __k) =
-      match __kayo_fn_check_pattern_fuel __k p env with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_check_pattern KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, check_pattern_dispatch]
-  cases __kayo_fn_check_pattern_fuel __k p env <;> rfl
-
-theorem check_pattern_request_run (__k : Nat) (p : KPat) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_check_pattern (ε := Empty) p env) (runFuel kayo_check_patterns_step __k) = __kayo_fn_check_pattern_fuel __k p env := by
-  unfold KayoProg.run
-  rw [check_pattern_request_eval]
-  cases __kayo_fn_check_pattern_fuel __k p env <;> rfl
+  rw [unify_types_request_eval]
+  cases __kayo_fn_unify_types_fuel __k xs ys inferred <;> rfl
 
 
 end KayoSpec
