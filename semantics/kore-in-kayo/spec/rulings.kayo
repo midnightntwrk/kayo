@@ -3,7 +3,24 @@ import signature::{bare_attr, has_attr, scope_sentences, simplification_attr};
 import theory::{Theory, direct_children, reading};
 import refute::{refute};
 import refute_hooks::{hook_clash};
+import refute_ground::{ground_clash, unbounded};
 import conditional::{refine_end};
+
+const T836: Str = "kk:t836-written-facts-no-denotation";
+
+const T842: Str = "kk:t842-carrier-bound-nomodel";
+
+fn has_id(ids: List<Str>, x: Str) -> Bool {
+    List::fold(ids, false, |acc, y| acc || y == x)
+}
+
+fn union_routes(th: Theory, ss: List<KoreSentence>, start: KorePattern, ids: List<Str>) -> List<Str> {
+    if ids == [T842] {
+        List::concat(ids, ground_clash(th, unbounded(ss), start))
+    } else {
+        ids
+    }
+}
 
 pub fn before_search(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
     match hook_clash(th, ss, start) {
@@ -12,7 +29,11 @@ pub fn before_search(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> 
             Option::Some(KoreEnd::NoModel(th.unit_void))
         } else {
             match refute(th, ss, start) {
-                Option::Some(KoreEnd::NoModel(ids)) => Option::Some(KoreEnd::NoModel(if th.unit_read && List::fold(ids, false, |acc, x| acc || x == "kk:t836-written-facts-no-denotation") { List::concat(["kk:t100-ctor-unit"], ids) } else { ids })),
+                Option::Some(KoreEnd::NoModel(ids)) => Option::Some(KoreEnd::NoModel(union_routes(th, ss, start, if th.unit_read && has_id(ids, T836) { List::concat(["kk:t100-ctor-unit"], ids) } else { ids }))),
+                Option::None => match ground_clash(th, ss, start) {
+                    [] => Option::None,
+                    ids => Option::Some(KoreEnd::NoModel(ids)),
+                },
                 other => other,
             }
         },

@@ -78,11 +78,11 @@ fn rf_named(attrs: List<KoreApp>, key: Str) -> Bool {
     })
 }
 
-fn rf_law_form(attrs: List<KoreApp>) -> Bool {
+pub fn rf_law_form(attrs: List<KoreApp>) -> Bool {
     rf_bare(attrs, "assoc") || rf_bare(attrs, "comm") || rf_bare(attrs, "idem") || rf_named(attrs, "unit") || rf_named(attrs, "overload")
 }
 
-fn rf_term_form(hooked: Bool, r: KoreSort, attrs: List<KoreApp>) -> Bool {
+pub fn rf_term_form(hooked: Bool, r: KoreSort, attrs: List<KoreApp>) -> Bool {
     !hooked && r != KoreSort::App("SortK", []) && !rf_named(attrs, "function") && !rf_bare(attrs, "sortInjection") && !rf_bare(attrs, "anywhere") && !rf_bare(attrs, "macro") && !rf_bare(attrs, "macro-rec") && !rf_bare(attrs, "alias'Kywd'") && !rf_bare(attrs, "alias-rec")
 }
 
@@ -131,7 +131,7 @@ fn rf_key(ps: List<Str>, f: Str, sorts: List<KoreSort>) -> Option<Str> {
     }
 }
 
-fn rf_known(keys: Set<Str>, f: Str, sorts: List<KoreSort>) -> Bool {
+pub fn rf_known(keys: Set<Str>, f: Str, sorts: List<KoreSort>) -> Bool {
     Set::contains(keys, rf_spelled(f, sorts)) || (sorts != [] && Set::contains(keys, rf_schema(f)))
 }
 
@@ -149,7 +149,7 @@ fn rf_apart_keys(ps: List<Str>, p: KorePattern) -> List<Str> {
     }
 }
 
-fn rf_known_apart(keys: Set<Str>, f: Str, fs: List<KoreSort>, g: Str, gs: List<KoreSort>) -> Bool {
+pub fn rf_known_apart(keys: Set<Str>, f: Str, fs: List<KoreSort>, g: Str, gs: List<KoreSort>) -> Bool {
     let a = rf_spelled(f, fs);
     let b = rf_spelled(g, gs);
     Set::contains(keys, a ++ "|" ++ b) || (fs != [] && Set::contains(keys, rf_schema(f) ++ "|" ++ b)) || (gs != [] && Set::contains(keys, a ++ "|" ++ rf_schema(g))) || (fs != [] && fs == gs && Set::contains(keys, rf_schema(f) ++ "|" ++ rf_schema(g)))
@@ -194,18 +194,18 @@ fn rf_family_of(ss: List<KoreSentence>) -> Set<Str> {
     })
 }
 
-fn rf_is_rule(p: KorePattern) -> Bool {
+pub fn rf_is_rule(p: KorePattern) -> Bool {
     match p {
         KorePattern::Rewrites(_, _, _) => true,
         _ => false,
     }
 }
 
-fn rf_asserted(body: KorePattern, attrs: List<KoreApp>) -> Bool {
+pub fn rf_asserted(body: KorePattern, attrs: List<KoreApp>) -> Bool {
     !rf_is_rule(body) && !simplification_attr(attrs)
 }
 
-fn rf_equation_form(funcs: Set<Str>, body: KorePattern) -> Bool {
+pub fn rf_equation_form(funcs: Set<Str>, body: KorePattern) -> Bool {
     match body {
         KorePattern::Implies(_, _, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, _, _)), _)) => Set::contains(funcs, f),
         KorePattern::Implies(_, _, KorePattern::And(_, xs)) => List::fold(xs, false, |acc, x| acc || match x {
@@ -216,7 +216,7 @@ fn rf_equation_form(funcs: Set<Str>, body: KorePattern) -> Bool {
     }
 }
 
-fn rf_one_operand(body: KorePattern) -> Bool {
+pub fn rf_one_operand(body: KorePattern) -> Bool {
     match body {
         KorePattern::Implies(_, _, KorePattern::And(_, [KorePattern::Equals(_, _, _, _)])) => true,
         _ => false,
@@ -244,7 +244,7 @@ fn rf_add_key(keys: Set<Str>, k: Option<Str>) -> Set<Str> {
     }
 }
 
-fn rf_make_kb(th: Theory, ss: List<KoreSentence>) -> RfKb {
+pub fn rf_make_kb(th: Theory, ss: List<KoreSentence>) -> RfKb {
     let ds = List::filter_map(ss, |s| rf_decl_of(s));
     let family = rf_family_of(ss);
     let axs = List::filter_map(ss, |s| match s {
@@ -325,23 +325,23 @@ fn rf_free_ctor(kb: RfKb, h: Str) -> Bool {
     kb.ctor_mode == Option::Some("constructors-unless-equated") && Set::contains(kb.stable, h) && !Set::contains(kb.law, h) && !Set::contains(kb.family, h)
 }
 
-fn rf_functional(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {
+pub fn rf_functional(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {
     rf_known(kb.wfun, h, hs) || Set::contains(kb.paired, h) || (Set::contains(kb.fattr, h) && kb.fn_axiom) || (kb.one_value && Set::contains(kb.term, h))
 }
 
-fn rf_total(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {
+pub fn rf_total(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {
     rf_functional(kb, h, hs) || Set::contains(kb.term, h) || rf_rigid_mono(kb, h) || (kb.at_least_one && Set::contains(kb.tattr, h))
 }
 
-fn rf_injective(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {
+pub fn rf_injective(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {
     rf_known(kb.winj, h, hs) || rf_rigid_mono(kb, h) || rf_free_ctor(kb, h) || (kb.inj_on && Set::contains(kb.ainj, h))
 }
 
-fn rf_separated(kb: RfKb, h: Str, hs: List<KoreSort>, g: Str, gs: List<KoreSort>) -> Bool {
+pub fn rf_separated(kb: RfKb, h: Str, hs: List<KoreSort>, g: Str, gs: List<KoreSort>) -> Bool {
     rf_known_apart(kb.apart, h, hs, g, gs) || (h != g && ((rf_rigid_mono(kb, h) && rf_rigid_mono(kb, g)) || (rf_free_ctor(kb, h) && rf_free_ctor(kb, g))))
 }
 
-fn rf_plain_head(kb: RfKb, h: Str) -> Bool {
+pub fn rf_plain_head(kb: RfKb, h: Str) -> Bool {
     h != "inj" && !Set::contains(kb.hooked, h)
 }
 
@@ -683,7 +683,7 @@ partial fn rf_applications(p: KorePattern) -> List<KorePattern> {
     }
 }
 
-partial fn rf_room(budget: Int, p: KorePattern) -> Int {
+pub partial fn rf_room(budget: Int, p: KorePattern) -> Int {
     if budget <= 0 {
         budget
     } else {
@@ -691,7 +691,7 @@ partial fn rf_room(budget: Int, p: KorePattern) -> Int {
     }
 }
 
-fn rf_fits(bound: Int, p: KorePattern) -> Bool {
+pub fn rf_fits(bound: Int, p: KorePattern) -> Bool {
     rf_room(bound + 1, p) > 0
 }
 
@@ -841,7 +841,7 @@ fn rf_instantiated(th: Theory, ss: List<KoreSentence>, start: KorePattern, raw: 
     }
 }
 
-fn rf_written_apps(ss: List<KoreSentence>, start: KorePattern) -> List<KorePattern> {
+pub fn rf_written_apps(ss: List<KoreSentence>, start: KorePattern) -> List<KorePattern> {
     let bodies = List::filter_map(ss, |s| match s {
         KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) { Option::None } else { Option::Some(body) },
         _ => Option::None,
@@ -922,7 +922,7 @@ fn rf_stated(kb: RfKb, f: RfFinding) -> List<Str> {
     }
 }
 
-fn rf_all_equalities(ss: List<KoreSentence>) -> Bool {
+pub fn rf_all_equalities(ss: List<KoreSentence>) -> Bool {
     List::fold(ss, true, |acc, s| acc && match s {
         KoreSentence::Axiom(_, body, attrs) => !rf_asserted(body, attrs) || match body {
             KorePattern::Equals(_, _, _, _) => true,
@@ -1115,7 +1115,7 @@ partial fn rf_free(bound: List<Str>, p: KorePattern) -> Option<List<(Str, KoreSo
     }
 }
 
-fn rf_ground_sort(s: KoreSort) -> Bool {
+pub fn rf_ground_sort(s: KoreSort) -> Bool {
     match s {
         KoreSort::App(_, []) => true,
         _ => false,
@@ -1401,11 +1401,24 @@ fn rf_gd_of(s: KoreSentence) -> Option<RfGd> {
     }
 }
 
+fn rf_function_family(ss: List<KoreSentence>, attrs: List<KoreApp>) -> Bool {
+    List::fold(attrs, true, |acc, a| acc && match a {
+        KoreApp::App("symbol-overload", _, xs) => List::fold(xs, true, |ok, x| ok && match x {
+            KorePattern::App(KoreApp::App(f, _, _)) => List::fold(ss, false, |hit, s| hit || match rf_decl_of(s) {
+                Option::Some((n, _, _, marks)) => n == f && (rf_named(marks, "constructor") != rf_named(marks, "function")),
+                Option::None => false,
+            }),
+            _ => false,
+        }),
+        _ => true,
+    })
+}
+
 fn rf_gen_plain(ss: List<KoreSentence>) -> Bool {
     List::fold(ss, true, |acc, s| acc && match s {
-        KoreSentence::SortDecl(_, _, attrs) => !rf_named(attrs, "hook") && !rf_named(attrs, "hasDomainValues"),
+        KoreSentence::SortDecl(_, _, attrs) => !rf_named(attrs, "hook") && !rf_bare(attrs, "hasDomainValues"),
         KoreSentence::HookedSortDecl(_, _, _) => false,
-        KoreSentence::Axiom(_, _, attrs) => !rf_named(attrs, "subsort") && !rf_named(attrs, "overload") && !rf_named(attrs, "symbol-overload"),
+        KoreSentence::Axiom(_, _, attrs) => !rf_named(attrs, "subsort") && !rf_named(attrs, "overload") && (!rf_named(attrs, "symbol-overload") || rf_function_family(ss, attrs)),
         KoreSentence::SymbolDecl(_, _, _, attrs) => !rf_named(attrs, "overload") && !rf_named(attrs, "symbol-overload"),
         KoreSentence::HookedSymbolDecl(_, _, _, attrs) => !rf_named(attrs, "overload") && !rf_named(attrs, "symbol-overload"),
         KoreSentence::AliasDecl(_, _, _, _, _, _) => false,
@@ -1539,7 +1552,7 @@ partial fn rf_cover_heads(bound: List<KorePattern>, p: KorePattern) -> Option<Li
     }
 }
 
-partial fn rf_sort_closed(s: KoreSort) -> Bool {
+pub partial fn rf_sort_closed(s: KoreSort) -> Bool {
     match s {
         KoreSort::Var(_) => false,
         KoreSort::App(_, ts) => List::fold(ts, true, |acc, t| acc && rf_sort_closed(t)),
@@ -1718,7 +1731,7 @@ fn rf_cb_cover(kb: RfKb, ss: List<KoreSentence>, p: KorePattern) -> Option<KoreS
     }
 }
 
-fn rf_cb_limit(kb: RfKb, ss: List<KoreSentence>, p: KorePattern) -> Option<KoreSort> {
+pub fn rf_cb_limit(kb: RfKb, ss: List<KoreSentence>, p: KorePattern) -> Option<KoreSort> {
     match rf_cb_pair(p) {
         Option::Some(s) => Option::Some(s),
         Option::None => match rf_cb_term(kb, ss, p) {

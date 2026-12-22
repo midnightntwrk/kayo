@@ -1,4 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSort};
+import matching::{is_subsort};
 import theory::{Coll, Eqn, Prio, Shape, Theory, classify, direct_children, eqn_prio, has_vars, one_value_app, reading, replace_vars, var_key};
 import domain::{has_domain_values, hook_name, hook_strings};
 import priority::{parse_signed};
@@ -30,7 +31,7 @@ const HK_AXIOM_CAP: Int = 64;
 
 const HK_TEXT_BUDGET: Int = 900;
 
-enum HkHv {
+pub enum HkHv {
     Val(KorePattern),
     NoVal,
     Unknown,
@@ -51,7 +52,7 @@ partial fn hk_hval_args(th: Theory, xs: List<KorePattern>) -> (List<KorePattern>
     })
 }
 
-fn hk_hooked_value(th: Theory, key: Str, f: Str, ss: List<KoreSort>, vs: List<KorePattern>) -> HkHv {
+pub fn hk_hooked_value(th: Theory, key: Str, f: Str, ss: List<KoreSort>, vs: List<KorePattern>) -> HkHv {
     match dispatch(th, key, f, ss, vs) {
         HookOut::Value(v) => if is_value(th, v) {
             HkHv::Val(canon(th, v))
@@ -121,7 +122,7 @@ fn hk_int_dv(s: KoreSort, n: Int) -> KorePattern {
     KorePattern::Dv(s, "\"" ++ Int::to_str(n) ++ "\"")
 }
 
-fn hk_samples(th: Theory, s: KoreSort, width: Int) -> List<KorePattern> {
+pub fn hk_samples(th: Theory, s: KoreSort, width: Int) -> List<KorePattern> {
     let dom = match s {
         KoreSort::App(n, []) => Map::get_or(th.sort_hooks, n, ""),
         _ => "",
@@ -675,6 +676,50 @@ fn hk_total_make(th: Theory, ss: List<KoreSentence>) -> List<Str> {
     }
 }
 
+fn hk_choice_ids(th: Theory, attrs: List<KoreApp>, valued: Bool) -> List<Str> {
+    if has_attr(attrs, "function") && has_attr(attrs, "total") {
+        if valued { [HK_T465, HK_T836] } else { [HK_T465] }
+    } else if valued || (has_attr(attrs, "functional") && reading(th, "functional-attribute-meaning") == Option::Some("functional-axiom")) {
+        [HK_T836]
+    } else {
+        []
+    }
+}
+
+fn hk_valued_head(ss: List<KoreSentence>, f: Str) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, body, attrs) => !simplification_attr(attrs) && match one_value_app(body) {
+            Option::Some((g, _)) => g == f,
+            Option::None => false,
+        },
+        _ => false,
+    })
+}
+
+fn hk_strange_sorts(th: Theory, ss: List<KoreSentence>) -> Bool {
+    let sorts = List::filter_map(ss, |s| match s {
+        KoreSentence::SortDecl(n, [], _) => Option::Some(KoreSort::App(n, [])),
+        KoreSentence::HookedSortDecl(n, [], _) => Option::Some(KoreSort::App(n, [])),
+        _ => Option::None,
+    });
+    List::fold(sorts, false, |acc, a| acc || List::fold(sorts, false, |c, b| c || (a != b && !is_subsort(th.subsorts, b, a))))
+}
+
+fn hk_split_choice(th: Theory, ss: List<KoreSentence>) -> List<Str> {
+    if reading(th, "hook-at-declared-sort") != Option::Some("hook-carries") || !hk_strange_sorts(th, ss) {
+        []
+    } else {
+        List::fold(ss, [], |acc, s| match s {
+            KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), [_, KoreSort::Var(x), KoreSort::Var(y)], KoreSort::Var(r), attrs) => if x != y && (r == x || r == y) && hook_name(attrs) == Option::Some("KEQUAL.ite") {
+                hk_union_ids(acc, hk_choice_ids(th, attrs, hk_valued_head(ss, f)))
+            } else {
+                acc
+            },
+            _ => acc,
+        })
+    }
+}
+
 fn hk_axiom_count(ss: List<KoreSentence>) -> Int {
     List::fold(ss, 0, |n, s| match s {
         KoreSentence::Axiom(_, _, _) => n + 1,
@@ -693,7 +738,10 @@ pub fn hook_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Opt
 fn hk_small_text_clash(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
     match hk_total_world(th, ss) {
         [] => match hk_total_make(th, ss) {
-            [] => hk_value_clash(th, ss, start),
+            [] => match hk_split_choice(th, ss) {
+                [] => hk_value_clash(th, ss, start),
+                ids => Option::Some(KoreEnd::NoModel(ids)),
+            },
             ids => Option::Some(KoreEnd::NoModel(ids)),
         },
         ids => Option::Some(KoreEnd::NoModel(ids)),

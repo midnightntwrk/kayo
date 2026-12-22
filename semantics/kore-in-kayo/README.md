@@ -25,7 +25,7 @@ They read TOML metadata and treat each `.kore` file as opaque bytes.
 | `spec/readings.kayo`, `spec/readings_data.kayo` | The open-point parameters and their readings in `#default` and `#explicit` mode. `readings_data.kayo` is generated. |
 | `spec/theory.kayo`, `spec/matching.kayo`, `spec/values.kayo`, `spec/eval.kayo`, `spec/conditional.kayo` | P2: rule and equation index, matching, value identity, rewriting, and conditional ends. |
 | `spec/hooks.kayo`, `spec/hook_views.kayo`, `spec/builtins_*.kayo`, `spec/mint_width.kayo` | Hooks of the namespaces `BOOL`, `INT`, `KEQUAL`, `STRING`, `BUFFER` (string buffers), `BYTES`, `LIST`, `SET`, `MAP`, `RANGEMAP`, `JSON`, `MINT`, `FLOAT`, `SUBSTITUTION`, `IO` and `FFI`. |
-| `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
+| `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo`, `spec/refute_ground.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
 | `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 64 laws, and 30 self-tests. |
 | `hillclimb.toml` | Gate manifest: 506 programs, 84 obligations (68 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 27 properties. |
 | `MUTATIONS.toml` | 144 misreadings of KORE. The gate programs must kill each of them. |
