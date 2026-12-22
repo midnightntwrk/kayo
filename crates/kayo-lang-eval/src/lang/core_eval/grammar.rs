@@ -155,13 +155,16 @@ pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'
                     }
                 }
                 let mut recorded_prefix = false;
-                if let Some(rest) = src.get(fail_pos..)
-                    && let Some(tok_name) =
-                        crate::lang::cst_runtime::grammar_classify_lex_prefix(g, state, rest)
-                {
-                    rc.borrow_mut()
-                        .record_grammar_negative(format!("lex_prefix::{}::{tok_name}", g.name));
-                    recorded_prefix = true;
+                if let Some(rest) = src.get(fail_pos..) {
+                    let prefixes =
+                        crate::lang::cst_runtime::grammar_classify_lex_prefix(g, state, rest);
+                    if !prefixes.is_empty() {
+                        let mut cov = rc.borrow_mut();
+                        for tok_name in prefixes {
+                            cov.record_grammar_negative(format!("lex_prefix::{}::{tok_name}", g.name));
+                        }
+                        recorded_prefix = true;
+                    }
                 }
                 if !recorded_prefix
                     && let Some(nt) =
@@ -411,13 +414,16 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
                     pair
                 } else {
                     if let Some(rc) = &w.rich_cov {
-                        if let Some(tok_name) =
-                            crate::lang::cst_runtime::grammar_classify_lex_prefix(g, state, &cur)
-                        {
-                            rc.borrow_mut().record_grammar_negative(format!(
-                                "lex_prefix::{}::{tok_name}",
-                                g.name
-                            ));
+                        let prefixes =
+                            crate::lang::cst_runtime::grammar_classify_lex_prefix(g, state, &cur);
+                        if !prefixes.is_empty() {
+                            let mut cov = rc.borrow_mut();
+                            for tok_name in prefixes {
+                                cov.record_grammar_negative(format!(
+                                    "lex_prefix::{}::{tok_name}",
+                                    g.name
+                                ));
+                            }
                         } else if let Some(nt) =
                             crate::lang::cst_runtime::grammar_lr_error_nt_class(g, state)
                         {

@@ -771,7 +771,7 @@ fn case_witnesses_share_case_tag_but_use_separate_namespaces() {
         coverage_key,
         legacy(
             "case-rich-coverage",
-            5,
+            8,
             &[b"kayo-dsl:v1:case-id\0", b"a", &[9; 32]]
         )
     );
@@ -779,7 +779,7 @@ fn case_witnesses_share_case_tag_but_use_separate_namespaces() {
         &coverage_key,
         &legacy(
             "case-rich-coverage",
-            4,
+            7,
             &[b"kayo-dsl:v1:case-id\0", b"a", &[7; 32]],
         ),
     );

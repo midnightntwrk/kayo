@@ -1533,6 +1533,26 @@ pub enum WaiverTarget<'a> {
 ///    for inductive `LawBody::Steps` laws).
 ///
 /// NEVER accepts `QuickCheck` PBT (`obligations::Check::Passed`) or `LawBody::Runs`.
+/// Generic auto-emitted Lean structural theorems (`_step_sound`, `_deterministic`, `_fuel_mono`,
+/// `_roundtrip`, etc.) do not prove user-authored `law` declarations or reachability/waiver
+/// obligations on specific machines, functions, or grammars.
+fn is_generic_emitted_lean_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "step-soundness"
+            | "step-completeness"
+            | "determinism"
+            | "fuel-monotonicity"
+            | "readonly-input"
+            | "readonly-step"
+            | "readonly-star"
+            | "codec-canonical"
+            | "codec-roundtrip"
+    )
+}
+
+/// Returns `true` iff `law_name` is backed by a verified Lean or Z3 proof that actually covers
+/// the waived `target` (never crediting unrelated laws or generic emitted Lean theorems).
 #[must_use]
 pub fn is_law_proved_for_waiver_kind(
     core: &CoreProgram,
@@ -1574,11 +1594,21 @@ pub fn is_law_proved_for_waiver_kind(
     };
 
     // 1. Kernel-verified Lean theorem (`zero_sorry == true`, `status == "proved"`).
-    if lean_theorems
-        .iter()
-        .any(|t| t.theorem_name == law_name && t.status == "proved" && t.zero_sorry)
-    {
+    if lean_theorems.iter().any(|t| {
+        t.theorem_name == law_name
+            && t.status == "proved"
+            && t.zero_sorry
+            && !(is_generic_emitted_lean_kind(&t.kind)
+                && (core_law.is_some() || target != WaiverTarget::Unscoped))
+    }) {
         if let Some(law) = core_law {
+            if matches!(law.body, LawBody::Runs { .. })
+                || z3_laws
+                    .iter()
+                    .any(|l| l.law_name == law_name && l.status == "refuted")
+            {
+                return false;
+            }
             return target_relevant(law);
         }
         return match target {

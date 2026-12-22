@@ -217,31 +217,28 @@ pub fn reconcile_waivers_with_fmt_mode(
                 let item = w.item.clone().unwrap_or_default();
                 let owned_target = parse_obligation_target(program, &item);
                 let standing = if let Some(waived_law) = item.strip_prefix("law_antecedent::") {
-                    // Require the cited law to either be the waived law itself or share its target.
-                    match &owned_target {
-                        OwnedWaiverTarget::Machine(_) => compute_waiver_standing(
-                            program,
-                            w,
-                            owned_target.as_ref(),
-                            z3_laws,
-                            lean_theorems,
-                        ),
-                        OwnedWaiverTarget::Law if w.law.as_deref() == Some(waived_law) => {
-                            compute_waiver_standing(
-                                program,
-                                w,
-                                crate::lang::prove::WaiverTarget::Unscoped,
-                                z3_laws,
-                                lean_theorems,
-                            )
-                        }
-                        _ => match w.law.as_deref().and_then(|ln| program.laws.iter().find(|l| l.name == ln)) {
+                    // `law_antecedent::<L>` checks non-vacuity of `L`'s antecedent, which ONLY Z3
+                    // verifies (Lean proves vacuous implications, and another law on the same
+                    // machine proves nothing about `L`'s antecedent). Grant `Proved` strictly when
+                    // `w.law == Some(L)` AND Z3 proved `L`.
+                    if w.law.as_deref() == Some(waived_law)
+                        && z3_laws
+                            .iter()
+                            .any(|l| l.law_name == waived_law && l.status == "proved")
+                    {
+                        WaiverStanding::Proved
+                    } else {
+                        match w
+                            .law
+                            .as_deref()
+                            .and_then(|ln| program.laws.iter().find(|l| l.name == ln))
+                        {
                             Some(law) if matches!(law.body, LawBody::Runs { .. }) => {
                                 WaiverStanding::CheckedOnRuns
                             }
                             Some(_) => WaiverStanding::Connected,
                             None => WaiverStanding::Text,
-                        },
+                        }
                     }
                 } else {
                     compute_waiver_standing(
@@ -1556,27 +1553,146 @@ pub fn compute_corpus_minimization(
     }
 
     // 2c. Declared `[[obligation]]` and standalone `[[fmt_pattern]]` witnesses.
+    // Explicit `case:<cid>` entries, conjunctive `query` + `cases`, and `min_hits >= 2`
+    // obligations (`pin_all_witnesses`) require every witness, so each gets its own per-case tag;
+    // single-hit existential witnesses (refusal/rule/query/fmt_pattern) share `declared::<id>`.
     for ob in obligations {
-        let tag = format!("declared::{}", ob.id);
-        for cid in &obligation_witness_cases(ob) {
-            let base_id = cid.split("::").next().unwrap_or(cid.as_str());
-            let key = if eligible_ids.contains(cid.as_str()) {
-                cid.as_str()
+        if ob.pin_all_witnesses {
+            for cid in &obligation_witness_cases(ob) {
+                let base_id = cid.split("::").next().unwrap_or(cid.as_str());
+                let key = if eligible_ids.contains(cid.as_str()) {
+                    cid.as_str()
+                } else {
+                    base_id
+                };
+                if let Some(set) = case_obls.get_mut(key) {
+                    set.insert(format!("declared::{}@{cid}", ob.id));
+                }
+            }
+            continue;
+        }
+        let explicit_cases: Vec<&str> = ob
+            .matched
+            .iter()
+            .filter_map(|m| m.strip_prefix("case:"))
+            .collect();
+        let explicit_set: BTreeSet<&str> = explicit_cases.iter().copied().collect();
+        let has_existential =
+            ob.matched.is_empty() || ob.matched.iter().any(|m| !m.starts_with("case:"));
+        let per_case_explicit = explicit_set.len() > 1 || has_existential;
+        for &cid in &explicit_cases {
+            let base_id = cid.split("::").next().unwrap_or(cid);
+            let key = if eligible_ids.contains(cid) {
+                cid
             } else {
                 base_id
             };
             if let Some(set) = case_obls.get_mut(key) {
-                set.insert(tag.clone());
+                let tag = if per_case_explicit {
+                    format!("declared::{}@{cid}", ob.id)
+                } else {
+                    format!("declared::{}", ob.id)
+                };
+                set.insert(tag);
+            }
+        }
+        if has_existential {
+            // Collect distinct existential criteria so mixed-criteria obligations (e.g.
+            // `fmt_pattern = "P"` + `refusals = ["X"]`) get separate per-criterion tags and a
+            // refusal/rule witness can never drop the sole query/fmt_pattern witness.
+            let mut per_crit_cases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut has_rule_match = false;
+            for m in &ob.matched {
+                if m.starts_with("case:") {
+                    continue;
+                }
+                if let Some((crit, cid)) = m.rsplit_once('@') {
+                    per_crit_cases
+                        .entry(crit.to_owned())
+                        .or_default()
+                        .push(cid.to_owned());
+                } else if let Some(rest) = m.strip_prefix("refusal:")
+                    && let Some((code, paren)) = rest.split_once(" (")
+                    && let Some(cid) = paren.strip_suffix(')')
+                {
+                    per_crit_cases
+                        .entry(format!("refusal:{code}"))
+                        .or_default()
+                        .push(cid.to_owned());
+                } else if m.starts_with("rule:") {
+                    has_rule_match = true;
+                    per_crit_cases.entry(m.clone()).or_default();
+                }
+            }
+            let multi_crit = per_crit_cases.len() > 1;
+            if multi_crit {
+                for (crit, cids) in &per_crit_cases {
+                    let tag = format!("declared::{}::{crit}", ob.id);
+                    if !cids.is_empty() {
+                        for cid in cids {
+                            let base_id = cid.split("::").next().unwrap_or(cid.as_str());
+                            let key = if eligible_ids.contains(cid.as_str()) {
+                                cid.as_str()
+                            } else {
+                                base_id
+                            };
+                            if let Some(set) = case_obls.get_mut(key) {
+                                set.insert(tag.clone());
+                            }
+                        }
+                    } else if crit.starts_with("rule:") {
+                        for cid in &obligation_witness_cases(ob) {
+                            let base_id = cid.split("::").next().unwrap_or(cid.as_str());
+                            let key = if eligible_ids.contains(cid.as_str()) {
+                                cid.as_str()
+                            } else {
+                                base_id
+                            };
+                            if let Some(set) = case_obls.get_mut(key) {
+                                set.insert(tag.clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                let tag = format!("declared::{}", ob.id);
+                for cid in &obligation_witness_cases(ob) {
+                    let explicit_only = explicit_set.contains(cid.as_str())
+                        && !has_rule_match
+                        && !ob.matched.iter().any(|m| {
+                            !m.starts_with("case:")
+                                && (m.ends_with(&format!("@{cid}"))
+                                    || m.ends_with(&format!("({cid})")))
+                        });
+                    if explicit_only {
+                        continue;
+                    }
+                    let base_id = cid.split("::").next().unwrap_or(cid.as_str());
+                    let key = if eligible_ids.contains(cid.as_str()) {
+                        cid.as_str()
+                    } else {
+                        base_id
+                    };
+                    if let Some(set) = case_obls.get_mut(key) {
+                        set.insert(tag.clone());
+                    }
+                }
             }
         }
     }
 
     // 2d. Declared `[[property]]` pairs (e.g. fmt fixed-point / convergence / equivalence).
+    // Multi-case properties are conjunctive (deleting any participant breaks the property), so
+    // each participant gets a distinct per-case tag.
     for prop in properties {
-        let tag = format!("property::{}", prop.name);
         for cid in &prop.cases {
             if let Some(set) = case_obls.get_mut(cid.as_str()) {
-                set.insert(tag.clone());
+                let tag = if prop.cases.len() <= 1 {
+                    format!("property::{}", prop.name)
+                } else {
+                    format!("property::{}@{cid}", prop.name)
+                };
+                set.insert(tag);
             }
         }
     }
@@ -1839,6 +1955,7 @@ mod witness_tests {
             matched: matched.iter().map(|&s| s.to_owned()).collect(),
             missing: Vec::new(),
             witness_cases: witness_cases.iter().map(|&s| s.to_owned()).collect(),
+            pin_all_witnesses: false,
         }
     }
 

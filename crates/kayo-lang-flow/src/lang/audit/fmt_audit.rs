@@ -423,15 +423,104 @@ impl Fmt2dAccumulator {
                 fmt_fired_rules.insert(format!("fmt_lint::{code}"));
                 self.lint_pos_rules.insert(code);
             } else if entry.has_long_line_no_lint {
+                fmt_fired_rules.insert(format!("fmt_lint_neg::{code}"));
                 self.lint_neg_exemptions.insert(code);
             }
         }
     }
 }
 
+struct FmtProjectionGroup {
+    grammar: Option<String>,
+    legs: Vec<(String, Domain)>,
+}
+
+fn group_fmt_projections(
+    target: &Path,
+    manifest: &KayoFlowManifest,
+    base_core: &CoreProgram,
+) -> Result<Vec<FmtProjectionGroup>, crate::lang::LangError> {
+    let mut grouped: Vec<FmtProjectionGroup> = Vec::new();
+    for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
+        let (grammar_key, leg_key) = if let Some(grammar_name) = proj.grammar.as_deref() {
+            if !base_core.grammars.iter().any(|g| g.name == grammar_name) {
+                return Err(crate::lang::LangError::Io {
+                    context: format!(
+                        "invalid [[projection]] `{}` in {}",
+                        proj.name,
+                        target.display()
+                    ),
+                    detail: format!(
+                        "formatter projection references unknown grammar `{grammar_name}`"
+                    ),
+                });
+            }
+            (
+                Some(grammar_name.to_owned()),
+                format!("{}:grammar:{grammar_name}", proj.name),
+            )
+        } else {
+            (None, format!("{}:kayo-dsl-fmt", proj.name))
+        };
+        if let Some(group) = grouped.iter_mut().find(|g| g.grammar == grammar_key) {
+            group.legs.push((leg_key, proj.applies_to));
+        } else {
+            grouped.push(FmtProjectionGroup {
+                grammar: grammar_key,
+                legs: vec![(leg_key, proj.applies_to)],
+            });
+        }
+    }
+    Ok(grouped)
+}
+
+struct FmtModeRun {
+    mode: String,
+    proj_rules: BTreeSet<String>,
+    per_case_rules: BTreeMap<String, BTreeSet<String>>,
+    summary: FmtCompletenessSummary,
+}
+
+fn qualify_fmt_rule_for_mode(mode: &str, rule: &str) -> Option<String> {
+    if rule.starts_with("fmt_2d::") {
+        return Some(format!("{mode}::{rule}"));
+    }
+    for prefix in [
+        "fmt_trivia::",
+        "fmt_lr_conflict::",
+        "fmt_hazard::",
+        "fmt::",
+        "fmt_prod::",
+        "fmt_dir::",
+        "fmt_pair::",
+        "fmt_pair_idx::",
+        "fmt_mutant::",
+        "fmt_lint::",
+        "fmt_lint_neg::",
+    ] {
+        if let Some(rest) = rule.strip_prefix(prefix) {
+            return Some(format!("{prefix}{mode}::{rest}"));
+        }
+    }
+    None
+}
+
 /// Evaluates all `[[projection]] kind = "fmt"` entries on `case_entries`, returning
 /// `(fmt_fired_rules, fmt_completeness)`.
-#[must_use]
+///
+/// Projections targeting the same formatter backend mode (`kayo-dsl-fmt` or `grammar:<G>`) are
+/// grouped into one accumulator so denominators, `missing_*`, and waiver reconciliation stay 1:1
+/// without duplicate counts or Catch-22 auto-lapse. Per-case formatter witnesses (constructs,
+/// directives, token pairs, trivia, 2D cells, LR conflicts, merge hazards, lints, and killed
+/// formatter mutants) are backfilled into `case.rule_hits` so corpus minimization protects every
+/// load-bearing formatter witness.
+///
+/// # Errors
+/// Returns [`crate::lang::LangError::Io`] if a `kind = "fmt"` projection names an unknown grammar.
+#[expect(
+    clippy::too_many_lines,
+    reason = "groups fmt projections by mode, runs each backend once, and merges per-case and global rules"
+)]
 pub(super) fn evaluate_fmt_projections(
     target: &Path,
     manifest: &KayoFlowManifest,
@@ -439,7 +528,7 @@ pub(super) fn evaluate_fmt_projections(
     base_core: &CoreProgram,
     case_entries: &mut [CaseAuditEntry],
     cache: Option<&dyn ArtifactCache>,
-) -> (BTreeSet<String>, Option<FmtCompletenessSummary>) {
+) -> Result<(BTreeSet<String>, Option<FmtCompletenessSummary>), crate::lang::LangError> {
     let mut fmt_fired_rules: BTreeSet<String> = BTreeSet::new();
     let mut fmt_completeness: Option<FmtCompletenessSummary> = None;
     let fmt_property_cases: BTreeSet<String> = flow_meta
@@ -461,68 +550,82 @@ pub(super) fn evaluate_fmt_projections(
         .collect();
     let fmt_tc = ToolchainId::current();
 
-    let mut runs: Vec<(String, BTreeSet<String>, FmtCompletenessSummary)> = Vec::new();
-    for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
+    let grouped = group_fmt_projections(target, manifest, base_core)?;
+    let mut runs: Vec<FmtModeRun> = Vec::new();
+    for group in grouped {
         let mut proj_rules = BTreeSet::new();
-        let summary = if let Some(grammar_name) = proj.grammar.as_deref() {
-            let Some(grammar) = base_core.grammars.iter().find(|g| g.name == grammar_name) else {
-                continue;
-            };
-            let leg_key = format!("{}:grammar:{grammar_name}", proj.name);
+        let mut per_case_rules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let summary = if let Some(grammar_name) = group.grammar.as_deref() {
+            let grammar = base_core
+                .grammars
+                .iter()
+                .find(|g| g.name == grammar_name)
+                .expect("validated grammar");
             run_fmt_audit(
                 FmtAuditBackend::Generic(grammar),
-                &leg_key,
-                proj.applies_to,
+                &group.legs,
                 &module_case_ids,
                 &fmt_property_cases,
                 case_entries,
                 &mut proj_rules,
+                &mut per_case_rules,
                 cache,
                 &fmt_tc,
             )
         } else {
-            let leg_key = format!("{}:kayo-dsl-fmt", proj.name);
             let spec_root = resolve_spec_root_dir(target, manifest);
             run_fmt_audit(
                 FmtAuditBackend::KayoLang {
                     spec_root: &spec_root,
                 },
-                &leg_key,
-                proj.applies_to,
+                &group.legs,
                 &module_case_ids,
                 &fmt_property_cases,
                 case_entries,
                 &mut proj_rules,
+                &mut per_case_rules,
                 cache,
                 &fmt_tc,
             )
         };
         let mode = summary.mode.clone();
-        runs.push((mode, proj_rules, summary));
+        runs.push(FmtModeRun {
+            mode,
+            proj_rules,
+            per_case_rules,
+            summary,
+        });
     }
 
-    let distinct_modes: BTreeSet<&str> = runs.iter().map(|(m, _, _)| m.as_str()).collect();
-    let multi = distinct_modes.len() > 1;
-    for (mode, proj_rules, summary) in runs {
+    let multi = runs.len() > 1;
+    let case_index: BTreeMap<String, usize> = case_entries
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| (c.id.clone(), idx))
+        .collect();
+    for FmtModeRun {
+        mode,
+        proj_rules,
+        per_case_rules,
+        summary,
+    } in runs
+    {
         for rule in &proj_rules {
             fmt_fired_rules.insert(rule.clone());
-            if multi {
-                if let Some(sh) = rule.strip_prefix("fmt_trivia::") {
-                    fmt_fired_rules.insert(format!("fmt_trivia::{mode}::{sh}"));
-                } else if rule.starts_with("fmt_2d::") {
-                    fmt_fired_rules.insert(format!("{mode}::{rule}"));
-                } else if let Some(lr) = rule.strip_prefix("fmt_lr_conflict::") {
-                    fmt_fired_rules.insert(format!("fmt_lr_conflict::{mode}::{lr}"));
-                } else if let Some(mh) = rule.strip_prefix("fmt_hazard::") {
-                    fmt_fired_rules.insert(format!("fmt_hazard::{mode}::{mh}"));
-                } else if let Some(c) = rule.strip_prefix("fmt::") {
-                    fmt_fired_rules.insert(format!("fmt::{mode}::{c}"));
-                } else if let Some(c) = rule.strip_prefix("fmt_prod::") {
-                    fmt_fired_rules.insert(format!("fmt_prod::{mode}::{c}"));
-                } else if let Some(s) = rule.strip_prefix("fmt_dir::") {
-                    fmt_fired_rules.insert(format!("fmt_dir::{mode}::{s}"));
-                } else if let Some(p) = rule.strip_prefix("fmt_pair::") {
-                    fmt_fired_rules.insert(format!("fmt_pair::{mode}::{p}"));
+            if multi && let Some(q) = qualify_fmt_rule_for_mode(&mode, rule) {
+                fmt_fired_rules.insert(q);
+            }
+        }
+        for (cid, rules) in per_case_rules {
+            if let Some(&idx) = case_index.get(&cid) {
+                let entry_hits = &mut case_entries[idx].rule_hits;
+                for rule in rules {
+                    let key = if multi {
+                        qualify_fmt_rule_for_mode(&mode, &rule).unwrap_or(rule)
+                    } else {
+                        rule
+                    };
+                    *entry_hits.entry(key).or_default() += 1;
                 }
             }
         }
@@ -533,7 +636,7 @@ pub(super) fn evaluate_fmt_projections(
         }
     }
 
-    (fmt_fired_rules, fmt_completeness)
+    Ok((fmt_fired_rules, fmt_completeness))
 }
 
 #[expect(
@@ -543,17 +646,17 @@ pub(super) fn evaluate_fmt_projections(
 )]
 fn run_fmt_audit(
     backend: FmtAuditBackend<'_>,
-    leg_key: &str,
-    applies_to: Domain,
+    proj_legs: &[(String, Domain)],
     module_case_ids: &BTreeSet<&str>,
     fmt_property_cases: &BTreeSet<String>,
     case_entries: &mut [CaseAuditEntry],
     fmt_fired_rules: &mut BTreeSet<String>,
+    per_case_rules: &mut BTreeMap<String, BTreeSet<String>>,
     cache: Option<&dyn ArtifactCache>,
     fmt_tc: &ToolchainId,
 ) -> FmtCompletenessSummary {
     let mut acc = Fmt2dAccumulator::default();
-    let mut mutant_corpus: Vec<(String, String)> = Vec::new();
+    let mut mutant_corpus: Vec<(String, String, String)> = Vec::new();
     let mut valid_sources: Vec<String> = Vec::new();
     let combined_fp = backend.fingerprint();
     let combined_key = combined_fp.as_str();
@@ -562,12 +665,16 @@ fn run_fmt_audit(
 
     for case in case_entries.iter_mut() {
         let is_module = module_case_ids.contains(case.id.as_str());
-        let domain_ok = match applies_to {
-            Domain::All => true,
-            Domain::Single => !is_module,
-            Domain::Modules => is_module,
-        };
-        if !domain_ok || !backend.should_visit_case(case) {
+        let matching_legs: Vec<&str> = proj_legs
+            .iter()
+            .filter(|(_, applies_to)| match applies_to {
+                Domain::All => true,
+                Domain::Single => !is_module,
+                Domain::Modules => is_module,
+            })
+            .map(|(leg_key, _)| leg_key.as_str())
+            .collect();
+        if matching_legs.is_empty() || !backend.should_visit_case(case) {
             continue;
         }
         let src_b3 = super::review::blake3_hex(&case.source);
@@ -579,32 +686,45 @@ fn run_fmt_audit(
         });
         if let Some(entry) = cached {
             valid_sources.push(case.source.clone());
-            acc.apply_entry(&entry, prod_prefix, &ctor_map, true, fmt_fired_rules);
+            let mut case_rules = BTreeSet::new();
+            acc.apply_entry(&entry, prod_prefix, &ctor_map, true, &mut case_rules);
+            for &(t1, t2) in &entry.token_term_pairs_hit {
+                case_rules.insert(format!("fmt_pair_idx::{t1}::{t2}"));
+            }
+            fmt_fired_rules.extend(case_rules.iter().cloned());
+            per_case_rules
+                .entry(case.id.clone())
+                .or_default()
+                .extend(case_rules);
             if (fmt_property_cases.contains(&case.id)
                 || (!entry.unchanged && mutant_corpus.len() < 48))
                 && let Ok(canon) = backend.format_plain(&case.source)
             {
-                mutant_corpus.push((case.source.clone(), canon));
+                mutant_corpus.push((case.id.clone(), case.source.clone(), canon));
             }
-            case.legs.insert(
-                leg_key.to_owned(),
-                LegCell::from_verdict(
-                    &LegVerdict::Agree,
-                    Some(format!("ok:blake3:{}", entry.formatted_blake3)),
-                ),
-            );
+            for leg_key in &matching_legs {
+                case.legs.insert(
+                    (*leg_key).to_owned(),
+                    LegCell::from_verdict(
+                        &LegVerdict::Agree,
+                        Some(format!("ok:blake3:{}", entry.formatted_blake3)),
+                    ),
+                );
+            }
             continue;
         }
 
         let mut case_lr_hits = BTreeSet::new();
         let Some(res) = backend.try_format_detailed(&case.source, &mut case_lr_hits) else {
-            case.legs.insert(
-                leg_key.to_owned(),
-                LegCell::from_verdict(
-                    &LegVerdict::StaticRefusalAgree,
-                    Some("refused:parse-error".to_owned()),
-                ),
-            );
+            for leg_key in &matching_legs {
+                case.legs.insert(
+                    (*leg_key).to_owned(),
+                    LegCell::from_verdict(
+                        &LegVerdict::StaticRefusalAgree,
+                        Some("refused:parse-error".to_owned()),
+                    ),
+                );
+            }
             continue;
         };
         match res {
@@ -618,39 +738,52 @@ fn run_fmt_audit(
                     det.has_lints,
                     case_lr_hits,
                 );
-                acc.apply_entry(&entry, prod_prefix, &ctor_map, true, fmt_fired_rules);
+                let mut case_rules = BTreeSet::new();
+                acc.apply_entry(&entry, prod_prefix, &ctor_map, true, &mut case_rules);
+                for &(t1, t2) in &entry.token_term_pairs_hit {
+                    case_rules.insert(format!("fmt_pair_idx::{t1}::{t2}"));
+                }
+                fmt_fired_rules.extend(case_rules.iter().cloned());
+                per_case_rules
+                    .entry(case.id.clone())
+                    .or_default()
+                    .extend(case_rules);
                 if fmt_property_cases.contains(&case.id)
                     || (!det.unchanged && mutant_corpus.len() < 48)
                 {
-                    mutant_corpus.push((case.source.clone(), det.formatted));
+                    mutant_corpus.push((case.id.clone(), case.source.clone(), det.formatted));
                 }
                 if let Some(c) = cache {
                     let _ = entry.store(c, fmt_tc, &cache_id, &src_b3);
                 }
-                case.legs.insert(
-                    leg_key.to_owned(),
-                    LegCell::from_verdict(
-                        &LegVerdict::Agree,
-                        Some(format!("ok:blake3:{}", entry.formatted_blake3)),
-                    ),
-                );
+                for leg_key in &matching_legs {
+                    case.legs.insert(
+                        (*leg_key).to_owned(),
+                        LegCell::from_verdict(
+                            &LegVerdict::Agree,
+                            Some(format!("ok:blake3:{}", entry.formatted_blake3)),
+                        ),
+                    );
+                }
             }
             Err(err) => {
                 case.parity_ok = false;
-                case.legs.insert(
-                    leg_key.to_owned(),
-                    LegCell::from_verdict(
-                        &LegVerdict::Disagree {
-                            expected: CanonicalOutcome::Finished {
-                                value: backend.expected_leg_tag().to_owned(),
+                for leg_key in &matching_legs {
+                    case.legs.insert(
+                        (*leg_key).to_owned(),
+                        LegCell::from_verdict(
+                            &LegVerdict::Disagree {
+                                expected: CanonicalOutcome::Finished {
+                                    value: backend.expected_leg_tag().to_owned(),
+                                },
+                                actual: CanonicalOutcome::Finished {
+                                    value: format!("err:{err}"),
+                                },
                             },
-                            actual: CanonicalOutcome::Finished {
-                                value: format!("err:{err}"),
-                            },
-                        },
-                        Some(format!("err:{err}")),
-                    ),
-                );
+                            Some(format!("err:{err}")),
+                        ),
+                    );
+                }
             }
         }
     }
@@ -740,12 +873,20 @@ fn run_fmt_audit(
     let applicable_mutants = backend.applicable_mutants();
     let mut survived_mutants = Vec::new();
     for &m in &applicable_mutants {
-        let killed = mutant_corpus.iter().any(|(src, canon)| {
-            match backend.format_with_mutant(src, m) {
+        let mut killed = false;
+        for (cid, src, canon) in &mutant_corpus {
+            let kills = match backend.format_with_mutant(src, m) {
                 Err(_) => true,
                 Ok(out) => out != *canon,
+            };
+            if kills {
+                killed = true;
+                per_case_rules
+                    .entry(cid.clone())
+                    .or_default()
+                    .insert(format!("fmt_mutant::{}", m.id()));
             }
-        });
+        }
         if !killed {
             survived_mutants.push(m.id().to_owned());
         }

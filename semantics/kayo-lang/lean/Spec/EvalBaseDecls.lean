@@ -60,7 +60,10 @@ inductive Re where
   | Byte : UInt8 → Re
   | Class : Bool → (List (UInt8 × UInt8)) → Re
   | Utf8Mb : Re
+  | Utf8MbExcept : (List (List UInt8)) → Re
+  | Utf8Ws : Bool → Re
   | Utf8Tail : UInt8 → UInt8 → UInt8 → Re
+  | Utf8TailExcept : UInt8 → UInt8 → UInt8 → (List (List UInt8)) → Re
   | StartAnchor : Re
   | EndAnchor : Re
   | WordBoundary : Bool → Re
@@ -72,5 +75,8 @@ inductive ReBraceQuant where
   | NotQuant : ReBraceQuant
   | Valid : UInt64 → (Option UInt64) → UInt64 → ReBraceQuant
   | Invalid : ReBraceQuant
+inductive ReGroupHeader where
+  | Scoped : Bool → Bool → UInt64 → ReGroupHeader
+  | Inline : Bool → Bool → UInt64 → ReGroupHeader
 
 end KayoSpec

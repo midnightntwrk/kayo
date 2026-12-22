@@ -862,7 +862,7 @@ pub struct CaseRichCoverageKey<'a> {
 }
 
 impl CaseRichCoverageKey<'_> {
-    namespace!("case-rich-coverage", 5);
+    namespace!("case-rich-coverage", 8);
 
     /// Locate the coverage and its dependency set under one dense counter layout.
     #[must_use]

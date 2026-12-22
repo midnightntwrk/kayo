@@ -866,7 +866,7 @@ fn audit_prepared_driver<'scope>(
         base_core,
         &mut case_entries,
         objects.cache,
-    );
+    )?;
 
     clock.record(|t| &mut t.fmt_ms);
     let (catalog, mut_inputs, mut campaign) = std::thread::scope(|jobs| {
@@ -906,6 +906,7 @@ fn audit_prepared_driver<'scope>(
     // ONLY from `Holds` corpus vectors (Invariant I-4; preserves intentional `expect = "refused:*"`!).
     let mut rule_rows = Vec::new();
     let mut grammar_prod_rows = Vec::new();
+    let fmt_fired_rules_only = fmt_fired_rules.clone();
     let mut fired_rules = fmt_fired_rules;
     let failing_base_ids: BTreeSet<&str> = case_entries
         .iter()
@@ -1236,8 +1237,9 @@ fn audit_prepared_driver<'scope>(
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, manifest);
 
     clock.record(|t| &mut t.flow_ms);
+    let corpus_cases = &case_entries[..corpus_len];
     let fmt_pattern_hits =
-        collect_fmt_pattern_hits(target, flow_meta, base_core, &case_entries, &spec_root)?;
+        collect_fmt_pattern_hits(target, flow_meta, base_core, corpus_cases, &spec_root)?;
 
     clock.record(|t| &mut t.fmt_ms);
     // Statically validate harness-bound World-2 `[[obligation]] query` declarations against driver.
@@ -1262,7 +1264,7 @@ fn audit_prepared_driver<'scope>(
 
     let mut obligations = evaluate_obligations_extended(
         &flow_meta.obligation,
-        &case_entries,
+        corpus_cases,
         &static_refusals,
         &runtime_refusals,
         &fired_rules,
@@ -1302,6 +1304,7 @@ fn audit_prepared_driver<'scope>(
                 )]
             },
             witness_cases: hits,
+            pin_all_witnesses: min_req > 1,
         });
     }
 
@@ -1344,14 +1347,15 @@ fn audit_prepared_driver<'scope>(
     rich_hits.extend(law_eval.active_hits().cloned());
     let mut waiver_universe = active_universe.clone();
     let mut waiver_hits = rich_hits.clone();
-    // Always include all structurally eligible `law_antecedent::<L>` IDs in `waiver_universe` so
-    // valid waivers are never falsely rejected as typos (including under `--no-prove`, Z3
-    // `unknown`/`tool-error`, or Lean-discharged laws). Only Z3-verified `active_hits()` (already
-    // in `rich_hits`) auto-lapse a waiver, preventing an unwaivable Catch-22 when Z3 returns
+    // `active_universe` (and therefore `waiver_universe`) already includes all structurally
+    // eligible `law_antecedent::<L>` IDs whenever `non_vacuous != Off` so valid waivers are never
+    // rejected as typos and unverified laws remain visible in `total` / `waived` / `uncovered`
+    // (never silently dropped into a false 100% Pass). Only Z3-verified `active_hits()` enter
+    // `rich_hits` / `waiver_hits`, preventing an unwaivable Catch-22 auto-lapse when Z3 returns
     // `unknown` or did not run while the antecedent's function is called dynamically.
-    waiver_universe.extend(law_eval.waiver_universe().cloned());
     if let Some(fc) = &fmt_completeness {
-        let (fmt_u, fmt_h) = super::fmt_audit::fmt_obligation_universe_and_hits(fc, &fired_rules);
+        let (fmt_u, fmt_h) =
+            super::fmt_audit::fmt_obligation_universe_and_hits(fc, &fmt_fired_rules_only);
         waiver_universe.extend(fmt_u);
         waiver_hits.extend(fmt_h);
     }
@@ -1363,7 +1367,7 @@ fn audit_prepared_driver<'scope>(
             &waiver_hits,
             &proofs.laws,
             &proofs.lean_theorems,
-            &case_entries,
+            corpus_cases,
             &loaded.wasm_hooks,
             fmt_completeness.as_ref().map(|fc| fc.mode.as_str()),
         );
@@ -1513,6 +1517,7 @@ fn audit_prepared_driver<'scope>(
     };
     clock.record(|t| &mut t.flow_ms);
     SemanticCoverageAxis {
+        proved_law_antecedents: law_eval.proved,
         unverified_law_antecedents,
     }
     .attach(&axes, &mut report)?;
@@ -1816,15 +1821,11 @@ struct LawAntecedentEval {
 
 impl LawAntecedentEval {
     fn active_obligations(&self) -> impl Iterator<Item = &String> {
-        self.proved.iter()
+        self.eligible.iter()
     }
 
     fn active_hits(&self) -> impl Iterator<Item = &String> {
         self.proved.iter().filter(|id| self.hits.contains(*id))
-    }
-
-    fn waiver_universe(&self) -> impl Iterator<Item = &String> {
-        self.eligible.iter()
     }
 
     /// Returns every eligible, unwaived implication law whose antecedent satisfiability Z3 did
@@ -1857,13 +1858,18 @@ fn evaluate_law_antecedent_obligations(
     use crate::lang::ast::BinOp;
     use crate::lang::core_ir::{CalleeTarget, Expr, LawBody};
 
-    fn collect_antecedents<'a>(e: &'a Expr, let_vals: &mut Vec<&'a Expr>, out: &mut Vec<&'a Expr>) {
+    fn collect_antecedents<'a>(
+        e: &'a Expr,
+        let_vals: &mut Vec<&'a Expr>,
+        out: &mut Vec<&'a Expr>,
+    ) -> bool {
         match e {
             Expr::Let { value, body, .. } => {
-                let before = out.len();
-                collect_antecedents(body, let_vals, out);
-                if out.len() > before {
+                if collect_antecedents(body, let_vals, out) {
                     let_vals.push(value);
+                    true
+                } else {
+                    false
                 }
             }
             Expr::Binary {
@@ -1873,7 +1879,8 @@ fn evaluate_law_antecedent_obligations(
                 ..
             } => {
                 out.push(lhs);
-                collect_antecedents(rhs, let_vals, out);
+                let _ = collect_antecedents(rhs, let_vals, out);
+                true
             }
             Expr::Binary {
                 op: BinOp::And,
@@ -1881,8 +1888,17 @@ fn evaluate_law_antecedent_obligations(
                 rhs,
                 ..
             } => {
-                collect_antecedents(lhs, let_vals, out);
-                collect_antecedents(rhs, let_vals, out);
+                let saved_let = let_vals.len();
+                let saved_out = out.len();
+                let left_guarded = collect_antecedents(lhs, let_vals, out);
+                let right_guarded = collect_antecedents(rhs, let_vals, out);
+                if left_guarded && right_guarded {
+                    true
+                } else {
+                    let_vals.truncate(saved_let);
+                    out.truncate(saved_out);
+                    false
+                }
             }
             Expr::If {
                 cond,
@@ -1890,14 +1906,20 @@ fn evaluate_law_antecedent_obligations(
                 else_br,
                 ..
             } => {
-                let before = out.len();
-                collect_antecedents(then_br, let_vals, out);
-                collect_antecedents(else_br, let_vals, out);
-                if out.len() > before {
+                let saved_let = let_vals.len();
+                let saved_out = out.len();
+                let then_guarded = collect_antecedents(then_br, let_vals, out);
+                let else_guarded = collect_antecedents(else_br, let_vals, out);
+                if then_guarded && else_guarded {
                     let_vals.push(cond);
+                    true
+                } else {
+                    let_vals.truncate(saved_let);
+                    out.truncate(saved_out);
+                    false
                 }
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -1973,16 +1995,12 @@ fn evaluate_law_antecedent_obligations(
         }
 
         let covered = match &law.body {
-            LawBody::Steps { machine, .. } => {
-                let pref = format!("{machine}::");
-                rich.rule_fired
-                    .iter()
-                    .any(|(k, &v)| v > 0 && k.starts_with(&pref))
-            }
             LawBody::Expr(_) | LawBody::ForallVal { .. } => fns
                 .iter()
                 .all(|fname| rich.fn_hits.get(fname).copied().unwrap_or(0) > 0),
-            LawBody::Runs { .. } => false,
+            // `LawBody::Steps` antecedents are state-pair predicates (`s1.tapes.x > ...`);
+            // firing an arbitrary rule of `machine` does not prove the antecedent was ever true.
+            LawBody::Steps { .. } | LawBody::Runs { .. } => false,
         };
         if covered {
             out.hits.insert(oid);
@@ -2018,8 +2036,12 @@ fn guard_mcdc_atom_hint(
 
 /// 4-bucket depth-1/depth-2 semantic coverage (waived obligations never shrink `total`).
 struct SemanticCoverageAxis {
+    /// Eligible `law_antecedent::<L>` obligations that Z3 proved non-vacuous; only these emit
+    /// dynamic corpus-witness `"was never witnessed as true"` gaps when uncovered.
+    proved_law_antecedents: BTreeSet<String>,
     /// Structurally eligible, unwaived `law_antecedent::<L>` obligations that Z3 did not verify
-    /// (`!proved && !refuted`); strict `non_vacuous` fails closed and emits proof gaps if non-empty.
+    /// (`!proved && !refuted`); emits proof gaps when `non_vacuous != Off` and fails closed in
+    /// strict mode.
     unverified_law_antecedents: Vec<String>,
 }
 
@@ -2031,16 +2053,23 @@ impl AuditAxis for SemanticCoverageAxis {
     )]
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         let coverage = &ctx.flow_meta.coverage;
-        if coverage.non_vacuous == crate::lang::coverage::FnBranchMode::Strict
+        if coverage.non_vacuous != crate::lang::coverage::FnBranchMode::Off
             && !self.unverified_law_antecedents.is_empty()
         {
-            report.gate_ok = false;
-            report.gate_failures.push(format!(
-                "Strict non_vacuous coverage could not verify {} implication-law antecedent obligation(s) because Z3 did not verify them (e.g. `{}`)",
-                self.unverified_law_antecedents.len(),
-                self.unverified_law_antecedents[0]
-            ));
-            for uid in self.unverified_law_antecedents.iter().take(20) {
+            if coverage.non_vacuous == crate::lang::coverage::FnBranchMode::Strict {
+                report.gate_ok = false;
+                report.gate_failures.push(format!(
+                    "Strict non_vacuous coverage could not verify {} implication-law antecedent obligation(s) because Z3 did not verify them (e.g. `{}`)",
+                    self.unverified_law_antecedents.len(),
+                    self.unverified_law_antecedents[0]
+                ));
+            }
+            let cap = if coverage.non_vacuous == crate::lang::coverage::FnBranchMode::Strict {
+                20
+            } else {
+                10
+            };
+            for uid in self.unverified_law_antecedents.iter().take(cap) {
                 report.gaps.push(ctx.gap(
                     super::GapSeverity::Proof,
                     "non-vacuity",
@@ -2163,7 +2192,9 @@ impl AuditAxis for SemanticCoverageAxis {
                 .active_universe
                 .iter()
                 .filter(|id| {
-                    (id.starts_with("non_vacuous::") || id.starts_with("law_antecedent::"))
+                    (id.starts_with("non_vacuous::")
+                        || (id.starts_with("law_antecedent::")
+                            && self.proved_law_antecedents.contains(*id)))
                         && ctx.uncovered(id)
                 })
                 .collect();
@@ -2837,6 +2868,18 @@ impl AuditAxis for FmtCompletenessAxis {
             fmt_lr_row(ctx, report, &fc);
             fmt_metamorphic_row(ctx, report, &fc);
             report.fmt_completeness = Some(Box::new(fc));
+        } else if ctx.flow_meta.audit.require_fmt_completeness {
+            report.gate_ok = false;
+            report.gate_failures.push(
+                "require_fmt_completeness = true requires at least one `[[projection]] kind = \"fmt\"`".to_owned(),
+            );
+            report.gaps.push(ctx.gap(
+                super::GapSeverity::Coverage,
+                "fmt-completeness",
+                "fmt-completeness::missing-projection".to_owned(),
+                "Manifest sets `require_fmt_completeness = true` but declares no `[[projection]] kind = \"fmt\"`".to_owned(),
+                "Declare a `[[projection]] kind = \"fmt\"` (with optional `grammar = \"<G>\"`) or disable `require_fmt_completeness`".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -4296,6 +4339,8 @@ pub(super) fn evaluate_obligations_extended(
         if matched.is_empty() && missing.is_empty() {
             missing.push("no criteria declared".to_owned());
         }
+        let pin_all_witnesses = (spec.query.is_some() && !spec.cases.is_empty())
+            || spec.min_hits.unwrap_or(1) > 1;
         out.push(ObligationRow {
             id: spec.id.clone(),
             category: spec.category.clone(),
@@ -4304,6 +4349,7 @@ pub(super) fn evaluate_obligations_extended(
             matched,
             missing,
             witness_cases: witness_set.into_iter().collect(),
+            pin_all_witnesses,
         });
     }
     out
@@ -4362,6 +4408,7 @@ pub(super) fn evaluate_obligations(
         if matched.is_empty() && missing.is_empty() {
             missing.push("no criteria declared".to_owned());
         }
+        let pin_all_witnesses = spec.min_hits.unwrap_or(1) > 1;
         out.push(ObligationRow {
             id: spec.id.clone(),
             category: spec.category.clone(),
@@ -4370,6 +4417,7 @@ pub(super) fn evaluate_obligations(
             matched,
             missing,
             witness_cases: witness_set.into_iter().collect(),
+            pin_all_witnesses,
         });
     }
     out
@@ -4816,6 +4864,28 @@ refusals=["code"]"#,
                     .any(|f| f == crate::lang::audit::plan::UNMET_PROOFS),
             "extern hook law must fail --no-prove --gate in corpus mode: {:?}",
             rep.gate_failures
+        );
+    }
+
+    #[test]
+    fn steps_law_antecedent_not_auto_credited_from_rule_fired() {
+        let src = r"
+machine M {
+    tapes { x: Int }
+    rule inc { x: v => v + 1, }
+}
+law big_step: forall [s1, s2] in M::steps . { (s1.tapes.x > 1000000) ==> (s2.tapes.x > 1000000) };
+";
+        let core = kayo_lang_eval::lang::elaborate_spec(src).expect("elaborate");
+        let mut rich = kayo_lang_eval::lang::coverage::RichCaseCoverage::default();
+        rich.rule_fired.insert("M::inc".to_owned(), 1);
+        let eval = evaluate_law_antecedent_obligations(&core, &rich, &[], false);
+        assert!(
+            eval.eligible.contains("law_antecedent::big_step")
+                && !eval.hits.contains("law_antecedent::big_step"),
+            "LawBody::Steps implication must stay eligible and NOT auto-credit from rule_fired: eligible={:?}, hits={:?}",
+            eval.eligible,
+            eval.hits
         );
     }
 }
