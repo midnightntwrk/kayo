@@ -225,7 +225,7 @@ pub partial fn settle(readings: Map<Str, Str>, a: Answer) -> Answer {
                 },
             }) {
                 Option::Some(v) => settle(readings, v),
-                Option::None => Answer::Ticket("reading:" ++ param),
+                Option::None => if r == "no-value" || r == "letter" { Answer::NoValue } else { Answer::Ticket("reading:" ++ param) },
             },
             Option::None => Answer::Ticket("reading:" ++ param),
         },

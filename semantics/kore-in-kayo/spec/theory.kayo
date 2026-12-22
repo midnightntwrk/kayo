@@ -486,11 +486,11 @@ fn range_decl_table(ss: List<KoreSentence>) -> List<KoreSentence> {
 
 fn sort_hook_table(ss: List<KoreSentence>) -> Map<Str, Str> {
     List::fold(ss, Map::empty(), |acc, s| match s {
-        KoreSentence::HookedSortDecl(n, [], attrs) => match sole_hook(attrs) {
+        KoreSentence::HookedSortDecl(n, [], attrs) => match hook_name(attrs) {
             Option::Some(h) => Map::insert(acc, n, h),
             Option::None => acc,
         },
-        KoreSentence::SortDecl(n, [], attrs) => match sole_hook(attrs) {
+        KoreSentence::SortDecl(n, [], attrs) => match hook_name(attrs) {
             Option::Some(h) => Map::insert(acc, n, h),
             Option::None => acc,
         },
@@ -1145,7 +1145,7 @@ fn named_at(syms: Map<Str, SymInfo>, hooks: Map<Str, Str>, sort: Str, key: Str, 
 
 fn coll_table(syms: Map<Str, SymInfo>, hooks: Map<Str, Str>, ss: List<KoreSentence>) -> Map<Str, Coll> {
     List::fold(ss, Map::empty(), |acc, s| match s {
-        KoreSentence::HookedSortDecl(n, [], attrs) => match sole_hook(attrs) {
+        KoreSentence::HookedSortDecl(n, [], attrs) => match hook_name(attrs) {
             Option::Some(h) => match coll_family(h) {
                 Option::Some(fam) => match (named_at(syms, hooks, n, fam ++ ".unit", attrs, "unit"), named_at(syms, hooks, n, element_key(fam), attrs, "element"), named_at(syms, hooks, n, fam ++ ".concat", attrs, "concat")) {
                     (Option::Some(u), Option::Some(e), Option::Some(c)) => Map::insert(acc, n, Coll::Coll(fam, u, e, c)),

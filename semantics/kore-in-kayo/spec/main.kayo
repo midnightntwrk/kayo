@@ -431,7 +431,7 @@ test hooks_compute_values {
 
 test dropped_residual_is_not_a_value {
     assert(is_ok(eval_kore_source(run_in(LISTS, "#default", "size{}(cat{}(el{}(k{}()), el{}(k{}())))")), "finals:[\\dv{N{}}(\"2\")]"));
-    assert(is_ok(eval_kore_source(run_in(LISTS, "#default", "size{}(el{}(g{}(k{}())))")), "unsupported:residual-dropped"));
+    assert(is_ok(eval_kore_source(run_in(LISTS, "#default", "size{}(el{}(g{}(k{}())))")), "finals:[size{}(el{}(g{}(k{}())))]"));
     true
 }
 

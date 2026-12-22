@@ -436,3 +436,111 @@ pub fn with_points(ss: List<KoreSentence>, start: KorePattern, rs: List<KoreRead
         },
     }
 }
+
+const T197: Str = "kk:t197-overload-ctor";
+
+const T407: Str = "kk:t407-overload-uncovered";
+
+const COUNT_CTOR: Str = "kk:t400-ctor-functional";
+
+const COUNT_INJECTIVE: Str = "kk:t493-injective-attribute-alone";
+
+fn attrs_of(t: Text, f: Str) -> List<KoreApp> {
+    List::fold(t.ss, [], |acc, s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, attrs) => if f == g { attrs } else { acc },
+        _ => acc,
+    })
+}
+
+fn overload_pairs(t: Text) -> List<(Str, Str)> {
+    List::fold(t.bodies, [], |acc, (_, attrs)| List::fold(attrs, acc, |done, a| match a {
+        KoreApp::App(n, _, [KorePattern::App(KoreApp::App(q, _, _)), KorePattern::App(KoreApp::App(p, _, _))]) => if n == "symbol-overload" || n == "overload" { List::push(done, (q, p)) } else { done },
+        _ => done,
+    }))
+}
+
+fn matched_term(t: Text, f: Str) -> Bool {
+    List::fold(t.rules, false, |acc, (l, _)| acc || calls_symbol(f, l))
+}
+
+fn lawful_member(t: Text, f: Str) -> Bool {
+    List::fold(["assoc", "comm", "idem", "unit"], false, |acc, m| acc || has_attr(attrs_of(t, f), m))
+}
+
+fn built_member(t: Text, f: Str) -> Bool {
+    has_attr(attrs_of(t, f), "constructor")
+}
+
+fn member_sorts(t: Text, f: Str) -> List<KoreSort> {
+    List::fold(t.ss, [], |acc, s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(g, _), args, _, _) => if f == g { args } else { acc },
+        _ => acc,
+    })
+}
+
+fn sort_below(t: Text, a: KoreSort, b: KoreSort) -> Bool {
+    a == b || List::fold(t.bodies, false, |acc, (_, attrs)| acc || List::fold(attrs, false, |x, m| x || match m {
+        KoreApp::App("subsort", [c, d], _) => c == a && d == b,
+        _ => false,
+    })) || List::fold(t.bodies, false, |acc, (body, _)| acc || injects_between(a, b, body))
+}
+
+partial fn injects_between(a: KoreSort, b: KoreSort, p: KorePattern) -> Bool {
+    (match p {
+        KorePattern::App(KoreApp::App("inj", [c, d], _)) => c == a && d == b,
+        _ => false,
+    }) || List::fold(children(p), false, |acc, x| acc || injects_between(a, b, x))
+}
+
+partial fn meet_sorts(t: Text, xs: List<KoreSort>, ys: List<KoreSort>) -> Option<List<KoreSort>> {
+    match (xs, ys) {
+        ([], []) => Option::Some([]),
+        ([x, xr @ ..], [y, yr @ ..]) => match (if sort_below(t, x, y) { Option::Some(x) } else if sort_below(t, y, x) { Option::Some(y) } else { Option::None }, meet_sorts(t, xr, yr)) {
+            (Option::Some(m), Option::Some(rest)) => Option::Some(List::concat([m], rest)),
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn meets_closed(t: Text) -> Bool {
+    let members = List::fold(overload_pairs(t), [], |acc, (q, p)| List::concat(acc, [q, p]));
+    let shapes = List::map(members, |f| member_sorts(t, f));
+    List::fold(shapes, true, |acc, xs| acc && List::fold(shapes, true, |b, ys| b && match meet_sorts(t, xs, ys) {
+        Option::Some(m) => List::fold(shapes, false, |c, zs| c || zs == m),
+        Option::None => true,
+    }))
+}
+
+fn restriction_bears(t: Text, base: KoreEnd) -> Bool {
+    let moved = base != KoreEnd::Finals([t.start]);
+    meets_closed(t) && List::fold(overload_pairs(t), false, |acc, (q, p)| acc || (!built_member(t, q) && (moved || has_attr(attrs_of(t, q), "injective"))) || (built_member(t, q) && built_member(t, p) && (!stated_value(t, q) || !stated_value(t, p) || lawful_member(t, q) || lawful_member(t, p))))
+}
+
+fn lawful_injective(t: Text) -> Bool {
+    List::fold(overload_pairs(t), false, |acc, (_, p)| acc || (lawful_member(t, p) && has_attr(attrs_of(t, p), "injective")))
+}
+
+partial fn uncounted_in(t: Text, p: KorePattern) -> List<Str> {
+    List::fold(children(p), match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => if has_attr(attrs_of(t, f), "constructor") && has_attr(attrs_of(t, f), "functional") && !stated_value(t, f) { [f] } else { [] },
+        _ => [],
+    }, |acc, x| List::concat(acc, uncounted_in(t, x)))
+}
+
+fn member_matched(t: Text) -> Bool {
+    List::fold(overload_pairs(t), false, |acc, (q, p)| acc || matched_term(t, q) || matched_term(t, p) || calls_symbol(q, t.start) || calls_symbol(p, t.start))
+}
+
+pub fn overload_ids(ss: List<KoreSentence>, start: KorePattern, base: KoreEnd) -> List<Str> {
+    let t = text_of(ss, start);
+    let counts = if member_matched(t) { List::fold(t.rules, [], |acc, (_, r)| List::concat(acc, uncounted_in(t, r))) } else { [] };
+    let ids = if restriction_bears(t, base) { [T197, T407] } else { [T407] };
+    if counts == [] {
+        ids
+    } else if lawful_injective(t) || List::fold(counts, false, |acc, f| acc || has_attr(attrs_of(t, f), "injective")) {
+        List::concat(ids, [T397, COUNT_CTOR, COUNT_INJECTIVE])
+    } else {
+        List::concat(ids, [T397, COUNT_CTOR])
+    }
+}

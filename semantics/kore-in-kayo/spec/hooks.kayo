@@ -216,7 +216,7 @@ fn same_args(args: List<KorePattern>) -> Bool {
     }
 }
 
-fn number_named(th: Theory, p: KorePattern) -> KorePattern {
+pub fn number_named(th: Theory, p: KorePattern) -> KorePattern {
     match p {
         KorePattern::App(KoreApp::App(g, [], [])) => if Map::contains(th.hooks, g) {
             p
@@ -456,7 +456,7 @@ pub const HELD: Str = "#held";
 pub const AS_WRITTEN: Str = "#written";
 
 pub fn leaves_unnamed(v: Str) -> Bool {
-    v == "rest" || v == HELD || v == "unnamed" || v == "unnamed-or-none" || v == "some-value" || v == "integer-power" || v == "any-member"
+    v == "rest" || v == HELD || v == "unnamed" || v == "unnamed-or-none" || v == "some-value" || v == "integer-power" || v == "any-member" || v == "at-least"
 }
 
 fn default_of(key: Str) -> Option<Str> {
