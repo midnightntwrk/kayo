@@ -1,0 +1,24 @@
+{
+  "challenge_module": "ShowcaseGate.Challenge",
+  "solution_module": "ShowcaseGate.Solution",
+  "theorem_names": [
+    "CryptoSpec.stage0_adequate",
+    "CryptoSpec.stage0_ct",
+    "CryptoSpec.stage0_cycle_ct",
+    "OptIrPkg.refines_stage0",
+    "OptIrPkg.hedge_stage0",
+    "OptIrPkg.ct_stage1",
+    "BatchedRvPkg.refines_optIR",
+    "BatchedRvPkg.hedge_optIR",
+    "BatchedRvPkg.event_before_trap",
+    "ZkAirPkg.sound_assuming",
+    "ZkAirPkg.e2e_assuming",
+    "FriSidecar.fri_folding",
+    "FriSidecar.thm_e2e_discharged",
+    "Showcase.ct_transfers_stages_0_to_2",
+    "Showcase.cycle_ct_transfers_stages_0_to_2",
+    "Showcase.functional_e2e_0_to_2",
+    "Showcase.zkvm_e2e_discharged"
+  ],
+  "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]
+}

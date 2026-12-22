@@ -1,0 +1,20 @@
+name = "batched-rv"
+defaultTargets = ["BatchedRvPkg"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "crypto-spec"
+path = "../crypto-spec"
+
+[[require]]
+name = "opt-ir"
+path = "../opt-ir"
+
+[[lean_lib]]
+name = "BatchedRvPkg"

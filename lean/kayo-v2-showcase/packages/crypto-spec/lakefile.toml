@@ -1,0 +1,12 @@
+name = "crypto-spec"
+defaultTargets = ["CryptoSpec"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[lean_lib]]
+name = "CryptoSpec"

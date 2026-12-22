@@ -1,0 +1,20 @@
+name = "fri-sidecar"
+defaultTargets = ["FriSidecar"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "crypto-spec"
+path = "../crypto-spec"
+
+[[require]]
+name = "zk-air"
+path = "../zk-air"
+
+[[lean_lib]]
+name = "FriSidecar"

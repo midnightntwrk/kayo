@@ -1,0 +1,24 @@
+name = "zk-air"
+defaultTargets = ["ZkAirPkg"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "crypto-spec"
+path = "../crypto-spec"
+
+[[require]]
+name = "opt-ir"
+path = "../opt-ir"
+
+[[require]]
+name = "batched-rv"
+path = "../batched-rv"
+
+[[lean_lib]]
+name = "ZkAirPkg"

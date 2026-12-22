@@ -1,0 +1,45 @@
+name = "kayo-v2-showcase"
+defaultTargets = ["ShowcaseGate", "ShowcaseChallenge", "showcase-plausible"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../kayo-prelude"
+
+[[require]]
+name = "kayo-plausible"
+path = "../kayo-plausible"
+
+[[require]]
+name = "crypto-spec"
+path = "packages/crypto-spec"
+
+[[require]]
+name = "opt-ir"
+path = "packages/opt-ir"
+
+[[require]]
+name = "batched-rv"
+path = "packages/batched-rv"
+
+[[require]]
+name = "zk-air"
+path = "packages/zk-air"
+
+[[require]]
+name = "fri-sidecar"
+path = "packages/fri-sidecar"
+
+[[lean_lib]]
+name = "ShowcaseGate"
+roots = ["ShowcaseGate.Solution", "ShowcaseGate.Gen"]
+
+[[lean_lib]]
+name = "ShowcaseChallenge"
+roots = ["ShowcaseGate.Challenge"]
+
+[[lean_exe]]
+name = "showcase-plausible"
+root = "Main"

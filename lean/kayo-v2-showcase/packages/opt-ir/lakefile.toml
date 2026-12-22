@@ -1,0 +1,16 @@
+name = "opt-ir"
+defaultTargets = ["OptIrPkg"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "kayo-prelude"
+path = "../../../kayo-prelude"
+
+[[require]]
+name = "crypto-spec"
+path = "../crypto-spec"
+
+[[lean_lib]]
+name = "OptIrPkg"
