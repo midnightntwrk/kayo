@@ -843,6 +843,7 @@ dependencies = [
  "kayo-k-frontend",
  "kayo-kore",
  "kayo-kore-corpus",
+ "kayo-lang-verify",
  "kayo-par",
  "kayo-process",
  "kayo-symbolic",

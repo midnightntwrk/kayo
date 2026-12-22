@@ -131,26 +131,28 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
     Ok((true, out))
 }
 
-fn load_core_path(path: &Path) -> Result<CoreProgram, CliError> {
+fn load_core_path(path: &Path) -> Result<Box<CoreProgram>, CliError> {
     let (_, core) = load_and_elaborate_with_overrides(path, &BTreeMap::new())
         .map_err(|e| CliError::InvalidArgument(format!("{}: {e}", path.display())))?;
-    Ok(core)
+    Ok(Box::new(core))
 }
 
 fn load_before_git_core(
     after_path: &Path,
     src: &str,
     rev_spec: &str,
-) -> Result<CoreProgram, CliError> {
+) -> Result<Box<CoreProgram>, CliError> {
     let mut overrides = BTreeMap::new();
     let key = after_path
         .canonicalize()
         .unwrap_or_else(|_| after_path.to_path_buf());
     overrides.insert(key, src.to_owned());
     if let Ok((_, core)) = load_and_elaborate_with_overrides(after_path, &overrides) {
-        return Ok(core);
+        return Ok(Box::new(core));
     }
-    elaborate_spec(src).map_err(|e| CliError::InvalidArgument(format!("{rev_spec}: {e}")))
+    elaborate_spec(src)
+        .map(Box::new)
+        .map_err(|e| CliError::InvalidArgument(format!("{rev_spec}: {e}")))
 }
 
 fn resolve_git_relative_path(path: &Path) -> Result<String, CliError> {

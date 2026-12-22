@@ -1,16 +1,26 @@
 #![forbid(unsafe_code)]
 //! Unified Kayo CLI (`core`, `lean`, `hillclimb`, `review`, `check`, `explain`, `fmt`, `lsp`,
-//! `inspect`, `diff`, `run`, `kore`, `dsl`, and `cache`).
+//! `inspect`, `diff`, `run`, `kore`, `dsl`, `cache`, `selftest`, `resolve`, `refine`, and
+//! `sign-off`).
 
 pub mod audit_cmd;
 pub mod cache_adapter;
 pub mod certify_cmd;
+pub mod chain_html;
+pub mod comparator_gate;
+pub mod contract_diff;
 pub mod diff_cmd;
 pub mod explain_cmd;
 pub mod fmt_cmd;
 pub mod kore_corpus_cmd;
 pub mod lean_cmd;
 pub mod lsp_cmd;
+pub mod refine_cmd;
+pub mod resolve_cmd;
+pub mod selftest_cmd;
+pub mod signoff_cmd;
+pub mod trust_ledger;
+pub mod v2_pkg;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -818,6 +828,16 @@ pub enum Command {
     Dsl(Box<DslArgs>),
     /// Maintain the content-addressed cache (`gc`, `verify`, `stats`).
     Cache(cache_adapter::CacheArgs),
+    /// Built-in self tests (`prims`: 8-leg guarded-primitive parity).
+    #[command(subcommand)]
+    Selftest(selftest_cmd::SelftestCommand),
+    /// Diff imported names only and classify each as `DropIn`, `Recheck`, or `Breaking`.
+    Resolve(resolve_cmd::ResolveArgs),
+    /// Tree-shake, pin, emit `kayo2lean v2`, and run a 6-kernel comparator gate.
+    Refine(Box<refine_cmd::RefineArgs>),
+    /// Write `trust-ledger.toml`, `contract-diff.kayo`, `chain.html`, and a CRDT sign-off.
+    #[command(name = "sign-off")]
+    SignOff(Box<signoff_cmd::SignOffArgs>),
 }
 
 #[derive(Debug, Serialize)]
@@ -1079,6 +1099,22 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             print!("{rendered}");
             Ok(clean)
         }
+        Command::Selftest(_) | Command::Resolve(_) | Command::Refine(_) | Command::SignOff(_) => {
+            let (clean, rendered) = dispatch_v2(&cli.command, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+    }
+}
+
+/// v2 refinement and sign-off subcommands.
+fn dispatch_v2(command: &Command, json: bool) -> Result<(bool, String), CliError> {
+    match command {
+        Command::Selftest(cmd) => selftest_cmd::run(cmd, json),
+        Command::Resolve(args) => resolve_cmd::run(args, json),
+        Command::Refine(args) => refine_cmd::run(args, json),
+        Command::SignOff(args) => signoff_cmd::run(args, json),
+        _ => Err(CliError::InvalidArgument("not a v2 subcommand".to_owned())),
     }
 }
 
