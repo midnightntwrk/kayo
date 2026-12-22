@@ -1,10 +1,10 @@
-// Positive regression: standalone `tokens` with >1024-state NFA/DFA pattern + grammar using `a{256}{4}` (`<= 2048` nodes, `<= 4096` DFA states).
+// Positive regression: standalone `tokens Big` validates via `validate_portable_token_regex` without DFA materialization, while `grammar G` compiles `a{256}{4}` (1025 DFA states, <= 4096) via `compile_token_dfa`.
 enum Tok {
     A(Str),
 }
 
 tokens Big {
-    T: Str = "[ab]*a[ab]{10}",
+    T: Str = "(?:a|b)*a(?:a|b){12}",
 }
 
 tokens Rep {

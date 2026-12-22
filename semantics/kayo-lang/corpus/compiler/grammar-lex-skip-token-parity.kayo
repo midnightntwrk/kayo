@@ -1,0 +1,26 @@
+// Tier A `G_lex` vs `G_parse_str` skip-token parity across CoreEval, Native, Lean, Symbolic,
+// and the self-hosted spec:
+// - `G_lex` keeps the generic C-like tokenization contract (`["1", "#", "2", "3"]`), so
+//   `G_parse(G_lex("1 # 2 3"))` fails closed (`Option::None`) instead of leaking comment text.
+// - `G_parse_str` runs full `#[skip]` trivia scanning (`#[^\n]*`), skipping `"# 2 3"` intact
+//   and returning `Option::Some(LexVal::Nums([1]))`.
+enum LexVal {
+    Nums(List<Int>),
+}
+
+tokens HashSkipLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    #[skip]
+    Hash = "#[^\n]*",
+    Num: Int = "[0-9]+",
+}
+
+grammar HashSkipG: HashSkipLex <-> LexVal {
+    xs:Num* <-> LexVal::Nums(xs);
+}
+
+test grammar_lex_skip_token_parity {
+    let toks = HashSkipG_lex("1 # 2 3");
+    (toks, HashSkipG_parse(toks), HashSkipG_parse_str("1 # 2 3"))
+}

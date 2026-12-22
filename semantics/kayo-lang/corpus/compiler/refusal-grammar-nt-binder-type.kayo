@@ -1,0 +1,18 @@
+// Refusal: bare recursive `NonTerm` binder `a` has enclosing nonterminal type `E`, not `Int` (`type-mismatch`).
+enum E {
+    Num(Int),
+    Neg(E),
+}
+
+tokens Lex {
+    Num: Int = "[0-9]+",
+}
+
+grammar G: Lex <-> E {
+    E {
+        Num(n) <-> E::Num(n);
+        "-" a <-> E::Neg(a) where {
+            requires a == 1;
+        };
+    }
+}

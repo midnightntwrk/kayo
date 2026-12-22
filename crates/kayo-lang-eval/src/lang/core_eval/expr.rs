@@ -895,7 +895,7 @@ pub(super) fn eval_call_expr(
             };
             match op {
                 GrammarOp::ParseStr => match vals.as_slice() {
-                    [Val::Str(src)] => EvalFlow::Ok(grammar_parse_str(g, src, w)),
+                    [Val::Str(src)] => grammar_parse_str(g, src, w),
                     _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
                 },
                 GrammarOp::ParseCst => match vals.as_slice() {
@@ -952,10 +952,12 @@ pub(super) fn eval_call_expr(
                     _ => EvalFlow::Refused("missing-field".to_owned()),
                 },
                 GrammarOp::ParseBytes => match vals.as_slice() {
-                    [Val::Bytes(bs)] => {
-                        let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
-                        EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
-                    }
+                    [Val::Bytes(bs)] => match super::grammar_ddg::parse_ddg_bytes(g, bs, w) {
+                        Ok(parsed) => {
+                            EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+                        }
+                        Err(reason) => EvalFlow::Incomplete(reason),
+                    },
                     _ => EvalFlow::Refused("grammar-parse-non-bytes".to_owned()),
                 },
                 GrammarOp::UnparseBytes => match vals.as_slice() {
@@ -1012,11 +1014,13 @@ pub(super) fn eval_call_expr(
                     _ => EvalFlow::Refused("grammar-lex-non-str".to_owned()),
                 },
                 GrammarOp::Parse => match vals.as_slice() {
-                    [Val::Bytes(bs)] => {
-                        let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
-                        EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
-                    }
-                    [Val::List(toks)] => EvalFlow::Ok(grammar_parse(g, toks, w)),
+                    [Val::Bytes(bs)] => match super::grammar_ddg::parse_ddg_bytes(g, bs, w) {
+                        Ok(parsed) => {
+                            EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+                        }
+                        Err(reason) => EvalFlow::Incomplete(reason),
+                    },
+                    [Val::List(toks)] => grammar_parse(g, toks, w),
                     _ => EvalFlow::Refused("grammar-parse-non-list".to_owned()),
                 },
                 GrammarOp::Highlight => match vals.as_slice() {

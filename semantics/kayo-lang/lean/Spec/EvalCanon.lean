@@ -50,6 +50,11 @@ def __kayo_canon_EvalWorld (x : EvalWorld) : String :=
   | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 => "struct(EvalWorld{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("enums: " ++ (KayoCanon.kCanon a11)), ("fns: " ++ (KayoCanon.kCanon a1)), ("grammars: " ++ (KayoCanon.kCanon a5)), ("hook_binds: " ++ (KayoCanon.kCanon a12)), ("hooks: " ++ (KayoCanon.kCanon a10)), ("in_rule_mode: " ++ (KayoCanon.kCanon a14)), ("laws: " ++ (KayoCanon.kCanon a3)), ("machines: " ++ (KayoCanon.kCanon a6)), ("mappings: " ++ (KayoCanon.kCanon a4)), ("prev_measures: " ++ (KayoCanon.kCanon a13)), ("queries: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a7)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_groups: " ++ (KayoCanon.kCanon a9))] ++ "})"
 instance : KayoCanon EvalWorld := ⟨__kayo_canon_EvalWorld⟩
 instance : Repr EvalWorld where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_GuardMemo (x : GuardMemo) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 => "struct(GuardMemo{" ++ String.intercalate ", " [("depth_memo: " ++ (KayoCanon.kCanon a1)), ("ever_hit_depth: " ++ (KayoCanon.kCanon a4)), ("hit_cycle: " ++ (KayoCanon.kCanon a2)), ("hit_depth: " ++ (KayoCanon.kCanon a3)), ("max_depth: " ++ (KayoCanon.kCanon a5)), ("memo: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon GuardMemo := ⟨__kayo_canon_GuardMemo⟩
+instance : Repr GuardMemo where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_RuleFireResult (x : RuleFireResult) : String :=
   match x with
   | .Fired a0 a1 => "ctor(RuleFireResult::Fired(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"

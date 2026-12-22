@@ -39,52 +39,24 @@ def __kayo_tag_CfgSym : CfgSym → Nat
   | .Lit _ => 0
   | .Tok _ => 1
   | .Nt _ => 2
+  | .SelfNt _ => 3
+  | .NtCall _ _ => 4
 def __kayo_cmp_CfgSym (x y : CfgSym) : Ordering :=
   match x with
   | .Lit a0 => match y with | .Lit b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_CfgSym y)
   | .Tok a0 => match y with | .Tok b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_CfgSym y)
   | .Nt a0 => match y with | .Nt b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_CfgSym y)
+  | .SelfNt a0 => match y with | .SelfNt b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_CfgSym y)
+  | .NtCall a0 a1 => match y with | .NtCall b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 4 (__kayo_tag_CfgSym y)
 instance : KayoCmp CfgSym := ⟨__kayo_cmp_CfgSym⟩
 instance : BEq CfgSym := ⟨fun x y => __kayo_cmp_CfgSym x y == .eq⟩
 instance : KayoKeyOrd CfgSym := ⟨fun x y => __kayo_cmp_CfgSym x y == .lt⟩
 def __kayo_cmp_CfgRule (x y : CfgRule) : Ordering :=
   match x with
-  | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
+  | .mk a0 a1 a2 a3 a4 a5 a6 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (KayoCmp.kCmp a6 b6) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
 instance : KayoCmp CfgRule := ⟨__kayo_cmp_CfgRule⟩
 instance : BEq CfgRule := ⟨fun x y => __kayo_cmp_CfgRule x y == .eq⟩
 instance : KayoKeyOrd CfgRule := ⟨fun x y => __kayo_cmp_CfgRule x y == .lt⟩
-def __kayo_cmp_ObjTokSpec (x y : ObjTokSpec) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp ObjTokSpec := ⟨__kayo_cmp_ObjTokSpec⟩
-instance : BEq ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .eq⟩
-instance : KayoKeyOrd ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .lt⟩
-def __kayo_cmp_ObjGrammar (x y : ObjGrammar) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (KayoCmp.kCmp a6 b6) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
-instance : KayoCmp ObjGrammar := ⟨__kayo_cmp_ObjGrammar⟩
-instance : BEq ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .eq⟩
-instance : KayoKeyOrd ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .lt⟩
-def __kayo_tag_LrAction : LrAction → Nat
-  | .Shift _ => 0
-  | .Reduce _ => 1
-  | .Accept => 2
-  | .Conflict => 3
-def __kayo_cmp_LrAction (x y : LrAction) : Ordering :=
-  match x with
-  | .Shift a0 => match y with | .Shift b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_LrAction y)
-  | .Reduce a0 => match y with | .Reduce b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_LrAction y)
-  | .Accept => match y with | .Accept => Ordering.eq | _ => compare 2 (__kayo_tag_LrAction y)
-  | .Conflict => match y with | .Conflict => Ordering.eq | _ => compare 3 (__kayo_tag_LrAction y)
-instance : KayoCmp LrAction := ⟨__kayo_cmp_LrAction⟩
-instance : BEq LrAction := ⟨fun x y => __kayo_cmp_LrAction x y == .eq⟩
-instance : KayoKeyOrd LrAction := ⟨fun x y => __kayo_cmp_LrAction x y == .lt⟩
-def __kayo_cmp_LrTable (x y : LrTable) : Ordering :=
-  match x with
-  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
-instance : KayoCmp LrTable := ⟨__kayo_cmp_LrTable⟩
-instance : BEq LrTable := ⟨fun x y => __kayo_cmp_LrTable x y == .eq⟩
-instance : KayoKeyOrd LrTable := ⟨fun x y => __kayo_cmp_LrTable x y == .lt⟩
 def __kayo_tag_Re : Re → Nat
   | .Empty => 0
   | .Eps => 1
@@ -128,6 +100,38 @@ end
 instance : KayoCmp Re := ⟨__kayo_cmp_Re⟩
 instance : BEq Re := ⟨fun x y => __kayo_cmp_Re x y == .eq⟩
 instance : KayoKeyOrd Re := ⟨fun x y => __kayo_cmp_Re x y == .lt⟩
+def __kayo_cmp_ObjTokSpec (x y : ObjTokSpec) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 => match y with | .mk b0 b1 b2 b3 b4 b5 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (KayoCmp.kCmp a5 b5) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp ObjTokSpec := ⟨__kayo_cmp_ObjTokSpec⟩
+instance : BEq ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .eq⟩
+instance : KayoKeyOrd ObjTokSpec := ⟨fun x y => __kayo_cmp_ObjTokSpec x y == .lt⟩
+def __kayo_cmp_ObjGrammar (x y : ObjGrammar) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (KayoCmp.kCmp a10 b10) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp ObjGrammar := ⟨__kayo_cmp_ObjGrammar⟩
+instance : BEq ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .eq⟩
+instance : KayoKeyOrd ObjGrammar := ⟨fun x y => __kayo_cmp_ObjGrammar x y == .lt⟩
+def __kayo_tag_LrAction : LrAction → Nat
+  | .Shift _ => 0
+  | .Reduce _ => 1
+  | .Accept => 2
+  | .Conflict => 3
+def __kayo_cmp_LrAction (x y : LrAction) : Ordering :=
+  match x with
+  | .Shift a0 => match y with | .Shift b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_LrAction y)
+  | .Reduce a0 => match y with | .Reduce b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_LrAction y)
+  | .Accept => match y with | .Accept => Ordering.eq | _ => compare 2 (__kayo_tag_LrAction y)
+  | .Conflict => match y with | .Conflict => Ordering.eq | _ => compare 3 (__kayo_tag_LrAction y)
+instance : KayoCmp LrAction := ⟨__kayo_cmp_LrAction⟩
+instance : BEq LrAction := ⟨fun x y => __kayo_cmp_LrAction x y == .eq⟩
+instance : KayoKeyOrd LrAction := ⟨fun x y => __kayo_cmp_LrAction x y == .lt⟩
+def __kayo_cmp_LrTable (x y : LrTable) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+instance : KayoCmp LrTable := ⟨__kayo_cmp_LrTable⟩
+instance : BEq LrTable := ⟨fun x y => __kayo_cmp_LrTable x y == .eq⟩
+instance : KayoKeyOrd LrTable := ⟨fun x y => __kayo_cmp_LrTable x y == .lt⟩
 def __kayo_tag_ReBraceQuant : ReBraceQuant → Nat
   | .NotQuant => 0
   | .Valid _ _ _ => 1
@@ -172,6 +176,22 @@ def __kayo_cmp_ReParseStep (x y : ReParseStep) : Ordering :=
 instance : KayoCmp ReParseStep := ⟨__kayo_cmp_ReParseStep⟩
 instance : BEq ReParseStep := ⟨fun x y => __kayo_cmp_ReParseStep x y == .eq⟩
 instance : KayoKeyOrd ReParseStep := ⟨fun x y => __kayo_cmp_ReParseStep x y == .lt⟩
+def __kayo_cmp_RePrefixState (x y : RePrefixState) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 => match y with | .mk b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp RePrefixState := ⟨__kayo_cmp_RePrefixState⟩
+instance : BEq RePrefixState := ⟨fun x y => __kayo_cmp_RePrefixState x y == .eq⟩
+instance : KayoKeyOrd RePrefixState := ⟨fun x y => __kayo_cmp_RePrefixState x y == .lt⟩
+def __kayo_tag_RePrefixRes : RePrefixRes → Nat
+  | .More _ => 0
+  | .Done _ => 1
+def __kayo_cmp_RePrefixRes (x y : RePrefixRes) : Ordering :=
+  match x with
+  | .More a0 => match y with | .More b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_RePrefixRes y)
+  | .Done a0 => match y with | .Done b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_RePrefixRes y)
+instance : KayoCmp RePrefixRes := ⟨__kayo_cmp_RePrefixRes⟩
+instance : BEq RePrefixRes := ⟨fun x y => __kayo_cmp_RePrefixRes x y == .eq⟩
+instance : KayoKeyOrd RePrefixRes := ⟨fun x y => __kayo_cmp_RePrefixRes x y == .lt⟩
 def __kayo_cmp_ReStepState (x y : ReStepState) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)

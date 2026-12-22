@@ -1,0 +1,19 @@
+// Refusal: parameterized grammar rule call arity must match parameter count (`ctor-arity-mismatch`).
+enum E {
+    Wrap(E),
+    Num(Int),
+}
+
+tokens Lex {
+    Num: Int = "[0-9]+",
+}
+
+grammar G: Lex <-> E {
+    E {
+        x:R(1, 2) <-> E::Wrap(x);
+    }
+
+    R(p: Int) -> E {
+        Num(n) <-> E::Num(n);
+    }
+}

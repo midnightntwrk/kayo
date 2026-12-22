@@ -325,12 +325,7 @@ pub fn emit_kore_definition(core: &CoreProgram, profile: KoreProfile) -> Result<
     Ok(def)
 }
 
-/// Emit the KORE definition text for `profile` (unvalidated).
-///
-/// # Errors
-///
-/// Returns a description of the first internal lowering error.
-pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, String> {
+fn check_symbolic_grammars(core: &CoreProgram) -> Result<(), String> {
     for g in &core.grammars {
         if g.scanner_machine().is_some() || g.is_data_dependent() {
             return Err(format!(
@@ -338,7 +333,27 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
                 g.name
             ));
         }
+        for tok in &g.tokens {
+            if !g.token_dfas.contains_key(&tok.name) {
+                return Err(format!(
+                    "grammar `{}` token `{}` exceeds explicit DFA state limit ({}) unsupported by SymbolicBackend",
+                    g.name,
+                    tok.name,
+                    kayo_lang_core::lang::grammar_lr::MAX_TOKEN_DFA_STATES
+                ));
+            }
+        }
     }
+    Ok(())
+}
+
+/// Emit the KORE definition text for `profile` (unvalidated).
+///
+/// # Errors
+///
+/// Returns a description of the first internal lowering error.
+pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, String> {
+    check_symbolic_grammars(core)?;
     let pre = prelude()?;
     let mut lw = Lowerer::new(core, &pre.unit, profile);
     lw.declare_decls();
@@ -377,24 +392,13 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     ))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single lowering pass building both typed KORE Definition and optional text"
-)]
 fn emit_kore_both(
     core: &CoreProgram,
     profile: KoreProfile,
     render_text: bool,
     batch: bool,
 ) -> Result<(Definition, String), String> {
-    for g in &core.grammars {
-        if g.scanner_machine().is_some() || g.is_data_dependent() {
-            return Err(format!(
-                "grammar `{}` requires Tier B/C runtime support unsupported by SymbolicBackend",
-                g.name
-            ));
-        }
-    }
+    check_symbolic_grammars(core)?;
     let pre = prelude()?;
     let lower_program = || -> Result<(Lowerer<'_>, kdsl::Unit), String> {
         let mut lw = Lowerer::new(core, &pre.unit, profile);

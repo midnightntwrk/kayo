@@ -2255,6 +2255,82 @@ id = "tokens-dfa-large-valid"
 file = "corpus/compiler/tokens-dfa-large-valid.kayo"
 expect = "ok:int(0)"
 
+[[program]]
+id = "guard-eval-and-backtracking"
+file = "corpus/compiler/guard-eval-and-backtracking.kayo"
+expect = "ok:tuple(none, tuple(some(ctor(E::Num(int(9)))), tuple(some(ctor(E::Num(int(3)))), some(ctor(E::Big(int(9)))))))"
+
+[[program]]
+id = "refusal-guard-use-before-let"
+file = "corpus/compiler/refusal-guard-use-before-let.kayo"
+expect = "refused:unresolved-name"
+
+[[program]]
+id = "refusal-duplicate-tape-after-type-error"
+file = "corpus/compiler/refusal-duplicate-tape-after-type-error.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-tok-binder-type"
+file = "corpus/compiler/refusal-grammar-tok-binder-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-nt-binder-type"
+file = "corpus/compiler/refusal-grammar-nt-binder-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-typed-call-param-type"
+file = "corpus/compiler/refusal-grammar-typed-call-param-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "refusal-grammar-typed-call-arity"
+file = "corpus/compiler/refusal-grammar-typed-call-arity.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[program]]
+id = "grammar-grouped-brace-quantifier"
+file = "corpus/compiler/grammar-grouped-brace-quantifier.kayo"
+expect = "ok:tuple(some(ctor(T::Pair(str(\"abab\")))), none)"
+
+[[program]]
+id = "guard-params-left-rec-and-depth"
+file = "corpus/compiler/guard-params-left-rec-and-depth.kayo"
+expect = "ok:tuple(some(ctor(E::W(ctor(E::W(ctor(E::W(ctor(E::Num(int(7)))))))))), tuple(some(ctor(E::Add(int(1), int(2)))), tuple(some(ctor(E::Sub(ctor(E::Num(int(1))), ctor(E::Num(int(2)))))), bool(true))))"
+
+[[program]]
+id = "grammar-byte-read-u256-len"
+file = "corpus/compiler/grammar-byte-read-u256-len.kayo"
+expect = "ok:int(0)"
+
+[[program]]
+id = "refusal-grammar-typed-nt-binder-type"
+file = "corpus/compiler/refusal-grammar-typed-nt-binder-type.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "guard-ebnf-order-and-skip-parity"
+file = "corpus/compiler/guard-ebnf-order-and-skip-parity.kayo"
+expect = "ok:tuple(some(ctor(E::L(list([ctor(E::Two)])))), tuple(some(ctor(E::L(list([ctor(E::Two)])))), tuple(some(ctor(E::Sub(ctor(E::Num(int(1))), int(2)))), tuple(bool(true), none))))"
+
+[[program]]
+id = "guard-tokens-word-boundary-and-scale"
+file = "corpus/compiler/guard-tokens-word-boundary-and-scale.kayo"
+expect = "ok:tuple(none, tuple(some(ctor(GuardVal::Num(int(9)))), tuple(none, tuple(some(ctor(GuardVal::Items(list([ctor(GuardVal::X), ctor(GuardVal::X)])))), tuple(none, tuple(some(ctor(GuardVal::Cmp(str(\"x\"), str(\"y\")))), tuple(list([str(\"ab\"), str(\"1\")]), tuple(some(ctor(GuardVal::Num(int(1)))), tuple(bool(true), tuple(bool(true), tuple(some(ctor(GuardVal::BigTok(str(\"aaaaaaaaaaaaaa\")))), tuple(some(ctor(GuardVal::BigTok(str(\"abbbbbbbbbbbb\")))), tuple(some(ctor(GuardVal::BigPair(str(\"abbbbbbbbbbbb\"), str(\"abbbbbbbbbbbb\")))), tuple(some(ctor(GuardVal::Pair(int(1), int(2)))), tuple(some(ctor(GuardVal::Num(int(1)))), tuple(none, none))))))))))))))))"
+
+[[program]]
+id = "grammar-lex-skip-token-parity"
+file = "corpus/compiler/grammar-lex-skip-token-parity.kayo"
+object_legs = ["kore-lean"]
+expect = "ok:tuple(list([str(\"1\"), str(\"#\"), str(\"2\"), str(\"3\")]), tuple(none, some(ctor(LexVal::Nums(list([int(1)]))))))"
+
+[[program]]
+id = "refusal-unsupported-token-type"
+file = "corpus/compiler/refusal-unsupported-token-type.kayo"
+expect = "refused:type-mismatch"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -3185,7 +3261,7 @@ cases = [
 [[obligation]]
 id = "regression:static-checker-variants-and-builtins"
 category = "Static Checker Parity"
-description = "Self-hosted 2-pass check.kayo matches Rust refusal codes on struct/tuple variants, Option::Some, List::fold, generic enum structs, effect-op arity, and multi-error name-resolution priority"
+description = "Self-hosted 3-pass check.kayo matches Rust refusal codes on struct/tuple variants, Option::Some, List::fold, generic enum structs, effect-op arity, and multi-error name-resolution priority"
 cases = [
     "refusal-struct-variant-call",
     "refusal-struct-variant-bare-path",
@@ -3250,6 +3326,21 @@ cases = [
     "refusal-generic-enum-ctor-mismatch",
     "tokens-dfa-large-valid",
     "visibility-public-refines",
+    "guard-eval-and-backtracking",
+    "refusal-guard-use-before-let",
+    "refusal-duplicate-tape-after-type-error",
+    "refusal-grammar-tok-binder-type",
+    "refusal-grammar-nt-binder-type",
+    "refusal-grammar-typed-call-param-type",
+    "refusal-grammar-typed-call-arity",
+    "grammar-grouped-brace-quantifier",
+    "guard-params-left-rec-and-depth",
+    "grammar-byte-read-u256-len",
+    "refusal-grammar-typed-nt-binder-type",
+    "guard-ebnf-order-and-skip-parity",
+    "guard-tokens-word-boundary-and-scale",
+    "grammar-lex-skip-token-parity",
+    "refusal-unsupported-token-type",
 ]
 
 [coverage]

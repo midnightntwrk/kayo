@@ -2095,6 +2095,9 @@ pub(crate) fn parse_grammar_cst_with_runtime(
 /// CPCT+ error recovery BFS (`GGEN-1` / `GGEN-4` negative probe & mutant classification fast path).
 #[must_use]
 pub(crate) fn accepts_grammar_str(rt: &CompiledGrammarRuntime, src: &str) -> bool {
+    if rt.unsupported_dfa_error.is_some() {
+        return false;
+    }
     let mut state_stack: Vec<usize> = Vec::with_capacity(64);
     state_stack.push(0);
     let (mut tok_start, _) = rt.skip_trivia_fast_flagged(src, 0);
@@ -2175,6 +2178,18 @@ pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
 ) -> GrammarCstResult {
     let prod_meta = Arc::clone(&rt.prod_meta);
     let mut arena = SyntaxArena::with_capacity_for(src);
+    if let Some(msg) = &rt.unsupported_dfa_error {
+        return GrammarCstResult {
+            arena,
+            ast: None,
+            diagnostics: vec![GrammarParseDiagnostic {
+                span: NodeSpan::from_bytes(src, 0, 0),
+                message: msg.clone(),
+                repair: String::new(),
+            }],
+            prod_meta,
+        };
+    }
 
     let mut state_stack: Vec<usize> = Vec::with_capacity(64);
     state_stack.push(0);

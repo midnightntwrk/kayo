@@ -1,2 +1,2 @@
-// Whole-pattern total source-atom node cap (> 2048 across combined brace quantifiers).
-check "(?:a*){256}{4}(?:b*){256}{4}" "a"
+// Whole-pattern cumulative quantifier-expansion budget (2049 > 2048 across combined brace quantifiers; `a{256}{3}` = 1025 and `a{255}{3}` = 1021 are each valid alone, and 2048 is accepted in 08-bounds-and-nesting).
+check "a{256}{3}a{255}{3}aaa" "a"

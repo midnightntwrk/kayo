@@ -40,17 +40,7 @@ fn resolve_native_rt_path() -> String {
 
 impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
-        for g in &core.grammars {
-            if g.scanner_machine().is_some() || g.is_data_dependent() {
-                return Err(LangError::Backend {
-                    backend: "native",
-                    detail: format!(
-                        "grammar `{}` requires Tier B/C runtime support unsupported by NativeBackend",
-                        g.name
-                    ),
-                });
-            }
-        }
+        crate::lang::backend::check_tier_a_explicit_grammars(core, "native", "NativeBackend")?;
         check_native_idents(core).map_err(|detail| LangError::Backend {
             backend: "native",
             detail,

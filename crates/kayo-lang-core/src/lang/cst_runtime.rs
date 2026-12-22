@@ -405,6 +405,9 @@ pub(crate) struct CompiledGrammarRuntime {
     pub(crate) non_accepting_prefix_allowed: BTreeSet<String>,
     /// Precomputed LALR(1)-formable multi-character merge hazards (excluding `NonAssocError`).
     pub(crate) formable_merge_hazards_set: BTreeSet<String>,
+    /// Populated when any token lacks a compiled explicit [`TokenDfa`] (e.g. >4096 explicit DFA
+    /// states), so CST parsing / formatting fails closed instead of silently dropping the token.
+    pub(crate) unsupported_dfa_error: Option<String>,
 }
 
 impl CompiledGrammarRuntime {
@@ -443,6 +446,16 @@ impl CompiledGrammarRuntime {
             compute_non_accepting_prefix_tokens(&table, &tok_dfas, &comment_skips);
         let formable_merge_hazards_set =
             compute_formable_merge_hazards(&table, &tok_dfas, &merge_hazards);
+        let unsupported_dfa_error = g.tokens.iter().find_map(|tok| {
+            (!g.token_dfas.contains_key(&tok.name)).then(|| {
+                format!(
+                    "grammar `{}` token `{}` exceeds explicit DFA state limit ({}) unsupported by CST runtime",
+                    g.name,
+                    tok.name,
+                    crate::lang::grammar_lr::MAX_TOKEN_DFA_STATES
+                )
+            })
+        });
 
         Arc::new(Self {
             table,
@@ -471,6 +484,7 @@ impl CompiledGrammarRuntime {
             single_byte_valid_in_grammar,
             non_accepting_prefix_allowed,
             formable_merge_hazards_set,
+            unsupported_dfa_error,
         })
     }
 
@@ -584,6 +598,7 @@ impl CompiledGrammarRuntime {
             single_byte_valid_in_grammar,
             non_accepting_prefix_allowed,
             formable_merge_hazards_set,
+            unsupported_dfa_error: None,
         })
     }
 

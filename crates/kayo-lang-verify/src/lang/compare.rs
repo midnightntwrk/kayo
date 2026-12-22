@@ -1097,7 +1097,11 @@ fn comparison_program(
     batch: Option<&[&TestDecl]>,
 ) -> Result<Option<CoreProgram>, LangError> {
     let unsupported = |g: &super::core_ir::CoreGrammar| {
-        g.scanner_machine().is_some() || g.is_data_dependent()
+        g.scanner_machine().is_some()
+            || g.is_data_dependent()
+            || g.tokens
+                .iter()
+                .any(|tok| !g.token_dfas.contains_key(&tok.name))
     };
     if (batch.is_none() && core.tests.is_empty()) || !core.grammars.iter().any(unsupported) {
         return Ok(None);

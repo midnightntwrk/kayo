@@ -10,268 +10,356 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem tuple_malts_zero (ps : (List KPat)) :
-    __kayo_fn_tuple_malts_fuel 0 ps = .timeout := rfl
+theorem check_match_arms_parity_zero (arms : (List KMatchArm)) :
+    __kayo_fn_check_match_arms_parity_fuel 0 arms = .timeout := rfl
 
-theorem tuple_malts_raw_succ (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_tuple_malts ps) =
-      tagOutcome kayo_tuple_maltsOut.ret_tuple_malts (KayoProg.run (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_tuple_malts
+theorem check_match_arms_parity_raw_succ (__k : Nat) (arms : (List KMatchArm)) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_match_arms_parity arms) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_match_arms_parity (KayoProg.run (__kayo_body_check_match_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_match_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_match_arms_parity
 
-theorem tuple_malts_succ (__k : Nat) (ps : (List KPat)) :
-    __kayo_fn_tuple_malts_fuel (__k + 1) ps = KayoProg.run (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_tuple_malts_fuel
-  rw [tuple_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_tuple_malts ps) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem check_match_arms_parity_succ (__k : Nat) (arms : (List KMatchArm)) :
+    __kayo_fn_check_match_arms_parity_fuel (__k + 1) arms = KayoProg.run (__kayo_body_check_match_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_match_arms_parity_fuel
+  rw [check_match_arms_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_match_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
 
-theorem tuple_malts_dispatch (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step __k (.call_tuple_malts ps) = tagOutcome kayo_tuple_maltsOut.ret_tuple_malts (__kayo_fn_tuple_malts_fuel __k ps) := by
+theorem check_match_arms_parity_dispatch (__k : Nat) (arms : (List KMatchArm)) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_match_arms_parity arms) = tagOutcome kayo_check_match_arms_parityOut.ret_check_match_arms_parity (__kayo_fn_check_match_arms_parity_fuel __k arms) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [tuple_malts_raw_succ, tuple_malts_succ]
+  | succ k => rw [check_match_arms_parity_raw_succ, check_match_arms_parity_succ]
 
-theorem tuple_malts_return_tag (__k : Nat) (ps : (List KPat)) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_tuple_malts ps) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_tuple_malts __v ∧ __kayo_fn_tuple_malts_fuel __k ps = .ok __v := by
-  rw [tuple_malts_dispatch] at __h
-  cases __r : __kayo_fn_tuple_malts_fuel __k ps <;> rw [__r] at __h <;> cases __h
+theorem check_match_arms_parity_return_tag (__k : Nat) (arms : (List KMatchArm)) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_match_arms_parity arms) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_match_arms_parity __v ∧ __kayo_fn_check_match_arms_parity_fuel __k arms = .ok __v := by
+  rw [check_match_arms_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_match_arms_parity_fuel __k arms <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem tuple_malts_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) :
-    KayoProg.eval (__kayo_req_tuple_malts (ε := ε) ps) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_tuple_malts_fuel __k ps with
+theorem check_match_arms_parity_request_eval {ε : Type} (__k : Nat) (arms : (List KMatchArm)) :
+    KayoProg.eval (__kayo_req_check_match_arms_parity (ε := ε) arms) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_match_arms_parity_fuel __k arms with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_tuple_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, tuple_malts_dispatch]
-  cases __kayo_fn_tuple_malts_fuel __k ps <;> rfl
+  unfold __kayo_req_check_match_arms_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_match_arms_parity_dispatch]
+  cases __kayo_fn_check_match_arms_parity_fuel __k arms <;> rfl
 
-theorem tuple_malts_request_run (__k : Nat) (ps : (List KPat)) :
-    KayoProg.run (__kayo_req_tuple_malts (ε := Empty) ps) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_tuple_malts_fuel __k ps := by
+theorem check_match_arms_parity_request_run (__k : Nat) (arms : (List KMatchArm)) :
+    KayoProg.run (__kayo_req_check_match_arms_parity (ε := Empty) arms) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_match_arms_parity_fuel __k arms := by
   unfold KayoProg.run
-  rw [tuple_malts_request_eval]
-  cases __kayo_fn_tuple_malts_fuel __k ps <;> rfl
+  rw [check_match_arms_parity_request_eval]
+  cases __kayo_fn_check_match_arms_parity_fuel __k arms <;> rfl
 
 
-theorem entry_pat_malts_zero (es : (List (String × KPat))) :
-    __kayo_fn_entry_pat_malts_fuel 0 es = .timeout := rfl
+theorem check_list_elems_parity_zero (es : (List KListElem)) :
+    __kayo_fn_check_list_elems_parity_fuel 0 es = .timeout := rfl
 
-theorem entry_pat_malts_raw_succ (__k : Nat) (es : (List (String × KPat))) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_entry_pat_malts es) =
-      tagOutcome kayo_tuple_maltsOut.ret_entry_pat_malts (KayoProg.run (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_entry_pat_malts
+theorem check_list_elems_parity_raw_succ (__k : Nat) (es : (List KListElem)) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_list_elems_parity es) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_list_elems_parity (KayoProg.run (__kayo_body_check_list_elems_parity es) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_list_elems_parity es) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_list_elems_parity
 
-theorem entry_pat_malts_succ (__k : Nat) (es : (List (String × KPat))) :
-    __kayo_fn_entry_pat_malts_fuel (__k + 1) es = KayoProg.run (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_entry_pat_malts_fuel
-  rw [entry_pat_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_entry_pat_malts es) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem check_list_elems_parity_succ (__k : Nat) (es : (List KListElem)) :
+    __kayo_fn_check_list_elems_parity_fuel (__k + 1) es = KayoProg.run (__kayo_body_check_list_elems_parity es) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_list_elems_parity_fuel
+  rw [check_list_elems_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_list_elems_parity es) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
 
-theorem entry_pat_malts_dispatch (__k : Nat) (es : (List (String × KPat))) :
-    runFuel kayo_tuple_malts_step __k (.call_entry_pat_malts es) = tagOutcome kayo_tuple_maltsOut.ret_entry_pat_malts (__kayo_fn_entry_pat_malts_fuel __k es) := by
+theorem check_list_elems_parity_dispatch (__k : Nat) (es : (List KListElem)) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_list_elems_parity es) = tagOutcome kayo_check_match_arms_parityOut.ret_check_list_elems_parity (__kayo_fn_check_list_elems_parity_fuel __k es) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [entry_pat_malts_raw_succ, entry_pat_malts_succ]
+  | succ k => rw [check_list_elems_parity_raw_succ, check_list_elems_parity_succ]
 
-theorem entry_pat_malts_return_tag (__k : Nat) (es : (List (String × KPat))) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_entry_pat_malts es) = .ok __out) :
-    ∃ __v : (List (List (MPat × ((List String) × Bool)))), __out = .ret_entry_pat_malts __v ∧ __kayo_fn_entry_pat_malts_fuel __k es = .ok __v := by
-  rw [entry_pat_malts_dispatch] at __h
-  cases __r : __kayo_fn_entry_pat_malts_fuel __k es <;> rw [__r] at __h <;> cases __h
+theorem check_list_elems_parity_return_tag (__k : Nat) (es : (List KListElem)) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_list_elems_parity es) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_list_elems_parity __v ∧ __kayo_fn_check_list_elems_parity_fuel __k es = .ok __v := by
+  rw [check_list_elems_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_list_elems_parity_fuel __k es <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem entry_pat_malts_request_eval {ε : Type} (__k : Nat) (es : (List (String × KPat))) :
-    KayoProg.eval (__kayo_req_entry_pat_malts (ε := ε) es) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_entry_pat_malts_fuel __k es with
+theorem check_list_elems_parity_request_eval {ε : Type} (__k : Nat) (es : (List KListElem)) :
+    KayoProg.eval (__kayo_req_check_list_elems_parity (ε := ε) es) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_list_elems_parity_fuel __k es with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_entry_pat_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, entry_pat_malts_dispatch]
-  cases __kayo_fn_entry_pat_malts_fuel __k es <;> rfl
+  unfold __kayo_req_check_list_elems_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_list_elems_parity_dispatch]
+  cases __kayo_fn_check_list_elems_parity_fuel __k es <;> rfl
 
-theorem entry_pat_malts_request_run (__k : Nat) (es : (List (String × KPat))) :
-    KayoProg.run (__kayo_req_entry_pat_malts (ε := Empty) es) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_entry_pat_malts_fuel __k es := by
+theorem check_list_elems_parity_request_run (__k : Nat) (es : (List KListElem)) :
+    KayoProg.run (__kayo_req_check_list_elems_parity (ε := Empty) es) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_list_elems_parity_fuel __k es := by
   unfold KayoProg.run
-  rw [entry_pat_malts_request_eval]
-  cases __kayo_fn_entry_pat_malts_fuel __k es <;> rfl
+  rw [check_list_elems_parity_request_eval]
+  cases __kayo_fn_check_list_elems_parity_fuel __k es <;> rfl
 
 
-theorem rec_malts_zero (key : String) (fps : KFieldPatList) :
-    __kayo_fn_rec_malts_fuel 0 key fps = .timeout := rfl
+theorem check_handle_arms_parity_zero (arms : (List KHandleArm)) :
+    __kayo_fn_check_handle_arms_parity_fuel 0 arms = .timeout := rfl
 
-theorem rec_malts_raw_succ (__k : Nat) (key : String) (fps : KFieldPatList) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_rec_malts key fps) =
-      tagOutcome kayo_tuple_maltsOut.ret_rec_malts (KayoProg.run (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_rec_malts
+theorem check_handle_arms_parity_raw_succ (__k : Nat) (arms : (List KHandleArm)) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_handle_arms_parity arms) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_handle_arms_parity (KayoProg.run (__kayo_body_check_handle_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_handle_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_handle_arms_parity
 
-theorem rec_malts_succ (__k : Nat) (key : String) (fps : KFieldPatList) :
-    __kayo_fn_rec_malts_fuel (__k + 1) key fps = KayoProg.run (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_rec_malts_fuel
-  rw [rec_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_rec_malts key fps) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem check_handle_arms_parity_succ (__k : Nat) (arms : (List KHandleArm)) :
+    __kayo_fn_check_handle_arms_parity_fuel (__k + 1) arms = KayoProg.run (__kayo_body_check_handle_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_handle_arms_parity_fuel
+  rw [check_handle_arms_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_handle_arms_parity arms) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
 
-theorem rec_malts_dispatch (__k : Nat) (key : String) (fps : KFieldPatList) :
-    runFuel kayo_tuple_malts_step __k (.call_rec_malts key fps) = tagOutcome kayo_tuple_maltsOut.ret_rec_malts (__kayo_fn_rec_malts_fuel __k key fps) := by
+theorem check_handle_arms_parity_dispatch (__k : Nat) (arms : (List KHandleArm)) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_handle_arms_parity arms) = tagOutcome kayo_check_match_arms_parityOut.ret_check_handle_arms_parity (__kayo_fn_check_handle_arms_parity_fuel __k arms) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [rec_malts_raw_succ, rec_malts_succ]
+  | succ k => rw [check_handle_arms_parity_raw_succ, check_handle_arms_parity_succ]
 
-theorem rec_malts_return_tag (__k : Nat) (key : String) (fps : KFieldPatList) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_rec_malts key fps) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_rec_malts __v ∧ __kayo_fn_rec_malts_fuel __k key fps = .ok __v := by
-  rw [rec_malts_dispatch] at __h
-  cases __r : __kayo_fn_rec_malts_fuel __k key fps <;> rw [__r] at __h <;> cases __h
+theorem check_handle_arms_parity_return_tag (__k : Nat) (arms : (List KHandleArm)) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_handle_arms_parity arms) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_handle_arms_parity __v ∧ __kayo_fn_check_handle_arms_parity_fuel __k arms = .ok __v := by
+  rw [check_handle_arms_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_handle_arms_parity_fuel __k arms <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem rec_malts_request_eval {ε : Type} (__k : Nat) (key : String) (fps : KFieldPatList) :
-    KayoProg.eval (__kayo_req_rec_malts (ε := ε) key fps) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_rec_malts_fuel __k key fps with
+theorem check_handle_arms_parity_request_eval {ε : Type} (__k : Nat) (arms : (List KHandleArm)) :
+    KayoProg.eval (__kayo_req_check_handle_arms_parity (ε := ε) arms) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_handle_arms_parity_fuel __k arms with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_rec_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, rec_malts_dispatch]
-  cases __kayo_fn_rec_malts_fuel __k key fps <;> rfl
+  unfold __kayo_req_check_handle_arms_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_handle_arms_parity_dispatch]
+  cases __kayo_fn_check_handle_arms_parity_fuel __k arms <;> rfl
 
-theorem rec_malts_request_run (__k : Nat) (key : String) (fps : KFieldPatList) :
-    KayoProg.run (__kayo_req_rec_malts (ε := Empty) key fps) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_rec_malts_fuel __k key fps := by
+theorem check_handle_arms_parity_request_run (__k : Nat) (arms : (List KHandleArm)) :
+    KayoProg.run (__kayo_req_check_handle_arms_parity (ε := Empty) arms) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_handle_arms_parity_fuel __k arms := by
   unfold KayoProg.run
-  rw [rec_malts_request_eval]
-  cases __kayo_fn_rec_malts_fuel __k key fps <;> rfl
+  rw [check_handle_arms_parity_request_eval]
+  cases __kayo_fn_check_handle_arms_parity_fuel __k arms <;> rfl
 
 
-theorem pats_malts_zero (ps : (List KPat)) :
-    __kayo_fn_pats_malts_fuel 0 ps = .timeout := rfl
+theorem check_field_inits_parity_zero (fs : (List KFieldInit)) :
+    __kayo_fn_check_field_inits_parity_fuel 0 fs = .timeout := rfl
 
-theorem pats_malts_raw_succ (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_pats_malts ps) =
-      tagOutcome kayo_tuple_maltsOut.ret_pats_malts (KayoProg.run (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_pats_malts
+theorem check_field_inits_parity_raw_succ (__k : Nat) (fs : (List KFieldInit)) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_field_inits_parity fs) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_field_inits_parity (KayoProg.run (__kayo_body_check_field_inits_parity fs) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_field_inits_parity fs) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_field_inits_parity
 
-theorem pats_malts_succ (__k : Nat) (ps : (List KPat)) :
-    __kayo_fn_pats_malts_fuel (__k + 1) ps = KayoProg.run (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_pats_malts_fuel
-  rw [pats_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_pats_malts ps) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem check_field_inits_parity_succ (__k : Nat) (fs : (List KFieldInit)) :
+    __kayo_fn_check_field_inits_parity_fuel (__k + 1) fs = KayoProg.run (__kayo_body_check_field_inits_parity fs) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_field_inits_parity_fuel
+  rw [check_field_inits_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_field_inits_parity fs) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
 
-theorem pats_malts_dispatch (__k : Nat) (ps : (List KPat)) :
-    runFuel kayo_tuple_malts_step __k (.call_pats_malts ps) = tagOutcome kayo_tuple_maltsOut.ret_pats_malts (__kayo_fn_pats_malts_fuel __k ps) := by
+theorem check_field_inits_parity_dispatch (__k : Nat) (fs : (List KFieldInit)) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_field_inits_parity fs) = tagOutcome kayo_check_match_arms_parityOut.ret_check_field_inits_parity (__kayo_fn_check_field_inits_parity_fuel __k fs) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [pats_malts_raw_succ, pats_malts_succ]
+  | succ k => rw [check_field_inits_parity_raw_succ, check_field_inits_parity_succ]
 
-theorem pats_malts_return_tag (__k : Nat) (ps : (List KPat)) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_pats_malts ps) = .ok __out) :
-    ∃ __v : (List (List (MPat × ((List String) × Bool)))), __out = .ret_pats_malts __v ∧ __kayo_fn_pats_malts_fuel __k ps = .ok __v := by
-  rw [pats_malts_dispatch] at __h
-  cases __r : __kayo_fn_pats_malts_fuel __k ps <;> rw [__r] at __h <;> cases __h
+theorem check_field_inits_parity_return_tag (__k : Nat) (fs : (List KFieldInit)) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_field_inits_parity fs) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_field_inits_parity __v ∧ __kayo_fn_check_field_inits_parity_fuel __k fs = .ok __v := by
+  rw [check_field_inits_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_field_inits_parity_fuel __k fs <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem pats_malts_request_eval {ε : Type} (__k : Nat) (ps : (List KPat)) :
-    KayoProg.eval (__kayo_req_pats_malts (ε := ε) ps) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_pats_malts_fuel __k ps with
+theorem check_field_inits_parity_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) :
+    KayoProg.eval (__kayo_req_check_field_inits_parity (ε := ε) fs) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_field_inits_parity_fuel __k fs with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_pats_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, pats_malts_dispatch]
-  cases __kayo_fn_pats_malts_fuel __k ps <;> rfl
+  unfold __kayo_req_check_field_inits_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_field_inits_parity_dispatch]
+  cases __kayo_fn_check_field_inits_parity_fuel __k fs <;> rfl
 
-theorem pats_malts_request_run (__k : Nat) (ps : (List KPat)) :
-    KayoProg.run (__kayo_req_pats_malts (ε := Empty) ps) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_pats_malts_fuel __k ps := by
+theorem check_field_inits_parity_request_run (__k : Nat) (fs : (List KFieldInit)) :
+    KayoProg.run (__kayo_req_check_field_inits_parity (ε := Empty) fs) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_field_inits_parity_fuel __k fs := by
   unfold KayoProg.run
-  rw [pats_malts_request_eval]
-  cases __kayo_fn_pats_malts_fuel __k ps <;> rfl
+  rw [check_field_inits_parity_request_eval]
+  cases __kayo_fn_check_field_inits_parity_fuel __k fs <;> rfl
 
 
-theorem list_malts_zero (es : (List KListPatElem)) :
-    __kayo_fn_list_malts_fuel 0 es = .timeout := rfl
+theorem check_expr_list_parity_zero (es : (List KExpr)) :
+    __kayo_fn_check_expr_list_parity_fuel 0 es = .timeout := rfl
 
-theorem list_malts_raw_succ (__k : Nat) (es : (List KListPatElem)) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_list_malts es) =
-      tagOutcome kayo_tuple_maltsOut.ret_list_malts (KayoProg.run (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_list_malts
+theorem check_expr_list_parity_raw_succ (__k : Nat) (es : (List KExpr)) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_expr_list_parity es) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_expr_list_parity (KayoProg.run (__kayo_body_check_expr_list_parity es) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_expr_list_parity es) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_expr_list_parity
 
-theorem list_malts_succ (__k : Nat) (es : (List KListPatElem)) :
-    __kayo_fn_list_malts_fuel (__k + 1) es = KayoProg.run (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_list_malts_fuel
-  rw [list_malts_raw_succ]
-  cases KayoProg.run (__kayo_body_list_malts es) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem check_expr_list_parity_succ (__k : Nat) (es : (List KExpr)) :
+    __kayo_fn_check_expr_list_parity_fuel (__k + 1) es = KayoProg.run (__kayo_body_check_expr_list_parity es) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_expr_list_parity_fuel
+  rw [check_expr_list_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_expr_list_parity es) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
 
-theorem list_malts_dispatch (__k : Nat) (es : (List KListPatElem)) :
-    runFuel kayo_tuple_malts_step __k (.call_list_malts es) = tagOutcome kayo_tuple_maltsOut.ret_list_malts (__kayo_fn_list_malts_fuel __k es) := by
+theorem check_expr_list_parity_dispatch (__k : Nat) (es : (List KExpr)) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_expr_list_parity es) = tagOutcome kayo_check_match_arms_parityOut.ret_check_expr_list_parity (__kayo_fn_check_expr_list_parity_fuel __k es) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [list_malts_raw_succ, list_malts_succ]
+  | succ k => rw [check_expr_list_parity_raw_succ, check_expr_list_parity_succ]
 
-theorem list_malts_return_tag (__k : Nat) (es : (List KListPatElem)) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_list_malts es) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_list_malts __v ∧ __kayo_fn_list_malts_fuel __k es = .ok __v := by
-  rw [list_malts_dispatch] at __h
-  cases __r : __kayo_fn_list_malts_fuel __k es <;> rw [__r] at __h <;> cases __h
+theorem check_expr_list_parity_return_tag (__k : Nat) (es : (List KExpr)) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_expr_list_parity es) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_expr_list_parity __v ∧ __kayo_fn_check_expr_list_parity_fuel __k es = .ok __v := by
+  rw [check_expr_list_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_expr_list_parity_fuel __k es <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem list_malts_request_eval {ε : Type} (__k : Nat) (es : (List KListPatElem)) :
-    KayoProg.eval (__kayo_req_list_malts (ε := ε) es) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_list_malts_fuel __k es with
+theorem check_expr_list_parity_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) :
+    KayoProg.eval (__kayo_req_check_expr_list_parity (ε := ε) es) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_expr_list_parity_fuel __k es with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_list_malts KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, list_malts_dispatch]
-  cases __kayo_fn_list_malts_fuel __k es <;> rfl
+  unfold __kayo_req_check_expr_list_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_expr_list_parity_dispatch]
+  cases __kayo_fn_check_expr_list_parity_fuel __k es <;> rfl
 
-theorem list_malts_request_run (__k : Nat) (es : (List KListPatElem)) :
-    KayoProg.run (__kayo_req_list_malts (ε := Empty) es) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_list_malts_fuel __k es := by
+theorem check_expr_list_parity_request_run (__k : Nat) (es : (List KExpr)) :
+    KayoProg.run (__kayo_req_check_expr_list_parity (ε := Empty) es) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_expr_list_parity_fuel __k es := by
   unfold KayoProg.run
-  rw [list_malts_request_eval]
-  cases __kayo_fn_list_malts_fuel __k es <;> rfl
+  rw [check_expr_list_parity_request_eval]
+  cases __kayo_fn_check_expr_list_parity_fuel __k es <;> rfl
 
 
-theorem normalize_pat_zero (p : KPat) :
-    __kayo_fn_normalize_pat_fuel 0 p = .timeout := rfl
+theorem check_stmts_parity_zero (ss : (List KStmt)) :
+    __kayo_fn_check_stmts_parity_fuel 0 ss = .timeout := rfl
 
-theorem normalize_pat_raw_succ (__k : Nat) (p : KPat) :
-    runFuel kayo_tuple_malts_step (__k + 1) (.call_normalize_pat p) =
-      tagOutcome kayo_tuple_maltsOut.ret_normalize_pat (KayoProg.run (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k) kayo_tuple_maltsOut.ret_normalize_pat
+theorem check_stmts_parity_raw_succ (__k : Nat) (ss : (List KStmt)) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_stmts_parity ss) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_stmts_parity (KayoProg.run (__kayo_body_check_stmts_parity ss) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_stmts_parity ss) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_stmts_parity
 
-theorem normalize_pat_succ (__k : Nat) (p : KPat) :
-    __kayo_fn_normalize_pat_fuel (__k + 1) p = KayoProg.run (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k) := by
-  unfold __kayo_fn_normalize_pat_fuel
-  rw [normalize_pat_raw_succ]
-  cases KayoProg.run (__kayo_body_normalize_pat p) (runFuel kayo_tuple_malts_step __k) <;> rfl
+theorem check_stmts_parity_succ (__k : Nat) (ss : (List KStmt)) :
+    __kayo_fn_check_stmts_parity_fuel (__k + 1) ss = KayoProg.run (__kayo_body_check_stmts_parity ss) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_stmts_parity_fuel
+  rw [check_stmts_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_stmts_parity ss) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
 
-theorem normalize_pat_dispatch (__k : Nat) (p : KPat) :
-    runFuel kayo_tuple_malts_step __k (.call_normalize_pat p) = tagOutcome kayo_tuple_maltsOut.ret_normalize_pat (__kayo_fn_normalize_pat_fuel __k p) := by
+theorem check_stmts_parity_dispatch (__k : Nat) (ss : (List KStmt)) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_stmts_parity ss) = tagOutcome kayo_check_match_arms_parityOut.ret_check_stmts_parity (__kayo_fn_check_stmts_parity_fuel __k ss) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [normalize_pat_raw_succ, normalize_pat_succ]
+  | succ k => rw [check_stmts_parity_raw_succ, check_stmts_parity_succ]
 
-theorem normalize_pat_return_tag (__k : Nat) (p : KPat) (__out : kayo_tuple_maltsOut)
-    (__h : runFuel kayo_tuple_malts_step __k (.call_normalize_pat p) = .ok __out) :
-    ∃ __v : (List (MPat × ((List String) × Bool))), __out = .ret_normalize_pat __v ∧ __kayo_fn_normalize_pat_fuel __k p = .ok __v := by
-  rw [normalize_pat_dispatch] at __h
-  cases __r : __kayo_fn_normalize_pat_fuel __k p <;> rw [__r] at __h <;> cases __h
+theorem check_stmts_parity_return_tag (__k : Nat) (ss : (List KStmt)) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_stmts_parity ss) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_stmts_parity __v ∧ __kayo_fn_check_stmts_parity_fuel __k ss = .ok __v := by
+  rw [check_stmts_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_stmts_parity_fuel __k ss <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem normalize_pat_request_eval {ε : Type} (__k : Nat) (p : KPat) :
-    KayoProg.eval (__kayo_req_normalize_pat (ε := ε) p) (runFuel kayo_tuple_malts_step __k) =
-      match __kayo_fn_normalize_pat_fuel __k p with
+theorem check_stmts_parity_request_eval {ε : Type} (__k : Nat) (ss : (List KStmt)) :
+    KayoProg.eval (__kayo_req_check_stmts_parity (ε := ε) ss) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_stmts_parity_fuel __k ss with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_normalize_pat KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, normalize_pat_dispatch]
-  cases __kayo_fn_normalize_pat_fuel __k p <;> rfl
+  unfold __kayo_req_check_stmts_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_stmts_parity_dispatch]
+  cases __kayo_fn_check_stmts_parity_fuel __k ss <;> rfl
 
-theorem normalize_pat_request_run (__k : Nat) (p : KPat) :
-    KayoProg.run (__kayo_req_normalize_pat (ε := Empty) p) (runFuel kayo_tuple_malts_step __k) = __kayo_fn_normalize_pat_fuel __k p := by
+theorem check_stmts_parity_request_run (__k : Nat) (ss : (List KStmt)) :
+    KayoProg.run (__kayo_req_check_stmts_parity (ε := Empty) ss) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_stmts_parity_fuel __k ss := by
   unfold KayoProg.run
-  rw [normalize_pat_request_eval]
-  cases __kayo_fn_normalize_pat_fuel __k p <;> rfl
+  rw [check_stmts_parity_request_eval]
+  cases __kayo_fn_check_stmts_parity_fuel __k ss <;> rfl
+
+
+theorem check_block_parity_zero (b : KBlock) :
+    __kayo_fn_check_block_parity_fuel 0 b = .timeout := rfl
+
+theorem check_block_parity_raw_succ (__k : Nat) (b : KBlock) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_block_parity b) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_block_parity (KayoProg.run (__kayo_body_check_block_parity b) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_block_parity b) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_block_parity
+
+theorem check_block_parity_succ (__k : Nat) (b : KBlock) :
+    __kayo_fn_check_block_parity_fuel (__k + 1) b = KayoProg.run (__kayo_body_check_block_parity b) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_block_parity_fuel
+  rw [check_block_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_block_parity b) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
+
+theorem check_block_parity_dispatch (__k : Nat) (b : KBlock) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_block_parity b) = tagOutcome kayo_check_match_arms_parityOut.ret_check_block_parity (__kayo_fn_check_block_parity_fuel __k b) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [check_block_parity_raw_succ, check_block_parity_succ]
+
+theorem check_block_parity_return_tag (__k : Nat) (b : KBlock) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_block_parity b) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_block_parity __v ∧ __kayo_fn_check_block_parity_fuel __k b = .ok __v := by
+  rw [check_block_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_block_parity_fuel __k b <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem check_block_parity_request_eval {ε : Type} (__k : Nat) (b : KBlock) :
+    KayoProg.eval (__kayo_req_check_block_parity (ε := ε) b) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_block_parity_fuel __k b with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_check_block_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_block_parity_dispatch]
+  cases __kayo_fn_check_block_parity_fuel __k b <;> rfl
+
+theorem check_block_parity_request_run (__k : Nat) (b : KBlock) :
+    KayoProg.run (__kayo_req_check_block_parity (ε := Empty) b) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_block_parity_fuel __k b := by
+  unfold KayoProg.run
+  rw [check_block_parity_request_eval]
+  cases __kayo_fn_check_block_parity_fuel __k b <;> rfl
+
+
+theorem check_expr_parity_zero (e : KExpr) :
+    __kayo_fn_check_expr_parity_fuel 0 e = .timeout := rfl
+
+theorem check_expr_parity_raw_succ (__k : Nat) (e : KExpr) :
+    runFuel kayo_check_match_arms_parity_step (__k + 1) (.call_check_expr_parity e) =
+      tagOutcome kayo_check_match_arms_parityOut.ret_check_expr_parity (KayoProg.run (__kayo_body_check_expr_parity e) (runFuel kayo_check_match_arms_parity_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_expr_parity e) (runFuel kayo_check_match_arms_parity_step __k) kayo_check_match_arms_parityOut.ret_check_expr_parity
+
+theorem check_expr_parity_succ (__k : Nat) (e : KExpr) :
+    __kayo_fn_check_expr_parity_fuel (__k + 1) e = KayoProg.run (__kayo_body_check_expr_parity e) (runFuel kayo_check_match_arms_parity_step __k) := by
+  unfold __kayo_fn_check_expr_parity_fuel
+  rw [check_expr_parity_raw_succ]
+  cases KayoProg.run (__kayo_body_check_expr_parity e) (runFuel kayo_check_match_arms_parity_step __k) <;> rfl
+
+theorem check_expr_parity_dispatch (__k : Nat) (e : KExpr) :
+    runFuel kayo_check_match_arms_parity_step __k (.call_check_expr_parity e) = tagOutcome kayo_check_match_arms_parityOut.ret_check_expr_parity (__kayo_fn_check_expr_parity_fuel __k e) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [check_expr_parity_raw_succ, check_expr_parity_succ]
+
+theorem check_expr_parity_return_tag (__k : Nat) (e : KExpr) (__out : kayo_check_match_arms_parityOut)
+    (__h : runFuel kayo_check_match_arms_parity_step __k (.call_check_expr_parity e) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_expr_parity __v ∧ __kayo_fn_check_expr_parity_fuel __k e = .ok __v := by
+  rw [check_expr_parity_dispatch] at __h
+  cases __r : __kayo_fn_check_expr_parity_fuel __k e <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem check_expr_parity_request_eval {ε : Type} (__k : Nat) (e : KExpr) :
+    KayoProg.eval (__kayo_req_check_expr_parity (ε := ε) e) (runFuel kayo_check_match_arms_parity_step __k) =
+      match __kayo_fn_check_expr_parity_fuel __k e with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_check_expr_parity KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_expr_parity_dispatch]
+  cases __kayo_fn_check_expr_parity_fuel __k e <;> rfl
+
+theorem check_expr_parity_request_run (__k : Nat) (e : KExpr) :
+    KayoProg.run (__kayo_req_check_expr_parity (ε := Empty) e) (runFuel kayo_check_match_arms_parity_step __k) = __kayo_fn_check_expr_parity_fuel __k e := by
+  unfold KayoProg.run
+  rw [check_expr_parity_request_eval]
+  cases __kayo_fn_check_expr_parity_fuel __k e <;> rfl
 
 
 end KayoSpec

@@ -1,0 +1,16 @@
+enum Pkt {
+    Raw(Bytes),
+}
+
+grammar G: Bytes <-> Pkt {
+    Pkt {
+        x:R(3) <-> x;
+    }
+    R(k: U256) -> Pkt {
+        bs:Bytes::take(k) <-> Pkt::Raw(bs);
+    }
+}
+
+test ok {
+    0
+}

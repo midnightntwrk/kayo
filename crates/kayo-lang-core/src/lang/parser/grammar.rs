@@ -548,7 +548,8 @@ impl Parser {
                                 });
                             } else {
                                 let mut args = Vec::new();
-                                if self.eat(&TokenKind::LParen) {
+                                let had_args = self.eat(&TokenKind::LParen);
+                                if had_args {
                                     while *self.peek_kind() != TokenKind::RParen
                                         && *self.peek_kind() != TokenKind::Eof
                                     {
@@ -559,7 +560,9 @@ impl Parser {
                                     }
                                     self.expect(&TokenKind::RParen, "`)`")?;
                                 }
-                                let repeat = if self.eat(&TokenKind::Question) {
+                                let repeat = if had_args {
+                                    GrammarRepeat::One
+                                } else if self.eat(&TokenKind::Question) {
                                     GrammarRepeat::Opt
                                 } else if self.eat(&TokenKind::Star) {
                                     GrammarRepeat::Many0
@@ -616,9 +619,11 @@ impl Parser {
         } else {
             GrammarRhs::BracketVar(first)
         };
-        // Optional unified trailing `where { [let ...;]* requires ...; }` guard (Tier C)
+        // Optional unified trailing `where { [let ...;]* requires ...; }` guard (Tier C).
+        // An empty `where { }` has no guard statements and behaves identically to no guard
+        // (matching `eval_base.kayo::extract_rhs_guard` returning `[]`).
         let guard = if self.eat(&TokenKind::KwWhere) {
-            Some(Box::new(self.parse_grammar_where_guard(sp)?))
+            self.parse_grammar_where_guard(sp)?.map(Box::new)
         } else {
             None
         };
@@ -631,10 +636,18 @@ impl Parser {
         })
     }
 
-    fn parse_grammar_where_guard(&mut self, sp: Span) -> Result<Expr, LangError> {
+    fn parse_grammar_where_guard(&mut self, sp: Span) -> Result<Option<Expr>, LangError> {
+        enum GuardStmt {
+            Let(
+                super::super::ast::Pat,
+                Option<super::super::ast::TypeExpr>,
+                Box<Expr>,
+            ),
+            Requires(Expr),
+        }
+
         self.expect(&TokenKind::LBrace, "`{`")?;
-        let mut lets = Vec::new();
-        let mut reqs = Vec::new();
+        let mut stmts = Vec::new();
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
             if self.eat(&TokenKind::KwLet) {
                 let pat = self.parse_pat()?;
@@ -646,36 +659,44 @@ impl Parser {
                 self.expect(&TokenKind::Eq, "`=`")?;
                 let val = self.parse_expr()?;
                 self.expect(&TokenKind::Semi, "`;`")?;
-                lets.push((pat, ty, val));
+                stmts.push(GuardStmt::Let(pat, ty, Box::new(val)));
             } else {
                 self.expect(&TokenKind::KwRequires, "`requires`")?;
                 let cond = self.parse_expr()?;
                 self.expect(&TokenKind::Semi, "`;`")?;
-                reqs.push(cond);
+                stmts.push(GuardStmt::Requires(cond));
             }
         }
         self.expect(&TokenKind::RBrace, "`}`")?;
-        let mut body = reqs
-            .into_iter()
-            .reduce(|a, b| {
-                let bsp = a.span().merge(b.span());
-                Expr::Binary {
-                    op: BinOp::And,
-                    lhs: Box::new(a),
-                    rhs: Box::new(b),
-                    span: bsp,
+        let mut body: Option<Expr> = None;
+        for stmt in stmts.into_iter().rev() {
+            match stmt {
+                GuardStmt::Requires(cond) => {
+                    body = Some(match body {
+                        None => cond,
+                        Some(rest) => {
+                            let bsp = cond.span().merge(rest.span());
+                            Expr::Binary {
+                                op: BinOp::And,
+                                lhs: Box::new(cond),
+                                rhs: Box::new(rest),
+                                span: bsp,
+                            }
+                        }
+                    });
                 }
-            })
-            .unwrap_or(Expr::Bool(true, sp));
-        for (pat, ty, val) in lets.into_iter().rev() {
-            let lsp = val.span().merge(body.span());
-            body = Expr::Let {
-                pat,
-                ty: ty.map(Box::new),
-                value: Box::new(val),
-                body: Box::new(body),
-                span: lsp,
-            };
+                GuardStmt::Let(pat, ty, val) => {
+                    let rest = body.unwrap_or(Expr::Bool(true, sp));
+                    let lsp = val.span().merge(rest.span());
+                    body = Some(Expr::Let {
+                        pat,
+                        ty: ty.map(Box::new),
+                        value: val,
+                        body: Box::new(rest),
+                        span: lsp,
+                    });
+                }
+            }
         }
         Ok(body)
     }

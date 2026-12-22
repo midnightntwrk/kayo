@@ -482,21 +482,7 @@ pub(super) fn check_with_grammars<'a>(
             },
             || {
                 let mut cx = make_checker();
-                let mut res = Ok(());
-                for nt in grammars.iter().flat_map(|g| &g.nonterms) {
-                    let scope = cx.params(&nt.params);
-                    for rule in &nt.rules {
-                        if let Err(e) =
-                            cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())
-                        {
-                            res = Err(e);
-                            break;
-                        }
-                    }
-                    if res.is_err() {
-                        break;
-                    }
-                }
+                let mut res = cx.check_core_grammars(grammars);
                 if res.is_ok() {
                     for test in &program.tests {
                         if let Err(e) = cx.hooks(&test.hook_binds, &Scope::new())
@@ -530,12 +516,7 @@ pub(super) fn check_with_grammars<'a>(
         for item in &program.items {
             cx.item(item)?;
         }
-        for nt in grammars.iter().flat_map(|g| &g.nonterms) {
-            let scope = cx.params(&nt.params);
-            for rule in &nt.rules {
-                cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
-            }
-        }
+        cx.check_core_grammars(grammars)?;
         for test in &program.tests {
             cx.hooks(&test.hook_binds, &Scope::new())?;
             cx.expr(&test.body, &Scope::new(), None)?;
@@ -548,12 +529,7 @@ pub(super) fn check_with_grammars<'a>(
         for item in &program.items {
             cx.item(item)?;
         }
-        for nt in grammars.iter().flat_map(|g| &g.nonterms) {
-            let scope = cx.params(&nt.params);
-            for rule in &nt.rules {
-                cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
-            }
-        }
+        cx.check_core_grammars(grammars)?;
         for test in &program.tests {
             cx.hooks(&test.hook_binds, &Scope::new())?;
             cx.expr(&test.body, &Scope::new(), None)?;
@@ -736,6 +712,12 @@ fn check_integer_literal(n: &kayo_native_rt::KayoInt, width: W, span: Span) -> C
             format!("integer literal {n} outside {width:?}"),
         ))
     }
+}
+
+struct GrammarTypeCtx<'a> {
+    tok_types: BTreeMap<&'a str, Ty>,
+    nt_types: BTreeMap<&'a str, Ty>,
+    nt_params: BTreeMap<&'a str, Vec<Ty>>,
 }
 
 struct TypeChecker<'a, 'd> {
@@ -1015,6 +997,7 @@ impl<'a> TypeChecker<'a, '_> {
                         && let Some(ty) = &td.ty
                     {
                         self.validate_type_expr(ty, td.span)?;
+                        Self::validate_token_value_type(ty, td.span)?;
                     }
                 }
             }
@@ -1153,27 +1136,205 @@ impl<'a> TypeChecker<'a, '_> {
                         "scanner token types disagree",
                     ));
                 }
-                self.grammar(&g.items, &empty)?;
+                let mut tok_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+                let mut visiting: std::collections::BTreeSet<&'a str> =
+                    std::collections::BTreeSet::new();
+                self.collect_token_group_types(&g.source, &mut visiting, &mut tok_types);
+                let mut nt_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+                let mut nt_params: BTreeMap<&'a str, Vec<Ty>> = BTreeMap::new();
+                self.collect_grammar_sig(&g.items, &mut tok_types, &mut nt_types, &mut nt_params);
+                let root_ty = self.named_grammar_ty(&g.ast_ty);
+                let gctx = GrammarTypeCtx {
+                    tok_types,
+                    nt_types,
+                    nt_params,
+                };
+                self.grammar(&g.items, &empty, &gctx, &root_ty)?;
             }
             TopItem::Import { .. } => {}
         }
         Ok(())
     }
-    fn grammar(&mut self, items: &'a [super::ast::GrammarItemDecl], outer: &Scope) -> Checked<()> {
+    fn validate_token_value_type(ty: &TypeExpr, span: Span) -> Checked<()> {
+        match ty {
+            TypeExpr::Unit
+            | TypeExpr::Bool
+            | TypeExpr::Str
+            | TypeExpr::U8
+            | TypeExpr::U16
+            | TypeExpr::U32
+            | TypeExpr::U64
+            | TypeExpr::I64
+            | TypeExpr::Int
+            | TypeExpr::U256 => Ok(()),
+            _ => Err(LangError::refusal(
+                "type-mismatch",
+                span,
+                format!(
+                    "unsupported token value type `{ty:?}` (expected `Str`, `Bool`, `Unit`, or integer width)"
+                ),
+            )),
+        }
+    }
+    fn named_grammar_ty(&self, name: &str) -> Ty {
+        match name {
+            "Unit" => Ty::Unit,
+            "Bool" => Ty::Bool,
+            "Str" => Ty::Str,
+            "Bytes" => Ty::Bytes,
+            "U8" => Ty::Int(W::U8),
+            "U16" => Ty::Int(W::U16),
+            "U32" => Ty::Int(W::U32),
+            "U64" => Ty::Int(W::U64),
+            "I64" => Ty::Int(W::I64),
+            "Int" => Ty::Int(W::Int),
+            "U256" => Ty::Int(W::U256),
+            "F32" => Ty::Float(super::core_ir::FloatWidth::F32),
+            "F64" => Ty::Float(super::core_ir::FloatWidth::F64),
+            _ => self.ty(&TypeExpr::Named(name.to_owned(), Vec::new())),
+        }
+    }
+    fn collect_token_group_types(
+        &self,
+        group: &'a str,
+        visiting: &mut std::collections::BTreeSet<&'a str>,
+        out: &mut BTreeMap<&'a str, Ty>,
+    ) {
+        if !visiting.insert(group) {
+            return;
+        }
+        if let Some(entries) = self.d.token_groups.get(group) {
+            for entry in *entries {
+                match entry {
+                    super::ast::TokenGroupEntry::Spread { group: sub, .. } => {
+                        self.collect_token_group_types(sub, visiting, out);
+                    }
+                    super::ast::TokenGroupEntry::Token(td) => {
+                        let ty = td.ty.as_ref().map_or(Ty::Str, |t| {
+                            if *t == TypeExpr::Unit {
+                                Ty::Str
+                            } else {
+                                self.ty(t)
+                            }
+                        });
+                        out.insert(&td.name, ty);
+                    }
+                }
+            }
+        }
+    }
+    fn collect_grammar_sig(
+        &self,
+        items: &'a [super::ast::GrammarItemDecl],
+        tok_types: &mut BTreeMap<&'a str, Ty>,
+        nt_types: &mut BTreeMap<&'a str, Ty>,
+        nt_params: &mut BTreeMap<&'a str, Vec<Ty>>,
+    ) {
+        use super::ast::GrammarItemDecl;
+        for item in items {
+            match item {
+                GrammarItemDecl::InlineToken(td) => {
+                    let ty = td.ty.as_ref().map_or(Ty::Str, |t| {
+                        if *t == TypeExpr::Unit {
+                            Ty::Str
+                        } else {
+                            self.ty(t)
+                        }
+                    });
+                    tok_types.insert(&td.name, ty);
+                }
+                GrammarItemDecl::NonTermBlock {
+                    name,
+                    params,
+                    ast_ty,
+                    items,
+                    ..
+                } => {
+                    nt_types.insert(name, self.named_grammar_ty(ast_ty));
+                    nt_params.insert(name, params.iter().map(|p| self.ty(&p.ty)).collect());
+                    self.collect_grammar_sig(items, tok_types, nt_types, nt_params);
+                }
+                GrammarItemDecl::Rule { .. }
+                | GrammarItemDecl::Precedence { .. }
+                | GrammarItemDecl::Format { .. } => {}
+            }
+        }
+    }
+    fn check_core_grammars(
+        &mut self,
+        grammars: &'a [super::stage::StageGrammar],
+    ) -> Checked<()> {
+        for g in grammars {
+            let mut tok_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+            for t in &g.tokens {
+                let ty = if t.ty == TypeExpr::Unit {
+                    Ty::Str
+                } else {
+                    self.ty(&t.ty)
+                };
+                tok_types.insert(&t.name, ty);
+            }
+            let mut nt_types: BTreeMap<&'a str, Ty> = BTreeMap::new();
+            let mut nt_params: BTreeMap<&'a str, Vec<Ty>> = BTreeMap::new();
+            for nt in &g.nonterms {
+                nt_types.insert(&nt.name, self.named_grammar_ty(&nt.ast_ty));
+                nt_params.insert(&nt.name, nt.params.iter().map(|p| self.ty(&p.ty)).collect());
+            }
+            let gctx = GrammarTypeCtx {
+                tok_types,
+                nt_types,
+                nt_params,
+            };
+            for nt in &g.nonterms {
+                let scope = self.params(&nt.params);
+                let cur_nt_ty = self.named_grammar_ty(&nt.ast_ty);
+                for rule in &nt.rules {
+                    self.grammar_rule(
+                        &rule.items,
+                        rule.guard.as_ref(),
+                        scope.clone(),
+                        &gctx,
+                        &cur_nt_ty,
+                        Span::default(),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn grammar(
+        &mut self,
+        items: &'a [super::ast::GrammarItemDecl],
+        outer: &Scope,
+        gctx: &GrammarTypeCtx<'a>,
+        cur_nt_ty: &Ty,
+    ) -> Checked<()> {
         use super::ast::GrammarItemDecl;
         for item in items {
             let mut scope = outer.clone();
             match item {
-                GrammarItemDecl::NonTermBlock { params, items, .. } => {
+                GrammarItemDecl::NonTermBlock {
+                    params,
+                    ast_ty,
+                    items,
+                    ..
+                } => {
+                    for p in params {
+                        self.validate_type_expr(&p.ty, p.span)?;
+                    }
                     scope.extend(self.params(params));
-                    self.grammar(items, &scope)?;
+                    let nt_ty = self.named_grammar_ty(ast_ty);
+                    self.grammar(items, &scope, gctx, &nt_ty)?;
                 }
-                GrammarItemDecl::Rule { items, guard, .. } => {
-                    self.grammar_rule(items, guard.as_deref(), scope)?;
+                GrammarItemDecl::Rule {
+                    items, guard, span, ..
+                } => {
+                    self.grammar_rule(items, guard.as_deref(), scope, gctx, cur_nt_ty, *span)?;
                 }
                 GrammarItemDecl::InlineToken(td) => {
                     if let Some(ty) = &td.ty {
                         self.validate_type_expr(ty, td.span)?;
+                        Self::validate_token_value_type(ty, td.span)?;
                     }
                 }
                 GrammarItemDecl::Precedence { .. } | GrammarItemDecl::Format { .. } => {}
@@ -1186,28 +1347,99 @@ impl<'a> TypeChecker<'a, '_> {
         items: &'a [super::ast::GrammarItem],
         guard: Option<&'a Expr>,
         mut scope: Scope,
+        gctx: &GrammarTypeCtx<'a>,
+        cur_nt_ty: &Ty,
+        sp: Span,
     ) -> Checked<()> {
-        use super::ast::GrammarItem;
+        use super::ast::{ByteReadKind, GrammarItem, GrammarRepeat};
         for sym in items {
             match sym {
-                GrammarItem::ByteRead { var, len_expr, .. } => {
+                GrammarItem::ByteRead {
+                    var,
+                    kind,
+                    len_expr,
+                } => {
                     if let Some(x) = len_expr {
-                        self.expr(x, &scope, Some(Ty::Int(W::Int)))?;
+                        let expect = self.u.literal();
+                        self.expr(x, &scope, Some(expect))?;
                     }
-                    scope.insert(var.clone(), self.u.fresh());
+                    let bty = match kind {
+                        ByteReadKind::U8 => Ty::Int(W::U8),
+                        ByteReadKind::U16Be | ByteReadKind::U16Le => Ty::Int(W::U16),
+                        ByteReadKind::U32Be | ByteReadKind::U32Le => Ty::Int(W::U32),
+                        ByteReadKind::Take => Ty::Bytes,
+                    };
+                    scope.insert(var.clone(), bty);
                 }
-                GrammarItem::TypedNonTerm { var, args, .. } => {
-                    for x in args {
-                        self.expr(x, &scope, None)?;
+                GrammarItem::TypedNonTerm {
+                    var,
+                    nonterm,
+                    args,
+                    repeat,
+                } => {
+                    if let Some(param_tys) = gctx.nt_params.get(nonterm.as_str()) {
+                        let err_sp = args.first().map_or(sp, Expr::span);
+                        arity(param_tys.len(), args.len(), err_sp, "ctor-arity-mismatch")?;
+                        for (x, pty) in args.iter().zip(param_tys) {
+                            self.expr(x, &scope, Some(pty.clone()))?;
+                        }
+                    } else {
+                        for x in args {
+                            self.expr(x, &scope, None)?;
+                        }
                     }
-                    scope.insert(var.clone(), self.u.fresh());
+                    let base_ty = gctx
+                        .nt_types
+                        .get(nonterm.as_str())
+                        .cloned()
+                        .or_else(|| gctx.tok_types.get(nonterm.as_str()).cloned())
+                        .or_else(|| {
+                            self.d
+                                .generated
+                                .get(&format!("{nonterm}_encode"))
+                                .map(|(dst, _)| self.ty(dst))
+                        })
+                        .unwrap_or_else(|| self.u.fresh());
+                    let bound_ty = match repeat {
+                        GrammarRepeat::One => base_ty,
+                        GrammarRepeat::Opt => opt(base_ty),
+                        GrammarRepeat::Many0
+                        | GrammarRepeat::Many1
+                        | GrammarRepeat::Sep0(_)
+                        | GrammarRepeat::Sep1(_)
+                        | GrammarRepeat::Sep0Trailing(_)
+                        | GrammarRepeat::Sep1Trailing(_) => list(base_ty),
+                    };
+                    scope.insert(var.clone(), bound_ty);
                 }
-                GrammarItem::NonTerm(n) | GrammarItem::TokCap { var: n, .. } => {
-                    scope.insert(n.clone(), self.u.fresh());
+                GrammarItem::NonTerm(n) => {
+                    scope.insert(n.clone(), cur_nt_ty.clone());
                 }
-                GrammarItem::TokVariant { vars, .. } => {
-                    for n in vars {
-                        scope.insert(n.clone(), self.u.fresh());
+                GrammarItem::TokCap { tok_name, var } => {
+                    let ty = gctx
+                        .tok_types
+                        .get(tok_name.as_str())
+                        .cloned()
+                        .unwrap_or_else(|| self.u.fresh());
+                    scope.insert(var.clone(), ty);
+                }
+                GrammarItem::TokVariant {
+                    enum_name,
+                    variant,
+                    vars,
+                } => {
+                    let field_tys: Option<Vec<Ty>> = match self.d.variant(enum_name, variant) {
+                        Some(super::ast::VariantKind::Tuple(ts)) if ts.len() == vars.len() => {
+                            Some(ts.iter().map(|t| self.ty(t)).collect())
+                        }
+                        _ => None,
+                    };
+                    for (idx, n) in vars.iter().enumerate() {
+                        let ty = field_tys
+                            .as_ref()
+                            .and_then(|ts| ts.get(idx).cloned())
+                            .unwrap_or_else(|| self.u.fresh());
+                        scope.insert(n.clone(), ty);
                     }
                 }
                 GrammarItem::Lit(_) => {}

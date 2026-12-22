@@ -82,7 +82,7 @@ enum   TagNode{
 
 grammar   TagG:TagLex<->TagNode{
     TagNode{
-        "<" open:Id ">" close:Id<->TagNode::Elem(open) where{requires close==open;};
+        "<" open:Id ">" close:Id<->TagNode::Elem(open) where{let ok:Bool=close==open;requires ok;};
         <->TagNode::Empty;
         "@" x:TagRest(1)<->x;
         x:TagRest(1)<->x;

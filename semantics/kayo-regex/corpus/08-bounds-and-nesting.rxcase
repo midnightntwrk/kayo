@@ -1,4 +1,4 @@
-// Exact repeat caps (`{256}`, `{0,256}`, `{1,256}`), multi-byte source-atom node cap, long literals (balanced O(log N) trees), exact nesting depth (`64`), and subtle branch coverage (`(?i)\x61`, U+202F, `[\W]` vs `_`).
+// Exact repeat caps (`{256}`, `{0,256}`, `{1,256}`), cumulative quantifier-expansion budget, long literals (balanced O(log N) trees), exact nesting depth (`64`), anchored/nullable `Re::Rep` derivatives, mixed nesting, and subtle branch coverage (`(?i)\x61`, U+202F, `[\W]` vs `_`).
 check "a{256}" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 check "a{256}" "aaa"
 check "a{1,256}" "a"
@@ -15,3 +15,11 @@ check "(?i)\\x61" "A"
 check "\\s" " "
 check "[\\W]" "_"
 check "[\\W]" "!"
+check "(^|a){2,2}" ""
+check "(^|a){2,2}" "a"
+check "(^|a){2,2}" "aa"
+check "(^|a){2,2}" "aaa"
+check "($|a){2,2}" "a"
+check "(a?){2,3}" "a"
+check "((a*)*)" "aa"
+check "a{256}{3}a{255}{3}aa" "a"

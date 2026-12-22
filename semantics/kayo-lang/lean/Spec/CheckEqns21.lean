@@ -10,180 +10,224 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem resolve_field_inits_typed_zero (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_field_inits_typed_fuel 0 fs ftys env = .timeout := rfl
+theorem check_deferred_machines_force_zero (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    __kayo_fn_check_deferred_machines_force_fuel 0 pending env = .timeout := rfl
 
-theorem resolve_field_inits_typed_raw_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_field_inits_typed fs ftys env) =
-      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_field_inits_typed (KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_field_inits_typed
+theorem check_deferred_machines_force_raw_succ (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    runFuel kayo_check_deferred_machines_force_step (__k + 1) (.call_check_deferred_machines_force pending env) =
+      tagOutcome kayo_check_deferred_machines_forceOut.ret_check_deferred_machines_force (KayoProg.run (__kayo_body_check_deferred_machines_force pending env) (runFuel kayo_check_deferred_machines_force_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_deferred_machines_force pending env) (runFuel kayo_check_deferred_machines_force_step __k) kayo_check_deferred_machines_forceOut.ret_check_deferred_machines_force
 
-theorem resolve_field_inits_typed_succ (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_field_inits_typed_fuel (__k + 1) fs ftys env = KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
-  unfold __kayo_fn_resolve_field_inits_typed_fuel
-  rw [resolve_field_inits_typed_raw_succ]
-  cases KayoProg.run (__kayo_body_resolve_field_inits_typed fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
+theorem check_deferred_machines_force_succ (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    __kayo_fn_check_deferred_machines_force_fuel (__k + 1) pending env = KayoProg.run (__kayo_body_check_deferred_machines_force pending env) (runFuel kayo_check_deferred_machines_force_step __k) := by
+  unfold __kayo_fn_check_deferred_machines_force_fuel
+  rw [check_deferred_machines_force_raw_succ]
+  cases KayoProg.run (__kayo_body_check_deferred_machines_force pending env) (runFuel kayo_check_deferred_machines_force_step __k) <;> rfl
 
-theorem resolve_field_inits_typed_dispatch (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_field_inits_typed fs ftys env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_field_inits_typed (__kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env) := by
+theorem check_deferred_machines_force_dispatch (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    runFuel kayo_check_deferred_machines_force_step __k (.call_check_deferred_machines_force pending env) = tagOutcome kayo_check_deferred_machines_forceOut.ret_check_deferred_machines_force (__kayo_fn_check_deferred_machines_force_fuel __k pending env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [resolve_field_inits_typed_raw_succ, resolve_field_inits_typed_succ]
+  | succ k => rw [check_deferred_machines_force_raw_succ, check_deferred_machines_force_succ]
 
-theorem resolve_field_inits_typed_return_tag (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
-    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_field_inits_typed fs ftys env) = .ok __out) :
-    ∃ __v : (List KFieldInit), __out = .ret_resolve_field_inits_typed __v ∧ __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env = .ok __v := by
-  rw [resolve_field_inits_typed_dispatch] at __h
-  cases __r : __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rw [__r] at __h <;> cases __h
+theorem check_deferred_machines_force_return_tag (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) (__out : kayo_check_deferred_machines_forceOut)
+    (__h : runFuel kayo_check_deferred_machines_force_step __k (.call_check_deferred_machines_force pending env) = .ok __out) :
+    ∃ __v : (Except String CheckEnv), __out = .ret_check_deferred_machines_force __v ∧ __kayo_fn_check_deferred_machines_force_fuel __k pending env = .ok __v := by
+  rw [check_deferred_machines_force_dispatch] at __h
+  cases __r : __kayo_fn_check_deferred_machines_force_fuel __k pending env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem resolve_field_inits_typed_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_resolve_field_inits_typed (ε := ε) fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) =
-      match __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env with
+theorem check_deferred_machines_force_request_eval {ε : Type} (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_deferred_machines_force (ε := ε) pending env) (runFuel kayo_check_deferred_machines_force_step __k) =
+      match __kayo_fn_check_deferred_machines_force_fuel __k pending env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_resolve_field_inits_typed KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, resolve_field_inits_typed_dispatch]
-  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rfl
+  unfold __kayo_req_check_deferred_machines_force KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_deferred_machines_force_dispatch]
+  cases __kayo_fn_check_deferred_machines_force_fuel __k pending env <;> rfl
 
-theorem resolve_field_inits_typed_request_run (__k : Nat) (fs : (List KFieldInit)) (ftys : (KayoMap String KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_resolve_field_inits_typed (ε := Empty) fs ftys env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env := by
+theorem check_deferred_machines_force_request_run (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_deferred_machines_force (ε := Empty) pending env) (runFuel kayo_check_deferred_machines_force_step __k) = __kayo_fn_check_deferred_machines_force_fuel __k pending env := by
   unfold KayoProg.run
-  rw [resolve_field_inits_typed_request_eval]
-  cases __kayo_fn_resolve_field_inits_typed_fuel __k fs ftys env <;> rfl
+  rw [check_deferred_machines_force_request_eval]
+  cases __kayo_fn_check_deferred_machines_force_fuel __k pending env <;> rfl
 
 
-theorem resolve_args_with_types_zero (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_args_with_types_fuel 0 args tys env = .timeout := rfl
+theorem check_deferred_machines_zero (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    __kayo_fn_check_deferred_machines_fuel 0 pending env = .timeout := rfl
 
-theorem resolve_args_with_types_raw_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_args_with_types args tys env) =
-      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_args_with_types (KayoProg.run (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_args_with_types
+theorem check_deferred_machines_raw_succ (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    runFuel kayo_check_deferred_machines_step (__k + 1) (.call_check_deferred_machines pending env) =
+      tagOutcome kayo_check_deferred_machinesOut.ret_check_deferred_machines (KayoProg.run (__kayo_body_check_deferred_machines pending env) (runFuel kayo_check_deferred_machines_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_deferred_machines pending env) (runFuel kayo_check_deferred_machines_step __k) kayo_check_deferred_machinesOut.ret_check_deferred_machines
 
-theorem resolve_args_with_types_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_args_with_types_fuel (__k + 1) args tys env = KayoProg.run (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
-  unfold __kayo_fn_resolve_args_with_types_fuel
-  rw [resolve_args_with_types_raw_succ]
-  cases KayoProg.run (__kayo_body_resolve_args_with_types args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
+theorem check_deferred_machines_succ (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    __kayo_fn_check_deferred_machines_fuel (__k + 1) pending env = KayoProg.run (__kayo_body_check_deferred_machines pending env) (runFuel kayo_check_deferred_machines_step __k) := by
+  unfold __kayo_fn_check_deferred_machines_fuel
+  rw [check_deferred_machines_raw_succ]
+  cases KayoProg.run (__kayo_body_check_deferred_machines pending env) (runFuel kayo_check_deferred_machines_step __k) <;> rfl
 
-theorem resolve_args_with_types_dispatch (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_args_with_types args tys env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_args_with_types (__kayo_fn_resolve_args_with_types_fuel __k args tys env) := by
+theorem check_deferred_machines_dispatch (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    runFuel kayo_check_deferred_machines_step __k (.call_check_deferred_machines pending env) = tagOutcome kayo_check_deferred_machinesOut.ret_check_deferred_machines (__kayo_fn_check_deferred_machines_fuel __k pending env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [resolve_args_with_types_raw_succ, resolve_args_with_types_succ]
+  | succ k => rw [check_deferred_machines_raw_succ, check_deferred_machines_succ]
 
-theorem resolve_args_with_types_return_tag (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
-    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_args_with_types args tys env) = .ok __out) :
-    ∃ __v : (List KExpr), __out = .ret_resolve_args_with_types __v ∧ __kayo_fn_resolve_args_with_types_fuel __k args tys env = .ok __v := by
-  rw [resolve_args_with_types_dispatch] at __h
-  cases __r : __kayo_fn_resolve_args_with_types_fuel __k args tys env <;> rw [__r] at __h <;> cases __h
+theorem check_deferred_machines_return_tag (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) (__out : kayo_check_deferred_machinesOut)
+    (__h : runFuel kayo_check_deferred_machines_step __k (.call_check_deferred_machines pending env) = .ok __out) :
+    ∃ __v : (Except String CheckEnv), __out = .ret_check_deferred_machines __v ∧ __kayo_fn_check_deferred_machines_fuel __k pending env = .ok __v := by
+  rw [check_deferred_machines_dispatch] at __h
+  cases __r : __kayo_fn_check_deferred_machines_fuel __k pending env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem resolve_args_with_types_request_eval {ε : Type} (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_resolve_args_with_types (ε := ε) args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) =
-      match __kayo_fn_resolve_args_with_types_fuel __k args tys env with
+theorem check_deferred_machines_request_eval {ε : Type} (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_check_deferred_machines (ε := ε) pending env) (runFuel kayo_check_deferred_machines_step __k) =
+      match __kayo_fn_check_deferred_machines_fuel __k pending env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_resolve_args_with_types KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, resolve_args_with_types_dispatch]
-  cases __kayo_fn_resolve_args_with_types_fuel __k args tys env <;> rfl
+  unfold __kayo_req_check_deferred_machines KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_deferred_machines_dispatch]
+  cases __kayo_fn_check_deferred_machines_fuel __k pending env <;> rfl
 
-theorem resolve_args_with_types_request_run (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_resolve_args_with_types (ε := Empty) args tys env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_args_with_types_fuel __k args tys env := by
+theorem check_deferred_machines_request_run (__k : Nat) (pending : (List (KMachineDecl × (KayoSet String)))) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_check_deferred_machines (ε := Empty) pending env) (runFuel kayo_check_deferred_machines_step __k) = __kayo_fn_check_deferred_machines_fuel __k pending env := by
   unfold KayoProg.run
-  rw [resolve_args_with_types_request_eval]
-  cases __kayo_fn_resolve_args_with_types_fuel __k args tys env <;> rfl
+  rw [check_deferred_machines_request_eval]
+  cases __kayo_fn_check_deferred_machines_fuel __k pending env <;> rfl
 
 
-theorem resolve_expr_typed_zero (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_expr_typed_fuel 0 e expected env = .timeout := rfl
+theorem refine_guard_call_args_zero (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_refine_guard_call_args_fuel 0 args tys env untyped shadowed = .timeout := rfl
 
-theorem resolve_expr_typed_raw_succ (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_expr_typed e expected env) =
-      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_expr_typed (KayoProg.run (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_expr_typed
+theorem refine_guard_call_args_raw_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_refine_guard_call_args_step (__k + 1) (.call_refine_guard_call_args args tys env untyped shadowed) =
+      tagOutcome kayo_refine_guard_call_argsOut.ret_refine_guard_call_args (KayoProg.run (__kayo_body_refine_guard_call_args args tys env untyped shadowed) (runFuel kayo_refine_guard_call_args_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_refine_guard_call_args args tys env untyped shadowed) (runFuel kayo_refine_guard_call_args_step __k) kayo_refine_guard_call_argsOut.ret_refine_guard_call_args
 
-theorem resolve_expr_typed_succ (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_expr_typed_fuel (__k + 1) e expected env = KayoProg.run (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
-  unfold __kayo_fn_resolve_expr_typed_fuel
-  rw [resolve_expr_typed_raw_succ]
-  cases KayoProg.run (__kayo_body_resolve_expr_typed e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
+theorem refine_guard_call_args_succ (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_refine_guard_call_args_fuel (__k + 1) args tys env untyped shadowed = KayoProg.run (__kayo_body_refine_guard_call_args args tys env untyped shadowed) (runFuel kayo_refine_guard_call_args_step __k) := by
+  unfold __kayo_fn_refine_guard_call_args_fuel
+  rw [refine_guard_call_args_raw_succ]
+  cases KayoProg.run (__kayo_body_refine_guard_call_args args tys env untyped shadowed) (runFuel kayo_refine_guard_call_args_step __k) <;> rfl
 
-theorem resolve_expr_typed_dispatch (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_expr_typed e expected env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_expr_typed (__kayo_fn_resolve_expr_typed_fuel __k e expected env) := by
+theorem refine_guard_call_args_dispatch (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_refine_guard_call_args_step __k (.call_refine_guard_call_args args tys env untyped shadowed) = tagOutcome kayo_refine_guard_call_argsOut.ret_refine_guard_call_args (__kayo_fn_refine_guard_call_args_fuel __k args tys env untyped shadowed) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [resolve_expr_typed_raw_succ, resolve_expr_typed_succ]
+  | succ k => rw [refine_guard_call_args_raw_succ, refine_guard_call_args_succ]
 
-theorem resolve_expr_typed_return_tag (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
-    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_expr_typed e expected env) = .ok __out) :
-    ∃ __v : KExpr, __out = .ret_resolve_expr_typed __v ∧ __kayo_fn_resolve_expr_typed_fuel __k e expected env = .ok __v := by
-  rw [resolve_expr_typed_dispatch] at __h
-  cases __r : __kayo_fn_resolve_expr_typed_fuel __k e expected env <;> rw [__r] at __h <;> cases __h
+theorem refine_guard_call_args_return_tag (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) (__out : kayo_refine_guard_call_argsOut)
+    (__h : runFuel kayo_refine_guard_call_args_step __k (.call_refine_guard_call_args args tys env untyped shadowed) = .ok __out) :
+    ∃ __v : (Except String CheckEnv), __out = .ret_refine_guard_call_args __v ∧ __kayo_fn_refine_guard_call_args_fuel __k args tys env untyped shadowed = .ok __v := by
+  rw [refine_guard_call_args_dispatch] at __h
+  cases __r : __kayo_fn_refine_guard_call_args_fuel __k args tys env untyped shadowed <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem resolve_expr_typed_request_eval {ε : Type} (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_resolve_expr_typed (ε := ε) e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) =
-      match __kayo_fn_resolve_expr_typed_fuel __k e expected env with
+theorem refine_guard_call_args_request_eval {ε : Type} (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_refine_guard_call_args (ε := ε) args tys env untyped shadowed) (runFuel kayo_refine_guard_call_args_step __k) =
+      match __kayo_fn_refine_guard_call_args_fuel __k args tys env untyped shadowed with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_resolve_expr_typed KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, resolve_expr_typed_dispatch]
-  cases __kayo_fn_resolve_expr_typed_fuel __k e expected env <;> rfl
+  unfold __kayo_req_refine_guard_call_args KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, refine_guard_call_args_dispatch]
+  cases __kayo_fn_refine_guard_call_args_fuel __k args tys env untyped shadowed <;> rfl
 
-theorem resolve_expr_typed_request_run (__k : Nat) (e : KExpr) (expected : (Option KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_resolve_expr_typed (ε := Empty) e expected env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_expr_typed_fuel __k e expected env := by
+theorem refine_guard_call_args_request_run (__k : Nat) (args : (List KExpr)) (tys : (List KType)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.run (__kayo_req_refine_guard_call_args (ε := Empty) args tys env untyped shadowed) (runFuel kayo_refine_guard_call_args_step __k) = __kayo_fn_refine_guard_call_args_fuel __k args tys env untyped shadowed := by
   unfold KayoProg.run
-  rw [resolve_expr_typed_request_eval]
-  cases __kayo_fn_resolve_expr_typed_fuel __k e expected env <;> rfl
+  rw [refine_guard_call_args_request_eval]
+  cases __kayo_fn_refine_guard_call_args_fuel __k args tys env untyped shadowed <;> rfl
 
 
-theorem resolve_block_typed_zero (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_block_typed_fuel 0 b expected env = .timeout := rfl
+theorem check_guard_expr_refine_zero (e : KExpr) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_check_guard_expr_refine_fuel 0 e env untyped shadowed = .timeout := rfl
 
-theorem resolve_block_typed_raw_succ (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step (__k + 1) (.call_resolve_block_typed b expected env) =
-      tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_block_typed (KayoProg.run (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) kayo_resolve_field_inits_typedOut.ret_resolve_block_typed
+theorem check_guard_expr_refine_raw_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_check_guard_expr_refine_step (__k + 1) (.call_check_guard_expr_refine e env untyped shadowed) =
+      tagOutcome kayo_check_guard_expr_refineOut.ret_check_guard_expr_refine (KayoProg.run (__kayo_body_check_guard_expr_refine e env untyped shadowed) (runFuel kayo_check_guard_expr_refine_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_guard_expr_refine e env untyped shadowed) (runFuel kayo_check_guard_expr_refine_step __k) kayo_check_guard_expr_refineOut.ret_check_guard_expr_refine
 
-theorem resolve_block_typed_succ (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
-    __kayo_fn_resolve_block_typed_fuel (__k + 1) b expected env = KayoProg.run (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) := by
-  unfold __kayo_fn_resolve_block_typed_fuel
-  rw [resolve_block_typed_raw_succ]
-  cases KayoProg.run (__kayo_body_resolve_block_typed b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) <;> rfl
+theorem check_guard_expr_refine_succ (__k : Nat) (e : KExpr) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_check_guard_expr_refine_fuel (__k + 1) e env untyped shadowed = KayoProg.run (__kayo_body_check_guard_expr_refine e env untyped shadowed) (runFuel kayo_check_guard_expr_refine_step __k) := by
+  unfold __kayo_fn_check_guard_expr_refine_fuel
+  rw [check_guard_expr_refine_raw_succ]
+  cases KayoProg.run (__kayo_body_check_guard_expr_refine e env untyped shadowed) (runFuel kayo_check_guard_expr_refine_step __k) <;> rfl
 
-theorem resolve_block_typed_dispatch (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
-    runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_block_typed b expected env) = tagOutcome kayo_resolve_field_inits_typedOut.ret_resolve_block_typed (__kayo_fn_resolve_block_typed_fuel __k b expected env) := by
+theorem check_guard_expr_refine_dispatch (__k : Nat) (e : KExpr) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_check_guard_expr_refine_step __k (.call_check_guard_expr_refine e env untyped shadowed) = tagOutcome kayo_check_guard_expr_refineOut.ret_check_guard_expr_refine (__kayo_fn_check_guard_expr_refine_fuel __k e env untyped shadowed) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [resolve_block_typed_raw_succ, resolve_block_typed_succ]
+  | succ k => rw [check_guard_expr_refine_raw_succ, check_guard_expr_refine_succ]
 
-theorem resolve_block_typed_return_tag (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) (__out : kayo_resolve_field_inits_typedOut)
-    (__h : runFuel kayo_resolve_field_inits_typed_step __k (.call_resolve_block_typed b expected env) = .ok __out) :
-    ∃ __v : KBlock, __out = .ret_resolve_block_typed __v ∧ __kayo_fn_resolve_block_typed_fuel __k b expected env = .ok __v := by
-  rw [resolve_block_typed_dispatch] at __h
-  cases __r : __kayo_fn_resolve_block_typed_fuel __k b expected env <;> rw [__r] at __h <;> cases __h
+theorem check_guard_expr_refine_return_tag (__k : Nat) (e : KExpr) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) (__out : kayo_check_guard_expr_refineOut)
+    (__h : runFuel kayo_check_guard_expr_refine_step __k (.call_check_guard_expr_refine e env untyped shadowed) = .ok __out) :
+    ∃ __v : (Except String CheckEnv), __out = .ret_check_guard_expr_refine __v ∧ __kayo_fn_check_guard_expr_refine_fuel __k e env untyped shadowed = .ok __v := by
+  rw [check_guard_expr_refine_dispatch] at __h
+  cases __r : __kayo_fn_check_guard_expr_refine_fuel __k e env untyped shadowed <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem resolve_block_typed_request_eval {ε : Type} (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
-    KayoProg.eval (__kayo_req_resolve_block_typed (ε := ε) b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) =
-      match __kayo_fn_resolve_block_typed_fuel __k b expected env with
+theorem check_guard_expr_refine_request_eval {ε : Type} (__k : Nat) (e : KExpr) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_check_guard_expr_refine (ε := ε) e env untyped shadowed) (runFuel kayo_check_guard_expr_refine_step __k) =
+      match __kayo_fn_check_guard_expr_refine_fuel __k e env untyped shadowed with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_resolve_block_typed KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, resolve_block_typed_dispatch]
-  cases __kayo_fn_resolve_block_typed_fuel __k b expected env <;> rfl
+  unfold __kayo_req_check_guard_expr_refine KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_guard_expr_refine_dispatch]
+  cases __kayo_fn_check_guard_expr_refine_fuel __k e env untyped shadowed <;> rfl
 
-theorem resolve_block_typed_request_run (__k : Nat) (b : KBlock) (expected : (Option KType)) (env : CheckEnv) :
-    KayoProg.run (__kayo_req_resolve_block_typed (ε := Empty) b expected env) (runFuel kayo_resolve_field_inits_typed_step __k) = __kayo_fn_resolve_block_typed_fuel __k b expected env := by
+theorem check_guard_expr_refine_request_run (__k : Nat) (e : KExpr) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.run (__kayo_req_check_guard_expr_refine (ε := Empty) e env untyped shadowed) (runFuel kayo_check_guard_expr_refine_step __k) = __kayo_fn_check_guard_expr_refine_fuel __k e env untyped shadowed := by
   unfold KayoProg.run
-  rw [resolve_block_typed_request_eval]
-  cases __kayo_fn_resolve_block_typed_fuel __k b expected env <;> rfl
+  rw [check_guard_expr_refine_request_eval]
+  cases __kayo_fn_check_guard_expr_refine_fuel __k e env untyped shadowed <;> rfl
+
+
+theorem check_grammar_guard_stmts_zero (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_check_grammar_guard_stmts_fuel 0 stmts env untyped shadowed = .timeout := rfl
+
+theorem check_grammar_guard_stmts_raw_succ (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_check_grammar_guard_stmts_step (__k + 1) (.call_check_grammar_guard_stmts stmts env untyped shadowed) =
+      tagOutcome kayo_check_grammar_guard_stmtsOut.ret_check_grammar_guard_stmts (KayoProg.run (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) kayo_check_grammar_guard_stmtsOut.ret_check_grammar_guard_stmts
+
+theorem check_grammar_guard_stmts_succ (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    __kayo_fn_check_grammar_guard_stmts_fuel (__k + 1) stmts env untyped shadowed = KayoProg.run (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) := by
+  unfold __kayo_fn_check_grammar_guard_stmts_fuel
+  rw [check_grammar_guard_stmts_raw_succ]
+  cases KayoProg.run (__kayo_body_check_grammar_guard_stmts stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) <;> rfl
+
+theorem check_grammar_guard_stmts_dispatch (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    runFuel kayo_check_grammar_guard_stmts_step __k (.call_check_grammar_guard_stmts stmts env untyped shadowed) = tagOutcome kayo_check_grammar_guard_stmtsOut.ret_check_grammar_guard_stmts (__kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [check_grammar_guard_stmts_raw_succ, check_grammar_guard_stmts_succ]
+
+theorem check_grammar_guard_stmts_return_tag (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) (__out : kayo_check_grammar_guard_stmtsOut)
+    (__h : runFuel kayo_check_grammar_guard_stmts_step __k (.call_check_grammar_guard_stmts stmts env untyped shadowed) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_check_grammar_guard_stmts __v ∧ __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed = .ok __v := by
+  rw [check_grammar_guard_stmts_dispatch] at __h
+  cases __r : __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem check_grammar_guard_stmts_request_eval {ε : Type} (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.eval (__kayo_req_check_grammar_guard_stmts (ε := ε) stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) =
+      match __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_check_grammar_guard_stmts KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, check_grammar_guard_stmts_dispatch]
+  cases __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed <;> rfl
+
+theorem check_grammar_guard_stmts_request_run (__k : Nat) (stmts : (List KStmt)) (env : CheckEnv) (untyped : (KayoSet String)) (shadowed : (KayoSet String)) :
+    KayoProg.run (__kayo_req_check_grammar_guard_stmts (ε := Empty) stmts env untyped shadowed) (runFuel kayo_check_grammar_guard_stmts_step __k) = __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed := by
+  unfold KayoProg.run
+  rw [check_grammar_guard_stmts_request_eval]
+  cases __kayo_fn_check_grammar_guard_stmts_fuel __k stmts env untyped shadowed <;> rfl
 
 
 end KayoSpec

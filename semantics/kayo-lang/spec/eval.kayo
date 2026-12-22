@@ -58,8 +58,12 @@ import helpers::{
     type_list_vec
 };
 import eval_base::{
+    CfgAction,
+    CfgRule,
+    CfgSym,
     ObjGrammar,
     ObjTokSpec,
+    apply_cfg_action,
     cast_source,
     checked_div,
     checked_int,
@@ -75,12 +79,15 @@ import eval_base::{
     expand_token_decls,
     mask_width,
     match_field_pats,
+    match_obj_tok_by_name,
     match_pat,
     match_pat_list,
     merge_widths,
     narrow_u256,
+    obj_grammar_has_guards,
     obj_highlight_tokens,
     obj_lex_str,
+    obj_lex_str_for_parse,
     obj_parse_str,
     obj_parse_tokens,
     saturating_int,
@@ -1396,10 +1403,11 @@ partial fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalF
                     Option::None => match Str::strip_suffix(callee, "_parse_str") {
                         Option::Some(gname) => match Map::get(w.grammars, gname) {
                             Option::Some(og) => match args {
-                                [KVal::Str(src)] => EvalFlow::Ok(match obj_parse_str(og, src) {
-                                    Option::Some(ast_v) => KVal::SomeVal(ast_v),
-                                    Option::None => KVal::NoneVal,
-                                }),
+                                [KVal::Str(src)] => match obj_parse_str_world(og, src, w) {
+                                    Result::Ok(Option::Some(ast_v)) => EvalFlow::Ok(KVal::SomeVal(ast_v)),
+                                    Result::Ok(Option::None) => EvalFlow::Ok(KVal::NoneVal),
+                                    Result::Err(code) => EvalFlow::Refused(code),
+                                },
                                 _ => EvalFlow::Refused("unknown-fn"),
                             },
                             Option::None => eval_call_user_decl(callee, args, w),
@@ -1412,10 +1420,11 @@ partial fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalF
                                             KVal::Str(s) => s,
                                             _ => "",
                                         });
-                                        EvalFlow::Ok(match obj_parse_tokens(og, toks) {
-                                            Option::Some(ast_v) => KVal::SomeVal(ast_v),
-                                            Option::None => KVal::NoneVal,
-                                        })
+                                        match obj_parse_tokens_world(og, toks, w) {
+                                            Result::Ok(Option::Some(ast_v)) => EvalFlow::Ok(KVal::SomeVal(ast_v)),
+                                            Result::Ok(Option::None) => EvalFlow::Ok(KVal::NoneVal),
+                                            Result::Err(code) => EvalFlow::Refused(code),
+                                        }
                                     },
                                     _ => EvalFlow::Refused("unknown-fn"),
                                 },
@@ -2013,6 +2022,432 @@ partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: M
             }
         },
         _ => (EvalFlow::Refused("type-mismatch-binop"), effs),
+    }
+}
+
+fn bind_rule_popped(binds: List<(Str, U64)>, popped: List<KVal>, env: Map<Str, KVal>) -> Map<Str, KVal> {
+    match binds {
+        [] => env,
+        [(name, idx), rest @ ..] => bind_rule_popped(rest, popped, Map::insert(env, name, List::get_or(popped, idx, KVal::Unit))),
+    }
+}
+
+partial fn eval_grammar_guard_stmts(stmts: List<KStmt>, w: EvalWorld, env: Map<Str, KVal>) -> Bool {
+    match stmts {
+        [] => true,
+        [KStmt::Let(p, opt_ty, val), rest @ ..] => match eval_expr(val, w, env) {
+            EvalFlow::Ok(v) => {
+                let cv = match opt_ty {
+                    Option::Some(ty) => coerce_val_type(ty, v),
+                    Option::None => v,
+                };
+                match match_lexical(p, cv, env) {
+                    Option::Some(env2) => eval_grammar_guard_stmts(rest, w, env2),
+                    Option::None => false,
+                }
+            },
+            _ => false,
+        },
+        [KStmt::Requires(e), rest @ ..] => match eval_expr(e, w, env) {
+            EvalFlow::Ok(KVal::Bool(true)) => eval_grammar_guard_stmts(rest, w, env),
+            _ => false,
+        },
+        [_, rest @ ..] => eval_grammar_guard_stmts(rest, w, env),
+    }
+}
+
+fn bind_sym_at(binds: List<(Str, U64)>, idx: U64, val: KVal, env: Map<Str, KVal>) -> Map<Str, KVal> {
+    match binds {
+        [] => env,
+        [(name, b_idx), rest @ ..] => if b_idx == idx {
+            bind_sym_at(rest, idx, val, Map::insert(env, name, val))
+        } else {
+            bind_sym_at(rest, idx, val, env)
+        },
+    }
+}
+
+fn dedup_parse_results(xs: List<(KVal, U64)>, seen: Set<U64>, acc: List<(KVal, U64)>) -> List<(KVal, U64)> {
+    match xs {
+        [] => acc,
+        [x, rest @ ..] => if Set::contains(seen, x.1) {
+            dedup_parse_results(rest, seen, acc)
+        } else {
+            dedup_parse_results(rest, Set::insert(seen, x.1), List::push(acc, x))
+        },
+    }
+}
+
+struct GuardMemo {
+    memo: Map<(Str, List<KVal>, U64), (List<(KVal, U64)>, U64)>,
+    depth_memo: Map<(Str, List<KVal>, U64, U64), (List<(KVal, U64)>, U64)>,
+    hit_cycle: Bool,
+    hit_depth: Bool,
+    ever_hit_depth: Bool,
+    max_depth: U64,
+}
+
+fn empty_guard_memo() -> GuardMemo {
+    new GuardMemo {
+        memo: Map::empty(),
+        depth_memo: Map::empty(),
+        hit_cycle: false,
+        hit_depth: false,
+        ever_hit_depth: false,
+        max_depth: 0,
+    }
+}
+
+partial fn obj_parse_guarded_seq(
+    g: ObjGrammar,
+    cur_params: List<KVal>,
+    syms: List<CfgSym>,
+    binds: List<(Str, U64)>,
+    sym_idx: U64,
+    env: Map<Str, KVal>,
+    toks: List<Str>,
+    pos: U64,
+    w: EvalWorld,
+    active: Set<(Str, List<KVal>, U64)>,
+    cur_depth: U64,
+    st: GuardMemo,
+) -> (List<(List<KVal>, U64)>, GuardMemo) {
+    match syms {
+        [] => ([([], pos)], st),
+        [sym, rest @ ..] => match sym {
+            CfgSym::Lit(lit) => match List::get(toks, pos) {
+                Option::Some(t) => if t == lit {
+                    let v = KVal::Str(lit);
+                    let env2 = bind_sym_at(binds, sym_idx, v, env);
+                    let (tails, st2) = obj_parse_guarded_seq(g, cur_params, rest, binds, sym_idx + 1, env2, toks, pos + 1, w, active, cur_depth, st);
+                    (List::map(tails, |pair| (List::concat([v], pair.0), pair.1)), st2)
+                } else {
+                    ([], st)
+                },
+                Option::None => ([], st),
+            },
+            CfgSym::Tok(tname) => match List::get(toks, pos) {
+                Option::Some(t) => match match_obj_tok_by_name(g, tname, t) {
+                    Option::Some(v) => {
+                        let env2 = bind_sym_at(binds, sym_idx, v, env);
+                        let (tails, st2) = obj_parse_guarded_seq(g, cur_params, rest, binds, sym_idx + 1, env2, toks, pos + 1, w, active, cur_depth, st);
+                        (List::map(tails, |pair| (List::concat([v], pair.0), pair.1)), st2)
+                    },
+                    Option::None => ([], st),
+                },
+                Option::None => ([], st),
+            },
+            CfgSym::Nt(sub_nt) => {
+                let (heads, st1) = obj_parse_guarded_nt(g, sub_nt, [], toks, pos, w, active, cur_depth, st);
+                List::fold(heads, ([], st1), |acc, h| {
+                    let env2 = bind_sym_at(binds, sym_idx, h.0, env);
+                    let (tails, st2) = obj_parse_guarded_seq(g, cur_params, rest, binds, sym_idx + 1, env2, toks, h.1, w, active, cur_depth, acc.1);
+                    (List::concat(acc.0, List::map(tails, |pair| (List::concat([h.0], pair.0), pair.1))), st2)
+                })
+            },
+            CfgSym::SelfNt(sub_nt) => {
+                let (heads, st1) = obj_parse_guarded_nt(g, sub_nt, cur_params, toks, pos, w, active, cur_depth, st);
+                List::fold(heads, ([], st1), |acc, h| {
+                    let env2 = bind_sym_at(binds, sym_idx, h.0, env);
+                    let (tails, st2) = obj_parse_guarded_seq(g, cur_params, rest, binds, sym_idx + 1, env2, toks, h.1, w, active, cur_depth, acc.1);
+                    (List::concat(acc.0, List::map(tails, |pair| (List::concat([h.0], pair.0), pair.1))), st2)
+                })
+            },
+            CfgSym::NtCall(sub_nt, arg_exprs) => match eval_expr_list(arg_exprs, w, env) {
+                Result::Ok(arg_vals) => {
+                    let (heads, st1) = obj_parse_guarded_nt(g, sub_nt, arg_vals, toks, pos, w, active, cur_depth, st);
+                    List::fold(heads, ([], st1), |acc, h| {
+                        let env2 = bind_sym_at(binds, sym_idx, h.0, env);
+                        let (tails, st2) = obj_parse_guarded_seq(g, cur_params, rest, binds, sym_idx + 1, env2, toks, h.1, w, active, cur_depth, acc.1);
+                        (List::concat(acc.0, List::map(tails, |pair| (List::concat([h.0], pair.0), pair.1))), st2)
+                    })
+                },
+                Result::Err(_) => ([], st),
+            },
+        },
+    }
+}
+
+partial fn obj_apply_guarded_rule(r: CfgRule, popped: List<KVal>, end_pos: U64, param_env: Map<Str, KVal>, w: EvalWorld) -> List<(KVal, U64)> {
+    let ok = if List::len(r.guard) == 0 {
+        true
+    } else {
+        eval_grammar_guard_stmts(r.guard, w, bind_rule_popped(r.binds, popped, param_env))
+    };
+    if ok {
+        match apply_cfg_action(r.action, popped) {
+            Option::Some(v) => [(v, end_pos)],
+            Option::None => [],
+        }
+    } else {
+        []
+    }
+}
+
+partial fn obj_extend_left_rec(
+    g: ObjGrammar,
+    nt: Str,
+    is_helper: Bool,
+    cur_params: List<KVal>,
+    param_env: Map<Str, KVal>,
+    lr_rules: List<CfgRule>,
+    cur_val: KVal,
+    cur_pos: U64,
+    toks: List<Str>,
+    w: EvalWorld,
+    active: Set<(Str, List<KVal>, U64)>,
+    out: List<(KVal, U64)>,
+    emitted_pos: Set<U64>,
+    visited_pos: Set<U64>,
+    cur_depth: U64,
+    st: GuardMemo,
+) -> (List<(KVal, U64)>, Set<U64>, Set<U64>, GuardMemo) {
+    let (raw_nexts, st1) = List::fold(lr_rules, ([], st), |acc, r| {
+        let tail_syms = List::drop(r.rhs, 1);
+        let env1 = bind_sym_at(r.binds, 0, cur_val, param_env);
+        let (parsed, st2) = obj_parse_guarded_seq(g, cur_params, tail_syms, r.binds, 1, env1, toks, cur_pos, w, active, cur_depth, acc.1);
+        let applied = List::fold(parsed, acc.0, |a2, m| if m.1 > cur_pos {
+            List::concat(a2, obj_apply_guarded_rule(r, List::concat([cur_val], m.0), m.1, param_env, w))
+        } else {
+            a2
+        });
+        (applied, st2)
+    });
+    let nexts = dedup_parse_results(raw_nexts, Set::empty(), []);
+    let (out2, emit2, vis2, st2) = match nexts {
+        [] => (out, emitted_pos, visited_pos, st1),
+        [n] => if Set::contains(visited_pos, n.1) {
+            (out, emitted_pos, visited_pos, st1)
+        } else {
+            obj_extend_left_rec(
+                g,
+                nt,
+                is_helper,
+                cur_params,
+                param_env,
+                lr_rules,
+                n.0,
+                n.1,
+                toks,
+                w,
+                active,
+                out,
+                emitted_pos,
+                Set::insert(visited_pos, n.1),
+                cur_depth,
+                st1,
+            )
+        },
+        _ => List::fold(nexts, (out, emitted_pos, visited_pos, st1), |acc, n| {
+            let (prev_out, prev_emit, prev_vis, prev_st) = acc;
+            if Set::contains(prev_vis, n.1) {
+                (prev_out, prev_emit, prev_vis, prev_st)
+            } else {
+                obj_extend_left_rec(
+                    g,
+                    nt,
+                    is_helper,
+                    cur_params,
+                    param_env,
+                    lr_rules,
+                    n.0,
+                    n.1,
+                    toks,
+                    w,
+                    active,
+                    prev_out,
+                    prev_emit,
+                    Set::insert(prev_vis, n.1),
+                    cur_depth,
+                    prev_st,
+                )
+            }
+        }),
+    };
+    let (out3, emit3) = if Set::contains(emit2, cur_pos) {
+        (out2, emit2)
+    } else {
+        (List::push(out2, (cur_val, cur_pos)), Set::insert(emit2, cur_pos))
+    };
+    (out3, emit3, vis2, st2)
+}
+
+partial fn obj_parse_guarded_nt(
+    g: ObjGrammar,
+    nt: Str,
+    param_vals: List<KVal>,
+    toks: List<Str>,
+    pos: U64,
+    w: EvalWorld,
+    active: Set<(Str, List<KVal>, U64)>,
+    cur_depth: U64,
+    st: GuardMemo,
+) -> (List<(KVal, U64)>, GuardMemo) {
+    let is_helper = Set::contains(g.helper_nts, nt);
+    if !is_helper && cur_depth > 256 {
+        ([], new GuardMemo { ..st, hit_depth: true, ever_hit_depth: true })
+    } else {
+        let key = (nt, param_vals, pos);
+        let cached_exact = match Map::get(st.memo, key) {
+            Option::Some((cached, sub_depth)) => if is_helper || cur_depth + sub_depth <= 256 {
+                Option::Some((cached, sub_depth))
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        };
+        match cached_exact {
+            Option::Some((cached, sub_depth)) => {
+                let md = if cur_depth + sub_depth > st.max_depth {
+                    cur_depth + sub_depth
+                } else {
+                    st.max_depth
+                };
+                (cached, new GuardMemo { ..st, max_depth: md })
+            },
+            Option::None => {
+                let dkey = (nt, param_vals, pos, cur_depth);
+                match Map::get(st.depth_memo, dkey) {
+                    Option::Some((cached, max_d)) => {
+                        let md = if max_d > st.max_depth {
+                            max_d
+                        } else {
+                            st.max_depth
+                        };
+                        (cached, new GuardMemo { ..st, hit_depth: true, ever_hit_depth: true, max_depth: md })
+                    },
+                    Option::None => if Set::contains(active, key) {
+                        ([], new GuardMemo { ..st, hit_cycle: true })
+                    } else {
+                        let outer_cycle = st.hit_cycle;
+                        let outer_depth = st.hit_depth;
+                        let outer_max = st.max_depth;
+                        let st0 = new GuardMemo {
+                            memo: st.memo,
+                            depth_memo: st.depth_memo,
+                            hit_cycle: false,
+                            hit_depth: false,
+                            ever_hit_depth: st.ever_hit_depth,
+                            max_depth: cur_depth,
+                        };
+                        let next_depth = if is_helper {
+                            cur_depth
+                        } else {
+                            cur_depth + 1
+                        };
+                        let active2 = Set::insert(active, key);
+                        let param_env = bind_fn_params(Map::get_or(g.nt_params, nt, []), param_vals, Map::empty());
+                        let base_rules = Map::get_or(g.base_rules_by_nt, nt, []);
+                        let lr_rules = Map::get_or(g.lr_rules_by_nt, nt, []);
+                        let (raw_base, st1) = List::fold(base_rules, ([], st0), |acc, r| {
+                            let (parsed, st2) = obj_parse_guarded_seq(g, param_vals, r.rhs, r.binds, 0, param_env, toks, pos, w, active2, next_depth, acc.1);
+                            let applied = List::fold(parsed, acc.0, |a2, m| List::concat(a2, obj_apply_guarded_rule(r, m.0, m.1, param_env, w)));
+                            (applied, st2)
+                        });
+                        let base_res = dedup_parse_results(raw_base, Set::empty(), []);
+                        let (res, st_end) = if List::len(lr_rules) == 0 {
+                            (base_res, st1)
+                        } else {
+                            let (all_ext, _, _, st2) = List::fold(base_res, ([], Set::empty(), Set::empty(), st1), |acc, b| {
+                                let (prev_out, prev_emit, prev_vis, prev_st) = acc;
+                                if Set::contains(prev_vis, b.1) {
+                                    (prev_out, prev_emit, prev_vis, prev_st)
+                                } else {
+                                    obj_extend_left_rec(
+                                        g,
+                                        nt,
+                                        is_helper,
+                                        param_vals,
+                                        param_env,
+                                        lr_rules,
+                                        b.0,
+                                        b.1,
+                                        toks,
+                                        w,
+                                        active2,
+                                        prev_out,
+                                        prev_emit,
+                                        Set::insert(prev_vis, b.1),
+                                        next_depth,
+                                        prev_st,
+                                    )
+                                }
+                            });
+                            (all_ext, st2)
+                        };
+                        let had_cycle = st_end.hit_cycle;
+                        let had_depth = st_end.hit_depth;
+                        let local_max = st_end.max_depth;
+                        let sub_depth = if local_max > cur_depth {
+                            local_max - cur_depth
+                        } else {
+                            0
+                        };
+                        let final_max = if local_max > outer_max {
+                            local_max
+                        } else {
+                            outer_max
+                        };
+                        let final_memo = if !had_cycle && !had_depth {
+                            Map::insert(st_end.memo, key, (res, sub_depth))
+                        } else {
+                            st_end.memo
+                        };
+                        let final_dmemo = if !had_cycle && had_depth {
+                            Map::insert(st_end.depth_memo, dkey, (res, local_max))
+                        } else {
+                            st_end.depth_memo
+                        };
+                        (res, new GuardMemo {
+                            memo: final_memo,
+                            depth_memo: final_dmemo,
+                            hit_cycle: outer_cycle || had_cycle,
+                            hit_depth: outer_depth || had_depth,
+                            ever_hit_depth: st_end.ever_hit_depth,
+                            max_depth: final_max,
+                        })
+                    },
+                }
+            },
+        }
+    }
+}
+
+fn first_full_parse(cands: List<(KVal, U64)>, target_len: U64) -> Option<KVal> {
+    match cands {
+        [] => Option::None,
+        [(v, end_pos), rest @ ..] => if end_pos == target_len {
+            Option::Some(v)
+        } else {
+            first_full_parse(rest, target_len)
+        },
+    }
+}
+
+partial fn obj_parse_tokens_world(g: ObjGrammar, toks: List<Str>, w: EvalWorld) -> Result<Option<KVal>, Str> {
+    if obj_grammar_has_guards(g) {
+        let (cands, st_end) = obj_parse_guarded_nt(g, g.start_nt, [], toks, 0, w, Set::empty(), 0, empty_guard_memo());
+        match first_full_parse(cands, List::len(toks)) {
+            Option::Some(v) => Result::Ok(Option::Some(v)),
+            Option::None => if st_end.ever_hit_depth {
+                Result::Err("ddg-depth-limit:256")
+            } else {
+                Result::Ok(Option::None)
+            },
+        }
+    } else {
+        Result::Ok(obj_parse_tokens(g, toks))
+    }
+}
+
+partial fn obj_parse_str_world(g: ObjGrammar, src: Str, w: EvalWorld) -> Result<Option<KVal>, Str> {
+    if obj_grammar_has_guards(g) {
+        match obj_lex_str_for_parse(g, src) {
+            Option::Some(toks) => obj_parse_tokens_world(g, toks, w),
+            Option::None => Result::Ok(Option::None),
+        }
+    } else {
+        Result::Ok(obj_parse_str(g, src))
     }
 }
 

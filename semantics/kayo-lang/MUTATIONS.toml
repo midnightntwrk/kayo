@@ -171,8 +171,8 @@ id = "duplicate-tape-overwrites"
 misunderstanding = "disjoint `tapes { ..GroupA, ..GroupB }` spread silently overwrites duplicate tapes"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                KTapeDecl::Rw(n, ty) => if Map::contains(acc, n) {"
-  replace = "                KTapeDecl::Rw(n, ty) => if false && Map::contains(acc, n) {"
+  find = "        [KTapeDecl::Rw(n, _) | KTapeDecl::Ro(n, _), rest @ ..] => if Set::contains(seen_names, n) {"
+  replace = "        [KTapeDecl::Rw(n, _) | KTapeDecl::Ro(n, _), rest @ ..] => if false && Set::contains(seen_names, n) {"
 
 [[mutation]]
 id = "emit-without-event-allowed"
@@ -383,8 +383,8 @@ id = "mixed-grammar-style-allowed"
 misunderstanding = "mixing top-level grammar rules with named nonterminal blocks is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                    let _ = (if has_nt && has_top {"
-  replace = "                    let _ = (if false && has_nt && has_top {"
+  find = "                let _ = (if has_nt && has_top {"
+  replace = "                let _ = (if false && has_nt && has_top {"
 
 [[mutation]]
 id = "duplicate-nonterminal-allowed"
@@ -721,3 +721,43 @@ misunderstanding = "`import m::{...}` makes every `pub` item of `m` visible, lis
   file = "check.kayo"
   find = "Option::Some(n) => if list_contains_str(ids, n) {"
   replace = "Option::Some(n) => if true || list_contains_str(ids, n) {"
+
+[[mutation]]
+id = "grammar-guard-ignored-at-runtime"
+misunderstanding = "trailing `where { ... }` guards on grammar rules are ignored during parsing"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "eval_grammar_guard_stmts(r.guard, w, bind_rule_popped(r.binds, popped, param_env))"
+  replace = "true"
+
+[[mutation]]
+id = "grammar-param-not-bound-in-guard"
+misunderstanding = "nonterminal parameters `R(p: Int)` are not bound inside grammar rule `where` guards"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "let param_env = bind_fn_params(Map::get_or(g.nt_params, nt, []), param_vals, Map::empty());"
+  replace = "let param_env = Map::empty();"
+
+[[mutation]]
+id = "grammar-binder-type-dropped"
+misunderstanding = "typed nonterminal binders in grammar rules degrade to `Any` instead of checking against their nonterminal AST type"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(t) => t,\n        Option::None => match Map::get(gctx.tok_types, nt) {"
+  replace = "Option::Some(_) => KType::Any,\n        Option::None => match Map::get(gctx.tok_types, nt) {"
+
+[[mutation]]
+id = "grammar-nt-call-arity-dropped"
+misunderstanding = "parameterized nonterminal call arguments skip arity and parameter type checking"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(ptys) => check_arguments(args, ptys, env),"
+  replace = "Option::Some(_) => Result::Ok(()),"
+
+[[mutation]]
+id = "byte-read-len-type-unchecked"
+misunderstanding = "`Bytes::take(len)` accepts non-integer length arguments"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(t) => if is_int_like(t) {\n                    Result::Ok(())\n                } else {\n                    Result::Err(\"type-mismatch\")\n                },"
+  replace = "Option::Some(_) => Result::Ok(()),"

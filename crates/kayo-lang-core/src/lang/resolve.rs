@@ -285,6 +285,7 @@ pub(crate) struct Declarations<'a> {
     pub(crate) methods: BTreeMap<(&'a str, &'a str), TypeExpr>,
     pub(crate) tapes: BTreeMap<(&'a str, &'a str), &'a TypeExpr>,
     pub(crate) groups: BTreeMap<&'a str, &'a [TapeDecl]>,
+    pub(crate) token_groups: BTreeMap<&'a str, &'a [super::ast::TokenGroupEntry]>,
 }
 
 pub(crate) fn unknown_type() -> TypeExpr {
@@ -415,7 +416,10 @@ impl<'a> Declarations<'a> {
                 TopItem::Law(l) => {
                     this.laws.insert(&l.name, &l.body);
                 }
-                TopItem::Grammar(_) | TopItem::TokensGroup { .. } | TopItem::Import { .. } => {}
+                TopItem::TokensGroup { name, entries, .. } => {
+                    this.token_groups.insert(name, entries);
+                }
+                TopItem::Grammar(_) | TopItem::Import { .. } => {}
             }
         }
         for (name, base) in this.refinement.inheritance_order() {

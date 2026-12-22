@@ -967,7 +967,7 @@ fn seal_grammar(
     };
 
     for tok in &tokens {
-        crate::lang::grammar_lr::compile_token_dfa(&tok.pattern).map_err(|detail| {
+        crate::lang::grammar_lr::validate_token_regex_hybrid(&tok.pattern).map_err(|detail| {
             LangError::parse(
                 g.span,
                 format!(

@@ -236,6 +236,21 @@ impl Driver<'_> {
                 out.pop().ok_or_else(|| error("missing object outcome"))?
             };
             drop(timer);
+            if leg != CompareLeg::CoreEval
+                && let CanonicalOutcome::Error { message } = &actual
+                && (message.contains("requires Tier B/C runtime support unsupported by")
+                    || message.contains("exceeds explicit DFA state limit"))
+            {
+                case.legs.insert(
+                    format!("object:{}", leg.as_str()),
+                    LegCell {
+                        status: LegCellStatus::NotApplicable,
+                        output: None,
+                        detail: Some(format!("not applicable: {message}")),
+                    },
+                );
+                continue;
+            }
             let verdict = judge_leg(leg, &reference, &actual);
             let cell = LegCell::from_verdict(
                 &verdict,

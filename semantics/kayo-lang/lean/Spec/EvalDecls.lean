@@ -63,6 +63,13 @@ structure EvalWorld where
   hook_binds : (List HookEntry)
   prev_measures : (KayoMap String Int)
   in_rule_mode : Bool
+structure GuardMemo where
+  memo : (KayoMap (String × ((List KVal) × UInt64)) ((List (KVal × UInt64)) × UInt64))
+  depth_memo : (KayoMap (String × ((List KVal) × (UInt64 × UInt64))) ((List (KVal × UInt64)) × UInt64))
+  hit_cycle : Bool
+  hit_depth : Bool
+  ever_hit_depth : Bool
+  max_depth : UInt64
 inductive RuleFireResult where
   | Fired : KVal → KVal → RuleFireResult
   | NotEnabled : RuleFireResult

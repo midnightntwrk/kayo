@@ -31,6 +31,9 @@ Spec/CheckEqns27.lean
 Spec/CheckEqns28.lean
 Spec/CheckEqns29.lean
 Spec/CheckEqns3.lean
+Spec/CheckEqns30.lean
+Spec/CheckEqns31.lean
+Spec/CheckEqns32.lean
 Spec/CheckEqns4.lean
 Spec/CheckEqns5.lean
 Spec/CheckEqns6.lean
@@ -45,6 +48,7 @@ Spec/EvalBaseDecls.lean
 Spec/EvalBaseEqns.lean
 Spec/EvalBaseEqns0.lean
 Spec/EvalBaseEqns1.lean
+Spec/EvalBaseEqns10.lean
 Spec/EvalBaseEqns2.lean
 Spec/EvalBaseEqns3.lean
 Spec/EvalBaseEqns4.lean

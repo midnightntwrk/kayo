@@ -1242,50 +1242,6 @@ theorem try_fire_rule_eff_request_run (__k : Nat) (sm : SealedMachine) (r : Seal
   cases __kayo_fn_try_fire_rule_eff_fuel __k sm r args cur_step w effs <;> rfl
 
 
-theorem eval_expr_list_zero (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_expr_list_fuel 0 es w env = .timeout := rfl
-
-theorem eval_expr_list_raw_succ (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_eval_expr_list es w env) =
-      tagOutcome kayo_eval_trace_method_callOut.ret_eval_expr_list (KayoProg.run (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_eval_expr_list
-
-theorem eval_expr_list_succ (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    __kayo_fn_eval_expr_list_fuel (__k + 1) es w env = KayoProg.run (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k) := by
-  unfold __kayo_fn_eval_expr_list_fuel
-  rw [eval_expr_list_raw_succ]
-  cases KayoProg.run (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
-
-theorem eval_expr_list_dispatch (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    runFuel kayo_eval_trace_method_call_step __k (.call_eval_expr_list es w env) = tagOutcome kayo_eval_trace_method_callOut.ret_eval_expr_list (__kayo_fn_eval_expr_list_fuel __k es w env) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [eval_expr_list_raw_succ, eval_expr_list_succ]
-
-theorem eval_expr_list_return_tag (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_eval_trace_method_callOut)
-    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_eval_expr_list es w env) = .ok __out) :
-    ∃ __v : (Except EvalFlow (List KVal)), __out = .ret_eval_expr_list __v ∧ __kayo_fn_eval_expr_list_fuel __k es w env = .ok __v := by
-  rw [eval_expr_list_dispatch] at __h
-  cases __r : __kayo_fn_eval_expr_list_fuel __k es w env <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem eval_expr_list_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.eval (__kayo_req_eval_expr_list (ε := ε) es w env) (runFuel kayo_eval_trace_method_call_step __k) =
-      match __kayo_fn_eval_expr_list_fuel __k es w env with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_eval_expr_list KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, eval_expr_list_dispatch]
-  cases __kayo_fn_eval_expr_list_fuel __k es w env <;> rfl
-
-theorem eval_expr_list_request_run (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
-    KayoProg.run (__kayo_req_eval_expr_list (ε := Empty) es w env) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_eval_expr_list_fuel __k es w env := by
-  unfold KayoProg.run
-  rw [eval_expr_list_request_eval]
-  cases __kayo_fn_eval_expr_list_fuel __k es w env <;> rfl
-
-
 theorem eval_handle_effect_expr_zero (inner : KExpr) (binds : (List (String × String))) (w : EvalWorld) (env : (KayoMap String KVal)) :
     __kayo_fn_eval_handle_effect_expr_fuel 0 inner binds w env = .timeout := rfl
 
@@ -1460,6 +1416,358 @@ theorem eval_expr_list_eff_request_run (__k : Nat) (es : (List KExpr)) (w : Eval
   unfold KayoProg.run
   rw [eval_expr_list_eff_request_eval]
   cases __kayo_fn_eval_expr_list_eff_fuel __k es w env effs <;> rfl
+
+
+theorem eval_expr_list_zero (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    __kayo_fn_eval_expr_list_fuel 0 es w env = .timeout := rfl
+
+theorem eval_expr_list_raw_succ (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_eval_expr_list es w env) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_eval_expr_list (KayoProg.run (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_eval_expr_list
+
+theorem eval_expr_list_succ (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    __kayo_fn_eval_expr_list_fuel (__k + 1) es w env = KayoProg.run (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_eval_expr_list_fuel
+  rw [eval_expr_list_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_expr_list es w env) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem eval_expr_list_dispatch (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_eval_expr_list es w env) = tagOutcome kayo_eval_trace_method_callOut.ret_eval_expr_list (__kayo_fn_eval_expr_list_fuel __k es w env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_expr_list_raw_succ, eval_expr_list_succ]
+
+theorem eval_expr_list_return_tag (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_eval_expr_list es w env) = .ok __out) :
+    ∃ __v : (Except EvalFlow (List KVal)), __out = .ret_eval_expr_list __v ∧ __kayo_fn_eval_expr_list_fuel __k es w env = .ok __v := by
+  rw [eval_expr_list_dispatch] at __h
+  cases __r : __kayo_fn_eval_expr_list_fuel __k es w env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_expr_list_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_expr_list (ε := ε) es w env) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_eval_expr_list_fuel __k es w env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval_expr_list KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_expr_list_dispatch]
+  cases __kayo_fn_eval_expr_list_fuel __k es w env <;> rfl
+
+theorem eval_expr_list_request_run (__k : Nat) (es : (List KExpr)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_expr_list (ε := Empty) es w env) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_eval_expr_list_fuel __k es w env := by
+  unfold KayoProg.run
+  rw [eval_expr_list_request_eval]
+  cases __kayo_fn_eval_expr_list_fuel __k es w env <;> rfl
+
+
+theorem obj_parse_guarded_seq_zero (g : ObjGrammar) (cur_params : (List KVal)) (syms : (List CfgSym)) (binds : (List (String × UInt64))) (sym_idx : UInt64) (env : (KayoMap String KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    __kayo_fn_obj_parse_guarded_seq_fuel 0 g cur_params syms binds sym_idx env toks pos w active cur_depth st = .timeout := rfl
+
+theorem obj_parse_guarded_seq_raw_succ (__k : Nat) (g : ObjGrammar) (cur_params : (List KVal)) (syms : (List CfgSym)) (binds : (List (String × UInt64))) (sym_idx : UInt64) (env : (KayoMap String KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_obj_parse_guarded_seq g cur_params syms binds sym_idx env toks pos w active cur_depth st) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_guarded_seq (KayoProg.run (__kayo_body_obj_parse_guarded_seq g cur_params syms binds sym_idx env toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_obj_parse_guarded_seq g cur_params syms binds sym_idx env toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_obj_parse_guarded_seq
+
+theorem obj_parse_guarded_seq_succ (__k : Nat) (g : ObjGrammar) (cur_params : (List KVal)) (syms : (List CfgSym)) (binds : (List (String × UInt64))) (sym_idx : UInt64) (env : (KayoMap String KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    __kayo_fn_obj_parse_guarded_seq_fuel (__k + 1) g cur_params syms binds sym_idx env toks pos w active cur_depth st = KayoProg.run (__kayo_body_obj_parse_guarded_seq g cur_params syms binds sym_idx env toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_obj_parse_guarded_seq_fuel
+  rw [obj_parse_guarded_seq_raw_succ]
+  cases KayoProg.run (__kayo_body_obj_parse_guarded_seq g cur_params syms binds sym_idx env toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem obj_parse_guarded_seq_dispatch (__k : Nat) (g : ObjGrammar) (cur_params : (List KVal)) (syms : (List CfgSym)) (binds : (List (String × UInt64))) (sym_idx : UInt64) (env : (KayoMap String KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_guarded_seq g cur_params syms binds sym_idx env toks pos w active cur_depth st) = tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_guarded_seq (__kayo_fn_obj_parse_guarded_seq_fuel __k g cur_params syms binds sym_idx env toks pos w active cur_depth st) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [obj_parse_guarded_seq_raw_succ, obj_parse_guarded_seq_succ]
+
+theorem obj_parse_guarded_seq_return_tag (__k : Nat) (g : ObjGrammar) (cur_params : (List KVal)) (syms : (List CfgSym)) (binds : (List (String × UInt64))) (sym_idx : UInt64) (env : (KayoMap String KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_guarded_seq g cur_params syms binds sym_idx env toks pos w active cur_depth st) = .ok __out) :
+    ∃ __v : ((List ((List KVal) × UInt64)) × GuardMemo), __out = .ret_obj_parse_guarded_seq __v ∧ __kayo_fn_obj_parse_guarded_seq_fuel __k g cur_params syms binds sym_idx env toks pos w active cur_depth st = .ok __v := by
+  rw [obj_parse_guarded_seq_dispatch] at __h
+  cases __r : __kayo_fn_obj_parse_guarded_seq_fuel __k g cur_params syms binds sym_idx env toks pos w active cur_depth st <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem obj_parse_guarded_seq_request_eval {ε : Type} (__k : Nat) (g : ObjGrammar) (cur_params : (List KVal)) (syms : (List CfgSym)) (binds : (List (String × UInt64))) (sym_idx : UInt64) (env : (KayoMap String KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    KayoProg.eval (__kayo_req_obj_parse_guarded_seq (ε := ε) g cur_params syms binds sym_idx env toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_obj_parse_guarded_seq_fuel __k g cur_params syms binds sym_idx env toks pos w active cur_depth st with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_obj_parse_guarded_seq KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, obj_parse_guarded_seq_dispatch]
+  cases __kayo_fn_obj_parse_guarded_seq_fuel __k g cur_params syms binds sym_idx env toks pos w active cur_depth st <;> rfl
+
+theorem obj_parse_guarded_seq_request_run (__k : Nat) (g : ObjGrammar) (cur_params : (List KVal)) (syms : (List CfgSym)) (binds : (List (String × UInt64))) (sym_idx : UInt64) (env : (KayoMap String KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    KayoProg.run (__kayo_req_obj_parse_guarded_seq (ε := Empty) g cur_params syms binds sym_idx env toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_obj_parse_guarded_seq_fuel __k g cur_params syms binds sym_idx env toks pos w active cur_depth st := by
+  unfold KayoProg.run
+  rw [obj_parse_guarded_seq_request_eval]
+  cases __kayo_fn_obj_parse_guarded_seq_fuel __k g cur_params syms binds sym_idx env toks pos w active cur_depth st <;> rfl
+
+
+theorem obj_extend_left_rec_zero (g : ObjGrammar) (nt : String) (is_helper : Bool) (cur_params : (List KVal)) (param_env : (KayoMap String KVal)) (lr_rules : (List CfgRule)) (cur_val : KVal) (cur_pos : UInt64) (toks : (List String)) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (out : (List (KVal × UInt64))) (emitted_pos : (KayoSet UInt64)) (visited_pos : (KayoSet UInt64)) (cur_depth : UInt64) (st : GuardMemo) :
+    __kayo_fn_obj_extend_left_rec_fuel 0 g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st = .timeout := rfl
+
+theorem obj_extend_left_rec_raw_succ (__k : Nat) (g : ObjGrammar) (nt : String) (is_helper : Bool) (cur_params : (List KVal)) (param_env : (KayoMap String KVal)) (lr_rules : (List CfgRule)) (cur_val : KVal) (cur_pos : UInt64) (toks : (List String)) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (out : (List (KVal × UInt64))) (emitted_pos : (KayoSet UInt64)) (visited_pos : (KayoSet UInt64)) (cur_depth : UInt64) (st : GuardMemo) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_obj_extend_left_rec g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_obj_extend_left_rec (KayoProg.run (__kayo_body_obj_extend_left_rec g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_obj_extend_left_rec g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_obj_extend_left_rec
+
+theorem obj_extend_left_rec_succ (__k : Nat) (g : ObjGrammar) (nt : String) (is_helper : Bool) (cur_params : (List KVal)) (param_env : (KayoMap String KVal)) (lr_rules : (List CfgRule)) (cur_val : KVal) (cur_pos : UInt64) (toks : (List String)) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (out : (List (KVal × UInt64))) (emitted_pos : (KayoSet UInt64)) (visited_pos : (KayoSet UInt64)) (cur_depth : UInt64) (st : GuardMemo) :
+    __kayo_fn_obj_extend_left_rec_fuel (__k + 1) g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st = KayoProg.run (__kayo_body_obj_extend_left_rec g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_obj_extend_left_rec_fuel
+  rw [obj_extend_left_rec_raw_succ]
+  cases KayoProg.run (__kayo_body_obj_extend_left_rec g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem obj_extend_left_rec_dispatch (__k : Nat) (g : ObjGrammar) (nt : String) (is_helper : Bool) (cur_params : (List KVal)) (param_env : (KayoMap String KVal)) (lr_rules : (List CfgRule)) (cur_val : KVal) (cur_pos : UInt64) (toks : (List String)) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (out : (List (KVal × UInt64))) (emitted_pos : (KayoSet UInt64)) (visited_pos : (KayoSet UInt64)) (cur_depth : UInt64) (st : GuardMemo) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_obj_extend_left_rec g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) = tagOutcome kayo_eval_trace_method_callOut.ret_obj_extend_left_rec (__kayo_fn_obj_extend_left_rec_fuel __k g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [obj_extend_left_rec_raw_succ, obj_extend_left_rec_succ]
+
+theorem obj_extend_left_rec_return_tag (__k : Nat) (g : ObjGrammar) (nt : String) (is_helper : Bool) (cur_params : (List KVal)) (param_env : (KayoMap String KVal)) (lr_rules : (List CfgRule)) (cur_val : KVal) (cur_pos : UInt64) (toks : (List String)) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (out : (List (KVal × UInt64))) (emitted_pos : (KayoSet UInt64)) (visited_pos : (KayoSet UInt64)) (cur_depth : UInt64) (st : GuardMemo) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_obj_extend_left_rec g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) = .ok __out) :
+    ∃ __v : ((List (KVal × UInt64)) × ((KayoSet UInt64) × ((KayoSet UInt64) × GuardMemo))), __out = .ret_obj_extend_left_rec __v ∧ __kayo_fn_obj_extend_left_rec_fuel __k g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st = .ok __v := by
+  rw [obj_extend_left_rec_dispatch] at __h
+  cases __r : __kayo_fn_obj_extend_left_rec_fuel __k g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem obj_extend_left_rec_request_eval {ε : Type} (__k : Nat) (g : ObjGrammar) (nt : String) (is_helper : Bool) (cur_params : (List KVal)) (param_env : (KayoMap String KVal)) (lr_rules : (List CfgRule)) (cur_val : KVal) (cur_pos : UInt64) (toks : (List String)) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (out : (List (KVal × UInt64))) (emitted_pos : (KayoSet UInt64)) (visited_pos : (KayoSet UInt64)) (cur_depth : UInt64) (st : GuardMemo) :
+    KayoProg.eval (__kayo_req_obj_extend_left_rec (ε := ε) g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_obj_extend_left_rec_fuel __k g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_obj_extend_left_rec KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, obj_extend_left_rec_dispatch]
+  cases __kayo_fn_obj_extend_left_rec_fuel __k g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st <;> rfl
+
+theorem obj_extend_left_rec_request_run (__k : Nat) (g : ObjGrammar) (nt : String) (is_helper : Bool) (cur_params : (List KVal)) (param_env : (KayoMap String KVal)) (lr_rules : (List CfgRule)) (cur_val : KVal) (cur_pos : UInt64) (toks : (List String)) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (out : (List (KVal × UInt64))) (emitted_pos : (KayoSet UInt64)) (visited_pos : (KayoSet UInt64)) (cur_depth : UInt64) (st : GuardMemo) :
+    KayoProg.run (__kayo_req_obj_extend_left_rec (ε := Empty) g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_obj_extend_left_rec_fuel __k g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st := by
+  unfold KayoProg.run
+  rw [obj_extend_left_rec_request_eval]
+  cases __kayo_fn_obj_extend_left_rec_fuel __k g nt is_helper cur_params param_env lr_rules cur_val cur_pos toks w active out emitted_pos visited_pos cur_depth st <;> rfl
+
+
+theorem eval_grammar_guard_stmts_zero (stmts : (List KStmt)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    __kayo_fn_eval_grammar_guard_stmts_fuel 0 stmts w env = .timeout := rfl
+
+theorem eval_grammar_guard_stmts_raw_succ (__k : Nat) (stmts : (List KStmt)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_eval_grammar_guard_stmts stmts w env) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_eval_grammar_guard_stmts (KayoProg.run (__kayo_body_eval_grammar_guard_stmts stmts w env) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval_grammar_guard_stmts stmts w env) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_eval_grammar_guard_stmts
+
+theorem eval_grammar_guard_stmts_succ (__k : Nat) (stmts : (List KStmt)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    __kayo_fn_eval_grammar_guard_stmts_fuel (__k + 1) stmts w env = KayoProg.run (__kayo_body_eval_grammar_guard_stmts stmts w env) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_eval_grammar_guard_stmts_fuel
+  rw [eval_grammar_guard_stmts_raw_succ]
+  cases KayoProg.run (__kayo_body_eval_grammar_guard_stmts stmts w env) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem eval_grammar_guard_stmts_dispatch (__k : Nat) (stmts : (List KStmt)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_eval_grammar_guard_stmts stmts w env) = tagOutcome kayo_eval_trace_method_callOut.ret_eval_grammar_guard_stmts (__kayo_fn_eval_grammar_guard_stmts_fuel __k stmts w env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_grammar_guard_stmts_raw_succ, eval_grammar_guard_stmts_succ]
+
+theorem eval_grammar_guard_stmts_return_tag (__k : Nat) (stmts : (List KStmt)) (w : EvalWorld) (env : (KayoMap String KVal)) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_eval_grammar_guard_stmts stmts w env) = .ok __out) :
+    ∃ __v : Bool, __out = .ret_eval_grammar_guard_stmts __v ∧ __kayo_fn_eval_grammar_guard_stmts_fuel __k stmts w env = .ok __v := by
+  rw [eval_grammar_guard_stmts_dispatch] at __h
+  cases __r : __kayo_fn_eval_grammar_guard_stmts_fuel __k stmts w env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem eval_grammar_guard_stmts_request_eval {ε : Type} (__k : Nat) (stmts : (List KStmt)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    KayoProg.eval (__kayo_req_eval_grammar_guard_stmts (ε := ε) stmts w env) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_eval_grammar_guard_stmts_fuel __k stmts w env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval_grammar_guard_stmts KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_grammar_guard_stmts_dispatch]
+  cases __kayo_fn_eval_grammar_guard_stmts_fuel __k stmts w env <;> rfl
+
+theorem eval_grammar_guard_stmts_request_run (__k : Nat) (stmts : (List KStmt)) (w : EvalWorld) (env : (KayoMap String KVal)) :
+    KayoProg.run (__kayo_req_eval_grammar_guard_stmts (ε := Empty) stmts w env) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_eval_grammar_guard_stmts_fuel __k stmts w env := by
+  unfold KayoProg.run
+  rw [eval_grammar_guard_stmts_request_eval]
+  cases __kayo_fn_eval_grammar_guard_stmts_fuel __k stmts w env <;> rfl
+
+
+theorem obj_apply_guarded_rule_zero (r : CfgRule) (popped : (List KVal)) (end_pos : UInt64) (param_env : (KayoMap String KVal)) (w : EvalWorld) :
+    __kayo_fn_obj_apply_guarded_rule_fuel 0 r popped end_pos param_env w = .timeout := rfl
+
+theorem obj_apply_guarded_rule_raw_succ (__k : Nat) (r : CfgRule) (popped : (List KVal)) (end_pos : UInt64) (param_env : (KayoMap String KVal)) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_obj_apply_guarded_rule r popped end_pos param_env w) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_obj_apply_guarded_rule (KayoProg.run (__kayo_body_obj_apply_guarded_rule r popped end_pos param_env w) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_obj_apply_guarded_rule r popped end_pos param_env w) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_obj_apply_guarded_rule
+
+theorem obj_apply_guarded_rule_succ (__k : Nat) (r : CfgRule) (popped : (List KVal)) (end_pos : UInt64) (param_env : (KayoMap String KVal)) (w : EvalWorld) :
+    __kayo_fn_obj_apply_guarded_rule_fuel (__k + 1) r popped end_pos param_env w = KayoProg.run (__kayo_body_obj_apply_guarded_rule r popped end_pos param_env w) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_obj_apply_guarded_rule_fuel
+  rw [obj_apply_guarded_rule_raw_succ]
+  cases KayoProg.run (__kayo_body_obj_apply_guarded_rule r popped end_pos param_env w) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem obj_apply_guarded_rule_dispatch (__k : Nat) (r : CfgRule) (popped : (List KVal)) (end_pos : UInt64) (param_env : (KayoMap String KVal)) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_obj_apply_guarded_rule r popped end_pos param_env w) = tagOutcome kayo_eval_trace_method_callOut.ret_obj_apply_guarded_rule (__kayo_fn_obj_apply_guarded_rule_fuel __k r popped end_pos param_env w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [obj_apply_guarded_rule_raw_succ, obj_apply_guarded_rule_succ]
+
+theorem obj_apply_guarded_rule_return_tag (__k : Nat) (r : CfgRule) (popped : (List KVal)) (end_pos : UInt64) (param_env : (KayoMap String KVal)) (w : EvalWorld) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_obj_apply_guarded_rule r popped end_pos param_env w) = .ok __out) :
+    ∃ __v : (List (KVal × UInt64)), __out = .ret_obj_apply_guarded_rule __v ∧ __kayo_fn_obj_apply_guarded_rule_fuel __k r popped end_pos param_env w = .ok __v := by
+  rw [obj_apply_guarded_rule_dispatch] at __h
+  cases __r : __kayo_fn_obj_apply_guarded_rule_fuel __k r popped end_pos param_env w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem obj_apply_guarded_rule_request_eval {ε : Type} (__k : Nat) (r : CfgRule) (popped : (List KVal)) (end_pos : UInt64) (param_env : (KayoMap String KVal)) (w : EvalWorld) :
+    KayoProg.eval (__kayo_req_obj_apply_guarded_rule (ε := ε) r popped end_pos param_env w) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_obj_apply_guarded_rule_fuel __k r popped end_pos param_env w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_obj_apply_guarded_rule KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, obj_apply_guarded_rule_dispatch]
+  cases __kayo_fn_obj_apply_guarded_rule_fuel __k r popped end_pos param_env w <;> rfl
+
+theorem obj_apply_guarded_rule_request_run (__k : Nat) (r : CfgRule) (popped : (List KVal)) (end_pos : UInt64) (param_env : (KayoMap String KVal)) (w : EvalWorld) :
+    KayoProg.run (__kayo_req_obj_apply_guarded_rule (ε := Empty) r popped end_pos param_env w) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_obj_apply_guarded_rule_fuel __k r popped end_pos param_env w := by
+  unfold KayoProg.run
+  rw [obj_apply_guarded_rule_request_eval]
+  cases __kayo_fn_obj_apply_guarded_rule_fuel __k r popped end_pos param_env w <;> rfl
+
+
+theorem obj_parse_guarded_nt_zero (g : ObjGrammar) (nt : String) (param_vals : (List KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    __kayo_fn_obj_parse_guarded_nt_fuel 0 g nt param_vals toks pos w active cur_depth st = .timeout := rfl
+
+theorem obj_parse_guarded_nt_raw_succ (__k : Nat) (g : ObjGrammar) (nt : String) (param_vals : (List KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_obj_parse_guarded_nt g nt param_vals toks pos w active cur_depth st) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_guarded_nt (KayoProg.run (__kayo_body_obj_parse_guarded_nt g nt param_vals toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_obj_parse_guarded_nt g nt param_vals toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_obj_parse_guarded_nt
+
+theorem obj_parse_guarded_nt_succ (__k : Nat) (g : ObjGrammar) (nt : String) (param_vals : (List KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    __kayo_fn_obj_parse_guarded_nt_fuel (__k + 1) g nt param_vals toks pos w active cur_depth st = KayoProg.run (__kayo_body_obj_parse_guarded_nt g nt param_vals toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_obj_parse_guarded_nt_fuel
+  rw [obj_parse_guarded_nt_raw_succ]
+  cases KayoProg.run (__kayo_body_obj_parse_guarded_nt g nt param_vals toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem obj_parse_guarded_nt_dispatch (__k : Nat) (g : ObjGrammar) (nt : String) (param_vals : (List KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_guarded_nt g nt param_vals toks pos w active cur_depth st) = tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_guarded_nt (__kayo_fn_obj_parse_guarded_nt_fuel __k g nt param_vals toks pos w active cur_depth st) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [obj_parse_guarded_nt_raw_succ, obj_parse_guarded_nt_succ]
+
+theorem obj_parse_guarded_nt_return_tag (__k : Nat) (g : ObjGrammar) (nt : String) (param_vals : (List KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_guarded_nt g nt param_vals toks pos w active cur_depth st) = .ok __out) :
+    ∃ __v : ((List (KVal × UInt64)) × GuardMemo), __out = .ret_obj_parse_guarded_nt __v ∧ __kayo_fn_obj_parse_guarded_nt_fuel __k g nt param_vals toks pos w active cur_depth st = .ok __v := by
+  rw [obj_parse_guarded_nt_dispatch] at __h
+  cases __r : __kayo_fn_obj_parse_guarded_nt_fuel __k g nt param_vals toks pos w active cur_depth st <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem obj_parse_guarded_nt_request_eval {ε : Type} (__k : Nat) (g : ObjGrammar) (nt : String) (param_vals : (List KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    KayoProg.eval (__kayo_req_obj_parse_guarded_nt (ε := ε) g nt param_vals toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_obj_parse_guarded_nt_fuel __k g nt param_vals toks pos w active cur_depth st with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_obj_parse_guarded_nt KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, obj_parse_guarded_nt_dispatch]
+  cases __kayo_fn_obj_parse_guarded_nt_fuel __k g nt param_vals toks pos w active cur_depth st <;> rfl
+
+theorem obj_parse_guarded_nt_request_run (__k : Nat) (g : ObjGrammar) (nt : String) (param_vals : (List KVal)) (toks : (List String)) (pos : UInt64) (w : EvalWorld) (active : (KayoSet (String × ((List KVal) × UInt64)))) (cur_depth : UInt64) (st : GuardMemo) :
+    KayoProg.run (__kayo_req_obj_parse_guarded_nt (ε := Empty) g nt param_vals toks pos w active cur_depth st) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_obj_parse_guarded_nt_fuel __k g nt param_vals toks pos w active cur_depth st := by
+  unfold KayoProg.run
+  rw [obj_parse_guarded_nt_request_eval]
+  cases __kayo_fn_obj_parse_guarded_nt_fuel __k g nt param_vals toks pos w active cur_depth st <;> rfl
+
+
+theorem obj_parse_tokens_world_zero (g : ObjGrammar) (toks : (List String)) (w : EvalWorld) :
+    __kayo_fn_obj_parse_tokens_world_fuel 0 g toks w = .timeout := rfl
+
+theorem obj_parse_tokens_world_raw_succ (__k : Nat) (g : ObjGrammar) (toks : (List String)) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_obj_parse_tokens_world g toks w) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_tokens_world (KayoProg.run (__kayo_body_obj_parse_tokens_world g toks w) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_obj_parse_tokens_world g toks w) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_obj_parse_tokens_world
+
+theorem obj_parse_tokens_world_succ (__k : Nat) (g : ObjGrammar) (toks : (List String)) (w : EvalWorld) :
+    __kayo_fn_obj_parse_tokens_world_fuel (__k + 1) g toks w = KayoProg.run (__kayo_body_obj_parse_tokens_world g toks w) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_obj_parse_tokens_world_fuel
+  rw [obj_parse_tokens_world_raw_succ]
+  cases KayoProg.run (__kayo_body_obj_parse_tokens_world g toks w) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem obj_parse_tokens_world_dispatch (__k : Nat) (g : ObjGrammar) (toks : (List String)) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_tokens_world g toks w) = tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_tokens_world (__kayo_fn_obj_parse_tokens_world_fuel __k g toks w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [obj_parse_tokens_world_raw_succ, obj_parse_tokens_world_succ]
+
+theorem obj_parse_tokens_world_return_tag (__k : Nat) (g : ObjGrammar) (toks : (List String)) (w : EvalWorld) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_tokens_world g toks w) = .ok __out) :
+    ∃ __v : (Except String (Option KVal)), __out = .ret_obj_parse_tokens_world __v ∧ __kayo_fn_obj_parse_tokens_world_fuel __k g toks w = .ok __v := by
+  rw [obj_parse_tokens_world_dispatch] at __h
+  cases __r : __kayo_fn_obj_parse_tokens_world_fuel __k g toks w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem obj_parse_tokens_world_request_eval {ε : Type} (__k : Nat) (g : ObjGrammar) (toks : (List String)) (w : EvalWorld) :
+    KayoProg.eval (__kayo_req_obj_parse_tokens_world (ε := ε) g toks w) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_obj_parse_tokens_world_fuel __k g toks w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_obj_parse_tokens_world KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, obj_parse_tokens_world_dispatch]
+  cases __kayo_fn_obj_parse_tokens_world_fuel __k g toks w <;> rfl
+
+theorem obj_parse_tokens_world_request_run (__k : Nat) (g : ObjGrammar) (toks : (List String)) (w : EvalWorld) :
+    KayoProg.run (__kayo_req_obj_parse_tokens_world (ε := Empty) g toks w) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_obj_parse_tokens_world_fuel __k g toks w := by
+  unfold KayoProg.run
+  rw [obj_parse_tokens_world_request_eval]
+  cases __kayo_fn_obj_parse_tokens_world_fuel __k g toks w <;> rfl
+
+
+theorem obj_parse_str_world_zero (g : ObjGrammar) (src : String) (w : EvalWorld) :
+    __kayo_fn_obj_parse_str_world_fuel 0 g src w = .timeout := rfl
+
+theorem obj_parse_str_world_raw_succ (__k : Nat) (g : ObjGrammar) (src : String) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step (__k + 1) (.call_obj_parse_str_world g src w) =
+      tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_str_world (KayoProg.run (__kayo_body_obj_parse_str_world g src w) (runFuel kayo_eval_trace_method_call_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_obj_parse_str_world g src w) (runFuel kayo_eval_trace_method_call_step __k) kayo_eval_trace_method_callOut.ret_obj_parse_str_world
+
+theorem obj_parse_str_world_succ (__k : Nat) (g : ObjGrammar) (src : String) (w : EvalWorld) :
+    __kayo_fn_obj_parse_str_world_fuel (__k + 1) g src w = KayoProg.run (__kayo_body_obj_parse_str_world g src w) (runFuel kayo_eval_trace_method_call_step __k) := by
+  unfold __kayo_fn_obj_parse_str_world_fuel
+  rw [obj_parse_str_world_raw_succ]
+  cases KayoProg.run (__kayo_body_obj_parse_str_world g src w) (runFuel kayo_eval_trace_method_call_step __k) <;> rfl
+
+theorem obj_parse_str_world_dispatch (__k : Nat) (g : ObjGrammar) (src : String) (w : EvalWorld) :
+    runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_str_world g src w) = tagOutcome kayo_eval_trace_method_callOut.ret_obj_parse_str_world (__kayo_fn_obj_parse_str_world_fuel __k g src w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [obj_parse_str_world_raw_succ, obj_parse_str_world_succ]
+
+theorem obj_parse_str_world_return_tag (__k : Nat) (g : ObjGrammar) (src : String) (w : EvalWorld) (__out : kayo_eval_trace_method_callOut)
+    (__h : runFuel kayo_eval_trace_method_call_step __k (.call_obj_parse_str_world g src w) = .ok __out) :
+    ∃ __v : (Except String (Option KVal)), __out = .ret_obj_parse_str_world __v ∧ __kayo_fn_obj_parse_str_world_fuel __k g src w = .ok __v := by
+  rw [obj_parse_str_world_dispatch] at __h
+  cases __r : __kayo_fn_obj_parse_str_world_fuel __k g src w <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem obj_parse_str_world_request_eval {ε : Type} (__k : Nat) (g : ObjGrammar) (src : String) (w : EvalWorld) :
+    KayoProg.eval (__kayo_req_obj_parse_str_world (ε := ε) g src w) (runFuel kayo_eval_trace_method_call_step __k) =
+      match __kayo_fn_obj_parse_str_world_fuel __k g src w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_obj_parse_str_world KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, obj_parse_str_world_dispatch]
+  cases __kayo_fn_obj_parse_str_world_fuel __k g src w <;> rfl
+
+theorem obj_parse_str_world_request_run (__k : Nat) (g : ObjGrammar) (src : String) (w : EvalWorld) :
+    KayoProg.run (__kayo_req_obj_parse_str_world (ε := Empty) g src w) (runFuel kayo_eval_trace_method_call_step __k) = __kayo_fn_obj_parse_str_world_fuel __k g src w := by
+  unfold KayoProg.run
+  rw [obj_parse_str_world_request_eval]
+  cases __kayo_fn_obj_parse_str_world_fuel __k g src w <;> rfl
 
 
 theorem eval_law_steps_pairs_zero (steps : (List KVal)) (s1n : String) (s2n : String) (pred : KExpr) (w : EvalWorld) :

@@ -2100,9 +2100,11 @@ pub fn verify_core_with_tests(core: &CoreProgramData, tests: &[TestDecl]) -> Res
             )));
         }
         for tok in &g.tokens {
-            if !g.token_dfas.contains_key(&tok.name) {
+            if !g.token_dfas.contains_key(&tok.name)
+                && crate::lang::grammar_lr::validate_token_regex_hybrid(&tok.pattern).is_err()
+            {
                 return Err(invalid(&format!(
-                    "grammar `{}` token `{}` missing compiled DFA",
+                    "grammar `{}` token `{}` missing valid token regex/DFA",
                     g.name, tok.name
                 )));
             }

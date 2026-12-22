@@ -1,0 +1,68 @@
+enum E {
+    Num(Int),
+    Add(Int, Int),
+    Sub(E, E),
+    W(E),
+    Par(E),
+}
+
+tokens Lex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+
+grammar GParam: Lex <-> E {
+    E {
+        x:R(2) <-> E::W(x);
+    }
+    R(p: Int) -> E {
+        n:Num <-> E::Num(n) where { requires p == 2; };
+        "-" a <-> E::W(a) where { requires p == 2; };
+    }
+}
+
+grammar GChoice: Lex <-> E {
+    E {
+        n:Num <-> E::Num(n) where { requires true; };
+        a:Num "+" b:Num <-> E::Add(a, b);
+    }
+}
+
+grammar GLeftRec: Lex <-> E {
+    E {
+        n:Num <-> E::Num(n);
+        a "-" b <-> E::Sub(a, b) where { requires true; };
+    }
+}
+
+grammar GDeep: Lex <-> E {
+    E {
+        x:L1 <-> x;
+    }
+    L1 -> E {
+        x:L2 <-> x;
+    }
+    L2 -> E {
+        x:L3 <-> x;
+    }
+    L3 -> E {
+        x:L4 <-> x;
+    }
+    L4 -> E {
+        x:L5 <-> x;
+    }
+    L5 -> E {
+        n:Num <-> E::Num(n) where { requires n >= 0; };
+        "(" x:E ")" <-> E::Par(x);
+    }
+}
+
+test guard_params_left_rec_and_depth {
+    (
+        GParam_parse_str("- - 7"),
+        GChoice_parse_str("1 + 2"),
+        GLeftRec_parse_str("1 - 2"),
+        GDeep_parse_str("(((((1)))))") is Option::Some(_)
+    )
+}

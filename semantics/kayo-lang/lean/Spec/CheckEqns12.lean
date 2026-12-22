@@ -10,92 +10,92 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem replace_any_with_conflict_zero (t : KType) :
-    __kayo_fn_replace_any_with_conflict_fuel 0 t = .timeout := rfl
+theorem visible_types_zero (ts : (List KType)) (env : CheckEnv) :
+    __kayo_fn_visible_types_fuel 0 ts env = .timeout := rfl
 
-theorem replace_any_with_conflict_raw_succ (__k : Nat) (t : KType) :
-    runFuel kayo_replace_any_with_conflict_step (__k + 1) (.call_replace_any_with_conflict t) =
-      tagOutcome kayo_replace_any_with_conflictOut.ret_replace_any_with_conflict (KayoProg.run (__kayo_body_replace_any_with_conflict t) (runFuel kayo_replace_any_with_conflict_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_replace_any_with_conflict t) (runFuel kayo_replace_any_with_conflict_step __k) kayo_replace_any_with_conflictOut.ret_replace_any_with_conflict
+theorem visible_types_raw_succ (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
+    runFuel kayo_visible_types_step (__k + 1) (.call_visible_types ts env) =
+      tagOutcome kayo_visible_typesOut.ret_visible_types (KayoProg.run (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k) kayo_visible_typesOut.ret_visible_types
 
-theorem replace_any_with_conflict_succ (__k : Nat) (t : KType) :
-    __kayo_fn_replace_any_with_conflict_fuel (__k + 1) t = KayoProg.run (__kayo_body_replace_any_with_conflict t) (runFuel kayo_replace_any_with_conflict_step __k) := by
-  unfold __kayo_fn_replace_any_with_conflict_fuel
-  rw [replace_any_with_conflict_raw_succ]
-  cases KayoProg.run (__kayo_body_replace_any_with_conflict t) (runFuel kayo_replace_any_with_conflict_step __k) <;> rfl
+theorem visible_types_succ (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
+    __kayo_fn_visible_types_fuel (__k + 1) ts env = KayoProg.run (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k) := by
+  unfold __kayo_fn_visible_types_fuel
+  rw [visible_types_raw_succ]
+  cases KayoProg.run (__kayo_body_visible_types ts env) (runFuel kayo_visible_types_step __k) <;> rfl
 
-theorem replace_any_with_conflict_dispatch (__k : Nat) (t : KType) :
-    runFuel kayo_replace_any_with_conflict_step __k (.call_replace_any_with_conflict t) = tagOutcome kayo_replace_any_with_conflictOut.ret_replace_any_with_conflict (__kayo_fn_replace_any_with_conflict_fuel __k t) := by
+theorem visible_types_dispatch (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
+    runFuel kayo_visible_types_step __k (.call_visible_types ts env) = tagOutcome kayo_visible_typesOut.ret_visible_types (__kayo_fn_visible_types_fuel __k ts env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [replace_any_with_conflict_raw_succ, replace_any_with_conflict_succ]
+  | succ k => rw [visible_types_raw_succ, visible_types_succ]
 
-theorem replace_any_with_conflict_return_tag (__k : Nat) (t : KType) (__out : kayo_replace_any_with_conflictOut)
-    (__h : runFuel kayo_replace_any_with_conflict_step __k (.call_replace_any_with_conflict t) = .ok __out) :
-    ∃ __v : KType, __out = .ret_replace_any_with_conflict __v ∧ __kayo_fn_replace_any_with_conflict_fuel __k t = .ok __v := by
-  rw [replace_any_with_conflict_dispatch] at __h
-  cases __r : __kayo_fn_replace_any_with_conflict_fuel __k t <;> rw [__r] at __h <;> cases __h
+theorem visible_types_return_tag (__k : Nat) (ts : (List KType)) (env : CheckEnv) (__out : kayo_visible_typesOut)
+    (__h : runFuel kayo_visible_types_step __k (.call_visible_types ts env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_visible_types __v ∧ __kayo_fn_visible_types_fuel __k ts env = .ok __v := by
+  rw [visible_types_dispatch] at __h
+  cases __r : __kayo_fn_visible_types_fuel __k ts env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem replace_any_with_conflict_request_eval {ε : Type} (__k : Nat) (t : KType) :
-    KayoProg.eval (__kayo_req_replace_any_with_conflict (ε := ε) t) (runFuel kayo_replace_any_with_conflict_step __k) =
-      match __kayo_fn_replace_any_with_conflict_fuel __k t with
+theorem visible_types_request_eval {ε : Type} (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_visible_types (ε := ε) ts env) (runFuel kayo_visible_types_step __k) =
+      match __kayo_fn_visible_types_fuel __k ts env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_replace_any_with_conflict KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, replace_any_with_conflict_dispatch]
-  cases __kayo_fn_replace_any_with_conflict_fuel __k t <;> rfl
+  unfold __kayo_req_visible_types KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, visible_types_dispatch]
+  cases __kayo_fn_visible_types_fuel __k ts env <;> rfl
 
-theorem replace_any_with_conflict_request_run (__k : Nat) (t : KType) :
-    KayoProg.run (__kayo_req_replace_any_with_conflict (ε := Empty) t) (runFuel kayo_replace_any_with_conflict_step __k) = __kayo_fn_replace_any_with_conflict_fuel __k t := by
+theorem visible_types_request_run (__k : Nat) (ts : (List KType)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_visible_types (ε := Empty) ts env) (runFuel kayo_visible_types_step __k) = __kayo_fn_visible_types_fuel __k ts env := by
   unfold KayoProg.run
-  rw [replace_any_with_conflict_request_eval]
-  cases __kayo_fn_replace_any_with_conflict_fuel __k t <;> rfl
+  rw [visible_types_request_eval]
+  cases __kayo_fn_visible_types_fuel __k ts env <;> rfl
 
 
-theorem unwrap_trivial_block_zero (e : KExpr) :
-    __kayo_fn_unwrap_trivial_block_fuel 0 e = .timeout := rfl
+theorem zip_fields_zero (names : (List String)) (ps : (List MPat)) :
+    __kayo_fn_zip_fields_fuel 0 names ps = .timeout := rfl
 
-theorem unwrap_trivial_block_raw_succ (__k : Nat) (e : KExpr) :
-    runFuel kayo_unwrap_trivial_block_step (__k + 1) (.call_unwrap_trivial_block e) =
-      tagOutcome kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block (KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block
+theorem zip_fields_raw_succ (__k : Nat) (names : (List String)) (ps : (List MPat)) :
+    runFuel kayo_zip_fields_step (__k + 1) (.call_zip_fields names ps) =
+      tagOutcome kayo_zip_fieldsOut.ret_zip_fields (KayoProg.run (__kayo_body_zip_fields names ps) (runFuel kayo_zip_fields_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_zip_fields names ps) (runFuel kayo_zip_fields_step __k) kayo_zip_fieldsOut.ret_zip_fields
 
-theorem unwrap_trivial_block_succ (__k : Nat) (e : KExpr) :
-    __kayo_fn_unwrap_trivial_block_fuel (__k + 1) e = KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) := by
-  unfold __kayo_fn_unwrap_trivial_block_fuel
-  rw [unwrap_trivial_block_raw_succ]
-  cases KayoProg.run (__kayo_body_unwrap_trivial_block e) (runFuel kayo_unwrap_trivial_block_step __k) <;> rfl
+theorem zip_fields_succ (__k : Nat) (names : (List String)) (ps : (List MPat)) :
+    __kayo_fn_zip_fields_fuel (__k + 1) names ps = KayoProg.run (__kayo_body_zip_fields names ps) (runFuel kayo_zip_fields_step __k) := by
+  unfold __kayo_fn_zip_fields_fuel
+  rw [zip_fields_raw_succ]
+  cases KayoProg.run (__kayo_body_zip_fields names ps) (runFuel kayo_zip_fields_step __k) <;> rfl
 
-theorem unwrap_trivial_block_dispatch (__k : Nat) (e : KExpr) :
-    runFuel kayo_unwrap_trivial_block_step __k (.call_unwrap_trivial_block e) = tagOutcome kayo_unwrap_trivial_blockOut.ret_unwrap_trivial_block (__kayo_fn_unwrap_trivial_block_fuel __k e) := by
+theorem zip_fields_dispatch (__k : Nat) (names : (List String)) (ps : (List MPat)) :
+    runFuel kayo_zip_fields_step __k (.call_zip_fields names ps) = tagOutcome kayo_zip_fieldsOut.ret_zip_fields (__kayo_fn_zip_fields_fuel __k names ps) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [unwrap_trivial_block_raw_succ, unwrap_trivial_block_succ]
+  | succ k => rw [zip_fields_raw_succ, zip_fields_succ]
 
-theorem unwrap_trivial_block_return_tag (__k : Nat) (e : KExpr) (__out : kayo_unwrap_trivial_blockOut)
-    (__h : runFuel kayo_unwrap_trivial_block_step __k (.call_unwrap_trivial_block e) = .ok __out) :
-    ∃ __v : KExpr, __out = .ret_unwrap_trivial_block __v ∧ __kayo_fn_unwrap_trivial_block_fuel __k e = .ok __v := by
-  rw [unwrap_trivial_block_dispatch] at __h
-  cases __r : __kayo_fn_unwrap_trivial_block_fuel __k e <;> rw [__r] at __h <;> cases __h
+theorem zip_fields_return_tag (__k : Nat) (names : (List String)) (ps : (List MPat)) (__out : kayo_zip_fieldsOut)
+    (__h : runFuel kayo_zip_fields_step __k (.call_zip_fields names ps) = .ok __out) :
+    ∃ __v : (List (String × MPat)), __out = .ret_zip_fields __v ∧ __kayo_fn_zip_fields_fuel __k names ps = .ok __v := by
+  rw [zip_fields_dispatch] at __h
+  cases __r : __kayo_fn_zip_fields_fuel __k names ps <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem unwrap_trivial_block_request_eval {ε : Type} (__k : Nat) (e : KExpr) :
-    KayoProg.eval (__kayo_req_unwrap_trivial_block (ε := ε) e) (runFuel kayo_unwrap_trivial_block_step __k) =
-      match __kayo_fn_unwrap_trivial_block_fuel __k e with
+theorem zip_fields_request_eval {ε : Type} (__k : Nat) (names : (List String)) (ps : (List MPat)) :
+    KayoProg.eval (__kayo_req_zip_fields (ε := ε) names ps) (runFuel kayo_zip_fields_step __k) =
+      match __kayo_fn_zip_fields_fuel __k names ps with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_unwrap_trivial_block KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, unwrap_trivial_block_dispatch]
-  cases __kayo_fn_unwrap_trivial_block_fuel __k e <;> rfl
+  unfold __kayo_req_zip_fields KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, zip_fields_dispatch]
+  cases __kayo_fn_zip_fields_fuel __k names ps <;> rfl
 
-theorem unwrap_trivial_block_request_run (__k : Nat) (e : KExpr) :
-    KayoProg.run (__kayo_req_unwrap_trivial_block (ε := Empty) e) (runFuel kayo_unwrap_trivial_block_step __k) = __kayo_fn_unwrap_trivial_block_fuel __k e := by
+theorem zip_fields_request_run (__k : Nat) (names : (List String)) (ps : (List MPat)) :
+    KayoProg.run (__kayo_req_zip_fields (ε := Empty) names ps) (runFuel kayo_zip_fields_step __k) = __kayo_fn_zip_fields_fuel __k names ps := by
   unfold KayoProg.run
-  rw [unwrap_trivial_block_request_eval]
-  cases __kayo_fn_unwrap_trivial_block_fuel __k e <;> rfl
+  rw [zip_fields_request_eval]
+  cases __kayo_fn_zip_fields_fuel __k names ps <;> rfl
 
 
 end KayoSpec

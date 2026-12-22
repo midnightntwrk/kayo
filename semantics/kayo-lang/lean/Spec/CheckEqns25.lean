@@ -10,224 +10,312 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem desugar_hook_binds_pipes_zero (hbs : (List KHookBind)) :
-    __kayo_fn_desugar_hook_binds_pipes_fuel 0 hbs = .timeout := rfl
+theorem resolve_match_arms_names_zero (arms : (List KMatchArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_match_arms_names_fuel 0 arms bound env = .timeout := rfl
 
-theorem desugar_hook_binds_pipes_raw_succ (__k : Nat) (hbs : (List KHookBind)) :
-    runFuel kayo_desugar_hook_binds_pipes_step (__k + 1) (.call_desugar_hook_binds_pipes hbs) =
-      tagOutcome kayo_desugar_hook_binds_pipesOut.ret_desugar_hook_binds_pipes (KayoProg.run (__kayo_body_desugar_hook_binds_pipes hbs) (runFuel kayo_desugar_hook_binds_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_hook_binds_pipes hbs) (runFuel kayo_desugar_hook_binds_pipes_step __k) kayo_desugar_hook_binds_pipesOut.ret_desugar_hook_binds_pipes
+theorem resolve_match_arms_names_raw_succ (__k : Nat) (arms : (List KMatchArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step (__k + 1) (.call_resolve_match_arms_names arms bound env) =
+      tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_match_arms_names (KayoProg.run (__kayo_body_resolve_match_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_match_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) kayo_resolve_match_arms_namesOut.ret_resolve_match_arms_names
 
-theorem desugar_hook_binds_pipes_succ (__k : Nat) (hbs : (List KHookBind)) :
-    __kayo_fn_desugar_hook_binds_pipes_fuel (__k + 1) hbs = KayoProg.run (__kayo_body_desugar_hook_binds_pipes hbs) (runFuel kayo_desugar_hook_binds_pipes_step __k) := by
-  unfold __kayo_fn_desugar_hook_binds_pipes_fuel
-  rw [desugar_hook_binds_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_hook_binds_pipes hbs) (runFuel kayo_desugar_hook_binds_pipes_step __k) <;> rfl
+theorem resolve_match_arms_names_succ (__k : Nat) (arms : (List KMatchArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_match_arms_names_fuel (__k + 1) arms bound env = KayoProg.run (__kayo_body_resolve_match_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) := by
+  unfold __kayo_fn_resolve_match_arms_names_fuel
+  rw [resolve_match_arms_names_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_match_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) <;> rfl
 
-theorem desugar_hook_binds_pipes_dispatch (__k : Nat) (hbs : (List KHookBind)) :
-    runFuel kayo_desugar_hook_binds_pipes_step __k (.call_desugar_hook_binds_pipes hbs) = tagOutcome kayo_desugar_hook_binds_pipesOut.ret_desugar_hook_binds_pipes (__kayo_fn_desugar_hook_binds_pipes_fuel __k hbs) := by
+theorem resolve_match_arms_names_dispatch (__k : Nat) (arms : (List KMatchArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_match_arms_names arms bound env) = tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_match_arms_names (__kayo_fn_resolve_match_arms_names_fuel __k arms bound env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [desugar_hook_binds_pipes_raw_succ, desugar_hook_binds_pipes_succ]
+  | succ k => rw [resolve_match_arms_names_raw_succ, resolve_match_arms_names_succ]
 
-theorem desugar_hook_binds_pipes_return_tag (__k : Nat) (hbs : (List KHookBind)) (__out : kayo_desugar_hook_binds_pipesOut)
-    (__h : runFuel kayo_desugar_hook_binds_pipes_step __k (.call_desugar_hook_binds_pipes hbs) = .ok __out) :
-    ∃ __v : (Except String (List KHookBind)), __out = .ret_desugar_hook_binds_pipes __v ∧ __kayo_fn_desugar_hook_binds_pipes_fuel __k hbs = .ok __v := by
-  rw [desugar_hook_binds_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_hook_binds_pipes_fuel __k hbs <;> rw [__r] at __h <;> cases __h
+theorem resolve_match_arms_names_return_tag (__k : Nat) (arms : (List KMatchArm)) (bound : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_match_arms_namesOut)
+    (__h : runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_match_arms_names arms bound env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_resolve_match_arms_names __v ∧ __kayo_fn_resolve_match_arms_names_fuel __k arms bound env = .ok __v := by
+  rw [resolve_match_arms_names_dispatch] at __h
+  cases __r : __kayo_fn_resolve_match_arms_names_fuel __k arms bound env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem desugar_hook_binds_pipes_request_eval {ε : Type} (__k : Nat) (hbs : (List KHookBind)) :
-    KayoProg.eval (__kayo_req_desugar_hook_binds_pipes (ε := ε) hbs) (runFuel kayo_desugar_hook_binds_pipes_step __k) =
-      match __kayo_fn_desugar_hook_binds_pipes_fuel __k hbs with
+theorem resolve_match_arms_names_request_eval {ε : Type} (__k : Nat) (arms : (List KMatchArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_match_arms_names (ε := ε) arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) =
+      match __kayo_fn_resolve_match_arms_names_fuel __k arms bound env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_desugar_hook_binds_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_hook_binds_pipes_dispatch]
-  cases __kayo_fn_desugar_hook_binds_pipes_fuel __k hbs <;> rfl
+  unfold __kayo_req_resolve_match_arms_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_match_arms_names_dispatch]
+  cases __kayo_fn_resolve_match_arms_names_fuel __k arms bound env <;> rfl
 
-theorem desugar_hook_binds_pipes_request_run (__k : Nat) (hbs : (List KHookBind)) :
-    KayoProg.run (__kayo_req_desugar_hook_binds_pipes (ε := Empty) hbs) (runFuel kayo_desugar_hook_binds_pipes_step __k) = __kayo_fn_desugar_hook_binds_pipes_fuel __k hbs := by
+theorem resolve_match_arms_names_request_run (__k : Nat) (arms : (List KMatchArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_match_arms_names (ε := Empty) arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) = __kayo_fn_resolve_match_arms_names_fuel __k arms bound env := by
   unfold KayoProg.run
-  rw [desugar_hook_binds_pipes_request_eval]
-  cases __kayo_fn_desugar_hook_binds_pipes_fuel __k hbs <;> rfl
+  rw [resolve_match_arms_names_request_eval]
+  cases __kayo_fn_resolve_match_arms_names_fuel __k arms bound env <;> rfl
 
 
-theorem desugar_tests_pipes_zero (tests : (List KTestDecl)) :
-    __kayo_fn_desugar_tests_pipes_fuel 0 tests = .timeout := rfl
+theorem resolve_list_elems_names_zero (es : (List KListElem)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_list_elems_names_fuel 0 es bound env = .timeout := rfl
 
-theorem desugar_tests_pipes_raw_succ (__k : Nat) (tests : (List KTestDecl)) :
-    runFuel kayo_desugar_tests_pipes_step (__k + 1) (.call_desugar_tests_pipes tests) =
-      tagOutcome kayo_desugar_tests_pipesOut.ret_desugar_tests_pipes (KayoProg.run (__kayo_body_desugar_tests_pipes tests) (runFuel kayo_desugar_tests_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_tests_pipes tests) (runFuel kayo_desugar_tests_pipes_step __k) kayo_desugar_tests_pipesOut.ret_desugar_tests_pipes
+theorem resolve_list_elems_names_raw_succ (__k : Nat) (es : (List KListElem)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step (__k + 1) (.call_resolve_list_elems_names es bound env) =
+      tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_list_elems_names (KayoProg.run (__kayo_body_resolve_list_elems_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_list_elems_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k) kayo_resolve_match_arms_namesOut.ret_resolve_list_elems_names
 
-theorem desugar_tests_pipes_succ (__k : Nat) (tests : (List KTestDecl)) :
-    __kayo_fn_desugar_tests_pipes_fuel (__k + 1) tests = KayoProg.run (__kayo_body_desugar_tests_pipes tests) (runFuel kayo_desugar_tests_pipes_step __k) := by
-  unfold __kayo_fn_desugar_tests_pipes_fuel
-  rw [desugar_tests_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_tests_pipes tests) (runFuel kayo_desugar_tests_pipes_step __k) <;> rfl
+theorem resolve_list_elems_names_succ (__k : Nat) (es : (List KListElem)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_list_elems_names_fuel (__k + 1) es bound env = KayoProg.run (__kayo_body_resolve_list_elems_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k) := by
+  unfold __kayo_fn_resolve_list_elems_names_fuel
+  rw [resolve_list_elems_names_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_list_elems_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k) <;> rfl
 
-theorem desugar_tests_pipes_dispatch (__k : Nat) (tests : (List KTestDecl)) :
-    runFuel kayo_desugar_tests_pipes_step __k (.call_desugar_tests_pipes tests) = tagOutcome kayo_desugar_tests_pipesOut.ret_desugar_tests_pipes (__kayo_fn_desugar_tests_pipes_fuel __k tests) := by
+theorem resolve_list_elems_names_dispatch (__k : Nat) (es : (List KListElem)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_list_elems_names es bound env) = tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_list_elems_names (__kayo_fn_resolve_list_elems_names_fuel __k es bound env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [desugar_tests_pipes_raw_succ, desugar_tests_pipes_succ]
+  | succ k => rw [resolve_list_elems_names_raw_succ, resolve_list_elems_names_succ]
 
-theorem desugar_tests_pipes_return_tag (__k : Nat) (tests : (List KTestDecl)) (__out : kayo_desugar_tests_pipesOut)
-    (__h : runFuel kayo_desugar_tests_pipes_step __k (.call_desugar_tests_pipes tests) = .ok __out) :
-    ∃ __v : (Except String (List KTestDecl)), __out = .ret_desugar_tests_pipes __v ∧ __kayo_fn_desugar_tests_pipes_fuel __k tests = .ok __v := by
-  rw [desugar_tests_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_tests_pipes_fuel __k tests <;> rw [__r] at __h <;> cases __h
+theorem resolve_list_elems_names_return_tag (__k : Nat) (es : (List KListElem)) (bound : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_match_arms_namesOut)
+    (__h : runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_list_elems_names es bound env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_resolve_list_elems_names __v ∧ __kayo_fn_resolve_list_elems_names_fuel __k es bound env = .ok __v := by
+  rw [resolve_list_elems_names_dispatch] at __h
+  cases __r : __kayo_fn_resolve_list_elems_names_fuel __k es bound env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem desugar_tests_pipes_request_eval {ε : Type} (__k : Nat) (tests : (List KTestDecl)) :
-    KayoProg.eval (__kayo_req_desugar_tests_pipes (ε := ε) tests) (runFuel kayo_desugar_tests_pipes_step __k) =
-      match __kayo_fn_desugar_tests_pipes_fuel __k tests with
+theorem resolve_list_elems_names_request_eval {ε : Type} (__k : Nat) (es : (List KListElem)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_list_elems_names (ε := ε) es bound env) (runFuel kayo_resolve_match_arms_names_step __k) =
+      match __kayo_fn_resolve_list_elems_names_fuel __k es bound env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_desugar_tests_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_tests_pipes_dispatch]
-  cases __kayo_fn_desugar_tests_pipes_fuel __k tests <;> rfl
+  unfold __kayo_req_resolve_list_elems_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_list_elems_names_dispatch]
+  cases __kayo_fn_resolve_list_elems_names_fuel __k es bound env <;> rfl
 
-theorem desugar_tests_pipes_request_run (__k : Nat) (tests : (List KTestDecl)) :
-    KayoProg.run (__kayo_req_desugar_tests_pipes (ε := Empty) tests) (runFuel kayo_desugar_tests_pipes_step __k) = __kayo_fn_desugar_tests_pipes_fuel __k tests := by
+theorem resolve_list_elems_names_request_run (__k : Nat) (es : (List KListElem)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_list_elems_names (ε := Empty) es bound env) (runFuel kayo_resolve_match_arms_names_step __k) = __kayo_fn_resolve_list_elems_names_fuel __k es bound env := by
   unfold KayoProg.run
-  rw [desugar_tests_pipes_request_eval]
-  cases __kayo_fn_desugar_tests_pipes_fuel __k tests <;> rfl
+  rw [resolve_list_elems_names_request_eval]
+  cases __kayo_fn_resolve_list_elems_names_fuel __k es bound env <;> rfl
 
 
-theorem desugar_attrs_pipes_zero (attrs : (List KAttr)) :
-    __kayo_fn_desugar_attrs_pipes_fuel 0 attrs = .timeout := rfl
+theorem resolve_handle_arms_names_zero (arms : (List KHandleArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_handle_arms_names_fuel 0 arms bound env = .timeout := rfl
 
-theorem desugar_attrs_pipes_raw_succ (__k : Nat) (attrs : (List KAttr)) :
-    runFuel kayo_desugar_attrs_pipes_step (__k + 1) (.call_desugar_attrs_pipes attrs) =
-      tagOutcome kayo_desugar_attrs_pipesOut.ret_desugar_attrs_pipes (KayoProg.run (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k) kayo_desugar_attrs_pipesOut.ret_desugar_attrs_pipes
+theorem resolve_handle_arms_names_raw_succ (__k : Nat) (arms : (List KHandleArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step (__k + 1) (.call_resolve_handle_arms_names arms bound env) =
+      tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_handle_arms_names (KayoProg.run (__kayo_body_resolve_handle_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_handle_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) kayo_resolve_match_arms_namesOut.ret_resolve_handle_arms_names
 
-theorem desugar_attrs_pipes_succ (__k : Nat) (attrs : (List KAttr)) :
-    __kayo_fn_desugar_attrs_pipes_fuel (__k + 1) attrs = KayoProg.run (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k) := by
-  unfold __kayo_fn_desugar_attrs_pipes_fuel
-  rw [desugar_attrs_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_attrs_pipes attrs) (runFuel kayo_desugar_attrs_pipes_step __k) <;> rfl
+theorem resolve_handle_arms_names_succ (__k : Nat) (arms : (List KHandleArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_handle_arms_names_fuel (__k + 1) arms bound env = KayoProg.run (__kayo_body_resolve_handle_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) := by
+  unfold __kayo_fn_resolve_handle_arms_names_fuel
+  rw [resolve_handle_arms_names_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_handle_arms_names arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) <;> rfl
 
-theorem desugar_attrs_pipes_dispatch (__k : Nat) (attrs : (List KAttr)) :
-    runFuel kayo_desugar_attrs_pipes_step __k (.call_desugar_attrs_pipes attrs) = tagOutcome kayo_desugar_attrs_pipesOut.ret_desugar_attrs_pipes (__kayo_fn_desugar_attrs_pipes_fuel __k attrs) := by
+theorem resolve_handle_arms_names_dispatch (__k : Nat) (arms : (List KHandleArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_handle_arms_names arms bound env) = tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_handle_arms_names (__kayo_fn_resolve_handle_arms_names_fuel __k arms bound env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [desugar_attrs_pipes_raw_succ, desugar_attrs_pipes_succ]
+  | succ k => rw [resolve_handle_arms_names_raw_succ, resolve_handle_arms_names_succ]
 
-theorem desugar_attrs_pipes_return_tag (__k : Nat) (attrs : (List KAttr)) (__out : kayo_desugar_attrs_pipesOut)
-    (__h : runFuel kayo_desugar_attrs_pipes_step __k (.call_desugar_attrs_pipes attrs) = .ok __out) :
-    ∃ __v : (Except String (List KAttr)), __out = .ret_desugar_attrs_pipes __v ∧ __kayo_fn_desugar_attrs_pipes_fuel __k attrs = .ok __v := by
-  rw [desugar_attrs_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_attrs_pipes_fuel __k attrs <;> rw [__r] at __h <;> cases __h
+theorem resolve_handle_arms_names_return_tag (__k : Nat) (arms : (List KHandleArm)) (bound : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_match_arms_namesOut)
+    (__h : runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_handle_arms_names arms bound env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_resolve_handle_arms_names __v ∧ __kayo_fn_resolve_handle_arms_names_fuel __k arms bound env = .ok __v := by
+  rw [resolve_handle_arms_names_dispatch] at __h
+  cases __r : __kayo_fn_resolve_handle_arms_names_fuel __k arms bound env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem desugar_attrs_pipes_request_eval {ε : Type} (__k : Nat) (attrs : (List KAttr)) :
-    KayoProg.eval (__kayo_req_desugar_attrs_pipes (ε := ε) attrs) (runFuel kayo_desugar_attrs_pipes_step __k) =
-      match __kayo_fn_desugar_attrs_pipes_fuel __k attrs with
+theorem resolve_handle_arms_names_request_eval {ε : Type} (__k : Nat) (arms : (List KHandleArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_handle_arms_names (ε := ε) arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) =
+      match __kayo_fn_resolve_handle_arms_names_fuel __k arms bound env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_desugar_attrs_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_attrs_pipes_dispatch]
-  cases __kayo_fn_desugar_attrs_pipes_fuel __k attrs <;> rfl
+  unfold __kayo_req_resolve_handle_arms_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_handle_arms_names_dispatch]
+  cases __kayo_fn_resolve_handle_arms_names_fuel __k arms bound env <;> rfl
 
-theorem desugar_attrs_pipes_request_run (__k : Nat) (attrs : (List KAttr)) :
-    KayoProg.run (__kayo_req_desugar_attrs_pipes (ε := Empty) attrs) (runFuel kayo_desugar_attrs_pipes_step __k) = __kayo_fn_desugar_attrs_pipes_fuel __k attrs := by
+theorem resolve_handle_arms_names_request_run (__k : Nat) (arms : (List KHandleArm)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_handle_arms_names (ε := Empty) arms bound env) (runFuel kayo_resolve_match_arms_names_step __k) = __kayo_fn_resolve_handle_arms_names_fuel __k arms bound env := by
   unfold KayoProg.run
-  rw [desugar_attrs_pipes_request_eval]
-  cases __kayo_fn_desugar_attrs_pipes_fuel __k attrs <;> rfl
+  rw [resolve_handle_arms_names_request_eval]
+  cases __kayo_fn_resolve_handle_arms_names_fuel __k arms bound env <;> rfl
 
 
-theorem desugar_stmts_pipes_zero (stmts : (List KStmt)) :
-    __kayo_fn_desugar_stmts_pipes_fuel 0 stmts = .timeout := rfl
+theorem resolve_field_inits_names_zero (fs : (List KFieldInit)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_field_inits_names_fuel 0 fs bound env = .timeout := rfl
 
-theorem desugar_stmts_pipes_raw_succ (__k : Nat) (stmts : (List KStmt)) :
-    runFuel kayo_desugar_stmts_pipes_step (__k + 1) (.call_desugar_stmts_pipes stmts) =
-      tagOutcome kayo_desugar_stmts_pipesOut.ret_desugar_stmts_pipes (KayoProg.run (__kayo_body_desugar_stmts_pipes stmts) (runFuel kayo_desugar_stmts_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_stmts_pipes stmts) (runFuel kayo_desugar_stmts_pipes_step __k) kayo_desugar_stmts_pipesOut.ret_desugar_stmts_pipes
+theorem resolve_field_inits_names_raw_succ (__k : Nat) (fs : (List KFieldInit)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step (__k + 1) (.call_resolve_field_inits_names fs bound env) =
+      tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_field_inits_names (KayoProg.run (__kayo_body_resolve_field_inits_names fs bound env) (runFuel kayo_resolve_match_arms_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_field_inits_names fs bound env) (runFuel kayo_resolve_match_arms_names_step __k) kayo_resolve_match_arms_namesOut.ret_resolve_field_inits_names
 
-theorem desugar_stmts_pipes_succ (__k : Nat) (stmts : (List KStmt)) :
-    __kayo_fn_desugar_stmts_pipes_fuel (__k + 1) stmts = KayoProg.run (__kayo_body_desugar_stmts_pipes stmts) (runFuel kayo_desugar_stmts_pipes_step __k) := by
-  unfold __kayo_fn_desugar_stmts_pipes_fuel
-  rw [desugar_stmts_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_stmts_pipes stmts) (runFuel kayo_desugar_stmts_pipes_step __k) <;> rfl
+theorem resolve_field_inits_names_succ (__k : Nat) (fs : (List KFieldInit)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_field_inits_names_fuel (__k + 1) fs bound env = KayoProg.run (__kayo_body_resolve_field_inits_names fs bound env) (runFuel kayo_resolve_match_arms_names_step __k) := by
+  unfold __kayo_fn_resolve_field_inits_names_fuel
+  rw [resolve_field_inits_names_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_field_inits_names fs bound env) (runFuel kayo_resolve_match_arms_names_step __k) <;> rfl
 
-theorem desugar_stmts_pipes_dispatch (__k : Nat) (stmts : (List KStmt)) :
-    runFuel kayo_desugar_stmts_pipes_step __k (.call_desugar_stmts_pipes stmts) = tagOutcome kayo_desugar_stmts_pipesOut.ret_desugar_stmts_pipes (__kayo_fn_desugar_stmts_pipes_fuel __k stmts) := by
+theorem resolve_field_inits_names_dispatch (__k : Nat) (fs : (List KFieldInit)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_field_inits_names fs bound env) = tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_field_inits_names (__kayo_fn_resolve_field_inits_names_fuel __k fs bound env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [desugar_stmts_pipes_raw_succ, desugar_stmts_pipes_succ]
+  | succ k => rw [resolve_field_inits_names_raw_succ, resolve_field_inits_names_succ]
 
-theorem desugar_stmts_pipes_return_tag (__k : Nat) (stmts : (List KStmt)) (__out : kayo_desugar_stmts_pipesOut)
-    (__h : runFuel kayo_desugar_stmts_pipes_step __k (.call_desugar_stmts_pipes stmts) = .ok __out) :
-    ∃ __v : (Except String (List KStmt)), __out = .ret_desugar_stmts_pipes __v ∧ __kayo_fn_desugar_stmts_pipes_fuel __k stmts = .ok __v := by
-  rw [desugar_stmts_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_stmts_pipes_fuel __k stmts <;> rw [__r] at __h <;> cases __h
+theorem resolve_field_inits_names_return_tag (__k : Nat) (fs : (List KFieldInit)) (bound : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_match_arms_namesOut)
+    (__h : runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_field_inits_names fs bound env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_resolve_field_inits_names __v ∧ __kayo_fn_resolve_field_inits_names_fuel __k fs bound env = .ok __v := by
+  rw [resolve_field_inits_names_dispatch] at __h
+  cases __r : __kayo_fn_resolve_field_inits_names_fuel __k fs bound env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem desugar_stmts_pipes_request_eval {ε : Type} (__k : Nat) (stmts : (List KStmt)) :
-    KayoProg.eval (__kayo_req_desugar_stmts_pipes (ε := ε) stmts) (runFuel kayo_desugar_stmts_pipes_step __k) =
-      match __kayo_fn_desugar_stmts_pipes_fuel __k stmts with
+theorem resolve_field_inits_names_request_eval {ε : Type} (__k : Nat) (fs : (List KFieldInit)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_field_inits_names (ε := ε) fs bound env) (runFuel kayo_resolve_match_arms_names_step __k) =
+      match __kayo_fn_resolve_field_inits_names_fuel __k fs bound env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_desugar_stmts_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_stmts_pipes_dispatch]
-  cases __kayo_fn_desugar_stmts_pipes_fuel __k stmts <;> rfl
+  unfold __kayo_req_resolve_field_inits_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_field_inits_names_dispatch]
+  cases __kayo_fn_resolve_field_inits_names_fuel __k fs bound env <;> rfl
 
-theorem desugar_stmts_pipes_request_run (__k : Nat) (stmts : (List KStmt)) :
-    KayoProg.run (__kayo_req_desugar_stmts_pipes (ε := Empty) stmts) (runFuel kayo_desugar_stmts_pipes_step __k) = __kayo_fn_desugar_stmts_pipes_fuel __k stmts := by
+theorem resolve_field_inits_names_request_run (__k : Nat) (fs : (List KFieldInit)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_field_inits_names (ε := Empty) fs bound env) (runFuel kayo_resolve_match_arms_names_step __k) = __kayo_fn_resolve_field_inits_names_fuel __k fs bound env := by
   unfold KayoProg.run
-  rw [desugar_stmts_pipes_request_eval]
-  cases __kayo_fn_desugar_stmts_pipes_fuel __k stmts <;> rfl
+  rw [resolve_field_inits_names_request_eval]
+  cases __kayo_fn_resolve_field_inits_names_fuel __k fs bound env <;> rfl
 
 
-theorem desugar_grammar_rhs_pipes_zero (rhs : KGrammarRhs) :
-    __kayo_fn_desugar_grammar_rhs_pipes_fuel 0 rhs = .timeout := rfl
+theorem resolve_expr_list_names_zero (es : (List KExpr)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_expr_list_names_fuel 0 es bound env = .timeout := rfl
 
-theorem desugar_grammar_rhs_pipes_raw_succ (__k : Nat) (rhs : KGrammarRhs) :
-    runFuel kayo_desugar_grammar_rhs_pipes_step (__k + 1) (.call_desugar_grammar_rhs_pipes rhs) =
-      tagOutcome kayo_desugar_grammar_rhs_pipesOut.ret_desugar_grammar_rhs_pipes (KayoProg.run (__kayo_body_desugar_grammar_rhs_pipes rhs) (runFuel kayo_desugar_grammar_rhs_pipes_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_desugar_grammar_rhs_pipes rhs) (runFuel kayo_desugar_grammar_rhs_pipes_step __k) kayo_desugar_grammar_rhs_pipesOut.ret_desugar_grammar_rhs_pipes
+theorem resolve_expr_list_names_raw_succ (__k : Nat) (es : (List KExpr)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step (__k + 1) (.call_resolve_expr_list_names es bound env) =
+      tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_expr_list_names (KayoProg.run (__kayo_body_resolve_expr_list_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_expr_list_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k) kayo_resolve_match_arms_namesOut.ret_resolve_expr_list_names
 
-theorem desugar_grammar_rhs_pipes_succ (__k : Nat) (rhs : KGrammarRhs) :
-    __kayo_fn_desugar_grammar_rhs_pipes_fuel (__k + 1) rhs = KayoProg.run (__kayo_body_desugar_grammar_rhs_pipes rhs) (runFuel kayo_desugar_grammar_rhs_pipes_step __k) := by
-  unfold __kayo_fn_desugar_grammar_rhs_pipes_fuel
-  rw [desugar_grammar_rhs_pipes_raw_succ]
-  cases KayoProg.run (__kayo_body_desugar_grammar_rhs_pipes rhs) (runFuel kayo_desugar_grammar_rhs_pipes_step __k) <;> rfl
+theorem resolve_expr_list_names_succ (__k : Nat) (es : (List KExpr)) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_expr_list_names_fuel (__k + 1) es bound env = KayoProg.run (__kayo_body_resolve_expr_list_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k) := by
+  unfold __kayo_fn_resolve_expr_list_names_fuel
+  rw [resolve_expr_list_names_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_expr_list_names es bound env) (runFuel kayo_resolve_match_arms_names_step __k) <;> rfl
 
-theorem desugar_grammar_rhs_pipes_dispatch (__k : Nat) (rhs : KGrammarRhs) :
-    runFuel kayo_desugar_grammar_rhs_pipes_step __k (.call_desugar_grammar_rhs_pipes rhs) = tagOutcome kayo_desugar_grammar_rhs_pipesOut.ret_desugar_grammar_rhs_pipes (__kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs) := by
+theorem resolve_expr_list_names_dispatch (__k : Nat) (es : (List KExpr)) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_expr_list_names es bound env) = tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_expr_list_names (__kayo_fn_resolve_expr_list_names_fuel __k es bound env) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [desugar_grammar_rhs_pipes_raw_succ, desugar_grammar_rhs_pipes_succ]
+  | succ k => rw [resolve_expr_list_names_raw_succ, resolve_expr_list_names_succ]
 
-theorem desugar_grammar_rhs_pipes_return_tag (__k : Nat) (rhs : KGrammarRhs) (__out : kayo_desugar_grammar_rhs_pipesOut)
-    (__h : runFuel kayo_desugar_grammar_rhs_pipes_step __k (.call_desugar_grammar_rhs_pipes rhs) = .ok __out) :
-    ∃ __v : (Except String KGrammarRhs), __out = .ret_desugar_grammar_rhs_pipes __v ∧ __kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs = .ok __v := by
-  rw [desugar_grammar_rhs_pipes_dispatch] at __h
-  cases __r : __kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs <;> rw [__r] at __h <;> cases __h
+theorem resolve_expr_list_names_return_tag (__k : Nat) (es : (List KExpr)) (bound : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_match_arms_namesOut)
+    (__h : runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_expr_list_names es bound env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_resolve_expr_list_names __v ∧ __kayo_fn_resolve_expr_list_names_fuel __k es bound env = .ok __v := by
+  rw [resolve_expr_list_names_dispatch] at __h
+  cases __r : __kayo_fn_resolve_expr_list_names_fuel __k es bound env <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem desugar_grammar_rhs_pipes_request_eval {ε : Type} (__k : Nat) (rhs : KGrammarRhs) :
-    KayoProg.eval (__kayo_req_desugar_grammar_rhs_pipes (ε := ε) rhs) (runFuel kayo_desugar_grammar_rhs_pipes_step __k) =
-      match __kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs with
+theorem resolve_expr_list_names_request_eval {ε : Type} (__k : Nat) (es : (List KExpr)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_expr_list_names (ε := ε) es bound env) (runFuel kayo_resolve_match_arms_names_step __k) =
+      match __kayo_fn_resolve_expr_list_names_fuel __k es bound env with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_desugar_grammar_rhs_pipes KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, desugar_grammar_rhs_pipes_dispatch]
-  cases __kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs <;> rfl
+  unfold __kayo_req_resolve_expr_list_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_expr_list_names_dispatch]
+  cases __kayo_fn_resolve_expr_list_names_fuel __k es bound env <;> rfl
 
-theorem desugar_grammar_rhs_pipes_request_run (__k : Nat) (rhs : KGrammarRhs) :
-    KayoProg.run (__kayo_req_desugar_grammar_rhs_pipes (ε := Empty) rhs) (runFuel kayo_desugar_grammar_rhs_pipes_step __k) = __kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs := by
+theorem resolve_expr_list_names_request_run (__k : Nat) (es : (List KExpr)) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_expr_list_names (ε := Empty) es bound env) (runFuel kayo_resolve_match_arms_names_step __k) = __kayo_fn_resolve_expr_list_names_fuel __k es bound env := by
   unfold KayoProg.run
-  rw [desugar_grammar_rhs_pipes_request_eval]
-  cases __kayo_fn_desugar_grammar_rhs_pipes_fuel __k rhs <;> rfl
+  rw [resolve_expr_list_names_request_eval]
+  cases __kayo_fn_resolve_expr_list_names_fuel __k es bound env <;> rfl
+
+
+theorem resolve_expr_names_zero (e : KExpr) (locals : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_expr_names_fuel 0 e locals env = .timeout := rfl
+
+theorem resolve_expr_names_raw_succ (__k : Nat) (e : KExpr) (locals : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step (__k + 1) (.call_resolve_expr_names e locals env) =
+      tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_expr_names (KayoProg.run (__kayo_body_resolve_expr_names e locals env) (runFuel kayo_resolve_match_arms_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_expr_names e locals env) (runFuel kayo_resolve_match_arms_names_step __k) kayo_resolve_match_arms_namesOut.ret_resolve_expr_names
+
+theorem resolve_expr_names_succ (__k : Nat) (e : KExpr) (locals : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_expr_names_fuel (__k + 1) e locals env = KayoProg.run (__kayo_body_resolve_expr_names e locals env) (runFuel kayo_resolve_match_arms_names_step __k) := by
+  unfold __kayo_fn_resolve_expr_names_fuel
+  rw [resolve_expr_names_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_expr_names e locals env) (runFuel kayo_resolve_match_arms_names_step __k) <;> rfl
+
+theorem resolve_expr_names_dispatch (__k : Nat) (e : KExpr) (locals : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_expr_names e locals env) = tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_expr_names (__kayo_fn_resolve_expr_names_fuel __k e locals env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_expr_names_raw_succ, resolve_expr_names_succ]
+
+theorem resolve_expr_names_return_tag (__k : Nat) (e : KExpr) (locals : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_match_arms_namesOut)
+    (__h : runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_expr_names e locals env) = .ok __out) :
+    ∃ __v : (Except String Unit), __out = .ret_resolve_expr_names __v ∧ __kayo_fn_resolve_expr_names_fuel __k e locals env = .ok __v := by
+  rw [resolve_expr_names_dispatch] at __h
+  cases __r : __kayo_fn_resolve_expr_names_fuel __k e locals env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_expr_names_request_eval {ε : Type} (__k : Nat) (e : KExpr) (locals : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_expr_names (ε := ε) e locals env) (runFuel kayo_resolve_match_arms_names_step __k) =
+      match __kayo_fn_resolve_expr_names_fuel __k e locals env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_expr_names KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_expr_names_dispatch]
+  cases __kayo_fn_resolve_expr_names_fuel __k e locals env <;> rfl
+
+theorem resolve_expr_names_request_run (__k : Nat) (e : KExpr) (locals : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_expr_names (ε := Empty) e locals env) (runFuel kayo_resolve_match_arms_names_step __k) = __kayo_fn_resolve_expr_names_fuel __k e locals env := by
+  unfold KayoProg.run
+  rw [resolve_expr_names_request_eval]
+  cases __kayo_fn_resolve_expr_names_fuel __k e locals env <;> rfl
+
+
+theorem resolve_block_names_env_zero (b : KBlock) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_block_names_env_fuel 0 b bound env = .timeout := rfl
+
+theorem resolve_block_names_env_raw_succ (__k : Nat) (b : KBlock) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step (__k + 1) (.call_resolve_block_names_env b bound env) =
+      tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_block_names_env (KayoProg.run (__kayo_body_resolve_block_names_env b bound env) (runFuel kayo_resolve_match_arms_names_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_resolve_block_names_env b bound env) (runFuel kayo_resolve_match_arms_names_step __k) kayo_resolve_match_arms_namesOut.ret_resolve_block_names_env
+
+theorem resolve_block_names_env_succ (__k : Nat) (b : KBlock) (bound : (KayoSet String)) (env : CheckEnv) :
+    __kayo_fn_resolve_block_names_env_fuel (__k + 1) b bound env = KayoProg.run (__kayo_body_resolve_block_names_env b bound env) (runFuel kayo_resolve_match_arms_names_step __k) := by
+  unfold __kayo_fn_resolve_block_names_env_fuel
+  rw [resolve_block_names_env_raw_succ]
+  cases KayoProg.run (__kayo_body_resolve_block_names_env b bound env) (runFuel kayo_resolve_match_arms_names_step __k) <;> rfl
+
+theorem resolve_block_names_env_dispatch (__k : Nat) (b : KBlock) (bound : (KayoSet String)) (env : CheckEnv) :
+    runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_block_names_env b bound env) = tagOutcome kayo_resolve_match_arms_namesOut.ret_resolve_block_names_env (__kayo_fn_resolve_block_names_env_fuel __k b bound env) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [resolve_block_names_env_raw_succ, resolve_block_names_env_succ]
+
+theorem resolve_block_names_env_return_tag (__k : Nat) (b : KBlock) (bound : (KayoSet String)) (env : CheckEnv) (__out : kayo_resolve_match_arms_namesOut)
+    (__h : runFuel kayo_resolve_match_arms_names_step __k (.call_resolve_block_names_env b bound env) = .ok __out) :
+    ∃ __v : (Except String (KayoSet String)), __out = .ret_resolve_block_names_env __v ∧ __kayo_fn_resolve_block_names_env_fuel __k b bound env = .ok __v := by
+  rw [resolve_block_names_env_dispatch] at __h
+  cases __r : __kayo_fn_resolve_block_names_env_fuel __k b bound env <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem resolve_block_names_env_request_eval {ε : Type} (__k : Nat) (b : KBlock) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.eval (__kayo_req_resolve_block_names_env (ε := ε) b bound env) (runFuel kayo_resolve_match_arms_names_step __k) =
+      match __kayo_fn_resolve_block_names_env_fuel __k b bound env with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_resolve_block_names_env KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, resolve_block_names_env_dispatch]
+  cases __kayo_fn_resolve_block_names_env_fuel __k b bound env <;> rfl
+
+theorem resolve_block_names_env_request_run (__k : Nat) (b : KBlock) (bound : (KayoSet String)) (env : CheckEnv) :
+    KayoProg.run (__kayo_req_resolve_block_names_env (ε := Empty) b bound env) (runFuel kayo_resolve_match_arms_names_step __k) = __kayo_fn_resolve_block_names_env_fuel __k b bound env := by
+  unfold KayoProg.run
+  rw [resolve_block_names_env_request_eval]
+  cases __kayo_fn_resolve_block_names_env_fuel __k b bound env <;> rfl
 
 
 end KayoSpec

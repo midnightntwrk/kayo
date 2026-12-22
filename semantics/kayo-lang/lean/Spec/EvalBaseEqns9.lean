@@ -1,15 +1,5 @@
 module
 public import Spec.EvalBase
-public import Spec.HelpersEqns
-public import Spec.EvalBaseEqns0
-public import Spec.EvalBaseEqns1
-public import Spec.EvalBaseEqns2
-public import Spec.EvalBaseEqns3
-public import Spec.EvalBaseEqns4
-public import Spec.EvalBaseEqns5
-public import Spec.EvalBaseEqns6
-public import Spec.EvalBaseEqns7
-public import Spec.EvalBaseEqns8
 
 public section
 set_option autoImplicit false
@@ -20,72 +10,48 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
-theorem vals_eq_U256Val_Int (k : Nat) (a : KayoU256) (w : KWidth) (n : Int) :
-    __kayo_fn_vals_eq_fuel (k + 1) (.U256Val a) (.Int w n) =
-      .ok (if n ≥ 0 then Int.ofNat a.val == n else false) := by
-  rw [vals_eq_succ]
-  simp only [__kayo_body_vals_eq, decide_eq_true_eq]
-  split <;> rfl
+theorem extract_obj_grammar_block_zero (cur_nt : String) (ds : (List KGrammarItemDecl)) (toks : (List ObjTokSpec)) (raw_rls : (List (String × ((List KGrammarSym) × KGrammarRhs)))) (nt_params : (KayoMap String (List KParam))) (pmap : (KayoMap String (Int × String))) :
+    __kayo_fn_extract_obj_grammar_block_fuel 0 cur_nt ds toks raw_rls nt_params pmap = .timeout := rfl
 
-theorem vals_eq_Int_U256Val (k : Nat) (a : KayoU256) (w : KWidth) (n : Int) :
-    __kayo_fn_vals_eq_fuel (k + 1) (.Int w n) (.U256Val a) =
-      .ok (if n ≥ 0 then n == Int.ofNat a.val else false) := by
-  rw [vals_eq_succ]
-  simp only [__kayo_body_vals_eq, decide_eq_true_eq]
-  split <;> rfl
+theorem extract_obj_grammar_block_raw_succ (__k : Nat) (cur_nt : String) (ds : (List KGrammarItemDecl)) (toks : (List ObjTokSpec)) (raw_rls : (List (String × ((List KGrammarSym) × KGrammarRhs)))) (nt_params : (KayoMap String (List KParam))) (pmap : (KayoMap String (Int × String))) :
+    runFuel kayo_extract_obj_grammar_block_step (__k + 1) (.call_extract_obj_grammar_block cur_nt ds toks raw_rls nt_params pmap) =
+      tagOutcome kayo_extract_obj_grammar_blockOut.ret_extract_obj_grammar_block (KayoProg.run (__kayo_body_extract_obj_grammar_block cur_nt ds toks raw_rls nt_params pmap) (runFuel kayo_extract_obj_grammar_block_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_extract_obj_grammar_block cur_nt ds toks raw_rls nt_params pmap) (runFuel kayo_extract_obj_grammar_block_step __k) kayo_extract_obj_grammar_blockOut.ret_extract_obj_grammar_block
 
-theorem match_pat_Wild (k : Nat) (v : KVal) (env : KayoMap String KVal) :
-    __kayo_fn_match_pat_fuel (k + 1) .Wild v env = .ok (some env) := by
-  rw [match_pat_succ]
-  rfl
+theorem extract_obj_grammar_block_succ (__k : Nat) (cur_nt : String) (ds : (List KGrammarItemDecl)) (toks : (List ObjTokSpec)) (raw_rls : (List (String × ((List KGrammarSym) × KGrammarRhs)))) (nt_params : (KayoMap String (List KParam))) (pmap : (KayoMap String (Int × String))) :
+    __kayo_fn_extract_obj_grammar_block_fuel (__k + 1) cur_nt ds toks raw_rls nt_params pmap = KayoProg.run (__kayo_body_extract_obj_grammar_block cur_nt ds toks raw_rls nt_params pmap) (runFuel kayo_extract_obj_grammar_block_step __k) := by
+  unfold __kayo_fn_extract_obj_grammar_block_fuel
+  rw [extract_obj_grammar_block_raw_succ]
+  cases KayoProg.run (__kayo_body_extract_obj_grammar_block cur_nt ds toks raw_rls nt_params pmap) (runFuel kayo_extract_obj_grammar_block_step __k) <;> rfl
 
-theorem match_pat_Var_fresh (k : Nat) (x : String) (v : KVal) (env : KayoMap String KVal)
-    (fresh : env.get x = none) :
-    __kayo_fn_match_pat_fuel (k + 1) (.Var x) v env = .ok (some (env.insert x v)) := by
-  rw [match_pat_succ]
-  simp only [__kayo_body_match_pat, fresh]
-  rfl
+theorem extract_obj_grammar_block_dispatch (__k : Nat) (cur_nt : String) (ds : (List KGrammarItemDecl)) (toks : (List ObjTokSpec)) (raw_rls : (List (String × ((List KGrammarSym) × KGrammarRhs)))) (nt_params : (KayoMap String (List KParam))) (pmap : (KayoMap String (Int × String))) :
+    runFuel kayo_extract_obj_grammar_block_step __k (.call_extract_obj_grammar_block cur_nt ds toks raw_rls nt_params pmap) = tagOutcome kayo_extract_obj_grammar_blockOut.ret_extract_obj_grammar_block (__kayo_fn_extract_obj_grammar_block_fuel __k cur_nt ds toks raw_rls nt_params pmap) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [extract_obj_grammar_block_raw_succ, extract_obj_grammar_block_succ]
 
-theorem match_pat_Var_bound (k : Nat) (x : String) (v old : KVal) (env : KayoMap String KVal)
-    (bound : env.get x = some old) :
-    __kayo_fn_match_pat_fuel (k + 1) (.Var x) v env =
-      (do let same ← __kayo_fn_vals_eq old v; pure (if same then some env else none)) := by
-  rw [match_pat_succ]
-  simp only [__kayo_body_match_pat, bound]
-  cases __kayo_fn_vals_eq old v with
-  | ok b => cases b <;> rfl
-  | _ => rfl
+theorem extract_obj_grammar_block_return_tag (__k : Nat) (cur_nt : String) (ds : (List KGrammarItemDecl)) (toks : (List ObjTokSpec)) (raw_rls : (List (String × ((List KGrammarSym) × KGrammarRhs)))) (nt_params : (KayoMap String (List KParam))) (pmap : (KayoMap String (Int × String))) (__out : kayo_extract_obj_grammar_blockOut)
+    (__h : runFuel kayo_extract_obj_grammar_block_step __k (.call_extract_obj_grammar_block cur_nt ds toks raw_rls nt_params pmap) = .ok __out) :
+    ∃ __v : ((List ObjTokSpec) × ((List (String × ((List KGrammarSym) × KGrammarRhs))) × ((KayoMap String (List KParam)) × (KayoMap String (Int × String))))), __out = .ret_extract_obj_grammar_block __v ∧ __kayo_fn_extract_obj_grammar_block_fuel __k cur_nt ds toks raw_rls nt_params pmap = .ok __v := by
+  rw [extract_obj_grammar_block_dispatch] at __h
+  cases __r : __kayo_fn_extract_obj_grammar_block_fuel __k cur_nt ds toks raw_rls nt_params pmap <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
 
-theorem match_pat_Tuple (k : Nat) (p : KPat) (ps : KPatList) (v : KVal)
-    (env : KayoMap String KVal) :
-    __kayo_fn_match_pat_fuel (k + 1) (.Tuple p ps) v env =
-      __kayo_fn_match_tuple_pat_fuel k (p :: __kayo_fn_pat_list_vec ps) v env := by
-  rw [match_pat_succ]
-  simp only [__kayo_body_match_pat, List.cons_append, List.nil_append, KayoBody.finish,
-    KayoProg.run_finish, match_tuple_pat_request_eval]
-  cases __kayo_fn_match_tuple_pat_fuel k (p :: __kayo_fn_pat_list_vec ps) v env <;> rfl
+theorem extract_obj_grammar_block_request_eval {ε : Type} (__k : Nat) (cur_nt : String) (ds : (List KGrammarItemDecl)) (toks : (List ObjTokSpec)) (raw_rls : (List (String × ((List KGrammarSym) × KGrammarRhs)))) (nt_params : (KayoMap String (List KParam))) (pmap : (KayoMap String (Int × String))) :
+    KayoProg.eval (__kayo_req_extract_obj_grammar_block (ε := ε) cur_nt ds toks raw_rls nt_params pmap) (runFuel kayo_extract_obj_grammar_block_step __k) =
+      match __kayo_fn_extract_obj_grammar_block_fuel __k cur_nt ds toks raw_rls nt_params pmap with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_extract_obj_grammar_block KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, extract_obj_grammar_block_dispatch]
+  cases __kayo_fn_extract_obj_grammar_block_fuel __k cur_nt ds toks raw_rls nt_params pmap <;> rfl
 
-theorem match_tuple_pat_single (k : Nat) (p : KPat) (v : KVal) (env : KayoMap String KVal) :
-    __kayo_fn_match_tuple_pat_fuel (k + 1) [p] v env = __kayo_fn_match_pat_fuel k p v env := by
-  rw [match_tuple_pat_succ]
-  simp only [__kayo_body_match_tuple_pat, KayoBody.finish, KayoProg.run_finish, match_pat_request_eval]
-  cases __kayo_fn_match_pat_fuel k p v env <;> rfl
+theorem extract_obj_grammar_block_request_run (__k : Nat) (cur_nt : String) (ds : (List KGrammarItemDecl)) (toks : (List ObjTokSpec)) (raw_rls : (List (String × ((List KGrammarSym) × KGrammarRhs)))) (nt_params : (KayoMap String (List KParam))) (pmap : (KayoMap String (Int × String))) :
+    KayoProg.run (__kayo_req_extract_obj_grammar_block (ε := Empty) cur_nt ds toks raw_rls nt_params pmap) (runFuel kayo_extract_obj_grammar_block_step __k) = __kayo_fn_extract_obj_grammar_block_fuel __k cur_nt ds toks raw_rls nt_params pmap := by
+  unfold KayoProg.run
+  rw [extract_obj_grammar_block_request_eval]
+  cases __kayo_fn_extract_obj_grammar_block_fuel __k cur_nt ds toks raw_rls nt_params pmap <;> rfl
 
-theorem match_tuple_pat_pair (k : Nat) (p q : KPat) (a b : KVal) (env : KayoMap String KVal) :
-    __kayo_fn_match_tuple_pat_fuel (k + 1) [p, q] (.Tuple a b) env =
-      (do match ← __kayo_fn_match_pat_fuel k p a env with
-          | none => pure none
-          | some e => __kayo_fn_match_tuple_pat_fuel k [q] b e) := by
-  rw [match_tuple_pat_succ]
-  simp only [__kayo_body_match_tuple_pat, KayoBody.finish, KayoProg.run_finish,
-    KayoProg.eval_bind_op, match_pat_request_eval]
-  cases __kayo_fn_match_pat_fuel k p a env with
-  | ok opt =>
-    cases opt with
-    | none => rfl
-    | some e =>
-      simp only [KayoBody.opt, KayoProg.eval_opt, match_tuple_pat_request_eval, Bind.bind, Outcome.bind]
-      cases __kayo_fn_match_tuple_pat_fuel k [q] b e <;> rfl
-  | _ => rfl
 
 end KayoSpec

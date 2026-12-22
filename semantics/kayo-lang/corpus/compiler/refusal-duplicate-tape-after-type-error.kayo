@@ -1,0 +1,16 @@
+// Refusal: type error on rule write in Pass 2 takes precedence over Pass 3 `duplicate-tape` (`type-mismatch`).
+machine A {
+    tapes {
+        x: Int,
+    }
+}
+
+machine B refines A {
+    tapes {
+        x: Int,
+    }
+
+    rule r {
+        x: _ => "s",
+    }
+}
