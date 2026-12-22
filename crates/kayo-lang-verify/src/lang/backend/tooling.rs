@@ -364,7 +364,8 @@ fn type_uses_u256(ty: &TypeExpr) -> bool {
 
 fn wit_type(ty: &TypeExpr) -> String {
     match ty {
-        TypeExpr::Unit => "tuple<>".to_owned(),
+        // Type-level naturals are erased at the component boundary.
+        TypeExpr::Unit | TypeExpr::ConstNat(_) => "tuple<>".to_owned(),
         TypeExpr::Bool => "bool".to_owned(),
         TypeExpr::U8 => "u8".to_owned(),
         TypeExpr::U16 => "u16".to_owned(),

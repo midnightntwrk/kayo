@@ -211,6 +211,201 @@ pub enum TypeExpr {
     Tuple(Box<TypeExpr>, Box<TypeExpr>, bool),
     /// User-defined or generic type `Name` / `Name<T, ...>`
     Named(String, Vec<TypeExpr>),
+    /// Type-level natural number argument (e.g. `32` in `ChipAbi<32>`, `N + 1` in `BitVec<N + 1>`).
+    ConstNat(ConstNatExpr),
+}
+
+/// Canonical linear Presburger expression over `const N: Nat` generic parameters.
+///
+/// The value is `constant + Σ coeff·name` over the entries of `terms`.
+/// Every constructor and operation normalizes the representation:
+/// terms with a zero coefficient are removed and `terms` is kept sorted by name,
+/// so structural equality coincides with equality of linear forms
+/// (`N + 0 == N`, `(N + 1) - 1 == N`, `(N + 2) + (M - 2) == M + N`).
+/// Arithmetic is checked; an `i64` overflow yields `None` rather than wrapping.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(from = "ConstNatExprRepr")]
+pub struct ConstNatExpr {
+    constant: i64,
+    terms: BTreeMap<String, i64>,
+}
+
+/// Unnormalized serde representation of [`ConstNatExpr`]; normalized on deserialization.
+#[derive(Deserialize)]
+struct ConstNatExprRepr {
+    constant: i64,
+    terms: BTreeMap<String, i64>,
+}
+
+impl From<ConstNatExprRepr> for ConstNatExpr {
+    fn from(repr: ConstNatExprRepr) -> Self {
+        Self::from_parts(repr.constant, repr.terms)
+    }
+}
+
+impl ConstNatExpr {
+    /// Builds a normalized expression from a constant and `(name -> coeff)` terms,
+    /// dropping zero-coefficient terms.
+    #[must_use]
+    pub fn from_parts(constant: i64, mut terms: BTreeMap<String, i64>) -> Self {
+        terms.retain(|_, coeff| *coeff != 0);
+        Self { constant, terms }
+    }
+
+    /// Literal `n`; `None` when `n` exceeds `i64::MAX`.
+    #[must_use]
+    pub fn lit(n: u64) -> Option<Self> {
+        let constant = i64::try_from(n).ok()?;
+        Some(Self {
+            constant,
+            terms: BTreeMap::new(),
+        })
+    }
+
+    /// Single const parameter reference `name` (coefficient `1`).
+    #[must_use]
+    pub fn var(name: String) -> Self {
+        Self {
+            constant: 0,
+            terms: BTreeMap::from([(name, 1)]),
+        }
+    }
+
+    /// Constant part of the linear form.
+    #[must_use]
+    pub const fn constant(&self) -> i64 {
+        self.constant
+    }
+
+    /// Non-zero `(const_param_name -> coeff)` terms, sorted by name.
+    #[must_use]
+    pub const fn terms(&self) -> &BTreeMap<String, i64> {
+        &self.terms
+    }
+
+    /// `self + other`; `None` on `i64` overflow.
+    #[must_use]
+    pub fn add(&self, other: &Self) -> Option<Self> {
+        self.combine(other, 1)
+    }
+
+    /// `self - other`; `None` on `i64` overflow.
+    #[must_use]
+    pub fn sub(&self, other: &Self) -> Option<Self> {
+        self.combine(other, -1)
+    }
+
+    /// `k * self`; `None` on `i64` overflow.
+    #[must_use]
+    pub fn scale(&self, k: i64) -> Option<Self> {
+        let constant = self.constant.checked_mul(k)?;
+        let mut terms = BTreeMap::new();
+        for (name, coeff) in &self.terms {
+            terms.insert(name.clone(), coeff.checked_mul(k)?);
+        }
+        Some(Self::from_parts(constant, terms))
+    }
+
+    fn combine(&self, other: &Self, sign: i64) -> Option<Self> {
+        let constant = self
+            .constant
+            .checked_add(other.constant.checked_mul(sign)?)?;
+        let mut terms = self.terms.clone();
+        for (name, coeff) in &other.terms {
+            let delta = coeff.checked_mul(sign)?;
+            let slot = terms.entry(name.clone()).or_insert(0);
+            *slot = slot.checked_add(delta)?;
+        }
+        Some(Self::from_parts(constant, terms))
+    }
+
+    /// Evaluates under `env`; `None` when a parameter is unbound,
+    /// the result is negative or exceeds `u64::MAX`, or an intermediate overflows.
+    #[must_use]
+    pub fn eval(&self, env: &BTreeMap<String, u64>) -> Option<u64> {
+        let mut acc = i128::from(self.constant);
+        for (name, coeff) in &self.terms {
+            let value = i128::from(*env.get(name)?);
+            acc = acc.checked_add(i128::from(*coeff).checked_mul(value)?)?;
+        }
+        u64::try_from(acc).ok()
+    }
+
+    /// Literal value when the expression has no parameter terms and a non-negative constant.
+    #[must_use]
+    pub fn is_lit(&self) -> Option<u64> {
+        if self.terms.is_empty() {
+            u64::try_from(self.constant).ok()
+        } else {
+            None
+        }
+    }
+
+    /// Const parameter names referenced with a non-zero coefficient, sorted.
+    pub fn vars(&self) -> impl Iterator<Item = &str> {
+        self.terms.keys().map(String::as_str)
+    }
+
+    /// Substitutes const parameters by linear expressions: every term `coeff·name` for which
+    /// `lookup(name)` returns `Some(e)` is replaced by `coeff·e`; other terms are kept.
+    /// `None` on `i64` overflow.
+    #[must_use]
+    pub fn subst(&self, mut lookup: impl FnMut(&str) -> Option<Self>) -> Option<Self> {
+        let mut out = Self {
+            constant: self.constant,
+            terms: BTreeMap::new(),
+        };
+        for (name, coeff) in &self.terms {
+            let replacement = lookup(name).unwrap_or_else(|| Self::var(name.clone()));
+            out = out.add(&replacement.scale(*coeff)?)?;
+        }
+        Some(out)
+    }
+
+    /// Renames const parameters via `rename`, merging terms that map to the same name.
+    /// `None` on `i64` overflow while merging.
+    #[must_use]
+    pub fn rename_vars(&self, mut rename: impl FnMut(&str) -> String) -> Option<Self> {
+        let mut terms: BTreeMap<String, i64> = BTreeMap::new();
+        for (name, coeff) in &self.terms {
+            let slot = terms.entry(rename(name)).or_insert(0);
+            *slot = slot.checked_add(*coeff)?;
+        }
+        Some(Self::from_parts(self.constant, terms))
+    }
+}
+
+impl std::fmt::Display for ConstNatExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut first = true;
+        for (name, coeff) in &self.terms {
+            let magnitude = coeff.unsigned_abs();
+            if first {
+                if *coeff < 0 {
+                    f.write_str("-")?;
+                }
+            } else if *coeff < 0 {
+                f.write_str(" - ")?;
+            } else {
+                f.write_str(" + ")?;
+            }
+            if magnitude == 1 {
+                f.write_str(name)?;
+            } else {
+                write!(f, "{magnitude} * {name}")?;
+            }
+            first = false;
+        }
+        if first {
+            write!(f, "{}", self.constant)
+        } else if self.constant > 0 {
+            write!(f, " + {}", self.constant)
+        } else if self.constant < 0 {
+            write!(f, " - {}", self.constant.unsigned_abs())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl TypeExpr {
@@ -2519,4 +2714,132 @@ pub fn expr_any(expr: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
         }
     });
     found
+}
+
+#[cfg(test)]
+mod const_nat_tests {
+    use super::ConstNatExpr;
+    use std::collections::BTreeMap;
+
+    fn lit(n: u64) -> ConstNatExpr {
+        ConstNatExpr::lit(n).expect("literal fits")
+    }
+
+    fn var(name: &str) -> ConstNatExpr {
+        ConstNatExpr::var(name.to_owned())
+    }
+
+    #[test]
+    fn zero_coefficients_normalize_away() {
+        let n = var("N");
+        assert_eq!(n.add(&lit(0)).expect("no overflow"), n);
+        let n1 = n.add(&lit(1)).expect("no overflow");
+        assert_eq!(n1.sub(&lit(1)).expect("no overflow"), n);
+        assert_eq!(n.sub(&n).expect("no overflow"), lit(0));
+        assert!(n.sub(&n).expect("no overflow").terms().is_empty());
+        assert_eq!(n.scale(0).expect("no overflow"), lit(0));
+        assert_eq!(
+            ConstNatExpr::from_parts(3, BTreeMap::from([("N".to_owned(), 0)])),
+            lit(3)
+        );
+    }
+
+    #[test]
+    fn linear_forms_are_canonical() {
+        let n = var("N");
+        let m = var("M");
+        let lhs = n
+            .add(&lit(2))
+            .and_then(|a| a.add(&m.sub(&lit(2))?))
+            .expect("no overflow");
+        assert_eq!(lhs, m.add(&n).expect("no overflow"));
+        assert_eq!(lhs, n.add(&m).expect("no overflow"));
+        let two_n_minus_n = n.scale(2).and_then(|a| a.sub(&n)).expect("no overflow");
+        assert_eq!(two_n_minus_n, n);
+        assert_eq!(n.scale(3).expect("no overflow").terms().get("N"), Some(&3));
+    }
+
+    #[test]
+    fn eval_and_is_lit() {
+        let expr = var("N")
+            .scale(2)
+            .and_then(|a| a.add(&lit(1)))
+            .and_then(|a| a.sub(&var("M")))
+            .expect("no overflow");
+        let env = BTreeMap::from([("N".to_owned(), 5), ("M".to_owned(), 3)]);
+        assert_eq!(expr.eval(&env), Some(8));
+        let env_neg = BTreeMap::from([("N".to_owned(), 0), ("M".to_owned(), 3)]);
+        assert_eq!(expr.eval(&env_neg), None);
+        assert_eq!(expr.eval(&BTreeMap::new()), None);
+        assert_eq!(expr.is_lit(), None);
+        assert_eq!(lit(32).is_lit(), Some(32));
+        assert_eq!(lit(32).eval(&BTreeMap::new()), Some(32));
+        assert_eq!(lit(0).sub(&lit(1)).expect("no overflow").is_lit(), None);
+        assert_eq!(ConstNatExpr::lit(u64::MAX), None);
+    }
+
+    #[test]
+    fn overflow_is_checked() {
+        let big = lit(u64::try_from(i64::MAX).expect("fits"));
+        assert_eq!(big.add(&lit(1)), None);
+        assert_eq!(var("N").scale(i64::MAX).and_then(|a| a.scale(2)), None);
+    }
+
+    #[test]
+    fn display_formatting() {
+        let n = var("N");
+        assert_eq!(lit(32).to_string(), "32");
+        assert_eq!(n.add(&lit(1)).expect("ok").to_string(), "N + 1");
+        assert_eq!(n.sub(&lit(1)).expect("ok").to_string(), "N - 1");
+        assert_eq!(n.to_string(), "N");
+        assert_eq!(lit(0).sub(&n).expect("ok").to_string(), "-N");
+        let expr = n
+            .scale(2)
+            .and_then(|a| a.sub(&var("A").scale(3)?))
+            .expect("ok");
+        assert_eq!(expr.to_string(), "-3 * A + 2 * N");
+        assert_eq!(var("M").sub(&n).expect("ok").to_string(), "M - N");
+        assert_eq!(lit(0).sub(&lit(4)).expect("ok").to_string(), "-4");
+    }
+
+    #[test]
+    fn subst_is_linear() {
+        // (2 * N + M + 1)[N := K + 3] == 2 * K + M + 7
+        let expr = var("N")
+            .scale(2)
+            .and_then(|a| a.add(&var("M")))
+            .and_then(|a| a.add(&lit(1)))
+            .expect("ok");
+        let k3 = var("K").add(&lit(3)).expect("ok");
+        let out = expr.subst(|n| (n == "N").then(|| k3.clone())).expect("ok");
+        let want = var("K")
+            .scale(2)
+            .and_then(|a| a.add(&var("M")))
+            .and_then(|a| a.add(&lit(7)))
+            .expect("ok");
+        assert_eq!(out, want);
+        // (N + 1)[N := M - 1] == M
+        let n1 = var("N").add(&lit(1)).expect("ok");
+        let m_1 = var("M").sub(&lit(1)).expect("ok");
+        assert_eq!(n1.subst(|_| Some(m_1.clone())).expect("ok"), var("M"));
+    }
+
+    #[test]
+    fn rename_vars_merges_and_normalizes() {
+        let expr = var("A").sub(&var("B")).expect("ok");
+        assert_eq!(expr.rename_vars(|_| "X".to_owned()).expect("ok"), lit(0));
+        let renamed = expr.rename_vars(|s| format!("${s}")).expect("ok");
+        assert_eq!(renamed.vars().collect::<Vec<_>>(), vec!["$A", "$B"]);
+    }
+
+    #[test]
+    fn serde_roundtrip_normalizes() {
+        let expr = var("N").add(&lit(1)).expect("ok");
+        let json = serde_json::to_string(&expr).expect("serialize");
+        let back: ConstNatExpr = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, expr);
+        let raw: ConstNatExpr =
+            serde_json::from_str(r#"{"constant":2,"terms":{"N":0,"M":1}}"#).expect("deserialize");
+        assert_eq!(raw, var("M").add(&lit(2)).expect("ok"));
+    }
 }

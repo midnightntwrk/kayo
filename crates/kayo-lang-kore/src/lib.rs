@@ -535,6 +535,7 @@ fn format_type_expr(ty: &kayo_lang_core::lang::core_ir::TypeExpr) -> String {
                 format!("{n}<{}>", ps.join(", "))
             }
         }
+        TypeExpr::ConstNat(expr) => expr.to_string(),
     }
 }
 

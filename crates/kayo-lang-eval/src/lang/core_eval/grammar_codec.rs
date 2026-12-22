@@ -626,7 +626,12 @@ fn synth_vals_for_type(
                 }
             }
         }
-        TypeExpr::Trace(_) | TypeExpr::Pool(_) | TypeExpr::Tuple(_, _, _) | TypeExpr::Named(_, _) => {}
+        // Type-level naturals index types and have no runtime inhabitants.
+        TypeExpr::Trace(_)
+        | TypeExpr::Pool(_)
+        | TypeExpr::Tuple(_, _, _)
+        | TypeExpr::Named(_, _)
+        | TypeExpr::ConstNat(_) => {}
     }
 }
 

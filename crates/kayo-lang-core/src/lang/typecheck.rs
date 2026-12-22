@@ -815,6 +815,17 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             T::Tuple(a, b, flat) => tuple(sub(a), sub(b), *flat),
+            // Type-level naturals are rigid indices compared by their canonical linear form; a
+            // lone const parameter reuses any binding already in scope.
+            T::ConstNat(expr) => {
+                let lone_var = match expr.terms().first_key_value() {
+                    Some((v, 1)) if expr.constant() == 0 && expr.terms().len() == 1 => Some(v),
+                    _ => None,
+                };
+                lone_var
+                    .and_then(|v| vars.get(v).cloned())
+                    .unwrap_or_else(|| Ty::Param(expr.to_string()))
+            }
             T::Named(n, ts) => {
                 let args = || ts.iter().map(sub).collect();
                 if let Some(v) = vars.get(n) {
@@ -882,6 +893,12 @@ impl<'a> TypeChecker<'a, '_> {
             | T::U256
             | T::F32
             | T::F64 => Ok(()),
+            T::ConstNat(expr) => {
+                match expr.vars().find(|v| !self.active_type_params.contains(*v)) {
+                    Some(v) => Err(mismatch(sp, format!("unknown const parameter `{v}`"))),
+                    None => Ok(()),
+                }
+            }
             T::List(a) | T::Set(a) | T::Option(a) => self.validate_type_expr(a, sp),
             T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
                 self.validate_type_expr(a, sp)?;

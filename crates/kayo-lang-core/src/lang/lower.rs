@@ -2559,6 +2559,10 @@ fn verify_type_expr(
         | TypeExpr::F64
         | TypeExpr::Str
         | TypeExpr::Bytes => Ok(()),
+        TypeExpr::ConstNat(expr) => match expr.vars().find(|v| !params.iter().any(|p| p == v)) {
+            Some(v) => Err(invalid(&format!("unbound const parameter {v}"))),
+            None => Ok(()),
+        },
         TypeExpr::Option(t)
         | TypeExpr::List(t)
         | TypeExpr::Set(t)

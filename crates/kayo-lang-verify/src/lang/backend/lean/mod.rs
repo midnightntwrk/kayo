@@ -26,6 +26,7 @@ pub(crate) mod prelude;
 pub(crate) mod project;
 pub use project::TOOLCHAIN;
 
+use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad};
 use crate::lang::backend::lean::machine::emit_lean_machine;
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
@@ -1091,6 +1092,45 @@ pub(super) fn lean_type(ty: &TypeExpr) -> String {
                 format!("({n} {})", mapped.join(" "))
             }
         }
+        TypeExpr::ConstNat(expr) => lean_const_nat(expr),
+    }
+}
+
+/// Renders a type-level natural as a Lean `Nat` term. Forms with a negative coefficient or
+/// constant are evaluated in `Int` and truncated with `Int.toNat`, so they never depend on
+/// Lean's truncating `Nat` subtraction order.
+fn lean_const_nat(expr: &ConstNatExpr) -> String {
+    if let Some(n) = expr.is_lit() {
+        return n.to_string();
+    }
+    let nonneg = expr.constant() >= 0 && expr.terms().values().all(|c| *c > 0);
+    if nonneg {
+        let mut parts: Vec<String> = expr
+            .terms()
+            .iter()
+            .map(|(name, coeff)| {
+                if *coeff == 1 {
+                    name.clone()
+                } else {
+                    format!("{coeff} * {name}")
+                }
+            })
+            .collect();
+        if expr.constant() > 0 {
+            parts.push(expr.constant().to_string());
+        }
+        match parts.as_slice() {
+            [only] => only.clone(),
+            _ => format!("({})", parts.join(" + ")),
+        }
+    } else {
+        let mut parts: Vec<String> = expr
+            .terms()
+            .iter()
+            .map(|(name, coeff)| format!("({coeff}) * ({name} : Int)"))
+            .collect();
+        parts.push(format!("({})", expr.constant()));
+        format!("(Int.toNat ({}))", parts.join(" + "))
     }
 }
 

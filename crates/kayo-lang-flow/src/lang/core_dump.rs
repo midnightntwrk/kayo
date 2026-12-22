@@ -52,6 +52,11 @@ fn signature(t: &D) -> Dump {
         D::Set(a) => app("Set", &signature(a)?),
         D::Named(n, ts) => app(&format!("Named {n}"), &many(ts, signature)?),
         D::Trace(_) | D::Pool(_) => return Err("machine signature"),
+        D::ConstNat(e) => {
+            let mut parts = vec![e.constant().to_string()];
+            parts.extend(e.terms().iter().map(|(v, c)| format!("({v} {c})")));
+            app("ConstNat", &parts.join(" "))
+        }
         D::Unit | D::Bool | D::Str | D::Bytes | D::F32 | D::F64 => format!("{t:?}"),
         D::Int | D::I64 | D::U8 | D::U16 | D::U32 | D::U64 | D::U256 => {
             format!("{:?}", IntWidth::from_type(t))

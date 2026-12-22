@@ -3,8 +3,8 @@
 
 use super::ast::DeclNamespace as Ns;
 use super::ast::{
-    DeclKey, Expr, FieldDecl, HookBind, HookDecl, LawBody, MachineItem, Param, Pat, Program,
-    QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, TapeDecl, TopItem, TypeExpr,
+    ConstNatExpr, DeclKey, Expr, FieldDecl, HookBind, HookDecl, LawBody, MachineItem, Param, Pat,
+    Program, QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, TapeDecl, TopItem, TypeExpr,
     VariantDecl, VariantKind, WhereClause,
 };
 use super::{LangError, Span};
@@ -322,6 +322,17 @@ pub fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
         TypeExpr::Result(x, y) | TypeExpr::Map(x, y) | TypeExpr::Tuple(x, y, ..) => {
             substitute(x, params, args);
             substitute(y, params, args);
+        }
+        TypeExpr::ConstNat(expr) => {
+            let substituted = expr.subst(|name| {
+                let i = params.iter().position(|p| p == name)?;
+                match args.get(i)? {
+                    TypeExpr::ConstNat(arg) => Some(arg.clone()),
+                    TypeExpr::Named(n, ts) if ts.is_empty() => Some(ConstNatExpr::var(n.clone())),
+                    _ => None,
+                }
+            });
+            *t = substituted.map_or_else(unknown_type, TypeExpr::ConstNat);
         }
         TypeExpr::Bool
         | TypeExpr::U8
@@ -1225,7 +1236,10 @@ impl NameResolver<'_, '_> {
                 self.ty(a, span)?;
                 self.ty(b, span)
             }
-            TypeExpr::Bool
+            // Const parameter names are declaration-local generic binders, not module-level
+            // declarations, so there is nothing to resolve across modules.
+            TypeExpr::ConstNat(_)
+            | TypeExpr::Bool
             | TypeExpr::U8
             | TypeExpr::U16
             | TypeExpr::U32

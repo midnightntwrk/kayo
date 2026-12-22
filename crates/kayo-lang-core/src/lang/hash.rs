@@ -614,6 +614,15 @@ impl CanonEncode for TypeExpr {
                 sink.write_str(name);
                 sink.write_slice(args);
             }
+            Self::ConstNat(expr) => {
+                sink.write_tag(22);
+                sink.write_i128(i128::from(expr.constant()));
+                sink.write_usize(expr.terms().len());
+                for (name, coeff) in expr.terms() {
+                    sink.write_str(name);
+                    sink.write_i128(i128::from(*coeff));
+                }
+            }
         }
     }
 }

@@ -24,6 +24,7 @@ use crate::lang::core_ir::{
     Param, Pat, QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff,
     TestDecl, TryKind, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause,
 };
+use crate::lang::ast::ConstNatExpr;
 use crate::lang::hash::{CanonEncode as _, CanonSink};
 
 /// Schema version of canonical Core-IR framing.
@@ -1222,6 +1223,33 @@ fn encode_type_expr(sink: &mut CanonSink, ty: &TypeExpr, ty_params: &TypeParamRe
                 }
             }
         }
+        TypeExpr::ConstNat(expr) => encode_const_nat_expr(sink, expr, ty_params),
+    }
+}
+
+/// Encodes a canonical [`ConstNatExpr`] with const generic parameters alpha-renamed to their
+/// positional index; terms are re-sorted by renamed key so the encoding is alpha-invariant.
+fn encode_const_nat_expr(sink: &mut CanonSink, expr: &ConstNatExpr, ty_params: &TypeParamRenamer) {
+    sink.write_tag(24);
+    sink.write_i128(i128::from(expr.constant()));
+    let terms: BTreeMap<Result<u32, &str>, i64> = expr
+        .terms()
+        .iter()
+        .map(|(name, coeff)| (ty_params.lookup(name).ok_or(String::as_str(name)), *coeff))
+        .collect();
+    sink.write_usize(terms.len());
+    for (key, coeff) in terms {
+        match key {
+            Ok(param_idx) => {
+                sink.write_tag(0);
+                sink.write_u32(param_idx);
+            }
+            Err(name) => {
+                sink.write_tag(1);
+                sink.write_str(name);
+            }
+        }
+        sink.write_i128(i128::from(coeff));
     }
 }
 
@@ -3139,7 +3167,8 @@ fn collect_type_expr_deps(
         | TypeExpr::F64
         | TypeExpr::Int
         | TypeExpr::Str
-        | TypeExpr::Bytes => {}
+        | TypeExpr::Bytes
+        | TypeExpr::ConstNat(_) => {}
         TypeExpr::Option(a)
         | TypeExpr::List(a)
         | TypeExpr::Trace(a)
@@ -4065,6 +4094,40 @@ mod tests {
     use crate::lang::{elaborate_spec, load_program_with_imports};
 
     use super::*;
+
+    fn const_nat_digest(expr: &TypeExpr, params: &[&str]) -> ContentDigest {
+        let params: Vec<String> = params.iter().map(|p| (*p).to_owned()).collect();
+        let mut sink = CanonSink::new(b"const-nat-test");
+        encode_type_expr(&mut sink, expr, &TypeParamRenamer::from_params(&params));
+        sink.finish()
+    }
+
+    #[test]
+    fn const_nat_type_args_hash_alpha_invariantly() {
+        let lin = |terms: &[(&str, i64)], c: i64| {
+            TypeExpr::ConstNat(ConstNatExpr::from_parts(
+                c,
+                terms.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect(),
+            ))
+        };
+        // `<const B, const A> => A + 2 * B + 1` vs `<const X, const Y> => 2 * X + Y + 1`.
+        let ab = const_nat_digest(&lin(&[("A", 1), ("B", 2)], 1), &["B", "A"]);
+        let xy = const_nat_digest(&lin(&[("Y", 1), ("X", 2)], 1), &["X", "Y"]);
+        assert_eq!(ab, xy);
+        // Swapping which positional parameter carries which coefficient changes the digest.
+        let swapped = const_nat_digest(&lin(&[("X", 1), ("Y", 2)], 1), &["X", "Y"]);
+        assert_ne!(ab, swapped);
+        // Free (non-parameter) names are hashed by name.
+        assert_ne!(
+            const_nat_digest(&lin(&[("N", 1)], 0), &[]),
+            const_nat_digest(&lin(&[("M", 1)], 0), &[])
+        );
+        // A const literal never collides with a bound parameter.
+        assert_ne!(
+            const_nat_digest(&lin(&[], 0), &["N"]),
+            const_nat_digest(&lin(&[("N", 1)], 0), &["N"])
+        );
+    }
 
     fn fn_key(name: &str) -> DeclKey {
         (DeclNamespace::Value, name.to_owned())

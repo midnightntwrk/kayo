@@ -507,6 +507,15 @@ pub fn rust_type(ty: &TypeExpr) -> String {
                 format!("{n}<{}>", mapped.join(", "))
             }
         }
+        // Rust const-generic argument: literals and lone parameters are bare, compound linear
+        // forms use a braced const expression.
+        TypeExpr::ConstNat(expr) => match expr.is_lit() {
+            Some(n) => n.to_string(),
+            None => match expr.terms().first_key_value() {
+                Some((v, 1)) if expr.constant() == 0 && expr.terms().len() == 1 => v.clone(),
+                _ => format!("{{ {expr} }}"),
+            },
+        },
     }
 }
 

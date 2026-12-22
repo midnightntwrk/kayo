@@ -31,6 +31,7 @@ pub fn type_linearity(ty: &TypeExpr, struct_lin: &BTreeMap<String, Linearity>) -
         // linear tape; extracting linear fields from `t.last.tapes` is already blocked by
         // `linear-field-borrow`.
         TypeExpr::Trace(_)
+        | TypeExpr::ConstNat(_)
         | TypeExpr::Bool
         | TypeExpr::U8
         | TypeExpr::U16
