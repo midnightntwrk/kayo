@@ -285,6 +285,8 @@ pub(crate) struct Declarations<'a> {
     pub(crate) methods: BTreeMap<(&'a str, &'a str), TypeExpr>,
     pub(crate) tapes: BTreeMap<(&'a str, &'a str), &'a TypeExpr>,
     pub(crate) groups: BTreeMap<&'a str, &'a [TapeDecl]>,
+    /// `(machine, rule)` pairs removed by `remove rule`; inheritance never resurrects them.
+    pub(crate) removed_rules: BTreeSet<(&'a str, &'a str)>,
 }
 
 pub(crate) fn unknown_type() -> TypeExpr {
@@ -400,7 +402,9 @@ impl<'a> Declarations<'a> {
                                 );
                             }
                             MachineItem::Tapes(ts, _) => this.add_tapes(&m.name, ts),
-                            MachineItem::RemoveRule(..) => {}
+                            MachineItem::RemoveRule(rname, _) => {
+                                this.removed_rules.insert((&m.name, rname));
+                            }
                         }
                     }
                     if m.refines.is_none() {
@@ -518,10 +522,11 @@ impl<'a> Declarations<'a> {
         for (k, t) in tapes {
             self.tapes.entry(k).or_insert(t);
         }
+        let removed = |method: &str| self.removed_rules.contains(&(name, method));
         let methods = self
             .methods
             .iter()
-            .filter(|((owner, _), _)| *owner == base)
+            .filter(|((owner, method), _)| *owner == base && !removed(*method))
             .map(|((_, method), t)| ((name, *method), t.clone()))
             .collect::<Vec<_>>();
         for (k, t) in methods {
@@ -530,7 +535,7 @@ impl<'a> Declarations<'a> {
         let rules = self
             .rules
             .iter()
-            .filter(|((owner, _), _)| *owner == base)
+            .filter(|((owner, method), _)| *owner == base && !removed(*method))
             .map(|((_, method), &r)| ((name, *method), r))
             .collect::<Vec<_>>();
         for (k, r) in rules {

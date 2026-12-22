@@ -8,7 +8,7 @@ use super::synth::{
     classify_and_synthesize_tape, ensure_effect_handled_rule_synthesized,
     ensure_machine_synthesized, ensure_pool_synthesized,
 };
-use super::{SubmachineContext, TapeKind, rule_is_guarded};
+use super::{SubmachineContext, TapeKind, rule_is_guarded, state_enum_name};
 use crate::lang::ast::{Expr, FieldPat, Pat, RuleDecl, StateExpr, TypeExpr, WhereClause};
 use crate::lang::check::state_pat_name;
 use crate::lang::core_ir::CoreTape;
@@ -54,9 +54,36 @@ impl LoweredExpr {
             elem_states: Vec::new(),
         }
     }
+
+    fn unknown(expr: Expr) -> Self {
+        Self {
+            expr,
+            kind: TapeKind::Unknown,
+            state: None,
+            elem_states: Vec::new(),
+        }
+    }
 }
 
-pub(super) fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
+/// Post-state of a sub-machine tape after committing `le`: an untracked (`None`) state set on a
+/// stateful sub-machine is ⊤, never the entry state.
+fn committed_sub_state(
+    kind: Option<&TapeKind>,
+    le_state: Option<BTreeSet<String>>,
+    ctx: &SubmachineContext<'_>,
+) -> Option<BTreeSet<String>> {
+    let Some(TapeKind::SubMachine(mname)) = kind else {
+        return None;
+    };
+    le_state.or_else(|| {
+        ctx.machines
+            .get(mname)
+            .filter(|m| !m.states.is_empty())
+            .map(all_machine_states)
+    })
+}
+
+pub(crate) fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
     match se {
         StateExpr::Unit(s) | StateExpr::Tuple(s, _) | StateExpr::Struct(s, _) => {
             out.insert(s.clone());
@@ -317,9 +344,7 @@ fn lower_else_arm(
             ElseItem::Update(tape, e, sp) => {
                 let kind = tape_kinds.get(tape);
                 let le = lower_expr(e, kind, &branch, ctx)?;
-                if let Some(TapeKind::SubMachine(_)) = kind
-                    && let Some(sts) = le.state
-                {
+                if let Some(sts) = committed_sub_state(kind, le.state, ctx) {
                     edge.post_sub.insert(tape.clone(), sts);
                 }
                 let expr = prune_terminal_pool(le.expr, kind, e.span(), ctx);
@@ -479,9 +504,7 @@ fn check_and_lower_rule(
         if let Some(after) = &d.after {
             let le = lower_expr(after, expected_kind, &env, ctx)?;
             let expr = prune_terminal_pool(le.expr, expected_kind, after.span(), ctx);
-            if let Some(TapeKind::SubMachine(_)) = expected_kind
-                && let Some(sts) = le.state
-            {
+            if let Some(sts) = committed_sub_state(expected_kind, le.state, ctx) {
                 post_sub.insert(d.tape.clone(), sts);
             }
             d.after = Some(expr);
@@ -516,7 +539,7 @@ fn try_lower_submachine_diff_pat(
     if m.states.is_empty() {
         return None;
     }
-    let state_enum = format!("{mname}__State");
+    let state_enum = state_enum_name(mname, ctx.machines);
     let inst_name = format!("{mname}__Inst");
     match pat {
         Pat::Ctor {
@@ -818,14 +841,11 @@ fn lower_expr(
                     ),
                 ));
             }
-            Ok(LoweredExpr::plain(
-                Expr::Field {
-                    base: Box::new(lb.expr),
-                    field: field.clone(),
-                    span: *span,
-                },
-                TypeExpr::Unit,
-            ))
+            Ok(LoweredExpr::unknown(Expr::Field {
+                base: Box::new(lb.expr),
+                field: field.clone(),
+                span: *span,
+            }))
         }
 
         // `sub is SubMachine::StatePat` -> `sub.__state is SubMachine__State::StatePat`
@@ -836,7 +856,7 @@ fn lower_expr(
         } => {
             let li = lower_expr(inner, None, env, ctx)?;
             if let TapeKind::SubMachine(mname) = &li.kind
-                && let Some(new_pat) = rewrite_submachine_state_pat(pat, mname)
+                && let Some(new_pat) = rewrite_submachine_state_pat(pat, mname, ctx.machines)
             {
                 return Ok(LoweredExpr::plain(
                     Expr::IsPat {
@@ -876,7 +896,7 @@ fn lower_expr(
                     struct_fields.push((
                         "__state".to_owned(),
                         Expr::QualCall {
-                            ns: format!("{machine}__State"),
+                            ns: state_enum_name(machine, ctx.machines),
                             op: first_st.name.clone(),
                             args: None,
                             span: *span,
@@ -1169,7 +1189,12 @@ fn lower_expr(
             let kind = match lx.kind {
                 TapeKind::SubMachine(m) => TapeKind::OptSubMachine(m),
                 TapeKind::Tuple(ks) => TapeKind::OptTuple(ks),
-                _ => TapeKind::Plain(TypeExpr::Unit),
+                TapeKind::Plain(_) => TapeKind::Plain(TypeExpr::Unit),
+                TapeKind::Unknown
+                | TapeKind::MapSubMachine(..)
+                | TapeKind::PoolSubMachine(_)
+                | TapeKind::OptSubMachine(_)
+                | TapeKind::OptTuple(_) => TapeKind::Unknown,
             };
             Ok(LoweredExpr {
                 expr: Expr::Some(Box::new(lx.expr), *span),
@@ -1190,10 +1215,29 @@ fn lower_expr(
             Expr::Err(Box::new(lower_expr(x, None, env, ctx)?.expr), *span),
             TypeExpr::Unit,
         )),
-        Expr::Try(x, span) => Ok(LoweredExpr::plain(
-            Expr::Try(Box::new(lower_expr(x, None, env, ctx)?.expr), *span),
-            TypeExpr::Unit,
-        )),
+        Expr::Try(x, span) => {
+            let lx = lower_expr(x, None, env, ctx)?;
+            let expr = Expr::Try(Box::new(lx.expr), *span);
+            Ok(match lx.kind {
+                TapeKind::OptSubMachine(m) => LoweredExpr::submachine(
+                    expr,
+                    m,
+                    lx.elem_states.into_iter().next().flatten(),
+                ),
+                TapeKind::OptTuple(ks) => LoweredExpr {
+                    expr,
+                    kind: TapeKind::Tuple(ks),
+                    state: None,
+                    elem_states: lx.elem_states,
+                },
+                TapeKind::Plain(_) => LoweredExpr::plain(expr, TypeExpr::Unit),
+                TapeKind::Unknown
+                | TapeKind::SubMachine(_)
+                | TapeKind::MapSubMachine(..)
+                | TapeKind::PoolSubMachine(_)
+                | TapeKind::Tuple(_) => LoweredExpr::unknown(expr),
+            })
+        }
         Expr::Discard(x, span) => Ok(LoweredExpr::plain(
             Expr::Discard(Box::new(lower_expr(x, None, env, ctx)?.expr), *span),
             TypeExpr::Unit,
@@ -1218,14 +1262,11 @@ fn lower_expr(
             for a in args {
                 nargs.push(lower_expr(a, None, env, ctx)?.expr);
             }
-            Ok(LoweredExpr::plain(
-                Expr::Call {
-                    callee: callee.clone(),
-                    args: nargs,
-                    span: *span,
-                },
-                TypeExpr::Unit,
-            ))
+            Ok(LoweredExpr::unknown(Expr::Call {
+                callee: callee.clone(),
+                args: nargs,
+                span: *span,
+            }))
         }
         Expr::StructLit {
             name,
@@ -1273,21 +1314,34 @@ fn lower_expr(
         }
         Expr::Assert { cond, rest, span } => {
             let lc = lower_expr(cond, None, env, ctx)?;
-            let lr = match rest {
-                Some(r) => Some(Box::new(lower_expr(r, expected, env, ctx)?.expr)),
-                None => None,
+            let Some(r) = rest else {
+                return Ok(LoweredExpr::plain(
+                    Expr::Assert {
+                        cond: Box::new(lc.expr),
+                        rest: None,
+                        span: *span,
+                    },
+                    TypeExpr::Unit,
+                ));
             };
-            Ok(LoweredExpr::plain(
-                Expr::Assert {
+            let lr = lower_expr(r, expected, env, ctx)?;
+            Ok(LoweredExpr {
+                expr: Expr::Assert {
                     cond: Box::new(lc.expr),
-                    rest: lr,
+                    rest: Some(Box::new(lr.expr)),
                     span: *span,
                 },
-                TypeExpr::Unit,
-            ))
+                kind: lr.kind,
+                state: lr.state,
+                elem_states: lr.elem_states,
+            })
         }
         Expr::Lambda { params, body, span } => {
-            let lb = lower_expr(body, None, env, ctx)?;
+            let mut inner = env.clone();
+            for p in params {
+                unbind_pat_env(p, &mut inner);
+            }
+            let lb = lower_expr(body, None, &inner, ctx)?;
             Ok(LoweredExpr::plain(
                 Expr::Lambda {
                     params: params.clone(),
@@ -1297,10 +1351,79 @@ fn lower_expr(
                 TypeExpr::Unit,
             ))
         }
-        other => {
-            let _ = sp;
-            Ok(LoweredExpr::plain(other.clone(), TypeExpr::Unit))
+        Expr::Forall {
+            var,
+            list_id,
+            pred,
+            span,
         }
+        | Expr::Exists {
+            var,
+            list_id,
+            pred,
+            span,
+        } => {
+            let mut inner = env.clone();
+            inner.kinds.remove(var);
+            inner.states.remove(var);
+            inner.opt_states.remove(var);
+            let lp = lower_expr(pred, None, &inner, ctx)?.expr;
+            let (var, list_id, pred, span) = (var.clone(), list_id.clone(), Box::new(lp), *span);
+            Ok(LoweredExpr::plain(
+                if matches!(expr, Expr::Forall { .. }) {
+                    Expr::Forall {
+                        var,
+                        list_id,
+                        pred,
+                        span,
+                    }
+                } else {
+                    Expr::Exists {
+                        var,
+                        list_id,
+                        pred,
+                        span,
+                    }
+                },
+                TypeExpr::Bool,
+            ))
+        }
+        Expr::Pipe { lhs, rhs, span } => Ok(LoweredExpr::unknown(Expr::Pipe {
+            lhs: Box::new(lower_expr(lhs, None, env, ctx)?.expr),
+            rhs: Box::new(lower_expr(rhs, None, env, ctx)?.expr),
+            span: *span,
+        })),
+        Expr::TupleList(es, span) => {
+            let mut nes = Vec::with_capacity(es.len());
+            for e in es {
+                nes.push(lower_expr(e, None, env, ctx)?.expr);
+            }
+            Ok(LoweredExpr::unknown(Expr::TupleList(nes, *span)))
+        }
+        Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Float(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::None(_)
+        | Expr::QualCall { args: None, .. } => Ok(LoweredExpr::plain(expr.clone(), TypeExpr::Unit)),
+        Expr::Unconstrained(..) | Expr::MachineRun { .. } | Expr::TemporalMatch { .. } => {
+            let _ = sp;
+            Ok(LoweredExpr::unknown(expr.clone()))
+        }
+    }
+}
+
+/// Remove every binder of `pat` from `env`, so that a pattern binder shadows any tracked
+/// sub-machine variable of the same name.
+fn unbind_pat_env(pat: &Pat, env: &mut RuleEnv) {
+    let mut names = Vec::new();
+    let _ = crate::lang::usefulness::collect_binders(pat, &mut names, &mut false, &|_| Ok(()));
+    for n in names {
+        env.kinds.remove(&n);
+        env.states.remove(&n);
+        env.opt_states.remove(&n);
     }
 }
 
@@ -1328,9 +1451,15 @@ fn lower_submachine_call(
         ));
     };
     ensure_machine_synthesized(mname, ctx);
+    check_effect_row(&m, handlers, span, ctx)?;
 
-    // Special `.run()` autonomous quiescence call
-    if method == "run" && args.is_empty() && handlers.is_none() {
+    // `.run()` is autonomous quiescence only when the machine declares no rule named `run`;
+    // a declared `rule run` is dispatched like every other rule (same resolution as typecheck).
+    if method == "run"
+        && args.is_empty()
+        && handlers.is_none()
+        && !m.rules.iter().any(|r| r.name == "run")
+    {
         let all_st = if m.states.is_empty() {
             None
         } else {
@@ -1338,7 +1467,7 @@ fn lower_submachine_call(
         };
         return Ok(LoweredExpr::submachine(
             Expr::Call {
-                callee: format!("{mname}__call_run"),
+                callee: super::synth::quiesce_fn_name(mname),
                 args: vec![base_expr.clone()],
                 span,
             },
@@ -1377,19 +1506,9 @@ fn lower_submachine_call(
                 ),
             ));
         }
+        // Calling a rule by name runs that rule only; its else twins never fire here.
         let mut targets = BTreeSet::new();
         state_expr_targets(&st.to, &mut targets);
-        for arm in rule
-            .where_clauses
-            .iter()
-            .filter_map(WhereClause::else_arm)
-        {
-            for item in &arm.items {
-                if let crate::lang::ast::ElseItem::Goto(goto, _) = item {
-                    state_expr_targets(goto, &mut targets);
-                }
-            }
-        }
         next_sub_state = Some(targets);
     }
 
@@ -1528,6 +1647,7 @@ fn lower_qual_call(
             let lp = lower_expr(&args[0], None, env, ctx)?;
             let le = lower_expr(&args[1], None, env, ctx)?;
             if let TapeKind::PoolSubMachine(mname) = &lp.kind {
+                check_spawn_not_terminal(mname, &le, args[1].span(), ctx)?;
                 ensure_pool_synthesized(mname, ctx);
                 return Ok(LoweredExpr {
                     expr: Expr::Call {
@@ -1944,6 +2064,82 @@ fn lower_qual_call(
     }
 }
 
+/// The residual effect row of a sub-machine call (the callee's row minus the handled effects,
+/// plus the rows of the handler machines) must be contained in the parent machine's row.
+fn check_effect_row(
+    callee: &CoreMachine,
+    handlers: Option<&[(String, String, LoweredExpr)]>,
+    span: Span,
+    ctx: &SubmachineContext<'_>,
+) -> Result<(), LangError> {
+    let handled: BTreeSet<&str> = handlers
+        .unwrap_or_default()
+        .iter()
+        .map(|(eff, _, _)| eff.as_str())
+        .collect();
+    let mut residual: Vec<(&str, &str)> = callee
+        .hooks
+        .iter()
+        .filter(|h| !handled.contains(h.as_str()))
+        .map(|h| (h.as_str(), callee.name.as_str()))
+        .collect();
+    for (_, hm, _) in handlers.unwrap_or_default() {
+        if let Some(h) = ctx.machines.get(hm) {
+            residual.extend(h.hooks.iter().map(|e| (e.as_str(), h.name.as_str())));
+        }
+    }
+    match residual
+        .into_iter()
+        .find(|(eff, _)| !ctx.parent_hooks.contains(*eff))
+    {
+        None => Ok(()),
+        Some((eff, owner)) => Err(LangError::refusal(
+            "undeclared-hook",
+            span,
+            format!(
+                "call into sub-machine `{owner}` may perform effect `{eff}`, which is neither handled here nor declared as `[{eff}]` on the enclosing machine"
+            ),
+        )),
+    }
+}
+
+/// `Pool<M>` members are non-terminal by construction: refuse a spawned value whose possible
+/// states (⊤ when untracked) meet a `terminal` state of `M`.
+fn check_spawn_not_terminal(
+    mname: &str,
+    spawned: &LoweredExpr,
+    span: Span,
+    ctx: &SubmachineContext<'_>,
+) -> Result<(), LangError> {
+    let Some(m) = ctx.machines.get(mname) else {
+        return Ok(());
+    };
+    let terminal: BTreeSet<String> = m
+        .states
+        .iter()
+        .filter(|v| v.is_terminal)
+        .map(|v| v.name.clone())
+        .collect();
+    if terminal.is_empty() {
+        return Ok(());
+    }
+    let possible = match (&spawned.kind, &spawned.state) {
+        (TapeKind::SubMachine(sm), Some(sts)) if sm == mname => sts.clone(),
+        _ => all_machine_states(m),
+    };
+    let hit: Vec<&String> = possible.intersection(&terminal).collect();
+    if hit.is_empty() {
+        return Ok(());
+    }
+    Err(LangError::refusal(
+        "pool-spawn-terminal",
+        span,
+        format!(
+            "`Pool::spawn` into `Pool<{mname}>` may insert a member in terminal state {hit:?}; `Pool` members must be non-terminal"
+        ),
+    ))
+}
+
 fn lower_match(
     scrutinee: &Expr,
     arms: &[(Pat, Expr)],
@@ -1969,7 +2165,7 @@ fn lower_match(
         let mut acc: Option<BranchAbstraction> = None;
         for (pat, body) in arms {
             let mut arm_env = env.clone();
-            let new_pat = if let Some(rp) = rewrite_submachine_state_pat(pat, mname) {
+            let new_pat = if let Some(rp) = rewrite_submachine_state_pat(pat, mname, ctx.machines) {
                 if let Some(sv) = &scr_var
                     && let Some(vname) = pat_variant_name(pat)
                 {
@@ -2044,9 +2240,11 @@ type BranchAbstraction = (TapeKind, Option<BTreeSet<String>>, Vec<Option<BTreeSe
 
 /// Join abstract typestate summaries across two control-flow branches.
 ///
-/// When one branch is `Plain` (e.g. `Option::None` alongside `Option::Some(sub)`), the non-`Plain`
-/// branch determines the sub-machine kind and element states. When both branches carry sub-machine
-/// abstractions, `Some(s1) ⊔ Some(s2) = Some(s1 ∪ s2)` and `None` (⊤ / unknown) absorbs any set.
+/// `Plain` means "provably holds no sub-machine instance" (e.g. `Option::None` alongside
+/// `Option::Some(sub)`), so the other branch determines the kind and element states.
+/// `Unknown` is ⊤: joined with a sub-machine abstraction it keeps that kind but forgets every
+/// state set. When both branches carry sub-machine abstractions, `Some(s1) ⊔ Some(s2) =
+/// Some(s1 ∪ s2)` and `None` (⊤) absorbs any set.
 fn join_branch_abstractions(
     k1: TapeKind,
     s1: Option<BTreeSet<String>>,
@@ -2055,13 +2253,19 @@ fn join_branch_abstractions(
     s2: Option<BTreeSet<String>>,
     e2: Vec<Option<BTreeSet<String>>>,
 ) -> BranchAbstraction {
-    let p1 = matches!(k1, TapeKind::Plain(_));
-    let p2 = matches!(k2, TapeKind::Plain(_));
-    if p1 && !p2 {
+    if matches!(k2, TapeKind::Plain(_)) {
+        return (k1, s1, e1);
+    }
+    if matches!(k1, TapeKind::Plain(_)) {
         return (k2, s2, e2);
     }
-    if p2 && !p1 {
-        return (k1, s1, e1);
+    if matches!(k1, TapeKind::Unknown) {
+        let widened = vec![None; e2.len()];
+        return (k2, None, widened);
+    }
+    if matches!(k2, TapeKind::Unknown) {
+        let widened = vec![None; e1.len()];
+        return (k1, None, widened);
     }
     let state = match (s1, s2) {
         (Some(mut a), Some(b)) => {
@@ -2087,8 +2291,12 @@ fn join_branch_abstractions(
     (k1, state, elem_states)
 }
 
-fn rewrite_submachine_state_pat(pat: &Pat, mname: &str) -> Option<Pat> {
-    let state_enum = format!("{mname}__State");
+fn rewrite_submachine_state_pat(
+    pat: &Pat,
+    mname: &str,
+    machines: &BTreeMap<String, CoreMachine>,
+) -> Option<Pat> {
+    let state_enum = state_enum_name(mname, machines);
     match pat {
         Pat::Ctor {
             enum_name,
@@ -2113,8 +2321,8 @@ fn rewrite_submachine_state_pat(pat: &Pat, mname: &str) -> Option<Pat> {
             span: *span,
         }),
         Pat::Or(a, b, span) => Some(Pat::Or(
-            Box::new(rewrite_submachine_state_pat(a, mname)?),
-            Box::new(rewrite_submachine_state_pat(b, mname)?),
+            Box::new(rewrite_submachine_state_pat(a, mname, machines)?),
+            Box::new(rewrite_submachine_state_pat(b, mname, machines)?),
             *span,
         )),
         _ => None,

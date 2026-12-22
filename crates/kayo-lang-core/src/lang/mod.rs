@@ -5,6 +5,7 @@
 pub mod analyze;
 pub mod ast;
 pub mod backend_api;
+pub mod boundary;
 #[doc(hidden)]
 pub mod builtin;
 pub mod canonical;
