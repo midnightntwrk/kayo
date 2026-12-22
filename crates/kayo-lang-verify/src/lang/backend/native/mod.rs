@@ -39,8 +39,51 @@ fn resolve_native_rt_path() -> String {
         )
 }
 
+/// The executable program Native compiles: `core` with every closed use of a generic machine
+/// monomorphized by [`CoreProgram::instantiate`].
+///
+/// # Errors
+/// Returns the instantiation refusal, or a Native backend error when a generic machine template
+/// has no closed instance left to compile.
+pub fn native_program(core: &CoreProgram) -> Result<std::borrow::Cow<'_, CoreProgram>, LangError> {
+    let uses = crate::lang::instantiate::InstantiationSpec::closed_uses(core);
+    let program = if uses.is_empty() {
+        std::borrow::Cow::Borrowed(core)
+    } else {
+        std::borrow::Cow::Owned(core.instantiate(&uses)?)
+    };
+    if let Some(m) = program.machines.iter().find(|m| !m.generic_params.is_empty()) {
+        return Err(LangError::Backend {
+            backend: "native",
+            detail: format!(
+                "generic machine `{}` has no closed instance to compile; name it with closed arguments (e.g. `{}<2>`)",
+                m.name, m.name
+            ),
+        });
+    }
+    Ok(program)
+}
+
+/// The [`native_program`] of `core` whose tests are exactly `tests`, in order, or `None` when
+/// `core` declares no generic machine and runs as it is.
+///
+/// # Errors
+/// Returns the errors of [`native_program`] and of resealing `tests` into `core`.
+pub fn native_batch(
+    core: &CoreProgram,
+    tests: &[&crate::lang::core_ir::TestDecl],
+) -> Result<Option<CoreProgram>, LangError> {
+    if !core.machines.iter().any(|m| !m.generic_params.is_empty()) {
+        return Ok(None);
+    }
+    let batch = core.with_tests(tests.iter().copied().cloned().collect())?;
+    native_program(&batch).map(|p| Some(p.into_owned()))
+}
+
 impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
+        let program = native_program(core)?;
+        let core = program.as_ref();
         for g in &core.grammars {
             if g.scanner_machine().is_some() || g.is_data_dependent() {
                 return Err(LangError::Backend {
@@ -2105,7 +2148,7 @@ impl PartialOrd for __KayoConstants { fn partial_cmp(&self, other: &Self) -> Opt
     }}
     fn __charge_call(&self) -> Result<(), &'static str> {{
         if let Some(fuel) = &self.__fuel {{
-            fuel.set(fuel.get().checked_sub(1).ok_or("call-fuel-exhausted")?);
+            fuel.set(fuel.get().checked_sub(1).ok_or("__kayo_incomplete:call-fuel-exhausted")?);
         }}
         Ok(())
     }}

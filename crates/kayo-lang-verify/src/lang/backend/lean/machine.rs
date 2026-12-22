@@ -530,6 +530,45 @@ fn emit_machine_rules(out: &mut String, core: &CoreProgram, types: &TypeCtx, m: 
 }
 
 fn emit_rule_body(core: &CoreProgram, types: &TypeCtx, m: &CoreMachine, r: &RuleDecl) -> String {
+    emit_rule_body_with(core, types, m, r, false)
+}
+
+/// Definition `{name} hooks cfg args : KayoRule ({M}Cfg × Option Ev × Ret)` of rule `r`, which
+/// also returns the value of its trailing `where { …; ret }` expression (`()` without one).
+pub(super) fn emit_v2_rule(
+    core: &CoreProgram,
+    types: &TypeCtx,
+    m: &CoreMachine,
+    r: &RuleDecl,
+    name: &str,
+) -> String {
+    let mn = &m.name;
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type);
+    let ret_ty = r.ret_ty.as_ref().map_or_else(|| "Unit".to_owned(), lean_type);
+    let prefix = super::super::rule_arg_prefix(m, r);
+    let mut input_params = String::new();
+    if let Some((arg, ty)) = &r.input {
+        let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
+    }
+    for (arg, ty) in &r.extra_inputs {
+        let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
+    }
+    let body = emit_rule_body_with(core, types, m, r, true);
+    format!(
+        "def {name} (__kayo_hooks : __KayoHooks) (__kayo_cfg : {mn}Cfg){input_params} : KayoRule ({mn}Cfg × Option {ev_ty} × {ret_ty}) :=\n  {body}\n"
+    )
+}
+
+fn emit_rule_body_with(
+    core: &CoreProgram,
+    types: &TypeCtx,
+    m: &CoreMachine,
+    r: &RuleDecl,
+    with_ret: bool,
+) -> String {
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Opt);
     let mut lets = Vec::new();
     for t in &m.tapes {
@@ -557,10 +596,18 @@ fn emit_rule_body(core: &CoreProgram, types: &TypeCtx, m: &CoreMachine, r: &Rule
             &pat,
             None,
             &mut bound,
-            |ec, b| emit_diffs_chain_lr(ec, m, r, &r.diffs, b, "Option.none"),
+            |ec, b| emit_diffs_chain_lr(ec, m, r, &r.diffs, b, "Option.none", with_ret),
         )
     } else {
-        emit_diffs_chain_lr(&mut ectx, m, r, &r.diffs, &mut bound, "Option.none")
+        emit_diffs_chain_lr(
+            &mut ectx,
+            m,
+            r,
+            &r.diffs,
+            &mut bound,
+            "Option.none",
+            with_ret,
+        )
     };
     if lets.is_empty() {
         body
@@ -574,9 +621,10 @@ fn emit_rule_params(
     m: &CoreMachine,
     r: &RuleDecl,
     ev_var: &str,
+    with_ret: bool,
 ) -> String {
     let prefix = super::super::rule_arg_prefix(m, r);
-    let mut body = emit_where_chain_lr(ectx, m, r, &r.where_clauses, ev_var);
+    let mut body = emit_where_chain_lr(ectx, m, r, &r.where_clauses, ev_var, with_ret);
     for (n, _) in r.input.iter().chain(&r.extra_inputs) {
         let id = lean_ident(n);
         body = format!("(let {id} := {prefix}{n}; {body})");
@@ -609,9 +657,10 @@ fn emit_diffs_chain_lr(
     diffs: &[crate::lang::core_ir::TapeDiff],
     bound: &mut BTreeSet<String>,
     ev_var: &str,
+    with_ret: bool,
 ) -> String {
     let Some((first, rest)) = diffs.split_first() else {
-        return emit_rule_params(ectx, m, r, ev_var);
+        return emit_rule_params(ectx, m, r, ev_var, with_ret);
     };
     let t_ty = m
         .tapes
@@ -620,7 +669,7 @@ fn emit_diffs_chain_lr(
         .map(|t| t.ty.clone());
     let tv = format!("__kayo_cfg.tapes.{}", lean_ident(&first.tape));
     emit_pat_then(ectx, &tv, &first.pat, t_ty.as_ref(), bound, |ec, b| {
-        emit_diffs_chain_lr(ec, m, r, rest, b, ev_var)
+        emit_diffs_chain_lr(ec, m, r, rest, b, ev_var, with_ret)
     })
 }
 
@@ -630,15 +679,16 @@ fn emit_where_chain_lr(
     r: &RuleDecl,
     clauses: &[WhereClause],
     ev_var: &str,
+    with_ret: bool,
 ) -> String {
     let Some((first, rest)) = clauses.split_first() else {
-        return build_rule_commit(ectx, m, r, ev_var);
+        return build_rule_commit(ectx, m, r, ev_var, with_ret);
     };
     match first {
         WhereClause::Requires(cond) => {
             let vc = ectx.fresh("wr");
             let ec = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
-            let next = emit_where_chain_lr(ectx, m, r, rest, ev_var);
+            let next = emit_where_chain_lr(ectx, m, r, rest, ev_var, with_ret);
             format!("(do let {vc} ← {ec}; if {vc} then {next} else KayoRule.propNone)")
         }
         WhereClause::Let(pat, expr) => {
@@ -654,14 +704,21 @@ fn emit_where_chain_lr(
                 pat,
                 vt.as_ref(),
                 &mut BTreeSet::new(),
-                |ec, _| emit_where_chain_lr(ec, m, r, rest, ev_var),
+                |ec, _| emit_where_chain_lr(ec, m, r, rest, ev_var, with_ret),
             );
             format!("(do let {vv} ← {ev}; {matched})")
         }
         WhereClause::Emit(ev) => {
             let ev_v = ectx.fresh("wev");
             let ee = ectx.emit_expr(ev, m.emits.as_ref());
-            let next = emit_where_chain_lr(ectx, m, r, rest, &format!("(Option.some {ev_v})"));
+            let next = emit_where_chain_lr(
+                ectx,
+                m,
+                r,
+                rest,
+                &format!("(Option.some {ev_v})"),
+                with_ret,
+            );
             format!("(do let {ev_v} ← {ee}; {next})")
         }
     }
@@ -672,6 +729,7 @@ fn build_rule_commit(
     m: &CoreMachine,
     r: &RuleDecl,
     ev_expr: &str,
+    with_ret: bool,
 ) -> String {
     let mut lets = Vec::new();
     let st_var = if let Some(st) = &r.state_trans {
@@ -717,7 +775,19 @@ fn build_rule_commit(
     } else {
         format!("{{ __kayo_cfg.tapes with {} }}", updates.join(", "))
     };
-    let ret = format!("pure ({{ tapes := {next_tapes}, state := {st_var} }}, {ev_expr})");
+    let ret_val = match (&r.ret_expr, with_ret) {
+        (Some(e), true) => {
+            let rv = ectx.fresh("rv");
+            let er = ectx.emit_expr(e, r.ret_ty.as_ref());
+            lets.push(format!("let {rv} ← {er}"));
+            format!(", {rv}")
+        }
+        (None, true) => ", ()".to_owned(),
+        (_, false) => String::new(),
+    };
+    let ret = format!(
+        "pure ({{ tapes := {next_tapes}, state := {st_var} }}, {ev_expr}{ret_val})"
+    );
     if lets.is_empty() {
         format!("({ret})")
     } else {

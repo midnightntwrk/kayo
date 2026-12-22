@@ -8,8 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::super::backend::lean::audit::PremiseStatus;
-use super::super::backend::lean::v2::proof_only_mentions;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use super::super::backend::lean::audit::{PremiseStatus, verify_refine_challenge};
+use super::super::backend::lean::v2::{V2Manifest, proof_only_mentions};
 use super::super::cache::FrozenSixTuple;
 use super::super::hillclimb::{MutantOrigin, MutationKillReport};
 use super::super::ide::{LawProofEntry, LawProofStatus};
@@ -21,11 +25,12 @@ use super::{
 use crate::lang::ast::{BinOp, UnOp};
 use crate::lang::core_eval::eval_fn_with_coverage;
 use crate::lang::core_ir::{
-    BinaryMode, CalleeTarget, CoreProgram, CoreRefinement, Expr, FieldPat, IntWidth, LawBody,
-    LawDecl, Pat, TypeExpr, WhereClause, for_each_child,
+    CoreProgram, CoreRefinement, Expr, IntWidth, LawBody, LawDecl, TypeExpr,
 };
 use crate::lang::val::{CodeInterner, EvalOutcome, KayoOut, KayoRun, Val};
-use kayo_hooks::tape::{TapeEntry, verify_ackermann_congruence};
+use kayo_hooks::tape::{TapeEntry, TapeMode, TapeSnapshot, verify_ackermann_congruence};
+
+mod ct;
 
 fn refinement<'a>(
     core: &'a CoreProgram,
@@ -130,6 +135,162 @@ pub fn q0_observation_collapse(
     ))
 }
 
+/// Projects every specification witness of `refinement_name` through its `observes` set by real
+/// `CoreEval` runs.
+///
+/// A witness is a named `test` whose body is a `Trace` of the specification machine. Its full
+/// outcome is the final step (tapes, state, event). Each observed query rule is evaluated on that
+/// trace in a probe program where the rule also emits its return value, and the emitted event is
+/// the observation; an observed rule without a return value is observed by its final event.
+///
+/// # Errors
+///
+/// Fails closed when the refinement or its specification machine is unknown, when there is no
+/// witness trace, when an observed member is not an input-free rule of the machine, or when an
+/// evaluation is incomplete.
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves the observed rules, builds one probe program, and renders every witness"
+)]
+pub fn collect_q0_observations(
+    core: &CoreProgram,
+    refinement_name: &str,
+) -> Result<Vec<ObservationSample>, GateFailure> {
+    use crate::lang::core_ir::{CoreTy, WhereClause};
+    let fail = |blame, detail: String| GateFailure::new(GateId::Q0, blame, detail);
+    let r = refinement(core, GateId::Q0, refinement_name)?;
+    let machine = machine_name(&r.spec_ty).ok_or_else(|| {
+        fail(
+            BlameTarget::SpecContract,
+            "specification is not a machine".to_owned(),
+        )
+    })?;
+    let Some(mi) = core.machines.iter().position(|m| m.name == machine) else {
+        return Err(fail(
+            BlameTarget::SpecContract,
+            format!("specification machine `{machine}` is not declared"),
+        ));
+    };
+    let mut observed = Vec::new();
+    for o in &r.observes {
+        let Some(ri) = core.machines[mi]
+            .rules
+            .iter()
+            .position(|rule| &rule.name == o)
+        else {
+            return Err(fail(
+                BlameTarget::SpecContract,
+                format!("observed member `{o}` is not a rule of `{machine}`"),
+            ));
+        };
+        let rule = &core.machines[mi].rules[ri];
+        if rule.input.is_some() || !rule.extra_inputs.is_empty() {
+            return Err(fail(
+                BlameTarget::SpecContract,
+                format!(
+                    "observed rule `{machine}::{o}` takes inputs; Q0 cannot project it without a witness argument"
+                ),
+            ));
+        }
+        observed.push((ri, o.clone()));
+    }
+    let trace_ty = CoreTy::Trace(machine.to_owned());
+    let witnesses: Vec<_> = core
+        .tests
+        .iter()
+        .filter(|t| t.body.ty() == &trace_ty)
+        .collect();
+    if witnesses.is_empty() {
+        return Err(fail(
+            BlameTarget::SpecContract,
+            format!(
+                "no `test` yields a `Trace<{machine}>` witness for refinement `{}`",
+                r.name
+            ),
+        ));
+    }
+    let step = |base: Expr| Expr::Field {
+        base: Box::new(base),
+        field: "last".to_owned(),
+        result_ty: CoreTy::Step(machine.to_owned()),
+    };
+    let probe = core
+        .try_reseal(|d| {
+            let m = &mut d.machines[mi];
+            for (ri, _) in &observed {
+                let rule = &mut m.rules[*ri];
+                if let Some(ret) = rule.ret_expr.clone()
+                    && !rule
+                        .where_clauses
+                        .iter()
+                        .any(|w| matches!(w, WhereClause::Emit(_)))
+                {
+                    rule.where_clauses.push(WhereClause::Emit(ret));
+                }
+            }
+            let mut tests = Vec::new();
+            for w in &witnesses {
+                let mut whole = (*w).clone();
+                whole.name = format!("{}#outcome", w.name);
+                whole.body = step(w.body.clone());
+                tests.push(whole);
+                for (_, o) in &observed {
+                    let mut t = (*w).clone();
+                    t.name = format!("{}#{o}", w.name);
+                    t.body = step(Expr::MethodCall {
+                        base: Box::new(w.body.clone()),
+                        method: o.clone(),
+                        args: Vec::new(),
+                        result_ty: trace_ty.clone(),
+                    });
+                    tests.push(t);
+                }
+            }
+            d.tests = tests;
+        })
+        .map_err(|e| {
+            fail(
+                BlameTarget::Toolchain,
+                format!("Q0 probe program does not seal: {e:?}"),
+            )
+        })?;
+    let outcomes: BTreeMap<String, EvalOutcome> =
+        crate::lang::core_eval::eval_program_all_tests(&probe)
+            .into_iter()
+            .collect();
+    let render = |name: &str, project_event: bool| -> Result<String, GateFailure> {
+        match outcomes.get(name) {
+            Some(EvalOutcome::Finished(Val::Step { event, .. })) if project_event => {
+                Ok(format!("{event:?}"))
+            }
+            Some(EvalOutcome::Finished(v)) => Ok(format!("{v:?}")),
+            Some(EvalOutcome::Refused(reason)) => Ok(format!("refused({reason})")),
+            Some(EvalOutcome::Incomplete { reason }) => Err(fail(
+                BlameTarget::Toolchain,
+                format!("witness `{name}` is incomplete ({reason}); Q0 fails closed"),
+            )),
+            None => Err(fail(
+                BlameTarget::Toolchain,
+                format!("witness `{name}` was not evaluated"),
+            )),
+        }
+    };
+    let mut samples = Vec::new();
+    for w in &witnesses {
+        let spec_outcome = render(&format!("{}#outcome", w.name), false)?;
+        let mut parts = Vec::new();
+        for (_, o) in &observed {
+            parts.push(format!("{o}={}", render(&format!("{}#{o}", w.name), true)?));
+        }
+        samples.push(ObservationSample {
+            case: w.name.clone(),
+            spec_outcome,
+            observed: parts.join("; "),
+        });
+    }
+    Ok(samples)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Q1 non-vacuity
 // ---------------------------------------------------------------------------------------------
@@ -224,6 +385,20 @@ fn contradicts(a: &Expr, b: &Expr) -> bool {
 fn antecedents(e: &Expr, out: &mut Vec<Expr>) {
     match e {
         Expr::Let { body, .. } => antecedents(body, out),
+        Expr::Quantifier {
+            universal: true,
+            pred,
+            ..
+        } => antecedents(pred, out),
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            antecedents(lhs, out);
+            antecedents(rhs, out);
+        }
         Expr::Binary {
             op: BinOp::Implies,
             lhs,
@@ -235,6 +410,31 @@ fn antecedents(e: &Expr, out: &mut Vec<Expr>) {
         }
         _ => {}
     }
+}
+
+/// Non-premise laws (top level and `law_group` members named `group::law`) whose body has an
+/// implication antecedent, including antecedents under nested universal quantifiers.
+#[must_use]
+pub fn implication_laws(core: &CoreProgram) -> Vec<String> {
+    let has_antecedent = |body: &LawBody| {
+        law_body(body).is_some_and(|e| {
+            let mut ants = Vec::new();
+            antecedents(e, &mut ants);
+            !ants.is_empty()
+        })
+    };
+    let top = core
+        .laws
+        .iter()
+        .filter(|l| !l.is_premise && has_antecedent(&l.body))
+        .map(|l| l.name.clone());
+    let members = core.law_groups.iter().flat_map(|g| {
+        g.laws
+            .iter()
+            .filter(|l| !l.is_premise && has_antecedent(&l.body))
+            .map(|l| crate::lang::prove::law_group_member_name(&g.name, &l.name))
+    });
+    top.chain(members).collect()
 }
 
 fn law_body(body: &LawBody) -> Option<&Expr> {
@@ -316,6 +516,26 @@ pub fn q1_non_vacuity(core: &CoreProgram, evidence: &NonVacuityEvidence) -> Gate
         )
         .with_witness(ob.clone()));
     }
+    for law in implication_laws(core) {
+        let entry = evidence.z3_laws.iter().find(|l| l.name == law);
+        let verdict = match entry.map(|e| &e.status) {
+            Some(LawProofStatus::Proved | LawProofStatus::Refuted) => continue,
+            Some(LawProofStatus::Unknown) => "Z3 answered `unknown`",
+            Some(LawProofStatus::ToolError) => "Z3 failed",
+            None => "no Z3 verdict (Z3 absent or law not admitted)",
+        };
+        return Err(GateFailure::new(
+            GateId::Q1,
+            BlameTarget::Toolchain,
+            format!(
+                "law `{law}` has an implication antecedent but its non-vacuity is unverified: {verdict}{}",
+                entry
+                    .and_then(|e| e.detail.as_deref())
+                    .map_or_else(String::new, |d| format!(" ({d})"))
+            ),
+        )
+        .with_witness(law));
+    }
     let fired = |machine: &str| {
         evidence
             .rule_fired
@@ -364,6 +584,39 @@ pub struct HookTapeLeg {
     pub entries: Vec<TapeEntry>,
 }
 
+impl HookTapeLeg {
+    /// Leg recorded by a real [`kayo_hooks::tape::HookTapeRecorder`] in
+    /// [`TapeMode::FullCassette`], checked for length and stream-digest integrity.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the snapshot cannot serve as a complete call-order tape.
+    pub fn from_snapshot(leg: &str, snapshot: &TapeSnapshot) -> Result<Self, String> {
+        if snapshot.mode != TapeMode::FullCassette {
+            return Err(format!(
+                "leg `{leg}` was recorded in {:?}; hook-tape parity needs a FullCassette",
+                snapshot.mode
+            ));
+        }
+        if snapshot.entries.len() as u64 != snapshot.total_calls {
+            return Err(format!(
+                "leg `{leg}` retains {} of {} calls",
+                snapshot.entries.len(),
+                snapshot.total_calls
+            ));
+        }
+        if snapshot.recompute_stream_digest() != snapshot.stream_digest {
+            return Err(format!(
+                "leg `{leg}` stream digest does not match its entries"
+            ));
+        }
+        Ok(Self {
+            leg: leg.to_owned(),
+            entries: snapshot.entries.clone(),
+        })
+    }
+}
+
 fn hex8(b: &[u8; 32]) -> String {
     b.iter()
         .take(8)
@@ -387,6 +640,31 @@ pub fn q2_hook_tape_parity(legs: &[HookTapeLeg]) -> GateResult {
             BlameTarget::Toolchain,
             format!("hook-tape parity needs at least 2 legs, got {}", legs.len()),
         ));
+    }
+    let mut names = BTreeSet::new();
+    for leg in legs {
+        if leg.leg.trim().is_empty() || !names.insert(leg.leg.trim()) {
+            return Err(GateFailure::new(
+                GateId::Q2,
+                BlameTarget::Toolchain,
+                format!(
+                    "hook-tape parity compares leg `{}` with itself; every leg must be a distinct execution",
+                    leg.leg
+                ),
+            )
+            .with_witness(leg.leg.clone()));
+        }
+        if leg.entries.is_empty() {
+            return Err(GateFailure::new(
+                GateId::Q2,
+                BlameTarget::Toolchain,
+                format!(
+                    "leg `{}` recorded no pure-hook call; an empty tape witnesses nothing",
+                    leg.leg
+                ),
+            )
+            .with_witness(leg.leg.clone()));
+        }
     }
     for leg in legs {
         if let Err(v) = verify_ackermann_congruence(&leg.entries) {
@@ -485,16 +763,38 @@ pub fn q3_delta_ub(
             format!("refinement `{}` allows unscoped `undef`", r.name),
         ));
     }
+    if observations.is_empty() {
+        return Err(GateFailure::new(
+            GateId::Q3,
+            BlameTarget::SpecContract,
+            format!(
+                "refinement `{}` has no differential run; ΔUB = 0 is unwitnessed",
+                r.name
+            ),
+        ));
+    }
     let label = |l: u16| interner.undef_name(l).unwrap_or("<unknown>").to_owned();
     let mut declared = BTreeSet::new();
     let mut absorbed = 0usize;
     for o in observations {
+        for (side, run) in [("specification", &o.spec), ("implementation", &o.impl_run)] {
+            if let KayoRun::Exhausted(fuel) = run {
+                return Err(GateFailure::new(
+                    GateId::Q3,
+                    BlameTarget::Toolchain,
+                    format!(
+                        "{side} run exhausted its resource bound ({fuel:?}); ΔUB is undecided (fail closed)"
+                    ),
+                )
+                .with_witness(o.case.clone()));
+            }
+        }
         let KayoRun::Done(KayoOut::Undef(l)) = &o.impl_run else {
             continue;
         };
         let name = label(*l);
         match &o.spec {
-            KayoRun::Exhausted(_) => {}
+            KayoRun::Exhausted(_) => unreachable!("rejected above"),
             KayoRun::Done(KayoOut::Undef(_)) => absorbed += 1,
             KayoRun::Done(KayoOut::Fail(c)) => {
                 let blame = if allowed.contains(name.as_str()) {
@@ -534,6 +834,31 @@ pub fn q3_delta_ub(
     ))
 }
 
+/// Runs `spec_fn` and `impl_fn` on every argument vector through `CoreEval` and pairs the
+/// outcomes for [`q3_delta_ub`].
+#[must_use]
+pub fn collect_ub_observations(
+    core: &CoreProgram,
+    spec_fn: &str,
+    impl_fn: &str,
+    cases: &[Vec<Val>],
+    interner: &mut CodeInterner,
+) -> Vec<UbObservation> {
+    cases
+        .iter()
+        .map(|args| {
+            let (spec, _, _) = eval_fn_with_coverage(core, spec_fn, args.clone(), &BTreeMap::new());
+            let (imp, _, _) = eval_fn_with_coverage(core, impl_fn, args.clone(), &BTreeMap::new());
+            let rendered: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+            UbObservation {
+                case: format!("{impl_fn}({})", rendered.join(", ")),
+                spec: spec.to_kayo_run(interner),
+                impl_run: imp.to_kayo_run(interner),
+            }
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Q4 branch coverage floor
 // ---------------------------------------------------------------------------------------------
@@ -557,9 +882,11 @@ pub fn q4_branch_coverage(report: &CoverageFloorReport) -> GateResult {
         .with_witness(*first));
     }
     if report.rows.is_empty() {
-        return Ok(StageOutcome::Skipped {
-            reason: "no branches in slice".to_owned(),
-        });
+        return Err(GateFailure::new(
+            GateId::Q4,
+            BlameTarget::Toolchain,
+            "the branch universe of the slice is empty; coverage of nothing is not a floor (fail closed)",
+        ));
     }
     passed(format!(
         "{covered} covered, {dead} Z3-dead, {waived} waived, 0 uncovered"
@@ -606,19 +933,38 @@ pub const IMPL_KILL_FLOOR_PERCENT: usize = 90;
 /// Returns the first surviving specification/relation mutant or the impl kill-rate shortfall.
 pub fn q5_mutation_kills(counts: &BTreeMap<MutantOrigin, MutationKillCounts>) -> GateResult {
     let empty = MutationKillCounts::default();
-    let spec = counts.get(&MutantOrigin::Spec).unwrap_or(&empty);
-    if spec.total == 0 {
-        return Err(GateFailure::new(
-            GateId::Q5,
-            BlameTarget::SpecContract,
-            "no specification mutants were evaluated",
-        ));
-    }
     for (origin, blame) in [
         (MutantOrigin::Spec, BlameTarget::SpecContract),
         (MutantOrigin::Relation, BlameTarget::RefinementMap),
+        (MutantOrigin::Impl, BlameTarget::ImplCode),
     ] {
         let c = counts.get(&origin).unwrap_or(&empty);
+        if c.total == 0 {
+            return Err(GateFailure::new(
+                GateId::Q5,
+                blame,
+                format!(
+                    "no {origin:?} mutants were evaluated; an empty mutation scope fails closed"
+                ),
+            )
+            .with_witness(format!("{origin:?}")));
+        }
+        if c.killed + c.survivors.len() + c.inconclusive.len() != c.total {
+            return Err(GateFailure::new(
+                GateId::Q5,
+                BlameTarget::Toolchain,
+                format!(
+                    "{origin:?} kill counts are inconsistent: {} killed + {} survived + {} inconclusive != {} total",
+                    c.killed,
+                    c.survivors.len(),
+                    c.inconclusive.len(),
+                    c.total
+                ),
+            ));
+        }
+        if origin == MutantOrigin::Impl {
+            continue;
+        }
         if let Some(s) = c.survivors.iter().chain(&c.inconclusive).next() {
             return Err(GateFailure::new(
                 GateId::Q5,
@@ -632,6 +978,7 @@ pub fn q5_mutation_kills(counts: &BTreeMap<MutantOrigin, MutationKillCounts>) ->
             .with_witness(s.clone()));
         }
     }
+    let spec = counts.get(&MutantOrigin::Spec).unwrap_or(&empty);
     let imp = counts.get(&MutantOrigin::Impl).unwrap_or(&empty);
     let imp_killed = imp
         .total
@@ -687,35 +1034,6 @@ pub enum CtCanary {
 fn ct_fail(canary: CtCanary, blame: BlameTarget, detail: &str, witness: String) -> GateFailure {
     GateFailure::new(GateId::Q6, blame, format!("CT canary {canary:?}: {detail}"))
         .with_witness(witness)
-}
-
-fn fields_read(core: &CoreProgram, fn_name: &str) -> BTreeSet<String> {
-    fn walk(e: &Expr, out: &mut BTreeSet<String>, callees: &mut Vec<String>) {
-        match e {
-            Expr::Field { field, .. } => {
-                out.insert(field.clone());
-            }
-            Expr::Call {
-                target: CalleeTarget::Fn(_),
-                callee,
-                ..
-            } => callees.push(callee.clone()),
-            _ => {}
-        }
-        for_each_child(e, &mut |c| walk(c, out, callees));
-    }
-    let mut out = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    let mut work = vec![fn_name.to_owned()];
-    while let Some(name) = work.pop() {
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        if let Some(f) = core.fns.iter().find(|f| f.name == name) {
-            walk(&f.body, &mut out, &mut work);
-        }
-    }
-    out
 }
 
 fn scalar_val(ty: &TypeExpr, n: u8) -> Option<Val> {
@@ -780,246 +1098,6 @@ fn secret_sensitivity(core: &CoreProgram, claim: &CtClaim) -> Option<Result<usiz
     })
 }
 
-fn pat_binders(p: &Pat, out: &mut BTreeSet<u32>) {
-    match p {
-        Pat::Bind(v) | Pat::EqVar(v) => {
-            out.insert(v.id);
-        }
-        Pat::At(v, inner) => {
-            out.insert(v.id);
-            pat_binders(inner, out);
-        }
-        Pat::Or(a, b) | Pat::Tuple(a, b) | Pat::ListCons { head: a, tail: b } => {
-            pat_binders(a, out);
-            pat_binders(b, out);
-        }
-        Pat::Some(i) | Pat::Ok(i) | Pat::Err(i) | Pat::ListSingle(i) => pat_binders(i, out),
-        Pat::Ctor { args, .. } => args.iter().for_each(|a| pat_binders(a, out)),
-        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
-            for f in fields {
-                match f {
-                    FieldPat::Named(_, p) => pat_binders(p, out),
-                    FieldPat::Shorthand(v) => {
-                        out.insert(v.id);
-                    }
-                    FieldPat::Rest => {}
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn reads(e: &Expr, tainted: &BTreeSet<u32>) -> bool {
-    if let Expr::Var(v, _) = e
-        && tainted.contains(&v.id)
-    {
-        return true;
-    }
-    let mut hit = false;
-    for_each_child(e, &mut |c| hit = hit || reads(c, tainted));
-    hit
-}
-
-const fn variable_time(op: BinOp) -> bool {
-    matches!(op, BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr)
-}
-
-fn indexing_callee(name: &str) -> bool {
-    let leaf = name.rsplit("::").next().unwrap_or(name);
-    matches!(
-        leaf,
-        "get" | "nth" | "index" | "at" | "lookup" | "contains" | "contains_key"
-    )
-}
-
-/// Secret-flow analysis of one declaration body.
-struct Taint<'a> {
-    core: &'a CoreProgram,
-    owner: String,
-    tainted: BTreeSet<u32>,
-    calls: Vec<(String, BTreeSet<usize>)>,
-}
-
-impl Taint<'_> {
-    fn bind_let(&mut self, pat: &Pat, value: &Expr) {
-        if reads(value, &self.tainted) {
-            pat_binders(pat, &mut self.tainted);
-        }
-    }
-
-    fn check(&mut self, e: &Expr) -> Result<(), GateFailure> {
-        match e {
-            Expr::Let {
-                pat, value, body, ..
-            } => {
-                self.check(value)?;
-                self.bind_let(pat, value);
-                return self.check(body);
-            }
-            Expr::If { cond, .. } if reads(cond, &self.tainted) => {
-                return Err(ct_fail(
-                    CtCanary::BranchOnSecret,
-                    BlameTarget::ImplCode,
-                    &format!("`if` in `{}` branches on a secret", self.owner),
-                    self.owner.clone(),
-                ));
-            }
-            Expr::Match { scrutinee, .. } if reads(scrutinee, &self.tainted) => {
-                return Err(ct_fail(
-                    CtCanary::BranchOnSecret,
-                    BlameTarget::ImplCode,
-                    &format!("`match` in `{}` branches on a secret", self.owner),
-                    self.owner.clone(),
-                ));
-            }
-            Expr::Binary {
-                op,
-                mode: BinaryMode::Logical,
-                lhs,
-                ..
-            } if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies)
-                && reads(lhs, &self.tainted) =>
-            {
-                return Err(ct_fail(
-                    CtCanary::BranchOnSecret,
-                    BlameTarget::ImplCode,
-                    &format!(
-                        "short-circuit operator in `{}` branches on a secret",
-                        self.owner
-                    ),
-                    self.owner.clone(),
-                ));
-            }
-            Expr::Binary { op, lhs, rhs, .. }
-                if variable_time(*op)
-                    && (reads(lhs, &self.tainted) || reads(rhs, &self.tainted)) =>
-            {
-                return Err(ct_fail(
-                    CtCanary::VariableTimeOnSecret,
-                    BlameTarget::ImplCode,
-                    &format!("variable-time `{op:?}` on a secret in `{}`", self.owner),
-                    self.owner.clone(),
-                ));
-            }
-            Expr::Call {
-                target,
-                callee,
-                args,
-                ..
-            } => {
-                let secret_args: BTreeSet<usize> = args
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| reads(a, &self.tainted))
-                    .map(|(i, _)| i)
-                    .collect();
-                if !secret_args.is_empty() {
-                    if indexing_callee(callee) {
-                        return Err(ct_fail(
-                            CtCanary::VariableTimeOnSecret,
-                            BlameTarget::ImplCode,
-                            &format!("secret-indexed lookup `{callee}` in `{}`", self.owner),
-                            self.owner.clone(),
-                        ));
-                    }
-                    if matches!(target, CalleeTarget::Fn(_))
-                        && self.core.fns.iter().any(|f| &f.name == callee)
-                    {
-                        self.calls.push((callee.clone(), secret_args));
-                    }
-                }
-            }
-            _ => {}
-        }
-        let mut res = Ok(());
-        for_each_child(e, &mut |c| {
-            if res.is_ok() {
-                res = self.check(c);
-            }
-        });
-        res
-    }
-}
-
-fn ct_machine(
-    core: &CoreProgram,
-    machine: &str,
-    secrets: &BTreeSet<String>,
-) -> Result<usize, GateFailure> {
-    let Some(m) = core.machines.iter().find(|m| m.name == machine) else {
-        return Err(GateFailure::new(
-            GateId::Q6,
-            BlameTarget::SpecContract,
-            format!("CT claim names unknown machine `{machine}`"),
-        ));
-    };
-    let mut work: Vec<(String, BTreeSet<usize>)> = Vec::new();
-    for r in &m.rules {
-        let mut t = Taint {
-            core,
-            owner: format!("rule::{}::{}", m.name, r.name),
-            tainted: BTreeSet::new(),
-            calls: Vec::new(),
-        };
-        for d in &r.diffs {
-            if secrets.contains(&d.tape) {
-                pat_binders(&d.pat, &mut t.tainted);
-            }
-        }
-        for wc in &r.where_clauses {
-            match wc {
-                WhereClause::Requires(c) => {
-                    if reads(c, &t.tainted) {
-                        return Err(ct_fail(
-                            CtCanary::BranchOnSecret,
-                            BlameTarget::ImplCode,
-                            &format!("rule guard of `{}` depends on a secret", t.owner),
-                            t.owner.clone(),
-                        ));
-                    }
-                    t.check(c)?;
-                }
-                WhereClause::Let(p, e) => {
-                    t.check(e)?;
-                    t.bind_let(p, e);
-                }
-                WhereClause::Emit(e) => t.check(e)?,
-            }
-        }
-        for d in &r.diffs {
-            if let Some(after) = &d.after {
-                t.check(after)?;
-            }
-        }
-        if let Some(ret) = &r.ret_expr {
-            t.check(ret)?;
-        }
-        work.append(&mut t.calls);
-    }
-    let mut seen = BTreeSet::new();
-    while let Some((callee, params)) = work.pop() {
-        if !seen.insert((callee.clone(), params.clone())) {
-            continue;
-        }
-        let Some(f) = core.fns.iter().find(|f| f.name == callee) else {
-            continue;
-        };
-        let mut t = Taint {
-            core,
-            owner: format!("fn::{}", f.name),
-            tainted: params
-                .iter()
-                .filter_map(|i| f.params.get(*i).map(|p| p.id))
-                .collect(),
-            calls: Vec::new(),
-        };
-        t.check(&f.body)?;
-        work.append(&mut t.calls);
-    }
-    Ok(m.rules.len())
-}
-
 /// `Q6`: the four constant-time canaries of a CT claim (`None` = constant time not claimed).
 ///
 /// # Errors
@@ -1051,8 +1129,9 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
             claim.disclosure_fn.clone(),
         ));
     }
-    let read = fields_read(core, &claim.disclosure_fn);
-    if let Some(leak) = read.intersection(&claim.secrets).next() {
+    let mut found = BTreeSet::new();
+    let flow = ct::disclosure_flow(core, claim, &mut found)?;
+    if let Some(leak) = flow.origins().into_iter().next() {
         return Err(ct_fail(
             CtCanary::VacuousDisclosure,
             BlameTarget::SpecContract,
@@ -1060,10 +1139,10 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
                 "disclosure `{}` reads declared secret `{leak}` (an invertible disclosure discloses everything)",
                 claim.disclosure_fn
             ),
-            leak.clone(),
+            leak,
         ));
     }
-    let c2 = match secret_sensitivity(core, claim) {
+    let mut c2 = match secret_sensitivity(core, claim) {
         Some(Err(w)) => {
             return Err(ct_fail(
                 CtCanary::DisclosureSecretSensitivity,
@@ -1076,14 +1155,41 @@ pub fn q6_ct_canaries(core: &CoreProgram, claim: Option<&CtClaim>) -> GateResult
             ));
         }
         Some(Ok(n)) => format!("{n} secret variants agree"),
-        None => "static field-read fallback".to_owned(),
+        None => "shape-flow proof only".to_owned(),
     };
+    match ct::disclosure_sensitivity_smt(core, claim) {
+        Some(Err(w)) => {
+            return Err(ct_fail(
+                CtCanary::DisclosureSecretSensitivity,
+                BlameTarget::SpecContract,
+                &format!(
+                    "Z3 finds two states with equal public fields that `{}` discloses differently",
+                    claim.disclosure_fn
+                ),
+                w,
+            ));
+        }
+        Some(Ok(proof)) => c2 = format!("{c2}; {proof}"),
+        None => {}
+    }
     let rules = match &claim.machine {
-        Some(m) => ct_machine(core, m, &claim.secrets)?,
+        Some(m) => ct::ct_machine(core, m, &claim.secrets, &mut found)?,
         None => 0,
     };
+    let undeclared: Vec<&String> = claim.secrets.difference(&found).collect();
+    if let Some(first) = undeclared.first() {
+        return Err(ct_fail(
+            CtCanary::VacuousDisclosure,
+            BlameTarget::SpecContract,
+            &format!(
+                "claimed secret(s) {undeclared:?} name no field of the disclosure input nor tape of the claimed machine"
+            ),
+            (*first).clone(),
+        ));
+    }
     passed(format!(
-        "4/4 CT canaries: disclosure reads {read:?} ∌ secrets; {c2}; {rules} rule(s) free of secret branches and variable-time ops"
+        "4/4 CT canaries: disclosure independent of {:?}; {c2}; {rules} rule(s) free of secret branches and variable-time ops",
+        claim.secrets
     ))
 }
 
@@ -1174,6 +1280,9 @@ pub fn q7_six_tuple_discipline(sub: &ProofLaneSubmission) -> GateResult {
         .with_witness(r.clone()));
     }
     if sub.lane == SubmissionLane::ProofOnly {
+        if let Some(f) = six_tuple_drift_failure(GateId::Q7, &sub.expected.drift(&sub.recomputed)) {
+            return Err(f);
+        }
         if let Some(f) = sub
             .changed_files
             .iter()
@@ -1189,11 +1298,12 @@ pub fn q7_six_tuple_discipline(sub: &ProofLaneSubmission) -> GateResult {
             )
             .with_witness(f.path.clone()));
         }
-        if let Some(f) = six_tuple_drift_failure(GateId::Q7, &sub.expected.drift(&sub.recomputed)) {
-            return Err(f);
-        }
     }
-    for f in &sub.changed_files {
+    for f in sub.changed_files.iter().filter(|f| {
+        Path::new(&f.path)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lean"))
+    }) {
         let violations = proof_source_violations(&f.path, &f.source);
         if let Some(v) = violations.first() {
             return Err(GateFailure::new(
@@ -1238,6 +1348,181 @@ pub fn q7_six_tuple_discipline(sub: &ProofLaneSubmission) -> GateResult {
     ))
 }
 
+/// Every file of a Lean package directory (outside `.lake` and hidden directories), keyed by
+/// `/`-separated relative path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageSnapshot {
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl PackageSnapshot {
+    /// Captures the package in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error while walking or reading the directory.
+    pub fn capture(dir: &Path) -> io::Result<Self> {
+        fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+            let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<_>>()?;
+            entries.sort_by_key(fs::DirEntry::file_name);
+            for entry in entries {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let path = entry.path();
+                let ty = entry.file_type()?;
+                if ty.is_dir() {
+                    if !name.starts_with('.') && name != "build" {
+                        walk(root, &path, out)?;
+                    }
+                } else {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    out.insert(rel, fs::read(&path)?);
+                }
+            }
+            Ok(())
+        }
+        let mut files = BTreeMap::new();
+        walk(dir, dir, &mut files)?;
+        Ok(Self { files })
+    }
+
+    /// Files added, modified, or deleted in `now` relative to `self` (a deleted file has empty
+    /// source).
+    #[must_use]
+    pub fn changed_files(&self, now: &Self) -> Vec<ProofFile> {
+        let paths: BTreeSet<&String> = self.files.keys().chain(now.files.keys()).collect();
+        paths
+            .into_iter()
+            .filter(|p| self.files.get(*p) != now.files.get(*p))
+            .map(|p| ProofFile {
+                path: p.clone(),
+                source: now
+                    .files
+                    .get(p)
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+}
+
+fn harness_failure(detail: String) -> GateFailure {
+    GateFailure::new(GateId::Q7, BlameTarget::Toolchain, detail)
+}
+
+/// Rebuilds a [`ProofLaneSubmission`] from what the trusted harness observes in `dir`: the
+/// changed files are diffed against `baseline`, the 6-tuple and premise statuses come from
+/// [`verify_refine_challenge`] (sandboxed `lake comparator --paranoid`), and the package,
+/// challenge source, and `#[proof_only]` relations come from the package itself. Only the lane,
+/// the frozen `expected` 6-tuple, the statement cone, and the sidecar claims are taken from
+/// `claim`.
+///
+/// # Errors
+///
+/// Returns the harness or comparator failure.
+pub fn harness_submission(
+    dir: &Path,
+    baseline: &PackageSnapshot,
+    claim: &ProofLaneSubmission,
+) -> Result<ProofLaneSubmission, GateFailure> {
+    let now = PackageSnapshot::capture(dir)
+        .map_err(|e| harness_failure(format!("cannot snapshot the package: {e}")))?;
+    let manifest: V2Manifest = fs::read_to_string(dir.join("kayo-v2.toml"))
+        .map_err(|e| e.to_string())
+        .and_then(|t| toml::from_str(&t).map_err(|e| e.to_string()))
+        .map_err(|e| harness_failure(format!("cannot read kayo-v2.toml: {e}")))?;
+    let verdict = verify_refine_challenge(dir, true, None).map_err(|e| {
+        GateFailure::new(
+            GateId::Q7,
+            BlameTarget::ProofScript,
+            format!("trusted harness rejected the package: {e}"),
+        )
+    })?;
+    let pkg = manifest.package.clone();
+    let challenge_source = fs::read_to_string(dir.join(&pkg).join("Challenge.lean"))
+        .map_err(|e| harness_failure(format!("cannot read {pkg}/Challenge.lean: {e}")))?;
+    let mut proof_only = manifest.proof_only.clone();
+    for r in &claim.proof_only {
+        if !proof_only.contains(r) {
+            proof_only.push(r.clone());
+        }
+    }
+    let accepted_theorems = claim
+        .sidecars
+        .iter()
+        .filter(|s| verdict.premises.get(&s.premise) == Some(&PremiseStatus::Proved))
+        .map(|s| s.theorem.clone())
+        .collect();
+    Ok(ProofLaneSubmission {
+        package: pkg,
+        lane: claim.lane,
+        expected: claim.expected,
+        recomputed: verdict.six,
+        changed_files: baseline.changed_files(&now),
+        challenge_source,
+        stmt_cone: claim.stmt_cone.clone(),
+        proof_only,
+        sidecars: claim.sidecars.clone(),
+        accepted_theorems,
+    })
+}
+
+/// `Q7` on harness-recomputed evidence: runs [`q7_six_tuple_discipline`] on
+/// [`harness_submission`] and then rejects a `claim` whose own changed files, package, or
+/// recomputed 6-tuple disagree with what the harness observed.
+///
+/// # Errors
+///
+/// Returns the first discipline violation or claim/harness disagreement.
+pub fn q7_recomputed(
+    dir: &Path,
+    baseline: &PackageSnapshot,
+    claim: &ProofLaneSubmission,
+) -> GateResult {
+    let trusted = harness_submission(dir, baseline, claim)?;
+    let outcome = q7_six_tuple_discipline(&trusted)?;
+    let paths = |s: &ProofLaneSubmission| -> BTreeSet<String> {
+        s.changed_files.iter().map(|f| f.path.clone()).collect()
+    };
+    if claim.package != trusted.package {
+        return Err(GateFailure::new(
+            GateId::Q7,
+            BlameTarget::Toolchain,
+            format!(
+                "submission claims package `{}` but the harness verified `{}`",
+                claim.package, trusted.package
+            ),
+        ));
+    }
+    let hidden: Vec<String> = paths(&trusted).difference(&paths(claim)).cloned().collect();
+    if let Some(first) = hidden.first() {
+        return Err(GateFailure::new(
+            GateId::Q7,
+            path_blame(&trusted.package, first),
+            format!("submission hides changed file(s) {hidden:?} from its changed-file list"),
+        )
+        .with_witness(first.clone()));
+    }
+    let drift = claim.recomputed.drift(&trusted.recomputed);
+    if let Some(first) = drift.first() {
+        return Err(GateFailure::new(
+            GateId::Q7,
+            BlameTarget::Toolchain,
+            format!(
+                "submission's claimed 6-tuple differs from the harness recomputation in {drift:?}"
+            ),
+        )
+        .with_witness(*first));
+    }
+    Ok(outcome)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------------------------
@@ -1269,26 +1554,55 @@ pub struct AdequacyInputs<'a> {
     pub submission: Option<ProofLaneSubmission>,
 }
 
-/// Results of every adequacy gate.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Results of every adequacy gate, bound to the frozen 6-tuple they were computed against.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AdequacyReport {
     /// Per-gate results in `Q0`…`Q7` order.
     pub results: Vec<(GateId, GateResult)>,
+    pub(crate) binding: Option<[u8; 32]>,
+}
+
+const ADEQUACY_BINDING_CONTEXT: &str = "kayo/v2/AdequacyReportBinding/1";
+
+fn binding_digest(results: &[(GateId, GateResult)], six: &FrozenSixTuple) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key(ADEQUACY_BINDING_CONTEXT);
+    h.update(six.digest().as_bytes());
+    h.update(&serde_json::to_vec(results).unwrap_or_default());
+    *h.finalize().as_bytes()
 }
 
 impl AdequacyReport {
+    /// Report of `results` bound to `six`.
+    #[must_use]
+    pub(crate) fn bound(results: Vec<(GateId, GateResult)>, six: &FrozenSixTuple) -> Self {
+        let binding = Some(binding_digest(&results, six));
+        Self { results, binding }
+    }
+
+    /// Whether the report is bound to `six` and its results are unchanged since binding.
+    #[must_use]
+    pub fn verify_binding(&self, six: &FrozenSixTuple) -> bool {
+        self.binding == Some(binding_digest(&self.results, six))
+    }
+
+    /// Whether the report carries a binding at all.
+    #[must_use]
+    pub const fn is_bound(&self) -> bool {
+        self.binding.is_some()
+    }
+
     /// First failing gate.
     #[must_use]
     pub fn first_failure(&self) -> Option<&GateFailure> {
         self.results.iter().find_map(|(_, r)| r.as_ref().err())
     }
 
-    /// Gates that passed (or had nothing to check).
+    /// Gates that passed with evidence (a `Skipped` gate does not count).
     #[must_use]
     pub fn passed_gates(&self) -> BTreeSet<GateId> {
         self.results
             .iter()
-            .filter(|(_, r)| r.is_ok())
+            .filter(|(_, r)| matches!(r, Ok(StageOutcome::Passed { .. })))
             .map(|(g, _)| *g)
             .collect()
     }
@@ -1308,7 +1622,8 @@ fn missing(gate: GateId) -> GateResult {
     ))
 }
 
-/// Runs `Q0`–`Q7`.
+/// Runs `Q0`–`Q7`. The report is bound to the 6-tuple the trusted harness recomputed for the
+/// `Q7` submission; without a submission it stays unbound and `D5` rejects it.
 #[must_use]
 pub fn run_adequacy_gates(inputs: &AdequacyInputs<'_>) -> AdequacyReport {
     let core = inputs.core;
@@ -1365,5 +1680,11 @@ pub fn run_adequacy_gates(inputs: &AdequacyInputs<'_>) -> AdequacyReport {
                 .map_or_else(|| missing(GateId::Q7), q7_six_tuple_discipline),
         ),
     ];
-    AdequacyReport { results }
+    match &inputs.submission {
+        Some(sub) => AdequacyReport::bound(results, &sub.recomputed),
+        None => AdequacyReport {
+            results,
+            binding: None,
+        },
+    }
 }

@@ -16,11 +16,14 @@ mod inputs;
 mod refine;
 pub use inputs::package_digest;
 pub use refine::{
-    PremiseStatus, RefineVerdict, build_v2_modules, lint_v2_package, raw_refine_comparator,
-    six_tuple_from_export, verify_refine_challenge,
+    PremiseStatus, RefineVerdict, build_v2_modules, compute_six_tuple, compute_toolchain_digest,
+    lint_v2_package, raw_refine_comparator, six_tuple_from_export, verify_refine_challenge,
 };
+#[cfg(test)]
+pub(crate) use refine::tests::{lake_lock, live_package as live_toy_package};
 
 use super::TOOLCHAIN;
+use super::stmt_digest::{NamePart, render_child};
 use crate::lang::cache::{
     ArtifactCache, CacheKey, LeanReplayKey, detect_external_tools, load_outcome_record,
     store_outcome_record,
@@ -531,10 +534,8 @@ fn record_export_name(val: &serde_json::Value, names: &mut BTreeMap<u64, String>
             s.get("str").and_then(serde_json::Value::as_str),
         )
     {
-        let full = match names.get(&pre) {
-            Some(p) if !p.is_empty() => format!("{p}.{seg}"),
-            _ => seg.to_owned(),
-        };
+        let pre = names.get(&pre).map_or("", String::as_str);
+        let full = render_child(pre, &NamePart::Str(seg.to_owned()));
         names.insert(id, full);
     } else if let Some(n) = val.get("num")
         && let (Some(pre), Some(seg)) = (
@@ -542,10 +543,8 @@ fn record_export_name(val: &serde_json::Value, names: &mut BTreeMap<u64, String>
             n.get("i").and_then(serde_json::Value::as_u64),
         )
     {
-        let full = match names.get(&pre) {
-            Some(p) if !p.is_empty() => format!("{p}.{seg}"),
-            _ => seg.to_string(),
-        };
+        let pre = names.get(&pre).map_or("", String::as_str);
+        let full = render_child(pre, &NamePart::Num(seg));
         names.insert(id, full);
     }
 }
@@ -743,7 +742,7 @@ fn scan_implemented_by(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-const DECLARATION_KEYWORDS: [&str; 11] = [
+pub(crate) const DECLARATION_KEYWORDS: [&str; 11] = [
     "def",
     "theorem",
     "lemma",
@@ -764,7 +763,7 @@ fn is_reserved_root(name: &str) -> bool {
 
 /// Returns `true` when `src` opens an `Init`/`Std`/`Lean` namespace or declares a qualified
 /// `Init.*`/`Std.*`/`Lean.*` (optionally `_root_.`-prefixed) top-level name.
-fn declares_reserved_namespace(src: &str) -> bool {
+pub(crate) fn declares_reserved_namespace(src: &str) -> bool {
     let stripped = strip_comments_and_strings(src);
     let tokens: Vec<&str> = stripped.split_whitespace().collect();
     tokens.windows(2).enumerate().any(|(i, pair)| {
@@ -790,57 +789,148 @@ fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn strip_comments_and_strings(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut i = 0_usize;
-    let mut block_depth = 0_usize;
-    let mut code = String::with_capacity(src.len());
+fn lean_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?')
+}
+
+/// Length in bytes of the Lean character literal at the start of `rest` (which starts with `'`).
+fn char_literal_len(rest: &str) -> Option<usize> {
+    let body = &rest[1..];
+    let mut chars = body.char_indices();
+    let (_, first) = chars.next()?;
+    if first == '\\' {
+        let (_, kind) = chars.next()?;
+        let digits = match kind {
+            'x' => 2,
+            'u' => 4,
+            _ => 0,
+        };
+        for _ in 0..digits {
+            chars.next()?;
+        }
+    }
+    let (at, close) = chars.next()?;
+    (close == '\'').then_some(1 + at + 1)
+}
+
+/// Length in bytes of the Lean raw string literal at the start of `rest` (which starts with
+/// `r`), if one starts there.
+fn raw_string_len(rest: &str) -> Option<usize> {
+    let hashes = rest[1..].bytes().take_while(|b| *b == b'#').count();
+    if rest.as_bytes().get(1 + hashes) != Some(&b'"') {
+        return None;
+    }
+    let open = 2 + hashes;
+    let close = format!("\"{}", "#".repeat(hashes));
+    rest[open..]
+        .find(&close)
+        .map_or(Some(rest.len()), |at| Some(open + at + close.len()))
+}
+
+/// Length in bytes of the Lean string literal at the start of `rest` (which starts with `"`).
+fn string_len(rest: &str) -> usize {
+    let bytes = rest.as_bytes();
+    let mut i = 1;
     while i < bytes.len() {
-        if block_depth > 0 {
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-                block_depth += 1;
-                i += 2;
-            } else if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'/' {
-                block_depth -= 1;
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
         }
-        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            code.push('\n');
-            continue;
-        }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-            block_depth = 1;
+    }
+    bytes.len()
+}
+
+/// Code of a Lean source with comments removed.
+///
+/// String, raw string and character literals are blanked, except that with `keep_braced` the
+/// contents of a string literal that contains `{` (a possible interpolation) are kept.
+/// `«…»` identifiers keep their contents without their quotes being interpreted.
+pub(crate) fn lean_code(src: &str, keep_braced: bool) -> String {
+    let mut code = String::with_capacity(src.len());
+    let mut i = 0_usize;
+    let mut prev: Option<char> = None;
+    while i < src.len() {
+        let rest = &src[i..];
+        if rest.starts_with("--") {
+            i += rest.find('\n').unwrap_or(rest.len());
             code.push(' ');
-            i += 2;
+            prev = None;
             continue;
         }
-        if bytes[i] == b'"' {
-            code.push(' ');
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
+        if rest.starts_with("/-") {
+            let mut depth = 0_usize;
+            let mut j = 0_usize;
+            while j < rest.len() {
+                if rest[j..].starts_with("/-") {
+                    depth += 1;
+                    j += 2;
+                } else if rest[j..].starts_with("-/") {
+                    depth -= 1;
+                    j += 2;
+                    if depth == 0 {
+                        break;
+                    }
                 } else {
-                    i += 1;
+                    j += rest[j..].chars().next().map_or(1, char::len_utf8);
                 }
             }
+            i += j;
+            code.push(' ');
+            prev = None;
             continue;
         }
-        let ch = src[i..].chars().next().expect("remaining source");
+        let ch = rest.chars().next().unwrap_or(' ');
+        let after_ident = prev.is_some_and(|p| lean_ident_char(p) || p == '.');
+        if ch == '«' {
+            let close = rest.find('»').map_or(rest.len(), |at| at + '»'.len_utf8());
+            let inner = rest['«'.len_utf8()..close]
+                .strip_suffix('»')
+                .unwrap_or(&rest['«'.len_utf8()..close]);
+            code.push_str(inner);
+            i += close;
+            prev = Some('_');
+            continue;
+        }
+        if ch == 'r'
+            && !after_ident
+            && let Some(len) = raw_string_len(rest)
+        {
+            code.push(' ');
+            i += len;
+            prev = None;
+            continue;
+        }
+        if ch == '"' {
+            let len = string_len(rest);
+            let inner = &rest[1..len.max(1)];
+            if keep_braced && inner.contains('{') {
+                code.push(' ');
+                code.push_str(inner.strip_suffix('"').unwrap_or(inner));
+            }
+            code.push(' ');
+            i += len;
+            prev = None;
+            continue;
+        }
+        if ch == '\''
+            && !after_ident
+            && let Some(len) = char_literal_len(rest)
+        {
+            code.push(' ');
+            i += len;
+            prev = None;
+            continue;
+        }
         code.push(ch);
         i += ch.len_utf8();
+        prev = Some(ch);
     }
     code
+}
+
+fn strip_comments_and_strings(src: &str) -> String {
+    lean_code(src, false)
 }
 
 fn contains_code_token(src: &str, needle: &str) -> bool {

@@ -38,7 +38,11 @@ use super::cache::{
 };
 use super::core_eval::{EvalOutcome, Val, eval_program};
 use super::core_hash::CoreDigestTable;
-use super::core_ir::{CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, IntWidth, LawBody, Pat, TestDecl, TypeExpr, VarId};
+use super::core_ir::{
+    CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, IntWidth, LawBody, LawDecl, Pat, TestDecl,
+    TypeExpr, VarId,
+};
+use super::instantiate::InstantiationSpec;
 use super::slice::SliceProfile;
 use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::span::LangError;
@@ -312,7 +316,8 @@ pub fn z3_available() -> bool {
 ///
 /// Returns [`LangError`] if `core` is unsealed or `z3` fails to spawn.
 pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangError> {
-    prove_core_laws_impl(core, None, None, &BTreeSet::new())
+    let program = z3_program(core)?;
+    prove_core_laws_impl(&program, None, None, &assumed_premises(&program))
 }
 
 /// Discharge every `law`, overlap, and bounds obligation in `core` using live `z3`, reusing
@@ -335,7 +340,130 @@ pub fn prove_core_laws_with_z3_cached(
     let mut effective_tc = toolchain.clone();
     effective_tc.z3_version =
         kayo_process::tools::resolved_z3().map(kayo_process::tools::ResolvedZ3::cache_label);
-    prove_core_laws_impl(core, Some(cache), Some(&effective_tc), &BTreeSet::new())
+    let program = z3_program(core)?;
+    let assumed = assumed_premises(&program);
+    prove_core_laws_impl(&program, Some(cache), Some(&effective_tc), &assumed)
+}
+
+/// SMT law name of member `law` of `law_group` `group`.
+#[must_use]
+pub fn law_group_member_name(group: &str, law: &str) -> String {
+    format!("{group}::{law}")
+}
+
+/// The program Z3 lowers for `core`: every closed use of a generic machine monomorphized, and
+/// every non-premise `law_group` member hoisted to a top-level obligation named
+/// [`law_group_member_name`].
+///
+/// # Errors
+/// Returns the instantiation refusal, a `z3-prove` error for a generic machine template left
+/// without a closed instance or a hoisted name that collides with another SMT law, and reseal
+/// failures.
+pub fn z3_program(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, LangError> {
+    let uses = InstantiationSpec::closed_uses(core);
+    let program = if uses.is_empty() {
+        Cow::Borrowed(core)
+    } else {
+        Cow::Owned(core.instantiate(&uses)?)
+    };
+    if let Some(m) = program
+        .machines
+        .iter()
+        .find(|m| !m.generic_params.is_empty())
+    {
+        return Err(LangError::Backend {
+            backend: "z3-prove",
+            detail: format!(
+                "generic machine `{}` has no closed instance to lower; name it with closed arguments",
+                m.name
+            ),
+        });
+    }
+    let members: Vec<LawDecl> = program
+        .law_groups
+        .iter()
+        .flat_map(|g| {
+            g.laws.iter().filter(|l| !l.is_premise).map(|l| {
+                let mut hoisted = l.clone();
+                hoisted.name = law_group_member_name(&g.name, &l.name);
+                hoisted
+            })
+        })
+        .collect();
+    if members.is_empty() {
+        return Ok(program);
+    }
+    let taken: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+    if let Some(dup) = members.iter().find(|l| taken.contains(l.name.as_str())) {
+        return Err(LangError::Backend {
+            backend: "z3-prove",
+            detail: format!(
+                "law_group member `{}` collides with another SMT law",
+                dup.name
+            ),
+        });
+    }
+    program
+        .try_reseal(|d| d.laws.extend(members))
+        .map(Cow::Owned)
+}
+
+/// Every `premise` Z3 assumes and never discharges: top-level premises and effect premises
+/// (named `<effect>::<premise>`). The full-program and sliced paths share this set.
+#[must_use]
+pub fn assumed_premises(core: &CoreProgram) -> BTreeSet<String> {
+    core.laws
+        .iter()
+        .filter(|l| l.is_premise)
+        .map(|l| l.name.clone())
+        .chain(core.hooks.iter().flat_map(|h| {
+            h.laws
+                .iter()
+                .filter(|l| l.is_premise)
+                .map(|l| format!("{}::{}", h.name, l.name))
+        }))
+        .collect()
+}
+
+/// The `law_group` premises each obligation of `core` may rest on, keyed by SMT law name.
+///
+/// Admission is per law: law `L` gets the premises of every group it activates with
+/// `using G@"v" except { .. }`, minus its own `except` list, whatever other laws activate.
+#[must_use]
+pub fn law_premise_admission(core: &CoreProgram) -> BTreeMap<String, Vec<String>> {
+    let admitted = |law: &LawDecl| -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for using in &law.using_groups {
+            for group in core.law_groups.iter().filter(|g| g.name == using.group) {
+                out.extend(
+                    group
+                        .laws
+                        .iter()
+                        .filter(|p| p.is_premise && !using.except.contains(&p.name))
+                        .map(|p| law_group_member_name(&group.name, &p.name)),
+                );
+            }
+        }
+        out.into_iter().collect()
+    };
+    let top = core
+        .laws
+        .iter()
+        .filter(|l| !l.is_premise)
+        .map(|l| (l.name.clone(), admitted(l)));
+    let members = core.law_groups.iter().flat_map(|g| {
+        g.laws
+            .iter()
+            .filter(|l| !l.is_premise)
+            .map(|l| (law_group_member_name(&g.name, &l.name), admitted(l)))
+    });
+    let hooks = core.hooks.iter().flat_map(|h| {
+        h.laws
+            .iter()
+            .filter(|l| !l.is_premise)
+            .map(|l| (format!("{}::{}", h.name, l.name), admitted(l)))
+    });
+    top.chain(members).chain(hooks).collect()
 }
 
 /// What a [`SliceProfile::Z3`] slice lets into Z3: laws and hooks outside the slice, and
@@ -358,6 +486,8 @@ pub struct Z3SliceAdmission {
     pub shaken_laws: Vec<String>,
     /// Hooks of the full program that the slice shakes out.
     pub shaken_hooks: Vec<String>,
+    /// `law_group` premises each admitted law may rest on (see [`law_premise_admission`]).
+    pub premises_by_law: BTreeMap<String, Vec<String>>,
 }
 
 /// Tree-shakes `core` to the Z3 profile of `roots` and reports what is admitted.
@@ -382,14 +512,8 @@ pub fn z3_slice(
     let hooks = |p: &CoreProgram| -> BTreeSet<String> {
         p.hooks.iter().map(|h| h.name.clone()).collect()
     };
-    let kept_laws = names(&sliced);
+    let shaken_laws = names(core).difference(&names(&sliced)).cloned().collect();
     let kept_hooks = hooks(&sliced);
-    let assumed: BTreeSet<String> = sliced
-        .laws
-        .iter()
-        .filter(|l| l.is_premise)
-        .map(|l| l.name.clone())
-        .collect();
     let mut law_group_members = BTreeMap::new();
     let mut excluded_members = BTreeMap::new();
     for g in &sliced.law_groups {
@@ -408,6 +532,13 @@ pub fn z3_slice(
         }
         law_group_members.insert(g.name.clone(), kept);
     }
+    let sliced = z3_program(&sliced)?.into_owned();
+    let kept_laws = names(&sliced);
+    let assumed = assumed_premises(&sliced);
+    let premises_by_law = law_premise_admission(&sliced)
+        .into_iter()
+        .filter(|(law, _)| kept_laws.contains(law))
+        .collect();
     let admission = Z3SliceAdmission {
         roots: roots.iter().map(|k| format!("{:?}:{}", k.0, k.1)).collect(),
         admitted_laws: kept_laws
@@ -419,8 +550,9 @@ pub fn z3_slice(
         admitted_hooks: kept_hooks.iter().cloned().collect(),
         law_group_members,
         excluded_members,
-        shaken_laws: names(core).difference(&kept_laws).cloned().collect(),
+        shaken_laws,
         shaken_hooks: hooks(core).difference(&kept_hooks).cloned().collect(),
+        premises_by_law,
     };
     Ok((sliced, admission))
 }
@@ -1896,6 +2028,10 @@ mod tests {
         store_cached_law_verdict, store_cached_outcome, z3_available, z3_law_cache_key,
         z3_query_cache_key, z3_spawns_on_this_thread, z3_version,
     };
+    use super::{
+        DeclNamespace, ProveReport, assumed_premises, law_premise_admission, prove_slice_with_z3,
+        z3_program, z3_slice,
+    };
     use crate::lang::cache::{MemoryCache, ToolchainId, Z3ObligationClass};
     use crate::lang::core_ir::CoreProgram;
     use crate::lang::elaborate_spec;
@@ -2644,5 +2780,139 @@ mod tests {
             ),
             WaiverProofStanding::Text
         );
+    }
+
+    const PER_LAW_GROUPS: &str = r#"
+fn add(a: U64, b: U64) -> U64 { a + b }
+law_group arith@"1.0.0" {
+    law add_comm: forall a: U64. a < 100 ==> add(a, 1) == add(1, a);
+    law bad: forall a: U64. a < 100 ==> add(a, 1) == a;
+    premise p: forall a: U64. add(a, 0) == a;
+    premise q: forall a: U64. add(0, a) == a;
+}
+law a_law: forall x: U64. add(x, 0) == x using arith@"1.0.0" except { p };
+law b_law: forall x: U64. add(0, x) == x using arith@"1.0.0";
+"#;
+
+    fn law_names(report: &ProveReport) -> Vec<&str> {
+        report.laws.iter().map(|l| l.name.as_str()).collect()
+    }
+
+    fn status(report: &ProveReport, name: &str) -> LawProofStatus {
+        let entry = report
+            .laws
+            .iter()
+            .find(|l| l.name == name)
+            .unwrap_or_else(|| panic!("{name} missing from {:?}", law_names(report)));
+        entry.status.clone()
+    }
+
+    #[test]
+    fn law_group_premises_are_admitted_per_law_honouring_each_except() {
+        let core = elaborate_spec(PER_LAW_GROUPS).expect("law groups");
+        let admission = law_premise_admission(&core);
+        assert_eq!(admission["a_law"], ["arith::q"]);
+        assert_eq!(admission["b_law"], ["arith::p", "arith::q"]);
+        assert!(admission["arith::add_comm"].is_empty());
+        assert!(!admission.contains_key("arith::p"));
+
+        let both = [
+            (DeclNamespace::Law, "a_law".to_owned()),
+            (DeclNamespace::Law, "b_law".to_owned()),
+        ];
+        let (_, slice) = z3_slice(&core, &both).expect("slice");
+        assert_eq!(
+            slice.premises_by_law["a_law"],
+            ["arith::q"],
+            "b_law activating `p` must not admit it for a_law"
+        );
+        assert_eq!(slice.premises_by_law["b_law"], ["arith::p", "arith::q"]);
+        let (_, alone) = z3_slice(&core, &both[..1]).expect("slice");
+        assert_eq!(alone.premises_by_law["a_law"], ["arith::q"]);
+    }
+
+    #[test]
+    fn law_group_members_are_z3_obligations_on_both_paths() {
+        let core = elaborate_spec(PER_LAW_GROUPS).expect("law groups");
+        let program = z3_program(&core).expect("z3 program");
+        let names: Vec<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        assert!(names.contains(&"arith::add_comm") && names.contains(&"arith::bad"));
+        assert!(!names.iter().any(|n| *n == "arith::p" || *n == "arith::q"));
+        let roots = [(DeclNamespace::Law, "a_law".to_owned())];
+        let (_, admission) = z3_slice(&core, &roots).expect("slice");
+        assert_eq!(
+            admission.admitted_laws,
+            ["a_law", "arith::add_comm", "arith::bad"]
+        );
+        if !z3_available() {
+            return;
+        }
+        let full = prove_core_laws_with_z3(&core).expect("z3");
+        assert_eq!(status(&full, "arith::add_comm"), LawProofStatus::Proved);
+        assert_eq!(status(&full, "arith::bad"), LawProofStatus::Refuted);
+        let (sliced, _) = prove_slice_with_z3(&core, &roots).expect("z3 slice");
+        assert_eq!(status(&sliced, "arith::add_comm"), LawProofStatus::Proved);
+        assert_eq!(status(&sliced, "arith::bad"), LawProofStatus::Refuted);
+        assert_eq!(status(&sliced, "a_law"), LawProofStatus::Proved);
+    }
+
+    #[test]
+    fn effect_and_top_level_premises_are_assumed_on_both_paths() {
+        let core = elaborate_spec(
+            "effect Bus {
+                fn read(a: U8) -> U8;
+                premise det: forall a: U8. Bus::read(a) == Bus::read(a) + 1;
+                law refl: forall a: U8. a == a;
+            }
+            premise top: forall a: U8. a + 1 == a;
+            law uses: forall a: U8. a + 0 == a;",
+        )
+        .expect("effect premises");
+        let assumed = assumed_premises(&core);
+        assert_eq!(
+            assumed.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["Bus::det", "top"]
+        );
+        let roots = [
+            (DeclNamespace::Law, "uses".to_owned()),
+            (DeclNamespace::Law, "top".to_owned()),
+        ];
+        let (_, admission) = z3_slice(&core, &roots).expect("slice");
+        assert!(admission.assumed_premises.contains(&"top".to_owned()));
+        assert!(!admission.admitted_laws.iter().any(|l| assumed.contains(l)));
+        if !z3_available() {
+            return;
+        }
+        let full = prove_core_laws_with_z3(&core).expect("z3");
+        let names = law_names(&full);
+        assert!(!names.contains(&"Bus::det") && !names.contains(&"top"), "{names:?}");
+        assert!(names.contains(&"Bus::refl") && names.contains(&"uses"));
+        assert_eq!(full.refuted, 0, "a false premise is assumed, never discharged");
+        let (sliced, _) = prove_slice_with_z3(&core, &roots).expect("z3 slice");
+        let names = law_names(&sliced);
+        assert!(!names.contains(&"Bus::det") && !names.contains(&"top"), "{names:?}");
+        assert_eq!(sliced.refuted, 0);
+    }
+
+    #[test]
+    fn z3_lowers_instantiated_const_nat_machines_and_refuses_open_templates() {
+        let lanes = "machine Lanes<const N: Nat> { tapes { n: U8 } rule step() { n: x => x } }
+law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
+";
+        let core = elaborate_spec(&format!("{lanes}relation wider(a: Lanes<2>, b: Lanes<4>);\n"))
+            .expect("instances");
+        let program = z3_program(&core).expect("instantiated");
+        assert!(program.machines.iter().all(|m| m.generic_params.is_empty()));
+        let names: Vec<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["keeps__2", "keeps__4"]);
+        assert!(program.smt.laws.iter().all(|l| l.cases.is_some()), "{names:?}");
+        let open = elaborate_spec(lanes).expect("template only");
+        let err = z3_program(&open).expect_err("no closed instance").to_string();
+        assert!(err.contains("no closed instance"), "{err}");
+        assert!(prove_core_laws_with_z3(&open).is_err());
+        if z3_available() {
+            let report = prove_core_laws_with_z3(&core).expect("z3");
+            assert_eq!(report.proved, 2, "{:?}", report.laws);
+        }
     }
 }

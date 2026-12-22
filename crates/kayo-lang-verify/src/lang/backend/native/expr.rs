@@ -260,6 +260,14 @@ impl<'a> EmitCtx<'a> {
                     expected,
                 )
             }
+            Expr::QualCall { target, .. }
+                if let Some(label) = crate::lang::resolve::undef_label(target) =>
+            {
+                format!(
+                    "match Err::<core::convert::Infallible, &'static str>({:?})? {{}}",
+                    format!("{}{label}", crate::lang::val::UNDEF_REFUSAL_PREFIX)
+                )
+            }
             Expr::QualCall {
                 ns,
                 op,

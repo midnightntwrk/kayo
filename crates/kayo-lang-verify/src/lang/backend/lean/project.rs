@@ -45,13 +45,46 @@ fn family(name: &str) -> [String; 5] {
     ["", "Decls", "Cmp", "Canon", "Eqns"].map(|suffix| format!("{name}{suffix}"))
 }
 
-/// The family base whose equation shard `{base}Eqns{index}` has the name `module`.
+/// Lengths of the lowercase hex digest that names an equation shard `{base}Eqns{hex}`.
+const SHARD_HEX_LENS: [usize; 4] = [8, 16, 32, 64];
+
+/// The family base whose equation shard `{base}Eqns{hex}` has the name `module`.
 fn shard_owner(module: &str) -> Option<&str> {
-    let stem = module.trim_end_matches(|c: char| c.is_ascii_digit());
-    if stem.len() == module.len() {
+    let stem = module.trim_end_matches(|c: char| matches!(c, '0'..='9' | 'a'..='f'));
+    if !SHARD_HEX_LENS.contains(&(module.len() - stem.len())) {
         return None;
     }
     stem.strip_suffix("Eqns").filter(|base| !base.is_empty())
+}
+
+/// Names of the shards of `base`: `{base}Eqns` and the shortest prefix of the shard body digest
+/// that no other shard shares, so a shard keeps its file name whatever its position.
+fn shard_names(base: &str, shards: &[EquationShard]) -> Vec<String> {
+    let hex: Vec<String> = shards
+        .iter()
+        .map(|shard| {
+            unit_digest(&shard.body)
+                .iter()
+                .fold(String::with_capacity(64), |mut out, b| {
+                    let _ = write!(out, "{b:02x}");
+                    out
+                })
+        })
+        .collect();
+    hex.iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let len = SHARD_HEX_LENS
+                .into_iter()
+                .find(|&len| {
+                    hex.iter()
+                        .enumerate()
+                        .all(|(j, other)| j == i || other[..len] != h[..len])
+                })
+                .unwrap_or(64);
+            format!("{base}Eqns{}", &h[..len])
+        })
+        .collect()
 }
 
 fn family_is_free(used: &BTreeSet<String>, name: &str) -> bool {
@@ -301,7 +334,8 @@ fn module(imports: &str, body: &str, expose: bool) -> String {
     )
 }
 
-/// Emit `Spec/{name}Eqns.lean` and, when the owner has several shards, one module per shard.
+/// Emit `Spec/{name}Eqns.lean` and, when the owner has several shards, one module per shard,
+/// named by its body digest ([`shard_names`]).
 ///
 /// `Spec.{name}Eqns` then imports every shard publicly,
 /// so it provides the imports and equations of the unsharded module.
@@ -322,18 +356,23 @@ fn equation_modules(
         );
         return;
     }
+    let names = shard_names(name, &shards);
+    debug_assert!(
+        names.iter().collect::<BTreeSet<_>>().len() == names.len(),
+        "equation shards of `{name}` declare the same theorems"
+    );
     let mut earlier = String::new();
-    for (index, shard) in shards.iter().enumerate() {
+    for (shard, module_name) in shards.iter().zip(&names) {
         let header = if shard.dependent {
             format!("{imports}{earlier}")
         } else {
             source.clone()
         };
         add(
-            &format!("Spec/{name}Eqns{index}.lean"),
+            &format!("Spec/{module_name}.lean"),
             module(&header, &shard.body, false),
         );
-        let _ = writeln!(earlier, "public import Spec.{name}Eqns{index}");
+        let _ = writeln!(earlier, "public import Spec.{module_name}");
     }
     add(
         &format!("Spec/{name}Eqns.lean"),
@@ -654,16 +693,24 @@ mod tests {
 
     #[test]
     fn family_reservation_keeps_equation_shard_names_free() {
-        assert_eq!(shard_owner("AstEqns0"), Some("Ast"));
-        assert_eq!(shard_owner("AstEqns12"), Some("Ast"));
-        for other in ["AstEqns", "Ast2", "Eqns3", "AstEqns0Mod2", "AstEqnsX1"] {
+        assert_eq!(shard_owner("AstEqns0123abcd"), Some("Ast"));
+        assert_eq!(shard_owner("AstEqns0123abcd0123abcd"), Some("Ast"));
+        for other in [
+            "AstEqns",
+            "AstEqns0",
+            "AstEqns12",
+            "AstEqns0123abc",
+            "AstEqns0123ABCD",
+            "Ast2",
+            "Eqns0123abcd",
+            "AstEqns0123abcdMod2",
+        ] {
             assert_eq!(shard_owner(other), None, "{other}");
         }
         for (first, second, renamed) in [
-            ("ast", "ast_eqns0", "AstEqns0Mod2"),
-            ("ast", "ast_eqns41", "AstEqns41Mod2"),
+            ("ast", "ast_eqns0123abcd", "AstEqns0123abcdMod2"),
             ("ast", "ast_eqns", "AstEqnsMod2"),
-            ("ast_eqns7", "ast", "Ast2"),
+            ("ast_eqns0123abcd", "ast", "Ast2"),
             ("ast_eqns", "ast_eqns2", "AstEqns2"),
         ] {
             let mut used = BTreeSet::from(family("Types"));
@@ -676,6 +723,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn emitted(units: &[EquationUnit]) -> BTreeMap<String, String> {
+        let mut files = BTreeMap::new();
+        equation_modules("Owner", "", units, &mut |path, contents| {
+            files.insert(path.to_owned(), contents);
+        });
+        files
+    }
+
+    #[test]
+    fn inserting_one_equation_unit_changes_at_most_two_shard_files() {
+        let units: Vec<EquationUnit> = (0..200)
+            .map(|id| named_unit(id, 1 + id % 3, false))
+            .collect();
+        let before = emitted(&units);
+        let shard_files = |files: &BTreeMap<String, String>| {
+            files
+                .keys()
+                .filter(|p| {
+                    p.strip_prefix("Spec/")
+                        .and_then(|f| f.strip_suffix(".lean"))
+                        .is_some_and(|name| shard_owner(name) == Some("Owner"))
+                })
+                .count()
+        };
+        assert!(shard_files(&before) > 5, "{} shards", shard_files(&before));
+        for (extra, position) in [(1000, 0), (1001, 57), (1002, 120), (1003, 200)] {
+            let mut grown = units.clone_units();
+            grown.insert(position, named_unit(extra, 2, false));
+            let after = emitted(&grown);
+            let changed: BTreeSet<&str> = after
+                .iter()
+                .filter(|(path, contents)| before.get(*path) != Some(contents))
+                .map(|(path, _)| path.as_str())
+                .collect();
+            let removed = before.keys().filter(|p| !after.contains_key(*p)).count();
+            let shards = changed
+                .iter()
+                .filter(|p| **p != "Spec/OwnerEqns.lean")
+                .count();
+            assert!(
+                shards <= 2 && removed <= 2,
+                "insert #{extra} at {position}: {changed:?}, {removed} removed"
+            );
+            assert!(changed.iter().all(|p| *p == "Spec/OwnerEqns.lean"
+                || p.strip_prefix("Spec/")
+                    .and_then(|f| f.strip_suffix(".lean"))
+                    .is_some_and(|name| shard_owner(name) == Some("Owner"))));
+        }
+    }
+
+    #[test]
+    fn shard_names_extend_the_digest_prefix_only_on_collision() {
+        let shard = |body: &str| EquationShard {
+            body: body.to_owned(),
+            dependent: false,
+            theorems: 1,
+            lines: 1,
+        };
+        let names = shard_names("Owner", &[shard("a"), shard("b")]);
+        assert!(names.iter().all(|n| n.len() == "OwnerEqns".len() + 8), "{names:?}");
+        let hex = |body: &str| {
+            unit_digest(body).iter().fold(String::new(), |mut out, b| {
+                let _ = write!(out, "{b:02x}");
+                out
+            })
+        };
+        let mut seen = std::collections::HashMap::new();
+        let (a, b) = (0_u64..)
+            .find_map(|i| {
+                let body = format!("t{i}");
+                seen.insert(hex(&body)[..8].to_owned(), body.clone())
+                    .map(|other| (other, body))
+            })
+            .expect("a 32-bit digest prefix collision");
+        let names = shard_names("Owner", &[shard(&a), shard(&b), shard("c")]);
+        assert_eq!(names[0].len(), "OwnerEqns".len() + 16, "{names:?}");
+        assert_eq!(names[1].len(), "OwnerEqns".len() + 16, "{names:?}");
+        assert_eq!(names[2].len(), "OwnerEqns".len() + 8, "{names:?}");
+        assert_ne!(names[0], names[1]);
+        assert!(names.iter().all(|n| shard_owner(n) == Some("Owner")), "{names:?}");
     }
 
     fn unit(theorems: usize, dependent: bool) -> EquationUnit {
@@ -774,13 +903,20 @@ mod tests {
         }
     }
 
+    /// Shard module names of `owner` in the import order of its facade.
+    fn shard_modules(files: &BTreeMap<&str, &str>, owner: &str) -> Vec<String> {
+        files[format!("Spec/{owner}Eqns.lean").as_str()]
+            .lines()
+            .filter_map(|line| line.strip_prefix("public import Spec."))
+            .filter(|name| shard_owner(name) == Some(owner))
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn equation_shards<'a>(files: &BTreeMap<&str, &'a str>, owner: &str) -> Vec<&'a str> {
-        (0..)
-            .map_while(|index| {
-                files
-                    .get(format!("Spec/{owner}Eqns{index}.lean").as_str())
-                    .copied()
-            })
+        shard_modules(files, owner)
+            .iter()
+            .map(|name| files[format!("Spec/{name}.lean").as_str()])
             .collect()
     }
 
@@ -856,11 +992,14 @@ mod tests {
         );
         assert!(facade.contains("public import Spec.EvalBase\n"));
         assert!(facade.contains("public import Spec.HelpersEqns\n"));
-        let sibling = |index: usize| format!("public import Spec.EvalBaseEqns{index}\n");
-        for index in 0..shards.len() {
-            assert!(facade.contains(&sibling(index)), "{facade}");
-        }
-        assert!(!facade.contains(&sibling(shards.len())));
+        let names = shard_modules(base_map, "EvalBase");
+        let sibling = |index: usize| format!("public import Spec.{}\n", names[index]);
+        let on_disk = base_map
+            .keys()
+            .filter_map(|p| p.strip_prefix("Spec/")?.strip_suffix(".lean"))
+            .filter(|name| shard_owner(name) == Some("EvalBase"))
+            .count();
+        assert_eq!(on_disk, shards.len(), "every shard is imported by the facade");
         let holding = |theorem: &str| {
             let found = shards
                 .iter()
@@ -948,11 +1087,14 @@ mod tests {
             "EvalCore",
         );
         assert!(core.len() > 1);
-        for index in 0..core.len() {
-            assert!(
-                source("Spec/EvalCoreEqns.lean")
-                    .contains(&format!("public import Spec.EvalCoreEqns{index}\n"))
-            );
+        for name in shard_modules(
+            &out.files
+                .iter()
+                .map(|f| (f.path.as_str(), f.contents.as_str()))
+                .collect(),
+            "EvalCore",
+        ) {
+            assert!(SHARD_HEX_LENS.contains(&(name.len() - "EvalCoreEqns".len())), "{name}");
         }
         assert!(eqns.contains("theorem machine_limit_one_short"));
         let unrelated = crate::lang::elaborate_spec(

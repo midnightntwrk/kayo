@@ -920,7 +920,156 @@ fn parse_smt_int(term: &str) -> Option<String> {
         )
 }
 
+/// Widths whose prover encoding is checked with symbolic laws.
+const ENCODER_WIDTHS: [IntWidth; 5] = [
+    IntWidth::U8,
+    IntWidth::U16,
+    IntWidth::U32,
+    IntWidth::U64,
+    IntWidth::I64,
+];
+
+/// Pinned boundary cases per `(op, width)` sent through the prover encoding.
+const ENCODER_PINS: usize = 2;
+
+/// Symbolic identities over `a`, `b` of one width (`W` = the width) with their truth.
+const ENCODER_IDENTITIES: [(&str, bool); 12] = [
+    ("(a & b) == (b & a)", true),
+    ("(a ^ a) == 0", true),
+    ("(a | 0) == a", true),
+    ("(a << 0) == a", true),
+    ("(a >> 0) == a", true),
+    ("(a & b) == (a | b)", false),
+    ("(a ^ b) == 0", false),
+    ("(a << 1) == a", false),
+    ("W::wrapping_add(a, b) == W::wrapping_add(b, a)", true),
+    ("W::wrapping_sub(a, a) == 0", true),
+    ("W::wrapping_add(a, 1) != 0", false),
+    ("W::wrapping_mul(a, 2) == W::wrapping_add(a, a)", true),
+];
+
+fn kayo_literal(n: i128) -> Option<String> {
+    if n >= 0 {
+        Some(n.to_string())
+    } else if n > i128::from(i64::MIN) {
+        Some(format!("(0 - {})", n.unsigned_abs()))
+    } else {
+        None
+    }
+}
+
+fn op_expr(op: PrimOp, w: IntWidth) -> String {
+    op.symbol().map_or_else(
+        || format!("{}::{}(a, b)", type_name(w), op.name()),
+        |s| format!("(a {s} b)"),
+    )
+}
+
+/// One law sent through the prover's `QF_LIA` + `int2bv` encoding.
+struct EncoderLaw {
+    name: String,
+    text: String,
+    holds: bool,
+    decidable: bool,
+}
+
+fn encoder_laws(cases: &[Case]) -> Vec<EncoderLaw> {
+    let mut laws = Vec::new();
+    for (wi, w) in ENCODER_WIDTHS.into_iter().enumerate() {
+        let t = type_name(w);
+        for (i, (identity, holds)) in ENCODER_IDENTITIES.iter().enumerate() {
+            laws.push(EncoderLaw {
+                name: format!("enc_sym_{wi}_{i}"),
+                text: format!(
+                    "forall a: {t}, b: {t}. {}",
+                    identity.replace("W::", &format!("{t}::"))
+                ),
+                holds: *holds,
+                decidable: false,
+            });
+        }
+        let (lo, hi) = bounds(w).unwrap_or((0, 0));
+        for op in PrimOp::ALL {
+            let pinned: Vec<(&Case, i128)> = cases
+                .iter()
+                .filter(|c| c.op == op && c.w == w)
+                .filter_map(|c| match reference_out(c) {
+                    Some(KayoOut::Ok(Val::Int(_, r))) => Some((c, r)),
+                    _ => None,
+                })
+                .collect();
+            let step = (pinned.len() / ENCODER_PINS).max(1);
+            for (k, (c, r)) in pinned.iter().step_by(step).take(ENCODER_PINS).enumerate() {
+                let (Val::Int(_, a), Val::Int(_, b)) = (&c.va, &c.vb) else {
+                    continue;
+                };
+                let wrong = if *r < hi { r + 1 } else { r - 1 };
+                if wrong < lo {
+                    continue;
+                }
+                let (Some(la), Some(lb), Some(lr), Some(lw)) = (
+                    kayo_literal(*a),
+                    kayo_literal(*b),
+                    kayo_literal(*r),
+                    kayo_literal(wrong),
+                ) else {
+                    continue;
+                };
+                let decidable = !matches!(op, PrimOp::Shl | PrimOp::Shr);
+                for (suffix, value, holds) in [("t", &lr, true), ("f", &lw, false)] {
+                    laws.push(EncoderLaw {
+                        name: format!("enc_pin_{wi}_{}_{k}_{suffix}", op.name()),
+                        text: format!(
+                            "forall a: {t}, b: {t}. (a == {la} && b == {lb}) ==> {} == {value}",
+                            op_expr(op, w)
+                        ),
+                        holds,
+                        decidable,
+                    });
+                }
+            }
+        }
+    }
+    laws
+}
+
+/// Sends symbolic laws through the prover's actual encoding (`prove_core_laws_with_z3`): a true
+/// law is never refuted, a false law is never proved, and pinned in-fragment arithmetic is decided.
+fn prover_encoding_check(cases: &[Case]) -> Result<usize, String> {
+    let laws = encoder_laws(cases);
+    let mut src = String::new();
+    for l in &laws {
+        let _ = writeln!(src, "law {}: {};", l.name, l.text);
+    }
+    let core = super::elaborate_spec(&src).map_err(|e| format!("encoder laws: {e:?}"))?;
+    let report = super::prove::prove_core_laws_with_z3(&core)
+        .map_err(|e| format!("prover encoding: {e:?}"))?;
+    let status = |name: &str| report.laws.iter().find(|e| e.name == name);
+    for l in &laws {
+        let Some(entry) = status(&l.name) else {
+            return Err(format!("prover encoding skipped law `{}`", l.text));
+        };
+        let bad = match (&entry.status, l.holds, l.decidable) {
+            (super::ide::LawProofStatus::Proved, false, _) => Some("UNSOUND: proves a false law"),
+            (super::ide::LawProofStatus::Refuted, true, _) => Some("refutes a true law"),
+            (super::ide::LawProofStatus::Proved | super::ide::LawProofStatus::Refuted, _, _)
+            | (_, _, false) => None,
+            (_, _, true) => Some("leaves in-fragment arithmetic undecided"),
+        };
+        if let Some(bad) = bad {
+            return Err(format!(
+                "prover encoding {bad}: `{}` is {:?} ({})",
+                l.text,
+                entry.status,
+                entry.detail.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    Ok(laws.len())
+}
+
 fn z3_lia_leg(cases: &[Case]) -> Result<Vec<Cell>, String> {
+    prover_encoding_check(cases)?;
     let mut script = String::new();
     let mut asked = Vec::new();
     for (i, c) in cases.iter().enumerate() {
@@ -1126,10 +1275,26 @@ fn lean_leg(cases: &[Case], interner: &mut CodeInterner) -> Result<Vec<Cell>, St
 mod tests {
     use super::{
         CodeInterner, EvalOutcome, ExhaustReason, IntWidth, KayoOut, KayoRun, Leg, PrimOp, Val,
-        eval_fn_with_coverage, run_prims_selftest, smt,
+        encoder_laws, eval_fn_with_coverage, matrix, prover_encoding_check, run_prims_selftest,
+        smt,
     };
     use crate::lang::val::prims::codes;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn prover_encoding_never_proves_false_nor_refutes_true_laws() {
+        if !crate::lang::prove::z3_available() {
+            return;
+        }
+        let cases = matrix();
+        let laws = encoder_laws(&cases);
+        assert!(laws.iter().any(|l| l.text.contains(" & ")));
+        assert!(laws.iter().any(|l| l.text.contains("trunc_div")));
+        assert!(laws.iter().any(|l| !l.holds && l.decidable));
+        let checked =
+            prover_encoding_check(&cases).expect("prover encoding agrees with the reference");
+        assert_eq!(checked, laws.len());
+    }
 
     #[test]
     fn every_leg_agrees_on_the_boundary_matrix() {

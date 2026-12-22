@@ -817,9 +817,8 @@ fn native_call_fuel_stops_before_lazy_initializer_and_resets_per_case() {
         test fresh { run(1) }";
     let core = elaborate_spec(src).expect("binary recursion");
     let rows = native_parity(&core);
-    let exhausted = CanonicalOutcome::Refused {
-        phase: RefusalPhase::Runtime,
-        code: "call-fuel-exhausted".into(),
+    let exhausted = CanonicalOutcome::Incomplete {
+        reason: "call-fuel-exhausted".into(),
     };
     assert_eq!(rows[0].0, exhausted);
     assert!(!rows[0].1.fn_hits.contains_key("initialize"));
@@ -832,6 +831,92 @@ fn native_call_fuel_stops_before_lazy_initializer_and_resets_per_case() {
     assert_eq!(
         runner.batch(&core, &[(id, &core.tests[0])]).expect("run"),
         [exhausted]
+    );
+}
+
+#[test]
+fn native_undef_label_matches_core_eval() {
+    let core = elaborate_spec(
+        r#"fn pick(b: Bool) -> U8 { if b { 7 } else { undef("neg_index") } }
+        fn wrap(b: Bool) -> List<U8> { [pick(b), 1] }
+        test value { pick(true) }
+        test direct { pick(false) }
+        test nested { wrap(false) }
+        fn strict(x: U8) -> U8 { let _ = undef("unused"); x }
+        test strict { strict(1) }"#,
+    )
+    .expect("undef");
+    let rows = native_parity(&core);
+    let undef = |label: &str| CanonicalOutcome::Refused {
+        phase: RefusalPhase::Runtime,
+        code: format!("undef:{label}"),
+    };
+    assert!(matches!(rows[0].0, CanonicalOutcome::Finished { .. }));
+    assert_eq!(rows[1].0, undef("neg_index"));
+    assert_eq!(rows[2].0, undef("neg_index"));
+    assert_eq!(rows[3].0, undef("unused"));
+}
+
+const LANES: &str = "struct Word<N> { bits: List<Bool> }
+struct Pair<N, T> { l: Word<N>, r: Word<N + 1>, v: T }
+machine Lanes<const N: Nat> { tapes { w: Word<N>, p: Pair<N, U8>, n: U8 } rule step() { n: x => x } }
+law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
+relation wider(a: Lanes<2>, b: Lanes<4>);
+fn width(x: Word<2>) -> U64 { List::len(x.bits) }
+fn flip(x: Word<2>) -> Word<2> { new Word { bits: [false, true] } }
+fn run(x: U64) -> U64 { width(flip(new Word { bits: [true] })) + x }
+test t { run(1) }
+";
+
+#[test]
+fn native_runs_const_nat_generic_machine_instances_like_core_eval() {
+    let core = elaborate_spec(LANES).expect("generic machine");
+    assert!(core.machines.iter().any(|m| !m.generic_params.is_empty()));
+    let rows = native_parity(&core);
+    assert_eq!(
+        rows[0].0,
+        CanonicalOutcome::Finished {
+            value: "int(3)".into()
+        }
+    );
+    let out = crate::lang::backend::Backend::emit(&crate::lang::backend::native::NativeBackend, &core)
+        .expect("native emit instantiates generic machines");
+    let lib = out
+        .files
+        .iter()
+        .find(|f| f.path.ends_with("lib.rs"))
+        .expect("lib.rs");
+    assert!(lib.contents.contains("Lanes__2") && lib.contents.contains("Lanes__4"));
+
+    let template = elaborate_spec(&LANES.replace("relation wider(a: Lanes<2>, b: Lanes<4>);\n", ""))
+        .expect("unused template");
+    let err = crate::lang::backend::Backend::emit(&crate::lang::backend::native::NativeBackend, &template)
+        .expect_err("an uninstantiated template is refused");
+    assert!(err.to_string().contains("no closed instance"), "{err}");
+    let tests: Vec<_> = template.tests.iter().collect();
+    let native =
+        evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &template, &tests, &BTreeMap::new());
+    assert!(
+        matches!(&native[0], CanonicalOutcome::Error { message } if message.contains("no closed instance")),
+        "{native:?}"
+    );
+}
+
+#[test]
+fn native_runs_the_generic_abi_refinement_corpus_like_core_eval() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../semantics/kayo-lang/corpus/15-abi-refinement-v2.kayo"),
+    )
+    .expect("corpus 15");
+    let core = elaborate_spec(&src).expect("corpus 15 elaborates");
+    let tests: Vec<_> = core.tests.iter().collect();
+    let hooks = BTreeMap::new();
+    let expected = evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &hooks);
+    assert!(matches!(expected[0], CanonicalOutcome::Finished { .. }), "{expected:?}");
+    assert_eq!(
+        evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &core, &tests, &hooks),
+        expected
     );
 }
 

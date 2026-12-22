@@ -1,0 +1,318 @@
+//! Sound over-approximating `QF_LIA` encoding of Core-IR guards for the adequacy gates.
+//!
+//! Checked arithmetic is encoded over mathematical integers: an execution that reaches a point
+//! evaluated every enclosing operation without a refusal, so its values satisfy the encoding.
+//! A subterm outside the fragment becomes a fresh variable bounded by its width, which only adds
+//! models. An `unsat` answer therefore proves that no execution satisfies the encoded facts.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use kayo_process::ProcessSpec;
+
+use crate::lang::ast::{BinOp, UnOp};
+use crate::lang::core_ir::{BinaryMode, CoreTy, Expr, IntWidth, Pat};
+
+/// Answer of one `check-sat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SatAnswer {
+    Sat,
+    Unsat,
+    Unknown,
+}
+
+pub(crate) fn width_bounds(w: IntWidth) -> Option<(String, String)> {
+    let (lo, hi): (i128, i128) = match w {
+        IntWidth::U8 => (0, 255),
+        IntWidth::U16 => (0, 65_535),
+        IntWidth::U32 => (0, 4_294_967_295),
+        IntWidth::U64 => (0, i128::from(u64::MAX)),
+        IntWidth::I64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        IntWidth::U256 => {
+            return Some((
+                "0".to_owned(),
+                "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+                    .to_owned(),
+            ));
+        }
+        IntWidth::Int => return None,
+    };
+    Some((smt_int(lo), smt_int(hi)))
+}
+
+fn unsigned(w: IntWidth) -> bool {
+    matches!(
+        w,
+        IntWidth::U8 | IntWidth::U16 | IntWidth::U32 | IntWidth::U64 | IntWidth::U256
+    )
+}
+
+pub(crate) fn smt_int(n: i128) -> String {
+    if n < 0 {
+        format!("(- {})", n.unsigned_abs())
+    } else {
+        n.to_string()
+    }
+}
+
+/// Incremental `QF_LIA` script builder over Core-IR expressions.
+#[derive(Default)]
+pub(crate) struct Encoder {
+    decls: String,
+    asserts: Vec<String>,
+    env: BTreeMap<u32, String>,
+    fields: BTreeMap<(u32, String), String>,
+    fresh: usize,
+    /// Whether any subterm was over-approximated by a fresh variable.
+    pub(crate) approximated: bool,
+}
+
+impl Encoder {
+    pub(crate) fn declare_int(&mut self, name: &str, width: Option<IntWidth>) -> String {
+        let _ = writeln!(self.decls, "(declare-const {name} Int)");
+        if let Some((lo, hi)) = width.and_then(width_bounds) {
+            self.asserts.push(format!("(<= {lo} {name})"));
+            self.asserts.push(format!("(<= {name} {hi})"));
+        }
+        name.to_owned()
+    }
+
+    pub(crate) fn declare_bool(&mut self, name: &str) -> String {
+        let _ = writeln!(self.decls, "(declare-const {name} Bool)");
+        name.to_owned()
+    }
+
+    /// Declares a variable of sort `ty`; `None` for a sort outside the fragment.
+    pub(crate) fn declare(&mut self, name: &str, ty: &CoreTy) -> Option<String> {
+        match ty {
+            CoreTy::Int(w) => Some(self.declare_int(name, Some(*w))),
+            CoreTy::Bool => Some(self.declare_bool(name)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bind_var(&mut self, id: u32, term: String) {
+        self.env.insert(id, term);
+    }
+
+    pub(crate) fn bind_field(&mut self, id: u32, field: &str, term: String) {
+        self.fields.insert((id, field.to_owned()), term);
+    }
+
+    pub(crate) fn assert(&mut self, term: String) {
+        self.asserts.push(term);
+    }
+
+    fn fresh(&mut self, ty: &CoreTy) -> Option<String> {
+        self.approximated = true;
+        self.fresh += 1;
+        let name = format!("k!fresh{}", self.fresh);
+        self.declare(&name, ty)
+    }
+
+    /// Encodes `e`, over-approximating unsupported subterms; `None` when the sort of `e` itself
+    /// is outside the fragment.
+    pub(crate) fn expr(&mut self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Int(n, _) => Some(smt_int(*n)),
+            Expr::Bool(b, _) => Some(b.to_string()),
+            Expr::Var(v, ty) => {
+                if let Some(t) = self.env.get(&v.id) {
+                    return Some(t.clone());
+                }
+                let t = self.fresh(ty)?;
+                self.env.insert(v.id, t.clone());
+                Some(t)
+            }
+            Expr::Field {
+                base,
+                field,
+                result_ty,
+            } => {
+                let Expr::Var(v, _) = base.as_ref() else {
+                    return self.fresh(result_ty);
+                };
+                let key = (v.id, field.clone());
+                if let Some(t) = self.fields.get(&key) {
+                    return Some(t.clone());
+                }
+                let t = self.fresh(result_ty)?;
+                self.fields.insert(key, t.clone());
+                Some(t)
+            }
+            Expr::Unary {
+                op,
+                expr,
+                result_ty,
+            } => {
+                let inner = self.expr(expr);
+                match (op, result_ty, inner) {
+                    (UnOp::Not, CoreTy::Bool, Some(t)) => Some(format!("(not {t})")),
+                    (UnOp::Neg, CoreTy::Int(IntWidth::I64 | IntWidth::Int), Some(t)) => {
+                        Some(format!("(- {t})"))
+                    }
+                    _ => self.fresh(result_ty),
+                }
+            }
+            Expr::Binary {
+                op,
+                mode,
+                lhs,
+                rhs,
+                result_ty,
+            } => self.binary(*op, *mode, lhs, rhs, result_ty),
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                result_ty,
+                ..
+            } => {
+                let c = self.expr(cond);
+                let t = self.expr(then_br);
+                let f = self.expr(else_br);
+                match (c, t, f) {
+                    (Some(c), Some(t), Some(f)) => Some(format!("(ite {c} {t} {f})")),
+                    _ => self.fresh(result_ty),
+                }
+            }
+            Expr::Let {
+                pat, value, body, ..
+            } => {
+                if let Pat::Bind(v) = pat {
+                    match self.expr(value) {
+                        Some(t) => {
+                            self.env.insert(v.id, t);
+                        }
+                        None => {
+                            self.env.remove(&v.id);
+                        }
+                    }
+                }
+                self.expr(body)
+            }
+            other => self.fresh(other.ty()),
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: BinOp,
+        mode: BinaryMode,
+        lhs: &Expr,
+        rhs: &Expr,
+        result_ty: &CoreTy,
+    ) -> Option<String> {
+        let int_operands = matches!(lhs.ty(), CoreTy::Int(_)) && matches!(rhs.ty(), CoreTy::Int(_));
+        let bool_operands = matches!(lhs.ty(), CoreTy::Bool) && matches!(rhs.ty(), CoreTy::Bool);
+        let smt_op = match (op, mode) {
+            (BinOp::And, _) if bool_operands => "and",
+            (BinOp::Or, _) if bool_operands => "or",
+            (BinOp::Implies, _) if bool_operands => "=>",
+            (BinOp::Eq, _) if int_operands || bool_operands => "=",
+            (BinOp::Ne, _) if int_operands || bool_operands => "distinct",
+            (BinOp::Lt, _) if int_operands => "<",
+            (BinOp::Le, _) if int_operands => "<=",
+            (BinOp::Gt, _) if int_operands => ">",
+            (BinOp::Ge, _) if int_operands => ">=",
+            (BinOp::Add, BinaryMode::Numeric(_)) => "+",
+            (BinOp::Sub, BinaryMode::Numeric(_)) => "-",
+            (BinOp::Mul, BinaryMode::Numeric(_)) => "*",
+            (BinOp::Div, BinaryMode::Numeric(w)) if unsigned(w) => "div",
+            (BinOp::Rem, BinaryMode::Numeric(w)) if unsigned(w) => "mod",
+            _ => return self.fresh(result_ty),
+        };
+        let a = self.expr(lhs);
+        let b = self.expr(rhs);
+        match (a, b) {
+            (Some(a), Some(b)) => Some(format!("({smt_op} {a} {b})")),
+            _ => self.fresh(result_ty),
+        }
+    }
+
+    /// The `check-sat` script of every declaration and assertion.
+    pub(crate) fn script(&self) -> String {
+        let mut out = String::from("(set-logic ALL)\n");
+        out.push_str(&self.decls);
+        for a in &self.asserts {
+            let _ = writeln!(out, "(assert {a})");
+        }
+        out.push_str("(check-sat)\n");
+        out
+    }
+}
+
+/// Runs `script` through `z3` and returns the first `check-sat` answer.
+pub(crate) fn check_sat(script: &str) -> Result<SatAnswer, String> {
+    let out = ProcessSpec::new("z3")
+        .args(["-in", "-smt2", "-T:60"])
+        .stdin_bytes(script.as_bytes().to_vec())
+        .timeout(Duration::from_secs(120))
+        .run()
+        .map_err(|e| format!("z3: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some("sat") => Ok(SatAnswer::Sat),
+        Some("unsat") => Ok(SatAnswer::Unsat),
+        Some("unknown" | "timeout") => Ok(SatAnswer::Unknown),
+        _ => Err(format!(
+            "z3 gave no check-sat answer ({}): {text}{}",
+            out.status,
+            out.stderr_lossy()
+        )),
+    }
+}
+
+/// Runs `script` and, when `sat`, reads the model values of `vars` (integers in decimal,
+/// Booleans as `true` / `false`).
+pub(crate) fn check_sat_values(
+    script: &str,
+    vars: &[String],
+) -> Result<(SatAnswer, BTreeMap<String, String>), String> {
+    let mut full = script.to_owned();
+    if !vars.is_empty() {
+        let _ = writeln!(full, "(get-value ({}))", vars.join(" "));
+    }
+    let out = ProcessSpec::new("z3")
+        .args(["-in", "-smt2", "-T:60"])
+        .stdin_bytes(full.into_bytes())
+        .timeout(Duration::from_secs(120))
+        .run()
+        .map_err(|e| format!("z3: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let answer = match lines.next() {
+        Some("sat") => SatAnswer::Sat,
+        Some("unsat") => return Ok((SatAnswer::Unsat, BTreeMap::new())),
+        Some("unknown" | "timeout") => return Ok((SatAnswer::Unknown, BTreeMap::new())),
+        _ => return Err(format!("z3 gave no check-sat answer: {text}")),
+    };
+    let rest: String = lines.collect::<Vec<_>>().join(" ");
+    Ok((answer, parse_values(&rest)))
+}
+
+fn parse_values(text: &str) -> BTreeMap<String, String> {
+    let spaced = text.replace('(', " ( ").replace(')', " ) ");
+    let toks: Vec<&str> = spaced.split_whitespace().collect();
+    let mut out = BTreeMap::new();
+    let mut i = 1;
+    while toks.get(i) == Some(&"(") {
+        let Some(name) = toks.get(i + 1) else { break };
+        let (value, next) = match (toks.get(i + 2), toks.get(i + 3), toks.get(i + 4)) {
+            (Some(&"("), Some(&"-"), Some(n)) => (format!("-{n}"), i + 7),
+            (Some(v), Some(&")"), _) => ((*v).to_owned(), i + 4),
+            _ => break,
+        };
+        out.insert((*name).to_owned(), value);
+        i = next;
+    }
+    out
+}
+
+/// BLAKE3 digest (hex) of an SMT query under domain `context`.
+pub(crate) fn query_digest(context: &str, script: &str) -> String {
+    let mut h = blake3::Hasher::new_derive_key(context);
+    h.update(script.as_bytes());
+    h.finalize().to_hex().to_string()
+}

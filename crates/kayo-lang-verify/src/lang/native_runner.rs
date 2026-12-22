@@ -392,6 +392,21 @@ fn run<T: serde::de::DeserializeOwned>(path: &Path, calls: &[Value]) -> Result<V
 }
 
 pub(super) fn evaluate(core: &CoreProgram, tests: &[&TestDecl]) -> Option<Vec<CanonicalOutcome>> {
+    let mono = match super::backend::native::native_batch(core, tests) {
+        Ok(mono) => mono,
+        Err(e) => {
+            let message = format!("native program: {e}");
+            return Some(vec![CanonicalOutcome::Error { message }; tests.len()]);
+        }
+    };
+    let mono_tests: Vec<&TestDecl>;
+    let (core, tests) = match &mono {
+        Some(program) => {
+            mono_tests = program.tests.iter().collect();
+            (program, mono_tests.as_slice())
+        }
+        None => (core, tests),
+    };
     let calls = tests
         .iter()
         .map(|t| request(core, t))
@@ -556,6 +571,15 @@ pub fn evaluate_native_coverage(
     if !wasm_hooks.is_empty() || !coverage_runner_supported(core) {
         return Ok(None);
     }
+    let mono = super::backend::native::native_batch(core, tests).map_err(|e| e.to_string())?;
+    let mono_tests: Vec<&TestDecl>;
+    let (core, tests) = match &mono {
+        Some(program) => {
+            mono_tests = program.tests.iter().collect();
+            (program, mono_tests.as_slice())
+        }
+        None => (core, tests),
+    };
     let Some(calls) = tests
         .iter()
         .map(|t| request(core, t))
@@ -607,7 +631,14 @@ impl MutantSchemata {
     /// # Errors
     /// Returns native policy, compiler and cache diagnostics.
     pub fn build(base: &CoreProgram, mutants: &[&CoreProgram]) -> Result<Option<Self>, String> {
-        Self::build_in(base, mutants, &cache_dir()?, compile)
+        let native = |p| super::backend::native::native_program(p).map_err(|e| e.to_string());
+        let base = native(base)?;
+        let mutants = mutants
+            .iter()
+            .map(|m| native(m))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mutants: Vec<&CoreProgram> = mutants.iter().map(AsRef::as_ref).collect();
+        Self::build_in(&base, &mutants, &cache_dir()?, compile)
     }
 
     fn build_in(

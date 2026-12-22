@@ -698,8 +698,9 @@ impl MutationScope {
     }
 }
 
-/// Generates up to `cap_per_origin` Core-IR mutants per [`MutantOrigin`] of `scope` and kills
-/// them against the program's `test` corpus (a mutant is killed when any test outcome changes).
+/// Draws up to `cap_per_origin` Core-IR mutants per [`MutantOrigin`] of `scope` uniformly from
+/// the full mutant population of that origin ([`sample_scoped_mutants`]) and kills them against
+/// the program's `test` corpus (a mutant is killed when any test outcome changes).
 #[must_use]
 pub fn run_scoped_mutation_kills(
     core: &CoreProgram,
@@ -725,13 +726,57 @@ pub fn run_scoped_mutation_kills(
         let mutants = if keep.is_empty() || core.tests.is_empty() {
             Vec::new()
         } else {
-            generate_core_mutants(core, cap_per_origin, &excluded)
+            sample_scoped_mutants(core, origin, cap_per_origin, &excluded).0
         };
         let mut report = MutationKillReport::default();
         record_mutant_kills(&format!("{origin:?}").to_lowercase(), &baseline, mutants, &mut report);
         out.insert(origin, report);
     }
     out
+}
+
+/// Deterministic seeded sample of `cap` mutants drawn uniformly from every Core-IR mutant of
+/// the declarations outside `excluded`, with the size of that population.
+///
+/// The seed is derived from the origin and the semantic digests of the mutated declarations, so
+/// the sample is reproducible yet not a source-order prefix. Mutants whose re-seal fails are
+/// replaced by further draws.
+#[must_use]
+pub fn sample_scoped_mutants(
+    core: &CoreProgram,
+    origin: MutantOrigin,
+    cap: usize,
+    excluded: &BTreeSet<DeclKey>,
+) -> (Vec<(String, CoreProgram)>, usize) {
+    let mut population: Vec<(String, CoreEdit)> = core_sites(core, excluded)
+        .into_iter()
+        .flat_map(|(_, site)| core_edits(core, site, usize::MAX))
+        .collect();
+    let total = population.len();
+    let table = core.digest_table();
+    let mut hasher = blake3::Hasher::new_derive_key("kayo/v2/Q5ScopedMutantSample/1");
+    hasher.update(format!("{origin:?}").as_bytes());
+    for (key, def) in &table.defs {
+        if !excluded.contains(key) {
+            hasher.update(format!("{key:?}={def:?};").as_bytes());
+        }
+    }
+    let mut rng = hasher.finalize_xof();
+    let mut draw = |bound: usize| -> usize {
+        let mut buf = [0u8; 8];
+        rng.fill(&mut buf);
+        let bound = u64::try_from(bound).unwrap_or(u64::MAX);
+        usize::try_from(u64::from_le_bytes(buf) % bound).unwrap_or(0)
+    };
+    let mut out = Vec::new();
+    while out.len() < cap && !population.is_empty() {
+        let (label, edit) = population.swap_remove(draw(population.len()));
+        if let Ok(mutant) = core.try_reseal(edit) {
+            out.push((label, mutant));
+        }
+    }
+    distinguish_mutants(&mut out);
+    (out, total)
 }
 
 fn distinguish_mutants(mutants: &mut [(String, CoreProgram)]) {

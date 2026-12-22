@@ -297,6 +297,10 @@ fn d4_scopes_proof_lane_paths_and_rejects_holes() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario covering D5 freeze, report binding, and D6 kernels"
+)]
 fn d5_and_d6_enforce_freeze_and_six_kernels() {
     let frozen = six("impl", "lean");
     assert!(d5_freeze_check(SubmissionLane::ProofOnly, &frozen, &frozen, None).is_ok());
@@ -319,12 +323,11 @@ fn d5_and_d6_enforce_freeze_and_six_kernels() {
     )
     .expect_err("contract edit without adequacy");
     assert_eq!(f.blame, BlameTarget::SpecContract);
-    let all_pass = AdequacyReport {
-        results: GateId::ADEQUACY
-            .iter()
-            .map(|g| (*g, passed("ok")))
-            .collect(),
-    };
+    let results: Vec<_> = GateId::ADEQUACY
+        .iter()
+        .map(|g| (*g, passed("ok")))
+        .collect();
+    let all_pass = AdequacyReport::bound(results.clone(), &six("impl2", "lean"));
     assert!(all_pass.all_passed());
     assert!(
         d5_freeze_check(
@@ -334,6 +337,57 @@ fn d5_and_d6_enforce_freeze_and_six_kernels() {
             Some(&all_pass)
         )
         .is_ok()
+    );
+    let unbound = AdequacyReport {
+        results: results.clone(),
+        binding: None,
+    };
+    assert!(unbound.all_passed());
+    let f = d5_freeze_check(
+        SubmissionLane::ContractEdit,
+        &frozen,
+        &six("impl2", "lean"),
+        Some(&unbound),
+    )
+    .expect_err("an unbound report is rejected");
+    assert_eq!((f.gate, f.blame), (GateId::D5, BlameTarget::Toolchain));
+    let f = d5_freeze_check(
+        SubmissionLane::ContractEdit,
+        &frozen,
+        &six("impl3", "lean"),
+        Some(&all_pass),
+    )
+    .expect_err("a report bound to another 6-tuple is rejected");
+    assert!(f.detail.contains("different frozen 6-tuple"), "{f}");
+    let mut tampered = all_pass.clone();
+    tampered.results[0].1 = passed("forged");
+    assert!(
+        d5_freeze_check(
+            SubmissionLane::ContractEdit,
+            &frozen,
+            &six("impl2", "lean"),
+            Some(&tampered)
+        )
+        .is_err(),
+        "results edited after binding are rejected"
+    );
+    let skipped = AdequacyReport::bound(
+        GateId::ADEQUACY
+            .iter()
+            .map(|g| {
+                (
+                    *g,
+                    Ok(StageOutcome::Skipped {
+                        reason: "nothing".to_owned(),
+                    }),
+                )
+            })
+            .collect(),
+        &six("impl2", "lean"),
+    );
+    assert!(
+        !skipped.all_passed(),
+        "Skipped gates do not count as passed"
     );
 
     let kernels: Vec<String> = [
@@ -387,7 +441,7 @@ fn z3_slice_keeps_unused_laws_hooks_and_excluded_members_out_of_z3() {
         (DeclNamespace::Law, "assumed_p".to_owned()),
     ];
     let (sliced, admission) = crate::lang::prove::z3_slice(&core, &roots).expect("slice");
-    assert_eq!(admission.admitted_laws, ["user"]);
+    assert_eq!(admission.admitted_laws, ["arith::add_comm", "user"]);
     assert_eq!(admission.assumed_premises, ["assumed_p"]);
     assert!(
         admission.shaken_laws.contains(&"ambient".to_owned()),
@@ -400,9 +454,14 @@ fn z3_slice_keeps_unused_laws_hooks_and_excluded_members_out_of_z3() {
 
     if crate::lang::prove::z3_available() {
         let (report, _) = crate::lang::prove::prove_slice_with_z3(&core, &roots).expect("z3");
-        let names: Vec<&str> = report.laws.iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["user"], "premises and shaken laws never reach Z3");
-        assert_eq!(report.total, 1);
+        let mut names: Vec<&str> = report.laws.iter().map(|l| l.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["arith::add_comm", "user"],
+            "premises, excluded members, and shaken laws never reach Z3"
+        );
+        assert_eq!(report.total, 2);
         assert!(d2_invariant_synth(&report, &["user".to_owned()]).is_ok());
     }
 }

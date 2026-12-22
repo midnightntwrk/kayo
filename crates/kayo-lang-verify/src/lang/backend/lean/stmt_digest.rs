@@ -9,14 +9,18 @@
 //!
 //! Expressions are hashed structurally: binder names, binder annotations and `mdata` are
 //! stripped, bound variables are de Bruijn indices, and every constant is referenced by its
-//! fully qualified name. Each constant contributes `name ‖ local digest`; the aggregate digest
-//! hashes the sorted cone, so mutually recursive constants and inductive blocks need no
-//! traversal order.
+//! fully qualified name. Names are hashed as tagged, length-prefixed component lists, so
+//! `«Pkg.helper»` (one string component) and `Pkg.helper` (two) never collide, and a numeric
+//! component never collides with a string component. Each constant contributes
+//! `name ‖ local digest`; the aggregate digest hashes the sorted cone, so mutually recursive
+//! constants and inductive blocks need no traversal order. An export that declares one name
+//! twice is rejected.
 
 use crate::lang::span::LangError;
 use kayo_cas_core::ContentDigest;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 
 /// BLAKE3 derive-key context of the statement digest.
 pub const STMT_DIGEST_CONTEXT: &str = "kayo/v2/StmtDigest/1";
@@ -44,6 +48,121 @@ fn error(detail: impl Into<String>) -> LangError {
     LangError::Backend {
         backend: "lean",
         detail: detail.into(),
+    }
+}
+
+/// One component of a hierarchical Lean name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NamePart {
+    /// String component.
+    Str(String),
+    /// Numeric component.
+    Num(u64),
+}
+
+/// Structural Lean name: its components from the root.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LeanName(pub Vec<NamePart>);
+
+fn simple_part(part: &str) -> bool {
+    let mut chars = part.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && part.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?'))
+}
+
+impl LeanName {
+    /// Parse the rendering of [`fmt::Display`]: components separated by `.`, a `«…»` component
+    /// is one string component, and an unescaped all-digit component is numeric.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut parts = Vec::new();
+        if text.is_empty() {
+            return Self(parts);
+        }
+        let mut rest = text;
+        loop {
+            let (part, tail) = if let Some(after) = rest.strip_prefix('«') {
+                match after.find('»') {
+                    Some(end) => (
+                        NamePart::Str(after[..end].to_owned()),
+                        &after[end + '»'.len_utf8()..],
+                    ),
+                    None => (NamePart::Str(rest.to_owned()), ""),
+                }
+            } else {
+                let end = rest.find('.').unwrap_or(rest.len());
+                let seg = &rest[..end];
+                let part = match seg.parse::<u64>() {
+                    Ok(n) if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) => {
+                        NamePart::Num(n)
+                    }
+                    _ => NamePart::Str(seg.to_owned()),
+                };
+                (part, &rest[end..])
+            };
+            parts.push(part);
+            match tail.strip_prefix('.') {
+                Some(next) => rest = next,
+                None if tail.is_empty() => break,
+                None => {
+                    parts.push(NamePart::Str(tail.to_owned()));
+                    break;
+                }
+            }
+        }
+        Self(parts)
+    }
+
+    fn child(&self, part: NamePart) -> Self {
+        let mut parts = self.0.clone();
+        parts.push(part);
+        Self(parts)
+    }
+
+    fn feed(&self, hasher: &mut blake3::Hasher) {
+        feed_len(hasher, self.0.len());
+        for part in &self.0 {
+            match part {
+                NamePart::Str(s) => {
+                    hasher.update(&[0]);
+                    feed_str(hasher, s);
+                }
+                NamePart::Num(n) => {
+                    hasher.update(&[1]);
+                    hasher.update(&n.to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for LeanName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, part) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(".")?;
+            }
+            match part {
+                NamePart::Num(n) => write!(f, "{n}")?,
+                NamePart::Str(s) if simple_part(s) => f.write_str(s)?,
+                NamePart::Str(s) => write!(f, "«{s}»")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Render the name component `part` after the rendered prefix `pre`, escaping a string
+/// component that is not a plain identifier.
+#[must_use]
+pub fn render_child(pre: &str, part: &NamePart) -> String {
+    let leaf = LeanName(vec![part.clone()]).to_string();
+    if pre.is_empty() {
+        leaf
+    } else {
+        format!("{pre}.{leaf}")
     }
 }
 
@@ -91,10 +210,10 @@ enum Node {
 /// demand.
 pub struct ExportIndex<'a> {
     lines: Vec<&'a str>,
-    names: Vec<Option<String>>,
+    names: Vec<Option<LeanName>>,
     levels: Vec<Level>,
     exprs: Vec<usize>,
-    decls: HashMap<String, DeclRef>,
+    decls: HashMap<LeanName, DeclRef>,
 }
 
 fn field_u64(v: &Value, key: &str) -> Result<u64, LangError> {
@@ -134,7 +253,7 @@ impl<'a> ExportIndex<'a> {
     pub fn parse(ndjson: &'a str) -> Result<Self, LangError> {
         let mut out = Self {
             lines: Vec::new(),
-            names: vec![Some(String::new())],
+            names: vec![Some(LeanName::default())],
             levels: vec![Level::Zero],
             exprs: Vec::new(),
             decls: HashMap::new(),
@@ -162,24 +281,15 @@ impl<'a> ExportIndex<'a> {
         let v: Value = serde_json::from_str(line).map_err(|e| error(e.to_string()))?;
         let id = field_u64(&v, "in")?;
         let full = if let Some(s) = v.get("str") {
-            let pre = self.name(field_u64(s, "pre")?)?;
             let seg = s
                 .get("str")
                 .and_then(Value::as_str)
                 .ok_or_else(|| error(format!("malformed name record {line}")))?;
-            if pre.is_empty() {
-                seg.to_owned()
-            } else {
-                format!("{pre}.{seg}")
-            }
+            self.name(field_u64(s, "pre")?)?
+                .child(NamePart::Str(seg.to_owned()))
         } else if let Some(n) = v.get("num") {
-            let pre = self.name(field_u64(n, "pre")?)?;
             let i = field_u64(n, "i")?;
-            if pre.is_empty() {
-                i.to_string()
-            } else {
-                format!("{pre}.{i}")
-            }
+            self.name(field_u64(n, "pre")?)?.child(NamePart::Num(i))
         } else {
             return Err(error(format!("malformed name record {line}")));
         };
@@ -224,16 +334,21 @@ impl<'a> ExportIndex<'a> {
             names.push(field_u64(body, "name")?);
         }
         for id in names {
-            let name = self.name(id)?.to_owned();
+            let name = self.name(id)?.clone();
+            if self.decls.contains_key(&name) {
+                return Err(error(format!(
+                    "leanexport declares `{name}` more than once"
+                )));
+            }
             self.decls.insert(name, DeclRef { kind, line: at });
         }
         Ok(())
     }
 
-    fn name(&self, id: u64) -> Result<&str, LangError> {
+    fn name(&self, id: u64) -> Result<&LeanName, LangError> {
         self.names
             .get(index(id)?)
-            .and_then(Option::as_deref)
+            .and_then(Option::as_ref)
             .ok_or_else(|| error(format!("leanexport references unknown name {id}")))
     }
 
@@ -247,7 +362,7 @@ impl<'a> ExportIndex<'a> {
     /// Whether the export declares `name`.
     #[must_use]
     pub fn declares(&self, name: &str) -> bool {
-        self.decls.contains_key(name)
+        self.decls.contains_key(&LeanName::parse(name))
     }
 
     fn node(&self, id: u64) -> Result<Node, LangError> {
@@ -310,7 +425,7 @@ impl<'a> ExportIndex<'a> {
         })
     }
 
-    fn decl_value(&self, name: &str) -> Result<(DeclKind, Value), LangError> {
+    fn decl_value(&self, name: &LeanName) -> Result<(DeclKind, Value), LangError> {
         let decl = self
             .decls
             .get(name)
@@ -320,17 +435,20 @@ impl<'a> ExportIndex<'a> {
         Ok((decl.kind, v))
     }
 
-    /// Policy violations of declarations under `prefix`: non-`safe` definitions, `opaque`
-    /// constants, axioms, and unsafe inductive types.
+    /// Policy violations of every exported declaration, in any namespace: non-`safe`
+    /// definitions, `opaque` constants whose rendered name is not in `permitted_opaques`, axioms
+    /// other than `permitted_axioms`, and unsafe inductive types.
     ///
     /// # Errors
     /// Returns an error for malformed declaration records.
-    pub fn package_violations(&self, prefix: &str) -> Result<Vec<String>, LangError> {
+    pub fn package_violations(
+        &self,
+        permitted_opaques: &BTreeSet<String>,
+        permitted_axioms: &[&str],
+    ) -> Result<Vec<String>, LangError> {
         let mut out = BTreeSet::new();
         for (name, decl) in &self.decls {
-            if !name.starts_with(prefix) {
-                continue;
-            }
+            let rendered = name.to_string();
             let v: Value =
                 serde_json::from_str(self.lines[decl.line]).map_err(|e| error(e.to_string()))?;
             let body = decl_body(&v, decl.kind)?;
@@ -338,10 +456,10 @@ impl<'a> ExportIndex<'a> {
                 DeclKind::Def if body.get("safety").and_then(Value::as_str) != Some("safe") => {
                     out.insert(format!("non-safe definition `{name}`"));
                 }
-                DeclKind::Opaque => {
+                DeclKind::Opaque if !permitted_opaques.contains(&rendered) => {
                     out.insert(format!("opaque or partial declaration `{name}`"));
                 }
-                DeclKind::Axiom => {
+                DeclKind::Axiom if !permitted_axioms.contains(&rendered.as_str()) => {
                     out.insert(format!("axiom `{name}`"));
                 }
                 DeclKind::Inductive => {
@@ -371,9 +489,10 @@ impl<'a> ExportIndex<'a> {
         targets: &[String],
         subject_roots: &[String],
     ) -> Result<ExportDigests, LangError> {
-        let subjects: BTreeSet<&str> = subject_roots.iter().map(String::as_str).collect();
+        let subjects: BTreeSet<LeanName> =
+            subject_roots.iter().map(|s| LeanName::parse(s)).collect();
         let mut memo = Memo::default();
-        let mut sorted: Vec<&str> = targets.iter().map(String::as_str).collect();
+        let mut sorted: Vec<LeanName> = targets.iter().map(|t| LeanName::parse(t)).collect();
         sorted.sort_unstable();
         sorted.dedup();
         if sorted.is_empty() {
@@ -399,7 +518,7 @@ impl<'a> ExportIndex<'a> {
         )?;
         let mut per_target = BTreeMap::new();
         for target in &sorted {
-            let one = [*target];
+            let one = [target.clone()];
             let cone = self.cone(&one, &subjects, false, &mut memo)?;
             let digest = self.aggregate(
                 STMT_DIGEST_CONTEXT,
@@ -409,13 +528,13 @@ impl<'a> ExportIndex<'a> {
                 false,
                 &mut memo,
             )?;
-            per_target.insert((*target).to_owned(), digest);
+            per_target.insert(target.to_string(), digest);
         }
         Ok(ExportDigests {
             stmt_digest,
             subject_bound_digest,
             per_target,
-            stmt_cone,
+            stmt_cone: stmt_cone.iter().map(ToString::to_string).collect(),
             subject_cone_len: bound_cone.len(),
         })
     }
@@ -424,13 +543,13 @@ impl<'a> ExportIndex<'a> {
     /// documentation).
     fn cone(
         &self,
-        roots: &[&str],
-        subjects: &BTreeSet<&str>,
+        roots: &[LeanName],
+        subjects: &BTreeSet<LeanName>,
         bound: bool,
         memo: &mut Memo,
-    ) -> Result<BTreeSet<String>, LangError> {
+    ) -> Result<BTreeSet<LeanName>, LangError> {
         let mut seen = BTreeSet::new();
-        let mut work: Vec<String> = roots.iter().map(|r| (*r).to_owned()).collect();
+        let mut work: Vec<LeanName> = roots.to_vec();
         while let Some(name) = work.pop() {
             if seen.contains(&name) {
                 continue;
@@ -456,7 +575,7 @@ impl<'a> ExportIndex<'a> {
                         .into_iter()
                         .flatten()
                     {
-                        seen.insert(self.name(field_u64(item, "name")?)?.to_owned());
+                        seen.insert(self.name(field_u64(item, "name")?)?.clone());
                     }
                 }
             } else {
@@ -480,20 +599,20 @@ impl<'a> ExportIndex<'a> {
     fn aggregate(
         &self,
         context: &str,
-        targets: &[&str],
-        cone: &BTreeSet<String>,
-        subjects: &BTreeSet<&str>,
+        targets: &[LeanName],
+        cone: &BTreeSet<LeanName>,
+        subjects: &BTreeSet<LeanName>,
         bound: bool,
         memo: &mut Memo,
     ) -> Result<ContentDigest, LangError> {
         let mut hasher = blake3::Hasher::new_derive_key(context);
         feed_len(&mut hasher, targets.len());
         for t in targets {
-            feed_str(&mut hasher, t);
+            t.feed(&mut hasher);
         }
         feed_len(&mut hasher, cone.len());
         for name in cone {
-            feed_str(&mut hasher, name);
+            name.feed(&mut hasher);
             hasher.update(&self.decl_digest(name, subjects, bound, memo)?);
         }
         Ok(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
@@ -501,8 +620,8 @@ impl<'a> ExportIndex<'a> {
 
     fn decl_digest(
         &self,
-        name: &str,
-        subjects: &BTreeSet<&str>,
+        name: &LeanName,
+        subjects: &BTreeSet<LeanName>,
         bound: bool,
         memo: &mut Memo,
     ) -> Result<[u8; 32], LangError> {
@@ -524,7 +643,7 @@ impl<'a> ExportIndex<'a> {
                     .collect();
                 feed_len(&mut hasher, items.len());
                 for item in items {
-                    feed_str(&mut hasher, self.name(field_u64(item, "name")?)?);
+                    self.name(field_u64(item, "name")?)?.feed(&mut hasher);
                     self.feed_level_params(&mut hasher, item)?;
                     for key in extra {
                         hasher.update(
@@ -542,7 +661,7 @@ impl<'a> ExportIndex<'a> {
             }
             return Ok(*hasher.finalize().as_bytes());
         }
-        feed_str(&mut hasher, name);
+        name.feed(&mut hasher);
         self.feed_level_params(&mut hasher, body)?;
         hasher.update(&self.expr_hash(field_u64(body, "type")?, memo)?);
         if include_value(kind, name, subjects, bound) {
@@ -573,7 +692,7 @@ impl<'a> ExportIndex<'a> {
             let id = p
                 .as_u64()
                 .ok_or_else(|| error(format!("malformed levelParams {item}")))?;
-            feed_str(hasher, self.name(id)?);
+            self.name(id)?.feed(hasher);
         }
         Ok(())
     }
@@ -603,7 +722,7 @@ impl<'a> ExportIndex<'a> {
             }
             Level::Param(n) => {
                 hasher.update(b"Lp");
-                feed_str(&mut hasher, self.name(n)?);
+                self.name(n)?.feed(&mut hasher);
             }
         }
         let h = *hasher.finalize().as_bytes();
@@ -658,7 +777,7 @@ impl<'a> ExportIndex<'a> {
                     }
                     Node::Const(n, us) => {
                         hasher.update(b"Ec");
-                        feed_str(&mut hasher, self.name(*n)?);
+                        self.name(*n)?.feed(&mut hasher);
                         feed_len(&mut hasher, us.len());
                         for u in us {
                             hasher.update(&self.level_hash(*u, memo)?);
@@ -685,7 +804,7 @@ impl<'a> ExportIndex<'a> {
                     }
                     Node::Proj(t, i, e) => {
                         hasher.update(b"Ej");
-                        feed_str(&mut hasher, self.name(*t)?);
+                        self.name(*t)?.feed(&mut hasher);
                         hasher.update(&i.to_le_bytes());
                         hasher.update(&child(memo, e)?);
                     }
@@ -702,7 +821,7 @@ impl<'a> ExportIndex<'a> {
     }
 
     /// Constant names referenced by expression `root`.
-    fn consts(&self, root: u64, memo: &mut Memo) -> Result<Vec<String>, LangError> {
+    fn consts(&self, root: u64, memo: &mut Memo) -> Result<Vec<LeanName>, LangError> {
         let mut out = BTreeSet::new();
         let mut stack = vec![root];
         let mut visited = std::collections::HashSet::new();
@@ -717,16 +836,16 @@ impl<'a> ExportIndex<'a> {
             let node = self.node(id)?;
             match &node {
                 Node::Const(n, _) => {
-                    out.insert(self.name(*n)?.to_owned());
+                    out.insert(self.name(*n)?.clone());
                 }
                 Node::Proj(t, _, _) => {
-                    out.insert(self.name(*t)?.to_owned());
+                    out.insert(self.name(*t)?.clone());
                 }
                 _ => {}
             }
             stack.extend(Self::children(&node));
         }
-        let out: Vec<String> = out.into_iter().collect();
+        let out: Vec<LeanName> = out.into_iter().collect();
         memo.consts.insert(root, out.clone());
         Ok(out)
     }
@@ -736,10 +855,15 @@ impl<'a> ExportIndex<'a> {
 struct Memo {
     exprs: HashMap<u64, [u8; 32]>,
     levels: HashMap<u64, [u8; 32]>,
-    consts: HashMap<u64, Vec<String>>,
+    consts: HashMap<u64, Vec<LeanName>>,
 }
 
-fn include_value(kind: DeclKind, name: &str, subjects: &BTreeSet<&str>, bound: bool) -> bool {
+fn include_value(
+    kind: DeclKind,
+    name: &LeanName,
+    subjects: &BTreeSet<LeanName>,
+    bound: bool,
+) -> bool {
     match kind {
         DeclKind::Def => bound || !subjects.contains(name),
         DeclKind::Opaque => bound,
@@ -800,6 +924,7 @@ pub fn compute_export_digests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     /// Minimal export: `Nat` as an axiom-typed sort, an exposed `spec : Nat → Nat`, a hidden
     /// Subject `impl : Nat → Nat` whose body is `body`, and theorem `t : impl = spec` with proof
@@ -887,5 +1012,140 @@ mod tests {
         );
         let broken = base.replace(r#"{"bvar":0,"ie":3}"#, r#"{"bvar":0,"ie":30}"#);
         assert!(compute_export_digests(&broken, &["t".to_owned()], &[]).is_err());
+    }
+
+    fn helper_export(defs: &[(u64, &str)], referenced: u64) -> String {
+        let mut out = String::from(
+            r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"}}}
+{"in":1,"str":{"pre":0,"str":"Nat"}}
+{"in":2,"str":{"pre":0,"str":"Pkg"}}
+{"in":3,"str":{"pre":2,"str":"helper"}}
+{"in":4,"str":{"pre":0,"str":"Pkg.helper"}}
+{"in":5,"str":{"pre":0,"str":"t"}}
+{"in":6,"num":{"pre":2,"i":1}}
+{"in":7,"str":{"pre":2,"str":"1"}}
+{"il":1,"succ":0}
+{"ie":0,"sort":1}
+{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
+{"const":{"name":1,"us":[]},"ie":1}
+{"natVal":"0","ie":2}
+{"natVal":"1","ie":3}
+"#,
+        );
+        for (name, value) in defs {
+            let value = if *value == "zero" { 2 } else { 3 };
+            let _ = writeln!(
+                out,
+                "{{\"def\":{{\"all\":[{name}],\"hints\":{{\"regular\":1}},\"levelParams\":[],\"name\":{name},\"safety\":\"safe\",\"type\":1,\"value\":{value}}}}}"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "{{\"const\":{{\"name\":{referenced},\"us\":[]}},\"ie\":4}}\n{{\"thm\":{{\"all\":[5],\"levelParams\":[],\"name\":5,\"type\":4,\"value\":2}}}}"
+        );
+        out
+    }
+
+    fn t_digests(text: &str) -> ExportDigests {
+        compute_export_digests(text, &["t".to_owned()], &[]).expect("digests")
+    }
+
+    #[test]
+    fn escaped_single_component_names_never_collide_with_dotted_names() {
+        let two_part = t_digests(&helper_export(&[(3, "zero")], 3));
+        let one_part = t_digests(&helper_export(&[(4, "zero")], 4));
+        assert_ne!(two_part.stmt_digest, one_part.stmt_digest);
+        assert_ne!(two_part.subject_bound_digest, one_part.subject_bound_digest);
+        assert!(two_part.stmt_cone.contains("Pkg.helper"));
+        assert!(one_part.stmt_cone.contains("«Pkg.helper»"));
+        assert!(!one_part.stmt_cone.contains("Pkg.helper"));
+
+        let both = helper_export(&[(3, "zero"), (4, "one")], 3);
+        let index = ExportIndex::parse(&both).expect("distinct structural names");
+        assert!(index.declares("Pkg.helper") && index.declares("«Pkg.helper»"));
+        assert_eq!(t_digests(&both).stmt_digest, two_part.stmt_digest);
+        let impostor_first = helper_export(&[(4, "one"), (3, "zero")], 3);
+        assert_eq!(t_digests(&impostor_first).stmt_digest, two_part.stmt_digest);
+        let edited = t_digests(&helper_export(&[(3, "one"), (4, "zero")], 3));
+        assert_ne!(edited.stmt_digest, two_part.stmt_digest);
+
+        let numeric = t_digests(&helper_export(&[(6, "zero")], 6));
+        let string = t_digests(&helper_export(&[(7, "zero")], 7));
+        assert_ne!(numeric.stmt_digest, string.stmt_digest);
+        assert!(numeric.stmt_cone.contains("Pkg.1") && string.stmt_cone.contains("Pkg.«1»"));
+    }
+
+    #[test]
+    fn duplicate_declaration_records_are_rejected() {
+        let dup = helper_export(&[(3, "zero"), (3, "one")], 3);
+        let err = ExportIndex::parse(&dup)
+            .err()
+            .expect("duplicate record")
+            .to_string();
+        assert!(err.contains("more than once"), "{err}");
+    }
+
+    #[test]
+    fn lean_names_parse_and_render_structurally() {
+        for (text, parts) in [
+            (
+                "Pkg.helper",
+                vec![
+                    NamePart::Str("Pkg".to_owned()),
+                    NamePart::Str("helper".to_owned()),
+                ],
+            ),
+            ("«Pkg.helper»", vec![NamePart::Str("Pkg.helper".to_owned())]),
+            (
+                "Pkg.1",
+                vec![NamePart::Str("Pkg".to_owned()), NamePart::Num(1)],
+            ),
+            (
+                "Pkg.«1»",
+                vec![
+                    NamePart::Str("Pkg".to_owned()),
+                    NamePart::Str("1".to_owned()),
+                ],
+            ),
+            (
+                "A.«b c».d",
+                vec![
+                    NamePart::Str("A".to_owned()),
+                    NamePart::Str("b c".to_owned()),
+                    NamePart::Str("d".to_owned()),
+                ],
+            ),
+        ] {
+            let name = LeanName::parse(text);
+            assert_eq!(name.0, parts, "{text}");
+            assert_eq!(name.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn package_violations_cover_every_namespace() {
+        let export = helper_export(&[(3, "zero")], 3)
+            .replace(r#""name":3,"safety":"safe""#, r#""name":3,"safety":"unsafe""#)
+            + r#"{"opaque":{"all":[4],"isUnsafe":false,"levelParams":[],"name":4,"type":1,"value":2}}
+"#;
+        let index = ExportIndex::parse(&export).expect("parse");
+        let permitted = BTreeSet::from(["Nat".to_owned()]);
+        let violations = index
+            .package_violations(&BTreeSet::new(), &["Nat"])
+            .expect("violations");
+        assert!(violations.iter().any(|v| v.contains("non-safe definition `Pkg.helper`")));
+        assert!(violations.iter().any(|v| v.contains("opaque or partial declaration `«Pkg.helper»`")));
+        assert!(!violations.iter().any(|v| v.contains("axiom")));
+        let strict = index
+            .package_violations(&permitted, &[])
+            .expect("violations");
+        assert!(strict.iter().any(|v| v == "axiom `Nat`"), "{strict:?}");
+        let mut stdlib = BTreeSet::new();
+        stdlib.insert("Pkg.helper".to_owned());
+        let rendered = index.package_violations(&stdlib, &["Nat"]).expect("violations");
+        assert!(
+            rendered.iter().any(|v| v.contains("`«Pkg.helper»`")),
+            "a dotted permitted opaque must not admit the escaped single-component name: {rendered:?}"
+        );
     }
 }

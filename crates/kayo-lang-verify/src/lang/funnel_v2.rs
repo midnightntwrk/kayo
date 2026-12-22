@@ -19,20 +19,24 @@
 
 mod adequacy;
 mod branches;
+mod smt;
 mod tactics;
 
 pub use super::hillclimb::{MutantOrigin, MutationScope, run_scoped_mutation_kills};
 pub use adequacy::{
     AdequacyInputs, AdequacyReport, CtCanary, CtClaim, HookTapeLeg, IMPL_KILL_FLOOR_PERCENT,
-    MutationKillCounts, NonVacuityEvidence, ObservationSample, ProofLaneSubmission,
-    SIDECAR_THEOREM_PREFIX, SidecarDischarge, UbObservation, q0_observation_collapse,
-    q1_non_vacuity, q2_hook_tape_parity, q3_delta_ub, q4_branch_coverage, q5_mutation_kills,
-    q6_ct_canaries, q7_six_tuple_discipline, run_adequacy_gates, statically_vacuous_laws,
+    MutationKillCounts, NonVacuityEvidence, ObservationSample, PackageSnapshot,
+    ProofLaneSubmission, SIDECAR_THEOREM_PREFIX, SidecarDischarge, UbObservation,
+    collect_q0_observations, collect_ub_observations, harness_submission, implication_laws,
+    q0_observation_collapse, q1_non_vacuity, q2_hook_tape_parity, q3_delta_ub, q4_branch_coverage,
+    q5_mutation_kills, q6_ct_canaries, q7_recomputed, q7_six_tuple_discipline, run_adequacy_gates,
+    statically_vacuous_laws,
 };
 pub use branches::{
-    BranchClass, BranchKind, BranchRecord, BranchUniverse, CoverageFloorReport, FuzzHandoffEntry,
-    STAGE5_HANDOFF_FORMAT, Stage5Handoff, Waiver, branch_universe, classify_branches,
-    hits_from_rich_coverage,
+    BranchClass, BranchKind, BranchRecord, BranchUniverse, CoverageFloorReport, DeadBranchProof,
+    FuzzHandoffEntry, PathFact, STAGE5_HANDOFF_FORMAT, Stage5Handoff, Waiver, branch_universe,
+    classify_branches, dead_branch_query, hits_from_rich_coverage, iso_date,
+    verify_dead_branch_with_z3,
 };
 pub use tactics::{
     BANNED_PROOF_TACTICS, BV0_MAX_INPUT_BITS, BvProfile, BvTier, TacticViolation,
@@ -866,6 +870,18 @@ pub fn d5_freeze_check(
                     format!("contract edit drifted {drift:?} without running Q0–Q7"),
                 ));
             };
+            if !report.verify_binding(recomputed) {
+                return Err(GateFailure::new(
+                    GateId::D5,
+                    BlameTarget::Toolchain,
+                    if report.is_bound() {
+                        "adequacy report is bound to a different frozen 6-tuple or was altered after binding"
+                    } else {
+                        "adequacy report is not bound to the recomputed frozen 6-tuple"
+                    },
+                )
+                .with_witness(hex_digest(&recomputed.digest())));
+            }
             if let Some(f) = report.first_failure() {
                 return Err(f.clone());
             }
@@ -886,6 +902,16 @@ pub fn d5_freeze_check(
             ))
         }
     }
+}
+
+fn hex_digest(d: &kayo_cas_core::ContentDigest) -> String {
+    use std::fmt::Write as _;
+    d.as_bytes()
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 /// Maps 6-tuple drift to a blamed failure at `gate` (`None` when nothing drifted).

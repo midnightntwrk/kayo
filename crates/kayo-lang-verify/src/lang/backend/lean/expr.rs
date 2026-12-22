@@ -294,6 +294,22 @@ impl<'a> LeanEmitCtx<'a> {
                 args: Some(args),
                 ..
             } => return self.emit_builtin(*code, args, expected),
+            Expr::QualCall {
+                target, result_ty, ..
+            } if let Some(label) = crate::lang::resolve::undef_label(target) => {
+                let result = result_ty
+                    .repr()
+                    .as_ref()
+                    .or(expected)
+                    .map_or_else(|| "_".to_owned(), lean_type);
+                format!(
+                    "(KayoLift.kRefuse (α := {result}) {})",
+                    lean_str_lit(&format!(
+                        "{}{label}",
+                        crate::lang::val::UNDEF_REFUSAL_PREFIX
+                    ))
+                )
+            }
             Expr::QualCall { ns, op, args, .. } => {
                 return self.emit_hook_or_ctor_qual(ns, op, args.as_deref().unwrap_or_default());
             }

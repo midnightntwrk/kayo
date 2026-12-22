@@ -2231,6 +2231,21 @@ fn eval_core_native_batch_with_hooks(
         }
     };
     let base_core = executable.as_ref().unwrap_or(base_core);
+    let mono = match super::backend::native::native_batch(base_core, tests) {
+        Ok(mono) => mono,
+        Err(error) => {
+            let message = format!("native program: {error}");
+            return vec![CanonicalOutcome::Error { message }; tests.len()];
+        }
+    };
+    let mono_tests: Vec<&TestDecl>;
+    let (base_core, tests) = match &mono {
+        Some(program) => {
+            mono_tests = program.tests.iter().collect();
+            (program, mono_tests.as_slice())
+        }
+        None => (base_core, tests),
+    };
     if wasm_hooks.is_empty()
         && let Some(results) = super::native_runner::evaluate(base_core, tests)
     {
@@ -3746,7 +3761,12 @@ fn core_batch_fuel_is_independent_of_chunk_boundaries() {
     let run = |jobs| core_batch_with_jobs(&core, &tests, &BTreeMap::new(), jobs);
     let one = run(1);
     assert_eq!(one, run(4));
-    assert_eq!(one[1], EvalOutcome::Refused("call-fuel-exhausted".into()));
+    assert_eq!(
+        one[1],
+        EvalOutcome::Incomplete {
+            reason: "call-fuel-exhausted".into()
+        }
+    );
     assert_eq!(
         crate::lang::core_eval::eval_program_all_tests(&core)[1].1,
         one[1]

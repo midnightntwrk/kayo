@@ -12,10 +12,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kayo_lang_verify::lang::funnel_v2::{
-    AdequacyInputs, AdequacyReport, BranchUniverse, CoverageFloorReport, CtClaim, GateFailure,
-    GateId, GateResult, HookTapeLeg, MutantOrigin, MutationKillCounts, NonVacuityEvidence,
-    ObservationSample, ProofLaneSubmission, Stage5Handoff, UbObservation, Waiver, branch_universe,
-    classify_branches, hits_from_rich_coverage, q5_mutation_kills, run_adequacy_gates,
+    AdequacyInputs, AdequacyReport, BranchUniverse, CoverageFloorReport, CtClaim, DeadBranchProof,
+    GateFailure, GateId, GateResult, HookTapeLeg, MutantOrigin, MutationKillCounts,
+    NonVacuityEvidence, ObservationSample, ProofLaneSubmission, Stage5Handoff, UbObservation,
+    Waiver, branch_universe, classify_branches, hits_from_rich_coverage, q5_mutation_kills,
+    run_adequacy_gates,
 };
 
 use super::law_antecedents::evaluate_law_antecedent_obligations;
@@ -122,8 +123,8 @@ pub struct AdequacyAuditInputs<'a> {
     pub rich: Option<&'a RichCaseCoverage>,
     /// `Q4` branch IDs covered by Stage 5 fuzz inputs.
     pub fuzz_hits: BTreeSet<String>,
-    /// `Q4` branch IDs proved dead by Z3 → proof reference.
-    pub z3_dead: BTreeMap<String, String>,
+    /// `Q4` branch IDs → `verify_dead_branch_with_z3` proofs (re-validated against the universe).
+    pub z3_dead: BTreeMap<String, DeadBranchProof>,
     /// `Q4` `trust-ledger.toml` waivers.
     pub waivers: Vec<Waiver>,
     /// `Q4` waiver reference date (`YYYY-MM-DD`).
@@ -309,10 +310,32 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
         let waived = BTreeSet::from(["law_antecedent::bump_grows".to_owned()]);
         let evidence = non_vacuity_evidence(&core, &rich, &[], false, &waived);
         i.non_vacuity = Some(evidence);
-        assert!(run_adequacy_v2(&i).report.results[1].1.is_ok());
+        let f = run_adequacy_v2(&i).report.results[1]
+            .1
+            .clone()
+            .expect_err("a waived antecedent still needs a Z3 non-vacuity verdict");
+        assert_eq!(
+            (f.blame, f.witness.as_deref()),
+            (BlameTarget::Toolchain, Some("bump_grows"))
+        );
+        if !kayo_lang_verify::lang::prove::z3_available() {
+            return;
+        }
+        let z3 = kayo_lang_verify::lang::prove::prove_core_laws_with_z3(&core).expect("z3");
+        let with_z3 = |rich: &RichCaseCoverage| {
+            let mut e = non_vacuity_evidence(&core, rich, &[], false, &waived);
+            e.z3_laws.clone_from(&z3.laws);
+            e
+        };
+        i.non_vacuity = Some(with_z3(&rich));
+        assert!(
+            run_adequacy_v2(&i).report.results[1].1.is_ok(),
+            "{:?}",
+            run_adequacy_v2(&i).report.results[1]
+        );
 
         rich.rule_fired.remove("ImplCounter::tick");
-        let evidence = non_vacuity_evidence(&core, &rich, &[], false, &waived);
+        let evidence = with_z3(&rich);
         i.non_vacuity = Some(evidence);
         let audit = run_adequacy_v2(&i);
         let f = audit.report.results[1]
@@ -412,20 +435,62 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
         let core = elaborate(
             "fn spec_clamp(x: U8) -> U8 { if (x > 10) { 10 } else { x } }\n\
              fn impl_clamp(x: U8) -> U8 { if (x < 11) { x } else { 10 } }\n\
+             fn clamp_rel(x: U8, y: U8) -> Bool { x == y }\n\
              test s3 { spec_clamp(3) }\ntest s20 { spec_clamp(20) }\n\
-             test i3 { impl_clamp(3) }\ntest i20 { impl_clamp(20) }\n",
+             test i3 { impl_clamp(3) }\ntest i20 { impl_clamp(20) }\n\
+             test r_eq { clamp_rel(3, 3) }\ntest r_ne { clamp_rel(3, 4) }\n",
         );
-        let scope = MutationScope {
+        let mut scope = MutationScope {
             spec: BTreeSet::from([(DeclNamespace::Value, "spec_clamp".to_owned())]),
             relation: BTreeSet::new(),
             impl_decls: BTreeSet::from([(DeclNamespace::Value, "impl_clamp".to_owned())]),
         };
+        let f = q5_with_dominators(&run_scoped_mutation_kills(&core, &scope, 16))
+            .result
+            .expect_err("an empty relation scope fails closed");
+        assert_eq!(f.blame, BlameTarget::RefinementMap);
+        scope.relation = BTreeSet::from([(DeclNamespace::Value, "clamp_rel".to_owned())]);
         let reports = run_scoped_mutation_kills(&core, &scope, 16);
         let m = q5_with_dominators(&reports);
         assert!(m.result.is_ok(), "{:?}", m.result);
         assert!(m.dominators[&MutantOrigin::Spec].total_killed > 0);
         let rich = eval_program_all_tests_with_rich_coverage(&core, &BTreeMap::new());
         assert!(rich.fn_hits.contains_key("spec_clamp"));
+    }
+
+    #[test]
+    fn q4_credits_only_verified_z3_dead_branch_proofs() {
+        let core = elaborate(
+            "fn classify(x: U8) -> U8 { if (x > 200) { 2 } else { if (x > 250) { 3 } else { 1 } } }\n\
+             test lo { classify(3) }\ntest hi { classify(201) }\n",
+        );
+        let roots = [(DeclNamespace::Value, "classify".to_owned())];
+        let universe = branch_universe(&core, &roots);
+        let rich = eval_program_all_tests_with_rich_coverage(&core, &BTreeMap::new());
+        let hits = hits_from_rich_coverage(&universe, &rich);
+        let dead: Vec<String> = universe
+            .branches
+            .iter()
+            .filter(|b| !hits.contains(&b.id))
+            .map(|b| b.id.clone())
+            .collect();
+        assert_eq!(dead.len(), 1, "{dead:?}");
+        let floor = classify_branches(&universe, &hits, &BTreeMap::new(), &[], "2026-12-23");
+        assert!(kayo_lang_verify::lang::funnel_v2::q4_branch_coverage(&floor).is_err());
+        if !kayo_lang_verify::lang::prove::z3_available() {
+            return;
+        }
+        let proof =
+            kayo_lang_verify::lang::funnel_v2::verify_dead_branch_with_z3(&core, &roots, &dead[0])
+                .expect("z3 proves the nested branch dead");
+        let floor = classify_branches(
+            &universe,
+            &hits,
+            &BTreeMap::from([(dead[0].clone(), proof)]),
+            &[],
+            "2026-12-23",
+        );
+        assert!(kayo_lang_verify::lang::funnel_v2::q4_branch_coverage(&floor).is_ok());
     }
 
     #[test]

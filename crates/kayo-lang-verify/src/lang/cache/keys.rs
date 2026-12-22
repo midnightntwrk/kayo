@@ -1231,9 +1231,7 @@ impl FrozenSixTuple {
             stmt_digest: self.stmt_digest,
             subject_bound_impl: self.subject_bound_impl,
             subject_bound_spec: self.subject_bound_spec,
-            toolchain_id: kayo_cas_core::v2::ToolchainDigest::from_lean_toolchain(
-                self.toolchain_id,
-            ),
+            toolchain_id: self.toolchain(),
             comparator_cfg_digest: self.comparator_cfg_digest,
             dep_manifest_digest: self.dep_manifest_digest,
             obligation,
@@ -1257,6 +1255,12 @@ impl FrozenSixTuple {
         }
     }
 
+    /// Typed toolchain identity of the tuple.
+    #[must_use]
+    pub const fn toolchain(&self) -> kayo_cas_core::v2::ToolchainDigest {
+        kayo_cas_core::v2::ToolchainDigest::from_lean_toolchain(self.toolchain_id)
+    }
+
     /// Judge memoization key. It never includes `dep_manifest_digest`.
     #[must_use]
     pub fn judge_key(
@@ -1270,28 +1274,31 @@ impl FrozenSixTuple {
 }
 
 /// Cached `lake comparator` verdict of a refinement challenge, keyed by its
-/// [`kayo_cas_core::v2::JudgeKey`] and the Subject-bound digests it was checked against.
+/// [`kayo_cas_core::v2::JudgeKey`] (statement, both Subject-bound digests, obligation, pins,
+/// toolchain and comparator configuration) and the discharged sidecar premises.
 #[derive(Clone, Copy)]
 pub struct LeanRefineVerdictKey<'a> {
-    /// Judge key digest (statement, obligation, pins, toolchain, comparator configuration).
-    pub judge_key: ContentDigest,
-    /// Subject-bound digests of the implementation and specification sides.
-    pub subject_bound: [ContentDigest; 2],
+    /// Judge key of the verdict.
+    pub judge_key: &'a kayo_cas_core::v2::JudgeKey,
     /// Discharged sidecar premises, sorted.
     pub discharged: &'a [String],
 }
 
 impl LeanRefineVerdictKey<'_> {
-    namespace!("lean-refine-verdict", 1);
+    namespace!("lean-refine-verdict", 2);
 
-    /// Encode the judge key, both Subject-bound digests and the discharged premises.
+    /// Encode the judge key digest, the comparator configuration (which the judge key digest
+    /// leaves to the certificate) and the discharged premises.
     #[must_use]
     pub fn to_cache_key(&self, toolchain: ToolchainId) -> CacheKey {
+        let judge = self.judge_key.digest();
         let count = (self.discharged.len() as u64).to_le_bytes();
         let mut parts: Vec<&[u8]> = vec![
-            self.judge_key.as_bytes(),
-            self.subject_bound[0].as_bytes(),
-            self.subject_bound[1].as_bytes(),
+            judge.as_bytes(),
+            self.judge_key.subject_bound_impl.as_bytes(),
+            self.judge_key.subject_bound_spec.as_bytes(),
+            self.judge_key.toolchain_id.as_bytes(),
+            self.judge_key.comparator_cfg_digest.as_bytes(),
             &count,
         ];
         parts.extend(self.discharged.iter().map(String::as_bytes));

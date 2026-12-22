@@ -8,9 +8,11 @@
 //! - `Pkg.Proofs`: tactic-mode proofs; the only module with `import all Pkg.Impl`.
 //!   It is a scaffold written once and then owned by the prover.
 //! - `Pkg.Challenge`: generated and never edited; it states each frozen goal with `sorry`.
-//!   A refinement goal is `KayoPrelude.Refines impl spec`, which bundles `impl.Total` with
+//!   A refinement goal is `KayoPrelude.Refines impl spec`, which bundles `impl.Total`,
+//!   `accepts_mono` (every query the spec accepts, the implementation accepts) and
 //!   `Nonempty (SimUp impl spec)`, so a `#[proof_only] relation` is always an existential
-//!   witness and never named in the statement.
+//!   witness and never named in the statement. Machine `Sem`s are derived per refinement
+//!   (see [`sem`]).
 //! - `Pkg.Gen`: `KayoPlausible` instances and the guard-literal dictionary extracted from
 //!   `CoreProgram`.
 //!
@@ -28,7 +30,7 @@ use super::{
 use crate::lang::ast::ConstNatExpr;
 use crate::lang::backend::{BackendOutput, EmittedFile};
 use crate::lang::core_ir::{
-    CoreGenericParam, CoreProgram, CoreRefinement, IfaceKind, LawDecl, TypeExpr,
+    CoreGenericParam, CoreProgram, IfaceKind, LawDecl,
 };
 use crate::lang::span::LangError;
 use serde::{Deserialize, Serialize};
@@ -36,21 +38,56 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+mod sem;
+
 /// First interned code of a dynamic `undef` label (codes below are well known).
 pub const FIRST_DYNAMIC_UNDEF: u16 = 64;
 
 /// Axioms a v2 proof may rest on.
 pub const PERMITTED_AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 
-/// Tokens rejected in every generated or submitted v2 Lean module.
-pub const BANNED_TOKENS: [&str; 7] = [
-    "Lean.ofReduceBool",
-    "Lean.trustCompiler",
+/// Tokens rejected in every generated or submitted v2 Lean module, matched against the whole
+/// token and against its last `.` component.
+pub const BANNED_TOKENS: [&str; 9] = [
     "native_decide",
     "bv_decide",
     "sorryAx",
     "implemented_by",
     "extern",
+    "ofReduceBool",
+    "ofReduceNat",
+    "trustCompiler",
+    "skipKernelTC",
+];
+
+/// Tokens additionally rejected in prover-owned modules (`Pkg.Proofs`, `Pkg.Sidecar.*`): every
+/// construct that runs metaprograms or IO while a module builds (`#eval`, `run_cmd`,
+/// `initialize`, `elab`), registers global simp procedures or simp sets (`simproc`,
+/// `register_simp_attr`), or declares attribute syntax (`attr`, as in `macro … : attr`).
+pub const PROVER_BANNED_TOKENS: [&str; 23] = [
+    "reduceBool",
+    "reduceNat",
+    "unsafe",
+    "simproc",
+    "simproc_decl",
+    "dsimproc",
+    "dsimproc_decl",
+    "builtin_simproc",
+    "builtin_simproc_decl",
+    "builtin_dsimproc",
+    "register_simp_attr",
+    "attr",
+    "elab",
+    "elab_rules",
+    "run_cmd",
+    "run_tac",
+    "run_elab",
+    "run_meta",
+    "initialize",
+    "builtin_initialize",
+    "#eval",
+    "#guard",
+    "#exec",
 ];
 
 fn error(detail: impl Into<String>) -> LangError {
@@ -103,13 +140,13 @@ pub struct V2Using {
 }
 
 /// One frozen refinement goal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V2Refinement {
     /// Refinement name (the challenge theorem name).
     pub name: String,
-    /// Implementation machine.
+    /// `Sem` key of the implementation: `Pkg.<key>.sem`, or a parameter in `sem_params`.
     pub impl_machine: String,
-    /// Specification machine.
+    /// `Sem` key of the specification.
     pub spec_machine: String,
     /// Permitted undefined-behavior labels.
     pub allow_undef: Vec<String>,
@@ -117,6 +154,15 @@ pub struct V2Refinement {
     pub using: Vec<V2Using>,
     /// Optional `map = …` proof hint; it never enters the statement.
     pub map_hint: Option<String>,
+    /// Lean binders of the generic parameters: abi-bounded `Sem`s, then refinement hypotheses.
+    #[serde(default)]
+    pub binders: Vec<String>,
+    /// Keys bound by `binders` rather than by a package `Sem`.
+    #[serde(default)]
+    pub sem_params: Vec<String>,
+    /// Interned `undef` codes of this refinement; empty means interning `allow_undef` alone.
+    #[serde(default)]
+    pub undef_codes: BTreeMap<String, u16>,
 }
 
 /// Which module a machine's `Sem` value lives in.
@@ -249,8 +295,8 @@ pub struct V2Manifest {
     pub proof_only: Vec<String>,
     /// Sidecar discharge theorem → premise.
     pub sidecar_theorems: BTreeMap<String, String>,
-    /// Interned `undef` labels.
-    pub undef_labels: BTreeMap<String, u16>,
+    /// Interned `undef` labels of each refinement theorem.
+    pub undef_labels: BTreeMap<String, BTreeMap<String, u16>>,
 }
 
 impl V2Package {
@@ -267,30 +313,35 @@ impl V2Package {
         }
     }
 
-    fn sem_ref(&self, machine: &str) -> String {
-        format!("{}.{}.sem", self.name, lean_ident(machine))
+    fn sem_ref(&self, key: &str) -> String {
+        format!("{}.{key}.sem", self.name)
     }
 
-    /// Codes of every `allow_undef` label: well-known `undef` is `0`, the rest follow
-    /// [`FIRST_DYNAMIC_UNDEF`] in sorted order.
-    #[must_use]
-    pub fn undef_labels(&self) -> BTreeMap<String, u16> {
-        let labels: BTreeSet<&str> = self
-            .refinements
-            .iter()
-            .flat_map(|r| r.allow_undef.iter().map(String::as_str))
-            .collect();
-        let mut out = BTreeMap::new();
-        let mut next = FIRST_DYNAMIC_UNDEF;
-        for label in labels {
-            if label == "undef" {
-                out.insert(label.to_owned(), 0);
-            } else {
-                out.insert(label.to_owned(), next);
-                next = next.saturating_add(1);
-            }
+    fn sem_term(&self, r: &V2Refinement, key: &str) -> String {
+        if r.sem_params.iter().any(|p| p == key) {
+            key.to_owned()
+        } else {
+            self.sem_ref(key)
         }
-        out
+    }
+
+    /// Codes of the `undef` labels of refinement `r`: its own interning, or else well-known
+    /// `undef` as `0` and every other `allow_undef` label from [`FIRST_DYNAMIC_UNDEF`] in sorted
+    /// order.
+    ///
+    /// # Errors
+    /// Returns an error when an `allow_undef` label has no code or the codes run out.
+    pub fn undef_codes(r: &V2Refinement) -> Result<BTreeMap<String, u16>, LangError> {
+        if r.undef_codes.is_empty() {
+            return sem::intern_undef(r.allow_undef.iter().map(String::as_str));
+        }
+        if let Some(l) = r.allow_undef.iter().find(|l| !r.undef_codes.contains_key(*l)) {
+            return Err(error(format!(
+                "refinement `{}` allows undef label `{l}` without a code",
+                r.name
+            )));
+        }
+        Ok(r.undef_codes.clone())
     }
 
     fn premise_binders(&self, r: &V2Refinement) -> Result<Vec<String>, LangError> {
@@ -332,14 +383,10 @@ impl V2Package {
     /// # Errors
     /// Returns an error for unknown law groups or version mismatches.
     pub fn refinement_statement(&self, r: &V2Refinement) -> Result<String, LangError> {
-        let labels = self.undef_labels();
-        let mut spec = self.sem_ref(&r.spec_machine);
+        let labels = Self::undef_codes(r)?;
+        let mut spec = self.sem_term(r, &r.spec_machine);
         if !r.allow_undef.is_empty() {
-            let mut codes: Vec<u16> = r
-                .allow_undef
-                .iter()
-                .filter_map(|l| labels.get(l).copied())
-                .collect();
+            let mut codes: Vec<u16> = r.allow_undef.iter().map(|l| labels[l]).collect();
             codes.sort_unstable();
             codes.dedup();
             let list = codes
@@ -351,7 +398,8 @@ impl V2Package {
                 "(KayoPrelude.Sem.absorbUB (fun l : UInt16 => l ∈ ([{list}] : List UInt16)) {spec})"
             );
         }
-        let binders = self.premise_binders(r)?;
+        let mut binders = r.binders.clone();
+        binders.extend(self.premise_binders(r)?);
         let prefix = if binders.is_empty() {
             String::new()
         } else {
@@ -359,7 +407,7 @@ impl V2Package {
         };
         Ok(format!(
             "{prefix}: KayoPrelude.Refines {} {spec}",
-            self.sem_ref(&r.impl_machine)
+            self.sem_term(r, &r.impl_machine)
         ))
     }
 
@@ -446,6 +494,7 @@ impl V2Package {
             impl_roots: self
                 .refinements
                 .iter()
+                .filter(|r| !r.sem_params.contains(&r.impl_machine))
                 .map(|r| self.sem_ref(&r.impl_machine))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
@@ -453,6 +502,7 @@ impl V2Package {
             spec_roots: self
                 .refinements
                 .iter()
+                .filter(|r| !r.sem_params.contains(&r.spec_machine))
                 .map(|r| self.sem_ref(&r.spec_machine))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
@@ -467,11 +517,16 @@ impl V2Package {
                 .iter()
                 .map(|s| (full(&sidecar_theorem(&s.premise)), s.premise.clone()))
                 .collect(),
-            undef_labels: self.undef_labels(),
+            undef_labels: self
+                .refinements
+                .iter()
+                .map(|r| Ok((full(&lean_ident(&r.name)), Self::undef_codes(r)?)))
+                .collect::<Result<_, LangError>>()?,
         })
     }
 
-    /// Bind the Lean `Sem` of `machine`.
+    /// Bind (or override a derived) Lean `Sem` with key `machine`; `source` defines
+    /// `<machine>.sem` inside the package namespace.
     pub fn bind_sem(&mut self, machine: &str, side: SemSide, source: String) {
         self.sems.retain(|s| s.machine != machine);
         self.sems.push(V2Sem {
@@ -527,43 +582,16 @@ pub fn bitvec_width_cast(
 }
 
 fn tokens(src: &str) -> impl Iterator<Item = &str> {
-    src.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '\''))
-        .filter(|t| !t.is_empty())
-}
-
-fn strip_comments(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut depth = 0usize;
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"/-") {
-            depth += 1;
-            i += 2;
-        } else if depth > 0 && bytes[i..].starts_with(b"-/") {
-            depth -= 1;
-            i += 2;
-        } else if depth == 0 && bytes[i..].starts_with(b"--") {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else {
-            if depth == 0 {
-                let ch = src[i..].chars().next().unwrap_or(' ');
-                out.push(ch);
-                i += ch.len_utf8();
-                continue;
-            }
-            i += 1;
-        }
-    }
-    out
+    src.split(|c: char| {
+        !(c.is_alphanumeric() || matches!(c, '_' | '.' | '\'' | '#' | '!' | '?'))
+    })
+    .filter(|t| !t.is_empty())
 }
 
 /// Whether `attr` (the text inside `@[…]` or `attribute […]`) registers a global `simp` or
 /// `grind` attribute.
 fn global_simp(attr: &str) -> bool {
-    attr.split(',').any(|item| {
+    split_top_level(attr).into_iter().any(|item| {
         let words: Vec<&str> = item.split_whitespace().collect();
         let pos = words
             .iter()
@@ -580,34 +608,164 @@ fn global_simp(attr: &str) -> bool {
     })
 }
 
-/// Policy violations of one v2 Lean source: global `@[simp]`/`@[grind]`, banned tokens, and
-/// `@[expose]` on a `structure`, `inductive` or `class`.
+/// Items of `text` separated by commas outside brackets and parentheses.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' | '(' | '{' | '⟨' => depth += 1,
+            ']' | ')' | '}' | '⟩' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// Text inside the bracket opened just before `text`, and the remainder after its `]`.
+fn bracket_body(text: &str) -> (&str, &str) {
+    let mut depth = 1_usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (&text[..i], &text[i + 1..]);
+                }
+            }
+            _ => {}
+        }
+    }
+    (text, "")
+}
+
+/// Bodies of every `@[…]` attribute block and every `attribute […]` command of `code`, with
+/// the code that follows each.
+fn attribute_blocks(code: &str) -> Vec<(bool, &str, &str)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < code.len() {
+        let rest = &code[i..];
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
+        if let Some(after) = rest.strip_prefix("@[") {
+            let (body, tail) = bracket_body(after);
+            out.push((true, body, tail));
+            i += 2;
+            continue;
+        }
+        let starts_word = i == 0
+            || !code[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | '.' | '\''));
+        if starts_word && let Some(after) = rest.strip_prefix("attribute") {
+            let spaced = after.trim_start();
+            if !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '\''))
+                && let Some(inner) = spaced.strip_prefix('[')
+            {
+                let (body, tail) = bracket_body(inner);
+                out.push((false, body, tail));
+            }
+        }
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// One `import` of a Lean module header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderImport {
+    /// Imported module.
+    pub module: String,
+    /// Whether the import is `import all`.
+    pub all: bool,
+}
+
+/// Imports of the module header of `src`, with any `public`/`private`/`meta` modifiers and
+/// any number of `import`s per line. Lean's `import` takes exactly one module, so the header
+/// ends at the first token that is neither a modifier nor the module of an `import`.
+#[must_use]
+pub fn header_imports(src: &str) -> Vec<HeaderImport> {
+    let code = super::audit::lean_code(src, false);
+    let mut out = Vec::new();
+    let mut in_import = false;
+    let mut all = false;
+    for tok in code.split_whitespace() {
+        match tok {
+            "module" | "prelude" if !in_import && out.is_empty() => {}
+            "public" | "private" | "meta" => in_import = false,
+            "import" => {
+                in_import = true;
+                all = false;
+            }
+            "all" if in_import => all = true,
+            module
+                if in_import
+                    && module.chars().all(|c| {
+                        c.is_alphanumeric() || matches!(c, '_' | '.' | '\'' | '!' | '?')
+                    }) =>
+            {
+                out.push(HeaderImport {
+                    module: module.to_owned(),
+                    all,
+                });
+                in_import = false;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Policy violations of one v2 Lean source: global `@[simp]`/`@[grind]` (also through
+/// `attribute [simp]` in any spacing), banned tokens (also inside possible string
+/// interpolations), declarations into reserved `Init`/`Std`/`Lean` namespaces, and `@[expose]`
+/// on a `structure`, `inductive` or `class`.
 #[must_use]
 pub fn lint_v2_source(path: &str, src: &str) -> Vec<String> {
-    let code = strip_comments(src);
+    lint_with(path, src, &[])
+}
+
+/// [`lint_v2_source`] plus [`PROVER_BANNED_TOKENS`], for prover-owned modules.
+#[must_use]
+pub fn lint_v2_prover_source(path: &str, src: &str) -> Vec<String> {
+    lint_with(path, src, &PROVER_BANNED_TOKENS)
+}
+
+fn lint_with(path: &str, src: &str, extra: &[&str]) -> Vec<String> {
+    let code = super::audit::lean_code(src, false);
+    let scanned = super::audit::lean_code(src, true);
     let mut out = Vec::new();
-    for tok in tokens(&code) {
+    for tok in tokens(&scanned) {
         let leaf = tok.rsplit('.').next().unwrap_or(tok);
         if let Some(b) = BANNED_TOKENS
             .iter()
-            .find(|b| tok == **b || (!b.contains('.') && leaf == **b))
+            .chain(extra)
+            .find(|b| tok == **b || leaf == **b)
         {
             out.push(format!("{path}: banned `{b}`"));
         }
     }
-    let mut rest = code.as_str();
-    while let Some(at) = rest.find("@[") {
-        let after = &rest[at + 2..];
-        let end = after.find(']').unwrap_or(after.len());
-        let attr = &after[..end];
+    for (inline, attr, tail) in attribute_blocks(&code) {
+        let shown = attr.split_whitespace().collect::<Vec<_>>().join(" ");
         if global_simp(attr) {
-            out.push(format!(
-                "{path}: global `@[{attr}]` (law_group attributes must be scoped)"
-            ));
+            out.push(if inline {
+                format!("{path}: global `@[{shown}]` (law_group attributes must be scoped)")
+            } else {
+                format!("{path}: global `attribute [{shown}]`")
+            });
         }
-        if attr.split(',').any(|a| a.trim() == "expose") {
-            let next = after[end..]
-                .trim_start_matches(']')
+        if inline && split_top_level(attr).iter().any(|a| a.trim() == "expose") {
+            let next = tail
                 .split_whitespace()
                 .find(|w| !matches!(*w, "public" | "private" | "protected" | "noncomputable"));
             if matches!(next, Some("structure" | "inductive" | "class")) {
@@ -617,16 +775,11 @@ pub fn lint_v2_source(path: &str, src: &str) -> Vec<String> {
                 ));
             }
         }
-        rest = &after[end..];
     }
-    let mut rest = code.as_str();
-    while let Some(at) = rest.find("attribute [") {
-        let after = &rest[at + "attribute [".len()..];
-        let end = after.find(']').unwrap_or(after.len());
-        if global_simp(&after[..end]) {
-            out.push(format!("{path}: global `attribute [{}]`", &after[..end]));
-        }
-        rest = &after[end..];
+    if super::audit::declares_reserved_namespace(src) {
+        out.push(format!(
+            "{path}: declares into a reserved stdlib namespace (`Init`, `Std`, or `Lean`)"
+        ));
     }
     out.sort();
     out.dedup();
@@ -636,7 +789,7 @@ pub fn lint_v2_source(path: &str, src: &str) -> Vec<String> {
 /// Names of `proof_only` relations that occur in `src` (outside comments).
 #[must_use]
 pub fn proof_only_mentions(src: &str, pkg: &str, proof_only: &[String]) -> Vec<String> {
-    let code = strip_comments(src);
+    let code = super::audit::lean_code(src, true);
     let mut found = BTreeSet::new();
     for tok in tokens(&code) {
         let tok = tok.strip_prefix(&format!("{pkg}.")).unwrap_or(tok);
@@ -691,14 +844,21 @@ fn spec_source(pkg: &V2Package) -> String {
     for s in pkg.sems.iter().filter(|s| s.side == SemSide::Spec) {
         let _ = writeln!(body, "{}", s.source.trim_end());
     }
-    let labels = pkg.undef_labels();
-    if !labels.is_empty() {
+    for r in &pkg.refinements {
+        let labels = V2Package::undef_codes(r).unwrap_or_default();
+        if labels.is_empty() {
+            continue;
+        }
         let rows = labels
             .iter()
             .map(|(l, c)| format!("({}, {c})", super::expr::lean_str_lit(l)))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(body, "def undefLabels : List (String × UInt16) := [{rows}]");
+        let _ = writeln!(
+            body,
+            "def {}.undefLabels : List (String × UInt16) := [{rows}]",
+            lean_ident(&r.name)
+        );
     }
     section(&mut out, true, &pkg.name, &body, &opens(pkg));
     let premises = source_lines(
@@ -1001,8 +1161,21 @@ fn check_package(pkg: &V2Package) -> Result<(), LangError> {
     {
         return Err(error(format!("invalid v2 package name `{}`", pkg.name)));
     }
+    let mut seen = BTreeSet::new();
+    for (name, _) in pkg.challenge_theorems()? {
+        if !seen.insert(name.clone()) {
+            return Err(error(format!(
+                "two frozen goals of package `{}` are both named `{name}`; rename a refinement, law or law_group",
+                pkg.name
+            )));
+        }
+    }
     for r in &pkg.refinements {
+        V2Package::undef_codes(r)?;
         for m in [&r.impl_machine, &r.spec_machine] {
+            if r.sem_params.contains(m) {
+                continue;
+            }
             if !pkg.sems.iter().any(|s| &s.machine == m) {
                 return Err(error(format!(
                     "refinement `{}` needs the Sem of machine `{m}`; bind it with V2Package::bind_sem",
@@ -1312,44 +1485,29 @@ fn law_source(core: &CoreProgram, types: &TypeCtx, law: &LawDecl) -> Result<Stri
     Ok(out)
 }
 
-fn machine_name(ty: &TypeExpr) -> Result<String, LangError> {
-    match ty {
-        TypeExpr::Named(n, _) => Ok(n.clone()),
-        other => Err(error(format!("refinement side {other:?} is not a machine"))),
-    }
-}
-
-fn refinement(r: &CoreRefinement) -> Result<V2Refinement, LangError> {
-    Ok(V2Refinement {
-        name: r.name.clone(),
-        impl_machine: machine_name(&r.impl_ty)?,
-        spec_machine: machine_name(&r.spec_ty)?,
-        allow_undef: r.allow_undef.clone(),
-        using: r
-            .using_groups
-            .iter()
-            .map(|u| V2Using {
-                group: u.group.clone(),
-                version: u.version.clone(),
-                except: u.except.clone(),
-            })
-            .collect(),
-        map_hint: r.map_expr.as_ref().map(|e| format!("{e:?}")),
-    })
-}
-
 impl V2Package {
     /// Lower `core` into package `name`.
     ///
-    /// Types, constants, effect hooks, `pub transparent fn`s and law statements go to `Spec`;
-    /// every other function is a hidden Subject in `Impl`. Bodies reuse the v1 Lean expression
-    /// lowering (`open KayoSpec`). Machine `Sem` values are bound with [`Self::bind_sem`].
+    /// Generic machines are monomorphized first. Types, constants, effect hooks,
+    /// `pub transparent fn`s, law statements and every refinement interface go to `Spec`; every
+    /// other function is a hidden Subject in `Impl`. Bodies reuse the v1 Lean expression lowering
+    /// (`open KayoSpec`). Each machine a refinement relates gets a derived `Sem` (see
+    /// [`sem`]): exposed in `Spec` when it is a specification side anywhere, hidden in `Impl`
+    /// otherwise. [`Self::bind_sem`] overrides a derived `Sem`.
     ///
     /// # Errors
     /// Returns an error for constructs the v2 layout does not lower yet: fuel-bounded or
-    /// mutually recursive function groups, data types that refer to machines, and laws that
-    /// need fuel.
+    /// mutually recursive function groups, data types that refer to machines, laws that need
+    /// fuel, and refinements whose machines cannot be lowered into a `Sem`.
     pub fn from_core(core: &CoreProgram, name: &str) -> Result<Self, LangError> {
+        let uses = crate::lang::instantiate::InstantiationSpec::closed_uses(core);
+        let instantiated;
+        let core = if uses.is_empty() {
+            core
+        } else {
+            instantiated = core.instantiate(&uses)?;
+            &instantiated
+        };
         let types = TypeCtx::from_core(core);
         let order = crate::lang::analyze::world2_order(core)?;
         let mut planned = types.clone();
@@ -1391,7 +1549,7 @@ impl V2Package {
             };
             let mut src = String::new();
             emit_function(&mut src, core, &planned, f, false);
-            let src = src.replace("@[expose] ", "");
+            let src = strip_expose_attrs(&src);
             let decl = V2Decl {
                 name: planned.fn_ident(&f.name),
                 source: src,
@@ -1431,13 +1589,30 @@ impl V2Package {
             .filter(|r| r.proof_only)
             .map(|r| r.name.clone())
             .collect();
-        for r in &core.refinements {
-            pkg.refinements.push(refinement(r)?);
-        }
+        let lowered = sem::lower(core, Some(&planned), name)?;
+        pkg.spec.extend(lowered.spec);
+        pkg.impl_subject.extend(lowered.subject);
+        pkg.sems = lowered.sems;
+        pkg.refinements = lowered.refinements;
         pkg.guard_dict = extract_guard_dict(core);
         pkg.plausible = plausible_types(core);
         Ok(pkg)
     }
+}
+
+/// `src` without the `@[expose]` attributes the v1 function lowering puts at the start of a
+/// declaration line: v2 decides exposure per section. String literals of the v1 lowering escape
+/// newlines, so a line can only start with the attribute, never with string contents.
+fn strip_expose_attrs(src: &str) -> String {
+    src.split_inclusive('\n')
+        .map(|line| {
+            let body = line.trim_start();
+            match body.strip_prefix("@[expose] ") {
+                Some(rest) => format!("{}{rest}", &line[..line.len() - body.len()]),
+                None => line.to_owned(),
+            }
+        })
+        .collect()
 }
 
 fn abi_decls(core: &CoreProgram) -> Vec<V2Decl> {
@@ -1558,14 +1733,22 @@ pub fn refinement_challenge(
     pkg_name: &str,
     name: &str,
 ) -> Result<(String, String), LangError> {
-    let r = core
+    let uses = crate::lang::instantiate::InstantiationSpec::closed_uses(core);
+    let instantiated;
+    let core = if uses.is_empty() {
+        core
+    } else {
+        instantiated = core.instantiate(&uses)?;
+        &instantiated
+    };
+    let r = sem::lower(core, None, pkg_name)?
         .refinements
-        .iter()
+        .into_iter()
         .find(|r| r.name == name)
         .ok_or_else(|| error(format!("unknown refinement {name}")))?;
     let mut pkg = V2Package {
         name: pkg_name.to_owned(),
-        refinements: vec![refinement(r)?],
+        refinements: vec![r],
         proof_only_relations: core
             .relations
             .iter()
@@ -1607,7 +1790,7 @@ pub(crate) mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    fn opts(gen_module: bool) -> V2Options {
+    pub(crate) fn opts(gen_module: bool) -> V2Options {
         V2Options {
             prelude_dir: root().join("lean/kayo-prelude"),
             plausible_dir: gen_module.then(|| root().join("lean/kayo-plausible")),
@@ -1656,6 +1839,7 @@ pub(crate) mod tests {
                     except: vec![],
                 }],
                 map_hint: Some("simR".to_owned()),
+                ..V2Refinement::default()
             }],
             proof_only_relations: vec!["simR".to_owned()],
             sidecars: vec![SidecarDischarge {
@@ -1699,7 +1883,7 @@ pub(crate) mod tests {
         assert!(spec.contains("@[expose] public section\nnamespace Toy\n"));
         assert!(spec.contains("def B.sem"));
         assert!(spec.contains("namespace Toy.Laws.arith\n"));
-        assert!(spec.contains("def undefLabels : List (String × UInt16) := [(\"div_zero\", 64)]"));
+        assert!(spec.contains("def refines.undefLabels : List (String × UInt16) := [(\"div_zero\", 64)]"));
         assert!(!spec.contains("@[expose] inductive") && !spec.contains("@[expose] structure"));
 
         let imp = &files["Toy/Impl.lean"];
@@ -1927,15 +2111,21 @@ refinement LoRefinesHi : Lo => Hi { allow_undef = { div_zero }; } using arith@"1
         assert!(!pkg.spec.iter().any(|d| d.source.contains("__kayo_fn_step")));
         assert!(pkg.guard_dict.u8.contains(&7) && pkg.guard_dict.u8.contains(&8));
         assert_eq!(pkg.proof_only_relations, ["sim_r"]);
-        assert_eq!(pkg.refinements[0].impl_machine, "Lo");
+        assert_eq!(pkg.refinements[0].impl_machine, "LoRefinesHi.Lo");
         assert_eq!(pkg.law_groups[0].laws.len(), 2);
         assert!(pkg.law_groups[0].laws[0].is_premise);
+        emit_v2_package(&pkg, &opts(false)).expect("derived machine Sems");
+        let mut unbound = pkg.clone();
+        unbound.sems.clear();
         assert!(
-            emit_v2_package(&pkg, &opts(false)).is_err(),
+            emit_v2_package(&unbound, &opts(false)).is_err(),
             "machine Sems must be bound"
         );
-        pkg.bind_sem("Lo", SemSide::Subject, "def Lo.sem : Nat := 0".to_owned());
-        pkg.bind_sem("Hi", SemSide::Spec, "def Hi.sem : Nat := 0".to_owned());
+        pkg.bind_sem(
+            "LoRefinesHi.Lo",
+            SemSide::Subject,
+            "def LoRefinesHi.Lo.sem : Nat := 0".to_owned(),
+        );
         let out = emit_v2_package(&pkg, &opts(false)).expect("emit");
         let challenge = out
             .files
@@ -1945,7 +2135,7 @@ refinement LoRefinesHi : Lo => Hi { allow_undef = { div_zero }; } using arith@"1
         assert!(
             challenge
                 .contents
-                .contains("(h_fast : Pkg.Laws.arith.law_fast) : KayoPrelude.Refines Pkg.Lo.sem")
+                .contains("(h_fast : Pkg.Laws.arith.law_fast) : KayoPrelude.Refines Pkg.LoRefinesHi.Lo.sem")
         );
     }
 
@@ -1962,7 +2152,7 @@ refinement LoRefinesHi : Lo => Hi { allow_undef = { div_zero }; } using arith@"1
         .expect("refinement meta");
         assert_eq!(module.verdict, MetaVerdict::Proof);
         assert!(module.source.contains("-- kayo:file Pkg/Challenge.lean"));
-        assert!(module.source.contains("public theorem LoRefinesHi (h_fast : Pkg.Laws.arith.law_fast) : KayoPrelude.Refines Pkg.Lo.sem (KayoPrelude.Sem.absorbUB (fun l : UInt16 => l ∈ ([64] : List UInt16)) Pkg.Hi.sem) := sorry"));
+        assert!(module.source.contains("public theorem LoRefinesHi (h_fast : Pkg.Laws.arith.law_fast) : KayoPrelude.Refines Pkg.LoRefinesHi.Lo.sem (KayoPrelude.Sem.absorbUB (fun l : UInt16 => l ∈ ([64] : List UInt16)) Pkg.LoRefinesHi.Hi.sem) := sorry"));
         assert!(module.source.contains("-- kayo:file Pkg/Proofs.lean"));
         assert!(
             module
@@ -1981,6 +2171,323 @@ refinement LoRefinesHi : Lo => Hi { allow_undef = { div_zero }; } using arith@"1
         );
         assert!(
             emit_meta_module(&core, "Lo", MetaKind::Determinism, &MetaConfig::default()).is_ok()
+        );
+    }
+
+    #[test]
+    fn lint_closes_lexer_attribute_and_metaprogram_bypasses() {
+        let global = [
+            ("string opening a block comment", "def s := \"/-\"\n@[simp] theorem t : True := trivial\n"),
+            ("string holding a line comment", "def s := \"--\" @[simp] theorem t : True := trivial\n"),
+            ("two spaces", "attribute  [simp] foo\n"),
+            ("no space", "attribute[simp] foo\n"),
+            ("newline", "attribute\n  [simp] foo\n"),
+            ("bracket in a string", "@[deprecated \"]\" (since := \"x\"), simp] theorem t : True := trivial\n"),
+            ("nested brackets", "@[foo [a, b], simp] theorem t : True := trivial\n"),
+            ("char literal quote", "def c := '\"'\n@[simp] theorem t : True := trivial\ndef d := \"x\"\n"),
+            ("escaped char literal", "def c := '\\\"'\n@[simp] theorem t : True := trivial\ndef d := \"x\"\n"),
+            ("raw string ending in a backslash", "def r := r#\"\\\"#\n@[simp] theorem t : True := trivial\ndef d := \"x\"\n"),
+            ("guillemet identifier with a quote", "def «a\"b» := 1\n@[simp] theorem t : True := trivial\ndef d := \"x\"\n"),
+        ];
+        for (why, src) in global {
+            let lint = lint_v2_source("X.lean", src);
+            assert!(
+                lint.iter().any(|v| v.contains("global")),
+                "{why}: {src:?} passed: {lint:?}"
+            );
+        }
+        let interpolated = "def s := s!\"{(by native_decide : 2 + 2 = 4)}\"\n";
+        assert!(
+            lint_v2_source("X.lean", interpolated)
+                .iter()
+                .any(|v| v.contains("native_decide")),
+            "interpolated term hides native_decide"
+        );
+        let prover = [
+            ("simproc", "simproc reduceFoo (foo _) := fun _ => return .continue\n"),
+            ("dsimproc", "dsimproc reduceFoo (foo _) := fun _ => return .continue\n"),
+            ("register_simp_attr", "register_simp_attr my_simp\n"),
+            ("attr", "macro \"my_simp\" : attr => `(attr| simp)\n@[my_simp] theorem t : True := trivial\n"),
+            ("elab", "elab \"pwn\" : tactic => pure ()\n"),
+            ("run_cmd", "run_cmd IO.FS.writeFile \"x\" \"y\"\n"),
+            ("initialize", "initialize IO.FS.writeFile \"x\" \"y\"\n"),
+            ("#eval", "#eval IO.FS.writeFile \"x\" \"y\"\n"),
+            ("ofReduceBool", "open Lean in\ntheorem t : True := ofReduceBool _ _ rfl ▸ trivial\n"),
+            ("trustCompiler", "open Lean in\nexample := trustCompiler\n"),
+            ("unsafe", "unsafe def f : Nat := 0\n"),
+        ];
+        for (banned, src) in prover {
+            let lint = lint_v2_prover_source("Pkg/Proofs.lean", src);
+            assert!(
+                lint.iter().any(|v| v.contains(&format!("banned `{banned}`"))),
+                "{banned}: {src:?} passed: {lint:?}"
+            );
+        }
+        for (banned, src) in [
+            ("ofReduceBool", "open Lean in\ntheorem t : True := ofReduceBool _ _ rfl ▸ trivial\n"),
+            ("trustCompiler", "open Lean in\nexample := trustCompiler\n"),
+        ] {
+            assert!(
+                lint_v2_source("Pkg/Spec.lean", src)
+                    .iter()
+                    .any(|v| v.contains(&format!("banned `{banned}`"))),
+                "unqualified {banned} passes the base lint"
+            );
+        }
+        assert!(
+            lint_v2_source("X.lean", "namespace Lean.Evil\ndef x := 1\nend Lean.Evil\n")
+                .iter()
+                .any(|v| v.contains("reserved stdlib namespace"))
+        );
+        assert!(
+            lint_v2_source("X.lean", "def s := \"@[simp] attribute [simp] native_decide\"\ndef c := 'x'\ntheorem h' : True := trivial\n")
+                .is_empty(),
+            "string contents and primes are not code"
+        );
+    }
+
+    #[test]
+    fn header_imports_parse_modifiers_spacing_and_multi_imports() {
+        let src = "module\n\npublic import all A.B\nmeta import all C\nimport   all   D\nimport E import F\npublic meta import G\n-- import all H\n\nset_option autoImplicit false\nimport all I\n";
+        let imports: Vec<(String, bool)> = header_imports(src)
+            .into_iter()
+            .map(|i| (i.module, i.all))
+            .collect();
+        assert_eq!(
+            imports,
+            [
+                ("A.B".to_owned(), true),
+                ("C".to_owned(), true),
+                ("D".to_owned(), true),
+                ("E".to_owned(), false),
+                ("F".to_owned(), false),
+                ("G".to_owned(), false),
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod sem_tests {
+    use super::tests::{opts, toy};
+    use super::*;
+
+    pub(crate) const COUNTER_KAYO: &str = r"
+pub abi CounterAbi {
+    fn total() -> Int;
+    rule bump();
+}
+
+pub machine Base : CounterAbi {
+    tapes {
+        x: Int,
+    }
+
+    rule bump() {
+        x: n => n + 1
+    }
+
+    rule total() -> Int {
+        x: n,
+    } where {
+        n
+    }
+}
+
+machine Neg : CounterAbi {
+    tapes {
+        y: Int,
+    }
+
+    rule bump() {
+        y: n => n - 1
+    }
+
+    rule total() -> Int {
+        y: n,
+    } where {
+        0 - n
+    }
+}
+
+refinement NegRefinesBase : Neg => Base {
+}
+";
+
+    fn corpus(rel: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../semantics/kayo-lang/corpus")
+            .join(rel)
+    }
+
+    fn statements(pkg: &V2Package) -> BTreeMap<String, String> {
+        pkg.refinements
+            .iter()
+            .map(|r| (r.name.clone(), pkg.refinement_statement(r).expect("statement")))
+            .collect()
+    }
+
+    #[test]
+    fn from_core_derives_a_sem_for_every_refinement_machine() {
+        let core = crate::lang::elaborate_spec(COUNTER_KAYO).expect("elaborate");
+        let pkg = V2Package::from_core(&core, "Counter").expect("from_core");
+        let sides: BTreeMap<&str, SemSide> =
+            pkg.sems.iter().map(|s| (s.machine.as_str(), s.side)).collect();
+        assert_eq!(
+            sides,
+            BTreeMap::from([
+                ("NegRefinesBase.Base", SemSide::Spec),
+                ("NegRefinesBase.Neg", SemSide::Subject),
+            ])
+        );
+        assert_eq!(
+            statements(&pkg)["NegRefinesBase"],
+            ": KayoPrelude.Refines Counter.NegRefinesBase.Neg.sem Counter.NegRefinesBase.Base.sem"
+        );
+        let files = emit_v2_package(&pkg, &opts(false)).expect("emit");
+        let file = |name: &str| {
+            files
+                .files
+                .iter()
+                .find(|f| f.path == name)
+                .map(|f| f.contents.clone())
+                .expect(name)
+        };
+        let spec = file("Counter/Spec.lean");
+        assert!(spec.contains("inductive NegRefinesBase.Row where\n  | total\n  | bump\n"));
+        assert!(spec.contains("def NegRefinesBase.Base.sem : KayoPrelude.Sem KayoPrelude.Iface.empty NegRefinesBase.F NegRefinesBase.Ev where"));
+        assert!(!spec.contains("Neg_v2rule"), "hidden impl rules leaked into Spec");
+        let imp = file("Counter/Impl.lean");
+        assert!(imp.contains("\npublic section\nnamespace Counter\n"));
+        assert!(imp.contains("def NegRefinesBase.Neg.sem"));
+        let manifest = pkg.manifest().expect("manifest");
+        assert_eq!(manifest.impl_roots, ["Counter.NegRefinesBase.Neg.sem"]);
+        assert_eq!(manifest.spec_roots, ["Counter.NegRefinesBase.Base.sem"]);
+        assert!(manifest.subject_roots.contains(&"Counter.NegRefinesBase.Neg.sem".to_owned()));
+
+        let mut overridden = pkg.clone();
+        overridden.bind_sem(
+            "NegRefinesBase.Neg",
+            SemSide::Subject,
+            "def NegRefinesBase.Neg.sem := 0".to_owned(),
+        );
+        assert_eq!(overridden.sems.len(), 2);
+        assert!(
+            overridden
+                .sems
+                .iter()
+                .any(|s| s.source == "def NegRefinesBase.Neg.sem := 0")
+        );
+    }
+
+    #[test]
+    fn from_core_lowers_the_v2_refinement_corpus() {
+        let src = std::fs::read_to_string(corpus("15-abi-refinement-v2.kayo")).expect("corpus 15");
+        let core = crate::lang::elaborate_spec(&src).expect("corpus 15 elaborates");
+        let pkg = V2Package::from_core(&core, "Abi").expect("from_core on corpus 15");
+        emit_v2_package(&pkg, &opts(false)).expect("emit corpus 15");
+        let stmts = statements(&pkg);
+        assert_eq!(
+            stmts["FastRefinesBase"],
+            ": KayoPrelude.Refines Abi.FastRefinesBase.FastVm.sem (KayoPrelude.Sem.absorbUB (fun l : UInt16 => l ∈ ([64] : List UInt16)) Abi.FastRefinesBase.BaseVm.sem)"
+        );
+        assert_eq!(
+            stmts["BatchedRefinesBase"],
+            ": KayoPrelude.Refines Abi.BatchedRefinesBase.BatchedVm__4.sem Abi.BatchedRefinesBase.BaseVm.sem"
+        );
+        assert_eq!(
+            stmts["AnyRefinesBase"],
+            "(S : KayoPrelude.Sem KayoPrelude.Iface.empty Abi.AnyRefinesBase.F Abi.AnyRefinesBase.Ev) : KayoPrelude.Refines S Abi.AnyRefinesBase.BaseVm.sem"
+        );
+        assert_eq!(
+            stmts["Chain"],
+            "(R1 : KayoPrelude.Refines Abi.Chain.BatchedVm__4.sem Abi.Chain.FastVm.sem) (R2 : KayoPrelude.Refines Abi.Chain.FastVm.sem Abi.Chain.BaseVm.sem) : KayoPrelude.Refines Abi.Chain.BatchedVm__4.sem Abi.Chain.BaseVm.sem"
+        );
+        assert_eq!(
+            stmts["WideLanes"],
+            ": KayoPrelude.Refines Abi.WideLanes.LaneBuf__8.sem Abi.WideLanes.LaneBuf__4.sem"
+        );
+        let spec = pkg.spec.iter().map(|d| d.source.as_str()).collect::<String>();
+        assert!(spec.contains("inductive FastRefinesBase.Row where\n  | total\n  | run_inc\n"));
+        assert!(spec.contains("inductive BatchedRefinesBase.Row where\n  | total\n"));
+        assert!(!spec.contains("| run_legacy"), "unobserved spec-only rule became a row");
+
+        let project = crate::lang::elaborate_project_or_path(&corpus(
+            "projects/public-refines/public-refines.kayo",
+        ))
+        .expect("public-refines elaborates");
+        let pkg = V2Package::from_core(&project, "PublicRefines").expect("from_core on public-refines");
+        emit_v2_package(&pkg, &opts(false)).expect("emit public-refines");
+        assert!(
+            statements(&pkg)["ChildRefinesBase"].ends_with(
+                ": KayoPrelude.Refines PublicRefines.ChildRefinesBase.Child.sem PublicRefines.ChildRefinesBase.Base.sem"
+            ),
+            "{:?}",
+            statements(&pkg)
+        );
+    }
+
+    #[test]
+    fn undef_codes_are_interned_per_refinement() {
+        let src = format!(
+            "{COUNTER_KAYO}\nrefinement A : Neg => Base {{\n    allow_undef = {{ zeta }};\n}}\nrefinement B : Neg => Base {{\n    allow_undef = {{ alpha, undef }};\n}}\n"
+        );
+        let core = crate::lang::elaborate_spec(&src).expect("elaborate");
+        let pkg = V2Package::from_core(&core, "Counter").expect("from_core");
+        let manifest = pkg.manifest().expect("manifest");
+        assert_eq!(
+            manifest.undef_labels["Counter.Challenge.A"],
+            BTreeMap::from([("zeta".to_owned(), FIRST_DYNAMIC_UNDEF)])
+        );
+        assert_eq!(
+            manifest.undef_labels["Counter.Challenge.B"],
+            BTreeMap::from([("alpha".to_owned(), FIRST_DYNAMIC_UNDEF), ("undef".to_owned(), 0)])
+        );
+        assert!(statements(&pkg)["B"].contains("([0, 64] : List UInt16)"));
+        let many: Vec<String> = (0..=usize::from(u16::MAX - FIRST_DYNAMIC_UNDEF) + 1)
+            .map(|i| format!("l{i}"))
+            .collect();
+        let overflow = V2Refinement {
+            name: "r".to_owned(),
+            allow_undef: many,
+            ..V2Refinement::default()
+        };
+        assert!(V2Package::undef_codes(&overflow).is_err());
+    }
+
+    #[test]
+    fn colliding_challenge_theorem_names_are_rejected() {
+        let mut pkg = toy();
+        pkg.law_groups.push(V2LawGroup {
+            name: "a_b".to_owned(),
+            version: "1".to_owned(),
+            laws: vec![V2Law {
+                name: "c".to_owned(),
+                source: "def law_c : Prop := True".to_owned(),
+                is_premise: false,
+            }],
+        });
+        pkg.law_groups.push(V2LawGroup {
+            name: "a".to_owned(),
+            version: "1".to_owned(),
+            laws: vec![V2Law {
+                name: "b_c".to_owned(),
+                source: "def law_b_c : Prop := True".to_owned(),
+                is_premise: false,
+            }],
+        });
+        let err = emit_v2_package(&pkg, &opts(false))
+            .expect_err("law_a_b_c is declared twice")
+            .to_string();
+        assert!(err.contains("both named `law_a_b_c`"), "{err}");
+    }
+
+    #[test]
+    fn expose_attributes_are_stripped_only_at_declaration_starts() {
+        let src = "@[expose] def f : String := \"@[expose] kept\"\n  @[expose] def g := 1\n";
+        assert_eq!(
+            strip_expose_attrs(src),
+            "def f : String := \"@[expose] kept\"\n  def g := 1\n"
         );
     }
 }

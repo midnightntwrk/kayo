@@ -1107,15 +1107,72 @@ fn frozen_six_tuple_component_digests_are_canonical() {
 
 #[test]
 fn lean_refine_verdict_binds_judge_key_subjects_and_discharges() {
+    use kayo_cas_core::v2::ObligationKey;
+    let six = FrozenSixTuple {
+        stmt_digest: digest(1),
+        subject_bound_impl: digest(2),
+        subject_bound_spec: digest(3),
+        toolchain_id: digest(4),
+        comparator_cfg_digest: digest(5),
+        dep_manifest_digest: digest(6),
+    };
+    let base = six.judge_key(ObligationKey::Generic, Vec::new());
+    let variants = [
+        FrozenSixTuple {
+            stmt_digest: digest(9),
+            ..six
+        },
+        FrozenSixTuple {
+            subject_bound_impl: digest(9),
+            ..six
+        },
+        FrozenSixTuple {
+            subject_bound_spec: digest(9),
+            ..six
+        },
+        FrozenSixTuple {
+            toolchain_id: digest(9),
+            ..six
+        },
+        FrozenSixTuple {
+            comparator_cfg_digest: digest(9),
+            ..six
+        },
+    ]
+    .map(|v| v.judge_key(ObligationKey::Generic, Vec::new()));
     let one = ["p".to_owned()];
     let none: [String; 0] = [];
     let input = sensitive!(LeanRefineVerdictKey {
-        judge_key: digest(1) => digest(2),
-        subject_bound: [digest(3), digest(4)] => [digest(4), digest(3)],
+        judge_key: &base => &variants[0],
         discharged: &one => &none,
     });
+    let key = input.to_cache_key(ToolchainId::ephemeral());
+    assert_eq!(key.domain, "lean-refine-verdict");
+    for (field, judge) in FrozenSixTuple::FIELDS.iter().zip(&variants) {
+        let variant = LeanRefineVerdictKey {
+            judge_key: judge,
+            ..input
+        };
+        assert_ne!(
+            key.digest(),
+            variant.to_cache_key(ToolchainId::ephemeral()).digest(),
+            "{field}"
+        );
+    }
+    let bumped_lock = FrozenSixTuple {
+        dep_manifest_digest: digest(9),
+        ..six
+    }
+    .judge_key(ObligationKey::Generic, Vec::new());
     assert_eq!(
-        input.to_cache_key(ToolchainId::ephemeral()).domain,
-        "lean-refine-verdict"
+        key.digest(),
+        LeanRefineVerdictKey {
+            judge_key: &bumped_lock,
+            ..input
+        }
+        .to_cache_key(ToolchainId::ephemeral())
+        .digest(),
+        "a dependency manifest bump that keeps every pin reuses the verdict"
     );
+    assert_eq!(six.toolchain().content_digest(), digest(4));
 }
