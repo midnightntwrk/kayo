@@ -67,34 +67,29 @@ def svcSpec : Service where
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
 
-def svcSim : SimUp svcImpl svcSpec where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd_wf
-  R _ _ b := b = false
-  Rc q _ _ := q.elim
-  init_sim _ _ _ := ⟨(), false, rfl, rfl⟩
-  step_sim _ _ _ _ _ _ hs := hs.elim
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    subst hR
-    cases ht with
-    | abort h => exact h.elim
-    | call h => exact h.elim
-    | ret h =>
-      obtain ⟨h1, h2⟩ := h
-      subst h1 h2
-      exact ⟨true,
-        .intro (S := svcSpec) (sm := true) (es0 := [.e0]) (es1 := [])
-          (.single (S := svcSpec) ⟨rfl, rfl, rfl⟩) (.ret ⟨rfl, rfl, rfl⟩) rfl,
-        fun _ hk => by cases hk⟩
-  after_call_sim q := q.elim
+def svcSim : SimUp svcImpl svcSpec :=
+  SimUp.ofClosed (R := fun _ b => b = false)
+    (init_sim := fun _ _ _ => ⟨false, rfl, rfl⟩)
+    (step_sim := fun _ _ _ _ _ hs => hs.elim)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      subst hR
+      cases ht with
+      | abort h => exact h.elim
+      | call h => exact h.elim
+      | ret h =>
+        obtain ⟨h1, h2⟩ := h
+        subst h1 h2
+        exact ⟨true,
+          .intro (S := svcSpec) (sm := true) (es0 := [.e0]) (es1 := [])
+            (.single (S := svcSpec) ⟨rfl, rfl, rfl⟩) (.ret ⟨rfl, rfl, rfl⟩) rfl⟩)
 
 theorem svcImpl_total : svcImpl.Total where
   init_total _ _ := ⟨(), True.intro⟩
   progress _ _ := .inr ⟨[.e0], .ret () (.ok ()), (), .ret ⟨rfl, rfl⟩⟩
   receptive _ _ q := q.elim
 
-theorem svc_refines : Refines svcImpl svcSpec := ⟨svcImpl_total, ⟨svcSim⟩⟩
+theorem svc_refines : Refines svcImpl svcSpec := ⟨svcImpl_total, fun _ h => h, ⟨svcSim⟩⟩
 
 def client : Sem unitIface unitIface Obs where
   St := Bool
@@ -120,7 +115,7 @@ theorem client_svc_compat : Sem.LayerCompat client svcImpl where
   answers _ _ _ _ _ _ _ := rfl
 
 theorem layered_refines : Refines (client.layer svcImpl) (client.layer svcSpec) :=
-  Ref.layer (Refines.refl client_total) svc_refines client_svc_compat
+  Refines.layer (Refines.refl client_total) svc_refines client_svc_compat
 
 theorem layered_trace_observed :
     ∃ s2 s2', (client.layer svcSpec).init () s2 ∧
@@ -158,29 +153,205 @@ theorem store_total : store.Total where
 
 def walCrashSim : CrashSim (SimUp.refl store) walCrash walCrash where
   D d1 d2 := d2 = d1
-  crash_sim _ s1 s2 d1 hR hc := by
+  crash_sim _ s1 s2 d1 hR hen hc := by
     subst hR
-    exact ⟨d1, hc, rfl⟩
+    exact ⟨d1, hen, hc, rfl⟩
   recover_sim d1 d2 es s1 hD hr := by
     subst hD
     exact ⟨(), s1, hr, rfl⟩
 
+theorem walCrash_live (d : walCrash.Disk) : ∃ es s, walCrash.recover d es s :=
+  ⟨[.e1], (d, 0), rfl, rfl⟩
+
+theorem walCrash_reach (d : walCrash.Disk) (es : List Obs) (s : store.St)
+    (h : walCrash.recover d es s) : store.Reach s := by
+  obtain ⟨_, hs⟩ := h
+  subst hs
+  exact .init (q := ()) True.intro rfl
+
 theorem store_withCrash_total : (store.withCrash walCrash).Total :=
-  Sem.withCrash_total store_total (fun s => ⟨s.1, rfl⟩) (fun d => ⟨[.e1], (d, 0), rfl, rfl⟩)
-    (fun d _ s h => by
-      obtain ⟨_, hs⟩ := h
-      subst hs
-      exact .init (q := ()) True.intro rfl)
+  Sem.withCrash_total store_total walCrash_live walCrash_reach
 
 theorem store_crash_refines : Refines (store.withCrash walCrash) (store.withCrash walCrash) :=
-  Ref.withCrash store_withCrash_total (SimUp.refl store) walCrashSim
+  Refines.withCrash store_total (fun _ h => h) (SimUp.refl store) walCrashSim walCrash_live
+    walCrash_reach
 
 theorem volatile_lost_on_crash :
     (store.withCrash walCrash).Steps (.up ((5 : Nat), (3 : Nat))) [.e1] (.up ((5 : Nat), (0 : Nat))) :=
   .cons (S := store.withCrash walCrash) (s2 := .down (5 : Nat)) (es1 := []) (es2 := [.e1])
-    (Crash.Step.crash (S := store) (C := walCrash) (s := ((5 : Nat), (3 : Nat))) rfl)
+    (Crash.Step.crash (S := store) (C := walCrash) (s := ((5 : Nat), (3 : Nat)))
+      (.inl ⟨[], ((5 : Nat), (4 : Nat)), .inl ⟨rfl, rfl⟩⟩) rfl)
     (.single (S := store.withCrash walCrash)
       (Crash.Step.recover (S := store) (C := walCrash) ⟨rfl, rfl⟩)) rfl
+
+def stuckSem : Sem Iface.empty unitIface Obs where
+  St := Unit
+  init _ _ := True
+  step _ _ _ := False
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def trivCrash : CrashModel stuckSem.St Obs where
+  Disk := Unit
+  crash _ _ := True
+  recover _ es _ := es = []
+
+theorem stuckSem_not_enabled : ¬ stuckSem.Enabled () := by
+  rintro (⟨_, _, h⟩ | ⟨_, _, _, h⟩)
+  · exact h
+  · cases h with
+    | ret h => exact h
+    | abort h => exact h
+    | call h => exact h
+
+theorem stuckSem_not_total : ¬ stuckSem.Total := fun h =>
+  stuckSem_not_enabled (h.progress () (.init (q := ()) True.intro True.intro))
+
+theorem stuck_withCrash_not_total : ¬ (stuckSem.withCrash trivCrash).Total := fun h =>
+  stuckSem_not_enabled
+    (Sem.withCrash_up_enabled h (.init (q := ()) True.intro ⟨(), True.intro, rfl⟩))
+
+theorem stuck_crash_not_refined (spec : Sem Iface.empty unitIface Obs) :
+    ¬ Refines (stuckSem.withCrash trivCrash) spec := fun h =>
+  stuck_withCrash_not_total h.total
+
+def bottom (E F : Iface) (Ev : Type) : Sem E F Ev where
+  St := Empty
+  accepts _ := False
+  init _ _ := False
+  step _ _ _ := False
+  ret _ _ _ _ := False
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+theorem bottom_total (E F : Iface) (Ev : Type) : (bottom E F Ev).Total :=
+  ⟨fun _ h => h.elim, fun s _ => s.elim, fun s => s.elim⟩
+
+theorem bottom_not_refines {E F : Iface} {Ev : Type} (spec : Sem E F Ev)
+    (h : ∃ q, spec.accepts q) : ¬ Refines (bottom E F Ev) spec := fun hr =>
+  h.elim fun q hq => hr.accepts_mono q hq
+
+theorem bottom_not_refines_abstract : ¬ Refines (bottom Iface.empty unitIface Obs) abstract :=
+  bottom_not_refines abstract ⟨(), True.intro⟩
+
+theorem refines_accepted_init : ∃ s1 s2, batched.init () s1 ∧ abstract.init () s2 :=
+  batched_refines_abstract.accepted_init (q := ()) True.intro
+
+abbrev NatMachine := Sem Iface.empty unitIface Nat
+
+def fine : NatMachine where
+  St := Nat
+  init _ s := s = 0
+  step s es s' := (s = 0 ∧ es = [0] ∧ s' = 1) ∨ (s = 1 ∧ es = [1] ∧ s' = 2)
+  ret _ s es o := s = 2 ∧ es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def coarse : NatMachine where
+  St := Nat
+  init _ s := s = 0
+  step s es s' := s = 0 ∧ es = [0, 1] ∧ s' = 1
+  ret _ s es o := s = 1 ∧ es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+theorem coarse_plus {s s' : coarse.St} {es : List Nat} (h : coarse.Plus s es s') : es = [0, 1] := by
+  cases h with
+  | single hs => exact hs.2.1
+  | cons hs hp' he =>
+    cases hp' with
+    | single hs' => exact absurd (hs.2.2.symm.trans hs'.1) Nat.one_ne_zero
+    | cons hs' _ _ => exact absurd (hs.2.2.symm.trans hs'.1) Nat.one_ne_zero
+
+theorem fine_not_sim_coarse : ¬ Nonempty (SimUp fine coarse) := by
+  intro ⟨sim⟩
+  obtain ⟨i, s2, h2, hR⟩ := sim.init_sim () (0 : Nat) rfl
+  rcases sim.step_sim i (0 : Nat) [0] (1 : Nat) s2 hR (.inl ⟨rfl, rfl, rfl⟩) with
+    ⟨_, _, hp, _⟩ | ⟨he, _⟩
+  · exact absurd (coarse_plus hp) (by decide)
+  · cases he
+
+theorem fine_reach {s : fine.St} (h : fine.Reach s) :
+    s = (0 : Nat) ∨ s = (1 : Nat) ∨ s = (2 : Nat) := by
+  induction h with
+  | init _ hi => exact .inl hi
+  | step _ hs _ =>
+    rcases hs with ⟨_, _, h⟩ | ⟨_, _, h⟩
+    · exact .inr (.inl h)
+    · exact .inr (.inr h)
+  | afterCall _ hc _ _ => exact hc.elim
+
+theorem fine_total : fine.Total where
+  init_total _ _ := ⟨(0 : Nat), rfl⟩
+  progress s hr := by
+    rcases fine_reach hr with h | h | h <;> subst h
+    · exact .inl ⟨[0], (1 : Nat), .inl ⟨rfl, rfl, rfl⟩⟩
+    · exact .inl ⟨[1], (2 : Nat), .inr ⟨rfl, rfl, rfl⟩⟩
+    · exact .inr ⟨[], .ret () (.ok ()), (2 : Nat), .ret ⟨rfl, rfl, rfl⟩⟩
+  receptive _ _ q := q.elim
+
+def fineCoarseAtom : SimUp fine coarse.atomize :=
+  SimUp.ofClosed
+    (R := fun (a : Nat) (st : List Nat × AtomK Nat Iface.empty unitIface) =>
+      (a = 0 ∧ st = ([], .st 0)) ∨ (a = 1 ∧ st = ([1], .st 1)) ∨ (a = 2 ∧ st = ([], .st 1)))
+    (init_sim := fun _ _ h => ⟨([], .st (0 : Nat)), ⟨(0 : Nat), rfl, rfl⟩, .inl ⟨h, rfl⟩⟩)
+    (step_sim := by
+      intro s1 es s1' s2 hR hs
+      rcases hs with ⟨h1, h2, h3⟩ | ⟨h1, h2, h3⟩ <;> subst h1 h2 h3
+      · rcases hR with ⟨_, h⟩ | ⟨h, _⟩ | ⟨h, _⟩
+        · subst h
+          exact ⟨([1], .st (1 : Nat)),
+            .cons (S := coarse.atomize) (s2 := ([0, 1], .st (1 : Nat))) (es1 := []) (es2 := [0])
+              (Atom.Step.load (S := coarse) (s := (0 : Nat)) ⟨rfl, rfl, rfl⟩)
+              (.single (S := coarse.atomize) Atom.Step.emit) rfl,
+            .inr (.inl ⟨rfl, rfl⟩)⟩
+        · cases h
+        · cases h
+      · rcases hR with ⟨h, _⟩ | ⟨_, h⟩ | ⟨h, _⟩
+        · cases h
+        · subst h
+          exact ⟨([], .st (1 : Nat)), .single (S := coarse.atomize) Atom.Step.emit,
+            .inr (.inr ⟨rfl, rfl⟩)⟩
+        · cases h)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      cases ht with
+      | abort h => exact h.elim
+      | call h => exact h.elim
+      | ret h =>
+        obtain ⟨h1, h2, h3⟩ := h
+        subst h1 h2 h3
+        rcases hR with ⟨h, _⟩ | ⟨h, _⟩ | ⟨_, h⟩
+        · cases h
+        · cases h
+        · subst h
+          exact ⟨([], .ret () (.ok ())),
+            .intro (S := coarse.atomize) (sm := ([], .ret () (.ok ()))) (es0 := []) (es1 := [])
+              (.single (S := coarse.atomize)
+                (Atom.Step.ret (S := coarse) (s := (1 : Nat)) (q := ()) ⟨rfl, rfl, rfl⟩))
+              (.ret Atom.Ret.mk) rfl⟩)
+
+theorem fine_refines_coarse_atom : Refines fine coarse.atomize :=
+  ⟨fine_total, fun _ h => h, ⟨fineCoarseAtom⟩⟩
+
+theorem fine_atom_refines_coarse_atom : Refines fine.atomize coarse.atomize :=
+  fine_refines_coarse_atom.atomizeLeft
+
+theorem fine_behaviour_is_coarse :
+    ∃ s2 s2', coarse.init () s2 ∧ coarse.EndsWith s2 [0, 1] (.ret () (.ok ())) s2' :=
+  fine_refines_coarse_atom.atomize_behav (q := ()) (s1 := (0 : Nat)) (s1' := (2 : Nat)) rfl
+    (.intro (S := fine) (sm := (2 : Nat)) (es0 := [0, 1]) (es1 := [])
+      (.cons (S := fine) (s2 := (1 : Nat)) (es1 := [0]) (es2 := [1]) (.inl ⟨rfl, rfl, rfl⟩)
+        (.single (S := fine) (.inr ⟨rfl, rfl, rfl⟩)) rfl)
+      (.ret ⟨rfl, rfl, rfl⟩) rfl)
+
+theorem batched_atom_refines_abstract_atom : Refines batched.atomize abstract.atomize :=
+  batched_refines_abstract.atomize
 
 def coin : Bool → Machine
   | true => batched
@@ -204,7 +375,20 @@ theorem coin_abstract : ProbRef (ErrBound.dyadic 1 1) coin (fun _ => abstract) :
 
 example : ErrBound.dyadic 1 2 + ErrBound.dyadic 1 2 ≤ ErrBound.dyadic 1 1 := by decide
 
+theorem coin_has_good_sample : ∃ ω, Refines (coin ω) small := coin_half.exists_good (by decide)
+
+theorem coin_exact_everywhere (ω : Bool) : Refines small abstract := small_exact.exact ω
+
+example : ErrBound.dyadic 1 2 + ErrBound.dyadic 1 3 ≤ ErrBound.dyadic 1 1 + ErrBound.dyadic 1 2 :=
+  ErrBound.add_le_add (by decide) (by decide)
+
+example (a b c : ErrBound) : a + b + c = a + (b + c) := ErrBound.add_assoc a b c
+
+example : (Sample.support (Ω := Bool × Fin 3)).length = 6 := by decide
+
 example : ¬ (ErrBound.dyadic 1 1 ≤ ErrBound.dyadic 1 2) := by decide
+
+abbrev natIface : Iface := ⟨Nat, fun _ => Nat⟩
 
 structure Secret where
   pubIo : Nat
@@ -270,26 +454,50 @@ theorem ctSpec_ends {s s' : ctSpec.St} {es : List LeakEv} {k : End Iface.empty u
       · subst hsm h2 hes he
         rfl
 
-theorem ctSpec_ct : NonInterferent ctSpec (fun s => disclosed s.1) leakOf where
-  ends q1 q2 s1 s2 es1 es2 k1 k2 s1' s2' hi1 hi2 hd he1 he2 := by
-    rw [ctSpec_ends he1 hi1, ctSpec_ends he2 hi2]
-    have hd' : (s1.1.pubIo, digest s1.1.key) = (s2.1.pubIo, digest s2.1.key) := hd
-    have hp : s1.1.pubIo = s2.1.pubIo := congrArg Prod.fst hd'
-    have hk : digest s1.1.key = digest s2.1.key := congrArg Prod.snd hd'
-    show [s1.1.pubIo, digest s1.1.key] = [s2.1.pubIo, digest s2.1.key]
-    rw [hp, hk]
-  steps q1 q2 s1 s2 es1 es2 s1' s2' hi1 hi2 hd hs1 hs2 := by
-    have hd' : (s1.1.pubIo, digest s1.1.key) = (s2.1.pubIo, digest s2.1.key) := hd
-    have hp : s1.1.pubIo = s2.1.pubIo := congrArg Prod.fst hd'
-    rcases ctSpec_steps hs1 with ⟨h1, _⟩ | ⟨h1, _⟩
-    · subst h1
-      exact .inl (List.nil_prefix)
-    · rcases ctSpec_steps hs2 with ⟨h2, _⟩ | ⟨h2, _⟩
-      · subst h2
-        exact .inr (List.nil_prefix)
-      · subst h1 h2
-        rw [hp]
-        exact .inl (List.prefix_refl _)
+theorem ctSpec_kind {s s' : ctSpec.St} {es : List LeakEv} {k : End Iface.empty unitIface}
+    (h : ctSpec.EndsWith s es k s') : (k.obs : RunObs Iface.empty Nat) = .ret := by
+  cases h with
+  | intro _ ht _ =>
+    cases ht with
+    | abort h => exact h.elim
+    | call h => exact h.elim
+    | ret _ => rfl
+
+theorem ctSpec_ct : NonInterferent ctSpec (fun s => disclosed s.1) leakOf :=
+  NonInterferent.ofClosed
+    (ends := by
+      intro q1 q2 s1 s2 es1 es2 k1 k2 s1' s2' hi1 hi2 hd he1 he2
+      refine ⟨?_, (ctSpec_kind he1).trans (ctSpec_kind he2).symm⟩
+      rw [ctSpec_ends he1 hi1, ctSpec_ends he2 hi2]
+      have hd' : (s1.1.pubIo, digest s1.1.key) = (s2.1.pubIo, digest s2.1.key) := hd
+      have hp : s1.1.pubIo = s2.1.pubIo := congrArg Prod.fst hd'
+      have hk : digest s1.1.key = digest s2.1.key := congrArg Prod.snd hd'
+      show [s1.1.pubIo, digest s1.1.key] = [s2.1.pubIo, digest s2.1.key]
+      rw [hp, hk])
+    (steps := by
+      intro q1 q2 s1 s2 es1 es2 s1' s2' hi1 hi2 hd hs1 hs2
+      have hd' : (s1.1.pubIo, digest s1.1.key) = (s2.1.pubIo, digest s2.1.key) := hd
+      have hp : s1.1.pubIo = s2.1.pubIo := congrArg Prod.fst hd'
+      rcases ctSpec_steps hs1 with ⟨h1, _⟩ | ⟨h1, _⟩
+      · subst h1
+        exact .inl (List.nil_prefix)
+      · rcases ctSpec_steps hs2 with ⟨h2, _⟩ | ⟨h2, _⟩
+        · subst h2
+          exact .inr (List.nil_prefix)
+        · subst h1 h2
+          rw [hp]
+          exact .inl (List.prefix_refl _))
+    (mixed := by
+      intro q1 q2 s1 s2 es1 es2 k2 s1' s2' hi1 hi2 hd hs1 he2
+      have hd' : (s1.1.pubIo, digest s1.1.key) = (s2.1.pubIo, digest s2.1.key) := hd
+      have hp : s1.1.pubIo = s2.1.pubIo := congrArg Prod.fst hd'
+      rw [ctSpec_ends he2 hi2]
+      rcases ctSpec_steps hs1 with ⟨h1, _⟩ | ⟨h1, _⟩
+      · subst h1
+        exact List.nil_prefix
+      · subst h1
+        rw [← hp]
+        exact ⟨[digest s2.1.key], rfl⟩)
 
 def ctBatched : CtMachine where
   St := Secret
@@ -300,28 +508,23 @@ def ctBatched : CtMachine where
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
 
-def ctBatchedSim : SimUp ctBatched ctSpec where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd_wf
-  R _ a b := b = (a, false)
-  Rc q _ _ := q.elim
-  init_sim _ s1 _ := ⟨(), (s1, false), rfl, rfl⟩
-  step_sim _ _ _ _ _ _ hs := hs.elim
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    subst hR
-    cases ht with
-    | abort h => exact h.elim
-    | call h => exact h.elim
-    | ret h =>
-      obtain ⟨h1, h2⟩ := h
-      subst h1 h2
-      exact ⟨(s1, true),
-        .intro (S := ctSpec) (sm := (s1, true)) (es0 := [.io s1.pubIo])
-          (es1 := [.digest (digest s1.key)])
-          (.single (S := ctSpec) ⟨rfl, rfl, rfl⟩) (.ret ⟨rfl, rfl, rfl⟩) rfl,
-        fun _ hk => by cases hk⟩
-  after_call_sim q := q.elim
+def ctBatchedSim : SimUp ctBatched ctSpec :=
+  SimUp.ofClosed (R := fun a b => b = (a, false))
+    (init_sim := fun _ s1 _ => ⟨(s1, false), rfl, rfl⟩)
+    (step_sim := fun _ _ _ _ _ hs => hs.elim)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      subst hR
+      cases ht with
+      | abort h => exact h.elim
+      | call h => exact h.elim
+      | ret h =>
+        obtain ⟨h1, h2⟩ := h
+        subst h1 h2
+        exact ⟨(s1, true),
+          .intro (S := ctSpec) (sm := (s1, true)) (es0 := [.io s1.pubIo])
+            (es1 := [.digest (digest s1.key)])
+            (.single (S := ctSpec) ⟨rfl, rfl, rfl⟩) (.ret ⟨rfl, rfl, rfl⟩) rfl⟩)
 
 def ctBatchedEdge : HEdge ctBatched ctSpec disclosed (fun s => disclosed s.1) where
   sim := ctBatchedSim
@@ -339,25 +542,21 @@ def ctCached : CtMachine where
 
 def cachedDisclosed (s : Nat × Nat × Nat) : Nat × Nat := (s.1, s.2.2)
 
-def ctCachedSim : SimUp ctCached ctBatched where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd_wf
-  R _ a b := b = ⟨a.1, a.2.1⟩
-  Rc q _ _ := q.elim
-  init_sim _ s1 _ := ⟨(), ⟨s1.1, s1.2.1⟩, True.intro, rfl⟩
-  step_sim _ _ _ _ _ _ hs := hs.elim
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    subst hR
-    cases ht with
-    | abort h => exact h.elim
-    | call h => exact h.elim
-    | ret h =>
-      obtain ⟨h0, h1, h2⟩ := h
-      subst h1 h2
-      refine ⟨⟨s1.1, s1.2.1⟩, .ofTerm (.ret (S := ctBatched) ?_), fun _ hk => by cases hk⟩
-      exact ⟨by rw [h0], rfl⟩
-  after_call_sim q := q.elim
+def ctCachedSim : SimUp ctCached ctBatched :=
+  SimUp.ofClosed (R := fun a b => b = ⟨a.1, a.2.1⟩)
+    (init_sim := fun _ s1 _ => ⟨⟨s1.1, s1.2.1⟩, True.intro, rfl⟩)
+    (step_sim := fun _ _ _ _ _ hs => hs.elim)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      subst hR
+      cases ht with
+      | abort h => exact h.elim
+      | call h => exact h.elim
+      | ret h =>
+        obtain ⟨h0, h1, h2⟩ := h
+        subst h1 h2
+        refine ⟨⟨s1.1, s1.2.1⟩, .ofTerm (.ret (S := ctBatched) ?_)⟩
+        exact ⟨by rw [h0], rfl⟩)
 
 def ctCachedEdge : HEdge ctCached ctBatched cachedDisclosed disclosed where
   sim := ctCachedSim
@@ -379,10 +578,112 @@ theorem ctCached_equal_leakage (s1 s2 : Nat × Nat × Nat)
     {es1 es2 : List LeakEv} {k1 k2 : End Iface.empty unitIface} {t1 t2 : Nat × Nat × Nat}
     (he1 : ctCached.EndsWith s1 es1 k1 t1) (he2 : ctCached.EndsWith s2 es2 k2 t2) :
     leakTrace leakOf es1 = leakTrace leakOf es2 :=
-  ctCached_ct.ends () () s1 s2 es1 es2 k1 k2 t1 t2 h1 h2
-    (show (s1.1, s1.2.2) = (s2.1, s2.2.2) by rw [hpub, hdig]) he1 he2
+  (ctCached_ct.ends (q1 := ()) (q2 := ()) h1 h2
+    (show (s1.1, s1.2.2) = (s2.1, s2.2.2) by rw [hpub, hdig]) he1 he2).1
 
-abbrev natIface : Iface := ⟨Nat, fun _ => Nat⟩
+def leaky : Sem Iface.empty unitIface Bool where
+  St := Bool
+  init _ _ := True
+  step s es s' := s = true ∧ es = [true] ∧ s' = true
+  ret _ s es o := s = false ∧ es = [false] ∧ o = .ok ()
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+theorem leaky_total : leaky.Total where
+  init_total _ _ := ⟨true, True.intro⟩
+  progress s _ := by
+    cases s with
+    | true => exact .inl ⟨[true], true, rfl, rfl, rfl⟩
+    | false => exact .inr ⟨[false], .ret () (.ok ()), false, .ret ⟨rfl, rfl, rfl⟩⟩
+  receptive _ _ q := q.elim
+
+theorem leaky_rejected :
+    ¬ NonInterferent leaky (fun _ => ()) (some : Bool → Option Bool) := by
+  intro h
+  have hp := h.mixed (q1 := ()) (q2 := ()) (s1 := true) (s2 := false) (s1' := true)
+    (s2' := false) (es1 := [true]) (es2 := [false]) (k2 := .ret () (.ok ())) True.intro
+    True.intro rfl (.single (S := leaky) ⟨rfl, rfl, rfl⟩)
+    (.ofTerm (.ret (S := leaky) ⟨rfl, rfl, rfl⟩))
+  simp [leakTrace] at hp
+
+def retOrAbort : Sem Iface.empty unitIface Bool where
+  St := Bool
+  init _ _ := True
+  step _ _ _ := False
+  ret _ s es o := s = false ∧ es = [] ∧ o = .ok ()
+  abort s es c := s = true ∧ es = [] ∧ c = 1
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+theorem retOrAbort_rejected :
+    ¬ NonInterferent retOrAbort (fun _ => ()) (some : Bool → Option Bool) := by
+  intro h
+  have hk := (h.ends (q1 := ()) (q2 := ()) (s1 := false) (s2 := true) (s1' := false)
+    (s2' := true) (es1 := []) (es2 := []) (k1 := .ret () (.ok ())) (k2 := .abort 1) True.intro
+    True.intro rfl (.ofTerm (.ret (S := retOrAbort) ⟨rfl, rfl, rfl⟩))
+    (.ofTerm (.abort (S := retOrAbort) ⟨rfl, rfl, rfl⟩))).2
+  cases hk
+
+theorem differing_answers_excused :
+    ObsCompat (E := natIface) (L := Nat)
+      [.call 7, .answer 7 (.ok 1), .ev 1, .ret] [.call 7, .answer 7 (.ok 2), .ev 2, .ret] :=
+  .cons _ (.diverge _ _ (by intro h; cases h))
+
+theorem same_answer_not_excused :
+    ¬ ObsCompat (E := natIface) (L := Nat)
+      [.call 7, .answer 7 (.ok 1), .ev 1, .ret] [.call 7, .answer 7 (.ok 1), .ev 2, .ret] := by
+  intro h
+  cases h with
+  | cons _ h =>
+    cases h with
+    | cons _ h => cases h
+    | diverge _ _ hne => exact hne rfl
+
+def leakAfterCall : Sem natIface unitIface Nat where
+  St := Nat × Bool
+  init _ s := s.2 = false
+  step _ _ _ := False
+  ret _ s es o := s.2 = true ∧ es = [s.1] ∧ o = .ok ()
+  abort _ _ _ := False
+  call s es q s' := s.2 = false ∧ es = [] ∧ q = 7 ∧ s' = s
+  afterCall _ s _ s' := s' = (s.1, true)
+
+theorem leakAfterCall_run (n : Nat) :
+    leakAfterCall.Run (n, false) [.call 7, .answer 7 (.ok 1), .ev n, .ret] :=
+  .resume (S := leakAfterCall) (s := (n, false)) (sc := (n, false)) (s' := (n, true)) (es := [])
+    (q := 7) (r := .ok 1) (.ofTerm (.call ⟨rfl, rfl, rfl, rfl⟩)) rfl
+    (.ends (S := leakAfterCall) (es := [n]) (k := .ret () (.ok ()))
+      (.ofTerm (.ret ⟨rfl, rfl, rfl⟩)))
+
+theorem leak_after_call_rejected :
+    ¬ NonInterferent leakAfterCall (fun _ => ()) (some : Nat → Option Nat) := by
+  intro h
+  have hc := h.runs () () ((1 : Nat), false) ((2 : Nat), false) _ _ rfl rfl rfl
+    (leakAfterCall_run 1) (leakAfterCall_run 2)
+  have h1 : ∀ n : Nat, leakView (E := natIface) (some : Nat → Option Nat)
+      [.call 7, .answer 7 (.ok 1), .ev n, .ret] = [.call 7, .answer 7 (.ok 1), .ev n, .ret] :=
+    fun _ => rfl
+  rw [h1, h1] at hc
+  exact same_answer_not_excused hc
+
+def askSecret : Sem natIface unitIface Nat where
+  St := Nat × Bool
+  init _ s := s.2 = false
+  step _ _ _ := False
+  ret _ s es o := s.2 = true ∧ es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call s es q s' := s.2 = false ∧ es = [] ∧ q = s.1 ∧ s' = s
+  afterCall _ s _ s' := s' = (s.1, true)
+
+theorem secret_query_rejected :
+    ¬ NonInterferent askSecret (fun _ => ()) (some : Nat → Option Nat) := by
+  intro h
+  have hk := (h.ends (q1 := ()) (q2 := ()) (s1 := ((1 : Nat), false)) (s2 := ((2 : Nat), false))
+    (es1 := []) (es2 := []) (k1 := .call 1) (k2 := .call 2) rfl rfl rfl
+    (.ofTerm (.call (S := askSecret) ⟨rfl, rfl, rfl, rfl⟩))
+    (.ofTerm (.call (S := askSecret) ⟨rfl, rfl, rfl, rfl⟩))).2
+  cases hk
 
 def succOracle : Oracle natIface where
   eval q r := r = .ok (q + 1)
@@ -425,6 +726,32 @@ theorem hooked_step :
 theorem hooked_tapes_functional {st : (hooked.withOracle succOracle).St}
     (h : (hooked.withOracle succOracle).Reach st) : HookTape.Functional st.2 :=
   Hook.reach_functional h
+
+def hookedT : Sem natIface unitIface Obs where
+  St := Option Nat
+  init _ s := s = none
+  step _ _ _ := False
+  ret _ s es o := (∃ n, s = some n) ∧ es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call s es q s' := s = none ∧ es = [.e0] ∧ q = 7 ∧ s' = none
+  afterCall _ _ r s' := s' = some (match r with | .ok n => n | _ => 0)
+
+theorem hookedT_total : hookedT.Total where
+  init_total _ _ := ⟨none, rfl⟩
+  progress s _ := by
+    cases s with
+    | none => exact .inr ⟨[.e0], .call 7, none, .call ⟨rfl, rfl, rfl, rfl⟩⟩
+    | some n => exact .inr ⟨[], .ret () (.ok ()), some n, .ret ⟨⟨n, rfl⟩, rfl, rfl⟩⟩
+  receptive _ _ _ _ _ _ r := ⟨_, rfl⟩
+
+theorem succOracle_total : succOracle.Total := fun q => ⟨.ok (q + 1), rfl⟩
+
+theorem hookedT_closed_refines :
+    Refines (hookedT.withOracle succOracle) (hookedT.withOracle succOracle) :=
+  (Refines.refl hookedT_total).withOracle succOracle succOracle_total
+
+theorem hookedT_closed_total : (hookedT.withOracle succOracle).Total :=
+  hookedT_closed_refines.total
 
 def hookedSim : SimUp (hooked.withOracle succOracle) (hooked.withOracle succOracle) :=
   (SimUp.refl hooked).withOracle succOracle

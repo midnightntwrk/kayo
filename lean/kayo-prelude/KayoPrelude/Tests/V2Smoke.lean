@@ -66,40 +66,34 @@ def abstract : Machine where
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
 
-def noOrd : Unit → Unit → Prop := fun _ _ => False
-
-theorem noOrd_wf : WellFounded noOrd := ⟨fun a => ⟨a, fun _ h => h.elim⟩⟩
-
-def batchedSmall : SimUp batched small where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd_wf
-  R _ b p := (b = .b0 ∧ p = .p0) ∨ (b = .b1 ∧ p = .p1)
-  Rc q _ _ := q.elim
-  init_sim _ s1 h := ⟨(), .p0, rfl, .inl ⟨h, rfl⟩⟩
-  step_sim _ s1 es s1' s2 hR hs := by
-    obtain ⟨h1, h2, h3⟩ := hs
-    subst h1 h2 h3
-    rcases hR with ⟨_, h⟩ | ⟨h, _⟩
-    · subst h
-      exact .inl ⟨(), .p1, .single (S := small) (.inl ⟨rfl, rfl, rfl⟩), .inr ⟨rfl, rfl⟩⟩
-    · cases h
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    cases ht with
-    | ret h => exact h.elim
-    | call h => exact h.elim
-    | abort h =>
-      obtain ⟨h1, h2, h3⟩ := h
+def batchedSmall : SimUp batched small :=
+  SimUp.ofClosed (R := fun b p => (b = .b0 ∧ p = .p0) ∨ (b = .b1 ∧ p = .p1))
+    (init_sim := fun _ _ h => ⟨.p0, rfl, .inl ⟨h, rfl⟩⟩)
+    (step_sim := by
+      intro s1 es s1' s2 hR hs
+      obtain ⟨h1, h2, h3⟩ := hs
       subst h1 h2 h3
-      rcases hR with ⟨h, _⟩ | ⟨_, h⟩
-      · cases h
+      rcases hR with ⟨_, h⟩ | ⟨h, _⟩
       · subst h
-        refine ⟨.p3, ?_, fun _ hk => by cases hk⟩
-        refine .intro (S := small) (sm := .p3) (es0 := [.e1]) (es1 := []) ?_ (.abort ⟨rfl, rfl, rfl⟩) rfl
-        exact .cons (S := small) (s2 := .p2) (es1 := []) (es2 := [.e1])
-          (.inr (.inl ⟨rfl, rfl, rfl⟩))
-          (.single (S := small) (.inr (.inr ⟨rfl, rfl, rfl⟩))) rfl
-  after_call_sim q := q.elim
+        exact ⟨.p1, .single (S := small) (.inl ⟨rfl, rfl, rfl⟩), .inr ⟨rfl, rfl⟩⟩
+      · cases h)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      cases ht with
+      | ret h => exact h.elim
+      | call h => exact h.elim
+      | abort h =>
+        obtain ⟨h1, h2, h3⟩ := h
+        subst h1 h2 h3
+        rcases hR with ⟨h, _⟩ | ⟨_, h⟩
+        · cases h
+        · subst h
+          refine ⟨.p3, ?_⟩
+          refine .intro (S := small) (sm := .p3) (es0 := [.e1]) (es1 := []) ?_
+            (.abort ⟨rfl, rfl, rfl⟩) rfl
+          exact .cons (S := small) (s2 := .p2) (es1 := []) (es2 := [.e1])
+            (.inr (.inl ⟨rfl, rfl, rfl⟩))
+            (.single (S := small) (.inr (.inr ⟨rfl, rfl, rfl⟩))) rfl)
 
 def smallAbstract : SimUp small abstract where
   Idx := Nat
@@ -164,9 +158,9 @@ theorem small_total : small.Total where
     | p3 => exact .inr ⟨[], .abort 7, .p3, .abort ⟨rfl, rfl, rfl⟩⟩
   receptive _ _ q := q.elim
 
-theorem batched_refines_small : Refines batched small := ⟨batched_total, ⟨batchedSmall⟩⟩
+theorem batched_refines_small : Refines batched small := ⟨batched_total, fun _ h => h, ⟨batchedSmall⟩⟩
 
-theorem small_refines_abstract : Refines small abstract := ⟨small_total, ⟨smallAbstract⟩⟩
+theorem small_refines_abstract : Refines small abstract := ⟨small_total, fun _ h => h, ⟨smallAbstract⟩⟩
 
 theorem batched_refines_abstract : Refines batched abstract :=
   batched_refines_small.trans small_refines_abstract
@@ -241,39 +235,35 @@ def wild : Machine where
   call _ _ _ _ := False
   afterCall _ _ _ _ := False
 
-def wildAbsorbed : SimUp wild (ubSpec.absorbUB (fun l => l = 3)) where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd_wf
-  R _ w u := (w = false ∧ u = some ()) ∨ u = none
-  Rc q _ _ := q.elim
-  init_sim _ s1 h := ⟨(), some (), ⟨(), True.intro, rfl⟩, .inl ⟨h, rfl⟩⟩
-  step_sim _ s1 es s1' s2 hR hs := by
-    obtain ⟨h1, h2, h3⟩ := hs
-    subst h1 h2 h3
-    rcases hR with ⟨_, h⟩ | h <;> subst h
-    · refine .inl ⟨(), none, ?_, .inr rfl⟩
-      exact .cons (S := ubSpec.absorbUB (fun l => l = 3)) (s2 := none) (es1 := []) (es2 := [.e0])
-        (show Sem.absorbStep (fun l => l = 3) ubSpec (some ()) [] none from
-          ⟨(), 3, rfl, rfl, rfl⟩)
-        (.single (S := ubSpec.absorbUB (fun l => l = 3)) (s1 := none) (s2 := none) True.intro) rfl
-    · exact .inl ⟨(), none,
-        .single (S := ubSpec.absorbUB (fun l => l = 3)) (s1 := none) (s2 := none) True.intro,
-        .inr rfl⟩
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    cases ht with
-    | abort h => exact h.elim
-    | call h => exact h.elim
-    | ret h =>
-      obtain ⟨h1, h2, h3⟩ := h
+def wildAbsorbed : SimUp wild (ubSpec.absorbUB (fun l => l = 3)) :=
+  SimUp.ofClosed (R := fun w u => (w = false ∧ u = some ()) ∨ u = none)
+    (init_sim := fun _ _ h => ⟨some (), ⟨(), True.intro, rfl⟩, .inl ⟨h, rfl⟩⟩)
+    (step_sim := by
+      intro s1 es s1' s2 hR hs
+      obtain ⟨h1, h2, h3⟩ := hs
       subst h1 h2 h3
-      rcases hR with ⟨h, _⟩ | h
-      · cases h
-      · subst h
-        exact ⟨none,
-          .ofTerm (.ret (S := ubSpec.absorbUB (fun l => l = 3)) (s := none) True.intro),
-          fun _ hk => by cases hk⟩
-  after_call_sim q := q.elim
+      rcases hR with ⟨_, h⟩ | h <;> subst h
+      · refine ⟨none, ?_, .inr rfl⟩
+        exact .cons (S := ubSpec.absorbUB (fun l => l = 3)) (s2 := none) (es1 := []) (es2 := [.e0])
+          (show Sem.absorbStep (fun l => l = 3) ubSpec (some ()) [] none from
+            ⟨(), 3, rfl, rfl, rfl⟩)
+          (.single (S := ubSpec.absorbUB (fun l => l = 3)) (s1 := none) (s2 := none) True.intro) rfl
+      · exact ⟨none,
+          .single (S := ubSpec.absorbUB (fun l => l = 3)) (s1 := none) (s2 := none) True.intro,
+          .inr rfl⟩)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      cases ht with
+      | abort h => exact h.elim
+      | call h => exact h.elim
+      | ret h =>
+        obtain ⟨h1, h2, h3⟩ := h
+        subst h1 h2 h3
+        rcases hR with ⟨h, _⟩ | h
+        · cases h
+        · subst h
+          exact ⟨none,
+            .ofTerm (.ret (S := ubSpec.absorbUB (fun l => l = 3)) (s := none) True.intro)⟩)
 
 theorem wild_not_simulated_without_absorbUB : ¬ Nonempty (SimUp wild ubSpec) := by
   intro ⟨sim⟩
@@ -421,6 +411,24 @@ theorem badProof200_rejected : KayoLRAT.checkProof cnf200 badProof200 = false :=
 
 theorem satisfiable_rejected :
     KayoLRAT.checkProof [[(1, true)], [(1, true), (2, false)]] [([], [0, 1])] = false := by
+  decide +kernel
+
+def dupCnf : KayoLRAT.Cnf :=
+  [[(1, true), (1, true)], [(1, false), (2, true)], [(1, false), (2, false)]]
+
+theorem dup_literal_unit_propagates : KayoLRAT.checkProof dupCnf [([], [0, 1, 2])] = true := by
+  decide +kernel
+
+theorem dupCnf_unsat : KayoLRAT.Unsat dupCnf :=
+  KayoLRAT.sound (prf := [([], [0, 1, 2])]) (by decide +kernel)
+
+theorem dup_with_falsified_between :
+    KayoLRAT.checkProof [[(1, true), (3, true), (1, true)], [(3, false)], [(1, false)]]
+      [([], [1, 0, 2])] = true := by
+  decide +kernel
+
+theorem dup_does_not_mask_two_literals :
+    KayoLRAT.checkProof [[(1, true), (2, true), (1, true)], [(1, false)]] [([], [0, 1])] = false := by
   decide +kernel
 
 end KayoPrelude.Tests.V2Smoke

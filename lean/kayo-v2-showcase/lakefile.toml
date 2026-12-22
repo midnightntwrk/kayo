@@ -1,5 +1,5 @@
 name = "kayo-v2-showcase"
-defaultTargets = ["ShowcaseGate", "ShowcaseChallenge", "showcase-plausible"]
+defaultTargets = ["ShowcaseGate", "showcase-plausible"]
 
 [leanOptions]
 autoImplicit = false

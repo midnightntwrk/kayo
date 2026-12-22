@@ -1,6 +1,7 @@
 module
 
 public import CryptoSpec.Ct
+public import CryptoSpec.Witness
 public import OptIrPkg.Proofs
 public import BatchedRvPkg.Proofs
 public import ZkAirPkg.Sound

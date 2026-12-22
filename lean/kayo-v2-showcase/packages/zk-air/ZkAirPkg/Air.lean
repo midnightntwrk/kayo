@@ -9,6 +9,8 @@ open KayoPrelude CryptoSpec OptIrPkg BatchedRvPkg
 
 def p : Nat := 65537
 
+instance : NeZero p := ⟨by decide⟩
+
 def FriFoldingPremise : Prop :=
   ∀ α e o : Nat, α % p ≠ 0 → e % p = 0 → (e + α * o) % p = 0 → o % p = 0
 

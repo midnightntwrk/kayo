@@ -21,10 +21,6 @@ theorem SumOrd.wf {α β : Type} {r : α → α → Prop} {s : β → β → Pro
     | intro b _ ih => exact ⟨_, fun y hy => by cases hy with | inr h => exact ih _ h⟩
   exact ⟨fun x => match x with | .inl a => hl a | .inr b => hrr b⟩
 
-def noOrd : Unit → Unit → Prop := fun _ _ => False
-
-theorem noOrd.wf : WellFounded noOrd := ⟨fun a => ⟨a, fun _ h => h.elim⟩⟩
-
 namespace Sem
 
 variable {E F : Iface} {Ev : Type}
@@ -33,6 +29,14 @@ theorem Steps.snoc {S : Sem E F Ev} {s1 s2 s3 : S.St} {es1 es2 : List Ev}
     (h1 : S.Steps s1 es1 s2) (h2 : S.step s2 es2 s3) : S.Plus s1 (es1 ++ es2) s3 := by
   induction h1 with
   | refl s => exact .single h2
+  | cons hs _ he ih =>
+    subst he
+    exact .cons hs (ih h2) (List.append_assoc _ _ _)
+
+theorem Steps.append_plus {S : Sem E F Ev} {s1 s2 s3 : S.St} {es1 es2 : List Ev}
+    (h1 : S.Steps s1 es1 s2) (h2 : S.Plus s2 es2 s3) : S.Plus s1 (es1 ++ es2) s3 := by
+  induction h1 with
+  | refl s => exact h2
   | cons hs _ he ih =>
     subst he
     exact .cons hs (ih h2) (List.append_assoc _ _ _)
@@ -549,7 +553,7 @@ end Sem
 theorem Refines.layer {E M F : Iface} {Ev : Type} {hi1 hi2 : Sem M F Ev} {lo1 lo2 : Sem E M Ev}
     (hH : Refines hi1 hi2) (hL : Refines lo1 lo2) (hc : Sem.LayerCompat hi1 lo1) :
     Refines (hi1.layer lo1) (hi2.layer lo2) :=
-  ⟨Sem.layer_total hH.total hL.total hc,
+  ⟨Sem.layer_total hH.total hL.total hc, hH.accepts_mono,
     hH.sim.elim fun a => hL.sim.elim fun b => ⟨a.layer b⟩⟩
 
 structure CrashModel (St Ev : Type) where
@@ -569,7 +573,7 @@ abbrev St : Type := CrashSt S.St C.Disk
 
 inductive Step : St S C → List Ev → St S C → Prop where
   | run {s s' : S.St} {es : List Ev} : S.step s es s' → Step (.up s) es (.up s')
-  | crash {s : S.St} {d : C.Disk} : C.crash s d → Step (.up s) [] (.down d)
+  | crash {s : S.St} {d : C.Disk} : S.Enabled s → C.crash s d → Step (.up s) [] (.down d)
   | recover {d : C.Disk} {es : List Ev} {s : S.St} : C.recover d es s → Step (.down d) es (.up s)
 
 inductive Ret (q : F.Q) : St S C → List Ev → Out (F.R q) → Prop where
@@ -623,7 +627,8 @@ end Crash
 structure CrashSim {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev} (sim : SimUp impl spec)
     (Ci : CrashModel impl.St Ev) (Cs : CrashModel spec.St Ev) where
   D : Ci.Disk → Cs.Disk → Prop
-  crash_sim : ∀ i s1 s2 d1, sim.R i s1 s2 → Ci.crash s1 d1 → ∃ d2, Cs.crash s2 d2 ∧ D d1 d2
+  crash_sim : ∀ i s1 s2 d1, sim.R i s1 s2 → impl.Enabled s1 → Ci.crash s1 d1 →
+    ∃ d2, spec.Enabled s2 ∧ Cs.crash s2 d2 ∧ D d1 d2
   recover_sim : ∀ d1 d2 es s1, D d1 d2 → Ci.recover d1 es s1 →
     ∃ i s2, Cs.recover d2 es s2 ∧ sim.R i s1 s2
 
@@ -663,12 +668,12 @@ def SimUp.withCrash (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs) :
         rcases sim.step_sim _ _ _ _ _ hR hstep with ⟨i', b', hp, hR'⟩ | ⟨he, i', hlt, hR'⟩
         · exact .inl ⟨.inl i', .up b', Crash.plus_up hp, .up hR'⟩
         · exact .inr ⟨he, .inl i', .inl hlt, .up hR'⟩
-    | crash hcr =>
+    | crash hen hcr =>
       cases hR with
       | up hR =>
-        obtain ⟨d2, hcr2, hD⟩ := cs.crash_sim _ _ _ _ hR hcr
+        obtain ⟨d2, hen2, hcr2, hD⟩ := cs.crash_sim _ _ _ _ hR hen hcr
         exact .inl ⟨.inr (), .down d2,
-          .single (S := spec.withCrash Cs) (Crash.Step.crash hcr2), .down hD⟩
+          .single (S := spec.withCrash Cs) (Crash.Step.crash hen2 hcr2), .down hD⟩
     | recover hrec =>
       cases hR with
       | down hD =>
@@ -736,7 +741,7 @@ theorem withCrash_inv (hrec : ∀ d es s, C.recover d es s → S.Reach s)
   | step _ hstep ih =>
     cases hstep with
     | run h => cases ih with | up hr => exact .up (.step hr h)
-    | crash _ => exact .down _
+    | crash _ _ => exact .down _
     | recover h => exact .up (hrec _ _ _ h)
   | afterCall _ hcall hafter ih =>
     cases hcall with
@@ -744,17 +749,21 @@ theorem withCrash_inv (hrec : ∀ d es s, C.recover d es s → S.Reach s)
       cases hafter with
       | mk h2 => cases ih with | up hr => exact .up (.afterCall hr h1 h2)
 
-theorem withCrash_total (hS : S.Total) (hcrash : ∀ s, ∃ d, C.crash s d)
+theorem withCrash_total (hS : S.Total)
     (hlive : ∀ d, ∃ es s, C.recover d es s) (hrec : ∀ d es s, C.recover d es s → S.Reach s) :
     (S.withCrash C).Total where
   init_total q hacc := by
     obtain ⟨s, hinit⟩ := hS.init_total q hacc
     exact ⟨.up s, s, hinit, rfl⟩
-  progress s _ := by
-    cases s with
-    | up s =>
-      obtain ⟨d, hd⟩ := hcrash s
-      exact .inl ⟨[], .down d, Crash.Step.crash hd⟩
+  progress s hreach := by
+    cases withCrash_inv hrec hreach with
+    | up hr =>
+      rcases hS.progress _ hr with ⟨es, s', hstep⟩ | ⟨es, k, s', hterm⟩
+      · exact .inl ⟨es, .up s', Crash.Step.run hstep⟩
+      · cases hterm with
+        | ret hret => exact .inr ⟨es, .ret _ _, _, .ret (Crash.Ret.mk hret)⟩
+        | abort hab => exact .inr ⟨es, .abort _, _, .abort (Crash.Abort.mk hab)⟩
+        | call hcall => exact .inr ⟨es, .call _, _, .call (Crash.Call.mk hcall)⟩
     | down d =>
       obtain ⟨es, s, hr⟩ := hlive d
       exact .inl ⟨es, .up s, Crash.Step.recover hr⟩
@@ -766,97 +775,26 @@ theorem withCrash_total (hS : S.Total) (hcrash : ∀ s, ∃ d, C.crash s d)
         obtain ⟨s', h'⟩ := hS.receptive _ _ _ _ hr h r
         exact ⟨.up s', .mk h'⟩
 
+theorem withCrash_up_enabled {s : S.St} (hT : (S.withCrash C).Total)
+    (hreach : (S.withCrash C).Reach (.up s)) : S.Enabled s := by
+  rcases hT.progress _ hreach with ⟨es, s', hstep⟩ | ⟨es, k, s', hterm⟩
+  · cases hstep with
+    | run h => exact .inl ⟨_, _, h⟩
+    | crash hen _ => exact hen
+  · cases hterm with
+    | ret h => cases h with | mk h => exact .inr ⟨_, _, _, .ret h⟩
+    | abort h => cases h with | mk h => exact .inr ⟨_, _, _, .abort h⟩
+    | call h => cases h with | mk h => exact .inr ⟨_, _, _, .call h⟩
+
 end Sem
 
 theorem Refines.withCrash {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
     {Ci : CrashModel impl.St Ev} {Cs : CrashModel spec.St Ev}
-    (ht : (impl.withCrash Ci).Total) (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs) :
+    (ht : impl.Total) (hacc : ∀ q, spec.accepts q → impl.accepts q)
+    (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs)
+    (hlive : ∀ d, ∃ es s, Ci.recover d es s)
+    (hrec : ∀ d es s, Ci.recover d es s → impl.Reach s) :
     Refines (impl.withCrash Ci) (spec.withCrash Cs) :=
-  ⟨ht, ⟨sim.withCrash cs⟩⟩
-
-namespace Ref
-
-theorem layer {E M F : Iface} {Ev : Type} {hi1 hi2 : Sem M F Ev} {lo1 lo2 : Sem E M Ev}
-    (hH : Refines hi1 hi2) (hL : Refines lo1 lo2) (hc : Sem.LayerCompat hi1 lo1) :
-    Refines (hi1.layer lo1) (hi2.layer lo2) :=
-  Refines.layer hH hL hc
-
-theorem withCrash {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
-    {Ci : CrashModel impl.St Ev} {Cs : CrashModel spec.St Ev}
-    (ht : (impl.withCrash Ci).Total) (sim : SimUp impl spec) (cs : CrashSim sim Ci Cs) :
-    Refines (impl.withCrash Ci) (spec.withCrash Cs) :=
-  Refines.withCrash ht sim cs
-
-end Ref
-
-def Conv.stack {A A' : Iface} (c : Conv A A') : Conv A A' where
-  W := c.W × List c.W
-  acc w w' := c.acc w.1 w'.1 ∧ w.2 = w'.2
-  q w := c.q w.1
-  r w := c.r w.1
-
-def Conv.push {A A' : Iface} (c : Conv A A') (w : c.stack.W) (w0 : c.W) : c.stack.W :=
-  (w0, w.1 :: w.2)
-
-def Conv.pop {A A' : Iface} (c : Conv A A') (w : c.stack.W) : Option c.stack.W :=
-  match w.2 with
-  | [] => none
-  | w1 :: ws => some (w1, ws)
-
-namespace Link
-
-variable {A : Iface} {Ev : Type} (L : Bool → Sem A A Ev)
-
-structure Frame where
-  who : Bool
-  q : A.Q
-  st : (L who).St
-
-def Accepts (q : A.Q) : Prop := ∃ i, (L i).accepts q
-
-inductive Step : List (Frame L) → List Ev → List (Frame L) → Prop where
-  | inner {i : Bool} {q : A.Q} {s s' : (L i).St} {es : List Ev} {rest : List (Frame L)} :
-      (L i).step s es s' → Step (⟨i, q, s⟩ :: rest) es (⟨i, q, s'⟩ :: rest)
-  | push {i j : Bool} {q q' : A.Q} {s sc : (L i).St} {s0 : (L j).St} {es : List Ev}
-      {rest : List (Frame L)} :
-      (L i).call s es q' sc → (L j).accepts q' → (L j).init q' s0 →
-      Step (⟨i, q, s⟩ :: rest) es (⟨j, q', s0⟩ :: ⟨i, q, sc⟩ :: rest)
-  | pop {i j : Bool} {q q' : A.Q} {s : (L j).St} {sc s' : (L i).St} {es : List Ev}
-      {o : Out (A.R q')} {rest : List (Frame L)} :
-      (L j).ret q' s es o → (L i).afterCall q' sc o s' →
-      Step (⟨j, q', s⟩ :: ⟨i, q, sc⟩ :: rest) es (⟨i, q, s'⟩ :: rest)
-
-inductive Ret (q : A.Q) : List (Frame L) → List Ev → Out (A.R q) → Prop where
-  | mk {i : Bool} {s : (L i).St} {es : List Ev} {o : Out (A.R q)} :
-      (L i).ret q s es o → Ret q [⟨i, q, s⟩] es o
-
-inductive Abort : List (Frame L) → List Ev → UInt16 → Prop where
-  | mk {i : Bool} {q : A.Q} {s : (L i).St} {es : List Ev} {c : UInt16} {rest : List (Frame L)} :
-      (L i).abort s es c → Abort (⟨i, q, s⟩ :: rest) es c
-
-inductive Call : List (Frame L) → List Ev → A.Q → List (Frame L) → Prop where
-  | mk {i : Bool} {q q' : A.Q} {s sc : (L i).St} {es : List Ev} {rest : List (Frame L)} :
-      (L i).call s es q' sc → ¬ Accepts L q' →
-      Call (⟨i, q, s⟩ :: rest) es q' (⟨i, q, sc⟩ :: rest)
-
-inductive AfterCall (q' : A.Q) : List (Frame L) → Out (A.R q') → List (Frame L) → Prop where
-  | mk {i : Bool} {q : A.Q} {sc s' : (L i).St} {r : Out (A.R q')} {rest : List (Frame L)} :
-      (L i).afterCall q' sc r s' → AfterCall q' (⟨i, q, sc⟩ :: rest) r (⟨i, q, s'⟩ :: rest)
-
-end Link
-
-def Sem.link {A : Iface} {Ev : Type} (L : Bool → Sem A A Ev) : Sem A A Ev where
-  St := List (Link.Frame L)
-  accepts := Link.Accepts L
-  init q st := ∃ i s, (L i).accepts q ∧ (L i).init q s ∧ st = [⟨i, q, s⟩]
-  step := Link.Step L
-  ret := Link.Ret L
-  abort := Link.Abort L
-  call := Link.Call L
-  afterCall := Link.AfterCall L
-
-def Sem.LinkObligation {A : Iface} {Ev : Type} (L L' : Bool → Sem A A Ev) : Prop :=
-  (∀ i, Nonempty (SimUp (L i) (L' i))) → (∀ i q, (L i).accepts q ↔ (L' i).accepts q) →
-    Nonempty (SimUp (Sem.link L) (Sem.link L'))
+  ⟨Sem.withCrash_total ht hlive hrec, hacc, ⟨sim.withCrash cs⟩⟩
 
 end KayoPrelude

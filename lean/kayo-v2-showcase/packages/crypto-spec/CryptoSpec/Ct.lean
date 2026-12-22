@@ -27,22 +27,36 @@ theorem init_events (H : Hash) (q : Req) :
   rw [show (Cfg.run H undefDiv ⟨macProg, [], q⟩) = run H undefDiv macProg [] q from rfl, stage0_run]
   rfl
 
-public theorem stage0_ct (H : Hash) : NonInterferent (stage0 H) (disclosed H) traceLeak where
-  ends q1 q2 s1 s2 es1 es2 k1 k2 s1' s2' hi1 hi2 hd he1 he2 := by
-    cases hi1
-    cases hi2
-    rw [endsWith_events he1, endsWith_events he2, init_events, init_events, hd]
-  steps q1 q2 s1 s2 es1 es2 s1' s2' hi1 hi2 hd hs1 hs2 := by
-    cases hi1
-    cases hi2
-    have h1 : es1 <+: publicTrace (disclosed H ⟨macProg, [], q1⟩) := by
-      rw [← init_events, steps_run hs1]
-      exact List.prefix_append _ _
-    have h2 : es2 <+: publicTrace (disclosed H ⟨macProg, [], q1⟩) := by
-      rw [hd, ← init_events, steps_run hs2]
-      exact List.prefix_append _ _
-    simp only [leakTrace, traceLeak, List.filterMap_some]
-    exact List.prefix_or_prefix_of_prefix h1 h2
+public theorem stage0_ct (H : Hash) : NonInterferent (stage0 H) (disclosed H) traceLeak :=
+  NonInterferent.ofClosed
+    (ends := by
+      intro q1 q2 s1 s2 es1 es2 k1 k2 s1' s2' hi1 hi2 hd he1 he2
+      cases hi1
+      cases hi2
+      refine ⟨?_, (endsWith_kind he1).trans (endsWith_kind he2).symm⟩
+      rw [endsWith_events he1, endsWith_events he2, init_events, init_events, hd])
+    (steps := by
+      intro q1 q2 s1 s2 es1 es2 s1' s2' hi1 hi2 hd hs1 hs2
+      cases hi1
+      cases hi2
+      have h1 : es1 <+: publicTrace (disclosed H ⟨macProg, [], q1⟩) := by
+        rw [← init_events, steps_run hs1]
+        exact List.prefix_append _ _
+      have h2 : es2 <+: publicTrace (disclosed H ⟨macProg, [], q1⟩) := by
+        rw [hd, ← init_events, steps_run hs2]
+        exact List.prefix_append _ _
+      simp only [leakTrace, traceLeak, List.filterMap_some]
+      exact List.prefix_or_prefix_of_prefix h1 h2)
+    (mixed := by
+      intro q1 q2 s1 s2 es1 es2 k2 s1' s2' hi1 hi2 hd hs1 he2
+      cases hi1
+      cases hi2
+      have h1 : es1 <+: publicTrace (disclosed H ⟨macProg, [], q1⟩) := by
+        rw [← init_events, steps_run hs1]
+        exact List.prefix_append _ _
+      simp only [leakTrace, traceLeak, List.filterMap_some]
+      rw [endsWith_events he2, init_events, ← hd]
+      exact h1)
 
 public theorem stage0_cycle_ct (H : Hash) : NonInterferent (stage0 H) (disclosed H) cycleLeak :=
   (stage0_ct H).postLeak cycleOnly
@@ -64,6 +78,7 @@ public def stage0_ubFree (H : Hash) : UBFreeOn UBFree allowUndef (stage0 H) wher
     have := hI l
     rw [run_next hs] at this
     exact this
+  call _ _ q := q.elim
   noUB q s es l hI _ hr := by
     have := hI l
     rw [run_done hr.2] at this

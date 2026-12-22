@@ -156,6 +156,16 @@ theorem endsWith_events {s s' : (machine H dz code).St} {es : List Ev} {k : End 
     | abort ha => exact ha.elim
     | call hc => exact hc.elim
 
+theorem endsWith_kind {L : Type} {s s' : (machine H dz code).St} {es : List Ev}
+    {k : End Iface.empty abi} (h : (machine H dz code).EndsWith s es k s') :
+    (k.obs : RunObs Iface.empty L) = .ret := by
+  cases h with
+  | intro _ ht _ =>
+    cases ht with
+    | ret _ => rfl
+    | abort ha => exact ha.elim
+    | call hc => exact hc.elim
+
 theorem endsWith_run {s s' : (machine H dz code).St} {es : List Ev} {q : Req} {o : Out UInt16}
     (h : (machine H dz code).EndsWith s es (.ret q o) s') : Cfg.run H dz s = ⟨es, o⟩ := by
   cases h with

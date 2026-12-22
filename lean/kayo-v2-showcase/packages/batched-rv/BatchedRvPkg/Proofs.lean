@@ -61,47 +61,44 @@ theorem abs_done {e : Emu} {o : Out UInt16} {es : List Ev} (h : cycle1 H e = .do
       simp [Emu.abs, exec, reg_done hr]
 
 variable (H) in
-noncomputable def sim (code : Prog) : SimUp (emu H code) (machine H zeroDiv code) where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd.wf
-  R _ s1 s2 := s2 = s1.abs
-  Rc q _ _ := q.elim
-  init_sim q s1 h := ⟨(), ⟨code, [], q⟩, rfl, by rw [h]; rfl⟩
-  step_sim _ s1 es s1' s2 hR hs := by
-    subst hR
-    refine .inl ⟨(), s1'.abs, ?_, rfl⟩
-    simp only [emu, cycle2] at hs
-    split at hs
-    · rename_i e1 es1 h1
+noncomputable def sim (code : Prog) : SimUp (emu H code) (machine H zeroDiv code) :=
+  SimUp.ofClosed
+    (R := fun s1 s2 => s2 = s1.abs)
+    (init_sim := fun q s1 h => ⟨⟨code, [], q⟩, rfl, by rw [h]; rfl⟩)
+    (step_sim := by
+      intro s1 es s1' s2 hR hs
+      subst hR
+      refine ⟨s1'.abs, ?_, rfl⟩
+      simp only [emu, cycle2] at hs
       split at hs
-      · rename_i e2 es2 h2
-        cases hs
-        exact .cons (S := machine H zeroDiv code) (abs_next h1)
-          (.single (S := machine H zeroDiv code) (abs_next h2)) rfl
-      · cases hs
-    · cases hs
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    subst hR
-    cases ht with
-    | call h => exact h.elim
-    | abort h => exact h.elim
-    | ret h =>
-      simp only [emu, cycle2] at h
-      split at h
       · rename_i e1 es1 h1
+        split at hs
+        · rename_i e2 es2 h2
+          cases hs
+          exact .cons (S := machine H zeroDiv code) (abs_next h1)
+            (.single (S := machine H zeroDiv code) (abs_next h2)) rfl
+        · cases hs
+      · cases hs)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      subst hR
+      cases ht with
+      | call h => exact h.elim
+      | abort h => exact h.elim
+      | ret h =>
+        simp only [emu, cycle2] at h
         split at h
-        · cases h
-        · rename_i h2
+        · rename_i e1 es1 h1
+          split at h
+          · cases h
+          · rename_i h2
+            cases h
+            exact ⟨e1.abs, .intro (S := machine H zeroDiv code) (sm := e1.abs) (es1 := [])
+              (.single (S := machine H zeroDiv code) (abs_next h1)) (.ret ⟨rfl, abs_done h2⟩)
+              (List.append_nil _).symm⟩
+        · rename_i h1
           cases h
-          exact ⟨e1.abs, .intro (S := machine H zeroDiv code) (sm := e1.abs) (es1 := [])
-            (.single (S := machine H zeroDiv code) (abs_next h1)) (.ret ⟨rfl, abs_done h2⟩)
-            (List.append_nil _).symm, fun _ hk => by cases hk⟩
-      · rename_i h1
-        cases h
-        exact ⟨s1.abs, .ofTerm (.ret (S := machine H zeroDiv code) ⟨rfl, abs_done h1⟩),
-          fun _ hk => by cases hk⟩
-  after_call_sim q := q.elim
+          exact ⟨s1.abs, .ofTerm (.ret (S := machine H zeroDiv code) ⟨rfl, abs_done h1⟩)⟩)
 
 public theorem emu_total (H : Hash) (code : Prog) : (emu H code).Total where
   init_total q _ := ⟨⟨code, none, [], q⟩, rfl⟩
@@ -114,7 +111,7 @@ public theorem emu_total (H : Hash) (code : Prog) : (emu H code).Total where
 public theorem total (H : Hash) : (batched H).Total := emu_total H (opt macProg)
 
 public theorem refines_optIR (H : Hash) : Refines (batched H) (optIR H) :=
-  ⟨total H, ⟨sim H (opt macProg)⟩⟩
+  ⟨total H, fun _ h => h, ⟨sim H (opt macProg)⟩⟩
 
 public noncomputable def edge (H : Hash) :
     HEdge (batched H) (optIR H) (disclosed H) (CryptoSpec.disclosed H) where

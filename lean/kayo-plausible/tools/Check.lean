@@ -52,6 +52,21 @@ private meta def draws {α : Type} [Arbitrary α] (guards : GuardDict) : List α
 #guard (draws { int := [-123457, 2^64] } : List Int64).contains (-123457)
 #guard (draws { string := ["kayo"] } : List String).contains "kayo"
 #guard !(draws {} : List Nat).contains 123457
+#guard ({ nat := [5, 255, 256, 70000] } : GuardDict).natsBelow 8 == [5, 255]
+#guard ({ nat := [5, 255, 256, 70000] } : GuardDict).natsBelow 16 == [5, 255, 256]
+#guard (draws { nat := [77] } : List UInt8).contains 77
+#guard
+  let hits := ((draws { nat := [77, 70000] } : List UInt8).filter (· == 77)).length
+  900 ≤ hits && hits ≤ 1100
+#guard (draws { nat := [4660] } : List UInt16).contains 4660
+#guard (draws { nat := [305419896] } : List UInt32).contains 305419896
+#guard (draws { nat := [1311768467463790320] } : List UInt64).contains 1311768467463790320
+#guard (draws { char := ['Ω'] } : List Char).contains 'Ω'
+#guard !(draws {} : List Char).contains 'Ω'
+#guard
+  let hits := ((draws { char := ['Ω'] } : List Char).filter (· == 'Ω')).length
+  900 ≤ hits && hits ≤ 1100
+#guard (draws { char := ['Ω'] } : List String).any (·.contains 'Ω')
 #guard
   match falsifyingTrial { tests := 1000, guards := { u8 := [7] } } (fun x : UInt8 => x != 7) with
   | some trial => trial ≤ 100

@@ -13,7 +13,10 @@ structure GuardDict where
   int : List Int := []
   nat : List Nat := []
   string : List String := []
+  char : List Char := []
   deriving BEq, Repr
+
+def GuardDict.natsBelow (d : GuardDict) (bits : Nat) : List Nat := d.nat.filter (· < 2 ^ bits)
 
 structure GenConfig where
   size : Nat

@@ -43,7 +43,8 @@ def reduceClause (falsified : List Lit) : Clause → Option (Option Lit)
     else
       match reduceClause falsified ls with
       | none => some (some l)
-      | some _ => some none
+      | some (some u) => if litEq l u then some (some u) else some none
+      | some none => some none
 
 def checkRupHints (db : Cnf) (falsified : List Lit) : List Nat → Bool
   | [] => false
@@ -125,9 +126,27 @@ theorem reduceClause_sound {falsified : List Lit} {c : Clause} {asgn : Nat → B
           · exact hlt
           · exact False.elim ((ih hls).1 hred)
       | some opt =>
-        constructor
-        · intro h; cases h
-        · intro u hu; cases hu
+        cases opt with
+        | none =>
+          constructor
+          · intro h; cases h
+          · intro u hu; cases hu
+        | some v =>
+          simp only
+          by_cases hlv : litEq l v = true
+          · rw [hlv]; simp only [↓reduceIte]
+            constructor
+            · intro h; cases h
+            · intro u hu
+              cases hu
+              rcases hc with hlt | hls
+              · rw [← litEq_sound hlv]; exact hlt
+              · exact (ih hls).2 _ hred
+          · have hlf : litEq l v = false := Bool.eq_false_iff.mpr hlv
+            rw [hlf]; simp only [Bool.false_eq_true, ↓reduceIte]
+            constructor
+            · intro h; cases h
+            · intro u hu; cases hu
 
 theorem checkRupHints_sound {db : Cnf} {falsified : List Lit} {hints : List Nat} {asgn : Nat → Bool}
     (hdb : evalCnf asgn db = true)

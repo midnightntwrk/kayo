@@ -72,6 +72,29 @@ theorem add_comm (a b : ErrBound) : a + b = b + a := by
   show add a b = add b a
   simp only [add, Nat.add_comm (a.num * b.den), Nat.mul_comm a.den]
 
+theorem ext {a b : ErrBound} (hn : a.num = b.num) (hd : a.den = b.den) : a = b := by
+  cases a
+  cases b
+  cases hn
+  cases hd
+  rfl
+
+theorem add_assoc (a b c : ErrBound) : a + b + c = a + (b + c) := by
+  apply ext
+  · show (a.num * b.den + b.num * a.den) * c.den + c.num * (a.den * b.den) =
+      a.num * (b.den * c.den) + (b.num * c.den + c.num * b.den) * a.den
+    grind
+  · exact Nat.mul_assoc _ _ _
+
+theorem add_le_add {a a' b b' : ErrBound} (ha : a ≤ a') (hb : b ≤ b') : a + b ≤ a' + b' := by
+  rw [le_def] at ha hb
+  rw [le_def, add_num, add_den, add_num, add_den]
+  calc (a.num * b.den + b.num * a.den) * (a'.den * b'.den)
+      = a.num * a'.den * (b.den * b'.den) + b.num * b'.den * (a.den * a'.den) := by grind
+    _ ≤ a'.num * a.den * (b.den * b'.den) + b'.num * b.den * (a.den * a'.den) :=
+      Nat.add_le_add (Nat.mul_le_mul_right _ ha) (Nat.mul_le_mul_right _ hb)
+    _ = (a'.num * b'.den + b'.num * a'.den) * (a.den * b.den) := by grind
+
 theorem add_zero_le (a : ErrBound) : a + 0 ≤ a := by
   rw [le_def, add_num, add_den]
   show (a.num * 1 + 0 * a.den) * a.den ≤ a.num * (a.den * 1)
@@ -124,20 +147,62 @@ end ErrBound
 
 class Sample (Ω : Type) where
   support : List Ω
+  nonempty : support ≠ []
+  complete : ∀ ω, ω ∈ support
+  nodup : support.Nodup
 
-instance : Sample Unit := ⟨[()]⟩
+instance : Sample Unit where
+  support := [()]
+  nonempty := List.cons_ne_nil _ _
+  complete _ := List.Mem.head _
+  nodup := List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩
 
-instance : Sample Bool := ⟨[false, true]⟩
+instance : Sample Bool where
+  support := [false, true]
+  nonempty := List.cons_ne_nil _ _
+  complete b := by cases b <;> simp
+  nodup := by simp
 
-instance (n : Nat) : Sample (Fin n) := ⟨List.finRange n⟩
+instance (n : Nat) [NeZero n] : Sample (Fin n) where
+  support := List.finRange n
+  nonempty h := NeZero.ne n (by rw [← List.length_finRange (n := n), h]; rfl)
+  complete := List.mem_finRange
+  nodup := List.nodup_finRange n
 
-instance {α β : Type} [Sample α] [Sample β] : Sample (α × β) :=
-  ⟨(Sample.support (Ω := α)).flatMap fun a => (Sample.support (Ω := β)).map fun b => (a, b)⟩
+instance {α β : Type} [Sample α] [Sample β] : Sample (α × β) where
+  support := (Sample.support (Ω := α)).flatMap fun a => (Sample.support (Ω := β)).map fun b => (a, b)
+  nonempty h := by
+    have hmem : ∀ x : α × β, x ∈ (Sample.support (Ω := α)).flatMap
+        (fun a => (Sample.support (Ω := β)).map fun b => (a, b)) := fun x =>
+      List.mem_flatMap.mpr ⟨x.1, Sample.complete x.1, List.mem_map.mpr ⟨x.2, Sample.complete x.2, rfl⟩⟩
+    cases ha : Sample.support (Ω := α) with
+    | nil => exact Sample.nonempty ha
+    | cons a _ =>
+      cases hb : Sample.support (Ω := β) with
+      | nil => exact Sample.nonempty hb
+      | cons b _ =>
+        have := hmem (a, b)
+        rw [h] at this
+        cases this
+  complete x :=
+    List.mem_flatMap.mpr ⟨x.1, Sample.complete x.1, List.mem_map.mpr ⟨x.2, Sample.complete x.2, rfl⟩⟩
+  nodup := by
+    refine List.pairwise_flatMap.mpr ⟨fun a _ => ?_, ?_⟩
+    · exact List.pairwise_map.mpr
+        ((Sample.nodup (Ω := β)).imp fun hne heq => hne (congrArg Prod.snd heq))
+    · refine (Sample.nodup (Ω := α)).imp ?_
+      intro a1 a2 hne x hx y hy heq
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx
+      obtain ⟨_, _, rfl⟩ := List.mem_map.mp hy
+      exact hne (congrArg Prod.fst heq)
 
 def badCount {Ω : Type} [Sample Ω] (bad : Ω → Bool) : Nat :=
   (Sample.support (Ω := Ω)).countP bad
 
 def sampleSize (Ω : Type) [Sample Ω] : Nat := (Sample.support (Ω := Ω)).length
+
+theorem sampleSize_pos (Ω : Type) [Sample Ω] : 0 < sampleSize Ω :=
+  List.length_pos_iff.mpr Sample.nonempty
 
 theorem countP_or_le {Ω : Type} (p q : Ω → Bool) (l : List Ω) :
     l.countP (fun x => p x || q x) ≤ l.countP p + l.countP q := by
@@ -182,8 +247,24 @@ theorem ProbRef.mono {a b : Ω → Sem E F Ev} {ε ε' : ErrBound} (hle : ε ≤
   obtain ⟨bad, hr, hb⟩ := h
   exact ⟨bad, hr, hb.mono hle⟩
 
+theorem ProbRef.exists_good {a b : Ω → Sem E F Ev} {ε : ErrBound} (h : ProbRef ε a b)
+    (hε : ε.num < ε.den) : ∃ ω, Refines (a ω) (b ω) := by
+  obtain ⟨bad, hr, hb⟩ := h
+  cases hall : (Sample.support (Ω := Ω)).all bad with
+  | false =>
+    obtain ⟨ω, _, hω⟩ := List.all_eq_false.mp hall
+    exact ⟨ω, hr ω (Bool.eq_false_iff.mpr hω)⟩
+  | true =>
+    exfalso
+    have hcount : badCount bad = sampleSize Ω :=
+      List.countP_eq_length.mpr (List.all_eq_true.mp hall)
+    have hb' : badCount bad * ε.den ≤ ε.num * sampleSize Ω := hb
+    rw [hcount, Nat.mul_comm ε.num] at hb'
+    exact Nat.not_le_of_gt hε (Nat.le_of_mul_le_mul_left hb' (sampleSize_pos Ω))
+
 theorem ProbRef.exact {a b : Ω → Sem E F Ev} (h : ProbRef 0 a b)
-    (ω : Ω) (hω : ω ∈ Sample.support (Ω := Ω)) : Refines (a ω) (b ω) := by
+    (ω : Ω) : Refines (a ω) (b ω) := by
+  have hω : ω ∈ Sample.support (Ω := Ω) := Sample.complete ω
   obtain ⟨bad, hr, hb⟩ := h
   apply hr
   have h0 : badCount bad = 0 := by

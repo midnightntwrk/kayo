@@ -36,6 +36,7 @@ discharges = "ZkAirPkg.FriFoldingPremise"
 name = "CryptoSpec.HashROPremise"
 status = "assumed"
 form = "explicit hypothesis h_ro"
+witness = "CryptoSpec.hashRO_satisfiable"
 
 [[premise]]
 name = "ZkAirPkg.FriFoldingPremise"
@@ -65,13 +66,18 @@ The challenge `α = 0` accepts a forged result value, so the bad set is `{0}` an
 `ProbRef` requires one bad set for all requests and all witnesses.
 The verifier does not model a polynomial commitment scheme, proximity testing, or Fiat–Shamir.
 
-`CryptoSpec/Domain.lean` declares `Sem.onDomain`, `UBFreeOn`, and `NonInterferent.postLeak` in namespace `KayoPrelude`.
-These declarations are candidates for `lean/kayo-prelude/KayoPrelude/Leak.lean`.
+`Sem.onDomain`, `Refines.onDomain`, `UBFreeOn`, and `NonInterferent.postLeak` are declared in `lean/kayo-prelude` (`KayoPrelude/Refine.lean`, `KayoPrelude/Leak.lean`).
+
+`NonInterferent` compares the leak views of two `Sem.Run` observations.
+The outcome kind (`ret`, `abort`, `call q`) is public.
+The returned value and the abort code are not public.
+`CryptoSpec.hashRO_satisfiable` proves `∃ H, HashROPremise H`, so the hypothesis `h_ro` is satisfiable.
 
 ## Gate
 
 ```bash
 flock /tmp/kayo-v2-run/lake.lock env LEAN_NUM_THREADS=4 lake build
 flock /tmp/kayo-v2-run/lake.lock env LEAN_NUM_THREADS=4 lake exe showcase-plausible
+flock /tmp/kayo-v2-run/lake.lock env LEAN_NUM_THREADS=4 lake check --paranoid
 flock /tmp/kayo-v2-run/lake.lock env LEAN_NUM_THREADS=4 lake comparator --config comparator-showcase.json --paranoid --json
 ```

@@ -8,76 +8,74 @@ namespace Foldiboy
 
 open KayoPrelude Foldiboy.Spec Foldiboy.Impl
 
-noncomputable def sim : SimUp batched hardware where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd.wf
-  R _ s1 s2 := s1 = s2
-  Rc q _ _ := q.elim
-  init_sim q s1 h := ⟨(), s1, h, rfl⟩
-  step_sim _ s1 es s1' s2 hR hs := by
-    subst hR
-    obtain ⟨rom, cpu⟩ := s1
-    obtain ⟨rom', cpu'⟩ := s1'
-    obtain ⟨hrom, hc⟩ := hs
-    simp only at hrom hc
-    subst hrom
-    refine .inl ⟨(), (rom', cpu'), ?_, rfl⟩
-    simp only [cycle2] at hc
-    split at hc
-    · rename_i c1 e1 h1
-      split at hc
-      · rename_i c2 e2 h2
-        cases hc
-        exact .cons (S := hardware) (s2 := (rom', c1)) ⟨rfl, h1⟩
-          (.single (S := hardware) ⟨rfl, h2⟩) rfl
-      · cases hc
-      · cases hc
-    · cases hc
-    · cases hc
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    subst hR
-    obtain ⟨rom, cpu⟩ := s1
-    cases ht with
-    | call h => exact h.elim
-    | ret h =>
-      obtain ⟨hq, cpuf, hc, ho⟩ := h
-      simp only at hq hc
-      obtain rfl := hq.symm
-      subst ho
-      refine ⟨(rom, cpuf), ?_, fun _ hk => by cases hk⟩
+noncomputable def sim : SimUp batched hardware :=
+  SimUp.ofClosed
+    (R := fun s1 s2 => s1 = s2)
+    (init_sim := fun q s1 h => ⟨s1, h, rfl⟩)
+    (step_sim := by
+      intro s1 es s1' s2 hR hs
+      subst hR
+      obtain ⟨rom, cpu⟩ := s1
+      obtain ⟨rom', cpu'⟩ := s1'
+      obtain ⟨hrom, hc⟩ := hs
+      simp only at hrom hc
+      subst hrom
+      refine ⟨(rom', cpu'), ?_, rfl⟩
       simp only [cycle2] at hc
       split at hc
       · rename_i c1 e1 h1
         split at hc
-        · cases hc
-        · rename_i h2
+        · rename_i c2 e2 h2
           cases hc
-          exact .intro (S := hardware) (sm := (rom, cpuf)) (es1 := [])
-            (.single (S := hardware) ⟨rfl, h1⟩) (.ret ⟨rfl, rfl, h2, rfl⟩)
-            (List.append_nil _).symm
+          exact .cons (S := hardware) (s2 := (rom', c1)) ⟨rfl, h1⟩
+            (.single (S := hardware) ⟨rfl, h2⟩) rfl
         · cases hc
-      · rename_i h1
-        cases hc
-        exact .ofTerm (.ret (S := hardware) ⟨rfl, rfl, h1, rfl⟩)
+        · cases hc
       · cases hc
-    | abort h =>
-      simp only [batched, cycle2] at h
-      split at h
-      · rename_i c1 e1 h1
+      · cases hc)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      subst hR
+      obtain ⟨rom, cpu⟩ := s1
+      cases ht with
+      | call h => exact h.elim
+      | ret h =>
+        obtain ⟨hq, cpuf, hc, ho⟩ := h
+        simp only at hq hc
+        obtain rfl := hq.symm
+        subst ho
+        refine ⟨(rom, cpuf), ?_⟩
+        simp only [cycle2] at hc
+        split at hc
+        · rename_i c1 e1 h1
+          split at hc
+          · cases hc
+          · rename_i h2
+            cases hc
+            exact .intro (S := hardware) (sm := (rom, cpuf)) (es1 := [])
+              (.single (S := hardware) ⟨rfl, h1⟩) (.ret ⟨rfl, rfl, h2, rfl⟩)
+              (List.append_nil _).symm
+          · cases hc
+        · rename_i h1
+          cases hc
+          exact .ofTerm (.ret (S := hardware) ⟨rfl, rfl, h1, rfl⟩)
+        · cases hc
+      | abort h =>
+        simp only [batched, cycle2] at h
         split at h
+        · rename_i c1 e1 h1
+          split at h
+          · cases h
+          · cases h
+          · rename_i c h2
+            cases h
+            exact ⟨(rom, c1), .intro (S := hardware) (sm := (rom, c1)) (es1 := [])
+              (.single (S := hardware) ⟨rfl, h1⟩) (.abort ⟨rfl, h2⟩)
+              (List.append_nil _).symm⟩
         · cases h
-        · cases h
-        · rename_i c h2
+        · rename_i c h1
           cases h
-          exact ⟨(rom, c1), .intro (S := hardware) (sm := (rom, c1)) (es1 := [])
-            (.single (S := hardware) ⟨rfl, h1⟩) (.abort ⟨rfl, h2⟩)
-            (List.append_nil _).symm, fun _ hk => by cases hk⟩
-      · cases h
-      · rename_i c h1
-        cases h
-        exact ⟨(rom, cpu), .ofTerm (.abort (S := hardware) ⟨rfl, h1⟩), fun _ hk => by cases hk⟩
-  after_call_sim q := q.elim
+          exact ⟨(rom, cpu), .ofTerm (.abort (S := hardware) ⟨rfl, h1⟩)⟩)
 
 theorem total : batched.Total where
   init_total q _ := ⟨(q, Cpu.reset), rfl⟩
@@ -89,7 +87,7 @@ theorem total : batched.Total where
     | trap c es => exact .inr ⟨es, .abort c, (rom, cpu), .abort h⟩
   receptive _ _ q := q.elim
 
-public theorem batched_refines_hardware : Refines batched hardware := ⟨total, ⟨sim⟩⟩
+public theorem batched_refines_hardware : Refines batched hardware := ⟨total, fun _ h => h, ⟨sim⟩⟩
 
 theorem trap_batch : cycle2 trapRom Cpu.reset = .trap illegalOpcode [trapEvent] := by decide
 

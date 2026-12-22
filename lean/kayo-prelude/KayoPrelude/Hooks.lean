@@ -131,6 +131,48 @@ theorem plus_run {s s' : S.St} {es : List Ev} {t : HookTape E} (hs : S.Plus s es
 
 end Hook
 
+def Oracle.Total {E : Iface} (O : Oracle E) : Prop := ∀ q, ∃ r, O.eval q r
+
+namespace Hook
+
+variable {E F : Iface} {Ev : Type} {S : Sem E F Ev} {O : Oracle E}
+
+theorem reach_base {st : (S.withOracle O).St} (h : (S.withOracle O).Reach st) : S.Reach st.1 := by
+  induction h with
+  | init hacc hinit =>
+    obtain ⟨s, hs, rfl⟩ := hinit
+    exact .init hacc hs
+  | step _ hstep ih =>
+    cases hstep with
+    | run h => exact .step ih h
+    | hook hcall _ hafter => exact .afterCall ih hcall hafter
+  | afterCall _ hcall _ _ => exact hcall.elim
+
+end Hook
+
+theorem Sem.withOracle_total {E F : Iface} {Ev : Type} {S : Sem E F Ev} {O : Oracle E}
+    (hS : S.Total) (hO : O.Total) : (S.withOracle O).Total where
+  init_total q hacc := by
+    obtain ⟨s, hs⟩ := hS.init_total q hacc
+    exact ⟨(s, []), s, hs, rfl⟩
+  progress st hreach := by
+    obtain ⟨s, t⟩ := st
+    have hr : S.Reach s := Hook.reach_base hreach
+    rcases hS.progress s hr with ⟨es, s', hstep⟩ | ⟨es, k, s', hterm⟩
+    · exact .inl ⟨es, (s', t), Hook.Step.run hstep⟩
+    · cases hterm with
+      | ret hret => exact .inr ⟨es, .ret _ _, (s, t), .ret (S := S.withOracle O) hret⟩
+      | abort hab => exact .inr ⟨es, .abort _, (s, t), .abort (S := S.withOracle O) hab⟩
+      | call hcall =>
+        have key : ∀ (q : E.Q) (sc : S.St), S.call s es q sc →
+            (S.withOracle O).Enabled (s, t) := by
+          intro q sc hc
+          obtain ⟨r, hr'⟩ := hO q
+          obtain ⟨s'', hafter⟩ := hS.receptive s es q sc hr hc r
+          exact .inl ⟨es, (s'', ⟨q, r⟩ :: t), Hook.Step.hook hc hr' hafter⟩
+        exact key _ _ hcall
+  receptive _ _ q := q.elim
+
 def SimUp.withOracle {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
     (sim : SimUp impl spec) (O : Oracle E) : SimUp (impl.withOracle O) (spec.withOracle O) where
   Idx := sim.Idx
@@ -184,5 +226,10 @@ def SimUp.withOracle {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
             fun q _ => q.elim⟩
     | call hcall => exact hcall.elim
   after_call_sim q := q.elim
+
+theorem Refines.withOracle {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
+    (h : Refines impl spec) (O : Oracle E) (hO : O.Total) :
+    Refines (impl.withOracle O) (spec.withOracle O) :=
+  ⟨Sem.withOracle_total h.total hO, h.accepts_mono, h.sim.elim fun a => ⟨a.withOracle O⟩⟩
 
 end KayoPrelude

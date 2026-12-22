@@ -3,6 +3,7 @@
   "solution_module": "ShowcaseGate.Solution",
   "theorem_names": [
     "CryptoSpec.stage0_adequate",
+    "CryptoSpec.hashRO_satisfiable",
     "CryptoSpec.stage0_ct",
     "CryptoSpec.stage0_cycle_ct",
     "OptIrPkg.refines_stage0",

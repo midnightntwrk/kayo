@@ -39,7 +39,9 @@ instance : Arbitrary Int where
         [(1, Gen.chooseInt (-(2^127)) (2^127 - 1))]
 
 def Gen.unsigned (bits : Nat) (cast : Nat → α) (dict : GuardDict → List α) : Gen α := do
-  Gen.biased (dict (← Gen.guards)) (cast <$> Gen.boundaryNat) (cast <$> Gen.chooseNat 0 (2^bits - 1))
+  let guards ← Gen.guards
+  Gen.biased (dict guards ++ (guards.natsBelow bits).map cast) (cast <$> Gen.boundaryNat)
+    (cast <$> Gen.chooseNat 0 (2^bits - 1))
 
 instance : Arbitrary UInt8 := ⟨Gen.unsigned 8 UInt8.ofNat (·.u8)⟩
 instance : Arbitrary UInt16 := ⟨Gen.unsigned 16 UInt16.ofNat (·.u16)⟩
@@ -55,9 +57,13 @@ instance : Arbitrary Int64 where
     Int64.ofInt <$> Gen.biased dict Gen.boundaryInt (Gen.chooseInt Gen.int64Min Gen.int64Max)
 
 instance : Arbitrary Char where
-  arbitrary := Gen.frequency (4, Char.ofNat <$> Gen.chooseNat 32 126)
-    [(1, Gen.oneOf (pure '\x00') [pure '\n', pure 'λ', pure '界', pure '🚀']),
-     (1, Char.ofNat <$> Gen.chooseNat 0 0x10ffff)]
+  arbitrary := do
+    let random : Gen Char := Gen.frequency (4, Char.ofNat <$> Gen.chooseNat 32 126)
+      [(1, Gen.oneOf (pure '\x00') [pure '\n', pure 'λ', pure '界', pure '🚀']),
+       (1, Char.ofNat <$> Gen.chooseNat 0 0x10ffff)]
+    match (← Gen.guards).char with
+    | [] => random
+    | d :: ds => Gen.frequency (1, Gen.oneOf (pure d) (ds.map pure)) [(2, random)]
 
 instance [Arbitrary α] : Arbitrary (List α) := ⟨Gen.listOf arbitrary⟩
 instance : Arbitrary String where

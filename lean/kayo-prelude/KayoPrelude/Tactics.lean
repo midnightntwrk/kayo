@@ -122,7 +122,8 @@ scoped macro "kayo_refine" : tactic =>
     | exact Refines.trans (by assumption) (by assumption)
     | exact Refines.absorbUB (by assumption) _
     | exact Refines.absorbUB_mono (by assumption) (by assumption)
-    | exact Refines.mk (by assumption) ⟨by assumption⟩)
+    | exact Refines.ofSim (by assumption) (by assumption) (by assumption)
+    | exact Refines.ofSim (by assumption) (fun _ h => h) (by assumption))
 
 end Tactics
 

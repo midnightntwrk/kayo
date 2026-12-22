@@ -90,44 +90,42 @@ theorem covers (code : Prog) :
     intro stk
     exact fun q => ⟨_, .ofTerm (.ret (S := Absorbed) (s := some ⟨[], stk⟩) ⟨rfl, rfl⟩)⟩
 
-noncomputable def sim : SimUp optIR Absorbed where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd.wf
-  R _ := Rel
-  Rc q _ _ := q.elim
-  init_sim q s1 h := by
-    subst h
-    exact ⟨(), some ⟨q, []⟩, ⟨⟨q, []⟩, rfl, rfl⟩, .inr ⟨q, rfl, rfl⟩⟩
-  step_sim _ s1 es s1' s2 hR hs := by
-    rcases hR with rfl | ⟨code, hc, rfl⟩
-    · exact .inl ⟨(), none, .single (S := Absorbed) (s1 := none) (s2 := none) True.intro,
-        .inl rfl⟩
-    · obtain ⟨c1, stk⟩ := s1
-      subst hc
-      have h := covers code stk
-      rw [show exec OptIR.onDivZero ⟨opt code, stk⟩ = .next s1' es from hs] at h
-      obtain ⟨s2', hp, hR'⟩ := h
-      exact .inl ⟨(), s2', hp, hR'⟩
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    cases ht with
-    | call h => exact h.elim
-    | abort h => exact h.elim
-    | ret h =>
-      obtain ⟨rfl, hd⟩ := h
-      rename_i q o
+noncomputable def sim : SimUp optIR Absorbed :=
+  SimUp.ofClosed
+    (R := Rel)
+    (init_sim := by
+      intro q s1 h
+      subst h
+      exact ⟨some ⟨q, []⟩, ⟨⟨q, []⟩, rfl, rfl⟩, .inr ⟨q, rfl, rfl⟩⟩)
+    (step_sim := by
+      intro s1 es s1' s2 hR hs
       rcases hR with rfl | ⟨code, hc, rfl⟩
-      · exact ⟨none, .ofTerm (.ret (S := Absorbed) (s := none) True.intro),
-          fun _ hk => by cases hk⟩
+      · exact ⟨none, .single (S := Absorbed) (s1 := none) (s2 := none) True.intro,
+          .inl rfl⟩
       · obtain ⟨c1, stk⟩ := s1
         subst hc
         have h := covers code stk
-        rw [show exec OptIR.onDivZero ⟨opt code, stk⟩ = .done o from hd] at h
-        obtain ⟨s2', he⟩ := h q
-        exact ⟨s2', he, fun _ hk => by cases hk⟩
-  after_call_sim q := q.elim
+        rw [show exec OptIR.onDivZero ⟨opt code, stk⟩ = .next s1' es from hs] at h
+        obtain ⟨s2', hp, hR'⟩ := h
+        exact ⟨s2', hp, hR'⟩)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      cases ht with
+      | call h => exact h.elim
+      | abort h => exact h.elim
+      | ret h =>
+        obtain ⟨rfl, hd⟩ := h
+        rename_i q o
+        rcases hR with rfl | ⟨code, hc, rfl⟩
+        · exact ⟨none, .ofTerm (.ret (S := Absorbed) (s := none) True.intro)⟩
+        · obtain ⟨c1, stk⟩ := s1
+          subst hc
+          have h := covers code stk
+          rw [show exec OptIR.onDivZero ⟨opt code, stk⟩ = .done o from hd] at h
+          obtain ⟨s2', he⟩ := h q
+          exact ⟨s2', he⟩)
 
 public theorem refines_srcSpec : Refines optIR (srcSpec.absorbUB (· = divZeroCode)) :=
-  ⟨OptIR.total, ⟨sim⟩⟩
+  ⟨OptIR.total, fun _ h => h, ⟨sim⟩⟩
 
 end OptIR

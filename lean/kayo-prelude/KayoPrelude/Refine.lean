@@ -11,23 +11,6 @@ structure Iface where
 
 def Iface.empty : Iface := ⟨Empty, fun _ => Empty⟩
 
-structure Conv (A A' : Iface) where
-  W : Type := Unit
-  acc : W → W → Prop := fun _ _ => True
-  q : W → A.Q → A'.Q → Prop
-  r : W → (a : A.Q) → (a' : A'.Q) → Out (A.R a) → Out (A'.R a') → Prop
-
-def Conv.id (A : Iface) : Conv A A where
-  q _ a a' := a = a'
-  r _ a a' ra ra' := a = a' ∧ ra ≍ ra'
-
-def Conv.comp {A B C : Iface} (c1 : Conv A B) (c2 : Conv B C) : Conv A C where
-  W := c1.W × c2.W
-  acc w w' := c1.acc w.1 w'.1 ∧ c2.acc w.2 w'.2
-  q w a c := ∃ b, c1.q w.1 a b ∧ c2.q w.2 b c
-  r w a c ra rc := ∃ (b : B.Q) (rb : Out (B.R b)),
-    c1.q w.1 a b ∧ c2.q w.2 b c ∧ c1.r w.1 a b ra rb ∧ c2.r w.2 b c rb rc
-
 abbrev TC {α : Type} (r : α → α → Prop) : α → α → Prop := Relation.TransGen r
 
 theorem TC.wf {α : Type} {r : α → α → Prop} (h : WellFounded r) : WellFounded (TC r) :=
@@ -42,12 +25,38 @@ structure Sem (E F : Iface) (Ev : Type) where
   abort : St → List Ev → UInt16 → Prop
   call : St → List Ev → E.Q → St → Prop
   afterCall : (q : E.Q) → St → Out (E.R q) → St → Prop
-  fair : (Nat → St) → Prop := fun _ => True
 
 inductive End (E F : Iface) where
   | ret (q : F.Q) (o : Out (F.R q))
   | abort (code : UInt16)
   | call (q : E.Q)
+
+inductive RunObs (E : Iface) (Ev : Type) where
+  | ev (e : Ev)
+  | ret
+  | abort
+  | call (q : E.Q)
+  | answer (q : E.Q) (r : Out (E.R q))
+
+def End.obs {E F : Iface} {Ev : Type} : End E F → RunObs E Ev
+  | .ret _ _ => .ret
+  | .abort _ => .abort
+  | .call q => .call q
+
+def RunObs.evs {E : Iface} {Ev : Type} (es : List Ev) : List (RunObs E Ev) := es.map .ev
+
+def RunObs.IsEnd {E : Iface} {Ev : Type} : RunObs E Ev → Prop
+  | .ret => True
+  | .abort => True
+  | .call _ => True
+  | _ => False
+
+theorem End.obs_isEnd {E F : Iface} {Ev : Type} (k : End E F) : (k.obs : RunObs E Ev).IsEnd := by
+  cases k <;> exact True.intro
+
+def noOrd : Unit → Unit → Prop := fun _ _ => False
+
+theorem noOrd.wf : WellFounded noOrd := ⟨fun a => ⟨a, fun _ h => h.elim⟩⟩
 
 namespace Sem
 
@@ -112,6 +121,15 @@ theorem EndsWith.prepend {S : Sem E F Ev} {s sm s' : S.St} {es0 es1 : List Ev} {
     subst he
     exact .intro (h1.trans hs) ht (List.append_assoc _ _ _).symm
 
+inductive Run (S : Sem E F Ev) : S.St → List (RunObs E Ev) → Prop where
+  | steps {s s' : S.St} {es : List Ev} : S.Steps s es s' → Run S s (RunObs.evs es)
+  | ends {s s' : S.St} {es : List Ev} {k : End E F} :
+      S.EndsWith s es k s' → Run S s (RunObs.evs es ++ [k.obs])
+  | resume {s sc s' : S.St} {es : List Ev} {q : E.Q} {r : Out (E.R q)}
+      {o : List (RunObs E Ev)} :
+      S.EndsWith s es (.call q) sc → S.afterCall q sc r s' → Run S s' o →
+      Run S s (RunObs.evs es ++ .call q :: .answer q r :: o)
+
 inductive Reach (S : Sem E F Ev) : S.St → Prop where
   | init {q : F.Q} {s : S.St} : S.accepts q → S.init q s → Reach S s
   | step {s s' : S.St} {es : List Ev} : Reach S s → S.step s es s' → Reach S s'
@@ -159,7 +177,87 @@ def absorbUB (P : UInt16 → Prop) (S : Sem E F Ev) : Sem E F Ev where
   abort := absorbAbort S
   call := absorbCall S
   afterCall := absorbAfterCall S
-  fair f := ∀ g : Nat → S.St, (∀ n, f n = some (g n)) → S.fair g
+
+def onDomain (D : F.Q → Prop) (S : Sem E F Ev) : Sem E F Ev where
+  St := S.St
+  accepts q := S.accepts q ∧ D q
+  init q s := D q ∧ S.init q s
+  step := S.step
+  ret := S.ret
+  abort := S.abort
+  call := S.call
+  afterCall := S.afterCall
+
+section Domain
+
+variable {S : Sem E F Ev} {D : F.Q → Prop}
+
+theorem Steps.toDomain {s s' : S.St} {es : List Ev} (h : S.Steps s es s') :
+    (S.onDomain D).Steps s es s' := by
+  induction h with
+  | refl s => exact .refl (S := S.onDomain D) s
+  | cons hs _ he ih => exact .cons (S := S.onDomain D) hs ih he
+
+theorem Steps.ofDomain {s s' : (S.onDomain D).St} {es : List Ev}
+    (h : (S.onDomain D).Steps s es s') : S.Steps s es s' := by
+  induction h with
+  | refl s => exact .refl (S := S) s
+  | cons hs _ he ih => exact .cons (S := S) hs ih he
+
+theorem Plus.toDomain {s s' : S.St} {es : List Ev} (h : S.Plus s es s') :
+    (S.onDomain D).Plus s es s' := by
+  induction h with
+  | single hs => exact .single (S := S.onDomain D) hs
+  | cons hs _ he ih => exact .cons (S := S.onDomain D) hs ih he
+
+theorem Term.toDomain {s s' : S.St} {es : List Ev} {k : End E F} (h : S.Term s es k s') :
+    (S.onDomain D).Term s es k s' := by
+  cases h with
+  | ret h => exact .ret (S := S.onDomain D) h
+  | abort h => exact .abort (S := S.onDomain D) h
+  | call h => exact .call (S := S.onDomain D) h
+
+theorem Term.ofDomain {s s' : (S.onDomain D).St} {es : List Ev} {k : End E F}
+    (h : (S.onDomain D).Term s es k s') : S.Term s es k s' := by
+  cases h with
+  | ret h => exact .ret (S := S) h
+  | abort h => exact .abort (S := S) h
+  | call h => exact .call (S := S) h
+
+theorem EndsWith.toDomain {s s' : S.St} {es : List Ev} {k : End E F}
+    (h : S.EndsWith s es k s') : (S.onDomain D).EndsWith s es k s' := by
+  cases h with
+  | intro hs ht he => exact .intro (S := S.onDomain D) hs.toDomain ht.toDomain he
+
+theorem EndsWith.ofDomain {s s' : (S.onDomain D).St} {es : List Ev} {k : End E F}
+    (h : (S.onDomain D).EndsWith s es k s') : S.EndsWith s es k s' := by
+  cases h with
+  | intro hs ht he => exact .intro (S := S) hs.ofDomain ht.ofDomain he
+
+theorem Run.ofDomain {s : (S.onDomain D).St} {o : List (RunObs E Ev)}
+    (h : (S.onDomain D).Run s o) : S.Run s o := by
+  induction h with
+  | steps hs => exact .steps hs.ofDomain
+  | ends he => exact .ends he.ofDomain
+  | resume he ha _ ih => exact .resume (S := S) he.ofDomain ha ih
+
+theorem Reach.ofDomain {s : (S.onDomain D).St} (h : (S.onDomain D).Reach s) : S.Reach s := by
+  induction h with
+  | init ha hi => exact .init ha.1 hi.2
+  | step _ hs ih => exact .step (S := S) ih hs
+  | afterCall _ hc ha ih => exact .afterCall (S := S) ih hc ha
+
+theorem Total.onDomain (h : S.Total) (D : F.Q → Prop) : (S.onDomain D).Total where
+  init_total q ha := by
+    obtain ⟨s, hs⟩ := h.init_total q ha.1
+    exact ⟨s, ha.2, hs⟩
+  progress s hr := by
+    rcases h.progress s hr.ofDomain with ⟨es, s', hs⟩ | ⟨es, k, s', ht⟩
+    · exact .inl ⟨es, s', hs⟩
+    · exact .inr ⟨es, k, s', ht.toDomain⟩
+  receptive s es q sc hr hc r := h.receptive s es q sc hr.ofDomain hc r
+
+end Domain
 
 end Sem
 
@@ -239,10 +337,67 @@ theorem behav {impl spec : Sem E F Ev} (sim : SimUp impl spec)
   obtain ⟨s2', hends, _⟩ := sim.endsWith hR he
   exact ⟨s2, s2', hi2, hends⟩
 
+theorem run {impl spec : Sem E F Ev} (sim : SimUp impl spec)
+    {i : sim.Idx} {s1 : impl.St} {s2 : spec.St} {o : List (RunObs E Ev)}
+    (hR : sim.R i s1 s2) (h : impl.Run s1 o) : spec.Run s2 o := by
+  induction h generalizing i s2 with
+  | steps hs =>
+    obtain ⟨_, _, hs', _⟩ := sim.steps hR hs
+    exact .steps hs'
+  | ends he =>
+    obtain ⟨_, he', _⟩ := sim.endsWith hR he
+    exact .ends he'
+  | resume he ha _ ih =>
+    obtain ⟨sc2, he', hrc⟩ := sim.endsWith hR he
+    obtain ⟨i', s2', ha', hR'⟩ := sim.after_call_sim _ _ _ _ _ (hrc _ rfl) ha
+    exact .resume he' ha' (ih hR')
+
+def ofClosed {F : Iface} {Ev : Type} {impl spec : Sem Iface.empty F Ev}
+    (R : impl.St → spec.St → Prop)
+    (init_sim : ∀ q s1, impl.init q s1 → ∃ s2, spec.init q s2 ∧ R s1 s2)
+    (step_sim : ∀ s1 es s1' s2, R s1 s2 → impl.step s1 es s1' →
+      ∃ s2', spec.Plus s2 es s2' ∧ R s1' s2')
+    (ends_sim : ∀ s1 es k s1' s2, R s1 s2 → impl.Term s1 es k s1' →
+      ∃ s2', spec.EndsWith s2 es k s2') : SimUp impl spec where
+  Idx := Unit
+  ord := noOrd
+  wf := noOrd.wf
+  R _ := R
+  Rc q _ _ := q.elim
+  init_sim q s1 h := by
+    obtain ⟨s2, h2, hR⟩ := init_sim q s1 h
+    exact ⟨(), s2, h2, hR⟩
+  step_sim _ s1 es s1' s2 hR hs := by
+    obtain ⟨s2', hp, hR'⟩ := step_sim s1 es s1' s2 hR hs
+    exact .inl ⟨(), s2', hp, hR'⟩
+  ends_sim _ s1 es k s1' s2 hR ht := by
+    obtain ⟨s2', he⟩ := ends_sim s1 es k s1' s2 hR ht
+    exact ⟨s2', he, fun q => q.elim⟩
+  after_call_sim q := q.elim
+
+def onDomain {impl spec : Sem E F Ev} (sim : SimUp impl spec) (D : F.Q → Prop) :
+    SimUp (impl.onDomain D) (spec.onDomain D) where
+  Idx := sim.Idx
+  ord := sim.ord
+  wf := sim.wf
+  R := sim.R
+  Rc := sim.Rc
+  init_sim q s1 h := by
+    obtain ⟨i, s2, h2, hR⟩ := sim.init_sim q s1 h.2
+    exact ⟨i, s2, ⟨h.1, h2⟩, hR⟩
+  step_sim i s1 es s1' s2 hR hs := by
+    rcases sim.step_sim i s1 es s1' s2 hR hs with ⟨i', s2', hp, hR'⟩ | h
+    · exact .inl ⟨i', s2', hp.toDomain, hR'⟩
+    · exact .inr h
+  ends_sim i s1 es k s1' s2 hR ht := by
+    obtain ⟨s2', he, hrc⟩ := sim.ends_sim i s1 es k s1' s2 hR ht.ofDomain
+    exact ⟨s2', he.toDomain, hrc⟩
+  after_call_sim := sim.after_call_sim
+
 def refl (S : Sem E F Ev) : SimUp S S where
   Idx := Unit
-  ord _ _ := False
-  wf := ⟨fun a => ⟨a, fun _ h => h.elim⟩⟩
+  ord := noOrd
+  wf := noOrd.wf
   R _ a b := b = a
   Rc _ a b := b = a
   init_sim q s1 h := ⟨(), s1, h, rfl⟩
@@ -293,8 +448,8 @@ variable {E F : Iface} {Ev : Type}
 
 def absorbUB_intro (P : UInt16 → Prop) (S : Sem E F Ev) : SimUp S (S.absorbUB P) where
   Idx := Unit
-  ord _ _ := False
-  wf := ⟨fun a => ⟨a, fun _ h => h.elim⟩⟩
+  ord := noOrd
+  wf := noOrd.wf
   R _ a b := b = some a
   Rc _ a b := b = some a
   init_sim q s1 h := ⟨(), some s1, ⟨s1, h, rfl⟩, rfl⟩
@@ -314,8 +469,8 @@ def absorbUB_intro (P : UInt16 → Prop) (S : Sem E F Ev) : SimUp S (S.absorbUB 
 def absorbUB_mono {P P' : UInt16 → Prop} (hP : ∀ l, P l → P' l) (S : Sem E F Ev) :
     SimUp (S.absorbUB P) (S.absorbUB P') where
   Idx := Unit
-  ord _ _ := False
-  wf := ⟨fun a => ⟨a, fun _ h => h.elim⟩⟩
+  ord := noOrd
+  wf := noOrd.wf
   R _ a b := b = a ∨ b = none
   Rc _ a b := b = a ∨ b = none
   init_sim q s1 h := ⟨(), s1, h, .inl rfl⟩
@@ -369,27 +524,45 @@ def SimUp.absorbUB {E F : Iface} {Ev : Type} {impl spec : Sem E F Ev}
 
 structure Refines {E F : Iface} {Ev : Type} (impl spec : Sem E F Ev) : Prop where
   total : impl.Total
+  accepts_mono : ∀ q, spec.accepts q → impl.accepts q
   sim : Nonempty (SimUp impl spec)
 
 namespace Refines
 
 variable {E F : Iface} {Ev : Type}
 
+theorem ofSim {impl spec : Sem E F Ev} (ht : impl.Total)
+    (hacc : ∀ q, spec.accepts q → impl.accepts q) (sim : SimUp impl spec) : Refines impl spec :=
+  ⟨ht, hacc, ⟨sim⟩⟩
+
 theorem refl {S : Sem E F Ev} (h : S.Total) : Refines S S :=
-  ⟨h, ⟨SimUp.refl S⟩⟩
+  ⟨h, fun _ ha => ha, ⟨SimUp.refl S⟩⟩
 
 theorem trans {M1 M2 M3 : Sem E F Ev} (h12 : Refines M1 M2) (h23 : Refines M2 M3) :
     Refines M1 M3 :=
-  ⟨h12.total, h12.sim.elim fun a => h23.sim.elim fun b => ⟨a.trans b⟩⟩
+  ⟨h12.total, fun q ha => h12.accepts_mono q (h23.accepts_mono q ha),
+    h12.sim.elim fun a => h23.sim.elim fun b => ⟨a.trans b⟩⟩
 
 theorem absorbUB {impl spec : Sem E F Ev} (h : Refines impl spec) (P : UInt16 → Prop) :
     Refines impl (spec.absorbUB P) :=
-  ⟨h.total, h.sim.elim fun a => ⟨a.absorbUB P⟩⟩
+  ⟨h.total, h.accepts_mono, h.sim.elim fun a => ⟨a.absorbUB P⟩⟩
 
 theorem absorbUB_mono {impl spec : Sem E F Ev} {P P' : UInt16 → Prop}
     (hP : ∀ l, P l → P' l) (h : Refines impl (spec.absorbUB P)) :
     Refines impl (spec.absorbUB P') :=
-  ⟨h.total, h.sim.elim fun a => ⟨a.trans (Sem.absorbUB_mono hP spec)⟩⟩
+  ⟨h.total, h.accepts_mono, h.sim.elim fun a => ⟨a.trans (Sem.absorbUB_mono hP spec)⟩⟩
+
+theorem onDomain {impl spec : Sem E F Ev} (h : Refines impl spec) (D : F.Q → Prop) :
+    Refines (impl.onDomain D) (spec.onDomain D) :=
+  ⟨h.total.onDomain D, fun q ha => ⟨h.accepts_mono q ha.1, ha.2⟩,
+    h.sim.elim fun a => ⟨a.onDomain D⟩⟩
+
+theorem accepted_init {impl spec : Sem E F Ev} (h : Refines impl spec) {q : F.Q}
+    (ha : spec.accepts q) : ∃ s1 s2, impl.init q s1 ∧ spec.init q s2 := by
+  obtain ⟨s1, h1⟩ := h.total.init_total q (h.accepts_mono q ha)
+  obtain ⟨sim⟩ := h.sim
+  obtain ⟨_, s2, h2, _⟩ := sim.init_sim q s1 h1
+  exact ⟨s1, s2, h1, h2⟩
 
 end Refines
 

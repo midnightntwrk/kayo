@@ -19,13 +19,16 @@ def toyHash : Hash
 
 instance : Arbitrary Req where
   arbitrary := do
-    let msg ← Gen.chooseNat 0 3
-    let modulus ← Gen.chooseNat 0 3
+    let msg ← arbitrary
+    let modulus ← arbitrary
     let key ← arbitrary
     pure ⟨⟨msg, modulus⟩, key⟩
 
 instance : Shrinkable Req where
-  shrink q := (shrink q.key).map fun k => { q with key := k }
+  shrink q :=
+    (shrink q.pubIo.msg).map (fun m => { q with pubIo := { q.pubIo with msg := m } }) ++
+    (shrink q.pubIo.modulus).map (fun m => { q with pubIo := { q.pubIo with modulus := m } }) ++
+    (shrink q.key).map fun k => { q with key := k }
 
 def spec (q : Req) : Obs := run toyHash undefDiv macProg [] q
 
@@ -82,7 +85,7 @@ def laws : List (String × Property) := [
   ("Stage 3 verifier rejects a forged claim for every nonzero challenge", forgedRejected)
 ]
 
-def guards : GuardDict := { nat := [0, 1, 65535, 65536, 65537] }
+def guards : GuardDict := { nat := [0, 1, 2, 3, 65535, 65536, 65537] }
 
 def runLaws (cfg : Config) : List Diagnostic :=
   laws.map fun (name, law) => falsifyLaw name { cfg with tests := 2000, guards } law

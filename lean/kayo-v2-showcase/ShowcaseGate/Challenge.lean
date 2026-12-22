@@ -13,6 +13,8 @@ public theorem CryptoSpec.stage0_adequate (H : Hash) (q : Req) :
       (stage0 H).EndsWith s (publicTrace (q.pubIo, commitDigest H q.key)) (.ret q (macSpec q)) s' :=
   sorry
 
+public theorem CryptoSpec.hashRO_satisfiable : ∃ H : Hash, HashROPremise H := sorry
+
 public theorem CryptoSpec.stage0_ct (H : Hash) :
     NonInterferent (stage0 H) (CryptoSpec.disclosed H) traceLeak := sorry
 

@@ -128,28 +128,26 @@ theorem verify_sound (hfri : FriFoldingPremise) (hro : HashROPremise H) {α : Na
 
 variable (H) in
 noncomputable def sim (hfri : FriFoldingPremise) (hro : HashROPremise H) (α : Fin p)
-    (hα : α.val ≠ 0) : SimUp (zkAir H α) (batched H) where
-  Idx := Unit
-  ord := noOrd
-  wf := noOrd.wf
-  R _ c e := ∃ rows, airEval H (e :: rows) = some c
-  Rc q _ _ := q.elim
-  init_sim q s1 h := by
-    obtain ⟨π, hv, rfl⟩ := h
-    exact ⟨(), boot q, rfl, π.rows,
-      verify_sound hfri hro (by rw [Nat.mod_eq_of_lt α.isLt]; exact hα) hv⟩
-  step_sim _ _ _ _ _ _ hs := hs.elim
-  ends_sim _ s1 es k s1' s2 hR ht := by
-    cases ht with
-    | call h => exact h.elim
-    | abort h => exact h.elim
-    | ret h =>
-      rename_i q o
-      obtain ⟨rows, hr⟩ := hR
-      obtain ⟨e', he⟩ := air_sound (opt macProg) q rows s2 s1 hr
-      cases h
-      exact ⟨e', he, fun _ hk => by cases hk⟩
-  after_call_sim q := q.elim
+    (hα : α.val ≠ 0) : SimUp (zkAir H α) (batched H) :=
+  SimUp.ofClosed
+    (R := fun c e => ∃ rows, airEval H (e :: rows) = some c)
+    (init_sim := by
+      intro q s1 h
+      obtain ⟨π, hv, rfl⟩ := h
+      exact ⟨boot q, rfl, π.rows,
+        verify_sound hfri hro (by rw [Nat.mod_eq_of_lt α.isLt]; exact hα) hv⟩)
+    (step_sim := fun _ _ _ _ _ hs => hs.elim)
+    (ends_sim := by
+      intro s1 es k s1' s2 hR ht
+      cases ht with
+      | call h => exact h.elim
+      | abort h => exact h.elim
+      | ret h =>
+        rename_i q o
+        obtain ⟨rows, hr⟩ := hR
+        obtain ⟨e', he⟩ := air_sound (opt macProg) q rows s2 s1 hr
+        cases h
+        exact ⟨e', he⟩)
 
 public theorem total (H : Hash) (α : Fin p) : (zkAir H α).Total where
   init_total q _ := by
@@ -171,7 +169,7 @@ theorem count_zero_le (n : Nat) :
     rw [List.finRange_succ, List.countP_cons, List.countP_map, h0]
     simp
 
-theorem holds_unit (n : Nat) (hn : 0 < n) :
+theorem holds_unit (n : Nat) [NeZero n] (hn : 0 < n) :
     ErrBound.Holds ⟨1, n, hn⟩ (badCount (fun α : Fin n => decide (α.val = 0)))
       (sampleSize (Fin n)) := by
   show badCount (fun α : Fin n => decide (α.val = 0)) * n ≤ 1 * sampleSize (Fin n)
@@ -183,7 +181,7 @@ theorem holds_unit (n : Nat) (hn : 0 < n) :
 public theorem sound_assuming (h_fri : FriFoldingPremise) (H : Hash) (h_ro : HashROPremise H) :
     ProbRef ε (zkAir H) (fun _ => batched H) :=
   ⟨fun α => decide (α.val = 0), fun α hα =>
-    ⟨total H α, ⟨sim H h_fri h_ro α (of_decide_eq_false hα)⟩⟩, holds_unit p ε.den_pos⟩
+    ⟨total H α, fun _ h => h, ⟨sim H h_fri h_ro α (of_decide_eq_false hα)⟩⟩, holds_unit p ε.den_pos⟩
 
 public theorem e2e_assuming (h_fri : FriFoldingPremise) (H : Hash) (h_ro : HashROPremise H) :
     ProbRef ε (zkAir H) (fun _ => (stage0 H).absorbUB (· = divZeroCode)) :=

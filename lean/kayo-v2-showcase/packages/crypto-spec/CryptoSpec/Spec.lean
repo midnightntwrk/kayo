@@ -1,7 +1,6 @@
 module
 
 public import CryptoSpec.Machine
-public import CryptoSpec.Domain
 
 @[expose] public section
 namespace CryptoSpec
