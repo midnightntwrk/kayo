@@ -1,4 +1,4 @@
-// 51 (Refusal): Declaring two rules with the same name without `override rule` must be refused (`shadowed-rule`).
+// 51 (Refusal): Declaring two rules with the same name in one machine must be refused (`shadowed-rule`).
 machine DupRule {
     tapes {
         x: U64,

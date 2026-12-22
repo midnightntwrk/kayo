@@ -1,10 +1,22 @@
-import lib::{Base};
+import lib::{CounterAbi, Base, double};
+use law_group lib::doubling@"1.0.0";
 
-machine Child refines Base {
-    rule double {
-        x: n => n * 2
+// Cross-module implementation of the imported `pub abi`.
+machine Child : CounterAbi {
+    tapes {
+        x: Int,
+    }
+
+    rule bump() {
+        x: n => double(n) - n + 1
     }
 }
+
+law double_zero: double(0) == 0 using doubling@"1.0.0" except { double_mono };
+
+refinement ChildRefinesBase : Child => Base {
+    observes = { bump };
+} using doubling@"1.0.0";
 
 test t {
     0

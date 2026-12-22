@@ -1,11 +1,11 @@
-machine Child refines Base {
-    rule bump {
-        x: 0 => 1,
-    }
+// Refusal: `using G@"ver"` must pin exactly the declared `law_group` version
+// (`law-group-version-mismatch`).
+fn double(x: Int) -> Int {
+    x + x
 }
 
-machine Base {
-    tapes {
-        x: Int,
-    }
+law_group arith@"1.0.0" {
+    law double_comm: forall x: Int. double(x) == x + x;
 }
+
+law double_even: forall x: Int. double(x) == 2 * x using arith@"2.0.0";

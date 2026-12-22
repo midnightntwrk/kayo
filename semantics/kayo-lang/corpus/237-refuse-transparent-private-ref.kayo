@@ -1,30 +1,13 @@
-// 237 (Refusal): A refinement that declares a `states` block does not produce traces of its base,
-// so `Trace<Sub>` is not accepted where `Trace<Base>` is expected (`type-mismatch`).
-machine Base {
-    tapes {
-        n: U8,
-    }
-
-    rule inc {
-        n: 0 => 1,
-    }
+// 237 (Refusal): a `pub transparent fn` may only reference `pub` declarations, builtins and locals;
+// `disclosed` leaks the private helper `mix` into its reviewed interface (`transparent-private-ref`).
+fn mix(x: U8) -> U8 {
+    U8::wrapping_add(x, 13)
 }
 
-machine Sub refines Base {
-    states {
-        Idle,
-        terminal Busy,
-    }
-
-    override rule inc: Idle -> Busy {
-        n: 0 => 1,
-    }
+pub transparent fn disclosed(x: U8) -> U8 {
+    mix(x)
 }
 
-query q(t: Trace<Base>) -> U8 {
-    t.last.tapes.n
-}
-
-test refuse_trace_sub_states {
-    q(Sub::init({ n: 0 }))
+test refuse_transparent_private_ref {
+    disclosed(1)
 }

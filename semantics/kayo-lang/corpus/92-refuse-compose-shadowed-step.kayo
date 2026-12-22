@@ -1,4 +1,4 @@
-// 92: Refusal — duplicate `rule` name without `override rule` (`shadowed-rule`).
+// 92: Refusal — duplicate `rule` name inside one machine (`shadowed-rule`).
 
 machine BadDup {
     tapes {

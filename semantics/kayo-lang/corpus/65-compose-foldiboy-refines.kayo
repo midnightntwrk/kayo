@@ -2,8 +2,9 @@
 // - `effect BusMem { fn read(addr: U16) -> U8; }` replaces `WaitingOp`/`WaitingImm` boilerplate!
 // - `machine Sm83 [BusMem]` calls `BusMem::read` directly (swappable with a Wasm Component hook!)
 // - `machine HardwareGb` handles `BusMem` inline via `handle c.step_instr() with BusMem => b`
-// - `machine ZkBatchedGb refines HardwareGb` with `override rule cycle()` (2 instrs/step)
-//   and `remove rule debug_poke;`.
+// - shared security-agnostic `abi GbAbi { rule cycle(); }` implemented by both `HardwareGb` and
+//   `ZkBatchedGb` (2 instrs/step); the hardware-only `debug_poke` stays outside the `abi`.
+// - standalone `refinement ZkRefinesHw : ZkBatchedGb => HardwareGb` observing only `cycle`.
 
 effect BusMem {
     fn read(addr: U16) -> U8;
@@ -52,7 +53,11 @@ tapes GbDevices {
     timer: Timer,
 }
 
-machine HardwareGb {
+pub abi GbAbi {
+    rule cycle();
+}
+
+machine HardwareGb : GbAbi {
     tapes {
         ..GbDevices,
         cycles: U64,
@@ -67,16 +72,20 @@ machine HardwareGb {
         let (c1, b1) = handle c.step_instr() with BusMem => b;
     }
 
+    // Hardware-only debug hook: not part of `GbAbi`, so no refinement may observe it.
     rule debug_poke() {
         timer: t => t.tick(1),
     }
 }
 
-machine ZkBatchedGb refines HardwareGb {
-    remove rule debug_poke;
+machine ZkBatchedGb : GbAbi {
+    tapes {
+        ..GbDevices,
+        cycles: U64,
+    }
 
-    // Genuinely distinct batched override: executes 2 instructions per zkVM step!
-    override rule cycle() {
+    // Genuinely distinct batched `cycle`: executes 2 instructions per zkVM step!
+    rule cycle() {
         cpu: c => c2,
         bus: b => b2,
         timer: t => t.tick(16),
@@ -85,6 +94,11 @@ machine ZkBatchedGb refines HardwareGb {
         let (c1, b1) = handle c.step_instr() with BusMem => b;
         let (c2, b2) = handle c1.step_instr() with BusMem => b1;
     }
+}
+
+// `allow_undef` omitted => empty set: every trap must match 1-for-1.
+refinement ZkRefinesHw : ZkBatchedGb => HardwareGb {
+    observes = { cycle };
 }
 
 test compose_foldiboy_refines {

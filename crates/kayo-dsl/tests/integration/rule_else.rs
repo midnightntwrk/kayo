@@ -4,8 +4,9 @@
 //!   `Err` / refutable mismatch / nested-`?` `PropNone` stuck in both / `Refused`) through
 //!   `CoreEval`, Native, Symbolic (and Lean when a toolchain is present).
 //! * `else_twins_are_named_ordered_and_tagged` checks the lowered `[R, twin_0, …]` layout.
-//! * `else_override_replaces_twins` checks that the sealed rule is one unit: `override rule R`
-//!   without an else clause leaves no twin and `remove rule R` removes the twins with it.
+//! * `else_twins_belong_to_their_own_machine_under_a_shared_abi` checks that else twins stay with
+//!   the machine that declares them: a second machine implementing the same `abi` without an else
+//!   clause gets no twin, and spec-only rules (with their twins) never leak into it.
 //! * `else_refusals` has one negative case per §1.4 refusal code.
 
 use std::path::PathBuf;
@@ -260,8 +261,12 @@ fn else_twins_are_named_ordered_and_tagged() {
     assert_eq!(rules("Gate"), vec![own("tick"), twin("broke", "tick", 0)]);
 }
 
-const OVERRIDE_SRC: &str = r"
-machine Base {
+const SHARED_ABI_SRC: &str = r"
+pub abi StepAbi {
+    rule step();
+}
+
+machine Base : StepAbi {
     tapes { x: Int, tag: Int, done: Bool }
     rule step {
         x: v,
@@ -279,22 +284,26 @@ machine Base {
     }
 }
 
-machine Plain refines Base {
-    override rule step {
+machine Plain : StepAbi {
+    tapes { x: Int, tag: Int, done: Bool }
+    rule step {
         x: v,
         tag: _ => 1,
         done: false => true,
     } where {
         requires v > 0;
     }
-    remove rule other;
+}
+
+refinement PlainRefinesBase : Plain => Base {
+    observes = { step };
 }
 ";
 
 #[test]
-fn else_override_replaces_twins() {
+fn else_twins_belong_to_their_own_machine_under_a_shared_abi() {
     let src = format!(
-        "{OVERRIDE_SRC}\ntest t {{\n    let a = Base::run({{ x: 0 - 1, tag: 0, done: false }});\n    \
+        "{SHARED_ABI_SRC}\ntest t {{\n    let a = Base::run({{ x: 0 - 1, tag: 0, done: false }});\n    \
          let b = Plain::run({{ x: 0 - 1, tag: 0, done: false }});\n    \
          (a.last.tapes.tag == 2) && (b.last.tapes.tag == 0) && (b.last.tapes.done == false)\n}}\n"
     );
@@ -310,13 +319,13 @@ fn else_override_replaces_twins() {
             .collect()
     };
     assert_eq!(names("Base"), vec!["step", "step__else0", "other", "other_fail"]);
-    // `override rule step` without an else clause drops `step__else0`; `remove rule other`
-    // drops `other_fail` with it.
+    // Implementing the same `abi` shares no rules: `Plain::step` has no else clause, so it gets
+    // no `step__else0` twin, and `Base`'s spec-only `other` / `other_fail` never reach `Plain`.
     assert_eq!(names("Plain"), vec!["step"]);
     // Base at x = -1: `step` is stuck and its twin (first enabled in order) fires with tag 2;
-    // Plain has no twins left, so x = -1 is stuck.
+    // Plain has no twins, so x = -1 is stuck.
     assert_eq!(eval_program(&core), EvalOutcome::Finished(Val::Bool(true)));
-    assert_all_legs_agree(&[case("override", src)]);
+    assert_all_legs_agree(&[case("shared-abi", src)]);
 }
 
 fn refusal_code(src: &str) -> Option<String> {

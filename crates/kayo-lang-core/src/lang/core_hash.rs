@@ -379,8 +379,16 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     for g in &program.law_groups {
         put(LAW_GROUP_HASHERS.entry(&g.name, g, &known));
     }
+    // A `use law_group` binding shares the `(LawGroup, name)` key with the `law_group` it
+    // activates. When that group is declared in this program, its digest (members, version and
+    // dependencies) is authoritative and the binding must not clobber it; the binding only fills
+    // the slot for a group declared elsewhere, and the first binding of a name wins.
+    let mut law_group_names: BTreeSet<&str> =
+        program.law_groups.iter().map(|g| g.name.as_str()).collect();
     for u in &program.use_law_groups {
-        put(USE_LAW_GROUP_HASHERS.entry(&u.name, u, &known));
+        if law_group_names.insert(u.name.as_str()) {
+            put(USE_LAW_GROUP_HASHERS.entry(&u.name, u, &known));
+        }
     }
     for r in &program.relations {
         put(RELATION_HASHERS.entry(&r.name, r, &known));
@@ -4552,6 +4560,64 @@ mod tests {
             const_nat_digest(&lin(&[], 0), &["N"]),
             const_nat_digest(&lin(&[("N", 1)], 0), &["N"])
         );
+    }
+
+    #[test]
+    fn use_law_group_never_clobbers_a_declared_law_group_digest() {
+        let src = r#"
+fn inc(x: U8) -> U8 { U8::wrapping_add(x, 1) }
+law_group arith@"1.0.0" {
+    law inc_ne: forall x: U8. inc(x) != x;
+    premise inc_mono: forall x: U8. x < 255 ==> inc(x) > x;
+}
+"#;
+        let declared = elaborate_spec(src)
+            .expect("law_group elaborates")
+            .into_data();
+        let key = (DeclNamespace::LawGroup, "arith".to_owned());
+        let alone = compute_digest_table(&declared);
+        let want = *alone.defs.get(&key).expect("declared law_group digest");
+        assert!(
+            alone.typed_deps[&key].contains_key(&fn_key("inc")),
+            "declared law_group depends on its member's callee"
+        );
+
+        // A merged multi-module program carries both the declaration and its `use` binding under
+        // the same `(LawGroup, name)` key, in either order of discovery.
+        let mut merged = declared.clone();
+        merged.use_law_groups.push(CoreUseLawGroup {
+            package: None,
+            module: "lib".to_owned(),
+            name: "arith".to_owned(),
+            version: "1.0.0".to_owned(),
+        });
+        let table = compute_digest_table(&merged);
+        assert_eq!(
+            table.defs.get(&key),
+            Some(&want),
+            "declared digest is authoritative"
+        );
+        assert_eq!(
+            table.typed_deps[&key], alone.typed_deps[&key],
+            "deps are not dropped"
+        );
+
+        // Without a declaration, the binding still owns the slot, and the first binding wins.
+        let mut used_only = merged.clone();
+        used_only.law_groups.clear();
+        used_only.use_law_groups.push(CoreUseLawGroup {
+            package: Some("other".to_owned()),
+            module: "m".to_owned(),
+            name: "arith".to_owned(),
+            version: "9.9.9".to_owned(),
+        });
+        let first = compute_digest_table(&used_only);
+        let mut single = used_only.clone();
+        single.use_law_groups.truncate(1);
+        let only = compute_digest_table(&single);
+        let got = first.defs.get(&key).expect("binding digest");
+        assert_ne!(got.semantic, want.semantic);
+        assert_eq!(Some(got), only.defs.get(&key));
     }
 
     fn fn_key(name: &str) -> DeclKey {

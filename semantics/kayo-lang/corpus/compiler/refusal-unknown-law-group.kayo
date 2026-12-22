@@ -1,5 +1,10 @@
-fn f() -> Int {
-    nope
+// Refusal: `import` binds names only, and `use law_group` must name a `law_group` declared by the
+// target module; laws never arrive ambiently (`unknown-law-group`).
+import stdlib::u256::{add_wrapping, mul_wrapping};
+use law_group stdlib::u256::ring@"1.0.0";
+
+fn double(x: Int) -> Int {
+    x + x
 }
 
-machine Child refines Missing {}
+law double_even: forall x: Int. double(x) == 2 * x using ring@"1.0.0";

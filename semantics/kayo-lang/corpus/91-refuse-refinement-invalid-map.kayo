@@ -1,6 +1,11 @@
-// 91: Refusal — `remove rule` with no matching base rule (`invalid-remove`).
+// 91: Refusal — a refinement `map` must relate `(Impl, Spec)` states in that order; `agree` is
+// declared over `(Spec, Impl)` (`refinement-invalid-map`).
 
-machine Base {
+pub abi TickAbi {
+    rule tick();
+}
+
+machine Spec : TickAbi {
     tapes {
         n: U64,
     }
@@ -9,10 +14,22 @@ machine Base {
     }
 }
 
-machine BadChild refines Base {
-    remove rule missing_step;
+machine Impl : TickAbi {
+    tapes {
+        n: U64,
+    }
+    rule tick() {
+        n: x => x + 1,
+    }
 }
 
-test refuse_compose_invalid_remove {
-    BadChild::init({ n: 0 }).tick()
+relation agree(spec: Spec, imp: Impl);
+
+refinement ImplRefinesSpec : Impl => Spec {
+    map = agree;
+    observes = { tick };
+}
+
+test refuse_refinement_invalid_map {
+    Impl::init({ n: 0 }).tick()
 }

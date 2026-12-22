@@ -1,0 +1,3 @@
+relation agree(a: U8, b: U8);
+
+fn check(a: U8, b: U8) -> Bool { agree(a, b) }

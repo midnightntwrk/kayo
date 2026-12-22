@@ -1,6 +1,11 @@
-// 90: Refusal — `override rule` with no matching base rule (`invalid-override`).
+// 90: Refusal — a refinement may only observe `abi` members and emitted events; `secret` is a
+// private tape of the implementation, not part of `TickAbi` (`refinement-invalid-observes`).
 
-machine Base {
+pub abi TickAbi {
+    rule tick();
+}
+
+machine Spec : TickAbi {
     tapes {
         n: U64,
     }
@@ -9,12 +14,21 @@ machine Base {
     }
 }
 
-machine BadChild refines Base {
-    override rule missing_step() {
-        n: x => x + 2,
+machine Impl : TickAbi {
+    tapes {
+        n: U64,
+        secret: U64,
+    }
+    rule tick() {
+        n: x => x + 1,
+        secret: s => s + 7,
     }
 }
 
-test refuse_compose_invalid_override {
-    BadChild::init({ n: 0 }).tick()
+refinement ImplRefinesSpec : Impl => Spec {
+    observes = { tick, secret };
+}
+
+test refuse_refinement_invalid_observes {
+    Impl::init({ n: 0, secret: 0 }).tick()
 }

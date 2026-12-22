@@ -1,6 +1,7 @@
-// 93: Refusal — `machine Child refines Missing` with undeclared base (`unknown-refines-base`).
+// 93: Refusal — refinement subjects must be fully applied machines; the const-`Nat` machine `Hw`
+// is named with an empty argument list `Hw<>` instead of `Hw<N>` (`refinement-invalid-subject`).
 
-machine BadRefines refines MissingBase {
+machine Hw<const N: Nat> {
     tapes {
         n: U64,
     }
@@ -9,6 +10,18 @@ machine BadRefines refines MissingBase {
     }
 }
 
-test refuse_compose_unknown_refines_base {
-    BadRefines::init({ n: 0 }).tick()
+machine Zk {
+    tapes {
+        n: U64,
+    }
+    rule tick() {
+        n: x => x + 1,
+    }
+}
+
+refinement ZkRefinesHw : Zk => Hw<> {
+}
+
+test refuse_refinement_invalid_subject {
+    Zk::init({ n: 0 }).tick()
 }

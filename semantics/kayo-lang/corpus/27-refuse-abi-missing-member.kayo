@@ -1,17 +1,21 @@
-// 27 (Refusal): `override rule` targeting a rule not in the base machine must be refused.
-machine Base {
+// 27 (Refusal): a machine declaring `: Abi` must implement every `abi` row; `ZkCounter` omits
+// `rule reset()` (`abi-missing-member`).
+pub abi CounterAbi {
+    rule inc();
+    rule reset();
+}
+
+machine Counter : CounterAbi {
     tapes { x: U64 }
     rule inc { x: v => v + 1 } where { requires v < 1; }
+    rule reset() { x: _ => 0 }
 }
 
-machine BadChild refines Base {
-    override rule nonexistent {
-        x: v => v + 2,
-    } where {
-        requires v < 1;
-    }
+machine ZkCounter : CounterAbi {
+    tapes { x: U64 }
+    rule inc { x: v => v + 2 } where { requires v < 1; }
 }
 
-test refuse_invalid_override {
-    BadChild::run({ x: 0 }).last.tapes
+test refuse_abi_missing_member {
+    ZkCounter::run({ x: 0 }).last.tapes
 }

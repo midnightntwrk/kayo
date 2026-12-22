@@ -1,9 +1,23 @@
-pub machine Base {
+pub abi CounterAbi {
+    rule bump();
+    law bump_grows: forall n: Int. n + 1 > n;
+}
+
+pub machine Base : CounterAbi {
     tapes {
         x: Int,
     }
 
-    rule bump {
+    rule bump() {
         x: n => n + 1
     }
+}
+
+pub fn double(n: Int) -> Int {
+    n * 2
+}
+
+pub law_group doubling@"1.0.0" {
+    law double_add: forall n: Int. double(n) == n + n;
+    premise double_mono: forall a: Int, b: Int. a <= b ==> double(a) <= double(b);
 }

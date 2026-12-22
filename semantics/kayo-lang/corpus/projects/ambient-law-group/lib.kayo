@@ -1,0 +1,7 @@
+pub fn double(n: Int) -> Int {
+    n * 2
+}
+
+pub law_group doubling@"1.0.0" {
+    law double_add: forall n: Int. double(n) == n + n;
+}

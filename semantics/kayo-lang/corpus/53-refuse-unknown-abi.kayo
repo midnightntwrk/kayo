@@ -1,10 +1,14 @@
-// 53 (Refusal): `machine Child refines UnknownBase` must be refused (`unknown-refines-base`).
-machine BadChild refines GhostBase {
+// 53 (Refusal): `machine Child : GhostAbi` names an undeclared `abi` (`unknown-abi`).
+machine BadChild : GhostAbi {
     tapes {
         x: U64,
     }
+
+    rule step() {
+        x: v => v + 1,
+    }
 }
 
-test refuse_unknown_refines_base {
+test refuse_unknown_abi {
     BadChild::run({ x: 0 })
 }

@@ -1,0 +1,8 @@
+import lib::{double};
+
+// `import` binds names only: `doubling` was never activated with `use law_group`.
+law double_zero: double(0) == 0 using doubling@"1.0.0";
+
+test t {
+    0
+}

@@ -1,12 +1,26 @@
-// 15: Machine refinement (`refines Base`) with `override rule` and `remove rule`.
+// 15: v2 machine refinement surface (no inheritance: shared `abi`s + standalone `refinement`s):
+// - a security-agnostic, type-generic `abi` with `fn` / `rule` rows and an `abi` law;
+// - machines implementing it via `machine Name : Abi<T>` and `machine Name<const N: Nat> : Abi<T>`;
+// - standalone `refinement`s with `map`, `observes`, `allow_undef`, abi-bounded and
+//   refinement-bounded generic parameters, and `using G@"ver" except { L }`;
+// - a `law_group` carrying a `premise`, a `#[proof_only] relation`, a plain `relation`, and an
+//   opt-in `pub transparent fn` disclosure projection.
 enum Op { Legacy, Inc }
 
-machine BaseVm {
+// Shared interface: no secrecy or taint attributes, only signatures and laws.
+pub abi CounterAbi<T> {
+    fn total() -> T;
+    rule run_inc();
+    law inc_grows: forall n: U64. n < 100 ==> n + 1 > n;
+}
+
+pub machine BaseVm : CounterAbi<U64> {
     tapes {
         ops: List<Op>,
         acc: U64,
     }
 
+    // Spec-only opcode: not part of `CounterAbi`, so no refinement can observe it.
     rule run_legacy {
         ops: [Op::Legacy, rest @ ..] => rest,
         acc: a => a + 100,
@@ -16,17 +30,107 @@ machine BaseVm {
         ops: [Op::Inc, rest @ ..] => rest,
         acc: a => a + 1,
     }
-}
 
-machine FastVm refines BaseVm {
-    remove rule run_legacy;
-
-    override rule run_inc {
-        ops: [Op::Inc, rest @ ..] => rest,
-        acc: a => a + 10,
+    rule total() -> U64 {
+        acc: a,
+    } where {
+        a
     }
 }
 
-test refines_override_remove {
-    FastVm::run({ ops: [Op::Inc, Op::Inc, Op::Legacy], acc: 0 }).last.tapes
+// Fixed-point implementation: `acc` is kept in tenths, and the legacy opcode is not implemented.
+pub machine FastVm : CounterAbi<U64> {
+    tapes {
+        ops: List<Op>,
+        acc: U64,
+    }
+
+    rule run_inc {
+        ops: [Op::Inc, rest @ ..] => rest,
+        acc: a => a + 10,
+    }
+
+    rule total() -> U64 {
+        acc: a,
+    } where {
+        descale(a)
+    }
+}
+
+// Batched implementation parameterised by a const `Nat` lane count `N`.
+pub machine BatchedVm<const N: Nat> : CounterAbi<U64> {
+    tapes {
+        ops: List<Op>,
+        acc: U64,
+    }
+
+    rule run_inc {
+        ops: [Op::Inc, rest @ ..] => rest,
+        acc: a => a + 10,
+    }
+
+    rule total() -> U64 {
+        acc: a,
+    } where {
+        descale(a)
+    }
+}
+
+// Generic lane buffer with no `abi`: a refinement may still relate two of its instances.
+machine LaneBuf<const N: Nat> {
+    tapes {
+        width: U64,
+    }
+
+    rule keep() {
+        width: w => w,
+    }
+}
+
+// Opt-in disclosure projection: its body is part of the reviewed interface.
+pub transparent fn descale(acc: U64) -> U64 {
+    acc / 10
+}
+
+law_group scaling@"1.0.0" {
+    law descale_step: forall a: U64. a < 1000 ==> descale(a + 10) == descale(a) + 1;
+    premise descale_mono: forall a: U64, b: U64. a <= b ==> descale(a) <= descale(b);
+}
+
+law descale_zero: descale(0) == 0 using scaling@"1.0.0" except { descale_mono };
+
+premise descale_ten: descale(10) == 1;
+
+premise descale_twenty: descale(20) == 2 using scaling@"1.0.0";
+
+// Abstraction relations, defined in sidecar Lean and never callable from executable code.
+#[proof_only] relation scaled(fast: FastVm, base: BaseVm);
+
+relation same_ops(batched: BatchedVm<4>, base: BaseVm);
+
+refinement FastRefinesBase : FastVm => BaseVm {
+    map = scaled;
+    observes = { total, run_inc };
+    allow_undef = { div_zero };
+} using scaling@"1.0.0" except { descale_mono };
+
+refinement BatchedRefinesBase : BatchedVm<4> => BaseVm {
+    map = same_ops;
+    observes = { total };
+};
+
+refinement AnyRefinesBase<S: CounterAbi<U64>> : S => BaseVm {
+    observes = { run_inc };
+}
+
+refinement Chain<R1: BatchedVm<3 + 1> => FastVm, R2: FastVm => BaseVm> : BatchedVm<4> => BaseVm {
+    observes = { total };
+}
+
+refinement WideLanes : LaneBuf<2 * 4> => LaneBuf<8 - 4> {
+}
+
+test abi_refinement_v2 {
+    let fast = FastVm::run({ ops: [Op::Inc, Op::Inc, Op::Legacy], acc: 0 });
+    (fast.last.tapes, descale(fast.last.tapes.acc))
 }

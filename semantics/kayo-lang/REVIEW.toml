@@ -81,12 +81,6 @@ status = "approved"
 commit = "1f507f0a"
 reviewer = "Sebastien Guillemot"
 
-[cases.15-refines-override-remove]
-blake3 = "751a68a901f4e97e6c92c23078f98bd0293fd671be288974df42a283cc548c22"
-status = "approved"
-commit = "1f507f0a"
-reviewer = "Sebastien Guillemot"
-
 [cases.16-extern-hook-and-law]
 blake3 = "4c11e9cab42b8b0346b5219782eee17f15151e511dedbd7d268328f07272c7a2"
 status = "approved"
@@ -149,12 +143,6 @@ reviewer = "Sebastien Guillemot"
 
 [cases.26-refuse-query-in-where]
 blake3 = "b912333989486f9fbd3f69ebb26a8f86fa17849d068db747032378a843675a92"
-status = "approved"
-commit = "1f507f0a"
-reviewer = "Sebastien Guillemot"
-
-[cases.27-refuse-invalid-override]
-blake3 = "7963845f9cfbfeeb63b89e2aa46b6f63382c6c3bdc24b34ec0f567934b99c9d7"
 status = "approved"
 commit = "1f507f0a"
 reviewer = "Sebastien Guillemot"
@@ -299,18 +287,6 @@ reviewer = "Sebastien Guillemot"
 
 [cases.51-refuse-shadowed-rule]
 blake3 = "b9d0f5090e1dfa3d1f20e97c901b39162d8c9c7afe545e8c12ff946f68b1bc44"
-status = "approved"
-commit = "1f507f0a"
-reviewer = "Sebastien Guillemot"
-
-[cases.52-refuse-invalid-remove]
-blake3 = "7d3f9f535d448c09dfd0e432a846fd077724a7f137b7eb93621e5a66dd6a8f2b"
-status = "approved"
-commit = "1f507f0a"
-reviewer = "Sebastien Guillemot"
-
-[cases.53-refuse-unknown-refines-base]
-blake3 = "ffab1d63a8f28e9f81182490411cd410398c907d0c30f064457c563c6538b5b6"
 status = "approved"
 commit = "1f507f0a"
 reviewer = "Sebastien Guillemot"

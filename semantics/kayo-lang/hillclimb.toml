@@ -144,9 +144,9 @@ file = "corpus/14-input-driven-rules.kayo"
 expect = "ok:struct(Tapes{acc: int(22)})"
 
 [[program]]
-id = "15-refines-override-remove"
-file = "corpus/15-refines-override-remove.kayo"
-expect = "ok:struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])})"
+id = "15-abi-refinement-v2"
+file = "corpus/15-abi-refinement-v2.kayo"
+expect = "ok:tuple(struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])}), int(2))"
 
 [[program]]
 id = "16-extern-hook-and-law"
@@ -217,9 +217,9 @@ file = "corpus/26-refuse-query-in-where.kayo"
 expect = "refused:query-in-where"
 
 [[program]]
-id = "27-refuse-invalid-override"
-file = "corpus/27-refuse-invalid-override.kayo"
-expect = "refused:invalid-override"
+id = "27-refuse-abi-missing-member"
+file = "corpus/27-refuse-abi-missing-member.kayo"
+expect = "refused:abi-missing-member"
 
 [[program]]
 id = "28-refuse-undeclared-hook"
@@ -352,14 +352,14 @@ file = "corpus/51-refuse-shadowed-rule.kayo"
 expect = "refused:shadowed-rule"
 
 [[program]]
-id = "52-refuse-invalid-remove"
-file = "corpus/52-refuse-invalid-remove.kayo"
-expect = "refused:invalid-remove"
+id = "52-refuse-abi-signature-mismatch"
+file = "corpus/52-refuse-abi-signature-mismatch.kayo"
+expect = "refused:abi-signature-mismatch"
 
 [[program]]
-id = "53-refuse-unknown-refines-base"
-file = "corpus/53-refuse-unknown-refines-base.kayo"
-expect = "refused:unknown-refines-base"
+id = "53-refuse-unknown-abi"
+file = "corpus/53-refuse-unknown-abi.kayo"
+expect = "refused:unknown-abi"
 
 [[program]]
 id = "54-refuse-unknown-tapes-group"
@@ -553,14 +553,14 @@ file = "corpus/89-refuse-compose-emit-without-header.kayo"
 expect = "refused:emit-without-event-tape"
 
 [[program]]
-id = "90-refuse-compose-invalid-override"
-file = "corpus/90-refuse-compose-invalid-override.kayo"
-expect = "refused:invalid-override"
+id = "90-refuse-refinement-invalid-observes"
+file = "corpus/90-refuse-refinement-invalid-observes.kayo"
+expect = "refused:refinement-invalid-observes"
 
 [[program]]
-id = "91-refuse-compose-invalid-remove"
-file = "corpus/91-refuse-compose-invalid-remove.kayo"
-expect = "refused:invalid-remove"
+id = "91-refuse-refinement-invalid-map"
+file = "corpus/91-refuse-refinement-invalid-map.kayo"
+expect = "refused:refinement-invalid-map"
 
 [[program]]
 id = "92-refuse-compose-shadowed-step"
@@ -568,9 +568,9 @@ file = "corpus/92-refuse-compose-shadowed-step.kayo"
 expect = "refused:shadowed-rule"
 
 [[program]]
-id = "93-refuse-compose-unknown-refines-base"
-file = "corpus/93-refuse-compose-unknown-refines-base.kayo"
-expect = "refused:unknown-refines-base"
+id = "93-refuse-refinement-invalid-subject"
+file = "corpus/93-refuse-refinement-invalid-subject.kayo"
+expect = "refused:refinement-invalid-subject"
 
 [[program]]
 id = "94-refuse-duplicate-nonterminal"
@@ -1345,19 +1345,19 @@ file = "corpus/235-refuse-match-bits-width.kayo"
 expect = "refused:bits-width-mismatch"
 
 [[program]]
-id = "236-refuse-trace-sub-removed-rule"
-file = "corpus/236-refuse-trace-sub-removed-rule.kayo"
-expect = "refused:type-mismatch"
+id = "236-refuse-transparent-partial-fn"
+file = "corpus/236-refuse-transparent-partial-fn.kayo"
+expect = "refused:transparent-partial-fn"
 
 [[program]]
-id = "237-refuse-trace-sub-states"
-file = "corpus/237-refuse-trace-sub-states.kayo"
-expect = "refused:type-mismatch"
+id = "237-refuse-transparent-private-ref"
+file = "corpus/237-refuse-transparent-private-ref.kayo"
+expect = "refused:transparent-private-ref"
 
 [[program]]
-id = "238-refuse-trace-sub-emits"
-file = "corpus/238-refuse-trace-sub-emits.kayo"
-expect = "refused:type-mismatch"
+id = "238-refuse-proof-only-relation-in-exec"
+file = "corpus/238-refuse-proof-only-relation-in-exec.kayo"
+expect = "refused:proof-only-relation-in-exec"
 
 [[program]]
 id = "239-refuse-list-as-trace"
@@ -1587,6 +1587,12 @@ id = "visibility-public-refines"
 files = ["corpus/projects/public-refines/lib.kayo", "corpus/projects/public-refines/public-refines.kayo"]
 entry = "public-refines.kayo"
 expect = "ok:ok"
+
+[[program]]
+id = "visibility-ambient-law-group"
+files = ["corpus/projects/ambient-law-group/lib.kayo", "corpus/projects/ambient-law-group/ambient-law-group.kayo"]
+entry = "ambient-law-group.kayo"
+expect = "refused:unknown-law-group"
 
 [[program]]
 id = "visibility-private-tokens"
@@ -2161,14 +2167,14 @@ file = "corpus/compiler/refusal-inline-unknown-token-type.kayo"
 expect = "refused:type-mismatch"
 
 [[program]]
-id = "refusal-refines-after-unresolved"
-file = "corpus/compiler/refusal-refines-after-unresolved.kayo"
-expect = "refused:unresolved-name"
+id = "refusal-unknown-law-group"
+file = "corpus/compiler/refusal-unknown-law-group.kayo"
+expect = "refused:unknown-law-group"
 
 [[program]]
-id = "refusal-refines-forward-order"
-file = "corpus/compiler/refusal-refines-forward-order.kayo"
-expect = "refused:unknown-refines-base"
+id = "refusal-law-group-version-mismatch"
+file = "corpus/compiler/refusal-law-group-version-mismatch.kayo"
+expect = "refused:law-group-version-mismatch"
 
 [[program]]
 id = "refusal-generic-enum-concrete-arg-type"
@@ -2221,14 +2227,14 @@ file = "corpus/compiler/refusal-grammar-guard-tail-expr.kayo"
 expect = "refused:parse-error"
 
 [[program]]
-id = "refusal-cyclic-refines-before-typecheck"
-file = "corpus/compiler/refusal-cyclic-refines-before-typecheck.kayo"
-expect = "refused:cyclic-refines"
+id = "refusal-abi-arity-mismatch"
+file = "corpus/compiler/refusal-abi-arity-mismatch.kayo"
+expect = "refused:abi-arity-mismatch"
 
 [[program]]
-id = "refusal-forward-refines-write-type-mismatch"
-file = "corpus/compiler/refusal-forward-refines-write-type-mismatch.kayo"
-expect = "refused:type-mismatch"
+id = "refusal-refinement-invalid-allow-undef"
+file = "corpus/compiler/refusal-refinement-invalid-allow-undef.kayo"
+expect = "refused:refinement-invalid-allow-undef"
 
 [[program]]
 id = "refusal-tapes-group-cycle"
@@ -2286,8 +2292,8 @@ compiler_cases = [
     { file = "corpus/compiler/unknown-method.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-str-op.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/unknown-trace-method.kayo", expect = "type-mismatch" },
+    { file = "compiler-refusals/abi-not-an-abi.kayo", expect = "abi-not-an-abi" },
     { file = "compiler-refusals/builtin-width-unsupported.kayo", expect = "builtin-width-unsupported" },
-    { file = "compiler-refusals/cyclic-refines.kayo", expect = "cyclic-refines" },
     { file = "compiler-refusals/duplicate-rule.kayo", expect = "duplicate-rule" },
     { file = "compiler-refusals/effect-in-closure.kayo", expect = "effect-in-closure" },
     { file = "compiler-refusals/effect-in-quantifier.kayo", expect = "effect-in-quantifier" },
@@ -2300,14 +2306,17 @@ compiler_cases = [
     { file = "compiler-refusals/else-on-input-rule.kayo", expect = "else-on-input-rule" },
     { file = "compiler-refusals/else-on-irrefutable-let.kayo", expect = "else-on-irrefutable-let" },
     { file = "compiler-refusals/invalid-float-literal.kayo", expect = "invalid-float-literal" },
-    { file = "compiler-refusals/linear-generic-violation.kayo", expect = "linear-generic-violation" },
     { file = "compiler-refusals/invalid-scanner-machine.kayo", expect = "invalid-scanner-machine" },
+    { file = "compiler-refusals/linear-generic-violation.kayo", expect = "linear-generic-violation" },
     { file = "compiler-refusals/linear-shadowing.kayo", expect = "linear-shadowing" },
     { file = "compiler-refusals/linear-with-hook-bind.kayo", expect = "linear-already-consumed" },
     { file = "compiler-refusals/nested-else.kayo", expect = "nested-else" },
+    { file = "compiler-refusals/polymorphic-const-recursion.kayo", expect = "polymorphic-const-recursion" },
+    { file = "compiler-refusals/relation-in-exec.kayo", expect = "relation-in-exec" },
     { file = "compiler-refusals/reserved-rule-suffix.kayo", expect = "reserved-rule-suffix" },
     { file = "compiler-refusals/stale-stuck-optout.kayo", expect = "stale-stuck-optout" },
     { file = "compiler-refusals/unhandled-variant.kayo", expect = "unhandled-variant" },
+    { file = "compiler-refusals/unknown-law-group-member.kayo", expect = "unknown-law-group-member" },
     { file = "corpus/compiler/unbound-quantifier-list.kayo", expect = "unbound-quantifier-list" },
     { file = "corpus/compiler/unlowered-expression.kayo", expect = "unlowered-expression" },
     { file = "corpus/compiler/world2-cycle.kayo", expect = "world2-cycle" },
@@ -2713,9 +2722,15 @@ cases = ["64-pipe-and-soacs"]
 [[obligation]]
 id = "compose:foldiboy-refines"
 category = "Machines & Effects"
-description = "One-shot `effect` inline handling (`handle c.step() with BusMem => b`), `machine refines`, `override rule`, and `remove rule`"
+description = "One-shot `effect` inline handling (`handle c.step() with BusMem => b`), shared `abi GbAbi` implemented by two machines, and a standalone `refinement` observing only `abi` members"
 cases = ["65-compose-foldiboy-refines"]
-rules = ["fn::eval_handle_effect_expr", "fn::replace_sealed_rule", "fn::remove_sealed_rule"]
+rules = ["fn::eval_handle_effect_expr"]
+
+[[obligation]]
+id = "machines:abi-refinement-v2"
+category = "Machines & Effects"
+description = "Security-agnostic `abi` (plain, type-generic, const-`Nat`-generic) implemented by `machine Name : Abi` and `machine Name<const N: Nat> : Abi`, standalone `refinement` with `map` / `observes` / `allow_undef`, abi-bounded and refinement-bounded parameters, `law_group` + `premise`, `use law_group`, `using ... except`, `#[proof_only] relation`, and `pub transparent fn`"
+cases = ["15-abi-refinement-v2", "33-flagship-mini-sm83", "65-compose-foldiboy-refines", "visibility-public-refines", "visibility-ambient-law-group"]
 
 [[obligation]]
 id = "compose:ecs-pool-pruning"
@@ -2824,6 +2839,21 @@ cases = ["107-match-var-shadow-binds"]
 # All 34 static refusal obligations (100% check.rs + compose.rs coverage)
 
 [[obligation]]
+id = "refusal:abi-arity-mismatch"
+category = "Static Refusals"
+refusals = ["abi-arity-mismatch"]
+
+[[obligation]]
+id = "refusal:abi-missing-member"
+category = "Static Refusals"
+refusals = ["abi-missing-member"]
+
+[[obligation]]
+id = "refusal:abi-signature-mismatch"
+category = "Static Refusals"
+refusals = ["abi-signature-mismatch"]
+
+[[obligation]]
 id = "refusal:affine-unconsumed"
 category = "Static Refusals"
 refusals = ["affine-unconsumed"]
@@ -2854,14 +2884,9 @@ category = "Static Refusals"
 refusals = ["invalid-law-domain"]
 
 [[obligation]]
-id = "refusal:invalid-override"
+id = "refusal:law-group-version-mismatch"
 category = "Static Refusals"
-refusals = ["invalid-override"]
-
-[[obligation]]
-id = "refusal:invalid-remove"
-category = "Static Refusals"
-refusals = ["invalid-remove"]
+refusals = ["law-group-version-mismatch"]
 
 [[obligation]]
 id = "refusal:linear-already-consumed"
@@ -2909,6 +2934,11 @@ category = "Static Refusals"
 refusals = ["private-submachine-tape"]
 
 [[obligation]]
+id = "refusal:proof-only-relation-in-exec"
+category = "Static Refusals"
+refusals = ["proof-only-relation-in-exec"]
+
+[[obligation]]
 id = "refusal:query-in-where"
 category = "Static Refusals"
 refusals = ["query-in-where"]
@@ -2917,6 +2947,26 @@ refusals = ["query-in-where"]
 id = "refusal:readonly-tape-mutation"
 category = "Static Refusals"
 refusals = ["readonly-tape-mutation"]
+
+[[obligation]]
+id = "refusal:refinement-invalid-allow-undef"
+category = "Static Refusals"
+refusals = ["refinement-invalid-allow-undef"]
+
+[[obligation]]
+id = "refusal:refinement-invalid-map"
+category = "Static Refusals"
+refusals = ["refinement-invalid-map"]
+
+[[obligation]]
+id = "refusal:refinement-invalid-observes"
+category = "Static Refusals"
+refusals = ["refinement-invalid-observes"]
+
+[[obligation]]
+id = "refusal:refinement-invalid-subject"
+category = "Static Refusals"
+refusals = ["refinement-invalid-subject"]
 
 [[obligation]]
 id = "refusal:result-try-in-rule"
@@ -2939,9 +2989,29 @@ category = "Static Refusals"
 refusals = ["transition-from-terminal-state"]
 
 [[obligation]]
+id = "refusal:transparent-partial-fn"
+category = "Static Refusals"
+refusals = ["transparent-partial-fn"]
+
+[[obligation]]
+id = "refusal:transparent-private-ref"
+category = "Static Refusals"
+refusals = ["transparent-private-ref"]
+
+[[obligation]]
 id = "refusal:undeclared-hook"
 category = "Static Refusals"
 refusals = ["undeclared-hook"]
+
+[[obligation]]
+id = "refusal:unknown-abi"
+category = "Static Refusals"
+refusals = ["unknown-abi"]
+
+[[obligation]]
+id = "refusal:unknown-law-group"
+category = "Static Refusals"
+refusals = ["unknown-law-group"]
 
 [[obligation]]
 id = "refusal:unknown-law-machine"
@@ -2962,11 +3032,6 @@ refusals = ["unknown-pool-machine"]
 id = "refusal:unknown-precedence-ctor"
 category = "Static Refusals"
 refusals = ["unknown-precedence-ctor"]
-
-[[obligation]]
-id = "refusal:unknown-refines-base"
-category = "Static Refusals"
-refusals = ["unknown-refines-base"]
 
 [[obligation]]
 id = "refusal:unknown-submachine-rule"
@@ -3228,14 +3293,14 @@ cases = [
 [[obligation]]
 id = "regression:three-pass-checker-and-guard-parity"
 category = "Static Checker Parity"
-description = "Self-hosted 3-pass check.kayo (resolve -> typecheck -> declaration-order structural checks) matches Rust multi-error ordering, token type checks, generic-enum/effect-op arg & return types, refines/tapes-group cycles & cross-module refines, type-existence/arity validation, and grammar guard syntax & typing"
+description = "Self-hosted 3-pass check.kayo (resolve -> typecheck -> declaration-order structural checks) matches Rust multi-error ordering, token type checks, generic-enum/effect-op arg & return types, v2 `abi` arity, `refinement` `allow_undef`, `law_group` scoping & versions, tapes-group cycles, cross-module `pub abi` + `use law_group`, type-existence/arity validation, and grammar guard syntax & typing"
 cases = [
     "refusal-token-regex-after-type-error",
     "refusal-inline-token-regex-after-unknown-nt",
     "refusal-unknown-token-type",
     "refusal-inline-unknown-token-type",
-    "refusal-refines-after-unresolved",
-    "refusal-refines-forward-order",
+    "refusal-unknown-law-group",
+    "refusal-law-group-version-mismatch",
     "refusal-generic-enum-concrete-arg-type",
     "refusal-effect-op-arg-type",
     "refusal-grammar-guard-unresolved",
@@ -3246,8 +3311,8 @@ cases = [
     "refusal-grammar-typed-call-arg-type",
     "refusal-grammar-byte-read-len-type",
     "refusal-grammar-guard-tail-expr",
-    "refusal-cyclic-refines-before-typecheck",
-    "refusal-forward-refines-write-type-mismatch",
+    "refusal-abi-arity-mismatch",
+    "refusal-refinement-invalid-allow-undef",
     "refusal-tapes-group-cycle",
     "refusal-unknown-fn-param-type",
     "refusal-generic-arity-mismatch",
@@ -3255,6 +3320,7 @@ cases = [
     "refusal-generic-enum-ctor-mismatch",
     "tokens-dfa-large-valid",
     "visibility-public-refines",
+    "visibility-ambient-law-group",
 ]
 
 [coverage]

@@ -162,6 +162,7 @@ test full_surface_eager_consts_machine_and_hooks {
     let m = new CoreMachine {
         name: "Counter",
         emits_ty: Option::Some(CoreTy::Atom("Int")),
+        abi: Option::None,
         refines_base: Option::None,
         tape_decls: [
             new CoreTape { name: "x", ty: CoreTy::Atom("Int"), is_readonly: false },
@@ -262,6 +263,7 @@ test machine_try_none_rolls_back_rule {
     let m = new CoreMachine {
         name: "Drain",
         emits_ty: Option::None,
+        abi: Option::None,
         refines_base: Option::None,
         tape_decls: [
             new CoreTape { name: "src", ty: opt_int, is_readonly: false },
@@ -340,6 +342,7 @@ test full_program_orders_machine_states_by_declaration {
         machines: [new CoreMachine {
             name: "M",
             emits_ty: Option::None,
+            abi: Option::None,
             refines_base: Option::None,
             tape_decls: [],
             state_decls: [Variant::Unit("Zeta"), Variant::Unit("Alpha")],

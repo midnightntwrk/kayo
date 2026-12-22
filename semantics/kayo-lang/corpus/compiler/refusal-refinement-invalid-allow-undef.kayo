@@ -1,12 +1,24 @@
-// Refusal: forward `refines` still typechecks child tape writes in Pass 2 before Pass 3 ordering (`type-mismatch`).
-machine Child refines Base {
-    rule r {
-        x: 0 => true
+// Refusal: each `allow_undef` label may be listed once (`refinement-invalid-allow-undef`).
+machine Spec {
+    tapes {
+        x: U64,
+    }
+
+    rule step() {
+        x: v => v,
     }
 }
 
-machine Base {
+machine Impl {
     tapes {
-        x: Int,
+        x: U64,
     }
+
+    rule step() {
+        x: v => v,
+    }
+}
+
+refinement ImplRefinesSpec : Impl => Spec {
+    allow_undef = { div_zero, div_zero };
 }

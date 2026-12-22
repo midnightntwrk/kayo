@@ -1,5 +1,7 @@
-// 33 (Flagship): Foldiboy-style mini-SM83 with `tapes` spread, `bits!` codec, `ZkSm83` refinement,
-// and a 2-trace differential `query` verifying final register equivalence while comparing cycle cost!
+// 33 (Flagship): Foldiboy-style mini-SM83 with `tapes` spread, `bits!` codec, a shared security-agnostic
+// `abi Sm83Abi` implemented by both the hardware `Sm83` and the zkVM `ZkSm83`, a standalone
+// `refinement ZkRefinesSm83 : ZkSm83 => Sm83`, and a 2-trace differential `query` verifying final
+// register equivalence while comparing cycle cost!
 enum Op {
     Nop,
     Ld { dst: U8, src: U8 },
@@ -26,7 +28,12 @@ fn read_reg(r: U8, a: U8, b: U8) -> U8 {
     if (r == 0) { a } else { b }
 }
 
-machine Sm83 emits CpuEvent {
+// Shared, security-agnostic interface: both CPUs expose exactly one observable step.
+pub abi Sm83Abi {
+    rule exec_step();
+}
+
+machine Sm83 : Sm83Abi emits CpuEvent {
     tapes {
         ..Sm83Regs,
         rom: List<U8>,
@@ -51,9 +58,14 @@ machine Sm83 emits CpuEvent {
     }
 }
 
-// Refined zkVM target: virtualized `Add` runs in 2 cycles instead of 8.
-machine ZkSm83 refines Sm83 {
-    override rule exec_step {
+// zkVM target implementing the same `abi`: virtualized `Add` runs in 2 cycles instead of 8.
+machine ZkSm83 : Sm83Abi emits CpuEvent {
+    tapes {
+        ..Sm83Regs,
+        rom: List<U8>,
+    }
+
+    rule exec_step {
         rom: [raw, rest @ ..] => rest,
         pc: p => p + 1,
         a: av => match (sm83_op_decode(raw)?) {
@@ -72,11 +84,32 @@ machine ZkSm83 refines Sm83 {
     }
 }
 
-query total_cycles(trace: Trace<Sm83>) -> U64 {
-    List::fold(trace, 0, |acc, step| match (step.event) {
+// Abstraction relation (discharged in Lean): the zkVM and the hardware agree on every
+// architectural register. It is a declaration only, so it can never run in executable code.
+relation regs_agree(zk: ZkSm83, hw: Sm83);
+
+// Standalone refinement: only the `abi` step is observed; cycle-cost `Tick` events are deliberately
+// left unobserved because the zkVM is allowed to be cheaper. `allow_undef` is omitted, so every trap
+// must match 1-for-1.
+refinement ZkRefinesSm83 : ZkSm83 => Sm83 {
+    map = regs_agree;
+    observes = { exec_step };
+}
+
+fn add_tick(acc: U64, ev: Option<CpuEvent>) -> U64 {
+    match (ev) {
         Option::Some(CpuEvent::Tick { cycles }) => acc + cycles,
         _ => acc,
-    })
+    }
+}
+
+// `Trace<ZkSm83>` is not a `Trace<Sm83>`: sharing an `abi` never implies trace subtyping.
+query total_cycles(trace: Trace<Sm83>) -> U64 {
+    List::fold(trace, 0, |acc, step| add_tick(acc, step.event))
+}
+
+query zk_total_cycles(trace: Trace<ZkSm83>) -> U64 {
+    List::fold(trace, 0, |acc, step| add_tick(acc, step.event))
 }
 
 // Multi-trace differential query: compares base vs zkVM refinement on the same ROM!
@@ -84,7 +117,7 @@ query compare_refinement(base: Trace<Sm83>, zk: Trace<ZkSm83>) -> (Bool, (U64, U
     let same_regs = (base.last.tapes.a == zk.last.tapes.a)
                  && (base.last.tapes.b == zk.last.tapes.b)
                  && (base.last.tapes.pc == zk.last.tapes.pc);
-    (same_regs, (total_cycles(base), total_cycles(zk)))
+    (same_regs, (total_cycles(base), zk_total_cycles(zk)))
 }
 
 test flagship_mini_sm83 {

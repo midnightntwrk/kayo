@@ -1,37 +1,25 @@
-// 238 (Refusal): A refinement that declares a different `emits` type does not produce traces of its base,
-// so `Trace<Sub>` is not accepted where `Trace<Base>` is expected (`type-mismatch`).
-enum EvA {
-    Tick,
+// 238 (Refusal): a `#[proof_only] relation` is an existential proof witness with no executable body,
+// so calling it from an executable `fn` is refused (`proof-only-relation-in-exec`).
+pub abi TickAbi {
+    rule tick();
 }
 
-enum EvB {
-    Tock,
-}
-
-machine Base emits EvA {
+machine Spec : TickAbi {
     tapes {
         n: U8,
     }
 
-    rule inc {
-        n: 0 => 1,
-    } where {
-        emit EvA::Tick;
+    rule tick() {
+        n: x => x,
     }
 }
 
-machine Sub refines Base emits EvB {
-    override rule inc {
-        n: 0 => 1,
-    } where {
-        emit EvB::Tock;
-    }
+#[proof_only] relation agree(a: U8, b: U8);
+
+fn check_agree(a: U8, b: U8) -> Bool {
+    agree(a, b)
 }
 
-query q(t: Trace<Base>) -> U8 {
-    t.last.tapes.n
-}
-
-test refuse_trace_sub_emits {
-    q(Sub::init({ n: 0 }))
+test refuse_proof_only_relation_in_exec {
+    check_agree(1, 1)
 }

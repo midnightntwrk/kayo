@@ -1,16 +1,15 @@
-// Refusal: cyclic `refines` is caught in Pass 1 before typechecking (`cyclic-refines`).
-machine A refines B {
-    tapes {
-        x: Int,
-    }
-
-    rule r {
-        x: 0 => true
-    }
+// Refusal: `abi ChipAbi<const W: Nat>` takes one const-`Nat` argument, but `Wide` supplies two
+// (`abi-arity-mismatch`).
+pub abi ChipAbi<const W: Nat> {
+    rule verify();
 }
 
-machine B refines A {
+machine Wide<const N: Nat> : ChipAbi<N, N> {
     tapes {
-        y: Int,
+        ok: Bool,
+    }
+
+    rule verify() {
+        ok: b => b,
     }
 }

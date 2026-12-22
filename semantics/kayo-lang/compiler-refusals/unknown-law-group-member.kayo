@@ -1,0 +1,7 @@
+fn inc(x: U8) -> U8 { U8::wrapping_add(x, 1) }
+
+law_group arith@"1.0.0" {
+    law inc_ne: forall x: U8. inc(x) != x;
+}
+
+law twice: forall x: U8. inc(inc(x)) != inc(x) using arith@"1.0.0" except { inc_mono };

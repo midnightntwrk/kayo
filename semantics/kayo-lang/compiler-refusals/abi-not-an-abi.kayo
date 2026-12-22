@@ -1,0 +1,6 @@
+struct Regs { a: U8 }
+
+machine Cpu : Regs {
+    tapes { a: U8 }
+    rule step() { a: v => v, }
+}

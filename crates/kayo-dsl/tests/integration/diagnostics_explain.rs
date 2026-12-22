@@ -79,6 +79,23 @@ fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
             }
         }
     }
+    // The v2 static checker (`abi` conformance, `refinement`, transparency, `law_group` scoping)
+    // emits through a local `refuse("code", span, msg)` wrapper around `LangError::refusal`.
+    let v2_checker = std::fs::read_to_string(crates.join("kayo-lang-core/src/lang/check.rs"))
+        .expect("read check.rs");
+    let mut rest = v2_checker.as_str();
+    while let Some(at) = rest.find("refuse(") {
+        rest = &rest[at + "refuse(".len()..];
+        let arg = rest.trim_start();
+        if let Some(lit) = arg.strip_prefix('"')
+            && let Some(end) = lit.find('"')
+        {
+            codes.insert(lit[..end].to_owned());
+        }
+    }
+    // Selected by `#[proof_only]`-ness before being passed to `refuse`.
+    codes.insert("proof-only-relation-in-exec".to_owned());
+    codes.insert("relation-in-exec".to_owned());
     let pattern =
         include_str!("../../../../semantics/kayo-lang/corpus/148-refuse-invalid-ctor-pattern.kayo");
     let err = elaborate_spec(pattern).expect_err("constructor pattern mismatch");

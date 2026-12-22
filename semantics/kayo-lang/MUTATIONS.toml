@@ -123,22 +123,6 @@ misunderstanding = "`fn ... requires cond` ignores false precondition instead of
   replace = "if false && !req_ok {\n                EvalFlow::Refused(\"fn-requires-failed\")"
 
 [[mutation]]
-id = "override-rule-ignored"
-misunderstanding = "`override rule` keeps the base rule instead of replacing it"
-  [[mutation.edit]]
-  file = "eval.kayo"
-  find = "if r.name == target {\n            List::concat([new_r], rest)"
-  replace = "if r.name == target {\n            List::concat([r], rest)"
-
-[[mutation]]
-id = "remove-rule-ignored"
-misunderstanding = "`remove rule` fails to delete the inherited rule"
-  [[mutation.edit]]
-  file = "eval.kayo"
-  find = "if r.name == target {\n            rest"
-  replace = "if r.name == target {\n            List::concat([r], rest)"
-
-[[mutation]]
 id = "pool-pruning-skipped"
 misunderstanding = "`Pool<M>` forgets to auto-prune sub-machines reaching a `terminal` state"
   [[mutation.edit]]
@@ -299,24 +283,8 @@ misunderstanding = "`bits![...]` whose field widths do not sum to the source int
   replace = "if false && sum_bit_fields(bs) != exp_w {"
 
 [[mutation]]
-id = "invalid-override-accepted"
-misunderstanding = "`override rule` targeting a missing base rule is silently accepted"
-  [[mutation.edit]]
-  file = "check.kayo"
-  find = "if is_ov && !Map::contains(rules, rname) {"
-  replace = "if false && is_ov && !Map::contains(rules, rname) {"
-
-[[mutation]]
-id = "invalid-remove-accepted"
-misunderstanding = "`remove rule` targeting a missing base rule is silently accepted"
-  [[mutation.edit]]
-  file = "check.kayo"
-  find = "            KMachineItem::RemoveRule(rname) => if !Map::contains(rules, rname) {"
-  replace = "            KMachineItem::RemoveRule(rname) => if false && !Map::contains(rules, rname) {"
-
-[[mutation]]
 id = "shadowed-rule-allowed"
-misunderstanding = "duplicate rule name without `override rule` is silently accepted"
+misunderstanding = "a duplicate rule name inside one machine is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
   find = "else if !is_ov && Map::contains(rules, rname) {\n                    Result::Err(\"shadowed-rule\")"
@@ -383,8 +351,8 @@ id = "mixed-grammar-style-allowed"
 misunderstanding = "mixing top-level grammar rules with named nonterminal blocks is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                    let _ = (if has_nt && has_top {"
-  replace = "                    let _ = (if false && has_nt && has_top {"
+  find = "                let _ = (if has_nt && has_top {"
+  replace = "                let _ = (if false && has_nt && has_top {"
 
 [[mutation]]
 id = "duplicate-nonterminal-allowed"
@@ -635,36 +603,92 @@ misunderstanding = "`handle` arm rule calls are not arity-checked"
   replace = "fn_args: acc.fn_args }"
 
 [[mutation]]
-id = "trace-refines-exact"
-misunderstanding = "`Trace<Sub>` is never accepted as `Trace<Base>`"
+id = "abi-missing-member-accepted"
+misunderstanding = "a machine declaring `: Abi` may omit an `abi` row"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "=> machine_subsumes_loop(sub, sup, env, 16),"
-  replace = "=> sub == sup,"
+  find = "Option::None => Result::Err(\"abi-missing-member\"),"
+  replace = "Option::None => Result::Ok(()),"
 
 [[mutation]]
-id = "trace-refinement-remove-rule-ignored"
-misunderstanding = "a refinement that removes a rule still produces traces of its base"
+id = "abi-signature-unchecked"
+misunderstanding = "an implementing rule may change the parameter or return types of its `abi` row"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "KMachineItem::States(_) | KMachineItem::RemoveRule(_) => true,"
-  replace = "KMachineItem::States(_) => true,"
+  find = "if all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret {"
+  replace = "if true || (all_params(rule_params_vec(ops)) == want_ps && v2_unit_if_none(oret) == want_ret) {"
 
 [[mutation]]
-id = "trace-refinement-states-ignored"
-misunderstanding = "a refinement that declares a `states` block still produces traces of its base"
+id = "unknown-abi-accepted"
+misunderstanding = "`machine M : Missing` with an undeclared `abi` is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "KMachineItem::States(_) | KMachineItem::RemoveRule(_) => true,"
-  replace = "KMachineItem::RemoveRule(_) => true,"
+  find = "                Result::Err(\"unknown-abi\")"
+  replace = "                Result::Ok(([], [], []))"
 
 [[mutation]]
-id = "trace-refinement-emits-ignored"
-misunderstanding = "a refinement that declares a different `emits` type still produces traces of its base"
+id = "refinement-observes-unchecked"
+misunderstanding = "a refinement may observe private state that is not an `abi` member or emitted event"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "Option::Some(b) => b != t,"
-  replace = "Option::Some(b) => false && b != t,"
+  find = "|| List::fold(observes, false, |bad, o| bad || !list_contains_str(valid, o))"
+  replace = "|| false"
+
+[[mutation]]
+id = "refinement-map-order-ignored"
+misunderstanding = "a refinement `map` may relate `(Spec, Impl)` instead of `(Impl, Spec)` states"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "[i, s] => if v2_is_state_of(i, imp) && v2_is_state_of(s, spec) {"
+  replace = "[i, s] => if true {"
+
+[[mutation]]
+id = "refinement-subject-arity-unchecked"
+misunderstanding = "a const-`Nat` machine may be named as a refinement subject without its arguments"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(md) => if List::len(v2_machine_sig(md).0) == List::len(args) {"
+  replace = "Option::Some(md) => if true {"
+
+[[mutation]]
+id = "transparent-partial-accepted"
+misunderstanding = "`transparent partial fn` is accepted although a transparent body must terminate"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "KTopItem::Fn(KFnDecl::TransparentPartialFn(_, _, _, _, _, _, _)) => Result::Err(\"transparent-partial-fn\"),"
+  replace = "KTopItem::Fn(KFnDecl::TransparentPartialFn(_, _, _, _, _, _, _)) => Result::Ok(()),"
+
+[[mutation]]
+id = "transparent-private-ref-accepted"
+misunderstanding = "a `pub transparent fn` body may reference private declarations"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Result::Err(\"transparent-private-ref\")"
+  replace = "Result::Ok(())"
+
+[[mutation]]
+id = "proof-only-relation-exec-allowed"
+misunderstanding = "a `#[proof_only] relation` may be called from executable code"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Result::Err(\"proof-only-relation-in-exec\")"
+  replace = "Result::Ok(())"
+
+[[mutation]]
+id = "law-group-version-unchecked"
+misunderstanding = "`using G@\"ver\"` may pin a version other than the declared `law_group` version"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some((ver, members)) => if ver != v {"
+  replace = "Option::Some((ver, members)) => if false && ver != v {"
+
+[[mutation]]
+id = "allow-undef-duplicates-accepted"
+misunderstanding = "a refinement may list the same `allow_undef` label twice"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "} else if has_dup_str(undefs, Set::empty()) {"
+  replace = "} else if false {"
 
 [[mutation]]
 id = "bits-width-unchecked-u16"
@@ -695,8 +719,8 @@ id = "enum-machine-namespace-split"
 misunderstanding = "a `machine` may share its name with an `enum` or `struct`"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "let type_like = prefixed_names(keys, \"type:\", \"machine:\", \"hook:\");"
-  replace = "let type_like = prefixed_names(keys, \"type:\", \"hook:\", \"hook:\");"
+  find = "let type_like = List::concat(prefixed_names(keys, \"type:\", \"machine:\", \"hook:\"), prefixed_names(keys, \"abi:\", \"abi:\", \"abi:\"));"
+  replace = "let type_like = List::concat(prefixed_names(keys, \"type:\", \"hook:\", \"hook:\"), prefixed_names(keys, \"abi:\", \"abi:\", \"abi:\"));"
 
 [[mutation]]
 id = "decreases-measure-unchecked"

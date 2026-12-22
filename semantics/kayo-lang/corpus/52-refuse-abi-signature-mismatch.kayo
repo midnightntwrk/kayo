@@ -1,18 +1,19 @@
-// 52 (Refusal): `remove rule` targeting a rule not present in the base machine must be refused (`invalid-remove`).
-machine Base {
+// 52 (Refusal): an `abi` row and its implementing rule must agree on parameter and return types;
+// `Ticker::tick` drops the `by: U64` parameter (`abi-signature-mismatch`).
+pub abi StepAbi {
+    rule tick(by: U64);
+}
+
+machine Ticker : StepAbi {
     tapes {
         x: U64,
     }
 
-    rule inc {
+    rule tick() {
         x: v => v + 1,
     }
 }
 
-machine BadChild refines Base {
-    remove rule nonexistent;
-}
-
-test refuse_invalid_remove {
-    BadChild::run({ x: 0 })
+test refuse_abi_signature_mismatch {
+    Ticker::run({ x: 0 })
 }
