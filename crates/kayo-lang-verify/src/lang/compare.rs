@@ -3746,7 +3746,10 @@ fn core_batch_fuel_is_independent_of_chunk_boundaries() {
     let run = |jobs| core_batch_with_jobs(&core, &tests, &BTreeMap::new(), jobs);
     let one = run(1);
     assert_eq!(one, run(4));
-    assert_eq!(one[1], EvalOutcome::Refused("call-fuel-exhausted".into()));
+    assert_eq!(
+        one[1],
+        EvalOutcome::Incomplete("call-fuel-exhausted".into())
+    );
     assert_eq!(
         crate::lang::core_eval::eval_program_all_tests(&core)[1].1,
         one[1]

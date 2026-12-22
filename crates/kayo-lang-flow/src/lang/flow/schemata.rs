@@ -509,8 +509,16 @@ mod tests {
                     };
                     let expected = grade(&campaign, false);
                     assert_eq!(expected.0.len(), count);
-                    assert!(expected.0.iter().all(|entry| entry.holds
-                        && matches!(entry.status.as_str(), "killed" | "static_refused")));
+                    let bad: Vec<_> = expected
+                        .0
+                        .iter()
+                        .filter(|entry| {
+                            !(entry.holds
+                                && matches!(entry.status.as_str(), "killed" | "static_refused"))
+                        })
+                        .map(|e| (e.id.as_str(), e.status.as_str(), e.holds, e.detail.as_deref()))
+                        .collect();
+                    assert!(bad.is_empty(), "{spec} unexpected curated mutant statuses: {bad:?}");
                     assert_eq!((expected.1.killed, expected.1.total), (8, 8));
                     campaign.hunt(&base, &loaded, &baseline, &edits, deps);
                     let native_ids: Vec<_> = campaign

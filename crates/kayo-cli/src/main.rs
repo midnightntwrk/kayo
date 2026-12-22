@@ -3520,9 +3520,9 @@ mod tests {
     use super::{
         CacheBypass, CheckArgs, CheckManifestKind, Cli, CliError, Command, DslAction, DslArgs,
         KoreAction, KoreArgs, RunArgs, SearchModeArg, classify_check_manifest, dispatch,
-        dispatch_kore, native_run_is_clean, parse_human_duration, parse_wasm_hook_spec,
-        resolve_check_cache, run_check, run_command, run_dsl, run_symbolic,
-        select_check_mutations,
+        dispatch_kore, enforce_check_lockfile_policy, native_run_is_clean, parse_human_duration,
+        parse_wasm_hook_spec, reject_ignored_compare_flags, resolve_check_cache, run_check,
+        run_command, run_dsl, run_dsl_compare, run_symbolic, select_check_mutations,
     };
 
     fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
