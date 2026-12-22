@@ -4,23 +4,31 @@
 //! 2. `contract-diff.kayo` (with `--base`): Reviewed contract items only;
 //! 3. `chain.html`: self-contained report, byte-identical across runs over the same inputs;
 //! 4. with `--crdt-dir`, an immutable `signoffs/<blake3>.toml` [`SignOffRecord`] for the
-//!    [`kayo_cas_core::v2::EdgeCert`] of the comparator run, refused when that certificate is
-//!    revoked in `revocations/`.
+//!    [`kayo_cas_core::v2::EdgeCert`] of the comparator run, appended to the persisted (and,
+//!    under a `kayo.lock` `min_checkpoint`, anchored) transparency log. The CRDT directory is
+//!    first merged into the log under an exclusive lock, and the sign-off is refused when the
+//!    certificate or its verdict is revoked in the log, when the run is not an accepted,
+//!    sandboxed, 6-kernel live run, or when a root refinement fails a `Q0`–`Q7` gate.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use kayo_cas_core::v2::{
-    EdgeCert, ObligationKey, SignOffRecord, read_crdt_dir, write_signoff_crdt_toml,
+    EdgeCert, LogEvent, SignOffRecord, TransparencyLog, V2Error, read_crdt_dir,
+    write_signoff_crdt_toml,
 };
 use serde::Serialize;
 
 use crate::CliError;
 use crate::chain_html::{ChainReport, render};
+use crate::comparator_gate::sandbox_problem;
 use crate::contract_diff::{ContractDiff, contract_diff};
 use crate::refine_cmd::{Subject, SubjectArgs, evaluate};
-use crate::trust_ledger::{LedgerInputs, LedgerSummary, TrustLedger, build_ledger, load_anchors};
+use crate::tlog_cmd::{WriteLock, checkpoint_pin, log_err, log_path, min_checkpoint, open_log};
+use crate::trust_ledger::{
+    LedgerInputs, LedgerSummary, TrustLedger, build_ledger, load_anchors, qualified_premise,
+};
 use crate::v2_pkg::{b3_bytes, load_package};
 
 /// Command-line arguments for `kayo sign-off`.
@@ -41,6 +49,9 @@ pub struct SignOffArgs {
     /// Git/jj CRDT directory receiving `signoffs/<blake3>.toml`.
     #[arg(long)]
     pub crdt_dir: Option<PathBuf>,
+    /// Transparency log (default `<crdt-dir>/transparency-log.ndjson`).
+    #[arg(long, requires = "crdt_dir")]
+    pub log: Option<PathBuf>,
     /// Signer identity recorded in the CRDT sign-off.
     #[arg(long, default_value = "kayo-sign-off")]
     pub signer: String,
@@ -74,6 +85,12 @@ pub struct SignOffReport {
     /// `EdgeCert` digest of the comparator run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cert_digest: Option<String>,
+    /// Verdict digest of the certificate (the `kayo revoke --scope verdict` target).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict_digest: Option<String>,
+    /// Transparency-log checkpoint after the sign-off (`<tree_size>:<sha256 root hex>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
     /// CRDT sign-off record path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signoff: Option<PathBuf>,
@@ -91,56 +108,112 @@ fn write(dir: &Path, name: &str, text: &str, out: &mut Vec<Artifact>) -> Result<
     Ok(())
 }
 
+/// Conditions of the certificate: qualified premises (`pkg::group::premise`), executed hooks
+/// (`hook:pkg::Effect`), and unproved laws and refinements.
+fn cert_premises(ledger: &TrustLedger) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in &ledger.assumed {
+        match a.kind.as_str() {
+            "premise" if a.package == "chain" => out.push(a.name.clone()),
+            "premise" => out.push(format!(
+                "{}::{}",
+                a.package,
+                qualified_premise(a.law_group.as_deref(), &a.name)
+            )),
+            "hook" if a.edges.iter().any(|e| e == "HOOK_EXEC") => {
+                out.push(format!("hook:{}::{}", a.package, a.name));
+            }
+            _ => {}
+        }
+    }
+    for u in &ledger.unproved {
+        out.push(format!(
+            "unproved:{}:{}::{}",
+            u.kind,
+            u.package,
+            qualified_premise(u.law_group.as_deref(), &u.name)
+        ));
+    }
+    out
+}
+
 fn edge_cert(subject: &Subject, ledger: &TrustLedger) -> Option<EdgeCert> {
-    let run = subject.comparator.as_ref().filter(|r| r.accepted)?;
+    let run = subject.comparator.as_deref().filter(|r| r.accepted)?;
     let six = run.six?;
-    let premises: Vec<String> = ledger
-        .assumed
-        .iter()
-        .filter(|a| a.kind == "premise")
-        .map(|a| a.name.clone())
-        .collect();
     Some(six.to_edge_cert(
-        ObligationKey::Generic,
+        subject.obligation,
         subject.pins.clone(),
         run.kernels_passed.clone(),
-        premises,
+        cert_premises(ledger),
     ))
 }
 
 /// Fails closed before anything is written when a CRDT sign-off is not allowed.
 fn check_crdt(
     args: &SignOffArgs,
+    subject: &Subject,
+    log: &TransparencyLog,
     crdt: &Path,
     cert: Option<&EdgeCert>,
     ledger: &TrustLedger,
 ) -> Result<(), CliError> {
+    let refuse = |why: String| Err(CliError::PolicyViolation(why));
     let Some(cert) = cert else {
-        return Err(CliError::PolicyViolation(
+        return refuse(
             "CRDT sign-off requires an accepted live comparator run with a frozen 6-tuple"
                 .to_owned(),
-        ));
+        );
     };
-    let digest = cert.digest();
     let snapshot = read_crdt_dir(crdt)
         .map_err(|e| CliError::PolicyViolation(format!("CRDT directory: {e}")))?;
-    if snapshot.revocations.iter().any(|r| r.revokes(cert)) {
-        return Err(CliError::PolicyViolation(format!(
-            "certificate {digest} is permanently revoked; refusing to sign off"
-        )));
+    log.merge_crdt(&snapshot).map_err(|e| log_err(&e))?;
+    log.refresh().map_err(|e| log_err(&e))?;
+    if log.is_cert_revoked(cert) || snapshot.revocations.iter().any(|r| r.revokes(cert)) {
+        return refuse(format!(
+            "certificate {} (verdict {}) is permanently revoked; refusing to sign off",
+            cert.digest(),
+            cert.verdict_digest()
+        ));
+    }
+    let Some(run) = subject.comparator.as_deref() else {
+        return refuse("CRDT sign-off requires a comparator run".to_owned());
+    };
+    if let Some(p) = sandbox_problem(run.sandboxed) {
+        return refuse(format!("CRDT sign-off requires a sandboxed run: {p}"));
+    }
+    if !run.signable() {
+        return refuse(format!(
+            "CRDT sign-off requires an accepted, sandboxed, paranoid 6-kernel live run (mode={}, paranoid={}, kernels {})",
+            run.mode, run.paranoid, run.kernel_score
+        ));
+    }
+    if let Some(a) = subject.adequacy.iter().find(|a| !a.complete) {
+        let open: Vec<String> = a
+            .gates
+            .iter()
+            .filter(|g| g.status == "failed" || g.status == "missing")
+            .map(|g| format!("{} {}", g.gate, g.status))
+            .collect();
+        return refuse(format!(
+            "CRDT sign-off requires every Q0-Q7 adequacy gate of refinement `{}`: {}",
+            a.refinement,
+            open.join(", ")
+        ));
     }
     if ledger.summary.anchored_stale > 0 && !args.allow_stale_anchors {
-        return Err(CliError::PolicyViolation(format!(
+        return refuse(format!(
             "{} stale [[anchor]] record(s); refresh them or pass --allow-stale-anchors",
             ledger.summary.anchored_stale
-        )));
+        ));
     }
     Ok(())
 }
 
-/// Writes the immutable `signoffs/<blake3>.toml` record binding `cert` to the artifacts.
+/// Writes the immutable `signoffs/<blake3>.toml` record binding `cert` to the artifacts and
+/// appends it to the transparency log.
 fn write_signoff(
     crdt: &Path,
+    log: &TransparencyLog,
     signer: &str,
     cert: &EdgeCert,
     artifacts: &[Artifact],
@@ -153,8 +226,12 @@ fn write_signoff(
         let _ = write!(comment, "{}={}", a.file, a.digest);
     }
     let record = SignOffRecord::new(cert, signer, comment);
-    write_signoff_crdt_toml(crdt, &record)
-        .map_err(|e| CliError::InvalidArgument(format!("CRDT sign-off: {e}")))
+    let path = write_signoff_crdt_toml(crdt, &record)
+        .map_err(|e| CliError::InvalidArgument(format!("CRDT sign-off: {e}")))?;
+    match log.append(LogEvent::SignOff(record)) {
+        Ok(_) | Err(V2Error::Duplicate(_)) => Ok(path),
+        Err(e) => Err(log_err(&e)),
+    }
 }
 
 /// Builds and writes the sign-off artifacts.
@@ -164,7 +241,7 @@ fn write_signoff(
 /// certificate, without an accepted comparator run, or over stale anchors; other
 /// [`CliError`]s on elaboration, gate, or I/O failure.
 pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
-    let subject = evaluate(&args.subject)?;
+    let subject = evaluate(&args.subject, true)?;
     let anchors = args
         .anchor
         .iter()
@@ -173,8 +250,9 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
     let ledger = build_ledger(&LedgerInputs {
         package: subject.package.as_deref(),
         roots: &subject.roots,
-        comparator: subject.comparator.as_ref(),
+        comparator: subject.comparator.as_deref(),
         discharges: &subject.discharges,
+        tie: subject.tie.as_ref(),
         anchors: &anchors,
     })?;
     let diff = match (&args.base, subject.package.as_deref()) {
@@ -188,9 +266,17 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
     };
     let cert = edge_cert(&subject, &ledger);
     let cert_digest = cert.as_ref().map(|c| c.digest().to_string());
-    if let Some(crdt) = &args.crdt_dir {
-        check_crdt(args, crdt, cert.as_ref(), &ledger)?;
-    }
+    let verdict_digest = cert.as_ref().map(|c| c.verdict_digest().to_string());
+    let crdt = match &args.crdt_dir {
+        Some(dir) => {
+            let path = log_path(dir, args.log.as_deref());
+            let lock = WriteLock::acquire(&path)?;
+            let log = open_log(&path, min_checkpoint(&args.subject.path)?)?;
+            check_crdt(args, &subject, &log, dir, cert.as_ref(), &ledger)?;
+            Some((dir, log, lock))
+        }
+        None => None,
+    };
 
     let mut artifacts = Vec::new();
     let ledger_text = ledger.to_toml()?;
@@ -206,17 +292,21 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
         ledger: &ledger,
         ledger_digest: &ledger_digest,
         diff: diff.as_ref(),
-        comparator: subject.comparator.as_ref(),
+        comparator: subject.comparator.as_deref(),
         pins: &subject.pin_views(),
         cert_digest: cert_digest.as_deref(),
     });
     write(&args.out_dir, "chain.html", &html, &mut artifacts)?;
     artifacts.sort_by(|a, b| a.file.cmp(&b.file));
 
-    let signoff = match (&args.crdt_dir, &cert) {
-        (Some(crdt), Some(cert)) => Some(write_signoff(crdt, &args.signer, cert, &artifacts)?),
-        _ => None,
+    let (signoff, checkpoint) = match (&crdt, &cert) {
+        (Some((dir, log, _lock)), Some(cert)) => (
+            Some(write_signoff(dir, log, &args.signer, cert, &artifacts)?),
+            Some(checkpoint_pin(log)?),
+        ),
+        _ => (None, None),
     };
+    drop(crdt);
     Ok(SignOffReport {
         schema: "kayo-v2-signoff",
         subject: title,
@@ -224,6 +314,8 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
         summary: ledger.summary.clone(),
         artifacts,
         cert_digest,
+        verdict_digest,
+        checkpoint,
         signoff,
         contract_diff: diff,
     })
@@ -235,7 +327,7 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
 /// Returns the errors of [`build`] and JSON failures.
 pub fn run(args: &SignOffArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let report = build(args)?;
-    let ok = report.verdict != "rejected";
+    let ok = report.verdict == "accepted" || report.verdict == "unverified";
     if json_output {
         let mut out = serde_json::to_string_pretty(&report)?;
         out.push('\n');
@@ -244,19 +336,26 @@ pub fn run(args: &SignOffArgs, json_output: bool) -> Result<(bool, String), CliE
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "sign-off {}: {} (proved={} assumed={} anchored={} stale={})",
+        "sign-off {}: {} (proved={} assumed={} unproved={} anchored={} stale={})",
         report.subject,
         report.verdict.to_uppercase(),
         report.summary.proved,
         report.summary.assumed,
+        report.summary.unproved,
         report.summary.anchored,
         report.summary.anchored_stale
     );
     for a in &report.artifacts {
-        let _ = writeln!(out, "  {} {}", a.digest, args.out_dir.join(&a.file).display());
+        let _ = writeln!(out, "  {} {}", a.digest, a.file);
     }
     if let Some(c) = &report.cert_digest {
         let _ = writeln!(out, "  EdgeCert b3:{c}");
+    }
+    if let Some(v) = &report.verdict_digest {
+        let _ = writeln!(out, "  verdict b3:{v}");
+    }
+    if let Some(c) = &report.checkpoint {
+        let _ = writeln!(out, "  log checkpoint {c}");
     }
     if let Some(p) = &report.signoff {
         let _ = writeln!(out, "  CRDT sign-off {}", p.display());

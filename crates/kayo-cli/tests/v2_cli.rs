@@ -51,9 +51,41 @@ fn kayo_ok(args: &[&str], lean: bool) -> Value {
     })
 }
 
+/// Runs `kayo` and returns `(clean_exit, stdout JSON, stderr)`.
+fn kayo_json(args: &[&str], lean: bool) -> (bool, Value, String) {
+    let out = kayo_raw(args, lean);
+    let json = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (out.success(), json, out.stderr_lossy())
+}
+
 fn lean_available() -> bool {
     kayo_process::run(&ProcessSpec::new("lake").arg("--version")).is_ok_and(|o| o.success())
         && repo_root().join("lean/kayo-v2-showcase/.lake").is_dir()
+}
+
+/// Copies the showcase gate and its `../kayo-prelude`, `../kayo-plausible` dependencies under
+/// Cargo's target tmpdir (Lake's sandbox hides `/tmp` and `/home`) and returns the gate JSON.
+fn showcase_copy(root: &TempDir) -> PathBuf {
+    let lean = root.path().join("lean");
+    fs::create_dir_all(&lean).expect("mkdir");
+    for dir in ["kayo-v2-showcase", "kayo-prelude", "kayo-plausible"] {
+        let out = kayo_process::run(
+            &ProcessSpec::new("cp")
+                .arg("-a")
+                .arg(repo_root().join("lean").join(dir))
+                .arg(&lean),
+        )
+        .expect("cp");
+        assert!(out.success(), "cp {dir}: {}", out.stderr_lossy());
+    }
+    lean.join("kayo-v2-showcase/comparator-showcase.json")
+}
+
+fn target_tmp() -> TempDir {
+    tempfile::Builder::new()
+        .prefix("kayo-v2-cli")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("target tempdir")
 }
 
 fn s(p: &Path) -> &str {
@@ -179,6 +211,7 @@ fn selftest_prims_json_has_zero_divergences() {
     for leg in report["legs"].as_array().expect("legs") {
         assert_eq!(leg["status"], "ok", "{leg:#}");
     }
+    assert_eq!(report["verdict"], "PASS (8/8)", "{report:#}");
 }
 
 #[test]
@@ -256,7 +289,11 @@ fn resolve_explain_classifies_drop_in_recheck_and_breaking() {
             ..DEFAULT_MATH
         },
     );
-    let r = resolve(&signature, &old);
+    let (clean, r, _) = kayo_json(
+        &["resolve", "--explain", s(&signature), "--against", s(&old), "--json"],
+        false,
+    );
+    assert!(!clean, "a Breaking resolution exits non-zero");
     assert_eq!(r["verdict"], "Breaking", "{r:#}");
     let scale = symbol(&r, "math::scale#fn");
     assert_eq!(scale["impact"], "Breaking", "{scale:#}");
@@ -470,6 +507,11 @@ fn sign_off_is_deterministic_with_exact_ledger_anchors_and_contract_diff() {
         assert!(!ledger_text.contains(absent), "unused `{absent}` leaked:\n{ledger_text}");
     }
     assert!(ledger["proved"].as_array().expect("proved").is_empty());
+    let unproved = ledger["unproved"].as_array().expect("unproved");
+    assert_eq!(unproved.len(), 1, "{ledger_text}");
+    assert_eq!(unproved[0]["name"].as_str(), Some("bump_spec"));
+    assert_eq!(unproved[0]["kind"].as_str(), Some("law"));
+    assert_eq!(unproved[0]["reason"].as_str(), Some("no comparator run"));
 
     let anchored = ledger["anchored"].as_array().expect("anchored");
     assert_eq!(anchored.len(), 2);
@@ -480,6 +522,18 @@ fn sign_off_is_deterministic_with_exact_ledger_anchors_and_contract_diff() {
         anchored[1]["stale"][0].as_str(),
         Some("stage_pin changed"),
         "{ledger_text}"
+    );
+    let unverifiable: Vec<&str> = anchored[1]["stale"]
+        .as_array()
+        .expect("stale")
+        .iter()
+        .filter_map(|r| r.as_str())
+        .filter(|r| r.starts_with("unverifiable"))
+        .collect();
+    assert_eq!(
+        unverifiable,
+        ["unverifiable: no external_path", "unverifiable: no toolchain_file"],
+        "an anchor without files is never fresh: {ledger_text}"
     );
 
     let diff = fs::read_to_string(out1.join("contract-diff.kayo")).expect("diff");
@@ -499,6 +553,7 @@ fn sign_off_is_deterministic_with_exact_ledger_anchors_and_contract_diff() {
     for needle in [
         "Proved (0)",
         "Assumed (3)",
+        "Unproved (1)",
         "Anchored (2, 1 stale)",
         "stage_pin changed",
         "pub transparent fn stdlib::math::double",
@@ -527,6 +582,32 @@ fn sign_off_is_deterministic_with_exact_ledger_anchors_and_contract_diff() {
         .map(|v| v.as_str().expect("reason"))
         .collect();
     assert_eq!(reasons, ["stage_pin changed", "external_digest changed"]);
+
+    let original = fs::read_to_string(&anchor_toml).expect("anchor");
+    for (from, to) in [
+        ("\"fixtures/trace.bin\"", "\"/etc/passwd\""),
+        ("\"fixtures/trace.bin\"", "\"../outside.bin\""),
+        ("\"rust-toolchain\"", "\"fixtures/../../rust-toolchain\""),
+    ] {
+        let escaped = write(&anchors, "escape.toml", &original.replacen(from, to, 1));
+        let (clean, _, stderr) = kayo_json(
+            &[
+                "sign-off",
+                s(&head),
+                "--out-dir",
+                s(&tmp.path().join("escape")),
+                "--anchor",
+                s(&escaped),
+                "--json",
+            ],
+            false,
+        );
+        assert!(!clean, "anchor path {to} must be rejected");
+        assert!(
+            stderr.contains("must be relative") || stderr.contains("must not leave"),
+            "{to}: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -536,14 +617,18 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
         eprintln!("skipping: lake or the built lean/kayo-v2-showcase is unavailable");
         return;
     }
-    let gate = showcase();
+    let copy = target_tmp();
+    let gate = showcase_copy(&copy);
     let refine = kayo_ok(&["refine", s(&gate), "--paranoid", "--json"], true);
     assert_eq!(refine["verdict"], "accepted", "{refine:#}");
     assert_eq!(refine["mode"], "gate");
     let cmp = &refine["comparator"];
     assert_eq!(cmp["mode"], "live");
+    assert_eq!(cmp["status"], "accepted", "{cmp:#}");
     assert_eq!(cmp["kernel_score"], "6/6", "{cmp:#}");
     assert_eq!(cmp["sandboxed"], true, "{cmp:#}");
+    assert_eq!(cmp["paranoid"], true, "{cmp:#}");
+    assert_eq!(cmp["verified_discharges"], serde_json::json!(["ZkAirPkg.FriFoldingPremise"]));
     for field in [
         "stmt_digest",
         "subject_bound_impl",
@@ -659,71 +744,425 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
         "re-signing is idempotent"
     );
 
-    let revocation = kayo_cas_core::v2::RevocationRecord {
-        scope: kayo_cas_core::v2::RevocationScope::Cert(
-            kayo_cas_core::v2::parse_blake3_digest(&format!("blake3:{cert}")).expect("digest"),
-        ),
-        revoker: "security@kayo".to_owned(),
-        reason: "kernel bug".to_owned(),
-        superseded_by: None,
+    let verdict = report["verdict_digest"].as_str().expect("verdict digest").to_owned();
+    let revoke = |digest: &str, scope: &str| {
+        kayo_ok(
+            &[
+                "revoke",
+                digest,
+                "--crdt-dir",
+                s(&crdt),
+                "--reason",
+                "kernel bug",
+                "--scope",
+                scope,
+                "--json",
+            ],
+            false,
+        )
     };
-    kayo_cas_core::v2::write_revocation_crdt_toml(&crdt, &revocation).expect("revoke");
-    let out3 = tmp.path().join("c");
-    let revoked = sign(&out3);
-    assert!(!revoked.success(), "signing a revoked cert must fail closed");
-    assert!(
-        revoked.stderr_lossy().contains("permanently revoked"),
-        "{}",
-        revoked.stderr_lossy()
+    let refused = |out: &Path| {
+        let run = sign(out);
+        assert!(!run.success(), "signing a revoked result must fail closed");
+        assert!(
+            run.stderr_lossy().contains("permanently revoked"),
+            "{}",
+            run.stderr_lossy()
+        );
+        assert!(!out.join("chain.html").exists(), "no artifacts for a revoked result");
+    };
+
+    let r = revoke(&cert, "cert");
+    assert_eq!(r["revoked"][0]["scope"], "cert", "{r:#}");
+    refused(&tmp.path().join("c"));
+
+    let manifest = gate.with_file_name("lake-manifest.json");
+    let mut text = fs::read_to_string(&manifest).expect("manifest");
+    text.push('\n');
+    fs::write(&manifest, &text).expect("edit manifest");
+    let edited = sign(&tmp.path().join("d"));
+    assert!(edited.success(), "{}", edited.stderr_lossy());
+    let edited: Value = serde_json::from_slice(&edited.stdout).expect("json");
+    assert_ne!(
+        edited["cert_digest"].as_str(),
+        Some(cert.as_str()),
+        "a lake-manifest.json byte edit mints a new certificate"
     );
-    assert!(!out3.join("chain.html").exists(), "no artifacts for a revoked cert");
+    assert_eq!(edited["verdict_digest"].as_str(), Some(verdict.as_str()));
+
+    let r = revoke(&verdict, "verdict");
+    assert_eq!(r["revoked"][0]["scope"], "verdict", "{r:#}");
+    assert_eq!(r["revoked"][0]["digest"], format!("blake3:{verdict}"));
+    text.push('\n');
+    fs::write(&manifest, &text).expect("edit manifest");
+    refused(&tmp.path().join("e"));
+
+    fs::remove_dir_all(crdt.join("revocations")).expect("drop revocation files");
+    refused(&tmp.path().join("f"));
     assert_eq!(
         kayo_cas_core::v2::read_crdt_dir(&crdt).expect("crdt").signoffs.len(),
-        1
+        2,
+        "only the pre-revocation certificates were signed"
     );
 }
 
 #[test]
-fn package_sign_off_attaches_a_comparator_and_discharges_premises() {
-    if !lean_available() {
-        eprintln!("skipping: lake or the built lean/kayo-v2-showcase is unavailable");
-        return;
-    }
+fn package_refuses_unrelated_gates_and_mismatched_discharges() {
     let tmp = TempDir::new().expect("tempdir");
     let app = workspace(&tmp.path().join("ws"), &DEFAULT_MATH);
-    let gate = showcase();
     let out = tmp.path().join("out");
-    let report = kayo_ok(
+    let showcase = showcase();
+    let (clean, _, stderr) = kayo_json(
         &[
             "sign-off",
             s(&app),
             "--comparator",
-            s(&gate),
-            "--paranoid",
+            s(&showcase),
             "--discharge",
             "local_assumption=FriSidecar.thm_e2e_discharged",
             "--out-dir",
             s(&out),
             "--json",
         ],
+        false,
+    );
+    assert!(!clean, "an unrelated gate must never launder a package premise");
+    assert!(stderr.contains("refusing a gate unrelated to package `app`"), "{stderr}");
+    assert!(!out.join("trust-ledger.toml").exists());
+
+    let (clean, _, stderr) = kayo_json(
+        &[
+            "refine",
+            s(&app),
+            "--discharge",
+            "local_assumption=FriSidecar.thm_e2e_discharged",
+            "--json",
+        ],
+        false,
+    );
+    assert!(!clean);
+    assert!(stderr.contains("--discharge needs the package's own --comparator"), "{stderr}");
+
+    let lean = tmp.path().join("lean");
+    let emitted = kayo_ok(
+        &[
+            "refine",
+            s(&app),
+            "--emit-lean",
+            s(&lean),
+            "--sidecar",
+            "local_assumption",
+            "--json",
+        ],
+        false,
+    );
+    assert_eq!(emitted["verdict"], "elaborated", "{emitted:#}");
+    let sidecar = "App.Challenge.thm_e2e_discharged_local_assumption";
+    assert!(
+        emitted["lean"]["theorems"]
+            .as_array()
+            .expect("theorems")
+            .iter()
+            .any(|t| t == sidecar),
+        "{emitted:#}"
+    );
+    let own_gate = lean.join("comparator.json");
+    for (discharge, needle) in [
+        (
+            "local_assumption=App.Challenge.law_bump_spec".to_owned(),
+            format!("is not the frozen sidecar theorem of premise `local_assumption` in the package's own gate (expected `{sidecar}`)"),
+        ),
+        (
+            format!("hash_inj={sidecar}"),
+            "hash_inj".to_owned(),
+        ),
+    ] {
+        let (clean, _, stderr) = kayo_json(
+            &[
+                "refine",
+                s(&app),
+                "--comparator",
+                s(&own_gate),
+                "--discharge",
+                &discharge,
+                "--json",
+            ],
+            false,
+        );
+        assert!(!clean, "--discharge {discharge} must be rejected");
+        assert!(stderr.contains(&needle), "{discharge}: {stderr}");
+    }
+
+    let math = tmp.path().join("ws/stdlib/src/math.kayo");
+    let edited = fs::read_to_string(&math).expect("math").replace("x + x", "x * 2");
+    fs::write(&math, edited).expect("edit");
+    let (clean, _, stderr) = kayo_json(
+        &["refine", s(&app), "--comparator", s(&own_gate), "--json"],
+        false,
+    );
+    assert!(!clean, "a stale gate must not attach");
+    assert!(
+        stderr.contains("`App/Spec.lean` is not the kayo2lean v2 emission of the package"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn forged_offline_receipts_are_never_accepted() {
+    let tmp = TempDir::new().expect("tempdir");
+    let kernels: serde_json::Map<String, Value> = [
+        "Lean default",
+        "Lean paranoid",
+        "lean4lean",
+        "nanoda",
+        "con-leche",
+        "con-ron",
+    ]
+    .iter()
+    .map(|k| ((*k).to_owned(), serde_json::json!({"judgement": "success"})))
+    .collect();
+    let mut report = serde_json::json!({
+        "kernel_reports": kernels,
+        "config": {
+            "challenge_module": "Forged.Challenge",
+            "solution_module": "Forged.Solution",
+            "theorem_names": ["Forged.everything"],
+            "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"],
+        }
+    });
+    for phase in [
+        "resolve_dependencies",
+        "build_challenge",
+        "export_challenge",
+        "export_solution",
+        "build_solution",
+        "compare_statements",
+        "check_axioms",
+    ] {
+        report[phase] = serde_json::json!({"judgement": "success"});
+    }
+    let receipt = write(
+        tmp.path(),
+        "gate/receipt.json",
+        &serde_json::json!({"judgement": "accepted", "sandboxed": true, "report": report})
+            .to_string(),
+    );
+
+    let (clean, refine, _) = kayo_json(&["refine", s(&receipt), "--paranoid", "--json"], false);
+    assert!(!clean, "a receipt never exits clean: {refine:#}");
+    assert_eq!(refine["verdict"], "unverified-receipt", "{refine:#}");
+    let cmp = &refine["comparator"];
+    assert_eq!(cmp["mode"], "receipt", "{cmp:#}");
+    assert_eq!(cmp["accepted"], false, "{cmp:#}");
+    assert_eq!(cmp["sandboxed"], false, "a receipt cannot prove its sandbox: {cmp:#}");
+    assert!(
+        cmp["problems"]
+            .as_array()
+            .expect("problems")
+            .iter()
+            .any(|p| p.as_str().is_some_and(|p| p.contains("unauthenticated evidence"))),
+        "{cmp:#}"
+    );
+
+    let crdt = tmp.path().join("crdt");
+    let out = tmp.path().join("out");
+    let (clean, _, stderr) = kayo_json(
+        &[
+            "sign-off",
+            s(&receipt),
+            "--out-dir",
+            s(&out),
+            "--crdt-dir",
+            s(&crdt),
+            "--json",
+        ],
+        false,
+    );
+    assert!(!clean, "a receipt must never be CRDT-signed");
+    assert!(!stderr.contains(s(tmp.path())), "errors must not leak paths: {stderr}");
+    assert!(
+        !crdt.join("signoffs").exists()
+            || fs::read_dir(crdt.join("signoffs")).expect("signoffs").next().is_none(),
+        "no sign-off record for a receipt"
+    );
+    if let Ok(ledger) = fs::read_to_string(out.join("trust-ledger.toml")) {
+        assert!(!ledger.contains("verdict = \"accepted\""), "{ledger}");
+    }
+}
+
+#[test]
+fn revoke_requires_a_logged_digest_or_an_explicit_scope() {
+    let tmp = TempDir::new().expect("tempdir");
+    let crdt = tmp.path().join("crdt");
+    let digest = format!("blake3:{}", "ab".repeat(32));
+    let args = |scope: &str| {
+        [
+            "revoke".to_owned(),
+            digest.clone(),
+            "--crdt-dir".to_owned(),
+            s(&crdt).to_owned(),
+            "--reason".to_owned(),
+            "compromised toolchain".to_owned(),
+            "--scope".to_owned(),
+            scope.to_owned(),
+            "--json".to_owned(),
+        ]
+    };
+    let run = |scope: &str| {
+        let a = args(scope);
+        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+        kayo_json(&refs, false)
+    };
+
+    let (clean, _, stderr) = run("auto");
+    assert!(!clean, "an unknown digest needs an explicit scope");
+    assert!(stderr.contains("neither a logged certificate nor a logged verdict"), "{stderr}");
+
+    let (clean, report, stderr) = run("verdict");
+    assert!(clean, "{stderr}");
+    assert_eq!(report["schema"], "kayo-v2-revoke");
+    let revoked = report["revoked"].as_array().expect("revoked");
+    assert_eq!(revoked.len(), 1, "{report:#}");
+    assert_eq!(revoked[0]["scope"], "verdict");
+    assert_eq!(revoked[0]["digest"], digest.as_str());
+    assert!(
+        report["checkpoint"].as_str().is_some_and(|c| c.starts_with("1:")),
+        "{report:#}"
+    );
+    let snapshot = kayo_cas_core::v2::read_crdt_dir(&crdt).expect("CRDT dir verifies");
+    assert_eq!(snapshot.revocations.len(), 1);
+
+    let (clean, again, stderr) = run("verdict");
+    assert!(clean, "re-revoking is idempotent: {stderr}");
+    assert_eq!(again["checkpoint"], report["checkpoint"], "no duplicate log entry");
+
+    let (clean, cert, _) = run("cert");
+    assert!(clean);
+    assert_eq!(cert["revoked"][0]["scope"], "cert");
+    assert!(
+        cert["checkpoint"].as_str().is_some_and(|c| c.starts_with("2:")),
+        "{cert:#}"
+    );
+}
+
+const COUNTER: &str = "pub abi CounterAbi {
+    fn value() -> U64;
+    rule tick();
+}
+pub machine SpecCounter : CounterAbi [] {
+    tapes { n: U64 }
+    rule tick() {
+        n: v => v + 1,
+    }
+    rule value() -> U64 {
+        n: v,
+    } where {
+        v
+    }
+}
+pub machine ImplCounter : CounterAbi [] {
+    tapes { n: U64 }
+    rule tick() {
+        n: v => v + 1,
+    }
+    rule value() -> U64 {
+        n: v,
+    } where {
+        v
+    }
+}
+refinement ImplRefinesSpec : ImplCounter => SpecCounter {
+    observes = { value };
+}
+test w0 { SpecCounter::init({ n: 0 }) }
+test w1 { SpecCounter::init({ n: 0 }).tick() }
+test i1 { ImplCounter::init({ n: 0 }).tick() }
+";
+
+#[test]
+fn refine_emits_and_live_verifies_an_abi_refinement_package() {
+    if !lean_available() {
+        eprintln!("skipping: lake or the built Lean prelude is unavailable");
+        return;
+    }
+    let tmp = TempDir::new().expect("tempdir");
+    let src = write(tmp.path(), "counter.kayo", COUNTER);
+    let lean = tmp.path().join("lean");
+    let (clean, report, stderr) = kayo_json(
+        &[
+            "refine",
+            s(&src),
+            "--emit-lean",
+            s(&lean),
+            "--verify-lean",
+            "--paranoid",
+            "--json",
+        ],
         true,
     );
-    assert_eq!(report["verdict"], "accepted", "{report:#}");
-    let ledger_text = fs::read_to_string(out.join("trust-ledger.toml")).expect("ledger");
-    let ledger: toml::Value = toml::from_str(&ledger_text).expect("toml");
-    let proved_premises: Vec<&str> = ledger["proved"]
+    assert_eq!(report["mode"], "package", "{report:#}\n{stderr}");
+    let roots: Vec<&str> = report["package"]["roots"]
         .as_array()
-        .expect("proved")
+        .expect("roots")
         .iter()
-        .filter(|p| p["kind"].as_str() == Some("sidecar-premise"))
-        .map(|p| p["name"].as_str().expect("name"))
+        .filter_map(|r| r.as_str())
         .collect();
-    assert_eq!(proved_premises, ["ZkAirPkg.FriFoldingPremise", "local_assumption"]);
-    let assumed: Vec<&str> = ledger["assumed"]
-        .as_array()
-        .expect("assumed")
-        .iter()
-        .map(|a| a["name"].as_str().expect("name"))
-        .collect();
-    assert_eq!(assumed, ["Crypto", "CryptoSpec.HashROPremise", "hash_inj"], "{ledger_text}");
+    for root in [
+        "abi:CounterAbi",
+        "machine:SpecCounter",
+        "machine:ImplCounter",
+        "refinement:ImplRefinesSpec",
+    ] {
+        assert!(roots.contains(&root), "{root}: {roots:?}");
+    }
+    let emitted = &report["lean"];
+    assert_eq!(emitted["package"], "Counter", "{emitted:#}");
+    assert_eq!(
+        emitted["theorems"],
+        serde_json::json!(["Counter.Challenge.ImplRefinesSpec"])
+    );
+    for file in [
+        "comparator.json",
+        "kayo-v2.toml",
+        "lean-toolchain",
+        "Counter/Spec.lean",
+        "Counter/Impl.lean",
+        "Counter/Challenge.lean",
+        "Counter/Proofs.lean",
+    ] {
+        assert!(lean.join(file).is_file(), "{file} emitted");
+    }
+    let challenge = fs::read_to_string(lean.join("Counter/Challenge.lean")).expect("challenge");
+    assert!(
+        challenge.contains(
+            "theorem ImplRefinesSpec : KayoPrelude.Refines Counter.ImplRefinesSpec.ImplCounter.sem Counter.ImplRefinesSpec.SpecCounter.sem"
+        ),
+        "{challenge}"
+    );
+
+    let verify = &emitted["verify"];
+    assert_eq!(verify["sandboxed"], true, "the live harness runs sandboxed: {verify:#}");
+    assert_eq!(verify["paranoid"], true, "{verify:#}");
+    assert_eq!(verify["accepted"], false, "the scaffold proof is `sorry`: {verify:#}");
+    assert_eq!(verify["judgement"], "rejected", "{verify:#}");
+    let error = verify["error"].as_str().expect("error");
+    assert!(error.contains("check_axioms: Illegal axiom detected: 'sorryAx'"), "{error}");
+    assert!(!error.contains(s(tmp.path())), "{error}");
+    assert_eq!(report["verdict"], "rejected", "never `elaborated` after a live run");
+    assert!(!clean, "a rejected verification exits non-zero");
+
+    let adequacy = &report["adequacy"][0];
+    assert_eq!(adequacy["refinement"], "ImplRefinesSpec", "{adequacy:#}");
+    assert_eq!(adequacy["complete"], false, "{adequacy:#}");
+    let gate = |id: &str| {
+        adequacy["gates"]
+            .as_array()
+            .expect("gates")
+            .iter()
+            .find(|g| g["gate"] == id)
+            .unwrap_or_else(|| panic!("{id}: {adequacy:#}"))
+            .clone()
+    };
+    assert_eq!(gate("Q0")["status"], "passed", "{adequacy:#}");
+    assert_eq!(gate("Q7")["status"], "missing", "{adequacy:#}");
 }

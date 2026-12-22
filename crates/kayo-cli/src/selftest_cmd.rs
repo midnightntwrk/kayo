@@ -83,6 +83,12 @@ struct DivergenceView {
 struct ReportView {
     schema: &'static str,
     passed: bool,
+    /// Legs that ran and agreed with the reference (`ok`).
+    legs_ok: usize,
+    /// Total legs of the matrix.
+    legs_total: usize,
+    /// `PASS (n/8)` or `FAIL (n/8)`.
+    verdict: String,
     cases: usize,
     reference: BTreeMap<&'static str, usize>,
     reference_fails: BTreeMap<String, usize>,
@@ -105,11 +111,23 @@ fn leg_status(l: &kayo_lang_verify::lang::selftest_prims::LegReport) -> &'static
     }
 }
 
+/// Legs of the full 8-leg parity matrix.
+const MATRIX_LEGS: usize = 8;
+
 fn view(r: &PrimsSelftestReport) -> ReportView {
     let [ok, fail, stuck, undef] = r.reference_tags;
+    let legs_ok = r.legs.iter().filter(|l| leg_status(l) == "ok").count();
+    let legs_total = MATRIX_LEGS.max(r.legs.len());
+    let passed = r.passed();
     ReportView {
         schema: "kayo-selftest-prims",
-        passed: r.passed(),
+        passed,
+        legs_ok,
+        legs_total,
+        verdict: format!(
+            "{} ({legs_ok}/{legs_total})",
+            if passed { "PASS" } else { "FAIL" }
+        ),
         cases: r.cases,
         reference: BTreeMap::from([("ok", ok), ("fail", fail), ("stuck", stuck), ("undef", undef)]),
         reference_fails: r.reference_fails.clone(),
@@ -194,6 +212,6 @@ pub fn run(cmd: &SelftestCommand, json_output: bool) -> Result<(bool, String), C
             d.op, d.width, d.a, d.b, d.leg, d.expected, d.actual
         );
     }
-    let _ = writeln!(out, "  verdict: {}", if v.passed { "PASS" } else { "FAIL" });
+    let _ = writeln!(out, "  verdict: {}", v.verdict);
     Ok((v.passed, out))
 }

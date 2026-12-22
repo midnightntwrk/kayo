@@ -1,21 +1,30 @@
 //! Lean v2 comparator gates for `kayo refine` and `kayo sign-off`.
 //!
-//! A gate is either a `lake comparator` configuration JSON (`challenge_module`,
-//! `solution_module`, `theorem_names`, `permitted_axioms`), which is run live inside the Lake
-//! `bwrap` sandbox, or a saved `lake comparator --json` receipt (a JSON object with a `report`
-//! field), which is replayed offline. A live run also recomputes the frozen 6-tuple from one
-//! `leanexport` of the solution and one of the challenge.
+//! A gate is one of:
 //!
-//! The gate's refinement chain (`[[stage]]`, `[[sidecar]]`, `[[premise]]`) is read from
-//! `kayo-chain.toml` next to the configuration, or else from the TOML fences of its `README.md`.
+//! - an emitted `kayo2lean v2` package (`comparator.json` next to `kayo-v2.toml`), judged by the
+//!   trusted staging harness [`verify_refine_challenge`];
+//! - a chain gate: a `lake comparator` configuration JSON (`challenge_module`,
+//!   `solution_module`, `theorem_names`, `permitted_axioms`) run live inside the Lake `bwrap`
+//!   sandbox, whose frozen 6-tuple is recomputed by the canonical [`compute_six_tuple`];
+//! - a saved `lake comparator --json` receipt (a JSON object with a `report` field). A receipt
+//!   is unauthenticated evidence and never yields an accepted run: its status is
+//!   [`RECEIPT_STATUS`].
+//!
+//! A chain gate's refinement chain (`[[stage]]`, `[[sidecar]]`, `[[premise]]`) is read from
+//! `kayo-chain.toml` next to the configuration, or else from the single TOML fence of its
+//! `README.md` that declares chain tables.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kayo_cas_core::ContentDigest;
-use kayo_dsl::lang::backend::lean::audit::{KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS};
+use kayo_dsl::lang::backend::lean::audit::{
+    KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS, PremiseStatus,
+    compute_six_tuple, sandbox_required, verify_refine_challenge,
+};
+use kayo_dsl::lang::backend::lean::v2::V2Manifest;
 use kayo_dsl::lang::backend::lean::{ExportIndex, compute_export_digests};
 use kayo_dsl::lang::cache::FrozenSixTuple;
 use serde::{Deserialize, Serialize};
@@ -24,8 +33,23 @@ use serde_json::Value;
 use crate::CliError;
 use crate::v2_pkg::b3;
 
+/// Status of a replayed offline receipt: never accepted.
+pub const RECEIPT_STATUS: &str = "unverified-receipt";
+
+/// Comparator phases that must be present and `success` in every accepted run.
+pub const MANDATORY_PHASES: [&str; 7] = [
+    "resolve_dependencies",
+    "build_challenge",
+    "export_challenge",
+    "export_solution",
+    "build_solution",
+    "compare_statements",
+    "check_axioms",
+];
+
 /// One stage of a refinement chain.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChainStage {
     /// Stage index (0 is the root specification).
     pub id: u32,
@@ -41,6 +65,7 @@ pub struct ChainStage {
 
 /// A sidecar package discharging one premise.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChainSidecar {
     /// Lake package directory.
     #[serde(default)]
@@ -53,22 +78,27 @@ pub struct ChainSidecar {
 
 /// A premise of the chain.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChainPremise {
-    /// Premise name.
+    /// Premise name (a Lean `Prop` constant).
     pub name: String,
     /// Declared status (informational; the ledger recomputes it).
     #[serde(default)]
     pub status: String,
-    /// Theorem proving the premise, when a sidecar discharges it.
+    /// Theorem whose statement is exactly the premise, required for a sidecar discharge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<String>,
     /// How the premise enters the statements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<String>,
+    /// Theorem witnessing that the premise is satisfiable (informational).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness: Option<String>,
 }
 
 /// Machine-readable refinement chain of a gate.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChainSpec {
     /// Stages in id order.
     #[serde(default)]
@@ -86,6 +116,23 @@ impl ChainSpec {
     #[must_use]
     pub fn discharge_theorem(sidecar: &ChainSidecar) -> String {
         format!("{}.thm_e2e_discharged", sidecar.root)
+    }
+
+    /// Sorts stages by id and rejects duplicate stage ids, premises, or sidecar targets.
+    fn normalize(mut self, origin: &str) -> Result<Self, CliError> {
+        self.stage.sort_by_key(|s| s.id);
+        if self.stage.windows(2).any(|w| w[0].id == w[1].id) {
+            return Err(other(format!("{origin}: duplicate [[stage]] id")));
+        }
+        let mut names = BTreeSet::new();
+        if self.premise.iter().any(|p| !names.insert(p.name.as_str())) {
+            return Err(other(format!("{origin}: duplicate [[premise]] name")));
+        }
+        let mut targets = BTreeSet::new();
+        if self.sidecar.iter().any(|s| !targets.insert(s.discharges.as_str())) {
+            return Err(other(format!("{origin}: two [[sidecar]]s discharge one premise")));
+        }
+        Ok(self)
     }
 }
 
@@ -124,11 +171,18 @@ impl From<&FrozenSixTuple> for SixView {
 
 /// Verdict of one comparator gate.
 #[derive(Clone, Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent judgement facts recorded verbatim in the ledger"
+)]
 pub struct ComparatorRun {
     /// Configuration (or receipt) file name.
     pub config: String,
-    /// `live` (run now) or `receipt` (replayed from a saved `--json` report).
+    /// `live` (chain gate run now), `harness` (v2 package judged by the trusted staging
+    /// harness), or `receipt` (saved `--json` report, never accepted).
     pub mode: &'static str,
+    /// `accepted`, `rejected`, or [`RECEIPT_STATUS`].
+    pub status: &'static str,
     /// Challenge module.
     pub challenge_module: String,
     /// Solution module.
@@ -139,11 +193,14 @@ pub struct ComparatorRun {
     pub permitted_axioms: Vec<String>,
     /// Top-level Lake judgement.
     pub judgement: String,
-    /// Whether the gate is accepted (judgement, every kernel, the 6 paranoid kernels, axioms).
+    /// Whether the gate is accepted: a live run whose judgement, mandatory phases, kernels
+    /// (all 6 when paranoid), axioms, sandbox, and 6-tuple all check.
     pub accepted: bool,
-    /// Whether Lake ran inside its `bwrap` sandbox.
+    /// Whether Lake ran inside its `bwrap` sandbox (`false` for receipts, which cannot prove it).
     pub sandboxed: bool,
-    /// Whether `--paranoid` external kernels ran.
+    /// Whether the sandbox policy was in force (`KAYO_LEAN_NO_SANDBOX` unset).
+    pub sandbox_required: bool,
+    /// Whether all 6 kernels were required (strictly the `--paranoid` flag).
     pub paranoid: bool,
     /// Kernel name to judgement.
     pub kernels: BTreeMap<String, String>,
@@ -155,19 +212,37 @@ pub struct ComparatorRun {
     pub phases: BTreeMap<String, String>,
     /// Reasons the gate is not accepted.
     pub problems: Vec<String>,
+    /// Non-fatal findings (for example a sidecar discharge that does not check).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Lean toolchain pin of the gate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lean_toolchain: Option<String>,
-    /// Recomputed frozen 6-tuple (live runs only).
+    /// Recomputed frozen 6-tuple (live and harness runs only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub six_tuple: Option<SixView>,
-    /// Per-theorem statement digests (live runs only).
+    /// Per-theorem statement digests of the solution (chain gates only).
     pub theorem_stmt_digests: BTreeMap<String, String>,
+    /// Per-theorem statement digests of the frozen challenge (chain gates only).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub frozen_stmt_digests: BTreeMap<String, String>,
+    /// Chain premises whose sidecar discharge passed the statement checks.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub verified_discharges: BTreeSet<String>,
     /// Refinement chain of the gate.
     pub chain: ChainSpec,
     /// Raw 6-tuple.
     #[serde(skip)]
     pub six: Option<FrozenSixTuple>,
+    /// Frozen `kayo-v2.toml` of a v2 package gate.
+    #[serde(skip)]
+    pub manifest: Option<V2Manifest>,
+    /// Sidecar premise statuses reported by the trusted harness (v2 package gates).
+    #[serde(skip)]
+    pub harness_premises: BTreeMap<String, PremiseStatus>,
+    /// Gate directory.
+    #[serde(skip)]
+    pub dir: PathBuf,
 }
 
 impl ComparatorRun {
@@ -176,10 +251,74 @@ impl ComparatorRun {
     pub fn accepted_theorem(&self, theorem: &str) -> bool {
         self.accepted && self.theorem_names.iter().any(|t| t == theorem)
     }
+
+    /// Whether this run is trusted for a CRDT sign-off: accepted, sandboxed under the sandbox
+    /// policy, and judged by all 6 paranoid kernels.
+    #[must_use]
+    pub fn signable(&self) -> bool {
+        let passed: BTreeSet<&str> = self.kernels_passed.iter().map(String::as_str).collect();
+        self.accepted
+            && self.mode != "receipt"
+            && self.sandboxed
+            && self.sandbox_required
+            && self.paranoid
+            && PARANOID_CHECKERS.iter().all(|k| passed.contains(k))
+            && self.six.is_some()
+    }
+
+    fn reject(&mut self, problem: String) {
+        self.problems.push(problem);
+        self.accepted = false;
+        if self.status == "accepted" {
+            self.status = "rejected";
+        }
+    }
 }
 
 fn other(detail: impl Into<String>) -> CliError {
     CliError::InvalidArgument(detail.into())
+}
+
+/// Why a Lean judgement made with `sandboxed` cannot be trusted, if it cannot. The same rule
+/// applies to `--verify-lean`, `--comparator`, and `sign-off`: the sandbox policy must be in
+/// force and Lake must report that it ran inside `bwrap`.
+#[must_use]
+pub fn sandbox_problem(sandboxed: bool) -> Option<String> {
+    if !sandbox_required() {
+        Some(format!(
+            "{KAYO_LEAN_NO_SANDBOX_ENV} disables the Lean sandbox; the judgement is untrusted"
+        ))
+    } else if !sandboxed {
+        Some("Lake did not run inside its bwrap sandbox".to_owned())
+    } else {
+        None
+    }
+}
+
+/// Replaces absolute paths of `dir`, the current directory, and `$HOME` in tool output.
+#[must_use]
+pub fn scrub_paths(text: &str, dir: &Path) -> String {
+    let mut out = text.to_owned();
+    let mut prefixes: Vec<(String, &str)> = Vec::new();
+    if let Ok(abs) = fs::canonicalize(dir) {
+        prefixes.push((abs.display().to_string(), "<gate>"));
+    }
+    if dir.is_absolute() {
+        prefixes.push((dir.display().to_string(), "<gate>"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        prefixes.push((cwd.display().to_string(), "."));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        prefixes.push((PathBuf::from(home).display().to_string(), "~"));
+    }
+    prefixes.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
+    for (prefix, with) in prefixes {
+        if prefix.len() > 1 {
+            out = out.replace(&prefix, with);
+        }
+    }
+    out
 }
 
 fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -194,37 +333,61 @@ fn string_list(v: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+const CHAIN_TABLES: [&str; 3] = ["[[stage]]", "[[sidecar]]", "[[premise]]"];
+
+/// TOML fences of `readme`: the lines between a line reading exactly `` ```toml `` and the
+/// next fence line.
+fn toml_fences(readme: &str) -> Vec<String> {
+    let mut fences = Vec::new();
+    let mut current: Option<String> = None;
+    for line in readme.lines() {
+        let trimmed = line.trim();
+        match &mut current {
+            Some(body) => {
+                if trimmed.starts_with("```") {
+                    fences.extend(current.take());
+                } else {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+            None if trimmed == "```toml" => current = Some(String::new()),
+            None => {}
+        }
+    }
+    fences
+}
+
 /// Reads the chain description next to a gate configuration.
 fn read_chain(dir: &Path) -> Result<ChainSpec, CliError> {
     let explicit = dir.join("kayo-chain.toml");
     if explicit.is_file() {
         let text = fs::read_to_string(&explicit)?;
-        return toml::from_str(&text)
-            .map_err(|e| other(format!("{}: {e}", explicit.display())));
+        let chain: ChainSpec =
+            toml::from_str(&text).map_err(|e| other(format!("kayo-chain.toml: {e}")))?;
+        return chain.normalize("kayo-chain.toml");
     }
     let Ok(readme) = fs::read_to_string(dir.join("README.md")) else {
         return Ok(ChainSpec::default());
     };
-    let mut fences = String::new();
-    let mut inside = false;
-    for line in readme.lines() {
-        let trimmed = line.trim();
-        if inside {
-            if trimmed.starts_with("```") {
-                inside = false;
-                fences.push('\n');
-            } else {
-                fences.push_str(line);
-                fences.push('\n');
-            }
-        } else if trimmed == "```toml" {
-            inside = true;
+    let chains: Vec<String> = toml_fences(&readme)
+        .into_iter()
+        .filter(|f| {
+            f.lines()
+                .any(|l| CHAIN_TABLES.contains(&l.trim()))
+        })
+        .collect();
+    match chains.as_slice() {
+        [] => Ok(ChainSpec::default()),
+        [one] => {
+            let chain: ChainSpec = toml::from_str(one)
+                .map_err(|e| other(format!("README.md chain TOML: {e}")))?;
+            chain.normalize("README.md chain TOML")
         }
+        _ => Err(other(
+            "README.md has several TOML fences declaring chain tables; move the chain to kayo-chain.toml",
+        )),
     }
-    let mut chain: ChainSpec = toml::from_str(&fences)
-        .map_err(|e| other(format!("README.md chain TOML: {e}")))?;
-    chain.stage.sort_by_key(|s| s.id);
-    Ok(chain)
 }
 
 fn lake(dir: &Path) -> kayo_process::ProcessSpec {
@@ -233,17 +396,13 @@ fn lake(dir: &Path) -> kayo_process::ProcessSpec {
         .timeout(Duration::from_secs(900))
 }
 
-fn no_sandbox() -> bool {
-    std::env::var(KAYO_LEAN_NO_SANDBOX_ENV).is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-}
-
-/// Runs (or replays) the gate at `path`.
+/// Runs (or replays) the gate at `path`. `paranoid` is strictly the `--paranoid` flag.
 ///
 /// # Errors
 /// Returns [`CliError`] when the file cannot be read, is not a comparator configuration or
 /// receipt, or `lake` cannot be started. A comparator rejection is reported in
 /// [`ComparatorRun::problems`], never as an error.
-pub fn run_gate(path: &Path, paranoid: bool) -> Result<ComparatorRun, CliError> {
+pub fn run_gate(path: &Path, paranoid: bool) -> Result<Box<ComparatorRun>, CliError> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let file_name = path
@@ -252,32 +411,147 @@ pub fn run_gate(path: &Path, paranoid: bool) -> Result<ComparatorRun, CliError> 
         .unwrap_or("comparator.json")
         .to_owned();
     let input: Value = serde_json::from_slice(&fs::read(path)?)?;
-    let chain = read_chain(dir)?;
     let lean_toolchain = fs::read_to_string(dir.join("lean-toolchain"))
         .ok()
         .map(|s| s.trim().to_owned());
     if input.get("report").is_some() {
-        let mut run = parse_receipt(&input, &file_name, "receipt", chain, lean_toolchain)?;
-        let paranoid = run.kernels.len() > 1;
+        let chain = read_chain(dir)?;
+        let mut run = parse_receipt(&input, &file_name, "receipt", chain, lean_toolchain, dir)?;
         run.paranoid = paranoid;
-        finish(&mut run, paranoid);
+        run.sandboxed = false;
+        run.problems.push(
+            "offline receipt is unauthenticated evidence; re-run the gate live".to_owned(),
+        );
+        finish(&mut run);
         return Ok(run);
     }
-    let challenge = str_field(&input, "challenge_module")
+    if dir.join("kayo-v2.toml").is_file() {
+        return run_v2_gate(dir, &file_name, paranoid, lean_toolchain);
+    }
+    let chain = read_chain(dir)?;
+    run_chain_gate(dir, &file_name, &input, paranoid, chain, lean_toolchain)
+}
+
+fn empty_run(
+    file_name: &str,
+    mode: &'static str,
+    chain: ChainSpec,
+    lean_toolchain: Option<String>,
+    dir: &Path,
+) -> Box<ComparatorRun> {
+    Box::new(ComparatorRun {
+        config: file_name.to_owned(),
+        mode,
+        status: "rejected",
+        challenge_module: String::new(),
+        solution_module: String::new(),
+        theorem_names: Vec::new(),
+        permitted_axioms: Vec::new(),
+        judgement: "missing".to_owned(),
+        accepted: false,
+        sandboxed: false,
+        sandbox_required: sandbox_required(),
+        paranoid: false,
+        kernels: BTreeMap::new(),
+        kernels_passed: Vec::new(),
+        kernel_score: String::new(),
+        phases: BTreeMap::new(),
+        problems: Vec::new(),
+        notes: Vec::new(),
+        lean_toolchain,
+        six_tuple: None,
+        theorem_stmt_digests: BTreeMap::new(),
+        frozen_stmt_digests: BTreeMap::new(),
+        verified_discharges: BTreeSet::new(),
+        chain,
+        six: None,
+        manifest: None,
+        harness_premises: BTreeMap::new(),
+        dir: dir.to_path_buf(),
+    })
+}
+
+/// Reads and validates the frozen `kayo-v2.toml` of a v2 package gate.
+///
+/// # Errors
+/// Returns [`CliError`] for an unreadable or malformed manifest.
+pub fn read_v2_manifest(dir: &Path) -> Result<V2Manifest, CliError> {
+    let text = fs::read_to_string(dir.join("kayo-v2.toml"))?;
+    toml::from_str(&text).map_err(|e| other(format!("kayo-v2.toml: {e}")))
+}
+
+/// Judges a `kayo2lean v2` package gate with the trusted staging harness.
+fn run_v2_gate(
+    dir: &Path,
+    file_name: &str,
+    paranoid: bool,
+    lean_toolchain: Option<String>,
+) -> Result<Box<ComparatorRun>, CliError> {
+    if file_name != "comparator.json" {
+        return Err(other(format!(
+            "a kayo2lean v2 package gate is its `comparator.json`, not `{file_name}`"
+        )));
+    }
+    let manifest = read_v2_manifest(dir)?;
+    let mut run = empty_run(file_name, "harness", ChainSpec::default(), lean_toolchain, dir);
+    run.paranoid = paranoid;
+    run.challenge_module.clone_from(&manifest.challenge_module);
+    run.solution_module.clone_from(&manifest.solution_module);
+    run.theorem_names.clone_from(&manifest.theorems);
+    run.permitted_axioms = PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()).collect();
+    match verify_refine_challenge(dir, paranoid, None) {
+        Ok(v) => {
+            run.judgement.clone_from(&v.summary.judgement);
+            run.sandboxed = v.summary.sandboxed;
+            for k in &v.summary.kernels {
+                run.kernels.insert(k.clone(), "success".to_owned());
+            }
+            for phase in MANDATORY_PHASES {
+                run.phases.insert(phase.to_owned(), "success".to_owned());
+            }
+            run.six_tuple = Some(SixView::from(&v.six));
+            run.six = Some(v.six);
+            run.harness_premises = v.premises;
+        }
+        Err(e) => run
+            .problems
+            .push(format!("trusted harness: {}", scrub_paths(&e.to_string(), dir))),
+    }
+    run.manifest = Some(manifest);
+    finish(&mut run);
+    Ok(run)
+}
+
+fn run_chain_gate(
+    dir: &Path,
+    file_name: &str,
+    input: &Value,
+    paranoid: bool,
+    chain: ChainSpec,
+    lean_toolchain: Option<String>,
+) -> Result<Box<ComparatorRun>, CliError> {
+    let challenge = str_field(input, "challenge_module")
         .ok_or_else(|| other(format!("{file_name}: missing challenge_module")))?
         .to_owned();
-    let solution = str_field(&input, "solution_module")
+    let solution = str_field(input, "solution_module")
         .ok_or_else(|| other(format!("{file_name}: missing solution_module")))?
         .to_owned();
     let theorems = string_list(input.get("theorem_names"));
     if theorems.is_empty() {
         return Err(other(format!("{file_name}: empty theorem_names")));
     }
-    let mut spec = lake(dir).args(["comparator", "--config", &file_name]);
+    for required in ["lean-toolchain", "lake-manifest.json"] {
+        if !dir.join(required).is_file() {
+            return Err(CliError::PolicyViolation(format!(
+                "{file_name}: gate lacks `{required}`; the frozen 6-tuple cannot be computed"
+            )));
+        }
+    }
+    let mut spec = lake(dir).args(["comparator", "--config", file_name]);
     if paranoid {
         spec = spec.arg("--paranoid");
     }
-    if no_sandbox() {
+    if !sandbox_required() {
         spec = spec.arg("--inadvisably-no-sandbox");
     }
     let out = spec
@@ -288,11 +562,15 @@ pub fn run_gate(path: &Path, paranoid: bool) -> Result<ComparatorRun, CliError> 
         other(format!(
             "lake comparator produced no JSON receipt ({}): {e}\n{}",
             out.status,
-            out.stderr_lossy()
+            scrub_paths(&out.stderr_lossy(), dir)
         ))
     })?;
-    let mut run = parse_receipt(&receipt, &file_name, "live", chain, lean_toolchain)?;
+    let mut run = parse_receipt(&receipt, file_name, "live", chain, lean_toolchain, dir)?;
     run.paranoid = paranoid;
+    if !out.success() {
+        run.problems
+            .push(format!("lake comparator exited with {}", out.status));
+    }
     if run.theorem_names != theorems
         || run.challenge_module != challenge
         || run.solution_module != solution
@@ -300,17 +578,20 @@ pub fn run_gate(path: &Path, paranoid: bool) -> Result<ComparatorRun, CliError> 
         run.problems
             .push("lake comparator echoed a different configuration".to_owned());
     }
-    finish(&mut run, paranoid);
-    match six_tuple(dir, &run, paranoid) {
-        Ok((six, per_target)) => {
-            run.six_tuple = Some(SixView::from(&six));
-            run.six = Some(six);
-            run.theorem_stmt_digests = per_target;
+    finish(&mut run);
+    if !run.accepted {
+        return Ok(run);
+    }
+    match chain_six_tuple(dir, &run) {
+        Ok(six) => {
+            run.six_tuple = Some(SixView::from(&six.six));
+            run.six = Some(six.six);
+            run.theorem_stmt_digests = six.solution;
+            run.frozen_stmt_digests = six.frozen;
+            run.verified_discharges = six.discharges;
+            run.notes = six.problems;
         }
-        Err(err) => {
-            run.problems.push(format!("6-tuple: {err}"));
-            run.accepted = false;
-        }
+        Err(err) => run.reject(format!("6-tuple: {}", scrub_paths(&err.to_string(), dir))),
     }
     Ok(run)
 }
@@ -321,53 +602,47 @@ fn parse_receipt(
     mode: &'static str,
     chain: ChainSpec,
     lean_toolchain: Option<String>,
-) -> Result<ComparatorRun, CliError> {
+    dir: &Path,
+) -> Result<Box<ComparatorRun>, CliError> {
     let report = receipt
         .get("report")
         .ok_or_else(|| other(format!("{file_name}: receipt has no report")))?;
     let config = report.get("config").unwrap_or(&Value::Null);
-    let mut kernels = BTreeMap::new();
+    let mut run = empty_run(file_name, mode, chain, lean_toolchain, dir);
     if let Some(map) = report.get("kernel_reports").and_then(Value::as_object) {
         for (name, k) in map {
-            kernels.insert(
+            run.kernels.insert(
                 name.clone(),
                 str_field(k, "judgement").unwrap_or("missing").to_owned(),
             );
         }
     }
-    let mut phases = BTreeMap::new();
     if let Some(map) = report.as_object() {
         for (name, v) in map {
             if let Some(j) = str_field(v, "judgement") {
-                phases.insert(name.clone(), j.to_owned());
+                run.phases.insert(name.clone(), j.to_owned());
             }
         }
     }
-    Ok(ComparatorRun {
-        config: file_name.to_owned(),
-        mode,
-        challenge_module: str_field(config, "challenge_module").unwrap_or_default().to_owned(),
-        solution_module: str_field(config, "solution_module").unwrap_or_default().to_owned(),
-        theorem_names: string_list(config.get("theorem_names")),
-        permitted_axioms: string_list(config.get("permitted_axioms")),
-        judgement: str_field(receipt, "judgement").unwrap_or("missing").to_owned(),
-        accepted: false,
-        sandboxed: receipt.get("sandboxed").and_then(Value::as_bool).unwrap_or(false),
-        paranoid: false,
-        kernels_passed: Vec::new(),
-        kernel_score: String::new(),
-        kernels,
-        phases,
-        problems: Vec::new(),
-        lean_toolchain,
-        six_tuple: None,
-        theorem_stmt_digests: BTreeMap::new(),
-        chain,
-        six: None,
-    })
+    str_field(config, "challenge_module")
+        .unwrap_or_default()
+        .clone_into(&mut run.challenge_module);
+    str_field(config, "solution_module")
+        .unwrap_or_default()
+        .clone_into(&mut run.solution_module);
+    run.theorem_names = string_list(config.get("theorem_names"));
+    run.permitted_axioms = string_list(config.get("permitted_axioms"));
+    str_field(receipt, "judgement")
+        .unwrap_or("missing")
+        .clone_into(&mut run.judgement);
+    run.sandboxed = receipt
+        .get("sandboxed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(run)
 }
 
-fn finish(run: &mut ComparatorRun, paranoid: bool) {
+fn finish(run: &mut ComparatorRun) {
     run.kernels_passed = run
         .kernels
         .iter()
@@ -384,12 +659,22 @@ fn finish(run: &mut ComparatorRun, paranoid: bool) {
             run.problems.push(format!("kernel `{name}` judged `{j}`"));
         }
     }
+    for phase in MANDATORY_PHASES {
+        match run.phases.get(phase).map(String::as_str) {
+            Some("success") => {}
+            Some(j) => run.problems.push(format!("phase `{phase}` judged `{j}`")),
+            None => run
+                .problems
+                .push(format!("mandatory phase `{phase}` is missing")),
+        }
+    }
     for (name, j) in &run.phases {
-        if name != "kernel_reports" && j != "success" {
+        if name != "kernel_reports" && !MANDATORY_PHASES.contains(&name.as_str()) && j != "success"
+        {
             run.problems.push(format!("phase `{name}` judged `{j}`"));
         }
     }
-    if paranoid {
+    if run.paranoid {
         let passed: BTreeSet<&str> = run.kernels_passed.iter().map(String::as_str).collect();
         for k in PARANOID_CHECKERS {
             if !passed.contains(k) {
@@ -408,7 +693,19 @@ fn finish(run: &mut ComparatorRun, paranoid: bool) {
     if run.theorem_names.is_empty() {
         run.problems.push("receipt names no theorems".to_owned());
     }
-    run.accepted = run.problems.is_empty();
+    if run.mode != "receipt"
+        && let Some(p) = sandbox_problem(run.sandboxed)
+    {
+        run.problems.push(p);
+    }
+    run.accepted = run.mode != "receipt" && run.problems.is_empty();
+    run.status = if run.mode == "receipt" {
+        RECEIPT_STATUS
+    } else if run.accepted {
+        "accepted"
+    } else {
+        "rejected"
+    };
 }
 
 fn leanexport(dir: &Path, module: &str, names: &[String]) -> Result<String, CliError> {
@@ -427,41 +724,11 @@ fn leanexport(dir: &Path, module: &str, names: &[String]) -> Result<String, CliE
     String::from_utf8(out.stdout).map_err(|e| other(format!("leanexport {module}: {e}")))
 }
 
-fn toolchain_id(dir: &Path, pin: &str) -> Result<ContentDigest, CliError> {
-    let out = kayo_process::ProcessSpec::new("lean")
-        .current_dir(dir)
-        .arg("--print-prefix")
-        .timeout(Duration::from_secs(60))
-        .run()
-        .map_err(|e| other(format!("lean --print-prefix: {e}")))?;
-    if !out.success() {
-        return Err(other(format!(
-            "lean --print-prefix failed: {}",
-            out.stderr_lossy()
-        )));
-    }
-    let bin = Path::new(out.stdout_lossy().trim()).join("bin");
-    let mut tools = BTreeMap::new();
-    for exe in ["lean", "lake", "leanchecker"] {
-        let path = bin.join(exe);
-        if path.is_file() {
-            tools.insert(exe.to_owned(), blake3::hash(&fs::read(&path)?).to_hex().to_string());
-        }
-    }
-    Ok(FrozenSixTuple::toolchain_digest(pin, &tools))
-}
-
-/// Gate-mode 6-tuple over one solution export: the statement digest covers every theorem,
-/// `subject_bound(Spec)` the theorems of the chain's stage-0 root namespace, and
-/// `subject_bound(Impl)` every other theorem (both fall back to all theorems when the chain does
-/// not split them). The frozen challenge export must have the same statement digest.
-fn six_tuple(
-    dir: &Path,
-    run: &ComparatorRun,
-    paranoid: bool,
-) -> Result<(FrozenSixTuple, BTreeMap<String, String>), CliError> {
+/// Manifest of a chain gate: `subject_bound(Spec)` covers the theorems of the stage-0 root
+/// namespace and `subject_bound(Impl)` every other theorem (both fall back to all theorems when
+/// the chain does not split them).
+fn chain_manifest(run: &ComparatorRun) -> V2Manifest {
     let theorems = &run.theorem_names;
-    let lang = |e: kayo_dsl::lang::LangError| other(e.to_string());
     let (spec, imp): (Vec<String>, Vec<String>) = match run.chain.stage.first() {
         Some(root) => theorems
             .iter()
@@ -469,44 +736,199 @@ fn six_tuple(
             .partition(|t| t.starts_with(&format!("{}.", root.root))),
         None => (Vec::new(), Vec::new()),
     };
-    let side = |v: Vec<String>| if v.is_empty() { theorems.clone() } else { v };
-    let (spec, imp) = (side(spec), side(imp));
-    let solution = leanexport(dir, &run.solution_module, theorems)?;
+    let split = !spec.is_empty() && !imp.is_empty();
+    V2Manifest {
+        package: run
+            .solution_module
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+        challenge_module: run.challenge_module.clone(),
+        solution_module: run.solution_module.clone(),
+        theorems: theorems.clone(),
+        spec_roots: if split { spec } else { Vec::new() },
+        impl_roots: if split { imp } else { Vec::new() },
+        ..V2Manifest::default()
+    }
+}
+
+struct ChainSix {
+    six: FrozenSixTuple,
+    solution: BTreeMap<String, String>,
+    frozen: BTreeMap<String, String>,
+    discharges: BTreeSet<String>,
+    problems: Vec<String>,
+}
+
+/// Canonical 6-tuple of a chain gate ([`compute_six_tuple`]) plus the per-theorem statement
+/// digests of the solution and of the frozen challenge, and the sidecar discharges whose
+/// statements check: the discharge theorem and the premise's `proof` theorem are accepted with
+/// their frozen statements, and the statement cone of `proof` is exactly the premise's cone.
+fn chain_six_tuple(dir: &Path, run: &ComparatorRun) -> Result<ChainSix, CliError> {
+    let lang = |e: kayo_dsl::lang::LangError| other(e.to_string());
+    let manifest = chain_manifest(run);
+    let theorems = &run.theorem_names;
+    let premises: Vec<String> = run
+        .chain
+        .sidecar
+        .iter()
+        .map(|s| s.discharges.clone())
+        .collect();
+    let mut roots = theorems.clone();
+    roots.extend(premises.iter().cloned());
+    let solution = leanexport(dir, &run.solution_module, &roots)?;
+    let six = compute_six_tuple(dir, &manifest, &solution, run.paranoid).map_err(lang)?;
     let index = ExportIndex::parse(&solution).map_err(lang)?;
     let sol = index.digests(theorems, &[]).map_err(lang)?;
-    let spec_bound = index.digests(&spec, &[]).map_err(lang)?.subject_bound_digest;
-    let impl_bound = index.digests(&imp, &[]).map_err(lang)?.subject_bound_digest;
-    drop(index);
-    drop(solution);
+    let cone = |names: &[String]| index.digests(names, &[]).map(|d| d.stmt_cone);
+    let mut discharges = BTreeSet::new();
+    let mut problems = Vec::new();
     let challenge = leanexport(dir, &run.challenge_module, theorems)?;
     let chal = compute_export_digests(&challenge, theorems, &[]).map_err(lang)?;
     drop(challenge);
-    if chal.stmt_digest != sol.stmt_digest {
+    if chal.stmt_digest != six.stmt_digest || chal.stmt_digest != sol.stmt_digest {
         return Err(other(
             "challenge and solution statement digests differ (statement drift)",
         ));
     }
-    let pin = run.lean_toolchain.clone().unwrap_or_default();
-    let manifest = fs::read(dir.join("lake-manifest.json")).unwrap_or_default();
-    let six = FrozenSixTuple {
-        stmt_digest: sol.stmt_digest,
-        subject_bound_impl: impl_bound,
-        subject_bound_spec: spec_bound,
-        toolchain_id: toolchain_id(dir, &pin)?,
-        comparator_cfg_digest: FrozenSixTuple::comparator_digest(
-            &run.challenge_module,
-            &run.solution_module,
-            theorems,
-            &PERMITTED_AXIOMS,
-            paranoid,
-            run.sandboxed,
-        ),
-        dep_manifest_digest: FrozenSixTuple::dep_manifest_digest(&manifest),
+    for sidecar in &run.chain.sidecar {
+        let theorem = ChainSpec::discharge_theorem(sidecar);
+        let premise = &sidecar.discharges;
+        let proof = run
+            .chain
+            .premise
+            .iter()
+            .find(|p| &p.name == premise)
+            .and_then(|p| p.proof.clone());
+        let Some(proof) = proof else {
+            problems.push(format!(
+                "sidecar discharge of `{premise}` names no `proof` theorem; premise stays assumed"
+            ));
+            continue;
+        };
+        let frozen_ok = [&theorem, &proof].iter().all(|t| {
+            sol.per_target.contains_key(*t) && sol.per_target.get(*t) == chal.per_target.get(*t)
+        });
+        if !frozen_ok {
+            problems.push(format!(
+                "sidecar discharge of `{premise}`: `{theorem}` or `{proof}` is not a frozen accepted theorem"
+            ));
+            continue;
+        }
+        let exact = match (cone(std::slice::from_ref(&proof)), cone(std::slice::from_ref(premise))) {
+            (Ok(mut of_proof), Ok(of_premise)) => {
+                of_proof.remove(&proof);
+                of_proof == of_premise
+            }
+            _ => false,
+        };
+        if exact {
+            discharges.insert(premise.clone());
+        } else {
+            problems.push(format!(
+                "sidecar discharge of `{premise}`: the statement of `{proof}` is not the premise"
+            ));
+        }
+    }
+    let render = |m: &BTreeMap<String, kayo_cas_core::ContentDigest>| {
+        m.iter().map(|(k, v)| (k.clone(), b3(v))).collect()
     };
-    let per_target = sol
-        .per_target
-        .iter()
-        .map(|(k, v)| (k.clone(), b3(v)))
-        .collect();
-    Ok((six, per_target))
+    Ok(ChainSix {
+        six,
+        solution: render(&sol.per_target),
+        frozen: render(&chal.per_target),
+        discharges,
+        problems,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readme_with_unrelated_and_chain_fences_reads_only_the_chain() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        fs::write(
+            tmp.path().join("README.md"),
+            "```toml\n[package]\nname = \"x\"\n```\n\n```toml\n[[stage]]\nid = 1\nroot = \"B\"\n\n[[stage]]\nid = 0\nroot = \"A\"\n```\n",
+        )
+        .expect("write");
+        let chain = read_chain(tmp.path()).expect("chain");
+        assert_eq!(
+            chain.stage.iter().map(|s| s.root.as_str()).collect::<Vec<_>>(),
+            ["A", "B"]
+        );
+    }
+
+    #[test]
+    fn chain_typos_and_ambiguous_fences_are_rejected() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        fs::write(
+            tmp.path().join("kayo-chain.toml"),
+            "[[premises]]\nname = \"P\"\n",
+        )
+        .expect("write");
+        assert!(read_chain(tmp.path()).is_err(), "unknown table must fail");
+        fs::remove_file(tmp.path().join("kayo-chain.toml")).expect("rm");
+        fs::write(
+            tmp.path().join("README.md"),
+            "```toml\n[[stage]]\nid = 0\nroot = \"A\"\n```\n```toml\n[[premise]]\nname = \"P\"\n```\n",
+        )
+        .expect("write");
+        assert!(read_chain(tmp.path()).is_err(), "two chain fences must fail");
+    }
+
+    #[test]
+    fn forged_receipt_is_never_accepted() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let kernels: serde_json::Map<String, Value> = PARANOID_CHECKERS
+            .iter()
+            .map(|k| ((*k).to_owned(), serde_json::json!({"judgement": "success"})))
+            .collect();
+        let mut report = serde_json::json!({
+            "kernel_reports": kernels,
+            "config": {
+                "challenge_module": "G.Challenge",
+                "solution_module": "G.Solution",
+                "theorem_names": ["G.t"],
+                "permitted_axioms": PERMITTED_AXIOMS,
+            }
+        });
+        for phase in MANDATORY_PHASES {
+            report[phase] = serde_json::json!({"judgement": "success"});
+        }
+        let receipt = serde_json::json!({"judgement": "accepted", "sandboxed": true, "report": report});
+        let path = tmp.path().join("receipt.json");
+        fs::write(&path, receipt.to_string()).expect("write");
+        let run = run_gate(&path, true).expect("receipt parses");
+        assert!(!run.accepted);
+        assert_eq!(run.status, RECEIPT_STATUS);
+        assert!(!run.sandboxed);
+        assert!(!run.signable());
+    }
+
+    #[test]
+    fn missing_mandatory_phases_and_kernel_count_are_problems() {
+        let mut run = empty_run("c.json", "live", ChainSpec::default(), None, Path::new("."));
+        run.judgement = "accepted".to_owned();
+        run.paranoid = true;
+        run.sandboxed = true;
+        run.theorem_names = vec!["T".to_owned()];
+        run.permitted_axioms = PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()).collect();
+        run.kernels.insert("Lean default".to_owned(), "success".to_owned());
+        finish(&mut run);
+        assert!(!run.accepted);
+        assert!(run.problems.iter().any(|p| p.contains("compare_statements")));
+        assert!(run.problems.iter().any(|p| p.contains("check_axioms")));
+        assert!(run.problems.iter().any(|p| p.contains("paranoid kernel `nanoda`")));
+    }
+
+    #[test]
+    fn scrub_removes_absolute_gate_paths() {
+        let dir = Path::new("/nonexistent/secret/gate");
+        let text = "error at /nonexistent/secret/gate/Foo.lean:3";
+        assert_eq!(scrub_paths(text, dir), "error at <gate>/Foo.lean:3");
+    }
 }

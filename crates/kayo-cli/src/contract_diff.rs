@@ -1,15 +1,20 @@
 //! Mechanical `.kayo` contract diff (`contract-diff.kayo`).
 //!
-//! Only Reviewed contract items are compared: `abi`, `effect`, `pub transparent fn` (including
-//! `disclosed` projections), `refinement`, `premise`, and `law_group`. An item changes exactly
-//! when its interface or local semantic digest changes, so formatting, hidden Subject bodies
-//! (opaque `fn`s and the callees of transparent ones) and proofs never appear. Items are
+//! Only Reviewed contract items are compared: `abi`, `effect`, `pub transparent fn` (a
+//! `disclosed` projection is a transparent `fn` that takes a `Trace<_>`), `relation`, the
+//! specification `machine` of every refinement, `refinement`, `premise`, `law_group`, and every
+//! `struct`/`enum` reachable from those items. An item changes exactly when its interface or
+//! local semantic digest changes, so formatting, hidden Subject bodies (opaque `fn`s and the
+//! callees of transparent ones) and proofs never appear; a refinement whose relation, spec
+//! machine, or types change shows those items. Items are
 //! rendered from their exact source text; the file contains only comments, so it always lexes as
 //! `.kayo`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use kayo_cas_core::v2::EdgeSet;
+use kayo_dsl::lang::ast::TypeExpr;
 use kayo_dsl::lang::core_hash::DefDigest;
 use kayo_dsl::lang::core_ir::{DeclKey, DeclNamespace};
 use serde::Serialize;
@@ -17,11 +22,14 @@ use serde::Serialize;
 use crate::v2_pkg::{LoadedPackage, b3};
 
 /// Reviewed item kinds in rendering order.
-pub const REVIEWED_KINDS: [&str; 7] = [
+pub const REVIEWED_KINDS: [&str; 10] = [
     "abi",
     "effect",
     "pub transparent fn",
     "disclosed",
+    "relation",
+    "spec machine",
+    "type",
     "refinement",
     "premise",
     "law_group",
@@ -79,12 +87,45 @@ struct Item {
     src: Option<String>,
 }
 
-fn reviewed_kind(pkg: &LoadedPackage, key: &DeclKey) -> Option<&'static str> {
+/// Whether `ty` mentions a `Trace<_>`.
+fn mentions_trace(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Trace(_) => true,
+        TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Pool(t) => {
+            mentions_trace(t)
+        }
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+            mentions_trace(a) || mentions_trace(b)
+        }
+        TypeExpr::Named(_, args) => args.iter().any(mentions_trace),
+        _ => false,
+    }
+}
+
+/// Machines that are the specification side of some refinement.
+fn spec_machines(pkg: &LoadedPackage) -> BTreeSet<String> {
+    pkg.core
+        .refinements
+        .iter()
+        .filter_map(|r| match &r.spec_ty {
+            TypeExpr::Named(n, _) => Some(n.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn reviewed_kind(
+    pkg: &LoadedPackage,
+    key: &DeclKey,
+    specs: &BTreeSet<String>,
+) -> Option<&'static str> {
     match key.0 {
         DeclNamespace::Abi => Some("abi"),
         DeclNamespace::Effect => Some("effect"),
         DeclNamespace::Refinement => Some("refinement"),
         DeclNamespace::LawGroup => Some("law_group"),
+        DeclNamespace::Relation => Some("relation"),
+        DeclNamespace::Machine => specs.contains(&key.1).then_some("spec machine"),
         DeclNamespace::Law => pkg
             .core
             .laws
@@ -97,7 +138,7 @@ fn reviewed_kind(pkg: &LoadedPackage, key: &DeclKey) -> Option<&'static str> {
             .iter()
             .find(|f| f.name == key.1 && f.is_transparent)
             .map(|f| {
-                if f.name == "disclosed" || f.name.contains("disclosed") {
+                if f.params.iter().any(|p| mentions_trace(&p.ty)) {
                     "disclosed"
                 } else {
                     "pub transparent fn"
@@ -118,10 +159,27 @@ fn reviewed_items(pkg: &LoadedPackage) -> BTreeMap<String, Item> {
         .collect();
     let roots: Vec<DeclKey> = scope.clone();
     scope.extend(pkg.import_pins(&roots).iter().filter_map(|p| pkg.pin_key(p)));
+    let specs = spec_machines(pkg);
+    let reviewed: Vec<DeclKey> = scope
+        .iter()
+        .filter(|k| reviewed_kind(pkg, k, &specs).is_some())
+        .cloned()
+        .collect();
+    let types: BTreeSet<DeclKey> = pkg
+        .table
+        .reach(&reviewed, EdgeSet::IFACE | EdgeSet::SEM | EdgeSet::REF_SPEC)
+        .into_keys()
+        .filter(|k| k.0 == DeclNamespace::Type)
+        .collect();
     let sources = pkg.sources();
     let mut out = BTreeMap::new();
-    for key in scope {
-        let (Some(kind), Some(digest)) = (reviewed_kind(pkg, &key), pkg.table.get(&key)) else {
+    for key in reviewed.into_iter().chain(types) {
+        let kind = if key.0 == DeclNamespace::Type {
+            Some("type")
+        } else {
+            reviewed_kind(pkg, &key, &specs)
+        };
+        let (Some(kind), Some(digest)) = (kind, pkg.table.get(&key)) else {
             continue;
         };
         out.insert(

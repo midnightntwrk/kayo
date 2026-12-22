@@ -91,20 +91,24 @@ h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px;border-bott
 code,pre{font:12px/1.4 ui-monospace,monospace}pre{background:#f6f8fa;padding:10px;overflow:auto;border-radius:6px}\
 .verdict{display:inline-block;padding:2px 10px;border-radius:10px;font-weight:600}\
 .accepted{background:#dafbe1;color:#116329}.rejected{background:#ffebe9;color:#a40e26}.unverified{background:#fff8c5;color:#7d4e00}\
-.cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}\
+.cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\
 .col{border:1px solid #d0d7de;border-radius:6px;padding:8px}.col h3{margin:0 0 6px;font-size:14px}\
 .card{border-top:1px solid #eaeef2;padding:6px 0}.card:first-of-type{border-top:0}.muted{color:#57606a}\
 .stale{color:#a40e26;font-weight:600}.fresh{color:#116329;font-weight:600}\
 table{border-collapse:collapse}td,th{border:1px solid #d0d7de;padding:3px 8px;text-align:left;vertical-align:top}\
 .add{color:#116329}.del{color:#a40e26}";
 
+/// Full digest rendering (never truncated, so a reviewer can compare all 256 bits).
 fn short(d: &str) -> String {
-    let (tag, body) = d.split_once(':').map_or(("", d), |(t, b)| (t, b));
-    let cut = body.get(..16).unwrap_or(body);
-    if tag.is_empty() {
-        format!("{cut}…")
-    } else {
-        format!("{tag}:{cut}…")
+    d.to_owned()
+}
+
+/// CSS class of a verdict or status.
+fn verdict_class(v: &str) -> &'static str {
+    match v {
+        "accepted" => "accepted",
+        "rejected" => "rejected",
+        _ => "unverified",
     }
 }
 
@@ -166,6 +170,35 @@ fn render_graph(s: &mut String, g: &ChainGraph) {
         );
     }
     let _ = writeln!(s, "</table>");
+}
+
+fn render_unproved(s: &mut String, l: &TrustLedger) {
+    let _ = writeln!(
+        s,
+        "<div class=\"col\"><h3>Unproved ({})</h3>",
+        l.unproved.len()
+    );
+    for u in &l.unproved {
+        let group = u
+            .law_group
+            .as_ref()
+            .map(|g| format!(" in law_group {g}"))
+            .unwrap_or_default();
+        let _ = write!(
+            s,
+            "<div class=\"card\"><code>{}</code> <span class=\"muted\">{}{} · {}</span><br><span class=\"stale\">{}</span>",
+            esc(&u.name),
+            esc(&u.kind),
+            esc(&group),
+            esc(&u.package),
+            esc(&u.reason)
+        );
+        if let Some(t) = &u.theorem {
+            let _ = write!(s, "<br><span class=\"muted\">theorem</span> <code>{}</code>", esc(t));
+        }
+        let _ = writeln!(s, "</div>");
+    }
+    let _ = writeln!(s, "</div>");
 }
 
 fn render_ledger(s: &mut String, l: &TrustLedger) {
@@ -231,6 +264,7 @@ fn render_ledger(s: &mut String, l: &TrustLedger) {
         let _ = writeln!(s, "</div>");
     }
     let _ = writeln!(s, "</div>");
+    render_unproved(s, l);
     let _ = writeln!(
         s,
         "<div class=\"col\"><h3>Anchored ({}, {} stale)</h3>",
@@ -289,21 +323,25 @@ fn render_diff(s: &mut String, d: &ContractDiff) {
 }
 
 fn render_comparator(s: &mut String, r: &ComparatorRun) {
-    let class = if r.accepted { "accepted" } else { "rejected" };
     let _ = writeln!(
         s,
-        "<p><span class=\"verdict {class}\">{}</span> <code>{}</code> ({}) · {} kernels · sandboxed={} · paranoid={}</p>",
-        if r.accepted { "ACCEPTED" } else { "REJECTED" },
+        "<p><span class=\"verdict {}\">{}</span> <code>{}</code> ({}) · {} kernels · sandboxed={} · sandbox_required={} · paranoid={}</p>",
+        verdict_class(r.status),
+        esc(&r.status.to_uppercase()),
         esc(&r.config),
         r.mode,
         esc(&r.kernel_score),
         r.sandboxed,
+        r.sandbox_required,
         r.paranoid
     );
-    if !r.problems.is_empty() {
+    if !r.problems.is_empty() || !r.notes.is_empty() {
         let _ = writeln!(s, "<ul>");
         for p in &r.problems {
             let _ = writeln!(s, "<li class=\"stale\">{}</li>", esc(p));
+        }
+        for p in &r.notes {
+            let _ = writeln!(s, "<li class=\"muted\">{}</li>", esc(p));
         }
         let _ = writeln!(s, "</ul>");
     }
@@ -346,12 +384,13 @@ pub fn render(report: &ChainReport<'_>) -> String {
     let _ = writeln!(s, "<style>{CSS}</style>\n</head>\n<body>");
     let _ = writeln!(
         s,
-        "<h1>kayo sign-off: {}</h1>\n<p><span class=\"verdict {}\">{}</span> Proved {} · Assumed {} · Anchored {} ({} stale)</p>",
+        "<h1>kayo sign-off: {}</h1>\n<p><span class=\"verdict {}\">{}</span> Proved {} · Assumed {} · Unproved {} · Anchored {} ({} stale)</p>",
         esc(report.title),
-        esc(&l.verdict),
+        verdict_class(&l.verdict),
         esc(&l.verdict.to_uppercase()),
         l.summary.proved,
         l.summary.assumed,
+        l.summary.unproved,
         l.summary.anchored,
         l.summary.anchored_stale
     );

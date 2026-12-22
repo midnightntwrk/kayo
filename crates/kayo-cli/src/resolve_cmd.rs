@@ -318,8 +318,14 @@ fn classify_pair(
         ));
     }
     if !iface && !sem {
-        if op.def_semantic.is_some() ^ np.def_semantic.is_some() {
-            reasons.push("semantic pin added or dropped by the importer".to_owned());
+        if op.def_semantic.is_none() && np.def_semantic.is_some() {
+            reasons.push(
+                "semantic pin added by the importer (the body now enters proofs)".to_owned(),
+            );
+            return ("changed", Impact::Recheck);
+        }
+        if op.def_semantic.is_some() && np.def_semantic.is_none() {
+            reasons.push("semantic pin dropped by the importer".to_owned());
         } else {
             reasons.push("interface and semantics unchanged".to_owned());
         }
@@ -496,7 +502,7 @@ fn unresolvable(
 /// Returns [`CliError`] on elaboration or JSON failure.
 pub fn run(args: &ResolveArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let report = build(args)?;
-    let clean = report.error.is_none();
+    let clean = report.error.is_none() && report.verdict != Impact::Breaking;
     if json_output {
         let mut out = serde_json::to_string_pretty(&report)?;
         out.push('\n');

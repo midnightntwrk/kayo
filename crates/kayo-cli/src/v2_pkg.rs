@@ -361,7 +361,21 @@ impl From<&ImportPin> for PinView {
     }
 }
 
-/// HTML-escapes `s`.
+/// Whether `c` reorders or hides text: bidirectional controls, invisible formatting
+/// characters, and control characters other than tab and newline.
+#[must_use]
+pub fn is_deceptive_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{061C}'
+            | '\u{FEFF}'
+    ) || (c.is_control() && c != '\n' && c != '\t')
+}
+
+/// HTML-escapes `s`, rendering every [`is_deceptive_char`] visibly as `[U+XXXX]`.
 #[must_use]
 pub fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -372,6 +386,10 @@ pub fn html_escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
+            c if is_deceptive_char(c) => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "[U+{:04X}]", u32::from(c));
+            }
             _ => out.push(c),
         }
     }

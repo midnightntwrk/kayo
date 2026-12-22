@@ -5,20 +5,28 @@
 //! comparator gate JSON such as `lean/kayo-v2-showcase/comparator-showcase.json`; a package can
 //! also attach a gate with `--comparator`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use kayo_dsl::lang::backend::lean::audit::verify_refine_challenge;
-use kayo_dsl::lang::backend::lean::v2::{V2Options, V2Package, write_v2_package};
+use kayo_cas_core::v2::ObligationKey;
+use kayo_dsl::lang::backend::lean::audit::{PARANOID_CHECKERS, verify_refine_challenge};
+use kayo_dsl::lang::backend::lean::v2::{
+    SidecarDischarge, V2Options, V2Package, emit_v2_package, sidecar_theorem, write_v2_package,
+};
 use kayo_dsl::lang::core_ir::{DeclKey, DeclNamespace, TypeExpr};
+use kayo_dsl::lang::instantiate::InstantiationSpec;
 use kayo_dsl::lang::slice::SliceProfile;
 use serde::Serialize;
 
 use crate::CliError;
+use crate::adequacy_cmd::{AdequacyView, run_adequacy};
 use crate::chain_html::ChainGraph;
-use crate::comparator_gate::{ChainSpec, ComparatorRun, SixView, run_gate};
+use crate::comparator_gate::{
+    ComparatorRun, RECEIPT_STATUS, SixView, read_v2_manifest, run_gate, sandbox_problem,
+    scrub_paths,
+};
 use crate::trust_ledger::{LedgerInputs, build_ledger};
 use crate::v2_pkg::{LoadedPackage, PinView, b3, load_package, stage_key};
 
@@ -30,13 +38,16 @@ pub struct SubjectArgs {
     /// Restrict the slice roots to one refinement.
     #[arg(long)]
     pub refinement: Option<String>,
-    /// Lean v2 comparator gate (configuration or saved `--json` receipt) to attach.
+    /// The package's own `kayo2lean v2` gate (`comparator.json` beside `kayo-v2.toml`), or a
+    /// saved `--json` receipt (never accepted).
     #[arg(long)]
     pub comparator: Option<PathBuf>,
-    /// Run the comparator with `--paranoid` (all 6 kernels required).
-    #[arg(long)]
-    pub paranoid: bool,
-    /// Upgrade a package premise when THEOREM is accepted in the same comparator run.
+    /// Require all 6 kernels (`--paranoid=false` opts out; `kayo sign-off` defaults to `true`,
+    /// `kayo refine` to `false`).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub paranoid: Option<bool>,
+    /// Upgrade package premise PREMISE when THEOREM is its frozen sidecar theorem in the
+    /// package's own gate and is accepted in the same run.
     #[arg(long = "discharge", value_name = "PREMISE=THEOREM")]
     pub discharge: Vec<String>,
 }
@@ -56,6 +67,10 @@ pub struct RefineArgs {
     /// Run `KayoRefineChallenge` verification on the emitted package (requires `--emit-lean`).
     #[arg(long)]
     pub verify_lean: bool,
+    /// Emit a frozen sidecar discharge theorem for package premise PREMISE (`name` or
+    /// `group::name`).
+    #[arg(long = "sidecar", value_name = "PREMISE")]
+    pub sidecar: Vec<String>,
 }
 
 /// Evaluated subject.
@@ -67,21 +82,277 @@ pub struct Subject {
     /// Import pins.
     pub pins: Vec<kayo_cas_core::v2::ImportPin>,
     /// Comparator run.
-    pub comparator: Option<ComparatorRun>,
+    pub comparator: Option<Box<ComparatorRun>>,
     /// `--discharge` map.
     pub discharges: BTreeMap<String, String>,
+    /// Binding of the comparator gate to the package (package + gate subjects only).
+    pub tie: Option<PackageTie>,
+    /// Whether all 6 kernels were required.
+    pub paranoid: bool,
+    /// Live `Q0`–`Q7` adequacy of every root refinement.
+    pub adequacy: Vec<AdequacyView>,
+    /// Obligation discharged by the comparator run.
+    pub obligation: ObligationKey,
+}
+
+/// One frozen challenge theorem of a package-tied gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TiedObligation {
+    /// `refinement` or `law`.
+    pub kind: &'static str,
+    /// Refinement or law name.
+    pub name: String,
+    /// Owning `law_group`.
+    pub law_group: Option<String>,
+    /// Fully qualified Lean theorem.
+    pub theorem: String,
+}
+
+/// Proof that a comparator gate is the `kayo2lean v2` emission of the package: its frozen
+/// `kayo-v2.toml`, `comparator.json`, `lean-toolchain`, `Spec`, `Impl`, and `Challenge` are
+/// byte-identical to a fresh emission of the package's Lean slice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageTie {
+    /// Lean package root.
+    pub lean_name: String,
+    /// Frozen refinement and law theorems.
+    pub obligations: Vec<TiedObligation>,
+    /// `kayo2lean v2` premise key (`name` or `group.name`) to its frozen sidecar theorem.
+    pub sidecars: BTreeMap<String, String>,
+}
+
+/// Lean roots that a package may not use: they collide with Lean, Lake, the standard library,
+/// the Kayo prelude, or the `Main` module of the search path.
+pub const RESERVED_LEAN_ROOTS: [&str; 12] = [
+    "Main",
+    "Init",
+    "Lean",
+    "Lake",
+    "Std",
+    "Mathlib",
+    "Batteries",
+    "Aesop",
+    "Qq",
+    "Plausible",
+    "KayoPrelude",
+    "KayoPlausible",
+];
+
+/// Checks that `name` is a valid, unreserved Lean package root.
+///
+/// # Errors
+/// Returns [`CliError::InvalidArgument`] for an invalid or reserved root.
+pub fn check_lean_name(name: &str) -> Result<(), CliError> {
+    if name.is_empty()
+        || !name.starts_with(|c: char| c.is_ascii_uppercase())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err(CliError::InvalidArgument(format!(
+            "Lean package name `{name}` must be an ASCII CamelCase identifier"
+        )));
+    }
+    if RESERVED_LEAN_ROOTS.contains(&name) {
+        return Err(CliError::InvalidArgument(format!(
+            "Lean package name `{name}` is reserved; pick another --lean-name"
+        )));
+    }
+    Ok(())
 }
 
 fn is_gate(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
 }
 
-/// Evaluates the subject.
+fn v2_options() -> Result<V2Options, CliError> {
+    let prelude_dir = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+        .ok_or_else(|| {
+            CliError::InvalidArgument(
+                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".into(),
+            )
+        })?;
+    Ok(V2Options {
+        prelude_dir,
+        plausible_dir: kayo_process::find_repo_resource(None, "lean/kayo-plausible"),
+    })
+}
+
+/// `kayo2lean v2` premise key of a package premise spelled `name`, `group::name`, or
+/// `group.name`.
+fn premise_key(pkg: &V2Package, spelled: &str) -> Result<String, CliError> {
+    let (group, law) = match spelled.split_once("::").or_else(|| spelled.split_once('.')) {
+        Some((g, l)) => (Some(g), l),
+        None => (None, spelled),
+    };
+    let known = match group {
+        Some(g) => pkg
+            .law_groups
+            .iter()
+            .any(|x| x.name == g && x.laws.iter().any(|l| l.name == law && l.is_premise)),
+        None => pkg.laws.iter().any(|l| l.name == law && l.is_premise),
+    };
+    if !known {
+        return Err(CliError::InvalidArgument(format!(
+            "`{spelled}` is not a premise of the package's Lean slice"
+        )));
+    }
+    Ok(group.map_or_else(|| law.to_owned(), |g| format!("{g}.{law}")))
+}
+
+/// Adds one sidecar per premise key, sorted by sidecar theorem so the emission is canonical.
+fn add_sidecars(v2: &mut V2Package, premises: impl IntoIterator<Item = String>) {
+    let mut keys: Vec<String> = premises.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+    keys.sort_by_key(|k| sidecar_theorem(k));
+    for premise in keys {
+        let module = format!(
+            "{}.Sidecar.Proofs.{}",
+            v2.name,
+            lean_package_name(&premise)
+        );
+        v2.sidecars.push(SidecarDischarge { premise, module });
+    }
+}
+
+fn lean_v2_package(
+    pkg: &LoadedPackage,
+    roots: &[DeclKey],
+    name: &str,
+) -> Result<V2Package, CliError> {
+    check_lean_name(name)?;
+    let lean_slice = pkg.core.try_slice(roots, SliceProfile::Lean)?;
+    Ok(V2Package::from_core(&lean_slice, name)?)
+}
+
+/// Binds the gate at `gate` to the package before any Lean runs: the gate must be the
+/// `comparator.json` of a `kayo2lean v2` package whose frozen files are byte-identical to a fresh
+/// emission of the package, and every `--discharge PREMISE=THEOREM` must name the frozen sidecar
+/// theorem of that premise.
+fn tie_gate(
+    pkg: &LoadedPackage,
+    roots: &[DeclKey],
+    gate: &Path,
+    discharges: &BTreeMap<String, String>,
+) -> Result<PackageTie, CliError> {
+    let shown = gate.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let refuse = |why: String| {
+        CliError::PolicyViolation(format!(
+            "--comparator {shown}: {why}; refusing a gate unrelated to package `{}`",
+            pkg.name
+        ))
+    };
+    let dir = gate.parent().unwrap_or_else(|| Path::new("."));
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    if shown != "comparator.json" || !dir.join("kayo-v2.toml").is_file() {
+        return Err(refuse(
+            "a .kayo package only attaches its own kayo2lean v2 gate (comparator.json beside kayo-v2.toml)"
+                .to_owned(),
+        ));
+    }
+    let manifest = read_v2_manifest(dir)?;
+    let mut v2 = lean_v2_package(pkg, roots, &manifest.package)?;
+    add_sidecars(&mut v2, manifest.sidecar_theorems.values().cloned());
+    let output = emit_v2_package(&v2, &v2_options()?)?;
+    let name = &manifest.package;
+    for rel in [
+        "lean-toolchain".to_owned(),
+        "kayo-v2.toml".to_owned(),
+        "comparator.json".to_owned(),
+        format!("{name}/Spec.lean"),
+        format!("{name}/Impl.lean"),
+        format!("{name}/Challenge.lean"),
+    ] {
+        let want = output
+            .files
+            .iter()
+            .find(|f| f.path == rel)
+            .ok_or_else(|| refuse(format!("the emission lacks `{rel}`")))?;
+        let have = std::fs::read(dir.join(&rel)).ok();
+        if have.as_deref() != Some(want.contents.as_bytes()) {
+            return Err(refuse(format!(
+                "`{rel}` is not the kayo2lean v2 emission of the package"
+            )));
+        }
+    }
+    let challenge = format!("{name}.Challenge");
+    let names: Vec<String> = v2
+        .challenge_theorems()?
+        .into_iter()
+        .map(|(t, _)| format!("{challenge}.{t}"))
+        .collect();
+    let mut kinds: Vec<(&'static str, String, Option<String>)> = v2
+        .refinements
+        .iter()
+        .map(|r| ("refinement", r.name.clone(), None))
+        .collect();
+    for g in &v2.law_groups {
+        for l in g.laws.iter().filter(|l| !l.is_premise) {
+            kinds.push(("law", l.name.clone(), Some(g.name.clone())));
+        }
+    }
+    for l in v2.laws.iter().filter(|l| !l.is_premise) {
+        kinds.push(("law", l.name.clone(), None));
+    }
+    if names.len() != kinds.len() + v2.sidecars.len() {
+        return Err(refuse("challenge theorems do not match the package".to_owned()));
+    }
+    let sidecars: BTreeMap<String, String> = v2
+        .sidecars
+        .iter()
+        .zip(names.iter().skip(kinds.len()))
+        .map(|(s, t)| (s.premise.clone(), t.clone()))
+        .collect();
+    for (premise, theorem) in discharges {
+        let key = premise_key(&v2, premise)?;
+        let frozen = sidecars.get(&key);
+        if frozen != Some(theorem) {
+            return Err(CliError::PolicyViolation(format!(
+                "--discharge {premise}={theorem}: `{theorem}` is not the frozen sidecar theorem of premise `{premise}` in the package's own gate{}",
+                frozen.map(|t| format!(" (expected `{t}`)")).unwrap_or_default()
+            )));
+        }
+    }
+    Ok(PackageTie {
+        lean_name: name.clone(),
+        obligations: kinds
+            .into_iter()
+            .zip(names)
+            .map(|((kind, name, law_group), theorem)| TiedObligation {
+                kind,
+                name,
+                law_group,
+                theorem,
+            })
+            .collect(),
+        sidecars,
+    })
+}
+
+/// Obligation of the package's Lean slice: `Generic`, or `PerInstance` over the closed generic
+/// instantiations it needs.
+fn obligation_of(pkg: &LoadedPackage, roots: &[DeclKey]) -> ObligationKey {
+    let Ok(slice) = pkg.core.try_slice(roots, SliceProfile::Lean) else {
+        return ObligationKey::Generic;
+    };
+    let uses = InstantiationSpec::closed_uses(&slice);
+    if uses.is_empty() {
+        return ObligationKey::Generic;
+    }
+    let mut rendered: Vec<String> = uses.iter().map(|u| format!("{u:?}")).collect();
+    rendered.sort();
+    let mut h = blake3::Hasher::new_derive_key("kayo/v2/ObligationInstance/1");
+    for r in &rendered {
+        h.update(&(r.len() as u64).to_le_bytes());
+        h.update(r.as_bytes());
+    }
+    ObligationKey::PerInstance(kayo_cas_core::ContentDigest::from_bytes(*h.finalize().as_bytes()))
+}
+
+/// Evaluates the subject; `default_paranoid` applies when `--paranoid` is absent.
 ///
 /// # Errors
-/// Returns [`CliError`] for elaboration failures, malformed `--discharge` values, or an
-/// unreadable gate.
-pub fn evaluate(args: &SubjectArgs) -> Result<Subject, CliError> {
+/// Returns [`CliError`] for elaboration failures, malformed `--discharge` values, an unreadable
+/// gate, or a gate that is not the package's own `kayo2lean v2` emission.
+pub fn evaluate(args: &SubjectArgs, default_paranoid: bool) -> Result<Subject, CliError> {
+    let paranoid = args.paranoid.unwrap_or(default_paranoid);
     let mut discharges = BTreeMap::new();
     for d in &args.discharge {
         let (premise, theorem) = d.split_once('=').ok_or_else(|| {
@@ -95,27 +366,56 @@ pub fn evaluate(args: &SubjectArgs) -> Result<Subject, CliError> {
                 "a comparator JSON subject cannot take --comparator".to_owned(),
             ));
         }
+        if !discharges.is_empty() {
+            return Err(CliError::InvalidArgument(
+                "--discharge upgrades package premises; it needs a .kayo package subject".to_owned(),
+            ));
+        }
         return Ok(Subject {
             package: None,
             roots: Vec::new(),
             pins: Vec::new(),
-            comparator: Some(run_gate(&args.path, args.paranoid)?),
+            comparator: Some(run_gate(&args.path, paranoid)?),
             discharges,
+            tie: None,
+            paranoid,
+            adequacy: Vec::new(),
+            obligation: ObligationKey::Generic,
         });
     }
     let package = load_package(&args.path)?;
     let roots = package.roots(args.refinement.as_deref())?;
     let pins = package.import_pins(&roots);
-    let comparator = match &args.comparator {
-        Some(path) => Some(run_gate(path, args.paranoid)?),
+    if args.comparator.is_none() && !discharges.is_empty() {
+        return Err(CliError::InvalidArgument(
+            "--discharge needs the package's own --comparator gate".to_owned(),
+        ));
+    }
+    let tie = match &args.comparator {
+        Some(gate) => Some(tie_gate(&package, &roots, gate, &discharges)?),
         None => None,
     };
+    let comparator = match &args.comparator {
+        Some(path) => Some(run_gate(path, paranoid)?),
+        None => None,
+    };
+    let refinements: Vec<String> = roots
+        .iter()
+        .filter(|k| k.0 == DeclNamespace::Refinement)
+        .map(|k| k.1.clone())
+        .collect();
+    let adequacy = run_adequacy(&package.core, &refinements);
+    let obligation = obligation_of(&package, &roots);
     Ok(Subject {
         package: Some(package),
         roots,
         pins,
         comparator,
         discharges,
+        tie,
+        paranoid,
+        adequacy,
+        obligation,
     })
 }
 
@@ -155,7 +455,7 @@ impl Subject {
     pub fn graph(&self) -> ChainGraph {
         let mut g = ChainGraph::default();
         if let Some(run) = &self.comparator {
-            chain_graph(&mut g, &run.chain);
+            chain_graph(&mut g, run);
         }
         if let Some(pkg) = &self.package {
             for r in &pkg.core.refinements {
@@ -175,7 +475,10 @@ impl Subject {
     }
 }
 
-fn chain_graph(g: &mut ChainGraph, chain: &ChainSpec) {
+/// Stages, `refines` edges, and a `discharges` edge only for a sidecar discharge accepted in
+/// this run.
+fn chain_graph(g: &mut ChainGraph, run: &ComparatorRun) {
+    let chain = &run.chain;
     let ids: Vec<usize> = chain
         .stage
         .iter()
@@ -191,7 +494,8 @@ fn chain_graph(g: &mut ChainGraph, chain: &ChainSpec) {
             .iter()
             .position(|s| sc.discharges.starts_with(&format!("{}.", s.root)))
             .map(|i| ids[i]);
-        if let Some(t) = target {
+        let accepted = run.accepted && run.verified_discharges.contains(&sc.discharges);
+        if let (Some(t), true) = (target, accepted) {
             g.edge(n, t, &format!("discharges {}", sc.discharges));
         }
     }
@@ -271,8 +575,15 @@ pub struct LeanView {
 /// `--verify-lean` outcome.
 #[derive(Clone, Debug, Serialize)]
 pub struct LeanVerifyView {
-    /// Whether the challenge verified.
+    /// Whether the challenge verified under the sandbox policy (and with all 6 kernels when
+    /// paranoid).
     pub accepted: bool,
+    /// Lake judgement.
+    pub judgement: String,
+    /// Whether every Lake step ran inside `bwrap`.
+    pub sandboxed: bool,
+    /// Whether all 6 kernels were required.
+    pub paranoid: bool,
     /// Kernels.
     pub kernels: Vec<String>,
     /// Frozen 6-tuple.
@@ -292,7 +603,8 @@ pub struct RefineReport {
     pub schema: &'static str,
     /// `package`, `gate`, or `package+gate`.
     pub mode: &'static str,
-    /// `accepted`, `rejected`, or `elaborated` (no comparator).
+    /// `accepted` (a comparator gate or `--verify-lean` accepted, nothing rejected),
+    /// `rejected`, [`RECEIPT_STATUS`], or `elaborated` (nothing judged by Lean).
     pub verdict: &'static str,
     /// Package section.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,9 +614,12 @@ pub struct RefineReport {
     pub lean: Option<LeanView>,
     /// Comparator run.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub comparator: Option<ComparatorRun>,
+    pub comparator: Option<Box<ComparatorRun>>,
     /// Premise upgrade status.
     pub premises: Vec<PremiseView>,
+    /// Live `Q0`–`Q7` adequacy of every root refinement.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub adequacy: Vec<AdequacyView>,
 }
 
 fn package_view(pkg: &LoadedPackage, roots: &[DeclKey], pins: &[PinView]) -> Result<PackageView, CliError> {
@@ -371,57 +686,122 @@ pub fn lean_package_name(name: &str) -> String {
             out.extend(chars);
         }
     }
-    if out.chars().next().is_none_or(|c| c.is_ascii_digit()) {
+    if out.chars().next().is_none_or(|c| c.is_ascii_digit()) || RESERVED_LEAN_ROOTS.contains(&out.as_str()) {
         out.insert_str(0, "Kayo");
     }
     out
 }
 
+fn verify_view(dir: &Path, paranoid: bool) -> LeanVerifyView {
+    match verify_refine_challenge(dir, paranoid, None) {
+        Ok(v) => {
+            let mut problems = Vec::new();
+            if v.summary.judgement != "accepted" {
+                problems.push(format!("judgement `{}`", v.summary.judgement));
+            }
+            problems.extend(sandbox_problem(v.summary.sandboxed));
+            if paranoid {
+                for k in PARANOID_CHECKERS {
+                    if !v.summary.kernels.iter().any(|x| x == k) {
+                        problems.push(format!("paranoid kernel `{k}` missing"));
+                    }
+                }
+            }
+            LeanVerifyView {
+                accepted: problems.is_empty(),
+                judgement: v.summary.judgement.clone(),
+                sandboxed: v.summary.sandboxed,
+                paranoid,
+                kernels: v.summary.kernels,
+                six_tuple: Some(SixView::from(&v.six)),
+                premises: v
+                    .premises
+                    .iter()
+                    .map(|(k, s)| (k.clone(), format!("{s:?}")))
+                    .collect(),
+                error: (!problems.is_empty()).then(|| problems.join("; ")),
+            }
+        }
+        Err(e) => {
+            let text = e.to_string();
+            let (sandboxed, error) = failed_report(&text)
+                .unwrap_or_else(|| (false, text.clone()));
+            LeanVerifyView {
+                accepted: false,
+                judgement: "rejected".to_owned(),
+                sandboxed,
+                paranoid,
+                kernels: Vec::new(),
+                six_tuple: None,
+                premises: BTreeMap::new(),
+                error: Some(scrub_paths(&error, dir)),
+            }
+        }
+    }
+}
+
+/// Condenses a `lake comparator failed (...): <json>` error to its failed phases.
+fn failed_report(text: &str) -> Option<(bool, String)> {
+    let (head, json) = text.split_once('\n')?;
+    let receipt: serde_json::Value = serde_json::from_str(json).ok()?;
+    let report = receipt.get("report")?.as_object()?;
+    let detail = |v: &serde_json::Value| {
+        let out = v.get("output");
+        let line = out
+            .and_then(|o| o.pointer("/str/string"))
+            .or_else(|| out.and_then(|o| o.pointer("/proc/stderr")))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
+            .unwrap_or("");
+        line.chars().take(240).collect::<String>()
+    };
+    let mut failed: Vec<String> = report
+        .iter()
+        .filter(|(k, v)| {
+            *k != "config"
+                && *k != "kernel_reports"
+                && v.get("judgement").and_then(serde_json::Value::as_str) == Some("failure")
+        })
+        .map(|(k, v)| format!("{k}: {}", detail(v)))
+        .collect();
+    if let Some(kernels) = report.get("kernel_reports").and_then(serde_json::Value::as_object) {
+        failed.extend(
+            kernels
+                .iter()
+                .filter(|(_, v)| v.get("judgement").and_then(serde_json::Value::as_str) == Some("failure"))
+                .map(|(k, v)| format!("kernel {k}: {}", detail(v))),
+        );
+    }
+    let sandboxed = receipt.get("sandboxed").and_then(serde_json::Value::as_bool) == Some(true);
+    let head = head.trim_end_matches(':');
+    Some((sandboxed, format!("{head}: {}", failed.join("; "))))
+}
+
+struct EmitRequest<'a> {
+    dir: &'a Path,
+    name: &'a str,
+    sidecars: &'a [String],
+    verify: bool,
+    paranoid: bool,
+}
+
 fn emit_lean(
     pkg: &LoadedPackage,
     roots: &[DeclKey],
-    dir: &Path,
-    name: &str,
-    verify: bool,
-    paranoid: bool,
+    req: &EmitRequest<'_>,
 ) -> Result<LeanView, CliError> {
-    let lean_slice = pkg.core.try_slice(roots, SliceProfile::Lean)?;
-    let v2 = V2Package::from_core(&lean_slice, name)?;
-    let prelude_dir = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
-        .ok_or_else(|| {
-            CliError::InvalidArgument(
-                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".into(),
-            )
-        })?;
-    let plausible_dir = kayo_process::find_repo_resource(None, "lean/kayo-plausible");
-    let opts = V2Options {
-        prelude_dir,
-        plausible_dir,
-    };
-    let files_written = write_v2_package(&v2, &opts, dir)?;
+    let mut v2 = lean_v2_package(pkg, roots, req.name)?;
+    let keys = req
+        .sidecars
+        .iter()
+        .map(|p| premise_key(&v2, p))
+        .collect::<Result<Vec<_>, _>>()?;
+    add_sidecars(&mut v2, keys);
+    let files_written = write_v2_package(&v2, &v2_options()?, req.dir)?;
     let manifest = v2.manifest()?;
-    let verify = verify.then(|| match verify_refine_challenge(dir, paranoid, None) {
-        Ok(v) => LeanVerifyView {
-            accepted: v.summary.judgement == "accepted",
-            kernels: v.summary.kernels,
-            six_tuple: Some(SixView::from(&v.six)),
-            premises: v
-                .premises
-                .iter()
-                .map(|(k, s)| (k.clone(), format!("{s:?}")))
-                .collect(),
-            error: None,
-        },
-        Err(e) => LeanVerifyView {
-            accepted: false,
-            kernels: Vec::new(),
-            six_tuple: None,
-            premises: BTreeMap::new(),
-            error: Some(e.to_string()),
-        },
-    });
+    let verify = req.verify.then(|| verify_view(req.dir, req.paranoid));
     Ok(LeanView {
-        package: name.to_owned(),
+        package: req.name.to_owned(),
         files_written,
         theorems: manifest.theorems,
         verify,
@@ -437,8 +817,9 @@ pub fn premise_views(subject: &Subject) -> Result<Vec<PremiseView>, CliError> {
     let ledger = build_ledger(&LedgerInputs {
         package: subject.package.as_deref(),
         roots: &subject.roots,
-        comparator: subject.comparator.as_ref(),
+        comparator: subject.comparator.as_deref(),
         discharges: &subject.discharges,
+        tie: subject.tie.as_ref(),
         anchors: &[],
     })?;
     let mut out: Vec<PremiseView> = ledger
@@ -479,7 +860,12 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
             "--verify-lean requires --emit-lean <dir>".to_owned(),
         ));
     }
-    let subject = evaluate(&args.subject)?;
+    if !args.sidecar.is_empty() && args.emit_lean.is_none() {
+        return Err(CliError::InvalidArgument(
+            "--sidecar requires --emit-lean <dir>".to_owned(),
+        ));
+    }
+    let subject = evaluate(&args.subject, false)?;
     let pins = subject.pin_views();
     let package = match &subject.package {
         Some(pkg) => Some(package_view(pkg, &subject.roots, &pins)?),
@@ -494,10 +880,13 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
             Some(emit_lean(
                 pkg,
                 &subject.roots,
-                dir,
-                &name,
-                args.verify_lean,
-                args.subject.paranoid,
+                &EmitRequest {
+                    dir,
+                    name: &name,
+                    sidecars: &args.sidecar,
+                    verify: args.verify_lean,
+                    paranoid: subject.paranoid,
+                },
             )?)
         }
         (None, Some(_)) => {
@@ -508,14 +897,19 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
         _ => None,
     };
     let premises = premise_views(&subject)?;
-    let lean_ok = lean
+    let lean_verify = lean.as_ref().and_then(|l| l.verify.as_ref());
+    let lean_ok = lean_verify.is_none_or(|v| v.accepted);
+    let gate_ok = subject.comparator.as_deref().is_none_or(|r| r.accepted);
+    let adequacy_ok = subject.adequacy.iter().all(|a| !a.contract_violation);
+    let receipt = subject
+        .comparator
         .as_ref()
-        .and_then(|l| l.verify.as_ref())
-        .is_none_or(|v| v.accepted);
-    let gate_ok = subject.comparator.as_ref().is_none_or(|r| r.accepted);
-    let verdict = if !(gate_ok && lean_ok) {
+        .is_some_and(|r| r.status == RECEIPT_STATUS);
+    let verdict = if receipt {
+        RECEIPT_STATUS
+    } else if !(gate_ok && lean_ok && adequacy_ok) {
         "rejected"
-    } else if subject.comparator.is_some() {
+    } else if subject.comparator.is_some() || lean_verify.is_some() {
         "accepted"
     } else {
         "elaborated"
@@ -533,6 +927,7 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
         lean,
         comparator: subject.comparator,
         premises,
+        adequacy: subject.adequacy,
     })
 }
 
@@ -542,7 +937,7 @@ pub fn build(args: &RefineArgs) -> Result<RefineReport, CliError> {
 /// Returns [`CliError`] on elaboration, emission, gate, or JSON errors.
 pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let report = build(args)?;
-    let ok = report.verdict != "rejected";
+    let ok = matches!(report.verdict, "accepted" | "elaborated");
     if json_output {
         let mut out = serde_json::to_string_pretty(&report)?;
         out.push('\n');
@@ -580,8 +975,11 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
         if let Some(v) = &l.verify {
             let _ = writeln!(
                 out,
-                "  lean verify: {} {}",
+                "  lean verify: {} kernels={} sandboxed={} paranoid={} {}",
                 if v.accepted { "accepted" } else { "rejected" },
+                v.kernels.len(),
+                v.sandboxed,
+                v.paranoid,
                 v.error.as_deref().unwrap_or("")
             );
         }
@@ -592,7 +990,7 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
             "  comparator {} ({}): {} kernels {} sandboxed={} paranoid={}",
             r.config,
             r.mode,
-            if r.accepted { "accepted" } else { "rejected" },
+            r.status,
             r.kernel_score,
             r.sandboxed,
             r.paranoid
@@ -608,6 +1006,15 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
             let _ = writeln!(out, "    toolchain_id          {}", six.toolchain_id);
             let _ = writeln!(out, "    comparator_cfg_digest {}", six.comparator_cfg_digest);
             let _ = writeln!(out, "    dep_manifest_digest   {}", six.dep_manifest_digest);
+        }
+    }
+    for a in &report.adequacy {
+        for g in &a.gates {
+            let _ = writeln!(
+                out,
+                "  adequacy {} {}: {} {}",
+                a.refinement, g.gate, g.status, g.detail
+            );
         }
     }
     for p in &report.premises {
