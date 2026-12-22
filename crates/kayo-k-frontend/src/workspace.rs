@@ -18,15 +18,16 @@ use crate::digest_index::DefinitionDigestIndex;
 use crate::grammar::Grammar;
 use crate::lexer::{LexToken, Lexer};
 use crate::lower::{
-    LoweredDefinition, LoweredSentence, LoweringContext, RuleGlobalFlags, RuleKind,
-    RuleLoweringRecord, SourceFile, collect_backtick_labels_in_text,
+    LoweredDefinition, LoweredSentence, LoweringContext, ModuleGrammarViews, RuleGlobalFlags,
+    RuleKind, RuleLoweringRecord, SourceFile, collect_backtick_labels_in_text,
     contains_identifier_outside_strings, emit_sentence_for_record_lookup, load_sources_from_disk,
-    lower_modules_parallel, lower_single_bubble,
+    lower_modules_parallel, lower_modules_parallel_with_profile, lower_single_bubble,
 };
 use crate::outer::{BubbleKind, OuterModule, OuterSentence, RuleBubble, parse_outer_file};
 use crate::sort_dag::SortDag;
 use crate::{
-    CompileOptions, FrontendError, FrontendWorkspace, PatchFallbackReason, PatchOutcome, RulePatch,
+    CompileOptions, CompileProfile, FrontendError, FrontendWorkspace, PatchFallbackReason,
+    PatchOutcome, RulePatch,
 };
 
 const PATCHED_PAYLOAD_CHECKSUM_DOMAIN: &[u8] = b"kayo-k-frontend:v1:patched-payload-checksum";
@@ -60,6 +61,7 @@ pub struct CompiledWorkspace {
     sentence_to_rule: Arc<FxHashMap<u32, usize>>,
     digest_index: Arc<OnceLock<Option<DefinitionDigestIndex>>>,
     main_module_index: usize,
+    module_grammars: Arc<ModuleGrammarViews>,
 }
 
 impl CompiledWorkspace {
@@ -74,6 +76,20 @@ impl CompiledWorkspace {
         telemetry: &dyn TelemetrySink,
     ) -> Result<Self, FrontendError> {
         let lowered = lower_modules_parallel(sources, options, telemetry)?;
+        Ok(Self::from_lowered(lowered))
+    }
+
+    /// Compiles a workspace from in-memory sources under an explicit [`CompileProfile`].
+    ///
+    /// # Errors
+    /// Returns [`FrontendError`] if any compilation stage fails.
+    pub fn compile_from_sources_with_profile(
+        sources: &[SourceFile],
+        options: &CompileOptions,
+        profile: CompileProfile,
+        telemetry: &dyn TelemetrySink,
+    ) -> Result<Self, FrontendError> {
+        let lowered = lower_modules_parallel_with_profile(sources, options, profile, telemetry)?;
         Ok(Self::from_lowered(lowered))
     }
 
@@ -114,6 +130,7 @@ impl CompiledWorkspace {
             sentence_to_rule: Arc::new(lowered.sentence_to_rule),
             digest_index: Arc::new(OnceLock::new()),
             main_module_index: lowered.main_module_index,
+            module_grammars: Arc::new(lowered.module_grammars),
         }
     }
 
@@ -337,6 +354,7 @@ impl CompiledWorkspace {
             sentence_to_rule: Arc::clone(&self.sentence_to_rule),
             digest_index: Arc::clone(&self.digest_index),
             main_module_index: self.main_module_index,
+            module_grammars: Arc::clone(&self.module_grammars),
         };
 
         Ok((
@@ -491,16 +509,18 @@ impl CompiledWorkspace {
 
             let mut patch_bubble = item.bubble;
             patch_bubble.span = orig.span;
-            let updated = lower_single_bubble(
+            let grammar_slot = orig.grammar_slot;
+            let mut updated = lower_single_bubble(
                 orig.sentence_index,
                 orig.file_index,
                 &patch_bubble,
-                &self.grammar,
+                self.module_grammars.resolve(&self.grammar, grammar_slot),
                 &self.lexer,
                 &self.lowering_context,
                 &mut cache,
                 &mut token_buf,
             )?;
+            updated.grammar_slot = grammar_slot;
 
             if !updated.extra_decls.is_empty() || !updated.extra_axioms.is_empty() {
                 return Ok(PatchLowering::Fallback(
@@ -793,19 +813,11 @@ fn has_priority_attribute(record: &RuleLoweringRecord) -> bool {
 }
 
 fn competitor_head(record: &RuleLoweringRecord) -> Option<&str> {
-    if record.kind == RuleKind::FunctionEquation && !record.is_otherwise {
-        record.head_symbol.as_deref()
-    } else {
-        None
-    }
+    record.owise_competitor_head()
 }
 
 fn owise_head(record: &RuleLoweringRecord) -> Option<&str> {
-    if record.kind == RuleKind::FunctionEquation && record.is_otherwise {
-        record.head_symbol.as_deref()
-    } else {
-        None
-    }
+    record.owise_fallback_head()
 }
 
 fn remove_sorted_entry<T: Ord + Copy>(map: &mut FxHashMap<String, Vec<T>>, head: &str, value: T) {
@@ -1032,7 +1044,8 @@ mod tests {
     use super::CompiledWorkspace;
     use crate::lower::SourceFile;
     use crate::{
-        CompileOptions, FrontendWorkspace, PatchFallbackReason, PatchOutcome, RulePatch,
+        CompileOptions, CompileProfile, FrontendWorkspace, PatchFallbackReason, PatchOutcome,
+        RulePatch,
     };
 
     const BASE_K: &str = r#"
@@ -1772,5 +1785,51 @@ mod tests {
                 && err.contains("`Bool`"),
             "patch error must name rule, location, and sorts: {err}"
         );
+    }
+
+    #[test]
+    fn workspace_competitor_heads_skip_simplification_and_non_executable_equations() {
+        let src = SourceFile::new(
+            "roles.k",
+            r"
+            module ROLES
+              imports BOOL
+              imports INT
+
+              syntax Int ::= pick(Int) [function, symbol(pick)]
+
+              rule [pick-zero]: pick(0) => 1
+              rule [pick-simp]: pick(X:Int) => X [simplification]
+              rule [pick-hidden]: pick(1) => 1 [non-executable]
+              rule [pick-owise]: pick(_) => 2 [owise]
+            endmodule
+            ",
+        );
+        let options = CompileOptions {
+            main_file: PathBuf::from("roles.k"),
+            main_module: "ROLES".to_owned(),
+            syntax_module: None,
+            include_dirs: Vec::new(),
+            emit_standard_kore: false,
+        };
+        let ws = CompiledWorkspace::compile_from_sources_with_profile(
+            &[src],
+            &options,
+            CompileProfile::default(),
+            &NullTelemetrySink,
+        )
+        .expect("definition compiles");
+        let head_of = |label: &str| {
+            let record = ws
+                .base_rule_records
+                .iter()
+                .find(|r| r.label.as_deref() == Some(label))
+                .expect("record for label");
+            (super::competitor_head(record), super::owise_head(record))
+        };
+        assert_eq!(head_of("pick-zero"), (Some("Lblpick"), None));
+        assert_eq!(head_of("pick-simp"), (None, None));
+        assert_eq!(head_of("pick-hidden"), (None, None));
+        assert_eq!(head_of("pick-owise"), (None, Some("Lblpick")));
     }
 }

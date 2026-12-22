@@ -531,9 +531,68 @@ pub struct Grammar {
     pub user_lists: Vec<UserListMeta>,
     /// Precomputed priority and associativity bit-tables.
     pub packed_filter: PackedFilter,
+    pub(crate) module_names: Vec<String>,
+    pub(crate) production_modules: Vec<SmallVec<[u32; 2]>>,
 }
 
 impl Grammar {
+    /// Returns a parsing view exposing only productions declared in `visible_modules`.
+    ///
+    /// Production identifiers, tokens, labels, and priority tables are shared with `self`, so
+    /// lowering tables keyed by [`ProductionId`] stay valid for every view.
+    #[must_use]
+    pub(crate) fn restricted_to_modules(&self, visible_modules: &FxHashSet<&str>) -> Self {
+        let visible_ids: Vec<bool> = self
+            .module_names
+            .iter()
+            .map(|name| visible_modules.contains(name.as_str()))
+            .collect();
+        let is_visible = |pid: ProductionId| {
+            self.production_modules
+                .get(pid.index())
+                .is_some_and(|mods| mods.iter().any(|&m| visible_ids[m as usize]))
+        };
+        let productions_by_lhs: Vec<SmallVec<[ProductionId; 4]>> = self
+            .productions_by_lhs
+            .iter()
+            .map(|prods| prods.iter().copied().filter(|&pid| is_visible(pid)).collect())
+            .collect();
+        let nullable_sorts =
+            compute_nullability_where(self.sort_dag.len(), &self.productions, &is_visible);
+        let (non_term_prods_by_lhs, term_prods_by_lhs) =
+            build_lookahead_tables(&self.productions, &productions_by_lhs);
+        Self {
+            sort_dag: self.sort_dag.clone(),
+            tokens: self.tokens.clone(),
+            custom_layout: self.custom_layout.clone(),
+            productions: self.productions.clone(),
+            productions_by_lhs,
+            non_term_prods_by_lhs,
+            term_prods_by_lhs,
+            productions_by_label: self.productions_by_label.clone(),
+            nullable_sorts,
+            user_lists: self.user_lists.clone(),
+            packed_filter: self.packed_filter.clone(),
+            module_names: self.module_names.clone(),
+            production_modules: self.production_modules.clone(),
+        }
+    }
+
+    /// Returns `true` when every parseable production is declared in `visible_modules`.
+    #[must_use]
+    pub(crate) fn all_productions_visible_in(&self, visible_modules: &FxHashSet<&str>) -> bool {
+        let visible_ids: Vec<bool> = self
+            .module_names
+            .iter()
+            .map(|name| visible_modules.contains(name.as_str()))
+            .collect();
+        self.productions_by_lhs.iter().flatten().all(|pid| {
+            self.production_modules
+                .get(pid.index())
+                .is_some_and(|mods| mods.iter().any(|&m| visible_ids[m as usize]))
+        })
+    }
+
     /// Compiles an indexed [`Grammar`] from a slice of outer modules rooted at `main_module`.
     ///
     /// Resolves module imports respecting `public`/`private` visibility, expands `List`/`NeList`
@@ -736,9 +795,22 @@ struct GrammarBuilder {
     user_lists: Vec<UserListMeta>,
     inline_priorities: Vec<(ProductionId, ProductionId)>,
     inline_assoc: Vec<(Associativity, Vec<ProductionId>)>,
+    module_names: Vec<String>,
+    production_modules: Vec<SmallVec<[u32; 2]>>,
+    current_module: u32,
 }
 
 impl GrammarBuilder {
+    fn record_origin(&mut self, id: ProductionId) {
+        while self.production_modules.len() <= id.index() {
+            self.production_modules.push(SmallVec::new());
+        }
+        let origins = &mut self.production_modules[id.index()];
+        if !origins.contains(&self.current_module) {
+            origins.push(self.current_module);
+        }
+    }
+
     fn new(modules: &[&OuterModule]) -> Self {
         let mut synonyms = FxHashMap::default();
         let mut lexicals = FxHashMap::default();
@@ -772,6 +844,9 @@ impl GrammarBuilder {
             user_lists: Vec::new(),
             inline_priorities: Vec::new(),
             inline_assoc: Vec::new(),
+            module_names: modules.iter().map(|m| m.name.clone()).collect(),
+            production_modules: Vec::new(),
+            current_module: 0,
         }
     }
 
@@ -861,6 +936,7 @@ impl GrammarBuilder {
                     existing.attributes.push(attr);
                 }
             }
+            self.record_origin(existing_id);
             return existing_id;
         }
         let id = ProductionId(
@@ -909,11 +985,13 @@ impl GrammarBuilder {
             attributes,
             span,
         });
+        self.record_origin(id);
         id
     }
 
     fn build(&mut self, modules: &[&OuterModule]) -> Result<Grammar, FrontendError> {
-        for module in modules {
+        for (module_idx, module) in modules.iter().enumerate() {
+            self.current_module = u32::try_from(module_idx).expect("module count fits in u32");
             for sentence in &module.sentences {
                 if let OuterSentence::Syntax(decl) = sentence {
                     self.compile_syntax_decl(&module.name, decl)?;
@@ -975,6 +1053,8 @@ impl GrammarBuilder {
             nullable_sorts,
             user_lists: std::mem::take(&mut self.user_lists),
             packed_filter: filter,
+            module_names: std::mem::take(&mut self.module_names),
+            production_modules: std::mem::take(&mut self.production_modules),
         })
     }
 
@@ -1434,11 +1514,19 @@ fn derive_default_label(
 }
 
 fn compute_nullability(sort_count: usize, productions: &[Production]) -> Vec<bool> {
+    compute_nullability_where(sort_count, productions, &|_| true)
+}
+
+fn compute_nullability_where(
+    sort_count: usize,
+    productions: &[Production],
+    keep: &dyn Fn(ProductionId) -> bool,
+) -> Vec<bool> {
     let mut nullable = vec![false; sort_count];
     loop {
         let mut changed = false;
         for prod in productions {
-            if prod.flags.is_only_label() || nullable[prod.lhs.index()] {
+            if prod.flags.is_only_label() || nullable[prod.lhs.index()] || !keep(prod.id) {
                 continue;
             }
             let all_nullable = prod.items.iter().all(|item| match item {
@@ -1560,5 +1648,42 @@ mod tests {
         assert!(grammar.is_left_assoc(plus));
         assert!(grammar.is_left_assoc_forbidden(plus, plus));
         assert!(grammar.packed_filter.restriction_pairs().contains(&(plus, plus, 2)));
+    }
+
+    #[test]
+    fn restricted_view_hides_productions_of_invisible_modules_and_keeps_ids() {
+        let src = r#"
+            module A
+              syntax Exp ::= "a" [klabel(a)]
+            endmodule
+            module B
+              syntax Exp ::= "b" [klabel(b)]
+              syntax Exp ::= "a" [klabel(a)]
+            endmodule
+            module C
+              syntax Opt ::= List{Exp, ","} [klabel(opts)]
+            endmodule
+        "#;
+        let file = parse_outer_file(src).expect("parses");
+        let grammar = Grammar::from_flat_modules(&file.modules).expect("grammar compiles");
+        let exp = grammar.sort_dag.get("Exp").expect("Exp exists");
+        let opt = grammar.sort_dag.get("Opt").expect("Opt exists");
+        let a = grammar.productions_for_label("a")[0];
+        let b = grammar.productions_for_label("b")[0];
+        assert!(grammar.is_nullable(opt));
+
+        let only_a: rustc_hash::FxHashSet<&str> = ["A"].into_iter().collect();
+        assert!(!grammar.all_productions_visible_in(&only_a));
+        let view = grammar.restricted_to_modules(&only_a);
+        assert_eq!(view.productions_for_lhs(exp), &[a]);
+        assert!(!view.is_nullable(opt));
+        assert_eq!(view.productions_for_label("b"), &[b]);
+
+        let only_b: rustc_hash::FxHashSet<&str> = ["B"].into_iter().collect();
+        let view_b = grammar.restricted_to_modules(&only_b);
+        assert_eq!(view_b.productions_for_lhs(exp), &[a, b]);
+
+        let all: rustc_hash::FxHashSet<&str> = ["A", "B", "C"].into_iter().collect();
+        assert!(grammar.all_productions_visible_in(&all));
     }
 }
