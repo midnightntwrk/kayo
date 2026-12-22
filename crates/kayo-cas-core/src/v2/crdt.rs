@@ -1,6 +1,15 @@
 //! Git/jj-friendly 2-phase CRDT set of sign-offs and revocations stored as immutable,
 //! digest-named TOML files (`signoffs/<blake3_hex>.toml`, `revocations/<blake3_hex>.toml`),
 //! merged into the [`TransparencyLog`] by a single CI writer in deterministic digest order.
+//!
+//! Only revocations are merged into the log by default.
+//! A CRDT sign-off file is unsigned: anyone who can write the directory can drop a record
+//! naming any signer for any certificate digest.
+//! Sign-off files are therefore git-reviewed artifacts, not log events.
+//! The log accepts a sign-off only from an authenticated path: the live `kayo sign-off` append
+//! of its own accepted run, or [`TransparencyLog::merge_crdt_with_authenticated_signoffs`]
+//! with a caller-supplied authenticator.
+//! Merging an unauthenticated revocation is safe, because a revocation can only remove trust.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -282,12 +291,15 @@ pub struct CrdtSnapshot {
     pub revocations: Vec<RevocationRecord>,
 }
 
-/// Counters reported by [`load_crdt_dir`] and [`TransparencyLog::merge_crdt`].
+/// Counters reported by [`load_crdt_dir`], [`TransparencyLog::merge_crdt`],
+/// [`TransparencyLog::merge_revocations_crdt`], and
+/// [`TransparencyLog::merge_crdt_with_authenticated_signoffs`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrdtMergeReport {
     /// Revocations appended.
     pub appended_revocations: u64,
-    /// Sign-offs appended.
+    /// Sign-offs appended; always `0` except through
+    /// [`TransparencyLog::merge_crdt_with_authenticated_signoffs`].
     pub appended_signoffs: u64,
     /// Records skipped because they were already logged.
     pub skipped_duplicates: u64,
@@ -309,7 +321,9 @@ pub fn read_crdt_dir(dir: &Path) -> Result<CrdtSnapshot, V2Error> {
     })
 }
 
-/// Reads a CRDT directory and merges it into `log` (single-writer CI).
+/// Reads a CRDT directory and merges its revocations into `log` (single-writer CI).
+///
+/// Sign-off files are verified but never appended; see [`TransparencyLog::merge_crdt`].
 ///
 /// # Errors
 /// Returns any error of [`read_crdt_dir`] or [`TransparencyLog::merge_crdt`].
@@ -371,22 +385,70 @@ fn order_revocations(
 }
 
 impl TransparencyLog {
-    /// Atomically appends every not-yet-logged record of `snapshot`: revocations first (in
-    /// digest order, except that a revocation naming a replacement precedes the revocation of
-    /// that replacement), then sign-offs (in digest order), skipping sign-offs for revoked
-    /// certificates or verdicts. Merging the same snapshot twice appends nothing.
+    /// Atomically appends every not-yet-logged revocation of `snapshot` in digest order,
+    /// except that a revocation naming a replacement precedes the revocation of that
+    /// replacement. `snapshot.signoffs` is ignored. Merging the same snapshot twice appends
+    /// nothing.
     ///
     /// # Errors
     /// Returns [`V2Error::Revoked`] for a new revocation whose replacement is already revoked in
     /// the log, [`V2Error::Invalid`] for a cycle of revoked replacements, or any I/O or
     /// integrity error; nothing is written on failure.
+    pub fn merge_revocations_crdt(
+        &self,
+        snapshot: &CrdtSnapshot,
+    ) -> Result<CrdtMergeReport, V2Error> {
+        self.merge_records(&snapshot.revocations, &[])
+    }
+
+    /// Merges the CRDT `snapshot` into the log; identical to
+    /// [`Self::merge_revocations_crdt`].
+    ///
+    /// Unsigned `signoffs/*.toml` records are never appended: the files are git-reviewed
+    /// artifacts that anyone with write access to the directory can forge, whereas the log
+    /// accepts only authenticated sign-offs (the live `kayo sign-off` append or
+    /// [`Self::merge_crdt_with_authenticated_signoffs`]) and revocations.
+    ///
+    /// # Errors
+    /// Returns any error of [`Self::merge_revocations_crdt`].
     pub fn merge_crdt(&self, snapshot: &CrdtSnapshot) -> Result<CrdtMergeReport, V2Error> {
+        self.merge_revocations_crdt(snapshot)
+    }
+
+    /// Atomically appends every not-yet-logged revocation of `snapshot` (ordered as in
+    /// [`Self::merge_revocations_crdt`]), then every sign-off in digest order, skipping
+    /// sign-offs for revoked certificates or verdicts.
+    ///
+    /// `authenticate` must verify each sign-off against a registered signer key (or an
+    /// equivalent out-of-band proof); it runs on every sign-off before the log is locked, and
+    /// the first error aborts the merge.
+    /// The caller owns the trust decision: an authenticator that accepts unconditionally
+    /// reintroduces the laundering of unsigned files that [`Self::merge_crdt`] prevents.
+    ///
+    /// # Errors
+    /// Returns the first error of `authenticate`, or any error of
+    /// [`Self::merge_revocations_crdt`]; nothing is written on failure.
+    pub fn merge_crdt_with_authenticated_signoffs(
+        &self,
+        snapshot: &CrdtSnapshot,
+        mut authenticate: impl FnMut(&SignOffRecord) -> Result<(), V2Error>,
+    ) -> Result<CrdtMergeReport, V2Error> {
+        for record in &snapshot.signoffs {
+            authenticate(record)?;
+        }
+        self.merge_records(&snapshot.revocations, &snapshot.signoffs)
+    }
+
+    fn merge_records(
+        &self,
+        revocations: &[RevocationRecord],
+        signoffs: &[SignOffRecord],
+    ) -> Result<CrdtMergeReport, V2Error> {
         let (_, report) = self.transact(|state| {
             let mut sim = state.clone();
             let mut report = CrdtMergeReport::default();
             let mut events = Vec::new();
-            let (logged, new): (Vec<_>, Vec<_>) = snapshot
-                .revocations
+            let (logged, new): (Vec<_>, Vec<_>) = revocations
                 .iter()
                 .cloned()
                 .partition(|record| state.has_record(&record.digest()));
@@ -394,7 +456,7 @@ impl TransparencyLog {
             let candidates = order_revocations(state, &new)?
                 .into_iter()
                 .map(LogEvent::Revocation)
-                .chain(snapshot.signoffs.iter().cloned().map(LogEvent::SignOff));
+                .chain(signoffs.iter().cloned().map(LogEvent::SignOff));
             for event in candidates {
                 match sim.check(&event) {
                     Ok(()) => {
@@ -406,7 +468,9 @@ impl TransparencyLog {
                         events.push(event);
                     }
                     Err(V2Error::Duplicate(_)) => report.skipped_duplicates += 1,
-                    Err(V2Error::Revoked(_)) if matches!(event, LogEvent::SignOff(_)) => report.skipped_revoked += 1,
+                    Err(V2Error::Revoked(_)) if matches!(event, LogEvent::SignOff(_)) => {
+                        report.skipped_revoked += 1;
+                    }
                     Err(err) => return Err(err),
                 }
             }
@@ -439,6 +503,14 @@ mod tests {
         }
     }
 
+    /// Merges revocations and sign-offs, standing in for a verified signing path.
+    fn merge_trusting_signoffs(
+        dir: &Path,
+        log: &TransparencyLog,
+    ) -> Result<CrdtMergeReport, V2Error> {
+        log.merge_crdt_with_authenticated_signoffs(&read_crdt_dir(dir)?, |_| Ok(()))
+    }
+
     #[test]
     fn crdt_files_roundtrip_deterministically() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -462,7 +534,7 @@ mod tests {
         write_signoff_crdt_toml(dir.path(), &s1).expect("idempotent");
         assert_eq!(fs::read(&p1).expect("read"), first);
         let text = String::from_utf8(first).expect("utf8");
-        assert!(text.starts_with("schema = \"kayo-v2-signoff\"\nfmt_ver = 2\n"));
+        assert!(text.starts_with("schema = \"kayo-v2-signoff\"\nfmt_ver = 3\n"));
         assert!(text.contains(&format!("cert_digest = \"blake3:{}\"", d(1))));
 
         let no_supersede = RevocationRecord {
@@ -533,8 +605,8 @@ mod tests {
         let logs = tempfile::tempdir().expect("tempdir");
         let log_a = TransparencyLog::open(logs.path().join("a.ndjson")).expect("log a");
         let log_b = TransparencyLog::open(logs.path().join("b.ndjson")).expect("log b");
-        let report_a = load_crdt_dir(crdt_a.path(), &log_a).expect("merge a");
-        let report_b = load_crdt_dir(crdt_b.path(), &log_b).expect("merge b");
+        let report_a = merge_trusting_signoffs(crdt_a.path(), &log_a).expect("merge a");
+        let report_b = merge_trusting_signoffs(crdt_b.path(), &log_b).expect("merge b");
         assert_eq!(report_a, report_b);
         assert_eq!(report_a.appended_revocations, 2);
         assert_eq!(report_a.appended_signoffs, 2);
@@ -551,11 +623,64 @@ mod tests {
         assert!(log_a.is_revoked(&d(4)));
         assert!(!log_a.is_revoked(&d(1)));
 
-        let again = load_crdt_dir(crdt_a.path(), &log_a).expect("merge again");
+        let again = merge_trusting_signoffs(crdt_a.path(), &log_a).expect("merge again");
         assert_eq!(again.appended_revocations + again.appended_signoffs, 0);
         assert_eq!(again.skipped_duplicates, 4);
         assert_eq!(again.skipped_revoked, 1);
         assert_eq!(log_a.len().expect("len"), 4);
+    }
+
+    /// R2 P1-4: a forged, unsigned `signoffs/*.toml` must never reach the transparency log
+    /// through the default merge, while revocations from the same directory still do.
+    #[test]
+    fn unsigned_crdt_signoffs_are_never_laundered_into_the_log() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let forged = signoff(1, "ci@kayo");
+        write_signoff_crdt_toml(dir.path(), &forged).expect("write forged");
+        let revoked = RevocationRecord {
+            superseded_by: None,
+            ..revocation(2)
+        };
+        write_revocation_crdt_toml(dir.path(), &revoked).expect("write revocation");
+        let logs = tempfile::tempdir().expect("tempdir");
+        let log = TransparencyLog::open(logs.path().join("log.ndjson")).expect("log");
+
+        let report = load_crdt_dir(dir.path(), &log).expect("merge");
+        assert_eq!(report.appended_revocations, 1);
+        assert_eq!(report.appended_signoffs, 0);
+        let snapshot = read_crdt_dir(dir.path()).expect("read");
+        for merged in [
+            log.merge_crdt(&snapshot).expect("merge_crdt"),
+            log.merge_revocations_crdt(&snapshot).expect("revocations"),
+        ] {
+            assert_eq!(merged.appended_revocations + merged.appended_signoffs, 0);
+            assert_eq!(merged.skipped_duplicates, 1);
+        }
+        assert!(log.is_revoked(&d(2)));
+        let has_signoff = |log: &TransparencyLog| {
+            log.entries()
+                .expect("entries")
+                .iter()
+                .any(|entry| matches!(entry.event, LogEvent::SignOff(_)))
+        };
+        assert!(!has_signoff(&log));
+        assert_eq!(log.len().expect("len"), 1);
+
+        let rejected = log.merge_crdt_with_authenticated_signoffs(&snapshot, |record| {
+            Err(V2Error::Invalid(format!(
+                "no signature from `{}`",
+                record.signer
+            )))
+        });
+        assert!(matches!(rejected, Err(V2Error::Invalid(_))));
+        assert!(!has_signoff(&log));
+        assert_eq!(log.len().expect("len"), 1);
+
+        let accepted = log
+            .merge_crdt_with_authenticated_signoffs(&snapshot, |_| Ok(()))
+            .expect("authenticated merge");
+        assert_eq!(accepted.appended_signoffs, 1);
+        assert!(has_signoff(&log));
     }
 
     #[test]
@@ -616,7 +741,7 @@ mod tests {
             vec![verdict]
         );
         let log = TransparencyLog::open(dir.path().join("log.ndjson")).expect("log");
-        let report = load_crdt_dir(dir.path(), &log).expect("merge");
+        let report = merge_trusting_signoffs(dir.path(), &log).expect("merge");
         assert_eq!(report.appended_revocations, 1);
         assert_eq!(report.skipped_revoked, 2);
         assert_eq!(report.appended_signoffs, 0);

@@ -747,7 +747,9 @@ impl TransparencyLog {
 mod tests {
     use super::*;
     use crate::v2::records::tests::{d, sample_cert};
-    use crate::v2::{SignOffRecord, rfc6962_verify_inclusion, verify_consistency_proof};
+    use crate::v2::{
+        SignOffRecord, ToolchainDigest, rfc6962_verify_inclusion, verify_consistency_proof,
+    };
 
     fn include(cert: u8) -> LogEvent {
         LogEvent::Inclusion {
@@ -938,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn verdict_revocation_survives_manifest_and_sandbox_mutation() {
+    fn verdict_revocation_survives_manifest_sandbox_and_toolchain_mutation() {
         let dir = tempfile::tempdir().expect("tempdir");
         let log = TransparencyLog::open(dir.path().join("log.ndjson")).expect("open");
         let cert = sample_cert(1);
@@ -946,6 +948,8 @@ mod tests {
         manifest_newline.dep_manifest_digest = d(0x61);
         let mut unsandboxed = cert.clone();
         unsandboxed.comparator_cfg_digest = d(0x62);
+        let mut swapped_bwrap = cert.clone();
+        swapped_bwrap.toolchain_id = ToolchainDigest::from_lean_toolchain(d(0x64));
         log.append(LogEvent::inclusion(&cert)).expect("include");
         log.append(LogEvent::inclusion(&manifest_newline))
             .expect("include variant");
@@ -955,7 +959,7 @@ mod tests {
                 .to_vec(),
         )
         .expect("revoke");
-        for variant in [&cert, &manifest_newline, &unsandboxed] {
+        for variant in [&cert, &manifest_newline, &unsandboxed, &swapped_bwrap] {
             assert!(log.is_cert_revoked(variant));
             for event in [
                 LogEvent::inclusion(variant),

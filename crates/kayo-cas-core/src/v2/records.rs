@@ -13,7 +13,7 @@ use super::edges::EdgeSet;
 use super::hash::{V2_FMT_VER, b3, v2_context};
 
 const LOG_ENTRY_CONTEXT: &str = "kayo/v2/LogEntry/2";
-const VERDICT_CONTEXT: &str = "kayo/v2/Verdict/1";
+const VERDICT_CONTEXT: &str = "kayo/v2/Verdict/2";
 
 fn kind_hasher(kind: ArtifactKind) -> blake3::Hasher {
     blake3::Hasher::new_derive_key(&v2_context(kind, V2_FMT_VER))
@@ -313,7 +313,9 @@ impl EdgeCert {
         finish(&hasher)
     }
 
-    /// Computes the verdict identity of this certificate ([`JudgeKey::verdict_digest`]).
+    /// Computes the verdict identity of this certificate ([`JudgeKey::verdict_digest`]): the
+    /// semantic claim only, independent of `toolchain_id`, `comparator_cfg_digest`,
+    /// `dep_manifest_digest`, `kernels_passed`, and `premises`.
     #[must_use]
     pub fn verdict_digest(&self) -> ContentDigest {
         self.judge_key().verdict_digest()
@@ -366,12 +368,21 @@ pub struct JudgeKey {
 
 impl JudgeKey {
     /// Computes the order-insensitive identity of the judged claim: statement, both
-    /// Subject-bound digests, obligation, toolchain, and import pins.
+    /// Subject-bound digests, obligation, and import pins.
     ///
-    /// `comparator_cfg_digest` is excluded because it folds in the sandbox and `--paranoid`
-    /// policy, which do not change the claim. A verdict-scoped revocation therefore covers every
-    /// certificate of the claim whatever its comparator policy, dependency manifest, kernels, or
-    /// premises.
+    /// The verdict digest is a function of the semantic claim only.
+    /// It excludes every input that describes how the claim was checked rather than what it
+    /// states:
+    ///
+    /// - `toolchain_id` hashes the host checker binaries (Lean, the kernels, `bwrap`), so a
+    ///   distro update or a one-byte copy of `bwrap` would otherwise mint a fresh verdict and
+    ///   bypass a verdict-scoped revocation;
+    /// - `comparator_cfg_digest` folds in the sandbox and `--paranoid` policy.
+    ///
+    /// Both remain inputs of [`JudgeKey::digest`] and [`EdgeCert::digest`], so a changed binary
+    /// still misses the memo cache and mints a distinct certificate.
+    /// A verdict-scoped revocation therefore covers every certificate of the claim whatever its
+    /// toolchain binaries, comparator policy, dependency manifest, kernels, or premises.
     #[must_use]
     pub fn verdict_digest(&self) -> ContentDigest {
         let mut hasher = blake3::Hasher::new_derive_key(VERDICT_CONTEXT);
@@ -379,7 +390,6 @@ impl JudgeKey {
         hasher.update(self.subject_bound_impl.as_bytes());
         hasher.update(self.subject_bound_spec.as_bytes());
         self.obligation.feed(&mut hasher);
-        hasher.update(self.toolchain_id.as_bytes());
         feed_pins(&mut hasher, &self.import_pins);
         finish(&hasher)
     }
@@ -833,13 +843,13 @@ pub(crate) mod tests {
         policy.comparator_cfg_digest = d(0x72);
         policy.kernels_passed.pop();
         policy.premises.push("p".to_owned());
+        policy.toolchain_id = ToolchainDigest::from_lean_toolchain(d(0x74));
         assert_ne!(policy.digest(), cert.digest());
         assert_eq!(policy.verdict_digest(), cert.verdict_digest());
-        let edits: [fn(&mut EdgeCert); 6] = [
+        let edits: [fn(&mut EdgeCert); 5] = [
             |c| c.stmt_digest = d(0x73),
             |c| c.subject_bound_impl = d(0x73),
             |c| c.subject_bound_spec = d(0x73),
-            |c| c.toolchain_id = ToolchainDigest::from_lean_toolchain(d(0x73)),
             |c| c.obligation = ObligationKey::PerInstance(d(0x73)),
             |c| c.import_pins[0].def_semantic = Some(d(0x73)),
         ];
@@ -863,6 +873,40 @@ pub(crate) mod tests {
             }
             .digest()
         );
+    }
+
+    /// R2 P0-1: a host checker binary swap (a `bwrap` copy carrying one extra byte) must mint a
+    /// fresh certificate and miss the judge cache, yet keep the verdict, so a verdict-scoped
+    /// revocation still blocks it.
+    #[test]
+    fn toolchain_binary_swap_keeps_verdict_so_verdict_revocation_still_blocks() {
+        fn toolchain(bwrap: &[u8]) -> ToolchainDigest {
+            let mut hasher = blake3::Hasher::new_derive_key("kayo/test/toolchain");
+            feed_str(&mut hasher, "leanprover/lean4:v4.0.0");
+            update_len_prefixed(&mut hasher, bwrap);
+            ToolchainDigest::from_lean_toolchain(finish(&hasher))
+        }
+        let bwrap = b"\x7fELF bwrap".to_vec();
+        let mut padded = bwrap.clone();
+        padded.push(0);
+
+        let mut cert = sample_cert(1);
+        cert.toolchain_id = toolchain(&bwrap);
+        let mut swapped = cert.clone();
+        swapped.toolchain_id = toolchain(&padded);
+        assert_ne!(swapped.toolchain_id, cert.toolchain_id);
+
+        assert_ne!(swapped.digest(), cert.digest());
+        assert_ne!(swapped.judge_key().digest(), cert.judge_key().digest());
+        assert_eq!(swapped.verdict_digest(), cert.verdict_digest());
+        assert_eq!(
+            swapped.judge_key().verdict_digest(),
+            cert.judge_key().verdict_digest()
+        );
+
+        let [by_cert, by_verdict] = RevocationRecord::for_cert(&cert, "sec", "bad", None);
+        assert!(!by_cert.revokes(&swapped));
+        assert!(by_verdict.revokes(&swapped));
     }
 
     #[test]
