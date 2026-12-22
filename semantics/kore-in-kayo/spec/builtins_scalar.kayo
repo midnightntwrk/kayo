@@ -154,6 +154,16 @@ pub fn read_enum(funcs: Set<Str>, hooks: Map<Str, Str>, p: KorePattern) -> Arg {
     }
 }
 
+partial fn silent_enum(funcs: Set<Str>, hooks: Map<Str, Str>, ws: List<Str>, ps: List<KorePattern>) -> Bool {
+    match (ws, ps) {
+        ([w, wr @ ..], [p, pr @ ..]) => ((w == ENDIANNESS || w == SIGNEDNESS) && match p {
+            KorePattern::App(KoreApp::App(f, [], [])) => Set::contains(funcs, f) && !Map::contains(hooks, f),
+            _ => false,
+        }) || silent_enum(funcs, hooks, wr, pr),
+        _ => false,
+    }
+}
+
 pub partial fn read_typed(funcs: Set<Str>, hooks: Map<Str, Str>, sort_hooks: Map<Str, Str>, ws: List<Str>, ps: List<KorePattern>) -> List<Arg> {
     match (ws, ps) {
         ([w, wr @ ..], [p, pr @ ..]) => List::concat([if w == ENDIANNESS || w == SIGNEDNESS {
@@ -252,7 +262,7 @@ pub fn call_hook(syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>,
             };
             let reads = read_typed(funcs, hooks, sort_hooks, ws, args);
             match summarize(reads) {
-                Arg::NoDv => HookResult::Unsupported(arg_ticket(key)),
+                Arg::NoDv => HookResult::Unsupported(if silent_enum(funcs, hooks, ws, args) { "bytes-enum" } else { arg_ticket(key) }),
                 Arg::Held => HookResult::Held,
                 Arg::Read(_) => match family(key, read_values(reads)) {
                     Option::Some(a) => answer_result(r, settle(readings, a)),

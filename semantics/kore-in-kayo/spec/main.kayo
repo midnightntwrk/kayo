@@ -4,13 +4,12 @@ import pretty::{end_result, print_end, print_lit, utf8_width, escape_width, hex_
 import faults::{FAULT_CONTROL, FAULT_NONE, FAULT_NON_ASCII, T492, T807, worst};
 import validate::{Admitted, P1Outcome, admit_request, check_doc};
 import normalize::{norm_pat};
-import theory::{Built, alias_closed, build_theory};
-import rulings::{after_search, before_search, priority_off_form};
-import mint_width::{respell};
-import eval::{settled_rules, evaluate};
+import endform::{end_list};
+import rulings::{priority_off_form};
+import probe::{end_at, probed};
 import priority::{default_priority, least_candidate, parse_nat, parse_signed};
 import domain::{float_literal};
-import readings::{SOURCE_ABSENT, SOURCE_GIVEN, accepts_readings, allows, resolve_readings, reading_of, reading_source};
+import readings::{SOURCE_ABSENT, SOURCE_GIVEN, accepts_readings, allows, is_default_mode, resolve_readings, reading_of, reading_source};
 import helpers::{str_lt, sort_uniq};
 import values::{int_cmp, then};
 import builtins_int::{int_abs, int_min, int_max, int_not, int_ediv, int_emod, int_tdiv, int_tmod};
@@ -54,25 +53,11 @@ fn p1_result(o: P1Outcome) -> Result<Str, Str> {
 }
 
 pub fn run_request(nmods: List<KoreModule>, root: Str, mode: KoreMode, rs: List<KoreReading>, start: KorePattern) -> KoreEnd {
-    match resolve_readings(mode, rs) {
-        Result::Err(ticket) => KoreEnd::Unsupported(ticket),
-        Result::Ok(resolved) => match build_theory(nmods, root, mode, rs, resolved, start) {
-            Built::Stop(e) => e,
-            Built::Ready(built, ss) => match alias_closed(nmods, root, start) {
-                Option::None => KoreEnd::Unsupported("alias-rec"),
-                Option::Some(s0) => {
-                    let th = settled_rules(built);
-                    let s1 = respell(th.words, th.readings, s0);
-                    match before_search(th, ss, s1) {
-                        Option::Some(e) => e,
-                        Option::None => match th.stop {
-                            Option::Some(e) => after_search(th, s1, e),
-                            Option::None => after_search(th, s1, evaluate(th, s1)),
-                        },
-                    }
-                },
-            },
-        },
+    let e = end_at(nmods, root, mode, rs, start);
+    if is_default_mode(mode) {
+        e
+    } else {
+        probed(nmods, root, rs, start, e)
     }
 }
 
@@ -96,12 +81,12 @@ pub fn eval_kore_source(src: Str) -> Result<Str, Str> {
 pub fn canon_end_source(src: Str) -> Str {
     match Kore_parse_str(src) {
         Option::None => "parse-error",
-        Option::Some(KoreDoc::Def(_, mods)) => print_end(KoreEnd::Finals(List::fold(mods, [], |acc, m| match m {
+        Option::Some(KoreDoc::Def(_, mods)) => print_end(KoreEnd::Finals(end_list(List::fold(mods, [], |acc, m| match m {
             KoreModule::Module(_, ss, _) => List::fold(ss, acc, |a, s| match s {
                 KoreSentence::Axiom(_, p, _) => List::push(a, norm_pat(p)),
                 _ => a,
             }),
-        }))),
+        })))),
         Option::Some(_) => "not-a-definition",
     }
 }

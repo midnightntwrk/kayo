@@ -404,6 +404,7 @@ pub fn float_literal(t: Str) -> Bool {
 
 pub fn outside_domain(sig: Sig, p: KorePattern) -> Bool {
     match p {
+        KorePattern::Dv(KoreSort::Var(_), _) => true,
         KorePattern::Dv(KoreSort::App(n, _), t) => match Map::get(sig.sorts, n) {
             Option::None => false,
             Option::Some(SortInfo::Sort(params, hooked, attrs)) => if hook_name(attrs) == Option::Some("FLOAT.Float") {

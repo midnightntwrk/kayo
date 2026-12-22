@@ -3425,7 +3425,11 @@ partial fn respell_float_args(th: Theory, p: KorePattern) -> KorePattern {
         } else {
             p
         },
-        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| respell_float_args(th, x)))),
+        KorePattern::App(KoreApp::App(f, ss, ps)) => if Map::contains(th.readings, "#written") && is_float_key(Map::get_or(th.hooks, f, "")) {
+            p
+        } else {
+            KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| respell_float_args(th, x))))
+        },
         _ => p,
     }
 }

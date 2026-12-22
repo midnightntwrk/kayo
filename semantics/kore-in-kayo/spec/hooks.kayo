@@ -11,6 +11,7 @@ import builtins_world::{jw_hook};
 import hook_views::{jw_key};
 import builtins_float::{FloatOut, float_hook, is_float_key};
 import builtins_rangemap::{RangeOut, range_hook};
+import readings::{find_param, param_default};
 
 pub const T764: Str = "kk:t764-array-sort";
 
@@ -154,18 +155,87 @@ fn answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePatte
     }
 }
 
-pub fn dispatch(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
-    {
-        match answer(th, key, f, ss, args) {
-            HookOut::Unknown => HookOut::Unknown,
-            HookOut::Stop(e) => HookOut::Stop(e),
-            HookOut::Raw => HookOut::Raw,
-            HookOut::Undefined => if Set::contains(th.claimed, f) {
-                HookOut::Stop(KoreEnd::Unsupported("hook-claimed-value"))
-            } else {
-                HookOut::Undefined
-            },
-            HookOut::Value(v) => HookOut::Value(v),
+pub const UNNAMED: Str = "#unnamed";
+
+pub const HELD: Str = "#held";
+
+pub const AS_WRITTEN: Str = "#written";
+
+pub fn leaves_unnamed(v: Str) -> Bool {
+    v == "rest" || v == HELD || v == "unnamed" || v == "unnamed-or-none" || v == "some-value" || v == "integer-power" || v == "any-member"
+}
+
+fn default_of(key: Str) -> Option<Str> {
+    match find_param(key) {
+        Option::Some(p) => param_default(p),
+        Option::None => Option::None,
+    }
+}
+
+pub fn marked_unnamed(rs: Map<Str, Str>) -> Map<Str, Str> {
+    if List::fold(Map::entries(rs), false, |acc, (k, v)| acc || (leaves_unnamed(v) && default_of(k) != Option::Some(v))) {
+        let on = Map::insert(rs, UNNAMED, "on");
+        if List::fold(Map::entries(rs), false, |acc, (_, v)| acc || v == HELD) {
+            Map::insert(on, HELD, "on")
+        } else {
+            on
         }
+    } else {
+        rs
+    }
+}
+
+fn naming(rs: Map<Str, Str>) -> Map<Str, Str> {
+    List::fold(Map::entries(rs), rs, |m, (k, v)| if leaves_unnamed(v) {
+        match default_of(k) {
+            Option::Some(d) => Map::insert(m, k, d),
+            Option::None => m,
+        }
+    } else {
+        m
+    })
+}
+
+pub partial fn held_arg(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, ss, ps)) => if f == "inj" {
+            List::fold(ps, false, |acc, x| acc || held_arg(th, x))
+        } else {
+            match Map::get(th.hooks, f) {
+                Option::Some(key) => key != "" && dispatch(th, key, f, ss, ps) == HookOut::Raw,
+                Option::None => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+partial fn unnamed_here(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>, out: HookOut) -> HookOut {
+    let stuck = match out {
+        HookOut::Unknown => true,
+        HookOut::Stop(KoreEnd::Unsupported(_)) => true,
+        _ => false,
+    };
+    if !stuck || !Map::contains(th.readings, UNNAMED) {
+        out
+    } else if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
+        HookOut::Raw
+    } else {
+        match answer(new Theory { ..th, readings: naming(th.readings) }, key, f, ss, args) {
+            HookOut::Value(_) => HookOut::Raw,
+            HookOut::Undefined => HookOut::Raw,
+            _ => out,
+        }
+    }
+}
+
+pub partial fn dispatch(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
+    match unnamed_here(th, key, f, ss, args, answer(th, key, f, ss, args)) {
+        HookOut::Undefined => if Set::contains(th.claimed, f) {
+            HookOut::Stop(KoreEnd::Unsupported("hook-claimed-value"))
+        } else {
+            HookOut::Undefined
+        },
+        out => out,
     }
 }

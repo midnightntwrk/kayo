@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KorePattern, KoreSetVar, KoreSort};
-import theory::{Coll, Theory, ctors_rigid, direct_children, edge_image, head_key};
+import theory::{Coll, Theory, ctors_rigid, direct_children, edge_image, head_key, reading};
 import builtins_int::{bool_literal, bool_text, int_literal};
 import signature::{SymInfo, lit_body};
 import pretty::{lit_codes};
@@ -18,6 +18,14 @@ pub partial fn is_value(th: Theory, p: KorePattern) -> Bool {
             };
             ctor && List::fold(ps, true, |acc, x| acc && is_value(th, x))
         },
+        KorePattern::Dv(_, _) => true,
+        _ => false,
+    }
+}
+
+pub partial fn one_value(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, fs, ps)) => (linked_cast(th, f, fs) || Set::contains(th.total, f) || (!Set::contains(th.funcs, f) && reading(th, "constructor-term-value-count") == Option::Some("one-value"))) && List::fold(ps, true, |acc, x| acc && one_value(th, x)),
         KorePattern::Dv(_, _) => true,
         _ => false,
     }
@@ -497,7 +505,7 @@ fn fields_cmp(a: KorePattern, b: KorePattern) -> Int {
         (KorePattern::ElemVar(_), KorePattern::SetVar(_)) => 0 - 1,
         (KorePattern::SetVar(_), KorePattern::ElemVar(_)) => 1,
         (KorePattern::SetVar(KoreSetVar::SetVar(n, s)), KorePattern::SetVar(KoreSetVar::SetVar(m, t))) => var_cmp(n, s, m, t),
-        (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => then(sort_cmp(s, t), codes_cmp(lit_codes(x), lit_codes(y))),
+        (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => then(sort_cmp(s, t), if x == y { 0 } else { codes_cmp(lit_codes(x), lit_codes(y)) }),
         (KorePattern::Exists(s, KoreElemVar::ElemVar(n, u), _), KorePattern::Exists(t, KoreElemVar::ElemVar(m, v), _)) => then(sort_cmp(s, t), var_cmp(n, u, m, v)),
         (KorePattern::Forall(s, KoreElemVar::ElemVar(n, u), _), KorePattern::Forall(t, KoreElemVar::ElemVar(m, v), _)) => then(sort_cmp(s, t), var_cmp(n, u, m, v)),
         (KorePattern::Mu(KoreSetVar::SetVar(n, u), _), KorePattern::Mu(KoreSetVar::SetVar(m, v), _)) => var_cmp(n, u, m, v),

@@ -51,6 +51,7 @@ pub struct RfKb {
     fn_axiom: Bool,
     one_value: Bool,
     at_least_one: Bool,
+    several: Bool,
     same: List<(KorePattern, List<KorePattern>)>,
 }
 
@@ -312,6 +313,7 @@ pub fn rf_make_kb(th: Theory, ss: List<KoreSentence>) -> RfKb {
         inj_on: true,
         fn_axiom: Map::get(th.readings, "functional-attribute-meaning") == Option::Some("functional-axiom"),
         one_value: Map::get(th.readings, "constructor-term-value-count") == Option::Some("one-value"),
+        several: Map::get(th.readings, "constructor-term-value-count") == Option::Some("at-least-one"),
         at_least_one: Map::get(th.readings, "total-attribute-meaning") == Option::Some("at-least-one"),
         same: [],
     }
@@ -326,7 +328,7 @@ fn rf_free_ctor(kb: RfKb, h: Str) -> Bool {
 }
 
 pub fn rf_functional(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {
-    rf_known(kb.wfun, h, hs) || Set::contains(kb.paired, h) || (Set::contains(kb.fattr, h) && kb.fn_axiom) || (kb.one_value && Set::contains(kb.term, h))
+    (rf_known(kb.wfun, h, hs) && !(kb.several && Set::contains(kb.term, h))) || Set::contains(kb.paired, h) || (Set::contains(kb.fattr, h) && kb.fn_axiom) || (kb.one_value && Set::contains(kb.term, h))
 }
 
 pub fn rf_total(kb: RfKb, h: Str, hs: List<KoreSort>) -> Bool {

@@ -439,6 +439,23 @@ pub partial fn holds_unwritten(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
+pub partial fn unwritten_sorts(th: Theory, p: KorePattern, acc: List<KoreSort>) -> List<KoreSort> {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, xs)) => {
+            let below = List::fold(xs, acc, |a, x| unwritten_sorts(th, x, a));
+            match (made_of(th, p), sym_sorts(th, f)) {
+                (Option::Some(_), Option::Some((_, r))) => if coll_at(th, r) != Option::None || List::fold(below, false, |b, s| b || s == r) {
+                    below
+                } else {
+                    List::push(below, r)
+                },
+                _ => below,
+            }
+        },
+        _ => acc,
+    }
+}
+
 pub fn kept_residual(th: Theory, p: KorePattern) -> Bool {
     partial_residual(th, p) || copies_free_literal(th, p)
 }

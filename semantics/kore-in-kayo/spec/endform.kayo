@@ -1,0 +1,232 @@
+import ast::{KoreApp, KoreElemVar, KoreEnd, KorePattern, KoreSort};
+import theory::{direct_children, var_key};
+import values::{pat_cmp};
+
+partial fn ef_leaves(conj: Bool, s: KoreSort, p: KorePattern) -> List<KorePattern> {
+    match p {
+        KorePattern::And(t, xs) => if conj && t == s {
+            List::fold(xs, [], |acc, x| List::concat(acc, ef_leaves(conj, s, x)))
+        } else {
+            [p]
+        },
+        KorePattern::Or(t, xs) => if !conj && t == s {
+            List::fold(xs, [], |acc, x| List::concat(acc, ef_leaves(conj, s, x)))
+        } else {
+            [p]
+        },
+        _ => [p],
+    }
+}
+
+partial fn ef_chain(conj: Bool, s: KoreSort, xs: List<KorePattern>) -> KorePattern {
+    match xs {
+        [] => if conj {
+            KorePattern::Top(s)
+        } else {
+            KorePattern::Bottom(s)
+        },
+        [x] => x,
+        [x, rest @ ..] => if conj {
+            KorePattern::And(s, [x, ef_chain(conj, s, rest)])
+        } else {
+            KorePattern::Or(s, [x, ef_chain(conj, s, rest)])
+        },
+    }
+}
+
+fn ef_state(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(_) => true,
+        KorePattern::Dv(_, _) => true,
+        KorePattern::ElemVar(_) => true,
+        _ => false,
+    }
+}
+
+partial fn ef_applied(t: KorePattern, p: KorePattern) -> Bool {
+    p == t || match p {
+        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, false, |acc, x| acc || ef_applied(t, x)),
+        _ => false,
+    }
+}
+
+fn ef_absorbed(xs: List<KorePattern>) -> List<KorePattern> {
+    List::filter(xs, |x| match x {
+        KorePattern::Ceil(_, _, t) => !List::fold(xs, false, |acc, y| acc || (ef_state(y) && ef_applied(t, y))),
+        _ => true,
+    })
+}
+
+partial fn ef_binders(p: KorePattern, acc: List<Str>) -> List<Str> {
+    match p {
+        KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), x) => ef_binders(x, ef_noted(var_key(n, s), acc)),
+        KorePattern::Forall(_, KoreElemVar::ElemVar(n, s), x) => ef_binders(x, ef_noted(var_key(n, s), acc)),
+        _ => List::fold(direct_children(p), acc, |a, x| ef_binders(x, a)),
+    }
+}
+
+fn ef_noted(k: Str, ks: List<Str>) -> List<Str> {
+    if List::fold(ks, false, |acc, x| acc || x == k) {
+        ks
+    } else {
+        List::push(ks, k)
+    }
+}
+
+partial fn ef_free(p: KorePattern, bound: List<Str>, acc: List<Str>) -> List<Str> {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => if List::fold(bound, false, |b, x| b || x == var_key(n, s)) {
+            acc
+        } else {
+            ef_noted(n, acc)
+        },
+        KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), x) => ef_free(x, List::push(bound, var_key(n, s)), acc),
+        KorePattern::Forall(_, KoreElemVar::ElemVar(n, s), x) => ef_free(x, List::push(bound, var_key(n, s)), acc),
+        _ => List::fold(direct_children(p), acc, |a, x| ef_free(x, bound, a)),
+    }
+}
+
+partial fn ef_number(free: List<Str>, n: Int) -> Int {
+    if List::fold(free, false, |acc, x| acc || x == "VarAlpha" ++ Int::to_str(n)) {
+        ef_number(free, n + 1)
+    } else {
+        n
+    }
+}
+
+fn ef_names(p: KorePattern) -> Map<Str, Str> {
+    let free = ef_free(p, [], []);
+    let (names, _) = List::fold(ef_binders(p, []), (Map::empty(), 0), |(m, n), k| {
+        let here = ef_number(free, n);
+        (Map::insert(m, k, "VarAlpha" ++ Int::to_str(here)), here + 1)
+    });
+    names
+}
+
+partial fn ef_renamed(names: Map<Str, Str>, bound: Set<Str>, p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => if Set::contains(bound, var_key(n, s)) {
+            KorePattern::ElemVar(KoreElemVar::ElemVar(Map::get_or(names, var_key(n, s), n), s))
+        } else {
+            p
+        },
+        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| ef_renamed(names, bound, x)))),
+        KorePattern::Not(s, x) => KorePattern::Not(s, ef_renamed(names, bound, x)),
+        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| ef_renamed(names, bound, x))),
+        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| ef_renamed(names, bound, x))),
+        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
+        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
+        KorePattern::Exists(s, KoreElemVar::ElemVar(n, t), x) => KorePattern::Exists(s, KoreElemVar::ElemVar(Map::get_or(names, var_key(n, t), n), t), ef_renamed(names, Set::insert(bound, var_key(n, t)), x)),
+        KorePattern::Forall(s, KoreElemVar::ElemVar(n, t), x) => KorePattern::Forall(s, KoreElemVar::ElemVar(Map::get_or(names, var_key(n, t), n), t), ef_renamed(names, Set::insert(bound, var_key(n, t)), x)),
+        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, ef_renamed(names, bound, x)),
+        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, ef_renamed(names, bound, x)),
+        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
+        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
+        KorePattern::Next(s, x) => KorePattern::Next(s, ef_renamed(names, bound, x)),
+        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
+        _ => p,
+    }
+}
+
+pub fn alpha_form(p: KorePattern) -> KorePattern {
+    let names = ef_names(p);
+    if names == Map::empty() {
+        p
+    } else {
+        ef_renamed(names, Set::empty(), p)
+    }
+}
+
+fn ef_insert(x: (KorePattern, KorePattern), xs: List<(KorePattern, KorePattern)>) -> List<(KorePattern, KorePattern)> {
+    let (k, _) = x;
+    let (before, after, placed) = List::fold(xs, ([], [], false), |(b, a, done), y| {
+        let (j, _) = y;
+        if done || pat_cmp(k, j) < 0 {
+            (b, List::push(a, y), true)
+        } else {
+            (List::push(b, y), a, false)
+        }
+    });
+    if placed {
+        List::concat(List::push(before, x), after)
+    } else {
+        List::push(before, x)
+    }
+}
+
+fn ef_ordered(xs: List<KorePattern>) -> List<KorePattern> {
+    List::map(List::fold(xs, [], |acc, x| ef_insert((alpha_form(x), x), acc)), |(_, x)| x)
+}
+
+fn ef_distinct(xs: List<KorePattern>) -> List<KorePattern> {
+    List::fold(xs, [], |acc, x| if List::fold(acc, false, |b, y| b || y == x) {
+        acc
+    } else {
+        List::push(acc, x)
+    })
+}
+
+fn ef_junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
+    let unit = ef_chain(conj, s, []);
+    let zero = ef_chain(!conj, s, []);
+    let xs = List::filter(List::fold(ps, [], |acc, x| List::concat(acc, ef_leaves(conj, s, x))), |x| x != unit);
+    if List::fold(xs, false, |acc, x| acc || x == zero) {
+        zero
+    } else {
+        ef_chain(conj, s, ef_distinct(ef_ordered(if conj {
+            ef_absorbed(xs)
+        } else {
+            xs
+        })))
+    }
+}
+
+pub partial fn end_pattern(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| end_pattern(x)))),
+        KorePattern::And(s, xs) => ef_junction(true, s, List::map(xs, |x| end_pattern(x))),
+        KorePattern::Or(s, xs) => ef_junction(false, s, List::map(xs, |x| end_pattern(x))),
+        KorePattern::Not(s, x) => match end_pattern(x) {
+            KorePattern::Not(_, y) => y,
+            KorePattern::Top(_) => KorePattern::Bottom(s),
+            KorePattern::Bottom(_) => KorePattern::Top(s),
+            y => KorePattern::Not(s, y),
+        },
+        KorePattern::Equals(a, r, x, y) => match ef_ordered([end_pattern(x), end_pattern(y)]) {
+            [u, v] => if u == v {
+                KorePattern::Top(r)
+            } else {
+                KorePattern::Equals(a, r, u, v)
+            },
+            _ => p,
+        },
+        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, end_pattern(x), end_pattern(y)),
+        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, end_pattern(x), end_pattern(y)),
+        KorePattern::Exists(s, v, x) => KorePattern::Exists(s, v, end_pattern(x)),
+        KorePattern::Forall(s, v, x) => KorePattern::Forall(s, v, end_pattern(x)),
+        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, end_pattern(x)),
+        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, end_pattern(x)),
+        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, end_pattern(x), end_pattern(y)),
+        KorePattern::Next(s, x) => KorePattern::Next(s, end_pattern(x)),
+        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, end_pattern(x), end_pattern(y)),
+        _ => p,
+    }
+}
+
+pub fn end_list(ps: List<KorePattern>) -> List<KorePattern> {
+    ef_distinct(List::map(List::fold(ps, [], |acc, p| {
+        let q = end_pattern(p);
+        List::concat(acc, match q {
+            KorePattern::Or(s, _) => ef_leaves(false, s, q),
+            KorePattern::Bottom(_) => [],
+            _ => [q],
+        })
+    }), |q| alpha_form(q)))
+}
+
+pub fn end_form(e: KoreEnd) -> KoreEnd {
+    match e {
+        KoreEnd::Finals(ps) => KoreEnd::Finals(end_list(ps)),
+        _ => e,
+    }
+}
