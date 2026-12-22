@@ -6,4 +6,4 @@ autoImplicit = false
 
 [[lean_lib]]
 name = "KayoPrelude"
-roots = ["KayoPrelude", "KayoPrelude.Tests", "KayoPrelude.V2", "KayoPrelude.Tests.V2Smoke"]
+roots = ["KayoPrelude", "KayoPrelude.Tests", "KayoPrelude.V2", "KayoPrelude.Tests.V2Smoke", "KayoPrelude.Tests.HiddenSubject", "KayoPrelude.Tests.NegativeCoh2H3", "KayoPrelude.Tests.M1Tests"]
