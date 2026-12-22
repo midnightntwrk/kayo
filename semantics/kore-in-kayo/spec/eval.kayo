@@ -593,13 +593,13 @@ partial fn try_eqn(th: Theory, fuel: Int, app: KorePattern, e: Eqn) -> (Fire, In
             } else if th.equated_on && !Set::contains(th.funcs, app_head(app)) && dropped_undefined(th, env, lhs, rhs) {
                 (Fire::Halt(unsupported("equated-constructor")), fuel)
             } else {
-                eqn_at(th, fuel, app, p, env, conds, rhs, posts)
+                eqn_at(th, fuel, app, p, lhs, env, conds, rhs, posts)
             },
             Matches::Envs(es) => if List::fold(es, false, |acc, x| acc || x.doubt || x.loose != []) {
                 doubted_eqn(th, fuel, app, e, es)
             } else {
                 List::fold(es, (Fire::Many([]), fuel), |(acc, fl), env| match acc {
-                Fire::Many(hs) => match eqn_at(th, fl, app, p, env, conds, rhs, posts) {
+                Fire::Many(hs) => match eqn_at(th, fl, app, p, lhs, env, conds, rhs, posts) {
                     (Fire::Hit(q, s), rest) => (Fire::Many(List::push(hs, (q, s, false))), rest),
                     (Fire::Skip, rest) => (acc, rest),
                     (other, rest) => (other, rest),
@@ -622,7 +622,7 @@ partial fn doubted_eqn(th: Theory, fuel: Int, app: KorePattern, e: Eqn, es: List
                     (_, rest) => (hs, Option::Some(undecided_match(th, app)), rest),
                 }
             } else {
-                match eqn_at(th, fl, app, p, env, conds, rhs, posts) {
+                match eqn_at(th, fl, app, p, lhs, env, conds, rhs, posts) {
                     (Fire::Hit(q, s), rest) => (List::push(hs, (q, s, false)), halt, rest),
                     (Fire::Skip, rest) => if env.loose == [] {
                         (hs, halt, rest)
@@ -652,11 +652,27 @@ partial fn doubted_eqn(th: Theory, fuel: Int, app: KorePattern, e: Eqn, es: List
     }
 }
 
-partial fn eqn_at(th: Theory, fuel: Int, app: KorePattern, p: Prio, env: Env, conds: List<KorePattern>, rhs: KorePattern, posts: List<KorePattern>) -> (Fire, Int) {
+partial fn reads_of(k: Str, p: KorePattern) -> Int {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => if var_key(n, s) == k { 1 } else { 0 },
+        _ => List::fold(direct_children(p), 0, |acc, x| acc + reads_of(k, x)),
+    }
+}
+
+fn binds_many(th: Theory, env: Env, lhs: KorePattern, rhs: KorePattern) -> Bool {
+    th.manifold != Set::empty() && List::fold(Map::entries(env.terms), false, |acc, (k, p)| acc || match p {
+        KorePattern::App(KoreApp::App(f, fs, _)) => Set::contains(th.manifold, head_key(f, fs)) && (reads_of(k, rhs) > 0 || reads_of(k, lhs) > 1),
+        _ => false,
+    })
+}
+
+partial fn eqn_at(th: Theory, fuel: Int, app: KorePattern, p: Prio, lhs: KorePattern, env: Env, conds: List<KorePattern>, rhs: KorePattern, posts: List<KorePattern>) -> (Fire, Int) {
     match holds_all(th, fuel, env, conds) {
         (Truth::Holds, fl) => match holds_all(th, fl, env, posts) {
             (Truth::Holds, rest) => if is_bottom(rhs) && total_head(th, app) {
                 (Fire::Halt(unsupported("total-bottom")), rest)
+            } else if binds_many(th, env, lhs, rhs) {
+                (Fire::Halt(unsupported("undecided-condition")), rest)
             } else {
                 (Fire::Hit(p, Option::Some(instantiate(env, rhs))), rest)
             },
@@ -933,6 +949,13 @@ fn binder_of(env: Env, keys: List<Str>, c: KorePattern) -> Option<(KorePattern, 
     }
 }
 
+fn several_or_none(th: Theory, pat: KorePattern, v: KorePattern) -> Bool {
+    match (pat, v) {
+        (KorePattern::ElemVar(_), KorePattern::App(KoreApp::App(f, _, _))) => Set::contains(th.uncounted_terms, f) && !Set::contains(th.plain_terms, f) && !denotes_one(th, v),
+        _ => false,
+    }
+}
+
 partial fn solve(th: Theory, fuel: Int, env: Env, keys: List<Str>, cs: List<KorePattern>) -> (Truth, Int) {
     match first_closed(env, cs) {
         Option::Some(c) => match holds(th, fuel, env, c) {
@@ -953,6 +976,8 @@ partial fn solve(th: Theory, fuel: Int, env: Env, keys: List<Str>, cs: List<Kore
                         (Ev::Stop(e), fl) => (Truth::Undecided(e), fl),
                         (Ev::Val(v), fl) => if is_bottom(v) {
                             (Truth::Fails, fl)
+                        } else if several_or_none(th, pat, v) {
+                            (Truth::Undecided(unsupported("undecided-condition")), fl)
                         } else {
                             match match_in(th, env, pat, v) {
                                 Matches::Unsure => (Truth::Undecided(unsupported("coll-match")), fl),

@@ -1,10 +1,11 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreReading, KoreSentence, KoreSort};
 import helpers::{insert_sorted_uniq};
-import signature::{app_name, children, has, has_attr, lit_body};
+import signature::{app_name, bare_attr, children, has, has_attr, lit_body};
 import domain::{hook_name};
-import theory::{T03, T410, T424};
+import theory::{T03, T410, T411, T424};
 import hooks::{T764};
 import conditional::{T397};
+import builtins_int::{int_literal};
 
 const T176: Str = "kk:t176-count-empty-needle";
 
@@ -101,7 +102,7 @@ fn sort_attrs(ss: List<KoreSentence>, r: KoreSort) -> List<KoreApp> {
 fn undomained(ss: List<KoreSentence>, r: KoreSort) -> Bool {
     match r {
         KoreSort::App(n, []) => List::fold(ss, false, |acc, s| acc || match s {
-            KoreSentence::SortDecl(m, _, attrs) => m == n && !has_attr(attrs, "hasDomainValues"),
+            KoreSentence::SortDecl(m, _, attrs) => m == n && !bare_attr(attrs, "hasDomainValues"),
             _ => false,
         }),
         _ => false,
@@ -366,6 +367,31 @@ fn not_given(rs: List<KoreReading>, keys: List<(Str, Str)>, id: Str) -> Bool {
     })))
 }
 
+partial fn holds_literal(ss: List<KoreSentence>, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(KoreSort::App(n, []), raw) => List::fold(ss, false, |acc, s| acc || match s {
+            KoreSentence::HookedSortDecl(m, _, attrs) => m == n && hook_name(attrs) == Option::Some("INT.Int") && int_literal(lit_body(raw)) == Option::None,
+            _ => false,
+        }),
+        _ => List::fold(children(p), false, |acc, x| acc || holds_literal(ss, x)),
+    }
+}
+
+fn loose_literals(t: Text, rs: List<KoreReading>, base: KoreEnd, e: KoreEnd) -> KoreEnd {
+    let blocks = !List::fold(rs, false, |acc, r| acc || match r {
+        KoreReading::Reading(k, _) => k == "rule-blocks-with-undefined-result",
+    }) && List::fold(t.rules, false, |acc, (_, r)| acc || holds_literal(t.ss, r));
+    match e {
+        KoreEnd::Finals(_) => if blocks && base == KoreEnd::Finals([]) { KoreEnd::Open([T03]) } else { e },
+        KoreEnd::Open(ids) => if blocks && ids == [T411] {
+            KoreEnd::Open(insert_sorted_uniq(T03, ids))
+        } else {
+            e
+        },
+        _ => e,
+    }
+}
+
 pub fn with_points(ss: List<KoreSentence>, start: KorePattern, rs: List<KoreReading>, keys: List<(Str, Str)>, base: KoreEnd, e: KoreEnd) -> KoreEnd {
     let t = text_of(ss, start);
     let kept = match e {
@@ -379,7 +405,7 @@ pub fn with_points(ss: List<KoreSentence>, start: KorePattern, rs: List<KoreRead
         },
         _ => e,
     };
-    let ids = match kept {
+    let ids = match loose_literals(t, rs, base, kept) {
         KoreEnd::Open(xs) => Option::Some(xs),
         KoreEnd::Unsupported(_) => Option::None,
         KoreEnd::Undetermined(_) => Option::None,
@@ -387,9 +413,9 @@ pub fn with_points(ss: List<KoreSentence>, start: KorePattern, rs: List<KoreRead
         _ => Option::Some([]),
     };
     match ids {
-        Option::None => kept,
+        Option::None => loose_literals(t, rs, base, kept),
         Option::Some(xs) => match List::filter(List::concat(unfixed_counts(t, base), List::concat(stated_points(t), beside_points(t, xs))), |id| not_given(rs, keys, id)) {
-            [] => kept,
+            [] => loose_literals(t, rs, base, kept),
             more => KoreEnd::Open(List::fold(more, xs, |acc, id| insert_sorted_uniq(id, acc))),
         },
     }

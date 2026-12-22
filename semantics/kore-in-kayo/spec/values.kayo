@@ -1,7 +1,7 @@
-import ast::{KoreApp, KoreElemVar, KorePattern, KoreSetVar, KoreSort};
+import ast::{KoreApp, KoreElemVar, KorePattern, KoreSentence, KoreSetVar, KoreSort};
 import theory::{Coll, Theory, ctors_rigid, direct_children, edge_image, head_key, reading};
 import builtins_int::{bool_literal, bool_text, int_literal};
-import signature::{SymInfo, lit_body};
+import signature::{SymInfo, bare_attr, lit_body};
 import pretty::{lit_codes};
 import helpers::{str_lt};
 
@@ -90,6 +90,17 @@ pub fn same_value(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
     }
 }
 
+fn token_values(th: Theory, s: KoreSort) -> Bool {
+    match s {
+        KoreSort::App(n, _) => List::fold(th.sentences, false, |acc, x| acc || match x {
+            KoreSentence::SortDecl(m, _, attrs) => m == n && bare_attr(attrs, "hasDomainValues"),
+            KoreSentence::HookedSortDecl(m, _, _) => m == n,
+            _ => false,
+        }),
+        KoreSort::Var(_) => false,
+    }
+}
+
 fn domain_apart(th: Theory, s: KoreSort, x: Str, y: Str) -> Bool {
     match dv_domain(th, s) {
         Option::Some(d) => if d == "INT.Int" {
@@ -112,7 +123,7 @@ fn domain_apart(th: Theory, s: KoreSort, x: Str, y: Str) -> Bool {
             false
         },
         Option::None => match Map::get(th.readings, "hookless-token-literal") {
-            Option::Some(r) => (r == "distinct-elements" || r == "distinct-texts") && lit_codes(x) != lit_codes(y),
+            Option::Some(r) => (r == "distinct-elements" || r == "distinct-texts") && token_values(th, s) && lit_codes(x) != lit_codes(y),
             Option::None => false,
         },
     }
@@ -345,7 +356,14 @@ fn heads_separate(th: Theory, f: Str, fs: List<KoreSort>, g: Str, gs: List<KoreS
             _ => false,
         }
     } else {
-        default_ctor(th, g)
+        default_ctor(th, g) && !in_sort_cycle(th, fs)
+    }
+}
+
+fn in_sort_cycle(th: Theory, fs: List<KoreSort>) -> Bool {
+    match fs {
+        [s, t] => sorts_has(sorts_below(th, s), t),
+        _ => false,
     }
 }
 

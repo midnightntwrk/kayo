@@ -2738,27 +2738,21 @@ pub fn one_nan(rs: Map<Str, Str>, key: Str, a: FD) -> Option<FD> {
 pub fn one_zero(rs: Map<Str, Str>, key: Str, x: FP) -> Option<FD> {
     let p = fp_p(x);
     let e = fp_e(x);
-    if !written(rs) {
-        Option::None
-    } else if key == "FLOAT.sin" || key == "FLOAT.atan" || key == "FLOAT.tan" || key == "FLOAT.asin" || key == "FLOAT.log" || key == "FLOAT.acos" {
-        if rd_is(rs, fn_point(key), "nearest-even") {
-            match fp_v(x) {
-                FV::Fin(_, m, _) => if (key == "FLOAT.sin" || key == "FLOAT.atan") && m == 0 {
-                    spread(Spread::Zero(p, e))
-                } else {
-                    match number(fp_v(x)) {
-                        Option::Some(a) => if (((key == "FLOAT.tan" || key == "FLOAT.asin") && qzero(a)) || ((key == "FLOAT.log" || key == "FLOAT.acos") && qeq(a, qi(1)))) && binary64(p, e) {
-                            spread(Spread::Zero(p, e))
-                        } else {
-                            Option::None
-                        },
-                        Option::None => Option::None,
-                    }
-                },
-                _ => Option::None,
-            }
-        } else {
-            Option::None
+    if key == "FLOAT.sin" || key == "FLOAT.atan" || key == "FLOAT.tan" || key == "FLOAT.asin" || key == "FLOAT.log" || key == "FLOAT.acos" {
+        match fp_v(x) {
+            FV::Fin(_, m, _) => if (key == "FLOAT.sin" || key == "FLOAT.atan") && m == 0 {
+                spread(Spread::Zero(p, e))
+            } else {
+                match number(fp_v(x)) {
+                    Option::Some(a) => if (((key == "FLOAT.tan" || key == "FLOAT.asin") && qzero(a)) || ((key == "FLOAT.log" || key == "FLOAT.acos") && qeq(a, qi(1)))) && binary64(p, e) {
+                        spread(Spread::Zero(p, e))
+                    } else {
+                        Option::None
+                    },
+                    Option::None => Option::None,
+                }
+            },
+            _ => Option::None,
         }
     } else if integral_key(key) {
         match number(fp_v(x)) {
@@ -2786,9 +2780,7 @@ pub fn angle_zero_of(y: FP, x: FP) -> Option<FD> {
 }
 
 pub fn angle_zero(rs: Map<Str, Str>, a: FP, b: FP) -> Option<FD> {
-    if !written(rs) {
-        Option::None
-    } else if rd_is(rs, "atan2-argument-order", "ordinate-first") {
+    if rd_is(rs, "atan2-argument-order", "ordinate-first") {
         angle_zero_of(a, b)
     } else if rd_is(rs, "atan2-argument-order", "abscissa-first") {
         angle_zero_of(b, a)
@@ -3027,10 +3019,12 @@ pub fn from_string(rs: Map<Str, Str>, cs: List<Int>) -> Option<FD> {
                     spread(Spread::Nan(p, e))
                 },
                 _ => match parse_scaled(true, rs, t) {
-                    Option::Some(x) => if !is_nan_v(fp_v(x)) && (!is_zero_v(fp_v(x)) || written(rs)) {
-                        got(x)
-                    } else {
+                    Option::Some(x) => if is_nan_v(fp_v(x)) {
                         Option::None
+                    } else if is_zero_v(fp_v(x)) && !written(rs) {
+                        spread(Spread::Zero(fp_p(x), fp_e(x)))
+                    } else {
+                        got(x)
                     },
                     Option::None => Option::None,
                 },
@@ -3272,6 +3266,11 @@ pub fn class_answer(th: Theory, f: Str, ss: List<KoreSort>, ps: List<KorePattern
 pub fn operand(th: Theory, p: KorePattern) -> Option<List<FD>> {
     match p {
         KorePattern::Dv(s, raw) => match read_dv(th, s, raw) {
+            Option::Some(FD::F(x)) => if is_zero_v(fp_v(x)) && !written(th.readings) {
+                Option::Some([FD::F(fzero(fp_p(x), fp_e(x), false)), FD::F(fzero(fp_p(x), fp_e(x), true))])
+            } else {
+                Option::Some([FD::F(x)])
+            },
             Option::Some(x) => Option::Some([x]),
             Option::None => Option::None,
         },
@@ -3369,6 +3368,24 @@ pub fn unread_point(th: Theory, key: Str, args: List<KorePattern>) -> Bool {
     }
 }
 
+fn suffix_width(th: Theory, key: Str, args: List<KorePattern>) -> Option<FD> {
+    match args {
+        [KorePattern::Dv(s, raw)] => if (key == "FLOAT.precision" || key == "FLOAT.exponentBits") && sort_domain_of(th, s) == Option::Some(FLOAT) {
+            match lexical(lit_body(raw)) {
+                Option::Some((p, e, Raw::RInf(_))) => if bounded(p, e) {
+                    Option::Some(FD::I(if key == "FLOAT.precision" { p } else { e }))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            }
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
 pub fn float_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> FloatOut {
     if unread_point(th, key, args) {
         FloatOut::Halt(KoreEnd::Unsupported("float-point-unread"))
@@ -3376,7 +3393,10 @@ pub fn float_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
         match fl_result(th, f, ss) {
             Option::None => FloatOut::Unknown,
             Option::Some(r) => match operands(th, args) {
-                Option::None => FloatOut::Unknown,
+                Option::None => match suffix_width(th, key, args) {
+                    Option::Some(d) => emit_data(th, r, d),
+                    Option::None => FloatOut::Unknown,
+                },
                 Option::Some(ls) => match combos(ls) {
                     [] => FloatOut::Unknown,
                     [xs, more @ ..] => match fl_answer(th.readings, key, xs) {

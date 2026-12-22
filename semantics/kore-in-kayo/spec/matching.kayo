@@ -169,7 +169,7 @@ pub fn settled(m: Matches) -> Matches {
 partial fn hooked_call(th: Theory, p: KorePattern) -> Bool {
     match p {
         KorePattern::App(KoreApp::App(f, _, ps)) => match Map::get(th.hooks, f) {
-            Option::Some(h) => !is_coll_ctor(h) || Str::starts_with(h, "RANGEMAP."),
+            Option::Some(h) => (!is_coll_ctor(h) && h != "SET.choice" && h != "MAP.choice") || Str::starts_with(h, "RANGEMAP."),
             Option::None => false,
         } || List::fold(ps, false, |acc, x| acc || hooked_call(th, x)),
         _ => false,

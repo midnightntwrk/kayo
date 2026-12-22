@@ -651,13 +651,31 @@ fn map_update_all(th: Theory, c: Coll, xs: List<KorePattern>, ys: List<KorePatte
     }
 }
 
+fn key_only(k: KorePattern, e: KorePattern) -> Bool {
+    match e {
+        KorePattern::App(KoreApp::App(_, _, [x, _])) => x == k,
+        _ => false,
+    }
+}
+
+fn unread_dv(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(KoreSort::App(n, ss), _) => !Map::contains(th.sort_hooks, n) && dv_domain(th, KoreSort::App(n, ss)) == Option::None,
+        _ => false,
+    }
+}
+
 fn choice_of(th: Theory, app: KorePattern, es: List<KorePattern>) -> CollOut {
     match es {
         [] => match decided(th, "collection-order-and-choice", T206, "") {
             Option::Some(o) => o,
             Option::None => CollOut::NoVal,
         },
-        [e] => CollOut::Val(item_of(e)),
+        [e] => if key_only(item_of(e), e) && unread_dv(th, value_of(e)) {
+            CollOut::Halt(KoreEnd::Unsupported("held-dv"))
+        } else {
+            CollOut::Val(item_of(e))
+        },
         _ => CollOut::Val(app),
     }
 }

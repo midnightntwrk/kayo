@@ -1,9 +1,9 @@
-import ast::{KoreApp, KoreEnd, KoreModule, KorePattern, KoreSentence};
+import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KoreModule, KorePattern, KoreSentence, KoreSort};
 import signature::{bare_attr, has_attr, scope_sentences, simplification_attr};
 import theory::{Theory, direct_children, reading};
 import refute::{refute};
 import refute_hooks::{hook_clash};
-import refute_ground::{ground_clash, unbounded};
+import refute_ground::{BRIEF, ground_clash, unbounded};
 import conditional::{refine_end};
 
 const T836: Str = "kk:t836-written-facts-no-denotation";
@@ -15,10 +15,189 @@ fn has_id(ids: List<Str>, x: Str) -> Bool {
 }
 
 fn union_routes(th: Theory, ss: List<KoreSentence>, start: KorePattern, ids: List<Str>) -> List<Str> {
-    if ids == [T842] {
+    if ids == [T842] && !Map::contains(th.readings, BRIEF) {
         List::concat(ids, ground_clash(th, unbounded(ss), start))
     } else {
         ids
+    }
+}
+
+partial fn conditioned(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::And(_, xs) => List::fold(xs, false, |acc, x| acc || match x {
+            KorePattern::Not(_, _) => true,
+            KorePattern::Ceil(_, _, _) => true,
+            _ => conditioned(x),
+        }),
+        _ => false,
+    }
+}
+
+partial fn unclosed(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::Forall(_, _, x) => unclosed(x),
+        _ => p,
+    }
+}
+
+fn axiom_bodies(ss: List<KoreSentence>) -> List<KorePattern> {
+    List::filter_map(ss, |s| match s {
+        KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) { Option::None } else { Option::Some(unclosed(body)) },
+        _ => Option::None,
+    })
+}
+
+partial fn negates_twice(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Not(_, KorePattern::Not(_, _)) => true,
+        _ => List::fold(direct_children(p), false, |acc, x| acc || negates_twice(x)),
+    }
+}
+
+partial fn argument_sorts(p: KorePattern) -> List<KoreSort> {
+    match p {
+        KorePattern::Exists(_, KoreElemVar::ElemVar(_, s), x) => List::concat([s], argument_sorts(x)),
+        _ => [],
+    }
+}
+
+fn covers_of(bodies: List<KorePattern>) -> List<(KoreSort, List<List<KoreSort>>)> {
+    List::filter_map(bodies, |b| match b {
+        KorePattern::Or(s, xs) => if List::fold(xs, false, |acc, x| acc || x == KorePattern::Bottom(s)) {
+            Option::Some((s, List::map(List::filter(xs, |x| x != KorePattern::Bottom(s)), |x| argument_sorts(x))))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+fn sort_among(xs: List<KoreSort>, s: KoreSort) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == s)
+}
+
+partial fn groundless(covers: List<(KoreSort, List<List<KoreSort>>)>, waiting: List<KoreSort>) -> List<KoreSort> {
+    let stuck = List::filter(waiting, |s| List::fold(covers, false, |acc, (t, gens)| acc || (t == s && !List::fold(gens, false, |hit, args| hit || List::fold(args, true, |ok, a| ok && !sort_among(waiting, a))))));
+    if List::len(stuck) == List::len(waiting) {
+        stuck
+    } else {
+        groundless(covers, stuck)
+    }
+}
+
+fn units_of(ss: List<KoreSentence>) -> List<Str> {
+    List::filter_map(ss, |s| match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), [], _, attrs) => if List::fold(attrs, false, |acc, a| acc || match a {
+            KoreApp::App("hook", _, [KorePattern::StrLit(k)]) => k == "SET.unit" || k == "\"SET.unit\"",
+            _ => false,
+        }) { Option::Some(f) } else { Option::None },
+        _ => Option::None,
+    })
+}
+
+fn sole_member_sets(ss: List<KoreSentence>, bodies: List<KorePattern>) -> Bool {
+    let units = units_of(ss);
+    List::fold(covers_of(bodies), false, |acc, (_, gens)| acc || gens == [[]]) && List::fold(bodies, false, |acc, b| acc || match b {
+        KorePattern::Not(_, KorePattern::And(_, [KorePattern::App(KoreApp::App(_, _, [])), KorePattern::App(KoreApp::App(u, _, []))])) => has_id(units, u),
+        _ => false,
+    })
+}
+
+fn unread_generator(ss: List<KoreSentence>, bodies: List<KorePattern>) -> Bool {
+    let ofany = List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(_, [r]), [], KoreSort::Var(q), attrs) => r == q && bare_attr(attrs, "constructor"),
+        _ => false,
+    });
+    let unital = List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(_, []), [_, _], _, attrs) => bare_attr(attrs, "constructor") && has_attr(attrs, "unit"),
+        _ => false,
+    });
+    let covers = covers_of(bodies);
+    (ofany && unital) || List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::HookedSymbolDecl(_, _, r, attrs) => List::fold(attrs, false, |hit, x| hit || match x {
+            KoreApp::App("hook", _, [KorePattern::StrLit(k)]) => k == "JSON.string2json" || k == "\"JSON.string2json\"",
+            _ => false,
+        }) && List::fold(covers, false, |hit, (t, gens)| hit || (t == r && List::fold(gens, true, |all, g| all && g == []))),
+        _ => false,
+    })
+}
+
+fn one_member_sort(bodies: List<KorePattern>) -> Bool {
+    List::fold(bodies, false, |acc, b| acc || match b {
+        KorePattern::Equals(_, _, KorePattern::ElemVar(v), KorePattern::ElemVar(w)) => v != w,
+        _ => false,
+    })
+}
+
+partial fn has_call_to(p: KorePattern, f: Str) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(g, _, _)) => f == g || List::fold(direct_children(p), false, |acc, x| acc || has_call_to(x, f)),
+        _ => List::fold(direct_children(p), false, |acc, x| acc || has_call_to(x, f)),
+    }
+}
+
+fn hook_valued(ss: List<KoreSentence>, bodies: List<KorePattern>) -> List<Str> {
+    let hooked = List::filter_map(ss, |s| match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), _, _, _) => Option::Some(f),
+        _ => Option::None,
+    });
+    List::filter_map(ss, |s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, attrs) => if bare_attr(attrs, "function") && List::fold(bodies, false, |acc, b| acc || match b {
+            KorePattern::Implies(_, _, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(h, _, _)), r)) => has_id(hooked, h) && has_call_to(r, g),
+            KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(h, _, _)), r) => has_id(hooked, h) && has_call_to(r, g),
+            _ => false,
+        }) { Option::Some(g) } else { Option::None },
+        _ => Option::None,
+    })
+}
+
+fn covering_values(ss: List<KoreSentence>, bodies: List<KorePattern>) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(m, []), [_, _], _, attrs) => bare_attr(attrs, "function") && bare_attr(attrs, "total") && bare_attr(attrs, "idem") && List::fold(bodies, false, |hit, b| hit || match b {
+            KorePattern::Not(_, KorePattern::And(_, xs)) => List::fold(xs, false, |on, x| on || match x {
+                KorePattern::App(KoreApp::App(f, _, [KorePattern::ElemVar(v), KorePattern::ElemVar(w)])) => f == m && v != w,
+                _ => false,
+            }),
+            _ => false,
+        }),
+        _ => false,
+    })
+}
+
+pub fn told(ss: List<KoreSentence>, e: KoreEnd) -> KoreEnd {
+    match e {
+        KoreEnd::Finals(ps) => {
+            let bodies = axiom_bodies(ss);
+            if unread_generator(ss, bodies) {
+                KoreEnd::Unsupported("nojunk-bears")
+            } else if List::fold(ps, false, |acc, p| acc || conditioned(p)) {
+                let covers = covers_of(bodies);
+                if groundless(covers, List::map(covers, |(s, _)| s)) != [] || sole_member_sets(ss, bodies) {
+                    KoreEnd::Unsupported("nojunk-bears")
+                } else if List::fold(bodies, false, |acc, b| acc || negates_twice(b)) {
+                    KoreEnd::Unsupported("unread-premise")
+                } else {
+                    e
+                }
+            } else if covering_values(ss, bodies) {
+                KoreEnd::Unsupported("carrier-covered")
+            } else if List::fold(hook_valued(ss, bodies), false, |acc, g| acc || List::fold(ps, false, |hit, p| hit || has_call_to(p, g))) {
+                KoreEnd::Unsupported("hook-eq")
+            } else {
+                e
+            }
+        },
+        KoreEnd::Open(ids) => {
+            let bodies = axiom_bodies(ss);
+            if ids == ["kk:t409-priority-not-numeral"] && one_member_sort(bodies) {
+                KoreEnd::Unsupported("priority-classes-undecided")
+            } else if has_id(ids, "kk:t13-fn-no-equation") && hook_valued(ss, bodies) != [] {
+                KoreEnd::Unsupported("hook-eq")
+            } else {
+                e
+            }
+        },
+        _ => e,
     }
 }
 

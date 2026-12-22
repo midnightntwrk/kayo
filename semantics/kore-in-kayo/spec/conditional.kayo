@@ -16,7 +16,7 @@ import builtins_rangemap::{range_step_open, range_touch};
 import builtins_world::{meets_standing};
 import builtins_float::{respell_floats};
 import mint_width::{print_word, width_of, word_parts};
-import signature::{bare_attr, has_attr, lit_body, simplification_attr};
+import signature::{bare_attr, has_attr, lit_body, result_in, simplification_attr};
 import builtins_int::{bool_literal, int_literal};
 import domain::{float_literal};
 
@@ -1036,6 +1036,8 @@ fn cd_unstated(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
     };
     if !eligible || th.stop != Option::None || cd_bounds_steps(th) {
         e
+    } else if cd_confined(th, start) {
+        e
     } else {
         match th.rules {
             [r] => if cn_conds(r) == [] && cd_no_ensures(r) && cd_witnessed(th, cd_lenient(e), start, cn_rule_lhs(r), cn_rule_rhs(r)) {
@@ -1046,6 +1048,13 @@ fn cd_unstated(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
             _ => e,
         }
     }
+}
+
+fn cd_confined(th: Theory, start: KorePattern) -> Bool {
+    let gens = List::filter_map(Map::entries(th.syms), |(f, info)| match info {
+        SymInfo::Sym(_, args, r) => if Set::contains(th.ctors, f) && Option::Some(r) == result_in(th.syms, start) { Option::Some(args) } else { Option::None },
+    });
+    cd_reads(th, "constructor-attribute-meaning", "constructors-unless-equated") && gens != [] && List::fold(gens, true, |acc, args| acc && args == [])
 }
 
 fn cd_held_literal(th: Theory, s: KoreSort, t: Str) -> Bool {
@@ -1183,10 +1192,20 @@ fn cd_split(th: Theory, lenient: Bool, start: KorePattern, l: KorePattern, x: Ko
     }
 }
 
+fn cd_total_value(th: Theory, q: KorePattern) -> Bool {
+    match q {
+        KorePattern::Dv(_, raw) => List::fold(Map::entries(th.eqns), false, |acc, (_, es)| acc || List::fold(es, false, |b, e| b || match e {
+            Eqn::Eqn(_, KorePattern::App(KoreApp::App(g, _, [])), [], KorePattern::Dv(_, other), []) => Set::contains(th.total, g) && lit_codes(other) == lit_codes(raw),
+            _ => false,
+        })),
+        _ => false,
+    }
+}
+
 fn cd_loose(th: Theory, start: KorePattern, l: KorePattern, x: KorePattern) -> Bool {
     cd_const(l) != Option::None && start == l && cd_constructed(th) && match x {
         KorePattern::App(KoreApp::App(b, [], [KorePattern::App(KoreApp::App(c, cs, [KorePattern::Dv(s, t), rest @ ..]))])) => match Map::get(th.hooks, c) {
-            Option::Some(h) => cd_const(l) != Option::Some(b) && c != b && !cd_pinned(th, KorePattern::Dv(s, t)) && cd_loose_op(th, h, c, cs, s, t, rest),
+            Option::Some(h) => cd_const(l) != Option::Some(b) && c != b && !cd_pinned(th, KorePattern::Dv(s, t)) && !List::fold(rest, false, |acc, q| acc || cd_total_value(th, q)) && cd_loose_op(th, h, c, cs, s, t, rest),
             Option::None => false,
         },
         _ => false,

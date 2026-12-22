@@ -36,11 +36,15 @@ const GK_T465: Str = "kk:t465-total-with-function";
 
 const GK_T493: Str = "kk:t493-injective-attribute-alone";
 
+const GK_T746: Str = "kk:t746-definedness-equality-membership";
+
 const GK_T745: Str = "kk:t745-propositional-connectives-quantifiers";
 
 const GK_T810: Str = "kk:t810-mint-carrier";
 
 const GK_T836: Str = "kk:t836-written-facts-no-denotation";
+
+pub const BRIEF: Str = "#brief";
 
 const GK_NODE_CAP: Int = 1024;
 
@@ -1402,18 +1406,50 @@ fn gk_entries() -> List<Str> {
     [GK_T745, GK_T407, GK_T493, GK_T396, GK_T465, GK_T399, GK_T401, GK_T405, GK_T406, GK_T100, GK_T34, GK_T35, GK_T413]
 }
 
+fn gk_moot(cx: GkCx, id: Str) -> Bool {
+    if id == GK_T406 || id == GK_T100 || id == GK_T35 {
+        !List::fold(cx.laws, false, |acc, w| acc || w.source == id)
+    } else if id == GK_T34 {
+        cx.small == []
+    } else if id == GK_T407 {
+        !cx.closed || cx.kb.family == Set::empty()
+    } else if id == GK_T396 {
+        cx.kb.stable == Set::empty()
+    } else if id == GK_T493 {
+        !cx.kb.inj_on || cx.kb.ainj == Set::empty()
+    } else if id == GK_T745 {
+        cx.covers == []
+    } else {
+        false
+    }
+}
+
 fn gk_needed(cx: GkCx) -> List<Str> {
     let (_, needed) = List::fold(gk_entries(), (cx, []), |(now, ids), id| {
         let less = gk_without_entry(now, id);
         if Set::contains(now.off, id) {
             (now, ids)
-        } else if gk_search(less).bad {
+        } else if gk_moot(now, id) || gk_search(less).bad {
             (less, ids)
         } else {
             (now, List::push(ids, id))
         }
     });
-    needed
+    if List::fold(needed, false, |acc, x| acc || x == GK_T745) && List::fold(cx.th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, body, _) => gk_self_member(body),
+        _ => false,
+    }) {
+        List::push(needed, GK_T746)
+    } else {
+        needed
+    }
+}
+
+partial fn gk_self_member(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::In(_, _, KorePattern::ElemVar(v), KorePattern::ElemVar(w)) => v == w,
+        _ => List::fold(direct_children(p), false, |acc, x| acc || gk_self_member(x)),
+    }
 }
 
 fn gk_open_count(ids: List<Str>) -> Int {
@@ -1542,6 +1578,8 @@ fn gk_open_choice(th: Theory, ss: List<KoreSentence>) -> Bool {
 fn gk_value_ids(th: Theory, ss: List<KoreSentence>, start: KorePattern, cx: GkCx) -> List<Str> {
     if (cx.laws == [] && cx.covers == []) || !gk_search(cx).bad {
         []
+    } else if Map::contains(th.readings, BRIEF) {
+        if !gk_open_choice(th, ss) || gk_search(gk_context(th, ss, start, 1)).bad { [GK_T836] } else { [] }
     } else if gk_open_choice(th, ss) {
         let turned = gk_context(th, ss, start, 1);
         if gk_search(turned).bad { gk_join_ids(gk_routes(cx), gk_routes(turned)) } else { [] }

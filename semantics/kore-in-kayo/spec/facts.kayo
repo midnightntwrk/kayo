@@ -438,6 +438,13 @@ fn fc_sorts(ps: List<KorePattern>) -> List<KoreSort> {
     })
 }
 
+fn fc_plain_sorts(th: Theory) -> List<KoreSort> {
+    List::fold(Map::entries(th.syms), [], |acc, (_, info)| match info {
+        SymInfo::Sym([], _, s) => if List::fold(acc, false, |b, x| b || x == s) { acc } else { List::push(acc, s) },
+        _ => acc,
+    })
+}
+
 fn fc_images(th: Theory, sorts: List<KoreSort>, us: Map<Str, List<KorePattern>>) -> Map<Str, List<KorePattern>> {
     let casts = List::fold(th.subsorts, us, |acc, (lo, hi)| if rf_sort_closed(lo) && rf_sort_closed(hi) && List::fold(sorts, false, |b, s| b || s == hi) {
         List::fold(fc_at(us, lo), acc, |a, x| fc_add(th, a, KorePattern::App(KoreApp::App("inj", [lo, hi], [x]))))
@@ -447,6 +454,15 @@ fn fc_images(th: Theory, sorts: List<KoreSort>, us: Map<Str, List<KorePattern>>)
     List::fold(Map::entries(th.syms), casts, |acc, (f, info)| match info {
         SymInfo::Sym([], [lo], hi) => if !Set::contains(th.funcs, f) && !Map::contains(th.hooks, f) && List::fold(sorts, false, |b, s| b || s == hi) && fc_way(th, f, []) {
             List::fold(fc_at(us, lo), acc, |a, x| fc_add(th, a, KorePattern::App(KoreApp::App(f, [], [x]))))
+        } else {
+            acc
+        },
+        SymInfo::Sym([v], [KoreSort::Var(w)], hi) => if v == w && !Set::contains(th.funcs, f) && !Map::contains(th.hooks, f) && List::fold(sorts, false, |b, s| b || s == hi) && ctors_rigid(th) && Set::contains(th.ctors, f) {
+            List::fold(fc_plain_sorts(th), acc, |a, lo| if lo == hi {
+                a
+            } else {
+                List::fold(fc_at(us, lo), a, |b, x| fc_add(th, b, KorePattern::App(KoreApp::App(f, [lo], [x]))))
+            })
         } else {
             acc
         },
